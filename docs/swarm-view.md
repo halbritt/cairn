@@ -247,6 +247,13 @@ of each and marks one stale without hiding the others. The Herdr read and the
 transcript read each run on their own loop, so a slow or failed one leaves
 delivery data current.
 
+## Length of a campaign page
+
+A campaign page stays of bounded length. The message flow scrolls inside its
+own pane, a description longer than 320 characters shows its start and unfolds
+on a click, and the row of a member whose session is not online is drawn
+quiet and tighter than the row of a member at work.
+
 ## Landing page
 
 The landing page (`/`, with no campaign) answers for the whole collection.

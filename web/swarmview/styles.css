@@ -468,3 +468,26 @@ table.sessions thead th, table.sessions td:nth-child(2), table.sessions td:nth-c
   .fold > table.sessions { margin-left: 8px; width: calc(100% - 8px); }
   .needs.compact .need .meta { white-space: normal; }
 }
+
+/* Campaign page: a page of bounded length */
+/* The flow is a log: it scrolls inside its own pane instead of making the
+   page as long as the log. */
+#flow {
+  max-height: min(78vh, 60rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 12px;
+}
+#flow > .event:first-child { border-top: 0; }
+details.long-description > summary { cursor: pointer; }
+details.long-description[open] > summary { color: var(--muted); }
+/* A member whose session is not online: a quiet, tighter row. */
+.agent.absent { color: var(--muted); }
+.agents-table tr.agent.absent th, .agents-table tr.agent.absent td { font-size: 0.88rem; padding-top: 5px; padding-bottom: 5px; }
+.agent.absent strong, .agent.absent .agent-name { color: var(--text); }
+.agent.absent .facts dt { display: inline; }
+.agent.absent .facts dt::after { content: ": "; }
+.agent.absent .facts dd { display: inline; margin: 0; }
+.agent.absent .facts dd::after { content: ""; display: block; }

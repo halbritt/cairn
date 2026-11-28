@@ -871,7 +871,16 @@
     const description = byID("description");
     description.replaceChildren();
     if (campaign.description) {
-      description.append(linked(campaign.description));
+      // A long description, such as a whole brief, shows its start and
+      // unfolds on a click. It stays as the owner left it.
+      const text = String(campaign.description);
+      if (text.length <= 320) description.append(linked(text));
+      else {
+        const box = el("details", { class: "long-description" }, el("summary", { text: text.slice(0, 220).trimEnd() + "…" }), el("span", {}, linked(text)));
+        box.open = state.descriptionOpen === true;
+        box.addEventListener("toggle", () => { state.descriptionOpen = box.open; });
+        description.append(box);
+      }
       description.hidden = false;
     } else {
       description.hidden = true;
@@ -1215,6 +1224,12 @@
     { name: "Pane", cell: paneView },
   ];
 
+  // A member with no session that is online now: stopped, offline or never
+  // registered. Its row is drawn quiet, so that the members at work stand out.
+  function absent(member) {
+    return !member.session || member.session.presence !== "online";
+  }
+
   function agentLayout(list) {
     if (wideAgents.matches) {
       const table = el("table", { class: "agents-table" },
@@ -1223,7 +1238,7 @@
       const body = el("tbody");
       for (const member of list) {
         const selected = state.filter === member.member;
-        const row = el("tr", { class: `agent${member.active ? "" : " inactive"}${selected ? " selected" : ""}${contextWarning(member) ? " near-limit-row" : ""}`,
+        const row = el("tr", { class: `agent${member.active ? "" : " inactive"}${absent(member) ? " absent" : ""}${selected ? " selected" : ""}${contextWarning(member) ? " near-limit-row" : ""}`,
           dataset: { member: member.member, label: member.label || shortPrincipal(member.member) } },
           agentColumns.map((column, i) => el(i === 0 ? "th" : "td", i === 0 ? { scope: "row" } : {}, column.cell(member))));
         // A click anywhere on the row opens the detail panel; the controls in
@@ -1247,7 +1262,7 @@
   function agentCard(member) {
     const label = member.label || shortPrincipal(member.member);
     const selected = state.filter === member.member;
-    const card = el("article", { class: `agent${member.active ? "" : " inactive"}${selected ? " selected" : ""}${contextWarning(member) ? " near-limit-row" : ""}`, dataset: { member: member.member, label }, "aria-label": label });
+    const card = el("article", { class: `agent${member.active ? "" : " inactive"}${absent(member) ? " absent" : ""}${selected ? " selected" : ""}${contextWarning(member) ? " near-limit-row" : ""}`, dataset: { member: member.member, label }, "aria-label": label });
     card.append(el("header", { class: "agent-head" }, agentCell(member)));
     const fields = el("dl", { class: "fields" });
     for (const column of agentColumns.slice(1)) fields.append(field(column.name, column.cell(member)));
