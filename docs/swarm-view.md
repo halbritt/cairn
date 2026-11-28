@@ -247,6 +247,39 @@ of each and marks one stale without hiding the others. The Herdr read and the
 transcript read each run on their own loop, so a slow or failed one leaves
 delivery data current.
 
+## Landing page
+
+The landing page (`/`, with no campaign) answers for the whole collection.
+What is live comes first.
+
+- **Four figures** at the top: the sessions outside a campaign that work now,
+  with the number that are idle; the rows that need the owner, with the number
+  that are older than 7 days; the messages of the last hour outside a
+  campaign; and the active campaigns, with their members that are online.
+  Each figure links to its rows.
+- **Agents**: one row for each session that works, with its project, its
+  harness and the task text that the session reported. A session that
+  reported none shows the newest message that it sent among the messages on
+  the page, marked as that. Idle sessions are counted in one line and listed
+  by project behind a fold. Members of a campaign are on the page of their
+  campaign.
+- **Needs you**: the rows that opened in the last 7 days, in groups of one
+  type. What every row of a group says in the same words, its detail and its
+  action, is said once above the group. Rows that have been open for more
+  than 7 days are counted and folded away; the fold shows them in the same
+  groups. The command line that resolves a row is behind a fold in the row,
+  and a long detail shows its start.
+- **Active campaigns**: one card each. A campaign with no member online says
+  so.
+- **Messages**: beside the rest on a wide screen. Each shows sender,
+  recipient, age and summary. The newest 12 are listed; earlier ones are
+  behind a fold.
+
+The page asks for a new answer every 5 seconds. An answer that differs only
+in its read time is not drawn again, so a fold that the owner opened stays
+open. On a narrow screen the figures are two to a line and each session is a
+block. Context room is not on the landing page; it is on a campaign page.
+
 ## Herdr pane state
 
 The server reads Herdr about every 5 seconds while a browser is connected.
@@ -300,7 +333,7 @@ existing waits remain visible.
 
 ## What needs the owner
 
-The list at the top of the page shows work the owner can advance. Campaign
+The Needs you list shows work the owner can advance. Campaign
 pages use the event log's campaign principal set, which includes former
 members. The landing page shows items whose subjects belong to no active
 campaign. Rows with more distinct sessions waiting directly on their events

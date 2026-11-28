@@ -46,6 +46,8 @@
     eventDetail: "",
     landingTimer: null,
     landingRequest: 0,
+    landingShape: "", // the last landing answer that was drawn, without its read time
+    landingOpen: new Set(), // the folds that the owner opened on the landing page
   };
 
   // Retries reuse the request UUID of the attempt they repeat.
@@ -306,6 +308,7 @@
   // ----------------------------------------------------------------- landing
 
   async function startLanding() {
+    state.landingShape = "";
     byID("landing").hidden = false;
     byID("campaign").hidden = true;
     byID("landing-link").hidden = true;
@@ -323,7 +326,15 @@
       if (state.landingRequest !== request) return;
       hideFault();
       setLive("live", "current");
-      renderLanding(landing);
+      // The page asks every few seconds. An answer that differs only in its
+      // read time is not drawn again, so that an open fold, the scroll
+      // position and the focus stay where the owner left them.
+      const shape = JSON.stringify({ ...landing, observed_at: "" });
+      if (shape === state.landingShape) landingMeta(landing);
+      else {
+        state.landingShape = shape;
+        renderLanding(landing);
+      }
     } catch (error) {
       if (state.landingRequest !== request || error.status === 401) return;
       setLive("offline", "not current");
@@ -332,68 +343,225 @@
     state.landingTimer = setTimeout(loadLanding, 5000);
   }
 
+  // What has waited on the owner for longer than this is old. The landing
+  // page folds old rows away, so that the first screen shows what is live.
+  const landingOldAfter = 7 * 24 * 3600 * 1000;
+  // Messages listed before the rest is folded away.
+  const landingMessagesFirst = 12;
+
+  // A fold that stays as the owner left it while the landing page is drawn
+  // again.
+  function fold(key, summary, ...children) {
+    const box = el("details", { class: "fold", dataset: { fold: key } }, el("summary", {}, summary), children);
+    box.open = state.landingOpen.has(key);
+    box.addEventListener("toggle", () => {
+      if (box.open) state.landingOpen.add(key);
+      else state.landingOpen.delete(key);
+    });
+    return box;
+  }
+
+  function plural(count, one, many) {
+    return `${count} ${count === 1 ? one : many || one + "s"}`;
+  }
+
+  function landingMeta(landing) {
+    const meta = byID("campaign-meta");
+    meta.hidden = false;
+    setChildren(meta, `Collection ${landing.collection} · read `, timeEl(landing.observed_at));
+  }
+
+  // One figure of the strip at the top: a count, what it counts, and one
+  // line below it. It links to the part of the page that has the rows.
+  function tile(target, value, label, sub, kind) {
+    return el("li", { class: `tile ${kind || ""}`.trim() },
+      el("a", { href: "#" + target },
+        el("span", { class: "tile-value", text: String(value) }),
+        el("span", { class: "tile-label", text: label })),
+      el("span", { class: "tile-sub" }, sub));
+  }
+
+  function sessionsTable(sessions, withProject) {
+    const body = el("tbody");
+    for (const session of sessions) {
+      body.append(el("tr", { dataset: { agent: session.agent_id } },
+        el("th", { scope: "row", text: session.label || session.agent_id }),
+        withProject ? el("td", { text: session.project || "" }) : null,
+        el("td", { text: [session.harness, session.model].filter(Boolean).join(" · ") }),
+        el("td", { class: "task" }, sessionTask(session)),
+        el("td", { class: "when" }, timeEl(session.started_at))));
+    }
+    return el("table", { class: "sessions" },
+      el("thead", {}, el("tr", {},
+        el("th", { scope: "col", text: "Agent" }),
+        withProject ? el("th", { scope: "col", text: "Project" }) : null,
+        el("th", { scope: "col", text: "Harness" }),
+        el("th", { scope: "col", text: "Task" }),
+        el("th", { scope: "col", text: "Session started" }))),
+      body);
+  }
+
+  // What a session is doing: the task text that it reported. A session that
+  // reported none shows the newest message it sent, among the messages on
+  // the page, marked as that.
+  function sessionTask(session) {
+    if (session.task_summary) return linked(session.task_summary);
+    let newest = null;
+    for (const event of state.landingEvents.values()) {
+      if (event.from === "agent/" + session.agent_id && (!newest || event.position > newest.position)) newest = event;
+    }
+    if (!newest || !newest.summary) return el("span", { class: "muted", text: "no task text" });
+    return el("span", {}, el("span", { class: "muted" }, "no task text; last message ", timeEl(newest.created_at), ": "), linked(newest.summary));
+  }
+
+  function byLabel(a, b) {
+    return String(a.label || a.agent_id).localeCompare(String(b.label || b.agent_id), undefined, { numeric: true });
+  }
+
+  function eventRow(event) {
+    return el("li", { class: `event event-${event.kind}`, dataset: { event: event.event_id } },
+      // Who to whom and when come first: that is what the owner scans for.
+      el("div", { class: "event-head" },
+        el("span", { class: "route", text: `${senderLabel(event)} → ${destinationLabel(event.to)}` }),
+        el("span", { class: "muted" }, timeEl(event.created_at)),
+        el("span", { class: "tag kind", text: event.kind }),
+        event.action && event.action !== "none" ? el("span", { class: "tag", text: "action " + event.action }) : null,
+        event.blocker ? el("span", { class: "tag flag", text: "blocker" }) : null),
+      el("p", { class: "summary" }, summaryNode(event)),
+      el("button", { type: "button", class: "secondary small", text: "Open", onclick: () => openEvent(event.event_id) }));
+  }
+
+  // The landing page answers for the whole collection, in this order: who
+  // is working, what needs the owner, the campaigns, and beside them who is
+  // talking. What is live comes first. Idle sessions, old rows and earlier
+  // messages are folded away, one click from the count that names them.
   function renderLanding(landing) {
     state.landingLabels = new Map();
     state.landingOperator = landing.operator_principal || "";
     state.landingEvents = new Map((landing.events || []).map((event) => [event.event_id, event]));
     for (const session of landing.unaffiliated || []) state.landingLabels.set("agent/" + session.agent_id, session.label);
-    const meta = byID("campaign-meta");
-    meta.hidden = false;
-    setChildren(meta, `Collection ${landing.collection} · read `, timeEl(landing.observed_at));
+    landingMeta(landing);
     const errors = landing.section_errors || {};
+    const observed = parseTime(landing.observed_at) || Date.now();
 
-    renderNeeds(byID("landing-needs"), landing.needs_you, errors.needs_you, landing.operator_principal);
+    const sessions = landing.unaffiliated || [];
+    const busy = sessions.filter((session) => session.state === "busy").sort((a, b) => String(a.project || "").localeCompare(String(b.project || "")) || byLabel(a, b));
+    const idle = sessions.filter((session) => session.state !== "busy");
+    const needs = (landing.needs_you && landing.needs_you.items) || [];
+    const isOld = (need) => {
+      const since = parseTime(need.since);
+      return since !== null && observed - since > landingOldAfter;
+    };
+    const oldNeeds = needs.filter(isOld);
+    const newNeeds = needs.filter((need) => !isOld(need));
+    const events = (landing.events || []).slice().sort((a, b) => b.position - a.position);
+    const lastHour = events.filter((event) => observed - (parseTime(event.created_at) || 0) <= 3600 * 1000).length;
+    const campaignList = landing.campaigns || [];
+    const online = campaignList.reduce((sum, campaign) => sum + (campaign.online_members || 0), 0);
+
+    // The strip: one figure for each question the page can answer here.
+    setChildren(byID("now"),
+      errors.unaffiliated
+        ? tile("unaffiliated-heading", "?", "working now", "sessions unavailable", "unknown")
+        : tile("unaffiliated-heading", busy.length, busy.length === 1 ? "agent working now" : "agents working now", `${idle.length} idle, outside campaigns`),
+      errors.needs_you
+        ? tile("landing-needs-heading", "?", "need you", "unavailable", "unknown")
+        : tile("landing-needs-heading", newNeeds.length, newNeeds.length === 1 ? "thing needs you" : "things need you",
+          oldNeeds.length ? `${oldNeeds.length} more are older than 7 days` : "nothing older is open", newNeeds.length ? "attention" : ""),
+      errors.events
+        ? tile("landing-events-heading", "?", "messages", "unavailable", "unknown")
+        : tile("landing-events-heading", lastHour, lastHour === 1 ? "message in the last hour" : "messages in the last hour",
+          events.length ? ["the newest ", timeEl(events[0].created_at)] : "none outside a campaign"),
+      errors.campaigns
+        ? tile("campaigns-heading", "?", "campaigns", "unavailable", "unknown")
+        : tile("campaigns-heading", campaignList.length, campaignList.length === 1 ? "active campaign" : "active campaigns",
+          campaignList.length ? `${plural(online, "member")} online` : "none recorded"));
+
+    // Agents: the ones that work are listed; the idle ones are counted by project.
+    const agents = byID("unaffiliated");
+    agents.replaceChildren();
+    if (errors.unaffiliated) agents.append(note("Sessions unavailable: " + errors.unaffiliated, "unavailable"));
+    else if (!sessions.length) agents.append(note("No online session outside a campaign."));
+    else {
+      agents.append(el("h3", { text: `Working now (${busy.length})` }));
+      agents.append(busy.length ? sessionsTable(busy, true) : note("No session outside a campaign is working right now."));
+      if (idle.length) {
+        const byProject = new Map();
+        for (const session of idle) {
+          const key = session.project || "no project";
+          if (!byProject.has(key)) byProject.set(key, []);
+          byProject.get(key).push(session);
+        }
+        const groups = [...byProject].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+        const folds = el("div", { class: "folds" });
+        for (const [project, members] of groups) {
+          const harnesses = new Map();
+          for (const member of members) harnesses.set(member.harness || "unknown", (harnesses.get(member.harness || "unknown") || 0) + 1);
+          const mix = [...harnesses].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, count]) => `${name} ${count}`).join(", ");
+          const tasks = members.filter((member) => member.task_summary).length;
+          folds.append(fold("project:" + project,
+            [el("strong", { text: project }), ` · ${members.length} idle · ${mix}`, tasks ? ` · ${tasks} with task text` : ""],
+            sessionsTable(members.slice().sort(byLabel), false)));
+        }
+        // One line for all idle sessions: how many, and in which projects.
+        const shown = groups.slice(0, 6).map(([project, members]) => `${project} ${members.length}`).join(" · ");
+        agents.append(fold("idle",
+          [el("strong", { text: `${plural(idle.length, "idle session")}` }), ` in ${plural(groups.length, "project")}: ${shown}${groups.length > 6 ? ` · ${groups.length - 6} more` : ""}`],
+          folds));
+      }
+    }
+    if (online) agents.append(note("Members of a campaign are on the page of their campaign."));
+
+    // Needs you: what is new is listed; what is old is counted and folded.
+    const needsBox = byID("landing-needs");
+    renderNeeds(needsBox, { items: newNeeds, unavailable: landing.needs_you && landing.needs_you.unavailable }, errors.needs_you, landing.operator_principal, true);
+    if (!errors.needs_you && oldNeeds.length) {
+      if (!newNeeds.length) {
+        const empty = needsBox.querySelector("p.note:not(.unavailable)");
+        if (empty) empty.textContent = "Nothing new waits on you.";
+      }
+      const oldest = oldNeeds.reduce((least, need) => Math.min(least, parseTime(need.since) || least), Infinity);
+      const list = el("div", { class: "old-needs" });
+      needGroups(list, oldNeeds, landing.operator_principal);
+      needsBox.append(fold("old-needs",
+        [`${plural(oldNeeds.length, "older row")}: open for more than 7 days, the oldest since `, timeEl(oldest)],
+        list));
+    }
 
     const campaigns = byID("campaigns");
     campaigns.replaceChildren();
     if (errors.campaigns) campaigns.append(note("Campaigns unavailable: " + errors.campaigns, "unavailable"));
-    else if (!(landing.campaigns || []).length) campaigns.append(note("No active campaign in this collection."));
+    else if (!campaignList.length) campaigns.append(note("No active campaign in this collection."));
     else {
       const list = el("ul", { class: "cards" });
-      for (const campaign of landing.campaigns) {
-        list.append(el("li", { class: "card" },
+      for (const campaign of campaignList) {
+        const quiet = !campaign.online_members;
+        list.append(el("li", { class: quiet ? "card quiet" : "card" },
           el("h3", {}, el("a", { href: "?campaign=" + encodeURIComponent(campaign.campaign), text: campaign.campaign })),
           campaign.description ? el("p", { class: "description" }, linked(campaign.description)) : null,
           el("p", { class: "meta" },
-            `root ${campaign.root_label || campaign.root_agent} · ${campaign.active_members} members, ${campaign.online_members} online · started `,
-            timeEl(campaign.created_at))));
+            `root ${campaign.root_label || shortPrincipal(campaign.root_agent)} · ${plural(campaign.active_members || 0, "member")}, `,
+            quiet ? el("strong", { text: "none online" }) : `${campaign.online_members} online`,
+            " · started ", timeEl(campaign.created_at))));
       }
       campaigns.append(list);
       if (landing.campaigns_truncated) campaigns.append(note("More active campaigns exist than are listed here."));
     }
 
-    const sessions = byID("unaffiliated");
-    sessions.replaceChildren();
-    if (errors.unaffiliated) sessions.append(note("Sessions unavailable: " + errors.unaffiliated, "unavailable"));
-    else if (!(landing.unaffiliated || []).length) sessions.append(note("No online session outside a campaign."));
+    // The newest messages that no active campaign claims, newest first.
+    const first = byID("landing-events");
+    const older = byID("landing-events-older");
+    first.replaceChildren();
+    older.replaceChildren();
+    if (errors.events) first.append(el("li", { class: "empty unavailable", text: "Messages unavailable: " + errors.events }));
+    else if (!events.length) first.append(el("li", { class: "empty", text: "No message outside a campaign." }));
     else {
-      const list = el("ul", { class: "cards" });
-      for (const session of landing.unaffiliated) {
-        list.append(el("li", { class: "card" },
-          el("h3", { text: session.label || session.agent_id }),
-          el("p", { class: "meta", text: [session.harness, session.model, session.state, session.project].filter(Boolean).join(" · ") || "no metadata" }),
-          session.task_summary ? el("p", {}, linked(session.task_summary)) : null,
-          el("p", { class: "meta" }, "started ", timeEl(session.started_at))));
-      }
-      sessions.append(list);
-    }
-
-    // The newest messages that no active campaign claims.
-    const events = byID("landing-events");
-    events.replaceChildren();
-    if (errors.events) events.append(el("li", { class: "empty unavailable", text: "Messages unavailable: " + errors.events }));
-    else if (!(landing.events || []).length) events.append(el("li", { class: "empty", text: "No message outside a campaign." }));
-    else {
-      for (const event of landing.events.slice().sort((a, b) => b.position - a.position)) {
-        events.append(el("li", { class: `event event-${event.kind}`, dataset: { event: event.event_id } },
-          el("div", { class: "event-head" },
-            el("span", { class: "tag kind", text: event.kind }),
-            event.action ? el("span", { class: "tag", text: "action " + event.action }) : null,
-            event.blocker ? el("span", { class: "tag flag", text: "blocker" }) : null,
-            el("span", { class: "route", text: `${senderLabel(event)} → ${destinationLabel(event.to)}` }),
-            el("span", { class: "muted" }, " · ", timeEl(event.created_at))),
-          el("p", { class: "summary" }, summaryNode(event)),
-          el("button", { type: "button", class: "secondary", text: "Open", onclick: () => openEvent(event.event_id) })));
+      for (const event of events.slice(0, landingMessagesFirst)) first.append(eventRow(event));
+      const rest = events.slice(landingMessagesFirst);
+      if (rest.length) {
+        const list = el("ol", { class: "flow" });
+        for (const event of rest) list.append(eventRow(event));
+        older.append(fold("older-messages", [`${plural(rest.length, "earlier message")}`], list));
       }
     }
   }
@@ -773,7 +941,7 @@
 
   // ---------------------------------------------------------------- needs you
 
-  function renderNeeds(container, needs, unavailableReason, operatorPrincipal) {
+  function renderNeeds(container, needs, unavailableReason, operatorPrincipal, grouped) {
     container.replaceChildren();
     const heading = container.closest("section").querySelector("h2");
     if (unavailableReason) {
@@ -793,9 +961,41 @@
       container.append(note(unavailable.length ? "Nothing else waits on you." : "Nothing waits on you."));
       return;
     }
+    if (grouped) {
+      needGroups(container, items, operatorPrincipal);
+      return;
+    }
     const list = el("ol", { class: "needs" });
     for (const need of items) list.append(needRow(need, operatorPrincipal));
     container.append(list);
+  }
+
+  function needActionText(need) {
+    const action = need.action || {};
+    return action.kind === "answer_board" ? "Answer on the board" : action.label || action.kind || "inspect";
+  }
+
+  // The landing page draws the rows of one type together. What every row of
+  // the type says in the same words, its detail and its action, is said once
+  // above the rows, and each row keeps what is its own.
+  function needGroups(container, items, operatorPrincipal) {
+    const groups = new Map();
+    for (const need of items) {
+      const type = need.type || "";
+      if (!groups.has(type)) groups.set(type, []);
+      groups.get(type).push(need);
+    }
+    for (const [type, rows] of groups) {
+      const shared = (pick) => (rows.length > 1 && rows.every((row) => pick(row) === pick(rows[0])) ? pick(rows[0]) : "");
+      const detail = shared((row) => row.detail || "");
+      const action = shared(needActionText);
+      const list = el("ol", { class: "needs compact" });
+      for (const need of rows) list.append(needRow(need, operatorPrincipal, { compact: true, detail, action }));
+      container.append(el("div", { class: "need-group", dataset: { type } },
+        el("h3", { text: `${needLabel(type)} (${rows.length})` }),
+        detail || action ? el("p", { class: "group-note" }, linked([detail, action ? "Action: " + action + "." : ""].filter(Boolean).join(" "))) : null,
+        list));
+    }
   }
 
   const needLabels = {
@@ -861,24 +1061,29 @@
     return senderLabel({ from: need.subject, system: needSystem(need) });
   }
 
-  function needRow(need, operatorPrincipal) {
+  // options, for a row inside a group of its type: compact leaves out the
+  // type tag and the raw subject of a row whose title names it, and detail
+  // and action name what the group says once for all its rows.
+  function needRow(need, operatorPrincipal, options = {}) {
     const action = need.action || {};
     const refs = need.refs || {};
+    const subject = need.subject && (!options.compact || senderSubjectTypes.has(need.type)) ? needSender(need) : null;
     const row = el("li", { class: "need", dataset: { need: need.id || "", type: need.type || "", event: refs.event_id || "" } },
       el("div", { class: "need-head" },
-        el("span", { class: "tag", text: needLabel(need.type) }),
+        options.compact ? null : el("span", { class: "tag", text: needLabel(need.type) }),
         el("strong", {}, linked(need.title || "")),
         need.count > 1 ? el("span", { class: "count", text: ` ×${need.count}` }) : null),
-      need.detail ? el("p", { class: "detail" }, linked(need.detail)) : null,
+      options.detail && need.detail === options.detail ? null : needDetail(need.detail),
       needEventLine(need),
       el("p", { class: "meta" }, joinParts([
-        need.subject ? needSender(need) : null,
+        subject,
         need.since ? ["since ", timeEl(need.since)] : null,
         need.expires_at ? ["expires ", timeEl(need.expires_at)] : null,
         need.waiters ? `${need.waiters} session${need.waiters === 1 ? "" : "s"} waiting on it` : null])));
     // A board question is answered on the board; the page says only that.
-    const actionText = action.kind === "answer_board" ? "Answer on the board" : action.label || action.kind || "inspect";
-    const controls = el("div", { class: "need-action" }, el("span", { class: "action-label", text: "Action: " + actionText }));
+    const actionText = needActionText(need);
+    const controls = el("div", { class: "need-action" },
+      options.action && options.action === actionText ? null : el("span", { class: "action-label", text: "Action: " + actionText }));
     const delivery = (refs.delivery_ids || [])[0];
     if (need.type === "operator_delivery" && delivery) {
       if (need.inbox_head === true) {
@@ -915,9 +1120,18 @@
       // Keep the action honest: this page cannot open that event.
       controls.append(el("span", { class: "muted", text: "This page cannot open that event." }));
     }
-    if (action.command) controls.append(copyButton(action.command, "Copy command"));
+    // The command line that resolves a row is one click away, not in the row.
+    if (action.command) controls.append(el("details", { class: "how" }, el("summary", { text: "Command line" }), copyButton(action.command, "Copy command")));
     row.append(controls);
     return row;
+  }
+
+  // The detail of a row. A long one, such as a list of 135 recipients, shows
+  // its start and unfolds on a click.
+  function needDetail(text) {
+    if (!text) return null;
+    if (text.length <= 220) return el("p", { class: "detail" }, linked(text));
+    return el("details", { class: "detail long" }, el("summary", { text: text.slice(0, 150).trimEnd() + "…" }), el("p", {}, linked(text)));
   }
 
   // ------------------------------------------------------------------- agents

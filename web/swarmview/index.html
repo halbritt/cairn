@@ -20,7 +20,7 @@
   <p id="fault" class="alert" role="alert" hidden></p>
   <nav class="top-nav" aria-label="Pages">
     <a id="landing-link" href="./" hidden>All campaigns</a>
-    <button id="signout" type="button" hidden>Sign out</button>
+    <button id="signout" type="button" class="secondary small" hidden>Sign out</button>
   </nav>
 </header>
 
@@ -35,22 +35,28 @@
   </form>
 
   <div id="landing" hidden>
-    <section class="region" aria-labelledby="landing-needs-heading">
-      <h2 id="landing-needs-heading">Needs you</h2>
-      <div id="landing-needs"></div>
-    </section>
-    <section class="region" aria-labelledby="campaigns-heading">
-      <h2 id="campaigns-heading">Active campaigns</h2>
-      <div id="campaigns"></div>
-    </section>
-    <section class="region" aria-labelledby="unaffiliated-heading">
-      <h2 id="unaffiliated-heading">Online sessions in no campaign</h2>
-      <div id="unaffiliated"></div>
-    </section>
-    <section class="region" aria-labelledby="landing-events-heading">
-      <h2 id="landing-events-heading">Messages in no campaign</h2>
-      <ol id="landing-events" class="flow"></ol>
-    </section>
+    <ul id="now" class="now" aria-label="This collection right now"></ul>
+    <div class="landing-grid">
+      <div class="landing-main">
+        <section class="region" aria-labelledby="unaffiliated-heading">
+          <h2 id="unaffiliated-heading">Agents</h2>
+          <div id="unaffiliated"></div>
+        </section>
+        <section class="region" aria-labelledby="landing-needs-heading">
+          <h2 id="landing-needs-heading">Needs you</h2>
+          <div id="landing-needs"></div>
+        </section>
+        <section class="region" aria-labelledby="campaigns-heading">
+          <h2 id="campaigns-heading">Active campaigns</h2>
+          <div id="campaigns"></div>
+        </section>
+      </div>
+      <section class="region landing-side" aria-labelledby="landing-events-heading">
+        <h2 id="landing-events-heading">Messages</h2>
+        <ol id="landing-events" class="flow"></ol>
+        <div id="landing-events-older"></div>
+      </section>
+    </div>
   </div>
 
   <div id="campaign" hidden>
