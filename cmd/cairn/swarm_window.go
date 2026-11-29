@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"syscall"
 	"time"
@@ -78,6 +80,16 @@ type swarmTranscriptStamp struct {
 	modified time.Time
 	changed  time.Time
 	harness  string
+	log      swarmTranscriptLog
+}
+
+// swarmTranscriptLog is the state of the write-ahead log beside an Antigravity
+// store. It is zero for a transcript and for a log that holds no frame.
+type swarmTranscriptLog struct {
+	identity swarmTranscriptIdentity
+	size     int64
+	modified time.Time
+	changed  time.Time
 }
 
 func newTranscriptWindowReader(bindingsDir, procRoot string) swarmWindowReader {
@@ -87,8 +99,28 @@ func newTranscriptWindowReader(bindingsDir, procRoot string) swarmWindowReader {
 	})
 }
 
+var errSwarmTranscriptLink = errors.New("name is not the regular file that was opened")
+
 func openSwarmTranscript(root *os.Root, name string) (*os.File, error) {
-	return root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	// os.Root follows a link in the last place of a name when the link stays
+	// inside the root, with O_NOFOLLOW or without. The name itself must be the
+	// regular file that was opened.
+	named, err := root.Lstat(name)
+	if err == nil {
+		var opened os.FileInfo
+		if opened, err = file.Stat(); err == nil && (!named.Mode().IsRegular() || !os.SameFile(named, opened)) {
+			err = errSwarmTranscriptLink
+		}
+	}
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
 func transcriptWindowReader(bindingsDir, procRoot string, access swarmTranscriptAccess) swarmWindowReader {
@@ -132,7 +164,7 @@ func transcriptWindowReader(bindingsDir, procRoot string, access swarmTranscript
 				observation.Unknown[session.AgentID] = reason
 				continue
 			}
-			current := file.measure(ctx, access, cache, next)
+			current := file.measureContained(ctx, access, cache, next)
 			if current.reason != "" {
 				observation.Unknown[session.AgentID] = current.reason
 			} else {
@@ -164,8 +196,9 @@ func findSwarmWindowFile(resolver transcript.Reader, session swarmLocalSession) 
 	case wake.HarnessCodex:
 		file.directory = "sessions"
 		path, err = resolver.CodexRolloutPath(transcript.CodexConfig{ConfigHome: session.ConfigHome}, state)
-	case "agy":
-		return swarmWindowFile{}, "Antigravity trajectory metadata has no supported per-request decoder"
+	case swarmHarnessAgy:
+		file.directory = "conversations"
+		file.home, path, err = swarmAgyStorePath(session)
 	case wake.HarnessOpenCode:
 		return swarmWindowFile{}, "OpenCode usage is in its SQLite message store, which this reader does not decode"
 	case wake.HarnessHermes:
@@ -273,6 +306,32 @@ func (file swarmWindowFile) openRoot() (*os.Root, string) {
 	return root, ""
 }
 
+// swarmWindowReaderFailed is the reason for a session whose reader stopped on
+// a defect of its own.
+const swarmWindowReaderFailed = "Context reader failed on this session"
+
+// measureContained keeps a defect in one reader from stopping the server. The
+// readers parse files that other programs write, in formats that change with
+// each client release. A panic on one session becomes that session's reason,
+// and the other sessions are still read. Only a fault that the Go runtime
+// raised is named: its text holds indexes, lengths and type names, never file
+// content. Any other panic value stays unread, so no transcript text can
+// leave through it.
+func (file swarmWindowFile) measureContained(ctx context.Context, access swarmTranscriptAccess, cache, next map[swarmTranscriptStamp]cachedSwarmWindow) (measured cachedSwarmWindow) {
+	defer func() {
+		failure := recover()
+		if failure == nil {
+			return
+		}
+		reason := swarmWindowReaderFailed
+		if fault, ok := failure.(runtime.Error); ok {
+			reason += " (" + fault.Error() + ")"
+		}
+		measured = cachedSwarmWindow{reason: reason}
+	}()
+	return file.measure(ctx, access, cache, next)
+}
+
 func (file swarmWindowFile) measure(ctx context.Context, access swarmTranscriptAccess, cache, next map[swarmTranscriptStamp]cachedSwarmWindow) cachedSwarmWindow {
 	fail := func(reason string) cachedSwarmWindow { return cachedSwarmWindow{reason: reason} }
 	root, reason := file.openRoot()
@@ -285,9 +344,15 @@ func (file swarmWindowFile) measure(ctx context.Context, access swarmTranscriptA
 	}
 	f, err := access.open(root, file.relative)
 	if err != nil {
+		if file.harness == swarmHarnessAgy && errors.Is(err, os.ErrNotExist) {
+			return fail("Antigravity has no conversation store for this session")
+		}
 		return fail("Session transcript could not be opened read-only")
 	}
 	defer f.Close()
+	if file.harness == swarmHarnessAgy {
+		return file.measureAgy(ctx, access, root, f, cache, next)
+	}
 	opened, err := access.stat(f)
 	if err != nil || !opened.Mode().IsRegular() {
 		return fail("Session transcript is not a regular file")

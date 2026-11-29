@@ -9,8 +9,33 @@ installation with `cairn version`; use
 See [build identity](docs/build-identity.md) for unstamped builds and MCP
 processes.
 
+## 2026-11-29
+
+- The swarm view reads the context fill of Antigravity sessions from the
+  client's own conversation store: the tokens of the last request, the
+  client's compaction limit, the model name and the number of compactions.
+  It reads the store file read-only with its own bounded reader, takes no
+  lock and creates no file beside it, and takes numbers and the model name
+  only. A store that it cannot decode shows unknown with the reason
+  ([swarm view](docs/swarm-view.md#antigravity-sessions), CAIRN-863).
+- A defect in the reader of one session shows unknown for that session and
+  does not stop the swarm view. A link inside a transcript directory is no
+  longer followed by the readers of Claude, Codex and Antigravity sessions
+  ([swarm view](docs/swarm-view.md#context-room), CAIRN-863).
+- The landing page of the swarm view shows every online session that is in
+  no campaign with what a campaign page shows for a member: the state that
+  Herdr reports, what the session works on, its inbox and waits, its context
+  room and its pane. No campaign record is needed. `GET /api/swarm/landing`
+  gains `agents`, `flow`, `context_room` and `last_sent`, and
+  `GET /api/swarm/panes` returns a current observation to a page with no
+  stream ([swarm view](docs/swarm-view.md#landing-page), CAIRN-902).
+
 ## 2026-11-28
 
+- The landing page of the swarm view leads with what is live: figures, the
+  sessions that work, and the rows that need the owner by type, with rows
+  older than 7 days folded. A campaign page has a bounded length
+  ([swarm view](docs/swarm-view.md#landing-page), CAIRN-890).
 - `cairn swarm serve` can give the page an address on the owner's tailnet
   (`--tailnet-socket`, `--tailnet-origin`, `--tailnet-login`,
   `--tailnet-clients`), by the owner's decision. Tailscale Serve proxies to a

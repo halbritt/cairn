@@ -96,6 +96,7 @@ type swarmHerdrBinding struct {
 	StateDir   string `json:"state_dir"`
 	IdleWakeup string `json:"idle_wakeup"`
 	ConfigHome string `json:"config_home"`
+	AgyHome    string `json:"agy_home"`
 }
 
 type swarmHerdrState struct {
@@ -134,6 +135,7 @@ type swarmHerdrScan struct {
 type swarmLocalSession struct {
 	wake.PaneSession
 	ConfigHome string
+	AgyHome    string
 	Workspace  string
 }
 
@@ -255,7 +257,7 @@ func appendSwarmHerdrSessions(ctx context.Context, scan *swarmHerdrScan, directo
 				AgentID: state.Agent.ID, NativeSessionID: state.Agent.NativeID, Harness: harness,
 				Process: state.Process, StateDir: directory, StatePath: path,
 			},
-			ConfigHome: binding.ConfigHome, Workspace: state.Workspace,
+			ConfigHome: binding.ConfigHome, AgyHome: binding.AgyHome, Workspace: state.Workspace,
 		})
 	}
 	return nil

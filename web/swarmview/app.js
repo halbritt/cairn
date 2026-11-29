@@ -504,7 +504,11 @@
     const window = windowOf(member);
     const observed = state.window;
     if (window) {
-      parts.push(el("div", { class: window.near_limit ? "near-limit" : "" }, window.near_limit ? "⚠ " : "", el("strong", { text: formatWindow(window) })));
+      parts.push(el("div", { class: window.near_limit ? "near-limit" : "", title: window.source ? "At the last request, read from the " + window.source : "" },
+        window.near_limit ? "⚠ " : "", el("strong", { text: formatWindow(window) })));
+      if (window.compactions > 0) {
+        parts.push(el("div", { class: "small-text muted", text: window.compactions === 1 ? "1 compaction" : `${window.compactions} compactions` }));
+      }
     } else if (!observed || observed.status === "pending") {
       parts.push(el("div", { class: "muted", text: "reading transcripts" }));
     } else {
@@ -1752,7 +1756,7 @@
       parts.push(el("p", { class: "window-fill" }, el("strong", { text: formatWindow(window) })));
       const compactions = window.compactions === 1 ? "1 compaction" : `${window.compactions} compactions`;
       parts.push(el("p", { class: "small-text muted" }, compactions,
-        window.compactions_partial ? " in the inspected transcript tail" : " in the transcript",
+        window.compactions_partial ? " in the inspected transcript tail" : (/store$/.test(window.source || "") ? " in the conversation store" : " in the transcript"),
         window.last_compaction_at ? [", last ", timeEl(window.last_compaction_at)] : "",
         " · measured ", timeEl(window.measured_at), window.source ? ` · ${window.source}` : ""));
     } else if (observed && member.agent_id && (observed.unknown || {})[member.agent_id]) {

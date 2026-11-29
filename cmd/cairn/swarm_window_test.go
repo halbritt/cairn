@@ -260,6 +260,19 @@ func TestSwarmWindowRefusesClaudeTranscriptSymlink(t *testing.T) {
 	}
 }
 
+// os.Root follows a link whose target is inside the root.
+func TestSwarmWindowRefusesClaudeTranscriptLinkInsideProjects(t *testing.T) {
+	bindings, proc, path := fixtureClaudeWindowFile(t)
+	writeSwarmWindowFixture(t, filepath.Join(filepath.Dir(path), "another.jsonl"), fixtureClaudeWindowUsage(321))
+	if err := os.Symlink("another.jsonl", path); err != nil {
+		t.Fatal(err)
+	}
+	got := newTranscriptWindowReader(bindings, proc)(t.Context())
+	if got.Status != "ok" || len(got.Windows) != 0 || got.Unknown["agent-claude"] != "Session transcript could not be opened read-only" {
+		t.Fatalf("transcript of another session was read through a link: %+v", got)
+	}
+}
+
 type swarmFileInfoWithOwner struct {
 	os.FileInfo
 	stat syscall.Stat_t
@@ -405,6 +418,78 @@ func TestSwarmWindowLastCompactionTimeUnknown(t *testing.T) {
 	window, err := readSwarmWindowTail(t.Context(), strings.NewReader(lines), int64(len(lines)), "codex")
 	if err != nil || window.Compactions != 2 || window.LastCompactionAt != nil {
 		t.Fatalf("compaction history = %+v, error = %v", window, err)
+	}
+}
+
+// swarmWindowFailingReader stands for a reader with a defect: it panics while
+// a transcript is read.
+type swarmWindowFailingReader struct {
+	file  io.ReaderAt
+	value func() any // nil reads normally
+}
+
+func (reader swarmWindowFailingReader) ReadAt(p []byte, offset int64) (int, error) {
+	if reader.value != nil {
+		panic(reader.value())
+	}
+	return reader.file.ReadAt(p, offset)
+}
+
+func TestSwarmWindowContainsAReaderDefect(t *testing.T) {
+	root := t.TempDir()
+	bindings, stateDir, proc := makeSwarmHerdrDirectories(t, root)
+	home := filepath.Join(root, "claude")
+	writeSwarmHerdrJSON(t, bindings, "claude", map[string]any{"harness": "claude", "config_home": home, "state_dir": stateDir})
+	writeSwarmHerdrJSON(t, bindings, "hermes", map[string]any{"harness": "hermes", "state_dir": stateDir})
+	native := "f927312d-7aea-48c0-b691-2626839e5714"
+	fixtureSwarmWindowSession(t, stateDir, proc, "claude", "agent-claude", native, root)
+	fixtureSwarmWindowSession(t, stateDir, proc, "hermes", "agent-hermes", "hermes-session", root)
+	path, err := transcript.ClaudeTranscriptPath(transcript.ClaudeConfig{ConfigHome: home},
+		transcript.SessionState{NativeSessionID: native, Workspace: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSwarmWindowFixture(t, path, fixtureClaudeWindowUsage(123456))
+	const marker = "PRIVATE_TRANSCRIPT_MARKER"
+	var value func() any
+	read := transcriptWindowReader(bindings, proc, swarmTranscriptAccess{
+		open: openSwarmTranscript, stat: (*os.File).Stat,
+		reader: func(file *os.File) io.ReaderAt { return swarmWindowFailingReader{file, value} },
+	})
+
+	// A fault of the Go runtime is named: it holds numbers, not content.
+	value = func() any {
+		var short []byte
+		index := 5
+		defer func() { panic(recover()) }()
+		return short[index]
+	}
+	observed := read(t.Context())
+	reason := observed.Unknown["agent-claude"]
+	if observed.Status != "ok" || observed.Sessions != 2 || len(observed.Windows) != 0 ||
+		!strings.HasPrefix(reason, swarmWindowReaderFailed+" (") || !strings.Contains(reason, "index out of range [5] with length 0") {
+		t.Fatalf("a runtime fault in one reader was not contained and named: %+v", observed)
+	}
+	// The session after the failed one is still read.
+	if other := observed.Unknown["agent-hermes"]; other == "" || strings.HasPrefix(other, swarmWindowReaderFailed) {
+		t.Fatalf("the other session was not read after the fault: %+v", observed.Unknown)
+	}
+
+	// Any other panic value stays unread: it could hold transcript text.
+	value = func() any { return fmt.Errorf("failed near %s", marker) }
+	observed = read(t.Context())
+	if observed.Status != "ok" || observed.Unknown["agent-claude"] != swarmWindowReaderFailed {
+		t.Fatalf("a panic value was not replaced by the fixed reason: %+v", observed)
+	}
+	if encoded, err := json.Marshal(observed); err != nil || strings.Contains(string(encoded), marker) {
+		t.Fatalf("a panic value reached the observation: %s %v", encoded, err)
+	}
+
+	// The reader works again when the defect is gone.
+	value = nil
+	observed = read(t.Context())
+	if got := observed.Windows["agent-claude"]; observed.Status != "ok" || got.UsedTokens != 123456 || observed.Unknown["agent-claude"] != "" {
+		t.Fatalf("the reader did not recover after the defect: %+v", observed)
 	}
 }
 

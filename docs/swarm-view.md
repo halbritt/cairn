@@ -277,8 +277,10 @@ What is live comes first.
   - *Inbox and waits* lists the oldest pending delivery, the counts of leased,
     held and failed deliveries, the waits that the session owns and the waits
     of others on it. Only what exists is listed.
-  - *Context room* is the fill that the transcript gives, where a transcript
-    can be read, and what Cairn itself added. Why a fill is unknown is said
+  - *Context room* is the fill at the session's last request, read from the
+    harness's own record (a Claude transcript, a Codex rollout or an
+    Antigravity conversation store), with the number of compactions when
+    there are any, and what Cairn itself added. Why a fill is unknown is said
     once below the table, with the number of sessions.
   - The sessions that wait for the owner in a pane and the ones that work are
     listed. Idle sessions that are low on context room are listed too. The
@@ -499,6 +501,74 @@ the page labels high Cairn injection separately and shows the fill as unknown.
 The transcript reader inspects up to the last 2 MiB. For a longer transcript,
 `compactions_partial` is true and the count covers only markers in that tail.
 The page also shows the store’s recorded compaction count and time when available.
+
+### Antigravity sessions
+
+An Agy session has no transcript file. Its client keeps one SQLite file per
+conversation, `conversations/CONVERSATION.db` below the binding's `agy_home`,
+or below `$HOME/.gemini/antigravity-cli` when the binding names none. The
+conversation ID is the session's native session ID. The source is shown as
+`agy conversation store`.
+
+| Value | Where it comes from |
+| --- | --- |
+| Used tokens | The newest row of `gen_metadata` that the model counted: `input_tokens` + `cache_read_tokens` + `cache_write_tokens` of its usage record. These are the model's own counts for that request. |
+| Window | `max_context_tokens` of the same row. This is the limit at which the client compacts, and it is the client's setting for the model, not the model's published size. A row without it gives tokens and no percentage. |
+| Model | `response_model` of the same row. |
+| Measured | The creation time of the first step that the request produced, from `steps`. |
+| Compactions | The checkpoint steps (step type 23) in the index on `steps.step_type`, and the creation time of the newest one. The count covers the whole conversation. |
+
+The client compacts on its own estimate of the context
+(`estimated_tokens_used`, in the same row), which the reader does not show.
+On the owner's host on 2026-11-28 the model's count was between 0.73 and 1.21
+times that estimate for 98% of 65,912 requests, and the largest request was
+122% of its window. A session can therefore pass 100% before the client
+compacts.
+
+A failed request leaves a row without usage. The reader goes back up to 128
+rows for the newest counted request and reports its time, so the page shows
+how old the reading is.
+
+The reader has no SQLite library. It takes no lock and creates no file beside
+the store, which SQLite's own client does even to read. It decodes the pages
+it needs from the store file and, when the client has saved without a
+checkpoint, from the write-ahead log beside it. It accepts a reading only
+when both files have the same size and times before and after the read, and
+tries three times. One try fetches at most 4 MiB in at most 65,536 reads. A
+typical store needs about 200 KiB in about 400 reads, whatever its size. The
+reader fetches the b-tree pages on the way to a row, which hold the first
+part of the rows on them. Past that, where most of a prompt lies, it fetches
+field tags and lengths and no text. For an unchanged store the reader opens
+the file, reads its status and fetches nothing.
+
+A frame of the write-ahead log counts when it carries the salts of the log
+header and belongs to a finished save. The reader does not recompute the
+checksum that SQLite chains over every frame, because that needs the whole
+log on each read. After a crash a torn frame can therefore be read. It then
+fails the checks on pages and records and the session shows unknown, or it
+holds an older state of the same store.
+
+A store that the reader cannot decode shows unknown with the reason: a file
+that is not SQLite, a schema with other tables or column order, a page or a
+record in another encoding, a b-tree page that is reached twice or lies more
+than 16 pages below its root, no counted request, a write-ahead log with more
+than 4,096 frames in use, a rollback journal that is not finished, or a
+store that changed during all three tries. SQLite starts a log again at the
+top of its file and keeps the file's length, so the frames that an earlier
+log left in the file do not count for that limit. Work on pages that a
+reading already holds is charged to the 4 MiB like a fetch.
+
+The name of a store or of a log must be the regular file itself. A link in
+that place is refused, also one that leads to another file in the same
+directory. The same holds for a Claude transcript and a Codex rollout.
+
+A defect in a reader does not stop the server. If the reader of one session
+fails, that session shows unknown with the reason "Context reader failed on
+this session" and the other sessions are still read. A fault that the Go
+runtime raised is named in the reason (for example an index that is out of
+range); it holds numbers and type names only. Any other failure value stays
+unread, so no transcript text can leave through it. This applies to the
+readers of all three harnesses.
 
 ## Plane
 
