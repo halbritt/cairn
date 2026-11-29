@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -40,9 +41,9 @@ ROLES = ("root", "lead", "worker_a", "worker_b", "worker_c", "bystander")
 # subscribe the operator's inbox to a topic through the API.
 OWNER_INBOX = "owner_inbox"
 WORKERS = ("worker_a", "worker_b", "worker_c")
-HARNESS = {"root": ("claude", "claude-opus-5-5"), "lead": ("codex", "gpt-5.5-codex"),
+HARNESS = {"root": ("claude", "claude-opus-5-5"), "lead": ("agy", "gemini-3-pro"),
            "worker_a": ("claude", "claude-sonnet-5-5"), "worker_b": ("opencode", "qwen3.8-27b"),
-           "worker_c": ("agy", "gemini-3-pro"), "bystander": ("hermes", "qwen3.8-27b")}
+           "worker_c": ("codex", "gpt-5.5-codex"), "bystander": ("hermes", "qwen3.8-27b")}
 ROLE_LABELS = {"lead": "Integration lead (CAIRN-829)", "worker_a": "Page builder",
                "worker_b": "Flow reader", "worker_c": "Context counters", "bystander": "Unrelated session"}
 TASKS = {"root": "Coordinate the swarm view campaign (CAIRN-826)", "lead": "Integrate the swarm view slices (CAIRN-829)",
@@ -61,6 +62,53 @@ PHONE = {"width": 390, "height": 844}
 
 def uid():
     return str(uuid.uuid4())
+
+
+# An Antigravity conversation store has the client's own tables. The reader
+# refuses any other definition of them.
+AGY_STEPS = ("CREATE TABLE `steps` (`idx` integer,`step_type` integer NOT NULL DEFAULT 0,`status` integer NOT NULL DEFAULT 0,"
+             "`has_subtrajectory` numeric NOT NULL DEFAULT false,`metadata` blob,`error_details` blob,`permissions` blob,"
+             "`task_details` blob,`render_info` blob,`step_payload` blob,`step_format` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`))")
+AGY_STEP_INDEX = "CREATE INDEX `idx_steps_step_type` ON `steps`(`step_type`)"
+AGY_GENERATIONS = "CREATE TABLE `gen_metadata` (`idx` integer,`data` blob,`size` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`))"
+AGY_CHECKPOINT = 23  # the step type of a compaction
+
+
+def pb_varint(value):
+    out = bytearray()
+    while True:
+        low, value = value & 0x7F, value >> 7
+        if not value:
+            return bytes(out + bytes([low]))
+        out.append(low | 0x80)
+
+
+def pb_number(number, value):
+    return pb_varint(number << 3) + pb_varint(value)
+
+
+def pb_bytes(number, *parts):
+    body = b"".join(parts)
+    return pb_varint(number << 3 | 2) + pb_varint(len(body)) + body
+
+
+def agy_step(created):
+    """The metadata of one step: its creation time and invented content."""
+    return (pb_bytes(1, pb_number(1, int(created.timestamp())), pb_number(2, created.microsecond * 1000)) +
+            pb_number(3, 2) + pb_bytes(4, b"invented tool call") + pb_number(11, 1530))
+
+
+def agy_request(steps, fresh, read=0, written=0, window=512_000, model="invented-model-1"):
+    """One model request as the client records it: the usage that the model
+    counted, the client's compaction limit, the model and the steps it made."""
+    usage = [pb_number(1, 1530), pb_number(2, fresh)]
+    usage += [pb_number(4, written)] if written else []
+    usage += [pb_number(5, read)] if read else []
+    chat = (pb_bytes(2, pb_bytes(3, b"invented prompt text " * 40)) + pb_number(3, 1530) + pb_bytes(4, *usage) +
+            pb_bytes(9, pb_number(2, 2**64 - 1), pb_bytes(10, pb_number(1, 123), pb_number(4, window))) +
+            pb_bytes(19, model.encode()) + pb_bytes(21, b"Invented Model (High)"))
+    return (pb_bytes(1, chat) + pb_bytes(2, b"".join(pb_varint(step) for step in steps)) +
+            pb_bytes(3, b"invented prompt text") + pb_bytes(4, b"invented-execution"))
 
 
 def rfc3339(delta):
@@ -419,6 +467,7 @@ class Fixture:
         start = int(stat[stat.rindex(")") + 1:].split()[19])
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         process = {"pid": self.sleeper.pid, "start": start, "boot": boot}
+        self.context_process = process
         bindings = self.runtime / "bindings"
         bindings.mkdir(mode=0o700)
         expected = {}
@@ -630,6 +679,8 @@ class Fixture:
         self.check("a transient store fault keeps the cursor", lambda: self.store_fault(page), page)
         self.check("sign-out in a second tab ends the first tab's stream; an old 401 leaves the next session live", lambda: self.second_tab_signout(page), page)
         self.check("the context room shows the transcript fill, the near-limit mark and unknowns", lambda: self.context_cell(page), page)
+        self.check("an Antigravity member shows the fill of its conversation store, also from a save in the write-ahead log",
+                   lambda: self.agy_member(page), page)
         self.check("every member row says what it works on, by source", lambda: self.working_on(page), page)
         self.check("open work survives the ledger history cap", lambda: self.open_ledger_work(page), page)
         self.check("the header counts enrolled, online and stopped apart", lambda: self.header_counts(page), page)
@@ -878,6 +929,93 @@ class Fixture:
         for window, expected in cases:
             got = page.evaluate("(w) => window.cairnSwarmView.formatWindow(w)", window)
             require(got == expected, f"formatWindow({window}) gave {got!r}, expected {expected!r}")
+
+    # The lead is an Antigravity session. Its conversation store is written here
+    # by SQLite itself, with the client's schema, page size and journal mode;
+    # the view server reads the file with its own reader. The first save is
+    # near the limit and lies in the store. The second save, after a
+    # compaction, stays in the write-ahead log, as it does while a client
+    # holds its store open.
+    def agy_member(self, page):
+        role = "lead"
+        agent_id = self.sessions[role]["agent_id"]
+        home, state_dir, native = self.runtime / "agy-home", self.runtime / "state-agy", uid()
+        (home / "conversations").mkdir(mode=0o700, parents=True)
+        state_dir.mkdir(mode=0o700)
+        path = home / "conversations" / f"{native}.db"
+        store = sqlite3.connect(path, isolation_level=None)
+        self.agy_store = store  # stays open, like a client's connection
+        os.chmod(path, 0o600)
+        for statement in ("PRAGMA page_size=32768", "PRAGMA journal_mode=WAL", "PRAGMA wal_autocheckpoint=0",
+                          AGY_STEPS, AGY_STEP_INDEX, AGY_GENERATIONS, "CREATE INDEX `idx_steps_status` ON `steps`(`status`)"):
+            store.execute(statement)
+        now = datetime.now(timezone.utc)
+
+        def save(first_step, kinds, requests):
+            store.execute("BEGIN")
+            for offset, kind in enumerate(kinds):
+                number = first_step + offset
+                store.execute("INSERT INTO steps(idx,step_type,status,metadata,step_payload) VALUES(?,?,3,?,?)",
+                              (number, kind, agy_step(now - timedelta(minutes=30 - number)), b"invented step content " * 20))
+            for number, request in requests:
+                store.execute("INSERT INTO gen_metadata(idx,data) VALUES(?,?)", (number, request))
+            store.execute("COMMIT")
+
+        save(0, (14, 15, 132, AGY_CHECKPOINT, 15, 132, 15, 132), [
+            (0, agy_request([1], 1000)), (1, agy_request([4], 900, read=400_000)),
+            (2, agy_request([6, 7], 3000, read=455_000, written=4000))])
+        store.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        disposable_host.write_private(self.runtime / "bindings" / "agy.json", json.dumps(
+            {"harness": "agy", "state_dir": str(state_dir), "agy_home": str(home)}))
+        disposable_host.write_private(state_dir / f"{role}.json", json.dumps({
+            "process": self.context_process, "workspace": str(self.runtime / "ws" / role),
+            "agent": {"agent_id": agent_id, "native_session_id": native, "metadata": {"harness": "agy"}}}))
+
+        def reading(used):
+            # The reader's next observation comes within its interval.
+            deadline, observed = time.time() + 60, {}
+            while time.time() < deadline:
+                observed = self.page_json("/api/swarm/panes")["window"]
+                got = (observed.get("windows") or {}).get(agent_id)
+                if got and got["used_tokens"] == used:
+                    return got
+                time.sleep(1)
+            raise AssertionError(f"the reader did not measure {used} tokens for the Antigravity member: " +
+                                 json.dumps({"window": (observed.get("windows") or {}).get(agent_id),
+                                             "unknown": (observed.get("unknown") or {}).get(agent_id)}))
+
+        row = self.member_row(page, role)
+        banner = page.locator("#near-limit-count")
+        got = reading(462_000)
+        require(got["window_tokens"] == 512_000 and got["near_limit"] and got["compactions"] == 1 and
+                got["model"] == "invented-model-1" and got["source"] == "agy conversation store",
+                "the first save was read differently: " + json.dumps(got))
+        self.expect(row).to_contain_text("90% · 462k of 512k tokens", timeout=30000)
+        text = row.inner_text()
+        require("1 compaction in the conversation store" in text and "agy conversation store" in text,
+                "the Antigravity member's row lacks its store reading: " + text[:900])
+        require("near context limit" in text and "near its limit" in text and "near-limit-row" in (row.get_attribute("class") or ""),
+                "the Antigravity member at 90% is not marked near its limit: " + text[:900])
+        self.expect(banner).to_contain_text("2 agents near")
+        self.expect(banner).to_contain_text(self.sessions[role]["display_name"])
+
+        # After a compaction the next request is small. The save is not
+        # checkpointed, so only the write-ahead log holds it.
+        save(8, (AGY_CHECKPOINT, 15, 132), [(3, agy_request([9], 100_000))])
+        log = path.with_name(path.name + "-wal")
+        require(log.stat().st_size > 32, "the second save is not in a write-ahead log")
+        got = reading(100_000)
+        require(got["window_tokens"] == 512_000 and not got["near_limit"] and got["compactions"] == 2,
+                "the save in the write-ahead log was read differently: " + json.dumps(got))
+        self.expect(row).to_contain_text("20% · 100k of 512k tokens", timeout=30000)
+        text = row.inner_text()
+        require("2 compactions in the conversation store" in text and "near context limit" not in text and
+                "near-limit-row" not in (row.get_attribute("class") or ""),
+                "the row kept the earlier reading or its near-limit mark: " + text[:900])
+        self.expect(banner).to_contain_text("1 agent near")
+        self.expect(banner).not_to_contain_text(self.sessions[role]["display_name"])
+        self.report["agy_member"] = {"store_bytes": path.stat().st_size, "log_bytes": log.stat().st_size,
+                                     "first": "462000 of 512000, near", "second": "100000 of 512000, from the log"}
 
     def working_on(self, page):
         # Every member row answers "working on what" without opening anything.
@@ -2037,6 +2175,8 @@ class Fixture:
 
     def close(self):
         self.heartbeat_stop.set()
+        if getattr(self, "agy_store", None) is not None:
+            self.agy_store.close()
         if getattr(self, "sleeper", None) is not None:
             stop_process(self.sleeper, timeout=5, label="stand-in harness process")
         try:
