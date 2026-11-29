@@ -271,6 +271,23 @@ func swarmPresence(a AgentInstance, generation int64, now time.Time) string {
 	return "online"
 }
 
+// swarmSessionOf is what a snapshot says about one session row.
+func swarmSessionOf(a AgentInstance, generation int64, now time.Time) *SwarmSession {
+	presence := swarmPresence(a, generation, now)
+	session := &SwarmSession{
+		Presence: presence, State: a.Metadata.State, Harness: a.Metadata.Harness, Model: a.Metadata.Model,
+		ObservedModel: a.Metadata.ObservedModel, Project: a.Metadata.Project, Workspace: a.Metadata.Workspace,
+		TaskSummary: a.Metadata.TaskSummary, NativeSessionID: a.NativeSessionID, StartedAt: a.StartedAt,
+		CompactionCount: a.CompactionCount,
+	}
+	if presence != "online" {
+		seen := a.LastSeen
+		session.LastSeen = &seen
+		session.State = ""
+	}
+	return session
+}
+
 // swarmScopeTx reads the campaign, every principal that attributes an event to
 // it, and the session rows of those principals.
 func (s *Store) swarmScopeTx(ctx context.Context, tx pgx.Tx, repo, campaign string) (swarmScope, []SwarmHandoff, map[string]string, error) {
@@ -460,19 +477,7 @@ func (s *Store) swarmSnapshotTx(ctx context.Context, tx pgx.Tx, sc swarmScope, l
 		}
 		if a, ok := sc.Sessions[row.AgentID]; ok {
 			row.Label = a.DisplayName
-			presence := swarmPresence(a, sc.Generation, sc.Now)
-			session := &SwarmSession{
-				Presence: presence, State: a.Metadata.State, Harness: a.Metadata.Harness, Model: a.Metadata.Model,
-				ObservedModel: a.Metadata.ObservedModel, Project: a.Metadata.Project, Workspace: a.Metadata.Workspace,
-				TaskSummary: a.Metadata.TaskSummary, NativeSessionID: a.NativeSessionID, StartedAt: a.StartedAt,
-				CompactionCount: a.CompactionCount,
-			}
-			if presence != "online" {
-				seen := a.LastSeen
-				session.LastSeen = &seen
-				session.State = ""
-			}
-			row.Session = session
+			row.Session = swarmSessionOf(a, sc.Generation, sc.Now)
 			texts = append([]string{a.Metadata.TaskSummary}, texts...)
 		}
 		row.PlaneIssues = swarmPlaneIssues(texts...)
@@ -888,6 +893,16 @@ type SwarmLanding struct {
 	Campaigns          []SwarmLandingCampaign `json:"campaigns"`
 	CampaignsTruncated bool                   `json:"campaigns_truncated,omitempty"`
 	Unaffiliated       []SwarmLandingSession  `json:"unaffiliated"`
+	// Agents are the sessions of Unaffiliated with what a campaign page has
+	// for a member: the session row, and through Flow and ContextRoom what
+	// the session has pending, holds, waits on and has taken in. A session
+	// needs no campaign record for the owner to see it.
+	Agents      []SwarmMember    `json:"agents"`
+	Flow        SwarmFlow        `json:"flow"`
+	ContextRoom SwarmContextRoom `json:"context_room"`
+	// LastSent is the newest message that each of those sessions published,
+	// by agent UUID. It is an envelope, as in Events.
+	LastSent map[string]SwarmEvent `json:"last_sent"`
 	// Events are the newest messages that belong to no active campaign: a
 	// direct message between two sessions that are in none appears here only.
 	Events        []SwarmEvent      `json:"events"`
@@ -913,9 +928,15 @@ type SwarmLandingSession struct {
 	StartedAt   time.Time `json:"started_at"`
 }
 
+// swarmEventOf is the envelope of a stored event as the page gets it.
+func swarmEventOf(e AgentEvent) SwarmEvent {
+	return SwarmEvent{Position: e.Position, EventID: e.EventID, Kind: e.Kind, From: e.From, To: e.Destination, Summary: e.Summary, Action: e.Action, Blocker: e.Blocker, Supersedes: e.Supersedes, CausationID: e.CausationID, CorrelationID: e.CorrelationID, Grouped: e.ResponseGroup != nil, ExpectBy: e.ExpectBy, ExpectNextBy: e.ExpectNextBy, Ref: e.Ref, CreatedAt: e.CreatedAt}
+}
+
 // GetSwarmLanding reads the landing page of one collection.
 func (s *Store) GetSwarmLanding(ctx context.Context, repo string) (SwarmLanding, error) {
-	out := SwarmLanding{Schema: SwarmLandingSchema, Campaigns: []SwarmLandingCampaign{}, Unaffiliated: []SwarmLandingSession{}, Events: []SwarmEvent{}, NeedsYou: emptySwarmNeedsYou(), OperatorPrincipal: s.channel.Principal}
+	out := SwarmLanding{Schema: SwarmLandingSchema, Campaigns: []SwarmLandingCampaign{}, Unaffiliated: []SwarmLandingSession{}, Events: []SwarmEvent{}, NeedsYou: emptySwarmNeedsYou(), OperatorPrincipal: s.channel.Principal,
+		Agents: []SwarmMember{}, Flow: emptySwarmFlow(), ContextRoom: emptySwarmContextRoom(swarmScope{}), LastSent: map[string]SwarmEvent{}}
 	repo, err := s.swarmRepo(repo)
 	if err != nil {
 		return out, err
@@ -995,11 +1016,13 @@ func (s *Store) GetSwarmLanding(ctx context.Context, repo string) (SwarmLanding,
 		row.Members = nil
 		out.Campaigns = append(out.Campaigns, row)
 	}
+	var outside []AgentInstance
 	for _, principal := range order {
 		if affiliated[principal] {
 			continue
 		}
 		a := online[principal]
+		outside = append(outside, a)
 		out.Unaffiliated = append(out.Unaffiliated, SwarmLandingSession{AgentID: a.AgentID, Label: a.DisplayName, State: a.Metadata.State, Harness: a.Metadata.Harness, Model: a.Metadata.Model, Project: a.Metadata.Project, TaskSummary: a.Metadata.TaskSummary, StartedAt: a.StartedAt})
 	}
 	// The newest events that no active campaign claims, by the same
@@ -1016,7 +1039,7 @@ func (s *Store) GetSwarmLanding(ctx context.Context, repo string) (SwarmLanding,
 			rows.Close()
 			return out, sErr
 		}
-		out.Events = append(out.Events, SwarmEvent{Position: e.Position, EventID: e.EventID, Kind: e.Kind, From: e.From, To: e.Destination, Summary: e.Summary, Action: e.Action, Blocker: e.Blocker, Supersedes: e.Supersedes, CausationID: e.CausationID, CorrelationID: e.CorrelationID, Grouped: e.ResponseGroup != nil, ExpectBy: e.ExpectBy, ExpectNextBy: e.ExpectNextBy, Ref: e.Ref, CreatedAt: e.CreatedAt})
+		out.Events = append(out.Events, swarmEventOf(e))
 	}
 	rows.Close()
 	if err = rows.Err(); err != nil {
@@ -1026,6 +1049,9 @@ func (s *Store) GetSwarmLanding(ctx context.Context, repo string) (SwarmLanding,
 		return out, err
 	}
 	errs := map[string]string{}
+	swarmSection(ctx, tx, errs, "agents", func(sp pgx.Tx) error {
+		return s.swarmLandingAgentsTx(ctx, sp, &out, outside)
+	})
 	swarmSection(ctx, tx, errs, "needs_you", func(sp pgx.Tx) error {
 		// Attention remains with active campaigns even for former members.
 		rows, err := sp.Query(ctx, `SELECT DISTINCT p.principal FROM cairn.agent_team_campaign c

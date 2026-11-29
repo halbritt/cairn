@@ -491,3 +491,40 @@ details.long-description[open] > summary { color: var(--muted); }
 .agent.absent .facts dt::after { content: ": "; }
 .agent.absent .facts dd { display: inline; margin: 0; }
 .agent.absent .facts dd::after { content: ""; display: block; }
+
+/* Landing page: agents outside campaigns, with the detail of a member */
+table.agents-outside { table-layout: fixed; }
+table.agents-outside th:nth-child(1) { width: 11%; }
+table.agents-outside th:nth-child(2) { width: 13%; }
+table.agents-outside th:nth-child(3) { width: 30%; }
+table.agents-outside th:nth-child(4) { width: 20%; }
+table.agents-outside th:nth-child(5) { width: 14%; }
+table.agents-outside th:nth-child(6) { width: 12%; }
+table.agents-outside td, table.agents-outside tbody th { white-space: normal; overflow-wrap: anywhere; }
+table.agents-outside td:nth-child(2), table.agents-outside td:nth-child(3) { white-space: normal; }
+table.agents-outside ul.plain { margin: 0; padding: 0; list-style: none; display: inline; }
+table.agents-outside tr.near-limit-row { box-shadow: inset 4px 0 0 var(--bad-line); }
+.live-status { font-weight: 600; }
+.live-working, .live-busy { border-color: var(--ok-line); color: var(--ok-line); }
+.live-blocked { border-color: var(--bad-line); color: var(--bad-line); background: var(--bad-bg); }
+.live-idle, .live-done, .live-unknown { color: var(--muted); font-weight: 400; }
+.near-limit { color: var(--bad-line); }
+.note.small-text { font-size: 0.85rem; }
+@media (max-width: 720px) {
+  table.agents-outside { table-layout: auto; }
+  table.agents-outside td { flex: 1 1 100%; color: inherit; }
+  table.agents-outside td::before { content: attr(data-label) ": "; color: var(--muted); font-size: 0.8rem; }
+  table.agents-outside td.c-state::before { content: none; }
+  table.agents-outside td.c-state > div { display: inline; margin-left: 6px; }
+}
+
+/* The agents region spans the page; its headings look like the others. */
+#landing > .region > div > h3 { margin: 14px 0 6px; font-size: 0.82rem; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+#landing > .region > div > h3:first-child { margin-top: 0; }
+
+/* An agent's name is never broken inside the word. */
+table.agents-outside tbody th .agent-label { white-space: nowrap; overflow-wrap: normal; }
+@media (max-width: 720px) {
+  table.agents-outside tbody th { flex: 1 1 100%; overflow-wrap: normal; }
+  table.agents-outside tbody th > div { display: inline; margin-left: 8px; }
+}

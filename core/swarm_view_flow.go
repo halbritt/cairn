@@ -397,3 +397,174 @@ func swarmFlowReplies(ctx context.Context, tx pgx.Tx, repo string, flow *SwarmFl
 	}
 	return nil
 }
+
+const (
+	swarmLandingDeliveryLimit = 500
+	swarmLandingWaitLimit     = 300
+)
+
+// swarmLandingAgentsTx reads, for the online sessions that belong to no active
+// campaign, what a campaign page reads for its members: the inbox counts and
+// the oldest pending delivery of each, their open deliveries, the waiting
+// waits that they own or that wait on them, their context room, and the
+// newest message that each one sent. The sessions are the scope; no campaign
+// record is needed, and nothing is written.
+func (s *Store) swarmLandingAgentsTx(ctx context.Context, tx pgx.Tx, out *SwarmLanding, sessions []AgentInstance) error {
+	sc := swarmScope{Repo: out.Collection, Operator: s.channel.Principal, Now: out.ObservedAt, Generation: out.RestoreGeneration, Sessions: map[string]AgentInstance{}}
+	agents := make([]SwarmMember, 0, len(sessions))
+	for _, a := range sessions {
+		principal := "agent/" + a.AgentID
+		sc.Sessions[a.AgentID] = a
+		sc.MemberPrincipals = append(sc.MemberPrincipals, principal)
+		agents = append(agents, SwarmMember{
+			TeamMember: TeamMember{Repo: out.Collection, Member: principal, Active: true, UpdatedAt: a.StartedAt},
+			AgentID:    a.AgentID, Label: a.DisplayName, Session: swarmSessionOf(a, sc.Generation, sc.Now),
+			Holds: []SwarmHold{}, PlaneIssues: swarmPlaneIssues(a.Metadata.TaskSummary),
+		})
+	}
+	// The rows are in the answer whatever the reads below do.
+	out.Agents = agents
+	if len(sessions) == 0 {
+		return nil
+	}
+	slices.Sort(sc.MemberPrincipals)
+	sc.Principals = sc.MemberPrincipals
+
+	flow := emptySwarmFlow()
+	status, err := s.getWorkFeatureStatusTx(ctx, tx, "coordination-waits/1")
+	if err != nil {
+		return fmt.Errorf("read waits feature: %w", err)
+	}
+	flow.WaitsFeature = status
+	oldest, err := swarmFlowMembers(ctx, tx, sc, flow.ByMember)
+	if err != nil {
+		return fmt.Errorf("read session inboxes: %w", err)
+	}
+	if flow.Deliveries, flow.DeliveriesTruncated, err = swarmLandingDeliveries(ctx, tx, sc, oldest); err != nil {
+		return fmt.Errorf("read open deliveries: %w", err)
+	}
+	if flow.Waits, flow.WaitsTruncated, err = swarmLandingWaits(ctx, tx, sc); err != nil {
+		return fmt.Errorf("read waits: %w", err)
+	}
+	if err = swarmFlowReplies(ctx, tx, sc.Repo, &flow); err != nil {
+		return fmt.Errorf("read replies: %w", err)
+	}
+	room, err := s.swarmContextRoomTx(ctx, tx, sc)
+	if err != nil {
+		return fmt.Errorf("read context room: %w", err)
+	}
+	lastSent, err := swarmLandingLastSent(ctx, tx, sc)
+	if err != nil {
+		return fmt.Errorf("read last messages: %w", err)
+	}
+	out.Flow, out.ContextRoom, out.LastSent = flow, room, lastSent
+	return nil
+}
+
+// swarmLandingDeliveries are the open deliveries of the sessions in scope:
+// what each has pending, leased or held. The inbox heads come first when the
+// limit cuts the list. No campaign is in scope, so none can be cancelled from
+// the page.
+func swarmLandingDeliveries(ctx context.Context, tx pgx.Tx, sc swarmScope, oldest []string) ([]SwarmDelivery, bool, error) {
+	rows, err := tx.Query(ctx, `
+	SELECT d.delivery_id::text, e.event_id::text, e.position, e.kind, `+swarmSystemEvent+`, e.publisher, d.consumer,
+		COALESCE(e.summary,''), COALESCE(e.notice_action,''), e.blocker, COALESCE(e.causation_id::text,''), e.created_at,
+		d.state, d.code, h.held, d.attempts, d.available_at, d.lease_until, d.completed_at, COALESCE(d.superseded_by::text,'')
+	FROM cairn.agent_event e JOIN cairn.agent_delivery d USING(event_id)
+	CROSS JOIN LATERAL (SELECT `+swarmFlowHeld+` AS held) h
+	WHERE e.repo=$1 AND d.consumer=ANY($2) AND (d.state IN ('pending','leased') OR h.held)
+	ORDER BY (d.delivery_id=ANY($3::uuid[])) DESC, e.position DESC, d.consumer
+	LIMIT $4`, sc.Repo, sc.MemberPrincipals, oldest, swarmLandingDeliveryLimit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	out := []SwarmDelivery{}
+	for rows.Next() {
+		var d SwarmDelivery
+		if err := rows.Scan(&d.DeliveryID, &d.EventID, &d.EventPosition, &d.Kind, &d.System, &d.From, &d.Consumer,
+			&d.Summary, &d.Action, &d.Blocker, &d.CausationID, &d.CreatedAt, &d.State, &d.Code, &d.Held,
+			&d.Attempts, &d.AvailableAt, &d.LeaseUntil, &d.CompletedAt, &d.SupersededBy); err != nil {
+			return nil, false, err
+		}
+		d.Display = swarmDeliveryDisplay(d)
+		d.Seen = d.Attempts > 0
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	truncated := len(out) > swarmLandingDeliveryLimit
+	if truncated {
+		out = out[:swarmLandingDeliveryLimit]
+	}
+	slices.SortFunc(out, func(a, b SwarmDelivery) int {
+		if a.EventPosition != b.EventPosition {
+			return cmp.Compare(b.EventPosition, a.EventPosition)
+		}
+		return cmp.Compare(a.Consumer, b.Consumer)
+	})
+	return out, truncated, nil
+}
+
+// swarmLandingWaits are the waiting waits that a session in scope owns, and
+// the ones whose dependency a session in scope still has to answer.
+func swarmLandingWaits(ctx context.Context, tx pgx.Tx, sc swarmScope) ([]SwarmWait, bool, error) {
+	rows, err := tx.Query(ctx, `
+	SELECT w.wait_uuid::text, w.owner_principal, w.predicate_kind, w.dependency_event_uuid::text, COALESCE(e.summary,''),
+		w.state, w.terminal_reason, w.deadline, w.created_at, w.resolved_at,
+		ARRAY(SELECT d.consumer FROM cairn.agent_delivery d WHERE d.event_id=w.dependency_event_uuid ORDER BY d.consumer)
+	FROM cairn.agent_wait w JOIN cairn.agent_event e ON e.event_id=w.dependency_event_uuid
+	WHERE w.collection=$1 AND e.repo=$1 AND w.state='waiting' AND (
+		w.owner_principal=ANY($2)
+		OR EXISTS (SELECT 1 FROM cairn.agent_delivery d
+			WHERE d.event_id=e.event_id AND d.consumer=ANY($2) AND (d.state IN ('pending','leased') OR `+swarmFlowHeld+`)))
+	ORDER BY w.deadline, w.wait_uuid DESC
+	LIMIT $3`, sc.Repo, sc.MemberPrincipals, swarmLandingWaitLimit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	out := []SwarmWait{}
+	for rows.Next() {
+		var w SwarmWait
+		if err := rows.Scan(&w.WaitID, &w.Owner, &w.Predicate, &w.DependencyEventID, &w.DependencySummary, &w.State,
+			&w.TerminalReason, &w.Deadline, &w.CreatedAt, &w.ResolvedAt, &w.Awaited); err != nil {
+			return nil, false, err
+		}
+		w.Overdue = !w.Deadline.After(sc.Now)
+		out = append(out, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	truncated := len(out) > swarmLandingWaitLimit
+	if truncated {
+		out = out[:swarmLandingWaitLimit]
+	}
+	return out, truncated, nil
+}
+
+// swarmLandingLastSent is the newest event that each session in scope
+// published, by agent UUID.
+func swarmLandingLastSent(ctx context.Context, tx pgx.Tx, sc swarmScope) (map[string]SwarmEvent, error) {
+	rows, err := tx.Query(ctx, `SELECT x.* FROM unnest($2::text[]) AS p(principal)
+		CROSS JOIN LATERAL (SELECT `+eventColumns+` FROM cairn.agent_event e
+			WHERE e.repo=$1 AND e.publisher=p.principal ORDER BY e.created_at DESC, e.position DESC LIMIT 1) x`,
+		sc.Repo, sc.MemberPrincipals)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]SwarmEvent{}
+	for rows.Next() {
+		e, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		if id := swarmAgentID(e.From); id != "" {
+			out[id] = swarmEventOf(e)
+		}
+	}
+	return out, rows.Err()
+}

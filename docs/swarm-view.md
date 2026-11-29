@@ -259,17 +259,31 @@ quiet and tighter than the row of a member at work.
 The landing page (`/`, with no campaign) answers for the whole collection.
 What is live comes first.
 
-- **Four figures** at the top: the sessions outside a campaign that work now,
-  with the number that are idle; the rows that need the owner, with the number
-  that are older than 7 days; the messages of the last hour outside a
-  campaign; and the active campaigns, with their members that are online.
-  Each figure links to its rows.
-- **Agents**: one row for each session that works, with its project, its
-  harness and the task text that the session reported. A session that
-  reported none shows the newest message that it sent among the messages on
-  the page, marked as that. Idle sessions are counted in one line and listed
-  by project behind a fold. Members of a campaign are on the page of their
-  campaign.
+- **Five figures** at the top: the sessions outside a campaign that work now,
+  with the number that wait for the owner in a pane and the number that are
+  idle; the rows that need the owner, with the number that are older than 7
+  days; the sessions that are low on context room, with the number whose fill
+  is measured; the messages of the last hour outside a campaign; and the
+  active campaigns, with their members that are online. Each figure links to
+  its rows.
+- **Agents**: every online session outside a campaign has the detail that a
+  campaign page shows for a member, with no campaign record: its state, what
+  it works on, its inbox and waits, its context room and its pane.
+  - *State* is the status that Herdr reports for the pane (working, waiting
+    for you, done, idle). A session with no pane on this host shows the state
+    that it reported itself.
+  - *Working on* is the task text that the session reported; else the request
+    that it holds now; else the newest message that it sent, marked as that.
+  - *Inbox and waits* lists the oldest pending delivery, the counts of leased,
+    held and failed deliveries, the waits that the session owns and the waits
+    of others on it. Only what exists is listed.
+  - *Context room* is the fill that the transcript gives, where a transcript
+    can be read, and what Cairn itself added. Why a fill is unknown is said
+    once below the table, with the number of sessions.
+  - The sessions that wait for the owner in a pane and the ones that work are
+    listed. Idle sessions that are low on context room are listed too. The
+    other idle sessions are counted in one line and unfold by project to the
+    same rows. Members of a campaign are on the page of their campaign.
 - **Needs you**: the rows that opened in the last 7 days, in groups of one
   type. What every row of a group says in the same words, its detail and its
   action, is said once above the group. Rows that have been open for more
@@ -285,7 +299,17 @@ What is live comes first.
 The page asks for a new answer every 5 seconds. An answer that differs only
 in its read time is not drawn again, so a fold that the owner opened stays
 open. On a narrow screen the figures are two to a line and each session is a
-block. Context room is not on the landing page; it is on a campaign page.
+block.
+
+The detail comes from one more read in the landing answer (`agents`, `flow`,
+`context_room` and `last_sent`, for the sessions outside every active
+campaign) and from the host observations. The page asks for the observations
+(`GET /api/swarm/panes`) every 5 seconds too. Each request keeps the Herdr
+reader and the transcript reader running for 20 seconds and waits up to 5
+seconds for an observation that is current, so the readers run while a page is
+open and stop soon after it is closed. If the detail read fails, the rows stay
+and the page says that inbox, waits and context room are unavailable. The
+landing page offers no Send and no cancellation: those need a campaign.
 
 ## Herdr pane state
 
@@ -494,9 +518,9 @@ store's refusal code.
 | `GET /api/auth/session` | `{"authenticated": bool, "csrf_token": "...", "collection": "...", "plane_url": "..."}`. The last three only when signed in. |
 | `POST /api/auth/login` | Body `{"token": "..."}`. Sets the session cookie. |
 | `POST /api/auth/logout` | Ends the session. |
-| `GET /api/swarm/landing` | Active campaigns, online sessions in no campaign, the newest messages that no active campaign claims, and the owner attention rows that belong to no campaign (`cairn.swarm-landing/1`). |
+| `GET /api/swarm/landing` | Active campaigns, online sessions in no campaign with the detail of a member (`agents`, `flow`, `context_room`, `last_sent`), the newest messages that no active campaign claims, and the owner attention rows that belong to no campaign (`cairn.swarm-landing/1`). |
 | `GET /api/swarm/campaign?campaign=NAME` | One snapshot, without a stream. |
-| `GET /api/swarm/panes` | One pane observation and one context-window observation (`{"herdr": ..., "window": ...}`), for a page with no stream open. |
+| `GET /api/swarm/panes` | The current pane observation and context-window observation (`{"herdr": ..., "window": ...}`), for a page with no stream open. Each request keeps the readers running for 20 seconds and waits up to 5 seconds for an observation that is not stale. |
 | `GET /api/swarm/event?campaign=NAME&event_id=UUID` | One event with its deliveries and note body, read when the owner opens it. |
 
 ## Operator actions

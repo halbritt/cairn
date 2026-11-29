@@ -47,6 +47,9 @@
     landingTimer: null,
     landingRequest: 0,
     landingShape: "", // the last landing answer that was drawn, without its read time
+    landingData: null, // the last landing answer
+    landingObserved: "", // the last host observations that were drawn, without their read times
+    landingObservedTimer: null,
     landingOpen: new Set(), // the folds that the owner opened on the landing page
   };
 
@@ -234,6 +237,7 @@
   function showSignIn(message) {
     state.csrf = "";
     clearTimeout(state.landingTimer);
+    clearTimeout(state.landingObservedTimer);
     closeStream();
     state.landingRequest++;
     byID("detail-compose").replaceChildren();
@@ -309,6 +313,8 @@
 
   async function startLanding() {
     state.landingShape = "";
+    state.landingObserved = "";
+    loadLandingObserved();
     byID("landing").hidden = false;
     byID("campaign").hidden = true;
     byID("landing-link").hidden = true;
@@ -431,6 +437,277 @@
       el("button", { type: "button", class: "secondary small", text: "Open", onclick: () => openEvent(event.event_id) }));
   }
 
+  // ---- agents outside campaigns: the detail a campaign member has ----
+
+  function paneOf(member) {
+    const panes = state.herdr && state.herdr.panes;
+    return member.agent_id && panes ? panes[member.agent_id] || null : null;
+  }
+
+  // What a session is doing right now. Herdr sees the pane, so its status
+  // counts where the session has a pane on this host. Where it has none, the
+  // state that the session itself reported counts.
+  function liveStatus(member) {
+    const pane = paneOf(member);
+    if (pane && pane.agent_status) return pane.agent_status;
+    return member.session && member.session.state === "busy" ? "busy" : "idle";
+  }
+
+  const statusWords = { working: "working", busy: "working", blocked: "waiting for you", done: "done", idle: "idle" };
+
+  function agentStateCell(member) {
+    const session = member.session || {};
+    const status = liveStatus(member);
+    return [
+      el("span", { class: `tag live-status live-${status}`, text: statusWords[status] || status }),
+      el("div", { class: "small-text muted", text: [session.harness, session.observed_model || session.model].filter(Boolean).join(" · ") || "harness not reported" }),
+      el("div", { class: "small-text muted" }, "started ", timeEl(session.started_at))];
+  }
+
+  // What the session works on: the task text it reported; else the request
+  // it holds now; else the newest message it sent, marked as that.
+  function agentWorkCell(member) {
+    const session = member.session || {};
+    if (session.task_summary) return longText(session.task_summary, 200);
+    const handling = flow().deliveries.find((d) => d.consumer === member.member && d.state === "leased");
+    if (handling) {
+      return el("span", {}, el("span", { class: "muted", text: "handling: " }), summaryNode(handling),
+        el("span", { class: "muted" }, ` from ${senderLabel(handling)}, `, timeEl(handling.created_at)));
+    }
+    const last = ((state.landingData && state.landingData.last_sent) || {})[member.agent_id];
+    if (last && last.summary) return el("span", {}, el("span", { class: "muted" }, "last message ", timeEl(last.created_at), ": "), linked(last.summary));
+    return el("span", { class: "muted", text: "nothing reported" });
+  }
+
+  // The inbox and the waits of the session. Only what exists is listed.
+  function agentInboxCell(member) {
+    if (sectionError("flow")) return el("span", { class: "unavailable", text: "unavailable" });
+    const memberFlow = flow().by_member[member.member] || {};
+    const parts = [];
+    if (memberFlow.oldest_pending) parts.push(el("div", {}, el("span", { class: "muted", text: "pending: " }), oldestPendingView(memberFlow)));
+    const counts = [];
+    if (memberFlow.leased) counts.push(`${memberFlow.leased} leased`);
+    if (memberFlow.held) counts.push(`${memberFlow.held} held`);
+    if (memberFlow.failed) counts.push(`${memberFlow.failed} failed`);
+    if (memberFlow.pending && !memberFlow.oldest_pending) counts.push(`${memberFlow.pending} pending, none eligible yet`);
+    if (counts.length) parts.push(el("div", { text: counts.join(", ") }));
+    if ((memberFlow.waits_on || []).length) parts.push(el("div", {}, el("span", { class: "muted", text: "waits on: " }), waitsOnView(member, memberFlow)));
+    if ((memberFlow.peer_waits || []).length) parts.push(el("div", {}, el("span", { class: "muted", text: "waited on: " }), waitedOnView(member, memberFlow)));
+    return parts.length ? parts : el("span", { class: "muted", text: "nothing open" });
+  }
+
+  // The context room in two short lines: the true fill where a transcript
+  // gives it, and what Cairn itself added. The reason for an unknown fill is
+  // said once below the table.
+  function agentContextCell(member) {
+    const parts = [];
+    const window = windowOf(member);
+    const observed = state.window;
+    if (window) {
+      parts.push(el("div", { class: window.near_limit ? "near-limit" : "" }, window.near_limit ? "⚠ " : "", el("strong", { text: formatWindow(window) })));
+    } else if (!observed || observed.status === "pending") {
+      parts.push(el("div", { class: "muted", text: "reading transcripts" }));
+    } else {
+      const reason = (observed.unknown || {})[member.agent_id] || (observed.status === "unavailable" ? "transcripts unavailable" : "no transcript on this host");
+      parts.push(el("div", { class: "muted", title: reason, text: "fill unknown" }));
+    }
+    if (sectionError("context_room")) return parts;
+    const proxy = proxyOf(member);
+    if (proxy && proxy.known && proxy.injected_bytes !== undefined && proxy.injected_bytes !== null) {
+      parts.push(el("div", { class: "small-text muted" }, `Cairn added ${bytes(proxy.injected_bytes)}`,
+        contextWarning(member) === "proxy" ? el("strong", { class: "near-limit", text: " ⚠ high" }) : null));
+    }
+    return parts;
+  }
+
+  function agentPaneCell(member) {
+    const panes = state.herdr;
+    if (!panes || panes.status === "pending") return el("span", { class: "muted", text: "reading Herdr" });
+    const pane = paneOf(member);
+    if (!pane) {
+      if (panes.status === "unavailable") return el("span", { class: "unavailable", title: panes.error || "", text: "Herdr unavailable" });
+      return el("span", { class: "muted", text: "no pane here" });
+    }
+    return [
+      el("code", { text: pane.pane_id }), panes.stale ? el("span", { class: "flag", text: " stale" }) : null,
+      pane.terminal_title ? el("div", { class: "small-text muted", text: pane.terminal_title }) : null,
+      el("details", { class: "how" }, el("summary", { text: "Focus command" }), copyButton(pane.focus_command || `herdr agent focus ${pane.pane_id}`, "Copy"))];
+  }
+
+  const agentColumnsOutside = [
+    { name: "State", key: "state", cell: agentStateCell },
+    { name: "Working on", key: "work", cell: agentWorkCell },
+    { name: "Inbox and waits", key: "inbox", cell: agentInboxCell },
+    { name: "Context room", key: "context", cell: agentContextCell },
+    { name: "Pane", key: "pane", cell: agentPaneCell },
+  ];
+
+  // One row for each session, with what a campaign page shows for a member.
+  function agentsOutsideTable(list, withProject) {
+    const body = el("tbody");
+    for (const member of list) {
+      const session = member.session || {};
+      body.append(el("tr", { class: contextWarning(member) ? "near-limit-row" : "", dataset: { agent: member.agent_id, status: liveStatus(member) } },
+        el("th", { scope: "row" }, el("span", { class: "agent-label", text: member.label || shortPrincipal(member.member) }),
+          withProject && session.project ? el("div", { class: "small-text muted", text: session.project }) : null),
+        agentColumnsOutside.map((column) => el("td", { class: "c-" + column.key, dataset: { label: column.name } }, column.cell(member)))));
+    }
+    return el("table", { class: "sessions agents-outside" },
+      el("thead", {}, el("tr", {}, el("th", { scope: "col", text: "Agent" }), agentColumnsOutside.map((column) => el("th", { scope: "col", text: column.name })))),
+      body);
+  }
+
+  function landingAgents(landing) {
+    const list = (landing.agents || []).slice();
+    const of = (status) => list.filter((member) => status.includes(liveStatus(member)));
+    const byProject = (a, b) => String((a.session || {}).project || "").localeCompare(String((b.session || {}).project || "")) || byLabel(a, b);
+    const quiet = list.filter((member) => !["blocked", "working", "busy"].includes(liveStatus(member)));
+    return {
+      all: list,
+      blocked: of(["blocked"]).sort(byProject),
+      working: of(["working", "busy"]).sort(byProject),
+      // Quiet sessions that are low on context room stay in sight.
+      low: quiet.filter((member) => contextWarning(member)).sort(byProject),
+      rest: quiet.filter((member) => !contextWarning(member)),
+      quiet,
+    };
+  }
+
+  // The strip: one figure for each question the page can answer here.
+  function renderLandingStrip(landing) {
+    const errors = landing.section_errors || {};
+    const observed = parseTime(landing.observed_at) || Date.now();
+    const agents = landingAgents(landing);
+    const needs = state.landingNeeds || { fresh: 0, old: 0 };
+    const events = (landing.events || []).slice().sort((a, b) => b.position - a.position);
+    const lastHour = events.filter((event) => observed - (parseTime(event.created_at) || 0) <= 3600 * 1000).length;
+    const campaignList = landing.campaigns || [];
+    const online = campaignList.reduce((sum, campaign) => sum + (campaign.online_members || 0), 0);
+    const near = agents.all.filter((member) => contextWarning(member));
+    const atLimit = near.filter((member) => contextWarning(member) === "measured").length;
+    const measured = agents.all.filter((member) => windowOf(member)).length;
+    setChildren(byID("now"),
+      errors.unaffiliated
+        ? tile("unaffiliated-heading", "?", "working now", "sessions unavailable", "unknown")
+        : tile("unaffiliated-heading", agents.working.length, agents.working.length === 1 ? "agent working now" : "agents working now",
+          agents.blocked.length ? `${plural(agents.blocked.length, "agent")} waiting for you in a pane · ${agents.quiet.length} idle`
+            : `${agents.quiet.length} idle, outside campaigns`, agents.blocked.length ? "attention" : ""),
+      errors.needs_you
+        ? tile("landing-needs-heading", "?", "need you", "unavailable", "unknown")
+        : tile("landing-needs-heading", needs.fresh, needs.fresh === 1 ? "thing needs you" : "things need you",
+          needs.old ? `${needs.old} more are older than 7 days` : "nothing older is open", needs.fresh ? "attention" : ""),
+      tile("unaffiliated-heading", near.length, near.length === 1 ? "agent low on context room" : "agents low on context room",
+        `${atLimit} at 90% of the window, ${near.length - atLimit} by Cairn's own count · fill measured for ${measured} of ${agents.all.length}`,
+        near.length ? "attention" : ""),
+      errors.events
+        ? tile("landing-events-heading", "?", "messages", "unavailable", "unknown")
+        : tile("landing-events-heading", lastHour, lastHour === 1 ? "message in the last hour" : "messages in the last hour",
+          events.length ? ["the newest ", timeEl(events[0].created_at)] : "none outside a campaign"),
+      errors.campaigns
+        ? tile("campaigns-heading", "?", "campaigns", "unavailable", "unknown")
+        : tile("campaigns-heading", campaignList.length, campaignList.length === 1 ? "active campaign" : "active campaigns",
+          campaignList.length ? `${plural(online, "member")} online` : "none recorded"));
+  }
+
+  // Agents: every online session outside a campaign, with what a campaign
+  // page shows for a member. The ones that wait for the owner and the ones
+  // that work are listed; the rest are counted by project and unfold to the
+  // same rows.
+  function renderLandingAgents(landing) {
+    const errors = landing.section_errors || {};
+    const box = byID("unaffiliated");
+    box.replaceChildren();
+    const agents = landingAgents(landing);
+    if (errors.unaffiliated) {
+      box.append(note("Sessions unavailable: " + errors.unaffiliated, "unavailable"));
+      return;
+    }
+    if (!agents.all.length) {
+      box.append(note("No online session outside a campaign."));
+      return;
+    }
+    if (errors.agents) box.append(note("Inbox, waits and context room are unavailable: " + errors.agents, "unavailable"));
+    if (agents.blocked.length) {
+      box.append(el("h3", { text: `Waiting for you in a pane (${agents.blocked.length})` }), agentsOutsideTable(agents.blocked, true));
+    }
+    box.append(el("h3", { text: `Working now (${agents.working.length})` }));
+    box.append(agents.working.length ? agentsOutsideTable(agents.working, true) : note("No session outside a campaign is working right now."));
+    if (agents.low.length) {
+      box.append(el("h3", { text: `Idle and low on context room (${agents.low.length})` }), agentsOutsideTable(agents.low, true));
+    }
+    if (agents.rest.length) {
+      const groups = new Map();
+      for (const member of agents.rest) {
+        const key = (member.session || {}).project || "no project";
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(member);
+      }
+      const ordered = [...groups].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+      const folds = el("div", { class: "folds" });
+      for (const [project, members] of ordered) {
+        const harnesses = new Map();
+        for (const member of members) {
+          const harness = (member.session || {}).harness || "unknown";
+          harnesses.set(harness, (harnesses.get(harness) || 0) + 1);
+        }
+        const mix = [...harnesses].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, count]) => `${name} ${count}`).join(", ");
+        const open = members.filter((member) => {
+          const memberFlow = flow().by_member[member.member] || {};
+          return memberFlow.pending || memberFlow.leased || memberFlow.held || (memberFlow.peer_waits || []).length;
+        }).length;
+        const warned = members.filter((member) => contextWarning(member)).length;
+        folds.append(fold("project:" + project,
+          [el("strong", { text: project }), ` · ${members.length} idle · ${mix}`,
+            open ? el("span", { class: "flag", text: ` · ${open} with open work` }) : null,
+            warned ? el("span", { class: "flag", text: ` · ${warned} near the context limit` }) : null],
+          agentsOutsideTable(members.slice().sort(byLabel), false)));
+      }
+      const shown = ordered.slice(0, 6).map(([project, members]) => `${project} ${members.length}`).join(" · ");
+      box.append(fold("idle",
+        [el("strong", { text: `${plural(agents.rest.length, agents.low.length ? "other idle session" : "idle session")}` }), ` in ${plural(ordered.length, "project")}: ${shown}${ordered.length > 6 ? ` · ${ordered.length - 6} more` : ""}`],
+        folds));
+    }
+    // Why a fill is unknown is said once, with the number of sessions.
+    const reasons = new Map();
+    const unknown = (state.window && state.window.unknown) || {};
+    for (const member of agents.all) {
+      const reason = unknown[member.agent_id];
+      if (reason && !windowOf(member)) reasons.set(reason, (reasons.get(reason) || 0) + 1);
+    }
+    if (reasons.size) {
+      box.append(el("p", { class: "note small-text" }, "Context fill unknown: ",
+        [...reasons].sort((a, b) => b[1] - a[1]).map(([reason, count]) => `${plural(count, "session")}: ${reason}`).join("; "), "."));
+    }
+    const online = (landing.campaigns || []).reduce((sum, campaign) => sum + (campaign.online_members || 0), 0);
+    if (online) box.append(note("Members of a campaign are on the page of their campaign."));
+  }
+
+  // The host observations for the landing page: the Herdr panes and the
+  // transcript fill. They arrive on their own schedule; the agents and the
+  // strip are drawn again only when an observation changes.
+  async function loadLandingObserved() {
+    clearTimeout(state.landingObservedTimer);
+    if (state.campaign) return;
+    try {
+      const observed = await api("/api/swarm/panes");
+      if (state.campaign) return;
+      const strip = (part) => (part ? { ...part, observed_at: "" } : null);
+      const shape = JSON.stringify([strip(observed.herdr), strip(observed.window)]);
+      state.herdr = observed.herdr || null;
+      state.window = observed.window || null;
+      if (shape !== state.landingObserved && state.landingData) {
+        state.landingObserved = shape;
+        renderLandingStrip(state.landingData);
+        renderLandingAgents(state.landingData);
+      }
+    } catch (error) {
+      // The rows keep what they had. A session that ended is handled by the
+      // request itself, and the next read tries again.
+      if (error.status === 401) return;
+    }
+    state.landingObservedTimer = setTimeout(loadLandingObserved, 5000);
+  }
+
   // The landing page answers for the whole collection, in this order: who
   // is working, what needs the owner, the campaigns, and beside them who is
   // talking. What is live comes first. Idle sessions, old rows and earlier
@@ -444,9 +721,6 @@
     const errors = landing.section_errors || {};
     const observed = parseTime(landing.observed_at) || Date.now();
 
-    const sessions = landing.unaffiliated || [];
-    const busy = sessions.filter((session) => session.state === "busy").sort((a, b) => String(a.project || "").localeCompare(String(b.project || "")) || byLabel(a, b));
-    const idle = sessions.filter((session) => session.state !== "busy");
     const needs = (landing.needs_you && landing.needs_you.items) || [];
     const isOld = (need) => {
       const since = parseTime(need.since);
@@ -455,62 +729,24 @@
     const oldNeeds = needs.filter(isOld);
     const newNeeds = needs.filter((need) => !isOld(need));
     const events = (landing.events || []).slice().sort((a, b) => b.position - a.position);
-    const lastHour = events.filter((event) => observed - (parseTime(event.created_at) || 0) <= 3600 * 1000).length;
     const campaignList = landing.campaigns || [];
-    const online = campaignList.reduce((sum, campaign) => sum + (campaign.online_members || 0), 0);
 
-    // The strip: one figure for each question the page can answer here.
-    setChildren(byID("now"),
-      errors.unaffiliated
-        ? tile("unaffiliated-heading", "?", "working now", "sessions unavailable", "unknown")
-        : tile("unaffiliated-heading", busy.length, busy.length === 1 ? "agent working now" : "agents working now", `${idle.length} idle, outside campaigns`),
-      errors.needs_you
-        ? tile("landing-needs-heading", "?", "need you", "unavailable", "unknown")
-        : tile("landing-needs-heading", newNeeds.length, newNeeds.length === 1 ? "thing needs you" : "things need you",
-          oldNeeds.length ? `${oldNeeds.length} more are older than 7 days` : "nothing older is open", newNeeds.length ? "attention" : ""),
-      errors.events
-        ? tile("landing-events-heading", "?", "messages", "unavailable", "unknown")
-        : tile("landing-events-heading", lastHour, lastHour === 1 ? "message in the last hour" : "messages in the last hour",
-          events.length ? ["the newest ", timeEl(events[0].created_at)] : "none outside a campaign"),
-      errors.campaigns
-        ? tile("campaigns-heading", "?", "campaigns", "unavailable", "unknown")
-        : tile("campaigns-heading", campaignList.length, campaignList.length === 1 ? "active campaign" : "active campaigns",
-          campaignList.length ? `${plural(online, "member")} online` : "none recorded"));
-
-    // Agents: the ones that work are listed; the idle ones are counted by project.
-    const agents = byID("unaffiliated");
-    agents.replaceChildren();
-    if (errors.unaffiliated) agents.append(note("Sessions unavailable: " + errors.unaffiliated, "unavailable"));
-    else if (!sessions.length) agents.append(note("No online session outside a campaign."));
-    else {
-      agents.append(el("h3", { text: `Working now (${busy.length})` }));
-      agents.append(busy.length ? sessionsTable(busy, true) : note("No session outside a campaign is working right now."));
-      if (idle.length) {
-        const byProject = new Map();
-        for (const session of idle) {
-          const key = session.project || "no project";
-          if (!byProject.has(key)) byProject.set(key, []);
-          byProject.get(key).push(session);
-        }
-        const groups = [...byProject].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
-        const folds = el("div", { class: "folds" });
-        for (const [project, members] of groups) {
-          const harnesses = new Map();
-          for (const member of members) harnesses.set(member.harness || "unknown", (harnesses.get(member.harness || "unknown") || 0) + 1);
-          const mix = [...harnesses].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, count]) => `${name} ${count}`).join(", ");
-          const tasks = members.filter((member) => member.task_summary).length;
-          folds.append(fold("project:" + project,
-            [el("strong", { text: project }), ` · ${members.length} idle · ${mix}`, tasks ? ` · ${tasks} with task text` : ""],
-            sessionsTable(members.slice().sort(byLabel), false)));
-        }
-        // One line for all idle sessions: how many, and in which projects.
-        const shown = groups.slice(0, 6).map(([project, members]) => `${project} ${members.length}`).join(" · ");
-        agents.append(fold("idle",
-          [el("strong", { text: `${plural(idle.length, "idle session")}` }), ` in ${plural(groups.length, "project")}: ${shown}${groups.length > 6 ? ` · ${groups.length - 6} more` : ""}`],
-          folds));
-      }
-    }
-    if (online) agents.append(note("Members of a campaign are on the page of their campaign."));
+    // The agents and the strip also depend on the host observations, which
+    // arrive on their own schedule: both are drawn here and again when an
+    // observation changes.
+    state.landingData = landing;
+    state.landingNeeds = { fresh: newNeeds.length, old: oldNeeds.length };
+    // The views of a campaign page read the snapshot. On this page the
+    // sessions outside every campaign stand where its members stand.
+    const detailError = errors.agents || "";
+    state.snapshot = {
+      campaign: { campaign: "", active: false }, members: landing.agents || [], lineage: [],
+      flow: landing.flow || {}, context_room: landing.context_room || {}, needs_you: landing.needs_you,
+      operator_principal: landing.operator_principal,
+      section_errors: detailError ? { flow: detailError, context_room: detailError } : {},
+    };
+    renderLandingStrip(landing);
+    renderLandingAgents(landing);
 
     // Needs you: what is new is listed; what is old is counted and folded.
     const needsBox = byID("landing-needs");

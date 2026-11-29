@@ -112,6 +112,41 @@ func (l *swarmLoop[T]) run(ctx context.Context) {
 	}
 }
 
+// swarmObservationHold is how long the host readers keep running after a
+// request for the observations that came from a page with no stream. A page
+// that asks every few seconds keeps them running, and they stop soon after
+// the page is closed.
+const swarmObservationHold = 20 * time.Second
+
+// hold keeps the loop running for a time, as a stream would.
+func (l *swarmLoop[T]) hold(d time.Duration) {
+	l.acquire()
+	time.AfterFunc(d, l.release)
+}
+
+// current waits, up to the limit, for an observation that is not stale. It
+// returns at once when the latest one is current. The loop must be running.
+func (l *swarmLoop[T]) current(ctx context.Context, now func() time.Time, limit time.Duration) {
+	timeout := time.NewTimer(limit)
+	defer timeout.Stop()
+	for {
+		l.mu.Lock()
+		arrived := l.arrived
+		fresh := l.latest != nil && now().Sub(*l.observed(l.latest)) <= l.staleAfter
+		l.mu.Unlock()
+		if fresh {
+			return
+		}
+		select {
+		case <-arrived:
+		case <-ctx.Done():
+			return
+		case <-timeout.C:
+			return
+		}
+	}
+}
+
 // get returns the latest observation and whether it is stale. ok is false
 // before the first read completes.
 func (l *swarmLoop[T]) get(now time.Time) (observation T, stale, ok bool) {

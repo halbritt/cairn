@@ -1947,6 +1947,17 @@ class Fixture:
             if self.events.get("bystander"):
                 self.expect(page.locator("#landing-events")).to_contain_text("Bystander note outside any campaign", timeout=10000)
                 self.expect(page.locator("#unaffiliated")).to_contain_text(HARNESS["bystander"][0])
+                # A session outside every campaign has the detail of a member:
+                # its row is on the landing page with every column.
+                agent = self.principal("bystander").split("/", 1)[1]
+                row = page.locator(f"#unaffiliated tr[data-agent='{agent}']")
+                self.expect(row).to_have_count(1, timeout=15000)
+                text = row.evaluate("node => node.textContent")
+                require(TASKS["bystander"] in text, "the landing row of the session outside the campaign lacks its task text: " + text[:300])
+                for column in ("c-state", "c-work", "c-inbox", "c-context", "c-pane"):
+                    require(row.locator(f"td.{column}").count() == 1, f"the landing row lacks its {column} cell")
+                overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+                require(overflow <= 1, f"the landing page scrolls horizontally by {overflow}px at phone width")
             self.shot(page, "phone-landing")
         finally:
             context.close()

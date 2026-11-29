@@ -428,6 +428,8 @@ type swarmServer struct {
 	now     func() time.Time
 	// beforeCommit, when set by a test, runs as the store asks to commit.
 	beforeCommit func()
+	// observationHold, when set by a test, replaces swarmObservationHold.
+	observationHold time.Duration
 
 	mu       sync.Mutex
 	sessions map[string]swarmBrowserSession
@@ -978,19 +980,24 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			swarmMethod(w, http.MethodGet)
 			return
 		}
-		// One observation for a page with no stream open, such as the landing page.
-		// No host reader is started for a session that has ended, and the
-		// guarded writer looks again before the observation is sent.
+		// The observations for a page with no stream open: the landing page
+		// asks for them every few seconds. No host reader is started for a
+		// session that has ended, and the guarded writer looks again before
+		// the observation is sent. Each request keeps the readers running for
+		// a short time and waits, within a limit, for an observation that is
+		// current, so the page never gets what an earlier stream left behind.
 		if !s.sessionAlive(id) {
 			swarmRefuse(plain, http.StatusUnauthorized, "UNAUTHENTICATED", "the session ended; sign in again")
 			return
 		}
-		s.panes.acquire()
-		defer s.panes.release()
-		s.windows.acquire()
-		defer s.windows.release()
-		s.panes.first(r.Context(), 5*time.Second)
-		s.windows.first(r.Context(), 5*time.Second)
+		hold := s.observationHold
+		if hold <= 0 {
+			hold = swarmObservationHold
+		}
+		s.panes.hold(hold)
+		s.windows.hold(hold)
+		s.panes.current(r.Context(), s.now, 5*time.Second)
+		s.windows.current(r.Context(), s.now, 5*time.Second)
 		writeSwarmJSON(w, http.StatusOK, map[string]any{"herdr": s.paneView(s.now()), "window": s.windowView(s.now())})
 	case r.URL.Path == "/api/swarm/stream":
 		s.handleStream(plain, stream, id, session)
