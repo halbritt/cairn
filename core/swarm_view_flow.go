@@ -419,7 +419,7 @@ func (s *Store) swarmLandingAgentsTx(ctx context.Context, tx pgx.Tx, out *SwarmL
 		agents = append(agents, SwarmMember{
 			TeamMember: TeamMember{Repo: out.Collection, Member: principal, Active: true, UpdatedAt: a.StartedAt},
 			AgentID:    a.AgentID, Label: a.DisplayName, Session: swarmSessionOf(a, sc.Generation, sc.Now),
-			Holds: []SwarmHold{}, PlaneIssues: swarmPlaneIssues(a.Metadata.TaskSummary),
+			Holds: []SwarmHold{}, PlaneIssues: SwarmPlaneIssues(a.Metadata.TaskSummary),
 		})
 	}
 	// The rows are in the answer whatever the reads below do.

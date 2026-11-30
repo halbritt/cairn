@@ -89,6 +89,22 @@
     document.title = "Line · Cairn";
     document.querySelector("header nav a").removeAttribute("aria-current");
   }
+  const stationID = location.pathname.startsWith("/agent/")
+    ? location.pathname.slice(7)
+    : "";
+  const station =
+    stationID &&
+    factoryStationPage(stationID, {
+      el,
+      node,
+      set,
+      age,
+      state: () => ({
+        stream: streamKey,
+        cursor,
+        ready: freshStore() && !partial,
+      }),
+    });
   const fresh = el("fresh"),
     sources = el("sources");
   const lineName = (line) => (line.withheld ? "text withheld" : line.name);
@@ -117,6 +133,7 @@
         : "Waiting for the first read";
     set(fresh, label);
     attention.ready();
+    if (station) station.ready();
     const view = el("view");
     view.dataset.stale = String(stale);
     if (live || waiting) {
@@ -155,6 +172,7 @@
   }
   el("sign-out").onclick = async () => {
     attention.clearBody();
+    if (station) station.clear();
     const r = await fetch("/api/auth/session"),
       auth = await r.json();
     if (auth.authenticated)
@@ -249,31 +267,17 @@
     });
     for (const n of existing.values()) n.remove();
   }
-  function selection() {
-    if (location.pathname.startsWith("/agent/")) {
-      const label = location.pathname.slice(7);
-      const line = census?.lines?.find((l) =>
-        l.agents.some((a) => a.label === label),
-      );
-      el("selection").hidden = false;
-      set(el("selected-name"), line ? label : "Agent unavailable");
-      set(
-        el("selected-agents"),
-        line
-          ? lineName(line) +
-              " · " +
-              line.agents.find((a) => a.label === label).state
-          : "The sender is not online.",
-      );
-      return;
-    }
-    el("selection").hidden = true;
-  }
   function render(c) {
     const focusID =
       document.activeElement?.closest("[data-line]")?.dataset.line;
     const previousY = window.scrollY;
     census = c;
+    if (station) {
+      el("view").hidden = false;
+      station.render(c);
+      freshness();
+      return;
+    }
     if (lineID) {
       el("view").hidden = false;
       renderFactoryLine(c, { el, node, set, age });
@@ -346,7 +350,7 @@
     );
     el("idle-block").hidden = !compact;
     updateRows("idle", compact ? idle : [], true);
-    selection();
+
     if (
       focusID &&
       document.activeElement?.closest("[data-line]")?.dataset.line !== focusID
@@ -367,14 +371,17 @@
     let receivedCensus = false;
     let initialSnapshot;
     const address = new URL(
-      lineID
-        ? "/api/swarm/line/stream"
-        : attention.full
-          ? "/api/swarm/needs/stream"
-          : "/api/swarm/stream",
+      stationID
+        ? "/api/swarm/station/stream"
+        : lineID
+          ? "/api/swarm/line/stream"
+          : attention.full
+            ? "/api/swarm/needs/stream"
+            : "/api/swarm/stream",
       location.origin,
     );
-    if (lineID) address.searchParams.set("id", lineID);
+    if (stationID || lineID)
+      address.searchParams.set("id", stationID || lineID);
     if (cursor) address.searchParams.set("cursor", cursor);
     const source = new EventSource(address);
     function on(type, fn) {
@@ -386,7 +393,13 @@
       streamKey = msg.stream;
       began =
         msg.scope ===
-        (lineID ? "line:" + lineID : attention.full ? "needs" : "plant")
+        (stationID
+          ? "station:" + stationID
+          : lineID
+            ? "line:" + lineID
+            : attention.full
+              ? "needs"
+              : "plant")
           ? Date.parse(msg.started)
           : Infinity;
     });
@@ -396,6 +409,12 @@
       ).catch(() => {});
     });
     on("snapshot", (c, e) => {
+      if (
+        station &&
+        cursor &&
+        cursor.split("/")[0] !== e.lastEventId.split("/")[0]
+      )
+        station.clear();
       receivedCensus = true;
       cursor = e.lastEventId;
       // The first tick supplies the server clock and the age of the cached read.
@@ -408,7 +427,7 @@
       connected = receivedCensus;
       store = t.store;
       if (t.store === "live" && !t.db_observed_at) store = "not readable";
-      if ((t.store === "live" || lineID) && t.db_observed_at) {
+      if ((t.store === "live" || lineID || stationID) && t.db_observed_at) {
         db = Date.parse(t.db_observed_at);
         const observed = initialSnapshot ?? census;
         if (!observed?.invalid && Number.isInteger(observed?.total))
@@ -427,12 +446,14 @@
     on("reset", () => {
       source.close();
       attention.clearBody();
+      if (station) station.clear();
       location.reload();
     });
     source.onerror = () => {
       if (own !== epoch) return;
       source.close();
       attention.clearBody();
+      if (station) station.clearBody();
       connected = false;
       freshness();
       setTimeout(

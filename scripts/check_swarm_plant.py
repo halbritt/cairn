@@ -472,6 +472,7 @@ def inspect_browser(seed, url, pw, details=True):
         inspect_factory_needs(seed, page, url, c["needs"])
         if details:
             inspect_details(seed, page, url, c, frames)
+            inspect_station(seed, ctx, url)
         assert not unexpected
     finally:
         browser.close()
@@ -610,6 +611,65 @@ def inspect_line(seed, context, url):
 
 
 
+def inspect_station(seed, context, url):
+    page = context.new_page()
+    try:
+        page.goto(url + "/line/campaign%3Asearch-rework")
+        station_link = page.locator("#line-agents a[href^='/agent/']").first
+        label = station_link.inner_text()
+        station_link.click()
+        page.locator("#station-name").get_by_text(label, exact=True).wait_for()
+        write = page.get_by_role("button", name="Write to " + label)
+        page.locator("html[data-store-ready=true]").wait_for()
+        assert write.is_enabled()
+        assert page.get_by_role("button", name="Reply", exact=True).is_disabled()
+        assert page.get_by_text("Not available: needs a decision of the owner", exact=True).is_visible()
+        for width, height in [(1280, 800), (390, 844)]:
+            page.set_viewport_size({"width":width, "height":height})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert page.get_by_role("heading", name="Works on").bounding_box()["y"] < height
+            if width == 390:
+                assert page.get_by_role("heading", name="Holds", exact=True).bounding_box()["y"] < height - 60
+            page.screenshot(path=str(seed.directory / f"station-{width}.png"))
+        write.click()
+        page.get_by_label("Summary", exact=True).fill("Station test request")
+        body = "Only the selected Station message contains these words."
+        page.get_by_label("Message", exact=True).fill(body)
+        page.get_by_role("button", name="Send", exact=True).click()
+        row = page.locator("#station-inbox li").filter(has_text="Station test request · sent, not yet seen")
+        row.wait_for()
+        assert body not in page.content()
+        row.get_by_role("button", name="Read this message").click()
+        page.get_by_text(body, exact=True).wait_for()
+        page.locator("#station-reader button").click()
+        assert body not in page.content()
+        page.locator("#station-inbox button:enabled", has_text="Cancel this delivery").first.click()
+        form = page.locator("#station-form")
+        form.get_by_text("Recipient: " + label, exact=False).wait_for()
+        form.get_by_label("Reason", exact=True).fill("Fixture delivery no longer needed")
+        form.get_by_role("button", name="Confirm cancellation").click()
+        page.locator("#station-result").get_by_text("Cancelled.", exact=True).wait_for()
+        write.click()
+        page.get_by_label("Kind", exact=True).select_option("notice")
+        page.get_by_label("Summary", exact=True).fill("Station test notice")
+        page.get_by_label("Message", exact=True).fill("First notice body")
+        page.get_by_role("button", name="Send", exact=True).click()
+        page.locator("#station-inbox").get_by_text("Station test notice · sent, not yet seen", exact=True).wait_for()
+        page.locator("#station-buttons").get_by_role("button", name="Replace my earlier notice").click()
+        form.get_by_label("Earlier notice", exact=True).select_option(label="Station test notice")
+        form.get_by_label("Summary", exact=True).fill("Revised Station notice")
+        form.get_by_label("Message", exact=True).fill("Revised notice body")
+        form.get_by_role("button", name="Replace notice", exact=True).click()
+        page.locator("#station-inbox").get_by_text("Revised Station notice · sent, not yet seen", exact=True).wait_for()
+        page.goto(url + "/line/project%3Aorchard")
+        page.locator("#line-agents a[href^='/agent/']").first.click()
+        page.locator("html[data-store-ready=true]").wait_for()
+        assert page.locator("#station-buttons button:disabled").count() == 5
+        assert page.locator("#station-buttons").inner_text().count("Not available: needs a decision of the owner") == 5
+    finally:
+        page.close()
+
+
 def inspect_factory_needs(seed, page, url, attention):
     response = page.request.get(url + "/api/swarm/needs").json()["needs"]
     assert set(response) == {"current", "standing", "gates", "waiting", "panes"}
@@ -671,6 +731,8 @@ def inspect_factory_needs(seed, page, url, attention):
     opener.click()
     read = page.get_by_role("button", name="Read message")
     read.wait_for()
+    assert page.get_by_role("button", name="Reply", exact=True).is_disabled()
+    assert "Not available: needs a decision of the owner" in page.locator("#need-actions").inner_text()
     body = "The selected delivery's message body."
     assert body not in page.content() + json.dumps(response)
     read.click()

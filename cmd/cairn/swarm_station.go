@@ -1,0 +1,282 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"regexp"
+
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/halbritt/cairn/core"
+)
+
+var stationLabel = regexp.MustCompile(`^agent-[1-9][0-9]{0,18}$`)
+
+type stationScope struct {
+	identity             core.StationIdentity
+	deliveries, messages map[string]bool
+
+	labels map[string]string
+}
+type stationLink struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+type stationTarget struct {
+	Final string     `json:"final,omitempty"`
+	ID    string     `json:"id"`
+	Kind  string     `json:"kind"`
+	From  string     `json:"from"`
+	Text  string     `json:"text,omitempty"`
+	State string     `json:"state"`
+	At    *time.Time `json:"at,omitempty"`
+}
+type stationWait struct {
+	State string    `json:"state"`
+	Guard string    `json:"guard,omitempty"`
+	ID    string    `json:"id"`
+	Owner string    `json:"owner"`
+	On    []string  `json:"on"`
+	Until time.Time `json:"until"`
+	Own   bool      `json:"own"`
+}
+type stationMessage struct {
+	lineMessage
+	ID       string `json:"id"`
+	Unseen   bool   `json:"unseen,omitempty"`
+	Readable bool   `json:"readable"`
+}
+type stationHelper struct {
+	Label string `json:"label"`
+	State string `json:"state"`
+}
+type factoryStation struct {
+	Label        string           `json:"label"`
+	State        string           `json:"state"`
+	Member       bool             `json:"member"`
+	Line         stationLink      `json:"line"`
+	Also         []stationLink    `json:"also,omitempty"`
+	Role         string           `json:"role,omitempty"`
+	Harness      string           `json:"harness,omitempty"`
+	Model        string           `json:"model,omitempty"`
+	Started      time.Time        `json:"started"`
+	Task         string           `json:"task"`
+	Source       string           `json:"source"`
+	Tracker      []stationLink    `json:"tracker,omitempty"`
+	Context      lineContext      `json:"context"`
+	Used         int64            `json:"used_tokens"`
+	Window       int64            `json:"window_tokens"`
+	Injected     *int64           `json:"injected_bytes,omitempty"`
+	Pane         string           `json:"pane"`
+	Title        string           `json:"title,omitempty"`
+	Helpers      []stationHelper  `json:"helpers,omitempty"`
+	HelpersKnown bool             `json:"helpers_known"`
+	Held         []stationTarget  `json:"held"`
+	Queue        []stationTarget  `json:"queue"`
+	Ended        []stationTarget  `json:"ended"`
+	Remaining    int              `json:"remaining"`
+	Eligible     int              `json:"eligible"`
+	Oldest       *time.Time       `json:"oldest,omitempty"`
+	Outgoing     []lineRequest    `json:"outgoing"`
+	Incoming     []lineRequest    `json:"incoming"`
+	Waits        []stationWait    `json:"waits,omitempty"`
+	Messages     []stationMessage `json:"messages,omitempty"`
+	Replacements []stationTarget  `json:"replacements,omitempty"`
+}
+
+func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plantObservation) (json.RawMessage, *stationScope, error) {
+	var agent plantAgent
+	var line *plantLine
+	var also []stationLink
+	link := func(l *plantLine) stationLink {
+		name := l.Name
+		if l.Withheld {
+			name = "Text withheld"
+		}
+		return stationLink{name, "/line/" + url.PathEscape(l.ID)}
+	}
+	for _, l := range v.projection.Lines {
+		for _, a := range l.Agents {
+			if a.Label == label {
+				agent = a
+				line = l
+			}
+		}
+		for _, a := range l.Also {
+			if a.Label == label {
+				also = append(also, link(l))
+			}
+		}
+	}
+	if line == nil {
+		return json.RawMessage(`{"invalid":"This agent is offline or absent from the census."}`), nil, nil
+	}
+	i := core.StationIdentity{ID: agent.id, Label: label, Generation: v.facts.Generation}
+	for _, a := range v.facts.Sessions {
+		if a.ID == agent.id {
+			i.Execution = a.Execution
+			break
+		}
+	}
+	if line.Kind == "campaign" {
+		i.Campaign = line.raw
+	}
+	f, err := s.readStation(ctx, s.collection, i)
+	if err != nil {
+		return nil, nil, err
+	}
+	if f.Identity != i {
+		return nil, nil, fmt.Errorf("station membership changed")
+	}
+	out := factoryStation{Label: label, State: agent.State, Member: i.Campaign != "", Line: link(line), Also: also, Role: s.lineSummary(f.Role), Harness: s.lineSummary(f.Harness), Model: s.lineSummary(f.Model), Started: f.Started, Remaining: f.Remaining}
+	sc := &stationScope{identity: i, deliveries: map[string]bool{}, messages: map[string]bool{}, labels: f.Requests.Labels}
+	name := func(p string) string {
+		if p == f.Operator {
+			return "You"
+		}
+		if n := sc.labels[p]; n != "" {
+			return n
+		}
+		if p == "" || strings.HasPrefix(p, "agent/") || plantUUID.MatchString(p) {
+			return "Unknown agent"
+		}
+		return s.lineSummary(p)
+	}
+	for _, a := range v.facts.Sessions {
+		if sc.labels == nil {
+			sc.labels = map[string]string{}
+		}
+		sc.labels["agent/"+a.ID] = a.Label
+	}
+	targets := func(rows []core.StationDelivery) []stationTarget {
+		var list []stationTarget
+		for _, d := range rows {
+			t := stationTarget{ID: d.ID, Kind: d.Kind, From: name(d.Sender), Text: s.lineSummary(d.Summary), State: d.State, At: &d.Since}
+			if d.State == "ended" {
+				t.Final = d.Final
+			}
+			if d.State == "leased" || d.State == "held by a turn" {
+				t.At = d.HoldSince
+			}
+			sc.deliveries[d.ID] = true
+			list = append(list, t)
+		}
+		return list
+	}
+	out.Queue, out.Held, out.Ended = targets(f.Queue), targets(f.Held), targets(f.Ended)
+	if len(f.Queue) > 0 {
+		out.Oldest = &f.Queue[0].Since
+		out.Eligible = f.Queue[0].Total
+	}
+	now := s.now()
+	p := s.promptView(now)
+	prompt := p.Prompts[i.ID]
+	if p.Stale || p.Status != "ok" {
+		prompt = swarmPrompt{}
+	}
+	held := ""
+	for _, d := range f.Held {
+		if d.Kind == "request" && d.Summary != "" {
+			held = d.Summary
+			break
+		}
+	}
+	panes := s.paneView(now)
+	family, observed := panes.family[i.ID+"/"+i.Execution]
+	livePanes := plantPaneStatus(panes, now) == "live"
+	agy := f.Harness == "agy" || f.Harness == "antigravity"
+	out.Task, out.Source = s.lineTask(f.Assignment, f.Task, prompt, held, f.LastSent, p.Unknown[i.ID])
+	if panes.Helpers[i.ID] == i.Execution {
+		out.Task, out.Source = "Task withheld", "Helper conversation"
+	} else if agy && (!livePanes || !observed) {
+		out.Task, out.Source = "Task not known", "Helper status not known"
+	}
+	for _, id := range core.SwarmPlaneIssues(out.Task) {
+		url := ""
+		if s.planeURL != "" {
+			url = strings.Replace(s.planeURL, "{id}", id, 1)
+		}
+		out.Tracker = append(out.Tracker, stationLink{id, url})
+	}
+	windows := s.windowView(now)
+	out.Context = s.lineContext(i.ID, windows, now)
+	if w, ok := windows.Windows[i.ID]; ok && out.Context.Used != nil {
+		out.Used, out.Window = w.UsedTokens, w.WindowTokens
+	}
+	if c := f.Context.Compactions; c != nil && (out.Context.Compactions == nil || *c >= *out.Context.Compactions) {
+		out.Context.Compactions = c
+		out.Context.Partial = false
+	}
+	out.Injected = f.Context.InjectedBytes
+	out.Pane = "Pane not known"
+	if livePanes {
+		if pane, ok := panes.Panes[i.ID]; ok {
+			if pane.workspaceNumber > 0 && pane.tabNumber > 0 {
+				out.Pane = fmt.Sprintf("Herdr #%d · tab %d", pane.workspaceNumber, pane.tabNumber)
+				for _, text := range []string{pane.workspaceLabel, pane.tabLabel} {
+					if text != "" {
+						out.Pane += " · " + s.lineSummary(text)
+					}
+				}
+			}
+			out.Title = s.lineSummary(pane.TerminalTitle)
+		}
+		out.HelpersKnown = observed && panes.SkippedStateFiles == 0 || !agy
+		for _, helper := range family {
+			for _, a := range v.facts.Sessions {
+				if a.ID == helper.ID && a.Execution == helper.Execution {
+					out.Helpers = append(out.Helpers, stationHelper{a.Label, helper.State})
+					break
+				}
+			}
+		}
+		sort.Slice(out.Helpers, func(a, b int) bool { return out.Helpers[a].Label < out.Helpers[b].Label })
+	}
+	groups := s.lineRequests(f.Requests, name)
+	index := 0
+	for n := 0; n < len(f.Requests.Pairs); {
+		first := f.Requests.Pairs[n]
+		incoming := false
+		end := n
+		for end < len(f.Requests.Pairs) && f.Requests.Pairs[end].Event == first.Event {
+			pair := f.Requests.Pairs[end]
+			incoming = incoming || pair.Recipient == i.Principal() && pair.Open()
+			end++
+		}
+		group := groups[index]
+		if first.Sender == i.Principal() && (group.Group == "" || group.Group == "open") {
+			out.Outgoing = append(out.Outgoing, group)
+		}
+		if incoming {
+			out.Incoming = append(out.Incoming, group)
+		}
+		index++
+		n = end
+	}
+	for _, w := range f.Waits {
+		if len(out.Waits) == 0 || out.Waits[len(out.Waits)-1].ID != w.ID {
+			out.Waits = append(out.Waits, stationWait{ID: w.ID, State: w.State, Owner: name(w.Owner), Until: w.Deadline, Own: w.Owner == i.Principal()})
+		}
+		row := &out.Waits[len(out.Waits)-1]
+		if row.Own && w.State == "waiting" && i.Campaign != "" {
+			row.Guard = s.waitGuard(i, w.ID)
+		}
+		if w.On != "" {
+			row.On = append(row.On, name(w.On))
+		}
+	}
+	for _, m := range f.Messages {
+		sc.messages[m.ID] = m.Readable
+		out.Messages = append(out.Messages, stationMessage{lineMessage: lineMessage{name(m.Sender), name(m.To), m.Kind, s.lineSummary(m.Summary), m.At}, ID: m.ID, Unseen: m.Unseen, Readable: m.Readable})
+	}
+	for _, r := range f.Replacements {
+
+		out.Replacements = append(out.Replacements, stationTarget{ID: r.ID, Text: s.lineSummary(r.Summary)})
+	}
+	data, err := json.Marshal(out)
+	return data, sc, err
+}

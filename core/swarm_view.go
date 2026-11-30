@@ -188,7 +188,8 @@ func swarmAgentID(principal string) string {
 	return id
 }
 
-func swarmPlaneIssues(texts ...string) []string {
+// SwarmPlaneIssues extracts distinct tracker IDs in their first-seen order.
+func SwarmPlaneIssues(texts ...string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, text := range texts {
@@ -452,7 +453,7 @@ func (s *Store) swarmSnapshotTx(ctx context.Context, tx pgx.Tx, sc swarmScope, l
 	holds := map[string][]SwarmHold{}
 	for _, it := range items {
 		open := swarmLedgerOpen(it.Kind, it.Status)
-		issues := swarmPlaneIssues(it.ItemKey, it.Summary)
+		issues := SwarmPlaneIssues(it.ItemKey, it.Summary)
 		if open {
 			holds[it.Owner] = append(holds[it.Owner], SwarmHold{Kind: it.Kind, ItemKey: it.ItemKey, Status: it.Status, Summary: it.Summary, DueAt: it.DueAt, UpdatedAt: it.UpdatedAt, PlaneIssues: issues})
 		}
@@ -480,7 +481,7 @@ func (s *Store) swarmSnapshotTx(ctx context.Context, tx pgx.Tx, sc swarmScope, l
 			row.Session = swarmSessionOf(a, sc.Generation, sc.Now)
 			texts = append([]string{a.Metadata.TaskSummary}, texts...)
 		}
-		row.PlaneIssues = swarmPlaneIssues(texts...)
+		row.PlaneIssues = SwarmPlaneIssues(texts...)
 		snap.Members = append(snap.Members, row)
 	}
 

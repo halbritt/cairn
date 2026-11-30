@@ -218,7 +218,12 @@ func TestPlantHelperWatcherEvidence(t *testing.T) {
 			"agy_subagent_leave_pending": map[string]any{"parent_native_session_id": test.parent, "registry_state": test.state},
 		})
 	}
-	p := newHerdrPaneReader(bindings, procRoot)(t.Context())
+	writeSwarmPaneState(t, stateDir, "parent", "owner", "parent", process, map[string]any{"agent": map[string]any{"agent_id": "owner", "native_session_id": "parent", "execution_id": "e-owner"}})
+	p := newHerdrPaneReader(bindings, procRoot, func() int32 { return 1 })(t.Context())
+	family := p.family["owner/e-owner"]
+	if len(family) != 1 || family[0].ID != "confirmed" || family[0].State != "ended" {
+		t.Fatal("helper family", family)
+	}
 	if p.Status != "ok" || len(p.Helpers) != 1 || p.Helpers["confirmed"] != "e-confirmed" {
 		t.Fatal("helper not bound to the current native watcher evidence")
 	}

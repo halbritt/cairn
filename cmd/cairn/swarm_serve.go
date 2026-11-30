@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -411,6 +412,8 @@ type swarmReads interface {
 }
 
 type swarmServer struct {
+	stationUsers     atomic.Int32
+	readStation      func(context.Context, string, core.StationIdentity) (core.StationFacts, error)
 	plantTokenLength int
 	plant            plantHub
 	linesMu          sync.Mutex
@@ -444,7 +447,7 @@ type swarmServer struct {
 
 func newSwarmServer(store *core.Store, collection string, port int, token string, panes swarmPaneReader) *swarmServer {
 	return &swarmServer{
-		readLine: store.ReadSwarmLine, plantTokenLength: len(token), store: store, reads: store, collection: collection, port: port, tokenHash: sha256.Sum256([]byte(token)),
+		readStation: store.ReadSwarmStation, readLine: store.ReadSwarmLine, plantTokenLength: len(token), store: store, reads: store, collection: collection, port: port, tokenHash: sha256.Sum256([]byte(token)),
 		tick: 2 * time.Second, panes: newSwarmPaneLoop(panes, 5*time.Second, 15*time.Second),
 		windows: newSwarmWindowLoop(swarmNoWindowReader, 15*time.Second, 60*time.Second),
 		prompts: newSwarmPromptLoop(swarmNoPromptReader, 15*time.Second, 60*time.Second),
@@ -843,6 +846,7 @@ func decodeSwarmBody(w http.ResponseWriter, r *http.Request, into any) bool {
 }
 
 var swarmAssets = map[string][2]string{
+	"/station.js": {"station.js", "application/javascript; charset=utf-8"},
 	"/line.js":    {"line.js", "application/javascript; charset=utf-8"},
 	"/needs.js":   {"needs.js", "application/javascript; charset=utf-8"},
 	"/needs":      {"plant.html", "text/html; charset=utf-8"},
@@ -886,7 +890,11 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if strings.HasPrefix(assetPath, "/line/") || strings.HasPrefix(assetPath, "/agent/agent-") {
+	if label, station := strings.CutPrefix(assetPath, "/agent/"); station && !stationLabel.MatchString(label) {
+		http.NotFound(w, r)
+		return
+	}
+	if strings.HasPrefix(assetPath, "/line/") || strings.HasPrefix(assetPath, "/agent/") {
 		assetPath = "/"
 	}
 	if asset, ok := swarmAssets[assetPath]; ok {
@@ -1013,11 +1021,15 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.plantHeartbeat(w, r, id)
 	case (r.URL.Path == "/api/swarm/line" || r.URL.Path == "/api/swarm/line/stream") && !s.validLineID(r.URL.Query().Get("id")):
 		swarmRefuse(w, http.StatusNotFound, "NOT_FOUND", "Line unavailable.")
-	case r.URL.Path == "/api/swarm/needs/stream", r.URL.Path == "/api/swarm/line/stream":
+	case strings.HasPrefix(r.URL.Path, "/api/swarm/station") && !stationLabel.MatchString(r.URL.Query().Get("id")):
+		http.NotFound(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/swarm/station/action/"), r.URL.Path == "/api/swarm/station/message":
+		s.stationHTTPAction(w, r, id)
+	case r.URL.Path == "/api/swarm/station/stream", r.URL.Path == "/api/swarm/needs/stream", r.URL.Path == "/api/swarm/line/stream":
 		s.plantStream(plain, stream, id, session)
 	case r.URL.Path == "/api/swarm/needs/detail", r.URL.Path == "/api/swarm/needs/message", r.URL.Path == "/api/swarm/needs/acknowledge":
 		s.factoryNeedHTTP(w, r, id)
-	case r.URL.Path == "/api/swarm/plant", r.URL.Path == "/api/swarm/needs", r.URL.Path == "/api/swarm/line":
+	case r.URL.Path == "/api/swarm/station", r.URL.Path == "/api/swarm/plant", r.URL.Path == "/api/swarm/needs", r.URL.Path == "/api/swarm/line":
 		s.plantHTTP(w, r)
 	case r.URL.Path == "/api/swarm/campaign":
 		if r.Method != http.MethodGet {
@@ -1199,7 +1211,8 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 			return nil, err
 		}
 	}
-	server := newSwarmServer(store, *collection, bound, token, newHerdrPaneReader(directory, "/proc"))
+	server := newSwarmServer(store, *collection, bound, token, nil)
+	server.panes.read = newHerdrPaneReader(directory, "/proc", server.stationUsers.Load)
 	server.planeURL = *planeURL
 	server.boardURL = *boardURL
 	server.tailnet = tailnet

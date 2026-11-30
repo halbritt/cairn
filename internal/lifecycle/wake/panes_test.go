@@ -42,6 +42,30 @@ func TestObservePanes(t *testing.T) {
 		})
 	}
 
+	t.Run("workspace and tab numbers belong to the matched pane", func(t *testing.T) {
+		f, client, request := newHerdrFixture(t, HarnessClaude)
+		client.PaneNames = true
+		f.host["workspace_id"] = "ws-A"
+		f.host["tab_id"] = "tab-B"
+		client.Runner = func(ctx context.Context, args, env []string) ([]byte, []byte, int, error) {
+			switch args[1] {
+			case "workspace":
+				return []byte(`{"result":{"workspaces":[{"workspace_id":"ws-A","number":12,"label":"Build"}]}}`), nil, 0, nil
+			case "tab":
+				return []byte(`{"result":{"tabs":[{"tab_id":"tab-B","workspace_id":"ws-A","number":4,"label":"Compiler"}]}}`), nil, 0, nil
+			default:
+				return f.run(ctx, args, env)
+			}
+		}
+		matches, err := client.ObservePanes(t.Context(), []PaneSession{fixturePaneSession(request)}, nil)
+		if err != nil || len(matches) != 1 {
+			t.Fatal(matches, err)
+		}
+		got := matches[0]
+		if got.WorkspaceNumber != 12 || got.TabNumber != 4 || got.WorkspaceLabel != "Build" || got.TabLabel != "Compiler" {
+			t.Fatal(got)
+		}
+	})
 	t.Run("codex_rollout_and_foreground", func(t *testing.T) {
 		f, client, request := newHerdrFixture(t, HarnessCodex)
 		session := fixturePaneSession(request)

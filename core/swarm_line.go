@@ -42,6 +42,12 @@ type LineHold struct {
 	Since                *time.Time
 }
 
+const swarmCustodyCTE = `WITH custody AS (
+ SELECT delivery_id,created_at FROM cairn.agent_session_attempt WHERE finished_at IS NULL AND delivery_id IS NOT NULL
+ UNION ALL SELECT i.delivery_id,t.created_at FROM cairn.agent_session_digest_item i JOIN cairn.agent_session_attempt t USING(attempt_id) WHERE t.finished_at IS NULL
+ UNION ALL SELECT delivery_id,created_at FROM cairn.agent_wake_attempt WHERE finished_at IS NULL
+ ), held AS (SELECT delivery_id,min(created_at) started FROM custody GROUP BY delivery_id)`
+
 const lineEnvelopeSummary = "CASE WHEN e.destination_type='topic' AND e.destination_name='agent-board' THEN '' ELSE coalesce(e.summary,'') END"
 
 // ReadSwarmLine rechecks membership in one read-only snapshot. The caller uses
@@ -141,11 +147,7 @@ func (s *Store) ReadSwarmLine(ctx context.Context, repo, kind, name string, gene
 	if err != nil {
 		return f, err
 	}
-	rows, err = tx.Query(ctx, `WITH custody AS (
- SELECT delivery_id,created_at FROM cairn.agent_session_attempt WHERE finished_at IS NULL AND delivery_id IS NOT NULL
- UNION ALL SELECT i.delivery_id,t.created_at FROM cairn.agent_session_digest_item i JOIN cairn.agent_session_attempt t USING(attempt_id) WHERE t.finished_at IS NULL
- UNION ALL SELECT delivery_id,created_at FROM cairn.agent_wake_attempt WHERE finished_at IS NULL
- ), held AS (SELECT delivery_id,min(created_at) started FROM custody GROUP BY delivery_id)
+	rows, err = tx.Query(ctx, swarmCustodyCTE+`
  SELECT d.consumer,e.kind,`+lineEnvelopeSummary+`,h.started FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
  LEFT JOIN held h USING(delivery_id) WHERE e.repo=$1 AND d.consumer=ANY($2) AND (h.started IS NOT NULL OR (d.state='leased' AND d.lease_until>$3)) ORDER BY e.position DESC`, repo, members, now)
 	if err != nil {

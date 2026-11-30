@@ -287,6 +287,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
       info.append(ul);
     }
     if (d.row.kind === "Sent to you") {
+      const reply=node("button","","Reply");reply.disabled=true;
+      actions.append(reply,node("span","","Not available: needs a decision of the owner"));
       const read = button("Read message", openMessage);
       read.id = "read-message";
       actions.append(read);

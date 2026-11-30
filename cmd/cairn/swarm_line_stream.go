@@ -13,11 +13,15 @@ import (
 // All clients on one Line share its store read, projection and cursor history.
 // Plant subscriptions never start the prompt or window readers.
 func (s *swarmServer) subscribeFactory(r *http.Request) (chan plantObservation, func(), *plantHub) {
-	if !strings.HasPrefix(r.URL.Path, "/api/swarm/line") {
+	station := strings.HasPrefix(r.URL.Path, "/api/swarm/station")
+	if !station && !strings.HasPrefix(r.URL.Path, "/api/swarm/line") {
 		ch, done := s.plantSubscribe()
 		return ch, done, &s.plant
 	}
 	id := r.URL.Query().Get("id")
+	if station {
+		id = "station:" + id
+	}
 	s.linesMu.Lock()
 	defer s.linesMu.Unlock()
 	if s.lines == nil {
@@ -37,6 +41,9 @@ func (s *swarmServer) subscribeFactory(r *http.Request) (chan plantObservation, 
 		h.cancel = cancel
 		s.prompts.acquire()
 		s.windows.acquire()
+		if station {
+			s.stationUsers.Add(1)
+		}
 		go s.observeLine(ctx, h, id)
 	} else if h.current.store != "" {
 		current := h.current
@@ -56,6 +63,10 @@ func (s *swarmServer) subscribeFactory(r *http.Request) (chan plantObservation, 
 	}, h
 }
 func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
+	label, station := strings.CutPrefix(id, "station:")
+	if station {
+		defer s.stationUsers.Add(-1)
+	}
 	defer s.windows.release()
 	defer s.prompts.release()
 	defer func() {
@@ -82,6 +93,7 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 				return
 			}
 			var data json.RawMessage
+			var grant *stationScope
 			if v.store == "live" && v.projection != nil {
 				var l *plantLine
 				for _, line := range v.projection.Lines {
@@ -93,6 +105,14 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 				switch {
 				case v.projection.Invalid != "":
 					v.store = "not readable"
+				case station:
+					query, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
+					var err error
+					data, grant, err = s.stationSnapshot(query, label, v)
+					cancel()
+					if err != nil {
+						v.store = "not readable"
+					}
 				case l == nil:
 					data = json.RawMessage(`{"invalid":"Line unavailable"}`)
 				default:
@@ -109,7 +129,7 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 			}
 			h.mu.Lock()
 			current := h.current
-			if h.window == "" || v.facts != nil && h.generation != v.facts.Generation {
+			if h.window == "" || (station && v.store == "live" && current.station != nil && (grant == nil || current.station.identity != grant.identity)) || v.facts != nil && h.generation != v.facts.Generation {
 				h.window = strconv.FormatInt(time.Now().UnixNano(), 36)
 				h.history = nil
 				h.sequence = 0
@@ -117,6 +137,9 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 			}
 			if v.facts != nil {
 				h.generation = v.facts.Generation
+			}
+			if station && v.store == "live" {
+				current.station = grant
 			}
 			current.window = h.window
 			current.changed = false

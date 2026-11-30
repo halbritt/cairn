@@ -533,7 +533,7 @@ button:disabled {
 }
 @media (max-width: 650px) {
   /* The sticky navigation already names the page on narrow screens. */
-  main > h1:not(#line-name) {
+  main > h1:not(#line-name):not(#station-name) {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -667,7 +667,9 @@ button:disabled {
     display: block;
     padding: 0.35rem 0;
   }
-  #line-agents li > div:first-child small { display: block; }
+  #line-agents li > div:first-child small {
+    display: block;
+  }
   #line-agents .line-task small {
     display: inline;
     margin-inline-start: 0.45rem;
@@ -684,5 +686,93 @@ button:disabled {
     width: 4rem;
     display: inline-block;
     margin-inline: 0.4rem;
+  }
+}
+
+.station-page .plant-only {
+  display: none;
+}
+.station-page header nav a:first-child {
+  display: inline-flex;
+}
+#station-name {
+  margin-bottom: 0;
+}
+#station-screen {
+  overflow-wrap: anywhere;
+}
+.station-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  column-gap: 2rem;
+  align-items: start;
+}
+#view[data-stale="true"] .station-meter {
+  visibility: hidden;
+}
+#station-screen h2 {
+  margin: 0.8rem 0 0.4rem;
+}
+#station-work strong {
+  display: block;
+  font-size: 1.35rem;
+}
+#station-screen ul {
+  padding-left: 1.25rem;
+}
+#station-screen li {
+  margin-block: 0.45rem;
+}
+.station-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.4rem;
+}
+#station-screen button {
+  margin: 0.2rem 0.3rem 0.2rem 0;
+}
+#station-form label {
+  display: block;
+  margin-top: 0.5rem;
+}
+#station-form :is(textarea, input, select) {
+  display: block;
+  max-width: 100%;
+  width: 100%;
+  box-sizing: border-box;
+}
+#station-reader {
+  max-width: min(42rem, 90vw);
+  max-height: 80vh;
+}
+#station-reader pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.station-meter {
+  position: relative;
+  height: 0.6rem;
+  background: #d5d7db;
+}
+.station-meter span {
+  height: 100%;
+  display: block;
+  background: #438779;
+}
+.station-meter::after {
+  content: "";
+  position: absolute;
+  left: 90%;
+  inset-block: -0.1rem;
+  border-left: 2px solid currentColor;
+}
+@media (max-width: 650px) {
+  .station-columns {
+    display: flex;
+    flex-direction: column;
+  }
+  .station-columns > div {
+    width: 100%;
   }
 }

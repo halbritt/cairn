@@ -422,12 +422,13 @@ type SwarmActionRequest struct {
 
 type SwarmSendRequest struct {
 	SwarmActionRequest
-	To         string `json:"to"`
-	Kind       string `json:"kind"`
-	Action     string `json:"action,omitempty"`
-	Summary    string `json:"summary"`
-	Body       string `json:"body"`
-	Supersedes string `json:"supersedes,omitempty"`
+	To                 string `json:"to"`
+	Kind               string `json:"kind"`
+	Action             string `json:"action,omitempty"`
+	Summary            string `json:"summary"`
+	Body               string `json:"body"`
+	Supersedes         string `json:"supersedes,omitempty"`
+	StationReplacement string `json:"-"`
 }
 
 type SwarmEventDetails struct {
@@ -533,6 +534,22 @@ func (s *Store) swarmActionGuard(ctx context.Context, req SwarmActionRequest, ch
 		sc, _, _, err := s.swarmScopeTx(ctx, tx, req.Repo, req.Campaign)
 		if err != nil {
 			return err
+		}
+		if i, ok := ctx.Value(stationActionKey{}).(StationIdentity); ok {
+			session, found := sc.Sessions[i.ID]
+			if !found || sc.Generation != i.Generation || swarmPresence(session, sc.Generation, sc.Now) != "online" || session.ExecutionID != i.Execution || sc.Campaign.Campaign != i.Campaign || !swarmActiveMember(sc, i.Principal()) {
+				return swarmSendRecipientRefusal()
+			}
+			var primary string
+			if err := tx.QueryRow(ctx, `SELECT coalesce((SELECT m.campaign FROM (`+stationMembership+`) m),'') FROM cairn.agent_session a WHERE a.repo=$1 AND a.agent_id=$2 AND a.execution_id=$3 AND a.database_generation=$4 AND NOT a.stopped AND a.expires_at>clock_timestamp() FOR SHARE OF a`, sc.Repo, i.ID, i.Execution, i.Generation).Scan(&primary); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return swarmSendRecipientRefusal()
+				}
+				return err
+			}
+			if primary != i.Campaign {
+				return swarmSendRecipientRefusal()
+			}
 		}
 		return check(tx, sc)
 	}
@@ -661,6 +678,9 @@ func (s *Store) SendSwarmEvent(ctx context.Context, req SwarmSendRequest) (Swarm
 	var sc swarmScope
 	guard := s.swarmActionGuard(ctx, req.SwarmActionRequest, func(tx pgx.Tx, scope swarmScope) error {
 		sc = scope
+		if i, ok := ctx.Value(stationActionKey{}).(StationIdentity); ok && req.To != i.Principal() {
+			return swarmSendRecipientRefusal()
+		}
 		return swarmCheckSendRecipient(ctx, tx, sc, req.To)
 	})
 	checkTarget := func(resolved EventDestination, routing *EventRouting) error {
@@ -674,8 +694,9 @@ func (s *Store) SendSwarmEvent(ctx context.Context, req SwarmSendRequest) (Swarm
 	// A refusal rolls back the note and its receipt along with the publication.
 	intent := struct {
 		SwarmSendRequest
-		Collection string `json:"collection"`
-	}{req, req.Repo}
+		Replacement string `json:"replacement_event,omitempty"`
+		Collection  string `json:"collection"`
+	}{req, req.StationReplacement, req.Repo}
 	event, err := mutate(ctx, s, "event-publish", req.RequestID, intent, func(tx pgx.Tx) (AgentEvent, error) {
 		if req.Kind != "notice" && req.Kind != "request" {
 			return AgentEvent{}, failure("INVALID_REQUEST", "kind must be request or notice")
@@ -709,12 +730,25 @@ func (s *Store) SendSwarmEvent(ctx context.Context, req SwarmSendRequest) (Swarm
 		if err != nil {
 			return AgentEvent{}, err
 		}
-		return s.publishEventInternalTx(ctx, tx, eventReq, swarmOperatorDestination, "", false, eventPublicationChecks{
+		replaced := false
+		published, err := s.publishEventInternalTx(ctx, tx, eventReq, swarmOperatorDestination, "", false, eventPublicationChecks{
 			target: checkTarget,
 			superseded: func(ids []string) error {
+				if req.StationReplacement != "" {
+					for _, id := range ids {
+						if id != req.StationReplacement {
+							return failure("VERSION_CONFLICT", "the notice changed")
+						}
+						replaced = true
+					}
+				}
 				return swarmCheckSupersededEvents(ctx, tx, sc, ids)
 			},
 		})
+		if err == nil && req.StationReplacement != "" && !replaced {
+			return AgentEvent{}, failure("VERSION_CONFLICT", "the notice is no longer replaceable")
+		}
+		return published, err
 	}, guard)
 	if err != nil {
 		return SwarmEventDetails{}, s.retainEventAdmissionRefusal(ctx, req.Repo, err)
@@ -821,6 +855,9 @@ func (s *Store) CancelSwarmDelivery(ctx context.Context, req SwarmCancelDelivery
 	})
 	replay := func(tx pgx.Tx) error {
 		delivery, err := swarmActionDeliveryTx(ctx, tx, sc, req.DeliveryID)
+		if i, ok := ctx.Value(stationActionKey{}).(StationIdentity); err == nil && ok && delivery.Consumer != i.Principal() {
+			return swarmDeliveryNotFound()
+		}
 		if err == nil && !delivery.canReadCancellation(sc) {
 			return swarmDeliveryNotFound()
 		}
@@ -834,6 +871,9 @@ func (s *Store) CancelSwarmDelivery(ctx context.Context, req SwarmCancelDelivery
 		delivery, err := swarmActionDeliveryTx(ctx, tx, sc, req.DeliveryID)
 		if err != nil {
 			return err
+		}
+		if i, ok := ctx.Value(stationActionKey{}).(StationIdentity); ok && delivery.Consumer != i.Principal() {
+			return swarmDeliveryNotFound()
 		}
 		if !delivery.canCancel(sc) {
 			return swarmDeliveryNotFound()
@@ -925,6 +965,9 @@ func (s *Store) CancelSwarmWait(ctx context.Context, req SwarmCancelWaitRequest)
 	var sc swarmScope
 	guard := s.swarmActionGuard(ctx, req.SwarmActionRequest, func(_ pgx.Tx, scope swarmScope) error {
 		sc = scope
+		if i, ok := ctx.Value(stationActionKey{}).(StationIdentity); ok && req.ExpectedOwner != i.Principal() {
+			return swarmWaitNotFound()
+		}
 		return validID(req.WaitID)
 	})
 	readOwned := func(tx pgx.Tx, scope swarmScope) (SwarmWait, error) {

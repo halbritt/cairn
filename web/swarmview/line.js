@@ -6,14 +6,16 @@ function renderFactoryLine(line, { el, node, set, age }) {
   set(el("line-name"), empty ? "No project" : line.invalid || line.name);
   document.title = (line.invalid || line.name) + " · Line · Cairn";
   for (const child of section.children)
-    if (!child.matches(".last-good"))
-      child.hidden = Boolean(line.invalid);
-  const notice=el("line-empty");
+    if (!child.matches(".last-good")) child.hidden = Boolean(line.invalid);
+  const notice = el("line-empty");
   notice.hidden = !empty;
   if (empty) {
-    const back=node("a",null,"Back to Plant");
-    back.href="/";
-    notice.replaceChildren("Every online agent currently has a project or belongs to a campaign. ",back);
+    const back = node("a", null, "Back to Plant");
+    back.href = "/";
+    notice.replaceChildren(
+      "Every online agent currently has a project or belongs to a campaign. ",
+      back,
+    );
   }
   if (line.invalid) return;
 
@@ -153,34 +155,6 @@ function renderFactoryLine(line, { el, node, set, age }) {
       gates.append(d);
     } else if (!all.length) gates.append(node("p", null, "No open gates"));
   }
-  function requestText(r) {
-    if (!r.group) return "no reply yet from " + r.missing.join(", ");
-    let text =
-      (r.incomplete ? "at least " : "") +
-      (r.counted || 0) +
-      " of " +
-      r.total +
-      " replied";
-    if (r.missing?.length) text += " · no reply from " + r.missing.join(", ");
-    if (r.cancelled) text += ", " + r.cancelled + " cancelled";
-    if (r.group === "collected")
-      text += " · closed: all " + r.total + " replied";
-    if (r.group === "partial")
-      text += " · closed with " + (r.counted || 0) + " of " + r.total;
-    if (r.group === "incomplete") text += " · closed, not complete";
-    for (const [k, n] of Object.entries(r.other || {})) {
-      text +=
-        " · " +
-        n +
-        " " +
-        (k === "unmatched"
-          ? n === 1
-            ? "reply that matches no member"
-            : "replies that match no member"
-          : k + (n === 1 ? " reply" : " replies"));
-    }
-    return text;
-  }
   const working = agents.find(
       (a) => a.state === "working" || a.state === "busy",
     ),
@@ -224,7 +198,7 @@ function renderFactoryLine(line, { el, node, set, age }) {
       (r) => r.sender === a.label && (!r.group || r.group === "open"),
     );
     if (outgoing.length) {
-      const p = node("div", null, requestText(outgoing[0]) + " · ");
+      const p = node("div", null, factoryRequestText(outgoing[0]) + " · ");
       p.append(since(outgoing[0].since));
       flow.append(p);
       if (outgoing.length > 1)
@@ -317,7 +291,7 @@ function renderFactoryLine(line, { el, node, set, age }) {
       pairs,
       r.sender +
         " · " +
-        requestText(r) +
+        factoryRequestText(r) +
         (r.summary ? " · " + r.summary : "") +
         " · ",
       since(r.since),
@@ -328,4 +302,33 @@ function renderFactoryLine(line, { el, node, set, age }) {
       .querySelector('[data-focus="' + CSS.escape(active) + '"]')
       ?.focus({ preventScroll: true });
   section.dataset.rendered = "true";
+}
+
+function factoryRequestText(r) {
+  if (!r.group) return "no reply yet from " + (r.missing || []).join(", ");
+  let text =
+    (r.incomplete ? "at least " : "") +
+    (r.counted || 0) +
+    " of " +
+    r.total +
+    " replied";
+  if (r.missing?.length)
+    text += " · no reply from " + (r.missing || []).join(", ");
+  if (r.cancelled) text += ", " + r.cancelled + " cancelled";
+  if (r.group === "collected") text += " · closed: all " + r.total + " replied";
+  if (r.group === "partial")
+    text += " · closed with " + (r.counted || 0) + " of " + r.total;
+  if (r.group === "incomplete") text += " · closed, not complete";
+  for (const [k, n] of Object.entries(r.other || {})) {
+    text +=
+      " · " +
+      n +
+      " " +
+      (k === "unmatched"
+        ? n === 1
+          ? "reply that matches no member"
+          : "replies that match no member"
+        : k + (n === 1 ? " reply" : " replies"));
+  }
+  return text;
 }

@@ -22,6 +22,7 @@ type plantRevision struct {
 	At time.Time `json:"at"`
 }
 type plantObservation struct {
+	station    *stationScope
 	retainDate bool // A cached Line remains dated when its store read fails.
 	facts      *core.PlantFacts
 	projection *plantCensus
@@ -37,6 +38,7 @@ type plantObservation struct {
 	changed    bool
 }
 type plantLease struct {
+	revision      uint64
 	scope, window string
 	started       time.Time
 	partial       bool
@@ -312,6 +314,10 @@ func (s *swarmServer) plantHTTP(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 		}
 		w.Header().Set("Server-Timing", "n1;dur="+strconv.FormatFloat(float64(v.duration)/float64(time.Millisecond), 'f', 3, 64))
+		if r.URL.Path == "/api/swarm/station" {
+			writeSwarmJSON(w, status, map[string]any{"station": v.census, "tick": v.tick(s.now())})
+			return
+		}
 		if r.URL.Path == "/api/swarm/line" {
 			writeSwarmJSON(w, status, map[string]any{"line": v.census, "tick": v.tick(s.now())})
 			return
@@ -378,6 +384,9 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 		return
 	}
 	scope := "plant"
+	if r.URL.Path == "/api/swarm/station/stream" {
+		scope = "station:" + r.URL.Query().Get("id")
+	}
 	if r.URL.Path == "/api/swarm/line/stream" {
 		scope = "line:" + r.URL.Query().Get("id")
 	}
@@ -445,7 +454,7 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 			if scope == "needs" {
 				data = v.needs
 			}
-			freshSnapshot := scope == "needs" && v.store == "live" && !v.db.Before(started) && grantedWindow != v.window
+			freshSnapshot := (scope == "needs" || strings.HasPrefix(scope, "station:")) && v.store == "live" && !v.db.Before(started) && grantedWindow != v.window
 			if len(data) > 0 && (v.changed || first || freshSnapshot || traffic.omitted > 0) {
 				if !traffic.allow(now, len(data)+64, v.changed, first) {
 					t.Partial = true
@@ -463,6 +472,7 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 			lease := h.leases[key]
 			lease.partial = t.Partial
 			if len(data) > 0 && v.store == "live" && !v.db.Before(started) && !t.Partial {
+				lease.revision = v.revision
 				lease.window = v.window
 				grantedWindow = v.window
 			}

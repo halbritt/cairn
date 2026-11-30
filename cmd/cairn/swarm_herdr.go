@@ -15,16 +15,19 @@ import (
 )
 
 type swarmPane struct {
-	PaneID        string `json:"pane_id"`
-	TabID         string `json:"tab_id,omitempty"`
-	WorkspaceID   string `json:"workspace_id,omitempty"`
-	AgentStatus   string `json:"agent_status"`
-	TerminalTitle string `json:"terminal_title,omitempty"`
-	Focused       bool   `json:"focused,omitempty"`
-	FocusCommand  string `json:"focus_command"`
+	workspaceNumber, tabNumber int64
+	workspaceLabel, tabLabel   string
+	PaneID                     string `json:"pane_id"`
+	TabID                      string `json:"tab_id,omitempty"`
+	WorkspaceID                string `json:"workspace_id,omitempty"`
+	AgentStatus                string `json:"agent_status"`
+	TerminalTitle              string `json:"terminal_title,omitempty"`
+	Focused                    bool   `json:"focused,omitempty"`
+	FocusCommand               string `json:"focus_command"`
 }
 
 type swarmPaneObservation struct {
+	family            map[string][]stationHelperRef
 	Helpers           map[string]string    `json:"-"`
 	ObservedAt        time.Time            `json:"observed_at"`
 	Status            string               `json:"status"`
@@ -36,7 +39,7 @@ type swarmPaneObservation struct {
 
 type swarmPaneReader func(ctx context.Context) swarmPaneObservation
 
-func newHerdrPaneReader(bindingsDir, procRoot string) swarmPaneReader {
+func newHerdrPaneReader(bindingsDir, procRoot string, stationUsers ...func() int32) swarmPaneReader {
 	return func(ctx context.Context) swarmPaneObservation {
 		observation := swarmPaneObservation{Status: "unavailable", Panes: make(map[string]swarmPane)}
 		scan, err := swarmHerdrSessions(ctx, bindingsDir, procRoot)
@@ -55,6 +58,10 @@ func newHerdrPaneReader(bindingsDir, procRoot string) swarmPaneReader {
 			return observation
 		}
 		observation.Helpers = map[string]string{}
+		scan.client.PaneNames = len(stationUsers) > 0 && stationUsers[0]() > 0
+		if scan.client.PaneNames {
+			observation.family = stationFamilies(scan.sessions)
+		}
 		sessions := make([]wake.PaneSession, 0, len(scan.sessions))
 		for _, session := range scan.sessions {
 			if session.HelperExecution != "" {
@@ -82,6 +89,7 @@ func newHerdrPaneReader(bindingsDir, procRoot string) swarmPaneReader {
 				return observation
 			}
 			observation.Panes[match.AgentID] = swarmPane{
+				workspaceNumber: match.WorkspaceNumber, tabNumber: match.TabNumber, workspaceLabel: match.WorkspaceLabel, tabLabel: match.TabLabel,
 				PaneID:        match.PaneID,
 				TabID:         match.TabID,
 				WorkspaceID:   match.WorkspaceID,
@@ -143,7 +151,8 @@ type swarmHerdrScan struct {
 }
 
 type swarmLocalSession struct {
-	HelperExecution string
+	execution, helperParent, helperState string
+	HelperExecution                      string
 	wake.PaneSession
 	ConfigHome string
 	AgyHome    string
@@ -263,11 +272,13 @@ func appendSwarmHerdrSessions(ctx context.Context, scan *swarmHerdrScan, directo
 		if harness == "" {
 			harness = binding.Harness
 		}
-		helper := ""
+		helper, parent, helperState := "", "", ""
 		if harness == "agy" && state.Helper != nil && state.Helper.Parent != "" && (state.Helper.State == "SUBAGENT_STATE_KILLED" || state.Helper.State == "SUBAGENT_STATE_ALIVE") {
 			helper = state.Agent.Execution
+			parent = state.Helper.Parent
+			helperState = state.Helper.State
 		}
-		scan.sessions = append(scan.sessions, swarmLocalSession{HelperExecution: helper,
+		scan.sessions = append(scan.sessions, swarmLocalSession{execution: state.Agent.Execution, HelperExecution: helper, helperParent: parent, helperState: helperState,
 			PaneSession: wake.PaneSession{
 				AgentID: state.Agent.ID, NativeSessionID: state.Agent.NativeID, Harness: harness,
 				Process: state.Process, StateDir: directory, StatePath: path,
@@ -297,4 +308,34 @@ func swarmPaneFocusCommand(paneID string) string {
 		return "herdr agent focus " + paneID
 	}
 	return "herdr agent focus -- '" + strings.ReplaceAll(paneID, "'", "'\"'\"'") + "'"
+}
+
+type stationHelperRef struct{ ID, Execution, State string }
+
+func stationFamilies(sessions []swarmLocalSession) map[string][]stationHelperRef {
+	type key struct{ home, native string }
+	owners := map[key][]string{}
+	for _, s := range sessions {
+		if s.Harness == "agy" {
+			k := key{s.StateDir, s.NativeSessionID}
+			owners[k] = append(owners[k], s.AgentID+"/"+s.execution)
+		}
+	}
+	out := map[string][]stationHelperRef{}
+	for _, ids := range owners {
+		if len(ids) == 1 {
+			out[ids[0]] = nil
+		}
+	}
+	for _, s := range sessions {
+		parents := owners[key{s.StateDir, s.helperParent}]
+		if s.HelperExecution != "" && len(parents) == 1 {
+			state := "active"
+			if s.helperState == "SUBAGENT_STATE_KILLED" {
+				state = "ended"
+			}
+			out[parents[0]] = append(out[parents[0]], stationHelperRef{s.AgentID, s.HelperExecution, state})
+		}
+	}
+	return out
 }

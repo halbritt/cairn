@@ -18,6 +18,8 @@ type PaneSession struct {
 
 // PaneMatch is the Herdr state observed for one Cairn session.
 type PaneMatch struct {
+	WorkspaceNumber, TabNumber                                      int64
+	WorkspaceLabel, TabLabel                                        string
 	AgentID, PaneID, TabID, WorkspaceID, AgentStatus, TerminalTitle string
 	Focused                                                         bool
 }
@@ -85,6 +87,19 @@ func (c HerdrClient) observePanes(ctx context.Context, sessions []PaneSession, b
 		}
 		if host != nil {
 			matches = append(matches, paneMatch(session.AgentID, host))
+		}
+	}
+	if c.PaneNames && len(matches) > 0 {
+		// The two lists cover every workspace. IDs are join keys, never display numbers.
+		workspaces := c.paneNames(ctx, env, "workspace")
+		tabs := c.paneNames(ctx, env, "tab")
+		for i := range matches {
+			m := &matches[i]
+			w, t := workspaces[m.WorkspaceID], tabs[m.TabID]
+			m.WorkspaceNumber, m.WorkspaceLabel = w.number, w.label
+			if t.workspace == m.WorkspaceID {
+				m.TabNumber, m.TabLabel = t.number, t.label
+			}
 		}
 	}
 	return matches, ctx.Err()
@@ -227,4 +242,30 @@ func paneMatch(agentID string, host map[string]any) PaneMatch {
 		pane.TerminalTitle, _ = host["terminal_title"].(string)
 	}
 	return pane
+}
+
+type paneName struct {
+	number           int64
+	label, workspace string
+}
+
+func (c HerdrClient) paneNames(ctx context.Context, env []string, kind string) map[string]paneName {
+	result, err := c.Call(ctx, env, kind, "list")
+	if err != nil {
+		return nil
+	}
+	out := map[string]paneName{}
+	items, _ := result[kind+"s"].([]any)
+	for _, v := range items {
+		row, _ := v.(map[string]any)
+		id, _ := row[kind+"_id"].(string)
+		number, ok := parseExactInt64(row["number"])
+		if id == "" || !ok || number < 1 {
+			continue
+		}
+		label, _ := row["label"].(string)
+		workspace, _ := row["workspace_id"].(string)
+		out[id] = paneName{number, label, workspace}
+	}
+	return out
 }

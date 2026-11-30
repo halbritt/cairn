@@ -1,0 +1,114 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/halbritt/cairn/core"
+)
+
+func TestStationRequiresFreshScopedSnapshot(t *testing.T) {
+	now := time.Now()
+	s := &swarmServer{now: func() time.Time { return now }}
+	id := core.StationIdentity{Label: "agent-1"}
+	scope := &stationScope{identity: id}
+	station := &plantHub{generation: 2, window: "win", current: plantObservation{store: "live", db: now, revision: 3, station: scope}}
+	s.lines = map[string]*plantHub{"station:agent-1": station}
+	s.plant.generation = 2
+	s.plant.current.projection = &plantCensus{}
+	s.plant.current.store = "live"
+	live := plantLease{session: "login", scope: "station:agent-1", window: "win", started: now, seen: now, revision: 3}
+	s.plant.leases = map[string]plantLease{"key": live}
+	check := func(session, label, cursor string, want bool) {
+		t.Helper()
+		_, unlock, ok := s.lockStation(session, label, "key", cursor)
+		if ok {
+			unlock()
+		}
+		if ok != want {
+			t.Fatalf("%s/%s/%s got %v", session, label, cursor, ok)
+		}
+	}
+	check("login", "agent-1", "win/3", true)
+	for _, campaign := range []string{"", "test"} {
+		scope.identity.Campaign = campaign
+		ops := []string{"reply"}
+		if campaign == "" {
+			ops = append(ops, "send", "replace", "cancel-delivery", "cancel-wait")
+		}
+		for _, op := range ops {
+			req := httptest.NewRequest("POST", "/api/swarm/station/action/"+op+"?id=agent-1", strings.NewReader("{}"))
+			req.Header.Set("X-Station-Stream", "key")
+			req.Header.Set("X-Station-Cursor", "win/3")
+			w := httptest.NewRecorder()
+			s.stationHTTPAction(w, req, "login")
+			if w.Code != 403 || !strings.Contains(w.Body.String(), stationUnavailable) {
+				t.Fatal(campaign, op, w.Code, w.Body.String())
+			}
+		}
+	}
+	s.plant.current.projection.Invalid = "invalid"
+	check("login", "agent-1", "win/3", false)
+	s.plant.current.projection.Invalid = ""
+	check("other", "agent-1", "win/3", false)
+	check("login", "agent-2", "win/3", false)
+	check("login", "agent-1", "win/2", false)
+	for _, change := range []func(*plantLease){func(l *plantLease) { l.partial = true }, func(l *plantLease) { l.scope = "plant" }, func(l *plantLease) { l.started = now.Add(time.Millisecond) }, func(l *plantLease) { l.seen = now.Add(-30 * time.Second) }} {
+		l := live
+		change(&l)
+		s.plant.leases["key"] = l
+		check("login", "agent-1", "win/3", false)
+	}
+	s.plant.leases["key"] = live
+	s.plant.current.store = "not readable"
+	check("login", "agent-1", "win/3", false)
+	s.plant.current.store = "live"
+	now = now.Add(11 * time.Second)
+	check("login", "agent-1", "win/3", false)
+}
+
+func TestStationProjection(t *testing.T) {
+	now := time.Now()
+	s := newSwarmServer(nil, "repo", 1, swarmTestToken, swarmNoPanes)
+	s.now = func() time.Time { return now }
+	agent := core.PlantSession{ID: "worker", Execution: "run", Label: "agent-1", Online: true}
+	child := core.PlantSession{ID: "child", Execution: "child-run", Label: "agent-2", Online: true}
+	l := &plantLine{ID: "project:test", Name: "test", Kind: "project", Agents: []plantAgent{{id: agent.ID, Label: agent.Label, State: "working"}}}
+	v := plantObservation{facts: &core.PlantFacts{Generation: 1, Sessions: []core.PlantSession{agent, child}}, projection: &plantCensus{Lines: []*plantLine{l}}}
+	s.readStation = func(_ context.Context, _ string, i core.StationIdentity) (core.StationFacts, error) {
+		return core.StationFacts{Identity: i, Harness: "agy", Task: "Plan CAIRN-912", Held: []core.StationDelivery{{Kind: "request", Summary: "Held task"}}, Messages: []core.StationMessage{{ID: "message", Summary: "https://secret@example.org/message", Readable: true}}}, nil
+	}
+	s.panes.latest = &swarmPaneObservation{Status: "ok", ObservedAt: now, Panes: map[string]swarmPane{"worker": {workspaceNumber: 12, tabNumber: 4, PaneID: "internal-pane", TerminalTitle: "Compiler"}}, family: map[string][]stationHelperRef{"worker/run": {{ID: "child", Execution: "child-run", State: "active"}}}}
+	s.prompts.latest = &swarmPromptObservation{Status: "ok", ObservedAt: now, Prompts: map[string]swarmPrompt{"worker": {swarmPromptLine: swarmPromptLine{Text: "Typed prompt"}, Kind: swarmPromptTyped}}}
+	read := func() factoryStation {
+		t.Helper()
+		raw, scope, err := s.stationSnapshot(t.Context(), agent.Label, v)
+		if err != nil || scope == nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "secret@") || strings.Contains(string(raw), "internal-pane") {
+			t.Fatal("private field leaked")
+		}
+		var station factoryStation
+		if err = json.Unmarshal(raw, &station); err != nil {
+			t.Fatal(err)
+		}
+		return station
+	}
+	out := read()
+	if out.Member || out.Source != "Reported task" || out.Task != "Plan CAIRN-912" || len(out.Tracker) != 1 || out.Pane != "Herdr #12 · tab 4" || len(out.Helpers) != 1 || out.Helpers[0].Label != "agent-2" || out.Context.Used != nil || out.Context.Reason == "" {
+		t.Fatalf("station: %+v", out)
+	}
+	s.panes.latest.Helpers = map[string]string{"worker": "run"}
+	if got := read(); got.Task != "Task withheld" || len(got.Tracker) != 0 {
+		t.Fatal("helper task disclosed")
+	}
+	s.panes.latest = nil
+	if got := read(); got.Source != "Helper status not known" {
+		t.Fatal("unverified helper status", got.Source)
+	}
+}

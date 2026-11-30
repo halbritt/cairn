@@ -43,6 +43,7 @@ type HerdrTarget struct {
 type HerdrCommandRunner func(context.Context, []string, []string) (stdout, stderr []byte, exitCode int, err error)
 
 type HerdrClient struct {
+	PaneNames  bool // Include human workspace/tab names in the pane observation.
 	Executable string
 	ProcRoot   string
 	Runner     HerdrCommandRunner

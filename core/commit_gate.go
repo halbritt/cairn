@@ -24,8 +24,23 @@ type commitGateKey struct{}
 
 // WithCommitGate returns a context under which every store transaction asks
 // gate before it commits. Transactions begun under any other context are not
-// affected.
+// affected. Nested gates must all admit the commit. Releases run in reverse order.
 func WithCommitGate(ctx context.Context, gate CommitGate) context.Context {
+	if prior := commitGateFrom(ctx); prior != nil {
+		next := gate
+		gate = func() (func(), error) {
+			first, err := prior()
+			if err != nil {
+				return nil, err
+			}
+			second, err := next()
+			if err != nil {
+				first()
+				return nil, err
+			}
+			return func() { second(); first() }, nil
+		}
+	}
 	return context.WithValue(ctx, commitGateKey{}, gate)
 }
 

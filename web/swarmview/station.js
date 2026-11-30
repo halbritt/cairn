@@ -1,0 +1,613 @@
+"use strict";
+function factoryStationPage(label, { el, node, set, age, state }) {
+  const screen = el("station-screen"),
+    form = el("station-form"),
+    reader = el("station-reader"),
+    result = el("station-result");
+  document.body.classList.add("station-page");
+  document.querySelector("h1").id = "station-name";
+  set(el("station-name"), label);
+  document.title = label + " · Station · Cairn";
+  document.querySelector("header nav a").removeAttribute("aria-current");
+  const unavailable = "Not available: needs a decision of the owner";
+  let current,
+    readController,
+    readTarget,
+    operation,
+    version = 0;
+  const rows = (v) => v || [];
+  const paragraph = (text) => node("p", "", text);
+  const heading = (text) => node("h2", "", text);
+  const link = (l) => {
+    if (!l.url) return node("span", "", l.name);
+    const a = node("a", "", l.name);
+    a.href = l.url;
+    return a;
+  };
+  const button = (text, fn, reason) => {
+    const b = node("button", "", text);
+    b.type = "button";
+    b.disabled = !!reason;
+    b.onclick = fn;
+    if (!reason) b.dataset.stationLive = "";
+    return b;
+  };
+  const control = (parent, text, fn, reason) => {
+    const b = button(text, fn, reason);
+    if (parent.id === "station-buttons") b.dataset.row = text;
+    const wrap = node("div", "station-control");
+    wrap.append(b);
+    if (reason) wrap.append(node("small", "", reason));
+    parent.append(wrap);
+    return b;
+  };
+  const when = (stamp) =>
+    stamp ? new Date(stamp).toLocaleString() : "not known";
+  const duration = (stamp) => {
+    if (!stamp) return "age not known";
+    const n = node("time", "", age(Date.parse(stamp)));
+    n.dateTime = stamp;
+    return n;
+  };
+  function section(parent, title, items, empty, draw, description) {
+    parent.append(heading(title));
+    if (description) parent.append(description);
+    if (!items.length) {
+      parent.append(paragraph(empty));
+      return;
+    }
+    const list = node("ul");
+    for (const x of items) {
+      const li = node("li");
+      draw(li, x);
+      list.append(li);
+    }
+    parent.append(list);
+  }
+  function clearBody() {
+    readController?.abort();
+    readController = null;
+    readTarget = "";
+    reader.querySelector("pre").textContent = "";
+    if (reader.open) reader.close();
+  }
+  reader.querySelector("button").onclick = clearBody;
+  reader.addEventListener("close", () => {
+    if (!reader.open) clearBody();
+  });
+  function clear() {
+    version++;
+    clearBody();
+    operation = null;
+    form.replaceChildren();
+    set(result, "");
+  }
+  window.addEventListener("pagehide", clear);
+  function ready() {
+    const live = Boolean(current?.label === label && state().ready);
+    set(
+      el("station-availability"),
+      live || !current?.member ? "" : "Waiting for a fresh Station snapshot.",
+    );
+    for (const b of screen.querySelectorAll("[data-station-live]"))
+      b.disabled = !live || !!operation?.busy;
+    if (!live && readTarget) clearBody();
+  }
+  async function api(path, target, payload, signal) {
+    const g = state();
+    if (!g.ready) throw Error("Waiting for a fresh Station snapshot.");
+    const headers = {
+      "X-Station-Stream": g.stream,
+      "X-Station-Cursor": g.cursor,
+    };
+    if (payload) {
+      const r = await fetch("/api/auth/session", { signal });
+      const auth = await r.json();
+      if (!auth.authenticated) {
+        clear();
+        location.reload();
+        throw Error("Session ended.");
+      }
+      headers["X-CSRF-Token"] = auth.csrf_token;
+      headers["Content-Type"] = "application/json";
+    }
+    const q = new URLSearchParams({ id: label });
+    if (target) q.set("target", target);
+    const r = await fetch("/api/swarm/station/" + path + "?" + q, {
+      method: payload ? "POST" : "GET",
+      headers,
+      body: payload && JSON.stringify(payload),
+      signal,
+    });
+    if (r.status === 401) {
+      clear();
+      location.reload();
+      throw Error("Session ended.");
+    }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok && !d.preview)
+      throw Error(d.error || "This target is unavailable.");
+    return d;
+  }
+  async function read(id) {
+    clearBody();
+    const ctl = new AbortController();
+    readController = ctl;
+    readTarget = id;
+    reader.querySelector("pre").textContent = "Reading message…";
+    reader.showModal();
+    try {
+      const d = await api("message", id, null, ctl.signal);
+      if (readController === ctl && state().ready)
+        reader.querySelector("pre").textContent = d.withheld
+          ? "Text withheld"
+          : d.body + (d.truncated ? "\n[Message truncated]" : "");
+    } catch (e) {
+      if (readController === ctl)
+        reader.querySelector("pre").textContent = e.message;
+    }
+  }
+  function closeForm() {
+    operation = null;
+    form.replaceChildren();
+    ready();
+  }
+  function begin(op, target) {
+    if (operation?.busy) return;
+    operation = { op, target, request_id: crypto.randomUUID() };
+    set(result, "");
+    form.replaceChildren();
+    return operation;
+  }
+  function field(title, tag, options) {
+    const l = node("label");
+    const caption = node("span", "", title);
+    caption.id = "station-field-" + title.toLowerCase().replaceAll(" ", "-");
+    const n = node(tag);
+    n.setAttribute("aria-labelledby", caption.id);
+    l.append(caption);
+    if (options)
+      for (const [value, name] of options) {
+        const o = node("option", "", name);
+        o.value = value;
+        n.append(o);
+      }
+    l.append(n);
+    form.append(l);
+    return n;
+  }
+  function submitControl(title, prepare) {
+    const own = operation;
+    control(form, title, async () => {
+      if (operation !== own || own.busy) return;
+      const input = prepare();
+      if (!input) return;
+      const signature = JSON.stringify(input);
+      if (own.signature && own.signature !== signature)
+        own.request_id = crypto.randomUUID();
+      own.signature = signature;
+      own.busy = true;
+      ready();
+      const turn = version;
+      try {
+        const d = await api("action/" + own.op, null, {
+          ...input,
+          request_id: own.request_id,
+        });
+        if (version !== turn || own !== operation) return;
+        if (d.preview) {
+          own.request_id = crypto.randomUUID();
+          showPreview(own, d.preview);
+          set(result, d.error);
+          return;
+        }
+        closeForm();
+        set(
+          result,
+          {
+            sent: "Sent. Check the message envelope for receipt.",
+            cancelled: "Cancelled.",
+            already_terminal: "This delivery already ended.",
+            cancel_pending: "Cancel pending.",
+          }[d.outcome] || d.outcome,
+        );
+      } catch (e) {
+        if (version === turn && operation === own) set(result, e.message);
+      } finally {
+        own.busy = false;
+        ready();
+      }
+    });
+    control(form, "Close", () => {
+      if (!own.busy) closeForm();
+    });
+    ready();
+  }
+  function compose(replace) {
+    const op = begin(replace ? "replace" : "send");
+    if (!op) return;
+    form.append(
+      heading(replace ? "Replace my earlier notice" : "Write to " + label),
+    );
+    const notice = replace
+      ? field(
+          "Earlier notice",
+          "select",
+          rows(current.replacements).map((x) => [x.id, x.text || "Notice"]),
+        )
+      : null;
+    const kind = replace
+      ? null
+      : field("Kind", "select", [
+          ["request", "Request"],
+          ["notice", "Notice"],
+        ]);
+    const action = field("Action requested", "select", [
+      ["none", "None"],
+      ["review", "Review"],
+      ["decide", "Decide"],
+    ]);
+    const update = () => {
+      action.parentElement.hidden = kind?.value === "request";
+    };
+    if (kind) kind.onchange = update;
+    update();
+    const summary = field("Summary", "input");
+    summary.maxLength = 280;
+    const body = field("Message", "textarea");
+    submitControl(replace ? "Replace notice" : "Send", () => {
+      if (!summary.value.trim() || !body.value.trim()) {
+        set(result, "Enter a summary and a message.");
+        return;
+      }
+      if (new TextEncoder().encode(summary.value).length > 280) {
+        set(result, "Shorten the summary to 280 UTF-8 bytes.");
+        return;
+      }
+      return {
+        target: notice?.value,
+        kind: kind?.value || "notice",
+        action: kind?.value === "request" ? "" : action.value,
+        summary: summary.value,
+        body: body.value,
+      };
+    });
+    if (!replace)
+      control(
+        form,
+        "Replace my earlier notice",
+        () => compose(true),
+        rows(current.replacements).length
+          ? ""
+          : "No pending notice of yours can be replaced.",
+      );
+    summary.focus();
+  }
+  function showPreview(own, p) {
+    form.replaceChildren();
+    form.append(
+      heading("Cancel one delivery"),
+      paragraph("Recipient: " + p.recipient + " · " + p.state),
+      paragraph("Delivery " + p.target),
+      paragraph("Other deliveries: " + (rows(p.siblings).join(", ") || "none")),
+      paragraph("Direct reply waits that keep waiting: " + p.direct_waits),
+    );
+    if (p.group)
+      form.append(
+        paragraph(
+          "Group " +
+            p.group +
+            " · " +
+            p.responded +
+            " of " +
+            p.expected +
+            " replied · " +
+            (p.counted
+              ? "this reply counts"
+              : "no counted reply from this recipient") +
+            " · group closure waits: " +
+            p.closure_waits,
+        ),
+      );
+    if (!p.available) {
+      form.append(paragraph("Unavailable: " + (p.refusal || p.state)));
+      control(form, "Close", closeForm).focus();
+      return;
+    }
+    const reason = field("Reason", "input");
+    reason.focus();
+    submitControl("Confirm cancellation", () => {
+      const length = Array.from(reason.value.trim()).length;
+      if (length < 8 || length > 4000) {
+        set(result, "Enter a cancellation reason of 8 to 4,000 characters.");
+        return;
+      }
+      return {
+        target: own.target,
+        preview_token: p.preview_token,
+        reason: reason.value,
+      };
+    });
+  }
+  async function preview(id) {
+    const own = begin("cancel-delivery", id);
+    if (!own) return;
+    try {
+      const d = await api("action/cancel-preview", id);
+      if (operation === own) showPreview(own, d);
+    } catch (e) {
+      if (operation === own) {
+        closeForm();
+        set(result, e.message);
+      }
+    }
+  }
+  function cancelWait(w) {
+    if (!begin("cancel-wait", w.id)) return;
+    form.append(
+      heading("Cancel this wait"),
+      paragraph(
+        w.owner + " waits on " + w.on.join(", ") + " until " + when(w.until),
+      ),
+    );
+    submitControl("Confirm cancellation", () => ({
+      target: w.id,
+      owner: w.owner,
+      guard: w.guard,
+    }));
+    form.querySelector("button")?.focus();
+  }
+  function render(d) {
+    const focus = screen.contains(document.activeElement)
+      ? document.activeElement.dataset.row
+      : null;
+    current = d;
+    screen.hidden = false;
+    for (const id of [
+      "station-line",
+      "station-work",
+      "station-buttons",
+      "station-inbox",
+      "station-agent",
+    ])
+      el(id).replaceChildren();
+    if (d.invalid || d.label !== label) {
+      clear();
+      el("station-line").append(
+        d.invalid || "Station unavailable.",
+        " ",
+        link({ url: "/", name: "Back to Plant" }),
+      );
+      return;
+    }
+    if (
+      readTarget &&
+      !rows(d.messages).some((m) => m.id === readTarget && m.readable)
+    )
+      clearBody();
+    const back = el("station-line");
+    back.append(
+      link({ url: d.line.url, name: "Back to " + d.line.name }),
+      " · " + d.state,
+    );
+    for (const l of rows(d.also)) back.append(" · Also in ", link(l));
+    const work = el("station-work");
+    work.append(
+      heading("Works on"),
+      node("strong", "", d.task),
+      paragraph(d.source),
+    );
+    for (const t of rows(d.tracker)) work.append(link(t), " ");
+    const buttons = el("station-buttons");
+    buttons.append(heading("Actions"));
+    control(
+      buttons,
+      "Write to " + label,
+      () => compose(false),
+      d.member ? "" : unavailable,
+    );
+    control(
+      buttons,
+      "Replace my earlier notice",
+      () => compose(true),
+      !d.member
+        ? unavailable
+        : rows(d.replacements).length
+          ? ""
+          : "No pending notice of yours can be replaced.",
+    );
+    if (!d.member) {
+      control(buttons, "Cancel this delivery", null, unavailable);
+      control(buttons, "Cancel this wait", null, unavailable);
+    }
+    control(buttons, "Reply", null, unavailable);
+    const inbox = el("station-inbox");
+    const delivery = (li, x) => {
+      li.append(
+        x.kind + " from " + x.from + " · " + x.state + " · ",
+        duration(x.at),
+        paragraph(x.text || "No summary"),
+      );
+      const b = control(
+        li,
+        "Cancel this delivery",
+        () => preview(x.id),
+        !d.member
+          ? unavailable
+          : x.state === "pending"
+            ? ""
+            : x.state === "ended"
+              ? "Already ended · " + x.final
+              : "Held by " +
+                label +
+                (x.at ? " since " + when(x.at) : " · start time not known"),
+      );
+      b.dataset.row = "delivery/" + x.id;
+    };
+    section(inbox, "Holds", rows(d.held), "Nothing held.", delivery);
+    const queueSummary = d.eligible
+      ? paragraph(d.eligible + " eligible · oldest ")
+      : null;
+    if (queueSummary) queueSummary.append(duration(d.oldest));
+    section(
+      inbox,
+      "Queue",
+      rows(d.queue),
+      "Queue empty.",
+      delivery,
+      queueSummary,
+    );
+    if (d.remaining) inbox.append(paragraph(d.remaining + " more queued"));
+    if (rows(d.ended).length)
+      section(inbox, "Recently ended", d.ended, "", delivery);
+    const requests = (li, r) => {
+      li.append(
+        (r.summary || "Request") +
+          " · from " +
+          r.sender +
+          " · " +
+          factoryRequestText(r) +
+          " · ",
+        duration(r.since),
+      );
+    };
+    section(
+      inbox,
+      "Requests sent without a reply",
+      rows(d.outgoing),
+      "None.",
+      requests,
+    );
+    section(
+      inbox,
+      "Requests still to answer",
+      rows(d.incoming),
+      "None.",
+      requests,
+    );
+    section(
+      inbox,
+      "Registered waits",
+      rows(d.waits),
+      "No registered waits.",
+      (li, w) => {
+        li.append(
+          w.state !== "waiting"
+            ? w.owner + " · " + w.state
+            : w.owner +
+                " waits on " +
+                w.on.join(", ") +
+                " until " +
+                when(w.until) +
+                " ",
+        );
+        control(
+          li,
+          "Cancel this wait",
+          () => cancelWait(w),
+          !d.member
+            ? unavailable
+            : w.state !== "waiting"
+              ? "Already ended · " + w.state
+              : !w.own
+                ? "This wait belongs to " + w.owner + "."
+                : "",
+        ).dataset.row = "wait/" + w.id;
+      },
+    );
+    section(
+      inbox,
+      "Messages",
+      rows(d.messages),
+      "No recent messages.",
+      (li, m) => {
+        li.append(
+          m.kind + " · " + m.sender + " → " + m.to + " · ",
+          duration(m.at),
+          paragraph(
+            (m.summary || "No summary") +
+              (m.unseen ? " · sent, not yet seen" : ""),
+          ),
+        );
+        control(
+          li,
+          "Read this message",
+          () => read(m.id),
+          m.readable ? "" : "Message body withheld.",
+        ).dataset.row = "message/" + m.id;
+      },
+    );
+    const agent = el("station-agent"),
+      c = d.context;
+    agent.append(heading("Context room"));
+    if (c.used == null) {
+      agent.append(paragraph("Context not known · " + c.reason));
+      if (d.injected_bytes != null)
+        agent.append(
+          paragraph(
+            "Cairn added " +
+              d.injected_bytes +
+              " bytes since the last compaction.",
+          ),
+        );
+    } else {
+      agent.append(
+        paragraph(
+          (c.reason ? c.reason + " · " : "") +
+            (c.used > 100
+              ? "over 100% used, as measured"
+              : c.used + "% used, " + (100 - c.used) + "% left"),
+        ),
+      );
+      const bar = node("div", "station-meter");
+      bar.setAttribute("aria-label", "Context use with a mark at 90%");
+      const fill = node("span");
+      fill.style.width = Math.min(100, c.used) + "%";
+      bar.append(fill);
+      if (!c.reason) {
+        agent.append(bar, paragraph("Limit: 90% used"));
+      }
+      agent.append(
+        paragraph(
+          d.used_tokens +
+            " of " +
+            d.window_tokens +
+            " tokens · measured " +
+            when(c.at),
+        ),
+      );
+    }
+    agent.append(
+      paragraph(
+        "Compactions: " +
+          (c.compactions == null
+            ? "not known"
+            : (c.partial ? "at least " : "") + c.compactions),
+      ),
+      heading("Agent"),
+      paragraph(
+        [d.role, d.harness, d.model].filter(Boolean).join(" · ") ||
+          "Role, harness and model not known",
+      ),
+      paragraph("Subscription: not known"),
+      paragraph(d.pane + (d.title ? " · " + d.title : "")),
+    );
+    const online = paragraph("Online for ");
+    online.append(duration(d.started));
+    agent.append(online);
+    section(
+      agent,
+      "Helper conversations" +
+        (d.helpers_known ? " (" + rows(d.helpers).length + ")" : ""),
+      rows(d.helpers),
+      d.helpers_known ? "None." : "Helper count not known.",
+      (li, h) => li.append(h.label + " · " + h.state),
+    );
+    if (focus)
+      Array.from(screen.querySelectorAll("[data-row]"))
+        .find((b) => b.dataset.row === focus)
+        ?.focus({ preventScroll: true });
+    ready();
+  }
+  return { ready, render, clear, clearBody };
+}

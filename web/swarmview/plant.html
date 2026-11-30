@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="/plant.css" />
     <script defer src="/needs.js"></script>
     <script defer src="/line.js"></script>
+    <script defer src="/station.js"></script>
     <script defer src="/plant.js"></script>
   </head>
   <body>
@@ -127,9 +128,29 @@
           <small class="last-good"></small>
           <ul id="pair-rows"></ul>
         </section>
-        <section id="selection" hidden>
-          <h2 id="selected-name"></h2>
-          <p id="selected-agents"></p>
+        <section id="station-screen" hidden>
+          <p id="station-line"></p>
+          <small class="last-good"></small>
+          <div class="station-columns">
+            <div>
+              <div id="station-work"></div>
+              <div id="station-inbox"></div>
+            </div>
+            <div>
+              <div id="station-agent"></div>
+              <div id="station-controls">
+                <div id="station-buttons"></div>
+                <small id="station-availability"></small>
+                <div id="station-form"></div>
+                <p id="station-result" role="status"></p>
+              </div>
+            </div>
+          </div>
+          <dialog id="station-reader">
+            <h2>Message</h2>
+            <pre></pre>
+            <button type="button">Close</button>
+          </dialog>
         </section>
       </div>
     </main>

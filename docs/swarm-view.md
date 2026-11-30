@@ -194,6 +194,23 @@ The Line snapshot and stream use `GET /api/swarm/line?id=ID` and
 `GET /api/swarm/line/stream?id=ID`. The ID comes from the Plant census.
 Tabs on the same line share a read-only store snapshot and host observations.
 
+### Station
+
+Choose an agent on a Line to open its Station at `/agent/agent-N`. The page
+shows the source of its task, its held and queued deliveries, outstanding
+requests, registered waits, context measurement and recent message envelopes.
+Choose **Read this message** to open one body. Closing the reader, losing the
+stream or signing out clears the body. When Herdr supplies both numbers,
+Station names the workspace and tab alongside their labels.
+
+An active campaign member can receive a request or notice. Each notice sent
+from Station gets its own replacement key. **Replace my earlier notice**
+selects a pending notice you sent to this agent. Cancellation requires a
+preview of the exact delivery or an owned wait. A changed delivery preview
+requires a new confirmation. Writes require a fresh stream for that Station
+in the same signed-in browser session. Agents outside campaigns have read-only
+Stations.
+
 ### Needs you
 
 Plant shows the first four current rows, or two on a phone. The link below

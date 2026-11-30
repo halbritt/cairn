@@ -1,0 +1,260 @@
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/halbritt/cairn/core"
+)
+
+const stationUnavailable = "Not available: needs a decision of the owner"
+
+// Hold the selected projection and stream lease through commit admission.
+// Both are immutable to the caller after the initial read.
+func (s *swarmServer) lockStation(session, label, stream, cursor string) (*stationScope, func(), bool) {
+	key := "station:" + label
+	s.linesMu.Lock()
+	h := s.lines[key]
+	if h != nil {
+		h.mu.Lock()
+	}
+	s.linesMu.Unlock()
+	if h == nil {
+		return nil, nil, false
+	}
+	s.plant.mu.Lock()
+	release := func() { s.plant.mu.Unlock(); h.mu.Unlock() }
+	l, ok := s.plant.leases[stream]
+	v := h.current
+	now := s.now()
+	sameCursor := l.window != "" && l.window == h.window && l.revision == v.revision && cursor == h.window+"/"+strconv.FormatUint(v.revision, 10)
+	census := s.plant.current
+	healthy := v.store == "live" && census.store == "live" && census.projection != nil && census.projection.Invalid == "" && h.generation == s.plant.generation
+	fresh := !v.db.IsZero() && !v.db.Before(l.started) && !now.Before(v.db) && now.Sub(v.db) <= 10*time.Second && now.Sub(l.seen) < 30*time.Second
+	if !ok || !sameCursor || !healthy || !fresh || v.station == nil || l.scope != key || l.session != session || l.partial {
+		release()
+		return nil, nil, false
+	}
+	return v.station, release, true
+}
+
+func (s *swarmServer) waitGuard(i core.StationIdentity, wait string) string {
+	mac := hmac.New(sha256.New, s.tokenHash[:])
+	fmt.Fprintf(mac, "%s/%s/%d/%s/%s", i.ID, i.Execution, i.Generation, i.Campaign, wait)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func stationPreview(p core.SwarmCancelPreview, sc *stationScope) map[string]any {
+	label := func(principal string) string {
+		if n := sc.labels[principal]; n != "" {
+			return n
+		}
+		return "Unknown recipient"
+	}
+	var siblings []string
+	for _, d := range p.Siblings {
+		siblings = append(siblings, label(d.Consumer)+" · "+d.Display+" · "+d.DeliveryID)
+	}
+	waits := func(w core.SwarmWaitLookup) string {
+		if w.Status == "unavailable" {
+			return "not known"
+		}
+		return strconv.Itoa(len(w.Waits))
+	}
+	out := map[string]any{"recipient": sc.identity.Label, "target": p.Delivery.DeliveryID, "state": p.Delivery.Display, "siblings": siblings, "preview_token": p.PreviewToken, "available": p.Cancellable, "direct_waits": waits(p.DirectReplyWaits)}
+	if p.Delivery.Held || p.Delivery.Display == "leased" || p.Delivery.Display == "held" {
+		out["available"] = false
+		out["refusal"] = "Held by " + sc.identity.Label
+	}
+	if p.Refusal != nil {
+		out["refusal"] = p.Refusal.Message
+	}
+	if g := p.Group; g != nil {
+		out["group"] = g.State
+		out["counted"] = g.RecipientReplyCounts
+		out["responded"] = g.Responded
+		out["expected"] = g.Expected
+		out["closure_waits"] = waits(g.ClosureWaits)
+	}
+	return out
+}
+
+func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, session string) {
+	q := r.URL.Query()
+	label := q.Get("id")
+	op := strings.TrimPrefix(r.URL.Path, "/api/swarm/station/action/")
+	read := r.URL.Path == "/api/swarm/station/message"
+	preview := op == "cancel-preview"
+	method := "POST"
+	if read || preview {
+		method = "GET"
+	}
+	if r.Method != method {
+		swarmMethod(w, method)
+		return
+	}
+	stream, cursor := r.Header.Get("X-Station-Stream"), r.Header.Get("X-Station-Cursor")
+	sc, release, ok := s.lockStation(session, label, stream, cursor)
+	stale := func() { swarmRefuse(w, 409, "VERSION_CONFLICT", "Read a fresh Station snapshot.") }
+	if !ok {
+		stale()
+		return
+	}
+	release()
+	i := sc.identity
+	if !read && (i.Campaign == "" || op == "reply") {
+		swarmRefuse(w, 403, "AUTHORITY_DENIED", stationUnavailable)
+		return
+	}
+	target := q.Get("target")
+	if read {
+		if !sc.messages[target] {
+			http.NotFound(w, r)
+			return
+		}
+		body, err := s.store.ReadStationMessage(r.Context(), s.collection, i, target)
+		if err != nil {
+			writeNeedError(w, err)
+			return
+		}
+		current, unlock, valid := s.lockStation(session, label, stream, cursor)
+		if !valid {
+			stale()
+			return
+		}
+		valid = current.messages[target] && current.identity == i
+		unlock()
+		if !valid {
+			stale()
+			return
+		}
+		if !s.needSafeBody(body) {
+			writeSwarmJSON(w, 200, map[string]bool{"withheld": true})
+			return
+		}
+		b, _, extra := core.TruncateCleanUTF8(body, 16<<10)
+		writeSwarmJSON(w, 200, map[string]any{"body": b, "truncated": extra > 0})
+		return
+	}
+	if preview {
+		if !sc.deliveries[target] {
+			http.NotFound(w, r)
+			return
+		}
+		p, err := s.store.GetSwarmCancelPreview(r.Context(), core.SwarmCancelPreviewRequest{Repo: s.collection, Campaign: i.Campaign, DeliveryID: target})
+		if err != nil {
+			writeNeedError(w, err)
+			return
+		}
+		if p.Delivery.Consumer != i.Principal() {
+			http.NotFound(w, r)
+			return
+		}
+		writeSwarmJSON(w, 200, stationPreview(p, sc))
+		return
+	}
+	var req struct {
+		RequestID string `json:"request_id"`
+		Target    string `json:"target"`
+		Owner     string `json:"owner"`
+		Guard     string `json:"guard"`
+		Kind      string `json:"kind"`
+		Action    string `json:"action"`
+		Summary   string `json:"summary"`
+		Body      string `json:"body"`
+		Token     string `json:"preview_token"`
+		Reason    string `json:"reason"`
+	}
+	if !decodeSwarmBody(w, r, &req) {
+		return
+	}
+	base := core.SwarmActionRequest{Campaign: i.Campaign, Repo: s.collection, RequestID: req.RequestID}
+	ctx := core.WithStationAction(r.Context(), i)
+	ctx = core.WithCommitGate(ctx, func() (func(), error) {
+		cur, unlock, ok := s.lockStation(session, label, stream, cursor)
+		if !ok {
+			return nil, &core.Error{Code: "VERSION_CONFLICT", Message: "Station changed"}
+		}
+		if cur.identity != i {
+			unlock()
+			return nil, &core.Error{Code: "VERSION_CONFLICT", Message: "Station changed"}
+		}
+		return unlock, nil
+	})
+	var outcome string
+	var err error
+	switch op {
+	case "send", "replace":
+		send := core.SwarmSendRequest{SwarmActionRequest: base, To: i.Principal(), Kind: req.Kind, Action: req.Action, Summary: req.Summary, Body: req.Body}
+		if op == "replace" {
+			if req.Kind != "notice" {
+				swarmRefuse(w, 400, "INVALID_REQUEST", "Only a notice can replace a notice.")
+				return
+			}
+			send.StationReplacement = req.Target
+			send.Supersedes, err = s.store.ReadStationNoticeKey(ctx, s.collection, i, req.Target)
+			if err != nil {
+				writeNeedError(w, err)
+				return
+			}
+		} else if req.Kind == "notice" {
+			send.Supersedes = "station/" + req.RequestID
+		}
+		_, err = s.store.SendSwarmEvent(ctx, send)
+		outcome = "sent"
+	case "cancel-delivery":
+		var result core.SwarmCancelDeliveryResult
+		result, err = s.store.CancelSwarmDelivery(ctx, core.SwarmCancelDeliveryRequest{SwarmDeliveryActionRequest: core.SwarmDeliveryActionRequest{SwarmActionRequest: base, DeliveryID: req.Target}, Reason: req.Reason, PreviewToken: req.Token})
+		outcome = result.Outcome
+		var conflict *core.SwarmPreviewConflict
+		if errors.As(err, &conflict) && conflict.Preview.Delivery.Consumer == i.Principal() {
+			writeSwarmJSON(w, 409, map[string]any{"error": "The delivery changed. Review the new preview.", "preview": stationPreview(conflict.Preview, sc)})
+			return
+		}
+	case "cancel-wait":
+		if req.Owner != i.Label || !hmac.Equal([]byte(req.Guard), []byte(s.waitGuard(i, req.Target))) {
+			http.NotFound(w, r)
+			return
+		}
+		var result core.SwarmCancelWaitResult
+		result, err = s.store.CancelSwarmWait(ctx, core.SwarmCancelWaitRequest{SwarmActionRequest: base, WaitID: req.Target, ExpectedOwner: i.Principal()})
+		outcome = result.Outcome
+		var c *core.SwarmWaitOwnerConflict
+		if errors.As(err, &c) {
+			owner := sc.labels[c.Wait.Owner]
+			if owner == "" {
+				owner = "Unknown agent"
+			}
+			writeSwarmJSON(w, 409, map[string]string{"error": "The wait changed. Its owner is " + owner + " and its state is " + c.Wait.State + "."})
+			return
+		}
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		switch core.Code(err) {
+		case "VERSION_CONFLICT":
+			swarmRefuse(w, 409, "VERSION_CONFLICT", "The Station or target changed. Check its current state.")
+		case "AUTHORITY_DENIED", "NOT_FOUND":
+			swarmRefuse(w, 403, "AUTHORITY_DENIED", "This target is no longer eligible for this campaign action.")
+		default:
+			writeNeedError(w, err)
+		}
+		return
+	}
+	s.plant.mu.Lock()
+	select {
+	case s.plant.refresh <- struct{}{}:
+	default:
+	}
+	s.plant.mu.Unlock()
+	writeSwarmJSON(w, 200, map[string]string{"outcome": outcome})
+}
