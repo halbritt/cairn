@@ -138,8 +138,8 @@ class Seed:
           SELECT 'fixture:plant',name,'agent/'||id,'fixture:lead','worker','fixture'
           FROM fixture_station CROSS JOIN jsonb_array_elements_text(campaigns) name;
           INSERT INTO cairn.campaign_ledger_item(repo,campaign,kind,item_key,owner,status,summary,updated_by)
-          SELECT 'fixture:plant','search-rework',case when i<=3 then 'decision' else 'assignment' end,
-            'seed-'||i,case when i<=3 then 'agent/{ids[root]}' else 'fixture' end,case when i<=3 then 'open' else 'completed' end,case when i<=3 then 'Decide <cutover> '||i else 'PRIVATE-LEDGER' end,'fixture'
+          SELECT 'fixture:plant','search-rework',case when i<=4 then 'decision' else 'assignment' end,
+            'seed-'||i,case when i<=4 then 'agent/{ids[root]}' else 'fixture' end,case when i<=3 then 'open' when i=4 then 'settled' else 'completed' end,case when i<=3 then 'Decide <cutover> '||i else 'PRIVATE-LEDGER' end,'fixture'
             FROM generate_series(1,500) i;
           CREATE TABLE fixture_del AS SELECT i,gen_random_uuid() event,gen_random_uuid() delivery,
             gen_random_uuid() attempt,id agent,execution FROM generate_series(1,{6400 + nfailed}) i
@@ -538,6 +538,7 @@ def inspect_factory_needs(seed, page, url, attention):
     response = page.request.get(url + "/api/swarm/needs").json()["needs"]
     assert set(response) == {"current", "standing", "gates", "waiting", "panes"}
     assert response["current"][:4] == attention["rows"]
+    assert all(r["key"] != "decision:search-rework/decision/seed-4" for r in response["current"] + response["standing"])
     assert response["standing"] and len({r["key"] for r in response["current"]}) == len(response["current"])
     for width, height, count in [(1280, 800, 4), (390, 844, 2), (320, 568, 2)]:
         page.set_viewport_size({"width": width, "height": height})
