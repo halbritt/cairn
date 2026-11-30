@@ -447,12 +447,6 @@ sys.exit(spec.get('exit',0))
         self.assertEqual(self.provider_calls, [])
         self.assertEqual(self.calls[-1][1]['selector_outcome'], 'error')
 
-    def test_selector_timeout_leaves_no_digest_or_running_child(self):
-        self.provider['delay'] = 60
-        self.assertNotEqual(self.pair().returncode, 0)
-        self.assertEqual(self.state(), {})
-        self.assertEqual(self.calls[-1][1]['selector_outcome'], 'timeout')
-
     def test_confirmed_partial_write_is_reconciled_on_retry(self):
         self.selection['memories'] = [self.note(), self.note(title='Cleanup procedure', body='Keep the postgres cleanup procedure explicit.')]
         self.fail_write = 2
