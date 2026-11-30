@@ -561,6 +561,18 @@ def inspect_factory_needs(seed, page, url, attention):
         visible.first.locator("a").first.click()
         page.get_by_role("heading", name=attention["rows"][0]["title"], exact=True).wait_for()
         assert page.url.startswith(url + "/needs?row=")
+        startup = page.evaluate("""() => ({
+            freshness: document.getElementById('fresh').textContent,
+            ready: document.documentElement.dataset.storeReady,
+            status: document.getElementById('status').textContent,
+            age: document.querySelector('#need-list time').textContent,
+            current: document.querySelector('header nav [aria-current=page]').pathname,
+        })""")
+        assert startup["freshness"].startswith(("Waiting for the first read", "Live")), startup
+        assert "Not readable: store" not in startup["status"] and startup["age"] != "age unknown", startup
+        assert startup["current"] == "/needs"
+        if startup["freshness"] == "Waiting for the first read":
+            assert startup["ready"] == "false"
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if count == 2:
             assert page.locator("#need-sheet").evaluate("d => d.matches(':modal') && d.contains(document.activeElement)")

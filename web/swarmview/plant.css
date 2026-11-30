@@ -80,7 +80,7 @@ header nav,
 header nav {
   display: flex;
 }
-header nav a:first-child {
+header nav a[aria-current="page"] {
   font-weight: 750;
 }
 #sources {

@@ -48,11 +48,12 @@
     cursor = "",
     delay = 1000,
     epoch = 0;
-  function freshStore() {
+  function recentStoreRead() {
     const age = elapsed(db);
-    return (
-      connected && store === "live" && db >= began && age >= 0 && age <= 10000
-    );
+    return connected && store === "live" && age >= 0 && age <= 10000;
+  }
+  function freshStore() {
+    return recentStoreRead() && db >= began;
   }
   const attention = factoryAttention({
     el,
@@ -80,13 +81,15 @@
   const lineName = (line) => (line.withheld ? "text withheld" : line.name);
   function freshness() {
     const live = freshStore();
+    const waiting = attention.full && Number.isFinite(began) && db < began && recentStoreRead();
+    const stale = Boolean(census && !live && !waiting);
     const paneOld =
       paneState !== "waiting" &&
       (paneState !== "live" ||
         !(elapsed(panes) >= 0 && elapsed(panes) <= 30000));
     const short = innerWidth <= 320;
     const problems = [];
-    if (!live && (census || store === "not readable")) problems.push("store");
+    if (stale || store === "not readable") problems.push("store");
     if (paneOld) problems.push("panes");
     const label = live
       ? paneOld
@@ -96,15 +99,14 @@
           : short
             ? "Live"
             : "Live, read " + age(db) + " ago"
-      : census
+      : stale
         ? "Not live " + time(db)
         : "Waiting for the first read";
     set(fresh, label);
     attention.ready();
-    const stale = Boolean(census && !live);
     const view = el("view");
     view.dataset.stale = String(stale);
-    if (live) {
+    if (live || waiting) {
       for (const value of view.querySelectorAll("time[datetime]"))
         set(value, age(Date.parse(value.dateTime)));
     }
@@ -112,7 +114,7 @@
     for (const n of view.querySelectorAll(".last-good")) set(n, stamp);
     set(
       el("store-age"),
-      (live ? "live" : store === "live" ? "old" : store) +
+      (live ? "live" : waiting ? "waiting" : store === "live" ? "old" : store) +
         (Number.isFinite(db) ? " · last read " + time(db) : ""),
     );
     set(
@@ -125,7 +127,7 @@
       problems.length
         ? "Not readable: " +
             problems.join(", ") +
-            (census && !live ? " · as of " + time(db) : "")
+            (stale ? " · as of " + time(db) : "")
         : partial
           ? "Partial: updates are held back · " + omitted + " events not sent"
           : "",
@@ -392,6 +394,7 @@
     began = Infinity;
     store = "waiting";
     let receivedCensus = false;
+    let initialNeeds;
     const source = new EventSource(
       (attention.full ? "/api/swarm/needs/stream" : "/api/swarm/stream") +
         (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""),
@@ -416,7 +419,9 @@
     on("snapshot", (c, e) => {
       receivedCensus = true;
       cursor = e.lastEventId;
-      render(c);
+      // The first tick supplies the server clock and the age of the cached read.
+      if (attention.full && !census) initialNeeds = c;
+      else render(c);
     });
     on("tick", (t) => {
       receivedAtTick = performance.now();
@@ -433,7 +438,10 @@
       partial = Boolean(t.partial);
       omitted = t.omitted || 0;
       if (store === "live") delay = 1000;
-      freshness();
+      if (initialNeeds) {
+        render(initialNeeds);
+        initialNeeds = undefined;
+      } else freshness();
     });
     on("reset", () => {
       source.close();
