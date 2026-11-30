@@ -17,31 +17,33 @@ uv run --project ~/git/uipass --frozen python check_prototype.py
 - The exit code is 0 only when every check passes.
 
 The script opens `index.html` by `file://`. It runs every state (normal,
-empty, stale, degraded, hundred, none) at 1280x800, 390x844 and 320x568 in the
-light theme, and the states normal and hundred in the dark theme. In each
-state it opens these screens: `#plant`, `#needs`, `#capacity`, `#shift`, the
-old `#log`, the first line by its ID and by its old name, a fourth line, the
-first and the last agent, and the first row of "Needs you".
+empty, stale, degraded, isolated, hundred, none) at 1280x800, 390x844 and
+320x568 in the light theme, and the states normal and hundred in the dark
+theme. In each state it opens these screens: `#plant`, `#needs`, `#capacity`,
+`#shift`, the old `#log`, the first line by its ID and by its old name, a
+fourth line, the first and the last agent, and the first row of "Needs you".
 
 ## Result
 
-Last run: 2026-11-29, 19:08 PST.
-249 screen measurements, 68 contrast pairs, 0 failures.
+Last run: 2026-11-29, 20:04 PST.
+282 screen measurements, 68 contrast pairs, 0 failures.
 
 | Check | Passed | Failed |
 | --- | --- | --- |
 | contrast | 68 | 0 |
-| no sideways scroll | 249 | 0 |
-| census self-check | 249 | 0 |
-| no focus stop on a mark | 249 | 0 |
-| one h1 | 249 | 0 |
-| no shell command text | 249 | 0 |
-| no live region at rest | 249 | 0 |
-| cut features are gone | 249 | 0 |
-| one way to Plant in the strip | 249 | 0 |
-| no landed entry | 249 | 0 |
-| no prompt line on Plant or in the activity | 48 | 0 |
-| target sizes | 249 | 0 |
+| no sideways scroll | 282 | 0 |
+| census self-check | 282 | 0 |
+| no focus stop on a mark | 282 | 0 |
+| one h1 | 282 | 0 |
+| no shell command text | 282 | 0 |
+| no live region at rest | 282 | 0 |
+| cut features are gone | 282 | 0 |
+| one way to Plant in the strip | 282 | 0 |
+| sentinel: no secret-like value reaches the page, its title, an attribute or a link | 282 | 0 |
+| no link leaves the page: outside destinations are template text in a preview | 282 | 0 |
+| no landed entry | 282 | 0 |
+| no prompt line on Plant or in the activity | 54 | 0 |
+| target sizes | 282 | 0 |
 | 100 agents in 13 lines | 33 | 0 |
 | a Plant row opens its own detail | 1 | 0 |
 | at most three activity entries on Plant | 1 | 0 |
@@ -68,6 +70,54 @@ Last run: 2026-11-29, 19:08 PST.
 | degraded banner is short | 3 | 0 |
 | the census self-check fails loudly | 3 | 0 |
 | the self-check banner goes away | 3 | 0 |
+| Plant geometry: eight whole line rows at 1280x800 | 3 | 0 |
+| Plant geometry: the first two lines show a name and their states, and a gate row is in view | 6 | 0 |
+| isolated failure: the one failed source is named in the first view | 2 | 0 |
+| Plant geometry: the measurement fails on a wrong example | 2 | 0 |
+| Plant geometry: the measurement passes again on the correct example | 2 | 0 |
+| degraded: each of the three failed sources is named in the first view and a line row stays in view | 2 | 0 |
+| Capacity: the named fresh risk and one scoped usage figure are in the unscrolled view | 3 | 0 |
+| invalid or expired percentages show 'not known' and are never the lowest | 3 | 0 |
+| an out-of-range context percentage shows 'not known' | 3 | 0 |
+| ADD-Q3: the handoff words of the first gate are visible in the unscrolled Plant frame | 4 | 0 |
+| ADD-Q6: the same two labels are on the desktop Plant | 2 | 0 |
+| Needs you: every row has a typed key, and no key is used twice | 3 | 0 |
+| Needs you: gates first, then waiters, group, newest, key | 3 | 0 |
+| Needs you: the ordinary row n3 is below the gates, and n7 with two waiters is above it | 3 | 0 |
+| Needs you: the list on the screen has the same order as the data | 3 | 0 |
+| Needs you: two readings of one source are one row | 3 | 0 |
+| Needs you: the desktop fixture shows four gates | 1 | 0 |
+| Plant: the oldest unanswered requests, five at most, with direction, age and a link to the sender | 3 | 0 |
+| deliveries: every recipient has its own delivery ID | 3 | 0 |
+| previews submit nothing | 36 | 0 |
+| preview: cancel one delivery names its ID, its group, its siblings and whether its reply counts | 3 | 0 |
+| preview: a leased target is shown as unavailable with the reason | 3 | 0 |
+| preview: an agent in no campaign is shown as unavailable with the reason | 6 | 0 |
+| a final delivery offers no cancel and says why | 3 | 0 |
+| an unavailable operation says so on its button, before it is opened | 3 | 0 |
+| preview: cancel a wait that the agent owns | 3 | 0 |
+| preview: read one message on purpose | 3 | 0 |
+| preview: write and replace my notice | 3 | 0 |
+| preview: a reply names its request and does not settle the delivery | 3 | 0 |
+| preview: FIFO acknowledge keeps the next eligible item reachable under a lease or a retry | 3 | 0 |
+| preview: the board target is exact, or the page says that it is not known | 3 | 0 |
+| sentinel: the raw data carries the sentinels, and the projection carries none | 3 | 0 |
+| sentinel: a field with a secret-like value is left out whole, also in a message that is read on purpose | 3 | 0 |
+| sentinel: the row says that its text is withheld, and nothing is masked in place | 3 | 0 |
+| Station shows no task text of a helper conversation | 3 | 0 |
+| each source fails apart on every screen, with a fixed reason and no raw message | 15 | 0 |
+| each source recovers apart: one that comes back does not clear another | 15 | 0 |
+| failed sources show fixed reason codes only | 3 | 0 |
+| last good values carry their age and raise no alarm | 3 | 0 |
+| only a fresh healthy snapshot of the same scope and epoch turns dependent actions on | 15 | 0 |
+| a recovered store does not clear the failure of another source | 3 | 0 |
+| a failed census shows no current total and turns the dependent writes off; browsing stays | 3 | 0 |
+| a known account binding stays when the service gives no quota row | 3 | 0 |
+| membership order: the campaign that was created later, equal times by name, never by a role edit | 3 | 0 |
+| fan-in counts admitted members and counted replies, and names late, duplicate and wrong-destination replies | 3 | 0 |
+| Shift activity keeps turn, decision, completion and verified landing apart | 3 | 0 |
+| Shift activity shows 'not available' where no dated source exists | 3 | 0 |
+| the period and the type filter of Shift activity survive a reload | 3 | 0 |
 | no console or page error | 6 | 0 |
 | no request that is not file:// | 6 | 0 |
 | phone sheet is a dialog | 2 | 0 |
@@ -79,6 +129,11 @@ Last run: 2026-11-29, 19:08 PST.
 | focus is never under the strip or the bottom bar | 12 | 0 |
 | phone line shows a current agent and its task on the first screen | 2 | 0 |
 | on a phone a preview replaces the sheet and Escape returns to the row | 2 | 0 |
+| Plant geometry: two whole line rows above the bottom bar at 390x844 | 3 | 0 |
+| Plant geometry: phone page at most 2,500 px with 100 agents in 13 lines | 1 | 0 |
+| ADD-Q6: context risk and quota are labelled apart in the unscrolled phone frame of Plant | 2 | 0 |
+| ADD-Q6: context risk and quota are labelled apart in the unscrolled phone frame of Capacity | 1 | 0 |
+| Needs you: a phone counts and names the gates that it does not show | 2 | 0 |
 
 ## What each check asserts
 
@@ -87,11 +142,11 @@ Last run: 2026-11-29, 19:08 PST.
 - **no sideways scroll**: the document is not wider than the window, and no
   visible element reaches past the left or right edge.
 - **census self-check**: the page's own check passes. It asserts: every agent
-  is listed once; every agent is in a line that the page lists; the sum of
-  the lines, the sum by state and the total are equal; agents by subscription
-  plus "not known" give the total, and every named subscription has a quota
-  row; the context bands plus historic plus not known give the total; every
-  waiter of a row is one distinct online agent.
+  is listed once; every agent is in a line that the page lists; the sum of the
+  lines, the sum by state and the total are equal; agents by subscription plus
+  "not known" give the total (an account with no quota row keeps its agents in
+  a row of its own); the context bands plus historic plus not known give the
+  total; every waiter of a row is one distinct online agent.
 - **100 agents in 13 lines**: in the state "hundred" the census has exactly
   100 agents and 13 lines, on every screen and width.
 - **the census self-check fails loudly**: the test hook `SFUbreak()` lists one
@@ -117,12 +172,12 @@ Last run: 2026-11-29, 19:08 PST.
   prompt line on Plant or in the activity**.
 - **each action opens its own honest preview**: write to a campaign member
   (says "next turn"), write to an agent in no campaign (says it needs an owner
-  decision), read and acknowledge (says that only the oldest delivery to you
-  can be acknowledged), reply (not available today), cancel one delivery (one
-  recipient), cancel a delivery that is final (not possible), the usage page
-  (leaves the page). The titles differ, and focus returns to the button. On
-  a phone a preview takes the place of the sheet, and Escape returns to the
-  row.
+  decision), acknowledge (says that only the oldest delivery to you can be
+  acknowledged), reply to an agent in no campaign (not available today), reply
+  to a campaign member (a reply does not settle the delivery to you), cancel
+  one delivery (one recipient), the usage page (leaves the page). The titles
+  differ, and focus returns to the button. On a phone a preview takes the
+  place of the sheet, and Escape returns to the row.
 - **focus stays on a filter**, **scroll stays after a re-render**, **going
   back returns to the place that was left**, **the skip link** moves focus
   to the content and does not change the screen.
@@ -142,6 +197,146 @@ Last run: 2026-11-29, 19:08 PST.
 - **degraded**: the token total is still shown, failed sources show their
   last good reading with its age, and the banner stays short.
 
+## Round 2: what the added checks assert
+
+Test hooks of the page, used only by the checks: `SFUfail(source)` and
+`SFUrecover(source)` let one source fail or come back; `SFUsnapshot(object)`
+sets the last snapshot; `SFUmutate(function)` changes the data of the page
+and draws it again; `SFUneeds()` gives the ordered rows of "Needs you";
+`SFU.home(memberships, created)` is the membership rule; `SFU.build(state)`
+gives the raw data before the projection.
+
+- **Plant geometry: eight whole line rows at 1280x800** and **two whole line
+  rows above the bottom bar at 390x844**: in the states hundred, normal and
+  isolated the script counts the line rows that are whole between the top
+  strip and the bottom bar (or the window edge) with no scrolling.
+- **the first two lines show a name and their states, and a gate row is in
+  view**: the first two whole rows have a line name and the count of agents
+  by state; at least one question or decision for the owner is above the
+  bar.
+- **phone page at most 2,500 px with 100 agents in 13 lines**: 390x844.
+- **the measurement fails on a wrong example**, **passes again on the
+  correct example**: the script adds the spacing of the first repair as a
+  style (tall rows of "Needs you", tall line rows, more space). The same
+  measurement must then fail. The style is removed and it must pass.
+- **isolated failure**: the state "One source failed" (quota). The failed
+  source is named in the first view, and the geometry above holds.
+  **degraded**: the three failed sources are named in the first view and at
+  least one line row stays in view. These are two separate checks.
+- **Capacity: the named fresh risk and one scoped usage figure are in the
+  unscrolled view**: agent-4107 with the age of its measurement, and below
+  it the window with the least left: account, "91% used of the allowance of
+  this window", the window, the age of the reading. All three widths.
+- **invalid or expired percentages**: 104% and -3% from the quota service,
+  and 131% and -4% of context, show "not known". A reading from before the
+  reset of its window is "not a current reading". None is the lowest value.
+- **Needs you: every row has a typed key** (`type:source-id`), used once.
+  **gates first, then waiters, group, newest, key**: the script sorts the
+  rows itself and compares; in the state hundred the first four rows are
+  the four gates n1, n2, n14, n13. **n3 is below the gates, and n7 is above
+  n3**. **the list on the screen has the same order**. **two readings of one
+  source are one row**. **the desktop fixture shows four gates** on Plant.
+  **a phone counts and names the gates that it does not show**.
+- **Plant: the oldest unanswered requests**: five rows of seven, oldest
+  first (2 h 10), each with the sender as a link, an arrow and the
+  recipient; no text of a request; the note says that this is not the list
+  of registered waits.
+- **deliveries: every recipient has its own delivery ID**: no ID is used
+  twice; the 12 rows of failed deliveries name 14 deliveries, and each one
+  is addressed to the agent of its row.
+- **previews**: cancel one delivery (ID, group rg-24, the two siblings, "does
+  not change them", whether its reply counts); a leased delivery, an agent
+  in no campaign (delivery and wait) and a final delivery are unavailable
+  with the reason, and a final delivery has no cancel button; an
+  unavailable operation says so on its button; cancel a wait that the agent
+  owns; read one message on purpose (one delivery, 2,000 characters at most,
+  no acknowledgement); write and replace my notice (d-28); a reply names its
+  request and does not settle the delivery; FIFO acknowledge: the oldest
+  delivery is under a lease while an acknowledgement is tried again, and the
+  one button is on the next eligible delivery, d-11; the board target is
+  exact (q-31), or the preview says that the question is not known.
+  **previews submit nothing**: no preview has an enabled button that sends.
+- **sentinel**: `data.js` puts the marker SFU-SENTINEL into a helper task, a
+  task text, a message, a diagnostic field, a tracker reference, a link with a
+  password and the raw message of a collector. The raw data has at least 7 of
+  them. The projected data has none. No screen has one in its HTML, its title,
+  an attribute, a link, the address or the browser storage, also not in a
+  message that is read on purpose. The row says "Text withheld"; nothing is
+  masked in place.
+- **Station shows no task text of a helper conversation**.
+- **no link leaves the page**: every link is a fragment. An outside
+  destination is text in a preview, built from a template and a checked
+  reference.
+- **each source fails apart on every screen**: for store, panes, context,
+  quota and tokens, on six screens: only that source is named as failed,
+  the reason is from the fixed list, the raw message is absent, and writes
+  are off only when the store failed. **each source recovers apart**: with
+  two failed sources, the one that comes back does not clear the other.
+  **fixed reason codes only**: an unknown code shows "failed, no further
+  detail".
+- **last good values carry their age and raise no alarm**: with quota,
+  context and tokens failed, Capacity and Plant show no amber, no red and
+  no filled quota bar, and each value says "last good" with its age.
+- **only a fresh healthy snapshot of the same scope and epoch turns
+  dependent actions on**: a snapshot of another scope, an old one, a failed
+  one and one of an older stream keep the write button off and give the
+  reason; links still work; the right one turns it on.
+- **a recovered store does not clear the failure of another source**.
+- **a failed census shows no current total and turns the dependent writes
+  off; browsing stays**. **a known account binding stays when the service
+  gives no quota row**: the census still adds up.
+- **membership order**: the campaign that was created later wins, whatever
+  the time of joining or the last role edit; equal times: the name that
+  sorts first.
+- **fan-in**: "2 of 3", "3 of 3" and "1 of 2 replied" are counted by the
+  script from the admitted members and the replies, and the page names the
+  duplicate, the late and the wrong-destination reply.
+- **Shift activity keeps turn, decision, completion and verified landing
+  apart**; **shows "not available" where no dated source exists**: for all
+  7 days (the journal starts later), and for every period when the journal
+  is taken away.
+
+- **ADD-Q3: the handoff words of the first gate are visible in the
+  unscrolled Plant frame**: at 1280x800 and 390x844, states normal and
+  hundred. The row of the first gate says "Answer on the board"; a decision
+  says "Write your decision to agent-N" ("Write to agent-N" on a phone).
+  The words are whole, not cut, inside the first view; the row keeps its
+  height (at most 34 px on a desktop, 64 px on a phone); a row that is not
+  a gate has no such words; no link of the rows leaves the page.
+- **ADD-Q6: context risk and quota are labelled apart in the unscrolled
+  phone frame of Plant**, **... of Capacity**, **the same two labels are on
+  the desktop Plant**: "Context of agent-4107: 92% used" and "Quota of
+  agy-a, this window: 91% used" on Plant; "Context: 92% used" in the row of
+  agent-4107 and "Quota of agy-a: 91% used of the allowance of this window"
+  on Capacity. Both are whole and inside the first view at 390x844.
+- **the period and the type filter of Shift activity survive a reload**:
+  they are kept in the session storage; they hold nothing private.
+
+## Plant geometry: the wrong and the correct example
+
+Whole line rows in the first view, and the height of the whole page.
+
+| Example | State | Window | Whole line rows | Page height |
+| --- | --- | --- | --- | --- |
+| correct | hundred | 1280x800 | 9 | 1515 |
+| correct | normal | 1280x800 | 8 | 1382 |
+| correct | isolated | 1280x800 | 8 | 1421 |
+| wrong | hundred | 1280x800 | 0 | 4161 |
+| three sources failed | degraded | 1280x800 | 6 | 1390 |
+| correct | hundred | 390x844 | 2 | 1737 |
+| correct | normal | 390x844 | 2 | 1513 |
+| correct | isolated | 390x844 | 2 | 1565 |
+| wrong | hundred | 390x844 | 0 | 3796 |
+| three sources failed | degraded | 390x844 | 1 | 1595 |
+
+The limits are 8 rows at 1280x800, 2 rows at 390x844 and 2,500 px for the
+phone page with 100 agents. At 320x568 no line row is in the first view;
+that width has no such limit.
+
+Capacity, first view: the row of the context risk ends at 196 px and the usage
+figure at 287 px of 800 at 1280x800; at 332 and 460 of 786 at 390x844; at 332
+and 460 of 510 at 320x568.
+
 ## Page heights and element counts
 
 Height of the whole page in CSS px; elements inside the main region; focus
@@ -153,60 +348,64 @@ for 100 agents).
 
 | State | 1280x800 | 390x844 | 320x568 | Elements (1280 / 390) | Focus stops (1280 / 390) |
 | --- | --- | --- | --- | --- | --- |
-| normal | 1255 | 2140 | 2403 | 340 / 324 | 30 / 28 |
-| empty | 800 | 844 | 832 | 87 / 87 | 7 / 7 |
-| stale | 1336 | 2301 | 2576 | 340 / 324 | 30 / 28 |
-| degraded | 1292 | 2184 | 2375 | 314 / 298 | 30 / 28 |
-| hundred | 1395 | 2592 | 2850 | 411 / 395 | 30 / 28 |
-| none | 800 | 1222 | 1293 | 101 / 101 | 11 / 11 |
+| normal | 1382 | 1513 | 1699 | 401 / 375 | 39 / 38 |
+| empty | 800 | 844 | 634 | 90 / 90 | 7 / 7 |
+| stale | 1464 | 1647 | 1845 | 401 / 375 | 39 / 38 |
+| degraded | 1390 | 1595 | 1727 | 376 / 350 | 39 / 38 |
+| isolated | 1421 | 1565 | 1769 | 402 / 376 | 39 / 38 |
+| hundred | 1515 | 1737 | 1879 | 472 / 444 | 39 / 39 |
+| none | 800 | 844 | 799 | 108 / 108 | 11 / 11 |
 
 ### Needs you
 
 | State | 1280x800 | 390x844 | 320x568 | Elements (1280 / 390) | Focus stops (1280 / 390) |
 | --- | --- | --- | --- | --- | --- |
-| normal | 895 | 1564 | 1870 | 161 / 161 | 12 / 12 |
+| normal | 943 | 1628 | 1935 | 168 / 168 | 12 / 12 |
 | empty | 800 | 844 | 568 | 9 / 9 | 0 / 0 |
-| stale | 977 | 1725 | 2044 | 161 / 161 | 12 / 12 |
-| degraded | 820 | 1415 | 1693 | 135 / 135 | 9 / 9 |
-| hundred | 991 | 1758 | 2076 | 177 / 177 | 14 / 14 |
-| none | 800 | 844 | 713 | 81 / 81 | 3 / 3 |
+| stale | 1025 | 1762 | 2080 | 168 / 168 | 12 / 12 |
+| degraded | 908 | 1521 | 1815 | 143 / 143 | 9 / 9 |
+| isolated | 982 | 1680 | 2004 | 168 / 168 | 12 / 12 |
+| hundred | 1067 | 1845 | 2163 | 186 / 186 | 14 / 14 |
+| none | 800 | 844 | 843 | 87 / 87 | 3 / 3 |
 
 ### Capacity
 
 | State | 1280x800 | 390x844 | 320x568 | Elements (1280 / 390) | Focus stops (1280 / 390) |
 | --- | --- | --- | --- | --- | --- |
-| normal | 1615 | 2902 | 3115 | 196 / 196 | 7 / 7 |
-| empty | 1619 | 2792 | 3006 | 187 / 187 | 5 / 5 |
-| stale | 1749 | 3115 | 3359 | 197 / 197 | 7 / 7 |
-| degraded | 1746 | 3126 | 3451 | 200 / 200 | 7 / 7 |
-| hundred | 1615 | 2902 | 3115 | 196 / 196 | 7 / 7 |
-| none | 1288 | 2236 | 2405 | 144 / 144 | 1 / 1 |
+| normal | 1801 | 3376 | 3675 | 231 / 231 | 7 / 7 |
+| empty | 1790 | 3266 | 3582 | 224 / 224 | 5 / 5 |
+| stale | 1935 | 3562 | 3891 | 232 / 232 | 7 / 7 |
+| degraded | 1923 | 3659 | 4092 | 228 / 228 | 7 / 7 |
+| isolated | 1882 | 3562 | 3994 | 226 / 226 | 7 / 7 |
+| hundred | 1801 | 3376 | 3675 | 231 / 231 | 7 / 7 |
+| none | 1459 | 2710 | 2964 | 179 / 179 | 1 / 1 |
 
 ### Shift activity
 
 | State | 1280x800 | 390x844 | 320x568 | Elements (1280 / 390) | Focus stops (1280 / 390) |
 | --- | --- | --- | --- | --- | --- |
-| normal | 927 | 2219 | 2441 | 159 / 159 | 31 / 31 |
-| empty | 800 | 925 | 1050 | 56 / 56 | 13 / 13 |
-| stale | 1009 | 2380 | 2614 | 159 / 159 | 31 / 31 |
-| degraded | 970 | 2311 | 2533 | 159 / 159 | 31 / 31 |
-| hundred | 927 | 2219 | 2441 | 159 / 159 | 31 / 31 |
-| none | 800 | 925 | 1050 | 56 / 56 | 13 / 13 |
+| normal | 1060 | 2491 | 2729 | 167 / 167 | 31 / 31 |
+| empty | 800 | 1222 | 1381 | 65 / 65 | 14 / 14 |
+| stale | 1142 | 2625 | 2874 | 167 / 167 | 31 / 31 |
+| degraded | 1103 | 2584 | 2822 | 167 / 167 | 31 / 31 |
+| isolated | 1099 | 2542 | 2798 | 167 / 167 | 31 / 31 |
+| hundred | 1060 | 2491 | 2729 | 167 / 167 | 31 / 31 |
+| none | 800 | 1222 | 1381 | 65 / 65 | 14 / 14 |
 
 ### A line and an agent, states normal and hundred
 
 | State | Screen | 1280x800 | 390x844 | 320x568 | Elements (1280) |
 | --- | --- | --- | --- | --- | --- |
-| normal | `#line-campaign:search-rework` | 1924 | 4078 | 4736 | 312 |
-| normal | `#line-project:orchard` | 1928 | 3502 | 3635 | 350 |
-| normal | `#station-agent-4101` | 1225 | 2157 | 2310 | 128 |
-| normal | `#station-agent-4315` | 800 | 1224 | 1305 | 52 |
-| hundred | `#line-campaign:search-rework` | 2031 | 4278 | 4937 | 381 |
-| hundred | `#line-project:orchard` | 1928 | 3502 | 3635 | 350 |
-| hundred | `#station-agent-4101` | 1225 | 2157 | 2310 | 128 |
-| hundred | `#station-agent-4290` | 800 | 1151 | 1194 | 52 |
+| normal | `#line-campaign:search-rework` | 2016 | 4276 | 5121 | 338 |
+| normal | `#line-project:orchard` | 2078 | 3773 | 3904 | 368 |
+| normal | `#station-agent-4101` | 1373 | 2334 | 2593 | 144 |
+| normal | `#station-agent-4315` | 800 | 1236 | 1316 | 53 |
+| hundred | `#line-campaign:search-rework` | 2123 | 4476 | 5321 | 407 |
+| hundred | `#line-project:orchard` | 2078 | 3773 | 3904 | 368 |
+| hundred | `#station-agent-4101` | 1373 | 2334 | 2593 | 144 |
+| hundred | `#station-agent-4290` | 800 | 1163 | 1206 | 53 |
 
-Height of the degraded banner: 43 px at 1280, 92 px at 390, 92 px at 320.
+Height of the degraded banner: 43 px at 1280, 94 px at 390, 94 px at 320.
 
 ## Contrast
 
@@ -298,3 +497,9 @@ so it stays readable and is still seen as off.
 - The checks do not measure a person: no reading time and no error rate.
 - Nothing here measures a server, a stream or a cost. Those need the later
   implementation.
+- The projection, the reason codes and the link templates run in the page
+  here. In the product they run on the server, before anything is sent.
+- The previews show what an action would do. No action is sent, so no
+  retry, lease or cancel was run against a real queue.
+- The sentinels are invented markers. The check finds text that looks like
+  a secret by a short list of patterns; it is not a secret scanner.

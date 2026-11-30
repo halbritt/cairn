@@ -18,10 +18,12 @@ from playwright.sync_api import sync_playwright
 
 HERE = pathlib.Path(__file__).resolve().parent
 URL = (HERE / "index.html").as_uri()
-STATES = ["normal", "empty", "stale", "degraded", "hundred", "none"]
+STATES = ["normal", "empty", "stale", "degraded", "isolated", "hundred", "none"]
+SENTINEL = "SFU-SENTINEL"
+SOURCES = ["store", "panes", "windows", "quota", "tokens"]
 VIEWPORTS = [(1280, 800), (390, 844), (320, 568)]
 SHELL = re.compile(r"(^|\s)(\$ |sudo |git |cairn |herdr |curl |npm |systemctl )|\s--[a-z][a-z-]+")
-fails, results = [], {"screens": [], "contrast": [], "checks": {}}
+fails, results = [], {"screens": [], "contrast": [], "checks": {}, "geometry": []}
 
 
 def check(name, ok, detail=""):
@@ -127,6 +129,9 @@ def measure(page, state, vp, frag, shots):
     check("no live region at rest", m["live"] == 0, f"{tag}: {m['live']}")
     check("cut features are gone", m["cut"] == 0 and "Show in Herdr" not in m["html"] and "Hands" not in m["text"], tag)
     check("one way to Plant in the strip", m["plantLinks"] == 1, f"{tag}: {m['plantLinks']}")
+    check("sentinel: no secret-like value reaches the page, its title, an attribute or a link", SENTINEL not in m["html"] and SENTINEL not in page.title(), tag)
+    links = page.evaluate("() => [...document.querySelectorAll('a[href]')].map(a => a.getAttribute('href')).filter(h => !h.startsWith('#'))")
+    check("no link leaves the page: outside destinations are template text in a preview", not links, f"{tag}: {links[:3]}")
     check("no landed entry", not any("landed" in x.lower() for x in m["lk"]) and not (frag == "plant" and "landed" in m["text"].lower()), tag)
     if frag in ("plant", "shift"):
         leaks = page.evaluate("""() => SFUdata().stations.filter(s => s.work.src === 'prompt' && s.work.text && document.documentElement.outerHTML.includes(s.work.text)).length""")
@@ -236,7 +241,7 @@ def scenarios(page, vp, errors):
     titles = {}
     for frag, act, must in (("station-agent-4101", "write", "next turn"), ("station-agent-4131", "write", "needs an owner decision"),
                             ("station-agent-4131", "ack", "Only the oldest delivery to you can be acknowledged"), ("station-agent-4131", "reply", "Not available today"),
-                            ("station-agent-4105", "cancel", "one recipient"), ("needs-n8", "cancel", "Only a delivery that is still in a queue can be cancelled"), ("capacity", "usage", "leaves the page")):
+                            ("station-agent-4105", "cancel", "one recipient"), ("needs-n1", "reply", "A reply does not settle the delivery to you"), ("capacity", "usage", "leaves the page")):
         goto(page, frag)
         if phone and frag.startswith("needs-"):
             # On a phone the detail is in the sheet. The preview takes its place, and Escape goes back to the row.
@@ -326,6 +331,296 @@ def scenarios(page, vp, errors):
     check("the self-check banner goes away", page.evaluate("() => document.getElementById('selfcheck').hidden"), "")
 
 
+# ---------- round 2 ----------
+GEO = """() => { scrollTo(0, 0); const bar = document.getElementById('tabs-bottom').getBoundingClientRect(); const limit = bar.height ? bar.top : innerHeight;
+  const strip = document.getElementById('strip').getBoundingClientRect().bottom;
+  const rows = [...document.querySelectorAll('.line-rows > .line-row')].map(e => ({ r: e.getBoundingClientRect(), name: (e.querySelector('a.name') || {}).textContent, now: (e.querySelector('.c-now') || {}).textContent }));
+  const vis = rows.filter(x => x.r.top >= strip && x.r.bottom <= limit);
+  const gates = [...document.querySelectorAll('.plant-needs a.need-row.is-gate')].filter(e => e.getBoundingClientRect().bottom <= limit).length;
+  const bad = (document.querySelector('.src-bad') || { getAttribute: () => '', getBoundingClientRect: () => ({ bottom: 0 }) });
+  return { limit, whole: vis.length, first: vis.slice(0, 2).map(x => x.name + ' | ' + x.now), gates, page: document.documentElement.scrollHeight, bad: bad.getAttribute('data-bad'), badBottom: bad.getBoundingClientRect().bottom }; }"""
+WRONG_CSS = ".plant-top .now { margin-top: 90px !important; } .plant-needs .need-row { min-height: 84px !important; } .line-row { min-height: 150px !important; } .plant-lines { padding-bottom: 900px !important; }"
+
+
+def geometry(page, vp):
+    w, h = vp
+    if w == 320:
+        return
+    need = 8 if w >= 1280 else 2
+    name = f"Plant geometry: {'eight whole line rows at 1280x800' if w >= 1280 else 'two whole line rows above the bottom bar at 390x844'}"
+    for state in ("hundred", "normal", "isolated"):
+        page.evaluate("s => SFUsetState(s)", state)
+        goto(page, "plant")
+        g = page.evaluate(GEO)
+        results["geometry"].append({"example": "correct", "state": state, "viewport": f"{w}x{h}", "whole_rows": g["whole"], "page_height": g["page"], "first": g["first"]})
+        check(name, g["whole"] >= need, f"{state}: {g}")
+        check("Plant geometry: the first two lines show a name and their states, and a gate row is in view", g["gates"] >= 1 and len(g["first"]) == 2 and all(re.search(r"\w+ \| \d+ agents?: \d", x) for x in g["first"]), f"{state} {w}: {g}")
+        if state == "hundred" and w == 390:
+            check("Plant geometry: phone page at most 2,500 px with 100 agents in 13 lines", g["page"] <= 2500, f"{g['page']}")
+        if state == "isolated":
+            check("isolated failure: the one failed source is named in the first view", g["bad"] == "quota" and 0 < g["badBottom"] <= g["limit"], f"{w}: {g}")
+    # The wrong example: the spacing of the first repair. The same measurement must fail on it.
+    page.evaluate("s => SFUsetState(s)", "hundred")
+    goto(page, "plant")
+    tag = page.add_style_tag(content=WRONG_CSS)
+    g = page.evaluate(GEO)
+    results["geometry"].append({"example": "wrong", "state": "hundred", "viewport": f"{w}x{h}", "whole_rows": g["whole"], "page_height": g["page"]})
+    check("Plant geometry: the measurement fails on a wrong example", g["whole"] < need and (w != 390 or g["page"] > 2500), f"{w}: {g}")
+    tag.evaluate("e => e.remove()")
+    g = page.evaluate(GEO)
+    check("Plant geometry: the measurement passes again on the correct example", g["whole"] >= need and (w != 390 or g["page"] <= 2500), f"{w}: {g}")
+    page.evaluate("s => SFUsetState(s)", "degraded")
+    goto(page, "plant")
+    g = page.evaluate(GEO)
+    results["geometry"].append({"example": "three sources failed", "state": "degraded", "viewport": f"{w}x{h}", "whole_rows": g["whole"], "page_height": g["page"]})
+    check("degraded: each of the three failed sources is named in the first view and a line row stays in view", g["bad"] == "panes windows quota" and g["badBottom"] <= g["limit"] and g["whole"] >= 1, f"{w}: {g}")
+
+
+def open_preview(page, frag, sel, phone):
+    goto(page, frag)
+    root = "#sheet" if phone and frag.startswith("needs-") else "#main"
+    page.locator(f"{root} {sel}").first.click()
+    st = page.evaluate("""() => ({ title: document.getElementById('sheet-h').innerText, text: document.getElementById('sheet').innerText,
+      live: document.querySelectorAll('#sheet button:not([disabled]):not([data-close]):not([data-act])').length,
+      fifo: [...document.querySelectorAll('#sheet ol.fifo li')].map(li => ({ id: li.getAttribute('data-id'), text: li.innerText, ack: [...li.querySelectorAll('button')].filter(b => !b.getAttribute('data-act')).map(b => b.innerText) })) })""")
+    page.keyboard.press("Escape")
+    close_dialog(page)
+    check("previews submit nothing", st["live"] == 0 and "Nothing is sent" in st["text"], f"{frag} {sel}: {st['title']}")
+    return st
+
+
+def round2(page, vp, errors):
+    w, h = vp
+    phone = w <= 760
+    geometry(page, vp)
+    # Capacity: the named fresh risk and one scoped usage figure, unscrolled.
+    page.evaluate("() => SFUsetState('hundred')")
+    goto(page, "capacity")
+    page.evaluate("() => scrollTo(0, 0)")
+    c = page.evaluate("""() => { const bar = document.getElementById('tabs-bottom').getBoundingClientRect(), limit = bar.height ? bar.top : innerHeight;
+      const a = document.querySelector('.hot-row'), b = document.querySelector('.least-row'); return { limit, risk: a.getBoundingClientRect().bottom, use: b.getBoundingClientRect().bottom, riskText: a.innerText, useText: b.innerText }; }""")
+    results.setdefault("capacity_first_view", {})[f"{w}x{h}"] = {"limit": round(c["limit"]), "risk_bottom": round(c["risk"]), "usage_bottom": round(c["use"])}
+    check("Capacity: the named fresh risk and one scoped usage figure are in the unscrolled view",
+          c["risk"] <= c["limit"] and c["use"] <= c["limit"] and c["risk"] < c["use"] and "agent-4107" in c["riskText"] and "measured" in c["riskText"]
+          and re.search(r"^Quota of agy-a\s*: 91% used of the allowance of this window", c["useText"]) and re.search(r"agent-4107\s+(.|\n)*Context: 92% used", c["riskText"]) and "a window with no name" in c["useText"] and "read 4 min ago" in c["useText"], f"{w}: {c}")
+    body = page.locator("#main").inner_text()
+    check("invalid or expired percentages show 'not known' and are never the lowest", "outside 0 to 100" in body and "104%" not in body and "-3%" not in body and "not a current reading" in body and "4% left" not in body, f"{w}")
+    goto(page, "station-agent-4137")
+    body = page.locator("#main").inner_text()
+    check("an out-of-range context percentage shows 'not known'", "not known" in body and "131" not in body and page.evaluate("() => SFUcensus.ok"), f"{w}")
+    # Addendum: the handoff words of a gate, and two labelled figures on a phone.
+    for state in ("normal", "hundred"):
+        page.evaluate("s => SFUsetState(s)", state)
+        goto(page, "plant")
+        a = page.evaluate("""() => { scrollTo(0, 0); const bar = document.getElementById('tabs-bottom').getBoundingClientRect(), limit = bar.height ? bar.top : innerHeight, top = document.getElementById('strip').getBoundingClientRect().bottom;
+          const box = e => { const r = e.getBoundingClientRect(); return { text: e.innerText.trim(), seen: r.width > 0 && r.top >= top && r.bottom <= limit && r.left >= 0 && r.right <= innerWidth, cut: e.scrollWidth > e.clientWidth + 1, h: Math.round(e.closest('a').getBoundingClientRect().height) }; };
+          return { gates: [...document.querySelectorAll('.plant-needs a.need-row.is-gate')].map(r => box(r.querySelector('.handoff'))), other: [...document.querySelectorAll('.plant-needs a.need-row:not(.is-gate) .handoff')].map(e => e.innerText.trim()),
+            q: box(document.querySelector('.tile .cap-q')), c: box(document.querySelector('.tile .cap-c')), hrefs: [...document.querySelectorAll('.plant-needs a')].map(x => x.getAttribute('href')) }; }""")
+        results.setdefault("addendum", {})[f"{state} {w}x{h}"] = a
+        g0 = a["gates"][0]
+        if w != 320:
+            check("ADD-Q3: the handoff words of the first gate are visible in the unscrolled Plant frame", g0["text"] == "Answer on the board" and g0["seen"] and not g0["cut"] and g0["h"] <= (64 if phone else 34)
+                  and all(x["seen"] and not x["cut"] and re.match(r"^(Answer on the board|Write (your decision |your answer )?to agent-\d+)", x["text"]) for x in a["gates"])
+                  and not any(a["other"]) and all(x.startswith("#needs") for x in a["hrefs"]), f"{state} {w}: {a['gates']}")
+        if w == 390:
+            check("ADD-Q6: context risk and quota are labelled apart in the unscrolled phone frame of Plant", a["c"]["text"].startswith("Context of agent-4107: 92% used") and a["q"]["text"].startswith("Quota of agy-a, this window: 91% used")
+                  and a["c"]["seen"] and a["q"]["seen"] and not a["c"]["cut"] and not a["q"]["cut"], f"{state}: {a['q']} {a['c']}")
+        elif not phone:
+            check("ADD-Q6: the same two labels are on the desktop Plant", a["c"]["text"].startswith("Context of agent-4107: 92% used") and a["q"]["text"].startswith("Quota of agy-a, this window: 91% used") and a["c"]["seen"] and a["q"]["seen"], f"{state}: {a['q']} {a['c']}")
+    if w == 390:
+        check("ADD-Q6: context risk and quota are labelled apart in the unscrolled phone frame of Capacity", c["risk"] <= c["limit"] and c["use"] <= c["limit"] and "Context: 92% used" in c["riskText"] and "agent-4107" in c["riskText"] and c["useText"].startswith("Quota of agy-a"), f"{c}")
+    page.evaluate("() => SFUsetState('hundred')")
+    # Needs you: keys, order, gates.
+    goto(page, "needs")
+    keys = page.evaluate("() => [...document.querySelectorAll('.need-list a.need-row')].map(a => a.getAttribute('data-key'))")
+    check("Needs you: every row has a typed key, and no key is used twice", keys and all(re.match(r"^[a-z]+:[a-z0-9-]+$", k or "") for k in keys) and len(set(keys)) == len(keys), f"{keys}")
+    items = page.evaluate("() => SFUneeds()")
+    order = {"answer": 0, "unblock": 1, "look": 2}
+    want = sorted(items, key=lambda n: (not n["gate"], -n["w"], order[n["group"]], n["newest"], n["key"]))
+    ids = [n["id"] for n in items]
+    check("Needs you: gates first, then waiters, group, newest, key", ids == [n["id"] for n in want] and ids[:4] == ["n1", "n2", "n14", "n13"] and all(n["gate"] for n in items[:4]) and not any(n["gate"] for n in items[4:]), f"{ids}")
+    check("Needs you: the ordinary row n3 is below the gates, and n7 with two waiters is above it", ids.index("n3") >= 4 and ids.index("n7") < ids.index("n3"), f"{ids}")
+    dom = page.evaluate("() => [...document.querySelectorAll('.need-list a.need-row')].map(a => a.getAttribute('href').slice(7))")
+    check("Needs you: the list on the screen has the same order as the data", dom == ids, f"{dom} {ids}")
+    n0 = len(ids)
+    n1 = page.evaluate("() => { SFUmutate(d => { const c = JSON.parse(JSON.stringify(d.needs.find(n => n.id === 'n3'))); c.id = 'n3-again'; d.needs.push(c); }); return SFUneeds().length; }")
+    check("Needs you: two readings of one source are one row", n1 == n0, f"{n0} {n1}")
+    page.evaluate("() => SFUsetState('hundred')")
+    goto(page, "plant")
+    p = page.evaluate("""() => ({ rows: [...document.querySelectorAll('.plant-needs a.need-row')].map(a => [a.getAttribute('href').slice(7), a.classList.contains('is-gate')]),
+      out: [...document.querySelectorAll('.gates-out a')].map(a => a.textContent), label: (document.querySelector('.gates-out .g-n') || {}).textContent || '' })""")
+    if phone:
+        check("Needs you: a phone counts and names the gates that it does not show", [r[0] for r in p["rows"]] == ["n1", "n2"] and p["out"] == ["May the cutover run during the day?", "Keep the nightly export on the old machine until the new one has run for a week?"] and "2" in p["label"], f"{w}: {p}")
+    else:
+        check("Needs you: the desktop fixture shows four gates", [r[0] for r in p["rows"]] == ["n1", "n2", "n14", "n13"] and all(r[1] for r in p["rows"]) and not p["out"], f"{p}")
+    # Plant: the oldest unanswered requests.
+    u = page.evaluate("""() => { const d = document.querySelector('.plant-pairs details'); d.open = true; const rows = [...d.querySelectorAll('li.pair')];
+      return { n: rows.length, head: d.querySelector('summary').innerText, sender: rows.every(r => r.querySelector('a[href^="#station-"]')), arrow: rows.every(r => r.querySelector('.arrow')), text: d.innerText,
+        all: SFUdata().stations.reduce((m, s) => m + s.asked.length, 0), what: SFUdata().stations.flatMap(s => s.asked.map(a => a.what)).filter(t => t && d.innerText.includes(t)).length }; }""")
+    check("Plant: the oldest unanswered requests, five at most, with direction, age and a link to the sender",
+          u["n"] == 5 and u["all"] == 7 and "5 OLDEST OF 7" in u["head"].upper() and u["sender"] and u["arrow"] and "2 h 10" in u["text"] and "not the list of registered waits" in u["text"] and u["what"] == 0, f"{w}: {u}")
+    # Deliveries: one ID for one recipient.
+    dl = page.evaluate("""() => { const d = SFUdata(), ids = d.messages.map(m => m.id), rows = d.needs.filter(n => n.deliveries);
+      const all = rows.flatMap(n => n.deliveries); return { ids: ids.length, uniq: new Set(ids).size, all: all.length, alluniq: new Set(all).size,
+        match: rows.every(n => n.deliveries.every(x => (d.messages.find(m => m.id === x) || {}).to === n.station)), flood: rows.length }; }""")
+    check("deliveries: every recipient has its own delivery ID", dl["ids"] == dl["uniq"] and dl["all"] == dl["alluniq"] == 14 and dl["match"] and dl["flood"] == 12, f"{dl}")
+    # Action previews.
+    page.evaluate("() => SFUsetState('normal')")
+    st = open_preview(page, "station-agent-4111", 'button[data-act="cancel"][data-arg="d-25"]', phone)
+    check("preview: cancel one delivery names its ID, its group, its siblings and whether its reply counts",
+          "d-25" in st["title"] and "rg-24" in st["text"] and "d-24 to agent-4112" in st["text"] and "d-26 to agent-4115" in st["text"] and "does not change them" in st["text"] and "After the cancel it does not count" in st["text"] and "(one recipient)" in st["text"], st["text"][:300])
+    st = open_preview(page, "station-agent-4111", 'button[data-act="cancel"][data-arg="d-26"]', phone)
+    check("preview: a leased target is shown as unavailable with the reason", "not available now" in st["title"] and "under a lease" in st["text"], st["text"][:200])
+    st = open_preview(page, "station-agent-4131", 'button[data-act="cancel"][data-arg="d-27"]', phone)
+    check("preview: an agent in no campaign is shown as unavailable with the reason", "not available today" in st["title"] and "in no campaign" in st["text"] and "owner decision 3" in st["text"], st["text"][:200])
+    st = open_preview(page, "station-agent-4163", 'button[data-act="waitcancel"]', phone)
+    check("preview: an agent in no campaign is shown as unavailable with the reason", "not available today" in st["title"] and "in no campaign" in st["text"], st["text"][:200])
+    goto(page, "needs-n8")
+    close_dialog(page)
+    fin = page.evaluate("() => { location.hash = '#station-agent-4165'; return null; }")
+    goto(page, "station-agent-4165")
+    fin = page.evaluate("() => ({ cancel: document.querySelectorAll('#main button[data-act=cancel]').length, text: document.getElementById('main').innerText, ids: ['d-12', 'd-22', 'd-23'].every(x => document.getElementById('main').innerText.includes(x)) })")
+    check("a final delivery offers no cancel and says why", fin["cancel"] == 0 and "not in a queue: no cancel" in fin["text"] and fin["ids"], str(fin)[:200])
+    na = page.evaluate("() => { location.hash = '#station-agent-4131'; return null; }")
+    goto(page, "station-agent-4131")
+    na = page.evaluate("() => [...document.querySelectorAll('#main button[data-na]')].map(b => b.innerText)")
+    check("an unavailable operation says so on its button, before it is opened", len(na) >= 3 and all("not available" in x for x in na), f"{na}")
+    st = open_preview(page, "station-agent-4101", 'button[data-act="waitcancel"][data-arg="w-07"]', phone)
+    check("preview: cancel a wait that the agent owns", "w-07" in st["title"] and "The wait belongs to this agent" in st["text"] and "No delivery is cancelled" in st["text"], st["text"][:200])
+    st = open_preview(page, "station-agent-4111", 'button[data-act="read"][data-arg="d-25"]', phone)
+    check("preview: read one message on purpose", "d-25" in st["title"] and "on purpose" in st["text"] and "at most 2,000 characters" in st["text"] and "does not acknowledge" in st["text"] and "Status of the writers" in st["text"], st["text"][:200])
+    st = open_preview(page, "station-agent-4111", 'button[data-act="write"]', phone)
+    check("preview: write and replace my notice", "replace my notice" in st["title"] and "Replace notice d-28" in st["text"] and "next turn" in st["text"], st["text"][:200])
+    st = open_preview(page, "needs-n1", 'button[data-act="reply"]', phone)
+    check("preview: a reply names its request and does not settle the delivery", "d-17" in st["title"] and "A reply does not settle the delivery to you" in st["text"] and "first in, first out" in st["text"], st["text"][:200])
+    st = open_preview(page, "station-agent-4131", 'button[data-act="ack"]', phone)
+    f = st["fifo"]
+    check("preview: FIFO acknowledge keeps the next eligible item reachable under a lease or a retry",
+          [x["id"] for x in f][:2] == ["d-08", "d-11"] and "Under a lease" in f[0]["text"] and "tried again" in f[0]["text"] and not f[0]["ack"] and len(f[1]["ack"]) == 1 and "d-11" in f[1]["ack"][0]
+          and sum(len(x["ack"]) for x in f) == 1 and all("Not yet" in x["text"] for x in f[2:]) and "Only the oldest delivery to you can be acknowledged" in st["text"], str(f)[:300])
+    st = open_preview(page, "needs-n1", 'button[data-act="board"]', phone)
+    page.evaluate("() => SFUsetState('hundred')")
+    st2 = open_preview(page, "needs-n14", 'button[data-act="board"]', phone)
+    check("preview: the board target is exact, or the page says that it is not known", "q-31" in st["title"] and "exact target is known" in st["text"] and "exact question is not known" in st2["title"], st["title"] + " / " + st2["title"])
+    # Privacy.
+    raw = page.evaluate("() => JSON.stringify(SFU.build('hundred', { failed: ['quota'] })).split(SFU.sentinel).length - 1")
+    proj = page.evaluate("() => JSON.stringify(SFUdata()).includes(SFU.sentinel)")
+    check("sentinel: the raw data carries the sentinels, and the projection carries none", raw >= 7 and not proj, f"{raw} {proj}")
+    seen = 0
+    for frag in ("station-agent-4134", "station-agent-4135", "station-agent-4101", "station-agent-4122", "line-project:orchard", "line-campaign:docs-refresh", "needs-n9", "plant", "shift"):
+        goto(page, frag)
+        html = page.evaluate("() => document.documentElement.outerHTML + document.title + location.href + JSON.stringify(Object.assign({}, sessionStorage)) + JSON.stringify(Object.assign({}, localStorage))")
+        seen += SENTINEL in html or "password=" in html or "api_key" in html
+        close_dialog(page)
+    st = open_preview(page, "station-agent-4122", 'button[data-act="read"][data-arg="d-15"]', phone)
+    check("sentinel: a field with a secret-like value is left out whole, also in a message that is read on purpose", seen == 0 and SENTINEL not in st["text"] and "Bearer" not in st["text"] and "Text withheld" in st["text"], f"{seen} {st['text'][:200]}")
+    goto(page, "station-agent-4134")
+    check("sentinel: the row says that its text is withheld, and nothing is masked in place", "Text withheld" in page.locator("#main").inner_text() and "Rotate the staging login" not in page.locator("#main").inner_text(), "")
+    goto(page, "station-agent-4101")
+    body = page.locator("#main").inner_text()
+    check("Station shows no task text of a helper conversation", "helper 1" in body.lower() and "Reads the plan" not in body and "Lists the open review findings" not in body and "does not show its task text" in body, body[:100])
+    # Failures: each source apart, on every screen.
+    screens = ("plant", "needs", "capacity", "shift", "line-campaign:search-rework", "station-agent-4101")
+    for k in SOURCES:
+        page.evaluate("() => SFUsetState('normal')")
+        page.evaluate("k => SFUfail(k)", k)
+        other = "tokens" if k != "tokens" else "quota"
+        ok, detail = True, ""
+        for frag in screens:
+            goto(page, frag)
+            s1 = page.evaluate("""() => ({ bad: (document.querySelector('.src-bad') || { getAttribute: () => '' }).getAttribute('data-bad'),
+              st: [...document.querySelectorAll('#sources dd')].map(d => d.getAttribute('data-src') + ':' + d.getAttribute('data-status')).join(' '), src: document.getElementById('sources').innerHTML,
+              write: [...document.querySelectorAll('#main button[data-act=write]')].map(b => b.disabled), h1: document.querySelectorAll('#main h1').length })""")
+            good = s1["bad"] == k and s1["st"].count("failed") == 1 and f"{k}:failed" in s1["st"] and "connect refused" not in s1["src"] and s1["h1"] == 1
+            good = good and all(x == (k == "store") for x in s1["write"])
+            if not good:
+                ok, detail = False, f"{k} {frag}: {s1['bad']} {s1['st']} {s1['write']}"
+        check("each source fails apart on every screen, with a fixed reason and no raw message", ok, detail)
+        both = page.evaluate("([a, b]) => { SFUfail(b); SFUrecover(a); return (document.querySelector('.src-bad') || { getAttribute: () => '' }).getAttribute('data-bad'); }", [k, other])
+        none = page.evaluate("b => { SFUrecover(b); return [!!document.querySelector('.src-bad'), document.getElementById('fresh').innerText, document.querySelector('#main button[data-act=write]').disabled]; }", other)
+        check("each source recovers apart: one that comes back does not clear another", both == other and none[0] is False and none[1].startswith("Live ·") and none[2] is False, f"{k}: {both} {none}")
+    reasons = page.evaluate("() => { SFUsetState('degraded'); SFUfail('tokens'); return [...document.querySelectorAll('#sources dd.bad')].map(d => d.textContent.match(/\\(([^)]*)\\)/)[1]); }")
+    check("failed sources show fixed reason codes only", sorted(set(reasons)) == ["failed, no further detail", "no answer", "timed out"], f"{reasons}")
+    # Last good values carry their age and raise no alarm.
+    page.evaluate("() => { SFUsetState('normal'); SFUfail('quota'); SFUfail('windows'); SFUfail('tokens'); }")
+    goto(page, "capacity")
+    lg = page.evaluate("""() => ({ low: document.querySelectorAll('#main .q-row .q-bar.low, #main .q-row .q-bar i, #main .q-row .amber:not(.q-age), #main .least-row .amber, #main .red, #main .hotbar').length,
+      text: document.getElementById('main').innerText })""")
+    goto(page, "plant")
+    lp = page.evaluate("() => ({ alarm: document.querySelectorAll('.tile[href=\"#capacity\"] .amber, .tile[href=\"#capacity\"] .red, .line-row .red').length, tile: document.querySelector('.tile[href=\"#capacity\"]').innerText })")
+    check("last good values carry their age and raise no alarm", lg["low"] == 0 and "last good reading, reader failed at 13:00" in lg["text"].lower() and "last good reading, 20 min old" in lg["text"].lower() and "when the reader last worked" in lg["text"].lower()
+          and lp["alarm"] == 0 and "last good" in lp["tile"], f"{w}: {lg['low']} {lp}")
+    # The snapshot: scope, epoch, age and health.
+    page.evaluate("() => SFUsetState('normal')")
+    goto(page, "station-agent-4101")
+    cases = [({"epoch": 7, "scope": "line:other", "age": 2, "healthy": True}, False, "another scope"), ({"epoch": 7, "scope": "plant", "age": 300, "healthy": True}, False, "too old"),
+             ({"epoch": 7, "scope": "plant", "age": 2, "healthy": False}, False, "failed"), ({"epoch": 6, "scope": "plant", "age": 2, "healthy": True}, False, "older stream"),
+             ({"epoch": 7, "scope": "plant", "age": 2, "healthy": True}, True, "")]
+    for snap, on, why in cases:
+        r = page.evaluate("o => { const r = SFUsnapshot(o); r.btn = !document.querySelector('#main button[data-act=write]').disabled; r.note = (document.querySelector('.off-note') || {}).innerText || ''; r.links = document.querySelectorAll('#main a[href]').length; return r; }", snap)
+        check("only a fresh healthy snapshot of the same scope and epoch turns dependent actions on", r["on"] == on and r["btn"] == on and why in r["why"] and (on or why in r["note"]) and r["links"] > 3, f"{snap}: {r}")
+    page.evaluate("() => { SFUsetState('stale'); SFUfail('quota'); }")
+    goto(page, "station-agent-4101")
+    page.locator("#fresh-snap").click()
+    r = page.evaluate("() => ({ on: !document.querySelector('#main button[data-act=write]').disabled, bad: (document.querySelector('.src-bad') || { getAttribute: () => '' }).getAttribute('data-bad'), fresh: document.getElementById('fresh').innerText })")
+    check("a recovered store does not clear the failure of another source", r["on"] and r["bad"] == "quota" and "1 failed" in r["fresh"], str(r))
+    # Census: a failed check, and a missing quota row.
+    page.evaluate("() => SFUsetState('normal')")
+    goto(page, "plant")
+    n = len(errors)
+    page.evaluate("() => SFUbreak()")
+    r = page.evaluate("() => ({ total: document.querySelector('.total').innerText, bar: !!document.querySelector('.statebar'), note: document.getElementById('main').innerText.includes('counts by state are not shown') })")
+    goto(page, "station-agent-4101")
+    r2 = page.evaluate("() => ({ off: [...document.querySelectorAll('#main button[data-act=write], #main button[data-act=cancel], #main button[data-act=waitcancel], #main button[data-act=read]')].every(b => b.disabled), note: document.querySelector('.off-note').innerText, links: document.querySelectorAll('#main a[href]').length, tracker: document.querySelector('#main button[data-act=tracker]').disabled })")
+    check("a failed census shows no current total and turns the dependent writes off; browsing stays", "no current total" in r["total"] and not re.search(r"\d+ agents? online", r["total"]) and not r["bar"] and r["note"]
+          and r2["off"] and "do not add up" in r2["note"] and r2["links"] > 3 and not r2["tracker"], f"{r} {r2}")
+    del errors[n:]
+    page.evaluate("() => SFUsetState('normal')")
+    goto(page, "capacity")
+    r = page.evaluate("() => { const c = SFUmutate(d => { d.quota = d.quota.filter(q => q.account !== 'codex-b'); }); return { ok: c.ok, subs: c.inSubscriptions, total: c.total, text: document.getElementById('main').innerText, banner: document.getElementById('selfcheck').hidden }; }")
+    check("a known account binding stays when the service gives no quota row", r["ok"] and r["subs"] == r["total"] and r["banner"] and re.search(r"codex-b\s+codex · \d+ agents online\s+The binding of these agents to this subscription is known", r["text"]), str(r)[:200])
+    # Membership order.
+    page.evaluate("() => SFUsetState('normal')")
+    mo = page.evaluate("""() => ({ later: SFU.home([{ name: 'docs-refresh', joined: 1, roleEdited: 0.1 }, { name: 'billing-export', joined: 99, roleEdited: 50 }], SFU.created)[0],
+      swap: SFU.home([{ name: 'billing-export', joined: 1 }, { name: 'docs-refresh', joined: 99 }], SFU.created)[0], tie: SFU.home([{ name: 'b' }, { name: 'a' }], { a: 'x', b: 'x' })[0],
+      line: SFUdata().stations.find(s => s.id === 'agent-4116').line, also: SFUdata().stations.find(s => s.id === 'agent-4116').alsoIn.join() })""")
+    goto(page, "station-agent-4116")
+    check("membership order: the campaign that was created later, equal times by name, never by a role edit",
+          mo == {"later": "billing-export", "swap": "billing-export", "tie": "a", "line": "campaign:billing-export", "also": "campaign:docs-refresh"} and "that campaign was created later" in page.locator("#main").inner_text(), str(mo))
+    # Fan-in.
+    goto(page, "station-agent-4101")
+    body = page.locator("#main").inner_text()
+    fc = page.evaluate("""() => SFUdata().stations.find(s => s.id === 'agent-4101').fanin.map(f => { const adm = f.members.filter(m => m.admitted), seen = {}; let n = 0;
+      f.replies.forEach(r => { if (r.to === 'agent-4101' && !r.afterClose && adm.some(m => m.id === r.from) && !seen[r.from]) { seen[r.from] = 1; n++; } }); return n + ' of ' + adm.length + ' replied'; })""")
+    check("fan-in counts admitted members and counted replies, and names late, duplicate and wrong-destination replies",
+          fc == ["2 of 3 replied", "3 of 3 replied", "1 of 2 replied"] and all(x in body for x in fc) and "a reply duplicate (r-43 from agent-4102)" in body and "a reply late (r-37 from agent-4108)" in body
+          and "a reply to the wrong destination (r-52 from agent-4105)" in body and "1 of 4 not admitted" in body, f"{fc}")
+    # Shift activity.
+    goto(page, "shift")
+    t1 = page.evaluate("() => Object.fromEntries([...document.querySelectorAll('dl.tally [data-tally]')].map(d => [d.getAttribute('data-tally'), d.querySelector('dd').innerText]))")
+    page.locator('button[data-shift="7 days"]').click()
+    t7 = page.evaluate("() => Object.fromEntries([...document.querySelectorAll('dl.tally [data-tally]')].map(d => [d.getAttribute('data-tally'), d.querySelector('dd').innerText]))")
+    page.locator('button[data-shift="8 hours"]').click()
+    t0 = page.evaluate("() => { SFUmutate(d => { d.journal = null; }); return { t: Object.fromEntries([...document.querySelectorAll('dl.tally [data-tally]')].map(d => [d.getAttribute('data-tally'), d.querySelector('dd').innerText])), kinds: [...document.querySelectorAll('.log-list .lk')].map(e => e.textContent), text: document.getElementById('main').innerText }; }")
+    check("Shift activity keeps turn, decision, completion and verified landing apart",
+          set(t1) == {"turn", "decided", "completed", "landing"} and t1["landing"] == "not available" and t1["turn"].isdigit() and t1["completed"].isdigit() and t1["decided"].isdigit() and len({t1["turn"], t1["completed"]}) == 2, str(t1))
+    check("Shift activity shows 'not available' where no dated source exists",
+          t7["completed"] == t7["decided"] == "not available for all 7 days" and t0["t"]["completed"] == t0["t"]["decided"] == "not available" and t0["t"]["turn"].isdigit()
+          and not any(k in ("Completed", "Decided") for k in t0["kinds"]) and "does not exist yet" in t0["text"], f"{t7} {t0['t']} {t0['kinds'][:4]}")
+    page.evaluate("() => SFUsetState('normal')")
+    # The period and the type filter survive a reload.
+    goto(page, "shift")
+    page.locator('button[data-shift="24 hours"]').click()
+    page.locator('button[data-kind="reply"]').click()
+    page.reload()
+    settle(page)
+    kept = page.evaluate("() => [...document.querySelectorAll('.chip[aria-pressed=true]')].map(b => b.getAttribute('data-shift') || b.getAttribute('data-kind'))")
+    check("the period and the type filter of Shift activity survive a reload", kept == ["24 hours", "reply"], str(kept))
+    page.locator('button[data-shift="8 hours"]').click()
+    page.locator('button[data-kind="all"]').click()
+    goto(page, "plant")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shots")
@@ -354,6 +649,7 @@ def main():
                         measure(page, state + ("" if scheme == "light" else "-dark"), vp, frag, shots)
                 if scheme == "light":
                     scenarios(page, vp, errors)
+                    round2(page, vp, errors)
                 check("no console or page error", not errors, f"{scheme} {vp}: {errors[:3]}")
                 check("no request that is not file://", not foreign, f"{scheme} {vp}: {foreign[:3]}")
                 ctx.close()

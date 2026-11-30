@@ -8,5 +8,5 @@ contract moves to a guide, its choices move to a
 | Plan | Work | State |
 | --- | --- | --- |
 | [Swarm view design](swarm-view-design.md), with its [design review](swarm-view-design-review.md) and [independent review](swarm-view-adhd-review.md) | CAIRN-826 | Approved 2026-11-25; not started |
-| [Swarm view as a factory control room](swarm-factory-ui.md), with its [prototype](swarm-factory-ui-prototype/README.md) | CAIRN-826 | Version 2, 2026-11-29, repaired after review round 1; decides what the swarm view becomes |
+| [Swarm view as a factory control room](swarm-factory-ui.md), with its [prototype](swarm-factory-ui-prototype/README.md) | CAIRN-826 | Version 3, 2026-11-29, repaired after review round 2; decides what the swarm view becomes |
 | [Hybrid runtime consolidation](hybrid-runtime-consolidation.md), [implementation](hybrid-runtime-implementation.md), [campaign status](hybrid-runtime-campaign-status.md), [contracts](hybrid-runtime-contracts/README.md) | CAIRN-301 | In progress |
