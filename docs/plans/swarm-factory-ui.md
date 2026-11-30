@@ -2,7 +2,9 @@
 
 Status: **version 4, 2026-11-29; reviewed in three rounds; ten blocking
 findings were open at the close of the review; see ["Open after
-review"](#11-open-after-review).** Work: CAIRN-826. Campaign:
+review"](#11-open-after-review).** The owner answered the five
+decisions on 2026-11-30 with yes to all; see
+[section 9](#9-decisions-for-the-owner). Work: CAIRN-826. Campaign:
 `swarm-factory-ui`. This is a design. It builds nothing and changes no running
 system. Its evidence is the campaign's research digest (Cairn record
 `bdc434c6-a040-4443-a5d8-df7e1be44d8a`, version 12) and the lead's own looks
@@ -2145,6 +2147,26 @@ proposed scope is not part of an existing item until the lead says so.
 | Not mapped | CAIRN-890: the lead names it as existing; neither version 1 nor the digest says what it covers. | None. |
 
 ## 9. Decisions for the owner
+
+**Answered on 2026-11-30.** The owner answered the five decisions of the
+owner package in one line, word for word: "yes on 1 through 5". The five, as
+the owner package asked them:
+
+1. The page may read quota and token use from the host's two usage services
+   on loopback, read-only, storing nothing. This is decision 1 below. It
+   opens slice 8.
+2. The landing tool may tell Cairn what landed on trunk, with one notice
+   after each push that succeeded. This is decision 2 below. It opens
+   slice 9.
+3. The owner may write to, cancel for and reply to an agent in no campaign.
+   This is decision 3 below. It opens slice 10.
+4. Cairn may store one record for each change of a ledger status. The root
+   of the campaign asked this as an owner decision, because it is a change
+   of the store. It opens slice 6b.
+5. Build slices 1 to 7 in this order, after the fix for ended Antigravity
+   helper conversations (CAIRN-906).
+
+The text below is the question as the owner read it.
 
 Three decisions. Each opens one later slice; slices 1 to 7 need none. Slice 6b
 needs no decision of the owner about the page; it is a change of the store
