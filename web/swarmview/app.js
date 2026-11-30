@@ -29,6 +29,8 @@
     paneTick: null,
     window: null, // context-window observation read from harness transcripts
     windowTick: null,
+    prompt: null, // what each session was asked, read from the clients' prompt histories
+    promptTick: null,
     resets: [], // reset codes received, newest last (read by the fixture)
     faults: 0,
     cursorResets: 0, // cursor restarts since the last snapshot
@@ -464,8 +466,41 @@
       el("div", { class: "small-text muted" }, "started ", timeEl(session.started_at))];
   }
 
+  // What a session was asked: the first line of the newest prompt typed into
+  // it, which the server reads on this host from the client's own prompt
+  // history, or the first line of the agent message that started it. The
+  // owner allowed the page to show it. It is not stored.
+  function promptOf(member) {
+    const prompts = state.prompt && state.prompt.prompts;
+    return member.agent_id && prompts ? prompts[member.agent_id] || null : null;
+  }
+
+  // An Antigravity conversation that another agent started has no typed
+  // prompt. It shows the first line of the agent message that started it, and
+  // the sender when that agent is on the page.
+  function promptNode(prompt, limit, labelled) {
+    const line = (item) => longText(item.text + (item.more ? " …" : ""), limit);
+    const started = prompt.kind === "agent message";
+    const head = [];
+    if (started) {
+      const sender = prompt.from ? labelOf("agent/" + prompt.from) : "";
+      if (labelled) head.push("started by an agent message");
+      if (sender) head.push(`${head.length ? " " : ""}from ${sender}`);
+      if (prompt.at) head.push(head.length ? ", " : "", timeEl(prompt.at));
+    } else {
+      head.push(labelled ? "prompt " : "", timeEl(prompt.at));
+    }
+    if (prompt.text && head.length) head.push(": ");
+    const what = started ? "the agent message that started this conversation" : "the newest prompt";
+    const node = el("span", { class: "asked", title: `The first line of ${what}, read from the ${prompt.source}. Shown on this page only; not stored.` },
+      el("span", { class: "muted" }, head), prompt.text ? line(prompt) : null);
+    if (prompt.earlier) append(node, [el("span", { class: "muted" }, " · before it, ", timeEl(prompt.earlier.at), ": "), line(prompt.earlier)]);
+    return node;
+  }
+
   // What the session works on: the task text it reported; else the request
-  // it holds now; else the newest message it sent, marked as that.
+  // it holds now; else the newest prompt typed into it; else the newest
+  // message it sent. Each stand-in is marked as what it is.
   function agentWorkCell(member) {
     const session = member.session || {};
     if (session.task_summary) return longText(session.task_summary, 200);
@@ -474,9 +509,13 @@
       return el("span", {}, el("span", { class: "muted", text: "handling: " }), summaryNode(handling),
         el("span", { class: "muted" }, ` from ${senderLabel(handling)}, `, timeEl(handling.created_at)));
     }
+    const prompt = promptOf(member);
+    if (prompt) return promptNode(prompt, 140, true);
     const last = ((state.landingData && state.landingData.last_sent) || {})[member.agent_id];
     if (last && last.summary) return el("span", {}, el("span", { class: "muted" }, "last message ", timeEl(last.created_at), ": "), linked(last.summary));
-    return el("span", { class: "muted", text: "nothing reported" });
+    // Why there is no prompt line either is in the title.
+    const why = member.agent_id && state.prompt && state.prompt.unknown && state.prompt.unknown[member.agent_id];
+    return el("span", { class: "muted", title: why || null, text: "nothing reported" });
   }
 
   // The inbox and the waits of the session. Only what exists is listed.
@@ -686,8 +725,8 @@
     if (online) box.append(note("Members of a campaign are on the page of their campaign."));
   }
 
-  // The host observations for the landing page: the Herdr panes and the
-  // transcript fill. They arrive on their own schedule; the agents and the
+  // The host observations for the landing page: the Herdr panes, the
+  // transcript fill and the prompt lines. They arrive on their own schedule; the agents and the
   // strip are drawn again only when an observation changes.
   async function loadLandingObserved() {
     clearTimeout(state.landingObservedTimer);
@@ -696,9 +735,10 @@
       const observed = await api("/api/swarm/panes");
       if (state.campaign) return;
       const strip = (part) => (part ? { ...part, observed_at: "" } : null);
-      const shape = JSON.stringify([strip(observed.herdr), strip(observed.window)]);
+      const shape = JSON.stringify([strip(observed.herdr), strip(observed.window), strip(observed.prompt)]);
       state.herdr = observed.herdr || null;
       state.window = observed.window || null;
+      state.prompt = observed.prompt || null;
       if (shape !== state.landingObserved && state.landingData) {
         state.landingObserved = shape;
         renderLandingStrip(state.landingData);
@@ -883,15 +923,23 @@
       renderNearLimit();
       renderObservations();
     });
+    on("prompt", (data) => {
+      state.prompt = data;
+      state.promptTick = data;
+      renderAgents();
+      renderObservations();
+    });
     on("host", (data) => {
       state.paneTick = data.panes;
       state.windowTick = data.window;
+      state.promptTick = data.prompt || state.promptTick;
       renderObservations();
     });
     on("tick", (data) => {
       state.dbObservedAt = data.db_observed_at || state.dbObservedAt;
       state.paneTick = data.panes || state.paneTick;
       state.windowTick = data.window || state.windowTick;
+      state.promptTick = data.prompt || state.promptTick;
       state.fault = null;
       hideFault();
       renderObservations();
@@ -901,6 +949,7 @@
       state.fault = data;
       state.paneTick = data.panes || state.paneTick;
       state.windowTick = data.window || state.windowTick;
+      state.promptTick = data.prompt || state.promptTick;
       showFault(`The store could not be read (${data.code || "error"}): ${data.error || ""}. Showing the last snapshot; the server keeps trying.`);
       renderObservations();
     });
@@ -1169,6 +1218,14 @@
       const unavailable = transcripts.status === "unavailable";
       list.append(observation("Transcripts", parseTime(transcripts.observed_at), !!transcripts.stale || unavailable,
         unavailable ? "unavailable" + (transcripts.error ? " (" + transcripts.error + ")" : "") : ""));
+    }
+
+    const prompts = state.promptTick || state.prompt;
+    if (!prompts || prompts.status === "pending") list.append(observation("Prompt history", null, false, "first read pending"));
+    else {
+      const unavailable = prompts.status === "unavailable";
+      list.append(observation("Prompt history", parseTime(prompts.observed_at), !!prompts.stale || unavailable,
+        unavailable ? "unavailable" + (prompts.error ? " (" + prompts.error + ")" : "") : ""));
     }
 
     const room = state.snapshot && state.snapshot.context_room;
@@ -1598,6 +1655,13 @@
     const task = member.session && member.session.task_summary;
     if (task) {
       parts.push(el("div", { class: "source" }, el("span", { class: "source-label", text: "Reported by the session" }), longText(task, 140)));
+    }
+    // A session that reported nothing still has the prompt that it was given.
+    const prompt = task ? null : promptOf(member);
+    if (prompt) {
+      parts.push(el("div", { class: "source" },
+        el("span", { class: "source-label", text: prompt.kind === "agent message" ? "Started by an agent message" : "Newest typed prompt" }),
+        promptNode(prompt, 140, false)));
     }
     if (!parts.length) parts.push(el("span", { class: "muted", text: "no assignment recorded" }));
     return parts;

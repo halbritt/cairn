@@ -32,6 +32,7 @@ in and removes it from the address bar.
 | `--token-file PATH` | Login token file. Default `swarm-view.token` in the Cairn state directory. |
 | `--bindings DIR` | Coordination bindings directory for the Herdr read. Default `coordination/bindings` in the Cairn state directory. |
 | `--plane-url TEMPLATE` | Address of a tracker item, with `{id}` for the identifier. Optional. |
+| `--prompt-lines=false` | Do not read the clients' prompt histories for [what a session was asked](#what-a-session-was-asked). Default: read them. |
 | `--tailnet-socket PATH` | Unix socket of the [tailnet address](#tailnet-address). Optional; needs the three flags below. |
 | `--tailnet-origin URL` | The page's `https` address on the tailnet, with no path. |
 | `--tailnet-login LOGIN` | The one tailnet login that may open the page at that address. |
@@ -205,9 +206,10 @@ inactive or changing its role does not change the epoch.
 | `snapshot` | cursor | The whole snapshot (`cairn.swarm-snapshot/1`). |
 | `herdr` | | The pane observation: `observed_at`, `status` (`ok`, `unavailable`, `pending`), `error`, `stale`, `sessions`, `panes` by agent UUID. Sent when it changes. |
 | `window` | | The context-window observation read from the harness transcripts of this host: `observed_at`, `status`, `error`, `stale`, `sessions`, `near_limit_rule`, `windows` by agent UUID (`used_tokens`, `window_tokens`, `model`, `measured_at`, `compactions`, `compactions_partial`, `last_compaction_at`, `source`, `near_limit`) and `unknown` by agent UUID with the reason. Sent when it changes. |
-| `tick` | cursor | `db_observed_at`, and `panes` and `window` (`observed_at`, `status`, `error`, `stale` each). Sent after each successful store read. |
-| `host` | | `panes` and `window` observation times and status. Sent each tick while a store read is still pending. The previous database observation ages until the read completes. |
-| `fault` | | `code`, `error`, `at`. The store read failed. The server keeps its cursor, retries, and includes the latest `panes` and `window` observation times and status as in `tick`. |
+| `prompt` | | The prompt observation read from the clients' prompt histories on this host ([what a session was asked](#what-a-session-was-asked)): `observed_at`, `status`, `error`, `stale`, `sessions`, `prompts` by agent UUID (`text`, `at`, `more`, `kind` (`typed` or `agent message`), `from`, `source`, and `earlier` with `text`, `at`, `more`) and `unknown` by agent UUID with the reason. Sent when it changes. |
+| `tick` | cursor | `db_observed_at`, and `panes`, `window` and `prompt` (`observed_at`, `status`, `error`, `stale` each). Sent after each successful store read. |
+| `host` | | `panes`, `window` and `prompt` observation times and status. Sent each tick while a store read is still pending. The previous database observation ages until the read completes. |
+| `fault` | | `code`, `error`, `at`. The store read failed. The server keeps its cursor, retries, and includes the latest `panes`, `window` and `prompt` observation times and status as in `tick`. |
 | `reset` | | `code`, `error`. The stream cannot continue and the server closes it. |
 
 A stream request from a signed-in session is always answered as an event
@@ -239,13 +241,13 @@ delivery of the campaign and every delivery of the newest 300 campaign events.
 
 ### Each observation has its own age
 
-The database snapshot, the Herdr read, the transcript read and the session
-counters are separate observations. `tick.db_observed_at`,
-`herdr.observed_at`, `window.observed_at` and
+The database snapshot, the Herdr read, the transcript read, the prompt read
+and the session counters are separate observations. `tick.db_observed_at`,
+`herdr.observed_at`, `window.observed_at`, `prompt.observed_at` and
 `snapshot.context_room.observed_at` carry their times. The page shows the age
-of each and marks one stale without hiding the others. The Herdr read and the
-transcript read each run on their own loop, so a slow or failed one leaves
-delivery data current.
+of each and marks one stale without hiding the others. The Herdr read, the
+transcript read and the prompt read each run on their own loop, so a slow or
+failed one leaves delivery data current.
 
 ## Length of a campaign page
 
@@ -273,7 +275,11 @@ What is live comes first.
     for you, done, idle). A session with no pane on this host shows the state
     that it reported itself.
   - *Working on* is the task text that the session reported; else the request
-    that it holds now; else the newest message that it sent, marked as that.
+    that it holds now; else the first line of the newest prompt that was
+    typed into it, or of the agent message that started it
+    ([what a session was asked](#what-a-session-was-asked)); else the newest
+    message that it sent. Each stand-in is marked as what it
+    is.
   - *Inbox and waits* lists the oldest pending delivery, the counts of leased,
     held and failed deliveries, the waits that the session owns and the waits
     of others on it. Only what exists is listed.
@@ -307,9 +313,9 @@ The detail comes from one more read in the landing answer (`agents`, `flow`,
 `context_room` and `last_sent`, for the sessions outside every active
 campaign) and from the host observations. The page asks for the observations
 (`GET /api/swarm/panes`) every 5 seconds too. Each request keeps the Herdr
-reader and the transcript reader running for 20 seconds and waits up to 5
-seconds for an observation that is current, so the readers run while a page is
-open and stop soon after it is closed. If the detail read fails, the rows stay
+reader, the transcript reader and the prompt reader running for 20 seconds and
+waits up to 5 seconds for an observation that is current, so the readers run
+while a page is open and stop soon after it is closed. If the detail read fails, the rows stay
 and the page says that inbox, waits and context room are unavailable. The
 landing page offers no Send and no cancellation: those need a campaign.
 
@@ -570,6 +576,149 @@ range); it holds numbers and type names only. Any other failure value stays
 unread, so no transcript text can leave through it. This applies to the
 readers of all three harnesses.
 
+## What a session was asked
+
+A session that reports no task text still has a prompt. On 2026-11-29 the
+owner allowed the page to show its first line. The landing page shows it
+under "Working on" when the session reported no task text and holds no
+request. A campaign page shows it in the member's row, as "Newest typed
+prompt" or "Started by an agent message", when the session reported no task
+text.
+
+Claude Code, Codex and Antigravity each keep a history file of the prompts
+that were typed into them, one JSON record per line, with the client's own
+session ID. The server reads these files. It reads no transcript for this.
+
+| Client | File | Record |
+| --- | --- | --- |
+| Claude Code | `history.jsonl` in the session's configuration directory | `sessionId`, `display`, `timestamp` in milliseconds |
+| Codex | `history.jsonl` in the session's configuration directory | `session_id`, `text`, `ts` in seconds |
+| Antigravity | `history.jsonl` in the client's directory (`agy_home` of the binding, else `~/.gemini/antigravity-cli`) | `conversationId`, `display`, `timestamp` in milliseconds |
+
+For each live session the reader takes the newest record of that session from
+the last 4 MiB of the file. From the record it takes the first line that puts
+something on the page, cut at 240 characters. A line ends at a line feed, a
+carriage return, a vertical tab, a form feed, a next-line character, a line
+separator or a paragraph separator. A line of white space, of marks that only
+combine with another character, or of characters that are drawn as a blank is
+passed over. Control and format characters are removed and a run of white
+space becomes one space, so an escape sequence or a direction override in a
+prompt cannot change how the row looks. The page shows the line, its time,
+and a mark when the prompt goes on. When the newest line is shorter than 24
+characters ("fix it"), the newest earlier line of 24 characters or more is
+shown too; both lengths are those of the line as it was typed, before
+anything is hidden. A slash command with no argument is passed over. The text of a
+record of a session that is not live is not decoded.
+
+Text that looks like a credential is replaced by `[hidden]` before the line
+is cut:
+
+- the fixed beginnings of common service tokens, a signed web token and a
+  private key header;
+- the value after a name, with `=` or `:` between them, when the name holds
+  `password`, `passwd`, `passphrase`, `pwd`, `secret`, `token`, `credential`
+  or `apikey`, or is or ends in `key` or `pw` (`DB_PASSWORD=`, `"token":`,
+  `api_key =`);
+- the value of a flag such as `--password`, `--token` or `--key`, when the
+  dash begins a word; the value after `Authorization:` with the scheme
+  `Basic`, `Bearer`, `Token` or `Digest`, and after `Bearer`; and the
+  password after `-u user:` or `--user user:`;
+- the password in an address of the form `scheme://user:password@host`, and
+  a name of 16 or more characters in the user's place;
+- any unbroken run of 20 or more letters and digits with at least two of
+  each (a key or a hash), and any run of 32 or more base64 characters that
+  holds a `+`, two digits, two capitals and two small letters. Every other
+  character ends a run of the first kind, so an identifier in parts (a UUID,
+  a branch name, `name=value`) stays, and so does a path.
+
+This is a guard and not a proof. A secret in another shape is shown as it
+was typed: a passphrase of several words, a short password with no name
+before it, a `name=value` pair whose name is not in the list. The rules also
+hide text that is no secret, such as a full commit hash, a digest, or the
+word after `token:`. On the owner's host on
+2026-11-29 they changed about 6 in 100 of the first lines in the history
+files. Only the first 2,048 characters of a line are cleaned and searched;
+what could be a piece of a credential at that limit is dropped, and nothing
+after it is given.
+
+The line is shown and not kept. It goes to the page in the `prompt`
+observation (`GET /api/swarm/panes`, and the `prompt` event of a stream),
+which only a signed-in page gets. The server reads the files only while a
+page is open and keeps the lines only in its own memory. When the last page
+has gone (its stream has ended, or 20 seconds have passed since its last
+request), the server drops the observation and what the reader kept, so a
+later page gets nothing that an earlier page left. The server writes a line
+to no store, log or event, and no agent gets it from Cairn.
+
+A history file is opened as a transcript is: inside the client's directory,
+read-only, with no link followed, and only when it is a regular file of this
+user. A reading counts when the file is the same after it as before it;
+else it is taken again, up to three times. Antigravity rewrites its file in
+place, so its reading also needs the file to have been at rest for 2
+seconds. A reading that a client wrote under is not used. The lines of the
+last reading at rest stay, and a session without one has the reason "Prompt
+history changed while it was read" until the next observation.
+
+A session with no line has a reason in `unknown`, and the page gives the
+reason as the title of "nothing reported":
+
+- "No typed prompt in the client's prompt history": nobody typed a prompt
+  into this session, or its newest record is older than the last 4 MiB
+  (Antigravity keeps only its newest 2,000 records). For an Antigravity
+  session this also means that no agent message began its conversation.
+- "Harness keeps no prompt history that this reader reads": Hermes and
+  OpenCode.
+- "Session does not name its client's directory", "The client has no prompt
+  history file", "Prompt history could not be opened read-only", "Prompt
+  history is not a regular file of this user", "Prompt history could not be
+  read", "Prompt history changed while it was read", "Prompt read canceled".
+- "Prompt reader failed on this history file": a defect in the reader. It is
+  contained as a defect in a window reader is, and the sessions of the other
+  clients are still read.
+
+A session that does not run on this host has no line and no reason.
+
+### Antigravity conversations that an agent started
+
+An Antigravity agent can start other conversations and give each its work in
+an agent message. Cairn registers each such conversation as a session. Nobody
+types into it, so no history file has a record of it. For an Antigravity
+session with no typed prompt the reader takes how the conversation began from
+its conversation store, the SQLite file that also gives the context fill
+([Antigravity sessions](#antigravity-sessions)). It reads the store in the
+same way: read-only, with no lock, inside the 4 MiB limit of a reading, and
+only as a state that did not change during the read.
+
+The reader looks at the rows 0 to 3 of the `steps` table and stops at a step
+that a user typed. From the first system-message step that carries an agent
+message (in `step_payload`: member 114 `system_message`, field 4
+`agent_message`) it takes three things: the sender (field 3, a conversation
+ID), the content up to its first line break (field 4, at most 1,024 bytes),
+and the time of the step. SQLite keeps the first part of a row on the page
+of the rows around it, so a reading fetches that page with what it holds of
+the rows 0 to 3, text included; the reader decodes only the three things
+named here from it and keeps nothing else. Past that first part, on overflow
+pages, it fetches only chain pointers, field tags, lengths, the sender and at
+most 1,024 bytes of the content. A message that begins with empty lines gives
+its first line with something in it. The line is cleaned, searched for
+credentials and cut like a typed line.
+
+The page shows the line as "started by an agent message", with the time of
+the step, and with the sender's label when the sending conversation is a live
+session of this host (`from`). The store of a session that has a typed prompt
+is not opened for this. A start that was read is kept in the server's memory
+for that store file, because later saves do not change the first rows; a
+store that gave no start is read again when it or its log changes.
+
+When the store cannot be read, the session's reason is one of the reasons of
+the fill reading, or "Antigravity step record has an unsupported encoding",
+or "Conversation start reader failed on this session" (a defect in the
+reader, contained like the others).
+
+`cairn swarm serve --prompt-lines=false` turns the reading off. A campaign
+page then marks "Prompt history" as unavailable in its status line, and every
+page shows what it showed before.
+
 ## Plane
 
 Plane stays the tracker of record. The page shows no Plane status. An
@@ -590,7 +739,7 @@ store's refusal code.
 | `POST /api/auth/logout` | Ends the session. |
 | `GET /api/swarm/landing` | Active campaigns, online sessions in no campaign with the detail of a member (`agents`, `flow`, `context_room`, `last_sent`), the newest messages that no active campaign claims, and the owner attention rows that belong to no campaign (`cairn.swarm-landing/1`). |
 | `GET /api/swarm/campaign?campaign=NAME` | One snapshot, without a stream. |
-| `GET /api/swarm/panes` | The current pane observation and context-window observation (`{"herdr": ..., "window": ...}`), for a page with no stream open. Each request keeps the readers running for 20 seconds and waits up to 5 seconds for an observation that is not stale. |
+| `GET /api/swarm/panes` | The current pane observation, context-window observation and prompt observation (`{"herdr": ..., "window": ..., "prompt": ...}`), for a page with no stream open. Each request keeps the readers running for 20 seconds and waits up to 5 seconds for an observation that is not stale. |
 | `GET /api/swarm/event?campaign=NAME&event_id=UUID` | One event with its deliveries and note body, read when the owner opens it. |
 
 ## Operator actions
@@ -719,6 +868,8 @@ systemctl --user disable --now cairn-swarm.service
 ```
 
 Stopping the server changes nothing in the store and nothing for any agent.
+To turn off only the prompt line, add `--prompt-lines=false` to `ExecStart`
+in a drop-in as shown above and restart the unit.
 Delete the token file to make every earlier login link useless; the next
 start creates a new token:
 

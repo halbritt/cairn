@@ -41,6 +41,12 @@ type swarmWindowView struct {
 	Stale bool `json:"stale"`
 }
 
+// swarmPromptView is the latest prompt observation with its staleness.
+type swarmPromptView struct {
+	swarmPromptObservation
+	Stale bool `json:"stale"`
+}
+
 // swarmLoop makes one kind of host-local observation on its own schedule
 // while at least one browser needs it. Each loop has its own cache and its
 // own time, so that a slow reader delays nothing else. Nothing it reads is
@@ -50,6 +56,11 @@ type swarmLoop[T any] struct {
 	observed   func(*T) *time.Time // the observation's own time field
 	interval   time.Duration
 	staleAfter time.Duration
+	// forgets drops the latest observation when the last user has gone, so
+	// that a later page starts with none and never gets what an earlier page
+	// left. idle, when set, is called then too.
+	forgets bool
+	idle    func()
 
 	mu      sync.Mutex
 	users   int
@@ -64,6 +75,12 @@ func newSwarmPaneLoop(read swarmPaneReader, interval, staleAfter time.Duration) 
 
 func newSwarmWindowLoop(read swarmWindowReader, interval, staleAfter time.Duration) *swarmLoop[swarmWindowObservation] {
 	return &swarmLoop[swarmWindowObservation]{read: read, observed: func(o *swarmWindowObservation) *time.Time { return &o.ObservedAt }, interval: interval, staleAfter: staleAfter, arrived: make(chan struct{})}
+}
+
+func newSwarmPromptLoop(read swarmPromptReader, interval, staleAfter time.Duration) *swarmLoop[swarmPromptObservation] {
+	// A prompt observation holds lines of prompts. It does not outlive the
+	// pages that asked for it.
+	return &swarmLoop[swarmPromptObservation]{read: read, observed: func(o *swarmPromptObservation) *time.Time { return &o.ObservedAt }, interval: interval, staleAfter: staleAfter, forgets: true, arrived: make(chan struct{})}
 }
 
 func (l *swarmLoop[T]) acquire() {
@@ -84,6 +101,13 @@ func (l *swarmLoop[T]) release() {
 	if l.users == 0 && l.cancel != nil {
 		l.cancel()
 		l.cancel = nil
+		if l.forgets {
+			l.latest = nil
+		}
+		if l.idle != nil {
+			// The reader may still finish a read; it is told without a wait.
+			go l.idle()
+		}
 	}
 }
 
@@ -100,6 +124,12 @@ func (l *swarmLoop[T]) run(ctx context.Context) {
 			*at = time.Now()
 		}
 		l.mu.Lock()
+		// The last user can have gone during the read. release cancels under
+		// this lock, so nothing is kept after it.
+		if ctx.Err() != nil {
+			l.mu.Unlock()
+			return
+		}
 		l.latest = &observation
 		close(l.arrived)
 		l.arrived = make(chan struct{})
@@ -202,6 +232,22 @@ func (s *swarmServer) windowView(now time.Time) swarmWindowView {
 	return swarmWindowView{swarmWindowObservation: observation, Stale: stale}
 }
 
+// promptView returns the latest prompt observation, read from the prompt
+// history files of the clients on this host.
+func (s *swarmServer) promptView(now time.Time) swarmPromptView {
+	observation, stale, ok := s.prompts.get(now)
+	if !ok {
+		return swarmPromptView{swarmPromptObservation: swarmPromptObservation{Status: "pending", Prompts: map[string]swarmPrompt{}, Unknown: map[string]string{}}}
+	}
+	if observation.Prompts == nil {
+		observation.Prompts = map[string]swarmPrompt{}
+	}
+	if observation.Unknown == nil {
+		observation.Unknown = map[string]string{}
+	}
+	return swarmPromptView{swarmPromptObservation: observation, Stale: stale}
+}
+
 type swarmReadResult struct {
 	read core.SwarmStreamRead
 	err  error
@@ -246,6 +292,12 @@ func swarmPaneDigest(view swarmPaneView) [sha256.Size]byte {
 }
 
 func swarmWindowDigest(view swarmWindowView) [sha256.Size]byte {
+	view.ObservedAt = time.Time{}
+	raw, _ := json.Marshal(view)
+	return sha256.Sum256(raw)
+}
+
+func swarmPromptDigest(view swarmPromptView) [sha256.Size]byte {
 	view.ObservedAt = time.Time{}
 	raw, _ := json.Marshal(view)
 	return sha256.Sum256(raw)
@@ -334,6 +386,8 @@ func (s *swarmServer) handleStream(w http.ResponseWriter, r *http.Request, sessi
 	defer s.panes.release()
 	s.windows.acquire()
 	defer s.windows.release()
+	s.prompts.acquire()
+	defer s.prompts.release()
 	operator := ""
 	if s.store != nil {
 		operator = s.store.Channel().Principal
@@ -345,8 +399,8 @@ func (s *swarmServer) handleStream(w http.ResponseWriter, r *http.Request, sessi
 	}) {
 		return
 	}
-	var lastSnapshot, lastPanes, lastWindows [sha256.Size]byte
-	sentSnapshot, sentPanes, sentWindows := false, false, false
+	var lastSnapshot, lastPanes, lastWindows, lastPrompts [sha256.Size]byte
+	sentSnapshot, sentPanes, sentWindows, sentPrompts := false, false, false, false
 	observeHost := func() map[string]any {
 		panes := s.paneView(s.now())
 		if digest := swarmPaneDigest(panes); !sentPanes || digest != lastPanes {
@@ -362,11 +416,19 @@ func (s *swarmServer) handleStream(w http.ResponseWriter, r *http.Request, sessi
 			}
 			lastWindows, sentWindows = digest, true
 		}
+		prompts := s.promptView(s.now())
+		if digest := swarmPromptDigest(prompts); !sentPrompts || digest != lastPrompts {
+			if !emit("prompt", "", prompts) {
+				return nil
+			}
+			lastPrompts, sentPrompts = digest, true
+		}
 		// Each observation carries its own time, so the page can show the
 		// age of each and mark one stale without hiding the other.
 		return map[string]any{
 			"panes":  map[string]any{"observed_at": panes.ObservedAt, "status": panes.Status, "error": panes.Error, "stale": panes.Stale},
 			"window": map[string]any{"observed_at": windows.ObservedAt, "status": windows.Status, "error": windows.Error, "stale": windows.Stale},
+			"prompt": map[string]any{"observed_at": prompts.ObservedAt, "status": prompts.Status, "error": prompts.Error, "stale": prompts.Stale},
 		}
 	}
 	readResults := make(chan swarmReadResult, 1)

@@ -292,8 +292,10 @@ decision below and needs its own item.
 
 ## No prompt growth
 
-The view server reads the store and Herdr. It publishes nothing unless the
-owner uses an action. It adds no hook, no subscription and no recall source.
+The view server reads the store and Herdr, and on its host the files that the
+clients keep themselves (owner decision 5 below). It publishes nothing unless
+the owner uses an action. It adds no hook, no subscription and no recall
+source.
 An owner action produces one ordinary event to the addressed agent, which the
 owner chose to send. CAIRN-837 measures this on a real swarm.
 
@@ -377,6 +379,33 @@ build ("read the transcripts"). The reader takes only token counts, model
 names, record types and times from a transcript; no message text leaves it and
 nothing is stored. The Cairn-attributed figures stay on the page beside it as
 a proxy. [Swarm view](../swarm-view.md#context-room) describes the result.
+
+On 2026-11-29 the owner allowed the page to show what a session was asked.
+The lead had asked whether the first line of each prompt may be recorded as
+the session's task, and had said that other agents could then see the
+prompts. The owner's words: "that's fine", and then, when the lead had read
+that as a refusal, "no, "That's fine" means that recording my prompt is
+okay". The construction is the lead's, and it takes less than the owner
+allowed. The view server reads the first line of the newest prompt that was
+typed into a session from the prompt history file that the client itself
+keeps (Claude Code, Codex, Antigravity). The line goes to the page in the
+observation answer. The server reads the files only while a page is open,
+keeps the line only in its own memory, and drops it when the last page has
+gone. Text that looks like a credential is not given. The line is not
+written to the store, to a log or to an event, so no other agent gets it
+from Cairn, and no hook is added or changed. The readings for the window fill of the paragraph above do
+not change: they still take no message text.
+`cairn swarm serve --prompt-lines=false` turns the reading off.
+[Swarm view](../swarm-view.md#what-a-session-was-asked) describes the result.
+
+The same day the lead extended this to Antigravity conversations that another
+agent started. Nobody types into such a conversation; its work is in the
+agent message that started it. The view server reads the first line of that
+message, and which conversation sent it, from the conversation store, under
+the same rules: shown on the page only, kept in the server's memory only,
+turned off by the same flag. The owner's words name prompts. That an agent's
+instruction to a helper is the same kind of text for the same purpose is the
+lead's reading, reported to the owner with the result (CAIRN-905).
 
 On 2026-11-28 the owner extended decision 1: the page also has an address
 that the owner can open from another device ("Put it on a URL that I can

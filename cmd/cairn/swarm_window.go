@@ -48,6 +48,8 @@ type swarmTranscriptAccess struct {
 	open   swarmTranscriptOpener
 	stat   func(*os.File) (os.FileInfo, error)
 	reader func(*os.File) io.ReaderAt
+	// now, when set by a test, replaces the clock.
+	now func() time.Time
 }
 
 const (

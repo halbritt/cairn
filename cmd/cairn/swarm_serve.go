@@ -425,6 +425,7 @@ type swarmServer struct {
 	tick    time.Duration
 	panes   *swarmLoop[swarmPaneObservation]
 	windows *swarmLoop[swarmWindowObservation]
+	prompts *swarmLoop[swarmPromptObservation]
 	now     func() time.Time
 	// beforeCommit, when set by a test, runs as the store asks to commit.
 	beforeCommit func()
@@ -440,8 +441,22 @@ func newSwarmServer(store *core.Store, collection string, port int, token string
 		store: store, reads: store, collection: collection, port: port, tokenHash: sha256.Sum256([]byte(token)),
 		tick: 2 * time.Second, panes: newSwarmPaneLoop(panes, 5*time.Second, 15*time.Second),
 		windows: newSwarmWindowLoop(swarmNoWindowReader, 15*time.Second, 60*time.Second),
+		prompts: newSwarmPromptLoop(swarmNoPromptReader, 15*time.Second, 60*time.Second),
 		now:     time.Now, sessions: map[string]swarmBrowserSession{},
 	}
+}
+
+// swarmPromptLoopFor gives the loop of the prompt observation. What each
+// session was asked comes from the files of the clients on this host. With
+// prompt lines turned off, the stand-in reader says so and reads nothing.
+func swarmPromptLoopFor(lines bool, bindingsDir string) *swarmLoop[swarmPromptObservation] {
+	if !lines {
+		return newSwarmPromptLoop(swarmNoPromptReader, 15*time.Second, 60*time.Second)
+	}
+	histories := newSwarmPromptHistories(bindingsDir, "/proc", swarmTranscriptAccess{open: openSwarmTranscript, stat: (*os.File).Stat})
+	loop := newSwarmPromptLoop(histories.observe, 15*time.Second, 60*time.Second)
+	loop.idle = histories.forget
+	return loop
 }
 
 // swarmNoWindowReader stands in until a transcript reader is configured.
@@ -996,9 +1011,11 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.panes.hold(hold)
 		s.windows.hold(hold)
+		s.prompts.hold(hold)
 		s.panes.current(r.Context(), s.now, 5*time.Second)
 		s.windows.current(r.Context(), s.now, 5*time.Second)
-		writeSwarmJSON(w, http.StatusOK, map[string]any{"herdr": s.paneView(s.now()), "window": s.windowView(s.now())})
+		s.prompts.current(r.Context(), s.now, 5*time.Second)
+		writeSwarmJSON(w, http.StatusOK, map[string]any{"herdr": s.paneView(s.now()), "window": s.windowView(s.now()), "prompt": s.promptView(s.now())})
 	case r.URL.Path == "/api/swarm/stream":
 		s.handleStream(plain, stream, id, session)
 	case strings.HasPrefix(r.URL.Path, "/api/swarm/action/"), r.URL.Path == "/api/swarm/event":
@@ -1052,11 +1069,12 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 	tailnetOrigin := fs.String("tailnet-origin", "", "https address of the page on the tailnet")
 	tailnetLogin := fs.String("tailnet-login", "", "the tailnet login that may open the page on the tailnet address")
 	tailnetClients := fs.String("tailnet-clients", "", "file that lists the tailnet addresses of the devices that may open the page there")
+	promptLines := fs.Bool("prompt-lines", true, "show the first line of the newest prompt typed into each session, read from the clients' own prompt history files")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
 	if fs.NArg() != 0 || strings.TrimSpace(*collection) == "" || *port < 0 || *port > 65535 {
-		return nil, invalid("usage: cairn swarm serve --collection REPO [--port PORT] [--token-file PATH] [--bindings DIR] [--plane-url TEMPLATE] [--tailnet-socket PATH --tailnet-origin URL --tailnet-login LOGIN --tailnet-clients PATH]")
+		return nil, invalid("usage: cairn swarm serve --collection REPO [--port PORT] [--token-file PATH] [--bindings DIR] [--plane-url TEMPLATE] [--prompt-lines=false] [--tailnet-socket PATH --tailnet-origin URL --tailnet-login LOGIN --tailnet-clients PATH]")
 	}
 	var tailnet *swarmTailnet
 	if *tailnetSocket != "" || *tailnetOrigin != "" || *tailnetLogin != "" || *tailnetClients != "" {
@@ -1124,6 +1142,7 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 	server.tailnet = tailnet
 	// The true window fill comes from the harness transcripts of this host.
 	server.windows = newSwarmWindowLoop(newTranscriptWindowReader(directory, "/proc"), 15*time.Second, 60*time.Second)
+	server.prompts = swarmPromptLoopFor(*promptLines, directory)
 	fmt.Fprintf(os.Stderr, "cairn swarm view: http://127.0.0.1:%d/ (collection %s; token file %s)\n", bound, *collection, path)
 	httpServer, tailnetServer := swarmDoorServers(ctx, server, tailnetListener != nil)
 	servers := []*http.Server{httpServer}

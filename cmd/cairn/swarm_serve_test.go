@@ -158,7 +158,7 @@ type swarmStreamEvent struct {
 }
 
 func (e swarmStreamEvent) hostObservation() bool {
-	return e.ID == "" && (e.Event == "herdr" || e.Event == "window" || e.Event == "host")
+	return e.ID == "" && (e.Event == "herdr" || e.Event == "window" || e.Event == "prompt" || e.Event == "host")
 }
 
 // swarmStreamConn is one stream connection, as an EventSource holds it.
@@ -759,11 +759,16 @@ func TestSwarmAnswersAreNotStartedForAnEndedSession(t *testing.T) {
 		s.server.windows = newSwarmWindowLoop(func(ctx context.Context) swarmWindowObservation {
 			return swarmWindowObservation{ObservedAt: time.Now(), Status: "ok", Windows: map[string]swarmWindow{}, Unknown: map[string]string{"agent": "window-marker"}}
 		}, time.Hour, time.Hour)
+		// So does the prompt observation, with a line of a prompt in it.
+		s.server.prompts = newSwarmPromptLoop(func(ctx context.Context) swarmPromptObservation {
+			return swarmPromptObservation{ObservedAt: time.Now(), Status: "ok", Unknown: map[string]string{},
+				Prompts: map[string]swarmPrompt{"agent": {swarmPromptLine: swarmPromptLine{Text: "prompt-marker", At: time.Now()}, Kind: swarmPromptTyped, Source: "claude prompt history"}}}
+		}, time.Hour, time.Hour)
 		s.login()
 		got := get(s, "/api/swarm/panes")
 		<-entered
 		logout(t, s)
-		refused(t, got, "window-marker", "pane-marker", `"herdr"`)
+		refused(t, got, "window-marker", "pane-marker", "prompt-marker", `"herdr"`, `"prompt"`)
 	})
 	t.Run("no host reader is started for a session that ended before the route ran", func(t *testing.T) {
 		started := make(chan struct{}, 4)
@@ -1077,6 +1082,8 @@ func checkSwarmHostDuringOutage(t *testing.T, blockRead bool) {
 				gotPane = gotPane || strings.Contains(f.Data, `"agent_status":"idle"`)
 			case "window":
 				gotWindow = gotWindow || strings.Contains(f.Data, `"used_tokens":20`)
+			case "prompt":
+				// The prompt observation is a host observation too.
 			default:
 				t.Fatalf("unexpected %s frame during store outage", f.Event)
 			}
@@ -1497,6 +1504,86 @@ func TestSwarmStreamCarriesTheWindowObservation(t *testing.T) {
 	resp, raw := s.do(http.MethodGet, "/api/swarm/panes", nil, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"herdr":{`) || !strings.Contains(string(raw), `"window":{`) {
 		t.Fatalf("host observations route: %d %s", resp.StatusCode, raw)
+	}
+}
+
+// What each session was asked is a fourth observation with its own loop and
+// its own time. It reaches a signed-in page as its own event, in every tick
+// and in the answer for a page with no stream.
+func TestSwarmStreamCarriesThePromptObservation(t *testing.T) {
+	s := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
+	asked := time.Date(2026, 11, 29, 20, 0, 0, 0, time.UTC)
+	s.server.prompts = newSwarmPromptLoop(func(ctx context.Context) swarmPromptObservation {
+		return swarmPromptObservation{Status: "ok", Sessions: 2, Unknown: map[string]string{"agent-b": swarmPromptNone},
+			Prompts: map[string]swarmPrompt{"agent-a": {swarmPromptLine: swarmPromptLine{Text: "fix it", At: asked},
+				Earlier: &swarmPromptLine{Text: "Rework the landing page", At: asked.Add(-time.Hour), More: true}, Kind: swarmPromptTyped, Source: "claude prompt history"}}}
+	}, 10*time.Millisecond, time.Minute)
+	s.server.reads = &swarmScriptedReads{next: func(int, core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
+		return core.SwarmStreamRead{Cursor: "cursor", Snapshot: swarmScriptedSnapshot(1)}, nil
+	}}
+	s.login()
+	conn := s.stream("alpha", "", nil)
+	defer conn.close()
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		if time.Now().After(deadline) {
+			t.Fatal("the stream sent no prompt observation")
+		}
+		event := conn.next(t)
+		if event.Event != "prompt" || !strings.Contains(event.Data, `"status":"ok"`) {
+			continue
+		}
+		var view swarmPromptView
+		if err := json.Unmarshal([]byte(event.Data), &view); err != nil {
+			t.Fatal(err)
+		}
+		got := view.Prompts["agent-a"]
+		if got.Text != "fix it" || !got.At.Equal(asked) || got.More || got.Kind != "typed" || got.Source != "claude prompt history" ||
+			got.Earlier == nil || got.Earlier.Text != "Rework the landing page" || !got.Earlier.More ||
+			view.Unknown["agent-b"] != swarmPromptNone || view.Sessions != 2 || view.Stale || view.ObservedAt.IsZero() || event.ID != "" {
+			t.Fatalf("prompt event: %s", event.Data)
+		}
+		break
+	}
+	tick, _ := conn.until(t, "tick")
+	if !strings.Contains(tick.Data, `"prompt":{`) || strings.Contains(tick.Data, "fix it") {
+		t.Fatalf("tick does not carry the prompt observation's time, or carries its text: %s", tick.Data)
+	}
+	// The reader runs every 10 ms and gives the same lines with a new time.
+	// The lines are sent once, not with each reading.
+	for range 3 {
+		_, frames := conn.until(t, "tick")
+		for _, frame := range frames {
+			if frame.Event == "prompt" {
+				t.Fatalf("an unchanged prompt observation was sent again: %s", frame.Data)
+			}
+		}
+	}
+	// An observation older than the loop allows is marked stale.
+	if s.server.promptView(time.Now()).Stale || !s.server.promptView(time.Now().Add(2*time.Minute)).Stale {
+		t.Fatal("the stale mark of the prompt observation does not follow its age")
+	}
+	resp, raw := s.do(http.MethodGet, "/api/swarm/panes", nil, nil)
+	var body struct {
+		Prompt swarmPromptView `json:"prompt"`
+	}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &body) != nil || body.Prompt.Prompts["agent-a"].Text != "fix it" || body.Prompt.Status != "ok" {
+		t.Fatalf("host observations route: %d %s", resp.StatusCode, raw)
+	}
+}
+
+// Before a prompt reader is configured, and with --prompt-lines=false, the
+// observation says that it is unavailable and holds no line.
+func TestSwarmPromptObservationWithNoReader(t *testing.T) {
+	s := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
+	s.server.reads = &swarmScriptedReads{}
+	s.login()
+	resp, raw := s.do(http.MethodGet, "/api/swarm/panes", nil, nil)
+	var body struct {
+		Prompt swarmPromptView `json:"prompt"`
+	}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &body) != nil || body.Prompt.Status != "unavailable" ||
+		body.Prompt.Error == "" || body.Prompt.Prompts == nil || len(body.Prompt.Prompts) != 0 {
+		t.Fatalf("host observations route with no prompt reader: %d %s", resp.StatusCode, raw)
 	}
 }
 

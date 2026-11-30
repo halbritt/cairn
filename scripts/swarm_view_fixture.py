@@ -111,6 +111,22 @@ def agy_request(steps, fresh, read=0, written=0, window=512_000, model="invented
             pb_bytes(3, b"invented prompt text") + pb_bytes(4, b"invented-execution"))
 
 
+def agy_preface_step():
+    """The payload of the step that the client writes before anything else."""
+    return pb_number(1, 90) + pb_number(4, 3) + pb_bytes(5, b"invented step metadata " * 8) + pb_bytes(103, pb_bytes(1, b"invented preface " * 30))
+
+
+def agy_message_step(sender, recipient, content):
+    """The payload of the system-message step that begins a conversation which
+    another agent started: text for the model, render information, and then
+    the agent message with its sender and content."""
+    message = (pb_bytes(1, b"invented-message-id") + pb_bytes(2, recipient.encode()) + pb_bytes(3, sender.encode()) +
+               pb_bytes(4, content.encode()) + pb_number(5, 3))
+    system = (pb_bytes(1, b"invented text for the model " * 60) + pb_bytes(2, pb_bytes(1, b"invented render information " * 30)) +
+              pb_bytes(3, b"agent_message") + pb_bytes(4, message))
+    return pb_number(1, 101) + pb_number(4, 3) + pb_bytes(5, b"invented step metadata " * 8) + pb_bytes(114, system)
+
+
 def rfc3339(delta):
     return (datetime.now(timezone.utc) + delta).isoformat()
 
@@ -152,6 +168,9 @@ class Fixture:
         self.preview_token = ""
         self.root_role = "root_next"
         self.context_expected = {}
+        self.context_native = {}
+        self.agy_native = ""
+        self.prompt_records = []
         self.host = None
         self.serve = None
         self.port = 0
@@ -224,17 +243,60 @@ class Fixture:
     def principal(self, role):
         return self.sessions[role]["inbox"]
 
-    def register(self, role, binding=None, native=None):
+    def session_metadata(self, role, task):
         harness, model = HARNESS[role]
+        metadata = {"harness": harness, "model": model, "observed_model": model, "project": "cairn",
+                    "workspace": str(self.runtime / role), "state": "busy" if role != "worker_c" else "idle",
+                    "delivery_mode": "existing-session"}
+        if task:
+            metadata["task_summary"] = task
+        return metadata
+
+    def register(self, role, binding=None, native=None):
         body = {"request_id": uid(), "binding": binding or "swarm-fixture-" + role,
                 "native_session_id": native or "swarm-fixture-" + uid(),
-                "metadata": {"harness": harness, "model": model, "observed_model": model, "project": "cairn",
-                             "workspace": str(self.runtime / role), "state": "busy" if role != "worker_c" else "idle",
-                             "delivery_mode": "existing-session",
-                             "task_summary": TASKS[role]}}
+                "metadata": self.session_metadata(role, TASKS[role])}
         session = self.host.agent(role, "agent-register", body)
         self.sessions[role] = session
         return session
+
+    # Replace what a session reports about itself: with its task text, or with
+    # none. The directory gives the execution and the revision of this moment.
+    def set_task(self, role, task):
+        agent_id = self.sessions[role]["agent_id"]
+        # A session whose presence ran out is still in the directory.
+        listed = self.host.agent(role, "agent-directory", {"repo": self.collection, "agent_id": agent_id, "include_offline": True})
+        current = next((entry for entry in listed["agents"] if entry["agent_id"] == agent_id), None)
+        require(current, f"{role} is not in the agent directory: " + json.dumps([entry.get("display_name") for entry in listed["agents"]]))
+        self.host.agent(role, "agent-context", {
+            "request_id": uid(), "session": {"agent_id": agent_id, "execution_id": current["execution_id"]},
+            "expected_revision": current["context_revision"], "metadata": self.session_metadata(role, task)})
+
+    # The prompt history of the fixture's Claude sessions, as Claude Code keeps
+    # it: one record per typed prompt. The file is replaced as a whole.
+    def write_prompt_history(self, *records):
+        self.prompt_records.extend(records)
+        path = self.runtime / "claude-home" / "history.jsonl"
+        fresh = path.with_name(path.name + ".new")
+        fresh.unlink(missing_ok=True)
+        disposable_host.write_private(fresh, "".join(json.dumps(record) + "\n" for record in self.prompt_records))
+        os.replace(fresh, path)
+
+    def prompt_record(self, native, display, age_seconds):
+        return {"display": display, "pastedContents": {}, "project": str(self.runtime), "sessionId": native,
+                "timestamp": int((time.time() - age_seconds) * 1000)}
+
+    def prompt_reading(self, agent_id, text):
+        deadline, observed = time.time() + 60, {}
+        while time.time() < deadline:
+            observed = self.page_json("/api/swarm/panes").get("prompt") or {}
+            got = (observed.get("prompts") or {}).get(agent_id)
+            if got and got["text"] == text:
+                return got, observed
+            time.sleep(1)
+        raise AssertionError(f"the prompt reader did not give {text!r}: " +
+                             json.dumps({k: observed.get(k) for k in ("status", "error", "stale", "sessions")}) +
+                             " " + json.dumps((observed.get("unknown") or {}).get(agent_id)))
 
     def note(self, role, text):
         return self.agent(role, "create", {"request_id": uid(), "draft": {
@@ -483,6 +545,7 @@ class Fixture:
             if not session:
                 continue
             native, workspace = uid(), str(self.runtime / "ws" / role)
+            self.context_native[role] = native
             slug = re.sub(r"[^A-Za-z0-9]", "-", workspace)
             folder = self.runtime / "claude-home" / "projects" / slug
             folder.mkdir(mode=0o700, parents=True)
@@ -540,6 +603,45 @@ class Fixture:
                     pass
 
     # ---------------------------------------------------------------- serve
+
+    # A second server on the same store with --prompt-lines=false: it reads no
+    # history and gives no line, while the first one does.
+    def prompt_lines_off(self, agent_id):
+        import http.cookiejar
+        import urllib.request
+        token_file, log_path = self.runtime / "swarm-view-off.token", self.output / "swarm-serve-off.log"
+        argv = [str(self.binary), "swarm", "serve", "--collection", self.collection, "--port", "0",
+                "--token-file", str(token_file), "--bindings", str(self.runtime / "bindings"), "--prompt-lines=false"]
+        with open(log_path, "ab") as log:
+            process = subprocess.Popen(argv, env=self.host.env, stdout=log, stderr=log)
+        try:
+            deadline, port = time.monotonic() + 30, 0
+            while time.monotonic() < deadline and not port:
+                require(process.poll() is None, "the second swarm serve exited: " + log_path.read_text()[-600:])
+                match = re.search(r"http://127\.0\.0\.1:(\d+)/", log_path.read_text())
+                port = int(match.group(1)) if match else 0
+                time.sleep(0.1)
+            require(port, "the second swarm serve printed no address")
+            origin = f"http://127.0.0.1:{port}"
+            opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+            def call(method, path, body=None):
+                headers = {"Sec-Fetch-Site": "same-origin"}
+                if body is not None:
+                    headers.update({"Origin": origin, "Content-Type": "application/json"})
+                request = urllib.request.Request(origin + path, method=method, headers=headers,
+                                                 data=None if body is None else json.dumps(body).encode())
+                with opener.open(request, timeout=30) as response:
+                    return json.loads(response.read())
+            call("POST", "/api/auth/login", {"token": token_file.read_text().strip()})
+            observed = call("GET", "/api/swarm/panes")["prompt"]
+            require(observed["status"] == "unavailable" and "no prompt reader" in (observed.get("error") or "") and
+                    not observed["prompts"] and not observed["unknown"],
+                    "--prompt-lines=false still gives a prompt observation: " + json.dumps(observed)[:400])
+            mine = (self.page_json("/api/swarm/panes").get("prompt") or {}).get("prompts") or {}
+            require(agent_id in mine, "the first server lost its prompt line meanwhile")
+        finally:
+            stop_process(process, timeout=10, label="second swarm serve")
 
     def start_serve(self, port=0):
         argv = [str(self.binary), "swarm", "serve", "--collection", self.collection, "--port", str(port),
@@ -607,8 +709,8 @@ class Fixture:
                 require(self.principal(role) in labels, f"agent row missing for {role}")
             expect(page.locator("#flow li.event").first).to_be_visible(timeout=10000)
             ages = page.locator("#observations li").all_inner_texts()
-            require(len(ages) == 4 and any(a.startswith("Transcripts") for a in ages),
-                    "four observation ages (database, Herdr, transcripts, session counters) expected: " + json.dumps(ages))
+            require(len(ages) == 5 and any(a.startswith("Transcripts") for a in ages) and any(a.startswith("Prompt history") for a in ages),
+                    "five observation ages (database, Herdr, transcripts, prompt history, session counters) expected: " + json.dumps(ages))
             flags = self.report.get("campaign_metadata_flags", {})
             if flags.get("description"):
                 expect(page.locator("#description")).to_contain_text("one lead and three workers build a page")
@@ -682,6 +784,10 @@ class Fixture:
         self.check("an Antigravity member shows the fill of its conversation store, also from a save in the write-ahead log",
                    lambda: self.agy_member(page), page)
         self.check("every member row says what it works on, by source", lambda: self.working_on(page), page)
+        self.check("a session with no task text shows the first line of its newest typed prompt, as text",
+                   lambda: self.prompt_line(page), page)
+        self.check("an Antigravity conversation that an agent started shows who started it and the first line of the message",
+                   lambda: self.agy_started(page), page)
         self.check("open work survives the ledger history cap", lambda: self.open_ledger_work(page), page)
         self.check("the header counts enrolled, online and stopped apart", lambda: self.header_counts(page), page)
         self.check("waits on, oldest pending and waited on are separate facts", lambda: self.waiting_facts(page), page)
@@ -940,6 +1046,7 @@ class Fixture:
         role = "lead"
         agent_id = self.sessions[role]["agent_id"]
         home, state_dir, native = self.runtime / "agy-home", self.runtime / "state-agy", uid()
+        self.agy_native = native
         (home / "conversations").mkdir(mode=0o700, parents=True)
         state_dir.mkdir(mode=0o700)
         path = home / "conversations" / f"{native}.db"
@@ -1016,6 +1123,175 @@ class Fixture:
         self.expect(banner).not_to_contain_text(self.sessions[role]["display_name"])
         self.report["agy_member"] = {"store_bytes": path.stat().st_size, "log_bytes": log.stat().st_size,
                                      "first": "462000 of 512000, near", "second": "100000 of 512000, from the log"}
+
+    # A session that reports no task text shows the first line of the newest
+    # prompt that was typed into it. The server reads the line from the
+    # client's own prompt history. On the page it is text, whatever it holds.
+    def prompt_line(self, page):
+        role = "worker_a"
+        agent_id, native = self.sessions[role]["agent_id"], self.context_native[role]
+        markup = 'Make the <img src=x onerror="window.promptLineRan=1"> rows of the context room shorter'
+        other = "A prompt of a session that is not on the page " + uid()
+        self.write_prompt_history(
+            self.prompt_record(native, markup + "\nand keep this second line off the page", 600),
+            self.prompt_record(uid(), other, 300),
+            self.prompt_record(native, "fix \x1b[31mit", 60))
+        got, observed = self.prompt_reading(agent_id, "fix [31mit")
+        earlier = got.get("earlier") or {}
+        require(got["kind"] == "typed" and got["source"] == "claude prompt history" and not got.get("more") and
+                earlier.get("text") == markup and earlier.get("more") is True,
+                "the prompt reader gave another reading: " + json.dumps(got))
+        require(other not in json.dumps(observed), "the observation holds the prompt of a session that is not live")
+        self.prompt_lines_off(agent_id)
+        row = self.member_row(page, role)
+        self.expect(page.locator("#observations")).to_contain_text("Prompt history")
+        # The session's own task text comes first: no prompt beside it.
+        text = row.inner_text()
+        require("Reported by the session" in text and "Newest typed prompt" not in text and "fix [31mit" not in text,
+                "a session that reports its task also shows a prompt line: " + text[:600])
+        self.set_task(role, None)
+        try:
+            self.expect(row).to_contain_text("Newest typed prompt", timeout=45000)
+            self.expect(row).to_contain_text("fix [31mit", timeout=45000)
+            text = row.inner_text()
+            require("before it" in text and markup in text and "second line" not in text and
+                    "Reported by the session" not in text,
+                    "the row of a session with no task text lacks its prompt lines: " + text[:900])
+            require(row.locator("img").count() == 0 and page.evaluate("window.promptLineRan") is None,
+                    "markup in a prompt became an element of the page")
+            title = row.locator(".asked").first.get_attribute("title") or ""
+            require("claude prompt history" in title and "not stored" in title, "the prompt line does not say where it comes from: " + title)
+        finally:
+            self.set_task(role, TASKS[role])
+        self.expect(row).to_contain_text("Reported by the session", timeout=45000)
+        self.expect(row).not_to_contain_text("Newest typed prompt", timeout=45000)
+        self.report["prompt_line"] = {"member": role, "newest_characters": len(got["text"]), "earlier_characters": len(markup)}
+
+    # A conversation store as the Antigravity client leaves it when another
+    # agent started the conversation: a preface, the system message with the
+    # agent message, and the first answer. SQLite writes it.
+    def agy_started_store(self, native, sender, content):
+        home = self.runtime / "agy-home"
+        (home / "conversations").mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = home / "conversations" / f"{native}.db"
+        store = sqlite3.connect(path, isolation_level=None)
+        os.chmod(path, 0o600)
+        for statement in ("PRAGMA page_size=32768", "PRAGMA journal_mode=WAL", AGY_STEPS, AGY_STEP_INDEX, AGY_GENERATIONS,
+                          "CREATE INDEX `idx_steps_status` ON `steps`(`status`)"):
+            store.execute(statement)
+        now = datetime.now(timezone.utc)
+        store.execute("BEGIN")
+        for number, kind, payload in ((0, 90, agy_preface_step()), (1, 101, agy_message_step(sender, native, content)),
+                                      (2, 15, b"invented step content " * 20)):
+            store.execute("INSERT INTO steps(idx,step_type,status,metadata,step_payload) VALUES(?,?,3,?,?)",
+                          (number, kind, agy_step(now - timedelta(minutes=50 - number)), payload))
+        store.execute("COMMIT")
+        store.close()
+        binding = self.runtime / "bindings" / "agy.json"
+        if not binding.exists():
+            (self.runtime / "state-agy").mkdir(mode=0o700, exist_ok=True)
+            disposable_host.write_private(binding, json.dumps(
+                {"harness": "agy", "state_dir": str(self.runtime / "state-agy"), "agy_home": str(home)}))
+        return path
+
+    # An Antigravity conversation that another agent started has no typed
+    # prompt. The row shows who started it, and the first line of the agent
+    # message that did, read from the conversation store. It is text.
+    def agy_started(self, page):
+        # worker_b is online. For this check its session is an Antigravity
+        # conversation; its OpenCode state is put back afterwards.
+        role = "worker_b"
+        agent_id, native = self.sessions[role]["agent_id"], uid()
+        require(self.agy_native, "the lead's Antigravity conversation was not seeded")
+        line = 'Count what <img src=x onerror="window.startLineRan=1"> adds to each session'
+        path = self.agy_started_store(native, self.agy_native, line + "\nand keep this second line off the page")
+        usual = self.runtime / "state-opencode" / f"{role}.json"
+        aside = usual.with_name(usual.name + ".aside")
+        usual.rename(aside)
+        state = self.runtime / "state-agy" / f"{role}.json"
+        disposable_host.write_private(state, json.dumps({
+            "process": self.context_process, "workspace": str(self.runtime / "ws" / role),
+            "agent": {"agent_id": agent_id, "native_session_id": native, "metadata": {"harness": "agy"}}}))
+        row = self.member_row(page, role)
+        try:
+            self.set_task(role, None)
+            got, _ = self.prompt_reading(agent_id, line)
+            require(got["kind"] == "agent message" and got["source"] == "agy conversation store" and got.get("more") is True and
+                    got.get("from") == self.sessions["lead"]["agent_id"] and got.get("at") and not got.get("earlier"),
+                    "the start of the conversation was read differently: " + json.dumps(got))
+            self.expect(row).to_contain_text("Started by an agent message", timeout=45000)
+            text = row.inner_text()
+            require("from " + self.sessions["lead"]["display_name"] in text and line in text and "second line" not in text and
+                    "Newest typed prompt" not in text,
+                    "the row of a conversation that an agent started lacks its start: " + text[:900])
+            require(row.locator("img").count() == 0 and page.evaluate("window.startLineRan") is None,
+                    "markup in an agent message became an element of the page")
+            title = row.locator(".asked").first.get_attribute("title") or ""
+            require("agent message that started this conversation" in title and "agy conversation store" in title,
+                    "the line does not say where it comes from: " + title)
+        finally:
+            state.unlink()
+            aside.rename(usual)
+            self.set_task(role, TASKS[role])
+        self.expect(row).to_contain_text("Reported by the session", timeout=45000)
+        self.expect(row).not_to_contain_text("Started by an agent message", timeout=45000)
+        self.report["agy_started"] = {"member": role, "store_bytes": path.stat().st_size, "line_characters": len(line)}
+
+    # The same on the landing page, for a session outside every campaign.
+    def landing_prompt(self, page, row):
+        role = "bystander"
+        agent_id, native = self.sessions[role]["agent_id"], uid()
+        state = self.runtime / "state-claude" / f"{role}.json"
+        disposable_host.write_private(state, json.dumps({
+            "process": self.context_process, "workspace": str(self.runtime / "ws" / role),
+            "agent": {"agent_id": agent_id, "native_session_id": native, "metadata": {"harness": "claude"}}}))
+        line = "Check the fold of the idle sessions at phone width"
+        self.write_prompt_history(self.prompt_record(native, line, 30))
+        self.set_task(role, None)
+        try:
+            # The table is drawn again when an answer changes, so the cell is
+            # looked up each time.
+            cell = f"#unaffiliated tr[data-agent='{agent_id}'] td.c-work"
+            try:
+                page.wait_for_function("(cell) => (document.querySelector(cell) || {textContent: ''}).textContent.includes('prompt ')",
+                                       arg=cell, timeout=60000)
+            except Exception as error:
+                shown = page.evaluate("(cell) => (document.querySelector(cell) || {textContent: 'no such cell'}).textContent", cell)
+                observed = (self.page_json("/api/swarm/panes").get("prompt") or {})
+                raise AssertionError("the landing row shows no prompt line; its cell says " + json.dumps(shown[:200]) + "; the reader says " +
+                                     json.dumps({"status": observed.get("status"), "line": agent_id in (observed.get("prompts") or {}),
+                                                 "reason": (observed.get("unknown") or {}).get(agent_id)})) from error
+            text = page.locator(cell).evaluate("node => node.textContent")
+            require(line in text and TASKS[role] not in text and "nothing reported" not in text,
+                    "the landing row of a session with no task text lacks its prompt line: " + text[:300])
+            overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+            require(overflow <= 1, f"the landing page with a prompt line scrolls horizontally by {overflow}px at phone width")
+            # The same session as an Antigravity conversation that an agent
+            # started, whose sender is not a live session: no name is given.
+            state.unlink()
+            started, begun = uid(), "Sort the stale rows of the landing page by age"
+            self.agy_started_store(started, uid(), begun)
+            state = self.runtime / "state-agy" / f"{role}.json"
+            disposable_host.write_private(state, json.dumps({
+                "process": self.context_process, "workspace": str(self.runtime / "ws" / role),
+                "agent": {"agent_id": agent_id, "native_session_id": started, "metadata": {"harness": "agy"}}}))
+            try:
+                page.wait_for_function("(cell) => (document.querySelector(cell) || {textContent: ''}).textContent.includes('started by an agent message')",
+                                       arg=cell, timeout=60000)
+            except Exception as error:
+                shown = page.evaluate("(cell) => (document.querySelector(cell) || {textContent: 'no such cell'}).textContent", cell)
+                observed = (self.page_json("/api/swarm/panes").get("prompt") or {})
+                raise AssertionError("the landing row shows no start of the conversation; its cell says " + json.dumps(shown[:200]) +
+                                     "; the reader says " + json.dumps({"line": (observed.get("prompts") or {}).get(agent_id),
+                                                                        "reason": (observed.get("unknown") or {}).get(agent_id)})) from error
+            text = page.locator(cell).evaluate("node => node.textContent")
+            require(begun in text and "started by an agent message, " in text and " from " not in text.split(begun)[0],
+                    "the landing row of a conversation that an agent started reads differently: " + text[:300])
+            overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+            require(overflow <= 1, f"the landing page with a conversation start scrolls horizontally by {overflow}px at phone width")
+        finally:
+            self.set_task(role, TASKS[role])
+            state.unlink(missing_ok=True)
 
     def working_on(self, page):
         # Every member row answers "working on what" without opening anything.
@@ -2096,6 +2372,7 @@ class Fixture:
                     require(row.locator(f"td.{column}").count() == 1, f"the landing row lacks its {column} cell")
                 overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
                 require(overflow <= 1, f"the landing page scrolls horizontally by {overflow}px at phone width")
+                self.landing_prompt(page, row)
             self.shot(page, "phone-landing")
         finally:
             context.close()

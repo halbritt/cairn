@@ -11,6 +11,18 @@ processes.
 
 ## 2026-11-29
 
+- The swarm view shows how an Antigravity conversation began when another
+  agent started it: the first line of the agent message that started it, and
+  the sender when that conversation is a live session. The line is read from
+  the conversation store under the rules of the prompt line below.
+- The swarm view shows what a session was asked. A session that reports no
+  task text shows, under "Working on", the first line of the newest prompt
+  that was typed into it, with its time. The server reads the line from the
+  client's own prompt history file (Claude Code, Codex, Antigravity) while a
+  page is open. Text that looks like a credential is replaced by `[hidden]`.
+  The server stores and logs nothing, adds no hook, and
+  `--prompt-lines=false` turns it off. See
+  [what a session was asked](docs/swarm-view.md#what-a-session-was-asked).
 - The swarm view reads the context fill of Antigravity sessions from the
   client's own conversation store: the tokens of the last request, the
   client's compaction limit, the model name and the number of compactions.
