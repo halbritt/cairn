@@ -30,6 +30,7 @@
   let census,
     db = NaN,
     panes = NaN,
+    paneState = "waiting",
     good,
     store = "waiting",
     connected = false,
@@ -47,7 +48,8 @@
     const live =
       connected && db >= began && store === "live" && Date.now() - db <= 10000;
     const paneOld =
-      census && (census.panes !== "live" || Date.now() - panes > 30000);
+      paneState !== "waiting" &&
+      (paneState !== "live" || Date.now() - panes > 30000);
     const short = innerWidth <= 320;
     const problems = [];
     if (!live && (census || store === "not readable")) problems.push("store");
@@ -80,7 +82,7 @@
     );
     set(
       el("pane-age"),
-      (paneOld ? "not readable" : census?.panes || "waiting") +
+      (paneOld && paneState === "live" ? "old" : paneState) +
         (Number.isFinite(panes) ? " · last read " + time(panes) : ""),
     );
     set(
@@ -351,6 +353,7 @@
         db = Date.parse(t.db_observed_at);
         if (!census?.invalid && census) good = { n: census.total, at: db };
       }
+      paneState = t.pane_status || "waiting";
       if (t.panes_observed_at) panes = Date.parse(t.panes_observed_at);
       partial = Boolean(t.partial);
       omitted = t.omitted || 0;

@@ -74,14 +74,23 @@ func (s *swarmServer) plantNameHasToken(name string) bool {
 	return false
 }
 
-func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.Time) plantCensus {
-	live := p.Status == "ok" && !p.ObservedAt.IsZero() && now.Sub(p.ObservedAt) <= 30*time.Second
-	out := plantCensus{Total: &f.Total, States: map[string]int{}, Lines: []*plantLine{}, Panes: "not readable"}
-	if live {
-		out.Panes = "live"
-	} else if p.Status == "ok" {
-		out.Panes = "old"
+func plantPaneStatus(p swarmPaneView, now time.Time) string {
+	if p.Status == "pending" {
+		return "waiting"
 	}
+	if p.Status != "ok" {
+		return "not readable"
+	}
+	if p.ObservedAt.IsZero() || now.Sub(p.ObservedAt) > 30*time.Second {
+		return "old"
+	}
+	return "live"
+}
+
+func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.Time) plantCensus {
+	status := plantPaneStatus(p, now)
+	live := status == "live"
+	out := plantCensus{Total: &f.Total, States: map[string]int{}, Lines: []*plantLine{}, Panes: status}
 	lines := map[string]*plantLine{}
 	lineFor := func(kind, name string) *plantLine {
 		id, name := s.plantLineName(kind, name)

@@ -22,13 +22,14 @@ type plantRevision struct {
 	At time.Time `json:"at"`
 }
 type plantObservation struct {
-	duration  time.Duration
-	census    json.RawMessage
-	db, panes time.Time
-	store     string
-	window    string
-	revision  uint64
-	changed   bool
+	duration   time.Duration
+	census     json.RawMessage
+	db, panes  time.Time
+	paneStatus string
+	store      string
+	window     string
+	revision   uint64
+	changed    bool
 }
 type plantLease struct {
 	session string
@@ -140,6 +141,7 @@ func (s *swarmServer) observePlant(ctx context.Context) {
 			factsChanged = !reflect.DeepEqual(lastFacts, &f)
 			lastFacts = &f
 		}
+		v.paneStatus = plantPaneStatus(pane, s.now())
 		if pane.Status == "ok" {
 			v.panes = pane.ObservedAt
 		}
@@ -246,15 +248,16 @@ func (b *plantTraffic) allow(now time.Time, size int, changed bool, first bool) 
 }
 
 type plantTick struct {
-	Store    string     `json:"store"`
-	Observed *time.Time `json:"db_observed_at,omitempty"`
-	Panes    *time.Time `json:"panes_observed_at,omitempty"`
-	Partial  bool       `json:"partial,omitempty"`
-	Omitted  int        `json:"omitted,omitempty"`
+	PaneStatus string     `json:"pane_status"`
+	Store      string     `json:"store"`
+	Observed   *time.Time `json:"db_observed_at,omitempty"`
+	Panes      *time.Time `json:"panes_observed_at,omitempty"`
+	Partial    bool       `json:"partial,omitempty"`
+	Omitted    int        `json:"omitted,omitempty"`
 }
 
 func (v plantObservation) tick() plantTick {
-	t := plantTick{Store: v.store}
+	t := plantTick{Store: v.store, PaneStatus: v.paneStatus}
 	if v.store == "live" {
 		t.Observed = &v.db
 	}
@@ -318,8 +321,11 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 	if cursorText == "" {
 		cursorText = r.URL.Query().Get("cursor")
 	}
-	window, order, _ := strings.Cut(cursorText, "/")
-	cursor, _ := strconv.ParseUint(order, 10, 64)
+	window, order, found := strings.Cut(cursorText, "/")
+	cursor, parseErr := strconv.ParseUint(order, 10, 64)
+	if !found || parseErr != nil {
+		window = ""
+	}
 	ctx, stop := s.sessionContext(r.Context(), session)
 	defer stop()
 	w.Header().Set("Content-Type", "text/event-stream")
