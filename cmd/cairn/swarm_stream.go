@@ -124,7 +124,8 @@ func (l *swarmLoop[T]) run(ctx context.Context) {
 	for ctx.Err() == nil {
 		l.mu.Lock()
 		deadline := time.Now().Add(20 * time.Second)
-		if l.users == 0 && l.holdUntil.Before(deadline) {
+		holdLimited := l.users == 0 && !l.holdUntil.After(deadline)
+		if holdLimited {
 			deadline = l.holdUntil
 		}
 		l.mu.Unlock()
@@ -138,24 +139,26 @@ func (l *swarmLoop[T]) run(ctx context.Context) {
 			continue
 		}
 		observation := l.read(readCtx)
-		cancel()
-		if ctx.Err() != nil {
-			return
-		}
-		if at := l.observed(&observation); at.IsZero() {
-			*at = time.Now()
-		}
 		l.mu.Lock()
 		// The last user can have gone during the read. release cancels under
 		// this lock, so nothing is kept after it.
 		if ctx.Err() != nil {
 			l.mu.Unlock()
+			cancel()
 			return
 		}
-		l.latest = &observation
-		close(l.arrived)
-		l.arrived = make(chan struct{})
+		// A renewal keeps the loop alive, but a read cut short by its
+		// original hold cannot replace the last complete observation.
+		if !holdLimited || readCtx.Err() == nil {
+			if at := l.observed(&observation); at.IsZero() {
+				*at = time.Now()
+			}
+			l.latest = &observation
+			close(l.arrived)
+			l.arrived = make(chan struct{})
+		}
 		l.mu.Unlock()
+		cancel()
 		select {
 		case <-ctx.Done():
 			return

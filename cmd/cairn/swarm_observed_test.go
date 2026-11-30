@@ -103,6 +103,34 @@ func TestSwarmReaderHoldDeadline(t *testing.T) {
 		})
 	})
 
+	t.Run("poll at deadline before cleanup", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var calls atomic.Int32
+			loop := newSwarmPaneLoop(func(ctx context.Context) swarmPaneObservation {
+				calls.Add(1)
+				return swarmNoPanes(ctx)
+			}, time.Second, time.Minute)
+			// Start with a timed hold but leave its cleanup callback pending.
+			// Only the check in the poll loop can refuse the second read.
+			loop.mu.Lock()
+			loop.holdUntil = time.Now().Add(loop.interval)
+			loop.startLocked()
+			loop.mu.Unlock()
+			synctest.Wait()
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("started %d reads before expiry, want 1", got)
+			}
+			time.Sleep(loop.interval)
+			synctest.Wait()
+			loop.mu.Lock()
+			loop.stopIfIdleLocked()
+			loop.mu.Unlock()
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("poll started a read at the hold deadline (%d calls)", got)
+			}
+		})
+	})
+
 	t.Run("renewed hold and live stream", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var deadlines []time.Time
@@ -137,5 +165,45 @@ func TestSwarmReaderHoldDeadline(t *testing.T) {
 				}
 			}
 		})
+	})
+}
+
+func TestSwarmReaderDropsObservationCutByHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		loop := newSwarmPaneLoop(func(ctx context.Context) swarmPaneObservation {
+			if calls.Add(1) == 2 {
+				<-ctx.Done()
+				return swarmPaneObservation{Status: "unavailable", Error: ctx.Err().Error()}
+			}
+			return swarmNoPanes(ctx)
+		}, time.Second, time.Minute)
+		start := time.Now()
+		loop.hold(3 * time.Second)
+		defer func() {
+			time.Sleep(5 * time.Second)
+			synctest.Wait()
+		}()
+		synctest.Wait()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("want the second read in flight, got %d calls", got)
+		}
+		// The loop remains in use, but the in-flight read retains its
+		// original deadline. Its cancellation must not replace the cache.
+		loop.hold(4 * time.Second)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		latest, _, ok := loop.get(time.Now())
+		if !ok || latest.Status != "ok" || !latest.ObservedAt.Equal(start) {
+			t.Fatalf("expected the last complete observation, got %+v", latest)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		latest, _, ok = loop.get(time.Now())
+		if !ok || latest.Status != "ok" || !latest.ObservedAt.Equal(time.Now()) {
+			t.Fatalf("renewed hold did not publish its next read: %+v", latest)
+		}
 	})
 }
