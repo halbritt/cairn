@@ -18,6 +18,10 @@ func (s *swarmServer) subscribeFactory(r *http.Request) (chan plantObservation, 
 	station := strings.HasPrefix(r.URL.Path, "/api/swarm/station")
 	if !station && !strings.HasPrefix(r.URL.Path, "/api/swarm/line") {
 		ch, done := s.plantSubscribe()
+		if strings.HasPrefix(r.URL.Path, "/api/swarm/capacity") {
+			s.windows.acquire()
+			return ch, func() { s.windows.release(); done() }, &s.plant
+		}
 		return ch, done, &s.plant
 	}
 	id := r.URL.Query().Get("id")
@@ -42,6 +46,7 @@ func (s *swarmServer) subscribeFactory(r *http.Request) (chan plantObservation, 
 		ctx, cancel := context.WithCancel(context.Background())
 		h.cancel = cancel
 		s.prompts.acquire()
+		s.windows.acquire()
 
 		if station && s.stationUsers.Add(1) == 1 {
 			select {
@@ -74,6 +79,7 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 	}
 
 	defer s.prompts.release()
+	defer s.windows.release()
 	defer func() {
 		s.linesMu.Lock()
 		defer s.linesMu.Unlock()

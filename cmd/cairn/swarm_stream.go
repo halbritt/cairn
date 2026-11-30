@@ -64,6 +64,8 @@ type swarmLoop[T any] struct {
 	idle    func()
 
 	mu          sync.Mutex
+	wallUsers   int
+	reschedule  chan struct{}
 	users       int       // stream subscriptions, independent of timed holds
 	holdUntil   time.Time // latest deadline of any page request
 	cancel      context.CancelFunc
@@ -80,7 +82,7 @@ func newSwarmPaneLoop(read swarmPaneReader, interval, staleAfter time.Duration) 
 }
 
 func newSwarmWindowLoop(read swarmWindowReader, interval, staleAfter time.Duration) *swarmLoop[swarmWindowObservation] {
-	return &swarmLoop[swarmWindowObservation]{good: func(o *swarmWindowObservation) bool { return o.Status == "ok" }, read: read, observed: func(o *swarmWindowObservation) *time.Time { return &o.ObservedAt }, interval: interval, staleAfter: staleAfter, arrived: make(chan struct{})}
+	return &swarmLoop[swarmWindowObservation]{reschedule: make(chan struct{}, 1), good: func(o *swarmWindowObservation) bool { return o.Status == "ok" }, read: read, observed: func(o *swarmWindowObservation) *time.Time { return &o.ObservedAt }, interval: interval, staleAfter: staleAfter, arrived: make(chan struct{})}
 }
 
 func newSwarmPromptLoop(read swarmPromptReader, interval, staleAfter time.Duration) *swarmLoop[swarmPromptObservation] {
@@ -93,6 +95,7 @@ func (l *swarmLoop[T]) acquire() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.users++
+	l.scheduleChanged()
 	l.startLocked()
 }
 
@@ -108,11 +111,12 @@ func (l *swarmLoop[T]) release() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.users--
+	l.scheduleChanged()
 	l.stopIfIdleLocked()
 }
 
 func (l *swarmLoop[T]) stopIfIdleLocked() {
-	if l.users == 0 && !time.Now().Before(l.holdUntil) && l.cancel != nil {
+	if l.wallUsers+l.users == 0 && !time.Now().Before(l.holdUntil) && l.cancel != nil {
 		l.cancel()
 		l.cancel = nil
 		if l.forgets {
@@ -129,7 +133,7 @@ func (l *swarmLoop[T]) run(ctx context.Context) {
 	for ctx.Err() == nil {
 		l.mu.Lock()
 		deadline := time.Now().Add(20 * time.Second)
-		holdLimited := l.users == 0 && !l.holdUntil.After(deadline)
+		holdLimited := l.wallUsers+l.users == 0 && !l.holdUntil.After(deadline)
 		if holdLimited {
 			deadline = l.holdUntil
 		}
@@ -172,12 +176,50 @@ func (l *swarmLoop[T]) run(ctx context.Context) {
 		}
 		l.mu.Unlock()
 		cancel()
-		select {
-		case <-ctx.Done():
-			return
-		case <-l.refresh:
-		case <-time.After(l.interval):
+		completed := time.Now()
+		for {
+			l.mu.Lock()
+			delay := l.interval
+			if l.wallUsers > 0 && l.users == 0 && !time.Now().Before(l.holdUntil) {
+				delay = time.Minute
+			}
+			l.mu.Unlock()
+			timer := time.NewTimer(time.Until(completed.Add(delay)))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-l.reschedule:
+				timer.Stop()
+				continue
+			case <-l.refresh:
+				timer.Stop()
+			case <-timer.C:
+			}
+			break
 		}
+	}
+}
+
+// A Plant subscription keeps the window cache at wall-display cadence. A
+// detailed view or classic-page hold restores its normal sampling interval.
+func (l *swarmLoop[T]) wallSubscription(open bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if open {
+		l.wallUsers++
+		l.startLocked()
+	} else {
+		l.wallUsers--
+		l.stopIfIdleLocked()
+	}
+	l.scheduleChanged()
+}
+
+func (l *swarmLoop[T]) scheduleChanged() {
+	select {
+	case l.reschedule <- struct{}{}:
+	default:
 	}
 }
 
@@ -194,10 +236,12 @@ func (l *swarmLoop[T]) hold(d time.Duration) {
 	until := time.Now().Add(d)
 	if until.After(l.holdUntil) {
 		l.holdUntil = until
+		l.scheduleChanged()
 		l.startLocked()
 		time.AfterFunc(time.Until(until), func() {
 			l.mu.Lock()
 			defer l.mu.Unlock()
+			l.scheduleChanged()
 			l.stopIfIdleLocked()
 		})
 	}

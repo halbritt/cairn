@@ -87,7 +87,7 @@ func (s *swarmServer) plantSubscribe() (chan plantObservation, func()) {
 		h.cancel = cancel
 		h.refresh = make(chan struct{}, 1)
 		s.panes.acquire()
-		s.windows.acquire()
+		s.windows.wallSubscription(true)
 		go s.observePlant(ctx, h.refresh)
 	} else if h.current.store != "" {
 		v := h.current
@@ -110,7 +110,7 @@ func (s *swarmServer) plantSubscribe() (chan plantObservation, func()) {
 					h.cancel()
 					h.cancel = nil
 					s.panes.release()
-					s.windows.release()
+					s.windows.wallSubscription(false)
 				}
 				h.current = plantObservation{}
 				h.stop = nil
