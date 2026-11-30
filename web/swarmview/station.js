@@ -50,7 +50,10 @@ function factoryStationPage(label, { el, node, set, age, state }) {
     return n;
   };
   function section(parent, title, items, empty, draw, description) {
-    parent.append(heading(title));
+    const h = heading(title);
+    if (title === "Recently ended" || title === "Messages")
+      h.className = "station-history";
+    parent.append(h);
     if (description) parent.append(description);
     if (!items.length) {
       parent.append(paragraph(empty));
@@ -87,15 +90,23 @@ function factoryStationPage(label, { el, node, set, age, state }) {
     const live = Boolean(current?.label === label && state().ready);
     set(
       el("station-availability"),
-      live || !current?.member ? "" : "Waiting for a fresh Station snapshot.",
+      current?.census_invalid
+        ? "Census not valid. Actions unavailable."
+        : live || !current?.member
+          ? ""
+          : "Waiting for a fresh Station snapshot.",
     );
     for (const b of screen.querySelectorAll("[data-station-live]"))
-      b.disabled = !live || !!operation?.busy;
+      b.disabled =
+        !live ||
+        !!operation?.busy ||
+        (current?.census_invalid && !b.dataset.row?.startsWith("message/"));
     if (!live && readTarget) clearBody();
   }
   async function api(path, target, payload, signal) {
     const g = state();
-    if (!g.ready) throw Error("Waiting for a fresh Station snapshot.");
+    if (!g.ready || (path !== "message" && current?.census_invalid))
+      throw Error("Waiting for a fresh Station snapshot.");
     const headers = {
       "X-Station-Stream": g.stream,
       "X-Station-Cursor": g.cursor,
@@ -378,6 +389,16 @@ function factoryStationPage(label, { el, node, set, age, state }) {
         " ",
         link({ url: "/", name: "Back to Plant" }),
       );
+      if (d.last_seen)
+        el("station-line").append(" · Last seen " + when(d.last_seen));
+      if (d.needs_key)
+        el("station-line").append(
+          " · ",
+          link({
+            url: "/needs?row=" + encodeURIComponent(d.needs_key),
+            name: "Inspect inbox in Needs you",
+          }),
+        );
       return;
     }
     if (

@@ -41,8 +41,11 @@ func (s *swarmServer) subscribeFactory(r *http.Request) (chan plantObservation, 
 		h.cancel = cancel
 		s.prompts.acquire()
 		s.windows.acquire()
-		if station {
-			s.stationUsers.Add(1)
+		if station && s.stationUsers.Add(1) == 1 {
+			select {
+			case s.panes.refresh <- struct{}{}:
+			default:
+			}
 		}
 		go s.observeLine(ctx, h, id)
 	} else if h.current.store != "" {
@@ -103,7 +106,7 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 					}
 				}
 				switch {
-				case v.projection.Invalid != "":
+				case v.projection.Invalid != "" && !station:
 					v.store = "not readable"
 				case station:
 					query, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)

@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -268,4 +270,29 @@ func (s *Store) ReadStationNoticeKey(ctx context.Context, repo string, i Station
 		return "", swarmDeliveryNotFound()
 	}
 	return key, err
+}
+
+// StationAbsence checks the registered session by its display ordinal without
+// opening its inbox or loading the rest of a Station.
+func (s *Store) StationAbsence(ctx context.Context, repo, label string) (string, *time.Time, error) {
+	repo, err := s.swarmRepo(repo)
+	if err != nil {
+		return "", nil, err
+	}
+	ordinal, err := strconv.ParseInt(strings.TrimPrefix(label, "agent-"), 10, 64)
+	if err != nil {
+		return "Unknown session", nil, nil
+	}
+	tx, err := s.beginSwarmRead(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer tx.Rollback(context.Background())
+	var state string
+	var seen time.Time
+	err = tx.QueryRow(ctx, `SELECT CASE WHEN stopped THEN 'Stopped session' WHEN expires_at<=transaction_timestamp() OR database_generation<>(SELECT generation FROM cairn.retrieval_generation WHERE singleton) THEN 'Offline session' ELSE 'Session is joining the census' END,last_seen FROM cairn.agent_session WHERE repo=$1 AND ordinal=$2`, repo, ordinal).Scan(&state, &seen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "Unknown session", nil, nil
+	}
+	return state, &seen, err
 }

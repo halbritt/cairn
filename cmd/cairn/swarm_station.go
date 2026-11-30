@@ -55,37 +55,38 @@ type stationHelper struct {
 	State string `json:"state"`
 }
 type factoryStation struct {
-	Label        string           `json:"label"`
-	State        string           `json:"state"`
-	Member       bool             `json:"member"`
-	Line         stationLink      `json:"line"`
-	Also         []stationLink    `json:"also,omitempty"`
-	Role         string           `json:"role,omitempty"`
-	Harness      string           `json:"harness,omitempty"`
-	Model        string           `json:"model,omitempty"`
-	Started      time.Time        `json:"started"`
-	Task         string           `json:"task"`
-	Source       string           `json:"source"`
-	Tracker      []stationLink    `json:"tracker,omitempty"`
-	Context      lineContext      `json:"context"`
-	Used         int64            `json:"used_tokens"`
-	Window       int64            `json:"window_tokens"`
-	Injected     *int64           `json:"injected_bytes,omitempty"`
-	Pane         string           `json:"pane"`
-	Title        string           `json:"title,omitempty"`
-	Helpers      []stationHelper  `json:"helpers,omitempty"`
-	HelpersKnown bool             `json:"helpers_known"`
-	Held         []stationTarget  `json:"held"`
-	Queue        []stationTarget  `json:"queue"`
-	Ended        []stationTarget  `json:"ended"`
-	Remaining    int              `json:"remaining"`
-	Eligible     int              `json:"eligible"`
-	Oldest       *time.Time       `json:"oldest,omitempty"`
-	Outgoing     []lineRequest    `json:"outgoing"`
-	Incoming     []lineRequest    `json:"incoming"`
-	Waits        []stationWait    `json:"waits,omitempty"`
-	Messages     []stationMessage `json:"messages,omitempty"`
-	Replacements []stationTarget  `json:"replacements,omitempty"`
+	CensusInvalid bool             `json:"census_invalid,omitempty"`
+	Label         string           `json:"label"`
+	State         string           `json:"state"`
+	Member        bool             `json:"member"`
+	Line          stationLink      `json:"line"`
+	Also          []stationLink    `json:"also,omitempty"`
+	Role          string           `json:"role,omitempty"`
+	Harness       string           `json:"harness,omitempty"`
+	Model         string           `json:"model,omitempty"`
+	Started       time.Time        `json:"started"`
+	Task          string           `json:"task"`
+	Source        string           `json:"source"`
+	Tracker       []stationLink    `json:"tracker,omitempty"`
+	Context       lineContext      `json:"context"`
+	Used          int64            `json:"used_tokens"`
+	Window        int64            `json:"window_tokens"`
+	Injected      *int64           `json:"injected_bytes,omitempty"`
+	Pane          string           `json:"pane"`
+	Title         string           `json:"title,omitempty"`
+	Helpers       []stationHelper  `json:"helpers,omitempty"`
+	HelpersKnown  bool             `json:"helpers_known"`
+	Held          []stationTarget  `json:"held"`
+	Queue         []stationTarget  `json:"queue"`
+	Ended         []stationTarget  `json:"ended"`
+	Remaining     int              `json:"remaining"`
+	Eligible      int              `json:"eligible"`
+	Oldest        *time.Time       `json:"oldest,omitempty"`
+	Outgoing      []lineRequest    `json:"outgoing"`
+	Incoming      []lineRequest    `json:"incoming"`
+	Waits         []stationWait    `json:"waits,omitempty"`
+	Messages      []stationMessage `json:"messages,omitempty"`
+	Replacements  []stationTarget  `json:"replacements,omitempty"`
 }
 
 func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plantObservation) (json.RawMessage, *stationScope, error) {
@@ -113,7 +114,21 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 		}
 	}
 	if line == nil {
-		return json.RawMessage(`{"invalid":"This agent is offline or absent from the census."}`), nil, nil
+		reason, seen, err := s.store.StationAbsence(ctx, s.collection, label)
+		if err != nil {
+			return nil, nil, err
+		}
+		info := map[string]any{"invalid": reason, "last_seen": seen}
+		if v.attention != nil {
+			for key, d := range v.attention.details {
+				if d.Row.Kind == "Stopped" && d.Row.Agent == label {
+					info["needs_key"] = key
+					break
+				}
+			}
+		}
+		data, err := json.Marshal(info)
+		return data, nil, err
 	}
 	i := core.StationIdentity{ID: agent.id, Label: label, Generation: v.facts.Generation}
 	for _, a := range v.facts.Sessions {
@@ -132,7 +147,7 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 	if f.Identity != i {
 		return nil, nil, fmt.Errorf("station membership changed")
 	}
-	out := factoryStation{Label: label, State: agent.State, Member: i.Campaign != "", Line: link(line), Also: also, Role: s.lineSummary(f.Role), Harness: s.lineSummary(f.Harness), Model: s.lineSummary(f.Model), Started: f.Started, Remaining: f.Remaining}
+	out := factoryStation{CensusInvalid: v.projection.Invalid != "", Label: label, State: agent.State, Member: i.Campaign != "", Line: link(line), Also: also, Role: s.lineSummary(f.Role), Harness: s.lineSummary(f.Harness), Model: s.lineSummary(f.Model), Started: f.Started, Remaining: f.Remaining}
 	sc := &stationScope{identity: i, deliveries: map[string]bool{}, messages: map[string]bool{}, labels: f.Requests.Labels}
 	name := func(p string) string {
 		if p == f.Operator {
@@ -212,9 +227,14 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 		out.Context.Partial = false
 	}
 	out.Injected = f.Context.InjectedBytes
-	out.Pane = "Pane not known"
+	out.Pane = "Pane not known · pane reader " + plantPaneStatus(panes, now)
 	if livePanes {
+		out.Pane = "Pane not known · no matching Herdr pane"
 		if pane, ok := panes.Panes[i.ID]; ok {
+			out.Pane = "Pane not known · workspace or tab number unavailable"
+			if !panes.namesRequested {
+				out.Pane = "Pane not known · waiting for workspace and tab numbers"
+			}
 			if pane.workspaceNumber > 0 && pane.tabNumber > 0 {
 				out.Pane = fmt.Sprintf("Herdr #%d · tab %d", pane.workspaceNumber, pane.tabNumber)
 				for _, text := range []string{pane.workspaceLabel, pane.tabLabel} {

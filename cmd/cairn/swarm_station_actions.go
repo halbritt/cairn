@@ -18,7 +18,7 @@ const stationUnavailable = "Not available: needs a decision of the owner"
 
 // Hold the selected projection and stream lease through commit admission.
 // Both are immutable to the caller after the initial read.
-func (s *swarmServer) lockStation(session, label, stream, cursor string) (*stationScope, func(), bool) {
+func (s *swarmServer) lockStation(session, label, stream, cursor string, reading bool) (*stationScope, func(), bool) {
 	key := "station:" + label
 	s.linesMu.Lock()
 	h := s.lines[key]
@@ -36,7 +36,7 @@ func (s *swarmServer) lockStation(session, label, stream, cursor string) (*stati
 	now := s.now()
 	sameCursor := l.window != "" && l.window == h.window && l.revision == v.revision && cursor == h.window+"/"+strconv.FormatUint(v.revision, 10)
 	census := s.plant.current
-	healthy := v.store == "live" && census.store == "live" && census.projection != nil && census.projection.Invalid == "" && h.generation == s.plant.generation
+	healthy := v.store == "live" && census.store == "live" && census.projection != nil && (reading || census.projection.Invalid == "") && h.generation == s.plant.generation
 	fresh := !v.db.IsZero() && !v.db.Before(l.started) && !now.Before(v.db) && now.Sub(v.db) <= 10*time.Second && now.Sub(l.seen) < 30*time.Second
 	if !ok || !sameCursor || !healthy || !fresh || v.station == nil || l.scope != key || l.session != session || l.partial {
 		release()
@@ -101,7 +101,7 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	stream, cursor := r.Header.Get("X-Station-Stream"), r.Header.Get("X-Station-Cursor")
-	sc, release, ok := s.lockStation(session, label, stream, cursor)
+	sc, release, ok := s.lockStation(session, label, stream, cursor, read)
 	stale := func() { swarmRefuse(w, 409, "VERSION_CONFLICT", "Read a fresh Station snapshot.") }
 	if !ok {
 		stale()
@@ -124,7 +124,7 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 			writeNeedError(w, err)
 			return
 		}
-		current, unlock, valid := s.lockStation(session, label, stream, cursor)
+		current, unlock, valid := s.lockStation(session, label, stream, cursor, read)
 		if !valid {
 			stale()
 			return
@@ -178,7 +178,7 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 	base := core.SwarmActionRequest{Campaign: i.Campaign, Repo: s.collection, RequestID: req.RequestID}
 	ctx := core.WithStationAction(r.Context(), i)
 	ctx = core.WithCommitGate(ctx, func() (func(), error) {
-		cur, unlock, ok := s.lockStation(session, label, stream, cursor)
+		cur, unlock, ok := s.lockStation(session, label, stream, cursor, read)
 		if !ok {
 			return nil, &core.Error{Code: "VERSION_CONFLICT", Message: "Station changed"}
 		}

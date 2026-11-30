@@ -25,7 +25,7 @@ func TestStationRequiresFreshScopedSnapshot(t *testing.T) {
 	s.plant.leases = map[string]plantLease{"key": live}
 	check := func(session, label, cursor string, want bool) {
 		t.Helper()
-		_, unlock, ok := s.lockStation(session, label, "key", cursor)
+		_, unlock, ok := s.lockStation(session, label, "key", cursor, false)
 		if ok {
 			unlock()
 		}
@@ -52,6 +52,11 @@ func TestStationRequiresFreshScopedSnapshot(t *testing.T) {
 		}
 	}
 	s.plant.current.projection.Invalid = "invalid"
+	if _, unlock, ok := s.lockStation("login", "agent-1", "key", "win/3", true); !ok {
+		t.Fatal("valid scoped message read refused during invalid census")
+	} else {
+		unlock()
+	}
 	check("login", "agent-1", "win/3", false)
 	s.plant.current.projection.Invalid = ""
 	check("other", "agent-1", "win/3", false)

@@ -27,6 +27,7 @@ type swarmPane struct {
 }
 
 type swarmPaneObservation struct {
+	namesRequested    bool
 	family            map[string][]stationHelperRef
 	Helpers           map[string]string    `json:"-"`
 	ObservedAt        time.Time            `json:"observed_at"`
@@ -59,6 +60,7 @@ func newHerdrPaneReader(bindingsDir, procRoot string, stationUsers ...func() int
 		}
 		observation.Helpers = map[string]string{}
 		scan.client.PaneNames = len(stationUsers) > 0 && stationUsers[0]() > 0
+		observation.namesRequested = scan.client.PaneNames
 		if scan.client.PaneNames {
 			observation.family = stationFamilies(scan.sessions)
 		}

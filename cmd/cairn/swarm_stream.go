@@ -67,11 +67,12 @@ type swarmLoop[T any] struct {
 	holdUntil time.Time // latest deadline of any page request
 	cancel    context.CancelFunc
 	latest    *T
+	refresh   chan struct{} // request an early poll when a subscriber needs additional pane fields
 	arrived   chan struct{}
 }
 
 func newSwarmPaneLoop(read swarmPaneReader, interval, staleAfter time.Duration) *swarmLoop[swarmPaneObservation] {
-	return &swarmLoop[swarmPaneObservation]{read: read, observed: func(o *swarmPaneObservation) *time.Time { return &o.ObservedAt }, interval: interval, staleAfter: staleAfter, arrived: make(chan struct{})}
+	return &swarmLoop[swarmPaneObservation]{refresh: make(chan struct{}, 1), read: read, observed: func(o *swarmPaneObservation) *time.Time { return &o.ObservedAt }, interval: interval, staleAfter: staleAfter, arrived: make(chan struct{})}
 }
 
 func newSwarmWindowLoop(read swarmWindowReader, interval, staleAfter time.Duration) *swarmLoop[swarmWindowObservation] {
@@ -162,6 +163,7 @@ func (l *swarmLoop[T]) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-l.refresh:
 		case <-time.After(l.interval):
 		}
 	}
