@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 
-from test_f04_activation import Fixture, ROOT, SESSION, TURN, encoded, module, sha, write
+from test_f04_activation import Fixture, ROOT, SESSION, TURN, encoded, go_build, module, sha, write
 
 
 AGENT = '33333333-3333-4333-8333-333333333333'
@@ -37,8 +37,7 @@ class InboxIdentityProcesses(unittest.TestCase):
     def setUpClass(cls):
         cls.build = tempfile.TemporaryDirectory()
         cls.binary = Path(cls.build.name) / 'lifecycle'
-        subprocess.run(['go', 'build', '-buildvcs=false', '-o', str(cls.binary), './cmd/cairn-lifecycle'],
-                       cwd=ROOT, check=True)
+        go_build(cls.binary, './cmd/cairn-lifecycle')
 
     @classmethod
     def tearDownClass(cls):

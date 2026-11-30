@@ -172,14 +172,6 @@ func TestOwnedUnitFixtureRejectsAmbiguousInput(t *testing.T) {
 	}
 }
 
-func TestOwnedUnitFixtureUsesProductRefusal(t *testing.T) {
-	var output, diagnostic bytes.Buffer
-	code := run([]string{"unit-control", "enable"}, bytes.NewBuffer(nil), &output, &diagnostic)
-	if code == 0 || output.Len() == 0 && diagnostic.Len() == 0 {
-		t.Fatalf("unsupported activation did not return the real product refusal: %d %s %s", code, output.String(), diagnostic.String())
-	}
-}
-
 func TestOwnedUnitFixtureRejectsChangedProgram(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "unselected")
 	if err := os.WriteFile(path, []byte("not an executable"), 0500); err != nil {

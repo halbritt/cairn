@@ -1,5 +1,8 @@
 """Exercise installation and the installed CLI with disposable local files."""
 
+import contextlib
+import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -11,6 +14,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts/install-development-checkpoint.py"
 SOURCE = ROOT / "scripts/development_checkpoint.py"
+_spec = importlib.util.spec_from_file_location("install_development_checkpoint", INSTALLER)
+installer_module = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(installer_module)
 
 
 class InstallDevelopmentCheckpointTests(unittest.TestCase):
@@ -25,12 +31,20 @@ class InstallDevelopmentCheckpointTests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
 
-    def installer(self, *args, expected=0):
+    def installer_cli(self, *args, expected=0):
         return self.run_cli(sys.executable, "-B", str(INSTALLER), "--target", str(self.target),
                             *args, expected=expected)
 
+    def installer(self, *args, expected=0):
+        # The script exits with main()'s return value (installer_cli covers that
+        # once below), so the other cases call main() without a new interpreter.
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            code = installer_module.main(["--target", str(self.target), *args])
+        self.assertEqual(code, expected, output.getvalue())
+
     def test_installed_command_packs_and_inspects_and_reinstall_is_noop(self):
-        self.installer("--check", expected=1)
+        self.installer_cli("--check", expected=1)
         self.assertFalse(self.target.parent.exists())
         self.installer()
         self.assertEqual(self.target.read_bytes(), SOURCE.read_bytes())

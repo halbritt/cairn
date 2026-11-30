@@ -9,6 +9,8 @@ import tempfile
 import unittest
 import uuid
 
+from test_opencode_tool_parity import built_cairn
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -56,11 +58,7 @@ class OpenCodeOutputBoundsTests(unittest.TestCase):
             raise unittest.SkipTest("opencode binary is not installed on PATH")
         cls._tmp = tempfile.TemporaryDirectory(prefix="cairn-opencode-bounds-")
         cls.root = Path(cls._tmp.name)
-        cls.cairn_bin = cls.root / "cairn"
-        subprocess.run(
-            ["go", "build", "-o", str(cls.cairn_bin), "./cmd/cairn"],
-            cwd=REPO_ROOT, check=True, timeout=60,
-        )
+        cls.cairn_bin = built_cairn()
 
     @classmethod
     def tearDownClass(cls):

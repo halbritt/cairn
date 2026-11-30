@@ -134,5 +134,60 @@ class GoWatchInboxRecovery(test_inbox_recovery.InboxRecovery):
         return None
 
 
+# Inherited InboxRecovery tests that never call coordination.watch_inbox,
+# directly or through a fixture helper (released_with_pending_reply calls it):
+# in process they reach no watcher (watch_once is the only other caller, and
+# only main() runs it), and their subprocesses run coordination.py unpatched. Under
+# this class they would repeat the Python run of test_inbox_recovery.py without
+# starting the Go binary, so they are not collected here. A new base test runs
+# under Go unless it is listed.
+PYTHON_ONLY_INHERITED = (
+    'test_only_requests_cue_memory_after_exact_task_source_read',
+    'test_opted_in_notice_inlines_checked_source_with_short_settlement_handle',
+    'test_compact_handle_reads_exact_source_and_journals_explicit_settlement',
+    'test_compact_capability_rollback_keeps_issued_handle_settleable',
+    'test_committed_compact_settlement_does_not_reopen_forgotten_source',
+    'test_committed_compact_settlement_refuses_forgotten_payload',
+    'test_compact_handle_refuses_wrong_session_expiry_forgetting_and_restore',
+    'test_compact_handle_rejects_rebound_context_before_api_access',
+    'test_oversized_compact_source_requires_read_and_failed_settlement_is_idempotent',
+    'test_compact_ignored_settlement_keeps_reason_code',
+    'test_notice_batch_uses_new_handle_and_separate_settlements',
+    'test_notice_batch_unavailable_source_can_settle_failed_explicitly',
+    'test_context_routes_every_command_through_the_journal',
+    'test_finish_reply_uses_committed_result_and_independent_identities',
+    'test_finish_reply_both_intents_are_durable_before_completion',
+    'test_finish_reply_lost_completion_replays_then_publishes',
+    'test_finish_reply_recovers_after_completion_before_reply_and_lost_publish',
+    'test_finish_reply_watcher_materializes_reply_after_completion_crash',
+    'test_finish_reply_refusal_reports_committed_completion_without_closure',
+    'test_finish_reply_completion_refusal_never_publishes',
+    'test_finish_reply_does_not_close_on_mismatched_success_response',
+    'test_new_admission_pins_result_scope_before_claim',
+    'test_codex_user_prompt_claim_pins_exact_turn_and_rejects_takeover',
+    'test_lost_new_claim_recovers_persisted_policy_and_overwrites_stale_marker',
+    'test_existing_and_uncertain_admissions_remain_legacy',
+    'test_matching_invalid_policy_refuses_context',
+    'test_policy_cannot_bind_a_different_attempt_or_session',
+    'test_old_watcher_cleanup_marker_does_not_scope_another_legacy_admission',
+    'test_completion_is_durable_before_it_is_sent',
+    'test_committed_command_replays_through_the_api_and_a_different_body_is_refused',
+    'test_refused_command_keeps_its_identity',
+    'test_definitive_refusal_is_final_and_reconciliation_proceeds',
+    'test_reply_needs_the_committed_result_and_is_replayed_after_completion',
+    'test_leave_waits_for_an_uncertain_command',
+    'test_possibly_committed_reconciliation_keeps_its_reason_and_uuid',
+    'test_active_delivery_refusal_frees_the_reason',
+    'test_unacknowledged_turn_end_reminder_surfaces_exact_ack_and_avoids_looping',
+    'test_reminder_revision_suppresses_identical_content_and_surfaces_changed_command',
+    'test_legacy_attempt_only_reminder_marker_stays_suppressed',
+    'test_legacy_reminder_marker_allows_new_source_failure_instruction_once',
+    'test_acknowledging_after_turn_end_reminder_completes_cleanly',
+    'test_stale_lease_turn_end_never_emits_actionable_reminder',
+)
+for _name in PYTHON_ONLY_INHERITED:
+    setattr(GoWatchInboxRecovery, _name, None)
+
+
 if __name__ == '__main__':
     unittest.main()

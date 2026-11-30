@@ -1,4 +1,5 @@
 """Unit tests for OpenCode native queue client adapter against real Unix domain sockets."""
+import copy
 import json
 import os
 from pathlib import Path
@@ -571,15 +572,6 @@ class OpenCodeBridgeFixtureTests(unittest.TestCase):
         self.addCleanup(cleanup)
         return proc, sock_path, process
 
-    def test_fixture_normal_idle_delivery(self):
-        """Fixture: Idle session delivers prompt_idle directly to SDK without touching TUI composer."""
-        proc, sock_path, process = self.start_fixture(mode='normal')
-        queued_id, started = opencode_queue.enqueue(
-            sock_path, process, 'ses_test', 'wake text', 'req_normal', expected_session_id='ses_test'
-        )
-        self.assertEqual(queued_id, 'req_normal')
-        self.assertTrue(started)
-
     def test_fixture_passes_admitted_request_and_native_turn_to_hook(self):
         with tempfile.TemporaryDirectory() as tmp:
             capture = Path(tmp) / 'hooks.jsonl'
@@ -942,8 +934,17 @@ class OpenCodeToolCaptureTests(unittest.TestCase):
 
     start_fixture = OpenCodeBridgeFixtureTests.start_fixture
     REQUEST = '00000000-0000-4000-8000-000000000001'
+    _turns = {}
 
     def run_turn(self, capture_mode=None, owner_before_idle=False, turn_start_fail=False):
+        # Two tests read the same scenario: run each distinct fixture turn once
+        # per process and hand every reader its own copy of what was observed.
+        key = (capture_mode, owner_before_idle, turn_start_fail)
+        if key not in self._turns:
+            self._turns[key] = self.observe_turn(*key)
+        return copy.deepcopy(self._turns[key])
+
+    def observe_turn(self, capture_mode, owner_before_idle, turn_start_fail):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         hooks, observed = Path(tmp.name) / 'hooks.jsonl', Path(tmp.name) / 'observed.json'

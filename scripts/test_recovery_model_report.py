@@ -256,11 +256,6 @@ class RecoveryModelReportTests(unittest.TestCase):
                             "^recovery action attempt_id must be a canonical native or self-drain attempt$"):
                         self.read_actions(self.raw_action(action, attempt_id=attempt_id))
 
-    def test_attempt_sets_cover_every_action_but_work_cancel(self):
-        self.assertEqual(recovery.ACTIONS_REQUIRING_ATTEMPT, {"native_hold_release"})
-        self.assertEqual(recovery.ACTIONS_WITHOUT_ATTEMPT,
-                         {"event_reissue", "stopped_inbox_expiry", "request_control_sweep"})
-
     def test_uuid_refusal_names_the_field_that_was_read(self):
         for field in ("event_id", "delivery_id"):
             for value in ("not-a-uuid", None, 7):

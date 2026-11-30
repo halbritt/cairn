@@ -152,8 +152,10 @@ class WireCallerTests(unittest.TestCase):
         session.close()
 
     def test_session_deadline_bounds_every_wait(self):
-        fake, session = _session(deadline=time.monotonic() + 0.2)
-        time.sleep(0.25)
+        deadline = time.monotonic() + 0.2
+        fake, session = _session(deadline=deadline)
+        while time.monotonic() < deadline:  # wait exactly until the deadline has passed
+            time.sleep(0.005)
         with self.assertRaises(m.AppServerTimeout):
             session.call("initialize")
         with self.assertRaises(m.AppServerTimeout):
@@ -316,8 +318,12 @@ class TurnTests(unittest.TestCase):
 
     def test_drain_notifications_returns_queued_items(self):
         self.fake.emit("turn/started", dict(threadId="t", turn=dict(id="u")))
-        time.sleep(0.05)
-        self.assertEqual([row["method"] for row in self.session.drain_notifications()], ["turn/started"])
+        rows, limit = [], time.monotonic() + 2
+        while not rows and time.monotonic() < limit:  # the router thread moves it; poll, bounded
+            rows = self.session.drain_notifications()
+            if not rows:
+                time.sleep(0.001)
+        self.assertEqual([row["method"] for row in rows], ["turn/started"])
         self.assertEqual(self.session.drain_notifications(), [])
 
 

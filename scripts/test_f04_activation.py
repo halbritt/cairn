@@ -1,4 +1,5 @@
 """F04 real receipt-selected processes and source activation state, no live API."""
+import atexit
 import hashlib
 import http.server
 import importlib.util
@@ -35,6 +36,29 @@ oracle = module('f04_activation_oracle', ROOT / 'integrations/lifecycle/grant_le
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+_GO_BUILDS = {}
+
+
+def go_build(output, package, cwd=ROOT):
+    """Link one Go command once per test process; give each caller its own copy.
+
+    Every lifecycle test class used to run the same `go build` again. The
+    linker is not cached, so each run cost seconds. The copy has the bytes and
+    the mode of a fresh build, and callers may still change or seal their file.
+    """
+    key = (str(cwd), package)
+    built = _GO_BUILDS.get(key)
+    if built is None:
+        if 'root' not in _GO_BUILDS:
+            owner = tempfile.TemporaryDirectory(prefix='cairn-test-go-build-')
+            atexit.register(owner.cleanup)
+            _GO_BUILDS['root'] = Path(owner.name)
+        built = _GO_BUILDS['root'] / ('image-' + str(len(_GO_BUILDS)))
+        subprocess.run(['go', 'build', '-buildvcs=false', '-o', str(built), package], cwd=cwd, check=True)
+        _GO_BUILDS[key] = built
+    shutil.copy(built, output)
 
 
 def write(path, raw, mode=0o600):
@@ -254,7 +278,7 @@ class F04ActivationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.build = tempfile.TemporaryDirectory()
         cls.binary = Path(cls.build.name)/'activation'
-        subprocess.run(['go','build','-buildvcs=false','-o',str(cls.binary),'./cmd/cairn-lifecycle'], cwd=ROOT, check=True)
+        go_build(cls.binary,'./cmd/cairn-lifecycle')
 
     @classmethod
     def tearDownClass(cls): cls.build.cleanup()

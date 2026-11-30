@@ -1,4 +1,5 @@
 """Actual R-02 material producer feeding the real F-04 activation processes."""
+import atexit
 import hashlib
 import fcntl
 import json
@@ -96,6 +97,28 @@ class InstalledFixture(Fixture):
         return Path(matches[0])
 
 
+_SHARED_IMAGES = {}
+
+
+def shared_image(target):
+    """Link one Go command once for the test process; callers copy its bytes.
+
+    Each class that uses these images linked the same unchanged source again.
+    A class still gets its own 0500 file in its own directory, so no class can
+    change the image of another one.
+    """
+    if target not in _SHARED_IMAGES:
+        if None not in _SHARED_IMAGES:
+            directory = tempfile.TemporaryDirectory(prefix='cairn-r02-images-')
+            atexit.register(directory.cleanup)
+            _SHARED_IMAGES[None] = directory
+        output = Path(_SHARED_IMAGES[None].name) / target.rsplit('/', 1)[-1]
+        subprocess.run(['go', 'build', '-buildvcs=false', '-o', str(output), target], cwd=ROOT, check=True)
+        output.chmod(0o500)
+        _SHARED_IMAGES[target] = output
+    return _SHARED_IMAGES[target]
+
+
 class InstalledTools:
     @classmethod
     def setUpClass(cls):
@@ -103,7 +126,7 @@ class InstalledTools:
         cls.stager = Path(cls.build.name) / 'stager'
         cls.binary = Path(cls.build.name) / 'private-activation'
         for output, target in [(cls.stager, './cmd/cairn-stage-lifecycle'), (cls.binary, './cmd/cairn-lifecycle')]:
-            subprocess.run(['go', 'build', '-buildvcs=false', '-o', str(output), target], cwd=ROOT, check=True)
+            shutil.copyfile(shared_image(target), output)
             output.chmod(0o500)
 
     @classmethod

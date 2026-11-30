@@ -12,7 +12,7 @@ import tempfile
 import time
 import unittest
 
-from test_f04_activation import ROOT, SESSION, TURN, Fixture, encoded, oracle, scalar_tree, write, overwrite_fixture
+from test_f04_activation import ROOT, SESSION, TURN, Fixture, encoded, go_build, oracle, scalar_tree, write, overwrite_fixture
 
 
 PYTHON_WRITER = r'''
@@ -40,7 +40,7 @@ class F04StateTests(unittest.TestCase):
     def setUpClass(cls):
         cls.build=tempfile.TemporaryDirectory()
         cls.binary=Path(cls.build.name)/'activation'
-        subprocess.run(['go','build','-buildvcs=false','-o',str(cls.binary),'./cmd/cairn-lifecycle'],cwd=ROOT,check=True)
+        go_build(cls.binary,'./cmd/cairn-lifecycle')
 
     @classmethod
     def tearDownClass(cls): cls.build.cleanup()

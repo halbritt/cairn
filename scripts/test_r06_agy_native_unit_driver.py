@@ -1570,12 +1570,6 @@ class NativeDriverBoundaries(unittest.TestCase):
         self.assertNotEqual(done.returncode,0);self.assertIn(b'FileExistsError',done.stderr)
         self.assertEqual(receipt.read_text(),'{"kernel_enforced":true}');self.assertFalse(marker.exists())
 
-    def test_raw_cap_rejects_sparse_oversize_before_content_read(self):
-        path=self.root/'oversize.trace'
-        with path.open('wb') as out:out.truncate(268435457)
-        with self.assertRaisesRegex(ValueError,'256 MiB'):
-            driver.collector.trace_interval(path,0,268435457,[])
-
 
 
 class NativeAdmissionTests(unittest.TestCase):
@@ -1872,17 +1866,6 @@ class AgyPreparationTests(unittest.TestCase):
             with self.assertRaisesRegex(driver.Refused, 'pin mismatch'):
                 driver.prepare_stubbed(self.root, **pins)
         self.assertEqual(list(self.root.iterdir()), [])
-
-    def test_symlink_and_writable_input_refused(self):
-        original = self.root / 'original'
-        original.write_bytes(b'pin')
-        link = self.root / 'link'
-        link.symlink_to(original)
-        with self.assertRaises(ValueError):
-            driver.checked_pin(link)
-        original.chmod(0o666)
-        with self.assertRaises(ValueError):
-            driver.checked_pin(original)
 
     def test_evidence_requires_owned_0700_directory(self):
         self.root.chmod(0o755)

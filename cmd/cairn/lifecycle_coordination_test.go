@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/halbritt/cairn/core"
@@ -78,10 +79,7 @@ func TestLifecycleCoordinationClassAPythonGoDifferential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rawSelf, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, selfSHA := lifecycleSelfBinary(t)
 	boundBin := filepath.Join(base, "bound-cairn")
 	if err := os.Link(self, boundBin); err != nil {
 		t.Fatal(err)
@@ -89,12 +87,11 @@ func TestLifecycleCoordinationClassAPythonGoDifferential(t *testing.T) {
 	if err := os.Chmod(boundBin, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256(rawSelf)
 	pyState, goState := filepath.Join(base, "py-state"), filepath.Join(base, "go-state")
-	pyCtx, pyCfg := setupLifecycleCoordFixture(t, pyState, fakeBin, boundBin, hex.EncodeToString(sum[:]), false, true)
-	goCtx, goCfg := setupLifecycleCoordFixture(t, goState, fakeBin, boundBin, hex.EncodeToString(sum[:]), false, false)
-	_, pyHeldCfg := setupLifecycleCoordFixture(t, filepath.Join(base, "py-held"), fakeBin, boundBin, hex.EncodeToString(sum[:]), true, true)
-	_, goHeldCfg := setupLifecycleCoordFixture(t, filepath.Join(base, "go-held"), fakeBin, boundBin, hex.EncodeToString(sum[:]), true, false)
+	pyCtx, pyCfg := setupLifecycleCoordFixture(t, pyState, fakeBin, boundBin, selfSHA, false, true)
+	goCtx, goCfg := setupLifecycleCoordFixture(t, goState, fakeBin, boundBin, selfSHA, false, false)
+	_, pyHeldCfg := setupLifecycleCoordFixture(t, filepath.Join(base, "py-held"), fakeBin, boundBin, selfSHA, true, true)
+	_, goHeldCfg := setupLifecycleCoordFixture(t, filepath.Join(base, "go-held"), fakeBin, boundBin, selfSHA, true, false)
 
 	cases := []struct {
 		name   string
@@ -248,7 +245,9 @@ func setupLifecycleCoordFixture(t *testing.T, stateDir, fakeBin, boundBin, shaHe
 	if err := os.WriteFile(manifestPath, rawV3, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	statRaw, err := os.ReadFile("/proc/self/stat")
+	// One read for every fixture of the process: the Python and the Go fixture
+	// must hold the same state letter, and two reads can differ (R and S).
+	statRaw, err := lifecycleCoordSelfStat()
 	if err != nil {
 		t.Fatalf("read /proc/self/stat: %v", err)
 	}
@@ -491,10 +490,7 @@ func TestLifecycleCoordinationMemoryBindingValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rawBin, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, binSHA := lifecycleSelfBinary(t)
 	fakeBin := filepath.Join(base, "fake-cairn")
 	if err := os.Link(self, fakeBin); err != nil {
 		t.Fatal(err)
@@ -502,8 +498,6 @@ func TestLifecycleCoordinationMemoryBindingValidation(t *testing.T) {
 	if err := os.Chmod(fakeBin, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	binSum := sha256.Sum256(rawBin)
-	binSHA := hex.EncodeToString(binSum[:])
 
 	memStateDir := filepath.Join(base, "mem-state")
 	coordStateDir := filepath.Join(base, "coord-state")
@@ -642,3 +636,7 @@ func TestLifecycleCoordinationHomeAndClaimInstant(t *testing.T) {
 		}
 	}
 }
+
+var lifecycleCoordSelfStat = sync.OnceValues(func() ([]byte, error) {
+	return os.ReadFile("/proc/self/stat")
+})

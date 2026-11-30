@@ -3,6 +3,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ import test_f04_deadlines as deadlines
 import test_f04_failures as failures
 import test_f04_state as state
 import test_lifecycle_generation_install as retained
-from test_r02_compatibility_install import InstalledFixture, InstalledTools
+from test_r02_compatibility_install import InstalledFixture, InstalledTools, shared_image
 
 
 class InstalledContractTools(InstalledTools):
@@ -32,8 +33,7 @@ class R02InstalledFailureTests(failures.F04FailureTests):
     def setUpClass(cls):
         super().setUpClass()
         cls.stager = Path(cls.build.name) / 'stager'
-        subprocess.run(['go', 'build', '-buildvcs=false', '-o', str(cls.stager), './cmd/cairn-stage-lifecycle'],
-                       cwd=ROOT, check=True)
+        shutil.copyfile(shared_image('./cmd/cairn-stage-lifecycle'), cls.stager)
         cls.stager.chmod(0o500)
         cls.images = {}
 

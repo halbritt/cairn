@@ -89,10 +89,12 @@ func TestCompileSemanticReuseAfterCompetingExposure(t *testing.T) {
 						t.Fatalf("competing barrier touch: %v", err)
 					}
 				}
-				// Match StartIndex's per-call budget without invoking a worker,
-				// model, semantic index or provider. Outer context stays live so
-				// rankIndexed takes its ordinary lexical fallback.
-				bounded, stop := context.WithTimeout(call, 2*time.Second)
+				// End like StartIndex's per-call budget (a deadline on a child
+				// context) without invoking a worker, model, semantic index or
+				// provider. The store reads only the error, so the budget is
+				// short. Outer context stays live so rankIndexed takes its
+				// ordinary lexical fallback.
+				bounded, stop := context.WithTimeout(call, 20*time.Millisecond)
 				defer stop()
 				<-bounded.Done()
 				return SemanticRetrievalResult{}, bounded.Err()

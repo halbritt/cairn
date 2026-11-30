@@ -4,6 +4,7 @@ The oracle uses retained /2 activation and bypasses only the unused start bridge
 loader; its entire memory body, real CLI, rendering and persistence run.
 The candidate runs the actual receipt-selected public launcher and checked Go.
 """
+import atexit
 import base64
 import datetime
 import fcntl
@@ -21,12 +22,15 @@ import time
 import unittest
 import uuid
 
-from test_f04_activation import Fixture, ROOT, SESSION, encoded, oracle, scalar_tree, sha, write, module
+from test_f04_activation import Fixture, ROOT, SESSION, encoded, go_build, oracle, scalar_tree, sha, write, module
 
 
 class Server(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):
     allow_reuse_address = True
     daemon_threads = True
+
+
+_CONTROLLED_IMAGES = []
 
 
 class F02StartTests(unittest.TestCase):
@@ -36,7 +40,7 @@ class F02StartTests(unittest.TestCase):
         cls.binary = Path(cls.build.name)/'lifecycle'
         cls.cli = Path(cls.build.name)/'cairn'
         for target, package in ((cls.binary, './cmd/cairn-lifecycle'), (cls.cli, './cmd/cairn')):
-            subprocess.run(['go','build','-buildvcs=false','-o',str(target),package],cwd=ROOT,check=True)
+            go_build(target,package)
 
     @classmethod
     def tearDownClass(cls):
@@ -586,7 +590,14 @@ with (nullcontext() if bridge else patch.object(hook,'load_inbox_recall',return_
         self.assertEqual(self.pair().stdout,b'{}\n')
 
     def controlled_image(self):
-        build = self.root/'uuid-build'
+        # One image per test process. Go keys its compile cache on the source
+        # directory, so a copy of the tree in each test's own directory compiled
+        # every package again. Callers only read these bytes into their fixture.
+        if _CONTROLLED_IMAGES:
+            return _CONTROLLED_IMAGES[0]
+        owner = tempfile.TemporaryDirectory(prefix='cairn-f02-ids-')
+        atexit.register(owner.cleanup)
+        build = Path(owner.name)/'uuid-build'
         build.mkdir()
         for name in ('go.mod','go.sum'):
             shutil.copyfile(ROOT/name,build/name)
@@ -608,6 +619,7 @@ func main() { uuid.SetRand(&sequence{}); os.Exit(activationipc.Run(os.Args[1:],o
 ''')
         helper = build/'ids'
         subprocess.run(['go','build','-buildvcs=false','-o',str(helper),'./cmd/f02-ids'],cwd=build,check=True)
+        _CONTROLLED_IMAGES.append(helper)
         return helper
 
     def test_complete_rpc_request_ids_match_with_controlled_randomness(self):

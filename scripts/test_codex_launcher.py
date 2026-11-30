@@ -379,6 +379,15 @@ class CodexLauncher(unittest.TestCase):
         self.assertEqual(len(entries), 2)
         self.assertEqual(sockets, [])
 
+    def await_argv(self, pid, marker):
+        # The child's own argv is visible once exec has replaced the fork image.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if marker.encode() in Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0'):
+                return
+            time.sleep(0.01)
+        self.fail('child never exposed its own argv')
+
     def test_remote_tui_argv_selects_the_uid_verified_queue_endpoint(self):
         spec = importlib.util.spec_from_file_location('coordination_launcher', ROOT / 'integrations/lifecycle/coordination.py')
         coordination = importlib.util.module_from_spec(spec)
@@ -386,13 +395,13 @@ class CodexLauncher(unittest.TestCase):
         child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)',
                                   '--remote', 'unix:///absent-queue.sock'])
         self.addCleanup(lambda: (child.terminate(), child.wait(timeout=5)))
-        time.sleep(0.2)
+        self.await_argv(child.pid, '--remote')
         reference = coordination.process_reference(child.pid)
         self.assertEqual(coordination.codex_queue_endpoint(dict(harness='codex'), reference),
                          dict(endpoint='/absent-queue.sock', owner='uid'))
         plain = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)'])
         self.addCleanup(lambda: (plain.terminate(), plain.wait(timeout=5)))
-        time.sleep(0.2)
+        self.await_argv(plain.pid, 'time.sleep(5)')
         self.assertIsNone(coordination.codex_queue_endpoint(
             dict(harness='codex'), coordination.process_reference(plain.pid)))
 

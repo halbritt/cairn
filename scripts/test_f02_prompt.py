@@ -320,16 +320,20 @@ class F02PromptTests(start_fixture.F02StartTests):
                (1,'','{"error":{"class":"ValueError","reason":"activation","errno":null}}\n','ValueError'),
                (1,'','{"error":{"class":"BlockingIOError","reason":"activation","errno":11}}\n','BlockingIOError'),
                (0,'{"stdout":"","stderr":"","exit_code":2,"trace":{}}\n','',None))
+        helpers={}  # one fault image per case; both events select the same program
         for event in ('UserPromptSubmit','SessionStart'):
             self.f.event['hook_event_name']=event
             self.f.raw=start_fixture.encoded(self.f.event)
             for i,(code,out,err,label) in enumerate(cases):
                 with self.subTest(event=event,code=code,label=label):
-                    build=self.root/('private-fault-'+event+str(i)); build.mkdir()
-                    script='package main\nimport("os";"io";"fmt")\nfunc main(){io.Copy(io.Discard,os.Stdin);fmt.Fprint(os.Stdout,'+json.dumps(out)+');fmt.Fprint(os.Stderr,'+json.dumps(err)+');os.Exit('+str(code)+')}\n'
-                    (build/'main.go').write_text(script)
-                    helper=build/'fault'
-                    subprocess.run(['go','build','-o',str(helper),str(build/'main.go')],check=True)
+                    helper=helpers.get(i)
+                    if helper is None:
+                        build=self.root/('private-fault-'+str(i)); build.mkdir()
+                        script='package main\nimport("os";"io";"fmt")\nfunc main(){io.Copy(io.Discard,os.Stdin);fmt.Fprint(os.Stdout,'+json.dumps(out)+');fmt.Fprint(os.Stderr,'+json.dumps(err)+');os.Exit('+str(code)+')}\n'
+                        (build/'main.go').write_text(script)
+                        helper=build/'fault'
+                        subprocess.run(['go','build','-o',str(helper),str(build/'main.go')],check=True)
+                        helpers[i]=helper
                     self.select_image(helper)
                     result=self.f.public('memory')
                     if label:

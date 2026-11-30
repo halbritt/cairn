@@ -15,7 +15,7 @@ import time
 import unittest
 import uuid
 
-from test_f04_activation import Fixture, ROOT, SESSION, TURN, encoded, module, scalar_tree, sha, write
+from test_f04_activation import Fixture, ROOT, SESSION, TURN, encoded, go_build, module, scalar_tree, sha, write
 from test_f02_inbox_identity import AGENT, EXECUTION, DELIVERY, ATTEMPT
 
 RECORD = '77777777-7777-4777-8777-777777777777'
@@ -59,7 +59,7 @@ class InboxDeliveryProcesses(unittest.TestCase):
         cls.build = tempfile.TemporaryDirectory()
         cls.binary, cls.cli = (Path(cls.build.name)/name for name in ('lifecycle', 'cairn'))
         for target, package in ((cls.binary, './cmd/cairn-lifecycle'), (cls.cli, './cmd/cairn')):
-            subprocess.run(['go','build','-buildvcs=false','-o',str(target),package],cwd=ROOT,check=True)
+            go_build(target,package)
 
     @classmethod
     def tearDownClass(cls):

@@ -16,6 +16,21 @@ spec.loader.exec_module(package)
 
 
 class PackageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # The process fixture has the same bytes for every test: compile it once
+        # and give each test its own copy (same mode) in its own build directory.
+        fixture = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(fixture.cleanup)
+        code = Path(fixture.name) / 'fixture.c'
+        code.write_text('#include <stdio.h>\n#include <stdlib.h>\nint main(int n,char **a) {'
+                        'for(int i=0;i<n;i++) puts(a[i]);'
+                        'puts(getenv("HOME")); puts(getenv("ORT_DISABLE_TELEMETRY"));'
+                        'puts(getenv("OPENBLAS_NUM_THREADS"));'
+                        'return getenv("UNEXPECTED_INHERITED") ? 9 : 0;}\n')
+        cls.fixture_binary = Path(fixture.name) / 'cairn-semantic-rank'
+        subprocess.run(['/usr/bin/gcc', str(code), '-o', str(cls.fixture_binary)], check=True)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.cleanup)
@@ -29,13 +44,7 @@ class PackageTests(unittest.TestCase):
             (directory / 'src.rs').write_text('fixture source')
         self.build = self.root / 'build'
         self.build.mkdir()
-        code = self.root / 'fixture.c'
-        code.write_text('#include <stdio.h>\n#include <stdlib.h>\nint main(int n,char **a) {'
-                        'for(int i=0;i<n;i++) puts(a[i]);'
-                        'puts(getenv("HOME")); puts(getenv("ORT_DISABLE_TELEMETRY"));'
-                        'puts(getenv("OPENBLAS_NUM_THREADS"));'
-                        'return getenv("UNEXPECTED_INHERITED") ? 9 : 0;}\n')
-        subprocess.run(['/usr/bin/gcc', str(code), '-o', str(self.build / 'cairn-semantic-rank')], check=True)
+        shutil.copy(self.fixture_binary, self.build / 'cairn-semantic-rank')
         shutil.copyfile(self.build / 'cairn-semantic-rank', self.build / 'cairn-semantic-embed')
         binaries = {mode: package.file_record(package.regular_bytes(self.build / ('cairn-semantic-' + mode)), True)
                     for mode in ('rank', 'embed')}

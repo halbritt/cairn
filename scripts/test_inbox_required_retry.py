@@ -159,17 +159,6 @@ class RequiredLookupBudgetTests(unittest.TestCase):
         self.addCleanup(case.doCleanups)
         return case
 
-    def test_required_lookup_slower_than_two_seconds_delivers_task_in_one_attempt(self):
-        case = self.case()
-        slow_required_search(case, [2.5])
-        case.freeze()
-        result = case.invoke()
-        text = result['hookSpecificOutput']['additionalContext']
-        self.assertIn(case.body, text)
-        ops = [c['op'] for c in case.calls()]
-        self.assertEqual(ops[:2], ['search', 'history'])
-        self.assertEqual(sum('--kind' in c['args'] for c in case.calls()), 1)
-
     def test_required_lookup_beyond_whole_budget_refuses_with_same_diagnostics(self):
         case = self.case()
         slow_required_search(case, [30])
@@ -215,6 +204,9 @@ class RequiredLookupBudgetTests(unittest.TestCase):
         with record_timeouts(case, seen):
             result = case.invoke()
         self.assertIn(case.body, result['hookSpecificOutput']['additionalContext'])
+        # Slower than the former two-second cut-off, the task still arrives in one attempt.
+        self.assertEqual([c['op'] for c in case.calls()][:2], ['search', 'history'])
+        self.assertEqual(sum('--kind' in c['args'] for c in case.calls()), 1)
         operations = [op for op, _, _ in seen]
         self.assertEqual(operations[:2], ['search', 'history'])
         first = seen[0][1]

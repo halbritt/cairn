@@ -10,6 +10,7 @@ its reason. Only top-level names are compared, not nested shapes or bounds.
 The static tests need no host. The behavior tests drive the installed adapter
 through `opencode debug agent` with a scripted CLI: no model, API or database.
 """
+import atexit
 import json
 import os
 from pathlib import Path
@@ -73,6 +74,26 @@ else:
     data = {"record_id": request["record_id"], "version": request["expected_version"] + 1}
 print(json.dumps({"schema": "cairn.response/1", "ok": True, "status": "OK", "data": data}))
 '''
+
+
+_BUILT_CAIRN = {}
+
+
+def built_cairn():
+    """Build ./cmd/cairn once per test process and return the binary's path.
+
+    The OpenCode host suites (this module, test_opencode_messaging_tools and
+    test_opencode_output_bounds) only run the binary; each still installs into
+    its own directory, so they share one build instead of linking three.
+    """
+    if "binary" not in _BUILT_CAIRN:
+        directory = tempfile.TemporaryDirectory(prefix="cairn-opencode-bin-")
+        atexit.register(directory.cleanup)
+        binary = Path(directory.name) / "cairn"
+        subprocess.run(["go", "build", "-o", str(binary), "./cmd/cairn"],
+                       cwd=REPO_ROOT, check=True, timeout=300, stdin=subprocess.DEVNULL)
+        _BUILT_CAIRN["binary"] = binary
+    return _BUILT_CAIRN["binary"]
 
 
 def _go_sources(directory):
@@ -294,9 +315,7 @@ class OpenCodeToolBehaviorTests(unittest.TestCase):
             raise unittest.SkipTest("opencode binary is not installed on PATH")
         cls._tmp = tempfile.TemporaryDirectory(prefix="cairn-opencode-parity-")
         cls.root = Path(cls._tmp.name)
-        cls.cairn_bin = cls.root / "cairn"
-        subprocess.run(["go", "build", "-o", str(cls.cairn_bin), "./cmd/cairn"],
-                       cwd=REPO_ROOT, check=True, timeout=300, stdin=subprocess.DEVNULL)
+        cls.cairn_bin = built_cairn()
 
     @classmethod
     def tearDownClass(cls):

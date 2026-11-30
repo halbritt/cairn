@@ -228,9 +228,11 @@ class R04HookSettingsTests(InstalledTools, unittest.TestCase):
         self.assertNotEqual(new['selection'], selected['selection'])
 
     def test_wrong_selected_profile_or_pin_refuses_without_settings_publication(self):
+        # One installed fixture serves every kind: only the copied plan differs,
+        # and each refusal must leave the fixture as it was.
+        f = self.fixture('refused-plans')
         for kind in ('harness', 'account', 'index', 'boolean-index', 'generation-pin', 'settings-pin'):
             with self.subTest(kind=kind):
-                f = self.fixture(kind)
                 plan = copy.deepcopy(f.hook_plan)
                 if kind == 'harness': plan['harness'] = 'claude'
                 elif kind == 'account': plan['account_home'] += '-other'

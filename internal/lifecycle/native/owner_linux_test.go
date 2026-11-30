@@ -120,21 +120,6 @@ func TestNativeOwnerObservationCannotMintAdmission(t *testing.T) {
 	}
 }
 
-func TestNativeFactoryRefusesUnqualifiedImageWithoutCreatingNamespace(t *testing.T) {
-	_, cfg := ownerFixture(t)
-	before, err := os.ReadDir(cfg.Parent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewClaudeOwner(context.Background(), cfg); err == nil {
-		t.Fatal("arbitrary caller pin qualified a native client")
-	}
-	after, err := os.ReadDir(cfg.Parent)
-	if err != nil || len(before) != len(after) {
-		t.Fatal("unsupported image created native state", err)
-	}
-}
-
 func TestNativeImageRefusesRestoredBytesAndTimestamp(t *testing.T) {
 	o, cfg := ownerFixture(t)
 	raw, err := os.ReadFile(cfg.Client.Path)

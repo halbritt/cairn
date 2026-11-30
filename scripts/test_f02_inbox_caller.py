@@ -14,7 +14,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_f04_activation import Fixture, ROOT, SESSION, TURN, encoded, module, sha, write
+from test_f04_activation import Fixture, ROOT, SESSION, TURN, encoded, go_build, module, sha, write
 
 AGENT = '33333333-3333-4333-8333-333333333333'
 EXECUTION = '44444444-4444-4444-8444-444444444444'
@@ -41,7 +41,7 @@ class F02InboxCallerTests(unittest.TestCase):
         cls.cli = Path(cls.build.name) / 'cairn'
         build_root = consumer_build_root()
         for target, pkg in ((cls.binary, './cmd/cairn-lifecycle'), (cls.cli, './cmd/cairn')):
-            subprocess.run(['go', 'build', '-buildvcs=false', '-o', str(target), pkg], cwd=build_root, check=True)
+            go_build(target, pkg, build_root)
         cls.coord_mod = module('f02_caller_coord', ROOT / 'integrations/lifecycle/coordination.py')
 
     @classmethod

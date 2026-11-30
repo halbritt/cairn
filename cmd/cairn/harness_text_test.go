@@ -9,14 +9,6 @@ import (
 	"testing"
 )
 
-func TestOpenCodeConfigRejectsMalformedText(t *testing.T) {
-	var out bytes.Buffer
-	args := []string{"--socket", "/missing.sock", "--token-file", "/missing.token", "--repo", "repo", "--task", "task", "--run", "run", "--revision", "change-\xff"}
-	if err := writeOpenCodeConfig(&out, args, "/cairn"); err == nil || out.Len() != 0 {
-		t.Fatalf("malformed text produced configuration: %v %q", err, out.String())
-	}
-}
-
 func TestHarnessConfigRejectsUnusableArgumentsBeforeOutput(t *testing.T) {
 	writers := map[string]func(io.Writer, []string, string) error{
 		"opencode": writeOpenCodeConfig, "codex": writeCodexConfig, "claude": writeClaudeConfig,

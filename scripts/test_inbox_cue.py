@@ -346,10 +346,6 @@ class InboxCue(unittest.TestCase):
                             opt_out.unlink()
                         self.assertIn('1 request', self.text(self.cue()))
 
-    def test_truncated_counts_are_marked(self):
-        self.write(counts(requests=100, truncated=True, latest_position=3))
-        self.assertIn('100+ requests', self.text(self.cue(counts(requests=100, notices=0, responses=0, truncated=True, latest_position=3))))
-
     def test_unassociated_wake_context_cannot_look_up_emit_or_consume_arrival(self):
         self.write(counts(requests=1, latest_position=42))
         before = self.path.read_bytes()

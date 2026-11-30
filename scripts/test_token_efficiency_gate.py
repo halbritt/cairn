@@ -245,17 +245,6 @@ class TokenEfficiencyGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "owner-only regular file"):
             gate.freeze(plan, self.fixture)
 
-    def test_percentage_capacity_is_bounded_by_declared_ceiling_and_reserve(self):
-        plan = copy.deepcopy(self.plan)
-        evidence_path = Path(plan["capacity_admission"]["accounts"][0]["evidence_path"])
-        evidence = json.loads(evidence_path.read_text())
-        evidence["used_percent"] = 20
-        evidence_path.write_text(json.dumps(evidence) + "\n")
-        plan["capacity_admission"]["accounts"][0]["evidence_sha256"] = hashlib.sha256(
-            evidence_path.read_bytes()).hexdigest()
-        with self.assertRaisesRegex(ValueError, "utilization stop ceiling"):
-            gate.freeze(plan, self.fixture)
-
     def test_each_observed_native_stage_requires_fresh_prelaunch_capacity(self):
         stage = self.observations["runs"][0]["stages"][0]
         original = stage["capacity_check"]

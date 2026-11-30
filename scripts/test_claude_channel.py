@@ -35,6 +35,7 @@ class Bridge(threading.Thread):
         self.control.write_text(json.dumps({'status': status}))
         self.log = root/'requests.jsonl'
         self.connections = 0
+        self.stopping = False
         self.listener = socket.socket(socket.AF_UNIX)
         self.listener.bind(str(self.path))
         self.path.chmod(0o600)
@@ -46,6 +47,9 @@ class Bridge(threading.Thread):
             try:
                 conn, _ = self.listener.accept()
             except OSError:
+                return
+            if self.stopping:
+                conn.close()
                 return
             self.connections += 1
             with conn:
@@ -87,6 +91,20 @@ class Bridge(threading.Thread):
     def requests(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
+    def stop(self):
+        # Closing a listener does not wake a thread blocked in accept(): the
+        # join then waited out its whole timeout in every test. One throwaway
+        # connection ends the loop; the listener is closed after the join.
+        self.stopping = True
+        try:
+            with socket.socket(socket.AF_UNIX) as wake:
+                wake.settimeout(1)
+                wake.connect(str(self.path))
+        except OSError:
+            pass  # The loop has already ended, or ends at its own timeout.
+        self.join(timeout=2)
+        self.listener.close()
+
 
 class ChannelClient(unittest.TestCase):
     def setUp(self):
@@ -96,8 +114,7 @@ class ChannelClient(unittest.TestCase):
         self.reference = engine.process_reference(os.getpid())
         self.bridge_reference = engine.process_reference(os.getpid())
         self.bridge = Bridge(self.root)
-        self.addCleanup(lambda: self.bridge.join(timeout=2))
-        self.addCleanup(self.bridge.listener.close)
+        self.addCleanup(self.bridge.stop)
         self.bridge.start()
 
     def write(self, status=None):

@@ -25,13 +25,25 @@ spec.loader.exec_module(channel)
 peer = channel._transport
 
 
+_PRIVATE_CLI = []
+
+
 def build_private_cli(test_class):
-    build = tempfile.TemporaryDirectory(prefix="f01-cli-", dir="/tmp")
-    test_class.addClassCleanup(build.cleanup)
-    binary = Path(build.name) / "cairn"
-    subprocess.run(["go", "build", "-o", str(binary), "./cmd/cairn"],
-                   cwd=ROOT, check=True, capture_output=True, timeout=90)
-    return binary
+    # Both classes only execute this binary, so one build of the current tree
+    # serves the module; it is removed when the module's tests are done.
+    if not _PRIVATE_CLI:
+        build = tempfile.TemporaryDirectory(prefix="f01-cli-", dir="/tmp")
+
+        def discard():
+            _PRIVATE_CLI.clear()
+            build.cleanup()
+
+        unittest.addModuleCleanup(discard)
+        binary = Path(build.name) / "cairn"
+        subprocess.run(["go", "build", "-o", str(binary), "./cmd/cairn"],
+                       cwd=ROOT, check=True, capture_output=True, timeout=90)
+        _PRIVATE_CLI.append(binary)
+    return _PRIVATE_CLI[0]
 
 
 class RetainedBridgeProcessTests(unittest.TestCase):

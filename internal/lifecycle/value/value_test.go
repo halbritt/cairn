@@ -274,22 +274,28 @@ func TestWriteKernelPythonFloatTimestampParity(t *testing.T) {
 		TrailingLF:  &trailingLF,
 		Codec:       &Codec{Name: "utf-8", Errors: "strict"},
 	}
+	// One interpreter renders every sample, one json.dumps result per line.
+	argv := []string{"-I", "-B", "-c",
+		"import json, struct, sys\nfor a in sys.argv[1:]: sys.stdout.write(json.dumps(struct.unpack('>d', bytes.fromhex(a))[0]) + '\\n')"}
 	for _, x := range samples {
+		argv = append(argv, fmt.Sprintf("%016x", math.Float64bits(x)))
+	}
+	out, err := exec.Command(pyBin, argv...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("python3 json.dumps: %v (%s)", err, string(out))
+	}
+	wants := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(wants) != len(samples) {
+		t.Fatalf("python3 rendered %d of %d samples: %q", len(wants), len(samples), string(out))
+	}
+	for i, x := range samples {
 		var buf strings.Builder
 		if err := WriteKernel(&buf, &Value{Kind: Float, Number: x}, route, 4300); err != nil {
 			t.Fatalf("WriteKernel(%v): %v", x, err)
 		}
 		got := buf.String()
 		hexBits := fmt.Sprintf("%016x", math.Float64bits(x))
-		cmd := exec.Command(pyBin, "-I", "-B", "-c",
-			"import json, struct, sys; x = struct.unpack('>d', bytes.fromhex(sys.argv[1]))[0]; sys.stdout.write(json.dumps(x))",
-			hexBits,
-		)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("python3 json.dumps(%s): %v (%s)", hexBits, err, string(out))
-		}
-		want := string(out)
+		want := wants[i]
 		if got != want {
 			t.Fatalf("float %v (bits %s): got %q, want Python %q", x, hexBits, got, want)
 		}

@@ -38,10 +38,12 @@ class Server(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):daemon_t
 class CheckedOrdinaryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # The sibling module of this checkout owns the shared build; the producer imports above may be older.
+        from test_f04_activation import go_build
         cls.build=tempfile.TemporaryDirectory();root=Path(cls.build.name)
         cls.binary=root/'ordinary';cls.stager=root/'stager';cls.cli=root/'cairn'
         for path,source,target in ((cls.binary,ROOT,'./cmd/cairn-lifecycle'),(cls.stager,PRODUCER,'./cmd/cairn-stage-lifecycle'),(cls.cli,ROOT,'./cmd/cairn')):
-            subprocess.run(['go','build','-buildvcs=false','-o',str(path),target],cwd=source,check=True);path.chmod(0o500)
+            go_build(path,target,source);path.chmod(0o500)
     @classmethod
     def tearDownClass(cls):cls.build.cleanup()
     def setUp(self):

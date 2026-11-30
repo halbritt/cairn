@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -80,6 +81,33 @@ func lifecycleJSON(t *testing.T, v any) []byte {
 	return raw
 }
 
+// Every fixture binary is a byte copy of this test executable, and no test
+// changes the copy. Read and digest the executable once per test process.
+var lifecycleSelf struct {
+	once sync.Once
+	raw  []byte
+	sha  string
+	err  error
+}
+
+func lifecycleSelfBinary(t *testing.T) ([]byte, string) {
+	t.Helper()
+	lifecycleSelf.once.Do(func() {
+		var self string
+		if self, lifecycleSelf.err = os.Executable(); lifecycleSelf.err != nil {
+			return
+		}
+		if lifecycleSelf.raw, lifecycleSelf.err = os.ReadFile(self); lifecycleSelf.err != nil {
+			return
+		}
+		lifecycleSelf.sha = lifecycleSHA(lifecycleSelf.raw)
+	})
+	if lifecycleSelf.err != nil {
+		t.Fatal(lifecycleSelf.err)
+	}
+	return lifecycleSelf.raw, lifecycleSelf.sha
+}
+
 type lifecycleFixture struct {
 	Root, Work, Binary, Config, Coord, Manifest, Receipt, Input, ReceiptSHA string
 	Memory, Coordination                                                    map[string]any
@@ -98,15 +126,8 @@ func newLifecycleFixture(t *testing.T, enabled bool) *lifecycleFixture {
 			t.Fatal(err)
 		}
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(f.Binary, raw, 0500); err != nil {
+	raw, _ := lifecycleSelfBinary(t)
+	if err := os.WriteFile(f.Binary, raw, 0500); err != nil {
 		t.Fatal(err)
 	}
 	f.Memory = map[string]any{"harness": "codex", "cairn": "/not-executed", "socket": "/never-open.sock", "token_file": "/never-read-token", "repo": "fixture", "recall_mode": "agent_tools", "context_bytes": 9500, "state_dir": filepath.Join(root, "memory-state"), "inbox_recall_binding": f.Manifest}
@@ -120,11 +141,8 @@ func (f *lifecycleFixture) write(t *testing.T) {
 	coord := lifecycleJSON(t, f.Coordination)
 	lifecycleWrite(t, f.Config, mem)
 	lifecycleWrite(t, f.Coord, coord)
-	binary, err := os.ReadFile(f.Binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bd := map[string]any{"path": f.Binary, "sha256": lifecycleSHA(binary)}
+	_, binarySHA := lifecycleSelfBinary(t)
+	bd := map[string]any{"path": f.Binary, "sha256": binarySHA}
 	md := map[string]any{"path": f.Config, "sha256": lifecycleSHA(mem)}
 	cd := map[string]any{"path": f.Coord, "sha256": lifecycleSHA(coord)}
 	manifest := map[string]any{"schema": "cairn.inbox-recall-binding/3", "enabled": f.Enabled, "binary": bd, "memory_config": md, "coordination_configs": []any{cd}}
@@ -139,7 +157,7 @@ func (f *lifecycleFixture) write(t *testing.T) {
 		members[name] = map[string]any{"sha256": code[name], "bytes": len(raw)}
 	}
 	snapshot := filepath.Join(f.Root, lifecycleSHA(lifecycleJSON(t, code)))
-	if err = os.MkdirAll(snapshot, 0700); err != nil {
+	if err := os.MkdirAll(snapshot, 0700); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range names {

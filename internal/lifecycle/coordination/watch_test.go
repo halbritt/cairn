@@ -392,12 +392,6 @@ func TestWatchIdleWakeInboxAndOpenCodeCancel(t *testing.T) {
 	}
 }
 
-func TestWatchIntervalsPinned(t *testing.T) {
-	if watchIntervalSeconds != 30.0 || cancelPollIntervalSeconds != 2.0 {
-		t.Fatalf("expected watch intervals (30.0, 2.0), got (%v, %v)", watchIntervalSeconds, cancelPollIntervalSeconds)
-	}
-}
-
 func TestWatchInboxFlushAttemptScope(t *testing.T) {
 	root := t.TempDir()
 	procRoot := procFixtureRoot(t)

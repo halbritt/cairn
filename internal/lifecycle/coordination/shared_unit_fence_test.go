@@ -542,6 +542,23 @@ func TestSelectedUnitFenceOwnedChildStopJoin(t *testing.T) {
 	if err != nil {
 		t.Fatal("owned child executable unavailable")
 	}
+	// "ready" precedes the child's blocking stdin read. Until its main thread
+	// sleeps, the scan can see R then S and refuse a changed process state, so
+	// wait for the settled state instead of assuming it under host load.
+	for {
+		stat, err := readProcessStatAt("/proc", cmd.Process.Pid)
+		if err != nil {
+			t.Fatal("owned child state unavailable")
+		}
+		if stat.state == "S" {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("owned child did not settle after readiness")
+		case <-time.After(time.Millisecond):
+		}
+	}
 	scan := selectedFenceProcScan{root: "/proc", uid: uint32(os.Getuid()), executables: []selectedFenceExecutable{{path, identity.Dev, identity.Ino}}, read: os.ReadFile}
 	matched, err := scan.process(cmd.Process.Pid)
 	if err != nil || !matched {

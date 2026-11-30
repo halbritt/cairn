@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from test_f04_activation import ROOT, SESSION, Fixture, encoded, module, sha, write
+from test_f04_activation import ROOT, SESSION, Fixture, encoded, go_build, module, sha, write
 
 
 class F04ClosureTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class F04ClosureTests(unittest.TestCase):
     def setUpClass(cls):
         cls.build=tempfile.TemporaryDirectory()
         cls.binary=Path(cls.build.name)/'activation'
-        subprocess.run(['go','build','-buildvcs=false','-o',str(cls.binary),'./cmd/cairn-lifecycle'],cwd=ROOT,check=True)
+        go_build(cls.binary,'./cmd/cairn-lifecycle')
         cls.legacy=module('f04_legacy_bundle',ROOT/'integrations/lifecycle/lifecycle_bundle.py')
 
     @classmethod

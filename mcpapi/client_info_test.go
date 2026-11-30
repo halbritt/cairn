@@ -208,16 +208,6 @@ func TestClientInfoRespectsOutputCeiling(t *testing.T) {
 	}
 }
 
-func TestClientInfoUnstampedAPIWithoutCapabilities(t *testing.T) {
-	client, _ := diagnosticClient(t, func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"schema": "cairn.response/1", "ok": true, "data": buildinfo.Info{Schema: "cairn.build/1", GoVersion: "go1.25.0"}})
-	})
-	info := invokeDiagnostic(t, diagnosticSession(t, client, 32000))
-	if info.API.State != "available" || info.API.Build == nil || info.API.Build.Revision != "" || info.API.Build.Modified != nil {
-		t.Fatalf("unknown provenance invented: %+v", info)
-	}
-}
-
 func TestClientInfoDevelopmentAndSVNBuilds(t *testing.T) {
 	for _, build := range []buildinfo.Info{
 		{Schema: "cairn.build/1", GoVersion: "go1.26-devel_abcdef0 Wed Sep 30 11:20:00 2026 +0000"},

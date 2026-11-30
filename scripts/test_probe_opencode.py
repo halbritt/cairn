@@ -47,7 +47,8 @@ class ProbeOpenCodeStructuredTests(unittest.TestCase):
                 self.wfile.write(encoded)
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        # A short poll interval: shutdown() waits for the serve loop to notice it.
+        thread = threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=0.01), daemon=True)
         thread.start()
         try:
             payload = probe.build_structured_chat_request(
@@ -100,7 +101,7 @@ class ProbeOpenCodeStructuredTests(unittest.TestCase):
                 self.wfile.write(encoded)
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=0.01), daemon=True)
         thread.start()
         try:
             payload = {"model": "qwen3.8-27b", "messages": [{"role": "user", "content": "Return JSON"}], "max_tokens": 32}

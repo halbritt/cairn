@@ -18,7 +18,7 @@ import time
 import unittest
 import uuid
 
-from test_f04_activation import ROOT, SESSION, TURN, compat, encoded, scalar_tree, sha, write
+from test_f04_activation import ROOT, SESSION, TURN, compat, encoded, go_build, scalar_tree, sha, write
 from test_r04_hook_settings import HookFixture
 
 
@@ -33,7 +33,7 @@ class BoundMemoryCase(unittest.TestCase):
         cls.binary, cls.stager, cls.cli = (Path(cls.build.name) / name for name in ('memory', 'stager', 'cairn'))
         for output, package in ((cls.binary, './cmd/cairn-lifecycle'),
                                 (cls.stager, './cmd/cairn-stage-lifecycle'), (cls.cli, './cmd/cairn')):
-            subprocess.run(['go', 'build', '-buildvcs=false', '-o', str(output), package], cwd=ROOT, check=True)
+            go_build(output, package)
             output.chmod(0o500)
 
     @classmethod

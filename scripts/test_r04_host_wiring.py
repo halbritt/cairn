@@ -661,9 +661,10 @@ class R04HostWiringTests(InstalledTools, unittest.TestCase):
                 self.assertFalse((f.install_root / 'generations' / ('selection-' + plan['id'])).exists())
 
     def test_unsupported_harness_and_changed_plugin_or_selection_are_refused(self):
+        # One installed fixture serves every kind: only the copied plan differs.
+        f = self.fixture('refused-plans')
         for kind in ('unknown', 'plugin', 'selection'):
             with self.subTest(kind=kind):
-                f = self.fixture(kind)
                 plan = copy.deepcopy(f.hook_plan)
                 if kind == 'unknown': plan['harness'] = 'unknown'
                 elif kind == 'plugin': plan['plugins']['memory']['sha256'] = '0' * 64
