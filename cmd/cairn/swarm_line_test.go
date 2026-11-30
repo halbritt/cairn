@@ -153,3 +153,37 @@ func TestShiftSharedScope(t *testing.T) {
 		t.Fatal("shift started a Plant or host reader")
 	}
 }
+
+func TestSwarmLineRejectsWrongScopeAndTarget(t *testing.T) {
+	now := time.Now()
+	key := "campaign:alpha"
+	h := &plantHub{window: "w", generation: 1, current: plantObservation{
+		db: now, store: "live", revision: 1, line: &lineScope{kind: "campaign"},
+	}}
+	s := &swarmServer{now: func() time.Time { return now }, lines: map[string]*plantHub{key: h}}
+	s.plant.generation = 1
+	s.plant.current = plantObservation{store: "live", projection: &plantCensus{}}
+	lease := plantLease{session: "signed-in", scope: "line:" + key, started: now, seen: now, window: "w", revision: 1}
+	s.plant.leases = map[string]plantLease{"stream": lease}
+	for _, tc := range []struct {
+		method, path, scope, cursor, session string
+		status                               int
+	}{
+		{"GET", "message", "line:" + key, "w/1", "signed-in", 404}, // Event absent from this Line.
+		{"GET", "message", "line:project:alpha", "w/1", "signed-in", 409},
+		{"POST", "action/send", "line:" + key, "old/1", "signed-in", 409},
+		{"POST", "action/send", "line:" + key, "w/1", "different login", 409},
+		{"POST", "action/send", "line:" + key, "w/1", "signed-in", 403}, // No online lead.
+	} {
+		lease.scope = tc.scope
+		s.plant.leases["stream"] = lease
+		req := httptest.NewRequest(tc.method, "/api/swarm/line/"+tc.path+"?id="+key+"&target=absent", nil)
+		req.Header.Set("X-Line-Stream", "stream")
+		req.Header.Set("X-Line-Cursor", tc.cursor)
+		w := httptest.NewRecorder()
+		s.lineHTTPAction(w, req, tc.session)
+		if w.Code != tc.status {
+			t.Errorf("%+v returned %d: %s", tc, w.Code, w.Body.String())
+		}
+	}
+}

@@ -139,8 +139,19 @@ func TestPlantBrowserHost(t *testing.T) {
 		return context.WithValue(ctx, connectionKey{}, c.(*plantFixtureConn))
 	}
 	service := newSwarmServer(op, "fixture:plant", listener.Listener.Addr().(*net.TCPAddr).Port, swarmTestToken, pane)
-	service.readLine = reader.ReadSwarmLine
-	service.readStation = reader.ReadSwarmStation
+	var scopeReads sync.Map
+	countRead := func(scope string) {
+		total, _ := scopeReads.LoadOrStore(scope, new(atomic.Int64))
+		total.(*atomic.Int64).Add(1)
+	}
+	service.readLine = func(ctx context.Context, repo, kind, name string, generation int64) (core.LineFacts, error) {
+		countRead(kind + ":" + name)
+		return reader.ReadSwarmLine(ctx, repo, kind, name, generation)
+	}
+	service.readStation = func(ctx context.Context, repo string, id core.StationIdentity) (core.StationFacts, error) {
+		countRead("station:" + id.Label)
+		return reader.ReadSwarmStation(ctx, repo, id)
+	}
 	service.readShift = reader.ReadSwarmShift
 	service.planeURL = "https://tracker.example.invalid/issues/{id}"
 	originalPrompt := service.prompts.read
@@ -195,6 +206,7 @@ func TestPlantBrowserHost(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(dir, "sample")); err == nil {
 			counts := map[string]int64{"panes": paneReads.Load(), "windows": windowReads.Load(), "prompts": promptReads.Load()}
+			scopeReads.Range(func(k, v any) bool { counts[k.(string)] = v.(*atomic.Int64).Load(); return true })
 			totals.Range(func(k, v any) bool { counts[k.(string)] = v.(*atomic.Int64).Load(); return true })
 			b, err := json.Marshal(counts)
 			if err != nil {

@@ -11,18 +11,19 @@ import (
 )
 
 type factoryLine struct {
-	Name        string         `json:"name"`
-	Kind        string         `json:"kind"`
-	Purpose     string         `json:"purpose,omitempty"`
-	Root        string         `json:"root,omitempty"`
-	Created     *time.Time     `json:"created,omitempty"`
-	Also        []plantOther   `json:"also,omitempty"`
-	Assignments map[string]int `json:"assignments,omitempty"`
-	Gates       []lineGate     `json:"gates,omitempty"`
-	Agents      []lineAgent    `json:"agents"`
-	Offline     []lineOffline  `json:"offline,omitempty"`
-	Messages    []lineMessage  `json:"messages,omitempty"`
-	Requests    []lineRequest  `json:"requests,omitempty"`
+	Name            string         `json:"name"`
+	Kind            string         `json:"kind"`
+	Purpose         string         `json:"purpose,omitempty"`
+	Root            string         `json:"root,omitempty"`
+	Created         *time.Time     `json:"created,omitempty"`
+	Also            []plantOther   `json:"also,omitempty"`
+	Assignments     map[string]int `json:"assignments,omitempty"`
+	Gates           []lineGate     `json:"gates,omitempty"`
+	Agents          []lineAgent    `json:"agents"`
+	Offline         []lineOffline  `json:"offline,omitempty"`
+	LeadUnavailable string         `json:"lead_unavailable,omitempty"`
+	Messages        []lineEnvelope `json:"messages,omitempty"`
+	Requests        []lineRequest  `json:"requests,omitempty"`
 }
 type lineGate struct {
 	Kind  string     `json:"kind"`
@@ -69,6 +70,12 @@ type lineMessage struct {
 	Summary string    `json:"summary,omitempty"`
 	At      time.Time `json:"at"`
 }
+type lineEnvelope struct {
+	lineMessage
+	ID       string `json:"id,omitempty"`
+	Readable bool   `json:"readable"`
+}
+
 type lineRequest struct {
 	Summary    string         `json:"summary,omitempty"`
 	Sender     string         `json:"sender"`
@@ -197,6 +204,9 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 	if f.Root != "" {
 		out.Root = label(f.Root)
 	}
+	if l.Kind == "campaign" {
+		_, out.LeadUnavailable = lineLead(f)
+	}
 	states := map[string]string{}
 	names := map[string]string{}
 	for _, other := range v.projection.Lines {
@@ -317,7 +327,11 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 		return slices.Index(rank, out.Agents[i].State) < slices.Index(rank, out.Agents[j].State)
 	})
 	for _, m := range f.Messages {
-		out.Messages = append(out.Messages, lineMessage{label(m.Sender), label(m.Recipient), m.Kind, s.lineSummary(m.Summary), m.At})
+		envelope := lineEnvelope{lineMessage: lineMessage{label(m.Sender), label(m.Recipient), m.Kind, s.lineSummary(m.Summary), m.At}, Readable: m.Readable}
+		if m.Readable {
+			envelope.ID = m.ID
+		}
+		out.Messages = append(out.Messages, envelope)
 	}
 	out.Requests = s.lineRequests(f, label)
 	return out
@@ -355,4 +369,16 @@ func (s *swarmServer) lineRequests(f core.LineFacts, label func(string) string) 
 		i = j
 	}
 	return requests
+}
+
+func lineLead(f core.LineFacts) (core.LineMember, string) {
+	if f.RootRole == "" {
+		return core.LineMember{}, "No lead role is bound."
+	}
+	for _, member := range f.Members {
+		if member.Principal == f.Root && member.Online {
+			return member, ""
+		}
+	}
+	return core.LineMember{}, "Not available: the agent is offline."
 }

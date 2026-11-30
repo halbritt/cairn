@@ -106,6 +106,7 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 			}
 			var data json.RawMessage
 			var grant *stationScope
+			var lineGrant *lineScope
 			if v.projection != nil {
 				var l *plantLine
 				for _, line := range v.projection.Lines {
@@ -140,6 +141,14 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 					}
 					if lastLine != nil && lineGeneration == v.facts.Generation {
 						now := s.now()
+						lineGrant = &lineScope{kind: l.Kind, name: l.raw, generation: lineGeneration, role: lastLine.RootRole}
+						lineGrant.lead, _ = lineLead(*lastLine)
+						lineGrant.messages = make(map[string]bool, len(lastLine.Messages))
+						for _, msg := range lastLine.Messages {
+							if msg.Readable {
+								lineGrant.messages[msg.ID] = true
+							}
+						}
 						data, _ = json.Marshal(s.projectLine(l, v, *lastLine, v.windowRead, s.promptView(now), now))
 					}
 				}
@@ -163,6 +172,7 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 			if len(data) > 0 && (!bytes.Equal(current.census, data) || current.store != v.store) {
 				h.record(&current, data, s.now())
 			}
+			current.line = lineGrant
 			current.store = v.store
 			if v.store == "live" {
 				current.db = v.db

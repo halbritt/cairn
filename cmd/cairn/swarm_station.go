@@ -50,43 +50,60 @@ type stationMessage struct {
 	Unseen   bool   `json:"unseen,omitempty"`
 	Readable bool   `json:"readable"`
 }
+type stationLedgerItem struct {
+	Kind    string        `json:"kind"`
+	Key     string        `json:"key"`
+	Status  string        `json:"status"`
+	Summary string        `json:"summary"`
+	Due     *time.Time    `json:"due,omitempty"`
+	Tracker []stationLink `json:"tracker,omitempty"`
+}
+type stationSent struct {
+	To      string    `json:"to"`
+	Kind    string    `json:"kind"`
+	State   string    `json:"state"`
+	Summary string    `json:"summary,omitempty"`
+	At      time.Time `json:"at"`
+}
 type stationHelper struct {
 	Label string `json:"label"`
 	State string `json:"state"`
 }
 type factoryStation struct {
-	CensusInvalid bool             `json:"census_invalid,omitempty"`
-	Label         string           `json:"label"`
-	State         string           `json:"state"`
-	Member        bool             `json:"member"`
-	Line          stationLink      `json:"line"`
-	Also          []stationLink    `json:"also,omitempty"`
-	Role          string           `json:"role,omitempty"`
-	Harness       string           `json:"harness,omitempty"`
-	Model         string           `json:"model,omitempty"`
-	Started       time.Time        `json:"started"`
-	Task          string           `json:"task"`
-	Source        string           `json:"source"`
-	Tracker       []stationLink    `json:"tracker,omitempty"`
-	Context       lineContext      `json:"context"`
-	Used          int64            `json:"used_tokens"`
-	Window        int64            `json:"window_tokens"`
-	Injected      *int64           `json:"injected_bytes,omitempty"`
-	Pane          string           `json:"pane"`
-	Title         string           `json:"title,omitempty"`
-	Helpers       []stationHelper  `json:"helpers,omitempty"`
-	HelpersKnown  bool             `json:"helpers_known"`
-	Held          []stationTarget  `json:"held"`
-	Queue         []stationTarget  `json:"queue"`
-	Ended         []stationTarget  `json:"ended"`
-	Remaining     int              `json:"remaining"`
-	Eligible      int              `json:"eligible"`
-	Oldest        *time.Time       `json:"oldest,omitempty"`
-	Outgoing      []lineRequest    `json:"outgoing"`
-	Incoming      []lineRequest    `json:"incoming"`
-	Waits         []stationWait    `json:"waits,omitempty"`
-	Messages      []stationMessage `json:"messages,omitempty"`
-	Replacements  []stationTarget  `json:"replacements,omitempty"`
+	Ledger         []stationLedgerItem `json:"ledger,omitempty"`
+	SentDeliveries []stationSent       `json:"sent_deliveries,omitempty"`
+	CensusInvalid  bool                `json:"census_invalid,omitempty"`
+	Label          string              `json:"label"`
+	State          string              `json:"state"`
+	Member         bool                `json:"member"`
+	Line           stationLink         `json:"line"`
+	Also           []stationLink       `json:"also,omitempty"`
+	Role           string              `json:"role,omitempty"`
+	Harness        string              `json:"harness,omitempty"`
+	Model          string              `json:"model,omitempty"`
+	Started        time.Time           `json:"started"`
+	Task           string              `json:"task"`
+	Source         string              `json:"source"`
+	Tracker        []stationLink       `json:"tracker,omitempty"`
+	Context        lineContext         `json:"context"`
+	Used           int64               `json:"used_tokens"`
+	Window         int64               `json:"window_tokens"`
+	Injected       *int64              `json:"injected_bytes,omitempty"`
+	Pane           string              `json:"pane"`
+	Title          string              `json:"title,omitempty"`
+	Helpers        []stationHelper     `json:"helpers,omitempty"`
+	HelpersKnown   bool                `json:"helpers_known"`
+	Held           []stationTarget     `json:"held"`
+	Queue          []stationTarget     `json:"queue"`
+	Ended          []stationTarget     `json:"ended"`
+	Remaining      int                 `json:"remaining"`
+	Eligible       int                 `json:"eligible"`
+	Oldest         *time.Time          `json:"oldest,omitempty"`
+	Outgoing       []lineRequest       `json:"outgoing"`
+	Incoming       []lineRequest       `json:"incoming"`
+	Waits          []stationWait       `json:"waits,omitempty"`
+	Messages       []stationMessage    `json:"messages,omitempty"`
+	Replacements   []stationTarget     `json:"replacements,omitempty"`
 }
 
 func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plantObservation, last *core.StationFacts) (json.RawMessage, *stationScope, error) {
@@ -215,17 +232,23 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 	livePanes := plantPaneStatus(panes, now) == "live"
 	agy := f.Harness == "agy" || f.Harness == "antigravity"
 	out.Task, out.Source = s.lineTask(f.Assignment, f.Task, prompt, held, f.LastSent, p.Unknown[i.ID])
-	if panes.Helpers[i.ID] == i.Execution {
+	helper := panes.Helpers[i.ID] == i.Execution
+	unknownHelper := agy && (!livePanes || !observed)
+	if helper {
 		out.Task, out.Source = "Task withheld", "Helper conversation"
-	} else if agy && (!livePanes || !observed) {
+	} else if unknownHelper {
 		out.Task, out.Source = "Task not known", "Helper status not known"
 	}
-	for _, id := range core.SwarmPlaneIssues(out.Task) {
-		url := ""
-		if s.planeURL != "" {
-			url = strings.Replace(s.planeURL, "{id}", id, 1)
+	out.Tracker = s.stationTrackers(out.Task)
+	for _, item := range f.Ledger {
+		key, summary := s.lineSummary(item.ItemKey), s.lineSummary(item.Summary)
+		if item.Kind == "assignment" && (helper || unknownHelper) {
+			summary = "Task withheld"
 		}
-		out.Tracker = append(out.Tracker, stationLink{id, url})
+		out.Ledger = append(out.Ledger, stationLedgerItem{item.Kind, key, item.Status, summary, item.DueAt, s.stationTrackers(key, summary)})
+	}
+	for _, d := range f.SentDeliveries {
+		out.SentDeliveries = append(out.SentDeliveries, stationSent{name(d.To), d.Kind, d.State, s.lineSummary(d.Summary), d.Since})
 	}
 	windows := v.windowRead
 	out.Context = s.lineContext(i.ID, windows, now)
@@ -309,4 +332,16 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 	}
 	data, err := json.Marshal(out)
 	return data, sc, err
+}
+
+func (s *swarmServer) stationTrackers(fields ...string) []stationLink {
+	var links []stationLink
+	for _, id := range core.SwarmPlaneIssues(fields...) {
+		url := ""
+		if s.planeURL != "" {
+			url = strings.Replace(s.planeURL, "{id}", id, 1)
+		}
+		links = append(links, stationLink{id, url})
+	}
+	return links
 }

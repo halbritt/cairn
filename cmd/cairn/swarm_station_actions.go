@@ -19,7 +19,19 @@ const stationUnavailable = "Not available: needs a decision of the owner"
 // Hold the selected projection and stream lease through commit admission.
 // Both are immutable to the caller after the initial read.
 func (s *swarmServer) lockStation(session, label, stream, cursor string, reading bool) (*stationScope, func(), bool) {
-	key := "station:" + label
+	v, release, ok := s.lockDetail(session, "station:"+label, "station:"+label, stream, cursor, reading)
+	if !ok {
+		return nil, nil, false
+	}
+	if v.station == nil {
+		release()
+		return nil, nil, false
+	}
+	return v.station, release, true
+}
+
+// The subscription key and the stream's public scope must both match.
+func (s *swarmServer) lockDetail(session, key, scope, stream, cursor string, reading bool) (plantObservation, func(), bool) {
 	s.linesMu.Lock()
 	h := s.lines[key]
 	if h != nil {
@@ -27,7 +39,7 @@ func (s *swarmServer) lockStation(session, label, stream, cursor string, reading
 	}
 	s.linesMu.Unlock()
 	if h == nil {
-		return nil, nil, false
+		return plantObservation{}, nil, false
 	}
 	s.plant.mu.Lock()
 	release := func() { s.plant.mu.Unlock(); h.mu.Unlock() }
@@ -38,11 +50,11 @@ func (s *swarmServer) lockStation(session, label, stream, cursor string, reading
 	census := s.plant.current
 	healthy := v.store == "live" && census.store == "live" && census.projection != nil && (reading || census.projection.Invalid == "") && h.generation == s.plant.generation
 	fresh := !v.db.IsZero() && !v.db.Before(l.started) && !now.Before(v.db) && now.Sub(v.db) <= 10*time.Second && now.Sub(l.seen) < 30*time.Second
-	if !ok || !sameCursor || !healthy || !fresh || v.station == nil || l.scope != key || l.session != session || l.partial {
+	if !ok || !sameCursor || !healthy || !fresh || l.scope != scope || l.session != session || l.partial {
 		release()
-		return nil, nil, false
+		return plantObservation{}, nil, false
 	}
-	return v.station, release, true
+	return v, release, true
 }
 
 func (s *swarmServer) waitGuard(i core.StationIdentity, wait string) string {
@@ -135,12 +147,7 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 			stale()
 			return
 		}
-		if !s.needSafeBody(body) {
-			writeSwarmJSON(w, 200, map[string]bool{"withheld": true})
-			return
-		}
-		b, _, extra := core.TruncateCleanUTF8(body, 16<<10)
-		writeSwarmJSON(w, 200, map[string]any{"body": b, "truncated": extra > 0})
+		s.writeMessageBody(w, body, nil)
 		return
 	}
 	if preview {

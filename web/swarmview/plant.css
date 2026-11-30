@@ -732,11 +732,11 @@ button:disabled {
 #station-screen button {
   margin: 0.2rem 0.3rem 0.2rem 0;
 }
-#station-form label {
+:is(#station-form, #line-form) label {
   display: block;
   margin-top: 0.5rem;
 }
-#station-form :is(textarea, input, select) {
+:is(#station-form, #line-form) :is(textarea, input, select) {
   display: block;
   max-width: 100%;
   width: 100%;

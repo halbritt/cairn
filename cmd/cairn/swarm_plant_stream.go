@@ -31,6 +31,7 @@ type plantObservation struct {
 	windowRead swarmWindowView
 	windows    windowSource
 	capacity   json.RawMessage
+	line       *lineScope
 	station    *stationScope
 	retainDate bool // A cached Line remains dated when its store read fails.
 	facts      *core.PlantFacts
@@ -493,7 +494,7 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 			if scope == "needs" {
 				data = v.needs
 			}
-			freshSnapshot := (scope == "needs" || strings.HasPrefix(scope, "station:")) && v.store == "live" && !v.db.Before(started) && grantedWindow != v.window
+			freshSnapshot := (scope == "needs" || strings.HasPrefix(scope, "station:") || strings.HasPrefix(scope, "line:")) && v.store == "live" && !v.db.Before(started) && grantedWindow != v.window
 			if len(data) > 0 && (v.changed || first || freshSnapshot || traffic.omitted > 0) {
 				if !traffic.allow(now, len(data)+64, v.changed, first) {
 					t.Partial = true

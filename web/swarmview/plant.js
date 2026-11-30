@@ -109,9 +109,9 @@
   const stationID = location.pathname.startsWith("/agent/")
     ? location.pathname.slice(7)
     : "";
-  const station =
-    stationID &&
-    factoryStationPage(stationID, {
+  const detail =
+    (stationID || lineID) &&
+    factoryDetailPage(stationID ? "station" : "line", stationID || lineID, {
       el,
       node,
       set,
@@ -170,7 +170,7 @@
         : "Waiting for the first read";
     set(fresh, label);
     attention.ready();
-    if (station) station.ready();
+    if (detail) detail.ready();
     const view = el("view");
     view.dataset.stale = String(stale);
     if (live || waiting) {
@@ -213,7 +213,7 @@
   }
   el("sign-out").onclick = async () => {
     attention.clearBody();
-    if (station) station.clear();
+    if (detail) detail.clear();
     const r = await fetch("/api/auth/session"),
       auth = await r.json();
     if (auth.authenticated)
@@ -329,15 +329,9 @@
       freshness();
       return;
     }
-    if (station) {
+    if (detail) {
       el("view").hidden = false;
-      station.render(c);
-      freshness();
-      return;
-    }
-    if (lineID) {
-      el("view").hidden = false;
-      renderFactoryLine(c, { el, node, set, age });
+      detail.render(c);
       freshness();
       return;
     }
@@ -479,11 +473,11 @@
     });
     on("snapshot", (c, e) => {
       if (
-        station &&
+        detail &&
         cursor &&
         cursor.split("/")[0] !== e.lastEventId.split("/")[0]
       )
-        station.clear();
+        detail.clear();
       receivedCensus = true;
       cursor = e.lastEventId;
       // The first tick supplies the server clock and the age of the cached read.
@@ -523,14 +517,14 @@
     on("reset", () => {
       source.close();
       attention.clearBody();
-      if (station) station.clear();
+      if (detail) detail.clear();
       location.reload();
     });
     source.onerror = () => {
       if (own !== epoch) return;
       source.close();
       attention.clearBody();
-      if (station) station.clearBody();
+      if (detail) detail.clearBody();
       connected = false;
       freshness();
       setTimeout(

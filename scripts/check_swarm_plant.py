@@ -827,6 +827,41 @@ def inspect_station(seed, context, url):
         form.get_by_label("Message", exact=True).fill("Revised notice body")
         form.get_by_role("button", name="Replace notice", exact=True).click()
         page.locator("#station-inbox").get_by_text("Revised Station notice · sent, not yet seen", exact=True).wait_for()
+        # Put an open ledger item and an outgoing notice on the chosen Station.
+        assert re.fullmatch(r"agent-\d+", label)
+        agent = seed.sql(f"SELECT agent_id FROM cairn.agent_session WHERE 'agent-'||ordinal='{label}'")
+        seed.sql(f"""INSERT INTO cairn.campaign_ledger_item(repo,campaign,kind,item_key,owner,status,summary,updated_by,due_at)
+            VALUES ('fixture:plant','search-rework','hold','review-release','agent/{agent}','active','Review CAIRN-916','fixture',now());
+            UPDATE cairn.agent_event e SET publisher='agent/{agent}',summary='Outgoing notice fixture'
+            FROM fixture_del f WHERE f.i=1 AND e.event_id=f.event;
+            INSERT INTO cairn.campaign_role_binding(repo,campaign,role_name,role_address,holder_principal)
+            SELECT repo,campaign,'root','role/'||campaign||'/root',root_agent FROM cairn.agent_team_campaign
+            WHERE repo='fixture:plant' AND campaign='search-rework';""")
+        ledger = page.locator("#station-inbox li").filter(has_text="hold review-release")
+        ledger.get_by_text("Review CAIRN-916", exact=True).wait_for()
+        assert "active" in ledger.inner_text() and "Due " in ledger.inner_text()
+        assert ledger.get_by_role("link", name="CAIRN-916").get_attribute("href").endswith("/CAIRN-916")
+        sent = page.get_by_role("heading", name="Open deliveries from this agent").locator("+ ul")
+        sent.get_by_text("Outgoing notice fixture", exact=True).wait_for()
+        assert "notice to " in sent.inner_text()
+
+        page.goto(url + "/line/campaign%3Asearch-rework")
+        lead = page.get_by_role("button", name="Write to the lead", exact=True)
+        lead.click()
+        page.get_by_label("Kind", exact=True).select_option("notice")
+        page.get_by_label("Summary", exact=True).fill("Line lead message")
+        page.get_by_label("Message", exact=True).fill("Only the lead message reader displays this text.")
+        page.get_by_role("button", name="Send", exact=True).click()
+        page.locator("#line-result").get_by_text("Sent. Check the message envelope for receipt.", exact=True).wait_for()
+        assert seed.sql("""SELECT routing_info->>'role_address' FROM cairn.agent_event
+            WHERE repo='fixture:plant' AND summary='Line lead message'""") == "role/search-rework/root"
+        msg = page.locator("#line-messages li").filter(has_text="Line lead message")
+        msg.get_by_role("button", name="Read this message").click()
+        reader = page.locator("#station-reader")
+        reader.get_by_text("Only the lead message reader displays this text.", exact=True).wait_for()
+        assert "pending" in reader.locator("#message-recipients").inner_text()
+        reader.get_by_role("button", name="Close").click()
+        assert "Only the lead message reader displays this text." not in page.content()
         page.goto(url + "/line/project%3Aorchard")
         page.locator("#line-agents a[href^='/agent/']").first.click()
         page.locator("html[data-store-ready=true]").wait_for()
@@ -1288,7 +1323,7 @@ def plan_and_backlog(seed):
     read_budget(seed)
 
 
-def budget_cases(seed, url, pw):
+def budget_cases(seed, url, pw, scopes_only=False):
     browser = pw.chromium.launch()
 
     def counters():
@@ -1313,22 +1348,35 @@ def budget_cases(seed, url, pw):
         counts = json.loads((seed.directory / "traffic").read_text())
         return [counts.get(name, 0) for name in names]
 
+    label = seed.sql("""SELECT 'agent-'||s.ordinal FROM fixture_station f
+        JOIN cairn.agent_session s ON s.agent_id=f.id WHERE f.campaigns ? 'search-rework'
+        AND NOT s.stopped ORDER BY s.ordinal LIMIT 1""")
+    assert re.fullmatch(r"agent-\d+", label)
+    campaign = "/line/campaign:search-rework"
+    project = "/line/project:orchard"
+    station = "/agent/" + label
+    cases = [] if scopes_only else [
+        ("no tab", []), ("one tab", ["/"]), ("idle", ["/"]),
+        ("every read differs", ["/"]), ("five tabs", ["/"] * 5), ("reconnects", ["/"]),
+    ]
+    cases.extend([
+        ("five scopes", ["/", campaign, project, station, "/capacity"]),
+        ("mixed scopes", ["/", "/", "/", campaign, campaign]),
+    ])
     try:
-        for case, count in [
-            ("no tab", 0),
-            ("one tab", 1),
-            ("idle", 1),
-            ("every read differs", 1),
-            ("five tabs", 5),
-            ("reconnects", 1),
-        ]:
+        for case, paths in cases:
+            count = len(paths)
+            scope_keys = [key for path, key in [
+                (campaign, "campaign:search-rework"), (project, "project:orchard"),
+                (station, "station:" + label),
+            ] if path in paths]
             contexts = []
             pages = []
             names = []
             snapshots = []
             hellos = []
             observations = []
-            for idx in range(count):
+            for idx, path in enumerate(paths):
                 ctx = browser.new_context()
                 contexts.append(ctx)
                 name = uid()
@@ -1355,7 +1403,7 @@ def budget_cases(seed, url, pw):
                         hellos[i] += 1
 
                 client.on("Network.eventSourceMessageReceived", frame)
-                page.goto(url + "/#token=" + TOKEN)
+                page.goto(url + path + "#token=" + TOKEN)
                 page.locator("html[data-store-ready=true]").wait_for(timeout=15000)
                 first_bytes = server_bytes(names)[idx]
                 print("initial bytes", case, idx, first_bytes, flush=True)
@@ -1366,7 +1414,7 @@ def budget_cases(seed, url, pw):
             for minute in range(4):
                 before = counters()
                 host_keys = ["panes", "windows", "prompts"]
-                start_hosts = server_bytes(host_keys)
+                start_hosts = server_bytes(host_keys + scope_keys)
                 start_db = observations.copy()
                 start_b = server_bytes(names)
                 start_s = snapshots.copy()
@@ -1397,10 +1445,11 @@ def budget_cases(seed, url, pw):
                     else:
                         time.sleep(ms / 1000)
                 after = counters()
+                end_hosts = server_bytes(host_keys + scope_keys)
+                deltas = [n - b for n, b in zip(end_hosts, start_hosts)]
                 row = dict(
-                    host_reads=[
-                        n - b for n, b in zip(server_bytes(host_keys), start_hosts)
-                    ],
+                    host_reads=deltas[:len(host_keys)],
+                    scope_reads=dict(zip(scope_keys, deltas[len(host_keys):])),
                     observations=[n - b for n, b in zip(observations, start_db)],
                     case=case,
                     minute=minute,
@@ -1413,11 +1462,14 @@ def budget_cases(seed, url, pw):
                 print("minute", json.dumps(row), flush=True)
                 if minute:
                     limit = 5000 if case == "idle" else 200000
-                    assert row["reads"] <= (12 if count else 0) and row["cpu"] <= (
-                        3 if count else 0
-                    ), row
+                    cpu_limit = {"five scopes": 6, "mixed scopes": 4}.get(case, 3 if count else 0)
+                    assert row["reads"] <= (12 if count else 0) and row["cpu"] <= cpu_limit, row
+                    if scope_keys:
+                        assert 1 <= row["reads"] and all(1 <= n <= 12 for n in row["scope_reads"].values()), row
+                        assert all(page.locator("html").get_attribute("data-store-ready") == "true" for page in pages), row
                     assert all(v <= limit for v in row["bytes"]), row
-                    assert row["host_reads"][1] <= 5 and row["host_reads"][2] == 0, row
+                    if not scope_keys:
+                        assert row["host_reads"][1] <= 5 and row["host_reads"][2] == 0, row
                     if not count:
                         assert row["host_reads"] == [0, 0, 0], row
                     if case == "reconnects":
@@ -1453,6 +1505,7 @@ def main():
     )
     ap.add_argument("--performance", action="store_true")
     ap.add_argument("--plans", action="store_true")
+    ap.add_argument("--scope-budgets", action="store_true", help="Run the two five-tab AC-98 cases only")
     args = ap.parse_args()
     if min(args.attempt_mix) <= 0:
         ap.error("supply the three positive live attempt counts for this qualification")
@@ -1469,11 +1522,12 @@ def main():
                 if args.plans:
                     plan_and_backlog(seed)
                 with sync_playwright() as pw:
-                    if not args.plans:
+                    if not args.plans and not args.scope_budgets:
                         inspect_browser(seed, url, pw, details=not args.performance)
                     if args.performance:
                         read_budget(seed)
-                        budget_cases(seed, url, pw)
+                    if args.performance or args.scope_budgets:
+                        budget_cases(seed, url, pw, scopes_only=args.scope_budgets)
             finally:
                 (args.output / "stop").touch()
                 seed.host.wait(timeout=20)

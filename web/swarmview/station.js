@@ -1,14 +1,19 @@
 "use strict";
-function factoryStationPage(label, { el, node, set, age, state }) {
-  const screen = el("station-screen"),
-    form = el("station-form"),
+function factoryDetailPage(scope, label, { el, node, set, age, state }) {
+  const line = scope === "line";
+  const screen = el(scope + "-screen"),
+    form = el(scope + "-form"),
     reader = el("station-reader"),
-    result = el("station-result");
-  document.body.classList.add("station-page");
-  document.querySelector("h1").id = "station-name";
-  set(el("station-name"), label);
-  document.title = label + " · Station · Cairn";
-  document.querySelector("header nav a").removeAttribute("aria-current");
+    result = el(scope + "-result");
+  if (!line) {
+    document.body.classList.add("station-page");
+    document.querySelector("h1").id = "station-name";
+    set(el("station-name"), label);
+    document.title = label + " · Station · Cairn";
+    document.querySelector("header nav a").removeAttribute("aria-current");
+  }
+  const waiting =
+    "Waiting for a fresh " + (line ? "Line" : "Station") + " snapshot.";
   const unavailable = "Not available: needs a decision of the owner";
   let current,
     readController,
@@ -72,6 +77,7 @@ function factoryStationPage(label, { el, node, set, age, state }) {
     readController = null;
     readTarget = "";
     reader.querySelector("pre").textContent = "";
+    el("message-recipients").replaceChildren();
     if (reader.open) reader.close();
   }
   reader.querySelector("button").onclick = clearBody;
@@ -87,14 +93,17 @@ function factoryStationPage(label, { el, node, set, age, state }) {
   }
   window.addEventListener("pagehide", clear);
   function ready() {
-    const live = Boolean(current?.label === label && state().ready);
+    const live = Boolean(
+      (line ? current && !current.invalid : current?.label === label) &&
+        state().ready,
+    );
     set(
-      el("station-availability"),
+      el(scope + "-availability"),
       current?.census_invalid
         ? "Census not valid. Actions unavailable."
-        : live || !current?.member
+        : live || !(line ? current?.kind === "campaign" : current?.member)
           ? ""
-          : "Waiting for a fresh Station snapshot.",
+          : waiting,
     );
     for (const b of screen.querySelectorAll("[data-station-live]"))
       b.disabled =
@@ -106,10 +115,11 @@ function factoryStationPage(label, { el, node, set, age, state }) {
   async function api(path, target, payload, signal) {
     const g = state();
     if (!g.ready || (path !== "message" && current?.census_invalid))
-      throw Error("Waiting for a fresh Station snapshot.");
+      throw Error(waiting);
+    const prefix = line ? "X-Line-" : "X-Station-";
     const headers = {
-      "X-Station-Stream": g.stream,
-      "X-Station-Cursor": g.cursor,
+      [prefix + "Stream"]: g.stream,
+      [prefix + "Cursor"]: g.cursor,
     };
     if (payload) {
       const r = await fetch("/api/auth/session", { signal });
@@ -124,7 +134,7 @@ function factoryStationPage(label, { el, node, set, age, state }) {
     }
     const q = new URLSearchParams({ id: label });
     if (target) q.set("target", target);
-    const r = await fetch("/api/swarm/station/" + path + "?" + q, {
+    const r = await fetch("/api/swarm/" + scope + "/" + path + "?" + q, {
       method: payload ? "POST" : "GET",
       headers,
       body: payload && JSON.stringify(payload),
@@ -149,10 +159,23 @@ function factoryStationPage(label, { el, node, set, age, state }) {
     reader.showModal();
     try {
       const d = await api("message", id, null, ctl.signal);
-      if (readController === ctl && state().ready)
+      if (readController === ctl && state().ready) {
         reader.querySelector("pre").textContent = d.withheld
           ? "Text withheld"
           : d.body + (d.truncated ? "\n[Message truncated]" : "");
+        if (line) {
+          section(
+            el("message-recipients"),
+            "Recipients",
+            rows(d.recipients),
+            "No recorded delivery.",
+            (li, r) =>
+              li.append(
+                r.name + " · " + (r.state === "settled" ? "handled" : r.state),
+              ),
+          );
+        }
+      }
     } catch (e) {
       if (readController === ctl)
         reader.querySelector("pre").textContent = e.message;
@@ -238,7 +261,13 @@ function factoryStationPage(label, { el, node, set, age, state }) {
     const op = begin(replace ? "replace" : "send");
     if (!op) return;
     form.append(
-      heading(replace ? "Replace my earlier notice" : "Write to " + label),
+      heading(
+        replace
+          ? "Replace my earlier notice"
+          : line
+            ? "Write to the lead"
+            : "Write to " + label,
+      ),
     );
     const notice = replace
       ? field(
@@ -283,7 +312,7 @@ function factoryStationPage(label, { el, node, set, age, state }) {
         body: body.value,
       };
     });
-    if (!replace)
+    if (!line && !replace)
       control(
         form,
         "Replace my earlier notice",
@@ -369,6 +398,49 @@ function factoryStationPage(label, { el, node, set, age, state }) {
     form.querySelector("button")?.focus();
   }
   function render(d) {
+    if (line) {
+      if (
+        readTarget &&
+        !rows(d.messages).some((m) => m.id === readTarget && m.readable)
+      )
+        clearBody();
+      if (
+        current &&
+        (d.invalid ||
+          current.root !== d.root ||
+          d.lead_unavailable !== current.lead_unavailable)
+      )
+        clear();
+      current = d;
+      renderFactoryLine(d, {
+        el,
+        node,
+        set,
+        age,
+        actions: {
+          read(parent, message) {
+            const b = control(
+              parent,
+              "Read this message",
+              () => read(message.id),
+              message.readable ? "" : "Read this question on the board.",
+            );
+            if (message.readable) b.dataset.focus = "message/" + message.id;
+          },
+          write(parent) {
+            const b = control(
+              parent,
+              "Write to the lead",
+              () => compose(false),
+              d.lead_unavailable,
+            );
+            b.dataset.focus = "write-lead";
+          },
+        },
+      });
+      ready();
+      return;
+    }
     const focus = screen.contains(document.activeElement)
       ? document.activeElement.dataset.row
       : null;
@@ -465,7 +537,24 @@ function factoryStationPage(label, { el, node, set, age, state }) {
       );
       b.dataset.row = "delivery/" + x.id;
     };
-    section(inbox, "Holds", rows(d.held), "Nothing held.", delivery);
+    section(
+      inbox,
+      "Holds",
+      [...rows(d.held), ...rows(d.ledger)],
+      "Nothing held.",
+      (li, item) => {
+        if (item.id) {
+          delivery(li, item);
+          return;
+        }
+        li.append(
+          "Ledger " + item.kind + " " + item.key + " · " + item.status,
+          paragraph(item.summary),
+        );
+        if (item.due) li.append("Due " + when(item.due) + " ");
+        for (const issue of rows(item.tracker)) li.append(link(issue), " ");
+      },
+    );
     const queueSummary = d.eligible
       ? paragraph(d.eligible + " eligible · oldest ")
       : null;
@@ -492,6 +581,19 @@ function factoryStationPage(label, { el, node, set, age, state }) {
         duration(r.since),
       );
     };
+    section(
+      inbox,
+      "Open deliveries from this agent",
+      rows(d.sent_deliveries),
+      "None.",
+      (li, delivery) => {
+        li.append(
+          delivery.kind + " to " + delivery.to + " · " + delivery.state + " · ",
+          duration(delivery.at),
+          paragraph(delivery.summary || "No summary"),
+        );
+      },
+    );
     section(
       inbox,
       "Requests sent without a reply",

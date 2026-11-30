@@ -1024,8 +1024,10 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeSwarmJSON(w, http.StatusOK, landing)
 	case r.URL.Path == "/api/swarm/plant/heartbeat":
 		s.plantHeartbeat(w, r, id)
-	case (r.URL.Path == "/api/swarm/line" || r.URL.Path == "/api/swarm/line/stream") && !s.validLineID(r.URL.Query().Get("id")):
+	case strings.HasPrefix(r.URL.Path, "/api/swarm/line") && !s.validLineID(r.URL.Query().Get("id")):
 		swarmRefuse(w, http.StatusNotFound, "NOT_FOUND", "Line unavailable.")
+	case r.URL.Path == "/api/swarm/line/action/send" || r.URL.Path == "/api/swarm/line/message":
+		s.lineHTTPAction(w, r, id)
 	case strings.HasPrefix(r.URL.Path, "/api/swarm/station") && !stationLabel.MatchString(r.URL.Query().Get("id")):
 		http.NotFound(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/swarm/station/action/"), r.URL.Path == "/api/swarm/station/message":

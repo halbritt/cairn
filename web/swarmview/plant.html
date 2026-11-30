@@ -101,6 +101,9 @@
           <p id="line-empty" hidden></p>
           <small class="last-good"></small>
           <div id="line-header"></div>
+          <small id="line-availability"></small>
+          <div id="line-form"></div>
+          <p id="line-result" role="status"></p>
           <div id="line-working"></div>
           <div id="line-gates"></div>
           <h3>Agents</h3>
@@ -205,7 +208,7 @@
           <small class="last-good"></small>
           <div class="station-columns">
             <div>
-              <div id="station-work"></div>
+              <div id="station-work"><h2>Works on</h2></div>
               <div id="station-inbox"></div>
             </div>
             <div>
@@ -218,12 +221,13 @@
               </div>
             </div>
           </div>
-          <dialog id="station-reader">
-            <h2>Message</h2>
-            <pre></pre>
-            <button type="button">Close</button>
-          </dialog>
         </section>
+        <dialog id="station-reader" aria-labelledby="message-reading-title">
+          <h2 id="message-reading-title">Message detail</h2>
+          <pre></pre>
+          <div id="message-recipients"></div>
+          <button type="button">Close</button>
+        </dialog>
       </div>
     </main>
     <nav class="bottom" aria-label="Screens">

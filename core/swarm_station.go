@@ -19,7 +19,14 @@ type StationIdentity struct {
 
 func (i StationIdentity) Principal() string { return "agent/" + i.ID }
 
+type StationSentDelivery struct {
+	To, Kind, Summary, State string
+	Since                    time.Time
+}
+
 type StationFacts struct {
+	Ledger                                           []SwarmHold
+	SentDeliveries                                   []StationSentDelivery
 	Operator                                         string
 	Identity                                         StationIdentity
 	Role, Task, Assignment, LastSent, Harness, Model string
@@ -115,6 +122,40 @@ func (s *Store) ReadSwarmStation(ctx context.Context, repo string, i StationIden
 			f.Held = append(f.Held, d)
 		}
 	}
+	if f.Identity.Campaign != "" {
+		rows, err = tx.Query(ctx, `SELECT kind,item_key,status,summary,due_at FROM cairn.campaign_ledger_item
+			WHERE repo=$1 AND campaign=$2 AND owner=$3 AND status IN ('open','escalated','active','planned','dispatched','in_progress','review')
+			ORDER BY kind,item_key`, repo, f.Identity.Campaign, principal)
+		if err != nil {
+			return f, err
+		}
+		f.Ledger, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (SwarmHold, error) {
+			var v SwarmHold
+			err := r.Scan(&v.Kind, &v.ItemKey, &v.Status, &v.Summary, &v.DueAt)
+			return v, err
+		})
+		if err != nil {
+			return f, err
+		}
+	}
+	rows, err = tx.Query(ctx, swarmCustodyCTE+`
+		SELECT d.consumer,e.kind,`+lineEnvelopeSummary+`, CASE WHEN h.started IS NOT NULL THEN 'held by a turn'
+		  WHEN d.state='leased' AND d.lease_until>$3 THEN 'leased' ELSE 'pending' END, e.created_at
+		FROM cairn.agent_event e JOIN cairn.agent_delivery d USING(event_id) LEFT JOIN held h USING(delivery_id)
+		WHERE e.repo=$1 AND e.publisher=$2 AND (d.state IN ('pending','leased') OR h.started IS NOT NULL)
+		UNION ALL
+		SELECT q.recipient_inbox,e.kind,`+lineEnvelopeSummary+`,q.state,e.created_at
+		FROM cairn.agent_event e JOIN cairn.agent_organic_notice q USING(event_id)
+		WHERE e.repo=$1 AND e.publisher=$2 AND q.state='queued' AND q.expires_at>$3 AND q.restore_generation=$4
+		AND NOT EXISTS(SELECT 1 FROM cairn.agent_delivery d WHERE d.delivery_id=q.reserved_delivery_id)
+		ORDER BY 5 DESC,1,2,3`, repo, principal, now, i.Generation)
+	if err != nil {
+		return f, err
+	}
+	f.SentDeliveries, err = pgx.CollectRows(rows, pgx.RowToStructByPos[StationSentDelivery])
+	if err != nil {
+		return f, err
+	}
 	rows, err = tx.Query(ctx, `WITH owned AS (
   SELECT w.* FROM cairn.agent_wait w JOIN cairn.agent_session a ON a.repo=w.collection AND a.agent_id=w.owner_agent_uuid AND a.execution_id=w.creation_execution_uuid
   WHERE w.collection=$1 AND w.generation=$3 AND w.owner_principal=$2
@@ -182,6 +223,9 @@ func (s *Store) ReadSwarmStation(ctx context.Context, repo string, i StationIden
 		add(p.Sender)
 		add(p.Recipient)
 	}
+	for _, d := range f.SentDeliveries {
+		add(d.To)
+	}
 	for _, d := range deliveries {
 		add(d.Sender)
 	}
@@ -227,11 +271,24 @@ func (s *Store) ReadStationMessage(ctx context.Context, repo string, i StationId
 		return "", err
 	}
 	defer tx.Rollback(context.Background())
+	var allowed bool
+	err = tx.QueryRow(ctx, `WITH recent AS (`+stationMessages+`) SELECT EXISTS(SELECT 1 FROM recent r
+ WHERE r.event_id=$4 AND r.readable AND EXISTS
+ (SELECT 1 FROM cairn.agent_session a JOIN cairn.retrieval_generation g ON g.singleton AND g.generation=a.database_generation WHERE a.repo=$1 AND a.agent_id=$5 AND a.execution_id=$6 AND a.database_generation=$7 AND NOT a.stopped AND a.expires_at>transaction_timestamp() AND coalesce((SELECT m.campaign FROM (`+stationMembership+`) m),'')=$8))`, repo, i.Principal(), s.channel.Principal, id, i.ID, i.Execution, i.Generation, i.Campaign).Scan(&allowed)
+	if err != nil {
+		return "", err
+	}
+	if !allowed {
+		return "", swarmDeliveryNotFound()
+	}
+	return factoryMessageBody(ctx, tx, repo, id)
+}
+
+// Call only after checking the current envelope and its scope in this transaction.
+func factoryMessageBody(ctx context.Context, tx pgx.Tx, repo, id string) (string, error) {
 	var body string
-	err = tx.QueryRow(ctx, `WITH recent AS (`+stationMessages+`) SELECT v.body FROM recent r JOIN cairn.agent_event e USING(event_id)
- JOIN cairn.record_version v ON v.repo=e.repo AND v.record_id=e.record_id AND v.version=e.version JOIN cairn.memory_record m ON m.record_id=v.record_id
- WHERE r.event_id=$4 AND r.readable AND m.lifecycle='active' AND v.payload_deleted_by IS NULL AND EXISTS
- (SELECT 1 FROM cairn.agent_session a JOIN cairn.retrieval_generation g ON g.singleton AND g.generation=a.database_generation WHERE a.repo=$1 AND a.agent_id=$5 AND a.execution_id=$6 AND a.database_generation=$7 AND NOT a.stopped AND a.expires_at>transaction_timestamp() AND coalesce((SELECT m.campaign FROM (`+stationMembership+`) m),'')=$8)`, repo, i.Principal(), s.channel.Principal, id, i.ID, i.Execution, i.Generation, i.Campaign).Scan(&body)
+	err := tx.QueryRow(ctx, `SELECT v.body FROM cairn.agent_event e JOIN cairn.record_version v ON v.repo=e.repo AND v.record_id=e.record_id AND v.version=e.version
+	    JOIN cairn.memory_record m ON m.record_id=v.record_id WHERE e.repo=$1 AND e.event_id=$2 AND m.lifecycle='active' AND v.payload_deleted_by IS NULL`, repo, id).Scan(&body)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", swarmDeliveryNotFound()
 	}

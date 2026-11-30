@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -10,19 +11,19 @@ import (
 // LineFacts contains store inputs for the operator's selected line. Never encode
 // it directly: routing principals and task/prompt attribution belong to the projection.
 type LineFacts struct {
-	Root, Purpose    string
-	Created          *time.Time
-	Members          []LineMember
-	Ledger           []CampaignLedgerItem
-	Messages         []LineMessage
-	Pairs            []PlantRequestPair
-	GroupSizes       map[string]int
-	RequestSummaries map[string]string
-	Compactions      map[string]int
-	Observations     []PlantResponseObservation
-	Waits            []LineWait
-	Holds            []LineHold
-	Labels           map[string]string
+	Root, Purpose, RootRole string
+	Created                 *time.Time
+	Members                 []LineMember
+	Ledger                  []CampaignLedgerItem
+	Messages                []LineMessage
+	Pairs                   []PlantRequestPair
+	GroupSizes              map[string]int
+	RequestSummaries        map[string]string
+	Compactions             map[string]int
+	Observations            []PlantResponseObservation
+	Waits                   []LineWait
+	Holds                   []LineHold
+	Labels                  map[string]string
 }
 type LineMember struct {
 	Principal, Execution, Label, Role, Task, Sent string
@@ -30,6 +31,8 @@ type LineMember struct {
 	Online                                        bool
 }
 type LineMessage struct {
+	ID                               string
+	Readable                         bool
 	Sender, Recipient, Kind, Summary string
 	At                               time.Time
 }
@@ -50,6 +53,13 @@ const swarmCustodyCTE = `WITH custody AS (
 
 const lineEnvelopeSummary = "CASE WHEN e.destination_type='topic' AND e.destination_name='agent-board' THEN '' ELSE coalesce(e.summary,'') END"
 
+const lineMembersCTE = `WITH members AS (
+ SELECT m.member,coalesce(nullif(m.role_label,''),m.role) role FROM cairn.agent_team_member m
+ WHERE m.repo=$1 AND m.campaign=$4 AND $5='campaign' AND m.active
+ UNION ALL SELECT 'agent/'||a.agent_id,''
+ FROM cairn.agent_session a WHERE a.repo=$1 AND ` + plantOnline + ` AND ($5='no-project' OR $5='project') AND coalesce(a.metadata->>'project','')=$4
+ AND NOT EXISTS (SELECT 1 FROM cairn.agent_team_member m JOIN cairn.agent_team_campaign c USING(repo,campaign) WHERE m.active AND c.active AND m.repo=a.repo AND m.member='agent/'||a.agent_id))`
+
 // ReadSwarmLine rechecks membership in one read-only snapshot. The caller uses
 // the census to resolve the opaque browser key to kind and name.
 func (s *Store) ReadSwarmLine(ctx context.Context, repo, kind, name string, generation int64) (LineFacts, error) {
@@ -69,7 +79,7 @@ func (s *Store) ReadSwarmLine(ctx context.Context, repo, kind, name string, gene
 	}
 	var principals []string
 	if kind == "campaign" {
-		err = tx.QueryRow(ctx, "SELECT root_agent,coalesce(description,''),created_at,"+swarmCampaignPrincipals+" FROM cairn.agent_team_campaign c WHERE repo=$1 AND campaign=$2 AND active", repo, name).Scan(&f.Root, &f.Purpose, &f.Created, &principals)
+		err = tx.QueryRow(ctx, "SELECT root_agent,coalesce(description,''),created_at,coalesce((SELECT role_address FROM cairn.campaign_role_binding b WHERE b.repo=c.repo AND b.campaign=c.campaign AND b.role_name='root' AND b.holder_principal=c.root_agent),''),"+swarmCampaignPrincipals+" FROM cairn.agent_team_campaign c WHERE repo=$1 AND campaign=$2 AND active", repo, name).Scan(&f.Root, &f.Purpose, &f.Created, &f.RootRole, &principals)
 		if err != nil {
 			return f, err
 		}
@@ -86,12 +96,7 @@ func (s *Store) ReadSwarmLine(ctx context.Context, repo, kind, name string, gene
 			return f, err
 		}
 	}
-	rows, err := tx.Query(ctx, `WITH members AS (
- SELECT m.member,coalesce(nullif(m.role_label,''),m.role) role FROM cairn.agent_team_member m
- WHERE m.repo=$1 AND m.campaign=$4 AND $5='campaign' AND m.active
- UNION ALL SELECT 'agent/'||a.agent_id,''
- FROM cairn.agent_session a WHERE a.repo=$1 AND `+plantOnline+` AND ($5='no-project' OR $5='project') AND coalesce(a.metadata->>'project','')=$4
- AND NOT EXISTS (SELECT 1 FROM cairn.agent_team_member m JOIN cairn.agent_team_campaign c USING(repo,campaign) WHERE m.active AND c.active AND m.repo=a.repo AND m.member='agent/'||a.agent_id))
+	rows, err := tx.Query(ctx, lineMembersCTE+`
  SELECT member,coalesce(a.execution_id::text,''),coalesce('agent-'||a.ordinal,'Unregistered member'),role,
  coalesce(a.metadata->>'task_summary',''),coalesce(sent.summary,''),coalesce(a.last_seen,'epoch'),coalesce(`+plantOnline+`,false)
  FROM members LEFT JOIN cairn.agent_session a ON a.repo=$1 AND 'agent/'||a.agent_id=member
@@ -128,18 +133,10 @@ func (s *Store) ReadSwarmLine(ctx context.Context, repo, kind, name string, gene
 	if err = rows.Err(); err != nil {
 		return f, err
 	}
-	scope := swarmEventInCampaign
-	campaignAddress := &name
-	start := f.Created
 	if kind != "campaign" {
 		principals = members
-		scope = swarmLandingEvent + " AND (" + swarmEventInCampaign + ")"
-		// A project has no routing address of its own. Match only its members.
-		campaignAddress = nil
-		zero := time.Time{}
-		start = &zero
 	}
-	rows, err = tx.Query(ctx, `SELECT e.publisher,e.destination_name,e.kind,`+lineEnvelopeSummary+`,e.created_at FROM cairn.agent_event e WHERE `+scope+` ORDER BY e.position DESC LIMIT 30`, repo, principals, campaignAddress, start)
+	rows, err = tx.Query(ctx, recentLineMessages(kind), repo, principals, lineCampaignAddress(kind, name), lineLogStart(f.Created))
 	if err != nil {
 		return f, err
 	}
@@ -267,4 +264,142 @@ func readLinePairs(ctx context.Context, tx pgx.Tx, repo string, members []string
 	}
 	f.Observations, err = pgx.CollectRows(rows, pgx.RowToStructByPos[PlantResponseObservation])
 	return err
+}
+
+func lineLogStart(created *time.Time) time.Time {
+	if created != nil {
+		return *created
+	}
+	return time.Time{}
+}
+
+func lineCampaignAddress(kind, name string) *string {
+	if kind == "campaign" {
+		return &name
+	}
+	return nil
+}
+
+func recentLineMessages(kind string) string {
+	scope := swarmEventInCampaign
+	if kind != "campaign" {
+		// A project has no routing address and only includes messages outside campaigns.
+		scope = swarmLandingEvent + " AND (" + swarmEventInCampaign + ")"
+	}
+
+	return `SELECT e.event_id::text AS id, NOT(e.destination_type='topic' AND e.destination_name='agent-board') AS readable,
+		e.publisher,e.destination_name,e.kind,` + lineEnvelopeSummary + `,e.created_at FROM cairn.agent_event e WHERE ` + scope + ` ORDER BY e.position DESC LIMIT 30`
+}
+
+type LineRecipient struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+type LineMessageDetail struct {
+	Body       string
+	Recipients []LineRecipient
+}
+
+// Resolve the line and select the envelope again inside the body read's snapshot.
+func (s *Store) ReadLineMessage(ctx context.Context, repo, kind, name string, generation int64, id string) (LineMessageDetail, error) {
+	var out LineMessageDetail
+	if validID(id) != nil || (kind != "campaign" && kind != "project" && kind != "no-project") || (kind == "no-project") != (name == "") {
+		return out, swarmDeliveryNotFound()
+	}
+	repo, err := s.swarmRepo(repo)
+	if err != nil {
+		return out, err
+	}
+	tx, err := s.beginSwarmRead(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback(context.Background())
+	var now time.Time
+	err = tx.QueryRow(ctx, "SELECT transaction_timestamp() FROM cairn.retrieval_generation WHERE singleton AND generation=$1", generation).Scan(&now)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, swarmDeliveryNotFound()
+	}
+	if err != nil {
+		return out, err
+	}
+	var principals []string
+	var start *time.Time
+	if kind == "campaign" {
+		err = tx.QueryRow(ctx, "SELECT created_at,"+swarmCampaignPrincipals+" FROM cairn.agent_team_campaign c WHERE c.repo=$1 AND c.campaign=$2 AND active", repo, name).Scan(&start, &principals)
+	} else {
+		err = tx.QueryRow(ctx, lineMembersCTE+" SELECT array(SELECT member FROM members)", repo, now, generation, name, kind).Scan(&principals)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, swarmDeliveryNotFound()
+	}
+	if err != nil {
+		return out, err
+	}
+	var allowed bool
+	err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM ("+recentLineMessages(kind)+") recent WHERE id=$5 AND readable)", repo, principals, lineCampaignAddress(kind, name), lineLogStart(start), id).Scan(&allowed)
+	if err != nil {
+		return out, err
+	}
+	if !allowed {
+		return out, swarmDeliveryNotFound()
+	}
+	out.Body, err = factoryMessageBody(ctx, tx, repo, id)
+	if err != nil {
+		return out, err
+	}
+	rows, err := tx.Query(ctx, "SELECT "+swarmActionDeliveryColumns+",coalesce('agent-'||a.ordinal,CASE WHEN d.consumer=$3 THEN 'You' ELSE 'Unknown recipient' END)"+swarmActionDeliveryFrom+" LEFT JOIN cairn.agent_session a ON a.repo=e.repo AND 'agent/'||a.agent_id=d.consumer WHERE e.repo=$1 AND e.event_id=$2 ORDER BY a.ordinal,d.consumer,d.delivery_id", repo, id, s.channel.Principal)
+	if err != nil {
+		return out, err
+	}
+	out.Recipients, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (LineRecipient, error) {
+		var label string
+		d, err := scanSwarmActionDeliveryFields(row, &label)
+		return LineRecipient{label, d.Display}, err
+	})
+	if err != nil {
+		return out, err
+	}
+	// Admission can turn an organic notice into a delivery. Show each recipient once.
+	rows, err = tx.Query(ctx, `SELECT coalesce('agent-'||a.ordinal,'Unknown recipient'),
+		CASE WHEN q.state='unavailable' AND q.unavailable_reason='superseded' THEN 'superseded'
+		     WHEN q.state='queued' AND q.expires_at<=transaction_timestamp() THEN 'expired' ELSE q.state END
+		FROM cairn.agent_organic_notice q LEFT JOIN cairn.agent_session a ON a.repo=q.repo AND a.agent_id=q.recipient_agent_id
+		WHERE q.repo=$1 AND q.event_id=$2 AND NOT EXISTS(SELECT 1 FROM cairn.agent_delivery d WHERE d.delivery_id=q.reserved_delivery_id)
+		ORDER BY a.ordinal,q.notice_id`, repo, id)
+	if err != nil {
+		return out, err
+	}
+	organic, err := pgx.CollectRows(rows, pgx.RowToStructByPos[LineRecipient])
+	out.Recipients = append(out.Recipients, organic...)
+	return out, err
+}
+
+// CheckLineLead verifies the observed role holder at admission to a role send.
+// SendSwarmEvent still resolves and validates the role in its own transaction.
+func (s *Store) CheckLineLead(ctx context.Context, repo, campaign, role, principal, execution string, generation int64) error {
+	repo, err := s.swarmRepo(repo)
+	if err != nil {
+		return err
+	}
+	tx, err := s.beginSwarmRead(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.Background())
+	var ok bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cairn.campaign_role_binding b
+	 JOIN cairn.agent_team_campaign c USING(repo,campaign)
+	 JOIN cairn.agent_session a ON a.repo=b.repo AND 'agent/'||a.agent_id=b.holder_principal
+	 JOIN cairn.retrieval_generation g ON g.singleton AND g.generation=a.database_generation
+	 WHERE b.repo=$1 AND b.campaign=$2 AND b.role_name='root' AND b.role_address=$3
+	 AND b.holder_principal=$4 AND c.root_agent=$4 AND c.active AND a.execution_id=$5
+	 AND g.generation=$6 AND NOT a.stopped AND a.expires_at>clock_timestamp())`, repo, campaign, role, principal, execution, generation).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return failure("VERSION_CONFLICT", "the lead changed or is offline")
+	}
+	return nil
 }

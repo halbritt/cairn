@@ -1,5 +1,5 @@
 "use strict";
-function renderFactoryLine(line, { el, node, set, age }) {
+function renderFactoryLine(line, { el, node, set, age, actions }) {
   const section = el("line-screen");
   section.hidden = false;
   const empty = line.invalid && location.pathname === "/line/no-project";
@@ -106,6 +106,7 @@ function renderFactoryLine(line, { el, node, set, age }) {
     header.append(d);
   }
   if (campaign) {
+    actions.write(header);
     const counts = Object.entries(line.assignments || {}).map(
       ([k, n]) => n + " " + k.replaceAll("_", " "),
     );
@@ -266,13 +267,14 @@ function renderFactoryLine(line, { el, node, set, age }) {
         " · " +
         a.role +
         " · " +
-        (a.seen ? "last seen " + date(a.seen) : "last seen unknown"),
+        (a.seen ? "last seen " + date(a.seen) : "last seen unknown") +
+        " · Actions not available: the agent is offline.",
     );
   const messages = el("line-messages"),
     scroll = messages.scrollTop;
   messages.replaceChildren();
-  for (const m of line.messages || [])
-    item(
+  for (const m of line.messages || []) {
+    const row = item(
       messages,
       m.sender +
         " → " +
@@ -283,6 +285,8 @@ function renderFactoryLine(line, { el, node, set, age }) {
         " · ",
       since(m.at),
     );
+    actions.read(row, m);
+  }
   if (!messages.children.length) item(messages, "No recent messages");
   messages.scrollTop = scroll;
   const pairs = replace("line-requests");
