@@ -9,6 +9,7 @@ import (
 
 // PlantFacts is server-side input to the census. It is never an HTTP response.
 type PlantFacts struct {
+	Generation int64
 	ObservedAt time.Time
 	Total      int
 	Sessions   []PlantSession
@@ -60,7 +61,7 @@ FROM ready d LEFT JOIN native n USING(delivery_id) LEFT JOIN wake w USING(delive
 JOIN cairn.agent_session s ON 'agent/'||s.agent_id::text=d.consumer AND s.repo=$1
 LEFT JOIN cairn.agent_session_delivery_observation o ON o.agent_id=s.agent_id AND o.execution_id=s.execution_id
  AND o.database_generation=s.database_generation AND least(o.received_at,o.observed_at)>=$4
-WHERE NOT s.stopped AND s.expires_at>$2 AND s.database_generation=$3`
+WHERE s.database_generation <= $3`
 
 func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, error) {
 	var out PlantFacts
@@ -73,13 +74,16 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 		return out, err
 	}
 	defer tx.Rollback(context.Background())
+	// Project all lines at once. A per-delivery index lookup inside a nested
+	// loop defeats that bound even when the outer statement runs only once.
 	var generation int64
-	if err = tx.QueryRow(ctx, `SELECT transaction_timestamp(),generation,set_config('application_name','cairn-swarm-plant',true) FROM cairn.retrieval_generation WHERE singleton`).Scan(&out.ObservedAt, &generation, nil); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT transaction_timestamp(),generation,set_config('application_name','cairn-swarm-plant',true),set_config('enable_nestloop','off',true) FROM cairn.retrieval_generation WHERE singleton`).Scan(&out.ObservedAt, &generation, nil, nil); err != nil {
 		return out, err
 	}
 	if err = tx.QueryRow(ctx, `SELECT count(DISTINCT agent_id) FROM cairn.agent_session WHERE repo=$1 AND `+plantOnline, repo, out.ObservedAt, generation).Scan(&out.Total); err != nil {
 		return out, err
 	}
+	out.Generation = generation
 	rows, err := tx.Query(ctx, `SELECT agent_id::text,execution_id::text,'agent-'||ordinal::text,coalesce(metadata->>'project',''),coalesce(metadata->>'harness',''),coalesce(metadata->>'state',''),`+plantOnline+` FROM cairn.agent_session WHERE repo=$1 ORDER BY ordinal`, repo, out.ObservedAt, generation)
 	if err != nil {
 		return out, err
@@ -129,7 +133,11 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 			stage = "leased"
 		}
 		wait := int64(out.ObservedAt.Sub(d.AvailableAt) / time.Second)
-		d.Diagnosis = &DeliveryDiagnosis{Stage: stage, WaitingSeconds: &wait, Recipient: DiagnosisRecipient{Kind: "session", Presence: "online", State: a.Reported, AgentID: a.ID, ExecutionID: a.Execution}}
+		presence := "online"
+		if !a.Online {
+			presence = "offline"
+		}
+		d.Diagnosis = &DeliveryDiagnosis{Stage: stage, WaitingSeconds: &wait, Recipient: DiagnosisRecipient{Kind: "session", Presence: presence, State: a.Reported, AgentID: a.ID, ExecutionID: a.Execution}}
 		if stage == "waiting" {
 			a.Queue++
 			if a.Oldest == nil || d.AvailableAt.Before(*a.Oldest) {
