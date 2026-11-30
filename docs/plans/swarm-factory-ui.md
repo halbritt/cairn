@@ -353,7 +353,7 @@ New reads. None needs a new table, and none stores what it reads.
 | N4 shift | Entries since a time, newest first, at most 500: event envelopes of the collection; ledger items whose status became completed; sessions that started or stopped; coordinator handoffs; compactions. All from rows that exist. | "What landed" has no read today. |
 | N5 quota | The quota observations of the host's usage service (`agent-usage-quota-observations/1`), read on loopback on its own loop with its own age: for each account its windows with `remaining_percent`, `resets_at`, `duration_seconds`, `freshness`, and whether the window could be named. | Capacity and cost. **Owner decision 1.** |
 | N6 landings | The commits that reached trunk in the shift, read from the local git repository of each project that an online session names: time, short hash, first line. No fetch, no network. | "What landed" in the plain sense. **Owner decision 2.** |
-| N7 subscription of a session | Which subscription a session uses. Open: the store may hold this through the session's binding; if it does not, the column "agents online" of the quota band is left out. | To say which agents a low quota will stop. |
+| N7 subscription of a session | The binding of each session (`agent_session.binding`, in the store today) and a map from binding to the account name of the usage service. The map is a file that the server reads at start; it holds names, no credentials. A binding with no entry is counted under "subscription not known". | To say which agents a low quota will stop. Built with N5. |
 
 ### Elements
 
@@ -652,7 +652,7 @@ when it is done. The old page stays reachable until slice 9.
 | 5 | Capacity: context room and hands | The context scale, the rows at 90%, the count of unknown (CAIRN-866), the table of hands. The figure "Capacity" on Plant, without quota. | AC-18, AC-21, AC-33 | 1. |
 | 6 | Shift log: what happened | The read N4 and the screen, without landings. The figure "Landed this shift" on Plant shows completed assignments and replies. | AC-22, AC-33 | 1. |
 | 7 | States: one freshness mark, honest failures | The mark, the two bands, the rules of section 4 for every screen. Tests for stale, degraded, empty and no agents. | AC-23 to AC-25 | 1 to 6. |
-| 8 | Quota on Capacity | The read N5 with its own loop and age. The quota band. The quota part of the figure "Capacity". N7 if the store has it. | AC-19, AC-20, AC-33 | 5; owner decision 1. |
+| 8 | Quota on Capacity | The read N5 with its own loop and age. The quota band. The quota part of the figure "Capacity". The map of N7 and the agents online for each subscription. | AC-19, AC-20, AC-33 | 5; owner decision 1. |
 | 9 | Remove the old page | Delete the parts listed in section 6. Update `docs/swarm-view.md` and the browser fixture. Check privacy and keyboard use on every screen. | AC-26 to AC-29, AC-32 | 1 to 7. |
 | 10 | Landings in the shift log | The read N6. Entries of type landed. The count on Plant. | AC-22, AC-33 | 6; owner decision 2. |
 | 11 | Show pane | The action, and its removal from the list of what the view does not do. | AC-07 | 4; owner decision 3. |
