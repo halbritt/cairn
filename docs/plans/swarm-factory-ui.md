@@ -374,9 +374,9 @@ line of counts (landed on trunk, assignments completed, replies, started,
 stopped); a filter by type; then the entries, newest first, one line each:
 time, type, line, agent, what happened, and the tracker item as a link.
 
-Types of entry: landed; completed; decided; reply; started; stopped;
-handoff; compaction; an action of the owner. A landing is marked so that it stands
-out from the rest.
+Types of entry: landed; completed; decided; reply; started; stopped; handoff;
+compaction; an action of the owner. A landing is marked so that it stands out
+from the rest.
 
 ## 3. Element trace
 
@@ -601,9 +601,10 @@ Rules for the page itself:
 
 ## 7. Acceptance criteria
 
-Each criterion has a number that does not change. Each is checked by a browser test on a seeded store, or by a server
-test. "The seed" is a fixture with 100 online sessions in 13 lines, three of
-them campaigns, with the rows and states of the prototype.
+Each criterion has a number that does not change. Each is checked by a browser
+test on a seeded store, or by a server test. "The seed" is a fixture with 100
+online sessions in 13 lines, three of them campaigns, with the rows and states
+of the prototype.
 
 Plant
 
