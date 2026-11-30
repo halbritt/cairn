@@ -322,6 +322,9 @@ button[disabled] { opacity: .45; cursor: not-allowed; }
   .st-row .c-waits { grid-column: 1; grid-row: 4; }
   .st-row .c-ctx { grid-column: 2; grid-row: 4; justify-self: end; }
   .st-row .c-holds:empty, .st-row .c-waits:empty { display: none; }
+  .gate { grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; padding: 8px 0; }
+  .gate > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+  .gate > :nth-child(3) { grid-column: 2; grid-row: 1; justify-self: end; }
   .flow .stage { padding: 6px 6px; }
   .flow .stage b { font-size: 18px; }
   .flow .stage span { font-size: 10px; }

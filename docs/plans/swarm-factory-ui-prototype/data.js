@@ -239,7 +239,11 @@
       ['03:12', 'landed', 'tidewater', 'agent-4162', 'Landed on trunk: thumbnail job can run twice', 'DEMO-352'],
       ['01:45', 'stopped', 'pumice', 'agent-4183', 'agent-4183 stopped', null],
       ['00:20', 'landed', 'orchard', 'agent-4139', 'Landed on trunk: changelog draft for release 9', 'DEMO-399']
-    ].map(function (e) { return { t: e[0], kind: e[1], line: e[2], station: e[3], text: e[4], ref: e[5] }; });
+    ].map(function (e) {
+      /* The type of an entry is its own column, so the text does not repeat it. */
+      var text = e[4].replace(/^(Landed on trunk|Completed): /, '');
+      return { t: e[0], kind: e[1], line: e[2], station: e[3], text: text.charAt(0).toUpperCase() + text.slice(1), ref: e[5] };
+    });
   }
 
   function baseMessages() {
@@ -261,7 +265,7 @@
 
   function build(state) {
     var d = {
-      state: state || 'normal', now: NOW, shiftStart: '00:00',
+      state: state || 'normal', now: NOW, shiftStart: '06:30',
       observed: {
         store: { age: 2, status: 'ok' }, panes: { age: 5, status: 'ok' },
         windows: { age: 3, status: 'ok' }, quota: { age: 140, status: 'ok' }

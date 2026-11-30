@@ -5,7 +5,7 @@
 (function () {
   'use strict';
 
-  var D = null, stateName = 'normal', selNeed = null, logKind = 'all', shift = 'Since 00:00';
+  var D = null, stateName = 'normal', selNeed = null, logKind = 'all', shift = '8 hours';
   var ORDER = ['needs', 'stalled', 'working', 'finished', 'idle'];
   var WORD = { needs: 'needs you', stalled: 'stalled', working: 'working', finished: 'finished', idle: 'idle' };
   var SRC = { task: 'reported by the agent', prompt: 'first line of your prompt', request: 'the request that it holds',
@@ -51,6 +51,8 @@
     D.stations.forEach(function (s) { s.waitsOn.forEach(function (w) { out.push({ who: s.id, on: w.id, what: w.what, since: w.since, line: s.line }); }); });
     return out.sort(function (a, b) { return b.since - a.since; });
   }
+  /* The shift is a rolling window. The invented log covers one day; the 8-hour shift starts at 06:30. */
+  function shiftLog(win) { return (win || '8 hours') === '8 hours' ? D.log.filter(function (e) { return e.t >= D.shiftStart; }) : D.log; }
   function needsSorted() { return D.needs.slice().sort(function (a, b) { return b.waiters.length - a.waiters.length || b.age - a.age; }); }
   function waitersBehind() { var seen = {}; D.needs.forEach(function (n) { n.waiters.forEach(function (w) { seen[w] = 1; }); }); return Object.keys(seen).length; }
 
@@ -90,9 +92,10 @@
     var low = null; D.quota.forEach(function (q) { if (q.stale) { return; } q.windows.forEach(function (w) { if (!w.unnamed && (!low || w.left < low.left)) { low = { left: w.left, account: q.account }; } }); });
     var hot = all.filter(function (s) { return s.ctx.known && s.ctx.pct >= 90; }).length;
     var unk = all.filter(function (s) { return !s.ctx.known; }).length;
-    var landed = D.log.filter(function (e) { return e.kind === 'landed'; }).length;
-    var done = D.log.filter(function (e) { return e.kind === 'completed'; }).length;
-    var replies = D.log.filter(function (e) { return e.kind === 'answered'; }).length;
+    var SL = shiftLog('8 hours');
+    var landed = SL.filter(function (e) { return e.kind === 'landed'; }).length;
+    var done = SL.filter(function (e) { return e.kind === 'completed'; }).length;
+    var replies = SL.filter(function (e) { return e.kind === 'answered'; }).length;
     var quotaBad = D.observed.quota.status === 'failed';
 
     h += '<section class="band"><div class="now">';
@@ -109,7 +112,7 @@
     h += '<a class="tile" href="#capacity"><p class="plate">Capacity</p>' +
       (quotaBad ? '<span class="big muted">?<small>quota not readable</small></span>' : '<span class="big' + (low && low.left < 15 ? ' amber' : '') + '">' + (low ? low.left + '%' : '–') + '<small>left on ' + (low ? low.account : '') + '</small></span>') +
       '<p>' + (hot ? '<span class="red">' + plural(hot, 'agent') + ' low on context room</span>' : 'no agent low on context room') + (unk ? ' · ' + unk + ' not known' : '') + '</p></a>';
-    h += '<a class="tile" href="#log"><p class="plate">Landed this shift</p><span class="big">' + landed + '</span><p>' + done + ' completed · ' + plural(replies, 'reply', 'replies') + ' since ' + D.shiftStart + '</p></a>';
+    h += '<a class="tile" href="#log"><p class="plate">Landed this shift</p><span class="big">' + landed + '</span><p>' + done + ' completed · ' + plural(replies, 'reply', 'replies') + ' in the last 8 hours</p></a>';
     h += '</div></section>';
 
     h += '<section class="band"><p class="plate">Needs you' + (ns.length > 4 ? '<a class="more" href="#needs">All ' + ns.length + '</a>' : '') + '</p>';
@@ -149,7 +152,7 @@
 
     var ws = waits().slice(0, 6);
     h += '<section class="band cols"><div><p class="plate">Shift log<a class="more" href="#log">Whole log</a></p>' +
-      (D.log.length ? '<div class="rows">' + D.log.slice(0, 7).map(function (e) { return logRow(e, false); }).join('') + '</div>' : '<p class="quiet-line">Nothing happened in this shift yet.</p>') + '</div>';
+      (SL.length ? '<div class="rows">' + SL.slice(0, 7).map(function (e) { return logRow(e, false); }).join('') + '</div>' : '<p class="quiet-line">Nothing happened in the last 8 hours.</p>') + '</div>';
     h += '<div><p class="plate">Longest waits</p>' + (ws.length ? '<div class="rows">' + ws.map(pairRow).join('') + '</div>' : '<p class="quiet-line">No agent waits on another.</p>') + '</div></section>';
     return h;
   }
@@ -187,7 +190,7 @@
 
     var ws = waits().filter(function (w) { return w.line === id; }), ms = D.messages.filter(function (m) { return m.line === id; });
     h += '<section class="band cols"><div><p class="plate">Messages <b>newest first</b></p>' +
-      (ms.length ? '<div class="pane">' + ms.map(msgRow).join('') + '</div>' : '<p class="quiet-line">No message in this shift.</p>') + '</div>';
+      (ms.length ? '<div class="pane">' + ms.map(msgRow).join('') + '</div>' : '<p class="quiet-line">No message in the last 8 hours.</p>') + '</div>';
     h += '<div><p class="plate">Who waits on whom</p>' + (ws.length ? '<div class="rows">' + ws.map(pairRow).join('') + '</div>' : '<p class="quiet-line">No agent of this line waits on another.</p>') + '</div></section>';
     return h;
   }
@@ -225,7 +228,7 @@
       (s.waitsOn.length ? '<p class="sublabel">It waits on</p>' + s.waitsOn.map(function (w) { return pairRow({ who: s.id, on: w.id, what: w.what, since: w.since }); }).join('') : '') +
       (by.length ? '<p class="sublabel">Waiting on it</p>' + by.map(pairRow).join('') : '') +
       (!s.waitsOn.length && !by.length ? '<p class="quiet-line">It waits on nobody, and nobody waits on it.</p>' : '') + '</div>';
-    h += '<div class="block"><p class="plate">Messages</p>' + (ms.length ? ms.map(msgRow).join('') : '<p class="quiet-line">No message in this shift.</p>') + '</div>';
+    h += '<div class="block"><p class="plate">Messages</p>' + (ms.length ? ms.map(msgRow).join('') : '<p class="quiet-line">No message in the last 8 hours.</p>') + '</div>';
     h += '</div><div>';
     h += '<div class="block"><p class="plate">Context room</p>';
     if (s.ctx.known) {
@@ -333,13 +336,14 @@
   function logScreen() {
     var h = '', kinds = [['all', 'All'], ['landed', 'Landed'], ['completed', 'Completed'], ['answered', 'Replies'], ['life', 'Started and stopped'], ['other', 'Other']];
     function is(e, k) { return k === 'all' || e.kind === k || (k === 'life' && (e.kind === 'started' || e.kind === 'stopped')) || (k === 'other' && ['handoff', 'compaction', 'you'].indexOf(e.kind) >= 0); }
-    function n(k) { return D.log.filter(function (e) { return is(e, k); }).length; }
-    h += '<section class="band"><div class="head"><h1>Shift log</h1><span class="chips" role="group" aria-label="Shift">' + ['Since 00:00', '24 hours', '7 days'].map(function (s) { return '<button type="button" class="chip" data-shift="' + s + '" aria-pressed="' + (s === shift) + '">' + s + '</button>'; }).join('') + '</span></div>' +
-      '<div class="tally"><div><b>' + n('landed') + '</b><span>landed on trunk</span></div><div><b>' + n('completed') + '</b><span>assignments completed</span></div><div><b>' + n('answered') + '</b><span>replies</span></div><div><b>' + D.log.filter(function (e) { return e.kind === 'started'; }).length + '</b><span>started</span></div><div><b>' + D.log.filter(function (e) { return e.kind === 'stopped'; }).length + '</b><span>stopped</span></div></div>' +
-      (shift !== 'Since 00:00' ? '<p class="note">The prototype has entries for one shift only. The longer windows show the same entries.</p>' : '') + '</section>';
+    var L = shiftLog(shift);
+    function n(k) { return L.filter(function (e) { return is(e, k); }).length; }
+    h += '<section class="band"><div class="head"><h1>Shift log</h1><span class="muted">the last</span><span class="chips" role="group" aria-label="Length of the shift">' + ['8 hours', '24 hours', '7 days'].map(function (s) { return '<button type="button" class="chip" data-shift="' + s + '" aria-pressed="' + (s === shift) + '">' + s + '</button>'; }).join('') + '</span></div>' +
+      '<div class="tally"><div><b>' + n('landed') + '</b><span>landed on trunk</span></div><div><b>' + n('completed') + '</b><span>assignments completed</span></div><div><b>' + n('answered') + '</b><span>replies</span></div><div><b>' + L.filter(function (e) { return e.kind === 'started'; }).length + '</b><span>started</span></div><div><b>' + L.filter(function (e) { return e.kind === 'stopped'; }).length + '</b><span>stopped</span></div></div>' +
+      (shift === '7 days' ? '<p class="note">The prototype has entries for one day only. This window shows the same entries as 24 hours.</p>' : '') + '</section>';
     h += '<section class="band"><div class="chips" role="group" aria-label="Type of entry" style="margin-bottom:10px">' + kinds.map(function (k) { return '<button type="button" class="chip" data-kind="' + k[0] + '" aria-pressed="' + (k[0] === logKind) + '">' + k[1] + ' <span class="num">' + n(k[0]) + '</span></button>'; }).join('') + '</div>';
-    var rows = D.log.filter(function (e) { return is(e, logKind); });
-    h += rows.length ? '<div class="rows">' + rows.map(function (e) { return logRow(e, true); }).join('') + '</div>' : '<p class="quiet-line">' + (D.log.length ? 'No entry of this type in the shift.' : 'Nothing happened in this shift yet. An entry appears when work lands, an assignment is completed, a request is answered, or an agent starts or stops.') + '</p>';
+    var rows = L.filter(function (e) { return is(e, logKind); });
+    h += rows.length ? '<div class="rows">' + rows.map(function (e) { return logRow(e, true); }).join('') + '</div>' : '<p class="quiet-line">' + (L.length ? 'No entry of this type in this window.' : 'Nothing happened in this window. An entry appears when work lands, an assignment is completed, a request is answered, or an agent starts or stops.') + '</p>';
     h += '</section>';
     return h;
   }
