@@ -76,6 +76,20 @@
     for (const a of document.querySelectorAll("[data-needs-nav]"))
       a.setAttribute("aria-current", "page");
   }
+  const capacityPage = location.pathname === "/capacity";
+  const capacity = factoryCapacityPage({ el, node, set, age });
+  if (capacityPage) {
+    document.body.classList.add("capacity-page");
+    set(document.querySelector("h1"), "Capacity");
+    document.title = "Capacity · Cairn";
+    document
+      .querySelector("header nav [aria-current]")
+      .removeAttribute("aria-current");
+    for (const a of document.querySelectorAll('nav [href="/capacity"]'))
+      a.setAttribute("aria-current", "page");
+  }
+  el("window-source").hidden = el("window-age").hidden = attention.full;
+  let windows = {};
   let lineID = "";
   if (location.pathname.startsWith("/line/")) {
     try {
@@ -120,9 +134,24 @@
     const problems = [];
     if (stale || store === "not readable") problems.push("store");
     if (paneOld) problems.push("panes");
+    const windowFailed =
+      !attention.full && ["old", "not readable"].includes(windows.status);
+    if (windowFailed) problems.push("windows");
+    const windowDetail = windows.failed
+      ? " · failed since " + time(Date.parse(windows.failed))
+      : "";
+    set(
+      el("window-age"),
+      (windows.status || "waiting") +
+        windowDetail +
+        (windows.good
+          ? " · last good " + age(Date.parse(windows.good)) + " ago"
+          : ""),
+    );
+    if (capacityPage && census) capacity.source(windows, time);
     const label = live
-      ? paneOld
-        ? "Not readable: panes"
+      ? problems.length
+        ? "Sources · " + problems.length + " unavailable"
         : partial
           ? "Partial updates"
           : short
@@ -140,6 +169,8 @@
       for (const value of view.querySelectorAll("time[datetime]"))
         set(value, age(Date.parse(value.dateTime)));
     }
+    for (const value of view.querySelectorAll("time.context-age"))
+      set(value, age(Date.parse(value.dateTime)));
     const stamp = stale && Number.isFinite(db) ? "last good " + time(db) : "";
     for (const n of view.querySelectorAll(".last-good")) set(n, stamp);
     set(
@@ -225,6 +256,11 @@
     );
     if (l.offline)
       summary.append(node("span", "offline", " · +" + l.offline + " offline"));
+    if (l.context) {
+      const peak = node("small", "line-context");
+      capacity.measure(peak, l.context, census.capacity?.last_good);
+      summary.append(peak);
+    }
     summary.append(node("small", "last-good"));
     li.append(summary);
     if (!compact) {
@@ -272,6 +308,12 @@
       document.activeElement?.closest("[data-line]")?.dataset.line;
     const previousY = window.scrollY;
     census = c;
+    if (capacityPage) {
+      el("view").hidden = el("capacity-screen").hidden = false;
+      capacity.render(c);
+      freshness();
+      return;
+    }
     if (station) {
       el("view").hidden = false;
       station.render(c);
@@ -289,6 +331,7 @@
       freshness();
       return;
     }
+    capacity.preview(c.capacity);
     attention.renderPlant(c.needs);
     el("view").hidden = false;
     const fail = c.invalid;
@@ -328,9 +371,7 @@
             (c.helpers === 1 ? " is" : "s are") +
             " counted as agents."
           : "",
-        c.helpers_unknown
-          ? "Full helper count not known: some online Antigravity sessions have no current helper evidence."
-          : "",
+        c.helpers_unknown ? "Some Antigravity helper counts are unknown." : "",
       ]
         .filter(Boolean)
         .join(" "),
@@ -377,7 +418,9 @@
           ? "/api/swarm/line/stream"
           : attention.full
             ? "/api/swarm/needs/stream"
-            : "/api/swarm/stream",
+            : capacityPage
+              ? "/api/swarm/capacity/stream"
+              : "/api/swarm/stream",
       location.origin,
     );
     if (stationID || lineID)
@@ -399,7 +442,9 @@
             ? "line:" + lineID
             : attention.full
               ? "needs"
-              : "plant")
+              : capacityPage
+                ? "capacity"
+                : "plant")
           ? Date.parse(msg.started)
           : Infinity;
     });
@@ -427,12 +472,16 @@
       connected = receivedCensus;
       store = t.store;
       if (t.store === "live" && !t.db_observed_at) store = "not readable";
-      if ((t.store === "live" || lineID || stationID) && t.db_observed_at) {
+      if (
+        (t.store === "live" || lineID || stationID || capacityPage) &&
+        t.db_observed_at
+      ) {
         db = Date.parse(t.db_observed_at);
         const observed = initialSnapshot ?? census;
         if (!observed?.invalid && Number.isInteger(observed?.total))
           good = { n: observed.total, at: db };
       }
+      windows = t.windows || {};
       paneState = t.pane_status || "waiting";
       if (t.panes_observed_at) panes = Date.parse(t.panes_observed_at);
       partial = Boolean(t.partial);

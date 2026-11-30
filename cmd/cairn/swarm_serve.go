@@ -846,16 +846,18 @@ func decodeSwarmBody(w http.ResponseWriter, r *http.Request, into any) bool {
 }
 
 var swarmAssets = map[string][2]string{
-	"/station.js": {"station.js", "application/javascript; charset=utf-8"},
-	"/line.js":    {"line.js", "application/javascript; charset=utf-8"},
-	"/needs.js":   {"needs.js", "application/javascript; charset=utf-8"},
-	"/needs":      {"plant.html", "text/html; charset=utf-8"},
-	"/classic":    {"index.html", "text/html; charset=utf-8"},
-	"/":           {"plant.html", "text/html; charset=utf-8"},
-	"/plant.js":   {"plant.js", "application/javascript; charset=utf-8"},
-	"/plant.css":  {"plant.css", "text/css; charset=utf-8"},
-	"/app.js":     {"app.js", "application/javascript; charset=utf-8"},
-	"/styles.css": {"styles.css", "text/css; charset=utf-8"},
+	"/station.js":  {"station.js", "application/javascript; charset=utf-8"},
+	"/line.js":     {"line.js", "application/javascript; charset=utf-8"},
+	"/needs.js":    {"needs.js", "application/javascript; charset=utf-8"},
+	"/capacity":    {"plant.html", "text/html; charset=utf-8"},
+	"/capacity.js": {"capacity.js", "application/javascript; charset=utf-8"},
+	"/needs":       {"plant.html", "text/html; charset=utf-8"},
+	"/classic":     {"index.html", "text/html; charset=utf-8"},
+	"/":            {"plant.html", "text/html; charset=utf-8"},
+	"/plant.js":    {"plant.js", "application/javascript; charset=utf-8"},
+	"/plant.css":   {"plant.css", "text/css; charset=utf-8"},
+	"/app.js":      {"app.js", "application/javascript; charset=utf-8"},
+	"/styles.css":  {"styles.css", "text/css; charset=utf-8"},
 }
 
 func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -1025,11 +1027,11 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/swarm/station/action/"), r.URL.Path == "/api/swarm/station/message":
 		s.stationHTTPAction(w, r, id)
-	case r.URL.Path == "/api/swarm/station/stream", r.URL.Path == "/api/swarm/needs/stream", r.URL.Path == "/api/swarm/line/stream":
+	case r.URL.Path == "/api/swarm/capacity/stream", r.URL.Path == "/api/swarm/station/stream", r.URL.Path == "/api/swarm/needs/stream", r.URL.Path == "/api/swarm/line/stream":
 		s.plantStream(plain, stream, id, session)
 	case r.URL.Path == "/api/swarm/needs/detail", r.URL.Path == "/api/swarm/needs/message", r.URL.Path == "/api/swarm/needs/acknowledge":
 		s.factoryNeedHTTP(w, r, id)
-	case r.URL.Path == "/api/swarm/station", r.URL.Path == "/api/swarm/plant", r.URL.Path == "/api/swarm/needs", r.URL.Path == "/api/swarm/line":
+	case r.URL.Path == "/api/swarm/capacity", r.URL.Path == "/api/swarm/station", r.URL.Path == "/api/swarm/plant", r.URL.Path == "/api/swarm/needs", r.URL.Path == "/api/swarm/line":
 		s.plantHTTP(w, r)
 	case r.URL.Path == "/api/swarm/campaign":
 		if r.Method != http.MethodGet {

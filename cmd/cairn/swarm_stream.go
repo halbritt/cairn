@@ -37,6 +37,7 @@ type swarmPaneView struct {
 // swarmWindowView is the latest context-window observation with its
 // staleness.
 type swarmWindowView struct {
+	lastSuccess time.Time // factory-only timestamp for retained measurements
 	swarmWindowObservation
 	Stale bool `json:"stale"`
 }
@@ -62,13 +63,16 @@ type swarmLoop[T any] struct {
 	forgets bool
 	idle    func()
 
-	mu        sync.Mutex
-	users     int       // stream subscriptions, independent of timed holds
-	holdUntil time.Time // latest deadline of any page request
-	cancel    context.CancelFunc
-	latest    *T
-	refresh   chan struct{} // request an early poll when a subscriber needs additional pane fields
-	arrived   chan struct{}
+	mu          sync.Mutex
+	users       int       // stream subscriptions, independent of timed holds
+	holdUntil   time.Time // latest deadline of any page request
+	cancel      context.CancelFunc
+	lastGood    *T
+	good        func(*T) bool
+	failedSince time.Time
+	latest      *T
+	refresh     chan struct{} // request an early poll when a subscriber needs additional pane fields
+	arrived     chan struct{}
 }
 
 func newSwarmPaneLoop(read swarmPaneReader, interval, staleAfter time.Duration) *swarmLoop[swarmPaneObservation] {
@@ -76,7 +80,7 @@ func newSwarmPaneLoop(read swarmPaneReader, interval, staleAfter time.Duration) 
 }
 
 func newSwarmWindowLoop(read swarmWindowReader, interval, staleAfter time.Duration) *swarmLoop[swarmWindowObservation] {
-	return &swarmLoop[swarmWindowObservation]{read: read, observed: func(o *swarmWindowObservation) *time.Time { return &o.ObservedAt }, interval: interval, staleAfter: staleAfter, arrived: make(chan struct{})}
+	return &swarmLoop[swarmWindowObservation]{good: func(o *swarmWindowObservation) bool { return o.Status == "ok" }, read: read, observed: func(o *swarmWindowObservation) *time.Time { return &o.ObservedAt }, interval: interval, staleAfter: staleAfter, arrived: make(chan struct{})}
 }
 
 func newSwarmPromptLoop(read swarmPromptReader, interval, staleAfter time.Duration) *swarmLoop[swarmPromptObservation] {
@@ -153,6 +157,14 @@ func (l *swarmLoop[T]) run(ctx context.Context) {
 		if !holdLimited || readCtx.Err() == nil {
 			if at := l.observed(&observation); at.IsZero() {
 				*at = time.Now()
+			}
+			if l.good != nil {
+				if l.good(&observation) {
+					l.lastGood = &observation
+					l.failedSince = time.Time{}
+				} else if l.failedSince.IsZero() {
+					l.failedSince = *l.observed(&observation)
+				}
 			}
 			l.latest = &observation
 			close(l.arrived)
@@ -555,4 +567,41 @@ func (s *swarmServer) handleStream(w http.ResponseWriter, r *http.Request, sessi
 			return
 		}
 	}
+}
+
+// The factory keeps the last successful measurements through a reader outage.
+// Reading and failure times are independent of every session's measured time.
+func (s *swarmServer) factoryWindows(now time.Time) (swarmWindowView, windowSource) {
+	l := s.windows
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.latest == nil {
+		return swarmWindowView{swarmWindowObservation: swarmWindowObservation{Status: "pending"}}, windowSource{Status: "waiting"}
+	}
+	const factoryWindowDeadline = 5 * time.Minute
+	w := swarmWindowView{swarmWindowObservation: *l.latest, Stale: now.Sub(l.latest.ObservedAt) > factoryWindowDeadline}
+	source := windowSource{Status: windowHealth(w, now)}
+	if !l.latest.ObservedAt.IsZero() {
+		source.Observed = &l.latest.ObservedAt
+	}
+	if source.Status != "live" {
+		// A failed scan may contain partial observations. Retain only a successful scan.
+		w.Windows, w.Unknown = nil, nil
+	}
+	if l.lastGood != nil {
+		source.Good = &l.lastGood.ObservedAt
+		w.lastSuccess = l.lastGood.ObservedAt
+		if source.Status != "live" {
+			w.Windows = l.lastGood.Windows
+			w.Unknown = l.lastGood.Unknown
+		}
+	}
+	if !l.failedSince.IsZero() {
+		since := l.failedSince
+		source.Failed = &since
+	} else if w.Stale {
+		since := w.ObservedAt.Add(factoryWindowDeadline)
+		source.Failed = &since
+	}
+	return w, source
 }

@@ -23,6 +23,7 @@ type plantOther struct {
 	CountedIn string `json:"counted_in"`
 }
 type plantLine struct {
+	Context  *capacityReading `json:"context,omitempty"`
 	raw      string
 	ID       string       `json:"id"`
 	Name     string       `json:"name,omitempty"`
@@ -47,14 +48,15 @@ func (l *plantLine) addQueue(q core.PlantQueue) {
 }
 
 type plantCensus struct {
-	Needs          *needPreview   `json:"needs,omitempty"`
-	Total          *int           `json:"total,omitempty"`
-	Invalid        string         `json:"invalid,omitempty"`
-	States         map[string]int `json:"states,omitempty"`
-	Lines          []*plantLine   `json:"lines"`
-	Panes          string         `json:"panes"`
-	Helpers        int            `json:"helpers"`
-	HelpersUnknown bool           `json:"helpers_unknown,omitempty"`
+	Capacity       *capacityPreview `json:"capacity,omitempty"`
+	Needs          *needPreview     `json:"needs,omitempty"`
+	Total          *int             `json:"total,omitempty"`
+	Invalid        string           `json:"invalid,omitempty"`
+	States         map[string]int   `json:"states,omitempty"`
+	Lines          []*plantLine     `json:"lines"`
+	Panes          string           `json:"panes"`
+	Helpers        int              `json:"helpers"`
+	HelpersUnknown bool             `json:"helpers_unknown,omitempty"`
 }
 
 var plantUUID = regexp.MustCompile(`(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`)

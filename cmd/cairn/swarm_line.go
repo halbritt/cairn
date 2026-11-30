@@ -167,19 +167,16 @@ func (s *swarmServer) lineContext(id string, w swarmWindowView, now time.Time) l
 		}
 		return lineContext{Reason: reason}
 	}
-	if v.UsedTokens < 0 {
+	if v.UsedTokens < 0 || v.MeasuredAt.After(now) {
 		return lineContext{Reason: "Invalid window measurement"}
 	}
-	pct := 101
-	if v.UsedTokens <= v.WindowTokens {
-		pct = int(100*float64(v.UsedTokens)/float64(v.WindowTokens) + 0.5)
-	}
+	pct := capacityPercent(v)
 	out := lineContext{Used: &pct, At: &v.MeasuredAt, Compactions: &v.Compactions, Partial: v.CompactionsPartial}
 	switch {
+	case w.Stale || w.Status != "ok":
+		out.Reason = "Last good · window reader unavailable"
 	case now.Sub(v.MeasuredAt) > 24*time.Hour:
 		out.Reason = "Historic"
-	case w.Stale || w.Status != "ok":
-		out.Reason = "Window reader unavailable"
 	}
 	return out
 }

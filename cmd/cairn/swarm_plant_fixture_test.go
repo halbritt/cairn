@@ -102,7 +102,7 @@ func (l plantFixtureListener) Accept() (net.Conn, error) {
 	return &plantFixtureConn{Conn: c}, nil
 }
 
-// Only the pane source and explicit failure modes are synthetic.
+// Host observations are synthetic. Store reads use the disposable database.
 func TestPlantBrowserHost(t *testing.T) {
 	dir := os.Getenv("CAIRN_PLANT_FIXTURE_DIR")
 	if dir == "" {
@@ -141,8 +141,17 @@ func TestPlantBrowserHost(t *testing.T) {
 	service := newSwarmServer(op, "fixture:plant", listener.Listener.Addr().(*net.TCPAddr).Port, swarmTestToken, pane)
 	service.readLine = reader.ReadSwarmLine
 	service.readStation = reader.ReadSwarmStation
-	originalWindow, originalPrompt := service.windows.read, service.prompts.read
-	service.windows.read = func(ctx context.Context) swarmWindowObservation { windowReads.Add(1); return originalWindow(ctx) }
+	originalPrompt := service.prompts.read
+	service.windows.read = func(context.Context) swarmWindowObservation {
+		windowReads.Add(1)
+		observation := swarmWindowObservation{ObservedAt: time.Now(), Status: "ok"}
+		data, err := os.ReadFile(filepath.Join(dir, "windows.json"))
+		_, failed := os.Stat(filepath.Join(dir, "windows-failed"))
+		if failed == nil || err != nil || json.Unmarshal(data, &observation.Windows) != nil {
+			return swarmWindowObservation{ObservedAt: observation.ObservedAt, Status: "unavailable", Error: "PRIVATE-WINDOW-ERROR"}
+		}
+		return observation
+	}
 	service.prompts.read = func(ctx context.Context) swarmPromptObservation { promptReads.Add(1); return originalPrompt(ctx) }
 	var totals, streams sync.Map
 	listener.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

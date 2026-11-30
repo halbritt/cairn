@@ -8,6 +8,7 @@
     <script defer src="/needs.js"></script>
     <script defer src="/line.js"></script>
     <script defer src="/station.js"></script>
+    <script defer src="/capacity.js"></script>
     <script defer src="/plant.js"></script>
   </head>
   <body>
@@ -15,7 +16,7 @@
       <nav aria-label="Primary">
         <a href="/" aria-current="page">Plant</a
         ><a href="/needs" data-needs-nav>Needs you</a
-        ><a href="/classic">Present page</a>
+        ><a href="/capacity">Capacity</a><a href="/classic">Present page</a>
       </nav>
       <button id="fresh" aria-expanded="false" aria-controls="sources">
         Waiting for the first read
@@ -27,6 +28,8 @@
           <dd id="store-age"></dd>
           <dt>Pane state</dt>
           <dd id="pane-age"></dd>
+          <dt id="window-source">Windows</dt>
+          <dd id="window-age"></dd>
         </dl>
         <button type="button" id="sign-out">Sign out</button>
       </section>
@@ -45,6 +48,21 @@
         ><button>Sign in</button>
       </form>
       <div id="view" hidden>
+        <section id="capacity-screen" hidden>
+          <h2>Context at risk</h2>
+          <p id="capacity-note"></p>
+          <ul id="capacity-risks"></ul>
+          <details id="capacity-more" hidden>
+            <summary></summary>
+            <ul></ul>
+          </details>
+          <p class="quota">Quota: not available</p>
+          <h2>Context room of the plant</h2>
+          <p id="capacity-census"></p>
+          <p id="capacity-band-date"></p>
+          <dl id="capacity-bands"></dl>
+          <p id="capacity-reasons"></p>
+        </section>
         <section id="line-screen" hidden>
           <p id="line-empty" hidden></p>
           <small class="last-good"></small>
@@ -103,6 +121,11 @@
           <div id="legend"></div>
           <p id="helper"></p>
           <p id="pane-note"></p>
+          <a href="/capacity" id="plant-capacity">
+            <strong>Capacity</strong>
+            <span id="capacity-peak"></span>
+            <span id="capacity-counts"></span> · Quota: not available
+          </a>
         </section>
         <section class="plant-only" id="plant-attention" hidden>
           <h2>
@@ -156,7 +179,7 @@
     </main>
     <nav class="bottom" aria-label="Screens">
       <a href="/">Plant</a><a href="/needs" data-needs-nav>Needs you</a
-      ><a href="/classic">Present page</a>
+      ><a href="/capacity">Capacity</a><a href="/classic">Present page</a>
     </nav>
   </body>
 </html>

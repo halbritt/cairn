@@ -21,7 +21,16 @@ type plantRevision struct {
 	ID uint64    `json:"id"`
 	At time.Time `json:"at"`
 }
+type windowSource struct {
+	Status   string     `json:"status"`
+	Observed *time.Time `json:"observed,omitempty"`
+	Good     *time.Time `json:"good,omitempty"`
+	Failed   *time.Time `json:"failed,omitempty"`
+}
 type plantObservation struct {
+	windowRead swarmWindowView
+	windows    windowSource
+	capacity   json.RawMessage
 	station    *stationScope
 	retainDate bool // A cached Line remains dated when its store read fails.
 	facts      *core.PlantFacts
@@ -78,6 +87,7 @@ func (s *swarmServer) plantSubscribe() (chan plantObservation, func()) {
 		h.cancel = cancel
 		h.refresh = make(chan struct{}, 1)
 		s.panes.acquire()
+		s.windows.acquire()
 		go s.observePlant(ctx, h.refresh)
 	} else if h.current.store != "" {
 		v := h.current
@@ -100,6 +110,7 @@ func (s *swarmServer) plantSubscribe() (chan plantObservation, func()) {
 					h.cancel()
 					h.cancel = nil
 					s.panes.release()
+					s.windows.release()
 				}
 				h.current = plantObservation{}
 				h.stop = nil
@@ -111,6 +122,7 @@ func (s *swarmServer) plantSubscribe() (chan plantObservation, func()) {
 func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{}) {
 	h := &s.plant
 	s.panes.current(ctx, s.now, time.Second)
+	s.windows.first(ctx, time.Second)
 	var lastFacts *core.PlantFacts
 	var lastPane swarmPaneView
 	ticker := time.NewTicker(5 * time.Second)
@@ -124,13 +136,16 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 		started := time.Now()
 		f, err := read(query, s.collection)
 		cancel()
-		pane := s.paneView(s.now())
+		now := s.now()
+		pane := s.paneView(now)
+		windows, source := s.factoryWindows(now)
 		h.mu.Lock()
 		if ctx.Err() != nil {
 			h.mu.Unlock()
 			return
 		}
 		v := h.current
+		v.windows, v.windowRead = source, windows
 		v.changed = false
 		var factsChanged bool
 		if err != nil {
@@ -163,10 +178,18 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 		// metadata do not invalidate the Plant projection.
 		view := plantPaneStates(pane, s.now())
 		aged := v.attention != nil && !v.attention.transition.IsZero() && !v.attention.transition.After(v.db)
-		if lastFacts != nil && (aged || factsChanged || !reflect.DeepEqual(lastPane, view) || h.current.store != v.store) {
-			lastPane = view
-			projection := s.plantCensus(*lastFacts, pane, s.now())
-			attention := s.factoryNeeds(*lastFacts, projection, pane, v.db)
+		if lastFacts != nil {
+			projection := s.plantCensus(*lastFacts, pane, now)
+			var attention factoryNeeds
+			if aged || factsChanged || v.attention == nil || !reflect.DeepEqual(lastPane, view) || h.current.store != v.store {
+				attention = s.factoryNeeds(*lastFacts, projection, pane, v.db)
+				lastPane = view
+			} else {
+				attention = *v.attention
+			}
+			capacity, _ := json.Marshal(s.capacity(&projection, windows, now))
+			capacityChanged := !bytes.Equal(capacity, v.capacity)
+			v.capacity = capacity
 			for _, l := range projection.Lines {
 				if attention.currentLines[l.ID] {
 					l.Idle = false
@@ -181,7 +204,7 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 			detailsChanged := v.attention == nil || !reflect.DeepEqual(v.attention.details, attention.details)
 			v.attention = &attention
 			data, _ := json.Marshal(projection)
-			if detailsChanged || !bytes.Equal(needs, v.needs) || !bytes.Equal(data, v.census) || (v.store == "live" && h.current.store != "live") {
+			if capacityChanged || detailsChanged || !bytes.Equal(needs, v.needs) || !bytes.Equal(data, v.census) || (v.store == "live" && h.current.store != "live") {
 				v.needs = needs
 				h.record(&v, data, s.now())
 			}
@@ -279,17 +302,18 @@ func (b *plantTraffic) allow(now time.Time, size int, changed bool, first bool) 
 }
 
 type plantTick struct {
-	ServerTime time.Time  `json:"server_time"`
-	PaneStatus string     `json:"pane_status"`
-	Store      string     `json:"store"`
-	Observed   *time.Time `json:"db_observed_at,omitempty"`
-	Panes      *time.Time `json:"panes_observed_at,omitempty"`
-	Partial    bool       `json:"partial,omitempty"`
-	Omitted    int        `json:"omitted,omitempty"`
+	Windows    windowSource `json:"windows"`
+	ServerTime time.Time    `json:"server_time"`
+	PaneStatus string       `json:"pane_status"`
+	Store      string       `json:"store"`
+	Observed   *time.Time   `json:"db_observed_at,omitempty"`
+	Panes      *time.Time   `json:"panes_observed_at,omitempty"`
+	Partial    bool         `json:"partial,omitempty"`
+	Omitted    int          `json:"omitted,omitempty"`
 }
 
 func (v plantObservation) tick(now time.Time) plantTick {
-	t := plantTick{ServerTime: now, Store: v.store, PaneStatus: v.paneStatus}
+	t := plantTick{Windows: v.windows, ServerTime: now, Store: v.store, PaneStatus: v.paneStatus}
 	if v.store == "live" || v.retainDate && !v.db.IsZero() {
 		t.Observed = &v.db
 	}
@@ -314,6 +338,11 @@ func (s *swarmServer) plantHTTP(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 		}
 		w.Header().Set("Server-Timing", "n1;dur="+strconv.FormatFloat(float64(v.duration)/float64(time.Millisecond), 'f', 3, 64))
+		if r.URL.Path == "/api/swarm/capacity" {
+			v.retainDate = true
+			writeSwarmJSON(w, status, map[string]any{"capacity": v.capacity, "tick": v.tick(s.now())})
+			return
+		}
 		if r.URL.Path == "/api/swarm/station" {
 			writeSwarmJSON(w, status, map[string]any{"station": v.census, "tick": v.tick(s.now())})
 			return
@@ -384,6 +413,9 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 		return
 	}
 	scope := "plant"
+	if r.URL.Path == "/api/swarm/capacity/stream" {
+		scope = "capacity"
+	}
 	if r.URL.Path == "/api/swarm/station/stream" {
 		scope = "station:" + r.URL.Query().Get("id")
 	}
@@ -438,6 +470,9 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 			if !ok {
 				return
 			}
+			if scope == "capacity" {
+				v.retainDate = true
+			}
 			t := v.tick(s.now())
 			if first && cursorText != "" {
 				replay, valid := history.replay(window, cursor, v.revision)
@@ -451,6 +486,9 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 			}
 			now := s.now()
 			data := v.census
+			if scope == "capacity" {
+				data = v.capacity
+			}
 			if scope == "needs" {
 				data = v.needs
 			}

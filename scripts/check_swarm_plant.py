@@ -1,5 +1,6 @@
 """Qualify the Plant HTTP and browser surfaces against a disposable PostgreSQL store."""
 
+from datetime import datetime, timedelta, timezone
 import argparse
 import json
 import os
@@ -112,6 +113,14 @@ class Seed:
                 )
             )
         self.directory.joinpath("panes.json").write_text(json.dumps(self.host_facts))
+        measured = datetime.now(timezone.utc) - timedelta(minutes=10)
+        windows = {}
+        for key, percent in zip(ids.values(), [91, 107, 96, 90, 92, 90, 89, 50, 49, 75, 92, -1]):
+            stamp = measured - timedelta(days=3) if len(windows) == 10 else measured
+            windows[key] = dict(used_tokens=percent, window_tokens=100,
+                                measured_at=stamp.isoformat(), compactions=2,
+                                model="PRIVATE-WINDOW-MODEL")
+        self.directory.joinpath("windows.json").write_text(json.dumps(windows))
         generation = int(
             self.sql(
                 "select generation from cairn.retrieval_generation where singleton"
@@ -310,6 +319,7 @@ def inspect_browser(seed, url, pw, details=True):
             "panes",
             "helpers",
             "helpers_unknown",
+            "capacity",
             "invalid",
             "needs",
         }
@@ -336,6 +346,7 @@ def inspect_browser(seed, url, pw, details=True):
                 "agents",
                 "also",
                 "offline",
+                "context",
                 "queue",
                 "oldest",
                 "idle",
@@ -468,6 +479,7 @@ def inspect_browser(seed, url, pw, details=True):
             if mode == "panes":
                 assert "finished" not in page.locator("#legend").inner_text()
         if details:
+            inspect_capacity(seed, page, url)
             inspect_line(seed, page.context, url)
         inspect_factory_needs(seed, page, url, c["needs"])
         if details:
@@ -476,6 +488,78 @@ def inspect_browser(seed, url, pw, details=True):
         assert not unexpected
     finally:
         browser.close()
+
+
+def inspect_capacity(seed, plant, url):
+    page = plant.context.new_page()
+    flag = seed.directory / "windows-failed"
+    mode = seed.directory / "mode"
+    observations = seed.directory / "windows.json"
+    originals = observations.read_text()
+    try:
+        page.goto(url + "/capacity")
+        page.locator("#capacity-risks li").first.wait_for()
+        data = page.request.get(url + "/api/swarm/capacity").json()["capacity"]
+        assert data["total"] == sum(data["bands"]) + data["historic"] + data["unknown"] == 100
+        assert data["bands"] == [1, 1, 2, 6] and data["historic"] == 1 and data["unknown"] == 89
+        assert set(data["highest"]) == {"agent", "used", "at"}
+        assert set(data["risks"][0]) == {"agent", "used", "at", "line", "line_id", "state", "compactions"}
+        assert "PRIVATE-" not in json.dumps(data)
+        for width, height in [(1280,800), (390,844)]:
+            page.set_viewport_size({"width":width,"height":height})
+            plant.set_viewport_size({"width":width,"height":height})
+            for frame, selector in [(plant,"#plant-capacity"), (page,"#capacity-screen .quota")]:
+                box = frame.locator(selector).bounding_box()
+                assert box and box["y"] >= 0 and box["y"] + box["height"] < height - (45 if width == 390 else 0), (width,selector,box)
+            assert "Quota: not available" in plant.locator("#plant-capacity").inner_text()
+            assert "Context of " + data["highest"]["agent"] in plant.locator("#capacity-peak").inner_text()
+            rows = page.locator("#capacity-risks li")
+            assert rows.count() == 5 and page.locator("#capacity-more summary").is_visible()
+            for i, expected in enumerate(data["risks"][:5]):
+                row = rows.nth(i)
+                assert row.locator("a").first.inner_text() == expected["agent"]
+                assert "% used" in row.inner_text() and "ago" in row.inner_text()
+                assert "90% used" in row.get_by_role("img").get_attribute("aria-label")
+                assert row.bounding_box()["y"] + row.bounding_box()["height"] < height - (45 if width == 390 else 0)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.screenshot(path=str(seed.directory / f"capacity-{width}.png"))
+        page.locator("#capacity-more summary").click()
+        assert page.locator("#capacity-more li").first.is_visible()
+        page.locator("#fresh").click()
+        page.locator("#window-age:text-matches('live')").wait_for()
+        page.keyboard.press("Escape")
+        flag.touch()
+        page.locator("#capacity-note:text-matches('reader failed since')").wait_for(timeout=35000)
+        assert page.locator(".context-meter").count() == 0
+        assert page.locator("#capacity-risks a").first.inner_text() == data["highest"]["agent"]
+        failed = page.request.get(url + "/api/swarm/capacity").json()
+        assert failed["capacity"]["unknown"] == 100 and not any(failed["capacity"]["bands"])
+        assert failed["tick"]["windows"]["failed"] and failed["tick"]["windows"]["good"]
+        for failure, minrows, sources in [("", 2, "windows"), ("panes", 1, "panes, windows")]:
+            mode.write_text(failure)
+            plant.wait_for_function("s=>document.querySelector('#status').textContent === s", arg="Not readable: " + sources, timeout=30000)
+            assert plant.locator("#status").evaluate("e=>e.clientHeight < 2*parseFloat(getComputedStyle(e).lineHeight)")
+            visible = plant.locator("#lines li").evaluate_all("""
+                rows=>rows.filter(e=>e.getBoundingClientRect().top>=document.querySelector('header').getBoundingClientRect().bottom &&
+                      e.getBoundingClientRect().bottom<=document.querySelector('.bottom').getBoundingClientRect().top).length""")
+            assert visible >= minrows, (sources, visible)
+        mode.write_text("store")
+        plant.locator("#status:text-matches('store')").wait_for(timeout=20000)
+        changed = json.loads(originals)
+        peak = next(w for w in changed.values() if w["used_tokens"] > 100)
+        peak["used_tokens"] = 93
+        observations.write_text(json.dumps(changed))
+        flag.unlink()
+        page.locator("#capacity-risks li").first.get_by_text("96% used", exact=False).first.wait_for(timeout=35000)
+        assert page.locator("#status").inner_text().startswith("Not readable: store")
+        mode.write_text("")
+        page.locator("html[data-store-ready=true]").wait_for(timeout=20000)
+        assert "96% used" in page.locator("#capacity-risks li").first.inner_text()
+    finally:
+        page.close()
+        flag.unlink(missing_ok=True)
+        mode.write_text("")
+        observations.write_text(originals)
 
 
 def check_readiness(context, url, census):
@@ -639,10 +723,16 @@ def inspect_station(seed, context, url):
         row = page.locator("#station-inbox li").filter(has_text="Station test request · sent, not yet seen")
         row.wait_for()
         assert body not in page.content()
+        mode = seed.directory / "mode"
+        mode.write_text("duplicate")
+        page.locator("#station-availability:text-matches('Census not valid')").wait_for()
+        assert write.is_disabled()
         row.get_by_role("button", name="Read this message").click()
         page.get_by_text(body, exact=True).wait_for()
         page.locator("#station-reader button").click()
         assert body not in page.content()
+        mode.write_text("")
+        page.wait_for_function("() => !document.querySelector('#station-buttons button').disabled")
         page.locator("#station-inbox button:enabled", has_text="Cancel this delivery").first.click()
         form = page.locator("#station-form")
         form.get_by_text("Recipient: " + label, exact=False).wait_for()
@@ -666,6 +756,11 @@ def inspect_station(seed, context, url):
         page.locator("html[data-store-ready=true]").wait_for()
         assert page.locator("#station-buttons button:disabled").count() == 5
         assert page.locator("#station-buttons").inner_text().count("Not available: needs a decision of the owner") == 5
+        stopped = seed.sql("SELECT 'agent-'||ordinal FROM cairn.agent_session WHERE native_session_id='past-member-stop'")
+        page.goto(url + "/agent/" + stopped)
+        page.locator("#station-line:text-matches('Stopped session')").wait_for()
+        assert "Last seen" in page.locator("#station-line").inner_text()
+        assert page.locator("#station-line a[href^='/needs?row=']").count() == 1
     finally:
         page.close()
 
@@ -1246,7 +1341,7 @@ def budget_cases(seed, url, pw):
                         3 if count else 0
                     ), row
                     assert all(v <= limit for v in row["bytes"]), row
-                    assert row["host_reads"][1:] == [0, 0], row
+                    assert row["host_reads"][1] <= 5 and row["host_reads"][2] == 0, row
                     if not count:
                         assert row["host_reads"] == [0, 0, 0], row
                     if case == "reconnects":

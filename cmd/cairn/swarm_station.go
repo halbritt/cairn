@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
-
 	"sort"
 	"strings"
 	"time"
@@ -89,7 +89,7 @@ type factoryStation struct {
 	Replacements  []stationTarget  `json:"replacements,omitempty"`
 }
 
-func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plantObservation) (json.RawMessage, *stationScope, error) {
+func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plantObservation, last *core.StationFacts) (json.RawMessage, *stationScope, error) {
 	var agent plantAgent
 	var line *plantLine
 	var also []stationLink
@@ -114,6 +114,10 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 		}
 	}
 	if line == nil {
+		if v.store == "not readable" {
+			return nil, nil, nil
+		}
+		*last = core.StationFacts{}
 		reason, seen, err := s.store.StationAbsence(ctx, s.collection, label)
 		if err != nil {
 			return nil, nil, err
@@ -140,15 +144,21 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 	if line.Kind == "campaign" {
 		i.Campaign = line.raw
 	}
-	f, err := s.readStation(ctx, s.collection, i)
-	if err != nil {
-		return nil, nil, err
+	// Store failure freezes the scoped facts. Host values still follow their own reader.
+	f := *last
+	if v.store != "not readable" {
+		fresh, err := s.readStation(ctx, s.collection, i)
+		if err != nil {
+			return nil, nil, err
+		}
+		f = fresh
 	}
 	if f.Identity != i {
 		return nil, nil, fmt.Errorf("station membership changed")
 	}
+	*last = f
 	out := factoryStation{CensusInvalid: v.projection.Invalid != "", Label: label, State: agent.State, Member: i.Campaign != "", Line: link(line), Also: also, Role: s.lineSummary(f.Role), Harness: s.lineSummary(f.Harness), Model: s.lineSummary(f.Model), Started: f.Started, Remaining: f.Remaining}
-	sc := &stationScope{identity: i, deliveries: map[string]bool{}, messages: map[string]bool{}, labels: f.Requests.Labels}
+	sc := &stationScope{identity: i, deliveries: map[string]bool{}, messages: map[string]bool{}, labels: maps.Clone(f.Requests.Labels)}
 	name := func(p string) string {
 		if p == f.Operator {
 			return "You"
@@ -217,7 +227,7 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 		}
 		out.Tracker = append(out.Tracker, stationLink{id, url})
 	}
-	windows := s.windowView(now)
+	windows := v.windowRead
 	out.Context = s.lineContext(i.ID, windows, now)
 	if w, ok := windows.Windows[i.ID]; ok && out.Context.Used != nil {
 		out.Used, out.Window = w.UsedTokens, w.WindowTokens

@@ -89,9 +89,10 @@ func TestStationProjection(t *testing.T) {
 	}
 	s.panes.latest = &swarmPaneObservation{Status: "ok", ObservedAt: now, Panes: map[string]swarmPane{"worker": {workspaceNumber: 12, tabNumber: 4, PaneID: "internal-pane", TerminalTitle: "Compiler"}}, family: map[string][]stationHelperRef{"worker/run": {{ID: "child", Execution: "child-run", State: "active"}}}}
 	s.prompts.latest = &swarmPromptObservation{Status: "ok", ObservedAt: now, Prompts: map[string]swarmPrompt{"worker": {swarmPromptLine: swarmPromptLine{Text: "Typed prompt"}, Kind: swarmPromptTyped}}}
+	var last core.StationFacts
 	read := func() factoryStation {
 		t.Helper()
-		raw, scope, err := s.stationSnapshot(t.Context(), agent.Label, v)
+		raw, scope, err := s.stationSnapshot(t.Context(), agent.Label, v, &last)
 		if err != nil || scope == nil {
 			t.Fatal(err)
 		}
@@ -107,6 +108,15 @@ func TestStationProjection(t *testing.T) {
 	out := read()
 	if out.Member || out.Source != "Reported task" || out.Task != "Plan CAIRN-912" || len(out.Tracker) != 1 || out.Pane != "Herdr #12 · tab 4" || len(out.Helpers) != 1 || out.Helpers[0].Label != "agent-2" || out.Context.Used != nil || out.Context.Reason == "" {
 		t.Fatalf("station: %+v", out)
+	}
+	v.store = "not readable"
+	s.readStation = func(context.Context, string, core.StationIdentity) (core.StationFacts, error) {
+		t.Fatal("store outage fetched a new Station")
+		return core.StationFacts{}, nil
+	}
+	v.windowRead = swarmWindowView{swarmWindowObservation: swarmWindowObservation{Status: "ok", ObservedAt: now, Windows: map[string]swarmWindow{agent.ID: {UsedTokens: 91, WindowTokens: 100, MeasuredAt: now}}}}
+	if fresh := read(); fresh.Context.Used == nil || *fresh.Context.Used != 91 || fresh.Task != out.Task {
+		t.Fatal("lost independent window update during store outage")
 	}
 	s.panes.latest.Helpers = map[string]string{"worker": "run"}
 	if got := read(); got.Task != "Task withheld" || len(got.Tracker) != 0 {

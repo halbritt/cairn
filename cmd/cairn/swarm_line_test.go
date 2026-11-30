@@ -100,11 +100,11 @@ func TestSwarmLineProjection(t *testing.T) {
 func TestSwarmLineSharedScope(t *testing.T) {
 	s := newSwarmServer(nil, "repo", 9000, "test-token", swarmNoPanes)
 	s.plant.read = func(context.Context, string) (core.PlantFacts, error) {
-		return core.PlantFacts{ObservedAt: time.Now(), Generation: 1, Total: 1, Sessions: []core.PlantSession{{ID: "abc", Label: "agent-1", Execution: "exec", Online: true, Project: "plum"}}}, nil
+		return core.PlantFacts{ObservedAt: time.Now(), Generation: 0, Total: 1, Sessions: []core.PlantSession{{ID: "abc", Label: "agent-1", Execution: "exec", Online: true, Project: "plum"}}}, nil
 	}
 	var reads atomic.Int32
 	s.readLine = func(_ context.Context, repo, kind, name string, generation int64) (core.LineFacts, error) {
-		if repo != "repo" || kind != "project" || name != "plum" || generation != 1 {
+		if repo != "repo" || kind != "project" || name != "plum" || generation != 0 {
 			return core.LineFacts{}, errors.New("wrong scope")
 		}
 		reads.Add(1)

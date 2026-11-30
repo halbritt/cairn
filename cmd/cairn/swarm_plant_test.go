@@ -251,7 +251,7 @@ func TestPlantReaderLifetime(t *testing.T) {
 			c := host.testStreamPath("/api/swarm/stream", "", nil)
 			defer c.close()
 			c.until(t, "tick")
-			if panes.Load() != 1 || transcripts.Load() != 0 || reads.Load() != 1 {
+			if panes.Load() != 1 || transcripts.Load() != 1 || reads.Load() != 1 {
 				t.Fatal("unexpected Plant reader")
 			}
 			deadline := time.Now().Add(5 * time.Second)
@@ -378,5 +378,40 @@ func TestPlantStreamReportsOmittedRevisions(t *testing.T) {
 		} else if len(before) != 0 || !tick.Partial || tick.Omitted != i-3 {
 			t.Fatalf("unmarked omission at %d: %+v", i, tick)
 		}
+	}
+}
+
+func TestCapacityMeasurements(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	total := 12
+	line := &plantLine{ID: "campaign:example", Name: "example", Idle: true}
+	c := plantCensus{Total: &total, Lines: []*plantLine{line}}
+	w := swarmWindowView{swarmWindowObservation: swarmWindowObservation{ObservedAt: now, Status: "ok", Windows: map[string]swarmWindow{}}}
+	for i, tokens := range []int64{499, 500, 749, 750, 899, 900, 1001, 1200, 920, 600, -1, 0} {
+		id := "agent-" + strconv.Itoa(i+1)
+		line.Agents = append(line.Agents, plantAgent{id: id, Label: id})
+		at := now.Add(-24 * time.Hour)
+		if i == 8 {
+			at = at.Add(-time.Second)
+		}
+		if i == 9 {
+			at = now.Add(time.Minute)
+		}
+		if i != 11 {
+			w.Windows[id] = swarmWindow{UsedTokens: tokens, WindowTokens: 1000, MeasuredAt: at}
+		}
+	}
+	s := &swarmServer{}
+	got := s.capacity(&c, w, now)
+	if got.Bands != [4]int{1, 2, 2, 3} || got.Historic != 1 || got.Unknown != 3 || got.Oldest == nil || len(got.Risks) != 3 || got.Risks[0].Agent != "agent-8" || got.Risks[1].Used != 101 || line.Context.Agent != "agent-8" || line.Idle {
+		t.Fatalf("capacity: %+v", got)
+	}
+	w.Status = "unavailable"
+	w.lastSuccess = now
+	line.Idle = true
+	line.Context = nil
+	last := s.capacity(&c, w, now.Add(time.Hour))
+	if len(last.Previous) != 3 || last.Bands != [4]int{} || last.Unknown != total || len(last.Risks) > 0 || !line.Idle || !c.Capacity.LastGood {
+		t.Fatalf("failed reader: %+v", last)
 	}
 }

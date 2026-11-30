@@ -8,10 +8,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/halbritt/cairn/core"
 )
 
 // All clients on one Line share its store read, projection and cursor history.
-// Plant subscriptions never start the prompt or window readers.
+// Plant owns the shared window reader. Only scoped pages also read prompts.
 func (s *swarmServer) subscribeFactory(r *http.Request) (chan plantObservation, func(), *plantHub) {
 	station := strings.HasPrefix(r.URL.Path, "/api/swarm/station")
 	if !station && !strings.HasPrefix(r.URL.Path, "/api/swarm/line") {
@@ -40,7 +42,7 @@ func (s *swarmServer) subscribeFactory(r *http.Request) (chan plantObservation, 
 		ctx, cancel := context.WithCancel(context.Background())
 		h.cancel = cancel
 		s.prompts.acquire()
-		s.windows.acquire()
+
 		if station && s.stationUsers.Add(1) == 1 {
 			select {
 			case s.panes.refresh <- struct{}{}:
@@ -70,7 +72,7 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 	if station {
 		defer s.stationUsers.Add(-1)
 	}
-	defer s.windows.release()
+
 	defer s.prompts.release()
 	defer func() {
 		s.linesMu.Lock()
@@ -87,6 +89,10 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 	}()
 	ch, done := s.plantSubscribe()
 	defer done()
+	var lastStation core.StationFacts
+	var lastLine *core.LineFacts
+	var lineGeneration int64
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -97,7 +103,7 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 			}
 			var data json.RawMessage
 			var grant *stationScope
-			if v.store == "live" && v.projection != nil {
+			if v.projection != nil {
 				var l *plantLine
 				for _, line := range v.projection.Lines {
 					if line.ID == id {
@@ -111,7 +117,7 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 				case station:
 					query, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
 					var err error
-					data, grant, err = s.stationSnapshot(query, label, v)
+					data, grant, err = s.stationSnapshot(query, label, v, &lastStation)
 					cancel()
 					if err != nil {
 						v.store = "not readable"
@@ -119,14 +125,19 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 				case l == nil:
 					data = json.RawMessage(`{"invalid":"Line unavailable"}`)
 				default:
-					query, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
-					f, err := s.readLine(query, s.collection, l.Kind, l.raw, v.facts.Generation)
-					cancel()
-					if err != nil {
-						v.store = "not readable"
-					} else {
+					if v.store == "live" {
+						query, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
+						fresh, err := s.readLine(query, s.collection, l.Kind, l.raw, v.facts.Generation)
+						cancel()
+						if err != nil {
+							v.store = "not readable"
+						} else {
+							lastLine, lineGeneration = &fresh, v.facts.Generation
+						}
+					}
+					if lastLine != nil && lineGeneration == v.facts.Generation {
 						now := s.now()
-						data, _ = json.Marshal(s.projectLine(l, v, f, s.windowView(now), s.promptView(now), now))
+						data, _ = json.Marshal(s.projectLine(l, v, *lastLine, v.windowRead, s.promptView(now), now))
 					}
 				}
 			}
@@ -154,6 +165,7 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 				current.db = v.db
 			}
 			current.retainDate = true
+			current.windows = v.windows
 			current.panes = v.panes
 			current.paneStatus = v.paneStatus
 			h.current = current
