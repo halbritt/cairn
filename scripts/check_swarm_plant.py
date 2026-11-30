@@ -454,7 +454,9 @@ def check_readiness(context, url, census):
         )
         server_ms = int(time.time() * 1000)
         for skew in (-60000, 60000):
-            p.clock.set_system_time(server_ms + skew)
+            p.clock.set_system_time((server_ms + skew) / 1000)
+            device_skew = p.evaluate("Date.now()") - server_ms
+            assert abs(device_skew - skew) < 5000, (device_skew, skew)
             for case, want in [
                 ("fresh", True),
                 ("missing-status", False),
