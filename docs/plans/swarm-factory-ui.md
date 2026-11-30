@@ -73,9 +73,10 @@ Measured on the live page on 2026-11-29, as its user. Counts and sizes only.
 6. **The page says what it does not know.** A value that is old, missing or
    unreadable is drawn as such, with its age or its reason. It is never
    drawn as zero or as "fine".
-7. **Dense, and the same on a phone.** One hundred agents fit on the first
-   screen at 1280 px as marks. At 390 px the same parts stack in the same
-   order.
+7. **Dense, and the same on a phone.** Each agent is one small mark, so the
+   first screen at 1280 px holds the totals, the calls on the owner and the
+   lines with trouble for a plant of one hundred agents. At 390 px the same
+   parts stack in the same order.
 8. **Read first.** The page reads the store and the host. It writes only
    when the owner uses an action, and each action is an operation that Cairn
    already has.
@@ -256,7 +257,7 @@ First screen at 1280 px:
    that state; label and role; what it works on, with the source of that
    text below it; what it holds and what waits for it; whom it waits on;
    context room as a bar and a number, with the compactions. Eight agents
-   are on the first screen and twelve by 1,000 px. Agents that are not online
+   are on the first screen and twelve by 1,100 px. Agents that are not online
    are one folded line.
 
 Below: the messages of the line, newest first, in a pane that scrolls by
@@ -410,7 +411,7 @@ The prototype has a switch for these six states.
 | Empty | Agents are online and nothing needs the owner, nothing was said, nothing landed. | Each part says so in one grey line, in words that tell what would appear: "Nothing needs you." "Nothing happened in the last 8 hours." "No agent waits on another." No picture, no large empty box. Lines still show their idle agents. |
 | Stale | The stream is lost, or the store read fails for more than 10 seconds. | The mark is amber: "Not live, last read 14:26". A band under the strip says when the page lost Cairn and that everything below is as it was then. All text turns grey. Every action is off and says why. The page tries again by itself and returns to normal without a reload. |
 | Degraded | One source fails while the store answers: Herdr, the transcript reader, or quota. | The mark is amber: "Live in part, 2 sources failed". A quiet band names each failed source and since when, and says what is still live. Only the parts that need the failed source change, as the next table says. |
-| 100 agents | 100 online sessions in 13 lines. | The same screens. Lines with trouble are on the first screen; the plant is 1,320 px tall at 1280 px. A line with more than 40 agents wraps its marks to a second row. |
+| 100 agents | 100 online sessions in 13 lines. | The same screens. Lines with trouble are on the first screen; the plant is 1,320 px tall at 1280 px. A line with more marks than fit one row wraps them to a second row. |
 | No agents | No session is online. | The bar is an empty outline and the band says "No agent is online" and when the last one stopped. "Needs you", the lines with their offline counts, the quota and the shift log stay. |
 
 What a failed source changes:
@@ -517,7 +518,7 @@ Rules for the page itself:
 | Time until a change is on the page | 2 s (campaign stream), 5 s (landing) | 5 s for the store, 10 s for pane state, 5 minutes for quota. |
 | Plant snapshot | Not measured | At most 60 KB for 100 agents before compression. Sent only when it changed. |
 | First screen complete | Not measured | 1 s on loopback, 2.5 s on a phone over the tailnet. |
-| Height of Plant with 100 agents | 3,601 px at 1280 px with 56 sessions | 1,600 px at 1280 px; 3,000 px at 390 px. |
+| Height of Plant with 100 agents | 3,601 px at 1280 px with 63 sessions online, 56 of them on that page | 1,600 px at 1280 px; 3,000 px at 390 px. |
 | Height of Line with 12 agents | 3,167 px with 7 members | 1,400 px at 1280 px. |
 | Elements on Plant with 100 agents | Not measured | 1,500. The prototype has 565. |
 | Scripts and styles | 3,160 lines | 150 KB, no framework, no build step, no web font. |
@@ -591,7 +592,7 @@ Needs you
 
 Line and Station
 
-- **AC-13** A line screen with 12 online agents shows all 12 by 1,000 px at 1280 px.
+- **AC-13** A line screen with 12 online agents shows all 12 by 1,100 px at 1280 px.
 - **AC-14** Members that are not online take one folded line.
 - **AC-15** The numbers of the flow strip equal the assignments of the ledger by
     status.
