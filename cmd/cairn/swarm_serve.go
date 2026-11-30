@@ -411,6 +411,8 @@ type swarmReads interface {
 }
 
 type swarmServer struct {
+	plantTokenLength int
+	plant            plantHub
 	// store performs the operator actions. reads is the same store.
 	store      *core.Store
 	reads      swarmReads
@@ -438,7 +440,7 @@ type swarmServer struct {
 
 func newSwarmServer(store *core.Store, collection string, port int, token string, panes swarmPaneReader) *swarmServer {
 	return &swarmServer{
-		store: store, reads: store, collection: collection, port: port, tokenHash: sha256.Sum256([]byte(token)),
+		plantTokenLength: len(token), store: store, reads: store, collection: collection, port: port, tokenHash: sha256.Sum256([]byte(token)),
 		tick: 2 * time.Second, panes: newSwarmPaneLoop(panes, 5*time.Second, 15*time.Second),
 		windows: newSwarmWindowLoop(swarmNoWindowReader, 15*time.Second, 60*time.Second),
 		prompts: newSwarmPromptLoop(swarmNoPromptReader, 15*time.Second, 60*time.Second),
@@ -837,7 +839,10 @@ func decodeSwarmBody(w http.ResponseWriter, r *http.Request, into any) bool {
 }
 
 var swarmAssets = map[string][2]string{
-	"/":           {"index.html", "text/html; charset=utf-8"},
+	"/classic":    {"index.html", "text/html; charset=utf-8"},
+	"/":           {"plant.html", "text/html; charset=utf-8"},
+	"/plant.js":   {"plant.js", "application/javascript; charset=utf-8"},
+	"/plant.css":  {"plant.css", "text/css; charset=utf-8"},
 	"/app.js":     {"app.js", "application/javascript; charset=utf-8"},
 	"/styles.css": {"styles.css", "text/css; charset=utf-8"},
 }
@@ -859,7 +864,14 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header.Set("Referrer-Policy", "no-referrer")
 	header.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
-	if asset, ok := swarmAssets[r.URL.Path]; ok {
+	assetPath := r.URL.Path
+	if assetPath == "/" && r.URL.Query().Has("campaign") {
+		assetPath = "/classic"
+	}
+	if strings.HasPrefix(assetPath, "/line/") {
+		assetPath = "/"
+	}
+	if asset, ok := swarmAssets[assetPath]; ok {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			header.Set("Allow", "GET, HEAD")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -871,7 +883,7 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		header.Set("Content-Type", asset[1])
-		header.Set("Cache-Control", "no-cache")
+		header.Set("Cache-Control", "no-store")
 		_, _ = w.Write(data)
 		return
 	}
@@ -979,6 +991,10 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeSwarmJSON(w, http.StatusOK, landing)
+	case r.URL.Path == "/api/swarm/plant/heartbeat":
+		s.plantHeartbeat(w, r, id)
+	case r.URL.Path == "/api/swarm/plant":
+		s.plantHTTP(w, r)
 	case r.URL.Path == "/api/swarm/campaign":
 		if r.Method != http.MethodGet {
 			swarmMethod(w, http.MethodGet)
@@ -1017,7 +1033,11 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.prompts.current(r.Context(), s.now, 5*time.Second)
 		writeSwarmJSON(w, http.StatusOK, map[string]any{"herdr": s.paneView(s.now()), "window": s.windowView(s.now()), "prompt": s.promptView(s.now())})
 	case r.URL.Path == "/api/swarm/stream":
-		s.handleStream(plain, stream, id, session)
+		if !r.URL.Query().Has("campaign") {
+			s.plantStream(plain, stream, id, session)
+		} else {
+			s.handleStream(plain, stream, id, session)
+		}
 	case strings.HasPrefix(r.URL.Path, "/api/swarm/action/"), r.URL.Path == "/api/swarm/event":
 		s.handleAction(w, r)
 	default:

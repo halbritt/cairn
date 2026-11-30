@@ -25,6 +25,7 @@ type swarmPane struct {
 }
 
 type swarmPaneObservation struct {
+	Helpers           map[string]string    `json:"-"`
 	ObservedAt        time.Time            `json:"observed_at"`
 	Status            string               `json:"status"`
 	Error             string               `json:"error,omitempty"`
@@ -53,8 +54,12 @@ func newHerdrPaneReader(bindingsDir, procRoot string) swarmPaneReader {
 			observation.Error = "no Cairn binding has an absolute Herdr executable"
 			return observation
 		}
+		observation.Helpers = map[string]string{}
 		sessions := make([]wake.PaneSession, 0, len(scan.sessions))
 		for _, session := range scan.sessions {
+			if session.HelperExecution != "" {
+				observation.Helpers[session.AgentID] = session.HelperExecution
+			}
 			sessions = append(sessions, session.PaneSession)
 		}
 		matches, err := scan.client.ObservePanes(ctx, sessions, os.Environ())
@@ -100,14 +105,19 @@ type swarmHerdrBinding struct {
 }
 
 type swarmHerdrState struct {
+	Helper *struct {
+		Parent string `json:"parent_native_session_id"`
+		State  string `json:"registry_state"`
+	} `json:"agy_subagent_leave_pending"`
 	Retired   swarmStateFlag  `json:"retired"`
 	Ending    swarmStateFlag  `json:"ending"`
 	Process   wake.ProcessRef `json:"process"`
 	Workspace string          `json:"workspace"`
 	Agent     struct {
-		ID       string `json:"agent_id"`
-		NativeID string `json:"native_session_id"`
-		Metadata struct {
+		Execution string `json:"execution_id"`
+		ID        string `json:"agent_id"`
+		NativeID  string `json:"native_session_id"`
+		Metadata  struct {
 			Harness string `json:"harness"`
 		} `json:"metadata"`
 	} `json:"agent"`
@@ -133,6 +143,7 @@ type swarmHerdrScan struct {
 }
 
 type swarmLocalSession struct {
+	HelperExecution string
 	wake.PaneSession
 	ConfigHome string
 	AgyHome    string
@@ -252,7 +263,11 @@ func appendSwarmHerdrSessions(ctx context.Context, scan *swarmHerdrScan, directo
 		if harness == "" {
 			harness = binding.Harness
 		}
-		scan.sessions = append(scan.sessions, swarmLocalSession{
+		helper := ""
+		if harness == "agy" && state.Helper != nil && state.Helper.Parent != "" && (state.Helper.State == "SUBAGENT_STATE_KILLED" || state.Helper.State == "SUBAGENT_STATE_ALIVE") {
+			helper = state.Agent.Execution
+		}
+		scan.sessions = append(scan.sessions, swarmLocalSession{HelperExecution: helper,
 			PaneSession: wake.PaneSession{
 				AgentID: state.Agent.ID, NativeSessionID: state.Agent.NativeID, Harness: harness,
 				Process: state.Process, StateDir: directory, StatePath: path,

@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Plant · Cairn</title><link rel="stylesheet" href="/plant.css"><script defer src="/plant.js"></script></head>
+<body>
+<header><nav aria-label="Primary"><a href="/" aria-current="page">Plant</a><a href="/classic">Present page</a></nav><button id="fresh" aria-expanded="false" aria-controls="sources">Waiting for the first read</button>
+<section id="sources" hidden><h2>Sources</h2><dl><dt>Store</dt><dd id="store-age"></dd><dt>Pane state</dt><dd id="pane-age"></dd></dl></section></header>
+<main><h1>Plant</h1><p id="status" role="status"></p>
+<form id="login" hidden><label>Swarm view token <input name="token" type="password" autocomplete="off" required></label><button>Sign in</button></form>
+<div id="view" hidden><section aria-labelledby="census-heading"><h2 id="census-heading">Agents by state</h2><p id="total"></p><div id="bar" aria-hidden="true"></div><div id="legend"></div><p id="helper"></p><p id="pane-note"></p></section>
+<section aria-labelledby="lines-heading"><h2 id="lines-heading">Lines</h2><ul id="lines"></ul><div id="idle-block" hidden><h3>Idle lines</h3><ul id="idle"></ul></div></section>
+<section id="selection" hidden><h2 id="selected-name"></h2><p id="selected-agents"></p></section></div></main>
+<nav class="bottom" aria-label="Screens"><a href="/">Plant</a><a href="/classic">Present page</a></nav>
+</body></html>

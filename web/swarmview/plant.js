@@ -1,0 +1,116 @@
+"use strict";
+(() => {
+  const el = id => document.getElementById(id);
+  const words = ["needs you","stalled","working","finished","idle"];
+  const kind = state => state === "needs you" ? "needs" : state;
+  const time = ms => Number.isFinite(ms) ? new Date(ms).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}) : "time unknown";
+  const age = ms => {const s=Math.max(0,Math.floor((Date.now()-ms)/1000));return s<60?s+" s":s<3600?Math.floor(s/60)+" min":Math.floor(s/3600)+" h"};
+  const set = (node,value) => {if(node.textContent!==value)node.textContent=value};
+  function node(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
+  let census, db=NaN, panes=NaN, good, store="waiting", connected=false, partial=false, omitted=0;
+  let began=Infinity,streamKey="", cursor="", delay=1000, epoch=0;
+  const fresh=el("fresh"),sources=el("sources");
+  function freshness(){
+    const live=connected && db>=began && store==="live" && Date.now()-db<=10000;
+    const paneOld=census && (census.panes!=="live" || Date.now()-panes>30000);
+    const short=innerWidth<=320;
+    const problems=[];
+    if(!live && census)problems.push("store");
+    if(paneOld)problems.push("panes");
+    const label=live ? (paneOld?"Not readable: panes":partial?"Partial updates":short?"Live":"Live, read "+age(db)+" ago") : census?"Not live "+time(db):"Waiting for the first read";
+    set(fresh,label);
+    set(el("store-age"),store+(Number.isFinite(db)?" · last read "+time(db):""));
+    set(el("pane-age"),(paneOld?"not readable":census?.panes||"waiting")+(Number.isFinite(panes)?" · last read "+time(panes):""));
+    set(el("status"),problems.length?"Not readable: "+problems.join(", ")+(census && !live?" · as of "+time(db):""):partial?"Partial: updates are held back · "+omitted+" events not sent":"");
+    document.documentElement.dataset.storeReady=String(Boolean(live && census && !partial && !census.invalid));
+  }
+  function toggle(open){sources.hidden=!open;fresh.setAttribute("aria-expanded",String(open))}
+  fresh.onclick=()=>toggle(sources.hidden);
+  document.addEventListener("keydown",e=>{if(e.key==="Escape" && !sources.hidden){toggle(false);fresh.focus()}});
+  function mark(state){return node("i","mark "+kind(state))}
+  function row(l,compact){
+    const li=node("li","line");li.dataset.line=l.id;
+    const a=node("a","",l.name);a.href="/line/"+encodeURIComponent(l.id);li.append(a);
+    const picture=node("span","marks");picture.setAttribute("aria-hidden","true");
+    const limit=compact?30:28;
+    for(const agent of l.agents.slice(0,limit))picture.append(mark(agent.state));
+    if(l.agents.length>limit)picture.append(node("span","more","+"+(l.agents.length-limit)+" more"));
+    li.append(picture);
+    const counts=new Map();
+    for(const a of l.agents)counts.set(a.state,(counts.get(a.state)||0)+1);
+    const parts=[...counts].map(([state,n])=>n+" "+state);
+    const summary=node("span","counts",l.agents.length?l.agents.length+" "+(l.agents.length===1?"agent":"agents")+": "+parts.join(", "):"No agent online");
+    if(l.offline)summary.append(node("span","offline"," · +"+l.offline+" offline"));
+    li.append(summary);
+    if(!compact)li.append(node("span","queue",l.queue?l.queue+" in queue · oldest "+age(Date.parse(l.oldest)):"Queue empty"));
+    return li;
+  }
+  function updateRows(id,lines,compact){
+    const list=el(id);const existing=new Map([...list.children].map(n=>[n.dataset.line,n]));
+    lines.forEach((l,i)=>{
+      const serialized=JSON.stringify(l);let item=existing.get(l.id);
+      existing.delete(l.id);
+      if(!item || item.dataset.version!==serialized){
+        const next=row(l,compact);next.dataset.version=serialized;
+        if(item){const target=document.activeElement===item.querySelector("a");item.replaceWith(next);if(target)next.querySelector("a").focus({preventScroll:true})}
+        item=next;
+      }
+      if(item!==list.children[i])list.insertBefore(item,list.children[i]||null);
+    });
+    for(const n of existing.values())n.remove();
+  }
+  function selection(){
+    const selected=location.pathname.startsWith("/line/")?decodeURIComponent(location.pathname.slice(6)):"";
+    const l=census?.lines.find(l=>l.id===selected);
+    el("selection").hidden=!selected;if(!selected)return;
+    set(el("selected-name"),l?.name||"Line unavailable");
+    const names=l?.agents.map(a=>a.label+" · "+a.state)||[];
+    for(const a of l?.also||[])names.push(a.label+" also in this line, counted in "+(census.lines.find(l=>l.id===a.counted_in)?.name||"another line"));
+    set(el("selected-agents"),names.join(" / ")||(l?"No agent online":"This line is absent from the latest census."));
+  }
+  document.addEventListener("click",e=>{const a=e.target.closest("a");if(!a || e.ctrlKey || e.metaKey || e.shiftKey || !a.pathname.startsWith("/line/"))return;
+    e.preventDefault();history.pushState(null,"",a.pathname);selection();el("selection").scrollIntoView()});
+  window.addEventListener("popstate",selection);
+  function render(c){
+    census=c;el("view").hidden=false;const fail=c.invalid;
+    set(el("total"),fail?"Census not valid: the parts do not add up · "+fail+(good?" · last good count: "+good.n+" agents at "+time(good.at):""):
+      c.total===0?"No agent is online":c.total+" agents online in "+c.lines.length+" lines");
+    el("bar").replaceChildren();el("bar").hidden=Boolean(fail);el("legend").replaceChildren();
+    const bands=c.panes==="live"?words:["stalled","busy","idle"];
+    for(const w of fail || !c.total?[]:bands){
+      const n=c.states[w]||0;
+      if(n){const seg=node("span","band "+kind(w));seg.style.flexGrow=n;el("bar").append(seg)}
+      const key=node("span","legend-item");key.append(mark(w),node("span","",n+" "+w));el("legend").append(key);
+    }
+    set(el("helper"),[c.helpers?c.helpers+" helper conversation"+(c.helpers===1?" is":"s are")+" counted as agents.":"",
+      c.helpers_unknown?"Full helper count not known: some online Antigravity sessions have no current helper evidence.":""].filter(Boolean).join(" "));
+    set(el("pane-note"),c.panes==="live"?"Finished means the agent ended its turn.":"Pane state unavailable. Busy and idle come from the session. Needs you and finished cannot be distinguished.");
+    const idle=c.lines.filter(l=>l.idle);const compact=idle.length>=3;
+    updateRows("lines",compact?c.lines.filter(l=>!l.idle):c.lines,false);el("idle-block").hidden=!compact;updateRows("idle",compact?idle:[],true);
+    selection();freshness();
+  }
+  function connect(){
+    const own=++epoch;connected=false;began=Infinity;store="waiting";
+    const source=new EventSource("/api/swarm/stream"+(cursor?"?cursor="+encodeURIComponent(cursor):""));
+    function on(type,fn){source.addEventListener(type,e=>{if(own===epoch)fn(JSON.parse(e.data),e)})}
+    on("hello", msg=>{streamKey=msg.stream;began=Date.parse(msg.started)});
+    on("alive",()=>{fetch("/api/swarm/plant/heartbeat?stream="+encodeURIComponent(streamKey)).catch(()=>{})});
+    on("snapshot",(c,e)=>{cursor=e.lastEventId;render(c)});
+    on("tick",t=>{connected=true;store=t.store;if(t.db_observed_at){db=Date.parse(t.db_observed_at);if(!census?.invalid && census)good={n:census.total,at:db}}
+      if(t.panes_observed_at)panes=Date.parse(t.panes_observed_at);partial=Boolean(t.partial);omitted=t.omitted||0;if(store==="live")delay=1000;freshness()});
+    on("reset",()=>{source.close();location.reload()});
+    source.onerror=()=>{if(own!==epoch)return;source.close();connected=false;freshness();
+      setTimeout(()=>{if(own===epoch)connect()},delay*(1+Math.random()/5));delay=Math.min(30000,delay*2)};
+  }
+  async function login(token){
+    const r=await fetch("/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token})});
+    if(!r.ok)throw Error();el("login").hidden=true;connect();
+  }
+  el("login").onsubmit=async e=>{e.preventDefault();const input=e.target.elements.token;const token=input.value;input.value="";try{await login(token)}catch{set(el("status"),"Sign-in failed.")}};
+  async function start(){
+    const token=new URLSearchParams(location.hash.slice(1)).get("token");if(location.hash)history.replaceState(null,"",location.pathname+location.search);
+    try {if(token){await login(token);return}const r=await fetch("/api/auth/session");if(r.ok && (await r.json()).authenticated){connect();return}}catch{}
+    el("login").hidden=false;
+  }
+  setInterval(()=>{if(el("login").hidden)freshness()},1000);start();
+})();

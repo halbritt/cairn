@@ -904,7 +904,7 @@ class Fixture:
             requests = self.stream_requests(other, "no-such-campaign", 8)
             require("NOT_FOUND" in other.evaluate("window.cairnSwarmView.resets()"), "no NOT_FOUND reset arrived")
             self.expect(other.locator("#fault")).to_contain_text("does not exist")
-            self.expect(other.locator("#fault a")).to_have_attribute("href", "./")
+            self.expect(other.locator("#fault a")).to_have_attribute("href", "/classic")
             require(len(requests) == 1, f"NOT_FOUND was retried: {len(requests)} stream requests in 8 s")
         finally:
             other.close()
@@ -1451,7 +1451,7 @@ class Fixture:
         outside = self.events["owner_outside"]
         landing = page.context.new_page()
         try:
-            landing.goto(f"http://127.0.0.1:{self.port}/")
+            landing.goto(f"http://127.0.0.1:{self.port}/classic")
             row = landing.locator(f"#landing-needs li.need[data-event='{outside['event_id']}']")
             self.expect(row).to_have_count(1, timeout=20000)
             require("local-uid:" not in landing.locator("#landing").inner_text(), "the landing page shows a raw principal")
@@ -1503,7 +1503,7 @@ class Fixture:
         require(row.locator("button", has_text="Acknowledge").count() == 0, "a campaign page offers Acknowledge on a delivery that is not the head")
         landing = page.context.new_page()
         try:
-            landing.goto(f"http://127.0.0.1:{self.port}/")
+            landing.goto(f"http://127.0.0.1:{self.port}/classic")
             outside_row = landing.locator(f"#landing-needs li.need[data-event='{outside['event_id']}']")
             self.expect(outside_row).to_have_count(1, timeout=20000)
             controls = outside_row.locator("button").all_inner_texts()
@@ -1979,7 +1979,7 @@ class Fixture:
             page.locator("#detail button.close").click()
         landing = page.context.new_page()
         try:
-            landing.goto(f"http://127.0.0.1:{self.port}/")
+            landing.goto(f"http://127.0.0.1:{self.port}/classic")
             self.expect(landing.locator("#campaigns")).to_contain_text(CAMPAIGN, timeout=15000)
             self.shot(landing, f"landing-{suffix}")
         finally:
@@ -2052,7 +2052,7 @@ class Fixture:
             board_places.append("campaign")
         landing = page.context.new_page()
         try:
-            landing.goto(f"http://127.0.0.1:{self.port}/")
+            landing.goto(f"http://127.0.0.1:{self.port}/classic")
             check(landing, "landing page")
             if board(landing, "landing page"):
                 board_places.append("landing")
@@ -2063,7 +2063,7 @@ class Fixture:
         phone = page.context.browser.new_context(viewport=PHONE)
         try:
             small = phone.new_page()
-            small.goto(f"http://127.0.0.1:{self.port}/#token=" + self.token)
+            small.goto(f"http://127.0.0.1:{self.port}/classic#token=" + self.token)
             check(small, "landing page at 390 px")
             if board(small, "landing page at 390 px"):
                 board_places.append("landing-390")
@@ -2089,7 +2089,7 @@ class Fixture:
         raw_principal(page, "the campaign page")
         landing = page.context.new_page()
         try:
-            landing.goto(f"http://127.0.0.1:{self.port}/")
+            landing.goto(f"http://127.0.0.1:{self.port}/classic")
             self.expect(landing.locator("#campaigns")).to_contain_text(CAMPAIGN, timeout=15000)
             raw_principal(landing, "the landing page")
         finally:
@@ -2146,7 +2146,7 @@ class Fixture:
         # Cairn's notices outside any campaign appear on the landing page.
         landing = page.context.new_page()
         try:
-            landing.goto(f"http://127.0.0.1:{self.port}/")
+            landing.goto(f"http://127.0.0.1:{self.port}/classic")
             self.expect(landing.locator("#campaigns")).to_contain_text(CAMPAIGN, timeout=15000)
             outside = [e for e in self.page_json("/api/swarm/landing")["events"] if e.get("system")]
             require(outside, "no Cairn-published event outside a campaign is on the landing page")
@@ -2202,7 +2202,7 @@ class Fixture:
 
     def signed_out_routes(self, page):
         landing = page.context.new_page()
-        landing.goto(f"http://127.0.0.1:{self.port}/")
+        landing.goto(f"http://127.0.0.1:{self.port}/classic")
         self.expect(landing.locator("#campaigns")).to_contain_text(CAMPAIGN, timeout=15000)
         page.locator("#flow li.event button", has_text="Open").first.click()
         self.expect(page.locator("#event-detail")).to_be_visible()
@@ -2356,7 +2356,7 @@ class Fixture:
             require(overflow <= 1, f"page scrolls horizontally by {overflow}px at phone width")
             self.shot(page, "phone-campaign")
             self.view_shots(page, "phone")
-            page.goto(f"http://127.0.0.1:{self.port}/")
+            page.goto(f"http://127.0.0.1:{self.port}/classic")
             self.expect(page.locator("#campaigns")).to_contain_text(CAMPAIGN, timeout=15000)
             if self.events.get("bystander"):
                 self.expect(page.locator("#landing-events")).to_contain_text("Bystander note outside any campaign", timeout=10000)

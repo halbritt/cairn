@@ -1035,7 +1035,7 @@
   function showMissingCampaign(message) {
     const fault = byID("fault");
     setChildren(fault, `The campaign "${state.campaign}" does not exist${message ? " (" + message + ")" : ""}. `,
-      el("a", { href: "./", text: "Go to the list of campaigns" }));
+      el("a", { href: "/classic", text: "Go to the list of campaigns" }));
     fault.hidden = false;
     byID("campaign").hidden = true;
   }

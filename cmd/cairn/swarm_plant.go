@@ -1,0 +1,203 @@
+package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/halbritt/cairn/core"
+)
+
+// The Plant wire projection contains no raw session IDs, task, prompt, pane
+// title, service errors or message envelopes. Line names are the only free text.
+type plantAgent struct {
+	Label string `json:"label"`
+	State string `json:"state"`
+}
+type plantOther struct {
+	Label     string `json:"label"`
+	CountedIn string `json:"counted_in"`
+}
+type plantLine struct {
+	ID      string       `json:"id"`
+	Name    string       `json:"name"`
+	Kind    string       `json:"kind"`
+	Agents  []plantAgent `json:"agents"`
+	Also    []plantOther `json:"also,omitempty"`
+	Offline int          `json:"offline"`
+	Queue   int          `json:"queue"`
+	Oldest  *time.Time   `json:"oldest,omitempty"`
+	Idle    bool         `json:"idle"`
+	problem bool
+	working int
+	gate    bool
+}
+type plantCensus struct {
+	Total          *int           `json:"total,omitempty"`
+	Invalid        string         `json:"invalid,omitempty"`
+	States         map[string]int `json:"states,omitempty"`
+	Lines          []*plantLine   `json:"lines"`
+	Panes          string         `json:"panes"`
+	Helpers        int            `json:"helpers"`
+	HelpersUnknown bool           `json:"helpers_unknown,omitempty"`
+}
+
+// A withheld name still needs a stable opaque identity so two withheld names
+// cannot combine lines, and none of their text can appear in a URL.
+func (s *swarmServer) plantLineName(kind, name string) (string, string) {
+	if kind == "no-project" {
+		return kind, "No project"
+	}
+	if len(name) > 256 || strings.HasPrefix(name, "~") || strings.ContainsAny(name, "@?#\\") || strings.Contains(name, "://") || strings.Contains(name, "cairn ") || strings.Contains(name, "herdr agent focus") || swarmPromptMask(name) != name || s.plantNameHasToken(name) {
+		digest := sha256.Sum256([]byte(kind + "\x00" + name))
+		return fmt.Sprintf("%s:~%x", kind, digest[:12]), "text withheld"
+	}
+	return kind + ":" + name, name
+}
+func (s *swarmServer) plantNameHasToken(name string) bool {
+	n := s.plantTokenLength
+	if n == 0 {
+		return false
+	}
+	for i := 0; i+n <= len(name); i++ {
+		if sha256.Sum256([]byte(name[i:i+n])) == s.tokenHash {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.Time) plantCensus {
+	live := p.Status == "ok" && !p.ObservedAt.IsZero() && now.Sub(p.ObservedAt) <= 30*time.Second
+	out := plantCensus{Total: &f.Total, States: map[string]int{}, Lines: []*plantLine{}, Panes: "not readable"}
+	if live {
+		out.Panes = "live"
+	} else if p.Status == "ok" {
+		out.Panes = "old"
+	}
+	lines := map[string]*plantLine{}
+	lineFor := func(kind, name string) *plantLine {
+		id, name := s.plantLineName(kind, name)
+		if l := lines[id]; l != nil {
+			return l
+		}
+		l := &plantLine{ID: id, Name: name, Kind: kind, Agents: []plantAgent{}}
+		lines[id] = l
+		return l
+	}
+	memberships := map[string][]*plantLine{}
+	for _, m := range f.Campaigns {
+		l := lineFor("campaign", m.Name)
+		l.gate = m.Gate
+		memberships[m.Member] = append(memberships[m.Member], l)
+	}
+	seen := map[string]bool{}
+	for _, a := range f.Sessions {
+		var l *plantLine
+		member := memberships["agent/"+a.ID]
+		switch {
+		case len(member) > 0:
+			l = member[0]
+		case a.Project != "":
+			l = lineFor("project", a.Project)
+		default:
+			l = lineFor("no-project", "")
+		}
+		if !a.Online {
+			l.Offline++
+			continue
+		}
+		if seen[a.ID] {
+			out.Invalid = "duplicate session ID"
+		}
+		seen[a.ID] = true
+		if len(member) > 1 {
+			for _, other := range member[1:] {
+				other.Also = append(other.Also, plantOther{a.Label, l.ID})
+			}
+		}
+		status := ""
+		pane, hasPane := p.Panes[a.ID]
+		if live {
+			status = pane.AgentStatus
+		}
+		state := "idle"
+		switch {
+		case live && (a.OwnerTurn || status == "blocked"):
+			state = "needs you"
+		case a.Stalled:
+			state = "stalled"
+		case status == "working":
+			state = "working"
+		case (!live || !hasPane) && a.Reported == "busy":
+			state = "busy"
+		case status == "done":
+			state = "finished"
+		}
+		l.Agents = append(l.Agents, plantAgent{a.Label, state})
+		l.Queue += a.Queue
+		if a.Oldest != nil && (l.Oldest == nil || a.Oldest.Before(*l.Oldest)) {
+			l.Oldest = a.Oldest
+		}
+		if state == "needs you" || state == "stalled" {
+			l.problem = true
+		}
+		band := state
+		if state == "busy" && live {
+			band = "working"
+		}
+		out.States[band]++
+		if band == "working" || band == "busy" {
+			l.working++
+		}
+		if a.Harness == "agy" || a.Harness == "antigravity" {
+			switch {
+			case live && p.Helpers[a.ID] != "" && p.Helpers[a.ID] == a.Execution:
+				out.Helpers++
+			default:
+				out.HelpersUnknown = true
+			}
+		}
+	}
+	lineTotal, stateTotal := 0, 0
+	for _, l := range lines {
+		if len(l.Agents) == 0 && l.Kind != "campaign" {
+			continue
+		}
+		l.Idle = !l.problem && l.working == 0 && l.Queue == 0 && !l.gate
+		for _, a := range l.Agents {
+			if a.State != "idle" {
+				l.Idle = false
+				break
+			}
+		}
+		lineTotal += len(l.Agents)
+		out.Lines = append(out.Lines, l)
+	}
+	for _, n := range out.States {
+		stateTotal += n
+	}
+	if out.Invalid == "" && (len(seen) != f.Total || stateTotal != f.Total || lineTotal != f.Total) {
+		out.Invalid = "line or state total differs from the session count"
+	}
+	if out.Invalid != "" {
+		out.Total = nil
+		out.States = nil
+	}
+	sort.Slice(out.Lines, func(i, j int) bool {
+		a, b := out.Lines[i], out.Lines[j]
+		if a.problem != b.problem {
+			return a.problem
+		}
+		if a.working != b.working {
+			return a.working > b.working
+		}
+		if len(a.Agents) != len(b.Agents) {
+			return len(a.Agents) > len(b.Agents)
+		}
+		return a.ID < b.ID
+	})
+	return out
+}
