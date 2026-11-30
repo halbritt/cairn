@@ -61,6 +61,11 @@ type AgentSessionRef struct {
 	ExecutionID string `json:"execution_id"`
 }
 
+type LeaveAgentRequest struct {
+	AgentSessionRef
+	IfInboxEmpty bool `json:"if_inbox_empty,omitempty"`
+}
+
 type agentSessionChannel struct {
 	Ref         AgentSessionRef
 	Profile     string
@@ -319,14 +324,20 @@ func (s *Store) UpdateAgent(ctx context.Context, req UpdateAgentRequest, dest De
 }
 
 func (s *Store) HeartbeatAgent(ctx context.Context, ref AgentSessionRef, dest Destination) (AgentInstance, error) {
-	return s.agentPresence(ctx, ref, false, dest)
+	return s.agentPresence(ctx, ref, false, false, dest)
 }
 
 func (s *Store) LeaveAgent(ctx context.Context, ref AgentSessionRef, dest Destination) (AgentInstance, error) {
-	return s.agentPresence(ctx, ref, true, dest)
+	return s.agentPresence(ctx, ref, true, false, dest)
 }
 
-func (s *Store) agentPresence(ctx context.Context, ref AgentSessionRef, leaving bool, dest Destination) (AgentInstance, error) {
+// LeaveAgentIfInboxEmpty leaves a finished conversation online while it has
+// queued or held work. An unchanged session with Stopped=false means deferred.
+func (s *Store) LeaveAgentIfInboxEmpty(ctx context.Context, ref AgentSessionRef, dest Destination) (AgentInstance, error) {
+	return s.agentPresence(ctx, ref, true, true, dest)
+}
+
+func (s *Store) agentPresence(ctx context.Context, ref AgentSessionRef, leaving, ifInboxEmpty bool, dest Destination) (AgentInstance, error) {
 	if err := validEventDestination(dest); err != nil {
 		return AgentInstance{}, err
 	}
@@ -345,6 +356,22 @@ func (s *Store) agentPresence(ctx context.Context, ref AgentSessionRef, leaving 
 	if !leaving {
 		if err = activeAgent(a); err != nil {
 			return a, err
+		}
+	}
+	if ifInboxEmpty {
+		if a.Stopped {
+			return a, tx.Commit(ctx)
+		}
+		// The session lock also guards native and session-scoped manual claims
+		// and publication through a live session resolution.
+		var occupied bool
+		err = tx.QueryRow(ctx, `SELECT `+unfinishedNativeByAgent+` OR `+unfinishedWakeByInbox+`
+			OR EXISTS(SELECT 1 FROM cairn.agent_delivery WHERE consumer=$2 AND state IN ('pending','leased'))`, a.AgentID, a.Inbox).Scan(&occupied)
+		if err != nil {
+			return a, err
+		}
+		if occupied {
+			return a, tx.Commit(ctx)
 		}
 	}
 	a, err = scanAgentSession(tx.QueryRow(ctx, `UPDATE cairn.agent_session SET stopped=$2,last_seen=clock_timestamp(),expires_at=clock_timestamp()+CASE WHEN $2 THEN interval '0 seconds' ELSE interval '90 seconds' END WHERE agent_id=$1 RETURNING `+agentSessionColumns, ref.AgentID, leaving))

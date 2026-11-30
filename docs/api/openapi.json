@@ -8888,6 +8888,50 @@
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.InstructionLimits"
       },
+      "core.LeaveAgentRequest": {
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "execution_id": {
+            "type": "string"
+          },
+          "if_inbox_empty": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "agent_id",
+          "execution_id"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.LeaveAgentRequest"
+      },
+      "core.LeaveAgentRequest.accepted": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "execution_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "if_inbox_empty": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.LeaveAgentRequest"
+      },
       "core.ListTeamCampaignsRequest": {
         "properties": {
           "active_only": {
@@ -20755,10 +20799,16 @@
                           "string",
                           "null"
                         ]
+                      },
+                      "if_inbox_empty": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
                       }
                     },
                     "type": "object",
-                    "x-go-type": "github.com/halbritt/cairn/core.AgentSessionRef"
+                    "x-go-type": "github.com/halbritt/cairn/core.LeaveAgentRequest"
                   },
                   {
                     "type": "null"
@@ -20827,10 +20877,10 @@
           }
         },
         "x-cairn-canonical-request": {
-          "$ref": "#/components/schemas/core.AgentSessionRef"
+          "$ref": "#/components/schemas/core.LeaveAgentRequest"
         },
         "x-cairn-go-types": {
-          "request": "github.com/halbritt/cairn/core.AgentSessionRef",
+          "request": "github.com/halbritt/cairn/core.LeaveAgentRequest",
           "response": "github.com/halbritt/cairn/core.AgentInstance"
         },
         "x-cairn-local-roles": [

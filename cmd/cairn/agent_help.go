@@ -149,7 +149,7 @@ var agentJSONHelp = map[string]agentJSONHelpSpec{
 		Example: `{"agent_id":"AGENT_UUID","execution_id":"EXECUTION_UUID"}`,
 	},
 	"agent-leave": {
-		Detail:  "Refresh 90-second presence or mark the current execution stopped. Use the base profile; obsolete execution UUIDs are refused.",
+		Detail:  "Mark the current execution stopped using the base profile and current execution UUID. Set if_inbox_empty to keep the session online while it has queued or held work. A guarded leave that returns stopped=false was deferred.",
 		Example: `{"agent_id":"AGENT_UUID","execution_id":"EXECUTION_UUID"}`,
 	},
 	"agent-resolve": {

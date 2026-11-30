@@ -53,3 +53,47 @@ func TestAgentSessionUsesExistingProfileAndDistinctInbox(t *testing.T) {
 		t.Fatalf("empty session selection silently used the base inbox: %v", err)
 	}
 }
+
+func TestGuardedAgentLeaveWaitsForPendingAndLeasedDelivery(t *testing.T) {
+	client, _, repo, _ := authenticatedHost(t, "agent", "hosted", nil)
+	ctx := context.Background()
+	var agent core.AgentInstance
+	registration := core.RegisterAgentRequest{RequestID: uuid.NewString(), Binding: "agy-fixture", NativeSessionID: uuid.NewString(),
+		Metadata: core.AgentMetadata{Harness: "agy", Project: "fixture", Workspace: "/fixture", State: "idle", DeliveryMode: "existing-session"}}
+	if err := client.Call(ctx, "agent-register", registration, &agent); err != nil {
+		t.Fatal(err)
+	}
+	ref := core.AgentSessionRef{AgentID: agent.AgentID, ExecutionID: agent.ExecutionID}
+	leave := core.LeaveAgentRequest{AgentSessionRef: ref, IfInboxEmpty: true}
+	assertStopped := func(want bool) {
+		t.Helper()
+		var result core.AgentInstance
+		if err := client.Call(ctx, "agent-leave", leave, &result); err != nil || result.Stopped != want || result.Online == want {
+			t.Fatalf("guarded leave: stopped=%v online=%v, want stopped=%v (err=%v)", result.Stopped, result.Online, want, err)
+		}
+	}
+	var note core.Record
+	if err := client.Call(ctx, "create", core.CreateRequest{RequestID: uuid.NewString(), Draft: core.Draft{Kind: "note", Body: "helper work", Sensitivity: "shareable", ClaimType: "self", Scope: core.Scope{Repo: repo, TaskID: "*", RunID: "*"}}}, &note); err != nil {
+		t.Fatal(err)
+	}
+	var event core.AgentEvent
+	request := core.PublishEventRequest{RequestID: uuid.NewString(), Ref: core.RecordVersionRef{RecordID: note.RecordID, Version: note.Version},
+		Kind: "request", Destination: core.EventDestination{Type: "agent", Name: agent.Inbox}}
+	if err := client.Call(ctx, "event-publish", request, &event); err != nil {
+		t.Fatal(err)
+	}
+	assertStopped(false)
+
+	session := client.ForAgentSession(ref)
+	var next core.NextEventResult
+	if err := session.Call(ctx, "event-next", core.NextEventRequest{}, &next); err != nil || next.Delivery == nil || next.Delivery.Event.EventID != event.EventID {
+		t.Fatalf("guarded leave must preserve pending work: %+v %v", next, err)
+	}
+	assertStopped(false)
+	var done core.AgentDelivery
+	complete := core.CompleteEventRequest{RequestID: uuid.NewString(), DeliveryID: next.Delivery.DeliveryID, LeaseID: next.Delivery.LeaseID, Disposition: "handled"}
+	if err := session.Call(ctx, "event-complete", complete, &done); err != nil || done.State != "handled" {
+		t.Fatalf("guarded leave must preserve leased work: %+v %v", done, err)
+	}
+	assertStopped(true)
+}

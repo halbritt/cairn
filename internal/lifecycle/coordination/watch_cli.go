@@ -23,6 +23,7 @@ import (
 const (
 	watchIntervalSeconds      = 30.0
 	cancelPollIntervalSeconds = 2.0
+	agySubagentLeavePending   = "agy_subagent_leave_pending"
 )
 
 func (c *CLI) WatchCommand(ctx context.Context, a cliArgs, errOut io.Writer) (int, error) {
@@ -387,13 +388,6 @@ func (c *CLI) watchSessionLocked(ctx context.Context, config *value.Value, path 
 			return nil, nil, err
 		}
 		if alive {
-			var finished *value.Value
-			if value.Truth(state.Get("agent")) {
-				finished, err = c.agySubagentFinished(config, state, path)
-				if err != nil {
-					return nil, nil, err
-				}
-			}
 			if !value.Truth(state.Get("agent")) {
 				reg, err := nativeRequired(state, "registration")
 				if err != nil {
@@ -404,31 +398,104 @@ func (c *CLI) watchSessionLocked(ctx context.Context, config *value.Value, path 
 					return nil, nil, err
 				}
 				state.Set("agent", agent)
-			} else if value.Truth(finished) {
-				parent, err := nativeRequired(finished, "parent")
-				if err != nil {
-					return nil, nil, err
-				}
-				nativePop(finished, "parent")
-				ev := nativeClone(finished)
-				ev.Set("parent_display_name", parent.Get("display_name"))
-				state.Set("ending_evidence", ev)
-				if err := ns.Retire(ctx, "agy_subagent_finished", 4*time.Second); err != nil {
-					return nil, nil, err
-				}
 			} else {
-				prepared, cancelPrepared, err = c.watchLiveAgentSession(ctx, config, state, path, errOut)
-				if err != nil {
+				if err := c.watchAgySubagentRetirement(ctx, ns); err != nil {
 					return nil, nil, err
+				}
+				if !value.Truth(state.Get("retired")) {
+					prepared, cancelPrepared, err = c.watchLiveAgentSession(ctx, config, state, path, errOut)
+					if err != nil {
+						return nil, nil, err
+					}
 				}
 			}
 		} else if !value.Truth(state.Get("agent")) {
 			state.Set("retired", value.Boolean(true))
-		} else if err := ns.Retire(ctx, "process_exited", 4*time.Second); err != nil {
-			return nil, nil, err
+		} else {
+			nativePop(state, agySubagentLeavePending)
+			if err := ns.Retire(ctx, "process_exited", 4*time.Second); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	return prepared, cancelPrepared, c.writeState(path, state)
+}
+
+func (c *CLI) watchAgySubagentRetirement(ctx context.Context, ns *NativeSession) error {
+	if !value.SameText(ns.Config.Get("harness"), "agy") {
+		return nil
+	}
+	state := ns.Record
+	finished, err := c.agySubagentFinished(ns.Config, state, ns.Path)
+	if err != nil {
+		return err
+	}
+	evidence := state.Get(agySubagentLeavePending)
+	if finished == nil && evidence == nil {
+		return nil
+	}
+	ref, err := c.sessionRef(state.Get("agent"))
+	if err != nil {
+		return err
+	}
+	var stopped bool
+	if finished != nil {
+		if ns.Host.Journal == nil {
+			return &value.ProfileUnavailable{}
+		}
+		// A missing index can still have journals on disk.
+		flushed, err := ns.Host.Journal.Flush(ctx, ns.Config, state, FlushAll)
+		if err != nil || !flushed {
+			return err
+		}
+		parent := finished.Get("parent")
+		nativePop(finished, "parent")
+		finished.Set("parent_display_name", parent.Get("display_name"))
+		evidence = finished
+		// Allow hooks to keep using the session until the guarded leave succeeds.
+		// The evidence also lets the next scan reconcile a lost API response.
+		state.Set(agySubagentLeavePending, evidence)
+		if err := ns.Save(); err != nil {
+			return err
+		}
+		ref.Set("if_inbox_empty", value.Boolean(true))
+		left, err := c.call(ctx, ns.Config, "agent-leave", ref, NativeCallOptions{Timeout: 4 * time.Second})
+		switch {
+		case nativeContains(RetiredSessionCodes, nativeCode(err)):
+			stopped = true
+		case err != nil:
+			return err
+		case left.Get("stopped") == nil || left.Get("stopped").Kind != value.Bool:
+			return nativeRefusal("API_UNAVAILABLE", "Cairn did not confirm the guarded session leave")
+		default:
+			stopped = left.Get("stopped").Boolean
+		}
+	} else {
+		// A previous leave may have committed before the registry changed. Check
+		// that execution without initiating a new leave on stale evidence.
+		page, err := c.call(ctx, ns.Config, "agent-directory", nativeMap("repo", ns.Config.Get("repo"), "agent_id", ref.Get("agent_id"), "include_offline", true), NativeCallOptions{})
+		if err != nil {
+			return err
+		}
+		agents := page.Get("agents")
+		if agents == nil || agents.Kind != value.Array {
+			return nativeRefusal("API_UNAVAILABLE", "Cairn did not return a session directory page")
+		}
+		if len(agents.Items) == 1 {
+			agent := agents.Items[0]
+			stoppedField := agent.Get("stopped")
+			stopped = nativeEqual(agent.Get("agent_id"), ref.Get("agent_id")) && nativeEqual(agent.Get("execution_id"), ref.Get("execution_id")) &&
+				stoppedField != nil && stoppedField.Kind == value.Bool && stoppedField.Boolean
+		}
+	}
+	if stopped {
+		state.Set("ending", value.Boolean(true))
+		state.Set("ending_reason", value.Text("agy_subagent_finished"))
+		state.Set("ending_evidence", evidence)
+		state.Set("retired", value.Boolean(true))
+	}
+	nativePop(state, agySubagentLeavePending)
+	return nil
 }
 
 func (c *CLI) watchLiveAgentSession(ctx context.Context, config, state *value.Value, path string, errOut io.Writer) (*value.Value, *value.Value, error) {

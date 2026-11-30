@@ -41,16 +41,19 @@ home keeps its own binding; agents keep their conversation UUIDs across resume.
   it online as an inbox target. The watcher reads Agy's own state: the parent's
   registry `brain/<parent>/.system_generated/subagents/<id>.json` must name the
   conversation, and the parent must be a registered conversation in the same
-  process. The subagent is finished when that record is `SUBAGENT_STATE_KILLED`,
+  process, including a registration that is ending or retired. The subagent is
+  finished when that record is `SUBAGENT_STATE_KILLED`,
   or when it is `SUBAGENT_STATE_ALIVE`, Agy's last hook was a fully idle Stop, its
-  `transcript.jsonl` ends with a completed `PLANNER_RESPONSE` at least one hour
-  old, and no message waits in its `messages/undelivered`. A conversation with an
-  inbox attempt or journal stays. The watcher then leaves through `agent-leave`
-  with `ending_reason` `agy_subagent_finished` and records the evidence as
-  `ending_evidence`. Running subagents are never stopped. A later
-  parent-initiated turn registers the conversation again. Deliveries already
-  pending for it stay pending; an operator can fail them with
-  `cairn stopped-inbox-expire`.
+  `transcript.jsonl` ends with a completed `PLANNER_RESPONSE`, both the response
+  and the transcript's modification time are at least one hour old, and no
+  message waits in its `messages/undelivered`. A conversation stays online while
+  it has a local inbox intent, attempt, or journal. The store also defers the
+  leave while the inbox has a pending or leased delivery or an unfinished
+  native or wake attempt. When retirement succeeds, the watcher records
+  `ending_reason` `agy_subagent_finished` and `ending_evidence`. A later
+  parent-initiated turn can register the conversation again. An explicit
+  delivery to an already stopped inbox can stay pending until a later turn or
+  operator expiry with `cairn stopped-inbox-expire`.
 - OpenCode receives context in its next main request transformation. Hermes
   receives it before its next turn. Their idle/post-turn callbacks reconcile
   existing handling; they do not start another turn themselves.

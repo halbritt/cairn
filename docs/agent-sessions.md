@@ -204,10 +204,15 @@ session after a database restore; the watcher cannot do that by itself.
 
 Claude uses `SessionStart`, `UserPromptSubmit`, `Stop`, `SessionEnd` and
 `PostToolUse`; Codex uses those five events plus `Interrupt`. Agy uses
-flat PreInvocation/Stop handlers and its `fullyIdle` observation. OpenCode uses
-request transformation and idle/delete/dispose events. Hermes uses pre/post-turn
-hooks and request middleware. Hermes gateway presence ends with each agent turn:
-the gateway PID alone does not establish an idle conversation's reachability.
+flat PreInvocation/Stop handlers and its `fullyIdle` observation. Both top-level
+and helper conversations register under their own native IDs. A starter in the
+same process can supply evidence that a helper has finished even after the
+starter's registration is ending or retired. The watcher keeps a helper online
+while its inbox has queued or held work. See [Agy helper retirement](native-inbox.md#boundaries-and-ownership).
+OpenCode uses request transformation and idle/delete/dispose events. Hermes
+uses pre/post-turn hooks and request middleware. Hermes gateway presence ends
+with each agent turn: the gateway PID alone does not establish an idle
+conversation's reachability.
 
 Context injection identifies the agent and execution using the existing profile.
 Model/workspace/state observations preserve the selected task summary and project

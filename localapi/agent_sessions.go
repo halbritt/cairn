@@ -57,8 +57,12 @@ var agentSessionOperations = []OperationSpec{
 		agent.MachineID = c.machineID
 		return agent, err
 	}),
-	bindOperation(OperationSpec{Name: "agent-leave", SourceFile: "agent_sessions.go", RemoteAllowed: true, RetryClass: "idempotent"}, func(ctx context.Context, _ *Server, _ *http.Request, c client, req core.AgentSessionRef) (core.AgentInstance, error) {
-		agent, err := c.store.LeaveAgent(ctx, req, c.destination)
+	bindOperation(OperationSpec{Name: "agent-leave", SourceFile: "agent_sessions.go", RemoteAllowed: true, RetryClass: "idempotent"}, func(ctx context.Context, _ *Server, _ *http.Request, c client, req core.LeaveAgentRequest) (core.AgentInstance, error) {
+		leave := c.store.LeaveAgent
+		if req.IfInboxEmpty {
+			leave = c.store.LeaveAgentIfInboxEmpty
+		}
+		agent, err := leave(ctx, req.AgentSessionRef, c.destination)
 		agent.MachineID = c.machineID
 		return agent, err
 	}),

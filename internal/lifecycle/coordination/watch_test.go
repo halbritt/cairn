@@ -20,7 +20,6 @@ func newTestWatchCLI(t *testing.T, root, procRoot string) (*CLI, *value.SourceRe
 	cli, prof := newTestHookCLI(t, root)
 	prof.Definition.Readers[siteLastJSONLRecord] = value.ReaderRoute{
 		Input:  "bytes-json",
-		Codec:  &value.Codec{Name: "utf-8", Errors: "strict"},
 		Domain: "synthetic",
 	}
 	cli.ProcRoot = procRoot
@@ -51,8 +50,8 @@ func newTestWatchCLI(t *testing.T, root, procRoot string) (*CLI, *value.SourceRe
 			return nativeMap("delivery_id", nil), nil
 		case "session-delivery-observe":
 			return nativeMap("ok", true), nil
-		case "agent-retire":
-			return nativeMap("ok", true), nil
+		case "agent-leave":
+			return nativeMap("stopped", true), nil
 		default:
 			return nativeMap("ok", true), nil
 		}
@@ -127,7 +126,7 @@ func TestWatchOnceRegisterHeartbeatRetireAndQ10(t *testing.T) {
 	}
 }
 
-func TestWatchCodexErrorWakeAndAgySubagentFinished(t *testing.T) {
+func TestWatchCodexErrorWake(t *testing.T) {
 	if cls, name := codexErrorClass(value.Text("server_overloaded")); cls != "transient" || name != "server_overloaded" {
 		t.Fatalf("unexpected codexErrorClass: %s, %s", cls, name)
 	}
@@ -138,6 +137,37 @@ func TestWatchCodexErrorWakeAndAgySubagentFinished(t *testing.T) {
 		t.Fatalf("unexpected codexErrorClass 503: %s, %s", cls, name)
 	}
 
+}
+
+func TestWatchAgySubagentFinished(t *testing.T) {
+	for _, tc := range []agySubagentWatchCase{
+		{name: "live starter", wantRetired: true},
+		{name: "retired starter", parentState: "retired", wantRetired: true},
+		{name: "ending starter", parentState: "ending", wantRetired: true},
+		{name: "starter process mismatch", parentState: "retired", differentProcess: true},
+		{name: "local inbox intent", parentState: "retired", inboxGuard: "inbox_intent"},
+		{name: "local inbox attempt", parentState: "retired", inboxGuard: "inbox_attempt"},
+		{name: "local inbox journal", parentState: "retired", inboxGuard: "inbox_journals"},
+		{name: "unindexed inbox journal", parentState: "retired", unindexedJournal: true},
+		{name: "quiet ALIVE helper", parentState: "retired", quietFor: 2 * time.Hour, wantRetired: true},
+		{name: "recent ALIVE helper", parentState: "retired", quietFor: time.Minute},
+		{name: "store inbox occupied", parentState: "retired", storeInboxOccupied: true},
+		{name: "lost leave response", parentState: "retired", loseLeaveResponse: true, wantRetired: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testWatchAgySubagentFinished(t, tc)
+		})
+	}
+}
+
+type agySubagentWatchCase struct {
+	name, parentState, inboxGuard                                                          string
+	quietFor                                                                               time.Duration
+	differentProcess, storeInboxOccupied, loseLeaveResponse, unindexedJournal, wantRetired bool
+}
+
+func testWatchAgySubagentFinished(t *testing.T, tc agySubagentWatchCase) {
+	t.Helper()
 	root := t.TempDir()
 	procRoot := procFixtureRoot(t)
 	cli, _, _ := newTestWatchCLI(t, root, procRoot)
@@ -155,26 +185,125 @@ func TestWatchCodexErrorWakeAndAgySubagentFinished(t *testing.T) {
 
 	parentID := "11111111-1111-4111-8111-111111111111"
 	subID := "22222222-2222-4222-8222-222222222222"
-	parentPath := filepath.Join(stateDir, "parent.json")
+	// The helper is scanned first so an ending starter remains ending during lookup.
+	parentPath := filepath.Join(stateDir, "z-parent.json")
 	subPath := filepath.Join(stateDir, "sub.json")
 	parentAgent := nativeMap("agent_id", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "execution_id", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "native_session_id", parentID, "display_name", "parent-agent", "metadata", nativeMap("state", "busy", "delivery_mode", "existing-session", "workspace", root))
 	subAgent := nativeMap("agent_id", "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "execution_id", "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "native_session_id", subID, "display_name", "sub-agent", "metadata", nativeMap("state", "idle", "delivery_mode", "existing-session", "workspace", root))
-	writePrivateFile(t, parentPath, encodeFixtureJSON(t, nativeMap("native_session_id", parentID, "workspace", root, "process", procVal, "agent", parentAgent)), 0o600)
-	writePrivateFile(t, subPath, encodeFixtureJSON(t, nativeMap("native_session_id", subID, "workspace", root, "process", procVal, "agent", subAgent)), 0o600)
+	parent := nativeMap("native_session_id", parentID, "workspace", root, "process", procVal, "agent", parentAgent)
+	if tc.parentState != "" {
+		parent.Set(tc.parentState, value.Boolean(true))
+	}
+	if tc.differentProcess {
+		parent.Set("process", nativeMap("pid", liveRef.PID, "start", int64(liveRef.Start)+1, "boot", liveRef.Boot))
+	}
+	writePrivateFile(t, parentPath, encodeFixtureJSON(t, parent), 0o600)
+	child := nativeMap("native_session_id", subID, "workspace", root, "process", procVal, "agent", subAgent)
+	const attemptID = "33333333-3333-4333-8333-333333333333"
+	switch tc.inboxGuard {
+	case "inbox_intent":
+		ref := nativeMap("agent_id", subAgent.Get("agent_id"), "execution_id", subAgent.Get("execution_id"))
+		child.Set(tc.inboxGuard, nativeMap("request_id", attemptID, "session", ref))
+		// Leave the intent unresolved while testing retirement eligibility.
+		cli.Host.Release = func(context.Context, *NativeSession, string, bool) (bool, error) { return true, nil }
+	case "inbox_attempt":
+		child.Set(tc.inboxGuard, nativeMap("attempt_id", attemptID))
+	case "inbox_journals":
+		child.Set(tc.inboxGuard, stringArray(attemptID))
+	}
+	if tc.unindexedJournal {
+		ref := nativeMap("agent_id", subAgent.Get("agent_id"), "execution_id", subAgent.Get("execution_id"))
+		pending := nativeMap("schema", journal.Schema, "attempt_id", attemptID, "session", ref)
+		writePrivateFile(t, filepath.Join(stateDir, "intents", attemptID+".json"), encodeFixtureJSON(t, pending), 0o600)
+		lock, err := TryAcquireIntentLock(stateDir, attemptID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer mustRelease(t, lock)
+	}
+	writePrivateFile(t, subPath, encodeFixtureJSON(t, child), 0o600)
 
 	subMetaDir := filepath.Join(agyHomeDir, "brain", parentID, ".system_generated", "subagents")
 	if err := os.MkdirAll(subMetaDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writePrivateFile(t, filepath.Join(subMetaDir, subID+".json"), encodeFixtureJSON(t, nativeMap("conversationId", subID, "state", "SUBAGENT_STATE_KILLED")), 0o600)
+	registryState := "SUBAGENT_STATE_KILLED"
+	if tc.quietFor != 0 {
+		registryState = "SUBAGENT_STATE_ALIVE"
+		endedAt := now.Add(-tc.quietFor)
+		transcript := filepath.Join(agyHomeDir, "brain", subID, ".system_generated", "logs", "transcript.jsonl")
+		writePrivateFile(t, transcript, append(encodeFixtureJSON(t, nativeMap("type", "PLANNER_RESPONSE", "source", "MODEL", "status", "DONE", "created_at", endedAt.Format(time.RFC3339))), '\n'), 0o600)
+		if err := os.Chtimes(transcript, endedAt, endedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registryPath := filepath.Join(subMetaDir, subID+".json")
+	writePrivateFile(t, registryPath, encodeFixtureJSON(t, nativeMap("conversationId", subID, "state", registryState)), 0o600)
+
+	var childLeaves, childHeartbeats int
+	baseCall := cli.Host.Call
+	cli.Host.Call = func(ctx context.Context, config *value.Value, op string, body *value.Value, opts NativeCallOptions) (*value.Value, error) {
+		if nativeEqual(body.Get("agent_id"), subAgent.Get("agent_id")) {
+			switch op {
+			case "agent-leave":
+				childLeaves++
+				if !value.Truth(body.Get("if_inbox_empty")) {
+					t.Fatal("helper leave must guard store inbox custody")
+				}
+				if tc.loseLeaveResponse && childLeaves == 1 {
+					return nil, &CoordinationError{Code: "API_UNAVAILABLE", Message: "response lost after store leave"}
+				}
+				return nativeMap("stopped", !tc.storeInboxOccupied), nil
+			case "agent-heartbeat":
+				childHeartbeats++
+				return subAgent, nil
+			case "agent-directory":
+				stopped := nativeClone(subAgent)
+				stopped.Set("stopped", value.Boolean(true))
+				return nativeMap("agents", nativeList(stopped)), nil
+			}
+		}
+		return baseCall(ctx, config, op, body, opts)
+	}
 
 	var errOut bytes.Buffer
 	if err := cli.WatchOnce(context.Background(), cfg, &errOut); err != nil {
 		t.Fatal(err)
 	}
 	subAfter, err := cli.read(subPath, SiteSessionRead)
-	if err != nil || !value.Truth(subAfter.Get("retired")) || nativeText(subAfter.Get("ending_evidence").Get("parent_native_session_id")) != parentID {
-		t.Fatalf("expected killed agy subagent to retire with ending_evidence, got %v (err=%v)", subAfter, err)
+	if tc.loseLeaveResponse {
+		if err != nil || value.Truth(subAfter.Get("ending")) || value.Truth(subAfter.Get("retired")) {
+			t.Fatalf("an uncertain leave cannot publish ending or retired (read error=%v, stderr=%q)", err, errOut.String())
+		}
+		if err := os.Remove(registryPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := cli.WatchOnce(context.Background(), cfg, &errOut); err != nil {
+			t.Fatal(err)
+		}
+		subAfter, err = cli.read(subPath, SiteSessionRead)
+	}
+	if err != nil || value.Truth(subAfter.Get("retired")) != tc.wantRetired {
+		t.Fatalf("helper retired=%v, want %v (read error=%v, stderr=%q)", value.Truth(subAfter.Get("retired")), tc.wantRetired, err, errOut.String())
+	}
+	if subAfter.Get(agySubagentLeavePending) != nil {
+		t.Fatal("a resolved leave should clear its pending record")
+	}
+	if tc.wantRetired {
+		evidence := subAfter.Get("ending_evidence")
+		if childLeaves != 1 || childHeartbeats != 0 || !value.SameText(subAfter.Get("ending_reason"), "agy_subagent_finished") ||
+			!value.SameText(evidence.Get("registry_state"), registryState) || !value.SameText(evidence.Get("parent_native_session_id"), parentID) {
+			t.Fatalf("unexpected retirement evidence %v, leaves=%d, heartbeats=%d", evidence, childLeaves, childHeartbeats)
+		}
+		return
+	}
+	wantLeaves := 0
+	if tc.storeInboxOccupied {
+		wantLeaves = 1
+	}
+	if childLeaves != wantLeaves || childHeartbeats != 1 || value.Truth(subAfter.Get("ending")) || subAfter.Get("ending_evidence") != nil {
+		t.Fatalf("expected helper to stay online, leaves=%d (want %d), heartbeats=%d, ending=%v, evidence=%v, stderr=%q",
+			childLeaves, wantLeaves, childHeartbeats, value.Truth(subAfter.Get("ending")), subAfter.Get("ending_evidence"), errOut.String())
 	}
 }
 

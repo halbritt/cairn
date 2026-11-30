@@ -844,6 +844,7 @@ func (c *CLI) agySubagentFinished(config, state *value.Value, path string) (*val
 	process := state.Get("process")
 	if nativeText(config.Get("harness")) != "agy" || native == "" || value.Truth(state.Get("ending")) || value.Truth(state.Get("retired")) ||
 		value.Truth(state.Get("inbox_intent")) || value.Truth(state.Get("inbox_attempt")) || value.Truth(state.Get("inbox_journals")) ||
+		value.Truth(state.Get("organic_claim_intent")) || value.Truth(state.Get("organic_advance_intent")) ||
 		process == nil || process.Kind != value.Object || strings.Contains(native, "/") || native == "." || native == ".." {
 		return nil, nil
 	}
@@ -882,7 +883,7 @@ func (c *CLI) inspectAgyParentSubagent(otherPath, home, native string, agent, pr
 	}
 	otherProc := other.Get("process")
 	if parentNative == "" || parentNative == native || strings.Contains(parentNative, "/") || parentNative == "." || parentNative == ".." ||
-		value.Truth(other.Get("retired")) || value.Truth(other.Get("ending")) || otherProc == nil || otherProc.Kind != value.Object {
+		otherProc == nil || otherProc.Kind != value.Object {
 		return nil, false, nil
 	}
 	if same, err := c.sameProcess(otherProc, process); err != nil || !same {
