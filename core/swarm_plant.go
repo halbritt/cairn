@@ -9,6 +9,7 @@ import (
 
 // PlantFacts is server-side input to the census. It is never an HTTP response.
 type PlantFacts struct {
+	Shift      ShiftFacts
 	Attention  PlantAttention
 	Generation int64
 	ObservedAt time.Time
@@ -221,6 +222,10 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 		index[v.Recipient].Stalled = true
 	}
 	if err := readPlantAttention(ctx, tx, repo, s.channel.Principal, &out); err != nil {
+		return PlantFacts{}, err
+	}
+	out.Shift, err = readShift(ctx, tx, repo, s.channel.Principal, out.ObservedAt, 8, "", 3)
+	if err != nil {
 		return PlantFacts{}, err
 	}
 	return out, tx.Commit(ctx)

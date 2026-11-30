@@ -76,6 +76,7 @@
     for (const a of document.querySelectorAll("[data-needs-nav]"))
       a.setAttribute("aria-current", "page");
   }
+  const shift = factoryShiftPage({ el, node, set });
   const capacityPage = location.pathname === "/capacity";
   const capacity = factoryCapacityPage({ el, node, set, age });
   if (capacityPage) {
@@ -88,7 +89,9 @@
     for (const a of document.querySelectorAll('nav [href="/capacity"]'))
       a.setAttribute("aria-current", "page");
   }
-  el("window-source").hidden = el("window-age").hidden = attention.full;
+  el("window-source").hidden = el("window-age").hidden =
+    attention.full || shift.full;
+  el("pane-source").hidden = el("pane-age").hidden = shift.full;
   let windows = {};
   let lineID = "";
   if (location.pathname.startsWith("/line/")) {
@@ -124,6 +127,11 @@
   const lineName = (line) => (line.withheld ? "text withheld" : line.name);
   function freshness() {
     const live = freshStore();
+    if (
+      shift.full ||
+      (!lineID && !stationID && !capacityPage && !attention.full)
+    )
+      shift.period(db);
     const waiting = Number.isFinite(began) && db < began && recentStoreRead();
     const stale = Boolean(census && !live && !waiting);
     const paneOld =
@@ -133,10 +141,10 @@
     const short = innerWidth <= 320;
     const problems = [];
     if (stale || store === "not readable") problems.push("store");
-    if (paneOld) problems.push("panes");
+    if (!shift.full && paneOld) problems.push("panes");
     const windowFailed =
       !attention.full && ["old", "not readable"].includes(windows.status);
-    if (windowFailed) problems.push("windows");
+    if (!shift.full && windowFailed) problems.push("windows");
     const windowDetail = windows.failed
       ? " · failed since " + time(Date.parse(windows.failed))
       : "";
@@ -166,7 +174,9 @@
     const view = el("view");
     view.dataset.stale = String(stale);
     if (live || waiting) {
-      for (const value of view.querySelectorAll("time[datetime]"))
+      for (const value of view.querySelectorAll(
+        "time[datetime]:not(.shift-clock)",
+      ))
         set(value, age(Date.parse(value.dateTime)));
     }
     for (const value of view.querySelectorAll("time.context-age"))
@@ -308,6 +318,11 @@
       document.activeElement?.closest("[data-line]")?.dataset.line;
     const previousY = window.scrollY;
     census = c;
+    if (shift.full) {
+      shift.render(c);
+      freshness();
+      return;
+    }
     if (capacityPage) {
       el("view").hidden = el("capacity-screen").hidden = false;
       capacity.render(c);
@@ -331,6 +346,7 @@
       freshness();
       return;
     }
+    shift.render(c.shift);
     capacity.preview(c.capacity);
     attention.renderPlant(c.needs);
     el("view").hidden = false;
@@ -420,9 +436,15 @@
             ? "/api/swarm/needs/stream"
             : capacityPage
               ? "/api/swarm/capacity/stream"
-              : "/api/swarm/stream",
+              : shift.full
+                ? "/api/swarm/shift/stream"
+                : "/api/swarm/stream",
       location.origin,
     );
+    if (shift.full) {
+      address.searchParams.set("hours", shift.hours);
+      if (shift.kind) address.searchParams.set("type", shift.kind);
+    }
     if (stationID || lineID)
       address.searchParams.set("id", stationID || lineID);
     if (cursor) address.searchParams.set("cursor", cursor);
@@ -444,7 +466,9 @@
               ? "needs"
               : capacityPage
                 ? "capacity"
-                : "plant")
+                : shift.full
+                  ? "shift:" + shift.hours + ":" + shift.kind
+                  : "plant")
           ? Date.parse(msg.started)
           : Infinity;
     });
@@ -473,7 +497,11 @@
       store = t.store;
       if (t.store === "live" && !t.db_observed_at) store = "not readable";
       if (
-        (t.store === "live" || lineID || stationID || capacityPage) &&
+        (t.store === "live" ||
+          lineID ||
+          stationID ||
+          capacityPage ||
+          shift.full) &&
         t.db_observed_at
       ) {
         db = Date.parse(t.db_observed_at);

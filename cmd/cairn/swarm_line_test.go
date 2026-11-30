@@ -128,3 +128,28 @@ func TestSwarmLineSharedScope(t *testing.T) {
 		t.Fatal("cross-line snapshot or cursor")
 	}
 }
+
+func TestShiftSharedScope(t *testing.T) {
+	s := newSwarmServer(nil, "repo", 9000, "test-token", swarmNoPanes)
+	var reads atomic.Int32
+	s.readShift = func(_ context.Context, repo string, hours int, kind string) (core.ShiftFacts, time.Time, int64, error) {
+		reads.Add(1)
+		if repo != "repo" || hours != 24 || kind != "reply" {
+			return core.ShiftFacts{}, time.Time{}, 0, errors.New("wrong shift")
+		}
+		return core.ShiftFacts{Totals: map[string]int{"reply": 501}, Entries: []core.ShiftEntry{{Kind: "reply", ID: "private-id", Summary: "Done CAIRN-914", At: time.Now()}}}, time.Now(), 0, nil
+	}
+	req := httptest.NewRequest("GET", "/api/swarm/shift/stream?hours=24&type=reply", nil)
+	first, closeFirst, h := s.subscribeFactory(req)
+	defer closeFirst()
+	a := <-first
+	second, closeSecond, other := s.subscribeFactory(req)
+	defer closeSecond()
+	b := <-second
+	if a.store != "live" || a.revision != b.revision || reads.Load() != 1 || h != other || strings.Contains(string(a.census), "private-id") {
+		t.Fatalf("shared shift: %s", a.census)
+	}
+	if s.plant.current.store != "" || s.windows.cancel != nil || s.panes.cancel != nil || s.prompts.cancel != nil {
+		t.Fatal("shift started a Plant or host reader")
+	}
+}

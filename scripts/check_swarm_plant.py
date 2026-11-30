@@ -320,6 +320,7 @@ def inspect_browser(seed, url, pw, details=True):
             "helpers",
             "helpers_unknown",
             "capacity",
+            "shift",
             "invalid",
             "needs",
         }
@@ -485,9 +486,84 @@ def inspect_browser(seed, url, pw, details=True):
         if details:
             inspect_details(seed, page, url, c, frames)
             inspect_station(seed, ctx, url)
+            inspect_shift(seed, ctx, url)
         assert not unexpected
     finally:
         browser.close()
+
+
+def inspect_shift(seed, context, url):
+    # Independent source rows, including retries of a reported hook. The
+    # ledger already has completed assignments and a settled decision.
+    seed.sql("""INSERT INTO cairn.agent_event(event_id,repo,publisher,kind,record_id,version,
+        sensitivity,destination_type,destination_name,created_at,summary)
+        SELECT gen_random_uuid(),'fixture:plant','agent/'||a.id,'response',r.record_id,r.version,
+        'shareable','agent','fixture-plant',now()- CASE WHEN i<=503 THEN interval '1 minute'
+        WHEN i=504 THEN interval '12 hours' ELSE interval '2 days' END,
+        'Reported done CAIRN-914' FROM generate_series(1,505) i
+        CROSS JOIN (SELECT id FROM fixture_station ORDER BY key LIMIT 1) a
+        CROSS JOIN (SELECT record_id,version FROM cairn.record_version WHERE repo='fixture:plant' LIMIT 1) r;
+        INSERT INTO cairn.campaign_coordinator_handoff(handoff_id,request_id,repo,campaign,role_name,role_address,
+        from_principal,to_principal,to_agent_id,to_execution_id,handoff_record_id,handoff_version,reason,database_generation)
+        SELECT gen_random_uuid(),gen_random_uuid(),'fixture:plant','search-rework','root','role/search-rework/root',
+        'fixture','agent/'||id,id,execution,gen_random_uuid(),1,'PRIVATE-HANDOFF',0 FROM fixture_station LIMIT 1;
+        INSERT INTO cairn.capture_observation(observation_id,caller,repo,harness,hook_event,method,session_sha256,
+        outcome,native_session_id,observed_at)
+        SELECT gen_random_uuid(),'fixture','fixture:plant','codex',kind,'test',repeat('1',64),'empty',key,now()
+        FROM (VALUES ('PreCompact'),('PreCompact'),('SessionEnd')) k(kind)
+        CROSS JOIN (SELECT key FROM fixture_station WHERE harness='codex' LIMIT 1) a;""")
+    page = context.new_page()
+    try:
+        page.goto(url + "/shift")
+        page.locator("#shift-rows li").first.wait_for()
+        get = lambda hours, kind="": page.request.get(url + f"/api/swarm/shift?hours={hours}&type={kind}").json()["shift"]
+        assert page.request.get(url+"/api/swarm/shift?hours=1").status == 400
+        assert page.request.get(url+"/api/swarm/shift?type=landed").status == 400
+        previous = 0
+        for hours in (8,24,168):
+            data = get(hours)
+            counts = data["totals"]
+            period = f"now()-interval '{hours} hours' AND now()"
+            expected = seed.sql(f"""SELECT
+                (SELECT count(*) FROM cairn.agent_event WHERE repo='fixture:plant' AND kind='response' AND created_at BETWEEN {period}),
+                (SELECT count(*) FROM cairn.agent_session WHERE repo='fixture:plant' AND started_at BETWEEN {period}),
+                (SELECT count(*) FROM cairn.campaign_coordinator_handoff WHERE repo='fixture:plant' AND created_at BETWEEN {period}),
+                (SELECT count(*) FROM cairn.agent_event e JOIN cairn.record_version v USING(record_id,version)
+                WHERE e.publisher='fixture-plant' AND e.repo='fixture:plant' AND v.task_id LIKE 'coordination/swarm/%' AND e.created_at BETWEEN {period})""")
+            assert [counts[k] for k in ("reply","started","handoff","write")] == list(map(int,expected.split("|")))
+            assert counts["stopped"] == counts["compaction"] == 1
+            assert counts["reply"] > previous
+            previous = counts["reply"]
+            keys = [e["key"] for e in data["rows"]]
+            assert len(set(keys)) == len(keys) == 500 < sum(counts.values())
+            assert keys == [e["key"] for e in get(hours)["rows"]]
+            assert set(counts) == {"reply","write","started","handoff","compaction","stopped"}
+            assert "PRIVATE-" not in json.dumps(data)
+            assert len(get(hours,"handoff")["rows"]) == 1
+        page.locator("html[data-store-ready=true]").wait_for()
+        assert re.search(r"\d{1,2}:\d{2}",page.locator("#shift-rows time").first.inner_text())
+        for width,height in [(1280,800),(390,844)]:
+            page.set_viewport_size({"width":width,"height":height})
+            assert page.locator("#shift-hours").is_visible() and page.locator("#shift-type").is_visible()
+            assert page.locator("#shift-rows li").first.bounding_box()["y"] < height-50
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.screenshot(path=str(seed.directory / f"shift-{width}.png"))
+        page.locator("#shift-hours").select_option("24")
+        page.locator("#shift-type").select_option("reply")
+        page.get_by_role("button",name="Apply").click()
+        page.locator("#shift-period:text-matches('24 hours')").wait_for()
+        page.locator("#shift-rows li").first.wait_for()
+        assert "500 of " in page.locator("#shift-shown").inner_text()
+        assert page.locator("#shift-rows strong").all_text_contents() == ["Reply"]*500
+        assert page.locator('#shift-rows a[href="https://tracker.example.invalid/issues/CAIRN-914"]').count() > 0
+        page.goto(url)
+        page.locator("#plant-shift-counts:text-matches('replies')").wait_for()
+        page.set_viewport_size({"width":1280,"height":800})
+        assert page.locator("#shift-recent li").count() == 3 and page.locator("#shift-preview").is_visible()
+        page.set_viewport_size({"width":390,"height":844})
+        assert page.locator("#shift-preview").is_hidden() and page.locator("#plant-shift").bounding_box()["y"] < 700
+    finally:
+        page.close()
 
 
 def inspect_capacity(seed, plant, url):

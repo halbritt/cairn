@@ -16,7 +16,9 @@ import (
 // Plant owns the shared window reader. Only scoped pages also read prompts.
 func (s *swarmServer) subscribeFactory(r *http.Request) (chan plantObservation, func(), *plantHub) {
 	station := strings.HasPrefix(r.URL.Path, "/api/swarm/station")
-	if !station && !strings.HasPrefix(r.URL.Path, "/api/swarm/line") {
+	shift := strings.HasPrefix(r.URL.Path, "/api/swarm/shift")
+	hours, kind := shiftSelection(r.URL.Query())
+	if !shift && !station && !strings.HasPrefix(r.URL.Path, "/api/swarm/line") {
 		ch, done := s.plantSubscribe()
 		if strings.HasPrefix(r.URL.Path, "/api/swarm/capacity") {
 			s.windows.acquire()
@@ -27,6 +29,9 @@ func (s *swarmServer) subscribeFactory(r *http.Request) (chan plantObservation, 
 	id := r.URL.Query().Get("id")
 	if station {
 		id = "station:" + id
+	}
+	if shift {
+		id = shiftScope(hours, kind)
 	}
 	s.linesMu.Lock()
 	defer s.linesMu.Unlock()
@@ -45,16 +50,20 @@ func (s *swarmServer) subscribeFactory(r *http.Request) (chan plantObservation, 
 	if h.cancel == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		h.cancel = cancel
-		s.prompts.acquire()
-		s.windows.acquire()
+		if shift {
+			go s.observeShift(ctx, h, hours, kind)
+		} else {
+			s.prompts.acquire()
+			s.windows.acquire()
 
-		if station && s.stationUsers.Add(1) == 1 {
-			select {
-			case s.panes.refresh <- struct{}{}:
-			default:
+			if station && s.stationUsers.Add(1) == 1 {
+				select {
+				case s.panes.refresh <- struct{}{}:
+				default:
+				}
 			}
+			go s.observeLine(ctx, h, id)
 		}
-		go s.observeLine(ctx, h, id)
 	} else if h.current.store != "" {
 		current := h.current
 		current.changed = true
@@ -80,19 +89,7 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 
 	defer s.prompts.release()
 	defer s.windows.release()
-	defer func() {
-		s.linesMu.Lock()
-		defer s.linesMu.Unlock()
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if s.lines[id] == h {
-			delete(s.lines, id)
-		}
-		for ch := range h.clients {
-			close(ch)
-			delete(h.clients, ch)
-		}
-	}()
+	defer s.closeFactoryScope(h, id)
 	ch, done := s.plantSubscribe()
 	defer done()
 	var lastStation core.StationFacts
@@ -174,16 +171,23 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 			current.windows = v.windows
 			current.panes = v.panes
 			current.paneStatus = v.paneStatus
-			h.current = current
-			for c := range h.clients {
-				select {
-				case c <- current:
-				default:
-					close(c)
-					delete(h.clients, c)
-				}
-			}
+			h.publish(current)
 			h.mu.Unlock()
 		}
+	}
+}
+
+func (s *swarmServer) closeFactoryScope(h *plantHub, id string) {
+
+	s.linesMu.Lock()
+	defer s.linesMu.Unlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s.lines[id] == h {
+		delete(s.lines, id)
+	}
+	for ch := range h.clients {
+		close(ch)
+		delete(h.clients, ch)
 	}
 }

@@ -199,6 +199,8 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 			sortPlantLines(projection.Lines)
 			v.facts = lastFacts
 			v.projection = &projection
+			shift := s.projectShift(lastFacts.Shift, true)
+			projection.Shift = &shift
 			projection.Needs = &attention.preview
 			needs, _ := json.Marshal(attention.list)
 			detailsChanged := v.attention == nil || !reflect.DeepEqual(v.attention.details, attention.details)
@@ -210,15 +212,7 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 			}
 		}
 		v.duration = time.Since(started)
-		h.current = v
-		for ch := range h.clients {
-			select {
-			case ch <- v:
-			default:
-				close(ch)
-				delete(h.clients, ch)
-			}
-		}
+		h.publish(v)
 		h.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -338,6 +332,10 @@ func (s *swarmServer) plantHTTP(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 		}
 		w.Header().Set("Server-Timing", "n1;dur="+strconv.FormatFloat(float64(v.duration)/float64(time.Millisecond), 'f', 3, 64))
+		if r.URL.Path == "/api/swarm/shift" {
+			writeSwarmJSON(w, status, map[string]any{"shift": v.census, "tick": v.tick(s.now())})
+			return
+		}
 		if r.URL.Path == "/api/swarm/capacity" {
 			v.retainDate = true
 			writeSwarmJSON(w, status, map[string]any{"capacity": v.capacity, "tick": v.tick(s.now())})
@@ -413,6 +411,9 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 		return
 	}
 	scope := "plant"
+	if r.URL.Path == "/api/swarm/shift/stream" {
+		scope = shiftScope(shiftSelection(r.URL.Query()))
+	}
 	if r.URL.Path == "/api/swarm/capacity/stream" {
 		scope = "capacity"
 	}
@@ -520,6 +521,19 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 			if !send("tick", "", t) {
 				return
 			}
+		}
+	}
+}
+
+// publish runs under the hub lock. Slow subscribers reconnect from their cursor.
+func (h *plantHub) publish(v plantObservation) {
+	h.current = v
+	for ch := range h.clients {
+		select {
+		case ch <- v:
+		default:
+			close(ch)
+			delete(h.clients, ch)
 		}
 	}
 }

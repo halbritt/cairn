@@ -141,6 +141,8 @@ func TestPlantBrowserHost(t *testing.T) {
 	service := newSwarmServer(op, "fixture:plant", listener.Listener.Addr().(*net.TCPAddr).Port, swarmTestToken, pane)
 	service.readLine = reader.ReadSwarmLine
 	service.readStation = reader.ReadSwarmStation
+	service.readShift = reader.ReadSwarmShift
+	service.planeURL = "https://tracker.example.invalid/issues/{id}"
 	originalPrompt := service.prompts.read
 	service.windows.read = func(context.Context) swarmWindowObservation {
 		windowReads.Add(1)
