@@ -185,15 +185,19 @@ func TestPlantReaderLifetime(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			var reads, panes, transcripts atomic.Int32
+			var lastPane, lastWindow, lastQuery atomic.Int64
 			host := newSwarmTestServer(t, nil, "lifetime", func(ctx context.Context) swarmPaneObservation {
+				lastPane.Store(time.Now().UnixNano())
 				panes.Add(1)
 				return swarmNoPanes(ctx)
 			})
 			host.server.windows.read = func(ctx context.Context) swarmWindowObservation {
+				lastWindow.Store(time.Now().UnixNano())
 				transcripts.Add(1)
 				return swarmNoWindowReader(ctx)
 			}
 			host.server.plant.read = func(context.Context, string) (core.PlantFacts, error) {
+				lastQuery.Store(time.Now().UnixNano())
 				reads.Add(1)
 				return core.PlantFacts{ObservedAt: time.Now(), Generation: 1}, nil
 			}
@@ -208,21 +212,29 @@ func TestPlantReaderLifetime(t *testing.T) {
 				t.Fatal("unexpected Plant reader")
 			}
 			deadline := time.Now().Add(5 * time.Second)
+			storeDeadline := deadline
 			switch mode {
 			case "classic-and-plant":
 				r, _ := host.do(http.MethodGet, "/api/swarm/panes", nil, nil)
 				if r.StatusCode != 200 || panes.Load() != 1 || transcripts.Load() != 1 {
 					t.Fatal("classic started a second pane reader or missed the transcript")
 				}
+				storeDeadline = time.Now().Add(5 * time.Second)
 				deadline = time.Now().Add(20 * time.Second)
 				c.close()
 			case "half-open":
 				deadline = time.Now().Add(35 * time.Second)
+				storeDeadline = deadline
 			default:
 				c.close()
 			}
-			wait := time.Until(deadline)
-			time.Sleep(wait)
+			// Report the timestamp of actual work against the deadline.
+			// A test timer waking at the same instant as the 20 s hold
+			// does not establish which scheduled callback has run first.
+			time.Sleep(time.Until(deadline.Add(time.Second)))
+			if lastPane.Load() > deadline.UnixNano() || lastWindow.Load() > deadline.UnixNano() || lastQuery.Load() > storeDeadline.UnixNano() {
+				t.Fatalf("%s reader started after its deadline", mode)
+			}
 			h := &host.server.plant
 			h.mu.Lock()
 			running, leases := h.cancel != nil, len(h.leases)
