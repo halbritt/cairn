@@ -704,22 +704,26 @@ def plan_and_backlog(seed):
     seed.sql("""DELETE FROM cairn.agent_team_campaign WHERE repo='fixture:plant' AND campaign LIKE 'scale-%';
       INSERT INTO cairn.agent_session(agent_id,execution_id,repo,owner,binding,native_session_id,visibility,
           database_generation,metadata,stopped)
-      SELECT gen_random_uuid(),gen_random_uuid(),'fixture:plant','fixture','seed','old','hosted',1,'{}',true;
+      SELECT gen_random_uuid(),gen_random_uuid(),'fixture:plant','fixture','seed','old-'||i,'hosted',
+          (SELECT generation FROM cairn.retrieval_generation WHERE singleton),'{}',true FROM generate_series(0,45)i;
       UPDATE cairn.agent_delivery d SET state='handled',completed_at=now()
         FROM fixture_del f WHERE f.delivery=d.delivery_id AND f.i>368 AND d.state='pending';
       UPDATE cairn.agent_delivery d SET consumer='agent/'||s.agent_id FROM fixture_del f,cairn.agent_session s
-        WHERE f.delivery=d.delivery_id AND f.i<=362 AND s.repo='fixture:plant' AND s.native_session_id='old';
+        WHERE f.delivery=d.delivery_id AND f.i<=362 AND s.repo='fixture:plant' AND s.native_session_id='old-'||mod(f.i,46);
       UPDATE cairn.agent_delivery d SET available_at=now()-interval '8 days' FROM fixture_del f
-        WHERE f.delivery=d.delivery_id AND f.i<=354; ANALYZE;""")
+        WHERE f.delivery=d.delivery_id AND f.i<=354;
+      UPDATE cairn.agent_delivery d SET available_at=now()-interval '40 days' FROM fixture_del f
+        WHERE f.delivery=d.delivery_id AND f.i=1; ANALYZE;""")
     assert (
-        seed.sql("""select count(*),count(*) filter(where s.stopped),
+        seed.sql("""select count(*),count(distinct d.consumer),count(*) filter(where s.stopped),
         count(*) filter(where d.available_at<now()-interval '7 days') from cairn.agent_delivery d
         left join cairn.agent_session s on d.consumer='agent/'||s.agent_id
         where d.state='pending'""")
-        == "368|362|354"
+        == "368|52|362|354"
     )
     print(
-        "CAIRN-874 (368 unresolved, 362 stopped, 354 older than seven days)", flush=True
+        "CAIRN-874 (368 unresolved across 52 recipients, 362 stopped, 354 older than seven days)",
+        flush=True,
     )
     read_budget(seed)
 
