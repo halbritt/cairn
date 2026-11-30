@@ -486,7 +486,7 @@
   };
   async function start() {
     const token = new URLSearchParams(location.hash.slice(1)).get("token");
-    if (location.hash)
+    if (location.hash && location.hash !== "#standing")
       history.replaceState(null, "", location.pathname + location.search);
     try {
       if (token) {

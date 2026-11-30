@@ -58,7 +58,7 @@ WITH ready AS MATERIALIZED (
  FROM cairn.agent_wake_attempt w JOIN ready USING(delivery_id) GROUP BY w.delivery_id
 )
 SELECT d.consumer,d.delivery_id::text,d.state,d.available_at,d.lease_until,
- COALESCE(n.held,false) OR COALESCE(w.held,false),n.created_at,n.tools,w.started,d.event_id::text,
+ COALESCE(n.held,false) OR COALESCE(w.held,false),n.created_at,n.tools,w.started,d.event_id::text,o.delivery_id::text,o.observed_at,
  CASE WHEN o.delivery_id IS NULL OR o.delivery_id=d.delivery_id THEN
  CASE WHEN d.attempts=0 OR least(o.received_at,o.observed_at)>greatest(n.progress,w.progress,d.lease_until) THEN o.condition END END
 FROM ready d LEFT JOIN native n USING(delivery_id) LEFT JOIN wake w USING(delivery_id)
@@ -140,8 +140,9 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 		var d ReviewDelivery
 		var lease, native, wake *time.Time
 		var tools *int
-		var condition *string
-		if err := r.Scan(&d.Consumer, &d.DeliveryID, &d.State, &d.AvailableAt, &lease, &d.Held, &native, &tools, &wake, &d.Event.EventID, &condition); err != nil {
+		var condition, observedDelivery *string
+		var observationTime *time.Time
+		if err := r.Scan(&d.Consumer, &d.DeliveryID, &d.State, &d.AvailableAt, &lease, &d.Held, &native, &tools, &wake, &d.Event.EventID, &observedDelivery, &observationTime, &condition); err != nil {
 			return d, err
 		}
 		a := index[d.Consumer]
@@ -168,8 +169,20 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 		if stage == "waiting" && condition != nil {
 			d.Diagnosis.Host = &DiagnosisHost{Condition: *condition, Freshness: "current", Applies: "session"}
 			if *condition == "owner_turn_required" {
+				// A session-wide condition identifies the turn, not a
+				// particular request in its inbox. Only a delivery-specific
+				// observation supplies a dependency for the row.
+				if !a.OwnerTurn {
+					n := PlantNeed{Kind: "turn", ID: a.ID + "/" + a.Execution, Subject: d.Consumer}
+					if observationTime != nil {
+						n.Since = *observationTime
+					}
+					if observedDelivery != nil {
+						n.Event = d.Event.EventID
+					}
+					out.Attention.Rows = append(out.Attention.Rows, n)
+				}
 				a.OwnerTurn = true
-				out.Attention.Rows = append(out.Attention.Rows, PlantNeed{Kind: "turn", ID: a.ID + "/" + a.Execution, Subject: d.Consumer, Event: d.Event.EventID, Since: d.AvailableAt})
 			}
 		}
 		if native != nil {
@@ -197,7 +210,14 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 	}
 	for _, v := range stalled {
 		d := byDelivery[v.OldestDeliveryID]
-		out.Attention.Rows = append(out.Attention.Rows, PlantNeed{Kind: "stalled", ID: v.AgentID + "/" + v.ExecutionID + "/" + v.Condition, Cause: v.Condition, Subject: v.Recipient, Event: d.Event.EventID, Since: d.AvailableAt})
+		since := d.AvailableAt
+		switch v.AgeBasis {
+		case "native_attempt":
+			since = d.LatestNative.CreatedAt
+		case "wake_attempt":
+			since = d.LatestWake.CreatedAt
+		}
+		out.Attention.Rows = append(out.Attention.Rows, PlantNeed{Kind: "stalled", ID: v.AgentID + "/" + v.ExecutionID + "/" + v.Condition, Cause: v.Condition, Subject: v.Recipient, Event: d.Event.EventID, Since: since})
 		index[v.Recipient].Stalled = true
 	}
 	if err := readPlantAttention(ctx, tx, repo, s.channel.Principal, &out); err != nil {

@@ -133,7 +133,11 @@ function factoryAttention({ el, node, set, age, time, state }) {
       .filter((r) => r.gate)
       .map((r) => r.title)
       .concat(rows(data.other_gates));
+    const focusKey = document.activeElement?.dataset.need;
     el("plant-need-rows").replaceChildren(...shown.map(rowView));
+    if (focusKey)
+      [...el("plant-need-rows").querySelectorAll("[data-need]")]
+        .find((a) => a.dataset.need === focusKey)?.focus({ preventScroll: true });
     const more = data.count - shown.length - names.length;
     const words = [];
     if (names.length)
@@ -144,20 +148,22 @@ function factoryAttention({ el, node, set, age, time, state }) {
     set(el("plant-standing"), data.standing + " standing rows");
     el("plant-standing").hidden = !data.standing;
     set(el("empty-needs"), shown.length ? "" : "Nothing needs you.");
-    set(el("pair-heading"), "Unanswered requests (" + data.unanswered + ")");
-    el("pair-rows").replaceChildren(
-      ...rows(data.pairs).map((p) => {
+    set(el("pair-heading"), data.unanswered > 5
+      ? "Unanswered requests: 5 oldest of " + data.unanswered
+      : "Unanswered requests (" + data.unanswered + ")");
+    const pairRows = rows(data.pairs).map((p) => {
         const li = node("li");
         li.append(
           /^agent-[0-9]+$/.test(p.sender)
             ? link(p.sender, "/agent/" + p.sender)
             : node("span", "", p.sender),
-          document.createTextNode(" → " + p.recipient + " · "),
+          document.createTextNode(" → " + p.recipient + " · no reply for "),
           ageNode(p.since),
         );
         return li;
-      }),
-    );
+    });
+    if (!pairRows.length) pairRows.push(node("li", "", "No request is without a reply."));
+    el("pair-rows").replaceChildren(...pairRows);
   }
   function renderList(data) {
     list = data;
@@ -433,12 +439,19 @@ function factoryAttention({ el, node, set, age, time, state }) {
         retry = undefined;
         writeDetail(null, false);
         set(el("detail-notice"), "Acknowledged.");
-      } else if (res.status === 409)
-        set(
-          el("detail-notice"),
-          "The inbox changed. Waiting for its current head.",
-        );
-      else throw Error();
+      } else if (res.status === 409) {
+        const conflict = await res.json();
+        if (key !== selected) return;
+        const notice = el("detail-notice");
+        set(notice, "The inbox changed.");
+        if (conflict.next) {
+          const next = link("Open next delivery", detailURL(conflict.next));
+          selectLink(next, conflict.next);
+          notice.append(" ", next);
+        } else {
+          await loadDetail();
+        }
+      } else throw Error();
     } catch {
       if (key === selected) {
         set(

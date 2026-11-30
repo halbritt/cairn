@@ -82,6 +82,27 @@ func TestSwarmFactoryNeedsOrderCoverageAndPrivacy(t *testing.T) {
 	}
 }
 
+func TestSwarmFactoryGroupWaitFollowsMemberDelivery(t *testing.T) {
+	now := time.Now()
+	f := core.PlantFacts{Total: 1, Sessions: []core.PlantSession{{ID: "a", Label: "agent-1", Online: true}}}
+	f.Attention = core.PlantAttention{
+		Labels: map[string]string{"agent/a": "agent-1"},
+		Rows: []core.PlantNeed{
+			{Kind: "sent", ID: "owner-delivery", Event: "group", Subject: "agent/a", Since: now},
+			{Kind: "failed", ID: "other-delivery", Event: "group", Subject: "agent/b", Since: now},
+		},
+		Pairs: []core.PlantRequestPair{
+			{Event: "group", Group: "open", Sender: "agent/a", Recipient: "owner", Delivery: "owner-delivery", Reply: "reply"},
+			{Event: "group", Group: "open", Sender: "agent/a", Recipient: "agent/b", Delivery: "other-delivery"},
+		},
+	}
+	s := &swarmServer{}
+	needs := s.factoryNeeds(f, s.plantCensus(f, swarmPaneView{}, now), swarmPaneView{}, now)
+	if needs.details["sent:owner-delivery"].Row.Waiting != 0 || needs.details["failed:other-delivery"].Row.Waiting != 1 {
+		t.Fatal("another member's unanswered request changed this delivery's waiter count")
+	}
+}
+
 func TestSwarmFactoryAcknowledgementEpoch(t *testing.T) {
 	now := time.Now()
 	s := &swarmServer{now: func() time.Time { return now }}

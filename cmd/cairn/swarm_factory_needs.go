@@ -192,7 +192,9 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 	for _, pair := range f.Attention.Pairs {
 		pairs[pair.Event] = append(pairs[pair.Event], pair)
 		if pair.Open() {
-			addWait(pair.Event, pair.Sender, "Asked for a reply")
+			if pair.Group == "" {
+				addWait(pair.Event, pair.Sender, "Asked for a reply")
+			}
 			if pair.OpenRank > 0 {
 				out.preview.Unanswered = pair.OpenTotal
 				out.preview.Pairs = append(out.preview.Pairs, needPair{label(pair.Sender), label(pair.Recipient), pair.Since})
@@ -269,6 +271,12 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 		d.Row.Waiting = len(d.Waiters)
 		for _, pair := range pairs[n.Event] {
 			d.Group = pair.Group
+			// A different unanswered member of a group cannot make the
+			// publisher wait on this recipient's delivery.
+			if pair.Group != "" && pair.Open() && pair.Delivery == n.ID && online[pair.Sender] {
+				d.Waiters[label(pair.Sender)] = "Asked for a reply"
+				d.Row.Waiting = len(d.Waiters)
+			}
 			d.Requests = append(d.Requests, rowRequest{label(pair.Recipient), pair.State, pair.Replied, pair.Code == "operator_cancelled"})
 		}
 		if n.Kind == "sent" && !n.Head {

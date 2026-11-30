@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -99,5 +101,76 @@ func TestSwarmFactoryInboxCausalReplyLeaseAndRetry(t *testing.T) {
 	}
 	if _, err := f.op.ReadPlantMessage(ctx, f.repo, second); Code(err) != "NOT_FOUND" {
 		t.Fatalf("closed message reopened: %v", err)
+	}
+}
+
+func TestSwarmFactoryLedgerGatesAndAdmittedReplies(t *testing.T) {
+	f := newSwarmFixture(t, "factory-gates")
+	ctx := context.Background()
+	first, view := f.member("first")
+	second, other := f.member("second")
+	_, outsider := f.session("outsider")
+	const topic = "factory-request"
+	for _, subscriber := range []*Store{view, other} {
+		if _, err := subscriber.SetSubscription(ctx, SubscriptionRequest{RequestID: uuid.NewString(), Topic: topic, Active: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := swarmNeedsTestPublishRequest(f, f.rootView, "Group question", PublishEventRequest{Kind: "request", Destination: EventDestination{"topic", topic}, ResponseGroup: &ResponseGroupSpec{Deadline: time.Now().Add(time.Hour), PartialPolicy: "all"}})
+	decision := swarmNeedsTestLedger(f, "decision", "choose", f.root.Inbox, "open", 0)
+	swarmNeedsTestLedger(f, "assignment", "work", f.root.Inbox, "in_progress", 0)
+	f.exec(`UPDATE cairn.campaign_ledger_item SET event_id=$2 WHERE repo=$1 AND item_key='choose'`, f.repo, request.EventID)
+	swarmNeedsTestPublishRequest(f, view, "Counted answer", PublishEventRequest{Kind: "response", Destination: EventDestination{"agent", f.root.Inbox}, CausationID: request.EventID, CorrelationID: request.CorrelationID})
+	swarmNeedsTestPublishRequest(f, outsider, "Other answer", PublishEventRequest{Kind: "response", Destination: EventDestination{"agent", f.root.Inbox}, CausationID: request.EventID, CorrelationID: request.CorrelationID})
+	f.exec(`UPDATE cairn.agent_delivery SET state='failed',completed_at=now(),code='operator_cancelled' WHERE event_id=$1 AND consumer=$2`, request.EventID, second.Inbox)
+	project := func() PlantFacts {
+		t.Helper()
+		fct, err := f.op.ReadSwarmPlant(ctx, f.repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fct
+	}
+	got := project()
+	var gates, admitted, counted, unmatched int
+	for _, r := range got.Attention.Rows {
+		if r.Kind == "decision" {
+			gates++
+			if r.Event != request.EventID || r.ID != "factory-gates/decision/choose" {
+				t.Fatal(r)
+			}
+		}
+		if strings.Contains(r.ID, "/assignment/") {
+			t.Fatal("assignment became a gate")
+		}
+	}
+	for _, p := range got.Attention.Pairs {
+		if p.Event != request.EventID {
+			continue
+		}
+		admitted++
+		if p.Reply != "" {
+			counted++
+			if p.Recipient != first.Inbox {
+				t.Fatal("wrong counted reply")
+			}
+		}
+		if p.Open() || p.OpenRank != 0 {
+			t.Fatal("cancelled or answered member still waiting")
+		}
+	}
+	for _, o := range got.Attention.Observations {
+		if o.Event == request.EventID && o.Disposition == "unmatched" {
+			unmatched++
+		}
+	}
+	if gates != 1 || admitted != 2 || counted != 1 || unmatched != 1 {
+		t.Fatalf("gates %d admitted %d counted %d unmatched %d", gates, admitted, counted, unmatched)
+	}
+	swarmNeedsTestLedger(f, "decision", "choose", f.root.Inbox, "settled", decision.Revision)
+	for _, r := range project().Attention.Rows {
+		if r.Kind == "decision" {
+			t.Fatal("settled gate retained")
+		}
 	}
 }
