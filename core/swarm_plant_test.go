@@ -22,7 +22,7 @@ func TestSwarmPlantStore(t *testing.T) {
 		if s.Online {
 			found[s.ID] = true
 		}
-		if s.ID == b.AgentID && (s.Queue != 1 || s.Oldest == nil || s.Stalled) {
+		if q := read.Queues[b.Inbox]; s.ID == b.AgentID && (q.Count != 1 || q.Oldest.IsZero() || s.Stalled) {
 			t.Fatalf("unresolved inbox projected incorrectly: %+v", s)
 		}
 	}
@@ -60,4 +60,37 @@ func TestSwarmPlantMembershipOrder(t *testing.T) {
 	first("zulu")
 	f.exec(`UPDATE cairn.agent_team_campaign SET created_at=transaction_timestamp() WHERE repo=$1`, f.repo)
 	first("alpha")
+}
+
+func TestSwarmPlantHistoricalScope(t *testing.T) {
+	f := newSwarmFixture(t, "history")
+	stopped, _ := f.member("stopped-member")
+	expired, _ := f.member("expired-member")
+	former, _ := f.member("former-member")
+	outside, _ := f.session("expired-outside")
+	online, _ := f.session("online-project")
+	for _, a := range []AgentInstance{stopped, expired, former, outside, online} {
+		f.notice(f.rootView, a.Inbox)
+	}
+	f.exec(`UPDATE cairn.agent_session SET stopped=true WHERE agent_id IN ($1,$2)`, stopped.AgentID, former.AgentID)
+	f.exec(`UPDATE cairn.agent_session SET expires_at=now()-interval '1 day' WHERE agent_id IN ($1,$2)`, expired.AgentID, outside.AgentID)
+	f.exec(`UPDATE cairn.agent_team_member SET active=false WHERE repo=$1 AND member=$2`, f.repo, former.Inbox)
+	read, err := f.op.ReadSwarmPlant(context.Background(), f.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.Total != 2 || len(read.Sessions) != 2 || len(read.Queues) != 3 {
+		t.Fatalf("unexpected historical scope: %+v", read)
+	}
+	for _, a := range []AgentInstance{stopped, expired, online} {
+		q := read.Queues[a.Inbox]
+		if q.Count != 1 || q.Oldest.IsZero() {
+			t.Fatalf("missing queue for %s: %+v", a.Inbox, q)
+		}
+	}
+	for _, a := range read.Sessions {
+		if !a.Online || (a.ID != f.root.AgentID && a.ID != online.AgentID) {
+			t.Fatal(a)
+		}
+	}
 }

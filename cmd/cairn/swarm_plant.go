@@ -37,6 +37,14 @@ type plantLine struct {
 	working  int
 	gate     bool
 }
+
+func (l *plantLine) addQueue(q core.PlantQueue) {
+	l.Queue += q.Count
+	if q.Count > 0 && (l.Oldest == nil || q.Oldest.Before(*l.Oldest)) {
+		l.Oldest = &q.Oldest
+	}
+}
+
 type plantCensus struct {
 	Total          *int           `json:"total,omitempty"`
 	Invalid        string         `json:"invalid,omitempty"`
@@ -101,38 +109,46 @@ func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.T
 		lines[id] = l
 		return l
 	}
-	memberships := map[string][]*plantLine{}
-	for _, m := range f.Campaigns {
-		l := lineFor("campaign", m.Name)
-		l.gate = m.Gate
-		memberships[m.Member] = append(memberships[m.Member], l)
-	}
-	seen := map[string]bool{}
 	online := map[string]bool{}
+	seen := map[string]bool{}
 	for _, a := range f.Sessions {
 		if seen[a.ID] {
 			out.Invalid = "duplicate session ID"
 		}
 		seen[a.ID] = true
-		var l *plantLine
-		member := memberships["agent/"+a.ID]
-		switch {
-		case len(member) > 0:
-			l = member[0]
-		case a.Project != "":
-			l = lineFor("project", a.Project)
-		default:
-			l = lineFor("no-project", "")
+		if a.Online {
+			online["agent/"+a.ID] = true
 		}
-		l.Queue += a.Queue
-		if a.Oldest != nil && (l.Oldest == nil || a.Oldest.Before(*l.Oldest)) {
-			l.Oldest = a.Oldest
+	}
+	memberships := map[string][]*plantLine{}
+	for _, m := range f.Campaigns {
+		l := lineFor("campaign", m.Name)
+		l.gate = m.Gate
+		if m.Member != "" {
+			memberships[m.Member] = append(memberships[m.Member], l)
+			l.addQueue(f.Queues[m.Member])
+			if !online[m.Member] {
+				l.Offline++
+			}
 		}
+	}
+	for _, a := range f.Sessions {
 		if !a.Online {
-			l.Offline++
 			continue
 		}
-		online[a.ID] = true
+		principal := "agent/" + a.ID
+		member := memberships[principal]
+		var l *plantLine
+		if len(member) > 0 {
+			l = member[0]
+		} else {
+			if a.Project == "" {
+				l = lineFor("no-project", "")
+			} else {
+				l = lineFor("project", a.Project)
+			}
+			l.addQueue(f.Queues[principal])
+		}
 		if len(member) > 1 {
 			for _, other := range member[1:] {
 				other.Also = append(other.Also, plantOther{a.Label, l.ID})
@@ -181,12 +197,9 @@ func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.T
 	lineTotal, stateTotal := 0, 0
 	assigned := map[string]bool{}
 	for _, l := range lines {
-		if len(l.Agents) == 0 && l.Kind != "campaign" {
-			continue
-		}
 		l.Idle = !l.problem && l.working == 0 && l.Queue == 0 && !l.gate
 		for _, a := range l.Agents {
-			if (!online[a.id] || assigned[a.id]) && out.Invalid == "" {
+			if (!online["agent/"+a.id] || assigned[a.id]) && out.Invalid == "" {
 				out.Invalid = "session counted in multiple lines or absent from online sessions"
 			}
 			assigned[a.id] = true

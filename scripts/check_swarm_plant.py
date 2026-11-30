@@ -175,6 +175,28 @@ class Seed:
             SELECT gen_random_uuid(),'fixture:plant','agent/'||agent,agent,execution,'{{}}','shareable','seed',
                    'request_response',event,now()+interval '1 day',{generation},gen_random_uuid(),gen_random_uuid()
             FROM fixture_del WHERE i=2000;""")
+        # Keep the 2,000 pending deliveries, including five to stopped or expired
+        # recipients. Only two belong to an active campaign member.
+        self.sql("""INSERT INTO cairn.agent_session(agent_id,execution_id,repo,owner,binding,native_session_id,
+                visibility,database_generation,metadata,stopped,expires_at)
+            SELECT gen_random_uuid(),gen_random_uuid(),'fixture:plant','fixture','history',name,'hosted',
+                (SELECT generation FROM cairn.retrieval_generation WHERE singleton),
+                jsonb_build_object('project',project),stopped,
+                now()+CASE WHEN stopped THEN interval '1 day' ELSE interval '-1 day' END
+            FROM (VALUES ('past-member-stop','kestrel',true),('past-member-expire','',false),
+                ('past-project','kestrel',true),('past-only','archived',false),('past-none','',true))
+                seed(name,project,stopped);
+            INSERT INTO cairn.agent_team_member(repo,campaign,member,lead,role,assigned_by,active)
+            SELECT repo,'docs-refresh','agent/'||agent_id,'fixture:lead','worker','fixture',
+                native_session_id LIKE 'past-member-%' FROM cairn.agent_session
+            WHERE native_session_id LIKE 'past-%';
+            UPDATE cairn.agent_delivery d SET consumer='agent/'||s.agent_id,
+                available_at=now()-interval '5 days'
+            FROM fixture_del f, cairn.agent_session s,
+                (VALUES (1995,'past-member-stop'),(1996,'past-member-expire'),(1997,'past-project'),
+                    (1998,'past-only'),(1999,'past-none')) dest(i,name)
+            WHERE f.i=dest.i AND d.delivery_id=f.delivery AND s.native_session_id=dest.name;
+            ANALYZE;""")
         attempt_counts = self.sql("""SELECT count(*) filter(where a.admission_kind='ordinary' and d.state<>'failed'),
             count(*) filter(where a.admission_kind='digest' and d.state<>'failed'),
             count(*) filter(where d.state='failed') FROM cairn.agent_session_attempt a
@@ -307,6 +329,18 @@ def inspect_browser(seed, url, pw, details=True):
             and c["helpers"] == 2
             and sum(len(line.get("also", [])) for line in c["lines"]) == 1
         )
+        lines = {line["id"]: line for line in c["lines"]}
+        docs = lines["campaign:docs-refresh"]
+        assert (docs["offline"], docs["queue"], docs["idle"]) == (2, 2, False)
+        assert (
+            "+2 offline"
+            in page.locator('[data-line="campaign:docs-refresh"]').inner_text()
+        )
+        assert "project:archived" not in lines
+        for key in ("project:kestrel", "no-project"):
+            line = lines[key]
+            assert line["offline"] == line["queue"] == 0 and "oldest" not in line
+            assert page.locator(f'[data-line="{key}"] .offline').count() == 0
         for width, height, minrows, limit in [
             (1280, 800, 8, 2000),
             (390, 844, 2, 2500),
@@ -623,11 +657,29 @@ def inspect_details(seed, page, url, census, frames):
     page.locator("#pane-note:text-matches('Finished means')").wait_for()
     seed.sql("UPDATE cairn.agent_session SET stopped=true")
     page.get_by_text("No agent is online", exact=True).wait_for()
-    assert (
-        page.locator("#bar .band").count() == 0
-        and page.locator(".offline:visible").count() > 0
+    assert page.locator("#bar .band").count() == 0
+    empty = page.request.get(url + "/api/swarm/plant").json()["census"]
+    assert {line["id"] for line in empty["lines"]} == {
+        "campaign:docs-refresh",
+        "campaign:billing-export",
+        "campaign:search-rework",
+    }
+    for line in empty["lines"]:
+        before = next(
+            original for original in census["lines"] if original["id"] == line["id"]
+        )
+        assert line["offline"] == before["offline"] + len(before["agents"]) + len(
+            before.get("also", [])
+        )
+        assert line["queue"] == before["queue"]
+        assert line["idle"] == (line["queue"] == 0 and line["name"] != "search-rework")
+        assert (
+            f"+{line['offline']} offline"
+            in page.locator(f'[data-line="{line["id"]}"]').inner_text()
+        )
+    seed.sql(
+        "UPDATE cairn.agent_session SET stopped=false WHERE agent_id IN (SELECT id FROM fixture_station)"
     )
-    seed.sql("UPDATE cairn.agent_session SET stopped=false")
     page.locator("#total:text-matches('100 agents online')").wait_for()
     # A lost stream preserves navigation and removes store readiness until a
     # successful read in the reconnecting browser's epoch.

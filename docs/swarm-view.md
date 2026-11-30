@@ -139,7 +139,11 @@ At `/`, each online session counts once. A session in several active campaigns
 counts in the newest by campaign creation time, with the campaign name breaking
 a tie. The other campaign names the overlap in its line detail. Sessions outside
 a campaign group by project, with a separate line for sessions without a
-project. Each line name opens the census already held by the browser.
+project. Only online sessions form project lines. Each campaign counts its
+active members who are offline and sums the queues of all its active members,
+including overlaps. A project line sums only its online sessions’ queues.
+When all sessions are offline, campaign lines retain their offline and queue counts.
+Each line name opens the census already held by the browser.
 
 The store supplies an independent distinct-session count, campaign memberships,
 open gates and queue evidence in a read-only transaction. Plant checks raw

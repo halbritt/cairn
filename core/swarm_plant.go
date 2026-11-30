@@ -14,13 +14,16 @@ type PlantFacts struct {
 	Total      int
 	Sessions   []PlantSession
 	Campaigns  []PlantMembership
+	Queues     map[string]PlantQueue // by recipient principal, including active members without an online session
 }
 
 type PlantSession struct {
 	ID, Execution, Label, Project, Harness, Reported string
 	Online, OwnerTurn, Stalled                       bool
-	Queue                                            int
-	Oldest                                           *time.Time
+}
+type PlantQueue struct {
+	Count  int
+	Oldest time.Time
 }
 type PlantMembership struct {
 	Name, Member string
@@ -35,7 +38,7 @@ const plantQueueSQL = `
 WITH ready AS MATERIALIZED (
  SELECT d.delivery_id,d.consumer,d.state,d.available_at,d.lease_until,d.attempts
  FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
- WHERE e.repo=$1 AND d.state IN ('pending','leased') AND d.available_at <= $2
+ WHERE e.repo=$1 AND d.consumer=ANY($5::text[]) AND d.state IN ('pending','leased') AND d.available_at <= $2
 ), associations AS (
  SELECT delivery_id,attempt_id FROM cairn.agent_session_attempt JOIN ready USING(delivery_id)
  UNION SELECT delivery_id,attempt_id FROM cairn.agent_session_digest_item JOIN ready USING(delivery_id)
@@ -58,10 +61,10 @@ SELECT d.consumer,d.delivery_id::text,d.state,d.available_at,d.lease_until,
  CASE WHEN o.delivery_id IS NULL OR o.delivery_id=d.delivery_id THEN
  CASE WHEN d.attempts=0 OR least(o.received_at,o.observed_at)>greatest(n.progress,w.progress,d.lease_until) THEN o.condition END END
 FROM ready d LEFT JOIN native n USING(delivery_id) LEFT JOIN wake w USING(delivery_id)
-JOIN cairn.agent_session s ON 'agent/'||s.agent_id::text=d.consumer AND s.repo=$1
+LEFT JOIN cairn.agent_session s ON 'agent/'||s.agent_id::text=d.consumer AND s.repo=$1
 LEFT JOIN cairn.agent_session_delivery_observation o ON o.agent_id=s.agent_id AND o.execution_id=s.execution_id
  AND o.database_generation=s.database_generation AND least(o.received_at,o.observed_at)>=$4
-WHERE s.database_generation <= $3`
+WHERE s.database_generation <= $3 OR s.agent_id IS NULL`
 
 func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, error) {
 	var out PlantFacts
@@ -84,13 +87,13 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 		return out, err
 	}
 	out.Generation = generation
-	rows, err := tx.Query(ctx, `SELECT agent_id::text,execution_id::text,'agent-'||ordinal::text,coalesce(metadata->>'project',''),coalesce(metadata->>'harness',''),coalesce(metadata->>'state',''),`+plantOnline+` FROM cairn.agent_session WHERE repo=$1 ORDER BY ordinal`, repo, out.ObservedAt, generation)
+	rows, err := tx.Query(ctx, `SELECT agent_id::text,execution_id::text,'agent-'||ordinal::text,coalesce(metadata->>'project',''),coalesce(metadata->>'harness',''),coalesce(metadata->>'state','') FROM cairn.agent_session WHERE repo=$1 AND `+plantOnline+` ORDER BY ordinal`, repo, out.ObservedAt, generation)
 	if err != nil {
 		return out, err
 	}
 	out.Sessions, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (PlantSession, error) {
-		var a PlantSession
-		err := r.Scan(&a.ID, &a.Execution, &a.Label, &a.Project, &a.Harness, &a.Reported, &a.Online)
+		a := PlantSession{Online: true}
+		err := r.Scan(&a.ID, &a.Execution, &a.Label, &a.Project, &a.Harness, &a.Reported)
 		return a, err
 	})
 	if err != nil {
@@ -112,7 +115,23 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 	if err != nil {
 		return out, err
 	}
-	rows, err = tx.Query(ctx, plantQueueSQL, repo, out.ObservedAt, generation, out.ObservedAt.Add(-observationTTL))
+	// An offline member still owns a campaign queue. Historical sessions
+	// outside active membership have no line and need no queue projection.
+	onlineRecipients := make([]string, 0, len(index))
+	recipients := make(map[string]bool, len(index))
+	for k := range index {
+		onlineRecipients = append(onlineRecipients, k)
+		recipients[k] = true
+	}
+	queueRecipients := append([]string(nil), onlineRecipients...)
+	for _, m := range out.Campaigns {
+		if m.Member != "" && !recipients[m.Member] {
+			recipients[m.Member] = true
+			queueRecipients = append(queueRecipients, m.Member)
+		}
+	}
+	out.Queues = make(map[string]PlantQueue)
+	rows, err = tx.Query(ctx, plantQueueSQL, repo, out.ObservedAt, generation, out.ObservedAt.Add(-observationTTL), queueRecipients)
 	if err != nil {
 		return out, err
 	}
@@ -132,23 +151,23 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 		case lease != nil && lease.After(out.ObservedAt):
 			stage = "leased"
 		}
-		wait := int64(out.ObservedAt.Sub(d.AvailableAt) / time.Second)
-		presence := "online"
-		if !a.Online {
-			presence = "offline"
-		}
-		d.Diagnosis = &DeliveryDiagnosis{Stage: stage, WaitingSeconds: &wait, Recipient: DiagnosisRecipient{Kind: "session", Presence: presence, State: a.Reported, AgentID: a.ID, ExecutionID: a.Execution}}
 		if stage == "waiting" {
-			a.Queue++
-			if a.Oldest == nil || d.AvailableAt.Before(*a.Oldest) {
-				at := d.AvailableAt
-				a.Oldest = &at
+			q := out.Queues[d.Consumer]
+			q.Count++
+			if q.Oldest.IsZero() || d.AvailableAt.Before(q.Oldest) {
+				q.Oldest = d.AvailableAt
 			}
-			if condition != nil {
-				d.Diagnosis.Host = &DiagnosisHost{Condition: *condition, Freshness: "current", Applies: "session"}
-				if *condition == "owner_turn_required" {
-					a.OwnerTurn = true
-				}
+			out.Queues[d.Consumer] = q
+		}
+		if a == nil {
+			return d, nil // Offline campaign member; only its queue contributes.
+		}
+		wait := int64(out.ObservedAt.Sub(d.AvailableAt) / time.Second)
+		d.Diagnosis = &DeliveryDiagnosis{Stage: stage, WaitingSeconds: &wait, Recipient: DiagnosisRecipient{Kind: "session", Presence: "online", State: a.Reported, AgentID: a.ID, ExecutionID: a.Execution}}
+		if stage == "waiting" && condition != nil {
+			d.Diagnosis.Host = &DiagnosisHost{Condition: *condition, Freshness: "current", Applies: "session"}
+			if *condition == "owner_turn_required" {
+				a.OwnerTurn = true
 			}
 		}
 		if native != nil {
@@ -162,13 +181,7 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 	if err != nil {
 		return out, err
 	}
-	consumers := make([]string, 0)
-	for k, a := range index {
-		if a.Online {
-			consumers = append(consumers, k)
-		}
-	}
-	handled, err := swarmNeedsLastHandled(ctx, tx, repo, consumers)
+	handled, err := swarmNeedsLastHandled(ctx, tx, repo, onlineRecipients)
 	if err != nil {
 		return out, err
 	}
