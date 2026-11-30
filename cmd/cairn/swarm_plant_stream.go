@@ -248,6 +248,7 @@ func (b *plantTraffic) allow(now time.Time, size int, changed bool, first bool) 
 }
 
 type plantTick struct {
+	ServerTime time.Time  `json:"server_time"`
 	PaneStatus string     `json:"pane_status"`
 	Store      string     `json:"store"`
 	Observed   *time.Time `json:"db_observed_at,omitempty"`
@@ -256,8 +257,8 @@ type plantTick struct {
 	Omitted    int        `json:"omitted,omitempty"`
 }
 
-func (v plantObservation) tick() plantTick {
-	t := plantTick{Store: v.store, PaneStatus: v.paneStatus}
+func (v plantObservation) tick(now time.Time) plantTick {
+	t := plantTick{ServerTime: now, Store: v.store, PaneStatus: v.paneStatus}
 	if v.store == "live" {
 		t.Observed = &v.db
 	}
@@ -282,7 +283,7 @@ func (s *swarmServer) plantHTTP(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 		}
 		w.Header().Set("Server-Timing", "n1;dur="+strconv.FormatFloat(float64(v.duration)/float64(time.Millisecond), 'f', 3, 64))
-		writeSwarmJSON(w, status, map[string]any{"census": v.census, "tick": v.tick()})
+		writeSwarmJSON(w, status, map[string]any{"census": v.census, "tick": v.tick(s.now())})
 	}
 }
 
@@ -383,7 +384,7 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 			if !ok {
 				return
 			}
-			t := v.tick()
+			t := v.tick(s.now())
 			if first && cursorText != "" {
 				replay, valid := s.plant.replay(window, cursor, v.revision)
 				if !valid {

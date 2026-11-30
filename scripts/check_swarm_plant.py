@@ -427,6 +427,7 @@ def inspect_browser(seed, url, pw, details=True):
 def check_readiness(context, url, census):
     # Fault injection only for envelopes that a healthy server never emits.
     p = context.new_page()
+    p.clock.install()
     p.add_init_script("""class FixtureSource extends EventTarget {
         constructor(){super();window.fixtureStream=this;}
         close(){}
@@ -442,33 +443,44 @@ def check_readiness(context, url, census):
             s.send('snapshot',c)}""",
             census,
         )
-        for case, want in [
-            ("fresh", True),
-            ("missing-status", False),
-            ("no-age", False),
-            ("old", False),
-            ("prior-epoch", False),
-            ("wrong-scope", False),
-            ("lost", False),
-            ("fresh", True),
-        ]:
-            result = p.evaluate(
-                """name=>{
-              const now=Date.now(), s=window.fixtureStream;
-              s.send('hello',{scope:name==='wrong-scope'?'other':'plant',
-                  started:new Date(now-(name==='prior-epoch'?0:20000)),stream:'fixture'});
-              const tick={store:'live',db_observed_at:new Date(now-(name==='old'?12000:name==='prior-epoch'?1000:0))};
-              if(name==='missing-status')delete tick.store;
-              if(name==='no-age')delete tick.db_observed_at;
-              if(name==='lost')tick.store='not readable';
-              s.send('tick',tick);
-              return document.documentElement.dataset.storeReady
-            }""",
-                case,
-            )
-            assert result == str(want).lower(), (case, result)
+        server_ms = int(time.time() * 1000)
+        for skew in (-60000, 60000):
+            p.clock.set_system_time(server_ms + skew)
+            for case, want in [
+                ("fresh", True),
+                ("missing-status", False),
+                ("no-age", False),
+                ("no-clock", False),
+                ("old", False),
+                ("prior-epoch", False),
+                ("wrong-scope", False),
+                ("lost", False),
+                ("fresh", True),
+            ]:
+                result = p.evaluate(
+                    """([name,now])=>{
+                  const s=window.fixtureStream;
+                  s.send('hello',{scope:name==='wrong-scope'?'other':'plant',
+                      started:new Date(now-(name==='prior-epoch'?0:20000)),stream:'fixture'});
+                  const tick={store:'live',server_time:new Date(now),
+                      db_observed_at:new Date(now-(name==='old'?12000:name==='prior-epoch'?1000:0))};
+                  if(name==='missing-status')delete tick.store;
+                  if(name==='no-age')delete tick.db_observed_at;
+                  if(name==='no-clock')delete tick.server_time;
+                  if(name==='lost')tick.store='not readable';
+                  s.send('tick',tick);
+                  return document.documentElement.dataset.storeReady
+                }""",
+                    [case, server_ms],
+                )
+                assert result == str(want).lower(), (skew, case, result)
+            p.clock.fast_forward(15000)
+            assert p.locator("html").get_attribute("data-store-ready") == "false"
+            assert "Not live" in p.locator("#fresh").inner_text()
         p.evaluate(
-            """()=>window.fixtureStream.send('tick',{store:'live',db_observed_at:new Date(),partial:true,omitted:42})"""
+            """now=>window.fixtureStream.send('tick',{store:'live',server_time:new Date(now),
+                db_observed_at:new Date(now),partial:true,omitted:42})""",
+            server_ms,
         )
         assert "42 events not sent" in p.locator("#status").inner_text()
         assert p.locator("html").get_attribute("data-store-ready") == "false"

@@ -10,8 +10,13 @@
           minute: "2-digit",
         })
       : "time unknown";
+  // Source timestamps use the server clock. Between ticks only elapsed
+  // monotonic time on the device contributes to their age.
+  let serverAtTick = NaN, receivedAtTick = NaN;
+  const elapsed = (stamp) => serverAtTick - stamp + (performance.now() - receivedAtTick);
   const age = (ms) => {
-    const s = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (!Number.isFinite(elapsed(ms))) return "age unknown";
+    const s = Math.max(0, Math.floor(elapsed(ms) / 1000));
     return s < 60
       ? s + " s"
       : s < 3600
@@ -46,10 +51,10 @@
   const lineName = (line) => (line.withheld ? "text withheld" : line.name);
   function freshness() {
     const live =
-      connected && db >= began && store === "live" && Date.now() - db <= 10000;
+      connected && db >= began && store === "live" && elapsed(db) >= 0 && elapsed(db) <= 10000;
     const paneOld =
       paneState !== "waiting" &&
-      (paneState !== "live" || Date.now() - panes > 30000);
+      (paneState !== "live" || !(elapsed(panes) >= 0 && elapsed(panes) <= 30000));
     const short = innerWidth <= 320;
     const problems = [];
     if (!live && (census || store === "not readable")) problems.push("store");
@@ -346,6 +351,8 @@
       render(c);
     });
     on("tick", (t) => {
+      receivedAtTick = performance.now();
+      serverAtTick = Date.parse(t.server_time);
       connected = receivedCensus;
       store = t.store;
       if (t.store === "live" && !t.db_observed_at) store = "not readable";
