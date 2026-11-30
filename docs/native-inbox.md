@@ -47,9 +47,10 @@ home keeps its own binding; agents keep their conversation UUIDs across resume.
   `transcript.jsonl` ends with a completed `PLANNER_RESPONSE`, both the response
   and the transcript's modification time are at least one hour old, and no
   message waits in its `messages/undelivered`. A conversation stays online while
-  it has a local inbox intent, attempt, or journal. The store also defers the
-  leave while the inbox has a pending or leased delivery or an unfinished
-  native or wake attempt. When retirement succeeds, the watcher records
+  it has a local inbox intent, attempt, or journal, or an organic claim or
+  advance intent (`organic_claim_intent` or `organic_advance_intent`). The store
+  also defers the leave while the inbox has a pending or leased delivery or an
+  unfinished native or wake attempt. When retirement succeeds, the watcher records
   `ending_reason` `agy_subagent_finished` and `ending_evidence`. A later
   parent-initiated turn can register the conversation again. An explicit
   delivery to an already stopped inbox can stay pending until a later turn or

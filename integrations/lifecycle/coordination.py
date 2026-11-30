@@ -1175,7 +1175,8 @@ def agy_subagent_finished(config, state, path, now=None):
     the shared process keeps it present after it finishes. Evidence requires the
     parent's subagent registry (brain/<parent>/.system_generated/subagents/<id>.json)
     to name this conversation, with the parent a registered conversation of this
-    binding in the same process. The parent killed it (SUBAGENT_STATE_KILLED), or it
+    binding in the same process, even if its registration is ending or retired.
+    The parent killed it (SUBAGENT_STATE_KILLED), or it
     is still alive but idle: Agy's last hook was a fully idle Stop, its transcript
     ends with a completed model response at least AGY_SUBAGENT_QUIET_SECONDS old,
     and no message waits undelivered for it. A conversation with an inbox attempt
@@ -1196,7 +1197,7 @@ def agy_subagent_finished(config, state, path, now=None):
         parent = value.get('agent') if value else None
         parent_native = parent.get('native_session_id') if isinstance(parent, dict) else None
         if (not isinstance(parent_native, str) or parent_native == native or '/' in parent_native
-                or parent_native in ('', '.', '..') or value.get('retired') or value.get('ending')
+                or parent_native in ('', '.', '..')
                 or not isinstance(value.get('process'), dict) or not same_process(value['process'], state['process'])):
             continue
         record = read_json_object(home / 'brain' / parent_native / '.system_generated' / 'subagents' / f'{native}.json')

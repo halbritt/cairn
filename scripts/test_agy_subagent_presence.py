@@ -129,11 +129,15 @@ class AgySubagentPresence(unittest.TestCase):
         self.save(PARENT, self.session(454, PARENT, process=other))
         self.assertIsNone(self.finished())
 
-    def test_retired_parent_is_not_evidence(self):
-        parent = self.load(PARENT)
-        parent['retired'] = True
-        self.save(PARENT, parent)
-        self.assertIsNone(self.finished())
+    def test_retired_or_ending_parent_supplies_evidence(self):
+        self.registry('SUBAGENT_STATE_KILLED')
+        for status in ('retired', 'ending'):
+            with self.subTest(status=status):
+                self.save(PARENT, dict(self.session(454, PARENT), **{status: True}))
+                evidence = self.finished()
+                self.assertIsNotNone(evidence)
+                self.assertEqual(evidence['parent_native_session_id'], PARENT)
+                self.assertEqual(evidence['registry_state'], 'SUBAGENT_STATE_KILLED')
 
     def test_inbox_attempt_keeps_subagent(self):
         state = self.load(CHILD)

@@ -148,11 +148,14 @@ func TestWatchAgySubagentFinished(t *testing.T) {
 		{name: "local inbox intent", parentState: "retired", inboxGuard: "inbox_intent"},
 		{name: "local inbox attempt", parentState: "retired", inboxGuard: "inbox_attempt"},
 		{name: "local inbox journal", parentState: "retired", inboxGuard: "inbox_journals"},
+		{name: "organic claim intent", parentState: "retired", inboxGuard: "organic_claim_intent"},
+		{name: "organic advance intent", parentState: "retired", inboxGuard: "organic_advance_intent"},
 		{name: "unindexed inbox journal", parentState: "retired", unindexedJournal: true},
 		{name: "quiet ALIVE helper", parentState: "retired", quietFor: 2 * time.Hour, wantRetired: true},
 		{name: "recent ALIVE helper", parentState: "retired", quietFor: time.Minute},
 		{name: "store inbox occupied", parentState: "retired", storeInboxOccupied: true},
 		{name: "lost leave response", parentState: "retired", loseLeaveResponse: true, wantRetired: true},
+		{name: "lost leave response with replaced execution", parentState: "retired", loseLeaveResponse: true, directoryExecution: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testWatchAgySubagentFinished(t, tc)
@@ -161,7 +164,7 @@ func TestWatchAgySubagentFinished(t *testing.T) {
 }
 
 type agySubagentWatchCase struct {
-	name, parentState, inboxGuard                                                          string
+	name, parentState, inboxGuard, directoryExecution                                      string
 	quietFor                                                                               time.Duration
 	differentProcess, storeInboxOccupied, loseLeaveResponse, unindexedJournal, wantRetired bool
 }
@@ -200,9 +203,9 @@ func testWatchAgySubagentFinished(t *testing.T, tc agySubagentWatchCase) {
 	writePrivateFile(t, parentPath, encodeFixtureJSON(t, parent), 0o600)
 	child := nativeMap("native_session_id", subID, "workspace", root, "process", procVal, "agent", subAgent)
 	const attemptID = "33333333-3333-4333-8333-333333333333"
+	ref := nativeMap("agent_id", subAgent.Get("agent_id"), "execution_id", subAgent.Get("execution_id"))
 	switch tc.inboxGuard {
 	case "inbox_intent":
-		ref := nativeMap("agent_id", subAgent.Get("agent_id"), "execution_id", subAgent.Get("execution_id"))
 		child.Set(tc.inboxGuard, nativeMap("request_id", attemptID, "session", ref))
 		// Leave the intent unresolved while testing retirement eligibility.
 		cli.Host.Release = func(context.Context, *NativeSession, string, bool) (bool, error) { return true, nil }
@@ -210,9 +213,13 @@ func testWatchAgySubagentFinished(t *testing.T, tc agySubagentWatchCase) {
 		child.Set(tc.inboxGuard, nativeMap("attempt_id", attemptID))
 	case "inbox_journals":
 		child.Set(tc.inboxGuard, stringArray(attemptID))
+	case "organic_claim_intent":
+		child.Set(tc.inboxGuard, nativeMap("request_id", attemptID, "session", ref, "native_owner_turn_id", "organic-turn"))
+	case "organic_advance_intent":
+		// Only the saved advance remains in the local record.
+		child.Set(tc.inboxGuard, nativeMap("request_id", "44444444-4444-4444-8444-444444444444", "session", ref, "attempt_id", attemptID, "version", 1, "root_id", "55555555-5555-4555-8555-555555555555"))
 	}
 	if tc.unindexedJournal {
-		ref := nativeMap("agent_id", subAgent.Get("agent_id"), "execution_id", subAgent.Get("execution_id"))
 		pending := nativeMap("schema", journal.Schema, "attempt_id", attemptID, "session", ref)
 		writePrivateFile(t, filepath.Join(stateDir, "intents", attemptID+".json"), encodeFixtureJSON(t, pending), 0o600)
 		lock, err := TryAcquireIntentLock(stateDir, attemptID)
@@ -240,7 +247,7 @@ func testWatchAgySubagentFinished(t *testing.T, tc agySubagentWatchCase) {
 	registryPath := filepath.Join(subMetaDir, subID+".json")
 	writePrivateFile(t, registryPath, encodeFixtureJSON(t, nativeMap("conversationId", subID, "state", registryState)), 0o600)
 
-	var childLeaves, childHeartbeats int
+	var childLeaves, childHeartbeats, directoryLookups int
 	baseCall := cli.Host.Call
 	cli.Host.Call = func(ctx context.Context, config *value.Value, op string, body *value.Value, opts NativeCallOptions) (*value.Value, error) {
 		if nativeEqual(body.Get("agent_id"), subAgent.Get("agent_id")) {
@@ -256,12 +263,22 @@ func testWatchAgySubagentFinished(t *testing.T, tc agySubagentWatchCase) {
 				return nativeMap("stopped", !tc.storeInboxOccupied), nil
 			case "agent-heartbeat":
 				childHeartbeats++
+				if tc.directoryExecution != "" {
+					return nil, &CoordinationError{Code: "STALE_SESSION", Message: "execution replaced"}
+				}
 				return subAgent, nil
 			case "agent-directory":
+				directoryLookups++
 				stopped := nativeClone(subAgent)
 				stopped.Set("stopped", value.Boolean(true))
+				if tc.directoryExecution != "" {
+					stopped.Set("execution_id", value.Text(tc.directoryExecution))
+				}
 				return nativeMap("agents", nativeList(stopped)), nil
 			}
+		}
+		if op == "session-organic-notice-claim" && nativeEqual(body.Get("session"), ref) {
+			return nil, &CoordinationError{Code: "API_UNAVAILABLE", Message: "organic claim remains uncertain"}
 		}
 		return baseCall(ctx, config, op, body, opts)
 	}
@@ -281,12 +298,15 @@ func testWatchAgySubagentFinished(t *testing.T, tc agySubagentWatchCase) {
 		if err := cli.WatchOnce(context.Background(), cfg, &errOut); err != nil {
 			t.Fatal(err)
 		}
+		if directoryLookups != 1 {
+			t.Fatalf("expected one directory lookup to reconcile the lost reply, got %d", directoryLookups)
+		}
 		subAfter, err = cli.read(subPath, SiteSessionRead)
 	}
 	if err != nil || value.Truth(subAfter.Get("retired")) != tc.wantRetired {
 		t.Fatalf("helper retired=%v, want %v (read error=%v, stderr=%q)", value.Truth(subAfter.Get("retired")), tc.wantRetired, err, errOut.String())
 	}
-	if subAfter.Get(agySubagentLeavePending) != nil {
+	if tc.directoryExecution == "" && subAfter.Get(agySubagentLeavePending) != nil {
 		t.Fatal("a resolved leave should clear its pending record")
 	}
 	if tc.wantRetired {
@@ -298,7 +318,7 @@ func testWatchAgySubagentFinished(t *testing.T, tc agySubagentWatchCase) {
 		return
 	}
 	wantLeaves := 0
-	if tc.storeInboxOccupied {
+	if tc.storeInboxOccupied || tc.loseLeaveResponse {
 		wantLeaves = 1
 	}
 	if childLeaves != wantLeaves || childHeartbeats != 1 || value.Truth(subAfter.Get("ending")) || subAfter.Get("ending_evidence") != nil {
