@@ -244,3 +244,84 @@ func TestPlantReaderLifetime(t *testing.T) {
 		})
 	}
 }
+
+func TestPlantLineOrderDoesNotFollowInput(t *testing.T) {
+	s := newSwarmServer(nil, "test", 0, swarmTestToken, swarmNoPanes)
+	now := time.Now()
+	p := swarmPaneView{swarmPaneObservation: swarmPaneObservation{Status: "ok", ObservedAt: now, Panes: map[string]swarmPane{}}}
+	f := core.PlantFacts{Total: 7}
+	for i, project := range []string{"z", "c", "c", "b", "a", "a", "b"} {
+		id := strconv.Itoa(i)
+		f.Sessions = append(f.Sessions, core.PlantSession{ID: id, Label: "agent-" + id, Online: true, Project: project})
+		switch i {
+		case 0:
+			p.Panes[id] = swarmPane{AgentStatus: "blocked"}
+		case 3, 4, 5:
+			p.Panes[id] = swarmPane{AgentStatus: "working"}
+		}
+	}
+	for i := 0; i < len(f.Sessions); i++ {
+		c := s.plantCensus(f, p, now)
+		var ids []string
+		for _, line := range c.Lines {
+			ids = append(ids, line.Name)
+		}
+		if strings.Join(ids, ",") != "z,a,b,c" {
+			t.Fatal(ids)
+		}
+		f.Sessions = append(f.Sessions[1:], f.Sessions[0])
+	}
+}
+
+func TestPlantRestoreStartsNewWindow(t *testing.T) {
+	host := newSwarmTestServer(t, nil, "test", swarmNoPanes)
+	host.login()
+	var gen atomic.Int64
+	gen.Store(1)
+	host.server.plant.read = func(context.Context, string) (core.PlantFacts, error) {
+		return core.PlantFacts{ObservedAt: time.Now(), Generation: gen.Load()}, nil
+	}
+	c := host.testStreamPath("/api/swarm/stream", "", nil)
+	defer c.close()
+	first, _ := c.until(t, "snapshot")
+	gen.Store(2)
+	next, _ := c.until(t, "snapshot")
+	w1, _, _ := strings.Cut(first.ID, "/")
+	w2, n, _ := strings.Cut(next.ID, "/")
+	if w1 == w2 || n != "1" {
+		t.Fatal("unchanged census crossed store generation")
+	}
+}
+
+func TestPlantStreamReportsOmittedRevisions(t *testing.T) {
+	host := newSwarmTestServer(t, nil, "budget", swarmNoPanes)
+	host.login()
+	host.server.plant.read = func(context.Context, string) (core.PlantFacts, error) {
+		return core.PlantFacts{ObservedAt: time.Now(), Generation: 1}, nil
+	}
+	c := host.testStreamPath("/api/swarm/stream", "", nil)
+	defer c.close()
+	c.until(t, "tick")
+	h := &host.server.plant
+	data, _ := json.Marshal(map[string]string{"fixture": strings.Repeat("x", 59900)})
+	for i := 1; i <= 5; i++ {
+		h.mu.Lock()
+		h.record(&h.current, data, time.Now())
+		for ch := range h.clients {
+			ch <- h.current
+		}
+		h.mu.Unlock()
+		ev, before := c.until(t, "tick")
+		var tick plantTick
+		if err := json.Unmarshal([]byte(ev.Data), &tick); err != nil {
+			t.Fatal(err)
+		}
+		if i <= 3 {
+			if len(before) != 1 || before[0].Event != "snapshot" || tick.Partial {
+				t.Fatalf("early omission at %d", i)
+			}
+		} else if len(before) != 0 || !tick.Partial || tick.Omitted != i-3 {
+			t.Fatalf("unmarked omission at %d: %+v", i, tick)
+		}
+	}
+}

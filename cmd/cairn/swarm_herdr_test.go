@@ -201,3 +201,25 @@ func writeSwarmHerdrExecutable(t *testing.T, directory, content string) string {
 	}
 	return executable
 }
+
+func TestPlantHelperWatcherEvidence(t *testing.T) {
+	root := t.TempDir()
+	bindings, stateDir, procRoot := makeSwarmHerdrDirectories(t, root)
+	executable := writeSwarmHerdrExecutable(t, root, `echo '{"result":{"agents":[]}}'`)
+	writeSwarmHerdrJSON(t, bindings, "agy", map[string]any{"harness": "agy", "state_dir": stateDir, "idle_wakeup": executable})
+	process := writeSwarmPaneProcess(t, procRoot, 101, "/fixture/herdr.sock")
+	for _, test := range []struct{ id, parent, state string }{
+		{"confirmed", "parent", "SUBAGENT_STATE_KILLED"},
+		{"unknown", "", "SUBAGENT_STATE_KILLED"},
+		{"unrelated", "parent", "other"},
+	} {
+		writeSwarmPaneState(t, stateDir, test.id, test.id, "native-"+test.id, process, map[string]any{
+			"agent":                      map[string]any{"agent_id": test.id, "native_session_id": "native-" + test.id, "execution_id": "e-" + test.id},
+			"agy_subagent_leave_pending": map[string]any{"parent_native_session_id": test.parent, "registry_state": test.state},
+		})
+	}
+	p := newHerdrPaneReader(bindings, procRoot)(t.Context())
+	if p.Status != "ok" || len(p.Helpers) != 1 || p.Helpers["confirmed"] != "e-confirmed" {
+		t.Fatal("helper not bound to the current native watcher evidence")
+	}
+}

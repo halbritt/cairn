@@ -67,6 +67,10 @@
     const stale = Boolean(census && !live);
     const view = el("view");
     view.dataset.stale = String(stale);
+    if (live) {
+      for (const value of view.querySelectorAll(".queue time"))
+        set(value, age(Date.parse(value.dateTime)));
+    }
     const stamp = stale && Number.isFinite(db) ? "last good " + time(db) : "";
     for (const n of view.querySelectorAll(".last-good")) set(n, stamp);
     set(
@@ -142,16 +146,19 @@
       summary.append(node("span", "offline", " · +" + l.offline + " offline"));
     summary.append(node("small", "last-good"));
     li.append(summary);
-    if (!compact)
-      li.append(
-        node(
-          "span",
-          "queue",
-          l.queue
-            ? l.queue + " in queue · oldest " + age(Date.parse(l.oldest))
-            : "Queue empty",
-        ),
+    if (!compact) {
+      const queue = node(
+        "span",
+        "queue",
+        l.queue ? l.queue + " in queue · oldest " : "Queue empty",
       );
+      if (l.queue && l.oldest) {
+        const value = node("time", "", age(Date.parse(l.oldest)));
+        value.dateTime = l.oldest;
+        queue.append(value);
+      }
+      li.append(queue);
+    }
     return li;
   }
   const rowVersions = new WeakMap();
@@ -192,6 +199,10 @@
     el("selection").hidden = !selected;
     if (!selected) return;
     set(el("selected-name"), l ? lineName(l) : "Line unavailable");
+    const campaign = el("selected-campaign");
+    campaign.hidden = !l || l.kind !== "campaign" || l.withheld;
+    if (campaign.hidden) campaign.removeAttribute("href");
+    else campaign.href = "/?campaign=" + encodeURIComponent(l.name);
     const names = l?.agents.map((a) => a.label + " · " + a.state) || [];
     for (const a of l?.also || [])
       names.push(

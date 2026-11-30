@@ -14,6 +14,7 @@ import (
 // The Plant wire projection contains no raw session IDs, task, prompt, pane
 // title, service errors or message envelopes. Line names are the only free text.
 type plantAgent struct {
+	id    string // raw identity, used only to validate assignment before serialization
 	Label string `json:"label"`
 	State string `json:"state"`
 }
@@ -98,7 +99,12 @@ func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.T
 		memberships[m.Member] = append(memberships[m.Member], l)
 	}
 	seen := map[string]bool{}
+	online := map[string]bool{}
 	for _, a := range f.Sessions {
+		if seen[a.ID] {
+			out.Invalid = "duplicate session ID"
+		}
+		seen[a.ID] = true
 		var l *plantLine
 		member := memberships["agent/"+a.ID]
 		switch {
@@ -117,10 +123,7 @@ func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.T
 			l.Offline++
 			continue
 		}
-		if seen[a.ID] {
-			out.Invalid = "duplicate session ID"
-		}
-		seen[a.ID] = true
+		online[a.ID] = true
 		if len(member) > 1 {
 			for _, other := range member[1:] {
 				other.Also = append(other.Also, plantOther{a.Label, l.ID})
@@ -144,7 +147,7 @@ func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.T
 		case status == "done":
 			state = "finished"
 		}
-		l.Agents = append(l.Agents, plantAgent{a.Label, state})
+		l.Agents = append(l.Agents, plantAgent{id: a.ID, Label: a.Label, State: state})
 
 		if state == "needs you" || state == "stalled" {
 			l.problem = true
@@ -167,15 +170,19 @@ func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.T
 		}
 	}
 	lineTotal, stateTotal := 0, 0
+	assigned := map[string]bool{}
 	for _, l := range lines {
 		if len(l.Agents) == 0 && l.Kind != "campaign" {
 			continue
 		}
 		l.Idle = !l.problem && l.working == 0 && l.Queue == 0 && !l.gate
 		for _, a := range l.Agents {
+			if (!online[a.id] || assigned[a.id]) && out.Invalid == "" {
+				out.Invalid = "session counted in multiple lines or absent from online sessions"
+			}
+			assigned[a.id] = true
 			if a.State != "idle" {
 				l.Idle = false
-				break
 			}
 		}
 		lineTotal += len(l.Agents)
@@ -184,7 +191,7 @@ func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.T
 	for _, n := range out.States {
 		stateTotal += n
 	}
-	if out.Invalid == "" && (len(seen) != f.Total || stateTotal != f.Total || lineTotal != f.Total) {
+	if out.Invalid == "" && (len(online) != f.Total || len(assigned) != len(online) || stateTotal != f.Total || lineTotal != f.Total) {
 		out.Invalid = "line or state total differs from the session count"
 	}
 	if out.Invalid != "" {

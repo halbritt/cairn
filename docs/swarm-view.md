@@ -769,6 +769,7 @@ store's refusal code.
 | `GET /api/auth/session` | `{"authenticated": bool, "csrf_token": "...", "collection": "...", "plane_url": "..."}`. The last three only when signed in. |
 | `POST /api/auth/login` | Body `{"token": "..."}`. Sets the session cookie. |
 | `POST /api/auth/logout` | Ends the session. |
+| `GET /api/swarm/plant` | Shared census and latest store and pane observations. |
 | `GET /api/swarm/landing` | Active campaigns, online sessions in no campaign with the detail of a member (`agents`, `flow`, `context_room`, `last_sent`), the newest messages that no active campaign claims, and the owner attention rows that belong to no campaign (`cairn.swarm-landing/1`). |
 | `GET /api/swarm/campaign?campaign=NAME` | One snapshot, without a stream. |
 | `GET /api/swarm/panes` | The current pane observation, context-window observation and prompt observation (`{"herdr": ..., "window": ..., "prompt": ...}`), for a page with no stream open. Each request keeps the readers running for 20 seconds and waits up to 5 seconds for an observation that is not stale. |

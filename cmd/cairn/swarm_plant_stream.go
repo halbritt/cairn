@@ -110,7 +110,6 @@ func (s *swarmServer) observePlant(ctx context.Context) {
 		query, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
 		started := time.Now()
 		f, err := read(query, s.collection)
-		elapsed := time.Since(started)
 		cancel()
 		pane := s.paneView(s.now())
 		h.mu.Lock()
@@ -119,7 +118,6 @@ func (s *swarmServer) observePlant(ctx context.Context) {
 			return
 		}
 		v := h.current
-		v.duration = elapsed
 		v.changed = false
 		var factsChanged bool
 		if err != nil {
@@ -133,6 +131,9 @@ func (s *swarmServer) observePlant(ctx context.Context) {
 				h.generation = f.Generation
 				h.history = nil
 				h.sequence = 0
+				v.census = nil
+				v.revision = 0
+				lastFacts = nil
 			}
 			v.window = h.window
 			f.ObservedAt = time.Time{}
@@ -153,6 +154,7 @@ func (s *swarmServer) observePlant(ctx context.Context) {
 				h.record(&v, data, s.now())
 			}
 		}
+		v.duration = time.Since(started)
 		h.current = v
 		for ch := range h.clients {
 			select {
