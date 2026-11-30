@@ -476,7 +476,7 @@ def inspect_browser(seed, url, pw, details=True):
 
 
 def check_readiness(context, url, census):
-    # Fault injection only for envelopes that a healthy server never emits.
+    # Drive startup, stale observations and malformed envelopes on the server clock.
     p = context.new_page()
     p.clock.install()
     p.add_init_script("""class FixtureSource extends EventTarget {
@@ -490,10 +490,20 @@ def check_readiness(context, url, census):
         p.wait_for_function("() => !!window.fixtureStream")
         p.evaluate(
             """c=>{let s=window.fixtureStream;
-            s.send('hello',{scope:'plant',started:new Date(Date.now()-5000),stream:'fixture'});
-            s.send('snapshot',c)}""",
+            const now=Date.now();
+            s.send('hello',{scope:'plant',started:new Date(now),stream:'fixture'});
+            s.send('snapshot',c);
+            s.send('tick',{store:'live',server_time:new Date(now),db_observed_at:new Date(now-1500)})}""",
             census,
         )
+        assert p.locator("#fresh").inner_text() == "Waiting for the first read"
+        assert p.locator("html").get_attribute("data-store-ready") == "false"
+        assert not p.locator("#status").inner_text()
+        assert not p.locator(".last-good:visible").count()
+        assert p.locator("#plant-need-rows time").first.text_content() != "age unknown"
+        p.evaluate("c => window.fixtureStream.send('snapshot', {...c, invalid:'fixture'})", census)
+        assert f"last good count: {census['total']} agents" in p.locator("#total").inner_text()
+        p.evaluate("c => window.fixtureStream.send('snapshot', c)", census)
         server_ms = int(time.time() * 1000)
         for skew in (-60000, 60000):
             p.clock.set_system_time((server_ms + skew) / 1000)

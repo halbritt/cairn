@@ -81,7 +81,7 @@
   const lineName = (line) => (line.withheld ? "text withheld" : line.name);
   function freshness() {
     const live = freshStore();
-    const waiting = attention.full && Number.isFinite(began) && db < began && recentStoreRead();
+    const waiting = Number.isFinite(began) && db < began && recentStoreRead();
     const stale = Boolean(census && !live && !waiting);
     const paneOld =
       paneState !== "waiting" &&
@@ -394,7 +394,7 @@
     began = Infinity;
     store = "waiting";
     let receivedCensus = false;
-    let initialNeeds;
+    let initialSnapshot;
     const source = new EventSource(
       (attention.full ? "/api/swarm/needs/stream" : "/api/swarm/stream") +
         (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""),
@@ -420,7 +420,7 @@
       receivedCensus = true;
       cursor = e.lastEventId;
       // The first tick supplies the server clock and the age of the cached read.
-      if (attention.full && !census) initialNeeds = c;
+      if (!census) initialSnapshot = c;
       else render(c);
     });
     on("tick", (t) => {
@@ -431,16 +431,18 @@
       if (t.store === "live" && !t.db_observed_at) store = "not readable";
       if (t.store === "live" && t.db_observed_at) {
         db = Date.parse(t.db_observed_at);
-        if (!census?.invalid && census) good = { n: census.total, at: db };
+        const observed = initialSnapshot ?? census;
+        if (!observed?.invalid && Number.isInteger(observed?.total))
+          good = { n: observed.total, at: db };
       }
       paneState = t.pane_status || "waiting";
       if (t.panes_observed_at) panes = Date.parse(t.panes_observed_at);
       partial = Boolean(t.partial);
       omitted = t.omitted || 0;
       if (store === "live") delay = 1000;
-      if (initialNeeds) {
-        render(initialNeeds);
-        initialNeeds = undefined;
+      if (initialSnapshot) {
+        render(initialSnapshot);
+        initialSnapshot = undefined;
       } else freshness();
     });
     on("reset", () => {
