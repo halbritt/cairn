@@ -57,9 +57,15 @@ no network request.
   the action would do, or that it is not available: for an agent in no
   campaign (owner decision 3), for a delivery under a lease, for a final
   delivery. A reply does not acknowledge the delivery to you. Actions with
-  an effect are on only with counts that add up, a readable store, and a
-  fresh, healthy snapshot of this scope and of the stream. In the state
-  "connection lost" a button of the prototype lets that snapshot arrive.
+  an effect are on only with a readable store and a snapshot that says the
+  store is healthy, is of the scope of the open route and of the stream,
+  and is at most 10 s old. Actions that depend on which agent is which
+  (write, cancel, reply) also need counts that add up; reading one message
+  and acknowledging do not. In the state "connection lost" a button of the
+  prototype lets that snapshot arrive.
+- **Summary and body.** A delivery row shows a short summary. The body of
+  a message is another text; it is shown only when you open that one
+  message, and a summary never stands in for it.
 - **Failures.** Each source fails and comes back apart from the others. A
   failed source keeps its last good values with their age; they raise no
   colour. The reason is one of a fixed list of codes. A percentage outside

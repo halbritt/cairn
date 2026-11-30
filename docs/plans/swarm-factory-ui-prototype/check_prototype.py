@@ -241,7 +241,7 @@ def scenarios(page, vp, errors):
     titles = {}
     for frag, act, must in (("station-agent-4101", "write", "next turn"), ("station-agent-4131", "write", "needs an owner decision"),
                             ("station-agent-4131", "ack", "Only the oldest delivery to you can be acknowledged"), ("station-agent-4131", "reply", "Not available today"),
-                            ("station-agent-4105", "cancel", "one recipient"), ("needs-n1", "reply", "A reply does not settle the delivery to you"), ("capacity", "usage", "leaves the page")):
+                            ("station-agent-4105", "cancel", "one recipient"), ("needs-n1", "board", "exact target is known"), ("station-agent-4114", "reply", "needs an owner decision"), ("capacity", "usage", "leaves the page")):
         goto(page, frag)
         if phone and frag.startswith("needs-"):
             # On a phone the detail is in the sheet. The preview takes its place, and Escape goes back to the row.
@@ -488,11 +488,16 @@ def round2(page, vp, errors):
     st = open_preview(page, "station-agent-4101", 'button[data-act="waitcancel"][data-arg="w-07"]', phone)
     check("preview: cancel a wait that the agent owns", "w-07" in st["title"] and "The wait belongs to this agent" in st["text"] and "No delivery is cancelled" in st["text"], st["text"][:200])
     st = open_preview(page, "station-agent-4111", 'button[data-act="read"][data-arg="d-25"]', phone)
-    check("preview: read one message on purpose", "d-25" in st["title"] and "on purpose" in st["text"] and "at most 2,000 characters" in st["text"] and "does not acknowledge" in st["text"] and "Status of the writers" in st["text"], st["text"][:200])
+    check("preview: read one message on purpose", "d-25" in st["title"] and "on purpose" in st["text"] and "at most 2,000 characters" in st["text"] and "does not acknowledge" in st["text"] and "one sentence on where your writer is" in st["text"] and "Status of the writers" not in st["text"], st["text"][:200])
     st = open_preview(page, "station-agent-4111", 'button[data-act="write"]', phone)
     check("preview: write and replace my notice", "replace my notice" in st["title"] and "Replace notice d-28" in st["text"] and "next turn" in st["text"], st["text"][:200])
-    st = open_preview(page, "needs-n1", 'button[data-act="reply"]', phone)
-    check("preview: a reply names its request and does not settle the delivery", "d-17" in st["title"] and "A reply does not settle the delivery to you" in st["text"] and "first in, first out" in st["text"], st["text"][:200])
+    both = []
+    for agent in ("agent-4114", "agent-4131"):
+        st = open_preview(page, "station-" + agent, 'button[data-act="reply"]', phone)
+        b = page.evaluate("() => { const b = document.querySelector('#main button[data-act=reply]'); return [b.getAttribute('data-na'), b.innerText]; }")
+        both.append(b[0] == "needs an owner decision" and "not available: needs an owner decision" in b[1] and agent in st["title"] and "not available today" in st["title"]
+                    and "needs an owner decision" in st["text"] and "Send the reply" not in st["text"] and "exists today" not in st["text"])
+    check("R8-R1: Reply is 'needs an owner decision' on the screen of a campaign member and of an agent in no campaign", both == [True, True], str(both))
     st = open_preview(page, "station-agent-4131", 'button[data-act="ack"]', phone)
     f = st["fifo"]
     check("preview: FIFO acknowledge keeps the next eligible item reachable under a lease or a retry",
@@ -553,9 +558,29 @@ def round2(page, vp, errors):
     # The snapshot: scope, epoch, age and health.
     page.evaluate("() => SFUsetState('normal')")
     goto(page, "station-agent-4101")
-    cases = [({"epoch": 7, "scope": "line:other", "age": 2, "healthy": True}, False, "another scope"), ({"epoch": 7, "scope": "plant", "age": 300, "healthy": True}, False, "too old"),
-             ({"epoch": 7, "scope": "plant", "age": 2, "healthy": False}, False, "failed"), ({"epoch": 6, "scope": "plant", "age": 2, "healthy": True}, False, "older stream"),
-             ({"epoch": 7, "scope": "plant", "age": 2, "healthy": True}, True, "")]
+    here = "station:agent-4101"
+    ok = {"epoch": 7, "scope": here, "age": 2, "healthy": True, "store": "ok"}
+    cases = [(dict(ok, scope="line:other"), False, "another scope"), (dict(ok, age=300), False, "too old"),
+             (dict(ok, healthy=False), False, "failed"), (dict(ok, epoch=6), False, "older stream"), (ok, True, "")]
+    # Close-out, R9-07: each way in which the guard must refuse, on the route of an agent.
+    refuse = [("a snapshot of the scope of Plant on the screen of an agent", dict(ok, scope="plant"), "another scope"), ("no age", {k: v for k, v in ok.items() if k != "age"}, "no valid age"),
+              ("an age that is not a number", dict(ok, age="2"), "no valid age"), ("a negative age", dict(ok, age=-1), "no valid age"), ("11 s old, over the 10 s limit", dict(ok, age=11), "too old"),
+              ("no word on the store", {k: v for k, v in ok.items() if k != "store"}, "store is healthy"), ("store not healthy in the snapshot", dict(ok, store="lost"), "store is healthy"),
+              ("no epoch", {k: v for k, v in ok.items() if k != "epoch"}, "older stream"), ("no scope", {k: v for k, v in ok.items() if k != "scope"}, "another scope")]
+    for what, snap, why in refuse:
+        r = page.evaluate("o => { const r = SFUsnapshot(o); r.btn = !document.querySelector('#main button[data-act=write]').disabled; r.ack = !document.querySelector('#main button[data-act=ack]').disabled; return r; }", snap)
+        check("R9-07: the snapshot guard refuses " + what, r["on"] is False and r["btn"] is False and r["ack"] is False and why in r["why"], f"{snap}: {r}")
+    r = page.evaluate("o => { const r = SFUsnapshot(o); r.btn = !document.querySelector('#main button[data-act=write]').disabled; return r; }", dict(ok, age=10))
+    check("R9-07: a snapshot that is exactly 10 s old, healthy, of this route and of this epoch passes", r["on"] is True and r["btn"] is True, str(r))
+    r = page.evaluate("o => { SFUmutate(d => { d.observed.store = { status: 'lost', at: '14:26', age: 4 }; }); const r = SFUsnapshot(o); r.btn = !document.querySelector('#main button[data-act=write]').disabled; return r; }", ok)
+    check("R9-07: a store whose status is lost never passes, also with a good snapshot", r["on"] is False and r["btn"] is False and "store" in r["why"], str(r))
+    page.evaluate("() => SFUsetState('normal')")
+    goto(page, "station-agent-4101")
+    r = page.evaluate("() => { const d = SFUdata(); return { max: d.live.maxAge, scope: d.live.scope, snap: d.live.snapshot.scope, on: !document.querySelector('#main button[data-act=write]').disabled }; }")
+    goto(page, "line-campaign:billing-export")
+    r2 = page.evaluate("() => { const d = SFUdata(); return { scope: d.live.scope, snap: d.live.snapshot.scope }; }")
+    check("R9-07: the limit is 10 s and the scope is the scope of the route that is open", r == {"max": 10, "scope": "station:agent-4101", "snap": "station:agent-4101", "on": True} and r2 == {"scope": "line:campaign:billing-export", "snap": "line:campaign:billing-export"}, f"{r} {r2}")
+    goto(page, "station-agent-4101")
     for snap, on, why in cases:
         r = page.evaluate("o => { const r = SFUsnapshot(o); r.btn = !document.querySelector('#main button[data-act=write]').disabled; r.note = (document.querySelector('.off-note') || {}).innerText || ''; r.links = document.querySelectorAll('#main a[href]').length; return r; }", snap)
         check("only a fresh healthy snapshot of the same scope and epoch turns dependent actions on", r["on"] == on and r["btn"] == on and why in r["why"] and (on or why in r["note"]) and r["links"] > 3, f"{snap}: {r}")
@@ -571,9 +596,18 @@ def round2(page, vp, errors):
     page.evaluate("() => SFUbreak()")
     r = page.evaluate("() => ({ total: document.querySelector('.total').innerText, bar: !!document.querySelector('.statebar'), note: document.getElementById('main').innerText.includes('counts by state are not shown') })")
     goto(page, "station-agent-4101")
-    r2 = page.evaluate("() => ({ off: [...document.querySelectorAll('#main button[data-act=write], #main button[data-act=cancel], #main button[data-act=waitcancel], #main button[data-act=read]')].every(b => b.disabled), note: document.querySelector('.off-note').innerText, links: document.querySelectorAll('#main a[href]').length, tracker: document.querySelector('#main button[data-act=tracker]').disabled })")
+    r2 = page.evaluate("() => ({ off: [...document.querySelectorAll('#main button[data-act=write], #main button[data-act=cancel], #main button[data-act=waitcancel], #main button[data-act=reply]')].every(b => b.disabled), note: document.querySelector('.off-note').innerText, links: document.querySelectorAll('#main a[href]').length, tracker: document.querySelector('#main button[data-act=tracker]').disabled })")
     check("a failed census shows no current total and turns the dependent writes off; browsing stays", "no current total" in r["total"] and not re.search(r"\d+ agents? online", r["total"]) and not r["bar"] and r["note"]
           and r2["off"] and "do not add up" in r2["note"] and r2["links"] > 3 and not r2["tracker"], f"{r} {r2}")
+    # Close-out, R5-09: the owner's acknowledgement and the scoped read do not depend on the census.
+    goto(page, "station-agent-4131")
+    r = page.evaluate("() => ({ ack: [...document.querySelectorAll('#main button[data-act=ack]')].map(b => b.disabled), read: [...document.querySelectorAll('#main button[data-act=read]')].map(b => b.disabled), write: document.querySelector('#main button[data-act=write]').disabled, census: SFUcensus.ok, note: document.querySelector('.off-note').innerText })")
+    st = open_preview(page, "station-agent-4131", 'button[data-act="ack"]', phone)
+    head = [x for x in st["fifo"] if x["ack"]]
+    check("R5-09: with a duplicate census ID, a healthy store and a valid FIFO head, the read and the acknowledgement stay on", r["census"] is False and r["ack"] and not any(r["ack"]) and r["read"] and not any(r["read"]) and r["write"] is True
+          and "stay on" in r["note"] and len(head) == 1 and head[0]["id"] == "d-11", f"{r} {head}")
+    r = page.evaluate("() => { SFUfail('store'); return { ack: [...document.querySelectorAll('#main button[data-act=ack]')].map(b => b.disabled), read: [...document.querySelectorAll('#main button[data-act=read]')].map(b => b.disabled), note: document.querySelector('.off-note').innerText }; }")
+    check("R5-09: a failed store turns the acknowledgement off", r["ack"] and all(r["ack"]) and all(r["read"]) and "store" in r["note"], str(r))
     del errors[n:]
     page.evaluate("() => SFUsetState('normal')")
     goto(page, "capacity")
@@ -591,10 +625,28 @@ def round2(page, vp, errors):
     goto(page, "station-agent-4101")
     body = page.locator("#main").inner_text()
     fc = page.evaluate("""() => SFUdata().stations.find(s => s.id === 'agent-4101').fanin.map(f => { const adm = f.members.filter(m => m.admitted), seen = {}; let n = 0;
-      f.replies.forEach(r => { if (r.to === 'agent-4101' && !r.afterClose && adm.some(m => m.id === r.from) && !seen[r.from]) { seen[r.from] = 1; n++; } }); return n + ' of ' + adm.length + ' replied'; })""")
+      f.replies.forEach(r => { if (r.re === f.group && r.to === 'agent-4101' && !r.afterClose && adm.some(m => m.id === r.from && !m.cancelled) && !seen[r.from]) { seen[r.from] = 1; n++; } }); return n + ' of ' + adm.length + ' replied'; })""")
     check("fan-in counts admitted members and counted replies, and names late, duplicate and wrong-destination replies",
-          fc == ["2 of 3 replied", "3 of 3 replied", "1 of 2 replied"] and all(x in body for x in fc) and "a reply duplicate (r-43 from agent-4102)" in body and "a reply late (r-37 from agent-4108)" in body
-          and "a reply to the wrong destination (r-52 from agent-4105)" in body and "1 of 4 not admitted" in body, f"{fc}")
+          fc == ["2 of 3 replied", "3 of 4 replied", "1 of 2 replied"] and all(x in body for x in fc) and "a reply duplicate (r-43 from agent-4102)" in body and "a reply late (r-37 from agent-4108)" in body
+          and "a reply to the wrong destination (r-52 from agent-4105)" in body and "1 of 4 cancelled: agent-4108, still a member of the group" in body, f"{fc}")
+    # Close-out, R5-03: the denominator keeps a cancelled member, and a reply that does not match is never counted.
+    r = page.evaluate("""() => { const row = () => [...document.querySelectorAll('#main li.pair')].find(li => li.innerText.includes('rg-05')).innerText.replace(/\\s+/g, ' ');
+      const f = () => SFUdata().stations.find(s => s.id === 'agent-4101').fanin.find(x => x.group === 'rg-05'); const out = { before: row() };
+      SFUmutate(() => { f().replies.push({ id: 'r-97', from: 'agent-4103', to: 'agent-4101' }); }); out.noName = row();
+      SFUmutate(() => { f().replies.push({ id: 'r-98', from: 'agent-4103', to: 'agent-4102', re: 'rg-05' }); }); out.wrongTo = row();
+      SFUmutate(() => { f().members.find(m => m.id === 'agent-4103').cancelled = true; f().replies.push({ id: 'r-99', from: 'agent-4103', to: 'agent-4101', re: 'rg-05' }); }); out.cancelled = row(); return out; }""")
+    check("R5-03: a reply that does not match leaves 2 of 3, and a cancelled member stays in the count",
+          all("2 of 3 replied" in r[k] for k in r) and "r-97" in r["noName"] and "does not name this request" in r["noName"] and "to the wrong destination (r-98" in r["wrongTo"]
+          and "1 of 3 cancelled: agent-4103" in r["cancelled"] and "from a member whose request was cancelled (r-99" in r["cancelled"], str(r)[:400])
+    page.evaluate("() => SFUsetState('normal')")
+    goto(page, "plant")
+    n = page.evaluate("""() => { const count = () => SFUdata().stations.reduce((m, s) => m + s.asked.length, 0); const out = [count()];
+      const add = (from, to, req) => SFUmutate(d => { d.messages.push({ id: 'd-9' + out.length, t: '14:29', from, to, kind: 'reply', req, line: 'campaign:search-rework', text: 'x', body: 'y', state: 'read' }); });
+      add('agent-4107', 'agent-4199', 'd-14'); out.push(count()); add('agent-4107', 'agent-4102', 'd-98'); out.push(count()); add('agent-4104', 'agent-4102', 'd-14'); out.push(count());
+      add('agent-4107', 'agent-4102', 'd-14'); out.push(count()); return out; }""")
+    check("R5-03: a direct reply settles its request only with the right destination and the right request", n == [7, 7, 7, 7, 6], str(n))
+    page.evaluate("() => SFUsetState('normal')")
+    goto(page, "station-agent-4101")
     # Shift activity.
     goto(page, "shift")
     t1 = page.evaluate("() => Object.fromEntries([...document.querySelectorAll('dl.tally [data-tally]')].map(d => [d.getAttribute('data-tally'), d.querySelector('dd').innerText]))")
@@ -618,6 +670,78 @@ def round2(page, vp, errors):
     check("the period and the type filter of Shift activity survive a reload", kept == ["24 hours", "reply"], str(kept))
     page.locator('button[data-shift="8 hours"]').click()
     page.locator('button[data-kind="all"]').click()
+    goto(page, "plant")
+
+
+def closeout(page, vp, errors):
+    """Checks of the close-out repair after review round 3."""
+    w, h = vp
+    phone = w <= 760
+    # R7-02: no address with a user name in the invented data; such a text is withheld whole.
+    bad = page.evaluate("""() => { const re = /[\\w.+-]+@[\\w-]+\\.[\\w.-]+|:\\/\\/[^\\/\\s@"]+@/; return ['normal', 'hundred', 'degraded', 'none', 'empty', 'stale', 'isolated'].filter(s => re.test(JSON.stringify(SFU.build(s)))); }""")
+    held = page.evaluate("""() => { const d = { stations: [], needs: [], log: [], observed: {}, quota: [], a: { text: 'see https://deploy@files.example/x for the plan' }, b: { text: 'write to deploy@files.example' }, c: { text: 'the plan is on files.example' } };
+      SFUproject(d); return [d.a.text, !!d.a.withheld, d.b.text, !!d.b.withheld, d.c.text, !!d.c.withheld]; }""")
+    check("R7-02: no invented text carries an address with a user name, and such a text is withheld whole", not bad and held == ["", True, "", True, "the plan is on files.example", False], f"{bad} {held}")
+    # R7-02: Plant shows the pair of labels and the age in its unanswered pairs, and no other identifier.
+    for state in ("normal", "hundred"):
+        page.evaluate("s => SFUsetState(s)", state)
+        goto(page, "plant")
+        rows = page.evaluate("() => { const d = document.querySelector('.plant-pairs details'); d.open = true; return [...d.querySelectorAll('li.pair')].map(r => r.innerText.replace(/\\s+/g, ' ').trim()); }")
+        check("R7-02: an unanswered pair on Plant is two labels and an age, with no other identifier",
+              len(rows) == 5 and all(re.fullmatch(r"REQUEST, NO REPLY YET (agent-\d+) → asked (agent-\d+|you) (\d+ (min|d)|\d+ h( \d\d)?)", x, re.I) for x in rows), f"{state} {w}: {rows}")
+    # R7-02: summary and body are different texts; a body is shown only in a message that is opened on purpose.
+    page.evaluate("() => SFUsetState('hundred')")
+    same = page.evaluate("() => SFUdata().messages.filter(m => !m.withheld && (!m.body || m.body === m.text)).map(m => m.id)")
+    leaks = []
+    for frag in ("plant", "needs", "needs-n8", "capacity", "shift", "line-campaign:billing-export", "line-campaign:search-rework", "line-project:granite", "station-agent-4111", "station-agent-4101", "station-agent-4131", "station-agent-4165"):
+        goto(page, frag)
+        leaks += page.evaluate("f => { const html = document.documentElement.outerHTML; return SFUdata().messages.filter(m => m.body && html.includes(m.body)).map(m => f + ' ' + m.id); }", frag)
+        close_dialog(page)
+    check("R7-02: every message has a body that is not its summary, and no body is on a screen outside an opened message", not same and not leaks, f"{same} {leaks[:4]}")
+    for frag in ("plant", "needs", "line-campaign:search-rework", "station-agent-4107"):
+        goto(page, frag)
+        leaks += page.evaluate("f => { const html = document.getElementById('main').outerHTML; return SFUdata().needs.filter(n => n.detail && html.includes(n.detail)).map(n => f + ' ' + n.id); }", frag)
+    check("R7-02: the detail text of a row of Needs you is not on a screen outside its opened detail", not leaks, f"{leaks[:4]}")
+    st = open_preview(page, "station-agent-4111", 'button[data-act="read"][data-arg="d-28"]', phone)
+    page.evaluate("() => SFUmutate(d => { d.messages.find(m => m.id === 'd-24').body = null; })")
+    st2 = open_preview(page, "station-agent-4111", 'button[data-act="read"][data-arg="d-24"]', phone)
+    check("R7-02: the opened message shows its body, and a summary never stands in for a body",
+          "the CSV file alone is enough" in st["text"] and "CSV first is fine" not in st["text"] and "The body is not in what the page has read" in st2["text"] and "Status of the writers" not in st2["text"], st2["text"][:200])
+    # R12-R3-01: a question of the board has one way to answer.
+    goto(page, "needs-n1")
+    root = "#sheet" if phone else "#detail"
+    d1 = page.evaluate("r => ({ acts: [...document.querySelectorAll(r + ' button[data-act]')].map(b => b.getAttribute('data-act')), text: document.querySelector(r).innerText })", root)
+    close_dialog(page)
+    goto(page, "needs-n14")
+    d2 = page.evaluate("r => ({ acts: [...document.querySelectorAll(r + ' button[data-act]')].map(b => b.getAttribute('data-act')), text: document.querySelector(r).innerText })", root)
+    close_dialog(page)
+    goto(page, "needs-n2")
+    d3 = page.evaluate("r => [...document.querySelectorAll(r + ' button[data-act]')].map(b => b.getAttribute('data-act'))", root)
+    close_dialog(page)
+    check("R12-R3-01: the detail of a board question has one way to answer, on the board",
+          d1["acts"] == ["board"] and "Answer on the board." in d1["text"] and "no reply and no message to the agent" in d1["text"]
+          and d2["acts"] == ["board"] and "Answer on the board at home." in d2["text"] and "gives no link" in d2["text"] and d3 == ["write"], f"{d1['acts']} {d2['acts']} {d3}")
+    # R9-06: a failed context reader leaves no filled bar and no band that looks fresh.
+    page.evaluate("() => { SFUsetState('normal'); SFUfail('windows'); }")
+    seen = {}
+    for frag in ("capacity", "line-campaign:search-rework", "station-agent-4107", "plant"):
+        goto(page, frag)
+        seen[frag] = page.evaluate("() => ({ fill: document.querySelectorAll('#main .ctxbar i, #main .gauge i, #main .band-row .q-bar i, #main .ctxbar.hot, #main .gauge.hot, #main .hotbar').length, red: document.querySelectorAll('#main .c-ctx .red, #main .hot-row .red, #main .big.red').length, text: document.getElementById('main').innerText })")
+    cap = seen["capacity"]["text"].lower()
+    check("R9-06: with the context reader failed, no bar is filled and no band looks fresh",
+          all(v["fill"] == 0 and v["red"] == 0 for v in seen.values()) and "context of all agents: last good readings" in cap and " fresh ·" not in cap and "last known" in cap and "not fresh" in cap
+          and "last good" in seen["line-campaign:search-rework"]["text"] and "not a fresh one" in seen["station-agent-4107"]["text"] and "reader failed at 14:05" in seen["station-agent-4107"]["text"], f"{ {k: (v['fill'], v['red']) for k, v in seen.items()} }")
+    # R9-06: one source that fails or comes back does not change the value of another source.
+    page.evaluate("() => { SFUsetState('normal'); SFUmutate(d => { d.tokens.total = 501; d.quota[0].windows[0].left = 61; d.stations.find(s => s.id === 'agent-4103').ctx.pct = 38; }); }")
+    goto(page, "capacity")
+    drift = []
+    for k in SOURCES:
+        for hook in ("SFUfail", "SFUrecover"):
+            v = page.evaluate("([h, k]) => { window[h](k); const d = SFUdata(); return [d.tokens.total, d.quota[0].windows[0].left, d.stations.find(s => s.id === 'agent-4103').ctx.pct, document.querySelector('.tokens .big').innerText.split('\\n')[0].trim()]; }", [hook, k])
+            if v[:3] != [501, 61, 38] or not v[3].startswith("501"):
+                drift.append(f"{hook} {k}: {v}")
+    check("R9-06: a source that fails or comes back does not change the value of another source (the token total stays 501)", not drift, str(drift[:3]))
+    page.evaluate("() => SFUsetState('normal')")
     goto(page, "plant")
 
 
@@ -650,6 +774,7 @@ def main():
                 if scheme == "light":
                     scenarios(page, vp, errors)
                     round2(page, vp, errors)
+                    closeout(page, vp, errors)
                 check("no console or page error", not errors, f"{scheme} {vp}: {errors[:3]}")
                 check("no request that is not file://", not foreign, f"{scheme} {vp}: {foreign[:3]}")
                 ctx.close()

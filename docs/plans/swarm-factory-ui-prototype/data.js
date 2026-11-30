@@ -108,7 +108,7 @@
               { id: 'r-43', from: 'agent-4102', to: 'agent-4101' }] },
           { group: 'rg-03', what: 'Review of the cutover steps', since: 140, state: 'closed',
             members: [{ id: 'agent-4102', admitted: true }, { id: 'agent-4104', admitted: true }, { id: 'agent-4106', admitted: true },
-              { id: 'agent-4108', admitted: false, why: 'its request was cancelled' }],
+              { id: 'agent-4108', admitted: true, cancelled: true }],
             replies: [{ id: 'r-31', from: 'agent-4102', to: 'agent-4101' }, { id: 'r-32', from: 'agent-4104', to: 'agent-4101' },
               { id: 'r-33', from: 'agent-4106', to: 'agent-4101' }, { id: 'r-37', from: 'agent-4108', to: 'agent-4101', afterClose: true }] },
           { group: 'rg-06', what: 'Check of the index sizes', since: 35, state: 'partly covered',
@@ -246,13 +246,15 @@
        is never allowed. The page must show none of them. */
     byId['agent-4134'].work = { text: 'Rotate the staging login: password=' + SENTINEL + '-WORK-02', src: 'task' };
     byId['agent-4135'].tracker = 'DEMO-77?token=' + SENTINEL + '-URL-06';
-    byId['agent-4135'].link = 'https://user:' + SENTINEL + '-CRED-07@files.example/x';
+    byId['agent-4135'].link = 'files.example/x?access=' + SENTINEL + '-CRED-07';
     /* A percentage that cannot be true: the page shows "not known". */
     byId['agent-4137'].ctx = { known: true, pct: 131, used: 262, window: 200, compactions: 0, measured: 2 };
     byId['agent-4138'].ctx = { known: true, pct: -4, used: 0, window: 200, compactions: 0, measured: 2 };
     /* Idle for four days: its last measurement is historic, so it is not a risk now. */
     byId['agent-4136'].ctx = { known: true, pct: 94, used: 243, window: 258, compactions: 4, measured: 5760 };
     byId['agent-4136'].state = 'idle'; byId['agent-4136'].since = 5760;
+    /* Every reply of a response group names its request (the correlation). */
+    a.forEach(function (s) { s.fanin.forEach(function (f) { f.replies.forEach(function (r) { r.re = f.group; }); }); });
     byId['agent-4152'].since = 25; byId['agent-4171'].since = 3; byId['agent-4161'].since = 50;
     byId['agent-4165'].queue = { pending: 3, oldest: 125 };
     /* Two sessions that are helper conversations, counted as agents for now. */
@@ -392,6 +394,32 @@
   }
 
   /* Deliveries. Each has one recipient. "req" names the request of a reply. */
+  /* The body of a message is its own invented text. The short text of a
+     delivery row is a summary, and it never stands in for the body. A body
+     is shown only when one message is opened on purpose. */
+  var BODY = {
+    'd-21': 'Before I write the ranking tests I need the three entry points of the parser and what each one returns for an empty phrase.',
+    'd-20': 'Totals are kept per currency. A night with no invoice writes one line with zero, so the file is never empty.',
+    'd-19': 'Finding one: the batch size is fixed. Finding two: a failed batch is tried again with no pause.',
+    'd-18': 'I start the Parquet side as soon as the order of the two formats is known.',
+    'd-17': 'CSV is ready in a day and Parquet in three. Tell me which one the first trial needs.',
+    'd-16': 'After the cutover nothing reads the old table. Dropping it frees the old machine.',
+    'd-15': 'Half of the chapter is rewritten. Bearer ' + SENTINEL + '-BODY-08',
+    'd-14': 'Send the p95 and p99 of the new ranker at 200 and at 400 queries a second.',
+    'd-13': 'Both rankers now get the same queries. The first comparison is due tonight.',
+    'd-10': 'Add the steps that undo the switch, in the order in which they must run.',
+    'd-12': 'Compare the sizes of ten thumbnails before and after the change.',
+    'd-11': 'The plan moves the order tables in two steps. Please read the second step first.',
+    'd-24': 'Each of you: one sentence on where your writer is, and what stops it.',
+    'd-25': 'Each of you: one sentence on where your writer is, and what stops it.',
+    'd-26': 'Each of you: one sentence on where your writer is, and what stops it.',
+    'd-28': 'For the trial run the CSV file alone is enough. Parquet can follow a day later.',
+    'd-27': 'The paging change touches the audit endpoint. Tell me if the page size is right.',
+    'd-29': 'I need the names of the flags that are still read anywhere.',
+    'd-08': 'Chapters one to seven are in review. Chapter eight waits for the glossary.',
+    'd-22': 'Start five uploads, stop the network for a moment, and count the retries.',
+    'd-23': 'Connect waits 5 s now and read waits 20 s. Tell me if a job needs more.'
+  };
   function baseMessages() {
     return [
       { id: 'd-21', t: '14:24', from: 'agent-4105', to: 'agent-4104', kind: 'request', line: 'search-rework', text: 'Parser interface for the ranking tests', state: 'in the queue, not taken yet' },
@@ -419,7 +447,7 @@
       { id: 'd-10', t: '12:51', from: 'agent-4101', to: 'agent-4106', kind: 'notice', line: 'search-rework', text: 'The runbook needs a section on going back', state: 'read' },
       { id: 'd-12', t: '12:25', from: 'agent-4162', to: 'agent-4165', kind: 'request', line: 'tidewater', text: 'Check the thumbnail sizes after the change', state: 'failed' },
       { id: 'd-11', t: '13:20', from: 'agent-4131', to: 'you', kind: 'request', line: 'orchard', text: 'Read the migration plan for the order tables', state: 'asked you, no reply yet' }
-    ].map(function (m) { m.line = lid(m.line); return m; });
+    ].map(function (m) { m.line = lid(m.line); m.body = BODY[m.id] || null; return m; });
   }
 
   var FAILSETS = { degraded: ['panes', 'windows', 'quota'], isolated: ['quota'] };
@@ -436,8 +464,10 @@
         windows: { age: 60, status: 'ok' }, quota: { age: 140, status: 'ok' }, tokens: { age: 260, status: 'ok' }
       },
       /* Actions with an effect need a fresh snapshot of the same stream epoch. */
-      /* The snapshot must also be healthy, of the scope of this page, and not older than maxAge seconds. */
-      live: { connected: true, streamEpoch: 7, scope: 'plant', maxAge: 30, snapshot: { epoch: 7, scope: 'plant', age: 2, healthy: true } },
+      /* The snapshot must say that the store is healthy, be of the scope of the
+         route that is open, of the stream's epoch, and at most maxAge seconds
+         old. "auto": the page asks for a snapshot of each route that it opens. */
+      live: { connected: true, streamEpoch: 7, scope: 'plant', maxAge: 10, snapshot: { epoch: 7, scope: 'plant', age: 2, healthy: true, store: 'ok', auto: true } },
       /* Completions and decisions are dated by the transition journal only, from its first day. */
       journal: { from: '1 March', name: 'the transition journal of the ledger' },
       stations: baseStations(hundred), needs: baseNeeds(), standing: baseStanding(),
@@ -460,7 +490,7 @@
         d.needs.push({ id: 'n' + (20 + i), group: 'look', kind: 'Failed', cause: 'turn-ended', title: '1 delivery to agent-' + (4202 + i) + ' failed', line: lid('granite'),
           station: 'agent-' + (4202 + i), age: 4 + i, detail: 'The turn of the agent ended before it took the delivery.', acts: [],
           key: 'failed:agent-' + (4202 + i), deliveries: ['d-' + (31 + i)] });
-        d.messages.push({ id: 'd-' + (31 + i), t: '14:' + (26 - i < 10 ? '0' : '') + (26 - i), from: 'agent-4201', to: 'agent-' + (4202 + i), kind: 'request', line: lid('granite'), text: 'Run the layout benchmark, part ' + (i + 1), state: 'failed' });
+        d.messages.push({ id: 'd-' + (31 + i), t: '14:' + (26 - i < 10 ? '0' : '') + (26 - i), from: 'agent-4201', to: 'agent-' + (4202 + i), kind: 'request', line: lid('granite'), text: 'Run the layout benchmark, part ' + (i + 1), body: 'Use shard ' + (i + 1) + ' and send the table of timings when the run ends.', state: 'failed' });
       }
       /* A long list of gates: the two that wait for you must stay easy to find. */
       var g = d.lines0 = JSON.parse(JSON.stringify(LINES));

@@ -25,7 +25,7 @@ fourth line, the first and the last agent, and the first row of "Needs you".
 
 ## Result
 
-Last run: 2026-11-29, 20:04 PST.
+Last run: 2026-11-29, 20:42 PST.
 282 screen measurements, 68 contrast pairs, 0 failures.
 
 | Check | Passed | Failed |
@@ -52,8 +52,8 @@ Last run: 2026-11-29, 20:04 PST.
 | named context risk with its age in the first view of Capacity | 3 | 0 |
 | no price or cost claim | 3 | 0 |
 | quota rows and the row for an unknown subscription | 3 | 0 |
-| each action opens its own honest preview | 19 | 0 |
-| focus returns to the action button | 19 | 0 |
+| each action opens its own honest preview | 22 | 0 |
+| focus returns to the action button | 22 | 0 |
 | previews of different actions differ | 3 | 0 |
 | focus stays on a filter after the re-render | 3 | 0 |
 | totals are independent of the visible list | 3 | 0 |
@@ -89,7 +89,7 @@ Last run: 2026-11-29, 20:04 PST.
 | Needs you: the desktop fixture shows four gates | 1 | 0 |
 | Plant: the oldest unanswered requests, five at most, with direction, age and a link to the sender | 3 | 0 |
 | deliveries: every recipient has its own delivery ID | 3 | 0 |
-| previews submit nothing | 36 | 0 |
+| previews submit nothing | 48 | 0 |
 | preview: cancel one delivery names its ID, its group, its siblings and whether its reply counts | 3 | 0 |
 | preview: a leased target is shown as unavailable with the reason | 3 | 0 |
 | preview: an agent in no campaign is shown as unavailable with the reason | 6 | 0 |
@@ -98,7 +98,7 @@ Last run: 2026-11-29, 20:04 PST.
 | preview: cancel a wait that the agent owns | 3 | 0 |
 | preview: read one message on purpose | 3 | 0 |
 | preview: write and replace my notice | 3 | 0 |
-| preview: a reply names its request and does not settle the delivery | 3 | 0 |
+| R8-R1: Reply is 'needs an owner decision' on the screen of a campaign member and of an agent in no campaign | 3 | 0 |
 | preview: FIFO acknowledge keeps the next eligible item reachable under a lease or a retry | 3 | 0 |
 | preview: the board target is exact, or the page says that it is not known | 3 | 0 |
 | sentinel: the raw data carries the sentinels, and the projection carries none | 3 | 0 |
@@ -109,15 +109,39 @@ Last run: 2026-11-29, 20:04 PST.
 | each source recovers apart: one that comes back does not clear another | 15 | 0 |
 | failed sources show fixed reason codes only | 3 | 0 |
 | last good values carry their age and raise no alarm | 3 | 0 |
+| R9-07: the snapshot guard refuses a snapshot of the scope of Plant on the screen of an agent | 3 | 0 |
+| R9-07: the snapshot guard refuses no age | 3 | 0 |
+| R9-07: the snapshot guard refuses an age that is not a number | 3 | 0 |
+| R9-07: the snapshot guard refuses a negative age | 3 | 0 |
+| R9-07: the snapshot guard refuses 11 s old, over the 10 s limit | 3 | 0 |
+| R9-07: the snapshot guard refuses no word on the store | 3 | 0 |
+| R9-07: the snapshot guard refuses store not healthy in the snapshot | 3 | 0 |
+| R9-07: the snapshot guard refuses no epoch | 3 | 0 |
+| R9-07: the snapshot guard refuses no scope | 3 | 0 |
+| R9-07: a snapshot that is exactly 10 s old, healthy, of this route and of this epoch passes | 3 | 0 |
+| R9-07: a store whose status is lost never passes, also with a good snapshot | 3 | 0 |
+| R9-07: the limit is 10 s and the scope is the scope of the route that is open | 3 | 0 |
 | only a fresh healthy snapshot of the same scope and epoch turns dependent actions on | 15 | 0 |
 | a recovered store does not clear the failure of another source | 3 | 0 |
 | a failed census shows no current total and turns the dependent writes off; browsing stays | 3 | 0 |
+| R5-09: with a duplicate census ID, a healthy store and a valid FIFO head, the read and the acknowledgement stay on | 3 | 0 |
+| R5-09: a failed store turns the acknowledgement off | 3 | 0 |
 | a known account binding stays when the service gives no quota row | 3 | 0 |
 | membership order: the campaign that was created later, equal times by name, never by a role edit | 3 | 0 |
 | fan-in counts admitted members and counted replies, and names late, duplicate and wrong-destination replies | 3 | 0 |
+| R5-03: a reply that does not match leaves 2 of 3, and a cancelled member stays in the count | 3 | 0 |
+| R5-03: a direct reply settles its request only with the right destination and the right request | 3 | 0 |
 | Shift activity keeps turn, decision, completion and verified landing apart | 3 | 0 |
 | Shift activity shows 'not available' where no dated source exists | 3 | 0 |
 | the period and the type filter of Shift activity survive a reload | 3 | 0 |
+| R7-02: no invented text carries an address with a user name, and such a text is withheld whole | 3 | 0 |
+| R7-02: an unanswered pair on Plant is two labels and an age, with no other identifier | 6 | 0 |
+| R7-02: every message has a body that is not its summary, and no body is on a screen outside an opened message | 3 | 0 |
+| R7-02: the detail text of a row of Needs you is not on a screen outside its opened detail | 3 | 0 |
+| R7-02: the opened message shows its body, and a summary never stands in for a body | 3 | 0 |
+| R12-R3-01: the detail of a board question has one way to answer, on the board | 3 | 0 |
+| R9-06: with the context reader failed, no bar is filled and no band looks fresh | 3 | 0 |
+| R9-06: a source that fails or comes back does not change the value of another source (the token total stays 501) | 3 | 0 |
 | no console or page error | 6 | 0 |
 | no request that is not file:// | 6 | 0 |
 | phone sheet is a dialog | 2 | 0 |
@@ -174,10 +198,10 @@ Last run: 2026-11-29, 20:04 PST.
   (says "next turn"), write to an agent in no campaign (says it needs an owner
   decision), acknowledge (says that only the oldest delivery to you can be
   acknowledged), reply to an agent in no campaign (not available today), reply
-  to a campaign member (a reply does not settle the delivery to you), cancel
-  one delivery (one recipient), the usage page (leaves the page). The titles
-  differ, and focus returns to the button. On a phone a preview takes the
-  place of the sheet, and Escape returns to the row.
+  to a campaign member (needs an owner decision), cancel one delivery (one
+  recipient), the usage page (leaves the page). The titles differ, and focus
+  returns to the button. On a phone a preview takes the place of the sheet,
+  and Escape returns to the row.
 - **focus stays on a filter**, **scroll stays after a re-render**, **going
   back returns to the place that was left**, **the skip link** moves focus
   to the content and does not change the screen.
@@ -245,20 +269,21 @@ gives the raw data before the projection.
   twice; the 12 rows of failed deliveries name 14 deliveries, and each one
   is addressed to the agent of its row.
 - **previews**: cancel one delivery (ID, group rg-24, the two siblings, "does
-  not change them", whether its reply counts); a leased delivery, an agent
-  in no campaign (delivery and wait) and a final delivery are unavailable
-  with the reason, and a final delivery has no cancel button; an
-  unavailable operation says so on its button; cancel a wait that the agent
-  owns; read one message on purpose (one delivery, 2,000 characters at most,
-  no acknowledgement); write and replace my notice (d-28); a reply names its
-  request and does not settle the delivery; FIFO acknowledge: the oldest
-  delivery is under a lease while an acknowledgement is tried again, and the
-  one button is on the next eligible delivery, d-11; the board target is
-  exact (q-31), or the preview says that the question is not known.
-  **previews submit nothing**: no preview has an enabled button that sends.
+  not change them", whether its reply counts); a leased delivery, an agent in
+  no campaign (delivery and wait) and a final delivery are unavailable with
+  the reason, and a final delivery has no cancel button; an unavailable
+  operation says so on its button; cancel a wait that the agent owns; read one
+  message on purpose (one delivery, 2,000 characters at most, no
+  acknowledgement; the body is its own text, not the summary of the row);
+  write and replace my notice (d-28); a reply is not available today (R8-R1);
+  FIFO acknowledge: the oldest delivery is under a lease while an
+  acknowledgement is tried again, and the one button is on the next eligible
+  delivery, d-11; the board target is exact (q-31), or the preview says that
+  the question is not known. **previews submit nothing**: no preview has an
+  enabled button that sends.
 - **sentinel**: `data.js` puts the marker SFU-SENTINEL into a helper task, a
-  task text, a message, a diagnostic field, a tracker reference, a link with a
-  password and the raw message of a collector. The raw data has at least 7 of
+  task text, a message, a diagnostic field, a tracker reference, a link of the
+  data and the raw message of a collector. The raw data has at least 7 of
   them. The projected data has none. No screen has one in its HTML, its title,
   an attribute, a link, the address or the browser storage, also not in a
   message that is read on purpose. The row says "Text withheld"; nothing is
@@ -278,17 +303,19 @@ gives the raw data before the projection.
   context and tokens failed, Capacity and Plant show no amber, no red and
   no filled quota bar, and each value says "last good" with its age.
 - **only a fresh healthy snapshot of the same scope and epoch turns
-  dependent actions on**: a snapshot of another scope, an old one, a failed
-  one and one of an older stream keep the write button off and give the
-  reason; links still work; the right one turns it on.
+  dependent actions on**: on the screen of an agent, a snapshot of another
+  scope, an old one, a failed one and one of an older stream keep the write
+  button off and give the reason; links still work; the right one (scope
+  of this route, this epoch, 2 s old, store healthy) turns it on.
 - **a recovered store does not clear the failure of another source**.
-- **a failed census shows no current total and turns the dependent writes
-  off; browsing stays**. **a known account binding stays when the service
-  gives no quota row**: the census still adds up.
+- **a failed census shows no current total and turns the dependent writes off;
+  browsing stays**: write, cancel, wait cancel and reply are off. **a known
+  account binding stays when the service gives no quota row**: the census
+  still adds up.
 - **membership order**: the campaign that was created later wins, whatever
   the time of joining or the last role edit; equal times: the name that
   sorts first.
-- **fan-in**: "2 of 3", "3 of 3" and "1 of 2 replied" are counted by the
+- **fan-in**: "2 of 3", "3 of 4" and "1 of 2 replied" are counted by the
   script from the admitted members and the replies, and the page names the
   duplicate, the late and the wrong-destination reply.
 - **Shift activity keeps turn, decision, completion and verified landing
@@ -311,6 +338,62 @@ gives the raw data before the projection.
   on Capacity. Both are whole and inside the first view at 390x844.
 - **the period and the type filter of Shift activity survive a reload**:
   they are kept in the session storage; they hold nothing private.
+
+## Close-out after review round 3: what the added checks assert
+
+- **R5-09**: the hook SFUbreak() lists one agent twice. Write is off. With
+  a healthy store, **the read and the acknowledgement stay on**, the note
+  says so, and the acknowledge preview still has its one button on the
+  FIFO head d-11. Then the store fails: **a failed store turns the
+  acknowledgement off**, and the read as well.
+- **R7-02, no address with a user name**: the raw data of all seven states
+  has no text of the form name@host and no address with a user name. The
+  projection withholds such a text whole; a plain host name stays.
+- **R7-02, an unanswered pair on Plant is two labels and an age**: each of
+  the five rows is "agent-N → agent-N or you" and an age. No delivery ID.
+- **R7-02, summary and body**: every message of the fixture has a body
+  that is another text than its summary. No body is in the HTML of twelve
+  screens. No detail text of a row of "Needs you" is on Plant, on the list
+  of Needs you, on a line or on an agent screen. The opened message d-28
+  shows its body and not its summary; a message with no body says "The
+  body is not in what the page has read" and does not show the summary.
+- **R12-R3-01**: the detail of the board question n1 has one action, the
+  board, and the words "Answer on the board."; no Reply and no Write. For
+  n14, whose number on the board is not known, the words are "Answer on
+  the board at home." and the page gives no link. A decision (n2) keeps
+  its one action, write.
+- **R9-06, no filled bar**: with the context reader failed, Capacity, a
+  line, an agent and Plant have no filled context bar, no filled gauge, no
+  filled band and no red figure; Capacity says "last good readings", "last
+  known" and "not fresh", and no longer "fresh".
+- **R9-06, the token total stays 501**: the test sets the token total to
+  501, one quota value to 61 and one context value to 38. Then each of the
+  five sources fails and comes back in turn. After each step all three
+  values are unchanged, and Capacity shows 501.
+- **R9-07**: on the screen of agent-4101 the guard refuses: a snapshot of
+  the scope of Plant; no age; an age that is not a number; a negative age;
+  11 s (the limit is 10 s); no word on the store; a store that is not
+  healthy in the snapshot; no epoch; no scope. Write and acknowledge are
+  off in each case. A snapshot that is exactly 10 s old, healthy, of this
+  route and of this epoch passes. A store whose status is "lost" never
+  passes. The limit in the data is 10 s, and the scope follows the route
+  (`station:agent-4101`, `line:campaign:billing-export`).
+
+- **R5-03**: the group rg-03 reads "3 of 4 replied · 1 of 4 cancelled":
+  the member whose request was cancelled stays in the count. A third reply
+  to rg-05 that does not name the request, and one to the wrong
+  destination, leave "2 of 3"; a cancelled member stays in the count and
+  its reply is not counted. A direct reply settles its request only when
+  the recipient of the request sent it to the sender and it names that
+  request: three wrong replies leave 7 open requests, the right one 6.
+- **R8-R1**: on the screen of a campaign member (agent-4114) and of an
+  agent in no campaign (agent-4131) the Reply button says "not available:
+  needs an owner decision", and its preview says so and has no Send.
+
+Not repaired in the prototype at the close: R5-02 (needs a design).
+R5-03 and R8-R1 change first views of the normal state: the fan-in
+figures on the screen of agent-4101 and on the line search-rework, and
+the Reply button on the screens of agent-4101, agent-4114 and agent-4131.
 
 ## Plant geometry: the wrong and the correct example
 
@@ -348,12 +431,12 @@ for 100 agents).
 
 | State | 1280x800 | 390x844 | 320x568 | Elements (1280 / 390) | Focus stops (1280 / 390) |
 | --- | --- | --- | --- | --- | --- |
-| normal | 1382 | 1513 | 1699 | 401 / 375 | 39 / 38 |
+| normal | 1382 | 1513 | 1699 | 396 / 370 | 39 / 38 |
 | empty | 800 | 844 | 634 | 90 / 90 | 7 / 7 |
-| stale | 1464 | 1647 | 1845 | 401 / 375 | 39 / 38 |
-| degraded | 1390 | 1595 | 1727 | 376 / 350 | 39 / 38 |
-| isolated | 1421 | 1565 | 1769 | 402 / 376 | 39 / 38 |
-| hundred | 1515 | 1737 | 1879 | 472 / 444 | 39 / 39 |
+| stale | 1464 | 1647 | 1845 | 396 / 370 | 39 / 38 |
+| degraded | 1390 | 1595 | 1727 | 371 / 345 | 39 / 38 |
+| isolated | 1421 | 1565 | 1769 | 397 / 371 | 39 / 38 |
+| hundred | 1515 | 1737 | 1879 | 467 / 439 | 39 / 39 |
 | none | 800 | 844 | 799 | 108 / 108 | 11 / 11 |
 
 ### Needs you
@@ -375,7 +458,7 @@ for 100 agents).
 | normal | 1801 | 3376 | 3675 | 231 / 231 | 7 / 7 |
 | empty | 1790 | 3266 | 3582 | 224 / 224 | 5 / 5 |
 | stale | 1935 | 3562 | 3891 | 232 / 232 | 7 / 7 |
-| degraded | 1923 | 3659 | 4092 | 228 / 228 | 7 / 7 |
+| degraded | 1923 | 3613 | 4091 | 224 / 224 | 7 / 7 |
 | isolated | 1882 | 3562 | 3994 | 226 / 226 | 7 / 7 |
 | hundred | 1801 | 3376 | 3675 | 231 / 231 | 7 / 7 |
 | none | 1459 | 2710 | 2964 | 179 / 179 | 1 / 1 |
@@ -398,11 +481,11 @@ for 100 agents).
 | --- | --- | --- | --- | --- | --- |
 | normal | `#line-campaign:search-rework` | 2016 | 4276 | 5121 | 338 |
 | normal | `#line-project:orchard` | 2078 | 3773 | 3904 | 368 |
-| normal | `#station-agent-4101` | 1373 | 2334 | 2593 | 144 |
+| normal | `#station-agent-4101` | 1373 | 2346 | 2604 | 145 |
 | normal | `#station-agent-4315` | 800 | 1236 | 1316 | 53 |
 | hundred | `#line-campaign:search-rework` | 2123 | 4476 | 5321 | 407 |
 | hundred | `#line-project:orchard` | 2078 | 3773 | 3904 | 368 |
-| hundred | `#station-agent-4101` | 1373 | 2334 | 2593 | 144 |
+| hundred | `#station-agent-4101` | 1373 | 2346 | 2604 | 145 |
 | hundred | `#station-agent-4290` | 800 | 1163 | 1206 | 53 |
 
 Height of the degraded banner: 43 px at 1280, 94 px at 390, 94 px at 320.

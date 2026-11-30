@@ -1,11 +1,12 @@
 # Swarm view as a factory control room
 
-Status: **version 3, 2026-11-29, repaired after review round 2.** Work:
-CAIRN-826. Campaign: `swarm-factory-ui`. This is a design. It builds nothing
-and changes no running system. Its evidence is the campaign's research
-digest (Cairn record `bdc434c6-a040-4443-a5d8-df7e1be44d8a`, version 12) and
-the lead's own looks at the live page; where a number comes from the digest
-the text says so.
+Status: **version 4, 2026-11-29; reviewed in three rounds; ten blocking
+findings were open at the close of the review; see ["Open after
+review"](#11-open-after-review).** Work: CAIRN-826. Campaign:
+`swarm-factory-ui`. This is a design. It builds nothing and changes no running
+system. Its evidence is the campaign's research digest (Cairn record
+`bdc434c6-a040-4443-a5d8-df7e1be44d8a`, version 12) and the lead's own looks
+at the live page; where a number comes from the digest the text says so.
 
 The owner runs 50 to 100 coding agents and has opened the swarm view twice.
 The verdicts, word for word: "wow, that swarm view is shit." and "the UI is
@@ -18,11 +19,11 @@ is corrected.
 This document holds no measured number of the prototype. The checks that were
 run on the prototype, and their results, are in
 [`checks.md`](swarm-factory-ui-prototype/checks.md). Round 1 produced no
-answer of a test reader that could be scored, so this document claims no
-reading accuracy and no reading time. In round 2 reviewers looked at
-screenshots themselves (a desk check). A desk check is not a blind trial with
-a test reader; the two are reported apart, and this document claims no result
-of a blind trial.
+answer of a test reader that could be scored. In round 2 reviewers looked at
+screenshots themselves (a desk check), which is not a blind trial. The glance
+test of the review was answered by a model, not by a person. Its result is in
+[section 11](#11-open-after-review), and this document claims no reading time
+of a person.
 
 The boundary of
 [decision 0022](../decisions/0022-kernel-boundary-and-swarm-view.md) holds:
@@ -163,8 +164,11 @@ not show it as a number:
   agent, cancel one delivery, cancel a wait. These name an agent that the
   census could not confirm.
 - Browsing stays: lines, agents, rows, details and links open as before.
-  Reading a message and acknowledging the owner's oldest delivery stay on,
-  because they name a message and a delivery, not an agent of the census.
+  Reading a message in its scope and acknowledging the owner's oldest delivery
+  stay on, because they name a message and a delivery, not an agent of the
+  census. They need what they always need: a healthy store and, for the
+  acknowledgement, a valid head of the inbox. A failed store turns the
+  acknowledgement off. A session ID that is there twice does not.
 - The census is valid again only with a fresh read that passes both checks.
 
 Two more sums are checks of coverage, each of its own source. A failure there
@@ -505,7 +509,10 @@ seen at 1280 px and at 390 px without opening the row. A reader of the row
 must not have to guess whether to tell an agent or to go to the board.
 
 - **Question**: "Answer on the board". A question of the board is answered on
-  the board, not by a message to the agent that asked.
+  the board, not by a message to the agent that asked. It has this one way to
+  answer: its row and its detail offer no "Reply" and no "Write". When the
+  server has no checked destination, or the ID of the card is not known, the
+  words are "Answer on the board at home", and still no other way is offered.
 - **Decision**, also of a workstream: "Write your decision to agent-4114",
   with the label of the agent that waits for it. This opens the action "Write"
   for that agent, where it is available ([section 5](#5-operator-actions)).
@@ -600,16 +607,18 @@ columns.
   those of others on it. **Messages**: the newest ones that it sent or
   received, as envelopes. Each has "Read this message", which reads that
   one body and no other.
-- Right: **Context room**: "92% used, 8% left" and a bar with a mark at
-  90%; tokens used and window; compactions; when it was measured. **Agent**:
-  line (and "also in"), role, harness and model, subscription or "not
-  known", pane, time online. The pane is named as Herdr names it for a
-  person: the number of the workspace and the tab ("Herdr #12 · tab 4"), not
-  the pane ID. The page does not focus the pane. **Helper conversations** of
-  this agent, as a count and a list of label and state. The task text of a
-  helper conversation is not shown. Then the action "Write to agent-N". Its
-  form offers "Replace my earlier notice" where the owner has a notice to
-  this agent that may be replaced, and says why not where it may not.
+- Right: **Context room**: "92% used, 8% left" and a bar with a mark at 90%;
+  tokens used and window; compactions; when it was measured. **Agent**: line
+  (and "also in"), role, harness and model, subscription or "not known", pane,
+  time online. The pane is named as Herdr names it for a person: the number of
+  the workspace and the tab ("Herdr #12 · tab 4"), not the pane ID. The page
+  does not focus the pane. **Helper conversations** of this agent, as a count
+  and a list of label and state. The task text of a helper conversation is not
+  shown. Then the action "Write to agent-N". Its form offers "Replace my
+  earlier notice" where the owner has a notice to this agent that may be
+  replaced, and says why not where it may not. "Reply" is not an operation of
+  today, for a campaign member or for any other agent: where its control is
+  shown it reads "Not available: needs a decision of the owner".
 
 Holding is not a fault. A row says "holds one request for 3 h". The words
 "stalled" and "starved" appear only when the check of that name holds.
@@ -814,9 +823,15 @@ Rules:
 - The members that have not replied are named. A cancelled delivery, the way
   the group closed (collected, partial, incomplete) and a read that misses a
   member are each said in words. An open group with members missing is not
-  called stalled.
+  called stalled. A member whose delivery was cancelled is still an admitted
+  member and stays in the denominator: three counted replies of four members,
+  one of them cancelled, read "3 of 4 replied, 1 cancelled". An unmatched
+  reply is never counted: a third reply that matches no member leaves "2 of
+  3".
 - A direct request to one recipient is a separate obligation. It is not part
-  of a group and is counted by its own causal reply.
+  of a group. A reply matches it only by destination and correlation: the
+  reply went to the sender of the request, and it names that request as its
+  cause. The same publisher alone is no match.
 - The page shows direct relationships only: this sender, this recipient.
   It does not rank by chains of waits; the age of a message or membership
   of a line does not prove such a chain.
@@ -1001,15 +1016,15 @@ The prototype has a switch for these states; its `README.md` lists them.
   at twice the time up to 30 seconds, each time with a random part of at most
   a fifth, so that many tabs do not return at the same instant. Each new
   stream has a new epoch.
-- **What turns the actions on.** An action that depends on the store is on
-  only while the page holds a snapshot for which all of this holds: it came on
-  the stream of the present epoch; it is for the scope of the screen that
-  shows the action (a snapshot of the plant turns on no action of a line or of
-  an agent); its status is healthy, not failed and not partial; its read is
-  not older than the deadline of the store; and, for a write that names an
-  agent, the census is valid. A snapshot of the right epoch that is old,
-  failed or for another scope turns nothing on. A stream that connects and
-  sends only host data turns nothing on.
+- **What turns the actions on.** An action with an effect is on only while the
+  page holds a snapshot for which all of this holds. The store says that it is
+  healthy: a positive status, not the lack of an error. The snapshot is for
+  the scope of the route that shows the action: on Station that agent, on a
+  line that line; a snapshot of the plant turns on no action there. It came on
+  the stream of the present epoch. Its age is known and is at most 10 seconds.
+  For a write that names an agent, the census is valid. A snapshot with no
+  status or no age, and a store that is failed, partial or lost, never pass. A
+  stream that connects and sends only host data turns nothing on.
 - **Nothing else is cleared.** The return of the store ends the state "Stale"
   and nothing more. A failed reader of panes, windows, quota or tokens stays
   failed until its own fresh reading arrives.
@@ -1039,11 +1054,15 @@ The five sources fail apart and come back apart, on every screen:
 | Tokens | No change. | No change. | The last good total stays, labelled on the value itself: "41.2 million tokens, last good reading 14:10, not readable since 14:25". | No change. |
 
 A **last good value** is a value that was read before its source failed. It is
-shown with the words "last good" and its time, on the value itself and not
-only in a band. It raises no alarm: it has no amber and no red, it draws no
-filled bar, it is not in a count of agents at risk now, and it does not sort a
-line to the top. A source returns alone: when its own reader gives a fresh
-valid reading, its parts are normal again, and no other source changes.
+a dated, neutral reading: the words "last good" and its time are on the value
+itself and not only in a band. It raises no alarm: it has no amber and no red,
+it draws no filled bar, it is in no fresh band of Capacity, it is not in a
+count of agents at risk now, and it does not sort a line to the top. The
+failure of one source changes no value and no age of another source: a token
+total that was read after the windows reader failed stays as it was read and
+does not go back to an older one. A source returns alone: when its own reader
+gives a fresh valid reading, its parts are normal again, and no other source
+changes.
 
 Three times are kept apart. The **age of a value** is when its provider
 measured it: the usage service, the transcript. The **age of a read** is
@@ -1110,6 +1129,10 @@ when it is not, it is shown as unavailable with one fixed reason:
 
 - **The agent is in no campaign**: "Not available: needs a decision of the
   owner" (owner decision 3).
+- **The operation is only proposed**: "Reply" does not exist today for any
+  agent, a campaign member included. Its control reads "Not available: needs a
+  decision of the owner", on Station and in the detail of a row, until owner
+  decision 3.
 - **The target has ended** (a delivery that is settled, failed, cancelled or
   replaced; a wait that is resolved; a request that closed): "already ended",
   with the final state.
@@ -1125,12 +1148,13 @@ Nothing on the page acts on a target that it cannot name exactly.
 **The handoff of a gate is in its row.** The row of each gate shows as words
 where the owner answers, at 1280 px and at 390 px: "Answer on the board" for a
 question, "Write your decision to agent-N" for a decision ([section
-2](#handoff-of-a-gate)). A question is not answered by a message to an agent,
-and the row does not offer "Write" for it. The row keeps its height, and a
-control has the required target size. A link to the board, or to any outside
-destination, exists only when the server has a checked template for it and the
-row holds the ID of the question ("Links out" below). Else the words say where
-to answer ("Answer on the board at home") and there is no link.
+2](#handoff-of-a-gate)). A question of the board has one way to answer. It is
+not answered by a message to an agent: its row and its detail offer no "Reply"
+and no "Write". The row keeps its height, and a control has the required
+target size. A link to the board, or to any outside destination, exists only
+when the server has a checked template for it and the row holds the ID of the
+question ("Links out" below). Else the words say where to answer ("Answer on
+the board at home"), there is no link, and still no other way is offered.
 
 Every action that writes carries a `request_id`. A retry with the same ID
 and the same fields returns the result of the first try and has one effect.
@@ -1184,7 +1208,7 @@ submits nothing:
 | Cancel a wait that the agent owns | The wait, its owner as the page shows it, what it waits for and its deadline. |
 | Read a message on purpose | One message: its envelope, the scope that allows the read, the limit of 16 KiB, and that the body is dropped when the detail closes. |
 | Write, and replace my notice | The recipient, request or notice, and for "Replace" the earlier notices of the owner that it would replace. |
-| Reply | The request, its sender, that the reply names the request as its cause, and that the delivery stays in the inbox until it is acknowledged. |
+| Reply (proposed; shown as not available today, for campaign members too) | The request, its sender, that the reply names the request as its cause, and that the delivery stays in the inbox until it is acknowledged. |
 | Acknowledge | The inbox in its order. Only the oldest can be acknowledged; every other entry says how many come first. |
 
 Each preview also has its unavailable forms: an agent in no campaign, a target
@@ -1262,7 +1286,7 @@ that is not on the list of a route is not read into its answer.
 
 | Screen and read | Fields that may leave the server | Never on this route |
 | --- | --- | --- |
-| Plant (N1, and its stream) | Census numbers and coverage. Line ID, name, kind. For a session: label, state, line. Queue counts and ages. Context: label, percent used, time measured. Status words of the sources. For the four rows: key, type, title, line, labels, age, number waiting. For the open requests: the two labels and the age. For the preview: the fields of Shift activity. | Task text, prompt line, pane title, message body, the summary of a request. |
+| Plant (N1, and its stream) | Census numbers and coverage. Line ID, name, kind. For a session: label, state, line. Queue counts and ages. Context: label, percent used, time measured. Status words of the sources. For the four rows: key, type, title, line, labels, age, number waiting. For the unanswered requests: the two labels and the age only; no ID, key or summary of the request. For the preview: the fields of Shift activity. | Task text, prompt line, pane title, message body, the summary of a request. |
 | Needs you (N2) | Row key, type, gate, title, line, labels of the subject and of the agents that wait, ages, coverage, the fixed sentences of the type, the summary of a ledger item. | Prompt line, pane title, message body, the text of a board card. |
 | Line (E2, E5, N9) | The fields of Plant for this line. Role label. "Works on" with its source, which may be the first line of a prompt. Custody, queue, open requests with their one-line summary, fan-in counts and labels, registered waits. Assignment counts. Gate summaries. Message envelopes: sender, recipient, kind, one-line summary. | Pane title, message body. |
 | Station (N3, N8) | The fields of Line for this agent. Harness, model, subscription name, pane name, the terminal title of the pane, time online, helper conversations by label and state. | Message body. The task text of a helper conversation. |
@@ -1273,7 +1297,14 @@ that is not on the list of a route is not read into its answer.
 A text field is allowed by its source, and each is cut to a fixed length: the
 summary of an event, the summary of a ledger item, the task text that an agent
 reported, the description of a campaign, the first line of a prompt that the
-owner typed. No other text is sent.
+owner typed. No other text is sent. Each route has a projection of its own,
+built from its own list; a field that one route may send is not passed on to
+another route. A field that holds a forbidden value is left out whole, never
+in part. A summary and a body are two fields: a summary never stands in for a
+body, and a body is never cut down to make a summary. On Plant an unanswered
+request is the label of the sender, the label of the recipient and the age,
+and nothing more. No example and no invented text that a screen shows holds an
+address with a user name.
 
 **A forbidden value stays forbidden inside an allowed field.** Before a text
 field leaves the server, the server checks it against a fixed list of forms: a
@@ -1405,13 +1436,18 @@ How the reads run:
   act belong to one epoch of one scope; a new stream has a new epoch and takes
   nothing from the old one.
 - **Under load.** Three cases have their own ceiling. Idle: nothing changes,
-  and a tab gets keep-alive lines only. High change: at most one snapshot for
-  a scope in 5 seconds; changes between two snapshots are joined into the next
-  one. Overload: when the traffic ceiling of a tab would be passed, the server
-  sends at most one snapshot in 15 seconds and marks the stream as "partial:
-  updates are held back", which the freshness control shows. Log events that
-  are left out are counted for the client ("42 events not sent; open the
-  line"). Nothing is left out without that mark.
+  and a tab gets two kinds of small lines. A keep-alive line says only that
+  the connection lives. A store observation says that the server read the
+  store with success, and when (`tick.db_observed_at`); it is sent after each
+  read of the store, also when nothing changed. Actions with an effect need
+  the second kind: a connection that lives proves nothing about the store.
+  Both kinds together fit the idle ceiling of 5 KB in a minute. High change:
+  at most one snapshot for a scope in 5 seconds; changes between two snapshots
+  are joined into the next one. Overload: when the traffic ceiling of a tab
+  would be passed, the server sends at most one snapshot in 15 seconds and
+  marks the stream as "partial: updates are held back", which the freshness
+  control shows. Log events that are left out are counted for the client ("42
+  events not sent; open the line"). Nothing is left out without that mark.
 
 The ceilings below are proposals. Nothing in this table was measured, on the
 prototype or on a server. They are checked on a seeded store with a backlog
@@ -1427,7 +1463,7 @@ make them up.
 | --- | --- | --- | --- |
 | No tab | 0, and no read of panes, windows, quota or tokens | 0 CPU-seconds from the page | 0 bytes |
 | One tab on Plant | At most 12 | At most 3 CPU-seconds, which is 5% of one core | At most 250 KB at the first load, then at most 200 KB |
-| One tab on Plant, nothing changes | At most 12 | At most 3 CPU-seconds | Keep-alive lines only: at most 5 KB |
+| One tab on Plant, nothing changes | At most 12 | At most 3 CPU-seconds | Keep-alive lines and store observations only: at most 5 KB |
 | One tab on Plant, every read differs | At most 12 | At most 3 CPU-seconds | At most 12 snapshots and at most 200 KB; above that the stream is marked partial |
 | Five tabs on Plant (same scope) | At most 12, as for one tab | At most 3 CPU-seconds | At most 200 KB for each tab |
 | Five tabs on five scopes (Plant, two lines, one agent, Capacity) | At most 12 for each scope | At most 6 CPU-seconds in all | At most 200 KB for each tab |
@@ -1521,7 +1557,7 @@ number of the first table comes from it.
 ## 7. Acceptance criteria
 
 Each criterion has a number that does not change. A criterion that was changed
-in version 2 or in version 3 keeps its number. Version 2 added AC-45 to AC-77.
+in a later version keeps its number. Version 2 added AC-45 to AC-77.
 Version 3 adds AC-78 to AC-102, at the end of each list. Inside a list the
 criteria stand by screen, not in the order of building; section 8 gives that
 order and says what each criterion needs before it can be tested. "The seed"
@@ -1786,17 +1822,22 @@ Added in version 3
   No link to the board could mean two questions. No preview sends anything.
 - **AC-84** A marked invented string that stands for a secret is put inside
   fields that a route allows: a summary, a task text, a description, a title.
-  On no screen is any part of it in the text, a `title`, an accessible name, a
-  link, an address or the browser's storage. The field reads "text withheld",
-  or the row is titled by its type and sender. No text is shown with a part
-  masked. A failed source shows a status word and a reason of the fixed list;
-  a marked string in the error of its collector is nowhere.
+  One such string is an address with a user name. On no screen is any part of
+  it in the text, a `title`, an accessible name, a link, an address or the
+  browser's storage. The field reads "text withheld", or the row is titled by
+  its type and sender. No text is shown with a part masked. The summary and
+  the body of a message are two different invented texts, and no screen shows
+  one for the other. An unanswered request on Plant shows two labels and an
+  age and nothing else. A failed source shows a status word and a reason of
+  the fixed list; a marked string in the error of its collector is nowhere.
 - **AC-85** With one session ID twice in the data, Plant shows no current
   total and no bar of states, says "Census not valid" and names the check. A
   last good total is shown only with its mark and its time. Write, cancel one
   delivery and cancel a wait are off with the reason. Lines, agents, rows and
-  details still open. With a quota row missing instead, the census is valid
-  and no write is off.
+  details still open. With a healthy store and a valid head of the inbox,
+  reading a message in its scope and acknowledging the oldest delivery stay
+  on; with the store failed the acknowledgement is off. With a quota row
+  missing instead, the census is valid and no write is off.
 - **AC-86** A subscription whose row the usage service does not send stays in
   the list with its agents, and the counts by subscription still equal the
   census. A percent that is signed, below 0, above 100 or not a number reads
@@ -1806,20 +1847,27 @@ Added in version 3
 - **AC-87** Each of store, panes, windows, quota and tokens is failed alone
   and then restored alone. On every screen only the parts of that source
   change. A last good value carries "last good" and its time on the value
-  itself; it has no amber, no red and no filled bar, and is in no count of
-  agents at risk. Restoring the store does not clear a failed reader. Actions
-  are on only with a snapshot of the present epoch and of the scope of the
-  screen that is healthy and fresh: a snapshot of another scope, one of the
-  right epoch that is old, and one that failed each leave the actions off.
+  itself; it has no amber, no red and no filled bar, and is in no fresh band
+  and no count of agents at risk. While one source is failed, the values and
+  the ages of the other sources stay as they were last read, also one that was
+  read after the failure. Restoring the store does not clear a failed reader.
+  Actions with an effect are on only with a snapshot that states a healthy
+  store, is of the scope of the actual route and of the present epoch, and has
+  an age of at most 10 seconds: a snapshot of the plant on Station, one of the
+  right epoch that is older, one with no age, one with no status and one of a
+  lost store each leave the actions off.
 - **AC-88** A session that is an active member of two active campaigns is
   counted in the one that was created later; with equal times, in the one
   whose name sorts first. Editing the role of either membership does not
   change its line. The other line names it "also in".
 - **AC-89** The count of a response group is the members with a counted reply,
-  of the admitted members. A late reply, a duplicate reply and a reply that
-  matches no member (another destination, or another request) are each named
-  and do not change the count. A direct request is not shown as a group. An
-  open group with a member missing is not called stalled.
+  of the admitted members. A member whose delivery was cancelled stays in the
+  number of members: "3 of 4 replied, 1 cancelled". A late reply, a duplicate
+  reply and a reply that matches no member (another destination, or another
+  request) are each named and never counted: an unmatched third reply leaves
+  "2 of 3". A reply matches a direct request only by its destination and by
+  the request that it names. A direct request is not shown as a group. An open
+  group with a member missing is not called stalled.
 - **AC-90** Where the data has no dated record of the change, no figure, total
   or entry gives a number for "completed" or "decided": each reads "not
   available", with the cutover where one is set, and never 0. A reply that
@@ -1828,11 +1876,12 @@ Added in version 3
 - **AC-101** The row of each gate shows its handoff as words, without opening
   the row, on Plant and on "Needs you", at 1280 by 800 px and at 390 by 844
   px: "Answer on the board" for a question, "Write your decision to" and the
-  label of the agent for a decision. A question row offers no "Write to" an
-  agent. With the words, a row is as high as a row without them. A control has
-  a target of at least 24 by 24 px, and 44 px high at 390 px. With a checked
-  template and the ID of the question the words are a link; with no template
-  they are plain text that says where to answer, and the row has no link out.
+  label of the agent for a decision. A question row and its detail offer no
+  "Reply" and no "Write" to an agent, with or without the ID of the card. With
+  the words, a row is as high as a row without them. A control has a target of
+  at least 24 by 24 px, and 44 px high at 390 px. With a checked template and
+  the ID of the question the words are a link; with no template they are plain
+  text that says where to answer, and the row has no link out.
 - **AC-102** At 390 by 844 px, without scrolling, Plant and Capacity each show
   the named context risk and one usage figure of a subscription, and each has
   a label that names what it measures: "Context of" and the agent; "Quota of"
@@ -1908,7 +1957,9 @@ Actions: real effect, conflict and retry
 - **AC-72** Before owner decision 3, for an agent in no campaign: each
   proposed control (write, replace my notice, cancel one delivery, cancel a
   wait) and the reply read "Not available: needs a decision of the owner", and
-  the server refuses the operation.
+  the server refuses the operation. "Reply" reads the same for a campaign
+  member, on Station and in the detail of a row: it is a proposed operation
+  for members too. Both presentations are tested.
 - **AC-73** After owner decision 3: write, cancel one delivery and cancel a
   wait pass AC-69 to AC-71 for an agent in no campaign. "Replace" works for a
   notice of the owner to that same session, under the wider rule of the
@@ -1953,14 +2004,19 @@ Added in version 3
   no inner part of a statement runs once for each campaign, agent or row. A
   client that returns after a gap of 10 or of 300 events gets the events after
   its cursor; no snapshot is built for it, and no other client gets one
-  because of it.
+  because of it. Slice 1 tests this for N1 alone; N2 and N9 are tested in
+  slice 2, where they are built.
 - **AC-92** While the present page is kept: with only new screens open, no
   reader runs more than 5 seconds after the last client left; with a tab of
   the present page, a reader runs at most 20 seconds after its last request; a
   tab of each kind together run one reader for each source. A tab that is half
   open is found within 30 seconds. After slice 7 the 5 seconds hold for every
   reader.
-- **AC-93** With nothing changing, a tab gets at most 5 KB in a minute. With
+- **AC-93** With a healthy store that does not change, a tab gets at most 5 KB
+  in a minute, a store observation arrives after each read, and the actions
+  stay on. With the store failed on the same live connection, the keep-alive
+  lines go on, no store observation of a successful read arrives, and within
+  10 seconds the actions that need the store are off. With
   every read differing, a scope sends at most one snapshot in 5 seconds. When
   the traffic ceiling would be passed, the stream is marked partial and counts
   the events that it did not send; nothing is left out without the mark. CPU
@@ -2016,12 +2072,15 @@ action, a second source or a second scope is tested in the first slice that
 has one, as the second table says.
 
 A criterion is given to the first slice that can pass it; no slice is measured
-by a part that a later slice builds.
+by a part that a later slice builds. A test of an early slice may hold a
+seeded state that a later operation would make, such as a request with a
+causal reply. That state is data of the test. It is no permission to perform
+the later operation: the reply itself is built and tested only in slice 10.
 
 | # | Title | What the owner gets | What to build | Acceptance of its own | Depends on |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Plant: one true census on one screen | The whole plant on one screen: every agent counted once, by line and by state, with a count that adds up or says what it misses. | The read N1 as batched projections, shared by scope and on demand, with its stream and replay by cursor. The census with stable line IDs, the rule for a session in two campaigns, the state "Census not valid" and the sentence about helper conversations. The top strip with the freshness control, the stale rule and the sources store and panes. The lines with their marks and the block of idle lines. The figures for parts that do not exist yet are not shown. The present page stays at an address of its own, with its readers as they are. Folds in CAIRN-874. | AC-01 to AC-06, AC-24, AC-25, AC-30, AC-31, AC-34, AC-45, AC-62, AC-74 to AC-76, AC-78, AC-85 (the census), AC-88, AC-91 to AC-93 | CAIRN-874. CAIRN-906 for a complete count; without it the count says so. |
-| 2 | Needs you: one list, gates first | What the owner can advance, in one list, with the gates always in sight and old rows folded. Read a message and acknowledge the next delivery. Who has no reply yet, on Plant. | The read N2 as a batched projection, and the read N9 for the subject of a row and for the five oldest of the plant. Typed keys, gates, current and standing rows, grouping by cause, agents that wait, the order before the cut. The screen with its groups, the detail and the phone dialog. The four rows, the figure and "Unanswered requests" on Plant. Titles that a person can read (CAIRN-894). Message detail with its scope and its disposal. The single acknowledgement, first in, first out. | AC-09 to AC-12, AC-29, AC-35, AC-36, AC-46 to AC-49, AC-66, AC-68, AC-80, AC-81, AC-94, AC-99, AC-101 | 1. |
+| 1 | Plant: one true census on one screen | The whole plant on one screen: every agent counted once, by line and by state, with a count that adds up or says what it misses. | The read N1 as batched projections, shared by scope and on demand, with its stream and replay by cursor. The census with stable line IDs, the rule for a session in two campaigns, the state "Census not valid" and the sentence about helper conversations. The top strip with the freshness control, the stale rule and the sources store and panes. The lines with their marks and the block of idle lines. The figures for parts that do not exist yet are not shown. The present page stays at an address of its own, with its readers as they are. Folds in CAIRN-874. | AC-01 to AC-06, AC-24, AC-25, AC-30, AC-31, AC-34, AC-45, AC-62, AC-74 to AC-76, AC-78, AC-85 (the census), AC-88, AC-91 (the read N1 alone), AC-92, AC-93 | CAIRN-874. CAIRN-906 for a complete count; without it the count says so. |
+| 2 | Needs you: one list, gates first | What the owner can advance, in one list, with the gates always in sight and old rows folded. Read a message and acknowledge the next delivery. Who has no reply yet, on Plant. | The read N2 as a batched projection, and the read N9 for the subject of a row and for the five oldest of the plant. Typed keys, gates, current and standing rows, grouping by cause, agents that wait, the order before the cut. The screen with its groups, the detail and the phone dialog. The four rows, the figure and "Unanswered requests" on Plant. Titles that a person can read (CAIRN-894). Message detail with its scope and its disposal. The single acknowledgement, first in, first out. | AC-09 to AC-12, AC-29, AC-35, AC-36, AC-46 to AC-49, AC-66, AC-68, AC-80, AC-81, AC-91 (N2 and N9, and so the criterion in full), AC-94, AC-99, AC-101 | 1. |
 | 3 | Line: assignments, gates and agents | Who works on what in a line, and who has no reply yet. | The line screen for a campaign, a project and "no project". The line of words for the assignments, the gates, the agent rows. "Works on" with its source, from the sources that exist when the slice is built (CAIRN-869, CAIRN-892, CAIRN-905, CAIRN-907 each add one). Open requests with fan-in from the response group (N9 for a line), registered waits, the line and list of members that are not online (CAIRN-893). The present campaign addresses lead here. | AC-13 to AC-15, AC-16 (on Line), AC-43, AC-50 to AC-52, AC-89, AC-97, AC-100 | 1. 2 for the read N9. |
 | 4 | Station: one screen for one agent | Everything about one agent, in a campaign or not, and the actions that exist today for a campaign member. | The read N3 and the screen (CAIRN-902 for the detail of an agent in no campaign). The pane by its Herdr names (N8). The deliveries of the queue and the waits, each as its own target. Write, replace, cancel one delivery with its preview, cancel a wait, for campaign members. For other agents, ended targets and leased targets the controls read "not available" with the reason. | AC-16 (on Station), AC-17, AC-18 (the words on Station), AC-59, AC-69 to AC-72, AC-83, AC-85 (the writes that are off) | 1. 2 for N9 and the message detail. 3 for "works on". |
 | 5 | Capacity: context room | Who is low on context room, by name, and how the rest of the plant stands. | The windows source in the freshness control. Context at risk, the bands, historic and not known (CAIRN-866). The line of the usage measure, which reads "Quota: not available" until slice 8. The figure "Capacity" on Plant, where quota reads "not available". | AC-18 (the count on Capacity), AC-21, AC-41, AC-42, AC-53, AC-61, AC-64 (the windows reader), AC-79, AC-102 (the label of context) | 1. |
@@ -2051,6 +2110,7 @@ slice that has the objects for it.
 | AC-18 | Station and Capacity. | Slice 4: the words on Station. Slice 5: the count on Capacity. |
 | AC-61, AC-79, AC-87 | More than one source of the host. | Slice 1: store and panes, each failed and restored alone. Slice 5: windows; AC-61 and AC-79. Slice 8: quota and tokens; AC-87 with all five. |
 | AC-64 | The windows reader and the usage reader. | Slice 5: the age of a fill, the failed reader. Slice 8: a quota window that has reset. |
+| AC-91 | The reads N1, N2 and N9. | Slice 1: N1 alone. Slice 2: N2 and N9 for the plant, and the criterion in full. |
 | AC-74, AC-98 | More than one scope. | Slice 1: the cases on Plant. Slice 7: distinct and mixed scopes. |
 | AC-76, AC-100 | The line screen. | Slice 1: the present page at its own address. Slice 3: the present campaign addresses lead to the line screen. |
 | AC-82, AC-102 | The usage reader. | Slice 5: the frame, with the label of context, where the line reads "Quota: not available". Slice 8: the measure with its label. |
@@ -2162,3 +2222,51 @@ Deferred or cut in this repair, so that the owner need not decide them now:
     it. Counts of "completed" and "decided" from the newest link of a ledger
     item: that link does not date the change. Lost: one click, an early
     cancel, and two numbers that looked exact.
+
+## 11. Open after review
+
+The review closed on 2026-11-29 after three rounds; there is no fourth.
+Fourteen reviews: seven pass or pass with findings, and seven fail with ten
+blocking findings that the chair upheld.
+
+Glance test on the reviewed candidate (commit 86e14f77): 12 of 12 answers
+right, at 1280 by 800 px and at 390 by 844 px together; version 2 had 9 of 12.
+These are answers of a model to screenshots, not reading times of a person.
+
+Version 4 corrects nine of the ten findings in this document, and in the
+prototype where the prototype had a part. No reviewer checked these
+corrections. Each finding is closed only by the acceptance of the slice in the
+last column.
+
+| ID | What it is | Status | Slice whose acceptance must close it |
+| --- | --- | --- | --- |
+| R5-02 | The agents that wait on a row of "Needs you" are not proven to wait on that row: another request to the same agent can count. Groups by bare cause can mix types, and a standing row has no control for its detail. | open | 2 |
+| R5-03 | Fan-in: a cancelled admitted member left the denominator, an unmatched reply could be counted, and a direct reply was matched without destination and correlation. | repaired after round 3, not re-checked by a reviewer | 3 (AC-89); the read N9 in 2 |
+| R5-09 | A session ID that is there twice also turned off the owner's acknowledgement, which does not depend on the census. | repaired after round 3, not re-checked by a reviewer | 2 (AC-85) |
+| R6-06 | An idle stream sent keep-alive lines only, which cannot prove a fresh read of the store, while actions need one. | repaired after round 3, not re-checked by a reviewer | 1 (AC-93) |
+| R7-02 | An address with a user name stayed inside an allowed invented text; Plant sent more than two labels and an age for a pair; one text served as summary and as body. | repaired after round 3, not re-checked by a reviewer | 2 for the pairs; each slice for its routes (AC-84, AC-95) |
+| R8-R1 | The Station of a campaign member offered "Reply" as an operation of today. It is proposed, for members too. | repaired after round 3, not re-checked by a reviewer | 4 (AC-72); the operation in 10 |
+| R9-06 | With one source failed, its values kept filled bars or fresh bands, and a newer value of another source could go back to an older one. | repaired after round 3, not re-checked by a reviewer | 5 (AC-87); all five sources in 8 |
+| R9-07 | The guard for actions took the scope of the plant on every route, passed a snapshot with no age or with a lost store, and used 30 seconds where the rule is 10. | repaired after round 3, not re-checked by a reviewer | 2 (AC-87, AC-99); again in 4 |
+| R12-R3-01 | The detail of a board question also offered "Reply" or "Write", so the board could stay unanswered. | repaired after round 3, not re-checked by a reviewer | 2 (AC-101) |
+| R13-01 | AC-91 was due in slice 1, before the reads N2 and N9 exist; a seeded reply state in an early test could be read as the later reply operation. | repaired after round 3, not re-checked by a reviewer | 2 (AC-91) |
+
+R5-02 stays open on purpose: its repair needs a decision about how a wait is
+tied to one row, and that was not made after the review. The rules of section
+3 for these rows are as reviewed.
+
+Major findings that the final report lists as open besides the ten:
+
+- Phone, one failed source: with only windows, only panes or only the store
+  failed, one whole line row is above the bar of screens, not the two of AC-61
+  (R3, R4-12, R11-08).
+- The tick for the share of a window that has passed is missing in the
+  prototype, and the phone wording of the activity and of its coverage is
+  short (R3).
+- Identity of history and of a landing, the provider's expiry of a reading,
+  and counts that are overfull or capped (R5).
+- Attribution of database CPU, the observers and the grace time of the present
+  page, and the summed cost of reconnects (R6).
+- A census that is not valid can still be labelled current on Capacity (R9).
+- AC-61 and AC-87 are placed in slices that do not yet have every source and
+  route that they name (R13).

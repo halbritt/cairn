@@ -19,7 +19,7 @@
   var GORDER = { answer: 0, unblock: 1, look: 2 };
   /* A value that looks like a secret. A field that carries one is left out
      whole; it is never masked in place. */
-  var SECRET = /(api[_-]?key|token|secret|password|passwd|authorization)\s*[=:]\s*\S+|bearer\s+\S+|:\/\/[^\/\s:@]*:[^\/\s@]*@/i;
+  var SECRET = /(api[_-]?key|token|secret|password|passwd|authorization)\s*[=:]\s*\S+|bearer\s+\S+|:\/\/[^\/\s@]+@|[\w.+-]+@[\w-]+\.[\w.-]+/i;
   /* The closed list of reasons for a failed source. Any other code is "other". */
   var REASON = { 'no-answer': 'no answer', 'timeout': 'timed out', 'denied': 'access refused', 'bad-data': 'answer not readable', 'other': 'failed, no further detail' };
   /* Outside destinations come only from these templates, with a checked reference. */
@@ -81,19 +81,27 @@
      that is readable, and a snapshot that is healthy, of this scope, of the
      stream's epoch and fresh. A failure of another source does not turn
      them off, and the recovery of the store does not clear another failure. */
-  function offWhy() {
-    var L = D.live, sn = L.snapshot;
-    if (censusBad) { return 'the counts of this page do not add up'; }
+  function snapWhy() {
+    var L = D.live, sn = L.snapshot, st = D.observed.store;
     if (!L.connected) { return 'the page is not live'; }
-    if (failed('store')) { return 'the store of agents and deliveries is not readable'; }
-    if (!sn || !sn.healthy) { return 'the last snapshot failed'; }
-    if (sn.scope !== L.scope) { return 'the last snapshot is of another scope'; }
-    if (sn.epoch !== L.streamEpoch) { return 'the last snapshot is of an older stream'; }
+    if (!st || st.status !== 'ok') { return 'the store of agents and deliveries is not readable'; }
+    if (!sn || sn.healthy !== true || sn.store !== 'ok') { return 'the last snapshot failed, or it does not say that the store is healthy'; }
+    if (typeof sn.scope !== 'string' || sn.scope !== L.scope) { return 'the last snapshot is of another scope'; }
+    if (typeof sn.epoch !== 'number' || sn.epoch !== L.streamEpoch) { return 'the last snapshot is of an older stream'; }
+    if (typeof sn.age !== 'number' || !isFinite(sn.age) || sn.age < 0) { return 'the last snapshot has no valid age'; }
     if (sn.age > L.maxAge) { return 'the last snapshot is too old'; }
     return '';
   }
-  function actionsOn() { return !offWhy(); }
-  function offText() { return 'Actions with an effect are off: ' + offWhy() + '. They come back with the first fresh snapshot' + (censusBad ? ' whose counts add up.' : '.'); }
+  /* Counts that do not add up turn off only the actions that depend on
+     which agent is which. Reading one message and acknowledging the oldest
+     delivery to the owner depend on the store and the snapshot alone. */
+  var IDENT = { write: 1, cancel: 1, waitcancel: 1, reply: 1 };
+  function offWhy(type) { return censusBad && (!type || IDENT[type]) ? 'the counts of this page do not add up' : snapWhy(); }
+  function actionsOn(type) { return !offWhy(type); }
+  function offText() {
+    return censusBad && !snapWhy() ? 'Actions that depend on which agent is which are off: the counts of this page do not add up. Reading one message and acknowledging the oldest delivery to you stay on.'
+      : 'Actions with an effect are off: ' + (snapWhy() || offWhy()) + '. They come back with the first fresh snapshot' + (censusBad ? ' whose counts add up.' : '.');
+  }
   function stateWord(s) { return s.selfReported && s.state === 'working' ? 'busy' : WORD[s.state]; }
 
   /* ---------- census and its self-check ---------- */
@@ -146,7 +154,7 @@
     else {
       console.error('Census self-check failed: ' + res.errors.join('; '));
       box.hidden = false;
-      box.innerHTML = '<strong>The counts on this page do not add up.</strong> <span>' + esc(res.errors.join('. ')) + '. The page shows no current total, and actions with an effect are off. You can still browse.</span>';
+      box.innerHTML = '<strong>The counts on this page do not add up.</strong> <span>' + esc(res.errors.join('. ')) + '. The page shows no current total. Actions that depend on which agent is which are off. You can still browse, read one message and acknowledge the oldest delivery to you.</span>';
     }
   }
 
@@ -234,9 +242,13 @@
     h += '<p class="src">Key of this row: <span class="mono">' + esc(n.key) + '</span></p>';
     h += n.w.length ? '<p class="sublabel">Waiting (' + n.w.length + ')</p><ul class="plain">' + n.w.map(function (w) { return '<li>' + who(w.id) + ' <span class="muted">' + w.how + (w.ref ? ' · ' + w.ref : '') + '</span></li>'; }).join('') + '</ul>'
       : '<p class="muted">No online agent has asked with no reply yet, and none has a registered wait on this row.</p>';
-    var a = (n.acts || []).map(function (t, i) {
+    var onBoard = (n.acts || []).indexOf('board') >= 0;
+    if (onBoard) {
+      h += '<p class="board-way"><b>' + (n.board ? 'Answer on the board.' : 'Answer on the board at home.') + '</b> ' + (n.board ? 'A question of the board has one place for its answer.' : 'The page has no checked address for this question, so it gives no link.') + ' This page offers no reply and no message to the agent for it.</p>';
+    }
+    var a = (onBoard ? ['board'] : n.acts || []).map(function (t, i) {
       var arg = t === 'ack' || t === 'cancel' ? n.delivery : t === 'board' ? n.id : n.station;
-      return actBtn(t, arg, t === 'write' ? (n.gate ? 'Write your answer to ' : 'Write to ') + n.station : t === 'board' && !n.board ? 'Open the board of the line' : null, i === 0);
+      return actBtn(t, arg, t === 'write' ? (n.gate ? 'Write your answer to ' : 'Write to ') + n.station : t === 'board' && !n.board ? 'Where to answer' : null, i === 0);
     });
     if (!n.members && station(n.station)) { a.push('<a class="btn ghost" href="#station-' + n.station + '">Open ' + n.station + '</a>'); }
     return h + actions(a);
@@ -254,13 +266,15 @@
   /* Why an operation is not available for this target. Empty: it is available. */
   function notAvail(type, arg) {
     var m, w;
-    if (type === 'write' || type === 'reply') { return !station(arg) ? 'not online' : inCampaign(arg) ? '' : 'in no campaign'; }
+    if (type === 'write') { return !station(arg) ? 'not online' : inCampaign(arg) ? '' : 'in no campaign'; }
+    /* A reply from this page is a proposed operation: it needs an owner decision for every agent. */
+    if (type === 'reply') { return !station(arg) ? 'not online' : 'needs an owner decision'; }
     if (type === 'cancel') { m = delivery(arg); return !m ? 'not read' : isFinal(m) ? 'final' : m.state === 'leased' ? 'under a lease' : (line(m.line) || {}).kind === 'campaign' ? '' : 'in no campaign'; }
     if (type === 'waitcancel') { w = findWait(arg); return !w ? 'not open any more' : inCampaign(w.s.id) ? '' : 'in no campaign'; }
     return '';
   }
   function actBtn(type, arg, label, primary) {
-    var off = !actionsOn() && !BROWSE[type], na = notAvail(type, arg);
+    var off = !actionsOn(type) && !BROWSE[type], na = notAvail(type, arg);
     return '<button type="button" class="' + (primary && !na ? '' : 'ghost') + (na ? ' na' : '') + '" data-act="' + type + '" data-arg="' + esc(arg || '') + '"' + (na ? ' data-na="' + esc(na) + '"' : '') + (off ? ' disabled' : '') + '>' + esc(label || ACTLABEL[type]) + (na ? ' <span class="na-why">· not available: ' + esc(na) + '</span>' : '') + '</button>';
   }
   function actions(list) {
@@ -291,7 +305,7 @@
     if (type === 'read') {
       m = delivery(arg);
       if (!m) { return ['Read one message', '<p>This delivery is not in what the page has read.</p>' + proto]; }
-      return ['Read message ' + m.id, '<p>You open this one message on purpose. The scope is the delivery <b class="mono">' + m.id + '</b> and nothing else.</p><dl class="kv"><dt>Delivery</dt><dd class="mono">' + m.id + '</dd><dt>From</dt><dd class="mono">' + m.from + '</dd><dt>To</dt><dd class="mono">' + m.to + '</dd><dt>Line</dt><dd>' + esc(lname(m.line)) + '</dd><dt>Sent</dt><dd>' + m.kind + ' of ' + m.t + '</dd><dt>State</dt><dd>' + m.state + '</dd><dt>Body</dt><dd class="msg-body">' + txt(m, 'text') + '</dd></dl>' +
+      return ['Read message ' + m.id, '<p>You open this one message on purpose. The scope is the delivery <b class="mono">' + m.id + '</b> and nothing else.</p><dl class="kv"><dt>Delivery</dt><dd class="mono">' + m.id + '</dd><dt>From</dt><dd class="mono">' + m.from + '</dd><dt>To</dt><dd class="mono">' + m.to + '</dd><dt>Line</dt><dd>' + esc(lname(m.line)) + '</dd><dt>Sent</dt><dd>' + m.kind + ' of ' + m.t + '</dd><dt>State</dt><dd>' + m.state + '</dd><dt>Body</dt><dd class="msg-body">' + (m.body || (m.withheld && m.body === '') ? txt(m, 'body') : '<span class="muted">The body is not in what the page has read. The summary of the row is not shown in its place.</span>') + '</dd></dl>' +
         '<p>The page reads at most 2,000 characters of one message. It does not keep the text: the text is dropped when you close this, when the state of the page changes, or when your session ends. Reading does not acknowledge the delivery, does not reply to it and does not change its state.</p>' + proto];
     }
     if (type === 'ack') {
@@ -319,7 +333,7 @@
         var fc = fanCount(q.s.id, q.f), sib = D.messages.filter(function (x) { return x.group === m.group && x.id !== m.id; });
         dd = '<dt>Group</dt><dd><span class="mono">' + m.group + '</span> · ' + esc(q.f.what) + ' · ' + fc.admitted + ' admitted members · ' + fc.counted + ' replied</dd>' +
           '<dt>Siblings</dt><dd>' + sib.map(function (x) { return '<span class="mono">' + x.id + '</span> to ' + x.to + ' · ' + x.state; }).join('<br>') + '<br>This cancel does not change them.</dd>' +
-          '<dt>Its reply</dt><dd>Now a reply of ' + m.to + ' would count. After the cancel it does not count: ' + m.to + ' leaves the admitted members, and the group then waits for ' + (fc.admitted - 1) + ' members, of which ' + fc.counted + ' replied.</dd>';
+          '<dt>Its reply</dt><dd>Now a reply of ' + m.to + ' would count. After the cancel it does not count. ' + m.to + ' stays a member of the group and stays in its count, as cancelled: the group is then ' + fc.counted + ' of ' + fc.admitted + ' replied, ' + (fc.cancelled.length + 1) + ' cancelled.</dd>';
       } else { dd = '<dt>Group</dt><dd>None. This request has one recipient and no siblings.</dd>'; }
       return ['Cancel delivery ' + m.id, '<p>A cancel is for one delivery to one recipient. Check it before you cancel.</p><dl class="kv"><dt>Delivery</dt><dd><span class="mono">' + m.id + '</span> · ' + m.kind + ' of ' + m.t + '</dd><dt>From</dt><dd class="mono">' + m.from + '</dd><dt>Recipient</dt><dd><span class="mono">' + m.to + '</span> (one recipient), a member of the campaign ' + esc(lname(m.line)) + '</dd><dt>State now</dt><dd>' + m.state + '</dd>' + dd + '<dt>After the cancel</dt><dd>' + m.to + ' never gets it. ' + (m.from === 'you' ? 'It is your own notice, so nobody else is told.' : m.from + ' is told that the operator cancelled it.') + '</dd><dt>Who may cancel</dt><dd>You, as the operator of the campaign. If the state has changed when you confirm, nothing is cancelled and the page shows the new state.</dd></dl>' +
         '<div class="actions"><button type="button" disabled>Cancel delivery ' + m.id + ' (off in the prototype)</button></div>' + proto];
@@ -332,22 +346,14 @@
         '<div class="actions"><button type="button" disabled>Cancel wait ' + esc(arg) + ' (off in the prototype)</button></div>' + proto];
     }
     if (type === 'reply') {
-      if (!s || !l || l.kind !== 'campaign') {
-        return ['Reply: not available today', '<p><b>Not available today.</b> ' + (s ? s.id + ' is in no campaign. ' : '') + 'A reply from this page to an agent in no campaign needs an owner decision.' + owner3 + '</p><p>Today you can answer ' + (s ? 'in the pane of ' + s.id + ' (' + esc(pane(s)) + ')' : 'in the pane of the agent') + ', or acknowledge the delivery. An acknowledgement is not a reply.</p>' + proto];
-      }
-      q = D.messages.filter(function (x) { return x.from === s.id && x.to === 'you' && x.kind === 'request'; })[0];
-      if (!q) { return ['Reply to ' + s.id + ': no open request', '<p>' + s.id + ' has no open request to you, so there is nothing to reply to. You can write a notice to it.</p>' + proto]; }
-      var F2 = fifo(), before = F2.inbox.filter(function (x) { return x.t < q.t && x.state !== 'leased'; }).length;
-      return ['Reply to request ' + q.id + ' of ' + s.id, '<p>Your reply names its request: <b class="mono">' + q.id + '</b>. One recipient: <span class="mono">' + s.id + '</span>, a member of the campaign ' + esc(l.name) + '. This operation exists today for members of a campaign.</p>' +
-        '<label class="field"><span>Your reply</span><textarea rows="3" id="r-text" placeholder="Write here"></textarea></label>' +
-        '<p><b>A reply does not settle the delivery to you.</b> <span class="mono">' + q.id + '</span> stays in your inbox until you acknowledge it. Acknowledging is a separate step and stays first in, first out: ' + (before ? plural(before, 'older eligible delivery comes', 'older eligible deliveries come') + ' first.' : 'it is the oldest eligible delivery.') + '</p>' +
-        '<div class="actions"><button type="button" disabled>Send the reply (off in the prototype)</button></div>' + proto];
+      var member = !!(s && l && l.kind === 'campaign');
+      return ['Reply to ' + (s ? s.id : 'the agent') + ': not available today', '<p><b>Not available today.</b> A reply from this page that names its request needs an owner decision. That is so for a member of a campaign and for an agent in no campaign.' + owner3 + '</p><p>Today you can answer ' + (s ? 'in the pane of ' + s.id + ' (' + esc(pane(s)) + ')' : 'in the pane of the agent') + (member ? ', write a notice to it from this page,' : ',') + ' or acknowledge the delivery. An acknowledgement is not a reply, and a notice is not a reply that names its request.</p>' + proto];
     }
     var stale = actionsOn() ? '' : '<p>The page is not live. This is the last known destination. It may have changed.</p>';
     if (type === 'board') {
       var n = findNeed(arg), d1 = n && n.board ? dest('board', n.board) : null;
       if (d1) { return ['Open question ' + n.board + ' on the board', '<p>This leaves the page. The exact target is known: question <b class="mono">' + n.board + '</b> on the board of ' + esc(lname(n.line)) + '. You answer it there. This page writes nothing.</p><p class="mono">' + esc(d1) + '</p><p>The address comes from the template of the server for board questions. It carries the number of the question and nothing else.</p>' + stale + proto]; }
-      return ['Open the board: the exact question is not known', '<p>The page knows that a question is open, but not its number on the board. This opens the board of the line ' + esc(n ? lname(n.line) : '') + ', not one question. Find the question there.</p>' + stale + proto];
+      return ['Open the board: the exact question is not known', '<p><b>Answer on the board at home.</b> The page knows that a question is open on the board of the line ' + esc(n ? lname(n.line) : '') + ', but not its number, and it has no checked address for it. So it gives no link. Find the question on the board.</p>' + stale + proto];
     }
     if (type === 'tracker') {
       var d2 = dest('tracker', arg);
@@ -393,8 +399,8 @@
   function ctxCell(s) {
     if (!s.ctx.known) { return '<span class="muted">not known</span>'; }
     if (historic(s)) { return '<span class="muted">' + s.ctx.pct + '% used · historic, ' + ctxAge(s) + '</span>'; }
-    var hot = risk(s) && !failed('windows');
-    return '<span class="ctxbar' + (hot ? ' hot' : '') + '" aria-hidden="true"><i style="width:' + s.ctx.pct + '%"></i></span><span class="num' + (hot ? ' red' : '') + '">' + (hot ? '<b>' : '') + s.ctx.pct + '% used' + (hot ? '</b>' : '') + '</span>' + (failed('windows') ? '<span class="muted"> · last good</span>' : '') +
+    var wb = failed('windows'), hot = risk(s) && !wb;
+    return '<span class="ctxbar' + (hot ? ' hot' : '') + (wb ? ' unk' : '') + '" aria-hidden="true">' + (wb ? '' : '<i style="width:' + s.ctx.pct + '%"></i>') + '</span><span class="num' + (hot ? ' red' : '') + '">' + (hot ? '<b>' : '') + s.ctx.pct + '% used' + (hot ? '</b>' : '') + '</span>' + (failed('windows') ? '<span class="muted"> · last good</span>' : '') +
       '<div class="src">' + ctxAge(s) + (s.ctx.compactions ? ' · ' + plural(s.ctx.compactions, 'compaction') : '') + '</div>';
   }
   function refBtn(ref) { return ref && dest('tracker', ref) ? '<button type="button" class="ref" data-act="tracker" data-arg="' + ref + '">' + ref + '</button>' : ''; }
@@ -409,18 +415,21 @@
     var adm = f.members.filter(function (m) { return m.admitted; }), seen = {}, counted = 0, odd = [];
     f.replies.forEach(function (r) {
       var mem = adm.filter(function (m) { return m.id === r.from; })[0];
-      if (r.to !== owner) { odd.push([r, 'to the wrong destination']); }
+      if (r.re !== f.group) { odd.push([r, 'that does not name this request']); }
+      else if (r.to !== owner) { odd.push([r, 'to the wrong destination']); }
       else if (r.afterClose) { odd.push([r, 'late']); }
       else if (!mem) { odd.push([r, 'from an agent that is not a member']); }
+      else if (mem.cancelled) { odd.push([r, 'from a member whose request was cancelled']); }
       else if (seen[r.from]) { odd.push([r, 'duplicate']); }
       else { seen[r.from] = 1; counted++; }
     });
-    return { admitted: adm.length, counted: counted, odd: odd, out: f.members.filter(function (m) { return !m.admitted; }),
-      missing: adm.filter(function (m) { return m.id && !seen[m.id]; }).map(function (m) { return m.id; }), outside: adm.filter(function (m) { return m.outside; }).length };
+    return { admitted: adm.length, counted: counted, odd: odd, out: f.members.filter(function (m) { return !m.admitted; }), cancelled: adm.filter(function (m) { return m.cancelled; }),
+      missing: adm.filter(function (m) { return m.id && !seen[m.id] && !m.cancelled; }).map(function (m) { return m.id; }), outside: adm.filter(function (m) { return m.outside; }).length };
   }
   function fanText(owner, f) {
     var c = fanCount(owner, f);
     return '<b>' + c.counted + ' of ' + c.admitted + ' replied</b>' +
+      (c.cancelled.length ? ' · ' + c.cancelled.length + ' of ' + c.admitted + ' cancelled: ' + c.cancelled.map(function (m) { return m.id; }).join(', ') + ', still a member of the group' : '') +
       (c.out.length ? ' · ' + c.out.length + ' of ' + f.members.length + ' not admitted: ' + c.out.map(function (m) { return m.id + ', ' + esc(m.why); }).join('; ') : '') +
       (c.missing.length && f.state === 'open' ? ' · no reply yet from ' + c.missing.map(who).join(', ') : '') +
       (c.odd.length ? ' · not counted: ' + c.odd.map(function (o) { return 'a reply ' + o[1] + ' (' + o[0].id + ' from ' + o[0].from + ')'; }).join(', ') : '');
@@ -554,7 +563,7 @@
     var un = unanswered();
     if (un.length) {
       h += '<section class="band plant-pairs"><details class="fold" data-k="pairs"' + (ph ? '' : ' open') + '><summary><h2 class="plate">Unanswered requests <b>' + (un.length > 5 ? 'the 5 oldest of ' + un.length : un.length + ' open') + ' · oldest ' + age(un[0].since) + '</b></h2></summary><ul class="rows pairs">' +
-        un.slice(0, 5).map(function (u) { return '<li class="pair"><span class="kind">Request, no reply yet</span><span>' + who(u.from) + ' <span class="arrow" aria-hidden="true">→</span><span class="vh"> asked </span> ' + who(u.to) + (u.id ? ' <span class="muted mono">' + u.id + '</span>' : '') + '</span><span class="num muted">' + age(u.since) + '</span></li>'; }).join('') +
+        un.slice(0, 5).map(function (u) { return '<li class="pair"><span class="kind">Request, no reply yet</span><span>' + who(u.from) + ' <span class="arrow" aria-hidden="true">→</span><span class="vh"> asked </span> ' + who(u.to) + '</span><span class="num muted">' + age(u.since) + '</span></li>'; }).join('') +
         '</ul><p class="note">Directed requests of the whole plant that have no reply yet, oldest first. The link opens the sender. This is not the list of registered waits, and it is not what an agent holds. A request with no reply yet does not prove that the sender has stopped work.</p></details></section>';
     }
 
@@ -652,8 +661,8 @@
     h += '<div class="block"><h2 class="plate">Context</h2>';
     if (s.ctx.known) {
       var hot = risk(s) && !failed('windows');
-      h += '<span class="big' + (hot ? ' red' : '') + '">' + s.ctx.pct + '%<small>of its context window is used</small></span><div class="gauge' + (hot ? ' hot' : '') + '" aria-hidden="true"><i style="width:' + s.ctx.pct + '%"></i></div>' +
-        '<p class="note">' + s.ctx.used + ' thousand of ' + (s.ctx.window >= 1000 ? '1 million' : s.ctx.window + ' thousand') + ' tokens · ' + (100 - s.ctx.pct) + '% left · ' + (s.ctx.compactions ? plural(s.ctx.compactions, 'compaction') : 'no compaction') + ' · ' + ctxAge(s) + '. The mark on the bar is at 90% used.' + (historic(s) ? ' This measurement is historic: older than 24 hours. It is not counted as a risk now.' : '') + '</p>';
+      h += '<span class="big' + (hot ? ' red' : '') + '">' + s.ctx.pct + '%<small>of its context window is used</small></span><div class="gauge' + (hot ? ' hot' : '') + (failed('windows') ? ' unk' : '') + '" aria-hidden="true">' + (failed('windows') ? '' : '<i style="width:' + s.ctx.pct + '%"></i>') + '</div>' +
+        '<p class="note">' + s.ctx.used + ' thousand of ' + (s.ctx.window >= 1000 ? '1 million' : s.ctx.window + ' thousand') + ' tokens · ' + (100 - s.ctx.pct) + '% left · ' + (s.ctx.compactions ? plural(s.ctx.compactions, 'compaction') : 'no compaction') + ' · ' + ctxAge(s) + '. The mark on the bar is at 90% used.' + (failed('windows') ? ' This is the last good reading, not a fresh one, so the bar is not filled.' : '') + (historic(s) ? ' This measurement is historic: older than 24 hours. It is not counted as a risk now.' : '') + '</p>';
     } else { h += '<span class="big muted">?<small>not known</small></span><p class="note">' + esc(s.ctx.reason) + '.</p>'; }
     h += '</div>';
     var acts = [actBtn('write', s.id, 'Write to ' + s.id, true)];
@@ -715,11 +724,11 @@
 
     if (all.length) {
       var max = Math.max.apply(null, bd.b.concat([1]));
-      h += '<section class="band"><h2 class="plate">Context of all agents <b>' + (all.length - bd.historic - bd.unknown) + ' fresh · ' + bd.historic + ' historic · ' + bd.unknown + ' not known</b></h2><ul class="rows">' +
-        BANDS.map(function (x, i) { return '<li class="band-row"><span>' + x[0] + ' used</span><span class="q-bar' + (i === 3 && bd.b[i] && !wbad ? ' hotbar' : '') + '" aria-hidden="true"><i style="width:' + Math.round(100 * bd.b[i] / max) + '%"></i></span><span class="num"><b>' + bd.b[i] + '</b> ' + (bd.b[i] === 1 ? 'agent' : 'agents') + '</span></li>'; }).join('') +
+      h += '<section class="band"><h2 class="plate">' + (wbad ? 'Context of all agents: last good readings' : 'Context of all agents') + ' <b>' + (all.length - bd.historic - bd.unknown) + (wbad ? ' last known · ' : ' fresh · ') + bd.historic + ' historic · ' + bd.unknown + ' not known</b></h2><ul class="rows">' +
+        BANDS.map(function (x, i) { return '<li class="band-row"><span>' + x[0] + ' used</span><span class="q-bar' + (i === 3 && bd.b[i] && !wbad ? ' hotbar' : '') + (wbad ? ' unk' : '') + '" aria-hidden="true">' + (wbad ? '' : '<i style="width:' + Math.round(100 * bd.b[i] / max) + '%"></i>') + '</span><span class="num"><b>' + bd.b[i] + '</b> ' + (bd.b[i] === 1 ? 'agent' : 'agents') + '</span></li>'; }).join('') +
         '<li class="band-row apart"><span>Historic: measured more than 24 hours ago</span><span class="muted">' + (hist.length ? hist.slice(0, 4).map(function (s) { return who(s.id) + ' ' + s.ctx.pct + '% used, ' + age(s.ctx.measured) + ' ago'; }).join(' · ') + (hist.length > 4 ? ' · and ' + (hist.length - 4) + ' more' : '') : '') + '</span><span class="num"><b>' + bd.historic + '</b> ' + (bd.historic === 1 ? 'agent' : 'agents') + '</span></li>' +
         '<li class="band-row apart"><span>Not known</span><span class="muted">' + (unk.length ? 'No record that the reader can read. They are not counted as fine.' : '') + '</span><span class="num"><b>' + bd.unknown + '</b> ' + (bd.unknown === 1 ? 'agent' : 'agents') + '</span></li></ul>' +
-        '<p class="note">Counts of agents by the share of their context window that is used. The bands hold fresh measurements only. Together with historic and not known they give ' + all.length + ', the number of agents online.</p></section>';
+        '<p class="note">Counts of agents by the share of their context window that is used. ' + (wbad ? 'The reader failed at ' + D.observed.windows.at + ': the bands hold the last good measurements, which are not fresh, and no bar is drawn.' : 'The bands hold fresh measurements only.') + ' Together with historic and not known they give ' + all.length + ', the number of agents online.</p></section>';
     }
 
     h += '<section class="band"><h2 class="plate">Quota of each subscription <b>' + (qbad ? 'last good reading, reader failed at ' + D.observed.quota.at + ' (' + reasonWord('quota') + ')' : 'read ' + secs(D.observed.quota.age) + ' ago') + '</b></h2>';
@@ -797,7 +806,7 @@
     function badge() { return '<span class="badge' + (n ? ' on' : '') + '">' + n + '</span>'; }
     $('tabs-top').innerHTML = tabs.map(function (t) { return '<a href="#' + t[0] + '"' + (t[0] === cur ? ' aria-current="page"' : '') + '>' + t[1] + (t[0] === 'needs' ? badge() : '') + '</a>'; }).join('');
     $('tabs-bottom').innerHTML = tabs.map(function (t) { return '<a href="#' + t[0] + '"' + (t[0] === cur ? ' aria-current="page"' : '') + '><span class="ico" aria-hidden="true">' + (t[0] === 'needs' ? '' : t[2]) + '</span>' + (t[0] === 'needs' ? badge() : '') + '<span>' + t[1] + '</span></a>'; }).join('');
-    var f = $('fresh'), o = D.observed, b = '', bad = window.SFU.sources.filter(failed), why = offWhy();
+    var f = $('fresh'), o = D.observed, b = '', bad = window.SFU.sources.filter(failed), why = snapWhy();
     var NAMES = { store: 'Agents, queues and deliveries', panes: 'Pane state', windows: 'Context of the agents', quota: 'Quota', tokens: 'Tokens' }, SHORT = { store: 'store', panes: 'pane state', windows: 'context', quota: 'quota', tokens: 'tokens' };
     function src(k) { var x = o[k]; return '<dt>' + NAMES[k] + '</dt><dd data-src="' + k + '" data-status="' + x.status + '"' + (x.status !== 'ok' ? ' class="bad"' : '') + '>' + (x.status === 'ok' ? 'read ' + secs(x.age) + ' ago' : (x.status === 'lost' ? 'last read at ' + x.at : 'failed at ' + x.at + ' (' + reasonWord(k) + ')') + ' · last good reading is ' + secs(x.age) + ' old') + '</dd>'; }
     $('sources').innerHTML = '<h2 class="plate">What the page reads</h2><dl>' + window.SFU.sources.map(src).join('') + '</dl><p class="note">Each source has its own age. One failed source does not hide the others, and one source that comes back does not clear another.</p>';
@@ -820,6 +829,11 @@
     var r = route(), main = $('main'), ae = document.activeElement, key = ae && main.contains(ae) ? keyOf(ae) : null, y = window.scrollY, open = [];
     Array.prototype.forEach.call(main.querySelectorAll('details[open][data-k]'), function (d) { open.push(d.getAttribute('data-k')); });
     if (r[0] === 'needs') { if (r[1]) { selNeed = r[1]; } } else { selNeed = null; }
+    /* The scope of the route that is open. A snapshot of another scope does not count. */
+    D.live.scope = r[0] === 'line' ? 'line:' + (line(r[1]) ? line(r[1]).id : r[1]) : r[0] === 'station' ? 'station:' + r[1] : r[0];
+    if (D.live.snapshot && D.live.snapshot.auto) { D.live.snapshot.scope = D.live.scope; }
+    /* A directed request is answered only by a reply that names it and that its recipient sent to its sender. */
+    D.stations.forEach(function (s) { if (s.asked.length) { s.asked = s.asked.filter(function (a) { return !(a.id && D.messages.some(function (m) { return m.kind === 'reply' && m.req === a.id && m.from === a.to && m.to === s.id; })); }); } });
     var cres = censusCompute(); censusBad = !cres.ok;
     frame(r[0]);
     main.setAttribute('data-screen', r[0]);
@@ -891,16 +905,27 @@
   function freshSnapshot() {
     /* A source that was only out of reach comes back. A source that failed stays failed. */
     window.SFU.sources.forEach(function (k, i) { if (D.observed[k].status === 'lost') { D.observed[k] = { age: 2 + 3 * i, status: 'ok' }; } });
-    D.live.connected = true; D.live.snapshot = { epoch: D.live.streamEpoch, scope: D.live.scope, age: 2, healthy: true };
+    D.live.connected = true; D.live.snapshot = { epoch: D.live.streamEpoch, scope: D.live.scope, age: 2, healthy: true, store: 'ok', auto: true };
     render(true); $('fresh').focus();
   }
   function setState(s) { stateName = s; failSet = null; D = project(window.SFU.build(s)); broken = false; if (dlg) { closeDialog(true); } render(true); }
   /* One source fails or comes back. The others keep what they had. */
-  function setFailed(list) {
-    var old = D.observed, live = D.live;
-    failSet = list; D = project(window.SFU.build(stateName, { failed: list })); D.live = live;
-    window.SFU.sources.forEach(function (k) { if (list.indexOf(k) < 0 && old[k].status !== 'failed') { D.observed[k] = old[k]; } });
+  function setSource(k, fail) {
+    var list = (D.failed || []).filter(function (x) { return x !== k; }), byId = {};
+    if (fail) { list.push(k); }
+    /* Only what this one source owns is taken from a fresh reading. Every other value on the page stays as it is. */
+    var N = project(window.SFU.build(stateName, { failed: list }));
+    N.stations.forEach(function (s) { byId[s.id] = s; });
+    D.observed[k] = fail || !D.live.connected || N.observed[k].status === 'ok' ? N.observed[k] : { age: 3, status: 'ok' };
+    if (k === 'windows') { D.stations.forEach(function (s) { var n = byId[s.id]; if (n && s.ctx.known && n.ctx.known) { s.ctx.measured = n.ctx.measured; } }); }
+    if (k === 'quota') { D.quota.forEach(function (q) { var n = N.quota.filter(function (x) { return x.account === q.account; })[0]; if (n) { q.age = n.age; } }); }
+    if (k === 'panes') {
+      D.stations.forEach(function (s) { var n = byId[s.id]; if (n) { s.state = n.state; s.selfReported = n.selfReported; } });
+      D.needs = D.needs.filter(function (n) { return n.kind !== 'Your turn'; }).concat(N.needs.filter(function (n) { return n.kind === 'Your turn'; }));
+    }
+    D.failed = list;
     if (dlg) { closeDialog(true); } render(true);
+    return list;
   }
   /* The period and the type filter of Shift activity survive a reload. They are not private. */
   function keepView() { try { sessionStorage.setItem('sfu-shift', shift); sessionStorage.setItem('sfu-kind', logKind); } catch (e) { /* storage is optional */ } }
@@ -923,8 +948,8 @@
   /* Hooks for the checks. */
   window.SFUsetState = function (s) { sel.value = s; setState(s); };
   window.SFUdata = function () { return D; };
-  window.SFUfail = function (k) { var l = (failSet || D.failed || []).slice(); if (l.indexOf(k) < 0) { l.push(k); } setFailed(l); return l; };
-  window.SFUrecover = function (k) { var l = (failSet || D.failed || []).filter(function (x) { return x !== k; }); setFailed(l); return l; };
+  window.SFUfail = function (k) { return setSource(k, true); };
+  window.SFUrecover = function (k) { return setSource(k, false); };
   window.SFUsnapshot = function (o) { D.live.connected = true; D.live.snapshot = o; render(true); return { on: actionsOn(), why: offWhy() }; };
   window.SFUmutate = function (f) { f(D); render(true); return window.SFUcensus; };
   window.SFUneeds = function () { return needItems().map(function (n) { return { id: n.id, key: n.key, gate: n.gate, w: n.w.length, group: n.group, newest: n.newest }; }); };

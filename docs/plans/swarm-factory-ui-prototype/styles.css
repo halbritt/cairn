@@ -565,3 +565,7 @@ button.na { white-space: normal; text-align: left; line-height: 1.3; max-width: 
   .plant-needs .wait-n { font-size: 12px; }
   .plant-needs .need-row .age { font-size: 13px; }
 }
+
+/* ---- Close-out ---- */
+.gauge.unk { background: repeating-linear-gradient(90deg, var(--rule-2) 0 3px, transparent 3px 6px); }
+.board-way { color: var(--ink); }
