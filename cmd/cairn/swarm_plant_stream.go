@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -166,11 +165,10 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 			for _, l := range projection.Lines {
 				if attention.currentLines[l.ID] {
 					l.Idle = false
+					l.problem = true
 				}
 			}
-			sort.SliceStable(projection.Lines, func(i, j int) bool {
-				return attention.currentLines[projection.Lines[i].ID] && !attention.currentLines[projection.Lines[j].ID]
-			})
+			sortPlantLines(projection.Lines)
 			projection.Needs = &attention.preview
 			needs, _ := json.Marshal(attention.list)
 			detailsChanged := v.attention == nil || !reflect.DeepEqual(v.attention.details, attention.details)

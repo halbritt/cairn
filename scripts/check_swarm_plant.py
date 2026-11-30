@@ -596,6 +596,37 @@ def inspect_factory_needs(seed, page, url, attention):
     page.get_by_text(body, exact=True).wait_for()
     page.locator("#close-detail").click()
     assert body not in page.content()
+
+    # A completed HTTP read can still be waiting to apply its JSON to the DOM.
+    # Hold that step across closing the detail, then release it without a timer.
+    page.evaluate("""() => {
+        const readJSON = Response.prototype.json;
+        Response.prototype.json = async function() {
+            const result = await readJSON.call(this);
+            if (new URL(this.url).pathname === '/api/swarm/needs/message') {
+                Response.prototype.json = readJSON;
+                await new Promise(resolve => window.releaseMessage = resolve);
+            }
+            return result;
+        };
+    }""")
+    opener.click()
+    read.click()
+    page.wait_for_function("() => typeof window.releaseMessage === 'function'")
+    page.locator("#close-detail").click()
+    page.evaluate("() => { window.releaseMessage(); delete window.releaseMessage; }")
+    assert body not in page.content()
+
+    page.set_viewport_size({"width": 1280, "height": 800})
+    opener.click()
+    read.click()
+    page.get_by_text(body, exact=True).wait_for()
+    page.locator("#fresh").click()
+    page.locator("#sign-out").click()
+    page.locator("#login").wait_for()
+    assert body not in page.content()
+    page.goto(url + "/needs#token=" + TOKEN)
+    page.locator("html[data-store-ready=true]").wait_for()
     opener.click()
     page.locator("#ack-delivery:enabled").click()
     page.get_by_role("heading", name="This row has cleared").wait_for()
@@ -666,7 +697,8 @@ def inspect_details(seed, page, url, census, frames):
         })""")
     # Tab through the actual controls and ensure neither sticky bar covers focus.
     page.locator("header a").first.focus()
-    visible = page.locator("a:visible,button:visible,input:visible").count()
+    controls = page.locator("a:visible,button:visible,input:visible")
+    visible = controls.count()
     visited = set()
     for position in range(visible):
         info = page.evaluate("""() => {const e=document.activeElement,r=e.getBoundingClientRect(),
@@ -675,9 +707,13 @@ def inspect_details(seed, page, url, census, frames):
         assert info[2] >= 24 and info[3] >= 24 and info[4], info
         if position:
             assert info[5] not in ("none", "hidden"), info
-        visited.add(tuple(info[:2]))
+        # Several unanswered requests can link to the same sender. Count the
+        # actual focus targets, even if their text and URL are identical.
+        index = controls.evaluate_all("items => items.indexOf(document.activeElement)")
+        assert index >= 0, info
+        visited.add(index)
         page.keyboard.press("Tab")
-    assert len(visited) >= visible - 2
+    assert len(visited) == visible, (visible, visited)
     page.set_viewport_size({"width": 1280, "height": 800})
     page.evaluate("window.scrollTo(0,0)")
     # Keep focus/scroll while one row's actual counts change.
@@ -780,7 +816,7 @@ def inspect_details(seed, page, url, census, frames):
     page.locator("#total:text-matches('99 agents online')").wait_for()
     mode.write_text("both")
     page.locator("html[data-store-ready=false]").wait_for(timeout=10000)
-    page.locator("#view[data-stale=true] .last-good").first.wait_for()
+    page.locator("#view[data-stale=true] .plant-only .last-good").first.wait_for()
     assert page.locator("#bar").is_hidden()
     first = len(frames)
     page.wait_for_timeout(11000)

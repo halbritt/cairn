@@ -221,8 +221,13 @@ func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.T
 		out.Total = nil
 		out.States = nil
 	}
-	sort.Slice(out.Lines, func(i, j int) bool {
-		a, b := out.Lines[i], out.Lines[j]
+	sortPlantLines(out.Lines)
+	return out
+}
+
+func sortPlantLines(lines []*plantLine) {
+	sort.Slice(lines, func(i, j int) bool {
+		a, b := lines[i], lines[j]
 		if a.problem != b.problem {
 			return a.problem
 		}
@@ -234,5 +239,4 @@ func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.T
 		}
 		return a.ID < b.ID
 	})
-	return out
 }

@@ -378,6 +378,9 @@ html {
   gap: 24px;
   align-items: start;
 }
+.needs-columns:has(#need-detail[hidden]) {
+  grid-template-columns: 1fr;
+}
 #detail-place {
   position: sticky;
   top: 56px;

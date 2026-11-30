@@ -180,7 +180,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
         data.gates +
         " gates · " +
         data.waiting +
-        " agents wait",
+        (data.waiting === 1 ? " agent waits" : " agents wait"),
     );
     set(
       el("needs-panes"),
@@ -273,7 +273,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
             " · " +
             text +
             (member.cancelled ? " · cancelled" : "") +
-            (member.replied && d.row.kind === "Sent to you"
+            (member.replied && member.recipient === "You" && d.row.kind === "Sent to you"
               ? " · not yet acknowledged"
               : ""),
         ),
