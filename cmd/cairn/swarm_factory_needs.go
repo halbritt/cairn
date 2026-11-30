@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -65,17 +66,22 @@ type rowRequest struct {
 	Replied   *time.Time `json:"replied,omitempty"`
 	Cancelled bool       `json:"cancelled,omitempty"`
 }
+type needWaiter struct {
+	Agent  string `json:"agent"`
+	Reason string `json:"reason"`
+}
 type needDetail struct {
-	Next         string            `json:"next,omitempty"`
-	Row          needRow           `json:"row"`
-	Text         string            `json:"text"`
-	Waiters      map[string]string `json:"waiters,omitempty"`
-	Members      []needRow         `json:"members,omitempty"`
-	Head         bool              `json:"head,omitempty"`
-	Refusal      string            `json:"refusal,omitempty"`
-	Group        string            `json:"request_group,omitempty"`
-	Requests     []rowRequest      `json:"recipients,omitempty"`
-	Observations map[string]int    `json:"other_replies,omitempty"`
+	Next         string  `json:"next,omitempty"`
+	Row          needRow `json:"row"`
+	Text         string  `json:"text"`
+	waiting      map[string]string
+	Waiters      []needWaiter   `json:"waiters,omitempty"`
+	Members      []needRow      `json:"members,omitempty"`
+	Head         bool           `json:"head,omitempty"`
+	Refusal      string         `json:"refusal,omitempty"`
+	Group        string         `json:"request_group,omitempty"`
+	Requests     []rowRequest   `json:"recipients,omitempty"`
+	Observations map[string]int `json:"other_replies,omitempty"`
 }
 type needList struct {
 	Current  []needRow `json:"current"`
@@ -183,7 +189,7 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 		if waitByEvent[event] == nil {
 			waitByEvent[event] = map[string]string{}
 		}
-		waitByEvent[event][label(principal)] = why
+		waitByEvent[event][principal] = why
 	}
 	for _, w := range f.Attention.Waits {
 		addWait(w.Event, w.Owner, "Registered wait")
@@ -219,9 +225,9 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 		key := s.needKey(n.Kind, n.ID)
 		if d := out.details[key]; d != nil {
 			for a, why := range waitByEvent[n.Event] {
-				d.Waiters[a] = why
+				d.waiting[a] = why
 			}
-			d.Row.Waiting = len(d.Waiters)
+			d.Row.Waiting = len(d.waiting)
 			continue
 		}
 		agent := label(n.Subject)
@@ -264,18 +270,18 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 		case "failed":
 			r.Title = "Delivery to " + agent + " failed"
 		}
-		d := &needDetail{Row: r, Text: t.detail, Waiters: map[string]string{}, Head: n.Head, Observations: otherReplies[n.Event]}
+		d := &needDetail{Row: r, Text: t.detail, waiting: map[string]string{}, Head: n.Head, Observations: otherReplies[n.Event]}
 		for a, why := range waitByEvent[n.Event] {
-			d.Waiters[a] = why
+			d.waiting[a] = why
 		}
-		d.Row.Waiting = len(d.Waiters)
+		d.Row.Waiting = len(d.waiting)
 		for _, pair := range pairs[n.Event] {
 			d.Group = pair.Group
 			// A different unanswered member of a group cannot make the
 			// publisher wait on this recipient's delivery.
 			if pair.Group != "" && pair.Open() && pair.Delivery == n.ID && online[pair.Sender] {
-				d.Waiters[label(pair.Sender)] = "Asked for a reply"
-				d.Row.Waiting = len(d.Waiters)
+				d.waiting[pair.Sender] = "Asked for a reply"
+				d.Row.Waiting = len(d.waiting)
 			}
 			d.Requests = append(d.Requests, rowRequest{label(pair.Recipient), pair.State, pair.Replied, pair.Code == "operator_cancelled"})
 		}
@@ -321,7 +327,7 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 			out.transition = deadline
 		}
 		out.currentLines[rowLines[key]] = true
-		for a := range d.Waiters {
+		for a := range d.waiting {
 			waiters[a] = true
 		}
 		if cause := causes[key]; cause != "" {
@@ -343,7 +349,7 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 		r.Title = fmt.Sprintf("%d %s", len(members), phrase[r.Kind])
 		r.Agent = ""
 		r.Action = "Review group"
-		d := &needDetail{Text: "These rows have the same cause.", Members: members, Waiters: map[string]string{}}
+		d := &needDetail{Text: "These rows have the same cause.", Members: members, waiting: map[string]string{}}
 		for _, m := range members {
 			if m.newest.After(r.newest) {
 				r.newest = m.newest
@@ -354,11 +360,11 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 			if m.Since != nil && (r.Since == nil || m.Since.Before(*r.Since)) {
 				r.Since = m.Since
 			}
-			for a, v := range out.details[m.Key].Waiters {
-				d.Waiters[a] = v
+			for a, v := range out.details[m.Key].waiting {
+				d.waiting[a] = v
 			}
 		}
-		r.Waiting = len(d.Waiters)
+		r.Waiting = len(d.waiting)
 		d.Row = r
 		out.details[r.Key] = d
 		out.list.Current = append(out.list.Current, r)
@@ -370,6 +376,12 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 		}
 		return needOrder(a, b)
 	})
+	for _, detail := range out.details {
+		for _, principal := range slices.Sorted(maps.Keys(detail.waiting)) {
+			detail.Waiters = append(detail.Waiters, needWaiter{label(principal), detail.waiting[principal]})
+		}
+		detail.waiting = nil
+	}
 	out.list.Waiting = len(waiters)
 	for i, r := range out.list.Current {
 		if r.Gate {

@@ -152,17 +152,18 @@ function factoryAttention({ el, node, set, age, time, state }) {
       ? "Unanswered requests: 5 oldest of " + data.unanswered
       : "Unanswered requests (" + data.unanswered + ")");
     const pairRows = rows(data.pairs).map((p) => {
-        const li = node("li");
-        li.append(
-          /^agent-[0-9]+$/.test(p.sender)
-            ? link(p.sender, "/agent/" + p.sender)
-            : node("span", "", p.sender),
-          document.createTextNode(" → " + p.recipient + " · no reply for "),
-          ageNode(p.since),
-        );
-        return li;
+      const li = node("li");
+      li.append(
+        /^agent-[0-9]+$/.test(p.sender)
+          ? link(p.sender, "/agent/" + p.sender)
+          : node("span", "", p.sender),
+        document.createTextNode(" → " + p.recipient + " · no reply for "),
+        ageNode(p.since),
+      );
+      return li;
     });
-    if (!pairRows.length) pairRows.push(node("li", "", "No request is without a reply."));
+    if (!pairRows.length)
+      pairRows.push(node("li", "", "No request is without a reply."));
     el("pair-rows").replaceChildren(...pairRows);
   }
   function renderList(data) {
@@ -243,8 +244,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
       return;
     }
     info.append(node("p", "", d.text));
-    for (const [who, reason] of Object.entries(d.waiters || {}))
-      info.append(node("p", "", who + " · " + reason));
+    for (const waiter of rows(d.waiters))
+      info.append(node("p", "", waiter.agent + " · " + waiter.reason));
     if (d.request_group) {
       const recipients = rows(d.recipients);
       info.append(

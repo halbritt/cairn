@@ -80,6 +80,13 @@ func TestSwarmFactoryNeedsOrderCoverageAndPrivacy(t *testing.T) {
 	if !reflect.DeepEqual(again, s.factoryNeeds(f, c, p, now)) {
 		t.Fatal("unstable projection")
 	}
+	delete(f.Attention.Labels, "agent/a")
+	delete(f.Attention.Labels, "agent/b")
+	unknown := s.factoryNeeds(f, c, p, now)
+	group := unknown.details["group:failed/shared"]
+	if unknown.list.Waiting != 2 || group.Row.Waiting != 2 || len(group.Waiters) != 2 {
+		t.Fatal("missing display labels collapsed independent waiters")
+	}
 }
 
 func TestSwarmFactoryGroupWaitFollowsMemberDelivery(t *testing.T) {

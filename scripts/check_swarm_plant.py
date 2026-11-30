@@ -159,6 +159,11 @@ class Seed:
               FROM fixture_del f WHERE f.i=2001 AND f.event=e.event_id;
             UPDATE cairn.agent_delivery d SET completed_at=now()-interval '3 hours' FROM fixture_del f
               WHERE f.delivery=d.delivery_id AND f.i BETWEEN 6401 AND 6406;""")
+        # Handling a delivery does not answer its request. These six historical
+        # pairs precede the new owner's request, with a deterministic order.
+        self.sql(f"""UPDATE cairn.agent_event e SET publisher='agent/{ids[root]}',kind='request',
+            created_at=now()-(f.i-2000)*interval '1 hour'
+            FROM fixture_del f WHERE e.event_id=f.event AND f.i BETWEEN 2002 AND 2007;""")
         # Older waiting deliveries expose stalled agents without marking every member stalled.
         self.sql("""UPDATE cairn.agent_delivery d SET available_at=now()-interval '2 days'
             FROM fixture_station a WHERE a.state='stalled' AND d.consumer='agent/'||a.id AND d.state='pending';""")
@@ -313,7 +318,15 @@ def inspect_browser(seed, url, pw, details=True):
         allowed_row = {"key", "kind", "group", "gate", "title", "line", "agent", "action", "url", "since", "waiting", "members", "withheld"}
         assert all(set(r) <= allowed_row for r in attention["rows"])
         assert len(attention["rows"]) == 4 and all(r["gate"] for r in attention["rows"])
-        assert attention["pairs"] and all(set(p) == {"sender", "recipient", "since"} for p in attention["pairs"])
+        assert attention["unanswered"] == 7 and len(attention["pairs"]) == 5
+        assert all(set(p) == {"sender", "recipient", "since"} for p in attention["pairs"])
+        expected = seed.sql("""SELECT 'agent-'||s.ordinal FROM fixture_del f
+            JOIN cairn.agent_session s ON s.agent_id=f.agent
+            WHERE f.i BETWEEN 2003 AND 2007 ORDER BY f.i DESC""").splitlines()
+        assert [p["recipient"] for p in attention["pairs"]] == expected
+        assert [p["since"] for p in attention["pairs"]] == sorted(p["since"] for p in attention["pairs"])
+        assert page.get_by_role("heading", name="Unanswered requests: 5 oldest of 7").is_visible()
+        assert page.locator("#pair-rows a").count() == 5
         for line in c["lines"]:
             assert set(line) <= {
                 "id",
@@ -559,6 +572,9 @@ def inspect_factory_needs(seed, page, url, attention):
         assert standing.evaluate("a=>a===document.activeElement")
         page.goto(url)
         page.locator("html[data-store-ready=true]").wait_for()
+    page.locator("#plant-standing").click()
+    page.wait_for_function("() => document.getElementById('standing').open")
+    assert page.locator("#standing-rows a").first.is_visible()
     sent = next(r for r in response["current"] if r["kind"] == "Sent to you")
     page.goto(url + "/needs")
     page.locator("html[data-store-ready=true]").wait_for()
