@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Plant control room (prototype)</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+
+<header class="strip" role="banner">
+  <div class="strip-in">
+    <a class="plant-name" href="#plant" aria-label="Plant, the first screen">
+      <span class="plant-glyph" aria-hidden="true"></span><span>Plant</span>
+    </a>
+    <nav class="tabs" aria-label="Screens" id="tabs-top"></nav>
+    <div class="fresh" id="fresh" role="status" aria-live="polite"></div>
+    <label class="proto">
+      <span>Prototype state</span>
+      <select id="proto-state" aria-label="Prototype state"></select>
+    </label>
+  </div>
+</header>
+
+<div id="banner"></div>
+<main id="main" tabindex="-1"></main>
+
+<nav class="tabs-bottom" aria-label="Screens" id="tabs-bottom"></nav>
+<div id="sheet" class="sheet" hidden></div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<noscript><p class="noscript">This prototype needs JavaScript. It makes no network request.</p></noscript>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
