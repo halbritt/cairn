@@ -401,7 +401,7 @@ class CodexLauncher(unittest.TestCase):
                          dict(endpoint='/absent-queue.sock', owner='uid'))
         plain = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)'])
         self.addCleanup(lambda: (plain.terminate(), plain.wait(timeout=5)))
-        self.await_argv(plain.pid, 'time.sleep(5)')
+        self.await_argv(plain.pid, 'import time; time.sleep(5)')
         self.assertIsNone(coordination.codex_queue_endpoint(
             dict(harness='codex'), coordination.process_reference(plain.pid)))
 
