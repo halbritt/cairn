@@ -61,7 +61,8 @@ class Seed:
         record = json.loads((ROOT / "fixtures/note.json").read_text())
         record["draft"]["scope"]["repo"] = REPO
         record["draft"]["body"] = (
-            "PRIVATE-MESSAGE-BODY PRIVATE-BOARD-CARD PRIVATE-COUNCIL-BODY"
+            "PRIVATE-MESSAGE-BODY PRIVATE-COUNCIL-BODY\n\n"
+            '```board-card\n{"title":"PRIVATE-BOARD-CARD","ttl":86400}\n```'
         )
         run(
             ["go", "run", "./cmd/cairn", "create"],
@@ -254,7 +255,9 @@ def inspect_browser(seed, url, pw, details=True):
             lambda e: frames.append((e["eventName"], e["data"])),
         )
         ctx.route("**/*", allow)
-        page.goto(url + "/#token=" + TOKEN)
+        response = page.goto(url + "/#token=" + TOKEN)
+        assert response.headers["referrer-policy"] == "no-referrer"
+        assert "default-src 'self'" in response.headers["content-security-policy"]
         page.locator("html[data-store-ready=true]").wait_for()
         payload = page.request.get(url + "/api/swarm/plant").json()
         c = payload["census"]
@@ -352,6 +355,9 @@ def inspect_browser(seed, url, pw, details=True):
         assert (
             page.locator("h1").count() == 1
             and page.locator("header a[href='/']").count() == 1
+        )
+        assert page.locator("section").evaluate_all(
+            "sections => sections.every(s => s.querySelector('h2,h3'))"
         )
         text = page.locator("body").inner_text()
         assert all(
@@ -488,16 +494,23 @@ def inspect_details(seed, page, url, census, frames):
             ).evaluate_all("""els=>els.map(e=>{const s=getComputedStyle(e);
                 return [s.transform,s.backgroundImage.replace(/rgba?\\([^)]+\\)/g,'color'),s.backgroundColor.includes('0, 0, 0, 0')].join('/')})""")
             assert len(set(shapes)) == 5, (theme, selector, shapes)
-        assert len(set(colors["ink"][i : i + 2] for i in (1, 3, 5))) == 1
+        assert page.locator(
+            ".mark.working,.mark.idle,.mark.finished,.band.working,.band.idle,.band.finished"
+        ).evaluate_all(r"""marks => marks.length > 0 && marks.every(mark => {
+          const [r,g,b] = getComputedStyle(mark).color.match(/\d+/g);
+          return r===g && g===b;
+        })""")
     # Tab through the actual controls and ensure neither sticky bar covers focus.
     page.locator("header a").first.focus()
     visible = page.locator("a:visible,button:visible,input:visible").count()
     visited = set()
-    for _ in range(visible):
+    for position in range(visible):
         info = page.evaluate("""() => {const e=document.activeElement,r=e.getBoundingClientRect(),
           at=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
           return [e.textContent,e.href||e.id,r.width,r.height,e===at||e.contains(at),getComputedStyle(e).outlineStyle]}""")
         assert info[2] >= 24 and info[3] >= 24 and info[4], info
+        if position:
+            assert info[5] not in ("none", "hidden"), info
         visited.add(tuple(info[:2]))
         page.keyboard.press("Tab")
     assert len(visited) >= visible - 2
@@ -528,6 +541,12 @@ def inspect_details(seed, page, url, census, frames):
     page.get_by_text("<b>text only</b>", exact=True).wait_for()
     assert page.locator("#lines a b,#idle a b").count() == 0
     page.get_by_text("text withheld", exact=True).wait_for()
+    uuid_marker = uid()
+    seed.sql(
+        f"UPDATE cairn.agent_session SET metadata=jsonb_set(metadata,'{{project}}',"
+        f"to_jsonb('test-{uuid_marker}'::text)) WHERE native_session_id='agent-4133'"
+    )
+    page.get_by_text("text withheld", exact=True).nth(1).wait_for()
     public = page.request.get(url + "/api/swarm/plant").json()
     assert any(
         line.get("withheld") and "name" not in line
@@ -544,12 +563,15 @@ def inspect_details(seed, page, url, census, frames):
         "PRIVATE-PANE",
         "PRIVATE-COLLECTOR",
         "private-user",
+        uuid_marker,
         TOKEN,
     ]
 
     def privacy():
         surfaces = (
-            page.content()
+            page.title()
+            + page.locator("body").aria_snapshot()
+            + page.content()
             + page.url
             + page.evaluate("JSON.stringify([localStorage,sessionStorage])")
         )
@@ -565,8 +587,12 @@ def inspect_details(seed, page, url, census, frames):
         assert "cairn " not in page.locator("body").inner_text()
 
     privacy()
+    for asset in (ROOT / "docs/plans/swarm-factory-ui-prototype").iterdir():
+        if asset.is_file():
+            contents = asset.read_bytes()
+            assert not any(marker.encode() in contents for marker in denied), asset.name
     seed.sql("""UPDATE cairn.agent_session SET metadata=jsonb_set(metadata,'{project}',to_jsonb('orchard'::text))
-        WHERE native_session_id IN ('agent-4131','agent-4132')""")
+        WHERE native_session_id IN ('agent-4131','agent-4132','agent-4133')""")
     # Each failed source is real and independent. The store still changes while
     # panes are down, and a live socket still sends keep-alives during SQL failure.
     mode = seed.directory / "mode"
