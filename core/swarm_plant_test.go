@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 func TestSwarmPlantStore(t *testing.T) {
@@ -93,4 +94,37 @@ func TestSwarmPlantHistoricalScope(t *testing.T) {
 			t.Fatal(a)
 		}
 	}
+}
+
+func TestSwarmPlantOwnerObservation(t *testing.T) {
+	f := newSwarmFixture(t, "owner-observation")
+	a, _ := f.member("needs-owner")
+	f.notice(f.rootView, a.Inbox)
+	ctx := context.Background()
+	check := func(want bool) {
+		t.Helper()
+		facts, err := f.op.ReadSwarmPlant(ctx, f.repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, session := range facts.Sessions {
+			if session.ID == a.AgentID {
+				if session.OwnerTurn != want {
+					t.Fatalf("owner turn %t, want %t", session.OwnerTurn, want)
+				}
+				return
+			}
+		}
+		t.Fatal("missing session")
+	}
+	check(false)
+	obs, err := f.receiver.ObserveSessionDelivery(ctx, SessionDeliveryObservation{
+		Session: sessionRef(a), Condition: "owner_turn_required", ObservedAt: time.Now().UTC(),
+	}, f.dest)
+	if err != nil || !obs.Applied {
+		t.Fatalf("observe owner turn: %+v %v", obs, err)
+	}
+	check(true)
+	f.staleObservationReceipt(a.AgentID)
+	check(false)
 }

@@ -20,18 +20,19 @@ func TestPlantCensusIdentityAndStates(t *testing.T) {
 		{Name: "new", Member: "agent/1"}, {Name: "old", Member: "agent/1"}, {Name: "empty", Gate: true},
 	}}
 	for i, id := range []string{"1", "2", "3", "4", "5", "6"} {
-		f.Sessions = append(f.Sessions, core.PlantSession{ID: id, Execution: "e", Label: "agent-" + id, Online: true, Project: "project-" + id, Reported: "idle"})
+		f.Sessions = append(f.Sessions, core.PlantSession{ID: id, Execution: "execution-" + id, Label: "agent-" + id, Online: true, Project: "project-" + id, Reported: "idle"})
 		if i == 5 {
 			f.Sessions[i].Project = ""
 		}
 	}
+	f.Sessions[0].OwnerTurn = true
 	f.Sessions[0].Stalled = true
 	f.Sessions[1].Stalled = true
 	f.Sessions[4].Harness = "agy"
 	f.Sessions[5].Reported = "busy"
-	p := swarmPaneView{swarmPaneObservation: swarmPaneObservation{Status: "ok", ObservedAt: now, Helpers: map[string]string{"5": "e"}, Panes: map[string]swarmPane{"1": {AgentStatus: "blocked"}, "2": {AgentStatus: "working"}, "3": {AgentStatus: "working"}, "4": {AgentStatus: "done"}}}}
+	p := swarmPaneView{swarmPaneObservation: swarmPaneObservation{Status: "ok", ObservedAt: now, Helpers: map[string]string{"5": "execution-5"}, Panes: map[string]swarmPane{"1": {AgentStatus: "idle"}, "2": {AgentStatus: "working"}, "3": {AgentStatus: "working"}, "4": {AgentStatus: "done"}}}}
 	c := s.plantCensus(f, p, now)
-	if c.Total == nil || *c.Total != 6 || len(c.States) != 5 || c.States["working"] != 2 || c.Helpers != 1 || c.HelpersUnknown {
+	if c.Total == nil || *c.Total != 6 || len(c.States) != 5 || c.States["working"] != 2 || c.States["needs you"] != 1 || c.Helpers != 1 || c.HelpersUnknown {
 		t.Fatalf("census %+v", c)
 	}
 	if !c.Lines[0].problem || !c.Lines[1].problem {
@@ -49,6 +50,12 @@ func TestPlantCensusIdentityAndStates(t *testing.T) {
 			}
 		}
 	}
+	p.Helpers["5"] = f.Sessions[0].Execution
+	c = s.plantCensus(f, p, now)
+	if c.Helpers != 0 || !c.HelpersUnknown {
+		t.Fatal("different execution supplied helper evidence")
+	}
+	p.Helpers["5"] = f.Sessions[4].Execution
 	f.Sessions = append(f.Sessions, f.Sessions[0])
 	c = s.plantCensus(f, p, now)
 	if c.Total != nil || c.States != nil || c.Invalid != "duplicate session ID" || len(c.Lines) == 0 {
@@ -77,7 +84,7 @@ func TestPlantFieldsAndDoors(t *testing.T) {
 		}
 	}
 	host.login()
-	for _, secret := range []string{"user@host.invalid", "https://user@host.invalid", "sk-0123456789abcdefghijk", swarmTestToken} {
+	for _, secret := range []string{"user@host.invalid", "https://user@host.invalid", "sk-0123456789abcdefghijk", "herdr agent focus pane", "cairn agent history", swarmTestToken} {
 		id, name := host.server.plantLineName("project", "prefix"+secret+"suffix")
 		if strings.Contains(id, secret) || name != "" {
 			t.Fatal("embedded field was not withheld whole")

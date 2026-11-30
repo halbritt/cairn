@@ -411,6 +411,15 @@ def inspect_browser(seed, url, pw, details=True):
             (seed.directory / "mode").write_text(mode)
             page.locator(sel).wait_for(timeout=20000)
             if mode == "duplicate":
+                text = page.locator("#total").inner_text()
+                assert re.search(r"last good count: 100 agents at \d", text), text
+                assert "agents online" not in text and "time unknown" not in text
+                invalid = page.request.get(url + "/api/swarm/plant").json()["census"]
+                assert (
+                    invalid["invalid"]
+                    and "total" not in invalid
+                    and "states" not in invalid
+                )
                 assert (
                     page.locator("#bar").is_hidden()
                     and page.locator("#lines a").count() > 0
@@ -639,11 +648,23 @@ def inspect_details(seed, page, url, census, frames):
             assert not any(marker.encode() in contents for marker in denied), asset.name
     seed.sql("""UPDATE cairn.agent_session SET metadata=jsonb_set(metadata,'{project}',to_jsonb('orchard'::text))
         WHERE native_session_id IN ('agent-4131','agent-4132','agent-4133')""")
-    # Each failed source is real and independent. The store still changes while
+    # This working session has a waiting delivery. Its owner-turn state must
+    # now come from the store independently of its pane's working status.
+    seed.sql("""INSERT INTO cairn.agent_session_delivery_observation
+        (agent_id,execution_id,database_generation,reporter,condition,scope,observed_at,received_at)
+        SELECT agent_id,execution_id,database_generation,'fixture','owner_turn_required','session',now(),now()
+        FROM cairn.agent_session WHERE native_session_id='agent-4103'""")
+    page.get_by_text("5 needs you", exact=True).wait_for()
+    # The two reader failures are injected independently. The store still changes while
     # panes are down, and a live socket still sends keep-alives during SQL failure.
     mode = seed.directory / "mode"
     mode.write_text("panes")
     page.locator("#pane-note:text-matches('Pane state unavailable')").wait_for()
+    failed_panes = page.request.get(url + "/api/swarm/plant").json()["census"]
+    assert failed_panes["states"].get("needs you", 0) == 0
+    seed.sql(
+        "DELETE FROM cairn.agent_session_delivery_observation WHERE reporter='fixture'"
+    )
     seed.sql(
         "UPDATE cairn.agent_session SET stopped=true WHERE native_session_id='agent-4131'"
     )
