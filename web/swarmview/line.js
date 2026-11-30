@@ -2,11 +2,19 @@
 function renderFactoryLine(line, { el, node, set, age }) {
   const section = el("line-screen");
   section.hidden = false;
-  set(el("line-name"), line.invalid || line.name);
+  const empty = line.invalid && location.pathname === "/line/no-project";
+  set(el("line-name"), empty ? "No project" : line.invalid || line.name);
   document.title = (line.invalid || line.name) + " · Line · Cairn";
   for (const child of section.children)
-    if (child.id !== "line-name" && !child.matches(".last-good"))
+    if (!child.matches(".last-good"))
       child.hidden = Boolean(line.invalid);
+  const notice=el("line-empty");
+  notice.hidden = !empty;
+  if (empty) {
+    const back=node("a",null,"Back to Plant");
+    back.href="/";
+    notice.replaceChildren("Every online agent currently has a project or belongs to a campaign. ",back);
+  }
   if (line.invalid) return;
 
   const since = (stamp) => {

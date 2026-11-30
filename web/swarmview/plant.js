@@ -84,7 +84,8 @@
       lineID = "unknown";
     }
     document.body.classList.add("line-page");
-    set(document.querySelector("h1"), "Line");
+    document.querySelector("h1").id = "line-name";
+    set(el("line-name"), "Line");
     document.title = "Line · Cairn";
     document.querySelector("header nav a").removeAttribute("aria-current");
   }
