@@ -665,6 +665,8 @@ def read_budget(seed):
 
 
 def plan_and_backlog(seed):
+    print("Full seed: 2000 pending deliveries", flush=True)
+    read_budget(seed)
     dsn = seed.dsn + " user=plant_reader application_name=cairn-swarm-plant"
     env = dict(
         seed.env,

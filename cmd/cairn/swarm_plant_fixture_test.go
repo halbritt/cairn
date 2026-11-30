@@ -18,6 +18,21 @@ import (
 	"github.com/halbritt/cairn/core"
 )
 
+func plantFixturePanes(dir string) (swarmPaneObservation, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "panes.json"))
+	if err != nil {
+		return swarmPaneObservation{}, err
+	}
+	var input struct {
+		Panes   map[string]swarmPane
+		Helpers map[string]string
+	}
+	if err = json.Unmarshal(data, &input); err != nil {
+		return swarmPaneObservation{}, err
+	}
+	return swarmPaneObservation{ObservedAt: time.Now(), Status: "ok", Panes: input.Panes, Helpers: input.Helpers}, nil
+}
+
 func TestPlantReadBudget(t *testing.T) {
 	dir := os.Getenv("CAIRN_PLANT_FIXTURE_DIR")
 	if dir == "" {
@@ -34,6 +49,10 @@ func TestPlantReadBudget(t *testing.T) {
 	defer op.Close()
 	s := newSwarmServer(op, "fixture:plant", 0, swarmTestToken, swarmNoPanes)
 	var times []float64
+	p, err := plantFixturePanes(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var largest int
 	for i := 0; i < 100; i++ {
 		start := time.Now()
@@ -41,7 +60,7 @@ func TestPlantReadBudget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		census := s.plantCensus(f, swarmPaneView{swarmPaneObservation: swarmNoPanes(context.Background())}, time.Now())
+		census := s.plantCensus(f, swarmPaneView{swarmPaneObservation: p}, time.Now())
 		body, err := json.Marshal(census)
 		if err != nil || len(body) > 60000 || f.Total != 100 || census.Invalid != "" {
 			t.Fatal("invalid or oversized benchmark seed")
@@ -100,18 +119,10 @@ func TestPlantBrowserHost(t *testing.T) {
 	var paneReads, windowReads, promptReads atomic.Int64
 	pane := func(ctx context.Context) swarmPaneObservation {
 		paneReads.Add(1)
-		p := swarmPaneObservation{ObservedAt: time.Now(), Status: "ok"}
-		b, err := os.ReadFile(filepath.Join(dir, "panes.json"))
-		var seed struct {
-			Panes   map[string]swarmPane
-			Helpers map[string]string
+		p, err := plantFixturePanes(dir)
+		if err != nil || readMode() == "panes" || readMode() == "both" {
+			return swarmPaneObservation{ObservedAt: time.Now(), Status: "unavailable", Error: "PRIVATE-COLLECTOR-MARKER"}
 		}
-		if err != nil || json.Unmarshal(b, &seed) != nil || readMode() == "panes" || readMode() == "both" {
-			p.Status = "unavailable"
-			p.Error = "PRIVATE-COLLECTOR-MARKER"
-			return p
-		}
-		p.Panes, p.Helpers = seed.Panes, seed.Helpers
 		return p
 	}
 	listener := httptest.NewUnstartedServer(nil)
