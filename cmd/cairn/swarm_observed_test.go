@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -84,4 +85,57 @@ func TestSwarmObservationsForAPageWithNoStream(t *testing.T) {
 	if herdr.Stale || window.Stale || prompt.Stale || herdr.ObservedAt.Before(asked) || window.ObservedAt.Before(asked) || prompt.ObservedAt.Before(asked) {
 		t.Fatalf("observation after a pause: asked %s, herdr %+v, window %+v, prompt %+v", asked.Format(time.RFC3339Nano), herdr, window, prompt)
 	}
+}
+
+func TestSwarmReaderHoldDeadline(t *testing.T) {
+	t.Run("expired before first read", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var calls int
+			loop := newSwarmPaneLoop(func(ctx context.Context) swarmPaneObservation {
+				calls++
+				return swarmNoPanes(ctx)
+			}, time.Second, time.Minute)
+			loop.hold(0)
+			synctest.Wait()
+			if calls != 0 {
+				t.Fatalf("started %d reads at the hold deadline", calls)
+			}
+		})
+	})
+
+	t.Run("renewed hold and live stream", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var deadlines []time.Time
+			loop := newSwarmPaneLoop(func(ctx context.Context) swarmPaneObservation {
+				at, _ := ctx.Deadline()
+				deadlines = append(deadlines, at)
+				return swarmNoPanes(ctx)
+			}, time.Second, time.Minute)
+			start := time.Now()
+			loop.hold(2 * time.Second)
+			synctest.Wait()
+			loop.hold(4 * time.Second)
+			loop.hold(time.Second)
+			time.Sleep(time.Second)
+			synctest.Wait()
+			loop.acquire()
+			time.Sleep(time.Second)
+			synctest.Wait()
+			loop.release()
+			time.Sleep(3 * time.Second)
+			synctest.Wait()
+
+			// The stream owns the read at 2s. On release, the 4s hold
+			// still owns the read at 3s. No read starts at 4s.
+			want := []time.Duration{2 * time.Second, 4 * time.Second, 22 * time.Second, 4 * time.Second}
+			if len(deadlines) != len(want) {
+				t.Fatalf("read deadlines %v, want %d reads", deadlines, len(want))
+			}
+			for i, delta := range want {
+				if got := deadlines[i].Sub(start); got != delta {
+					t.Errorf("read at %ds: deadline %s after acquisition, want %s", i, got, delta)
+				}
+			}
+		})
+	})
 }

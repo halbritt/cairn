@@ -62,11 +62,12 @@ type swarmLoop[T any] struct {
 	forgets bool
 	idle    func()
 
-	mu      sync.Mutex
-	users   int
-	cancel  context.CancelFunc
-	latest  *T
-	arrived chan struct{}
+	mu        sync.Mutex
+	users     int       // stream subscriptions, independent of timed holds
+	holdUntil time.Time // latest deadline of any page request
+	cancel    context.CancelFunc
+	latest    *T
+	arrived   chan struct{}
 }
 
 func newSwarmPaneLoop(read swarmPaneReader, interval, staleAfter time.Duration) *swarmLoop[swarmPaneObservation] {
@@ -87,7 +88,11 @@ func (l *swarmLoop[T]) acquire() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.users++
-	if l.users == 1 {
+	l.startLocked()
+}
+
+func (l *swarmLoop[T]) startLocked() {
+	if l.cancel == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		l.cancel = cancel
 		go l.run(ctx)
@@ -98,7 +103,11 @@ func (l *swarmLoop[T]) release() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.users--
-	if l.users == 0 && l.cancel != nil {
+	l.stopIfIdleLocked()
+}
+
+func (l *swarmLoop[T]) stopIfIdleLocked() {
+	if l.users == 0 && !time.Now().Before(l.holdUntil) && l.cancel != nil {
 		l.cancel()
 		l.cancel = nil
 		if l.forgets {
@@ -112,9 +121,22 @@ func (l *swarmLoop[T]) release() {
 }
 
 func (l *swarmLoop[T]) run(ctx context.Context) {
-	for {
-		// One observation makes several bounded calls; bound the whole.
-		readCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	for ctx.Err() == nil {
+		l.mu.Lock()
+		deadline := time.Now().Add(20 * time.Second)
+		if l.users == 0 && l.holdUntil.Before(deadline) {
+			deadline = l.holdUntil
+		}
+		l.mu.Unlock()
+		readCtx, cancel := context.WithDeadline(ctx, deadline)
+		// The poll can wake before the hold's cleanup callback runs.
+		if readCtx.Err() != nil || !time.Now().Before(deadline) {
+			cancel()
+			l.mu.Lock()
+			l.stopIfIdleLocked()
+			l.mu.Unlock()
+			continue
+		}
 		observation := l.read(readCtx)
 		cancel()
 		if ctx.Err() != nil {
@@ -150,8 +172,18 @@ const swarmObservationHold = 20 * time.Second
 
 // hold keeps the loop running for a time, as a stream would.
 func (l *swarmLoop[T]) hold(d time.Duration) {
-	l.acquire()
-	time.AfterFunc(d, l.release)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	until := time.Now().Add(d)
+	if until.After(l.holdUntil) {
+		l.holdUntil = until
+		l.startLocked()
+		time.AfterFunc(time.Until(until), func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			l.stopIfIdleLocked()
+		})
+	}
 }
 
 // current waits, up to the limit, for an observation that is not stale. It

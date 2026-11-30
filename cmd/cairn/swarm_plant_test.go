@@ -283,13 +283,13 @@ func TestPlantReaderLifetime(t *testing.T) {
 			running, leases := h.cancel != nil, len(h.leases)
 			h.mu.Unlock()
 			host.server.panes.mu.Lock()
-			users := host.server.panes.users
+			users, paneRunning := host.server.panes.users, host.server.panes.cancel != nil
 			host.server.panes.mu.Unlock()
 			host.server.windows.mu.Lock()
-			windowUsers := host.server.windows.users
+			windowUsers, windowRunning := host.server.windows.users, host.server.windows.cancel != nil
 			host.server.windows.mu.Unlock()
-			if running || users != 0 || windowUsers != 0 || leases != 0 {
-				t.Fatalf("reader survived %s: running %t, leases %d, users %d/%d", mode, running, leases, users, windowUsers)
+			if running || paneRunning || windowRunning || users != 0 || windowUsers != 0 || leases != 0 {
+				t.Fatalf("reader survived %s: running plant/pane/window %t/%t/%t, leases %d, users %d/%d", mode, running, paneRunning, windowRunning, leases, users, windowUsers)
 			}
 			count := reads.Load()
 			time.Sleep(time.Second)
