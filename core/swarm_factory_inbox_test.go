@@ -78,9 +78,9 @@ func TestSwarmFactoryInboxCausalReplyLeaseAndRetry(t *testing.T) {
 		t.Fatal("matching reply did not close the pair")
 	}
 	check(first, 2)
-	lease := nextFixture(t, f.op, swarmOperatorDestination)
-	if lease.DeliveryID != first {
-		t.Fatal("wrong lease")
+	lease, err := f.op.NextEvent(ctx, NextEventRequest{Repo: f.repo}, swarmOperatorDestination)
+	if err != nil || lease.Delivery == nil || lease.Delivery.DeliveryID != first {
+		t.Fatalf("wrong lease: %+v %v", lease, err)
 	}
 	check(second, 2)
 	if err := ack(uuid.NewString(), first, gen); Code(err) != "VERSION_CONFLICT" {
@@ -109,7 +109,6 @@ func TestSwarmFactoryLedgerGatesAndAdmittedReplies(t *testing.T) {
 	ctx := context.Background()
 	first, view := f.member("first")
 	second, other := f.member("second")
-	_, outsider := f.session("outsider")
 	const topic = "factory-request"
 	for _, subscriber := range []*Store{view, other} {
 		if _, err := subscriber.SetSubscription(ctx, SubscriptionRequest{RequestID: uuid.NewString(), Topic: topic, Active: true}); err != nil {
@@ -121,7 +120,7 @@ func TestSwarmFactoryLedgerGatesAndAdmittedReplies(t *testing.T) {
 	swarmNeedsTestLedger(f, "assignment", "work", f.root.Inbox, "in_progress", 0)
 	f.exec(`UPDATE cairn.campaign_ledger_item SET event_id=$2 WHERE repo=$1 AND item_key='choose'`, f.repo, request.EventID)
 	swarmNeedsTestPublishRequest(f, view, "Counted answer", PublishEventRequest{Kind: "response", Destination: EventDestination{"agent", f.root.Inbox}, CausationID: request.EventID, CorrelationID: request.CorrelationID})
-	swarmNeedsTestPublishRequest(f, outsider, "Other answer", PublishEventRequest{Kind: "response", Destination: EventDestination{"agent", f.root.Inbox}, CausationID: request.EventID, CorrelationID: request.CorrelationID})
+	swarmNeedsTestPublishRequest(f, other, "Answer to a different recipient", PublishEventRequest{Kind: "response", Destination: EventDestination{"agent", first.Inbox}, CausationID: request.EventID, CorrelationID: request.CorrelationID})
 	f.exec(`UPDATE cairn.agent_delivery SET state='failed',completed_at=now(),code='operator_cancelled' WHERE event_id=$1 AND consumer=$2`, request.EventID, second.Inbox)
 	project := func() PlantFacts {
 		t.Helper()

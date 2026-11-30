@@ -528,3 +528,17 @@ button:disabled {
   opacity: 1;
   cursor: default;
 }
+@media (max-width: 650px) {
+  /* The sticky navigation already names the page on narrow screens. */
+  main > h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  #legend {
+    row-gap: 2px;
+  }
+}

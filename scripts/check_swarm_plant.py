@@ -382,6 +382,11 @@ def inspect_browser(seed, url, pw, details=True):
         ]:
             page.set_viewport_size({"width": width, "height": height})
 
+            page.wait_for_function(
+                "n => document.querySelectorAll('#plant-need-rows .need-row').length === n",
+                arg=2 if width <= 650 else 4,
+            )
+
             def bounds():
                 return page.evaluate("""() => {const d=document.documentElement,b=document.querySelector('.bottom');
                    const end=b.offsetHeight?b.getBoundingClientRect().top:innerHeight;
@@ -398,14 +403,16 @@ def inspect_browser(seed, url, pw, details=True):
                 n,
                 flush=True,
             )
-            assert w <= width and h <= limit and n >= minrows
+            page.screenshot(path=str(seed.directory / f"seed-{width}.png"))
+            assert w <= width and h <= limit and n >= minrows, page.locator("#lines li").first.evaluate(
+                "row => [row.getBoundingClientRect().toJSON(), row.nextElementSibling.getBoundingClientRect().toJSON()]"
+            )
             assert page.evaluate(
                 """()=>[...document.querySelectorAll('body *')].every(e=>!e.getClientRects().length||e.getBoundingClientRect().width<=innerWidth+1)"""
             )
             for key in ["#total", "#bar", "#legend"]:
                 box = page.locator(key).bounding_box()
                 assert box and box["y"] + box["height"] < height
-            page.screenshot(path=str(seed.directory / f"seed-{width}.png"))
             spacer = page.evaluate_handle(
                 """() => {const n=document.createElement('div');n.style.height='3000px';document.querySelector('main').prepend(n);return n}"""
             )
