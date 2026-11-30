@@ -16,7 +16,7 @@
       <span class="plant-glyph" aria-hidden="true"></span><span>Plant</span>
     </a>
     <nav class="tabs" aria-label="Screens" id="tabs-top"></nav>
-    <div class="fresh" id="fresh" role="status" aria-live="polite"></div>
+    <button type="button" class="fresh" id="fresh" aria-expanded="false" aria-controls="sources"></button>
     <label class="proto">
       <span>Prototype state</span>
       <select id="proto-state" aria-label="Prototype state"></select>
@@ -24,6 +24,7 @@
   </div>
 </header>
 
+<div id="sources" class="sources" hidden></div>
 <div id="banner"></div>
 <main id="main" tabindex="-1"></main>
 

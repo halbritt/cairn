@@ -8,7 +8,7 @@
   var D = null, stateName = 'normal', selNeed = null, logKind = 'all', shift = '8 hours';
   var ORDER = ['needs', 'stalled', 'working', 'finished', 'idle'];
   var WORD = { needs: 'needs you', stalled: 'stalled', working: 'working', finished: 'finished', idle: 'idle' };
-  var SRC = { task: 'reported by the agent', prompt: 'first line of your prompt', request: 'the request that it holds',
+  var SRC = { assignment: 'the assignment that it owns', task: 'reported by the agent', prompt: 'first line of your prompt', request: 'the request that it holds',
     message: 'its last message', none: '' };
   var GROUPS = [
     ['answer', 'Answer', 'a question or a decision that only you can give'],
@@ -38,12 +38,14 @@
     return plain ? '<i class="mk mk-' + s.state + '" aria-hidden="true"></i>'
       : '<a class="mk mk-' + s.state + '" href="#station-' + s.id + '" title="' + esc(t) + '" aria-label="' + esc(t) + '"></a>';
   }
+  function pane(s) { var m = /^w(\d+):p(\d+)$/.exec(s.pane); return m ? 'Herdr #' + m[1] + ' · tab ' + m[2] : s.pane; }
   function who(id) { return id === 'you' ? '<b class="amber">you</b>' : '<a class="mono" href="#station-' + id + '">' + id + '</a>'; }
   function ctxCell(s, withNote) {
     if (!s.ctx.known) { return '<span class="ctxbar unk" aria-hidden="true"></span><span class="muted" title="' + esc(s.ctx.reason) + '">not known</span>'; }
-    var hot = s.ctx.pct >= 90;
+    var hot = s.ctx.pct >= 90 && !s.ctx.old;
     return '<span class="ctxbar' + (hot ? ' hot' : '') + '" aria-hidden="true"><i style="width:' + s.ctx.pct + '%"></i></span>' +
       '<span class="num' + (hot ? ' red' : '') + '">' + s.ctx.pct + '%</span>' +
+      (s.ctx.old ? '<span class="muted" style="font-size:12px"> · ' + age(s.ctx.measured) + ' old</span>' : '') +
       (withNote && s.ctx.compactions ? '<div class="src">' + plural(s.ctx.compactions, 'compaction') + '</div>' : '');
   }
   function waits() {
@@ -106,7 +108,7 @@
     if (panesFailed()) { legend = '<span><i class="mk mk-working" aria-hidden="true"></i><b>' + c.working + '</b> busy</span><span><i class="mk mk-stalled" aria-hidden="true"></i><b>' + c.stalled + '</b> stalled</span><span><i class="mk mk-idle" aria-hidden="true"></i><b>' + c.idle + '</b> idle</span>'; }
     var ns = needsSorted(), oldest = ns.reduce(function (m, n) { return Math.max(m, n.age); }, 0), behind = waitersBehind();
     var low = null; D.quota.forEach(function (q) { if (q.stale) { return; } q.windows.forEach(function (w) { if (!w.unnamed && (!low || w.left < low.left)) { low = { left: w.left, account: q.account }; } }); });
-    var hot = all.filter(function (s) { return s.ctx.known && s.ctx.pct >= 90; }).length;
+    var hot = all.filter(function (s) { return s.ctx.known && s.ctx.pct >= 90 && !s.ctx.old; }).length;
     var unk = all.filter(function (s) { return !s.ctx.known; }).length;
     var SL = shiftLog('8 hours');
     var landed = SL.filter(function (e) { return e.kind === 'landed'; }).length;
@@ -148,7 +150,7 @@
       rowsL.forEach(function (r) {
         var pendq = 0; r.st.forEach(function (s) { pendq += s.queue.pending; });
         r.quiet = r.c.idle === r.st.length && !pendq && !D.needs.some(function (n) { return n.line === r.l.id; }) &&
-          !r.st.some(function (s) { return s.ctx.known && s.ctx.pct >= 90; });
+          !r.st.some(function (s) { return s.ctx.known && s.ctx.pct >= 90 && !s.ctx.old; });
       });
       var quiet = rowsL.filter(function (r) { return r.quiet; });
       if (quiet.length < 3) { quiet = []; }
@@ -186,8 +188,8 @@
 
     var ws = waits().slice(0, 6);
     h += '<section class="band cols"><div><p class="plate">Shift log<a class="more" href="#log">Whole log</a></p>' +
-      (SL.length ? '<div class="rows">' + SL.slice(0, 7).map(function (e) { return logRow(e, false); }).join('') + '</div>' : '<p class="quiet-line">Nothing happened in the last 8 hours.</p>') + '</div>';
-    h += '<div><p class="plate">Longest waits</p>' + (ws.length ? '<div class="rows">' + ws.map(pairRow).join('') + '</div>' : '<p class="quiet-line">No agent waits on another.</p>') + '</div></section>';
+      (SL.length ? '<div class="rows plant-log">' + SL.slice(0, 7).map(function (e) { return logRow(e, false); }).join('') + '</div>' : '<p class="quiet-line">Nothing happened in the last 8 hours.</p>') + '</div>';
+    h += '<div><p class="plate">Longest waits</p>' + (ws.length ? '<div class="rows plant-waits">' + ws.map(pairRow).join('') + '</div>' : '<p class="quiet-line">No agent waits on another.</p>') + '</div></section>';
     return h;
   }
   function pairRow(w) {
@@ -266,16 +268,16 @@
     h += '</div><div>';
     h += '<div class="block"><p class="plate">Context room</p>';
     if (s.ctx.known) {
-      var hot = s.ctx.pct >= 90;
+      var hot = s.ctx.pct >= 90 && !s.ctx.old;
       h += '<span class="big' + (hot ? ' red' : '') + '">' + s.ctx.pct + '%<small>of its window is used</small></span><div class="gauge' + (hot ? ' hot' : '') + '" role="img" aria-label="' + s.ctx.pct + ' percent used, the mark is at 90 percent"><i style="width:' + s.ctx.pct + '%"></i></div>' +
-        '<p class="note">' + s.ctx.used + 'k of ' + (s.ctx.window >= 1000 ? '1M' : s.ctx.window + 'k') + ' tokens · ' + (s.ctx.compactions ? plural(s.ctx.compactions, 'compaction') : 'no compaction') + ' · measured ' + s.ctx.measured + ' min ago</p>';
+        '<p class="note">' + s.ctx.used + 'k of ' + (s.ctx.window >= 1000 ? '1M' : s.ctx.window + 'k') + ' tokens · ' + (s.ctx.compactions ? plural(s.ctx.compactions, 'compaction') : 'no compaction') + ' · measured ' + age(s.ctx.measured) + ' ago' + (s.ctx.old ? '. The agent has been idle since, so this is not counted as an alarm.' : '') + '</p>';
     } else { h += '<span class="big muted">?<small>not known</small></span><p class="note">' + esc(s.ctx.reason) + '.</p>'; }
     h += '</div>';
     h += '<div class="block"><p class="plate">Agent</p><dl class="kv"><dt>Line</dt><dd><a href="#line-' + s.line + '">' + s.line + '</a>' + (l && l.kind === 'project' ? ' (project, no campaign)' : '') + '</dd>' +
       (s.role ? '<dt>Role</dt><dd>' + esc(s.role) + '</dd>' : '') + '<dt>Harness</dt><dd>' + s.harness + ' · ' + s.model + '</dd><dt>Subscription</dt><dd><a href="#capacity">' + s.account + '</a></dd>' +
-      '<dt>Pane</dt><dd class="mono">' + (panesFailed() ? '<span class="muted">not readable</span>' : s.pane) + '</dd><dt>Online for</dt><dd>' + s.started + ' h</dd></dl>' +
+      '<dt>Pane</dt><dd>' + (panesFailed() ? '<span class="muted">not readable</span>' : pane(s)) + '</dd><dt>Online for</dt><dd>' + s.started + ' h</dd></dl>' +
       '<div class="actions"><button type="button" data-act="Write to ' + s.id + '"' + (l && l.kind === 'project' ? ' data-note="project"' : '') + '>Write to ' + s.id + '</button>' +
-      (panesFailed() ? '' : '<button type="button" class="ghost" data-act="Show pane ' + s.pane + '">Show pane ' + s.pane + '</button>') + '</div></div>';
+      (panesFailed() ? '' : '<button type="button" class="ghost" data-act="Show in Herdr">Show in Herdr</button>') + '</div></div>';
     h += '</div></section>';
     return h;
   }
@@ -293,7 +295,7 @@
       h += '<p class="group-h">' + g[1] + ' <b class="num">' + rows.length + '</b><span>' + g[2] + '</span></p><div class="rows">' + rows.map(function (n) { return needRow(n, false); }).join('') + '</div>';
     });
     if (D.oldNeeds) {
-      h += '<details class="fold" style="margin-top:14px"><summary><b class="num">' + D.oldNeeds + '</b> rows are older than 7 days</summary><p class="note">41 failed deliveries · 15 sent to you · 4 waits that timed out. The oldest is 73 days old. They are not counted above.</p><div class="actions"><button type="button" class="ghost" data-act="Go through the old rows">Go through them</button></div></details>';
+      h += '<details class="fold" style="margin-top:14px"><summary><b class="num">' + D.oldNeeds + '</b> standing rows: older than 24 hours, and no agent waits behind them</summary><p class="note">43 stopped agents that left work · 15 sent to you · 2 failed or stalled. The oldest is 73 days old. They are not counted above and they raise no colour.</p><div class="actions"><button type="button" class="ghost" data-act="Go through the old rows">Go through them</button></div></details>';
     }
     h += '</div><aside class="detail" id="detail" aria-label="The selected row">' + detail(ns) + '</aside></section>';
     return h;
@@ -330,8 +332,13 @@
     });
     h += '</div><p class="note">The dark part of a bar is what is used. The tick is the share of the window that has passed: a bar that is past its tick is used faster than the time goes.</p></section>';
 
+    var bmax = D.burn.parts.reduce(function (m, p) { return Math.max(m, p[1]); }, 1);
+    h += '<section class="band"><p class="plate">Tokens in the last 24 hours <b>' + (qbad ? 'not readable' : D.burn.total + ' million') + '</b></p>' +
+      (qbad ? '<p class="quiet-line">The usage service did not answer.</p>' : D.burn.parts.map(function (p) { return '<div class="burn"><span>' + p[0] + '</span><div class="q-bar" role="img" aria-label="' + p[1] + ' million tokens"><i style="width:' + Math.round(100 * p[1] / bmax) + '%"></i></div><span class="num">' + p[1] + ' M</span></div>'; }).join('')) +
+      '<div class="actions"><button type="button" class="ghost" data-act="Open the usage page">Open the usage page</button></div></section>';
     var known = all.filter(function (s) { return s.ctx.known; }), unk = all.filter(function (s) { return !s.ctx.known; });
-    var hot = known.filter(function (s) { return s.ctx.pct >= 90; }).sort(function (a, b) { return b.ctx.pct - a.ctx.pct; });
+    var stale90 = known.filter(function (s) { return s.ctx.pct >= 90 && s.ctx.old; });
+    var hot = known.filter(function (s) { return s.ctx.pct >= 90 && !s.ctx.old; }).sort(function (a, b) { return b.ctx.pct - a.ctx.pct; });
     h += '<section class="band"><p class="plate">Context room <b>' + (all.length ? hot.length + ' at 90% or more · ' + unk.length + ' not known · ' + known.length + ' measured' : 'no agent online') + '</b></p>';
     if (all.length) {
       var cols = []; for (var i = 0; i < 20; i++) { cols.push([]); }
@@ -345,6 +352,7 @@
           return '<div class="row hot-row"><a class="mono" style="font-weight:600" href="#station-' + s.id + '">' + s.id + '</a><a href="#line-' + s.line + '">' + s.line + '</a><span>' + ctxCell(s) + '</span><span class="muted clip">' + (s.ctx.compactions ? plural(s.ctx.compactions, 'compaction') : 'no compaction') + ' · ' + s.ctx.used + 'k of ' + (s.ctx.window >= 1000 ? '1M' : s.ctx.window + 'k') + '</span><span class="state s-' + s.state + '">' + mark(s, true) + WORD[s.state] + '</span></div>';
         }).join('') + '</div>';
       }
+      if (stale90.length) { h += '<p class="note">' + plural(stale90.length, 'more agent') + ' ' + (stale90.length === 1 ? 'is' : 'are') + ' at 90% or more by a measurement older than 24 hours: ' + stale90.map(function (s) { return who(s.id); }).join(', ') + '. An idle agent with an old measurement is not an alarm.</p>'; }
       if (unk.length) {
         var reasons = {}; unk.forEach(function (s) { reasons[s.ctx.reason] = (reasons[s.ctx.reason] || 0) + 1; });
         h += '<p class="note"><b>' + plural(unk.length, 'agent') + ' cannot be measured.</b> ' + Object.keys(reasons).map(function (r) { return esc(r) + ' (' + reasons[r] + ')'; }).join('. ') + '. They are not counted as fine.</p>';
@@ -398,13 +406,15 @@
     $('tabs-top').innerHTML = tabs.map(function (t) { return '<a href="#' + t[0] + '"' + (t[0] === cur ? ' aria-current="page"' : '') + '>' + t[1] + (t[0] === 'needs' ? '<span class="badge' + (n ? ' on' : '') + '">' + n + '</span>' : '') + '</a>'; }).join('');
     $('tabs-bottom').innerHTML = tabs.map(function (t) { return '<a href="#' + t[0] + '"' + (t[0] === cur ? ' aria-current="page"' : '') + '><span class="ico">' + (t[0] === 'needs' ? '<span class="badge' + (n ? ' on' : '') + '">' + n + '</span>' : t[2]) + '</span>' + t[1] + '</a>'; }).join('');
     var f = $('fresh'), o = D.observed, b = '';
+    function src(name, x, unit) { var bad = x.status !== 'ok'; return '<dt>' + name + '</dt><dd' + (bad ? ' class="bad"' : '') + '>' + (bad ? (x.status === 'lost' ? 'lost at ' : 'failed at ') + x.at : (unit === 'min' ? Math.round(x.age / 60) + ' min ago' : x.age + ' s ago')) + '</dd>'; }
+    $('sources').innerHTML = '<p class="plate">What the page reads</p><dl>' + src('Cairn store', o.store) + src('Pane state, from Herdr', o.panes) + src('Context room, from the agents\u2019 records', o.windows) + src('Quota and tokens', o.quota, 'min') + '</dl>';
     if (lost()) {
       f.className = 'fresh warn'; f.innerHTML = '<span class="lamp"></span>Not live · last read ' + o.store.at;
       b = '<div class="banner" role="alert"><strong>The page lost Cairn at ' + o.store.at + '.</strong><span>Everything below is as it was then, ' + age(Math.round(o.store.age / 60)) + ' ago. The page tries again every few seconds. Actions are off until it is live.</span></div>';
     } else if (o.panes.status === 'failed' || o.quota.status === 'failed') {
       var parts = []; if (o.panes.status === 'failed') { parts.push('pane state since ' + o.panes.at); } if (o.quota.status === 'failed') { parts.push('quota since ' + o.quota.at); }
       f.className = 'fresh warn'; f.innerHTML = '<span class="lamp"></span>Live in part · ' + parts.length + ' sources failed';
-      b = '<div class="banner quiet" role="status"><strong>Not readable: ' + parts.join(', ') + '.</strong><span>Messages, waits, queues and context room are live. Where a figure depends on a failed source, the page says so.</span></div>';
+      b = '<div class="banner quiet" role="status"><strong>Not readable: ' + parts.join(', ') + '.</strong><span>Messages, queues and context room are live. Where a figure depends on a failed source, the page says so.</span></div>';
     } else { f.className = 'fresh'; f.innerHTML = '<span class="lamp"></span>Live · read ' + o.store.age + ' s ago'; }
     $('banner').innerHTML = b;
     document.body.classList.toggle('stale-data', lost());
@@ -426,10 +436,11 @@
     if (label === 'Open the line') { location.hash = '#line-' + el.getAttribute('data-line'); return; }
     var what =
       label.indexOf('Answer on the board') === 0 ? 'open the question on the board, where you answer it.' :
-      label.indexOf('Show pane') === 0 ? 'bring that pane to the front in Herdr. It needs an owner decision (see the design, section 9).' :
+      label.indexOf('Show in Herdr') === 0 ? 'bring that pane to the front in Herdr. It needs an owner decision (see the design, section 9).' :
+      label.indexOf('Open the usage') === 0 ? 'open the usage page of the host, which has the detail.' :
       label.indexOf('Read and reply') === 0 ? 'show the request with a box for your reply. It needs an owner decision (see the design, section 9).' :
       label.indexOf('Read and acknowledge') === 0 ? 'show the request and mark it as read.' :
-      label.indexOf('Write') === 0 ? (el.getAttribute('data-note') === 'project' ? 'open a short form to write to the agent. For an agent in no campaign this needs a named change (see the design, section 5).' : 'open a short form. Cairn delivers what you write at the agent’s next turn.') :
+      label.indexOf('Write') === 0 ? (el.getAttribute('data-note') === 'project' ? 'open a short form to write to the agent. For an agent in no campaign this needs an owner decision (see the design, section 9).' : 'open a short form. Cairn delivers what you write at the agent’s next turn.') :
       label.indexOf('Go through') === 0 ? 'list the old rows by type, each with its own action.' :
       'open that detail.';
     toast('Prototype: this would ' + what);
@@ -437,6 +448,8 @@
 
   document.addEventListener('click', function (ev) {
     var t = ev.target, el;
+    if (t.closest('#fresh')) { var sp = $('sources'); sp.hidden = !sp.hidden; $('fresh').setAttribute('aria-expanded', String(!sp.hidden)); return; }
+    if (!t.closest('#sources')) { $('sources').hidden = true; $('fresh').setAttribute('aria-expanded', 'false'); }
     if ((el = t.closest('[data-toast]'))) { ev.preventDefault(); toast(el.getAttribute('data-toast')); return; }
     if ((el = t.closest('button[data-act]'))) { if (!el.disabled) { act(el.getAttribute('data-act'), el); } return; }
     if ((el = t.closest('[data-shift]'))) { shift = el.getAttribute('data-shift'); render(); return; }

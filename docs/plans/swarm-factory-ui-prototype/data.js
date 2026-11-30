@@ -53,9 +53,10 @@
   var CORE = [
     S('agent-4101', 'search-rework', 'Root: plans the cutover', 'claude', 'opus', 'claude-a', 'w12:p1', 'working', 4, 9,
       'Sequencing the cutover: index build, shadow traffic, switch', 'task', 81,
-      { compactions: 3, queue: { pending: 2, oldest: 6 }, tracker: 'DEMO-412' }),
+      { compactions: 3, queue: { pending: 2, oldest: 6 }, tracker: 'DEMO-412',
+        waitsOn: [{ id: 'agent-4103', what: 'the shadow traffic report (2 of 3 replies are in)', since: 88 }] }),
     S('agent-4102', 'search-rework', 'Lead: index build', 'codex', 'gpt', 'codex-a', 'w12:p2', 'working', 22, 8,
-      'Building the new index in batches of 50,000 rows', 'task', 44,
+      'Build the new index for the catalogue shard', 'assignment', 44,
       { holds: [{ what: 'Request from agent-4101: build the index for the catalogue shard', age: 22 }],
         waitsOn: [{ id: 'agent-4107', what: 'the latency figures', since: 64 }], tracker: 'DEMO-415' }),
     S('agent-4103', 'search-rework', 'Shadow traffic', 'claude', 'sonnet', 'claude-a', 'w12:p3', 'working', 9, 8,
@@ -66,7 +67,7 @@
       'Ranking tests, once the parser interface is fixed', 'request', 29,
       { waitsOn: [{ id: 'agent-4104', what: 'the parser interface', since: 6 }], queue: { pending: 1, oldest: 6 } }),
     S('agent-4106', 'search-rework', 'Cutover runbook', 'claude', 'sonnet', 'claude-b', 'w12:p6', 'working', 31, 6,
-      'Writing the cutover runbook and the steps to go back', 'task', 52, { tracker: 'DEMO-421' }),
+      'Write the cutover runbook and the steps to go back', 'assignment', 52, { tracker: 'DEMO-421' }),
     S('agent-4107', 'search-rework', 'Latency probe', 'claude', 'opus', 'claude-a', 'w12:p7', 'stalled', 80, 8,
       'Measure the p95 latency of the new ranker under load', 'request', 92,
       { compactions: 2, holds: [{ what: 'Request from agent-4102: latency figures for the new ranker', age: 80 }], tracker: 'DEMO-419' }),
@@ -79,7 +80,7 @@
     S('agent-4111', 'billing-export', 'Root: nightly export', 'claude', 'opus', 'claude-b', 'w14:p1', 'working', 2, 5,
       'Coordinating the export: three assignments are open', 'task', 46, { tracker: 'DEMO-430' }),
     S('agent-4112', 'billing-export', 'CSV writer', 'codex', 'gpt', 'codex-a', 'w14:p2', 'working', 17, 5,
-      'Writing the CSV writer with running totals', 'task', 61, { tracker: 'DEMO-431' }),
+      'Write the CSV writer with running totals', 'assignment', 61, { tracker: 'DEMO-431' }),
     S('agent-4113', 'billing-export', 'Resume after failure', 'claude', 'sonnet', 'claude-a', 'w14:p3', 'working', 40, 5,
       'Making the export continue after a failed night', 'prompt', 76, { compactions: 1, tracker: 'DEMO-433' }),
     S('agent-4114', 'billing-export', 'Format choice', 'agy', 'gemini', 'agy-a', 'w14:p4', 'idle', 18, 4,
@@ -152,7 +153,9 @@
     byId['agent-4131'].state = 'idle'; byId['agent-4131'].since = 70;
     byId['agent-4131'].work = { text: 'Migration plan for the order tables: asked you to read it', src: 'message' };
     byId['agent-4131'].waitsOn = [{ id: 'you', what: 'your reading of the migration plan', since: 70 }];
-    byId['agent-4136'].ctx = { known: true, pct: 94, used: 243, window: 258, compactions: 4, measured: 2 };
+    /* Idle for four days: its last measurement is old, so it is not an alarm. */
+    byId['agent-4136'].ctx = { known: true, pct: 94, used: 243, window: 258, compactions: 4, measured: 5760, old: true };
+    byId['agent-4136'].state = 'idle'; byId['agent-4136'].since = 5760;
     byId['agent-4152'].since = 25; byId['agent-4171'].since = 3; byId['agent-4161'].since = 50;
     byId['agent-4165'].queue = { pending: 3, oldest: 125 };
     return a;
@@ -174,18 +177,18 @@
         action: 'Write your decision to agent-4101', second: 'Open the line' },
       { id: 'n4', group: 'unblock', kind: 'Your turn', title: 'agent-4104 waits for you in its pane', line: 'search-rework', station: 'agent-4104', age: 6,
         waiters: ['agent-4105'],
-        detail: 'The pane w12:p4 shows a question that only you can answer there. Cairn cannot see what it asks.',
-        action: 'Show pane w12:p4', second: 'Open agent-4104' },
+        detail: 'Its pane in Herdr (workspace 12, tab 4) shows a question that only you can answer there. Cairn cannot see what it asks.',
+        action: 'Show in Herdr', second: 'Open agent-4104' },
       { id: 'n3', group: 'answer', kind: 'Sent to you', title: 'Request from agent-4131: read the migration plan for the order tables', line: 'orchard', station: 'agent-4131', age: 70,
         waiters: [],
         detail: 'agent-4131 sent you a request and waits for the reply before it continues.',
         action: 'Read and reply', second: 'Read and acknowledge' },
       { id: 'n5', group: 'unblock', kind: 'Your turn', title: 'agent-4152 waits for you in its pane', line: 'lantern', station: 'agent-4152', age: 25,
-        waiters: [], detail: 'The pane w21:p1 shows a question that only you can answer there.',
-        action: 'Show pane w21:p1', second: 'Open agent-4152' },
+        waiters: [], detail: 'Its pane in Herdr (workspace 21, tab 1) shows a question that only you can answer there.',
+        action: 'Show in Herdr', second: 'Open agent-4152' },
       { id: 'n6', group: 'unblock', kind: 'Your turn', title: 'agent-4171 waits for you in its pane', line: 'kestrel', station: 'agent-4171', age: 3,
-        waiters: [], detail: 'The pane w23:p1 shows a question that only you can answer there.',
-        action: 'Show pane w23:p1', second: 'Open agent-4171' },
+        waiters: [], detail: 'Its pane in Herdr (workspace 23, tab 1) shows a question that only you can answer there.',
+        action: 'Show in Herdr', second: 'Open agent-4171' },
       { id: 'n8', group: 'look', kind: 'Failed', title: '3 messages to agent-4165 could not be delivered', line: 'tidewater', station: 'agent-4165', age: 125,
         waiters: [], detail: 'All three failed for the same reason: the agent’s turn ended before it took them. The oldest is from agent-4162.',
         action: 'Open the 3 messages', second: 'Open agent-4165' },
@@ -278,6 +281,7 @@
         windows: { age: 3, status: 'ok' }, quota: { age: 140, status: 'ok' }
       },
       lines: JSON.parse(JSON.stringify(LINES)), stations: baseStations(), needs: baseNeeds(), oldNeeds: 60,
+      burn: { total: 459, parts: [['claude', 212], ['codex', 148], ['agy', 96], ['local', 3]] },
       quota: baseQuota(), log: baseLog(), messages: baseMessages(), offline: { 'search-rework': 2, 'docs-refresh': 5 }
     };
 
@@ -290,7 +294,7 @@
         .concat(projectLine('osprey', 'w29', 4261, 3, { working: 1 }, 101));
       d.needs.push(
         { id: 'n11', group: 'unblock', kind: 'Your turn', title: 'agent-4201 waits for you in its pane', line: 'granite', station: 'agent-4201', age: 11, waiters: [],
-          detail: 'The pane w26:p1 shows a question that only you can answer there.', action: 'Show pane w26:p1', second: 'Open agent-4201' },
+          detail: 'Its pane in Herdr (workspace 26, tab 1) shows a question that only you can answer there.', action: 'Show in Herdr', second: 'Open agent-4201' },
         { id: 'n12', group: 'look', kind: 'Stalled', title: 'agent-4221 has 2 messages waiting and has not taken them for 38 min', line: 'harbor', station: 'agent-4221', age: 38, waiters: [],
           detail: 'The agent is online and idle. Its pane does not show that it works.', action: 'Open agent-4221', second: 'Write to agent-4221' });
       d.lines = d.lines.filter(function (l) { return !/^(sable|thistle|umber)$/.test(l.id); });
