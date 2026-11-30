@@ -79,7 +79,7 @@
     return '<div class="row need-row' + (selNeed === n.id && !withAction ? ' sel' : '') + '" data-need="' + n.id + '"' + (withAction ? '' : ' tabindex="0" role="button"') + '>' +
       '<span class="kind k-' + sev(n) + '">' + esc(n.kind) + '</span>' +
       '<span class="title clip">' + esc(n.title) + '</span>' +
-      (n.many ? '<span class="where clip muted">the oldest</span>' : '<span class="where clip muted"><a href="#line-' + n.line + '">' + n.line + '</a> · <a class="mono" href="#station-' + n.station + '">' + n.station + '</a></span>') +
+      (n.many ? '<span class="where clip muted">the oldest</span>' : !withAction ? '<span class="where clip muted">' + n.line + ' · <span class="mono">' + n.station + '</span></span>' : '<span class="where clip muted"><a href="#line-' + n.line + '">' + n.line + '</a> · <a class="mono" href="#station-' + n.station + '">' + n.station + '</a></span>') +
       '<span class="age num">' + age(n.age) + '</span>' +
       '<span class="wait-n">' + (n.waiters.length ? '<b>' + n.waiters.length + '</b> waiting' : '') + '</span>' +
       (withAction ? '<span class="act"><button type="button" data-act="' + esc(n.action) + '" data-need-act="' + n.id + '">' + esc(n.action) + '</button></span>' : '') +
@@ -284,7 +284,7 @@
   function needsScreen() {
     var ns = needsSorted(), behind = waitersBehind(), h = '';
     h += '<section class="band"><div class="head"><h1>' + (ns.length ? ns.length + (ns.length === 1 ? ' row needs you' : ' rows need you') : 'Nothing needs you') + '</h1><span class="muted">' +
-      (ns.length ? (behind ? plural(behind, 'agent') + (behind === 1 ? ' waits' : ' wait') + ' behind them. ' : '') + 'Most waiting agents first, then the oldest.' : 'A row appears here when an agent asks you something, waits for your turn, or stops.') + '</span></div>' +
+      (ns.length ? (behind ? plural(behind, 'agent') + (behind === 1 ? ' waits' : ' wait') + ' behind them. ' : '') + 'Most agents waiting first, then the newest.' : 'A row appears here when an agent asks you something, waits for your turn, or stops.') + '</span></div>' +
       (panesFailed() ? '<p class="note"><b class="amber">Rows of the type "Your turn" are missing.</b> Pane state is not readable since ' + D.observed.panes.at + ', so the page cannot tell which agents wait for you in a pane.</p>' : '') + '</section>';
     h += '<section class="band split"><div class="need-list">';
     GROUPS.forEach(function (g) {
