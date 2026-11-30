@@ -75,6 +75,41 @@ func TestPlantCensusIdentityAndStates(t *testing.T) {
 	}
 }
 
+func TestPlantMembershipQueuesAndOfflineCounts(t *testing.T) {
+	s := newSwarmServer(nil, "test", 0, swarmTestToken, swarmNoPanes)
+	now := time.Now()
+	facts := core.PlantFacts{Total: 2,
+		Campaigns: []core.PlantMembership{{Name: "new", Member: "agent/one"}, {Name: "old", Member: "agent/one"}, {Name: "old", Member: "agent/gone"}},
+		Sessions:  []core.PlantSession{{ID: "one", Online: true}, {ID: "two", Project: "project", Online: true}, {ID: "former", Project: "archived"}},
+		Queues: map[string]core.PlantQueue{
+			"agent/one": {Count: 1, Oldest: now}, "agent/gone": {Count: 2, Oldest: now.Add(-time.Hour)},
+			"agent/former": {Count: 4, Oldest: now.Add(-24 * time.Hour)},
+		},
+	}
+	c := s.plantCensus(facts, swarmPaneView{}, now)
+	if c.Invalid != "" || len(c.Lines) != 3 {
+		t.Fatal(c)
+	}
+	for _, l := range c.Lines {
+		switch l.ID {
+		case "campaign:new":
+			if l.Offline != 0 || l.Queue != 1 || len(l.Agents) != 1 || l.Idle {
+				t.Fatal(l)
+			}
+		case "campaign:old":
+			if l.Offline != 1 || l.Queue != 3 || l.Oldest == nil || !l.Oldest.Equal(now.Add(-time.Hour)) || len(l.Agents) != 0 || len(l.Also) != 1 || l.Idle {
+				t.Fatal(l)
+			}
+		case "project:project":
+			if l.Offline != 0 || l.Queue != 0 || l.Oldest != nil || !l.Idle {
+				t.Fatal(l)
+			}
+		default:
+			t.Fatal("unexpected line", l)
+		}
+	}
+}
+
 func TestPlantFieldsAndDoors(t *testing.T) {
 	host := newSwarmTestServer(t, nil, "collection", swarmNoPanes)
 	for _, path := range []string{"/api/swarm/plant", "/api/swarm/stream", "/api/swarm/plant/heartbeat"} {
