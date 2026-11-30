@@ -413,6 +413,9 @@ type swarmReads interface {
 type swarmServer struct {
 	plantTokenLength int
 	plant            plantHub
+	linesMu          sync.Mutex
+	lines            map[string]*plantHub
+	readLine         func(context.Context, string, string, string, int64) (core.LineFacts, error)
 	// store performs the operator actions. reads is the same store.
 	store      *core.Store
 	reads      swarmReads
@@ -441,7 +444,7 @@ type swarmServer struct {
 
 func newSwarmServer(store *core.Store, collection string, port int, token string, panes swarmPaneReader) *swarmServer {
 	return &swarmServer{
-		plantTokenLength: len(token), store: store, reads: store, collection: collection, port: port, tokenHash: sha256.Sum256([]byte(token)),
+		readLine: store.ReadSwarmLine, plantTokenLength: len(token), store: store, reads: store, collection: collection, port: port, tokenHash: sha256.Sum256([]byte(token)),
 		tick: 2 * time.Second, panes: newSwarmPaneLoop(panes, 5*time.Second, 15*time.Second),
 		windows: newSwarmWindowLoop(swarmNoWindowReader, 15*time.Second, 60*time.Second),
 		prompts: newSwarmPromptLoop(swarmNoPromptReader, 15*time.Second, 60*time.Second),
@@ -840,6 +843,7 @@ func decodeSwarmBody(w http.ResponseWriter, r *http.Request, into any) bool {
 }
 
 var swarmAssets = map[string][2]string{
+	"/line.js":    {"line.js", "application/javascript; charset=utf-8"},
 	"/needs.js":   {"needs.js", "application/javascript; charset=utf-8"},
 	"/needs":      {"plant.html", "text/html; charset=utf-8"},
 	"/classic":    {"index.html", "text/html; charset=utf-8"},
@@ -869,7 +873,18 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	assetPath := r.URL.Path
 	if assetPath == "/" && r.URL.Query().Has("campaign") {
-		assetPath = "/classic"
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			swarmMethod(w, http.MethodGet)
+			return
+		}
+		id, _ := s.plantLineName("campaign", r.URL.Query().Get("campaign"))
+		header.Set("Cache-Control", "no-store")
+		http.Redirect(w, r, "/line/"+url.PathEscape(id), http.StatusFound)
+		return
+	}
+	if name, ok := strings.CutPrefix(assetPath, "/line/"); ok && !s.validLineID(name) {
+		http.NotFound(w, r)
+		return
 	}
 	if strings.HasPrefix(assetPath, "/line/") || strings.HasPrefix(assetPath, "/agent/agent-") {
 		assetPath = "/"
@@ -996,11 +1011,13 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeSwarmJSON(w, http.StatusOK, landing)
 	case r.URL.Path == "/api/swarm/plant/heartbeat":
 		s.plantHeartbeat(w, r, id)
-	case r.URL.Path == "/api/swarm/needs/stream":
+	case (r.URL.Path == "/api/swarm/line" || r.URL.Path == "/api/swarm/line/stream") && !s.validLineID(r.URL.Query().Get("id")):
+		swarmRefuse(w, http.StatusNotFound, "NOT_FOUND", "Line unavailable.")
+	case r.URL.Path == "/api/swarm/needs/stream", r.URL.Path == "/api/swarm/line/stream":
 		s.plantStream(plain, stream, id, session)
 	case r.URL.Path == "/api/swarm/needs/detail", r.URL.Path == "/api/swarm/needs/message", r.URL.Path == "/api/swarm/needs/acknowledge":
 		s.factoryNeedHTTP(w, r, id)
-	case r.URL.Path == "/api/swarm/plant", r.URL.Path == "/api/swarm/needs":
+	case r.URL.Path == "/api/swarm/plant", r.URL.Path == "/api/swarm/needs", r.URL.Path == "/api/swarm/line":
 		s.plantHTTP(w, r)
 	case r.URL.Path == "/api/swarm/campaign":
 		if r.Method != http.MethodGet {

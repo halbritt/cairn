@@ -5,5 +5,5 @@ import "embed"
 
 // FS holds the embedded presentation assets for the swarm view.
 //
-//go:embed index.html styles.css app.js plant.html plant.css plant.js needs.js
+//go:embed index.html styles.css app.js plant.html plant.css plant.js needs.js line.js
 var FS embed.FS

@@ -6,6 +6,7 @@
     <title>Plant · Cairn</title>
     <link rel="stylesheet" href="/plant.css" />
     <script defer src="/needs.js"></script>
+    <script defer src="/line.js"></script>
     <script defer src="/plant.js"></script>
   </head>
   <body>
@@ -43,6 +44,31 @@
         ><button>Sign in</button>
       </form>
       <div id="view" hidden>
+        <section id="line-screen" hidden>
+          <h2 id="line-name"></h2>
+          <small class="last-good"></small>
+          <div id="line-header"></div>
+          <div id="line-working"></div>
+          <div id="line-gates"></div>
+          <h3>Agents</h3>
+          <div class="line-columns">
+            <span>State and agent</span><span>Works on</span
+            ><span>Inbox and requests</span><span>Context room</span>
+          </div>
+          <ul id="line-agents"></ul>
+          <details id="line-offline">
+            <summary></summary>
+            <ul></ul>
+          </details>
+          <h3>Recent messages</h3>
+          <ul
+            id="line-messages"
+            tabindex="0"
+            aria-label="Recent messages, newest first"
+          ></ul>
+          <h3>Requests</h3>
+          <ul id="line-requests"></ul>
+        </section>
         <section id="needs-screen" hidden>
           <h2 id="needs-title" tabindex="-1"></h2>
           <small class="last-good"></small>
@@ -104,7 +130,6 @@
         <section id="selection" hidden>
           <h2 id="selected-name"></h2>
           <p id="selected-agents"></p>
-          <a id="selected-campaign" hidden>Open campaign on the present page</a>
         </section>
       </div>
     </main>

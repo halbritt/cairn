@@ -1,0 +1,361 @@
+package main
+
+import (
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/halbritt/cairn/core"
+)
+
+type factoryLine struct {
+	Name        string         `json:"name"`
+	Kind        string         `json:"kind"`
+	Purpose     string         `json:"purpose,omitempty"`
+	Root        string         `json:"root,omitempty"`
+	Created     *time.Time     `json:"created,omitempty"`
+	Also        []plantOther   `json:"also,omitempty"`
+	Assignments map[string]int `json:"assignments,omitempty"`
+	Gates       []lineGate     `json:"gates,omitempty"`
+	Agents      []lineAgent    `json:"agents"`
+	Offline     []lineOffline  `json:"offline,omitempty"`
+	Messages    []lineMessage  `json:"messages,omitempty"`
+	Requests    []lineRequest  `json:"requests,omitempty"`
+}
+type lineGate struct {
+	Kind  string     `json:"kind"`
+	Title string     `json:"title"`
+	Key   string     `json:"key,omitempty"`
+	Owner bool       `json:"owner,omitempty"`
+	Since time.Time  `json:"since"`
+	Due   *time.Time `json:"due,omitempty"`
+}
+type lineOffline struct {
+	Label string     `json:"label"`
+	Role  string     `json:"role"`
+	Seen  *time.Time `json:"seen,omitempty"`
+}
+type lineContext struct {
+	Used        *int       `json:"used,omitempty"`
+	At          *time.Time `json:"at,omitempty"`
+	Compactions *int       `json:"compactions,omitempty"`
+	Partial     bool       `json:"partial,omitempty"`
+	Reason      string     `json:"reason,omitempty"`
+}
+type lineAgent struct {
+	Label     string      `json:"label"`
+	State     string      `json:"state"`
+	Role      string      `json:"role,omitempty"`
+	Task      string      `json:"task"`
+	Source    string      `json:"source"`
+	Held      int         `json:"held"`
+	HeldKind  string      `json:"held_kind,omitempty"`
+	HeldSince *time.Time  `json:"held_since,omitempty"`
+	Queue     int         `json:"queue"`
+	Oldest    *time.Time  `json:"oldest,omitempty"`
+	Waits     []lineWait  `json:"waits,omitempty"`
+	Context   lineContext `json:"context"`
+}
+type lineWait struct {
+	On    string    `json:"on"`
+	Until time.Time `json:"until"`
+}
+type lineMessage struct {
+	Sender  string    `json:"sender"`
+	To      string    `json:"to"`
+	Kind    string    `json:"kind"`
+	Summary string    `json:"summary,omitempty"`
+	At      time.Time `json:"at"`
+}
+type lineRequest struct {
+	Summary    string         `json:"summary,omitempty"`
+	Sender     string         `json:"sender"`
+	Since      time.Time      `json:"since"`
+	Group      string         `json:"group,omitempty"`
+	Total      int            `json:"total,omitempty"`
+	Counted    int            `json:"counted,omitempty"`
+	Incomplete bool           `json:"incomplete,omitempty"`
+	Cancelled  int            `json:"cancelled,omitempty"`
+	Missing    []string       `json:"missing,omitempty"`
+	Other      map[string]int `json:"other,omitempty"`
+}
+
+var withheldLineName = regexp.MustCompile(`^~[a-f0-9]{24}$`)
+
+func (s *swarmServer) validLineID(id string) bool {
+	if id == "no-project" {
+		return true
+	}
+	kind, name, ok := strings.Cut(id, ":")
+	if !ok || (kind != "project" && kind != "campaign") || name == "" {
+		return false
+	}
+	if withheldLineName.MatchString(name) {
+		return true
+	}
+	safe, _ := s.plantLineName(kind, name)
+	return safe == id
+}
+
+var derivedLineTask = regexp.MustCompile(`^campaign [A-Za-z0-9_.-]+ \[[^\]]+\]: [0-9]+ active assignments \([0-9]+ completed\), [0-9]+ open blockers, [0-9]+ open decisions, [0-9]+ active holds\b`)
+
+func (s *swarmServer) lineText(v string) string {
+	if !s.needSafe(v) || strings.Contains(v, "```board-card") || strings.Contains(v, "[hidden]") || plantUUID.MatchString(v) {
+		return "Text withheld"
+	}
+	return strings.TrimSpace(v)
+}
+
+// Inspect the whole field before limiting it to a single display line.
+func (s *swarmServer) lineSummary(v string) string {
+	text := s.lineText(v)
+	if end := strings.IndexAny(text, swarmPromptLineEnds); end >= 0 {
+		text = text[:end]
+	}
+	runes := []rune(text)
+	if len(runes) > 256 {
+		return string(runes[:255]) + "…"
+	}
+	return text
+}
+
+func (s *swarmServer) lineTask(assignment, task string, p swarmPrompt, held, sent, reason string) (string, string) {
+	if assignment != "" {
+		return s.lineSummary(assignment), "Campaign assignment"
+	}
+	if task != "" && !derivedLineTask.MatchString(task) {
+		return s.lineSummary(task), "Reported task"
+	}
+	if p.Text != "" {
+		switch p.Kind {
+		case swarmPromptTyped:
+			return s.lineSummary(p.Text), "First line of your prompt"
+		case swarmPromptAgentMessage:
+			return s.lineSummary(p.Text), "Started by an agent message"
+		}
+	}
+	if held != "" {
+		return s.lineSummary(held), "Held request"
+	}
+	if sent != "" {
+		return s.lineSummary(sent), "Latest message sent"
+	}
+	switch reason {
+	case swarmPromptNone, swarmPromptNoHistory, swarmPromptNoHarness, swarmPromptNoHome:
+	case "":
+		reason = "No assignment, task, prompt or message summary"
+	default:
+		reason = "Prompt history unavailable"
+	}
+	return "Nothing reported", reason
+}
+func (s *swarmServer) lineContext(id string, w swarmWindowView, now time.Time) lineContext {
+	v, ok := w.Windows[id]
+	if !ok || v.WindowTokens <= 0 || v.MeasuredAt.IsZero() {
+		reason := "No window measurement"
+		switch w.Unknown[id] {
+		case "OpenCode usage is in its SQLite message store, which this reader does not decode", "Hermes CLI transcripts have no last-request input count", "Harness has no supported per-request usage format":
+			reason = "Harness has no supported window measurement"
+		case "No per-request usage found in the bounded transcript tail":
+			reason = "No recent usage record"
+		default:
+			if w.Status == "unavailable" || w.Unknown[id] != "" {
+				reason = "Window reader unavailable"
+			}
+		}
+		return lineContext{Reason: reason}
+	}
+	if v.UsedTokens < 0 {
+		return lineContext{Reason: "Invalid window measurement"}
+	}
+	pct := 101
+	if v.UsedTokens <= v.WindowTokens {
+		pct = int(100*float64(v.UsedTokens)/float64(v.WindowTokens) + 0.5)
+	}
+	out := lineContext{Used: &pct, At: &v.MeasuredAt, Compactions: &v.Compactions, Partial: v.CompactionsPartial}
+	switch {
+	case now.Sub(v.MeasuredAt) > 24*time.Hour:
+		out.Reason = "Historic"
+	case w.Stale || w.Status != "ok":
+		out.Reason = "Window reader unavailable"
+	}
+	return out
+}
+func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineFacts, windows swarmWindowView, prompts swarmPromptView, now time.Time) factoryLine {
+	out := factoryLine{Name: l.Name, Kind: l.Kind, Created: f.Created, Purpose: s.lineText(f.Purpose), Assignments: map[string]int{}, Agents: []lineAgent{}}
+	if l.Withheld {
+		out.Name = "Text withheld"
+	}
+	label := func(p string) string {
+		if n := f.Labels[p]; n != "" {
+			return n
+		}
+		if p == "" || strings.HasPrefix(p, "agent/") || plantUUID.MatchString(p) {
+			return "Unknown agent"
+		}
+		return s.lineText(p)
+	}
+	if f.Root != "" {
+		out.Root = label(f.Root)
+	}
+	states := map[string]string{}
+	names := map[string]string{}
+	for _, other := range v.projection.Lines {
+		names[other.ID] = other.Name
+		if other.Withheld {
+			names[other.ID] = "Text withheld"
+		}
+		for _, a := range other.Agents {
+			states[a.Label] = a.State
+		}
+	}
+	for _, a := range l.Also {
+		out.Also = append(out.Also, plantOther{a.Label, names[a.CountedIn]})
+	}
+	tasks := map[string]string{}
+	for _, i := range f.Ledger {
+		if i.Kind == "assignment" {
+			out.Assignments[i.Status]++
+			if i.Status != "completed" && i.Status != "cancelled" && tasks[i.Owner] == "" {
+				tasks[i.Owner] = i.Summary
+			}
+			continue
+		}
+		kind := i.Kind
+		if i.Status == "escalated" {
+			kind = "escalation"
+		}
+		gate := lineGate{Kind: kind, Title: s.lineSummary(i.Summary), Since: i.CreatedAt, Due: i.DueAt}
+		key := s.needKey(kind, l.raw+"/"+i.Kind+"/"+i.ItemKey)
+		if d := v.attention.details[key]; d != nil {
+			gate.Key = key
+			gate.Owner = d.Row.Gate
+		}
+		out.Gates = append(out.Gates, gate)
+	}
+	relevant := map[string]bool{}
+	for _, p := range f.Pairs {
+		relevant[p.Event] = true
+	}
+	if l.Kind == "campaign" {
+		for _, n := range v.facts.Attention.Rows {
+			if !(n.Kind == "handoff" && n.Campaign == l.raw || n.Kind == "checkpoint" && relevant[n.Event]) {
+				continue
+			}
+			key := s.needKey(n.Kind, n.ID)
+			if d := v.attention.details[key]; d != nil {
+				out.Gates = append(out.Gates, lineGate{Kind: n.Kind, Title: d.Row.Title, Key: key, Owner: d.Row.Gate, Since: n.Since})
+			}
+		}
+	}
+	sort.SliceStable(out.Gates, func(i, j int) bool { return out.Gates[i].Owner && !out.Gates[j].Owner })
+	owners := map[string]bool{}
+	for _, a := range l.Agents {
+		owners[a.Label] = true
+	}
+	for _, a := range l.Also {
+		owners[a.Label] = true
+	}
+	executions := map[string]string{}
+	for _, a := range v.facts.Sessions {
+		executions[a.ID] = a.Execution
+	}
+	for _, m := range f.Members {
+		role := s.lineText(m.Role)
+		if !m.Online {
+			row := lineOffline{Label: m.Label, Role: role}
+			if m.LastSeen.Unix() > 0 {
+				row.Seen = &m.LastSeen
+			}
+			out.Offline = append(out.Offline, row)
+			continue
+		}
+		id := strings.TrimPrefix(m.Principal, "agent/")
+		if !owners[m.Label] || executions[id] != m.Execution {
+			continue
+		}
+		row := lineAgent{Label: m.Label, State: states[m.Label], Role: role, Context: s.lineContext(id, windows, now)}
+		if count, ok := f.Compactions[id]; ok && (row.Context.Compactions == nil || count >= *row.Context.Compactions) {
+			row.Context.Compactions = &count
+			row.Context.Partial = false
+		}
+		held := ""
+		for _, h := range f.Holds {
+			if h.Owner == m.Principal {
+				row.Held++
+				if row.Held == 1 {
+					row.HeldKind = h.Kind
+				} else if row.HeldKind != h.Kind {
+					row.HeldKind = "delivery"
+				}
+				if h.Since != nil && (row.HeldSince == nil || h.Since.Before(*row.HeldSince)) {
+					row.HeldSince = h.Since
+				}
+				if held == "" && h.Kind == "request" {
+					held = h.Summary
+				}
+			}
+		}
+		p := prompts.Prompts[id]
+		if prompts.Stale || prompts.Status != "ok" {
+			p = swarmPrompt{}
+		}
+		row.Task, row.Source = s.lineTask(tasks[m.Principal], m.Task, p, held, m.Sent, prompts.Unknown[id])
+		q := v.facts.Queues[m.Principal]
+		row.Queue = q.Count
+		if q.Count > 0 {
+			row.Oldest = &q.Oldest
+		}
+		for _, w := range f.Waits {
+			if w.Owner == m.Principal {
+				row.Waits = append(row.Waits, lineWait{label(w.Recipient), w.Deadline})
+			}
+		}
+		out.Agents = append(out.Agents, row)
+	}
+	rank := []string{"needs you", "stalled", "working", "busy", "finished", "idle"}
+	sort.SliceStable(out.Agents, func(i, j int) bool {
+		return slices.Index(rank, out.Agents[i].State) < slices.Index(rank, out.Agents[j].State)
+	})
+	for _, m := range f.Messages {
+		out.Messages = append(out.Messages, lineMessage{label(m.Sender), label(m.Recipient), m.Kind, s.lineSummary(m.Summary), m.At})
+	}
+	out.Requests = s.lineRequests(f, label)
+	return out
+}
+func (s *swarmServer) lineRequests(f core.LineFacts, label func(string) string) []lineRequest {
+	var requests []lineRequest
+	for i := 0; i < len(f.Pairs); {
+		first := f.Pairs[i]
+		j := i + 1
+		for j < len(f.Pairs) && f.Pairs[j].Event == first.Event {
+			j++
+		}
+		r := lineRequest{Summary: s.lineSummary(f.RequestSummaries[first.Event]), Sender: label(first.Sender), Since: first.Since, Group: first.Group}
+		for _, p := range f.Pairs[i:j] {
+			if p.Reply != "" {
+				r.Counted++
+			} else {
+				r.Missing = append(r.Missing, label(p.Recipient))
+			}
+			if p.Code == "operator_cancelled" {
+				r.Cancelled++
+			}
+		}
+		if r.Group != "" {
+			r.Total = f.GroupSizes[first.Event]
+			r.Incomplete = j-i < r.Total
+			r.Other = map[string]int{}
+			for _, o := range f.Observations {
+				if o.Event == first.Event {
+					r.Other[o.Disposition]++
+				}
+			}
+		}
+		requests = append(requests, r)
+		i = j
+	}
+	return requests
+}

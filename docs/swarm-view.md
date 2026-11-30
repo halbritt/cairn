@@ -143,7 +143,7 @@ project. Only online sessions form project lines. Each campaign counts its
 active members who are offline and sums the queues of all its active members,
 including overlaps. A project line sums only its online sessions’ queues.
 When all sessions are offline, campaign lines retain their offline and queue counts.
-Each line name opens the census already held by the browser.
+Each line name opens its Line screen.
 
 The store supplies an independent distinct-session count, campaign memberships,
 open gates and queue evidence in a read-only transaction. Plant checks raw
@@ -167,6 +167,32 @@ generation. A full client queue closes its stream. The browser acknowledges
 keep-alives; the server drops an unresponsive browser after 30 seconds and
 cancels its scope two seconds after the last subscriber leaves. The existing
 20-second hold on `/api/swarm/panes` still applies to the present page.
+
+### Line
+
+Choose a campaign or project on Plant to see its agents. The existing
+`/?campaign=NAME` bookmark opens that campaign's Line. The earlier campaign
+view is available at `/classic?campaign=NAME`.
+
+Campaign lines show the ledger's assignment counts and open gates. An owner
+gate links to its row in **Needs you**. Expand the offline count for roles and
+last-seen times. Project lines group online sessions outside active campaigns.
+
+**Works on** shows the agent's open assignment in this campaign, reported task,
+first eligible prompt line, held request summary or last sent message summary,
+in that order. Generated ledger counts are skipped. Agent-origin starts carry
+the label **Started by an agent message**. Context measurements older than a
+day are marked historic.
+
+The inbox, outstanding replies and registered waits appear separately. A
+group lists its admitted recipients who have yet to reply, including cancelled
+deliveries. Late, duplicate and unmatched replies have separate counts.
+Below the agents, the message pane shows the newest 30 envelopes. The request
+list includes open requests and the latest 20 other response groups.
+
+The Line snapshot and stream use `GET /api/swarm/line?id=ID` and
+`GET /api/swarm/line/stream?id=ID`. The ID comes from the Plant census.
+Tabs on the same line share a read-only store snapshot and host observations.
 
 ### Needs you
 

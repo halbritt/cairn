@@ -545,3 +545,149 @@ button:disabled {
     row-gap: 2px;
   }
 }
+
+.line-page .plant-only {
+  display: none;
+}
+.line-page main > h1 {
+  font-size: 1rem;
+  color: var(--mute);
+  margin: 0;
+}
+#line-screen {
+  overflow-wrap: anywhere;
+}
+#line-name {
+  font-size: 1.8rem;
+  margin: 0;
+}
+#line-header details,
+#line-gates details {
+  cursor: pointer;
+}
+.line-purpose:not([open]) summary {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#line-screen h3 {
+  margin: 0.8rem 0 0.2rem;
+}
+#line-screen ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.line-columns,
+#line-agents > li {
+  display: grid;
+  grid-template-columns: 1.1fr 1.65fr 1fr 1fr;
+  align-items: start;
+  gap: 0.65rem;
+  padding: 0.3rem 0;
+  border-top: 1px solid var(--rule);
+  line-height: 1.25;
+}
+.line-columns {
+  color: var(--mute);
+  font-size: 0.85rem;
+}
+#line-agents a {
+  font-weight: 650;
+}
+#line-agents small {
+  display: block;
+  color: var(--mute);
+}
+.line-context,
+.line-flow {
+  font-size: 0.85rem;
+}
+.line-meter {
+  max-width: 10rem;
+  position: relative;
+  height: 8px;
+  margin: 3px 0;
+}
+.line-meter meter {
+  width: 100%;
+  height: 8px;
+  display: block;
+}
+.line-meter::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 90%;
+  border-left: 1px solid var(--ink);
+}
+.line-state {
+  font-size: 0.85rem;
+}
+.line-state[data-state="needs you"],
+.owner-gate {
+  color: var(--amber);
+}
+.line-state[data-state="stalled"] {
+  color: var(--red);
+}
+#view[data-stale="true"] .line-state {
+  color: var(--mute);
+}
+#line-working {
+  display: none;
+}
+#line-messages {
+  max-height: 12rem;
+  overflow-y: auto;
+  border-block: 1px solid var(--rule);
+}
+#line-messages li,
+#line-requests li {
+  padding: 0.25rem 0;
+}
+@media (max-width: 650px) {
+  .line-columns {
+    display: none;
+  }
+  .line-page header nav a:first-child {
+    display: inline-flex;
+  }
+  #line-name {
+    font-size: 1.35rem;
+  }
+  #line-screen {
+    padding: 6px 0;
+  }
+  #line-header p,
+  #line-gates p {
+    margin: 0.15rem 0;
+  }
+  #line-working:not(:empty) {
+    display: block;
+    padding: 0.3rem 0;
+  }
+  #line-agents > li {
+    display: block;
+    padding: 0.35rem 0;
+  }
+  #line-agents li > div:first-child small,
+  #line-agents .line-task small {
+    display: inline;
+    margin-inline-start: 0.45rem;
+  }
+  #line-agents .line-flow > div {
+    display: inline-block;
+    margin-right: 0.6rem;
+  }
+  #line-agents .line-context small {
+    display: inline;
+    margin-inline-start: 0.45rem;
+  }
+  #line-agents .line-meter {
+    width: 4rem;
+    display: inline-block;
+    margin-inline: 0.4rem;
+  }
+}

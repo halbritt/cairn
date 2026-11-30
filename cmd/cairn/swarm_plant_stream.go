@@ -22,6 +22,9 @@ type plantRevision struct {
 	At time.Time `json:"at"`
 }
 type plantObservation struct {
+	retainDate bool // A cached Line remains dated when its store read fails.
+	facts      *core.PlantFacts
+	projection *plantCensus
 	duration   time.Duration
 	census     json.RawMessage
 	needs      json.RawMessage
@@ -169,6 +172,8 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 				}
 			}
 			sortPlantLines(projection.Lines)
+			v.facts = lastFacts
+			v.projection = &projection
 			projection.Needs = &attention.preview
 			needs, _ := json.Marshal(attention.list)
 			detailsChanged := v.attention == nil || !reflect.DeepEqual(v.attention.details, attention.details)
@@ -283,7 +288,7 @@ type plantTick struct {
 
 func (v plantObservation) tick(now time.Time) plantTick {
 	t := plantTick{ServerTime: now, Store: v.store, PaneStatus: v.paneStatus}
-	if v.store == "live" {
+	if v.store == "live" || v.retainDate && !v.db.IsZero() {
 		t.Observed = &v.db
 	}
 	if !v.panes.IsZero() {
@@ -296,7 +301,7 @@ func (s *swarmServer) plantHTTP(w http.ResponseWriter, r *http.Request) {
 		swarmMethod(w, http.MethodGet)
 		return
 	}
-	ch, release := s.plantSubscribe()
+	ch, release, _ := s.subscribeFactory(r)
 	defer release()
 	select {
 	case <-r.Context().Done():
@@ -307,6 +312,10 @@ func (s *swarmServer) plantHTTP(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 		}
 		w.Header().Set("Server-Timing", "n1;dur="+strconv.FormatFloat(float64(v.duration)/float64(time.Millisecond), 'f', 3, 64))
+		if r.URL.Path == "/api/swarm/line" {
+			writeSwarmJSON(w, status, map[string]any{"line": v.census, "tick": v.tick(s.now())})
+			return
+		}
 		if r.URL.Path == "/api/swarm/needs" {
 			writeSwarmJSON(w, status, map[string]any{"needs": v.needs, "tick": v.tick(s.now())})
 			return
@@ -369,6 +378,9 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 		return
 	}
 	scope := "plant"
+	if r.URL.Path == "/api/swarm/line/stream" {
+		scope = "line:" + r.URL.Query().Get("id")
+	}
 	if r.URL.Path == "/api/swarm/needs/stream" {
 		scope = "needs"
 	}
@@ -384,7 +396,7 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 	if !send("hello", "", map[string]any{"scope": scope, "stream": key, "started": started}) {
 		return
 	}
-	ch, release := s.plantSubscribe()
+	ch, release, history := s.subscribeFactory(r)
 	defer release()
 	ping := time.NewTicker(10 * time.Second)
 	defer ping.Stop()
@@ -419,7 +431,7 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 			}
 			t := v.tick(s.now())
 			if first && cursorText != "" {
-				replay, valid := s.plant.replay(window, cursor, v.revision)
+				replay, valid := history.replay(window, cursor, v.revision)
 				if !valid {
 					if !send("window", "", map[string]string{"status": "new window"}) {
 						return

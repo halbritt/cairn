@@ -23,6 +23,7 @@ type plantOther struct {
 	CountedIn string `json:"counted_in"`
 }
 type plantLine struct {
+	raw      string
 	ID       string       `json:"id"`
 	Name     string       `json:"name,omitempty"`
 	Kind     string       `json:"kind"`
@@ -102,11 +103,12 @@ func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.T
 	out := plantCensus{Total: &f.Total, States: map[string]int{}, Lines: []*plantLine{}, Panes: status}
 	lines := map[string]*plantLine{}
 	lineFor := func(kind, name string) *plantLine {
+		raw := name
 		id, name := s.plantLineName(kind, name)
 		if l := lines[id]; l != nil {
 			return l
 		}
-		l := &plantLine{ID: id, Name: name, Kind: kind, Withheld: name == "" && strings.HasPrefix(id, kind+":~"), Agents: []plantAgent{}}
+		l := &plantLine{raw: raw, ID: id, Name: name, Kind: kind, Withheld: name == "" && strings.HasPrefix(id, kind+":~"), Agents: []plantAgent{}}
 		lines[id] = l
 		return l
 	}

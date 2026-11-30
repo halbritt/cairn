@@ -126,9 +126,9 @@ func TestPlantFieldsAndDoors(t *testing.T) {
 			t.Fatal("embedded field was not withheld whole")
 		}
 	}
-	for _, path := range []string{"/", "/classic", "/?campaign=alpha", "/line/project:alpha", "/needs"} {
+	for _, path := range []string{"/", "/classic?campaign=alpha", "/?campaign=alpha", "/line/project:alpha", "/needs"} {
 		r, b := host.do(http.MethodGet, path, nil, nil)
-		if r.StatusCode != 200 || r.Header.Get("Cache-Control") != "no-store" || strings.Contains(string(b), "/plant.js") != (path == "/" || path == "/needs" || strings.HasPrefix(path, "/line/")) {
+		if r.StatusCode != 200 || r.Header.Get("Cache-Control") != "no-store" || strings.Contains(string(b), "/plant.js") != (path == "/" || path == "/?campaign=alpha" || path == "/needs" || strings.HasPrefix(path, "/line/")) {
 			t.Fatal(path)
 		}
 	}

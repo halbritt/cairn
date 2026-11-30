@@ -76,6 +76,18 @@
     for (const a of document.querySelectorAll("[data-needs-nav]"))
       a.setAttribute("aria-current", "page");
   }
+  let lineID = "";
+  if (location.pathname.startsWith("/line/")) {
+    try {
+      lineID = decodeURIComponent(location.pathname.slice(6)) || "unknown";
+    } catch {
+      lineID = "unknown";
+    }
+    document.body.classList.add("line-page");
+    set(document.querySelector("h1"), "Line");
+    document.title = "Line · Cairn";
+    document.querySelector("header nav a").removeAttribute("aria-current");
+  }
   const fresh = el("fresh"),
     sources = el("sources");
   const lineName = (line) => (line.withheld ? "text withheld" : line.name);
@@ -237,14 +249,6 @@
     for (const n of existing.values()) n.remove();
   }
   function selection() {
-    let selected = "";
-    if (location.pathname.startsWith("/line/")) {
-      try {
-        selected = decodeURIComponent(location.pathname.slice(6));
-      } catch {
-        selected = "unknown";
-      }
-    }
     if (location.pathname.startsWith("/agent/")) {
       const label = location.pathname.slice(7);
       const line = census?.lines?.find((l) =>
@@ -260,55 +264,21 @@
               line.agents.find((a) => a.label === label).state
           : "The sender is not online.",
       );
-      el("selected-campaign").hidden = true;
       return;
     }
-    const l = census?.lines?.find((l) => l.id === selected);
-    el("selection").hidden = !selected;
-    if (!selected) return;
-    set(el("selected-name"), l ? lineName(l) : "Line unavailable");
-    const campaign = el("selected-campaign");
-    campaign.hidden = !l || l.kind !== "campaign" || l.withheld;
-    if (campaign.hidden) campaign.removeAttribute("href");
-    else campaign.href = "/?campaign=" + encodeURIComponent(l.name);
-    const names = l?.agents.map((a) => a.label + " · " + a.state) || [];
-    for (const a of l?.also || [])
-      names.push(
-        a.label +
-          " also in this line, counted in " +
-          lineName(
-            census.lines.find((l) => l.id === a.counted_in) || {
-              name: "another line",
-            },
-          ),
-      );
-    set(
-      el("selected-agents"),
-      names.join(" / ") ||
-        (l ? "No agent online" : "This line is absent from the latest census."),
-    );
+    el("selection").hidden = true;
   }
-  document.addEventListener("click", (e) => {
-    const a = e.target.closest("a");
-    if (
-      !a ||
-      e.ctrlKey ||
-      e.metaKey ||
-      e.shiftKey ||
-      !a.pathname.startsWith("/line/")
-    )
-      return;
-    e.preventDefault();
-    history.pushState(null, "", a.pathname);
-    selection();
-    el("selection").scrollIntoView();
-  });
-  window.addEventListener("popstate", selection);
   function render(c) {
     const focusID =
       document.activeElement?.closest("[data-line]")?.dataset.line;
     const previousY = window.scrollY;
     census = c;
+    if (lineID) {
+      el("view").hidden = false;
+      renderFactoryLine(c, { el, node, set, age });
+      freshness();
+      return;
+    }
     if (attention.full) {
       attention.renderList(c);
       freshness();
@@ -395,10 +365,17 @@
     store = "waiting";
     let receivedCensus = false;
     let initialSnapshot;
-    const source = new EventSource(
-      (attention.full ? "/api/swarm/needs/stream" : "/api/swarm/stream") +
-        (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""),
+    const address = new URL(
+      lineID
+        ? "/api/swarm/line/stream"
+        : attention.full
+          ? "/api/swarm/needs/stream"
+          : "/api/swarm/stream",
+      location.origin,
     );
+    if (lineID) address.searchParams.set("id", lineID);
+    if (cursor) address.searchParams.set("cursor", cursor);
+    const source = new EventSource(address);
     function on(type, fn) {
       source.addEventListener(type, (e) => {
         if (own === epoch) fn(JSON.parse(e.data), e);
@@ -407,7 +384,8 @@
     on("hello", (msg) => {
       streamKey = msg.stream;
       began =
-        msg.scope === (attention.full ? "needs" : "plant")
+        msg.scope ===
+        (lineID ? "line:" + lineID : attention.full ? "needs" : "plant")
           ? Date.parse(msg.started)
           : Infinity;
     });
@@ -429,7 +407,7 @@
       connected = receivedCensus;
       store = t.store;
       if (t.store === "live" && !t.db_observed_at) store = "not readable";
-      if (t.store === "live" && t.db_observed_at) {
+      if ((t.store === "live" || lineID) && t.db_observed_at) {
         db = Date.parse(t.db_observed_at);
         const observed = initialSnapshot ?? census;
         if (!observed?.invalid && Number.isInteger(observed?.total))

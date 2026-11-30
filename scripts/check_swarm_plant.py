@@ -467,6 +467,8 @@ def inspect_browser(seed, url, pw, details=True):
                 )
             if mode == "panes":
                 assert "finished" not in page.locator("#legend").inner_text()
+        if details:
+            inspect_line(seed, page.context, url)
         inspect_factory_needs(seed, page, url, c["needs"])
         if details:
             inspect_details(seed, page, url, c, frames)
@@ -549,6 +551,63 @@ def check_readiness(context, url, census):
         assert p.locator("html").get_attribute("data-store-ready") == "false"
     finally:
         p.close()
+
+
+def inspect_line(seed, context, url):
+    page = context.new_page()
+    try:
+        page.goto(url + "/?campaign=search-rework")
+        page.locator("#line-name:text-is('search-rework')").wait_for()
+        assert "/line/campaign" in page.url
+        assert "496 completed" in page.locator("#line-header").inner_text()
+        assert page.locator("#line-gates a[href^='/needs?row=']").count() > 0
+        assert page.locator("#line-messages").get_attribute("tabindex") == "0"
+        assert "PRIVATE-BOARD" not in page.locator("#line-screen").inner_text()
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.reload()
+        page.locator("#line-agents > li").first.wait_for()
+        page.evaluate("scrollTo(0,0)")
+        work = page.locator("#line-working")
+        if not work.inner_text():
+            work = page.locator("#line-agents li").filter(has=page.locator('[data-state="working"]')).first
+        assert "PRIVATE-TASK-MARKER" in work.inner_text()
+        assert work.bounding_box()["y"] + work.bounding_box()["height"] < page.locator(".bottom").bounding_box()["y"]
+        page.screenshot(path=str(seed.directory / "line-390.png"))
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        print("Line 390×844 working task bottom", round(work.bounding_box()["y"] + work.bounding_box()["height"]), flush=True)
+        # Only this synthetic member goes offline. The fold remains inspectable during a store outage.
+        member = seed.sql("""SELECT id FROM fixture_station WHERE campaigns ? 'search-rework'
+            AND state='working' ORDER BY key LIMIT 1""")
+        seed.sql(f"UPDATE cairn.agent_session SET stopped=true WHERE agent_id='{member}'")
+        fold = page.locator("#line-offline")
+        fold.locator("summary:text-is('+1 offline')").click()
+        assert "worker · last seen" in fold.inner_text() and not fold.locator("a").count()
+        (seed.directory / "mode").write_text("store")
+        page.locator("#fresh:text-matches('Not live')").wait_for()
+        assert "last seen" in fold.inner_text()
+        (seed.directory / "mode").write_text("")
+        seed.sql(f"UPDATE cairn.agent_session SET stopped=false WHERE agent_id='{member}'")
+        page.locator("html[data-store-ready=true]").wait_for()
+        # Put twelve unaffiliated sessions in one disposable project.
+        seed.sql("""UPDATE cairn.agent_session SET metadata=jsonb_set(metadata,'{project}','"line-layout"')
+            WHERE native_session_id IN (SELECT key FROM fixture_station WHERE project='orchard'
+            AND jsonb_array_length(campaigns)=0 ORDER BY key LIMIT 12)""")
+        page.set_viewport_size({"width":1280, "height":1100})
+        page.goto(url + "/line/project%3Aline-layout")
+        rows = page.locator("#line-agents > li")
+        rows.nth(11).wait_for()
+        assert rows.count() == 12 and rows.nth(11).bounding_box()["y"] + rows.nth(11).bounding_box()["height"] <= 1100
+        assert page.locator("#line-header").inner_text().count("no campaign assignments, gates or roles") == 1
+        page.screenshot(path=str(seed.directory / "line-1280.png"))
+        print("Line 1280×1100 twelfth agent bottom", round(rows.nth(11).bounding_box()["y"] + rows.nth(11).bounding_box()["height"]), flush=True)
+        page.goto(url + "/classic?campaign=search-rework")
+        assert page.locator('script[src$="app.js"]').count() == 1
+    finally:
+        page.close()
+        (seed.directory / "mode").write_text("")
+        seed.sql("""UPDATE cairn.agent_session SET metadata=jsonb_set(metadata,'{project}','"orchard"')
+            WHERE repo='fixture:plant' AND metadata->>'project'='line-layout'""")
+
 
 
 def inspect_factory_needs(seed, page, url, attention):
@@ -670,17 +729,7 @@ def inspect_details(seed, page, url, census, frames):
             assert f"{states.count(state)} {state}" in words
         assert item.locator(".marks .mark").count() == len(states)
         if line.get("also"):
-            item.locator("a").click()
-            assert (
-                "also in this line, counted in"
-                in page.locator("#selected-agents").inner_text()
-            )
-            campaign_link = page.locator("#selected-campaign")
-            assert (
-                campaign_link.is_visible()
-                and campaign_link.get_attribute("href") == "/?campaign=" + line["name"]
-            )
-            page.go_back()
+            assert item.locator("a").get_attribute("href").startswith("/line/")
     assert (
         "2 helper conversations are counted as agents"
         in page.locator("#helper").inner_text()
@@ -887,7 +936,7 @@ def inspect_details(seed, page, url, census, frames):
     (seed.directory / "disconnect").write_text("layout-browser")
     page.locator("#fresh:text-matches('Not live')").wait_for(timeout=15000)
     page.locator('[data-line="project:orchard"] a').click()
-    assert "orchard" in page.locator("#selected-name").inner_text()
+    page.locator("#line-name:text-is('orchard')").wait_for()
     page.go_back()
     page.unroute("**/api/swarm/stream*")
     page.locator("html[data-store-ready=true]").wait_for(timeout=20000)

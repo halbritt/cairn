@@ -1,0 +1,323 @@
+"use strict";
+function renderFactoryLine(line, { el, node, set, age }) {
+  const section = el("line-screen");
+  section.hidden = false;
+  set(el("line-name"), line.invalid || line.name);
+  document.title = (line.invalid || line.name) + " · Line · Cairn";
+  for (const child of section.children)
+    if (child.id !== "line-name" && !child.matches(".last-good"))
+      child.hidden = Boolean(line.invalid);
+  if (line.invalid) return;
+
+  const since = (stamp) => {
+    const t = node("time", null, age(Date.parse(stamp)));
+    t.dateTime = stamp;
+    return t;
+  };
+  const date = (stamp) =>
+    new Date(stamp).toLocaleString([], {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  const link = (path, text) => {
+    const a = node("a", null, text);
+    a.href = path;
+    return a;
+  };
+  const item = (parent, ...contents) => {
+    const li = node("li");
+    li.append(...contents);
+    parent.append(li);
+    return li;
+  };
+  const replace = (id) => {
+    const n = el(id);
+    n.replaceChildren();
+    return n;
+  };
+  const open = new Set(
+    [...section.querySelectorAll("details[open][data-fold]")].map(
+      (n) => n.dataset.fold,
+    ),
+  );
+  const active = section.contains(document.activeElement)
+    ? document.activeElement.dataset.focus
+    : null;
+  const fold = (key, title) => {
+    const d = node("details"),
+      summary = node("summary", null, title);
+    d.dataset.fold = key;
+    d.open = open.has(key);
+    summary.dataset.focus = key;
+    d.append(summary);
+    return d;
+  };
+  const header = replace("line-header"),
+    campaign = line.kind === "campaign";
+  const agents = line.agents || [],
+    offline = line.offline || [];
+  const meta = node("p", "line-meta");
+  meta.append(
+    (campaign
+      ? "Campaign"
+      : line.kind === "project"
+        ? "Project, no campaign"
+        : "No project") +
+      " · " +
+      (agents.length - (line.also?.length || 0)) +
+      (line.also?.length ? " online here · " : " online · ") +
+      offline.length +
+      " offline",
+  );
+  if (line.root) meta.append(" · Root " + line.root);
+  if (line.created) meta.append(" · ", since(line.created), " old");
+  header.append(meta);
+  if (line.purpose) {
+    const d = fold("purpose", line.purpose.split(/\r?\n/)[0]);
+    d.className = "line-purpose";
+    d.append(node("p", null, line.purpose));
+    header.append(d);
+  }
+  if (line.also?.length) {
+    const d = fold(
+      "also",
+      line.also.length + " also in this line, counted elsewhere",
+    );
+    for (const a of line.also)
+      d.append(
+        node(
+          "p",
+          null,
+          a.label + " also in this line, counted in " + a.counted_in,
+        ),
+      );
+    header.append(d);
+  }
+  if (campaign) {
+    const counts = Object.entries(line.assignments || {}).map(
+      ([k, n]) => n + " " + k.replaceAll("_", " "),
+    );
+    header.append(
+      node(
+        "p",
+        "line-counts",
+        counts.length ? "Assignments: " + counts.join(", ") : "No assignments",
+      ),
+    );
+  } else
+    header.append(
+      node(
+        "p",
+        null,
+        "Cairn has no campaign assignments, gates or roles for these agents.",
+      ),
+    );
+  const gates = replace("line-gates"),
+    all = line.gates || [];
+  if (campaign) {
+    const owners = all.filter((g) => g.owner),
+      more = all.filter((g) => !g.owner);
+    function gate(g) {
+      const p = node("p", g.owner ? "owner-gate" : "");
+      const text = (g.owner ? "Needs you · " : "") + g.kind + " · " + g.title;
+      p.append(
+        g.key ? link("/needs?row=" + encodeURIComponent(g.key), text) : text,
+      );
+      if (g.due) p.append(" · due " + date(g.due));
+      else p.append(" · ", since(g.since));
+      return p;
+    }
+    for (const g of owners) gates.append(gate(g));
+    if (more.length) {
+      const d = fold(
+        "gates",
+        more.length +
+          " " +
+          (owners.length ? "more " : "") +
+          "gate" +
+          (more.length === 1 ? "" : "s"),
+      );
+      d.className = "line-gate-list";
+      if (!section.dataset.rendered && innerWidth > 650) d.open = true;
+      for (const g of more) d.append(gate(g));
+      gates.append(d);
+    } else if (!all.length) gates.append(node("p", null, "No open gates"));
+  }
+  function requestText(r) {
+    if (!r.group) return "no reply yet from " + r.missing.join(", ");
+    let text =
+      (r.incomplete ? "at least " : "") +
+      (r.counted || 0) +
+      " of " +
+      r.total +
+      " replied";
+    if (r.missing?.length) text += " · no reply from " + r.missing.join(", ");
+    if (r.cancelled) text += ", " + r.cancelled + " cancelled";
+    if (r.group === "collected")
+      text += " · closed: all " + r.total + " replied";
+    if (r.group === "partial")
+      text += " · closed with " + (r.counted || 0) + " of " + r.total;
+    if (r.group === "incomplete") text += " · closed, not complete";
+    for (const [k, n] of Object.entries(r.other || {})) {
+      text +=
+        " · " +
+        n +
+        " " +
+        (k === "unmatched"
+          ? n === 1
+            ? "reply that matches no member"
+            : "replies that match no member"
+          : k + (n === 1 ? " reply" : " replies"));
+    }
+    return text;
+  }
+  const working = agents.find(
+      (a) => a.state === "working" || a.state === "busy",
+    ),
+    workingLine = replace("line-working");
+  if (working && agents[0] !== working)
+    workingLine.append(
+      node("b", null, "Working · " + working.label),
+      " · ",
+      working.task,
+    );
+  const list = replace("line-agents"),
+    requests = line.requests || [];
+  for (const a of agents) {
+    const identity = node("div"),
+      station = link("/agent/" + a.label, a.label);
+    station.dataset.focus = a.label;
+    identity.append(station, " ", node("small", null, a.role || ""));
+    const state = node("span", "line-state", a.state);
+    state.dataset.state = a.state;
+    identity.prepend(state, " ");
+    const task = node("div", "line-task");
+    task.append(node("span", null, a.task), node("small", null, a.source));
+    const flow = node("div", "line-flow");
+    if (a.held) {
+      const noun = a.held_kind || "delivery";
+      const plural = noun === "delivery" ? "deliveries" : noun + "s";
+      const p = node(
+        "div",
+        null,
+        "Holds " + a.held + " " + (a.held === 1 ? noun : plural),
+      );
+      if (a.held_since) p.append(" for ", since(a.held_since));
+      flow.append(p);
+    }
+    if (a.queue) {
+      const p = node("div", null, a.queue + " queued · oldest ");
+      p.append(since(a.oldest));
+      flow.append(p);
+    }
+    const outgoing = requests.filter(
+      (r) => r.sender === a.label && (!r.group || r.group === "open"),
+    );
+    if (outgoing.length) {
+      const p = node("div", null, requestText(outgoing[0]) + " · ");
+      p.append(since(outgoing[0].since));
+      flow.append(p);
+      if (outgoing.length > 1)
+        flow.append(
+          link("#line-requests", outgoing.length - 1 + " more requests"),
+        );
+    }
+    for (const w of a.waits || [])
+      flow.append(
+        node(
+          "div",
+          null,
+          "Registered wait on " + w.on + ", until " + date(w.until),
+        ),
+      );
+    const c = a.context,
+      room = node("div", "line-context");
+    if (c.used == null) {
+      room.append("Context not known", node("small", null, c.reason));
+    } else {
+      room.append(
+        (c.reason ? c.reason + " · " : "") +
+          (c.used > 100
+            ? "over 100% used, as measured "
+            : c.used + "% used, measured "),
+        since(c.at),
+        " ago",
+      );
+      if (!c.reason) {
+        const bar = node("meter");
+        bar.min = 0;
+        bar.max = 100;
+        bar.value = c.used;
+        bar.setAttribute("aria-label", "Context used, limit 90% used");
+        bar.title = "Limit: 90% used";
+        const track = node("div", "line-meter");
+        track.append(bar);
+        room.append(track);
+      }
+    }
+    if (c.compactions != null) {
+      room.append(
+        node(
+          "small",
+          null,
+          (c.partial ? "At least " : "") +
+            c.compactions +
+            " compaction" +
+            (c.compactions === 1 ? "" : "s"),
+        ),
+      );
+    }
+    item(list, identity, task, flow, room);
+  }
+  if (!agents.length) item(list, "No agent online");
+  const off = el("line-offline");
+  off.hidden = !offline.length;
+  set(off.querySelector("summary"), "+" + offline.length + " offline");
+  const offList = off.querySelector("ul");
+  offList.replaceChildren();
+  for (const a of offline)
+    item(
+      offList,
+      a.label +
+        " · " +
+        a.role +
+        " · " +
+        (a.seen ? "last seen " + date(a.seen) : "last seen unknown"),
+    );
+  const messages = el("line-messages"),
+    scroll = messages.scrollTop;
+  messages.replaceChildren();
+  for (const m of line.messages || [])
+    item(
+      messages,
+      m.sender +
+        " → " +
+        m.to +
+        " · " +
+        m.kind +
+        (m.summary ? " · " + m.summary : "") +
+        " · ",
+      since(m.at),
+    );
+  if (!messages.children.length) item(messages, "No recent messages");
+  messages.scrollTop = scroll;
+  const pairs = replace("line-requests");
+  for (const r of requests)
+    item(
+      pairs,
+      r.sender +
+        " · " +
+        requestText(r) +
+        (r.summary ? " · " + r.summary : "") +
+        " · ",
+      since(r.since),
+    );
+  if (!requests.length) item(pairs, "No open requests");
+  if (active)
+    section
+      .querySelector('[data-focus="' + CSS.escape(active) + '"]')
+      ?.focus({ preventScroll: true });
+  section.dataset.rendered = "true";
+}

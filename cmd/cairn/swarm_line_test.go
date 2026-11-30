@@ -1,0 +1,130 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/halbritt/cairn/core"
+)
+
+func TestSwarmLineTaskSources(t *testing.T) {
+	s := newSwarmServer(nil, "", 1, swarmTestToken, swarmNoPanes)
+	prompt := swarmPrompt{swarmPromptLine: swarmPromptLine{Text: "Plan route"}, Kind: swarmPromptTyped}
+	generated := core.DeriveCampaignAgentSummary(core.TeamCampaign{Campaign: "route"}, "agent/other", nil)
+	for _, tc := range []struct{ assignment, task, kind, held, sent, text, source string }{
+		{"Verify route", "Review path", swarmPromptTyped, "Request", "Sent", "Verify route", "Campaign assignment"},
+		{"", "Review path", swarmPromptTyped, "Request", "Sent", "Review path", "Reported task"},
+		{"", generated, swarmPromptTyped, "Request", "Sent", "Plan route", "First line of your prompt"},
+		{"", generated, swarmPromptAgentMessage, "Request", "Sent", "Plan route", "Started by an agent message"},
+		{"", generated, "", "Request", "Sent", "Request", "Held request"},
+		{"", generated, "", "", "Sent", "Sent", "Latest message sent"},
+		{"", generated, "", "", "", "Nothing reported", "Prompt history unavailable"},
+	} {
+		prompt.Kind = tc.kind
+		text, from := s.lineTask(tc.assignment, tc.task, prompt, tc.held, tc.sent, "PRIVATE-READER-ERROR")
+		if text != tc.text || from != tc.source {
+			t.Fatalf("%q from %q, wanted %q from %q", text, from, tc.text, tc.source)
+		}
+	}
+	for _, raw := range []string{"One permitted line\n" + swarmTestToken, strings.Repeat("x", 256) + swarmTestToken, "private [hidden] tail"} {
+		if s.lineSummary(raw) != "Text withheld" {
+			t.Fatal("withheld field was released")
+		}
+	}
+}
+func TestSwarmLineProjection(t *testing.T) {
+	s := newSwarmServer(nil, "", 1, "", swarmNoPanes)
+	now := time.Now()
+	old := now.Add(-25 * time.Hour)
+	line := plantLine{ID: "campaign:one", Name: "one", Kind: "campaign", raw: "one", Agents: []plantAgent{{id: "a", Label: "agent-1", State: "working"}}}
+	facts := core.LineFacts{
+		Members: []core.LineMember{
+			{Principal: "agent/a", Label: "agent-1", Execution: "e", Role: "worker", Online: true},
+			{Principal: "agent/off", Label: "agent-2", Role: "lead", LastSeen: old},
+		},
+		Ledger: []core.CampaignLedgerItem{
+			{Kind: "assignment", Status: "in_progress", Owner: "agent/a", Summary: "Build roof"},
+			{Kind: "assignment", Status: "completed"},
+			{Kind: "decision", ItemKey: "gate", Summary: "Choose tile"},
+		},
+		Holds:  []core.LineHold{{Owner: "agent/a", Kind: "request", Since: &old}},
+		Waits:  []core.LineWait{{Owner: "agent/a", Recipient: "agent/b", Deadline: now}},
+		Labels: map[string]string{"agent/a": "agent-1", "agent/b": "agent-3"},
+		Pairs: []core.PlantRequestPair{
+			{Event: "group", Sender: "agent/a", Group: "partial", Reply: "counted"},
+			{Event: "group", Sender: "agent/a", Group: "partial", Recipient: "agent/b", Code: "operator_cancelled"},
+		},
+		GroupSizes:   map[string]int{"group": 3},
+		Observations: []core.PlantResponseObservation{{Event: "group", Disposition: "late"}},
+	}
+	v := plantObservation{
+		projection: &plantCensus{Lines: []*plantLine{&line}},
+		facts: &core.PlantFacts{
+			Sessions: []core.PlantSession{{ID: "a", Execution: "e"}},
+			Queues:   map[string]core.PlantQueue{"agent/a": {Count: 5, Oldest: old}},
+		},
+		attention: &factoryNeeds{details: map[string]*needDetail{"decision:one/decision/gate": {Row: needRow{Gate: true}}}},
+	}
+	w := swarmWindowView{swarmWindowObservation: swarmWindowObservation{
+		Status: "ok", Windows: map[string]swarmWindow{"a": {UsedTokens: 92, WindowTokens: 100, MeasuredAt: old, Compactions: 2}},
+	}}
+	out := s.projectLine(&line, v, facts, w, swarmPromptView{}, now)
+	a := out.Agents[0]
+	if a.State != "working" || a.Task != "Build roof" || a.Held != 1 || a.HeldKind != "request" || a.Queue != 5 || a.Waits[0].On != "agent-3" {
+		t.Fatalf("agent work and flow: %+v", a)
+	}
+	if *a.Context.Used != 92 || a.Context.Reason != "Historic" || *a.Context.Compactions != 2 {
+		t.Fatalf("context: %+v", a.Context)
+	}
+	if out.Offline[0].Label != "agent-2" || out.Offline[0].Seen == nil || !out.Gates[0].Owner || out.Assignments["completed"] != 1 {
+		t.Fatalf("campaign ledger and membership: %+v", out)
+	}
+	r := out.Requests[0]
+	if !r.Incomplete || r.Counted != 1 || r.Cancelled != 1 || r.Total != 3 || r.Other["late"] != 1 || r.Missing[0] != "agent-3" {
+		t.Fatalf("response group: %+v", r)
+	}
+	data, _ := json.Marshal(out)
+	for _, raw := range []string{"agent/a", "agent/b", "agent/off", "execution_id", "pane_title", "event_id"} {
+		if strings.Contains(string(data), raw) {
+			t.Fatal(raw)
+		}
+	}
+}
+
+func TestSwarmLineSharedScope(t *testing.T) {
+	s := newSwarmServer(nil, "repo", 9000, "test-token", swarmNoPanes)
+	s.plant.read = func(context.Context, string) (core.PlantFacts, error) {
+		return core.PlantFacts{ObservedAt: time.Now(), Generation: 1, Total: 1, Sessions: []core.PlantSession{{ID: "abc", Label: "agent-1", Execution: "exec", Online: true, Project: "plum"}}}, nil
+	}
+	var reads atomic.Int32
+	s.readLine = func(_ context.Context, repo, kind, name string, generation int64) (core.LineFacts, error) {
+		if repo != "repo" || kind != "project" || name != "plum" || generation != 1 {
+			return core.LineFacts{}, errors.New("wrong scope")
+		}
+		reads.Add(1)
+		return core.LineFacts{Members: []core.LineMember{{Principal: "agent/abc", Execution: "exec", Label: "agent-1", Task: "Inspect the roof", Online: true}}}, nil
+	}
+	req := httptest.NewRequest("GET", "/api/swarm/line?id=project:plum", nil)
+	first, closeFirst, h := s.subscribeFactory(req)
+	defer closeFirst()
+	a := <-first
+	second, closeSecond, other := s.subscribeFactory(req)
+	defer closeSecond()
+	b := <-second
+	if a.store != "live" || !strings.Contains(string(a.census), "Inspect the roof") || h != other || a.revision != b.revision || a.window != b.window || reads.Load() != 1 {
+		t.Fatalf("scope did not share its first read: %s %s", a.census, b.census)
+	}
+	req = httptest.NewRequest("GET", "/api/swarm/line?id=project:missing", nil)
+	missing, done, _ := s.subscribeFactory(req)
+	defer done()
+	absent := <-missing
+	if strings.Contains(string(absent.census), "roof") || !strings.Contains(string(absent.census), "Line unavailable") || reads.Load() != 1 || absent.window == a.window {
+		t.Fatal("cross-line snapshot or cursor")
+	}
+}

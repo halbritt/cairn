@@ -1,0 +1,145 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// All clients on one Line share its store read, projection and cursor history.
+// Plant subscriptions never start the prompt or window readers.
+func (s *swarmServer) subscribeFactory(r *http.Request) (chan plantObservation, func(), *plantHub) {
+	if !strings.HasPrefix(r.URL.Path, "/api/swarm/line") {
+		ch, done := s.plantSubscribe()
+		return ch, done, &s.plant
+	}
+	id := r.URL.Query().Get("id")
+	s.linesMu.Lock()
+	defer s.linesMu.Unlock()
+	if s.lines == nil {
+		s.lines = map[string]*plantHub{}
+	}
+	h := s.lines[id]
+	if h == nil {
+		h = &plantHub{clients: map[chan plantObservation]struct{}{}}
+		s.lines[id] = h
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ch := make(chan plantObservation, 4)
+	h.clients[ch] = struct{}{}
+	if h.cancel == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		h.cancel = cancel
+		s.prompts.acquire()
+		s.windows.acquire()
+		go s.observeLine(ctx, h, id)
+	} else if h.current.store != "" {
+		current := h.current
+		current.changed = true
+		ch <- current
+	}
+	return ch, func() {
+		s.linesMu.Lock()
+		defer s.linesMu.Unlock()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		delete(h.clients, ch)
+		if len(h.clients) == 0 && s.lines[id] == h {
+			delete(s.lines, id)
+			h.cancel()
+		}
+	}, h
+}
+func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
+	defer s.windows.release()
+	defer s.prompts.release()
+	defer func() {
+		s.linesMu.Lock()
+		defer s.linesMu.Unlock()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if s.lines[id] == h {
+			delete(s.lines, id)
+		}
+		for ch := range h.clients {
+			close(ch)
+			delete(h.clients, ch)
+		}
+	}()
+	ch, done := s.plantSubscribe()
+	defer done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case v, ok := <-ch:
+			if !ok {
+				return
+			}
+			var data json.RawMessage
+			if v.store == "live" && v.projection != nil {
+				var l *plantLine
+				for _, line := range v.projection.Lines {
+					if line.ID == id {
+						l = line
+						break
+					}
+				}
+				switch {
+				case v.projection.Invalid != "":
+					v.store = "not readable"
+				case l == nil:
+					data = json.RawMessage(`{"invalid":"Line unavailable"}`)
+				default:
+					query, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
+					f, err := s.readLine(query, s.collection, l.Kind, l.raw, v.facts.Generation)
+					cancel()
+					if err != nil {
+						v.store = "not readable"
+					} else {
+						now := s.now()
+						data, _ = json.Marshal(s.projectLine(l, v, f, s.windowView(now), s.promptView(now), now))
+					}
+				}
+			}
+			h.mu.Lock()
+			current := h.current
+			if h.window == "" || v.facts != nil && h.generation != v.facts.Generation {
+				h.window = strconv.FormatInt(time.Now().UnixNano(), 36)
+				h.history = nil
+				h.sequence = 0
+				current = plantObservation{}
+			}
+			if v.facts != nil {
+				h.generation = v.facts.Generation
+			}
+			current.window = h.window
+			current.changed = false
+			if len(data) > 0 && (!bytes.Equal(current.census, data) || current.store != v.store) {
+				h.record(&current, data, s.now())
+			}
+			current.store = v.store
+			if v.store == "live" {
+				current.db = v.db
+			}
+			current.retainDate = true
+			current.panes = v.panes
+			current.paneStatus = v.paneStatus
+			h.current = current
+			for c := range h.clients {
+				select {
+				case c <- current:
+				default:
+					close(c)
+					delete(h.clients, c)
+				}
+			}
+			h.mu.Unlock()
+		}
+	}
+}

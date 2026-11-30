@@ -108,7 +108,7 @@ func (s *Store) swarmContextRoomTx(ctx context.Context, tx pgx.Tx, sc swarmScope
 // first, so a PreCompact row cannot resolve an identity collision. A stopped
 // registration's expires_at records its stop; an expired heartbeat alone
 // leaves the interval open because the session can resume.
-const swarmContextRoomSQL = `
+const swarmContextBoundaries = `
 WITH member_sessions AS (
  SELECT agent_id, repo, native_session_id, metadata->>'harness' AS harness, started_at,
   CASE WHEN stopped THEN expires_at END AS stopped_at,
@@ -139,7 +139,9 @@ WITH member_sessions AS (
    AND (a.stopped_at IS NULL OR other.started_at<=a.stopped_at)
    AND (NOT other.stopped OR other.expires_at>=a.started_at)
  )
-), sessions AS (
+)`
+
+const swarmContextRoomSQL = swarmContextBoundaries + `, sessions AS (
  SELECT *, COALESCE(last_compaction_at, CASE WHEN compactions IS NULL THEN started_at END) AS counting_since
  FROM boundaries
 )

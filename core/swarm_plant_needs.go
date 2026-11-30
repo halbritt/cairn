@@ -47,11 +47,11 @@ type PlantAttention struct {
 // and a cancelled member still belongs to its response group. Only the store's
 // admitted reply counts for a group. A direct reply must run in the reverse
 // direction and name this exact request.
-const plantRequestPairsSQL = `
-WITH replies AS (
+const swarmRepliesCTE = `replies AS (
  SELECT DISTINCT ON (causation_id,publisher,destination_name,correlation_id) causation_id,publisher,destination_name,correlation_id,event_id,created_at
- FROM cairn.agent_event WHERE repo=$1 AND kind='response' AND destination_type='agent' AND causation_id IS NOT NULL
- ORDER BY causation_id,publisher,destination_name,correlation_id,position
+ FROM cairn.agent_event WHERE repo=$1 AND kind='response' AND destination_type='agent' AND causation_id IS NOT NULL`
+
+const swarmPairsCTE = ` ORDER BY causation_id,publisher,destination_name,correlation_id,position
 ),
 pairs(event,publisher,consumer,delivery,state,code,group_state,reply,created,expect_by,replied,closed) AS MATERIALIZED (
 SELECT e.event_id,e.publisher,d.consumer,d.delivery_id,d.state,d.code,coalesce(g.state,''),
@@ -69,9 +69,10 @@ LEFT JOIN cairn.agent_response_group_member m ON m.delivery_id=d.delivery_id AND
 LEFT JOIN cairn.agent_event gr ON gr.event_id=m.response_event_id
 LEFT JOIN replies r ON r.causation_id=e.event_id AND r.publisher=d.consumer AND r.destination_name=e.publisher AND r.correlation_id IS NOT DISTINCT FROM e.correlation_id
 WHERE e.repo=$1 AND e.kind='request'
-AND ((e.destination_type='agent' AND e.destination_name=d.consumer AND g.event_id IS NULL) OR m.delivery_id IS NOT NULL)
-),
-oldest AS (
+AND ((e.destination_type='agent' AND e.destination_name=d.consumer AND g.event_id IS NULL) OR m.delivery_id IS NOT NULL)`
+
+const plantRequestPairsSQL = `WITH ` + swarmRepliesCTE + swarmPairsCTE + `
+), oldest AS (
  SELECT delivery,row_number() OVER (ORDER BY created,event,consumer) AS ordinal,count(*) OVER () AS total
  FROM pairs WHERE reply IS NULL AND NOT closed
  ORDER BY created,event,consumer LIMIT 5
