@@ -4,17 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<title>Plant control room (prototype)</title>
+<title>Plant · control room (prototype)</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to the content</a>
 
-<header class="strip" role="banner">
+<header class="strip" id="strip">
   <div class="strip-in">
-    <a class="plant-name" href="#plant" aria-label="Plant, the first screen">
-      <span class="plant-glyph" aria-hidden="true"></span><span>Plant</span>
-    </a>
+    <span class="plant-name"><span class="plant-glyph" aria-hidden="true"></span><span class="plant-word">Control room</span></span>
     <nav class="tabs" aria-label="Screens" id="tabs-top"></nav>
     <button type="button" class="fresh" id="fresh" aria-expanded="false" aria-controls="sources"></button>
     <label class="proto">
@@ -25,12 +23,13 @@
 </header>
 
 <div id="sources" class="sources" hidden></div>
+<div id="selfcheck" class="banner bad" role="alert" hidden></div>
 <div id="banner"></div>
 <main id="main" tabindex="-1"></main>
 
 <nav class="tabs-bottom" aria-label="Screens" id="tabs-bottom"></nav>
-<div id="sheet" class="sheet" hidden></div>
-<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<div id="scrim" class="scrim" hidden></div>
+<div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-h" hidden></div>
 
 <noscript><p class="noscript">This prototype needs JavaScript. It makes no network request.</p></noscript>
 <script src="data.js"></script>
