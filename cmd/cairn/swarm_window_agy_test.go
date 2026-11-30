@@ -100,9 +100,19 @@ type agyStep struct {
 	kind    int
 	created time.Time // zero leaves the step without a time
 	payload int       // bytes of invented step content
+	// For the start reading: the whole step message in place of invented
+	// content, a step without a payload, a payload format other than 0, and
+	// metadata in place of the time.
+	message []byte
+	absent  bool
+	format  int
+	meta    []byte
 }
 
 func (step agyStep) metadata() []byte {
+	if step.meta != nil {
+		return step.meta
+	}
 	var metadata [][]byte
 	if !step.created.IsZero() {
 		metadata = append(metadata, agyBytes(1, agyNumber(1, uint64(step.created.Unix())), agyNumber(2, uint64(step.created.Nanosecond()))))
@@ -133,7 +143,14 @@ func (store agyStore) build(t *testing.T) []byte {
 	var entries [][2]int
 	for number, step := range store.steps {
 		key := store.firstStep + int64(number)
-		rows = append(rows, agyRow{key, agyRecord(nil, step.kind, 3, 0, step.metadata(), nil, nil, nil, nil, agyText(step.payload), 0)})
+		var payload any = agyText(step.payload)
+		switch {
+		case step.absent:
+			payload = nil
+		case step.message != nil:
+			payload = step.message
+		}
+		rows = append(rows, agyRow{key, agyRecord(nil, step.kind, 3, 0, step.metadata(), nil, nil, nil, nil, payload, step.format)})
 		entries = append(entries, [2]int{step.kind, int(key)})
 	}
 	fixture.table(steps, rows, store.perLeaf)

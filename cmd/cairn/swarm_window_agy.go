@@ -116,19 +116,33 @@ func swarmAgyStorePath(session swarmLocalSession) (home, path string, err error)
 // save, so an unchanged pair was a committed state for the whole read.
 func (file swarmWindowFile) measureAgy(ctx context.Context, access swarmTranscriptAccess, root *os.Root, store *os.File,
 	cache, next map[swarmTranscriptStamp]cachedSwarmWindow) cachedSwarmWindow {
-	for attempt := 0; attempt < swarmAgyAttempts; attempt++ {
-		if measured, done := file.attemptAgy(ctx, access, root, store, cache, next); done {
-			return measured
-		}
-	}
-	return cachedSwarmWindow{reason: "Antigravity conversation store changed while it was read"}
+	return swarmAgyRead(ctx, file, access, root, store, cache, next,
+		func(reading *swarmAgyReading) (cachedSwarmWindow, error) {
+			window, err := reading.window()
+			return cachedSwarmWindow{window: window}, err
+		},
+		func(reason string) cachedSwarmWindow { return cachedSwarmWindow{reason: reason} })
 }
 
-// attemptAgy takes one reading. It reports false when the store or its log
-// changed under the reading.
-func (file swarmWindowFile) attemptAgy(ctx context.Context, access swarmTranscriptAccess, root *os.Root, store *os.File,
-	cache, next map[swarmTranscriptStamp]cachedSwarmWindow) (cachedSwarmWindow, bool) {
-	fail := func(reason string) (cachedSwarmWindow, bool) { return cachedSwarmWindow{reason: reason}, true }
+// swarmAgyRead takes a reading of a store with read, again when the store or
+// its log changed under it. refused makes the result for a reason. A result is
+// kept in next for the state of the store and the log that it was read from.
+func swarmAgyRead[T any](ctx context.Context, file swarmWindowFile, access swarmTranscriptAccess, root *os.Root, store *os.File,
+	cache, next map[swarmTranscriptStamp]T, read func(*swarmAgyReading) (T, error), refused func(string) T) T {
+	for attempt := 0; attempt < swarmAgyAttempts; attempt++ {
+		if result, done := swarmAgyAttempt(ctx, file, access, root, store, cache, next, read, refused); done {
+			return result
+		}
+	}
+	return refused("Antigravity conversation store changed while it was read")
+}
+
+// swarmAgyAttempt takes one reading. It reports false when the store or its
+// log changed under the reading.
+func swarmAgyAttempt[T any](ctx context.Context, file swarmWindowFile, access swarmTranscriptAccess, root *os.Root, store *os.File,
+	cache, next map[swarmTranscriptStamp]T, read func(*swarmAgyReading) (T, error), refused func(string) T) (T, bool) {
+	var none T
+	fail := func(reason string) (T, bool) { return refused(reason), true }
 	// Each attempt opens the log that is there now. The client removes the log
 	// when it closes the store and starts another at its next save, and an
 	// earlier log must not lie over a store that has moved on.
@@ -143,7 +157,7 @@ func (file swarmWindowFile) attemptAgy(ctx context.Context, access swarmTranscri
 		// again. A name that is still no regular file is a link and stays
 		// refused.
 		if named, statErr := root.Lstat(file.relative + "-wal"); errors.Is(statErr, os.ErrNotExist) || statErr == nil && named.Mode().IsRegular() {
-			return cachedSwarmWindow{}, false
+			return none, false
 		}
 		return fail("Antigravity write-ahead log could not be opened read-only")
 	case !errors.Is(err, os.ErrNotExist):
@@ -171,8 +185,7 @@ func (file swarmWindowFile) attemptAgy(ctx context.Context, access swarmTranscri
 	if current.log.size > 0 {
 		reading.log, reading.logSize = input(log), current.log.size
 	}
-	window, err := reading.window()
-	measured := cachedSwarmWindow{window: window}
+	measured, err := read(&reading)
 	var refusal swarmAgyRefusal
 	settled := err == nil
 	switch {
@@ -181,9 +194,9 @@ func (file swarmWindowFile) attemptAgy(ctx context.Context, access swarmTranscri
 		return fail("Context read canceled")
 	case errors.As(err, &refusal):
 		// A journal can go away while the store keeps its size and times.
-		measured, settled = cachedSwarmWindow{reason: string(refusal)}, refusal != swarmAgyUnfinished
+		measured, settled = refused(string(refusal)), refusal != swarmAgyUnfinished
 	default:
-		measured = cachedSwarmWindow{reason: "Antigravity conversation store could not be read"}
+		measured = refused("Antigravity conversation store could not be read")
 	}
 	after, reason := file.stampAgy(access, store, log)
 	if reason != "" {
@@ -194,7 +207,7 @@ func (file swarmWindowFile) attemptAgy(ctx context.Context, access swarmTranscri
 	named, err := root.Lstat(file.relative)
 	opened, statErr := store.Stat()
 	if after != current || err != nil || statErr != nil || !os.SameFile(named, opened) {
-		return cachedSwarmWindow{}, false
+		return none, false
 	}
 	if settled {
 		next[current] = measured
@@ -246,6 +259,7 @@ type swarmAgyReading struct {
 	frames   map[uint32]int64  // page number: offset of its newest committed image in the log
 	budget   int64             // bytes this reading may still fetch
 	held     map[uint32][]byte // b-tree pages already read
+	payloads bool              // the step table has its payload columns in the order of swarmAgyStepPayloadColumns
 }
 
 func (r *swarmAgyReading) window() (swarmWindow, error) {
@@ -544,6 +558,7 @@ type swarmAgyRecord struct {
 	size    int64
 	local   []byte
 	chain   []uint32
+	linked  map[uint32]bool // the pages of chain
 	next    uint32
 }
 
@@ -590,9 +605,14 @@ func (record *swarmAgyRecord) readAt(buf []byte, offset int64) error {
 		rest := offset - int64(len(record.local))
 		link := int(rest / span)
 		for len(record.chain) <= link {
-			if record.next == 0 {
+			// A chain that ends early or comes to one of its pages again is damaged.
+			if record.next == 0 || record.linked[record.next] {
 				return swarmAgyBadPage
 			}
+			if record.linked == nil {
+				record.linked = make(map[uint32]bool)
+			}
+			record.linked[record.next] = true
 			var next [4]byte
 			if err := record.reading.read(record.next, 0, next[:]); err != nil {
 				return err
@@ -619,13 +639,20 @@ func (column swarmAgyColumn) blob() bool { return column.kind >= 12 && column.ki
 
 // columns locates the first count columns of a record.
 func (record *swarmAgyRecord) columns(count int) ([]swarmAgyColumn, error) {
-	header := make([]byte, min(record.size, int64(9+9*count)))
+	// A record begins with the length of its header, and the values of its
+	// columns follow the header. Only the header is read: with a small page
+	// the values of the first columns can lie on an overflow page.
+	header := make([]byte, min(record.size, 9))
 	if err := record.readAt(header, 0); err != nil {
 		return nil, err
 	}
 	length, at := swarmAgyVarint(header)
 	if at == 0 || length > uint64(record.size) {
 		return nil, swarmAgyBadPage
+	}
+	header = make([]byte, min(length, uint64(9+9*count)))
+	if err := record.readAt(header, 0); err != nil {
+		return nil, err
 	}
 	end := int(min(length, uint64(len(header))))
 	columns := make([]swarmAgyColumn, 0, count)
@@ -714,6 +741,7 @@ func (r *swarmAgyReading) schema() (generations, steps, stepTypes uint32, err er
 			generations = uint32(root)
 		case name == "steps" && keyed(swarmAgyStepTable):
 			steps = uint32(root)
+			r.payloads = strings.HasPrefix(sql[len(swarmAgyStepTable):], swarmAgyStepPayloadColumns)
 		case name == "idx_steps_step_type" && sql == swarmAgyStepTypeIndex:
 			stepTypes = uint32(root)
 		default:
