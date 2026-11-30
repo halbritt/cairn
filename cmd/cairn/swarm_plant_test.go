@@ -113,7 +113,7 @@ func TestPlantMembershipQueuesAndOfflineCounts(t *testing.T) {
 
 func TestPlantFieldsAndDoors(t *testing.T) {
 	host := newSwarmTestServer(t, nil, "collection", swarmNoPanes)
-	for _, path := range []string{"/api/swarm/plant", "/api/swarm/stream", "/api/swarm/plant/heartbeat"} {
+	for _, path := range []string{"/api/swarm/plant", "/api/swarm/stream", "/api/swarm/plant/heartbeat", "/api/swarm/needs", "/api/swarm/needs/stream", "/api/swarm/needs/detail", "/api/swarm/needs/message", "/api/swarm/needs/acknowledge"} {
 		r, _ := host.do(http.MethodGet, path, nil, nil)
 		if r.StatusCode != 401 {
 			t.Fatal(path, r.StatusCode)
@@ -126,9 +126,9 @@ func TestPlantFieldsAndDoors(t *testing.T) {
 			t.Fatal("embedded field was not withheld whole")
 		}
 	}
-	for _, path := range []string{"/", "/classic", "/?campaign=alpha", "/line/project:alpha"} {
+	for _, path := range []string{"/", "/classic", "/?campaign=alpha", "/line/project:alpha", "/needs"} {
 		r, b := host.do(http.MethodGet, path, nil, nil)
-		if r.StatusCode != 200 || r.Header.Get("Cache-Control") != "no-store" || strings.Contains(string(b), "/plant.js") != (path == "/" || strings.HasPrefix(path, "/line/")) {
+		if r.StatusCode != 200 || r.Header.Get("Cache-Control") != "no-store" || strings.Contains(string(b), "/plant.js") != (path == "/" || path == "/needs" || strings.HasPrefix(path, "/line/")) {
 			t.Fatal(path)
 		}
 	}

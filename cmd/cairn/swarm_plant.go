@@ -46,6 +46,7 @@ func (l *plantLine) addQueue(q core.PlantQueue) {
 }
 
 type plantCensus struct {
+	Needs          *needPreview   `json:"needs,omitempty"`
 	Total          *int           `json:"total,omitempty"`
 	Invalid        string         `json:"invalid,omitempty"`
 	States         map[string]int `json:"states,omitempty"`

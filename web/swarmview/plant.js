@@ -12,8 +12,10 @@
       : "time unknown";
   // Source timestamps use the server clock. Between ticks only elapsed
   // monotonic time on the device contributes to their age.
-  let serverAtTick = NaN, receivedAtTick = NaN;
-  const elapsed = (stamp) => serverAtTick - stamp + (performance.now() - receivedAtTick);
+  let serverAtTick = NaN,
+    receivedAtTick = NaN;
+  const elapsed = (stamp) =>
+    serverAtTick - stamp + (performance.now() - receivedAtTick);
   const age = (ms) => {
     if (!Number.isFinite(elapsed(ms))) return "age unknown";
     const s = Math.max(0, Math.floor(elapsed(ms) / 1000));
@@ -46,15 +48,42 @@
     cursor = "",
     delay = 1000,
     epoch = 0;
+  function freshStore() {
+    const age = elapsed(db);
+    return (
+      connected && store === "live" && db >= began && age >= 0 && age <= 10000
+    );
+  }
+  const attention = factoryAttention({
+    el,
+    node,
+    set,
+    age,
+    time,
+    state: () => ({
+      stream: streamKey,
+      window: cursor.split("/")[0],
+      ready: freshStore() && !partial,
+    }),
+  });
+  if (attention.full) {
+    document.body.classList.add("needs-page");
+    set(document.querySelector("h1"), "Needs you");
+    document.title = "Needs you · Cairn";
+    for (const a of document.querySelectorAll("nav [aria-current]"))
+      a.removeAttribute("aria-current");
+    for (const a of document.querySelectorAll("[data-needs-nav]"))
+      a.setAttribute("aria-current", "page");
+  }
   const fresh = el("fresh"),
     sources = el("sources");
   const lineName = (line) => (line.withheld ? "text withheld" : line.name);
   function freshness() {
-    const live =
-      connected && db >= began && store === "live" && elapsed(db) >= 0 && elapsed(db) <= 10000;
+    const live = freshStore();
     const paneOld =
       paneState !== "waiting" &&
-      (paneState !== "live" || !(elapsed(panes) >= 0 && elapsed(panes) <= 30000));
+      (paneState !== "live" ||
+        !(elapsed(panes) >= 0 && elapsed(panes) <= 30000));
     const short = innerWidth <= 320;
     const problems = [];
     if (!live && (census || store === "not readable")) problems.push("store");
@@ -71,11 +100,12 @@
         ? "Not live " + time(db)
         : "Waiting for the first read";
     set(fresh, label);
+    attention.ready();
     const stale = Boolean(census && !live);
     const view = el("view");
     view.dataset.stale = String(stale);
     if (live) {
-      for (const value of view.querySelectorAll(".queue time"))
+      for (const value of view.querySelectorAll("time[datetime]"))
         set(value, age(Date.parse(value.dateTime)));
     }
     const stamp = stale && Number.isFinite(db) ? "last good " + time(db) : "";
@@ -108,6 +138,17 @@
     sources.hidden = !open;
     fresh.setAttribute("aria-expanded", String(open));
   }
+  el("sign-out").onclick = async () => {
+    attention.clearBody();
+    const r = await fetch("/api/auth/session"),
+      auth = await r.json();
+    if (auth.authenticated)
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: { "X-CSRF-Token": auth.csrf_token },
+      });
+    location.reload();
+  };
   fresh.onclick = () => toggle(sources.hidden);
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !sources.hidden) {
@@ -202,7 +243,25 @@
         selected = "unknown";
       }
     }
-    const l = census?.lines.find((l) => l.id === selected);
+    if (location.pathname.startsWith("/agent/")) {
+      const label = location.pathname.slice(7);
+      const line = census?.lines?.find((l) =>
+        l.agents.some((a) => a.label === label),
+      );
+      el("selection").hidden = false;
+      set(el("selected-name"), line ? label : "Agent unavailable");
+      set(
+        el("selected-agents"),
+        line
+          ? lineName(line) +
+              " · " +
+              line.agents.find((a) => a.label === label).state
+          : "The sender is not online.",
+      );
+      el("selected-campaign").hidden = true;
+      return;
+    }
+    const l = census?.lines?.find((l) => l.id === selected);
     el("selection").hidden = !selected;
     if (!selected) return;
     set(el("selected-name"), l ? lineName(l) : "Line unavailable");
@@ -248,6 +307,12 @@
       document.activeElement?.closest("[data-line]")?.dataset.line;
     const previousY = window.scrollY;
     census = c;
+    if (attention.full) {
+      attention.renderList(c);
+      freshness();
+      return;
+    }
+    attention.renderPlant(c.needs);
     el("view").hidden = false;
     const fail = c.invalid;
     set(
@@ -328,7 +393,7 @@
     store = "waiting";
     let receivedCensus = false;
     const source = new EventSource(
-      "/api/swarm/stream" +
+      (attention.full ? "/api/swarm/needs/stream" : "/api/swarm/stream") +
         (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""),
     );
     function on(type, fn) {
@@ -338,7 +403,10 @@
     }
     on("hello", (msg) => {
       streamKey = msg.stream;
-      began = msg.scope === "plant" ? Date.parse(msg.started) : Infinity;
+      began =
+        msg.scope === (attention.full ? "needs" : "plant")
+          ? Date.parse(msg.started)
+          : Infinity;
     });
     on("alive", () => {
       fetch(
@@ -369,11 +437,13 @@
     });
     on("reset", () => {
       source.close();
+      attention.clearBody();
       location.reload();
     });
     source.onerror = () => {
       if (own !== epoch) return;
       source.close();
+      attention.clearBody();
       connected = false;
       freshness();
       setTimeout(

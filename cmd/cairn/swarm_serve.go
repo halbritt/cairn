@@ -422,6 +422,7 @@ type swarmServer struct {
 	// planeURL is the address of a tracker item with "{id}" for the
 	// identifier, or empty. Plane is linked, never read.
 	planeURL string
+	boardURL string
 	// tailnet is the optional tailnet door, or nil.
 	tailnet *swarmTailnet
 	tick    time.Duration
@@ -839,6 +840,8 @@ func decodeSwarmBody(w http.ResponseWriter, r *http.Request, into any) bool {
 }
 
 var swarmAssets = map[string][2]string{
+	"/needs.js":   {"needs.js", "application/javascript; charset=utf-8"},
+	"/needs":      {"plant.html", "text/html; charset=utf-8"},
 	"/classic":    {"index.html", "text/html; charset=utf-8"},
 	"/":           {"plant.html", "text/html; charset=utf-8"},
 	"/plant.js":   {"plant.js", "application/javascript; charset=utf-8"},
@@ -868,7 +871,7 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if assetPath == "/" && r.URL.Query().Has("campaign") {
 		assetPath = "/classic"
 	}
-	if strings.HasPrefix(assetPath, "/line/") {
+	if strings.HasPrefix(assetPath, "/line/") || strings.HasPrefix(assetPath, "/agent/agent-") {
 		assetPath = "/"
 	}
 	if asset, ok := swarmAssets[assetPath]; ok {
@@ -993,7 +996,11 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeSwarmJSON(w, http.StatusOK, landing)
 	case r.URL.Path == "/api/swarm/plant/heartbeat":
 		s.plantHeartbeat(w, r, id)
-	case r.URL.Path == "/api/swarm/plant":
+	case r.URL.Path == "/api/swarm/needs/stream":
+		s.plantStream(plain, stream, id, session)
+	case r.URL.Path == "/api/swarm/needs/detail", r.URL.Path == "/api/swarm/needs/message", r.URL.Path == "/api/swarm/needs/acknowledge":
+		s.factoryNeedHTTP(w, r, id)
+	case r.URL.Path == "/api/swarm/plant", r.URL.Path == "/api/swarm/needs":
 		s.plantHTTP(w, r)
 	case r.URL.Path == "/api/swarm/campaign":
 		if r.Method != http.MethodGet {
@@ -1098,6 +1105,7 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 	collection := fs.String("collection", "", "collection (repository) to show")
 	tokenFile := fs.String("token-file", "", "owner-only token file (default: the Cairn state directory)")
 	bindings := fs.String("bindings", "", "coordination bindings directory for the Herdr read (default: the Cairn state directory)")
+	boardURL := fs.String("board-url", "", "checked board question address, with {id} in the path")
 	planeURL := fs.String("plane-url", "", "address of a tracker item, with {id} for the identifier")
 	tailnetSocket := fs.String("tailnet-socket", "", "Unix socket for Tailscale Serve to proxy to (with --tailnet-origin and --tailnet-login)")
 	tailnetOrigin := fs.String("tailnet-origin", "", "https address of the page on the tailnet")
@@ -1131,6 +1139,9 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 		}
 		tailnet = door
 	}
+	if !validSwarmTrackerTemplate(*boardURL) {
+		return nil, invalid("BOARD_DESTINATION_REFUSED")
+	}
 	if !validSwarmTrackerTemplate(*planeURL) {
 		return nil, invalid("TRACKER_DESTINATION_REFUSED")
 	}
@@ -1145,6 +1156,9 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 	token, err := readOrCreateSwarmToken(path)
 	if err != nil {
 		return nil, err
+	}
+	if *boardURL != "" && (strings.Contains(*boardURL, token) || swarmPromptMask(*boardURL) != *boardURL) {
+		return nil, invalid("BOARD_DESTINATION_REFUSED")
 	}
 	directory := *bindings
 	if directory == "" {
@@ -1170,6 +1184,7 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 	}
 	server := newSwarmServer(store, *collection, bound, token, newHerdrPaneReader(directory, "/proc"))
 	server.planeURL = *planeURL
+	server.boardURL = *boardURL
 	server.tailnet = tailnet
 	// The true window fill comes from the harness transcripts of this host.
 	server.windows = newSwarmWindowLoop(newTranscriptWindowReader(directory, "/proc"), 15*time.Second, 60*time.Second)

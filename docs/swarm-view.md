@@ -168,6 +168,49 @@ keep-alives; the server drops an unresponsive browser after 30 seconds and
 cancels its scope two seconds after the last subscriber leaves. The existing
 20-second hold on `/api/swarm/panes` still applies to the present page.
 
+### Needs you
+
+Plant shows the first four current rows, or two on a phone. The link below
+them names any hidden gates. Open **Needs you** at `/needs` for the full
+list. A board question or an open owner decision stays at the top until
+its cause clears. Other rows move to **Standing rows** after 24 hours unless
+an online agent waits on them. Work for a stopped agent moves there immediately
+when nobody waits. Every folded row still opens its detail.
+
+Each row counts distinct online sessions with evidence for that particular
+event. A registered wait must belong to the session's current execution.
+A direct request needs a causal reply from its recipient to its sender with
+the same correlation. The response-group membership records supply the
+counted replies for a group. The **Unanswered requests** section on Plant
+shows the five oldest outstanding pairs and the total.
+
+Failed deliveries with the same code, waits on the same dependency, stalls
+of the same kind on a line, checkpoints on a line, and stopped-session
+inboxes each group by their own type. Choose a group to inspect its members.
+On a phone the detail opens as a dialog. Escape or **Close** returns to the
+row. When the cause clears during an update, the detail says it has cleared.
+
+Board questions name the board as the place to answer. With a checked
+`--board-url` template containing `{id}` in its path, a question with a
+known card ID links there. The fallback reads “Answer on the board at home.”
+Remove the flag to use this fallback for every question.
+
+**Read message** reads one open delivery in the signed-in operator's inbox.
+The browser discards its body on close, sign-out and session loss.
+**Acknowledge** completes only the oldest eligible delivery. A live lease
+skips that delivery until the lease ends. Sending a reply leaves the original
+delivery in place. Acknowledging requires a healthy store read in the current
+Needs you connection, even when the census or pane reader has failed.
+
+The Plant and Needs you streams share the store observation. The list is at
+`GET /api/swarm/needs`, its stream at `GET /api/swarm/needs/stream`, and
+its selected row at `GET /api/swarm/needs/detail?key=TYPE:ID`. A message
+body is read separately at `GET /api/swarm/needs/message?key=sent:DELIVERY_ID`.
+The single write uses `POST /api/swarm/needs/acknowledge` with the session's
+CSRF token, row key, request UUID, stream ID and window. The transaction
+checks the restore generation, operator principal and expected inbox head.
+The present campaign and landing pages remain available at `/classic`.
+
 ### Checking Plant on a disposable store
 
 `scripts/check_swarm_plant.py` builds its own PostgreSQL database. Supply the

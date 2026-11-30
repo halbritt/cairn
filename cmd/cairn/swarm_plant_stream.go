@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +25,8 @@ type plantRevision struct {
 type plantObservation struct {
 	duration   time.Duration
 	census     json.RawMessage
+	needs      json.RawMessage
+	attention  *factoryNeeds
 	db, panes  time.Time
 	paneStatus string
 	store      string
@@ -32,8 +35,11 @@ type plantObservation struct {
 	changed    bool
 }
 type plantLease struct {
-	session string
-	seen    time.Time
+	scope, window string
+	started       time.Time
+	partial       bool
+	session       string
+	seen          time.Time
 }
 type plantHub struct {
 	window     string
@@ -41,6 +47,7 @@ type plantHub struct {
 	leases     map[string]plantLease
 	mu         sync.Mutex
 	clients    map[chan plantObservation]struct{}
+	refresh    chan struct{}
 	cancel     context.CancelFunc
 	stop       *time.Timer
 	current    plantObservation
@@ -65,8 +72,9 @@ func (s *swarmServer) plantSubscribe() (chan plantObservation, func()) {
 	if h.cancel == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		h.cancel = cancel
+		h.refresh = make(chan struct{}, 1)
 		s.panes.acquire()
-		go s.observePlant(ctx)
+		go s.observePlant(ctx, h.refresh)
 	} else if h.current.store != "" {
 		v := h.current
 		v.changed = true
@@ -96,7 +104,7 @@ func (s *swarmServer) plantSubscribe() (chan plantObservation, func()) {
 		}
 	}
 }
-func (s *swarmServer) observePlant(ctx context.Context) {
+func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{}) {
 	h := &s.plant
 	s.panes.current(ctx, s.now, time.Second)
 	var lastFacts *core.PlantFacts
@@ -133,6 +141,8 @@ func (s *swarmServer) observePlant(ctx context.Context) {
 				h.history = nil
 				h.sequence = 0
 				v.census = nil
+				v.attention = nil
+				v.needs = nil
 				v.revision = 0
 				lastFacts = nil
 			}
@@ -148,11 +158,26 @@ func (s *swarmServer) observePlant(ctx context.Context) {
 		// Only pane statuses can change this read. Titles, focus and workspace
 		// metadata do not invalidate the Plant projection.
 		view := plantPaneStates(pane, s.now())
-		if lastFacts != nil && (factsChanged || !reflect.DeepEqual(lastPane, view) || h.current.store != v.store) {
+		aged := v.attention != nil && !v.attention.transition.IsZero() && !v.attention.transition.After(v.db)
+		if lastFacts != nil && (aged || factsChanged || !reflect.DeepEqual(lastPane, view) || h.current.store != v.store) {
 			lastPane = view
 			projection := s.plantCensus(*lastFacts, pane, s.now())
+			attention := s.factoryNeeds(*lastFacts, projection, pane, v.db)
+			for _, l := range projection.Lines {
+				if attention.currentLines[l.ID] {
+					l.Idle = false
+				}
+			}
+			sort.SliceStable(projection.Lines, func(i, j int) bool {
+				return attention.currentLines[projection.Lines[i].ID] && !attention.currentLines[projection.Lines[j].ID]
+			})
+			projection.Needs = &attention.preview
+			needs, _ := json.Marshal(attention.list)
+			detailsChanged := v.attention == nil || !reflect.DeepEqual(v.attention.details, attention.details)
+			v.attention = &attention
 			data, _ := json.Marshal(projection)
-			if !bytes.Equal(data, v.census) || (v.store == "live" && h.current.store != "live") {
+			if detailsChanged || !bytes.Equal(needs, v.needs) || !bytes.Equal(data, v.census) || (v.store == "live" && h.current.store != "live") {
+				v.needs = needs
 				h.record(&v, data, s.now())
 			}
 		}
@@ -171,6 +196,7 @@ func (s *swarmServer) observePlant(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-refresh:
 		}
 	}
 }
@@ -283,6 +309,10 @@ func (s *swarmServer) plantHTTP(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 		}
 		w.Header().Set("Server-Timing", "n1;dur="+strconv.FormatFloat(float64(v.duration)/float64(time.Millisecond), 'f', 3, 64))
+		if r.URL.Path == "/api/swarm/needs" {
+			writeSwarmJSON(w, status, map[string]any{"needs": v.needs, "tick": v.tick(s.now())})
+			return
+		}
 		writeSwarmJSON(w, status, map[string]any{"census": v.census, "tick": v.tick(s.now())})
 	}
 }
@@ -340,16 +370,20 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 	if err != nil {
 		return
 	}
+	scope := "plant"
+	if r.URL.Path == "/api/swarm/needs/stream" {
+		scope = "needs"
+	}
 	started := s.now()
 	h := &s.plant
 	h.mu.Lock()
 	if h.leases == nil {
 		h.leases = map[string]plantLease{}
 	}
-	h.leases[key] = plantLease{id, started}
+	h.leases[key] = plantLease{session: id, seen: started, started: started, scope: scope}
 	h.mu.Unlock()
 	defer func() { h.mu.Lock(); delete(h.leases, key); h.mu.Unlock() }()
-	if !send("hello", "", map[string]any{"scope": "plant", "stream": key, "started": started}) {
+	if !send("hello", "", map[string]any{"scope": scope, "stream": key, "started": started}) {
 		return
 	}
 	ch, release := s.plantSubscribe()
@@ -359,6 +393,7 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 	expiry := time.NewTimer(30 * time.Second)
 	defer expiry.Stop()
 	first := true
+	grantedWindow := ""
 	var traffic plantTraffic
 	for {
 		select {
@@ -396,12 +431,17 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 				}
 			}
 			now := s.now()
-			if len(v.census) > 0 && (v.changed || first || traffic.omitted > 0) {
-				if !traffic.allow(now, len(v.census)+64, v.changed, first) {
+			data := v.census
+			if scope == "needs" {
+				data = v.needs
+			}
+			freshSnapshot := scope == "needs" && v.store == "live" && !v.db.Before(started) && grantedWindow != v.window
+			if len(data) > 0 && (v.changed || first || freshSnapshot || traffic.omitted > 0) {
+				if !traffic.allow(now, len(data)+64, v.changed, first) {
 					t.Partial = true
 					t.Omitted = traffic.omitted
 				} else {
-					if !send("snapshot", v.window+"/"+strconv.FormatUint(v.revision, 10), v.census) {
+					if !send("snapshot", v.window+"/"+strconv.FormatUint(v.revision, 10), data) {
 						return
 					}
 					t.Omitted = traffic.omitted
@@ -409,6 +449,15 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 				}
 			}
 
+			h.mu.Lock()
+			lease := h.leases[key]
+			lease.partial = t.Partial
+			if len(data) > 0 && v.store == "live" && !v.db.Before(started) && !t.Partial {
+				lease.window = v.window
+				grantedWindow = v.window
+			}
+			h.leases[key] = lease
+			h.mu.Unlock()
 			first = false
 			if !send("tick", "", t) {
 				return

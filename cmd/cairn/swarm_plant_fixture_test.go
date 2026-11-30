@@ -61,6 +61,8 @@ func TestPlantReadBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		census := s.plantCensus(f, swarmPaneView{swarmPaneObservation: p}, time.Now())
+		attention := s.factoryNeeds(f, census, swarmPaneView{swarmPaneObservation: p}, f.ObservedAt)
+		census.Needs = &attention.preview
 		body, err := json.Marshal(census)
 		if err != nil || len(body) > 60000 || f.Total != 100 || census.Invalid != "" {
 			t.Fatal("invalid or oversized benchmark seed")
@@ -115,6 +117,11 @@ func TestPlantBrowserHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer op.Close()
+	reader, err := core.Open(context.Background(), dsn+" user=plant_reader application_name=cairn-swarm-plant", core.Channel{Principal: "fixture-plant", Operator: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
 	readMode := func() string { b, _ := os.ReadFile(filepath.Join(dir, "mode")); return string(b) }
 	var paneReads, windowReads, promptReads atomic.Int64
 	pane := func(ctx context.Context) swarmPaneObservation {
@@ -153,7 +160,7 @@ func TestPlantBrowserHost(t *testing.T) {
 		if mode == "store" || mode == "both" {
 			return core.PlantFacts{}, errors.New("PRIVATE-COLLECTOR-MARKER")
 		}
-		f, err := op.ReadSwarmPlant(ctx, repo)
+		f, err := reader.ReadSwarmPlant(ctx, repo)
 		if mode == "duplicate" && err == nil {
 			for _, a := range f.Sessions {
 				if a.Online {

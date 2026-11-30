@@ -138,8 +138,8 @@ class Seed:
           SELECT 'fixture:plant',name,'agent/'||id,'fixture:lead','worker','fixture'
           FROM fixture_station CROSS JOIN jsonb_array_elements_text(campaigns) name;
           INSERT INTO cairn.campaign_ledger_item(repo,campaign,kind,item_key,owner,status,summary,updated_by)
-          SELECT 'fixture:plant','search-rework',case when i<=4 then 'decision' else 'assignment' end,
-            'seed-'||i,'fixture',case when i<=4 then 'open' else 'completed' end,'PRIVATE-LEDGER','fixture'
+          SELECT 'fixture:plant','search-rework',case when i<=3 then 'decision' else 'assignment' end,
+            'seed-'||i,case when i<=3 then 'agent/{ids[root]}' else 'fixture' end,case when i<=3 then 'open' else 'completed' end,case when i<=3 then 'Decide <cutover> '||i else 'PRIVATE-LEDGER' end,'fixture'
             FROM generate_series(1,500) i;
           CREATE TABLE fixture_del AS SELECT i,gen_random_uuid() event,gen_random_uuid() delivery,
             gen_random_uuid() attempt,id agent,execution FROM generate_series(1,{6400 + nfailed}) i
@@ -153,6 +153,12 @@ class Seed:
             now()-interval '1 minute',CASE WHEN i>2000 THEN now()-interval '1 day' END,
             CASE WHEN i>6400 THEN 'processing_failed' ELSE '' END FROM fixture_del;
           ANALYZE;""")
+        self.sql("""UPDATE cairn.campaign_ledger_item SET created_at=now()-interval '3 days' WHERE kind='decision';
+            UPDATE cairn.agent_event e SET publisher='agent/'||f.agent,kind='request',destination_type='topic',
+              destination_name='agent-board',summary='PRIVATE-BOARD-CARD'
+              FROM fixture_del f WHERE f.i=2001 AND f.event=e.event_id;
+            UPDATE cairn.agent_delivery d SET completed_at=now()-interval '3 hours' FROM fixture_del f
+              WHERE f.delivery=d.delivery_id AND f.i BETWEEN 6401 AND 6406;""")
         # Older waiting deliveries expose stalled agents without marking every member stalled.
         self.sql("""UPDATE cairn.agent_delivery d SET available_at=now()-interval '2 days'
             FROM fixture_station a WHERE a.state='stalled' AND d.consumer='agent/'||a.id AND d.state='pending';""")
@@ -216,8 +222,16 @@ class Seed:
             == f"failed:{nfailed}\nhandled:4400\npending:2000"
         )
 
+        # A delivery's summary and body are separate fields on separate reads.
+        record["request_id"] = uid()
+        record["draft"]["body"] = "The selected delivery's message body."
+        run(["go", "run", "./cmd/cairn", "create"], env=self.env, input=json.dumps(record), cwd=ROOT)
+        self.sql("""UPDATE cairn.agent_event e SET record_id=v.record_id,version=v.version,summary='A separate inbox summary'
+            FROM cairn.record_version v,fixture_del f WHERE e.event_id=f.event AND f.i=2000
+            AND v.repo='fixture:plant' AND v.body='The selected delivery''s message body.'""")
+
     def start(self):
-        dsn = self.dsn + " user=plant_reader application_name=cairn-swarm-plant"
+        dsn = self.dsn
         env = dict(
             self.env,
             CAIRN_TEST_DATABASE_URL=dsn,
@@ -292,7 +306,14 @@ def inspect_browser(seed, url, pw, details=True):
             "helpers",
             "helpers_unknown",
             "invalid",
+            "needs",
         }
+        attention = c["needs"]
+        assert set(attention) <= {"count", "gates", "waiting", "standing", "oldest", "rows", "other_gates", "unanswered", "pairs"}
+        allowed_row = {"key", "kind", "group", "gate", "title", "line", "agent", "action", "url", "since", "waiting", "members", "withheld"}
+        assert all(set(r) <= allowed_row for r in attention["rows"])
+        assert len(attention["rows"]) == 4 and all(r["gate"] for r in attention["rows"])
+        assert attention["pairs"] and all(set(p) == {"sender", "recipient", "since"} for p in attention["pairs"])
         for line in c["lines"]:
             assert set(line) <= {
                 "id",
@@ -426,6 +447,7 @@ def inspect_browser(seed, url, pw, details=True):
                 )
             if mode == "panes":
                 assert "finished" not in page.locator("#legend").inner_text()
+        inspect_factory_needs(seed, page, url, c["needs"])
         if details:
             inspect_details(seed, page, url, c, frames)
         assert not unexpected
@@ -497,6 +519,67 @@ def check_readiness(context, url, census):
         assert p.locator("html").get_attribute("data-store-ready") == "false"
     finally:
         p.close()
+
+
+def inspect_factory_needs(seed, page, url, attention):
+    response = page.request.get(url + "/api/swarm/needs").json()["needs"]
+    assert set(response) == {"current", "standing", "gates", "waiting", "panes"}
+    assert response["current"][:4] == attention["rows"]
+    assert response["standing"] and len({r["key"] for r in response["current"]}) == len(response["current"])
+    for width, height, count in [(1280, 800, 4), (390, 844, 2), (320, 568, 2)]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate("window.scrollTo(0,0)")
+        visible = page.locator("#plant-need-rows .need-row")
+        page.wait_for_function("n=>document.querySelectorAll('#plant-need-rows .need-row').length===n", arg=count)
+        assert visible.first.bounding_box()["y"] < 600
+        for i in range(count):
+            assert visible.nth(i).locator(".need-handoff").inner_text().startswith(("Answer on the board", "Write your decision to agent-"))
+        if count == 2:
+            more = page.locator("#need-more").inner_text()
+            assert "2 more gates" in more and all(r["title"] in more for r in attention["rows"][2:])
+        visible.first.locator("a").first.click()
+        page.get_by_role("heading", name=attention["rows"][0]["title"], exact=True).wait_for()
+        assert page.url.startswith(url + "/needs?row=")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        if count == 2:
+            assert page.locator("#need-sheet").evaluate("d => d.matches(':modal') && d.contains(document.activeElement)")
+            for key in ("Shift+Tab", "Tab", "Tab"):
+                page.keyboard.press(key)
+                assert page.locator("#need-sheet").evaluate("d => d.contains(document.activeElement)")
+            page.keyboard.press("Escape")
+            assert page.locator("#need-list a").first.evaluate("a=>a===document.activeElement")
+        else:
+            page.locator("#close-detail").click()
+        page.screenshot(path=str(seed.directory / f"needs-{width}.png"))
+        page.locator("#standing-count").click()
+        standing = page.locator("#standing-rows a").first
+        standing.click()
+        page.locator("#need-detail").wait_for()
+        page.locator("#close-detail").click()
+        assert standing.evaluate("a=>a===document.activeElement")
+        page.goto(url)
+        page.locator("html[data-store-ready=true]").wait_for()
+    sent = next(r for r in response["current"] if r["kind"] == "Sent to you")
+    page.goto(url + "/needs")
+    page.locator("html[data-store-ready=true]").wait_for()
+    opener = page.locator(f'#need-list a[data-need="{sent["key"]}"]')
+    opener.click()
+    read = page.get_by_role("button", name="Read message")
+    read.wait_for()
+    body = "The selected delivery's message body."
+    assert body not in page.content() + json.dumps(response)
+    read.click()
+    page.get_by_text(body, exact=True).wait_for()
+    page.locator("#close-detail").click()
+    assert body not in page.content()
+    opener.click()
+    page.locator("#ack-delivery:enabled").click()
+    page.get_by_role("heading", name="This row has cleared").wait_for()
+    assert seed.sql("SELECT d.state FROM cairn.agent_delivery d JOIN fixture_del f ON f.delivery=d.delivery_id WHERE f.i=2000") == "handled"
+    assert page.request.get(url + "/api/swarm/needs/message", params={"key":sent["key"]}).status == 404
+    page.goto(url)
+    page.locator("html[data-store-ready=true]").wait_for()
+
 
 
 def inspect_details(seed, page, url, census, frames):
@@ -812,7 +895,7 @@ def plan_and_backlog(seed):
         )
         print("Plan", n, test.stdout, flush=True)
         assert test.returncode == 0
-        counts.append(int(re.search(r"N1 SQL statements (\d+)", test.stdout).group(1)))
+        counts.append(int(re.search(r"Plant N1/N2/N9 SQL statements (\d+)", test.stdout).group(1)))
     assert counts[0] == counts[1]
     seed.sql("""DELETE FROM cairn.agent_team_campaign WHERE repo='fixture:plant' AND campaign LIKE 'scale-%';
       INSERT INTO cairn.agent_session(agent_id,execution_id,repo,owner,binding,native_session_id,visibility,

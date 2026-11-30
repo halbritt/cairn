@@ -1,0 +1,513 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/halbritt/cairn/core"
+)
+
+type needKind struct {
+	word, group, action, detail string
+	gate                        bool
+}
+
+var needKinds = map[string]needKind{
+	"question":   {"Question", "Answer", "Answer on the board at home", "An agent asked a question on the board.", true},
+	"decision":   {"Decision", "Answer", "Write your decision", "An open ledger decision needs your answer.", true},
+	"workstream": {"Decision", "Answer", "Write your decision", "A workstream is waiting for a decision.", true},
+	"sent":       {"Sent to you", "Answer", "Read message", "This delivery is in your inbox until acknowledged.", false},
+	"turn":       {"Your turn", "Unblock", "Take a turn in Herdr", "This session is waiting for your turn.", false},
+	"escalation": {"Escalation", "Unblock", "Review escalation", "The campaign escalated a blocker.", false},
+	"stalled":    {"Stalled", "Look at", "Inspect session", "The session has stopped making progress on an eligible delivery.", false},
+	"failed":     {"Failed", "Look at", "Review delivery", "A delivery failed and has no reissue.", false},
+	"timeout":    {"Timed out", "Look at", "Inspect wait", "A registered wait reached its deadline.", false},
+	"checkpoint": {"Checkpoint", "Look at", "Review checkpoint", "The expected reply has missed its checkpoint.", false},
+	"stopped":    {"Stopped", "Look at", "Inspect inbox", "Work remains in the inbox of a stopped session.", false},
+	"handoff":    {"Handoff due", "Look at", "Review handoff", "The coordinator reached its handoff threshold.", false},
+}
+
+type needRow struct {
+	stopped  bool
+	newest   time.Time
+	Key      string     `json:"key"`
+	Kind     string     `json:"kind"`
+	Group    string     `json:"group"`
+	Gate     bool       `json:"gate,omitempty"`
+	Title    string     `json:"title"`
+	Line     string     `json:"line,omitempty"`
+	Agent    string     `json:"agent,omitempty"`
+	Action   string     `json:"action"`
+	URL      string     `json:"url,omitempty"`
+	Since    *time.Time `json:"since,omitempty"`
+	Waiting  int        `json:"waiting,omitempty"`
+	Members  int        `json:"members,omitempty"`
+	Withheld bool       `json:"withheld,omitempty"`
+}
+
+type needPair struct {
+	Sender    string    `json:"sender"`
+	Recipient string    `json:"recipient"`
+	Since     time.Time `json:"since"`
+}
+type rowRequest struct {
+	Recipient string     `json:"recipient"`
+	State     string     `json:"state"`
+	Replied   *time.Time `json:"replied,omitempty"`
+	Cancelled bool       `json:"cancelled,omitempty"`
+}
+type needDetail struct {
+	Next         string            `json:"next,omitempty"`
+	Row          needRow           `json:"row"`
+	Text         string            `json:"text"`
+	Waiters      map[string]string `json:"waiters,omitempty"`
+	Members      []needRow         `json:"members,omitempty"`
+	Head         bool              `json:"head,omitempty"`
+	Refusal      string            `json:"refusal,omitempty"`
+	Group        string            `json:"request_group,omitempty"`
+	Requests     []rowRequest      `json:"recipients,omitempty"`
+	Observations map[string]int    `json:"other_replies,omitempty"`
+}
+type needList struct {
+	Current  []needRow `json:"current"`
+	Standing []needRow `json:"standing"`
+	Gates    int       `json:"gates"`
+	Waiting  int       `json:"waiting"`
+	Panes    string    `json:"panes"`
+}
+type needPreview struct {
+	Count      int        `json:"count"`
+	Gates      int        `json:"gates"`
+	Waiting    int        `json:"waiting"`
+	Standing   int        `json:"standing"`
+	Oldest     *time.Time `json:"oldest,omitempty"`
+	Rows       []needRow  `json:"rows"`
+	OtherGates []string   `json:"other_gates,omitempty"`
+	Unanswered int        `json:"unanswered"`
+	Pairs      []needPair `json:"pairs"`
+}
+type factoryNeeds struct {
+	currentLines map[string]bool
+	list         needList
+	preview      needPreview
+	details      map[string]*needDetail
+	transition   time.Time
+}
+
+func (s *swarmServer) needSafe(v string) bool {
+	return !needCredentialURL.MatchString(v) && !strings.Contains(strings.ToLower(v), "cairn ") && !strings.Contains(strings.ToLower(v), "herdr agent focus") && swarmPromptMask(v) == v && !s.plantNameHasToken(v)
+}
+
+func (s *swarmServer) needKey(kind, id string) string {
+	if !s.needSafe(id) {
+		hash := sha256.Sum256([]byte(id))
+		return fmt.Sprintf("%s:~%x", kind, hash[:12])
+	}
+	return kind + ":" + id
+}
+
+var needGroupOrder = map[string]int{"Answer": 0, "Unblock": 1, "Look at": 2}
+
+func needOrder(a, b needRow) int {
+	if a.Gate != b.Gate {
+		if a.Gate {
+			return -1
+		}
+		return 1
+	}
+	if a.Waiting != b.Waiting {
+		return b.Waiting - a.Waiting
+	}
+	order := needGroupOrder
+	if a.Group != b.Group {
+		return order[a.Group] - order[b.Group]
+	}
+	if cmp := b.newest.Compare(a.newest); cmp != 0 {
+		return cmp
+	}
+	return strings.Compare(a.Key, b.Key)
+}
+
+func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPaneView, now time.Time) factoryNeeds {
+	out := factoryNeeds{currentLines: map[string]bool{}, list: needList{Panes: c.Panes}, details: map[string]*needDetail{}}
+	labels := f.Attention.Labels
+	label := func(principal string) string {
+		if l := labels[principal]; l != "" {
+			return l
+		}
+		return "Unknown agent"
+	}
+	online := map[string]bool{}
+	lineIDs := map[string]string{}
+	lines := map[string]string{}
+	for _, m := range f.Campaigns {
+		if m.Member != "" && lineIDs[m.Member] == "" {
+			lineIDs[m.Member], lines[m.Member] = s.plantLineName("campaign", m.Name)
+		}
+	}
+	for _, l := range c.Lines {
+		for _, a := range l.Agents {
+			online["agent/"+a.id] = true
+			lines["agent/"+a.id] = l.Name
+			lineIDs["agent/"+a.id] = l.ID
+		}
+	}
+	rows := slices.Clone(f.Attention.Rows)
+	for _, a := range f.Sessions {
+		if a.Online && c.Panes == "live" && !a.OwnerTurn && p.Panes[a.ID].AgentStatus == "blocked" {
+			rows = append(rows, core.PlantNeed{Kind: "turn", ID: a.ID + "/" + a.Execution, Subject: "agent/" + a.ID})
+		}
+	}
+	// Process same-object evidence in stable order. Multiple deliveries can
+	// explain one session-level row; retain their distinct witnesses below.
+	sort.SliceStable(rows, func(i, j int) bool {
+		if !rows[i].Since.Equal(rows[j].Since) {
+			return rows[i].Since.Before(rows[j].Since)
+		}
+		return rows[i].Event < rows[j].Event
+	})
+	waitByEvent := map[string]map[string]string{}
+	addWait := func(event, principal, why string) {
+		if !online[principal] || event == "" {
+			return
+		}
+		if waitByEvent[event] == nil {
+			waitByEvent[event] = map[string]string{}
+		}
+		waitByEvent[event][label(principal)] = why
+	}
+	for _, w := range f.Attention.Waits {
+		addWait(w.Event, w.Owner, "Registered wait")
+	}
+	pairs := map[string][]core.PlantRequestPair{}
+	for _, pair := range f.Attention.Pairs {
+		pairs[pair.Event] = append(pairs[pair.Event], pair)
+		if pair.Open() {
+			addWait(pair.Event, pair.Sender, "Asked for a reply")
+			if pair.OpenRank > 0 {
+				out.preview.Unanswered = pair.OpenTotal
+				out.preview.Pairs = append(out.preview.Pairs, needPair{label(pair.Sender), label(pair.Recipient), pair.Since})
+			}
+		}
+	}
+	otherReplies := map[string]map[string]int{}
+	for _, o := range f.Attention.Observations {
+		if otherReplies[o.Event] == nil {
+			otherReplies[o.Event] = map[string]int{}
+		}
+		otherReplies[o.Event][o.Disposition]++
+	}
+	causes := map[string]string{}
+	rowLines := map[string]string{}
+	headTitle, headKey := "", ""
+	for _, n := range rows {
+		t, ok := needKinds[n.Kind]
+		if !ok {
+			continue
+		}
+		key := s.needKey(n.Kind, n.ID)
+		if d := out.details[key]; d != nil {
+			for a, why := range waitByEvent[n.Event] {
+				d.Waiters[a] = why
+			}
+			d.Row.Waiting = len(d.Waiters)
+			continue
+		}
+		agent := label(n.Subject)
+		line := lines[n.Subject]
+		lineID := lineIDs[n.Subject]
+		if n.Campaign != "" {
+			lineID, line = s.plantLineName("campaign", n.Campaign)
+		}
+		rowLines[key] = lineID
+		r := needRow{Key: key, newest: n.Since, stopped: f.Attention.Stopped[n.Subject], Kind: t.word, Group: t.group, Gate: t.gate, Action: t.action, Agent: agent, Line: line, Title: t.word + " · " + agent}
+		if !n.Since.IsZero() {
+			at := n.Since
+			r.Since = &at
+		}
+		switch n.Kind {
+		case "question":
+			r.Title = "Question from " + agent
+			if s.boardURL != "" && n.BoardID != "" && s.needSafe(n.BoardID) {
+				r.Action = "Answer on the board"
+				r.URL = strings.Replace(s.boardURL, "{id}", url.PathEscape(n.BoardID), 1)
+			}
+		case "decision", "workstream":
+			r.Action = "Write your decision to " + agent
+			r.Title = "Decision for " + agent
+			if n.Summary != "" {
+				if s.needSafe(n.Summary) && !plantUUID.MatchString(n.Summary) {
+					r.Title, _, _ = core.TruncateCleanUTF8(n.Summary, 280)
+				} else {
+					r.Withheld = true
+				}
+			}
+		case "sent":
+			word := map[string]string{"request": "Request", "response": "Reply", "notice": "Notice", "failure": "Failure"}[n.MessageKind]
+			if word == "" {
+				word = "Message"
+			}
+			r.Title = word + " from " + agent
+		case "stopped":
+			r.Title = "Work in the inbox of " + agent
+		case "failed":
+			r.Title = "Delivery to " + agent + " failed"
+		}
+		d := &needDetail{Row: r, Text: t.detail, Waiters: map[string]string{}, Head: n.Head, Observations: otherReplies[n.Event]}
+		for a, why := range waitByEvent[n.Event] {
+			d.Waiters[a] = why
+		}
+		d.Row.Waiting = len(d.Waiters)
+		for _, pair := range pairs[n.Event] {
+			d.Group = pair.Group
+			d.Requests = append(d.Requests, rowRequest{label(pair.Recipient), pair.State, pair.Replied, pair.Code == "operator_cancelled"})
+		}
+		if n.Kind == "sent" && !n.Head {
+			d.Refusal = "Not eligible to acknowledge"
+			if n.Ahead > 0 {
+				d.Refusal = fmt.Sprintf("Not next: %d earlier in your inbox", n.Ahead)
+			}
+			if n.Leased {
+				d.Refusal = "A session holds this delivery"
+			}
+		}
+		if n.Head {
+			headTitle, headKey = r.Title, r.Key
+		}
+		out.details[key] = d
+		switch n.Kind {
+		case "stalled":
+			causes[key] = n.Kind + "/" + lineID + "/" + n.Cause
+		case "checkpoint":
+			causes[key] = n.Kind + "/" + lineID
+		case "timeout", "failed", "stopped":
+			causes[key] = n.Kind + "/" + n.Cause
+		}
+	}
+	groups := map[string][]needRow{}
+	waiters := map[string]bool{}
+	for key, d := range out.details {
+		if headTitle != "" && d.Row.Kind == "Sent to you" && !d.Head {
+			d.Next = headKey
+			d.Refusal += ". First acknowledge " + headTitle + "."
+		}
+		r := d.Row
+		deadline := time.Time{}
+		if r.Since != nil {
+			deadline = r.Since.Add(24 * time.Hour)
+		}
+		if !r.Gate && r.Waiting == 0 && (r.stopped || r.Kind == "Stopped" || (!deadline.IsZero() && !deadline.After(now))) {
+			out.list.Standing = append(out.list.Standing, r)
+			continue
+		}
+		if !r.Gate && r.Waiting == 0 && deadline.After(now) && (out.transition.IsZero() || deadline.Before(out.transition)) {
+			out.transition = deadline
+		}
+		out.currentLines[rowLines[key]] = true
+		for a := range d.Waiters {
+			waiters[a] = true
+		}
+		if cause := causes[key]; cause != "" {
+			groups[cause] = append(groups[cause], r)
+		} else {
+			out.list.Current = append(out.list.Current, r)
+		}
+	}
+	for cause, members := range groups {
+		slices.SortFunc(members, needOrder)
+		if len(members) == 1 {
+			out.list.Current = append(out.list.Current, members[0])
+			continue
+		}
+		r := members[0]
+		r.Key = s.needKey("group", cause)
+		r.Members = len(members)
+		phrase := map[string]string{"Failed": "deliveries failed with the same code", "Stalled": "sessions stalled on this line", "Timed out": "waits timed out on the same event", "Checkpoint": "checkpoints missed on this line", "Stopped": "stopped sessions with work in their inboxes"}
+		r.Title = fmt.Sprintf("%d %s", len(members), phrase[r.Kind])
+		r.Agent = ""
+		r.Action = "Review group"
+		d := &needDetail{Text: "These rows have the same cause.", Members: members, Waiters: map[string]string{}}
+		for _, m := range members {
+			if m.newest.After(r.newest) {
+				r.newest = m.newest
+			}
+			if m.Line != r.Line {
+				r.Line = ""
+			}
+			if m.Since != nil && (r.Since == nil || m.Since.Before(*r.Since)) {
+				r.Since = m.Since
+			}
+			for a, v := range out.details[m.Key].Waiters {
+				d.Waiters[a] = v
+			}
+		}
+		r.Waiting = len(d.Waiters)
+		d.Row = r
+		out.details[r.Key] = d
+		out.list.Current = append(out.list.Current, r)
+	}
+	slices.SortFunc(out.list.Current, needOrder)
+	slices.SortFunc(out.list.Standing, func(a, b needRow) int {
+		if a.Kind != b.Kind {
+			return strings.Compare(a.Kind, b.Kind)
+		}
+		return needOrder(a, b)
+	})
+	out.list.Waiting = len(waiters)
+	for i, r := range out.list.Current {
+		if r.Gate {
+			out.list.Gates++
+			if i >= 4 {
+				out.preview.OtherGates = append(out.preview.OtherGates, r.Title)
+			}
+		}
+		if r.Since != nil && (out.preview.Oldest == nil || r.Since.Before(*out.preview.Oldest)) {
+			out.preview.Oldest = r.Since
+		}
+	}
+	out.preview.Rows = out.list.Current[:min(4, len(out.list.Current))]
+	out.preview.Count = len(out.list.Current)
+	out.preview.Gates = out.list.Gates
+	out.preview.Waiting = len(waiters)
+	out.preview.Standing = len(out.list.Standing)
+	return out
+}
+
+// scopeGrant requires this session's open Needs stream and a healthy store
+// observation since that connection began. A broken census or pane reader
+// has no bearing on acknowledging the operator's delivery.
+func (s *swarmServer) scopeGrant(session, key, window string) (int64, bool) {
+	h := &s.plant
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	l, ok := h.leases[key]
+	v := h.current
+	now := s.now()
+	ok = ok && l.session == session && l.scope == "needs" && window != "" && l.window == window && window == h.window && !l.partial && v.store == "live" && !v.db.IsZero() && !v.db.Before(l.started) && !now.Before(v.db) && now.Sub(v.db) <= 10*time.Second && now.Sub(l.seen) < 30*time.Second
+	return h.generation, ok
+}
+
+func (s *swarmServer) factoryNeedHTTP(w http.ResponseWriter, r *http.Request, session string) {
+	if r.URL.Path == "/api/swarm/needs/acknowledge" {
+		if r.Method != http.MethodPost {
+			swarmMethod(w, http.MethodPost)
+			return
+		}
+		var req struct {
+			Key       string `json:"key"`
+			RequestID string `json:"request_id"`
+			Stream    string `json:"stream"`
+			Window    string `json:"window"`
+		}
+		if !decodeSwarmBody(w, r, &req) {
+			return
+		}
+		gen, ok := s.scopeGrant(session, req.Stream, req.Window)
+		if !ok {
+			swarmRefuse(w, 409, "VERSION_CONFLICT", "Read a fresh Needs you snapshot.")
+			return
+		}
+		id, ok := strings.CutPrefix(req.Key, "sent:")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		err := s.store.AcknowledgePlantDelivery(r.Context(), s.collection, req.RequestID, id, gen)
+		s.plant.mu.Lock()
+		select {
+		case s.plant.refresh <- struct{}{}:
+		default:
+		}
+		s.plant.mu.Unlock()
+		var conflict *core.PlantInboxConflict
+		if errors.As(err, &conflict) {
+			next := ""
+			if conflict.Next != "" {
+				next = "sent:" + conflict.Next
+			}
+			writeSwarmJSON(w, 409, map[string]string{"code": "VERSION_CONFLICT", "next": next})
+			return
+		}
+		if err != nil {
+			writeNeedError(w, err)
+			return
+		}
+		writeSwarmJSON(w, 200, map[string]bool{"acknowledged": true})
+		return
+	}
+	if r.Method != http.MethodGet {
+		swarmMethod(w, http.MethodGet)
+		return
+	}
+	key := r.URL.Query().Get("key")
+	if r.URL.Path == "/api/swarm/needs/message" {
+		id, ok := strings.CutPrefix(key, "sent:")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		body, err := s.store.ReadPlantMessage(r.Context(), s.collection, id)
+		if err != nil {
+			writeNeedError(w, err)
+			return
+		}
+		if !s.needSafeBody(body) {
+			writeSwarmJSON(w, 200, map[string]bool{"withheld": true})
+			return
+		}
+		prefix, _, omitted := core.TruncateCleanUTF8(body, 16<<10)
+		writeSwarmJSON(w, 200, map[string]any{"body": prefix, "truncated": omitted > 0})
+		return
+	}
+	ch, release := s.plantSubscribe()
+	defer release()
+	select {
+	case <-r.Context().Done():
+		return
+	case v := <-ch:
+		if v.attention == nil {
+			swarmRefuse(w, 503, "UNAVAILABLE", "Store not readable")
+			return
+		}
+		d := v.attention.details[key]
+		if d == nil {
+			http.NotFound(w, r)
+			return
+		}
+		writeSwarmJSON(w, 200, d)
+	}
+}
+
+var needCredentialURL = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^/\s?#]*@`)
+
+func (s *swarmServer) needSafeBody(body string) bool {
+	return !strings.Contains(body, "```board-card") && !needCredentialURL.MatchString(body) && swarmPromptMask(body) == body && !s.plantNameHasToken(body)
+}
+
+// New view routes expose fixed failure text. Database and collector errors can
+// carry service details that belong neither in an HTTP answer nor in a log.
+func writeNeedError(w http.ResponseWriter, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, errSwarmSessionEnded) {
+		swarmRefuse(w, 401, "UNAUTHENTICATED", "The session ended.")
+		return
+	}
+	switch code := core.Code(err); code {
+	case "NOT_FOUND", "AUTHORITY_DENIED":
+		swarmRefuse(w, 404, "NOT_FOUND", "This delivery is unavailable.")
+	case "INVALID_REQUEST":
+		swarmRefuse(w, 400, code, "Invalid request.")
+	case "VERSION_CONFLICT", "IDEMPOTENCY_CONFLICT":
+		swarmRefuse(w, 409, code, "The inbox changed. Read its current head.")
+	default:
+		swarmRefuse(w, 503, "UNAVAILABLE", "Store not readable.")
+	}
+}

@@ -5,12 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Plant · Cairn</title>
     <link rel="stylesheet" href="/plant.css" />
+    <script defer src="/needs.js"></script>
     <script defer src="/plant.js"></script>
   </head>
   <body>
     <header>
       <nav aria-label="Primary">
         <a href="/" aria-current="page">Plant</a
+        ><a href="/needs" data-needs-nav>Needs you</a
         ><a href="/classic">Present page</a>
       </nav>
       <button id="fresh" aria-expanded="false" aria-controls="sources">
@@ -24,6 +26,7 @@
           <dt>Pane state</dt>
           <dd id="pane-age"></dd>
         </dl>
+        <button type="button" id="sign-out">Sign out</button>
       </section>
     </header>
     <main>
@@ -40,7 +43,32 @@
         ><button>Sign in</button>
       </form>
       <div id="view" hidden>
-        <section aria-labelledby="census-heading">
+        <section id="needs-screen" hidden>
+          <h2 id="needs-title" tabindex="-1"></h2>
+          <small class="last-good"></small>
+          <p id="needs-panes"></p>
+          <div class="needs-columns">
+            <div>
+              <ul id="need-list"></ul>
+              <details id="standing" class="standing">
+                <summary id="standing-count"></summary>
+                <ul id="standing-rows"></ul>
+              </details>
+            </div>
+            <div id="detail-place">
+              <section id="need-detail" hidden>
+                <button id="close-detail" type="button">Close</button>
+                <h2 id="detail-title" tabindex="-1">Row detail</h2>
+                <p id="detail-notice" role="status"></p>
+                <div id="need-description"></div>
+                <div id="need-actions"></div>
+                <pre id="message-body"></pre>
+              </section>
+            </div>
+          </div>
+        </section>
+        <dialog id="need-sheet" aria-labelledby="detail-title"></dialog>
+        <section class="plant-only" aria-labelledby="census-heading">
           <h2 id="census-heading">Agents by state</h2>
           <p id="total"></p>
           <small class="last-good"></small>
@@ -49,13 +77,29 @@
           <p id="helper"></p>
           <p id="pane-note"></p>
         </section>
-        <section aria-labelledby="lines-heading">
+        <section class="plant-only" id="plant-attention" hidden>
+          <h2>
+            <a href="/needs" id="need-figure">Needs you</a>
+            <small id="need-oldest"></small>
+          </h2>
+          <small class="last-good"></small>
+          <ul id="plant-need-rows"></ul>
+          <p id="empty-needs"></p>
+          <a href="/needs" id="need-more" hidden></a>
+          <a href="/needs#standing" id="plant-standing" hidden></a>
+        </section>
+        <section class="plant-only" aria-labelledby="lines-heading">
           <h2 id="lines-heading">Lines</h2>
           <ul id="lines"></ul>
           <div id="idle-block" hidden>
             <h3>Idle lines</h3>
             <ul id="idle"></ul>
           </div>
+        </section>
+        <section id="unanswered" class="plant-only" hidden>
+          <h2 id="pair-heading">Unanswered requests</h2>
+          <small class="last-good"></small>
+          <ul id="pair-rows"></ul>
         </section>
         <section id="selection" hidden>
           <h2 id="selected-name"></h2>
@@ -65,7 +109,8 @@
       </div>
     </main>
     <nav class="bottom" aria-label="Screens">
-      <a href="/">Plant</a><a href="/classic">Present page</a>
+      <a href="/">Plant</a><a href="/needs" data-needs-nav>Needs you</a
+      ><a href="/classic">Present page</a>
     </nav>
   </body>
 </html>

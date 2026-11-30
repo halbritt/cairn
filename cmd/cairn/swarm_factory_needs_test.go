@@ -1,0 +1,143 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/halbritt/cairn/core"
+)
+
+func TestSwarmFactoryNeedsOrderCoverageAndPrivacy(t *testing.T) {
+	now := time.Now().UTC()
+	f := core.PlantFacts{Total: 2, Sessions: []core.PlantSession{{ID: "a", Label: "agent-1", Online: true}, {ID: "b", Label: "agent-2", Online: true}}}
+	f.Attention.Labels = map[string]string{"agent/a": "agent-1", "agent/b": "agent-2", "owner": "You"}
+	add := func(kind, id, event string, at time.Time) {
+		f.Attention.Rows = append(f.Attention.Rows, core.PlantNeed{Kind: kind, ID: id, Event: event, Cause: "shared", Subject: "agent/a", Since: at})
+	}
+	for i := 0; i < 4; i++ {
+		add("decision", fmt.Sprint(i), "", now.Add(-72*time.Hour))
+	}
+	for i := 0; i < 12; i++ {
+		add("failed", fmt.Sprint(i), "f", now.Add(-time.Hour))
+	}
+	add("timeout", "same-cause", "f", now)
+	add("timeout", "another", "f", now)
+	add("failed", "old", "", now.Add(-48*time.Hour))
+	add("sent", "delivery", "sent", now)
+	add("stopped", "stopped", "", now)
+	add("question", "board", "", now)
+	f.Attention.Rows[len(f.Attention.Rows)-1].Summary = "Private board card"
+	f.Attention.Rows[len(f.Attention.Rows)-1].BoardID = "cairn-123"
+	for i := 0; i < 7; i++ {
+		f.Attention.Pairs = append(f.Attention.Pairs, core.PlantRequestPair{Event: fmt.Sprint(i), Sender: "agent/a", Recipient: "owner", State: "handled", Since: now.Add(time.Duration(i-10) * time.Hour)})
+	}
+	f.Attention.Pairs = append(f.Attention.Pairs, core.PlantRequestPair{Event: "sent", Sender: "agent/a", Recipient: "owner", State: "pending", Since: now})
+	for i := range f.Attention.Pairs[:5] {
+		f.Attention.Pairs[i].OpenRank = i + 1
+		f.Attention.Pairs[i].OpenTotal = 8
+	}
+	f.Attention.Waits = []core.PlantWait{{Event: "f", Owner: "agent/a"}, {Event: "f", Owner: "agent/b"}, {Event: "sent", Owner: "agent/a"}, {Event: "f", Owner: "agent/obsolete"}}
+	s := &swarmServer{boardURL: "https://example.org/card/{id}"}
+	p := swarmPaneView{}
+	c := s.plantCensus(f, p, now)
+	n := s.factoryNeeds(f, c, p, now)
+	if n.preview.Count != 8 || n.preview.Gates != 5 || n.preview.Waiting != 2 || len(n.list.Standing) != 2 || n.preview.Unanswered != 8 || len(n.preview.Pairs) != 5 {
+		t.Fatalf("preview %+v", n.preview)
+	}
+	for _, r := range n.preview.Rows {
+		if !r.Gate {
+			t.Fatalf("non-gate before cut %+v", r)
+		}
+	}
+	if n.list.Current[0].Key != "question:board" || n.list.Current[1].Key != "decision:0" || n.list.Current[4].Key != "decision:3" {
+		t.Fatal(n.list.Current)
+	}
+	d := n.details["group:failed/shared"]
+	if d == nil || d.Row.Waiting != 2 || len(d.Members) != 12 {
+		t.Fatal(d)
+	}
+	if n.details["sent:delivery"].Row.Waiting != 1 || n.details["decision:0"].Row.Waiting != 0 {
+		t.Fatal("wait assigned to unrelated row or counted twice")
+	}
+	if n.details["question:board"].Row.URL != "https://example.org/card/cairn-123" {
+		t.Fatal("missing board handoff")
+	}
+	s.boardURL = ""
+	again := s.factoryNeeds(f, c, p, now)
+	if again.details["question:board"].Row.Action != "Answer on the board at home" {
+		t.Fatal("incorrect board fallback")
+	}
+	wire, _ := json.Marshal(n.preview)
+	if strings.Contains(string(wire), "Private board card") || strings.Contains(string(wire), "group:failed") || strings.Contains(string(wire), "recipients") {
+		t.Fatalf("plant leaked detail: %s", wire)
+	}
+	if !reflect.DeepEqual(again, s.factoryNeeds(f, c, p, now)) {
+		t.Fatal("unstable projection")
+	}
+}
+
+func TestSwarmFactoryAcknowledgementEpoch(t *testing.T) {
+	now := time.Now()
+	s := &swarmServer{now: func() time.Time { return now }}
+	s.plant.window = "new"
+	s.plant.generation = 7
+	s.plant.current = plantObservation{window: "new", db: now, store: "live", census: json.RawMessage(`{"invalid":"duplicate session ID"}`)}
+	l := plantLease{session: "session", scope: "needs", window: "new", seen: now, started: now.Add(-time.Second)}
+	s.plant.leases = map[string]plantLease{"stream": l}
+	check := func(want bool) {
+		t.Helper()
+		g, ok := s.scopeGrant("session", "stream", "new")
+		if g != 7 || ok != want {
+			t.Fatalf("grant %d %v want %v", g, ok, want)
+		}
+	}
+	check(true)
+	for _, scope := range []string{"", "plant"} {
+		bad := l
+		bad.scope = scope
+		s.plant.leases["stream"] = bad
+		check(false)
+	}
+	s.plant.leases["stream"] = l
+	for _, status := range []string{"not readable", "waiting"} {
+		s.plant.current.store = status
+		check(false)
+	}
+	s.plant.current.store = "live"
+	for _, at := range []time.Time{{}, now.Add(-11 * time.Second), now.Add(time.Second)} {
+		s.plant.current.db = at
+		check(false)
+	}
+	s.plant.current.db = now
+	for _, test := range [][3]string{{"another", "stream", "new"}, {"session", "other", "new"}, {"session", "stream", "old"}} {
+		if _, ok := s.scopeGrant(test[0], test[1], test[2]); ok {
+			t.Fatal(test)
+		}
+	}
+}
+
+func TestSwarmFactoryWithholdsWholeFields(t *testing.T) {
+	s := newSwarmServer(nil, "fixture", 0, swarmTestToken, swarmNoPanes)
+	for _, secret := range []string{"https://joe@host.example/path", "sk-0123456789abcdefghijk", swarmTestToken} {
+		text := strings.Repeat("v", 290) + " " + secret
+		if s.needSafe(text) || s.needSafeBody(text) {
+			t.Fatal("a forbidden field survived")
+		}
+		f := core.PlantFacts{Attention: core.PlantAttention{Rows: []core.PlantNeed{{Kind: "decision", ID: "typed-key", Summary: text}}}}
+		d := s.factoryNeeds(f, plantCensus{}, swarmPaneView{}, time.Now()).details["decision:typed-key"]
+		if d == nil || !d.Row.Withheld || strings.Contains(d.Row.Title, "vv") {
+			t.Fatal("partial secret disclosed")
+		}
+	}
+	w := httptest.NewRecorder()
+	writeNeedError(w, errors.New("PRIVATE-COLLECTOR-MARKER"))
+	if strings.Contains(w.Body.String(), "PRIVATE") || w.Code != 503 {
+		t.Fatal("raw store failure in response")
+	}
+}
