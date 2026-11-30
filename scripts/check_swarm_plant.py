@@ -1,0 +1,920 @@
+"""Qualify the Plant HTTP and browser surfaces against a disposable PostgreSQL store."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+import uuid
+
+from disposable_host import OwnedCluster
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef"
+REPO = "fixture:plant"
+
+
+def run(argv, **kwargs):
+    return subprocess.run(
+        argv, check=True, capture_output=True, text=True, **kwargs
+    ).stdout.strip()
+
+
+def uid():
+    return str(uuid.uuid4())
+
+
+class Seed:
+    def __init__(self, cluster, directory, mix):
+        self.cluster = cluster
+        self.directory = directory
+        self.mix = mix
+        self.dsn = cluster.create_database("plant")
+        self.env = dict(
+            os.environ, CAIRN_DATABASE_URL=self.dsn, CAIRN_TEST_DATABASE_URL=self.dsn
+        )
+
+    def sql(self, sql):
+        ret = subprocess.run(
+            [
+                self.cluster.pg_bin / "psql",
+                "-XqAt",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-d",
+                self.dsn,
+            ],
+            input=sql,
+            capture_output=True,
+            text=True,
+        )
+        if ret.returncode:
+            raise RuntimeError(ret.stderr[:1200])
+        return ret.stdout.strip()
+
+    def build(self):
+        run(["go", "run", "./cmd/cairn", "migrate"], env=self.env, cwd=ROOT)
+        record = json.loads((ROOT / "fixtures/note.json").read_text())
+        record["draft"]["scope"]["repo"] = REPO
+        record["draft"]["body"] = (
+            "PRIVATE-MESSAGE-BODY PRIVATE-BOARD-CARD PRIVATE-COUNCIL-BODY"
+        )
+        run(
+            ["go", "run", "./cmd/cairn", "create"],
+            env=self.env,
+            input=json.dumps(record),
+            cwd=ROOT,
+        )
+        data = json.loads(
+            run(
+                [
+                    "node",
+                    "-e",
+                    """global.window={};
+            require("./docs/plans/swarm-factory-ui-prototype/data.js");
+            console.log(JSON.stringify(window.SFU.build("hundred")))""",
+                ],
+                cwd=ROOT,
+            )
+        )
+        agents = data["stations"]
+        self.host_facts = {"Panes": {}, "Helpers": {}}
+        ids = {a["id"]: uid() for a in agents}
+        executions = {a["id"]: uid() for a in agents}
+        root = next(
+            line["root"] for line in data["lines"] if line["kind"] == "campaign"
+        )
+        records = []
+        for a in agents:
+            key = a["id"]
+            self.host_facts["Panes"][ids[key]] = {
+                "agent_status": {"needs": "blocked", "finished": "done"}.get(
+                    a["state"], a["state"]
+                ),
+                "terminal_title": "PRIVATE-PANE-TITLE",
+            }
+            if a.get("countedHelper"):
+                self.host_facts["Helpers"][ids[key]] = executions[key]
+            records.append(
+                dict(
+                    id=ids[key],
+                    execution=executions[key],
+                    key=key,
+                    project=a["project"] or "",
+                    harness="agy" if a.get("countedHelper") else a["harness"],
+                    state=a["state"],
+                    campaigns=[m["name"] for m in a["campaigns"]],
+                )
+            )
+        self.directory.joinpath("panes.json").write_text(json.dumps(self.host_facts))
+        generation = int(
+            self.sql(
+                "select generation from cairn.retrieval_generation where singleton"
+            )
+        )
+        _, digest, failed = self.mix
+        ndigest = round(2000 * digest / sum(self.mix))
+        nfailed = round(2000 * failed / sum(self.mix))
+        rows = json.dumps(records).replace("'", "''")
+        self.sql(f"""CREATE EXTENSION pg_stat_statements; CREATE EXTENSION pg_stat_kcache;
+          CREATE ROLE plant_reader LOGIN; GRANT USAGE ON SCHEMA cairn TO plant_reader;
+          GRANT SELECT ON ALL TABLES IN SCHEMA cairn, public TO plant_reader;
+          CREATE TABLE fixture_station AS SELECT * FROM jsonb_to_recordset('{rows}'::jsonb)
+            AS x(id uuid,execution uuid,key text,project text,harness text,state text,campaigns jsonb);
+          INSERT INTO cairn.agent_session(agent_id,execution_id,repo,owner,binding,native_session_id,visibility,
+                                         database_generation,metadata,expires_at)
+          SELECT id,execution,'fixture:plant','fixture','seed',key,'hosted',{generation},
+            jsonb_build_object('project',project,'state',case when state='working' then 'busy' else 'idle' end,
+              'harness',harness,'task_summary','PRIVATE-TASK-MARKER','prompt','PRIVATE-PROMPT','helper_task','PRIVATE-HELPER'),now()+interval '1 day' FROM fixture_station;
+          INSERT INTO cairn.agent_team_campaign(repo,campaign,root_agent,created_at)
+          SELECT 'fixture:plant',name,'agent/{ids[root]}',now()-age*interval '1 hour' FROM
+            (VALUES ('billing-export',1),('search-rework',2),('docs-refresh',3)) c(name,age);
+          INSERT INTO cairn.agent_team_member(repo,campaign,member,lead,role,assigned_by)
+          SELECT 'fixture:plant',name,'agent/'||id,'fixture:lead','worker','fixture'
+          FROM fixture_station CROSS JOIN jsonb_array_elements_text(campaigns) name;
+          INSERT INTO cairn.campaign_ledger_item(repo,campaign,kind,item_key,owner,status,summary,updated_by)
+          SELECT 'fixture:plant','search-rework',case when i<=4 then 'decision' else 'assignment' end,
+            'seed-'||i,'fixture',case when i<=4 then 'open' else 'completed' end,'PRIVATE-LEDGER','fixture'
+            FROM generate_series(1,500) i;
+          CREATE TABLE fixture_del AS SELECT i,gen_random_uuid() event,gen_random_uuid() delivery,
+            gen_random_uuid() attempt,id agent,execution FROM generate_series(1,{6400 + nfailed}) i
+            JOIN (SELECT id,execution,row_number() over(order by (state='stalled') desc,key) n FROM fixture_station
+              WHERE state IN ('working','stalled','needs')) a ON a.n=1+mod(i,8);
+          INSERT INTO cairn.agent_event(event_id,repo,publisher,kind,record_id,version,sensitivity,destination_type,destination_name)
+          SELECT event,'fixture:plant','fixture','notice',r.record_id,r.version,'shareable','agent','agent/'||agent
+            FROM fixture_del CROSS JOIN (SELECT record_id,version FROM cairn.record_version WHERE repo='fixture:plant' LIMIT 1) r;
+          INSERT INTO cairn.agent_delivery(delivery_id,event_id,consumer,state,available_at,completed_at,code)
+          SELECT delivery,event,'agent/'||agent,CASE WHEN i<=2000 THEN 'pending' WHEN i<=6400 THEN 'handled' ELSE 'failed' END,
+            now()-interval '1 minute',CASE WHEN i>2000 THEN now()-interval '1 day' END,
+            CASE WHEN i>6400 THEN 'processing_failed' ELSE '' END FROM fixture_del;
+          ANALYZE;""")
+        # Older waiting deliveries expose stalled agents without marking every member stalled.
+        self.sql("""UPDATE cairn.agent_delivery d SET available_at=now()-interval '2 days'
+            FROM fixture_station a WHERE a.state='stalled' AND d.consumer='agent/'||a.id AND d.state='pending';""")
+        self.sql(f"""INSERT INTO cairn.agent_session_attempt(attempt_id,agent_id,execution_id,owner,delivery_id,
+                       lease_id,repo,admission_kind,created_at,finished_at,reason)
+          SELECT attempt,agent,execution,'fixture',delivery,gen_random_uuid(),'fixture:plant',
+            CASE WHEN i<={ndigest} THEN 'digest' ELSE 'ordinary' END,now()-interval '4 days',
+            now()-interval '3 days',CASE WHEN i>6400 THEN 'failed' ELSE 'finished' END
+            FROM fixture_del WHERE i<={2000 - nfailed} OR i>6400;
+          INSERT INTO cairn.agent_session_digest_item(attempt_id,ordinal,delivery_id,lease_id)
+            SELECT attempt,1,delivery,gen_random_uuid() FROM fixture_del WHERE i<={ndigest};
+          ANALYZE;""")
+        self.sql(f"""UPDATE cairn.agent_event e SET publisher='agent/'||f.agent,kind='request',
+            destination_name='fixture-plant',summary='PRIVATE-BOARD-CARD'
+            FROM fixture_del f WHERE f.i=2000 AND f.event=e.event_id;
+            UPDATE cairn.agent_delivery d SET consumer='fixture-plant' FROM fixture_del f WHERE f.i=2000 AND d.delivery_id=f.delivery;
+            INSERT INTO cairn.agent_wait(wait_uuid,collection,owner_principal,owner_agent_uuid,creation_execution_uuid,
+                registration_destination,sensitivity_ceiling,profile_binding_id,predicate_kind,dependency_event_uuid,deadline,
+                generation,reserved_notice_event_uuid,reserved_source_record_uuid)
+            SELECT gen_random_uuid(),'fixture:plant','agent/'||agent,agent,execution,'{{}}','shareable','seed',
+                   'request_response',event,now()+interval '1 day',{generation},gen_random_uuid(),gen_random_uuid()
+            FROM fixture_del WHERE i=2000;""")
+        attempt_counts = self.sql("""SELECT count(*) filter(where a.admission_kind='ordinary' and d.state<>'failed'),
+            count(*) filter(where a.admission_kind='digest' and d.state<>'failed'),
+            count(*) filter(where d.state='failed') FROM cairn.agent_session_attempt a
+            JOIN cairn.agent_delivery d USING(delivery_id)""")
+        assert attempt_counts == f"{2000 - ndigest - nfailed}|{ndigest}|{nfailed}"
+        print(
+            "Seed attempts direct/digest/failed",
+            2000 - ndigest - nfailed,
+            ndigest,
+            nfailed,
+            flush=True,
+        )
+        assert (
+            self.sql(
+                "select state||':'||count(*) from cairn.agent_delivery group by state order by state"
+            )
+            == f"failed:{nfailed}\nhandled:4400\npending:2000"
+        )
+
+    def start(self):
+        dsn = self.dsn + " user=plant_reader application_name=cairn-swarm-plant"
+        env = dict(
+            self.env,
+            CAIRN_TEST_DATABASE_URL=dsn,
+            CAIRN_DATABASE_URL=dsn,
+            CAIRN_PLANT_FIXTURE_DIR=str(self.directory),
+        )
+        log = (self.directory / "host.log").open("w")
+        self.host = subprocess.Popen(
+            [
+                "go",
+                "test",
+                "./cmd/cairn",
+                "-run",
+                "^TestPlantBrowserHost$",
+                "-count=1",
+                "-timeout=45m",
+            ],
+            env=env,
+            cwd=ROOT,
+            stdout=log,
+            stderr=log,
+        )
+        log.close()
+        end = time.monotonic() + 80
+        while time.monotonic() < end:
+            if self.host.poll() is not None:
+                raise RuntimeError((self.directory / "host.log").read_text()[-800:])
+            address = self.directory / "address"
+            if address.exists():
+                return address.read_text()
+            time.sleep(0.1)
+        raise RuntimeError("Fixture did not publish its address")
+
+
+def inspect_browser(seed, url, pw, details=True):
+    browser = pw.chromium.launch()
+    try:
+        ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+        page = ctx.new_page()
+        unexpected = []
+
+        def allow(route):
+            if route.request.url.startswith(url + "/"):
+                route.continue_()
+            else:
+                unexpected.append(route.request.url)
+                route.abort()
+
+        ctx.add_cookies(
+            [dict(name="plant-fixture-client", value="layout-browser", url=url)]
+        )
+        cdp = ctx.new_cdp_session(page)
+        cdp.send("Network.enable")
+        frames = []
+        cdp.on(
+            "Network.eventSourceMessageReceived",
+            lambda e: frames.append((e["eventName"], e["data"])),
+        )
+        ctx.route("**/*", allow)
+        page.goto(url + "/#token=" + TOKEN)
+        page.locator("html[data-store-ready=true]").wait_for()
+        payload = page.request.get(url + "/api/swarm/plant").json()
+        c = payload["census"]
+        assert set(payload) == {"census", "tick"}
+        assert set(c) <= {
+            "total",
+            "states",
+            "lines",
+            "panes",
+            "helpers",
+            "helpers_unknown",
+            "invalid",
+        }
+        for line in c["lines"]:
+            assert set(line) <= {
+                "id",
+                "name",
+                "kind",
+                "withheld",
+                "agents",
+                "also",
+                "offline",
+                "queue",
+                "oldest",
+                "idle",
+            }
+            assert all(set(agent) == {"label", "state"} for agent in line["agents"])
+            assert all(
+                set(member) == {"label", "counted_in"}
+                for member in line.get("also", [])
+            )
+        assert (
+            c["total"]
+            == sum(c["states"].values())
+            == sum(len(line["agents"]) for line in c["lines"])
+            == 100
+        )
+        assert c["states"] == {
+            "working": 28,
+            "needs you": 4,
+            "idle": 58,
+            "stalled": 3,
+            "finished": 7,
+        }, c["states"]
+        assert (
+            len(c["lines"]) == 13
+            and c["helpers"] == 2
+            and sum(len(line.get("also", [])) for line in c["lines"]) == 1
+        )
+        for width, height, minrows, limit in [
+            (1280, 800, 8, 2000),
+            (390, 844, 2, 2500),
+            (320, 568, 0, 2500),
+        ]:
+            page.set_viewport_size({"width": width, "height": height})
+
+            def bounds():
+                return page.evaluate("""() => {const d=document.documentElement,b=document.querySelector('.bottom');
+                   const end=b.offsetHeight?b.getBoundingClientRect().top:innerHeight;
+                   return [d.scrollWidth,d.scrollHeight,[...document.querySelectorAll('#lines li')].filter(n=>n.getBoundingClientRect().top>=document.querySelector('header').getBoundingClientRect().bottom && n.getBoundingClientRect().bottom<=end).length]}""")
+
+            w, h, n = bounds()
+            print(
+                "Browser viewport",
+                width,
+                height,
+                "actual width/height/whole rows",
+                w,
+                h,
+                n,
+                flush=True,
+            )
+            assert w <= width and h <= limit and n >= minrows
+            assert page.evaluate(
+                """()=>[...document.querySelectorAll('body *')].every(e=>!e.getClientRects().length||e.getBoundingClientRect().width<=innerWidth+1)"""
+            )
+            for key in ["#total", "#bar", "#legend"]:
+                box = page.locator(key).bounding_box()
+                assert box and box["y"] + box["height"] < height
+            page.screenshot(path=str(seed.directory / f"seed-{width}.png"))
+            spacer = page.evaluate_handle(
+                """() => {const n=document.createElement('div');n.style.height='3000px';document.querySelector('main').prepend(n);return n}"""
+            )
+            assert bounds()[1] > limit and bounds()[2] == 0
+            spacer.evaluate("e=>e.remove()")
+            if width == 390:
+                assert page.locator("#fresh").bounding_box()["height"] >= 44
+                assert page.locator(".bottom a").first.bounding_box()["height"] >= 44
+        assert (
+            page.locator(
+                "#lines .mark[tabindex],#lines .mark[title],#lines a .mark"
+            ).count()
+            == 0
+        )
+        assert (
+            page.locator("h1").count() == 1
+            and page.locator("header a[href='/']").count() == 1
+        )
+        text = page.locator("body").inner_text()
+        assert all(
+            marker not in text + json.dumps(payload)
+            for marker in ["PRIVATE-TASK", "PRIVATE-PANE", "PRIVATE-LEDGER", TOKEN]
+        )
+        assert not unexpected
+        page.locator("#fresh").click()
+        page.keyboard.press("Escape")
+        assert page.locator("#fresh").evaluate("el=>el===document.activeElement")
+        for mode, sel in [
+            ("duplicate", "#total:text-matches('Census not valid')"),
+            ("panes", "#pane-note:text-matches('Pane state unavailable')"),
+            ("store", "html[data-store-ready=false]"),
+            ("", "html[data-store-ready=true]"),
+        ]:
+            (seed.directory / "mode").write_text(mode)
+            page.locator(sel).wait_for(timeout=20000)
+            if mode == "duplicate":
+                assert (
+                    page.locator("#bar").is_hidden()
+                    and page.locator("#lines a").count() > 0
+                )
+            if mode == "panes":
+                assert "finished" not in page.locator("#legend").inner_text()
+        if details:
+            inspect_details(seed, page, url, c, frames)
+        assert not unexpected
+    finally:
+        browser.close()
+
+
+def check_readiness(context, url, census):
+    # Fault injection only for envelopes that a healthy server never emits.
+    p = context.new_page()
+    p.add_init_script("""class FixtureSource extends EventTarget {
+        constructor(){super();window.fixtureStream=this;}
+        close(){}
+        send(kind,value){this.dispatchEvent(new MessageEvent(kind,{data:JSON.stringify(value)}));}
+    }
+    window.EventSource=FixtureSource;""")
+    try:
+        p.goto(url)
+        p.wait_for_function("() => !!window.fixtureStream")
+        p.evaluate(
+            """c=>{let s=window.fixtureStream;
+            s.send('hello',{scope:'plant',started:new Date(Date.now()-5000),stream:'fixture'});
+            s.send('snapshot',c)}""",
+            census,
+        )
+        for case, want in [
+            ("fresh", True),
+            ("missing-status", False),
+            ("no-age", False),
+            ("old", False),
+            ("prior-epoch", False),
+            ("wrong-scope", False),
+            ("lost", False),
+            ("fresh", True),
+        ]:
+            result = p.evaluate(
+                """name=>{
+              const now=Date.now(), s=window.fixtureStream;
+              s.send('hello',{scope:name==='wrong-scope'?'other':'plant',
+                  started:new Date(now-(name==='prior-epoch'?0:20000)),stream:'fixture'});
+              const tick={store:'live',db_observed_at:new Date(now-(name==='old'?12000:name==='prior-epoch'?1000:0))};
+              if(name==='missing-status')delete tick.store;
+              if(name==='no-age')delete tick.db_observed_at;
+              if(name==='lost')tick.store='not readable';
+              s.send('tick',tick);
+              return document.documentElement.dataset.storeReady
+            }""",
+                case,
+            )
+            assert result == str(want).lower(), (case, result)
+        p.evaluate(
+            """()=>window.fixtureStream.send('tick',{store:'live',db_observed_at:new Date(),partial:true,omitted:42})"""
+        )
+        assert "42 events not sent" in p.locator("#status").inner_text()
+        assert p.locator("html").get_attribute("data-store-ready") == "false"
+    finally:
+        p.close()
+
+
+def inspect_details(seed, page, url, census, frames):
+    """Exercise the actual browser, computed styles, store and source failures."""
+    page.set_viewport_size({"width": 390, "height": 844})
+    for line in census["lines"]:
+        item = page.locator('[data-line="' + line["id"] + '"]')
+        words = item.locator(".counts").inner_text()
+        states = [a["state"] for a in line["agents"]]
+        for state in set(states):
+            assert f"{states.count(state)} {state}" in words
+        assert item.locator(".marks .mark").count() == len(states)
+        if line.get("also"):
+            item.locator("a").click()
+            assert (
+                "also in this line, counted in"
+                in page.locator("#selected-agents").inner_text()
+            )
+            campaign_link = page.locator("#selected-campaign")
+            assert (
+                campaign_link.is_visible()
+                and campaign_link.get_attribute("href") == "/?campaign=" + line["name"]
+            )
+            page.go_back()
+    assert (
+        "2 helper conversations are counted as agents"
+        in page.locator("#helper").inner_text()
+    )
+    for theme in ["light", "dark"]:
+        page.emulate_media(color_scheme=theme)
+        colors = page.evaluate("""() => { const d=getComputedStyle(document.documentElement);
+          return Object.fromEntries(['bg','paper','ink','mute','line','amber','red'].map(k=>[k,d.getPropertyValue('--'+k).trim()])) }""")
+
+        def lum(value):
+            if len(value) == 4:
+                value = "#" + "".join(2 * ch for ch in value[1:])
+            s = [int(value[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+            a = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in s]
+            return sum(v * w for v, w in zip(a, [0.2126, 0.7152, 0.0722]))
+
+        for bg in ["bg", "paper"]:
+            for fg in ["ink", "mute", "amber", "red", "line"]:
+                a, b = sorted((lum(colors[bg]), lum(colors[fg])))
+                assert (b + 0.05) / (a + 0.05) >= (3 if fg == "line" else 4.5), (
+                    theme,
+                    fg,
+                    bg,
+                )
+        for selector in ["#legend .mark", "#bar .band"]:
+            shapes = page.locator(
+                selector
+            ).evaluate_all("""els=>els.map(e=>{const s=getComputedStyle(e);
+                return [s.transform,s.backgroundImage.replace(/rgba?\\([^)]+\\)/g,'color'),s.backgroundColor.includes('0, 0, 0, 0')].join('/')})""")
+            assert len(set(shapes)) == 5, (theme, selector, shapes)
+        assert len(set(colors["ink"][i : i + 2] for i in (1, 3, 5))) == 1
+    # Tab through the actual controls and ensure neither sticky bar covers focus.
+    page.locator("header a").first.focus()
+    visible = page.locator("a:visible,button:visible,input:visible").count()
+    visited = set()
+    for _ in range(visible):
+        info = page.evaluate("""() => {const e=document.activeElement,r=e.getBoundingClientRect(),
+          at=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+          return [e.textContent,e.href||e.id,r.width,r.height,e===at||e.contains(at),getComputedStyle(e).outlineStyle]}""")
+        assert info[2] >= 24 and info[3] >= 24 and info[4], info
+        visited.add(tuple(info[:2]))
+        page.keyboard.press("Tab")
+    assert len(visited) >= visible - 2
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.evaluate("window.scrollTo(0,0)")
+    # Keep focus/scroll while one row's actual counts change.
+    target = page.locator('[data-line="project:orchard"] a')
+    target.focus()
+    y = page.evaluate("scrollY")
+    seed.sql(
+        "UPDATE cairn.agent_session SET stopped=true WHERE native_session_id='agent-4131'"
+    )
+    page.locator("#total:text-matches('99 agents online')").wait_for()
+    assert (
+        target.evaluate("e=>e===document.activeElement")
+        and page.evaluate("scrollY") == y
+    )
+    seed.sql(
+        "UPDATE cairn.agent_session SET stopped=false WHERE native_session_id='agent-4131'"
+    )
+    page.locator("#total:text-matches('100 agents online')").wait_for()
+    # A text-only project name is allowed. Message bodies, task text, pane
+    # titles, a credential-bearing name and collector diagnostics are not.
+    seed.sql("""UPDATE cairn.agent_session SET metadata=jsonb_set(metadata,'{project}',to_jsonb('<b>text only</b>'::text))
+        WHERE native_session_id='agent-4131';
+        UPDATE cairn.agent_session SET metadata=jsonb_set(metadata,'{project}',to_jsonb('https://private-user@fixture.invalid'::text))
+        WHERE native_session_id='agent-4132'""")
+    page.get_by_text("<b>text only</b>", exact=True).wait_for()
+    assert page.locator("#lines a b,#idle a b").count() == 0
+    page.get_by_text("text withheld", exact=True).wait_for()
+    public = page.request.get(url + "/api/swarm/plant").json()
+    assert any(
+        line.get("withheld") and "name" not in line
+        for line in public["census"]["lines"]
+    )
+    denied = [
+        "PRIVATE-TASK",
+        "PRIVATE-BOARD",
+        "PRIVATE-COUNCIL",
+        "PRIVATE-PROMPT",
+        "PRIVATE-HELPER",
+        "PRIVATE-MESSAGE",
+        "PRIVATE-LEDGER",
+        "PRIVATE-PANE",
+        "PRIVATE-COLLECTOR",
+        "private-user",
+        TOKEN,
+    ]
+
+    def privacy():
+        surfaces = (
+            page.content()
+            + page.url
+            + page.evaluate("JSON.stringify([localStorage,sessionStorage])")
+        )
+        assert not any(
+            v
+            in surfaces
+            + json.dumps(public)
+            + json.dumps(frames)
+            + (seed.directory / "host.log").read_text()
+            for v in denied
+        )
+        assert "herdr agent focus" not in page.locator("body").inner_text()
+        assert "cairn " not in page.locator("body").inner_text()
+
+    privacy()
+    seed.sql("""UPDATE cairn.agent_session SET metadata=jsonb_set(metadata,'{project}',to_jsonb('orchard'::text))
+        WHERE native_session_id IN ('agent-4131','agent-4132')""")
+    # Each failed source is real and independent. The store still changes while
+    # panes are down, and a live socket still sends keep-alives during SQL failure.
+    mode = seed.directory / "mode"
+    mode.write_text("panes")
+    page.locator("#pane-note:text-matches('Pane state unavailable')").wait_for()
+    seed.sql(
+        "UPDATE cairn.agent_session SET stopped=true WHERE native_session_id='agent-4131'"
+    )
+    page.locator("#total:text-matches('99 agents online')").wait_for()
+    mode.write_text("both")
+    page.locator("html[data-store-ready=false]").wait_for(timeout=10000)
+    page.locator("#view[data-stale=true] .last-good").first.wait_for()
+    assert page.locator("#bar").is_hidden()
+    first = len(frames)
+    page.wait_for_timeout(11000)
+    assert any(kind == "alive" for kind, data in frames[first:])
+    assert all(
+        "db_observed_at" not in json.loads(data)
+        for kind, data in frames[first:]
+        if kind == "tick"
+    )
+    assert page.locator("html").get_attribute("data-store-ready") == "false"
+    privacy()
+    mode.write_text("panes")
+    page.locator("html[data-store-ready=true]").wait_for()
+    assert "Pane state unavailable" in page.locator("#pane-note").inner_text()
+    mode.write_text("")
+    page.locator("#pane-note:text-matches('Finished means')").wait_for()
+    seed.sql("UPDATE cairn.agent_session SET stopped=true")
+    page.get_by_text("No agent is online", exact=True).wait_for()
+    assert (
+        page.locator("#bar .band").count() == 0
+        and page.locator(".offline:visible").count() > 0
+    )
+    seed.sql("UPDATE cairn.agent_session SET stopped=false")
+    page.locator("#total:text-matches('100 agents online')").wait_for()
+    # A lost stream preserves navigation and removes store readiness until a
+    # successful read in the reconnecting browser's epoch.
+    page.route("**/api/swarm/stream*", lambda route: route.abort())
+    (seed.directory / "disconnect").write_text("layout-browser")
+    page.locator("#fresh:text-matches('Not live')").wait_for(timeout=15000)
+    page.locator('[data-line="project:orchard"] a').click()
+    assert "orchard" in page.locator("#selected-name").inner_text()
+    page.go_back()
+    page.unroute("**/api/swarm/stream*")
+    page.locator("html[data-store-ready=true]").wait_for(timeout=20000)
+    # Five deliberately all-idle project lines share the idle block.
+    names = ["lantern", "kestrel", "quarry", "meadow", "granite"]
+    for name in names:
+        for agent_id in seed.sql(
+            "select id from fixture_station where project='" + name + "'"
+        ).splitlines():
+            seed.host_facts["Panes"][agent_id]["agent_status"] = "idle"
+    (seed.directory / "panes.json").write_text(json.dumps(seed.host_facts))
+    for name in names:
+        page.locator('#idle [data-line="project:' + name + '"]').wait_for()
+        assert page.locator('#lines [data-line="project:' + name + '"]').count() == 0
+    for item in page.locator("#idle li").all():
+        n = item.locator(".mark").count()
+        assert n and str(n) + " idle" in item.locator(".counts").inner_text()
+    # The 60-second idle period includes both successful observations and pings.
+    changes = page.evaluate("""async () => {let n=0;const o=new MutationObserver(rs=>n+=rs.length);
+        for(const e of document.querySelectorAll('[role=status],[aria-live]'))o.observe(e,{subtree:true,childList:true,characterData:true});
+        await new Promise(resolve=>setTimeout(resolve,60000));o.disconnect();return n}""")
+    assert changes == 0
+    check_readiness(page.context, url, census)
+
+
+def read_budget(seed):
+    dsn = seed.dsn + " user=plant_reader application_name=cairn-swarm-plant"
+    env = dict(
+        seed.env,
+        CAIRN_TEST_DATABASE_URL=dsn,
+        CAIRN_DATABASE_URL=dsn,
+        CAIRN_PLANT_FIXTURE_DIR=str(seed.directory),
+    )
+    output = run(
+        [
+            "go",
+            "test",
+            "./cmd/cairn",
+            "-run",
+            "^TestPlantReadBudget$",
+            "-count=1",
+            "-v",
+        ],
+        env=env,
+        cwd=ROOT,
+    )
+    print(
+        re.search(r"N1 median_ms [^\n]+", output).group(),
+        "load",
+        os.getloadavg(),
+        flush=True,
+    )
+
+
+def plan_and_backlog(seed):
+    dsn = seed.dsn + " user=plant_reader application_name=cairn-swarm-plant"
+    env = dict(
+        seed.env,
+        CAIRN_TEST_DATABASE_URL=dsn,
+        CAIRN_DATABASE_URL=dsn,
+        CAIRN_PLANT_FIXTURE_DIR=str(seed.directory),
+    )
+    counts = []
+    for n in (3, 30):
+        if n == 30:
+            seed.sql("""INSERT INTO cairn.agent_team_campaign(repo,campaign,root_agent)
+            SELECT 'fixture:plant','scale-'||i,'fixture:root' FROM generate_series(1,27)i;
+            INSERT INTO cairn.agent_team_member(repo,campaign,member,lead,role,assigned_by)
+            SELECT 'fixture:plant','scale-'||i,'agent/'||id,'fixture:lead','worker','fixture'
+            FROM generate_series(1,27)i CROSS JOIN fixture_station; ANALYZE;""")
+        test = subprocess.run(
+            [
+                "go",
+                "test",
+                "./core",
+                "-run",
+                "^TestPlantProjectionPlans$",
+                "-count=1",
+                "-v",
+            ],
+            env=env,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        print("Plan", n, test.stdout, flush=True)
+        assert test.returncode == 0
+        counts.append(int(re.search(r"N1 SQL statements (\d+)", test.stdout).group(1)))
+    assert counts[0] == counts[1]
+    seed.sql("""DELETE FROM cairn.agent_team_campaign WHERE repo='fixture:plant' AND campaign LIKE 'scale-%';
+      INSERT INTO cairn.agent_session(agent_id,execution_id,repo,owner,binding,native_session_id,visibility,
+          database_generation,metadata,stopped)
+      SELECT gen_random_uuid(),gen_random_uuid(),'fixture:plant','fixture','seed','old','hosted',1,'{}',true;
+      UPDATE cairn.agent_delivery d SET state='handled',completed_at=now()
+        FROM fixture_del f WHERE f.delivery=d.delivery_id AND f.i>368 AND d.state='pending';
+      UPDATE cairn.agent_delivery d SET consumer='agent/'||s.agent_id FROM fixture_del f,cairn.agent_session s
+        WHERE f.delivery=d.delivery_id AND f.i<=362 AND s.repo='fixture:plant' AND s.native_session_id='old';
+      UPDATE cairn.agent_delivery d SET available_at=now()-interval '8 days' FROM fixture_del f
+        WHERE f.delivery=d.delivery_id AND f.i<=354; ANALYZE;""")
+    assert (
+        seed.sql("""select count(*),count(*) filter(where s.stopped),
+        count(*) filter(where d.available_at<now()-interval '7 days') from cairn.agent_delivery d
+        left join cairn.agent_session s on d.consumer='agent/'||s.agent_id
+        where d.state='pending'""")
+        == "368|362|354"
+    )
+    print(
+        "CAIRN-874 (368 unresolved, 362 stopped, 354 older than seven days)", flush=True
+    )
+    read_budget(seed)
+
+
+def budget_cases(seed, url, pw):
+    browser = pw.chromium.launch()
+
+    def counters():
+        # pg_stat_statements counts actual calls. The timestamp and generation
+        # query occurs exactly once per N1 read, including reads with no changes.
+        vals = seed.sql("""SELECT (SELECT COALESCE(sum(calls),0) FROM pg_stat_statements
+             WHERE userid='plant_reader'::regrole AND query LIKE 'SELECT transaction_timestamp(),generation,%'),
+             COALESCE(sum(plan_user_time+plan_system_time+exec_user_time+exec_system_time),0)
+             FROM pg_stat_kcache_detail WHERE rolname='plant_reader' AND top""").split(
+            "|"
+        )
+        return int(vals[0]), float(vals[1])
+
+    def server_bytes(names):
+        flag = seed.directory / "sample"
+        flag.touch()
+        deadline = time.monotonic() + 5
+        while flag.exists():
+            if time.monotonic() > deadline:
+                raise RuntimeError("server byte sample timed out")
+            time.sleep(0.01)
+        counts = json.loads((seed.directory / "traffic").read_text())
+        return [counts.get(name, 0) for name in names]
+
+    try:
+        for case, count in [
+            ("no tab", 0),
+            ("one tab", 1),
+            ("idle", 1),
+            ("every read differs", 1),
+            ("five tabs", 5),
+            ("reconnects", 1),
+        ]:
+            contexts = []
+            pages = []
+            names = []
+            snapshots = []
+            hellos = []
+            observations = []
+            for idx in range(count):
+                ctx = browser.new_context()
+                contexts.append(ctx)
+                name = uid()
+                names.append(name)
+                ctx.add_cookies(
+                    [dict(name="plant-fixture-client", value=name, url=url)]
+                )
+                page = ctx.new_page()
+                pages.append(page)
+                client = ctx.new_cdp_session(page)
+                client.send("Network.enable")
+                snapshots.append(0)
+                hellos.append(0)
+                observations.append(0)
+
+                def frame(e, i=idx):
+                    if e["eventName"] == "snapshot":
+                        snapshots[i] += 1
+                    if e["eventName"] == "tick" and json.loads(e["data"]).get(
+                        "db_observed_at"
+                    ):
+                        observations[i] += 1
+                    if e["eventName"] == "hello":
+                        hellos[i] += 1
+
+                client.on("Network.eventSourceMessageReceived", frame)
+                page.goto(url + "/#token=" + TOKEN)
+                page.locator("html[data-store-ready=true]").wait_for(timeout=15000)
+                first_bytes = server_bytes(names)[idx]
+                print("initial bytes", case, idx, first_bytes, flush=True)
+                assert 0 < first_bytes < 250000
+            # Let any last subscriber grace period from the preceding case expire.
+            if not count:
+                time.sleep(3)
+            for minute in range(4):
+                before = counters()
+                host_keys = ["panes", "windows", "prompts"]
+                start_hosts = server_bytes(host_keys)
+                start_db = observations.copy()
+                start_b = server_bytes(names)
+                start_s = snapshots.copy()
+                start_h = hellos.copy()
+                start = time.monotonic()
+                changes = 0
+                reconnects = 0
+                while time.monotonic() - start < 60:
+                    age = time.monotonic() - start
+                    if case == "every read differs" and age >= changes * 3:
+                        seed.sql(
+                            "UPDATE cairn.agent_session SET metadata=jsonb_set(metadata,'{project}',to_jsonb('vary-"
+                            + str(minute * 100 + changes)
+                            + "'::text)) WHERE native_session_id=(SELECT key FROM fixture_station WHERE project='orchard' LIMIT 1)"
+                        )
+                        changes += 1
+                    if (
+                        case == "reconnects"
+                        and reconnects < 5
+                        and age >= 3 + reconnects * 11
+                    ):
+                        # A real EventSource error/reconnect, preserving this page's cursor.
+                        (seed.directory / "disconnect").write_text(names[0])
+                        reconnects += 1
+                    ms = min(500, max(1, int((60 - age) * 1000)))
+                    if pages:
+                        pages[0].wait_for_timeout(ms)
+                    else:
+                        time.sleep(ms / 1000)
+                after = counters()
+                row = dict(
+                    host_reads=[
+                        n - b for n, b in zip(server_bytes(host_keys), start_hosts)
+                    ],
+                    observations=[n - b for n, b in zip(observations, start_db)],
+                    case=case,
+                    minute=minute,
+                    reads=after[0] - before[0],
+                    cpu=round(after[1] - before[1], 5),
+                    bytes=[n - b for n, b in zip(server_bytes(names), start_b)],
+                    snapshots=[n - b for n, b in zip(snapshots, start_s)],
+                    reconnects=[n - b for n, b in zip(hellos, start_h)],
+                )
+                print("minute", json.dumps(row), flush=True)
+                if minute:
+                    limit = 5000 if case == "idle" else 200000
+                    assert row["reads"] <= (12 if count else 0) and row["cpu"] <= (
+                        3 if count else 0
+                    ), row
+                    assert all(v <= limit for v in row["bytes"]), row
+                    assert row["host_reads"][1:] == [0, 0], row
+                    if not count:
+                        assert row["host_reads"] == [0, 0, 0], row
+                    if case == "reconnects":
+                        assert row["reconnects"] == [5] and row["snapshots"] == [5], row
+                    if case == "idle":
+                        assert (
+                            row["reads"] >= 11
+                            and row["observations"] == [row["reads"]]
+                            and pages[0]
+                            .locator("html")
+                            .get_attribute("data-store-ready")
+                            == "true"
+                            and row["bytes"][0] > 0
+                            and row["snapshots"] == [0]
+                        ), row
+                    if case == "every read differs":
+                        assert 10 <= row["snapshots"][0] <= 12, row
+            for ctx in contexts:
+                ctx.close()
+    finally:
+        browser.close()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--output", type=Path, required=True)
+    ap.add_argument(
+        "--attempt-mix",
+        type=int,
+        nargs=3,
+        required=True,
+        metavar=("DIRECT", "DIGEST", "FAILED"),
+    )
+    ap.add_argument("--performance", action="store_true")
+    ap.add_argument("--plans", action="store_true")
+    args = ap.parse_args()
+    if min(args.attempt_mix) <= 0:
+        ap.error("supply the three positive live attempt counts for this qualification")
+    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory(prefix="plant-", dir=args.output) as scratch:
+        with OwnedCluster.start(
+            Path(scratch) / "pg",
+            options="-c shared_preload_libraries=pg_stat_statements,pg_stat_kcache",
+        ) as cluster:
+            seed = Seed(cluster, args.output, args.attempt_mix)
+            seed.build()
+            url = seed.start()
+            try:
+                if args.plans:
+                    plan_and_backlog(seed)
+                with sync_playwright() as pw:
+                    if not args.plans:
+                        inspect_browser(seed, url, pw, details=not args.performance)
+                    if args.performance:
+                        read_budget(seed)
+                        budget_cases(seed, url, pw)
+            finally:
+                (args.output / "stop").touch()
+                seed.host.wait(timeout=20)
+                if seed.host.returncode:
+                    raise RuntimeError((args.output / "host.log").read_text()[-800:])
+    print("Plant fixture passed", flush=True)
+
+
+if __name__ == "__main__":
+    main()

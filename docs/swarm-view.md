@@ -164,6 +164,25 @@ keep-alives; the server drops an unresponsive browser after 30 seconds and
 cancels its scope two seconds after the last subscriber leaves. The existing
 20-second hold on `/api/swarm/panes` still applies to the present page.
 
+### Checking Plant on a disposable store
+
+`scripts/check_swarm_plant.py` builds its own PostgreSQL database. Supply the
+observed counts of direct, digest and failed delivery-attempt associations
+from the same collection, with failed deliveries counted only in the third
+group. For example, this runs the browser checks with the development sample.
+
+```sh
+uv run --project "$HOME/git/uipass" --frozen python -B scripts/check_swarm_plant.py \
+  --output "$HOME/.cache/plant-browser-check" --attempt-mix 14190 68 151
+```
+
+Use a fresh output directory for each run. With `--plans`, the fixture checks
+executed SQL plans at three and thirty campaigns, then times the 368-delivery
+backlog. With `--performance`, it runs the six Plant traffic cases. PostgreSQL
+needs `pg_stat_statements` and `pg_stat_kcache`. The fixture isolates the page
+in its own database role with application name `cairn-swarm-plant` and counts
+HTTP bytes on each browser's server connections.
+
 ## Live updates
 
 The page holds one server-sent event stream:
