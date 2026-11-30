@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,7 +79,7 @@ func TestPlantFieldsAndDoors(t *testing.T) {
 	host.login()
 	for _, secret := range []string{"user@host.invalid", "https://user@host.invalid", "sk-0123456789abcdefghijk", swarmTestToken} {
 		id, name := host.server.plantLineName("project", "prefix"+secret+"suffix")
-		if strings.Contains(id, secret) || name != "text withheld" {
+		if strings.Contains(id, secret) || name != "" {
 			t.Fatal("embedded field was not withheld whole")
 		}
 	}
@@ -97,5 +99,148 @@ func TestPlantFieldsAndDoors(t *testing.T) {
 	}
 	if r.StatusCode != 200 || json.Unmarshal(b, &body) != nil || body.Census.Total == nil || *body.Census.Total != 0 || body.Tick.Observed == nil {
 		t.Fatalf("empty plant: %d %s", r.StatusCode, b)
+	}
+}
+
+func TestPlantReplayIsPerClient(t *testing.T) {
+	host := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
+	host.login()
+	var reads atomic.Int32
+	host.server.plant.read = func(context.Context, string) (core.PlantFacts, error) {
+		reads.Add(1)
+		return core.PlantFacts{ObservedAt: time.Now(), Generation: 1}, nil
+	}
+	open := func(cursor string) *swarmStreamConn { return host.testStreamPath("/api/swarm/stream", cursor, nil) }
+	first := open("")
+	defer first.close()
+	snapshot, _ := first.until(t, "snapshot")
+	first.until(t, "tick")
+	window, _, _ := strings.Cut(snapshot.ID, "/")
+	h := &host.server.plant
+	h.mu.Lock()
+	for i := 0; i < 300; i++ {
+		h.record(&h.current, h.current.census, time.Now())
+	}
+	h.mu.Unlock()
+	for _, gap := range []int{10, 300} {
+		c := open(window + "/" + strconv.Itoa(301-gap))
+		ev, _ := c.until(t, "replay")
+		var replay []plantRevision
+		if json.Unmarshal([]byte(ev.Data), &replay) != nil || len(replay) != gap || replay[0].ID != uint64(302-gap) || replay[gap-1].ID != 301 {
+			t.Fatalf("incomplete %d-event replay", gap)
+		}
+		c.until(t, "snapshot")
+		c.close()
+	}
+	c := open("other/10")
+	c.until(t, "window")
+	c.close()
+	if reads.Load() != 1 {
+		t.Fatalf("reconnect started extra reads: %d", reads.Load())
+	}
+	select {
+	case ev := <-first.Events:
+		t.Fatalf("another client's replay sent %s", ev.Event)
+	default:
+	}
+}
+
+func TestPlantOverloadCountsAndRecovers(t *testing.T) {
+	now := time.Now()
+	var traffic plantTraffic
+	for i := 0; i < 3; i++ {
+		if !traffic.allow(now.Add(time.Duration(5*i)*time.Second), 60000, true, i == 0) {
+			t.Fatal("early throttle")
+		}
+	}
+	for i := 3; i < 12; i++ {
+		if traffic.allow(now.Add(time.Duration(5*i)*time.Second), 60000, true, false) {
+			t.Fatal("ceiling not enforced")
+		}
+	}
+	if traffic.omitted != 9 || !traffic.allow(now.Add(time.Minute), 60000, false, false) {
+		t.Fatal("uncounted gap or missing recovery")
+	}
+	if traffic.allow(now.Add(65*time.Second), 60000, true, false) {
+		t.Fatal("overload spacing below 15s")
+	}
+}
+func TestPlantDestinationTemplate(t *testing.T) {
+	for _, bad := range []string{"https://user@plane.invalid/{id}", "https://user:password@plane.invalid/{id}", "https://plane.invalid/{id}?q", "https://plane.invalid/{id}#fragment", "ftp://plane.invalid/{id}", "http://other.invalid/{id}", "https://{id}.invalid/item"} {
+		if validSwarmTrackerTemplate(bad) {
+			t.Fatal("unsafe template accepted")
+		}
+	}
+	for _, good := range []string{"", "http://127.0.0.1/item/{id}", "https://plane.invalid/browse/{id}"} {
+		if !validSwarmTrackerTemplate(good) {
+			t.Fatal("valid template refused")
+		}
+	}
+}
+
+// Exercise the real connection, including an SSE client whose socket still
+// accepts writes but whose application never acknowledges a keep-alive.
+func TestPlantReaderLifetime(t *testing.T) {
+	for _, mode := range []string{"clean", "half-open", "classic-and-plant"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			var reads, panes, transcripts atomic.Int32
+			host := newSwarmTestServer(t, nil, "lifetime", func(ctx context.Context) swarmPaneObservation {
+				panes.Add(1)
+				return swarmNoPanes(ctx)
+			})
+			host.server.windows.read = func(ctx context.Context) swarmWindowObservation {
+				transcripts.Add(1)
+				return swarmNoWindowReader(ctx)
+			}
+			host.server.plant.read = func(context.Context, string) (core.PlantFacts, error) {
+				reads.Add(1)
+				return core.PlantFacts{ObservedAt: time.Now(), Generation: 1}, nil
+			}
+			host.login()
+			if reads.Load()+panes.Load()+transcripts.Load() != 0 {
+				t.Fatal("reader started without demand")
+			}
+			c := host.testStreamPath("/api/swarm/stream", "", nil)
+			defer c.close()
+			c.until(t, "tick")
+			if panes.Load() != 1 || transcripts.Load() != 0 || reads.Load() != 1 {
+				t.Fatal("unexpected Plant reader")
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			switch mode {
+			case "classic-and-plant":
+				r, _ := host.do(http.MethodGet, "/api/swarm/panes", nil, nil)
+				if r.StatusCode != 200 || panes.Load() != 1 || transcripts.Load() != 1 {
+					t.Fatal("classic started a second pane reader or missed the transcript")
+				}
+				deadline = time.Now().Add(20 * time.Second)
+				c.close()
+			case "half-open":
+				deadline = time.Now().Add(35 * time.Second)
+			default:
+				c.close()
+			}
+			wait := time.Until(deadline)
+			time.Sleep(wait)
+			h := &host.server.plant
+			h.mu.Lock()
+			running, leases := h.cancel != nil, len(h.leases)
+			h.mu.Unlock()
+			host.server.panes.mu.Lock()
+			users := host.server.panes.users
+			host.server.panes.mu.Unlock()
+			host.server.windows.mu.Lock()
+			windowUsers := host.server.windows.users
+			host.server.windows.mu.Unlock()
+			if running || users != 0 || windowUsers != 0 || leases != 0 {
+				t.Fatalf("reader survived %s: running %t, leases %d, users %d/%d", mode, running, leases, users, windowUsers)
+			}
+			count := reads.Load()
+			time.Sleep(time.Second)
+			if reads.Load() != count {
+				t.Fatal("query after cleanup")
+			}
+		})
 	}
 }

@@ -1,6 +1,7 @@
 # Swarm view
 
-The swarm view is one live page per campaign. It answers four questions: who
+The swarm view opens on Plant, a census of online sessions in the collection.
+Choose **Present page** for the campaign and collection views. They show who
 is working on what, who is talking to whom and what is pending, what the owner
 can advance, and which agents are running low on context room. The
 [design](plans/swarm-view-design.md) and
@@ -132,6 +133,37 @@ devices only. The loopback door and its token do not change.
 To turn the tailnet address off, run `sudo tailscale serve --https=8087 off`
 and remove the four flags.
 
+## Plant
+
+At `/`, each online session counts once. A session in several active campaigns
+counts in the newest by campaign creation time, with the campaign name breaking
+a tie. The other campaign names the overlap in its line detail. Sessions outside
+a campaign group by project, with a separate line for sessions without a
+project. Each line name opens the census already held by the browser.
+
+The store supplies an independent distinct-session count, campaign memberships,
+open gates and queue evidence in a read-only transaction. Plant checks raw
+session identities and both sets of subtotals. A mismatch hides the current
+total and the bar and names the failed check. An Antigravity helper counts as a
+session. The helper count uses the existing pane reader’s watcher evidence for
+the same execution. When any online Antigravity session lacks that evidence,
+the page explains that full helper coverage is unknown.
+
+A signed-in client can read `GET /api/swarm/plant` or follow
+`GET /api/swarm/stream` without a campaign. Clients share one five-second
+store read and the existing pane reader. The stream sends a census when the
+projection changes and a dated store observation after every successful read.
+A keep-alive only confirms the connection. **Sources** gives the last reading
+of the store and panes separately. A failed pane read falls back to reported
+busy or idle and store-derived stalls. A failed store read dates the last good
+census. Plant starts no transcript, prompt, quota or token reader.
+
+Each client resumes from its own cursor, up to 300 revisions within a store
+generation. A full client queue closes its stream. The browser acknowledges
+keep-alives; the server drops an unresponsive browser after 30 seconds and
+cancels its scope two seconds after the last subscriber leaves. The existing
+20-second hold on `/api/swarm/panes` still applies to the present page.
+
 ## Live updates
 
 The page holds one server-sent event stream:
@@ -258,7 +290,7 @@ quiet and tighter than the row of a member at work.
 
 ## Landing page
 
-The landing page (`/`, with no campaign) answers for the whole collection.
+The present landing page (`/classic`, with no campaign) answers for the whole collection.
 What is live comes first.
 
 - **Five figures** at the top: the sessions outside a campaign that work now,

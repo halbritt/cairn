@@ -1078,6 +1078,20 @@ func (s *swarmServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	writeSwarmJSON(w, http.StatusOK, map[string]any{"ok": true, "csrf_token": csrf})
 }
 
+// The configured origin is the trust boundary. Substituting the
+// identifier may change only its path, never its authority or scheme.
+func validSwarmTrackerTemplate(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Hostname() == "" || u.Opaque != "" || strings.ContainsAny(raw, "?#\\") || strings.Contains(u.Host, "{") || strings.Count(raw, "{id}") != 1 || !strings.Contains(u.Path, "{id}") {
+		return false
+	}
+	name, _ := os.Hostname()
+	return u.Scheme == "https" || u.Scheme == "http" && (strings.EqualFold(u.Hostname(), name) || u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback())
+}
+
 func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, error) {
 	fs := flags("swarm serve")
 	port := fs.Int("port", swarmDefaultPort, "loopback port")
@@ -1117,11 +1131,8 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 		}
 		tailnet = door
 	}
-	if *planeURL != "" {
-		parsed, pErr := url.Parse(*planeURL)
-		if pErr != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || !strings.Contains(*planeURL, "{id}") {
-			return nil, invalid("--plane-url must be an http or https address that contains {id}")
-		}
+	if !validSwarmTrackerTemplate(*planeURL) {
+		return nil, invalid("TRACKER_DESTINATION_REFUSED")
 	}
 	// The view never writes a schema, so it needs the store it was built for.
 	if err := store.CheckCompatibilityFloor(ctx, 96); err != nil {

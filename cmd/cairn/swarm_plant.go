@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -21,18 +22,19 @@ type plantOther struct {
 	CountedIn string `json:"counted_in"`
 }
 type plantLine struct {
-	ID      string       `json:"id"`
-	Name    string       `json:"name"`
-	Kind    string       `json:"kind"`
-	Agents  []plantAgent `json:"agents"`
-	Also    []plantOther `json:"also,omitempty"`
-	Offline int          `json:"offline"`
-	Queue   int          `json:"queue"`
-	Oldest  *time.Time   `json:"oldest,omitempty"`
-	Idle    bool         `json:"idle"`
-	problem bool
-	working int
-	gate    bool
+	ID       string       `json:"id"`
+	Name     string       `json:"name,omitempty"`
+	Kind     string       `json:"kind"`
+	Withheld bool         `json:"withheld,omitempty"`
+	Agents   []plantAgent `json:"agents"`
+	Also     []plantOther `json:"also,omitempty"`
+	Offline  int          `json:"offline"`
+	Queue    int          `json:"queue"`
+	Oldest   *time.Time   `json:"oldest,omitempty"`
+	Idle     bool         `json:"idle"`
+	problem  bool
+	working  int
+	gate     bool
 }
 type plantCensus struct {
 	Total          *int           `json:"total,omitempty"`
@@ -44,15 +46,17 @@ type plantCensus struct {
 	HelpersUnknown bool           `json:"helpers_unknown,omitempty"`
 }
 
+var plantUUID = regexp.MustCompile(`(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
+
 // A withheld name still needs a stable opaque identity so two withheld names
 // cannot combine lines, and none of their text can appear in a URL.
 func (s *swarmServer) plantLineName(kind, name string) (string, string) {
 	if kind == "no-project" {
 		return kind, "No project"
 	}
-	if len(name) > 256 || strings.HasPrefix(name, "~") || strings.ContainsAny(name, "@?#\\") || strings.Contains(name, "://") || strings.Contains(name, "cairn ") || strings.Contains(name, "herdr agent focus") || swarmPromptMask(name) != name || s.plantNameHasToken(name) {
+	if plantUUID.MatchString(name) || len(name) > 256 || strings.HasPrefix(name, "~") || strings.ContainsAny(name, "@?#\\") || strings.Contains(name, "://") || strings.Contains(name, "cairn ") || strings.Contains(name, "herdr agent focus") || swarmPromptMask(name) != name || s.plantNameHasToken(name) {
 		digest := sha256.Sum256([]byte(kind + "\x00" + name))
-		return fmt.Sprintf("%s:~%x", kind, digest[:12]), "text withheld"
+		return fmt.Sprintf("%s:~%x", kind, digest[:12]), ""
 	}
 	return kind + ":" + name, name
 }
@@ -83,7 +87,7 @@ func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.T
 		if l := lines[id]; l != nil {
 			return l
 		}
-		l := &plantLine{ID: id, Name: name, Kind: kind, Agents: []plantAgent{}}
+		l := &plantLine{ID: id, Name: name, Kind: kind, Withheld: name == "" && strings.HasPrefix(id, kind+":~"), Agents: []plantAgent{}}
 		lines[id] = l
 		return l
 	}
@@ -104,6 +108,10 @@ func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.T
 			l = lineFor("project", a.Project)
 		default:
 			l = lineFor("no-project", "")
+		}
+		l.Queue += a.Queue
+		if a.Oldest != nil && (l.Oldest == nil || a.Oldest.Before(*l.Oldest)) {
+			l.Oldest = a.Oldest
 		}
 		if !a.Online {
 			l.Offline++
@@ -137,10 +145,7 @@ func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.T
 			state = "finished"
 		}
 		l.Agents = append(l.Agents, plantAgent{a.Label, state})
-		l.Queue += a.Queue
-		if a.Oldest != nil && (l.Oldest == nil || a.Oldest.Before(*l.Oldest)) {
-			l.Oldest = a.Oldest
-		}
+
 		if state == "needs you" || state == "stalled" {
 			l.problem = true
 		}

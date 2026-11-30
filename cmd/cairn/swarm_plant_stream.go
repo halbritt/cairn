@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +26,7 @@ type plantObservation struct {
 	census    json.RawMessage
 	db, panes time.Time
 	store     string
+	window    string
 	revision  uint64
 	changed   bool
 }
@@ -32,15 +35,17 @@ type plantLease struct {
 	seen    time.Time
 }
 type plantHub struct {
-	leases   map[string]plantLease
-	mu       sync.Mutex
-	clients  map[chan plantObservation]struct{}
-	cancel   context.CancelFunc
-	stop     *time.Timer
-	current  plantObservation
-	history  []plantRevision
-	sequence uint64
-	read     func(context.Context, string) (core.PlantFacts, error)
+	window     string
+	generation int64
+	leases     map[string]plantLease
+	mu         sync.Mutex
+	clients    map[chan plantObservation]struct{}
+	cancel     context.CancelFunc
+	stop       *time.Timer
+	current    plantObservation
+	history    []plantRevision
+	sequence   uint64
+	read       func(context.Context, string) (core.PlantFacts, error)
 }
 
 func (s *swarmServer) plantSubscribe() (chan plantObservation, func()) {
@@ -71,10 +76,11 @@ func (s *swarmServer) plantSubscribe() (chan plantObservation, func()) {
 		defer h.mu.Unlock()
 		delete(h.clients, ch)
 		if len(h.clients) == 0 && h.stop == nil {
-			h.stop = time.AfterFunc(2*time.Second, func() {
+			var timer *time.Timer
+			timer = time.AfterFunc(2*time.Second, func() {
 				h.mu.Lock()
 				defer h.mu.Unlock()
-				if len(h.clients) != 0 {
+				if len(h.clients) != 0 || h.stop != timer {
 					return
 				}
 				if h.cancel != nil {
@@ -85,12 +91,15 @@ func (s *swarmServer) plantSubscribe() (chan plantObservation, func()) {
 				h.current = plantObservation{}
 				h.stop = nil
 			})
+			h.stop = timer
 		}
 	}
 }
 func (s *swarmServer) observePlant(ctx context.Context) {
 	h := &s.plant
 	s.panes.current(ctx, s.now, time.Second)
+	var lastFacts *core.PlantFacts
+	var lastPane swarmPaneView
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -112,25 +121,36 @@ func (s *swarmServer) observePlant(ctx context.Context) {
 		v := h.current
 		v.duration = elapsed
 		v.changed = false
+		var factsChanged bool
 		if err != nil {
 			v.store = "not readable"
 		} else {
 			v.store = "live"
 			v.db = f.ObservedAt
-			if pane.Status == "ok" {
-				v.panes = pane.ObservedAt
+			if h.window == "" || h.generation != f.Generation {
+				// A cursor carries lineage only; it is never authority.
+				h.window = strconv.FormatInt(time.Now().UnixNano(), 36)
+				h.generation = f.Generation
+				h.history = nil
+				h.sequence = 0
 			}
-			projection := s.plantCensus(f, pane, s.now())
+			v.window = h.window
+			f.ObservedAt = time.Time{}
+			factsChanged = !reflect.DeepEqual(lastFacts, &f)
+			lastFacts = &f
+		}
+		if pane.Status == "ok" {
+			v.panes = pane.ObservedAt
+		}
+		// Only pane statuses can change this read. Titles, focus and workspace
+		// metadata do not invalidate the Plant projection.
+		view := plantPaneStates(pane, s.now())
+		if lastFacts != nil && (factsChanged || !reflect.DeepEqual(lastPane, view) || h.current.store != v.store) {
+			lastPane = view
+			projection := s.plantCensus(*lastFacts, pane, s.now())
 			data, _ := json.Marshal(projection)
-			if !bytes.Equal(data, v.census) || h.current.store != "live" {
-				h.sequence++
-				v.revision = h.sequence
-				v.census = data
-				v.changed = true
-				h.history = append(h.history, plantRevision{h.sequence, v.db})
-				if len(h.history) > 300 {
-					h.history = append([]plantRevision(nil), h.history[len(h.history)-300:]...)
-				}
+			if !bytes.Equal(data, v.census) || (v.store == "live" && h.current.store != "live") {
+				h.record(&v, data, s.now())
 			}
 		}
 		h.current = v
@@ -149,6 +169,78 @@ func (s *swarmServer) observePlant(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// record runs under the hub lock so the cursor and cached snapshot advance together.
+func (h *plantHub) record(v *plantObservation, data json.RawMessage, at time.Time) {
+	h.sequence++
+	v.revision = h.sequence
+	v.census = data
+	v.changed = true
+	h.history = append(h.history, plantRevision{h.sequence, at})
+	if len(h.history) > 300 {
+		h.history = h.history[len(h.history)-300:]
+	}
+}
+
+func plantPaneStates(p swarmPaneView, now time.Time) swarmPaneView {
+	out := swarmPaneView{swarmPaneObservation: swarmPaneObservation{Status: p.Status, Helpers: p.Helpers, Panes: map[string]swarmPane{}}}
+	out.Stale = p.ObservedAt.IsZero() || now.Sub(p.ObservedAt) > 30*time.Second
+	for id, pane := range p.Panes {
+		out.Panes[id] = swarmPane{AgentStatus: pane.AgentStatus}
+	}
+	return out
+}
+
+func (h *plantHub) replay(window string, after, last uint64) ([]plantRevision, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if window != h.window || len(h.history) == 0 || after < h.history[0].ID-1 || after > last {
+		return nil, false
+	}
+	var out []plantRevision
+	for _, entry := range h.history {
+		if entry.ID > after && entry.ID <= last {
+			out = append(out, entry)
+		}
+	}
+	return out, true
+}
+
+// Keep a rolling sixty-second byte account per connection. Reserve room for
+// headers, ticks, keep-alives and counted omissions even under overload.
+type plantTransmission struct {
+	at   time.Time
+	size int
+}
+type plantTraffic struct {
+	sent         []plantTransmission
+	omitted      int
+	partialUntil time.Time
+}
+
+func (b *plantTraffic) allow(now time.Time, size int, changed bool, first bool) bool {
+	start := 0
+	total := size
+	for i, frame := range b.sent {
+		if now.Sub(frame.at) >= time.Minute {
+			start = i + 1
+		} else {
+			total += frame.size
+		}
+	}
+	b.sent = b.sent[start:]
+	if !first && (total > 190000 || now.Before(b.partialUntil)) {
+		if changed {
+			b.omitted++
+		}
+		return false
+	}
+	if b.omitted > 0 {
+		b.partialUntil = now.Add(15 * time.Second)
+	}
+	b.sent = append(b.sent, plantTransmission{now, size})
+	return true
 }
 
 type plantTick struct {
@@ -224,7 +316,8 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 	if cursorText == "" {
 		cursorText = r.URL.Query().Get("cursor")
 	}
-	cursor, _ := strconv.ParseUint(cursorText, 10, 64)
+	window, order, _ := strings.Cut(cursorText, "/")
+	cursor, _ := strconv.ParseUint(order, 10, 64)
 	ctx, stop := s.sessionContext(r.Context(), session)
 	defer stop()
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -254,9 +347,10 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 	defer release()
 	ping := time.NewTicker(10 * time.Second)
 	defer ping.Stop()
+	expiry := time.NewTimer(30 * time.Second)
+	defer expiry.Stop()
 	first := true
-	var windowStart, lastSent time.Time
-	bytesSent, omitted := 0, 0
+	var traffic plantTraffic
 	for {
 		select {
 		case <-ctx.Done():
@@ -264,13 +358,16 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 				_ = stream.send("reset", "", map[string]string{"code": "UNAUTHENTICATED"})
 			}
 			return
-		case <-ping.C:
+		case <-expiry.C:
 			h.mu.Lock()
 			lastSeen := h.leases[key].seen
 			h.mu.Unlock()
-			if s.now().Sub(lastSeen) >= 30*time.Second {
+			remaining := 30*time.Second - s.now().Sub(lastSeen)
+			if remaining <= 0 {
 				return
 			}
+			expiry.Reset(remaining)
+		case <-ping.C:
 			if !send("alive", "", 0) {
 				return
 			}
@@ -279,44 +376,30 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 				return
 			}
 			t := v.tick()
-			if first && cursor != 0 {
-				s.plant.mu.Lock()
-				var replay []plantRevision
-				history := s.plant.history
-				if len(history) > 0 && cursor >= history[0].ID-1 && cursor <= v.revision {
-					for _, rev := range history {
-						if rev.ID > cursor && rev.ID <= v.revision {
-							replay = append(replay, rev)
-						}
+			if first && cursorText != "" {
+				replay, valid := s.plant.replay(window, cursor, v.revision)
+				if !valid {
+					if !send("window", "", map[string]string{"status": "new window"}) {
+						return
 					}
-				}
-				s.plant.mu.Unlock()
-				if len(replay) > 0 && !send("replay", "", replay) {
+				} else if len(replay) > 0 && !send("replay", "", replay) {
 					return
 				}
 			}
 			now := s.now()
-			if now.Sub(windowStart) >= time.Minute {
-				windowStart = now
-				bytesSent = 0
-			}
-			if len(v.census) > 0 && (v.changed || first || omitted > 0) {
-				if !first && bytesSent+len(v.census) > 190000 && (now.Sub(lastSent) < 15*time.Second || bytesSent+len(v.census) > 198000) {
-					if v.changed {
-						omitted++
-					}
+			if len(v.census) > 0 && (v.changed || first || traffic.omitted > 0) {
+				if !traffic.allow(now, len(v.census)+64, v.changed, first) {
 					t.Partial = true
-					t.Omitted = omitted
+					t.Omitted = traffic.omitted
 				} else {
-					if !send("snapshot", strconv.FormatUint(v.revision, 10), v.census) {
+					if !send("snapshot", v.window+"/"+strconv.FormatUint(v.revision, 10), v.census) {
 						return
 					}
-					lastSent = now
-					bytesSent += len(v.census)
-					t.Omitted = omitted
-					omitted = 0
+					t.Omitted = traffic.omitted
+					traffic.omitted = 0
 				}
 			}
+
 			first = false
 			if !send("tick", "", t) {
 				return

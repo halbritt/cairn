@@ -202,8 +202,13 @@ func (c *swarmStreamConn) until(t *testing.T, name string) (swarmStreamEvent, []
 
 func (s *swarmTestServer) stream(campaign, lastEventID string, header map[string]string) *swarmStreamConn {
 	s.t.Helper()
+	return s.testStreamPath("/api/swarm/stream?campaign="+campaign, lastEventID, header)
+}
+
+func (s *swarmTestServer) testStreamPath(path, lastEventID string, header map[string]string) *swarmStreamConn {
+	s.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.http.URL+"/api/swarm/stream?campaign="+campaign, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.http.URL+path, nil)
 	if err != nil {
 		s.t.Fatal(err)
 	}
