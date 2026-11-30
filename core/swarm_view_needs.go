@@ -50,6 +50,7 @@ const (
 
 // SwarmNeed is one row of the list.
 type SwarmNeed struct {
+	boardID string
 	// ID is stable while the cause stands, so the page can keep a row open
 	// across snapshots: "<type>:<key>".
 	ID   string `json:"id"`
@@ -130,6 +131,7 @@ type swarmNeedsReader struct {
 	generation     int64
 	principals     []string
 	landing        bool
+	factory        bool
 	out            SwarmNeedsYou
 }
 
@@ -400,10 +402,14 @@ func (r *swarmNeedsReader) board(ctx context.Context, tx pgx.Tx) ([]SwarmNeed, e
 	// supply slots for senders with unanswered requests inside the horizon.
 	// Only the fenced block is read in this transaction, and answered
 	// requests contribute no row, expiry, default or source to the snapshot.
-	rows, err := tx.Query(ctx, `WITH questions AS MATERIALIZED (
+	origin := swarmSystemEvent
+	if r.factory {
+		origin = "''"
+	}
+	rows, err := tx.Query(ctx, `WITH answers AS (SELECT DISTINCT causation_id FROM cairn.agent_event WHERE repo=$1 AND kind='response' AND causation_id IS NOT NULL), questions AS MATERIALIZED (
 		SELECT e.event_id,e.repo,e.publisher,e.created_at,e.record_id,e.version,e.summary,e.kind,e.position,e.destination_name,e.causation_id,
-			EXISTS (SELECT 1 FROM cairn.agent_event reply WHERE reply.repo=e.repo AND reply.kind='response' AND reply.causation_id=e.event_id) AS answered
-		FROM cairn.agent_event e
+			reply.causation_id IS NOT NULL AS answered
+		FROM cairn.agent_event e LEFT JOIN answers reply ON reply.causation_id=e.event_id
 		WHERE e.repo=$1 AND e.destination_type='topic' AND e.destination_name='agent-board' AND e.kind='request'
 		AND e.created_at>$4 AND (e.publisher=ANY($2::text[])) <> $3
 	), unanswered_senders AS MATERIALIZED (
@@ -417,7 +423,7 @@ func (r *swarmNeedsReader) board(ctx context.Context, tx pgx.Tx) ([]SwarmNeed, e
 		WHERE e.repo=$1 AND e.destination_type='topic' AND e.destination_name='agent-board' AND e.kind<>'request' AND e.created_at>$4
 	)
 	SELECT e.event_id::text,e.publisher,e.created_at,e.record_id::text,e.version,COALESCE(e.summary,''),e.kind,e.answered,
-		CASE WHEN e.kind='request' AND NOT e.answered THEN `+swarmSystemEvent+` ELSE '' END,
+		CASE WHEN e.kind='request' AND NOT e.answered THEN `+origin+` ELSE '' END,
 		COALESCE('agent-'||a.ordinal::text,e.publisher),COALESCE(src.available,false),
 		CASE WHEN src.available THEN substring(v.body FROM $5::text) END
 	FROM candidates e
@@ -482,6 +488,16 @@ func (r *swarmNeedsReader) board(ctx context.Context, tx pgx.Tx) ([]SwarmNeed, e
 		item.ID = item.Type + ":" + item.Refs.EventID
 		if facts.defaultDeclared {
 			item.Detail = "Unattended default declared"
+		}
+		if available && facts.certainty != swarmBoardUncertain {
+			item.boardID = "cairn-" + item.Refs.EventID
+			if facts.slot != "" {
+				_, suffix, _ := strings.Cut(item.Subject, "/")
+				if suffix == "" {
+					suffix = item.Subject
+				}
+				item.boardID = "slot-" + suffix[:min(12, len(suffix))] + "-" + facts.slot
+			}
 		}
 		if available {
 			item.Refs.Record = &ref

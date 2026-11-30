@@ -57,8 +57,11 @@ func TestPlantProjectionPlans(t *testing.T) {
 	if err != nil || f.Total != 100 {
 		t.Fatalf("seeded read %d %v", f.Total, err)
 	}
+	if len(f.Attention.Rows) == 0 || len(f.Attention.Pairs) == 0 || len(f.Attention.Waits) == 0 {
+		t.Fatal("N2 and N9 need visible objects in the plan fixture")
+	}
 	queries := append([]pgx.TraceQueryStartData(nil), capture.queries...)
-	t.Logf("N1 SQL statements %d", len(queries))
+	t.Logf("Plant N1/N2/N9 SQL statements %d", len(queries))
 	tx, err := store.beginSwarmRead(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -99,5 +102,5 @@ func TestPlantProjectionPlans(t *testing.T) {
 	if explained < 4 {
 		t.Fatalf("captured only %d collection projections", explained)
 	}
-	t.Logf("N1 projections explained %d; every executed node at most one loop", explained)
+	t.Logf("N1/N2/N9 projections explained %d; every executed node at most one loop", explained)
 }

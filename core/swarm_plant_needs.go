@@ -1,0 +1,258 @@
+package core
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// PlantNeed and PlantRequestPair are internal store facts. Only the route's
+// projection may be encoded for a browser.
+type PlantNeed struct {
+	Kind, ID, Campaign, Subject, Event, Cause, Summary, MessageKind string
+	BoardID                                                         string
+	Ahead                                                           int
+	Since                                                           time.Time
+	Head, Leased                                                    bool
+}
+
+type PlantRequestPair struct {
+	Event, Sender, Recipient, Delivery, State, Code, Group, Reply string
+	Since                                                         time.Time
+	ExpectBy, Replied                                             *time.Time
+	OpenRank, OpenTotal                                           int
+	Closed                                                        bool
+}
+
+func (p PlantRequestPair) Open() bool {
+	return p.Reply == "" && !p.Closed
+}
+
+type PlantResponseObservation struct{ Event, Reply, Disposition string }
+type PlantWait struct{ Event, Owner, ID string }
+
+type PlantAttention struct {
+	Rows         []PlantNeed
+	Pairs        []PlantRequestPair
+	Observations []PlantResponseObservation
+	Waits        []PlantWait
+	Labels       map[string]string
+	Stopped      map[string]bool
+}
+
+// Work from delivery membership. A handled request can still have no reply,
+// and a cancelled member still belongs to its response group. Only the store's
+// admitted reply counts for a group. A direct reply must run in the reverse
+// direction and name this exact request.
+const plantRequestPairsSQL = `
+WITH replies AS (
+ SELECT DISTINCT ON (causation_id,publisher,destination_name,correlation_id) causation_id,publisher,destination_name,correlation_id,event_id,created_at
+ FROM cairn.agent_event WHERE repo=$1 AND kind='response' AND destination_type='agent' AND causation_id IS NOT NULL
+ ORDER BY causation_id,publisher,destination_name,correlation_id,position
+),
+pairs(event,publisher,consumer,delivery,state,code,group_state,reply,created,expect_by,replied,closed) AS MATERIALIZED (
+SELECT e.event_id,e.publisher,d.consumer,d.delivery_id,d.state,d.code,coalesce(g.state,''),
+ CASE WHEN g.event_id IS NULL THEN r.event_id ELSE m.response_event_id END,
+ e.created_at,e.request_expect_by,CASE WHEN g.event_id IS NULL THEN r.created_at ELSE gr.created_at END,
+ coalesce(cl.state IN ('released','delivered'),false)
+ OR coalesce(e.task_deadline<=$3,false)
+ OR coalesce(e.admission_expires_at<=$3 AND d.state='pending',false)
+ OR coalesce(g.state<>'open' OR g.deadline<=$3,false)
+ OR d.code IN ('operator_cancelled','operator_released','consumer_retired','admission_expired','task_deadline','superseded')
+FROM cairn.agent_event e JOIN cairn.agent_delivery d USING(event_id)
+LEFT JOIN cairn.agent_closure_reservation cl ON cl.request_delivery_id=d.delivery_id
+LEFT JOIN cairn.agent_response_group g ON g.event_id=e.event_id
+LEFT JOIN cairn.agent_response_group_member m ON m.delivery_id=d.delivery_id AND m.event_id=g.event_id
+LEFT JOIN cairn.agent_event gr ON gr.event_id=m.response_event_id
+LEFT JOIN replies r ON r.causation_id=e.event_id AND r.publisher=d.consumer AND r.destination_name=e.publisher AND r.correlation_id IS NOT DISTINCT FROM e.correlation_id
+WHERE e.repo=$1 AND e.kind='request'
+AND ((e.destination_type='agent' AND e.destination_name=d.consumer AND g.event_id IS NULL) OR m.delivery_id IS NOT NULL)
+),
+oldest AS (
+ SELECT delivery,row_number() OVER (ORDER BY created,event,consumer) AS ordinal,count(*) OVER () AS total
+ FROM pairs WHERE reply IS NULL AND NOT closed
+ ORDER BY created,event,consumer LIMIT 5
+), subjects AS (
+ SELECT event FROM pairs WHERE expect_by<=$3 AND reply IS NULL AND NOT closed
+ UNION SELECT unnest($2::uuid[])
+)
+SELECT p.event::text,p.publisher,p.consumer,p.delivery::text,p.state,p.code,p.group_state,coalesce(p.reply::text,''),
+ p.created,p.expect_by,p.replied,coalesce(o.ordinal,0),coalesce(o.total,0),p.closed
+FROM pairs p LEFT JOIN oldest o USING(delivery) LEFT JOIN subjects s ON s.event=p.event
+WHERE o.delivery IS NOT NULL OR s.event IS NOT NULL ORDER BY p.created,p.event,p.consumer`
+
+// All branches have one object per stable key (never one query per line).
+const plantNeedRowsSQL = `
+SELECT CASE i.kind WHEN 'decision' THEN 'decision' ELSE 'escalation' END,
+ i.campaign||'/'||i.kind||'/'||i.item_key,i.campaign,CASE WHEN i.owner=$2 THEN c.root_agent ELSE i.owner END,
+ coalesce(i.event_id::text,''),'',i.summary,'',i.created_at,false
+FROM cairn.campaign_ledger_item i JOIN cairn.agent_team_campaign c USING(repo,campaign)
+WHERE i.repo=$1 AND ((i.kind='decision' AND i.status='open' AND i.owner IN ($2,c.root_agent)) OR (i.kind='blocker' AND i.status='escalated'))
+UNION ALL
+SELECT 'workstream',stream,'',owner,'','','','',updated_at,false FROM cairn.workstream_status
+WHERE repo=$1 AND decision_needed<>'' AND state<>'done'
+UNION ALL
+SELECT 'sent',d.delivery_id::text,'',e.publisher,e.event_id::text,'','',e.kind,e.created_at,
+ d.state='leased' AND d.lease_until>$3
+FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
+WHERE e.repo=$1 AND d.consumer=$2 AND d.state IN ('pending','leased')
+UNION ALL
+SELECT 'failed',d.delivery_id::text,'',d.consumer,e.event_id::text,d.code,'',e.kind,coalesce(d.completed_at,d.available_at),false
+FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
+LEFT JOIN cairn.agent_event_reissue rr ON rr.delivery_id=d.delivery_id
+WHERE e.repo=$1 AND d.state='failed' AND d.code NOT IN ('operator_cancelled','operator_released','consumer_retired') AND rr.delivery_id IS NULL
+UNION ALL
+SELECT 'timeout',w.wait_uuid::text,'',w.owner_principal,w.dependency_event_uuid::text,w.dependency_event_uuid::text,'','',w.resolved_at,false
+FROM cairn.agent_wait w WHERE w.collection=$1 AND w.generation=$4 AND w.state='timed_out'
+UNION ALL
+SELECT 'stopped',a.agent_id::text,'','agent/'||a.agent_id::text,e.event_id::text,'all','','',d.available_at,false
+FROM cairn.agent_session a JOIN cairn.agent_delivery d ON d.consumer='agent/'||a.agent_id::text
+JOIN cairn.agent_event e ON e.event_id=d.event_id AND e.repo=a.repo
+WHERE a.repo=$1 AND a.stopped AND d.state IN ('pending','leased')
+UNION ALL
+SELECT 'handoff',c.campaign,c.campaign,c.root_agent,'','','','',
+ least(CASE WHEN a.started_at+make_interval(secs=>c.max_coordinator_age_seconds)<=$3 THEN a.started_at+make_interval(secs=>c.max_coordinator_age_seconds) END,
+ CASE WHEN a.compaction_count>=c.max_coordinator_compactions THEN coalesce(a.first_compacted_at,c.updated_at) END),false
+FROM cairn.agent_team_campaign c JOIN cairn.agent_session a ON a.repo=c.repo AND 'agent/'||a.agent_id::text=c.root_agent
+WHERE c.repo=$1 AND c.active AND (a.started_at+make_interval(secs=>c.max_coordinator_age_seconds)<=$3 OR a.compaction_count>=c.max_coordinator_compactions)
+`
+
+func readPlantAttention(ctx context.Context, tx pgx.Tx, repo, operator string, f *PlantFacts) error {
+	a := &f.Attention
+	rows, err := tx.Query(ctx, plantNeedRowsSQL, repo, operator, f.ObservedAt, f.Generation)
+	if err != nil {
+		return err
+	}
+	items, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (PlantNeed, error) {
+		var n PlantNeed
+		err := r.Scan(&n.Kind, &n.ID, &n.Campaign, &n.Subject, &n.Event, &n.Cause, &n.Summary, &n.MessageKind, &n.Since, &n.Leased)
+		return n, err
+	})
+	if err != nil {
+		return err
+	}
+	a.Rows = append(a.Rows, items...)
+	rows, err = tx.Query(ctx, nextEventCandidate, repo, operator, swarmOperatorDestination.AllowLocal)
+	if err != nil {
+		return err
+	}
+	heads, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	busy, err := principalWorkOpen(ctx, tx, operator)
+	if err != nil {
+		return err
+	}
+	order := map[string]int{}
+	if !busy {
+		for i, id := range heads {
+			order[id] = i
+		}
+	}
+	for i := range a.Rows {
+		n := &a.Rows[i]
+		if n.Kind == "sent" {
+			if index, ok := order[n.ID]; ok {
+				n.Head = index == 0
+				n.Ahead = index
+			}
+		}
+	}
+	reader := swarmNeedsReader{repo: repo, now: f.ObservedAt, factory: true, landing: true, principals: []string{}, out: emptySwarmNeedsYou()}
+	questions, err := reader.board(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, q := range questions {
+		a.Rows = append(a.Rows, PlantNeed{Kind: "question", ID: q.Refs.EventID, Event: q.Refs.EventID, Subject: q.Subject, Since: q.Since, BoardID: q.boardID})
+	}
+	rows, err = tx.Query(ctx, `SELECT owner_principal,dependency_event_uuid::text,wait_uuid::text FROM cairn.agent_wait w
+	JOIN cairn.agent_session a ON a.repo=w.collection AND a.agent_id=w.owner_agent_uuid AND a.execution_id=w.creation_execution_uuid
+	WHERE w.collection=$1 AND NOT a.stopped AND a.expires_at>$2 AND a.database_generation=$3 AND w.generation=$3 AND w.state='waiting' ORDER BY w.wait_uuid`, repo, f.ObservedAt, f.Generation)
+	if err != nil {
+		return err
+	}
+	a.Waits, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (PlantWait, error) {
+		var w PlantWait
+		err := r.Scan(&w.Owner, &w.Event, &w.ID)
+		return w, err
+	})
+	if err != nil {
+		return err
+	}
+	var events []string
+	for _, row := range a.Rows {
+		if row.Event != "" {
+			events = append(events, row.Event)
+		}
+	}
+	slices.Sort(events)
+	rows, err = tx.Query(ctx, plantRequestPairsSQL, repo, slices.Compact(events), f.ObservedAt)
+	if err != nil {
+		return err
+	}
+	a.Pairs, err = pgx.CollectRows(rows, pgx.RowToStructByPos[PlantRequestPair])
+	if err != nil {
+		return err
+	}
+	events = events[:0]
+	seenCheckpoint := map[string]bool{}
+	for _, pair := range a.Pairs {
+		if pair.Group != "" {
+			events = append(events, pair.Event)
+		}
+		if pair.Open() && pair.ExpectBy != nil && !pair.ExpectBy.After(f.ObservedAt) && !seenCheckpoint[pair.Event] {
+			seenCheckpoint[pair.Event] = true
+			a.Rows = append(a.Rows, PlantNeed{Kind: "checkpoint", ID: pair.Event + "/" + pair.ExpectBy.UTC().Format(time.RFC3339Nano), Event: pair.Event, Subject: pair.Sender, Since: *pair.ExpectBy})
+		}
+	}
+	rows, err = tx.Query(ctx, `SELECT o.group_event_id::text,o.response_event_id::text,o.disposition FROM cairn.agent_response_observation o
+	JOIN cairn.agent_event e ON e.event_id=o.group_event_id WHERE e.repo=$1 AND o.disposition<>'responded' AND o.group_event_id=ANY($2::uuid[]) ORDER BY o.response_event_id`, repo, events)
+	if err != nil {
+		return err
+	}
+	a.Observations, err = pgx.CollectRows(rows, pgx.RowToStructByPos[PlantResponseObservation])
+	if err != nil {
+		return err
+	}
+	var ids []string
+	addID := func(p string) {
+		if id, ok := strings.CutPrefix(p, "agent/"); ok && validID(id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	for _, n := range a.Rows {
+		addID(n.Subject)
+	}
+	for _, p := range a.Pairs {
+		addID(p.Sender)
+		addID(p.Recipient)
+	}
+	for _, w := range a.Waits {
+		addID(w.Owner)
+	}
+	slices.Sort(ids)
+	rows, err = tx.Query(ctx, `SELECT 'agent/'||agent_id::text,'agent-'||ordinal::text,stopped FROM cairn.agent_session WHERE repo=$1 AND agent_id=ANY($2::uuid[])`, repo, slices.Compact(ids))
+	if err != nil {
+		return err
+	}
+	a.Labels = map[string]string{operator: "You"}
+	a.Stopped = map[string]bool{}
+	for _, s := range f.Sessions {
+		a.Labels["agent/"+s.ID] = s.Label
+	}
+	var principal, label string
+	var stopped bool
+	_, err = pgx.ForEachRow(rows, []any{&principal, &label, &stopped}, func() error {
+		a.Labels[principal] = label
+		if stopped {
+			a.Stopped[principal] = true
+		}
+		return nil
+	})
+	return err
+}

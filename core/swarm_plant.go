@@ -9,6 +9,7 @@ import (
 
 // PlantFacts is server-side input to the census. It is never an HTTP response.
 type PlantFacts struct {
+	Attention  PlantAttention
 	Generation int64
 	ObservedAt time.Time
 	Total      int
@@ -36,7 +37,7 @@ const plantOnline = "NOT stopped AND expires_at > $2 AND database_generation = $
 // with an attempt through both paths. UNION removes the duplicate association.
 const plantQueueSQL = `
 WITH ready AS MATERIALIZED (
- SELECT d.delivery_id,d.consumer,d.state,d.available_at,d.lease_until,d.attempts
+ SELECT d.event_id,d.delivery_id,d.consumer,d.state,d.available_at,d.lease_until,d.attempts
  FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
  WHERE e.repo=$1 AND d.consumer=ANY($5::text[]) AND d.state IN ('pending','leased') AND d.available_at <= $2
 ), associations AS (
@@ -57,7 +58,7 @@ WITH ready AS MATERIALIZED (
  FROM cairn.agent_wake_attempt w JOIN ready USING(delivery_id) GROUP BY w.delivery_id
 )
 SELECT d.consumer,d.delivery_id::text,d.state,d.available_at,d.lease_until,
- COALESCE(n.held,false) OR COALESCE(w.held,false),n.created_at,n.tools,w.started,
+ COALESCE(n.held,false) OR COALESCE(w.held,false),n.created_at,n.tools,w.started,d.event_id::text,
  CASE WHEN o.delivery_id IS NULL OR o.delivery_id=d.delivery_id THEN
  CASE WHEN d.attempts=0 OR least(o.received_at,o.observed_at)>greatest(n.progress,w.progress,d.lease_until) THEN o.condition END END
 FROM ready d LEFT JOIN native n USING(delivery_id) LEFT JOIN wake w USING(delivery_id)
@@ -140,7 +141,7 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 		var lease, native, wake *time.Time
 		var tools *int
 		var condition *string
-		if err := r.Scan(&d.Consumer, &d.DeliveryID, &d.State, &d.AvailableAt, &lease, &d.Held, &native, &tools, &wake, &condition); err != nil {
+		if err := r.Scan(&d.Consumer, &d.DeliveryID, &d.State, &d.AvailableAt, &lease, &d.Held, &native, &tools, &wake, &d.Event.EventID, &condition); err != nil {
 			return d, err
 		}
 		a := index[d.Consumer]
@@ -168,6 +169,7 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 			d.Diagnosis.Host = &DiagnosisHost{Condition: *condition, Freshness: "current", Applies: "session"}
 			if *condition == "owner_turn_required" {
 				a.OwnerTurn = true
+				out.Attention.Rows = append(out.Attention.Rows, PlantNeed{Kind: "turn", ID: a.ID + "/" + a.Execution, Subject: d.Consumer, Event: d.Event.EventID, Since: d.AvailableAt})
 			}
 		}
 		if native != nil {
@@ -189,8 +191,17 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 	if err != nil {
 		return out, err
 	}
+	byDelivery := map[string]ReviewDelivery{}
+	for _, d := range deliveries {
+		byDelivery[d.DeliveryID] = d
+	}
 	for _, v := range stalled {
+		d := byDelivery[v.OldestDeliveryID]
+		out.Attention.Rows = append(out.Attention.Rows, PlantNeed{Kind: "stalled", ID: v.AgentID + "/" + v.ExecutionID + "/" + v.Condition, Cause: v.Condition, Subject: v.Recipient, Event: d.Event.EventID, Since: d.AvailableAt})
 		index[v.Recipient].Stalled = true
+	}
+	if err := readPlantAttention(ctx, tx, repo, s.channel.Principal, &out); err != nil {
+		return PlantFacts{}, err
 	}
 	return out, tx.Commit(ctx)
 }
