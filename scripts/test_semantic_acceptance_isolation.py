@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import pwd
+import select
 import tempfile
 import subprocess
 import time
@@ -702,21 +703,40 @@ print('inode alias refused before allocation')
                         "-I",
                         "-S",
                         "-c",
-                        "import os,time;pid=os.fork();"
-                        "(os.setsid(),print('child-ready',flush=True),time.sleep(10)) if pid==0 else time.sleep(.2)",
+                        "import os, time\n"
+                        "if os.fork() == 0:\n"
+                        "    os.setsid()\n"
+                        "    print('child-ready', flush=True)\n"
+                        "    time.sleep(30)\n"
+                        "else:\n"
+                        "    os.read(0, 1)\n",
                     ],
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                 )
-                self.assertEqual(process.stdout.readline(), b"child-ready\n")
-                time.sleep(0.1)
-                observed = isolation.runtime_evidence()["processes"]
-                child_pids = {p["pid"] for p in observed if "python" in p["executable"]}
-                self.assertGreaterEqual(len(child_pids), 2, observed)
+                with process.stdin as release:
+                    readable, _, _ = select.select([process.stdout], [], [], 10)
+                    self.assertTrue(readable, "detached child did not report readiness")
+                    self.assertEqual(process.stdout.readline(), b"child-ready\n")
+                    deadline = time.monotonic() + 10
+                    while True:
+                        observed = isolation.runtime_evidence()["processes"]
+                        child_pids = {
+                            p["pid"]
+                            for p in observed
+                            if p["launcher_pid"] == process.pid
+                            and "python" in p["executable"]
+                        }
+                        if len(child_pids) >= 2 or time.monotonic() >= deadline:
+                            break
+                        time.sleep(0.02)
+                    self.assertGreaterEqual(len(child_pids), 2, observed)
+                    release.write(b"\n")
                 process.wait(timeout=3)
                 # Cleanup must run even after wait() has already reaped the launcher.
             self.assertTrue(
-                all(not Path(f"/proc/{pid}").exists() for pid in child_pids)
+                all(not Path(f"/proc/{p['pid']}").exists() for p in observed)
             )
             cleanup = json.loads((Path(directory) / "out/cleanup.json").read_text())
             self.assertTrue(cleanup["all_observed_processes_exited"])
