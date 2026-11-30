@@ -607,110 +607,116 @@ them campaigns, with the rows and states of the prototype.
 
 Plant
 
-- **AC-01** With the seed at 1280 by 800 px, without scrolling, the page shows: the
-   number of agents online; five numbers by state whose sum is that number;
-   the count of "Needs you"; four rows of "Needs you"; at least eight lines.
-- **AC-02** The sum of the marks of all lines equals the number of agents online, and
-   a member of a campaign is counted once.
-- **AC-03** At 390 by 844 px, without scrolling, the page shows the bar of states,
-   the three figures, two rows of "Needs you" and at least two lines; the
-   page does not scroll sideways at any screen.
-- **AC-04** With the seed the page is at most 2,000 px tall at 1280 px and 2,500 px at
-   390 px, and the first row of "Needs you" starts above 600 px at 1280 px.
-- **AC-05** Lines are in this order: lines with an agent that needs the owner or is
-   stalled, or with a row in "Needs you"; then by agents working; then by
-   size.
-- **AC-34** With five lines in the seed whose agents are all idle, those lines take
-   no row each: they are in one block "Idle lines", and each still shows one
-   mark for each agent.
-- **AC-35** With six rows of the type "Stopped" that no agent waits behind, Plant
-   shows them as one row with the number six, and the screen "Needs you"
-   lists all six.
+- **AC-01** With the seed at 1280 by 800 px, without scrolling, the page
+  shows: the number of agents online; five numbers by state whose sum is that
+  number; the count of "Needs you"; four rows of "Needs you"; at least eight
+  lines.
+- **AC-02** The sum of the marks of all lines equals the number of agents
+  online, and a member of a campaign is counted once.
+- **AC-03** At 390 by 844 px, without scrolling, the page shows the bar of
+  states, the three figures, two rows of "Needs you" and at least two lines;
+  the page does not scroll sideways at any screen.
+- **AC-04** With the seed the page is at most 2,000 px tall at 1280 px and
+  2,500 px at 390 px, and the first row of "Needs you" starts above 600 px at
+  1280 px.
+- **AC-05** Lines are in this order: lines with an agent that needs the owner
+  or is stalled, or with a row in "Needs you"; then by agents working; then by
+  size.
+- **AC-34** With five lines in the seed whose agents are all idle, those lines
+  take no row each: they are in one block "Idle lines", and each still shows
+  one mark for each agent.
+- **AC-35** With six rows of the type "Stopped" that no agent waits behind,
+  Plant shows them as one row with the number six, and the screen "Needs you"
+  lists all six.
 - **AC-36** A row with two agents waiting is above a row with one; with equal
-   numbers, a question is above a stalled agent; with equal numbers and
-   group, the newer row is first.
-- **AC-06** Each state has a mark of its own shape. A test reads the state of a mark
-   from its accessible name, not from its colour.
+  numbers, a question is above a stalled agent; with equal numbers and group,
+  the newer row is first.
+- **AC-06** Each state has a mark of its own shape. A test reads the state of
+  a mark from its accessible name, not from its colour.
 
 Needs you
 
-- **AC-07** No row on any screen contains a command line, and no control copies one.
-   A test fails when the text of the page matches a shell command of the
-   present page (`herdr agent focus`, `cairn `).
+- **AC-07** No row on any screen contains a command line, and no control
+  copies one. A test fails when the text of the page matches a shell command
+  of the present page (`herdr agent focus`, `cairn `).
 - **AC-08** No title contains a UUID.
-- **AC-09** A row has exactly one main action, and the name of the action starts with
-   a verb.
-- **AC-10** A row that is older than 24 hours and has no online agent waiting, and a
-    row about a stopped agent with no agent waiting, are not in the count of
-    the top strip, have no colour, and are in one fold with their number.
-- **AC-11** A ledger item whose status is settled, or whose kind is not decision or
-    blocker, makes no row.
-- **AC-12** When the cause of a row is gone in the store, the row is gone at the next
-    update, with no action of the owner.
+- **AC-09** A row has exactly one main action, and the name of the action
+  starts with a verb.
+- **AC-10** A row that is older than 24 hours and has no online agent waiting,
+  and a row about a stopped agent with no agent waiting, are not in the count
+  of the top strip, have no colour, and are in one fold with their number.
+- **AC-11** A ledger item whose status is settled, or whose kind is not
+  decision or blocker, makes no row.
+- **AC-12** When the cause of a row is gone in the store, the row is gone at
+  the next update, with no action of the owner.
 
 Line and Station
 
-- **AC-13** A line screen with 12 online agents shows all 12 by 1,100 px at 1280 px.
+- **AC-13** A line screen with 12 online agents shows all 12 by 1,100 px at
+  1280 px.
 - **AC-14** Members that are not online take one folded line.
-- **AC-15** The numbers of the flow strip equal the assignments of the ledger by
-    status.
-- **AC-16** "Works on" names its source. For an agent with task text, a prompt line
-    and a held request, the task text is shown.
-- **AC-17** `/agent/agent-N` shows the same parts for an agent in a campaign and for
-    an agent in none.
-- **AC-18** An agent whose context room is not known shows "not known" and a reason,
-    and is in the count "not known" of Capacity.
+- **AC-15** The numbers of the flow strip equal the assignments of the ledger
+  by status.
+- **AC-16** "Works on" names its source. For an agent with task text, a prompt
+  line and a held request, the task text is shown.
+- **AC-17** `/agent/agent-N` shows the same parts for an agent in a campaign
+  and for an agent in none.
+- **AC-18** An agent whose context room is not known shows "not known" and a
+  reason, and is in the count "not known" of Capacity.
 
 Capacity and shift log
 
-- **AC-19** With a quota reading older than its `stale_after_seconds`, the bar is not
-    drawn and the row shows the age of the reading.
+- **AC-19** With a quota reading older than its `stale_after_seconds`, the bar
+  is not drawn and the row shows the age of the reading.
 - **AC-20** A window with 12% left is amber; a window with 16% left is not.
-- **AC-21** The number of marks in the context scale plus the number "not known"
-    equals the number of agents online.
-- **AC-22** The count "landed" of the shift log equals the number of entries of type
-    landed in the chosen shift.
+- **AC-21** The number of marks in the context scale plus the number "not
+  known" equals the number of agents online.
+- **AC-22** The count "landed" of the shift log equals the number of entries
+  of type landed in the chosen shift.
 
 States, privacy, cost
 
-- **AC-23** When the stream is cut, within 15 s the mark reads "Not live" with the
-    time of the last read, every action is disabled, and no figure changed.
-    When the stream returns, the page is live again without a reload.
+- **AC-23** When the stream is cut, within 15 s the mark reads "Not live" with
+  the time of the last read, every action is disabled, and no figure changed.
+  When the stream returns, the page is live again without a reload.
 - **AC-24** With the Herdr read failing, no agent is shown as "needs you" or
-    "finished", the plant names the failed source, and deliveries still
-    update.
-- **AC-25** With no online session the page says so and shows no bar segments, and
-    "Needs you" and the shift log are still there.
-- **AC-26** The page makes no request to another host. A test loads every screen
-    with the network closed except for the server.
+  "finished", the plant names the failed source, and deliveries still update.
+- **AC-25** With no online session the page says so and shows no bar segments,
+  and "Needs you" and the shift log are still there.
+- **AC-26** The page makes no request to another host. A test loads every
+  screen with the network closed except for the server.
 - **AC-27** A summary that holds markup is shown as text.
-- **AC-28** No address and no key of the browser's storage holds a summary, a task
-    text or a prompt line.
-- **AC-29** The body of a message is not in any answer of the server until the owner
-    opens that message.
-- **AC-30** On the seed, 95 of 100 plant reads take at most 250 ms of server time.
-- **AC-31** With no browser connected the server reads neither the store, nor Herdr,
-    nor the transcripts, nor quota.
-- **AC-32** Every control can be reached and used with the keyboard and has a visible
-    focus. A control is at least 24 by 24 px, and a button at 390 px at least
-    44 px high.
+- **AC-28** No address and no key of the browser's storage holds a summary, a
+  task text or a prompt line.
+- **AC-29** The body of a message is not in any answer of the server until the
+  owner opens that message.
+- **AC-30** On the seed, 95 of 100 plant reads take at most 250 ms of server
+  time.
+- **AC-31** With no browser connected the server reads neither the store, nor
+  Herdr, nor the transcripts, nor quota.
+- **AC-32** Every control can be reached and used with the keyboard and has a
+  visible focus. A control is at least 24 by 24 px, and a button at 390 px at
+  least 44 px high.
 - **AC-37** No screen scrolls sideways at 390 by 844 px or at 320 by 568 px.
-- **AC-38** In the light and in the dark theme, text has a contrast of at least 4.5
-    to 1 and the outline of each mark, bar and control at least 3 to 1.
-- **AC-39** With colour removed from the page (a grey filter), the five states and
-    the two kinds of row type can still be told apart.
-- **AC-40** While nothing changes in the store, no live region of the page changes.
-- **AC-41** An agent at 92% by a measurement that is three days old has no red and
-    is not in the count of agents low on context room; the same agent with a
-    measurement of ten minutes ago is.
-- **AC-42** Every measured share on the page (context room, quota) is drawn as a bar
-    with a mark at its limit.
-- **AC-43** An agent that sent a request to another agent and has no reply is listed
-    as waiting on that agent, with no registered wait in the store.
-- **AC-44** No state that is normal is drawn in a colour other than black or grey.
-- **AC-33** Before a slice is reported done, its first screen has been looked at on
-    the owner's live data at 1280 px and at 390 px, and its height is written
-    in the work item.
+- **AC-38** In the light and in the dark theme, text has a contrast of at
+  least 4.5 to 1 and the outline of each mark, bar and control at least 3 to
+  1.
+- **AC-39** With colour removed from the page (a grey filter), the five states
+  and the two kinds of row type can still be told apart.
+- **AC-40** While nothing changes in the store, no live region of the page
+  changes.
+- **AC-41** An agent at 92% by a measurement that is three days old has no red
+  and is not in the count of agents low on context room; the same agent with a
+  measurement of ten minutes ago is.
+- **AC-42** Every measured share on the page (context room, quota) is drawn as
+  a bar with a mark at its limit.
+- **AC-43** An agent that sent a request to another agent and has no reply is
+  listed as waiting on that agent, with no registered wait in the store.
+- **AC-44** No state that is normal is drawn in a colour other than black or
+  grey.
+- **AC-33** Before a slice is reported done, its first screen has been looked
+  at on the owner's live data at 1280 px and at 390 px, and its height is
+  written in the work item.
 
 ## 8. Slices
 
