@@ -53,17 +53,33 @@
   }
   /* The shift is a rolling window. The invented log covers one day; the 8-hour shift starts at 06:30. */
   function shiftLog(win) { return (win || '8 hours') === '8 hours' ? D.log.filter(function (e) { return e.t >= D.shiftStart; }) : D.log; }
-  function needsSorted() { return D.needs.slice().sort(function (a, b) { return b.waiters.length - a.waiters.length || b.age - a.age; }); }
+  /* Most agents waiting first; then what only the owner can give; then the newest. */
+  function needsSorted() { return D.needs.slice().sort(function (a, b) { return b.waiters.length - a.waiters.length || GORDER[a.group] - GORDER[b.group] || a.age - b.age; }); }
+  /* The four places on Plant. Rows of one "look at" type that nobody waits behind share one place. */
+  function plantSlots(ns) {
+    var out = [], seen = {};
+    ns.forEach(function (n) {
+      if (n.group !== 'look' || n.waiters.length) { out.push(n); return; }
+      if (seen[n.kind]) { seen[n.kind].count++; seen[n.kind].age = Math.max(seen[n.kind].age, n.age); return; }
+      var c = JSON.parse(JSON.stringify(n)); c.count = 1; c.one = n; seen[n.kind] = c; out.push(c);
+    });
+    return out.map(function (n) {
+      if (!n.count || n.count === 1) { return n.one || n; }
+      n.title = n.count + (MANY[n.kind] || ' rows of this type'); n.action = 'Open the ' + n.count; n.many = true; return n;
+    });
+  }
   function waitersBehind() { var seen = {}; D.needs.forEach(function (n) { n.waiters.forEach(function (w) { seen[w] = 1; }); }); return Object.keys(seen).length; }
 
   /* ---------- parts ---------- */
-  var REDKIND = { 'Stalled': 1, 'Failed deliveries': 1, 'Timed-out wait': 1, 'Stopped agent has work': 1 };
+  var REDKIND = { 'Stalled': 1, 'Failed': 1, 'Timed out': 1, 'Stopped': 1 };
+  var GORDER = { answer: 0, unblock: 1, look: 2 };
+  var MANY = { 'Stalled': ' agents are stalled', 'Failed': ' agents have messages that could not be delivered', 'Stopped': ' stopped agents left work in their inbox', 'Timed out': ' waits timed out', 'Checkpoint': ' checkpoints were missed', 'Handoff due': ' roots are due for a handoff' };
   function sev(n) { return REDKIND[n.kind] ? 'red' : 'amber'; }
   function needRow(n, withAction) {
     return '<div class="row need-row' + (selNeed === n.id && !withAction ? ' sel' : '') + '" data-need="' + n.id + '"' + (withAction ? '' : ' tabindex="0" role="button"') + '>' +
       '<span class="kind k-' + sev(n) + '">' + esc(n.kind) + '</span>' +
       '<span class="title clip">' + esc(n.title) + '</span>' +
-      '<span class="where clip muted"><a href="#line-' + n.line + '">' + n.line + '</a> · <a class="mono" href="#station-' + n.station + '">' + n.station + '</a></span>' +
+      (n.many ? '<span class="where clip muted">the oldest</span>' : '<span class="where clip muted"><a href="#line-' + n.line + '">' + n.line + '</a> · <a class="mono" href="#station-' + n.station + '">' + n.station + '</a></span>') +
       '<span class="age num">' + age(n.age) + '</span>' +
       '<span class="wait-n">' + (n.waiters.length ? '<b>' + n.waiters.length + '</b> waiting' : '') + '</span>' +
       (withAction ? '<span class="act"><button type="button" data-act="' + esc(n.action) + '" data-need-act="' + n.id + '">' + esc(n.action) + '</button></span>' : '') +
@@ -85,7 +101,7 @@
     var bar = '', legend = '';
     ORDER.forEach(function (k) {
       if (c[k]) { bar += '<i class="seg-' + k + '" style="flex:' + c[k] + ' 1 0" title="' + c[k] + ' ' + WORD[k] + '"></i>'; }
-      legend += '<span><i class="mk mk-' + k + '" aria-hidden="true"></i><b>' + c[k] + '</b> ' + (k === 'needs' ? (c[k] === 1 ? 'needs you' : 'need you') : WORD[k]) + '</span>';
+      legend += '<span' + (c[k] ? '' : ' class="zero"') + '><i class="mk mk-' + k + '" aria-hidden="true"></i><b>' + c[k] + '</b> ' + (k === 'needs' ? (c[k] === 1 ? 'needs you' : 'need you') : WORD[k]) + '</span>';
     });
     if (panesFailed()) { legend = '<span><i class="mk mk-working" aria-hidden="true"></i><b>' + c.working + '</b> busy</span><span><i class="mk mk-stalled" aria-hidden="true"></i><b>' + c.stalled + '</b> stalled</span><span><i class="mk mk-idle" aria-hidden="true"></i><b>' + c.idle + '</b> idle</span>'; }
     var ns = needsSorted(), oldest = ns.reduce(function (m, n) { return Math.max(m, n.age); }, 0), behind = waitersBehind();
@@ -116,7 +132,7 @@
     h += '</div></section>';
 
     h += '<section class="band"><p class="plate">Needs you' + (ns.length > 4 ? '<a class="more" href="#needs">All ' + ns.length + '</a>' : '') + '</p>';
-    if (ns.length) { h += '<div class="rows plant-needs">' + ns.slice(0, 4).map(function (n) { return needRow(n, true); }).join('') + '</div>'; }
+    if (ns.length) { h += '<div class="rows plant-needs">' + plantSlots(ns).slice(0, 4).map(function (n) { return needRow(n, true); }).join('') + '</div>'; }
     else { h += '<p class="quiet-line">Nothing needs you.</p>'; }
     h += '</section>';
 
@@ -128,7 +144,16 @@
         var st = ofLine(l.id), cc = count(st), nr = D.needs.filter(function (n) { return n.line === l.id; }).length;
         return { l: l, st: st, c: cc, score: (cc.needs + cc.stalled + nr) * 1000 + cc.working * 10 + st.length };
       }).sort(function (a, b) { return b.score - a.score; });
+      /* A quiet line: every agent is idle, none is low on context room, nothing waits, no row needs the owner. */
       rowsL.forEach(function (r) {
+        var pendq = 0; r.st.forEach(function (s) { pendq += s.queue.pending; });
+        r.quiet = r.c.idle === r.st.length && !pendq && !D.needs.some(function (n) { return n.line === r.l.id; }) &&
+          !r.st.some(function (s) { return s.ctx.known && s.ctx.pct >= 90; });
+      });
+      var quiet = rowsL.filter(function (r) { return r.quiet; });
+      if (quiet.length < 3) { quiet = []; }
+      rowsL.forEach(function (r) {
+        if (quiet.indexOf(r) >= 0) { return; }
         var l = r.l, st = sorted(r.st), cc = r.c, off = D.offline[l.id] || 0;
         var pend = 0, old = 0; st.forEach(function (s) { pend += s.queue.pending; old = Math.max(old, s.queue.oldest); });
         var worst = null; st.forEach(function (s) { if (s.ctx.known && (!worst || s.ctx.pct > worst.ctx.pct)) { worst = s; } });
@@ -147,6 +172,15 @@
           '<span class="c-last num muted">' + (last || '–') + '</span></div>';
       });
       h += '</div>';
+      if (quiet.length) {
+        var qa = 0; quiet.forEach(function (r) { qa += r.st.length; });
+        var qz = quiet.filter(function (r) { return !r.st.length; }).length;
+        h += '<div class="quiet-lines"><p class="plate">Idle lines <b>' + quiet.length + ' lines' + (qa ? ' · ' + plural(qa, 'agent') + ', all idle' : '') + (qz ? ' · ' + qz + ' with no agent online' : '') + '</b></p><div class="ql">' +
+          quiet.sort(function (a, b) { return b.st.length - a.st.length; }).map(function (r) {
+            var off = D.offline[r.l.id] || 0;
+            return '<span class="qitem"><a class="name" href="#line-' + r.l.id + '">' + r.l.id + '</a><span class="marks">' + r.st.slice(0, 30).map(function (s) { return mark(s); }).join('') + '</span><span class="num muted">' + (r.st.length ? r.st.length : off + ' offline') + '</span></span>';
+          }).join('') + '</div></div>';
+      }
     }
     h += '</section>';
 
@@ -387,6 +421,7 @@
   function toast(t) { var e = $('toast'); e.textContent = t; e.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(function () { e.hidden = true; }, 4200); }
   function closeSheet() { $('sheet').hidden = true; $('sheet').innerHTML = ''; }
   function act(label, el) {
+    if (/^Open the \d+$/.test(label)) { location.hash = '#needs'; return; }
     if (label.indexOf('Open agent-') === 0) { location.hash = '#station-' + label.slice(5); return; }
     if (label === 'Open the line') { location.hash = '#line-' + el.getAttribute('data-line'); return; }
     var what =

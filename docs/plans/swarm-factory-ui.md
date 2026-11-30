@@ -163,16 +163,26 @@ First screen at 1280 by 800 px, top to bottom:
      whose fill is not known.
    - "Landed this shift": the number of landings, completed assignments and
      replies in the last 8 hours.
-2. **Needs you**, four rows of about 44 px: the rows with the most agents
-   waiting, then the oldest. Each row: type, title, line and agent, age,
-   number waiting, one action. A link leads to the full list. With no row
-   this is one grey line: "Nothing needs you."
-3. **Lines**, one row of 36 px for each line, trouble first. Nine rows are on
-   the first screen. Each row: the name; one mark for each agent, by state;
-   "4 of 9 working" and, in colour, the agents that need the owner or are
-   stalled; the queue (items that wait, and the age of the oldest); the
-   agent with the least context room; the time of the last entry in the log.
-   A mark leads to its agent, the name to the line.
+2. **Needs you**, at most four rows of about 44 px, in the order of the
+   screen "Needs you". Each row: type, title, line and agent, age, number
+   waiting, one action. Rows of one "look at" type that no agent waits
+   behind share one row ("6 stopped agents left work in their inbox", with
+   the age of the oldest), so that one old cause cannot fill the four places.
+   A link leads to the full list. With no row this is one grey line:
+   "Nothing needs you."
+3. **Lines**, one row of 36 px for each line, trouble first. Each row: the
+   name; one mark for each agent, by state; "4 of 9 working" and, in colour,
+   the agents that need the owner or are stalled; the queue (items that
+   wait, and the age of the oldest); the agent with the least context room;
+   the time of the last entry in the log. A mark leads to its agent, the
+   name to the line.
+4. **Idle lines**, one block below the rows. A line is idle when every agent
+   in it is idle, none is at 90% of its context window, nothing waits in a
+   queue and no row needs the owner; a campaign with no agent online is idle
+   too. With three or more such lines they are drawn together, each as its
+   name, its marks and its number, side by side. The marks stay, so idle
+   capacity can still be seen. The live plant has a long tail of projects
+   with one idle agent; this block is where they go.
 
 Below the first screen: the newest seven entries of the shift log, and the
 longest waits of the plant as pairs ("agent-4102 → agent-4107, for the
@@ -184,8 +194,16 @@ you", each of three lines, with a link to all; then the first three lines,
 each as a block: name and last time, the marks, the counts. The bar of
 screens is at the bottom. Marks are not links at this width; the name is.
 
-With 100 agents in 13 lines the screen is 1,284 px tall at 1280 px and
-2,620 px at 390 px in the prototype.
+With 100 agents in 13 lines the screen is 1,320 px tall at 1280 px and
+2,681 px at 390 px in the prototype.
+
+Checked against the live plant. On 2026-11-29 at 17:45 PST the lead fed the
+prototype with the live reads, privately and for a look only (63 agents in
+15 lines, 7 rows that need the owner). Plant was 1,033 px tall at 1280 px
+and 2,504 px at 390 px, against 3,601 px and 7,229 px for today's landing
+page at the same hour. All 15 lines were on the first screen at 1280 px.
+That look found the two rules above that the invented data had not shown:
+the idle lines, and the shared row for alike rows.
 
 ### Needs you
 
@@ -201,11 +219,17 @@ the owner does:
   missed checkpoint, work in the inbox of a stopped agent, a handoff that is
   due.
 
-Inside a group: most agents waiting first, then the oldest. A row is one
-line: type, title, line and agent, age, number waiting. The type is amber,
-or red when something stopped (stalled, failed, timed out, stopped agent
-with work). Rows older than 7 days are one folded line with their number;
-they are not in the count.
+The order of rows, here and on Plant: most agents waiting first; then
+"Answer" before "Unblock" before "Look at"; then the newest. A new call with
+nobody waiting is more likely to be true still than one that is six days
+old. A row is one line: type, title, line and agent, age, number waiting.
+Rows older than 7 days are one folded line with their number; they are not
+in the count.
+
+The type of a row is one or two words: Question, Sent to you, Decision,
+Your turn, Escalation, Stalled, Failed, Timed out, Checkpoint, Stopped,
+Handoff due. It is amber, or red when something stopped: Stalled, Failed,
+Timed out, Stopped.
 
 Choosing a row shows its detail beside the list: the title in full, one or
 two sentences of what happened, the agents that wait behind it by label, the
@@ -386,7 +410,7 @@ The prototype has a switch for these six states.
 | Empty | Agents are online and nothing needs the owner, nothing was said, nothing landed. | Each part says so in one grey line, in words that tell what would appear: "Nothing needs you." "Nothing happened in the last 8 hours." "No agent waits on another." No picture, no large empty box. Lines still show their idle agents. |
 | Stale | The stream is lost, or the store read fails for more than 10 seconds. | The mark is amber: "Not live, last read 14:26". A band under the strip says when the page lost Cairn and that everything below is as it was then. All text turns grey. Every action is off and says why. The page tries again by itself and returns to normal without a reload. |
 | Degraded | One source fails while the store answers: Herdr, the transcript reader, or quota. | The mark is amber: "Live in part, 2 sources failed". A quiet band names each failed source and since when, and says what is still live. Only the parts that need the failed source change, as the next table says. |
-| 100 agents | 100 online sessions in 13 lines. | The same screens. Lines with trouble are on the first screen; the plant is 1,284 px tall at 1280 px. A line with more than 40 agents wraps its marks to a second row. |
+| 100 agents | 100 online sessions in 13 lines. | The same screens. Lines with trouble are on the first screen; the plant is 1,320 px tall at 1280 px. A line with more than 40 agents wraps its marks to a second row. |
 | No agents | No session is online. | The bar is an empty outline and the band says "No agent is online" and when the last one stopped. "Needs you", the lines with their offline counts, the quota and the shift log stay. |
 
 What a failed source changes:
@@ -495,7 +519,7 @@ Rules for the page itself:
 | First screen complete | Not measured | 1 s on loopback, 2.5 s on a phone over the tailnet. |
 | Height of Plant with 100 agents | 3,601 px at 1280 px with 56 sessions | 1,600 px at 1280 px; 3,000 px at 390 px. |
 | Height of Line with 12 agents | 3,167 px with 7 members | 1,400 px at 1280 px. |
-| Elements on Plant with 100 agents | Not measured | 1,500. The prototype has 546. |
+| Elements on Plant with 100 agents | Not measured | 1,500. The prototype has 565. |
 | Scripts and styles | 3,160 lines | 150 KB, no framework, no build step, no web font. |
 | Redraw | An unchanged answer is not drawn again | The same, by row: a fold, a chosen row and the scroll position stay through an update. |
 
@@ -519,89 +543,98 @@ Rules for the page itself:
 
 ## 7. Acceptance criteria
 
-Each criterion is checked by a browser test on a seeded store, or by a server
+Each criterion has a number that does not change. Each is checked by a browser test on a seeded store, or by a server
 test. "The seed" is a fixture with 100 online sessions in 13 lines, three of
 them campaigns, with the rows and states of the prototype.
 
 Plant
 
-1. With the seed at 1280 by 800 px, without scrolling, the page shows: the
+- **AC-01** With the seed at 1280 by 800 px, without scrolling, the page shows: the
    number of agents online; five numbers by state whose sum is that number;
-   the count of "Needs you"; four rows of "Needs you"; at least nine lines.
-2. The sum of the marks of all lines equals the number of agents online, and
+   the count of "Needs you"; four rows of "Needs you"; at least eight lines.
+- **AC-02** The sum of the marks of all lines equals the number of agents online, and
    a member of a campaign is counted once.
-3. At 390 by 844 px, without scrolling, the page shows the bar of states,
+- **AC-03** At 390 by 844 px, without scrolling, the page shows the bar of states,
    the three figures, two rows of "Needs you" and at least two lines; the
    page does not scroll sideways at any screen.
-4. With the seed the page is at most 1,600 px tall at 1280 px and 3,000 px at
+- **AC-04** With the seed the page is at most 1,600 px tall at 1280 px and 3,000 px at
    390 px.
-5. Lines are in this order: lines with an agent that needs the owner or is
+- **AC-05** Lines are in this order: lines with an agent that needs the owner or is
    stalled, or with a row in "Needs you"; then by agents working; then by
    size.
-6. Each state has a mark of its own shape. A test reads the state of a mark
+- **AC-34** With five lines in the seed whose agents are all idle, those lines take
+   no row each: they are in one block "Idle lines", and each still shows one
+   mark for each agent.
+- **AC-35** With six rows of the type "Stopped" that no agent waits behind, Plant
+   shows them as one row with the number six, and the screen "Needs you"
+   lists all six.
+- **AC-36** A row with two agents waiting is above a row with one; with equal
+   numbers, a question is above a stalled agent; with equal numbers and
+   group, the newer row is first.
+- **AC-06** Each state has a mark of its own shape. A test reads the state of a mark
    from its accessible name, not from its colour.
 
 Needs you
 
-7. No row on any screen contains a command line, and no control copies one.
+- **AC-07** No row on any screen contains a command line, and no control copies one.
    A test fails when the text of the page matches a shell command of the
    present page (`herdr agent focus`, `cairn `).
-8. No title contains a UUID.
-9. A row has exactly one main action, and the name of the action starts with
+- **AC-08** No title contains a UUID.
+- **AC-09** A row has exactly one main action, and the name of the action starts with
    a verb.
-10. Rows older than 7 days are not in the count of the top strip and are in
+- **AC-10** Rows older than 7 days are not in the count of the top strip and are in
     one fold with their number.
-11. A ledger item whose status is settled, or whose kind is not decision or
+- **AC-11** A ledger item whose status is settled, or whose kind is not decision or
     blocker, makes no row.
-12. When the cause of a row is gone in the store, the row is gone at the next
+- **AC-12** When the cause of a row is gone in the store, the row is gone at the next
     update, with no action of the owner.
 
 Line and Station
 
-13. A line screen with 12 online agents shows all 12 by 1,000 px at 1280 px.
-14. Members that are not online take one folded line.
-15. The numbers of the flow strip equal the assignments of the ledger by
+- **AC-13** A line screen with 12 online agents shows all 12 by 1,000 px at 1280 px.
+- **AC-14** Members that are not online take one folded line.
+- **AC-15** The numbers of the flow strip equal the assignments of the ledger by
     status.
-16. "Works on" names its source. For an agent with task text, a prompt line
+- **AC-16** "Works on" names its source. For an agent with task text, a prompt line
     and a held request, the task text is shown.
-17. `/agent/agent-N` shows the same parts for an agent in a campaign and for
+- **AC-17** `/agent/agent-N` shows the same parts for an agent in a campaign and for
     an agent in none.
-18. An agent whose context room is not known shows "not known" and a reason,
+- **AC-18** An agent whose context room is not known shows "not known" and a reason,
     and is in the count "not known" of Capacity.
 
 Capacity and shift log
 
-19. With a quota reading older than its `stale_after_seconds`, the bar is not
+- **AC-19** With a quota reading older than its `stale_after_seconds`, the bar is not
     drawn and the row shows the age of the reading.
-20. A window with 12% left is amber; a window with 16% left is not.
-21. The number of marks in the context scale plus the number "not known"
+- **AC-20** A window with 12% left is amber; a window with 16% left is not.
+- **AC-21** The number of marks in the context scale plus the number "not known"
     equals the number of agents online.
-22. The count "landed" of the shift log equals the number of entries of type
+- **AC-22** The count "landed" of the shift log equals the number of entries of type
     landed in the chosen shift.
 
 States, privacy, cost
 
-23. When the stream is cut, within 15 s the mark reads "Not live" with the
+- **AC-23** When the stream is cut, within 15 s the mark reads "Not live" with the
     time of the last read, every action is disabled, and no figure changed.
     When the stream returns, the page is live again without a reload.
-24. With the Herdr read failing, no agent is shown as "needs you" or
+- **AC-24** With the Herdr read failing, no agent is shown as "needs you" or
     "finished", the plant names the failed source, and deliveries still
     update.
-25. With no online session the page says so and shows no bar segments, and
+- **AC-25** With no online session the page says so and shows no bar segments, and
     "Needs you" and the shift log are still there.
-26. The page makes no request to another host. A test loads every screen
+- **AC-26** The page makes no request to another host. A test loads every screen
     with the network closed except for the server.
-27. A summary that holds markup is shown as text.
-28. No address and no key of the browser's storage holds a summary, a task
+- **AC-27** A summary that holds markup is shown as text.
+- **AC-28** No address and no key of the browser's storage holds a summary, a task
     text or a prompt line.
-29. The body of a message is not in any answer of the server until the owner
+- **AC-29** The body of a message is not in any answer of the server until the owner
     opens that message.
-30. On the seed, 95 of 100 plant reads take at most 250 ms of server time.
-31. With no browser connected the server reads neither the store, nor Herdr,
+- **AC-30** On the seed, 95 of 100 plant reads take at most 250 ms of server time.
+- **AC-31** With no browser connected the server reads neither the store, nor Herdr,
     nor the transcripts, nor quota.
-32. Every control can be reached and used with the keyboard, has a visible
+- **AC-32** Every control can be reached and used with the keyboard, has a visible
     focus, and is at least 44 px high at 390 px.
-33. Before a slice is reported done, its first screen has been looked at on
+- **AC-33** Before a slice is reported done, its first screen has been looked at on
     the owner's live data at 1280 px and at 390 px, and its height is written
     in the work item.
 
@@ -612,18 +645,18 @@ when it is done. The old page stays reachable until slice 9.
 
 | # | Title | What to build | Acceptance | Depends on |
 | --- | --- | --- | --- | --- |
-| 1 | Plant: one first screen for the whole plant | The read N1 and its stream. The top strip. The band "The plant now" without the figures for capacity and landings. The lines with their marks. It replaces the landing page. Folds in CAIRN-874. | 1 to 6, 30, 31, 33 | None. |
-| 2 | Needs you: one list for the plant | The read N2. The screen with its three groups, the detail and the sheet. The four rows on Plant. Titles that a person can read (CAIRN-894). No command anywhere. | 7 to 12, 33 | 1. |
-| 3 | Line: flow, gates and twelve agents on one screen | The line screen for a campaign and for a project. Flow strip, gates, the agent rows, the fold for offline members (CAIRN-893). The old campaign addresses lead here. | 13 to 16, 33 | 1. |
-| 4 | Station: one screen for one agent | The read N3 and the screen. "Works on" with its source (CAIRN-869, CAIRN-892, CAIRN-905, CAIRN-907). Write to an agent in no campaign. | 16 to 18, 33 | 1. |
-| 5 | Capacity: context room and hands | The context scale, the rows at 90%, the count of unknown (CAIRN-866), the table of hands. The figure "Capacity" on Plant, without quota. | 18, 21, 33 | 1. |
-| 6 | Shift log: what happened | The read N4 and the screen, without landings. The figure "Landed this shift" on Plant shows completed assignments and replies. | 22, 33 | 1. |
-| 7 | States: one freshness mark, honest failures | The mark, the two bands, the rules of section 4 for every screen. Tests for stale, degraded, empty and no agents. | 23 to 25 | 1 to 6. |
-| 8 | Quota on Capacity | The read N5 with its own loop and age. The quota band. The quota part of the figure "Capacity". N7 if the store has it. | 19, 20, 33 | 5; owner decision 1. |
-| 9 | Remove the old page | Delete the parts listed in section 6. Update `docs/swarm-view.md` and the browser fixture. Check privacy and keyboard use on every screen. | 26 to 29, 32 | 1 to 7. |
-| 10 | Landings in the shift log | The read N6. Entries of type landed. The count on Plant. | 22, 33 | 6; owner decision 2. |
-| 11 | Show pane | The action, and its removal from the list of what the view does not do. | 7 | 4; owner decision 3. |
-| 12 | Reply from the page | CAIRN-867 as decided. | 9 | 2; owner decision 4. |
+| 1 | Plant: one first screen for the whole plant | The read N1 and its stream. The top strip. The band "The plant now" without the figures for capacity and landings. The lines with their marks. It replaces the landing page. Folds in CAIRN-874. | AC-01 to AC-06, AC-30, AC-31, AC-33, AC-34 | None. |
+| 2 | Needs you: one list for the plant | The read N2. The screen with its three groups, the detail and the sheet. The four rows on Plant. Titles that a person can read (CAIRN-894). No command anywhere. | AC-07 to AC-12, AC-33, AC-35, AC-36 | 1. |
+| 3 | Line: flow, gates and twelve agents on one screen | The line screen for a campaign and for a project. Flow strip, gates, the agent rows, the fold for offline members (CAIRN-893). The old campaign addresses lead here. | AC-13 to AC-16, AC-33 | 1. |
+| 4 | Station: one screen for one agent | The read N3 and the screen. "Works on" with its source (CAIRN-869, CAIRN-892, CAIRN-905, CAIRN-907). Write to an agent in no campaign. | AC-16 to AC-18, AC-33 | 1. |
+| 5 | Capacity: context room and hands | The context scale, the rows at 90%, the count of unknown (CAIRN-866), the table of hands. The figure "Capacity" on Plant, without quota. | AC-18, AC-21, AC-33 | 1. |
+| 6 | Shift log: what happened | The read N4 and the screen, without landings. The figure "Landed this shift" on Plant shows completed assignments and replies. | AC-22, AC-33 | 1. |
+| 7 | States: one freshness mark, honest failures | The mark, the two bands, the rules of section 4 for every screen. Tests for stale, degraded, empty and no agents. | AC-23 to AC-25 | 1 to 6. |
+| 8 | Quota on Capacity | The read N5 with its own loop and age. The quota band. The quota part of the figure "Capacity". N7 if the store has it. | AC-19, AC-20, AC-33 | 5; owner decision 1. |
+| 9 | Remove the old page | Delete the parts listed in section 6. Update `docs/swarm-view.md` and the browser fixture. Check privacy and keyboard use on every screen. | AC-26 to AC-29, AC-32 | 1 to 7. |
+| 10 | Landings in the shift log | The read N6. Entries of type landed. The count on Plant. | AC-22, AC-33 | 6; owner decision 2. |
+| 11 | Show pane | The action, and its removal from the list of what the view does not do. | AC-07 | 4; owner decision 3. |
+| 12 | Reply from the page | CAIRN-867 as decided. | AC-09 | 2; owner decision 4. |
 
 Slices 2 to 6 do not depend on each other. Slices 10 to 12 are built only
 after their decision.

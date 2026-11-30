@@ -126,6 +126,9 @@ h1 { font: 600 20px/1.2 var(--sans); margin: 0; text-wrap: balance; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--ink-2); font-size: 13px; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .legend b { font: 600 14px/1 var(--mono); color: var(--ink); }
+.legend .zero { color: var(--ink-3); }
+.legend .zero b { color: var(--ink-3); font-weight: 400; }
+.legend .zero .mk { filter: grayscale(1); opacity: .5; }
 
 /* Station marks */
 .marks { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; }
@@ -146,7 +149,7 @@ a.mk:hover { outline: 2px solid var(--focus); outline-offset: 1px; }
 .row { display: grid; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); min-height: 40px; }
 .row > * { min-width: 0; }
 .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kind { font: 600 11px/1 var(--mono); letter-spacing: .04em; text-transform: uppercase; padding: 4px 6px; border: 1px solid var(--rule-2); color: var(--ink-2); white-space: nowrap; justify-self: start; }
+.kind { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font: 600 11px/1 var(--mono); letter-spacing: .04em; text-transform: uppercase; padding: 4px 6px; border: 1px solid var(--rule-2); color: var(--ink-2); white-space: nowrap; justify-self: start; }
 .kind.k-amber { border-color: var(--amber-fill); color: var(--amber); background: var(--amber-bg); }
 .kind.k-red { border-color: var(--red-fill); color: var(--red); background: var(--red-bg); }
 .sublabel { font-size: 12px; color: var(--ink-3); margin: 8px 0 0; }
@@ -175,6 +178,12 @@ button[disabled] { opacity: .45; cursor: not-allowed; }
 .ctxbar.hot { box-shadow: inset 0 0 0 1px var(--red-fill); }
 .ctxbar.hot i { background: var(--red-fill); }
 .ctxbar.unk { background: repeating-linear-gradient(90deg, var(--rule-2) 0 2px, transparent 2px 4px); }
+
+.quiet-lines { padding: 10px 0 2px; }
+.ql { display: flex; flex-wrap: wrap; gap: 8px 26px; align-items: center; }
+.qitem { display: inline-flex; align-items: center; gap: 8px; min-height: 24px; }
+.qitem .name { font-weight: 600; }
+.qitem .marks { flex-wrap: nowrap; }
 
 /* Two columns under the first screen */
 .cols { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 32px; }

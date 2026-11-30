@@ -46,7 +46,8 @@
     { id: 'docs-refresh', kind: 'campaign', purpose: 'Bring the handbook in line with release 9.', root: 'agent-4121', started: 27,
       flow: { planned: 0, dispatched: 0, in_progress: 1, review: 0, completed: 7 }, gates: [] },
     { id: 'orchard', kind: 'project' }, { id: 'lantern', kind: 'project' }, { id: 'tidewater', kind: 'project' },
-    { id: 'kestrel', kind: 'project' }, { id: 'pumice', kind: 'project' }, { id: 'quarry', kind: 'project' }
+    { id: 'kestrel', kind: 'project' }, { id: 'pumice', kind: 'project' }, { id: 'quarry', kind: 'project' },
+    { id: 'meadow', kind: 'project' }, { id: 'sable', kind: 'project' }, { id: 'thistle', kind: 'project' }, { id: 'umber', kind: 'project' }
   ];
 
   var CORE = [
@@ -140,6 +141,12 @@
     a = a.concat(projectLine('kestrel', 'w23', 4171, 5, { needs: 1 }, 41));
     a = a.concat(projectLine('pumice', 'w24', 4181, 2, {}, 53));
     a = a.concat(projectLine('quarry', 'w25', 4191, 1, { finished: 1 }, 67));
+    /* The long tail: projects whose agents are all idle. */
+    a = a.concat(projectLine('meadow', 'w30', 4301, 8, {}, 113));
+    a = a.concat(projectLine('sable', 'w31', 4311, 1, {}, 127));
+    a = a.concat(projectLine('thistle', 'w32', 4313, 1, {}, 131));
+    a = a.concat(projectLine('umber', 'w33', 4315, 1, {}, 137));
+    a.forEach(function (s) { if (/^(meadow|sable|thistle|umber|pumice)$/.test(s.line) && s.ctx.known && s.ctx.pct >= 90) { s.ctx.pct = 72; } });
     var byId = {}; a.forEach(function (s) { byId[s.id] = s; });
     /* A few fixed facts that the rows of "Needs you" refer to. */
     byId['agent-4131'].state = 'idle'; byId['agent-4131'].since = 70;
@@ -179,7 +186,7 @@
       { id: 'n6', group: 'unblock', kind: 'Your turn', title: 'agent-4171 waits for you in its pane', line: 'kestrel', station: 'agent-4171', age: 3,
         waiters: [], detail: 'The pane w23:p1 shows a question that only you can answer there.',
         action: 'Show pane w23:p1', second: 'Open agent-4171' },
-      { id: 'n8', group: 'look', kind: 'Failed deliveries', title: '3 messages to agent-4165 could not be delivered', line: 'tidewater', station: 'agent-4165', age: 125,
+      { id: 'n8', group: 'look', kind: 'Failed', title: '3 messages to agent-4165 could not be delivered', line: 'tidewater', station: 'agent-4165', age: 125,
         waiters: [], detail: 'All three failed for the same reason: the agent’s turn ended before it took them. The oldest is from agent-4162.',
         action: 'Open the 3 messages', second: 'Open agent-4165' },
       { id: 'n10', group: 'look', kind: 'Stalled', title: 'agent-4161 has 2 messages waiting and has not taken them for 50 min', line: 'tidewater', station: 'agent-4161', age: 50,
@@ -193,15 +200,15 @@
 
   function baseQuota() {
     return [
-      { account: 'claude-a', harness: 'claude', agents: 14, age: 2, windows: [
+      { account: 'claude-a', harness: 'claude', agents: 17, age: 2, windows: [
         { name: 'This week', left: 62, elapsed: 55, resets: 'in 3 d 4 h' }, { name: '5 hours', left: 35, elapsed: 56, resets: 'in 2 h 10 min' }] },
       { account: 'claude-b', harness: 'claude', agents: 9, age: 2, windows: [
         { name: 'This week', left: 91, elapsed: 12, resets: 'in 6 d 3 h' }] },
-      { account: 'codex-a', harness: 'codex', agents: 12, age: 3, windows: [
+      { account: 'codex-a', harness: 'codex', agents: 15, age: 3, windows: [
         { name: 'This week', left: 48, elapsed: 83, resets: 'in 1 d 5 h' }] },
       { account: 'codex-b', harness: 'codex', agents: 8, age: 3, windows: [
         { name: 'This week', left: 12, elapsed: 26, resets: 'in 5 d 4 h', low: true }] },
-      { account: 'agy-a', harness: 'agy', agents: 20, age: 4, windows: [
+      { account: 'agy-a', harness: 'agy', agents: 23, age: 4, windows: [
         { name: 'A window that the service could not name', left: 70, elapsed: null, resets: 'in 1 d 16 h', unnamed: true },
         { name: 'A window that the service could not name', left: 99, elapsed: null, resets: 'in 1 d 16 h', unnamed: true }] },
       { account: 'codex-c', harness: 'codex', agents: 0, stale: true, age: 11520, windows: [
@@ -286,6 +293,8 @@
           detail: 'The pane w26:p1 shows a question that only you can answer there.', action: 'Show pane w26:p1', second: 'Open agent-4201' },
         { id: 'n12', group: 'look', kind: 'Stalled', title: 'agent-4221 has 2 messages waiting and has not taken them for 38 min', line: 'harbor', station: 'agent-4221', age: 38, waiters: [],
           detail: 'The agent is online and idle. Its pane does not show that it works.', action: 'Open agent-4221', second: 'Write to agent-4221' });
+      d.lines = d.lines.filter(function (l) { return !/^(sable|thistle|umber)$/.test(l.id); });
+      d.stations = d.stations.filter(function (s) { return !/^(sable|thistle|umber)$/.test(s.line); }).filter(function (s) { return !(s.line === 'meadow' && +s.id.slice(6) > 4304); });
       d.quota[0].agents = 24; d.quota[2].agents = 21; d.quota[4].agents = 31; d.quota[3].agents = 13; d.quota[1].agents = 11;
     }
 
