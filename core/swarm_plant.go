@@ -1,0 +1,175 @@
+package core
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// PlantFacts is server-side input to the census. It is never an HTTP response.
+type PlantFacts struct {
+	ObservedAt time.Time
+	Total      int
+	Sessions   []PlantSession
+	Campaigns  []PlantMembership
+}
+
+type PlantSession struct {
+	ID, Execution, Label, Project, Harness, Reported string
+	Online, OwnerTurn, Stalled                       bool
+	Queue                                            int
+	Oldest                                           *time.Time
+}
+type PlantMembership struct {
+	Name, Member string
+	Gate         bool
+}
+
+const plantOnline = "NOT stopped AND expires_at > $2 AND database_generation = $3"
+
+// Group attempts before joining deliveries. A digest can associate a delivery
+// with an attempt through both paths. UNION removes the duplicate association.
+const plantQueueSQL = `
+WITH ready AS MATERIALIZED (
+ SELECT d.delivery_id,d.consumer,d.state,d.available_at,d.lease_until,d.attempts
+ FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
+ WHERE e.repo=$1 AND d.state IN ('pending','leased') AND d.available_at <= $2
+), associations AS (
+ SELECT delivery_id,attempt_id FROM cairn.agent_session_attempt JOIN ready USING(delivery_id)
+ UNION SELECT delivery_id,attempt_id FROM cairn.agent_session_digest_item JOIN ready USING(delivery_id)
+), native AS (
+ SELECT DISTINCT ON (a.delivery_id) a.delivery_id,n.created_at,
+ count(t.attempt_id) FILTER (WHERE t.stop_state NOT IN ('terminated','unavailable')) AS tools,
+ bool_or(n.finished_at IS NULL) OVER (PARTITION BY a.delivery_id) AS held,
+ max(GREATEST(n.created_at,n.finished_at)) OVER (PARTITION BY a.delivery_id) AS progress
+ FROM associations a JOIN cairn.agent_session_attempt n USING(attempt_id)
+ LEFT JOIN cairn.agent_session_tool t USING(attempt_id)
+ GROUP BY a.delivery_id,n.attempt_id
+ ORDER BY a.delivery_id,n.created_at DESC,n.attempt_id DESC
+), wake AS (
+ SELECT w.delivery_id,max(w.created_at) AS started,bool_or(w.finished_at IS NULL) AS held,
+ max(GREATEST(w.created_at,w.finished_at)) AS progress
+ FROM cairn.agent_wake_attempt w JOIN ready USING(delivery_id) GROUP BY w.delivery_id
+)
+SELECT d.consumer,d.delivery_id::text,d.state,d.available_at,d.lease_until,
+ COALESCE(n.held,false) OR COALESCE(w.held,false),n.created_at,n.tools,w.started,
+ CASE WHEN o.delivery_id IS NULL OR o.delivery_id=d.delivery_id THEN
+ CASE WHEN d.attempts=0 OR least(o.received_at,o.observed_at)>greatest(n.progress,w.progress,d.lease_until) THEN o.condition END END
+FROM ready d LEFT JOIN native n USING(delivery_id) LEFT JOIN wake w USING(delivery_id)
+JOIN cairn.agent_session s ON 'agent/'||s.agent_id::text=d.consumer AND s.repo=$1
+LEFT JOIN cairn.agent_session_delivery_observation o ON o.agent_id=s.agent_id AND o.execution_id=s.execution_id
+ AND o.database_generation=s.database_generation AND least(o.received_at,o.observed_at)>=$4
+WHERE NOT s.stopped AND s.expires_at>$2 AND s.database_generation=$3`
+
+func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, error) {
+	var out PlantFacts
+	repo, err := s.swarmRepo(repo)
+	if err != nil {
+		return out, err
+	}
+	tx, err := s.beginSwarmRead(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback(context.Background())
+	var generation int64
+	if err = tx.QueryRow(ctx, `SELECT transaction_timestamp(),generation,set_config('application_name','cairn-swarm-plant',true) FROM cairn.retrieval_generation WHERE singleton`).Scan(&out.ObservedAt, &generation, nil); err != nil {
+		return out, err
+	}
+	if err = tx.QueryRow(ctx, `SELECT count(DISTINCT agent_id) FROM cairn.agent_session WHERE repo=$1 AND `+plantOnline, repo, out.ObservedAt, generation).Scan(&out.Total); err != nil {
+		return out, err
+	}
+	rows, err := tx.Query(ctx, `SELECT agent_id::text,execution_id::text,'agent-'||ordinal::text,coalesce(metadata->>'project',''),coalesce(metadata->>'harness',''),coalesce(metadata->>'state',''),`+plantOnline+` FROM cairn.agent_session WHERE repo=$1 ORDER BY ordinal`, repo, out.ObservedAt, generation)
+	if err != nil {
+		return out, err
+	}
+	out.Sessions, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (PlantSession, error) {
+		var a PlantSession
+		err := r.Scan(&a.ID, &a.Execution, &a.Label, &a.Project, &a.Harness, &a.Reported, &a.Online)
+		return a, err
+	})
+	if err != nil {
+		return out, err
+	}
+	index := map[string]*PlantSession{}
+	for i := range out.Sessions {
+		a := &out.Sessions[i]
+		index["agent/"+a.ID] = a
+	}
+	rows, err = tx.Query(ctx, `WITH gates AS (SELECT DISTINCT campaign FROM cairn.campaign_ledger_item WHERE repo=$1 AND ((kind IN ('decision','blocker') AND status IN ('open','escalated')) OR (kind='hold' AND status='active')))
+	SELECT c.campaign,coalesce(m.member,''),g.campaign IS NOT NULL
+	FROM cairn.agent_team_campaign c LEFT JOIN cairn.agent_team_member m ON m.repo=c.repo AND m.campaign=c.campaign AND m.active
+	LEFT JOIN gates g ON g.campaign=c.campaign WHERE c.repo=$1 AND c.active ORDER BY c.created_at DESC,c.campaign COLLATE "C",m.member`, repo)
+	if err != nil {
+		return out, err
+	}
+	out.Campaigns, err = pgx.CollectRows(rows, pgx.RowToStructByPos[PlantMembership])
+	if err != nil {
+		return out, err
+	}
+	rows, err = tx.Query(ctx, plantQueueSQL, repo, out.ObservedAt, generation, out.ObservedAt.Add(-observationTTL))
+	if err != nil {
+		return out, err
+	}
+	deliveries, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (ReviewDelivery, error) {
+		var d ReviewDelivery
+		var lease, native, wake *time.Time
+		var tools *int
+		var condition *string
+		if err := r.Scan(&d.Consumer, &d.DeliveryID, &d.State, &d.AvailableAt, &lease, &d.Held, &native, &tools, &wake, &condition); err != nil {
+			return d, err
+		}
+		a := index[d.Consumer]
+		stage := "waiting"
+		switch {
+		case d.Held:
+			stage = "held"
+		case lease != nil && lease.After(out.ObservedAt):
+			stage = "leased"
+		}
+		wait := int64(out.ObservedAt.Sub(d.AvailableAt) / time.Second)
+		d.Diagnosis = &DeliveryDiagnosis{Stage: stage, WaitingSeconds: &wait, Recipient: DiagnosisRecipient{Kind: "session", Presence: "online", State: a.Reported, AgentID: a.ID, ExecutionID: a.Execution}}
+		if stage == "waiting" {
+			a.Queue++
+			if a.Oldest == nil || d.AvailableAt.Before(*a.Oldest) {
+				at := d.AvailableAt
+				a.Oldest = &at
+			}
+			if condition != nil {
+				d.Diagnosis.Host = &DiagnosisHost{Condition: *condition, Freshness: "current", Applies: "session"}
+				if *condition == "owner_turn_required" {
+					a.OwnerTurn = true
+				}
+			}
+		}
+		if native != nil {
+			d.LatestNative = &ReviewAttempt{CreatedAt: *native, OpenTools: tools}
+		}
+		if wake != nil {
+			d.LatestWake = &ReviewAttempt{CreatedAt: *wake}
+		}
+		return d, nil
+	})
+	if err != nil {
+		return out, err
+	}
+	consumers := make([]string, 0)
+	for k, a := range index {
+		if a.Online {
+			consumers = append(consumers, k)
+		}
+	}
+	handled, err := swarmNeedsLastHandled(ctx, tx, repo, consumers)
+	if err != nil {
+		return out, err
+	}
+	stalled, err := DetectStarvation(deliveries, StarvationOptions{}, out.ObservedAt, func([]string) (map[string]time.Time, error) { return handled, nil })
+	if err != nil {
+		return out, err
+	}
+	for _, v := range stalled {
+		index[v.Recipient].Stalled = true
+	}
+	return out, tx.Commit(ctx)
+}
