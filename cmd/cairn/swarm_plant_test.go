@@ -83,6 +83,7 @@ func TestPlantMembershipQueuesAndOfflineCounts(t *testing.T) {
 		Sessions:  []core.PlantSession{{ID: "one", Online: true}, {ID: "two", Project: "project", Online: true}, {ID: "former", Project: "archived"}},
 		Queues: map[string]core.PlantQueue{
 			"agent/one": {Count: 1, Oldest: now}, "agent/gone": {Count: 2, Oldest: now.Add(-time.Hour)},
+			"agent/two":    {Count: 3, Oldest: now.Add(-2 * time.Hour)},
 			"agent/former": {Count: 4, Oldest: now.Add(-24 * time.Hour)},
 		},
 	}
@@ -101,7 +102,7 @@ func TestPlantMembershipQueuesAndOfflineCounts(t *testing.T) {
 				t.Fatal(l)
 			}
 		case "project:project":
-			if l.Offline != 0 || l.Queue != 0 || l.Oldest != nil || !l.Idle {
+			if l.Offline != 0 || l.Queue != 3 || l.Oldest == nil || !l.Oldest.Equal(now.Add(-2*time.Hour)) || l.Idle {
 				t.Fatal(l)
 			}
 		default:
