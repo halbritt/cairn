@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Plant · Cairn</title>
     <link rel="stylesheet" href="/plant.css" />
+    <script defer src="/directory.js"></script>
     <script defer src="/needs.js"></script>
     <script defer src="/line.js"></script>
     <script defer src="/station.js"></script>
@@ -17,7 +18,7 @@
       <nav aria-label="Primary">
         <a href="/" aria-current="page">Plant</a
         ><a href="/needs" data-needs-nav>Needs you</a
-        ><a href="/capacity">Capacity</a
+        ><a href="/agents">Agents</a><a href="/capacity">Capacity</a
         ><a href="/shift" aria-label="Shift activity">Shift activity</a>
       </nav>
       <button id="fresh" aria-expanded="false" aria-controls="sources">
@@ -50,6 +51,20 @@
         ><button>Sign in</button>
       </form>
       <div id="view" hidden>
+        <section id="directory-screen" hidden>
+          <h2>Online agents</h2>
+          <label for="agent-search">Find an agent</label>
+          <input
+            type="search"
+            id="agent-search"
+            autocomplete="off"
+            placeholder="ID, line, model, harness, host or pane"
+          />
+          <p id="directory-count" role="status"></p>
+          <p id="directory-panes"></p>
+          <small class="last-good"></small>
+          <ul id="directory-list"></ul>
+        </section>
         <section id="shift-screen" hidden>
           <form action="/shift" class="shift-controls">
             <label
@@ -89,12 +104,18 @@
             <summary></summary>
             <ul></ul>
           </details>
-          <p class="quota">Quota: not available</p>
+          <p class="quota">
+            Quota: not available. This page does not read subscription quota
+            yet.
+          </p>
           <h2>Context room of the plant</h2>
           <p id="capacity-census"></p>
           <p id="capacity-band-date"></p>
           <dl id="capacity-bands"></dl>
           <p id="capacity-reasons"></p>
+          <h2>Agents by context room</h2>
+          <p id="capacity-members-note"></p>
+          <div id="capacity-members"></div>
         </section>
         <section id="line-screen" hidden>
           <p id="line-empty" hidden></p>
@@ -157,11 +178,11 @@
           <div id="legend"></div>
           <p id="helper"></p>
           <p id="pane-note"></p>
-          <a href="/capacity" id="plant-capacity">
-            <strong>Capacity</strong>
+          <div id="plant-capacity">
+            <strong><a href="/capacity">Capacity</a></strong>
             <span id="capacity-peak"></span>
             <span id="capacity-counts"></span> · Quota: not available
-          </a>
+          </div>
           <a id="plant-shift" href="/shift"
             ><strong>Shift activity</strong>
             <span id="plant-shift-period"></span> ·
@@ -204,15 +225,16 @@
         </section>
         <section id="station-screen" hidden>
           <p id="station-line"></p>
+          <p id="station-links"></p>
           <small class="last-good"></small>
           <div class="station-columns">
             <div>
               <div id="station-work"><h2>Works on</h2></div>
-              <div id="station-inbox"></div>
+              <div id="station-inbox" tabindex="-1"></div>
             </div>
             <div>
               <div id="station-agent"></div>
-              <div id="station-controls">
+              <div id="station-controls" tabindex="-1">
                 <div id="station-buttons"></div>
                 <small id="station-availability"></small>
                 <div id="station-form"></div>
@@ -231,7 +253,7 @@
     </main>
     <nav class="bottom" aria-label="Screens">
       <a href="/">Plant</a><a href="/needs" data-needs-nav>Needs you</a
-      ><a href="/capacity">Capacity</a
+      ><a href="/agents">Agents</a><a href="/capacity">Capacity</a
       ><a href="/shift" aria-label="Shift activity">Shift</a>
     </nav>
   </body>

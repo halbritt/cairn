@@ -9,10 +9,8 @@ function factoryCapacityPage({ el, node, set, age }) {
   function measure(target, reading, previous) {
     target.replaceChildren(
       previous ? "Last good context of " : "Context of ",
-      reading.agent +
-        ": " +
-        used(reading.used) +
-        (reading.used > 100 ? " " : ", measured "),
+      agentEntry(reading.agent),
+      ": " + used(reading.used) + (reading.used > 100 ? " " : ", measured "),
       dated(reading.at),
       " ago",
     );
@@ -68,6 +66,57 @@ function factoryCapacityPage({ el, node, set, age }) {
     );
     row.append(details);
     return row;
+  }
+  // Each group keeps its element, so an update does not close a group that
+  // the owner opened.
+  const groups = [
+    "Under 50% used",
+    "50 to under 75% used",
+    "75 to under 90% used",
+    "90% used or more",
+    "Historic: last measured more than 24 h ago",
+    "Not known",
+  ].map((title, i) => {
+    const d = node("details", "capacity-group");
+    d.id = "capacity-group-" + i;
+    d.append(node("summary", ""), node("ul", ""));
+    d.dataset.title = title;
+    return d;
+  });
+  function members(c) {
+    const box = el("capacity-members");
+    if (!box.children.length) box.append(...groups);
+    const all = c.invalid ? [] : c.members || [];
+    set(
+      el("capacity-members-note"),
+      c.invalid
+        ? "No agent is listed while the census is not valid."
+        : c.last_bands
+          ? "The window reader is not live. Every agent is listed as not known, with its last good measurement where there is one."
+          : "Each online agent is in one group. Open a group to see its agents and the age of each measurement.",
+    );
+    groups.forEach((d, i) => {
+      const rows = all.filter((m) => m.group === i);
+      d.hidden = !rows.length;
+      set(d.querySelector("summary"), d.dataset.title + " · " + rows.length);
+      d.querySelector("ul").replaceChildren(
+        ...rows.map((m) => {
+          const li = node("li", "");
+          li.append(agentEntry(m.agent));
+          if (m.reason) li.append(" · " + m.reason);
+          if (m.used != null)
+            li.append(
+              " · " +
+                (m.reason ? "last good " : "") +
+                used(m.used) +
+                ", measured ",
+              dated(m.at),
+              " ago",
+            );
+          return li;
+        }),
+      );
+    });
   }
   let current;
   function source(w, time) {
@@ -154,6 +203,7 @@ function factoryCapacityPage({ el, node, set, age }) {
         ),
       );
     }
+    members(c);
     const hist = node("dd", "", c.historic);
     if (c.oldest) hist.append(" · oldest ", dated(c.oldest), " ago");
     bands.append(

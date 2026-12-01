@@ -40,6 +40,7 @@ printf '%s\n' '{"result":{"agents":[{"pane_id":"w1:p2","tab_id":"w1:t3","workspa
 
 	got := newHerdrPaneReader("", procRoot)(t.Context())
 	want := swarmPane{
+		paneID:        "w1:p2",
 		AgentStatus:   "working",
 		TerminalTitle: "Ready",
 	}

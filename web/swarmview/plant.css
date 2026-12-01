@@ -500,6 +500,12 @@ html {
   .need-meta {
     display: none;
   }
+  /* The row hides its agent here, so the title must show its whole text. */
+  .need-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.2;
+  }
   .need-handoff {
     line-height: 1.15;
   }
@@ -1050,5 +1056,124 @@ button:disabled {
   }
   .shift-controls select {
     font-size: 1rem;
+  }
+}
+
+/* The block is the 44 px target on a phone; its heading link stays in line. */
+#plant-capacity strong a {
+  display: inline;
+  min-height: 0;
+  padding: 0.55em 0;
+}
+/* An agent label inside running text is an inline link: it must not change
+   the height of its line. Padding widens the target without moving text. */
+a[data-agent] {
+  display: inline;
+  min-height: 0;
+  min-width: 0;
+  font-weight: inherit;
+  padding: 0.3em 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 650px) {
+  a[data-agent] {
+    padding: 0.55em 0;
+  }
+}
+.directory-page .plant-only {
+  display: none;
+}
+#directory-screen input {
+  width: min(100%, 30rem);
+  display: block;
+  padding: 0.65rem;
+  margin: 0.35rem 0;
+  font: inherit;
+}
+#directory-list {
+  list-style: none;
+  padding: 0;
+}
+.directory-row {
+  display: grid;
+  grid-template-columns: 1.1fr 1.4fr 1.2fr 0.7fr 0.8fr 1.1fr 1fr;
+  gap: 0.6rem;
+  border-top: 1px solid var(--rule);
+  padding: 0.75rem 0;
+  overflow-wrap: anywhere;
+}
+.directory-row small {
+  display: block;
+  color: var(--mute);
+}
+.directory-row .directory-name a {
+  font-weight: 700;
+}
+.directory-missing {
+  color: var(--mute);
+}
+.directory-row .directory-links a,
+.directory-row .directory-name a {
+  display: inline-flex;
+  min-height: 28px;
+  padding: 0;
+}
+@media (max-width: 650px) {
+  .directory-row .directory-links a,
+  .directory-row .directory-name a {
+    min-height: 44px;
+  }
+}
+.directory-lookup {
+  border-top: 1px solid var(--rule);
+  padding: 0.75rem 0;
+}
+.capacity-group {
+  border-top: 1px solid var(--rule);
+  padding: 0.45rem 0;
+}
+.capacity-group summary {
+  cursor: pointer;
+  padding: 0.3rem 0;
+}
+.capacity-group ul {
+  list-style: none;
+  padding: 0;
+  margin: 0.3rem 0 0;
+}
+.capacity-group li {
+  padding: 0.3rem 0;
+  overflow-wrap: anywhere;
+}
+.station-waited {
+  border-left: 3px solid var(--amber);
+  padding-left: 0.6rem;
+}
+#station-inbox:focus,
+#station-controls:focus {
+  outline: 2px solid var(--line);
+  outline-offset: 6px;
+}
+#station-links {
+  margin: 0;
+}
+@media (max-width: 650px) {
+  .directory-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .directory-name,
+  .directory-links {
+    grid-column: 1 / -1;
+  }
+  /* Five destinations stay on one line down to 320 px. */
+  .bottom {
+    gap: 4px;
+    font-size: 0.85rem;
+    justify-content: space-between;
+  }
+  .bottom a {
+    flex: 0 1 auto;
+    min-width: 44px;
+    white-space: nowrap;
   }
 }

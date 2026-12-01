@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -34,6 +36,9 @@ type stationTarget struct {
 	Text  string     `json:"text,omitempty"`
 	State string     `json:"state"`
 	At    *time.Time `json:"at,omitempty"`
+	// Waiting names the online agents that wait on this delivery. Only the
+	// record of a session that left the census fills it.
+	Waiting []string `json:"waiting,omitempty"`
 }
 type stationWait struct {
 	State string    `json:"state"`
@@ -70,6 +75,7 @@ type stationHelper struct {
 	State string `json:"state"`
 }
 type factoryStation struct {
+	Identity       directoryAgent      `json:"identity"`
 	Ledger         []stationLedgerItem `json:"ledger,omitempty"`
 	SentDeliveries []stationSent       `json:"sent_deliveries,omitempty"`
 	CensusInvalid  bool                `json:"census_invalid,omitempty"`
@@ -135,11 +141,11 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 			return nil, nil, nil
 		}
 		*last = core.StationFacts{}
-		reason, seen, err := s.store.StationAbsence(ctx, s.collection, label)
+		history, err := s.readHistory(ctx, s.collection, label)
 		if err != nil {
 			return nil, nil, err
 		}
-		info := map[string]any{"invalid": reason, "last_seen": seen}
+		info := map[string]any{"invalid": history.State}
 		if v.attention != nil {
 			for key, d := range v.attention.details {
 				if d.Row.Kind == "Stopped" && d.Row.Agent == label {
@@ -148,12 +154,65 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 				}
 			}
 		}
+		if history.Session.ID != "" {
+			host, _ := os.Hostname()
+			info["identity"] = s.directoryIdentity(history.Session, swarmPaneView{}, s.now(), host)
+			info["last_seen"] = history.Seen
+			// An online agent waits on a delivery when it sent that request
+			// and has no reply, or holds a registered wait on its event.
+			online := map[string]string{}
+			for _, a := range v.facts.Sessions {
+				online["agent/"+a.ID] = a.Label
+			}
+			waiting := map[string][]string{}
+			events := map[string]string{}
+			for _, pair := range v.facts.Attention.Pairs {
+				events[pair.Event] = pair.Delivery
+				if name := online[pair.Sender]; name != "" && pair.Open() && pair.Group == "" {
+					waiting[pair.Delivery] = append(waiting[pair.Delivery], name)
+				}
+			}
+			for _, w := range v.facts.Attention.Waits {
+				name, delivery := online[w.Owner], events[w.Event]
+				if name != "" && delivery != "" && !slices.Contains(waiting[delivery], name) {
+					waiting[delivery] = append(waiting[delivery], name)
+				}
+			}
+			// Summaries only, and no delivery ID: the record of a session
+			// that left the census offers no action and opens no body.
+			targets := func(rows []core.StationDelivery) []stationTarget {
+				list := []stationTarget{}
+				for _, d := range rows {
+					from := history.Labels[d.Sender]
+					if from == "" {
+						from = "Unknown agent"
+						if d.Sender != "" && !strings.HasPrefix(d.Sender, "agent/") && !plantUUID.MatchString(d.Sender) {
+							from = s.lineSummary(d.Sender)
+						}
+					}
+					t := stationTarget{Kind: d.Kind, From: from, State: d.State, Text: s.lineSummary(d.Summary), At: &d.Since}
+					if d.State == "ended" {
+						t.Final = d.Final
+					} else {
+						t.Waiting = waiting[d.ID]
+						sort.Strings(t.Waiting)
+					}
+					list = append(list, t)
+				}
+				return list
+			}
+			info["held"], info["queue"], info["ended"] = targets(history.Inbox.Held), targets(history.Inbox.Queue), targets(history.Inbox.Ended)
+			info["remaining"] = history.Inbox.Remaining
+			info["ended_total"] = history.EndedTotal
+		}
 		data, err := json.Marshal(info)
 		return data, nil, err
 	}
+	var identity core.PlantSession
 	i := core.StationIdentity{ID: agent.id, Label: label, Generation: v.facts.Generation}
 	for _, a := range v.facts.Sessions {
 		if a.ID == agent.id {
+			identity = a
 			i.Execution = a.Execution
 			break
 		}
@@ -228,6 +287,8 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 		}
 	}
 	panes := s.paneView(now)
+	local, _ := os.Hostname()
+	out.Identity = s.directoryIdentity(identity, panes, now, local)
 	family, observed := panes.family[i.ID+"/"+i.Execution]
 	livePanes := plantPaneStatus(panes, now) == "live"
 	agy := f.Harness == "agy" || f.Harness == "antigravity"

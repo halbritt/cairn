@@ -97,31 +97,10 @@ func (s *Store) ReadSwarmStation(ctx context.Context, repo string, i StationIden
 		return f, err
 	}
 	principal := i.Principal()
-	rows, err := tx.Query(ctx, swarmCustodyCTE+`, inbox AS (
- SELECT d.delivery_id::text id,e.kind,e.publisher,`+lineEnvelopeSummary+` summary,
- CASE WHEN h.started IS NOT NULL THEN 'held by a turn' WHEN d.state='leased' AND d.lease_until>$3 THEN 'leased' WHEN d.state IN ('pending','leased') THEN 'pending' ELSE 'ended' END state,
- d.state final,coalesce(d.completed_at,d.available_at) available_at,h.started
- FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) LEFT JOIN held h USING(delivery_id) WHERE e.repo=$1 AND d.consumer=$2
- ), ranked AS (SELECT *,row_number() OVER(PARTITION BY state ORDER BY CASE WHEN state='ended' THEN available_at END DESC,available_at,id) n,count(*) OVER(PARTITION BY state) total FROM inbox WHERE state<>'pending' OR available_at<=$3)
- SELECT id,kind,publisher,summary,state,final,available_at,started,total FROM ranked WHERE state IN ('held by a turn','leased') OR state='pending' AND n<=10 OR state='ended' AND n<=3 ORDER BY state,n`, repo, principal, now)
-	if err != nil {
+	if err = readStationInbox(ctx, tx, repo, principal, now, 3, &f); err != nil {
 		return f, err
 	}
-	deliveries, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StationDelivery])
-	if err != nil {
-		return f, err
-	}
-	for _, d := range deliveries {
-		switch d.State {
-		case "pending":
-			f.Queue = append(f.Queue, d)
-			f.Remaining = max(0, d.Total-10)
-		case "ended":
-			f.Ended = append(f.Ended, d)
-		default:
-			f.Held = append(f.Held, d)
-		}
-	}
+	var rows pgx.Rows
 	if f.Identity.Campaign != "" {
 		rows, err = tx.Query(ctx, `SELECT kind,item_key,status,summary,due_at FROM cairn.campaign_ledger_item
 			WHERE repo=$1 AND campaign=$2 AND owner=$3 AND status IN ('open','escalated','active','planned','dispatched','in_progress','review')
@@ -226,8 +205,10 @@ func (s *Store) ReadSwarmStation(ctx context.Context, repo string, i StationIden
 	for _, d := range f.SentDeliveries {
 		add(d.To)
 	}
-	for _, d := range deliveries {
-		add(d.Sender)
+	for _, group := range [][]StationDelivery{f.Queue, f.Held, f.Ended} {
+		for _, d := range group {
+			add(d.Sender)
+		}
 	}
 	for _, m := range f.Messages {
 		add(m.Sender)
@@ -329,27 +310,103 @@ func (s *Store) ReadStationNoticeKey(ctx context.Context, repo string, i Station
 	return key, err
 }
 
-// StationAbsence checks the registered session by its display ordinal without
-// opening its inbox or loading the rest of a Station.
-func (s *Store) StationAbsence(ctx context.Context, repo, label string) (string, *time.Time, error) {
+// readStationInbox reads the summaries of one inbox. It takes no delivery and
+// changes no row. ended bounds the settled deliveries that are returned.
+func readStationInbox(ctx context.Context, tx pgx.Tx, repo, principal string, now time.Time, ended int, f *StationFacts) error {
+	rows, err := tx.Query(ctx, swarmCustodyCTE+`, inbox AS (
+ SELECT d.delivery_id::text id,e.kind,e.publisher,`+lineEnvelopeSummary+` summary,
+ CASE WHEN h.started IS NOT NULL THEN 'held by a turn' WHEN d.state='leased' AND d.lease_until>$3 THEN 'leased' WHEN d.state IN ('pending','leased') THEN 'pending' ELSE 'ended' END state,
+ d.state final,coalesce(d.completed_at,d.available_at) available_at,h.started
+ FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) LEFT JOIN held h USING(delivery_id) WHERE e.repo=$1 AND d.consumer=$2
+ ), ranked AS (SELECT *,row_number() OVER(PARTITION BY state ORDER BY CASE WHEN state='ended' THEN available_at END DESC,available_at,id) n,count(*) OVER(PARTITION BY state) total FROM inbox WHERE state<>'pending' OR available_at<=$3)
+ SELECT id,kind,publisher,summary,state,final,available_at,started,total FROM ranked WHERE state IN ('held by a turn','leased') OR state='pending' AND n<=10 OR state='ended' AND n<=$4 ORDER BY state,n`, repo, principal, now, ended)
+	if err != nil {
+		return err
+	}
+	deliveries, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StationDelivery])
+	if err != nil {
+		return err
+	}
+	for _, d := range deliveries {
+		switch d.State {
+		case "pending":
+			f.Queue = append(f.Queue, d)
+			f.Remaining = max(0, d.Total-10)
+		case "ended":
+			f.Ended = append(f.Ended, d)
+		default:
+			f.Held = append(f.Held, d)
+		}
+	}
+	return nil
+}
+
+// HistoricalStationEnded is how many settled deliveries the record of a
+// session that left the census shows.
+const HistoricalStationEnded = 20
+
+type HistoricalStation struct {
+	State   string
+	Seen    time.Time
+	Session PlantSession
+	Inbox   StationFacts
+	// EndedTotal counts every settled delivery of the inbox; Inbox.Ended
+	// holds the newest HistoricalStationEnded of them.
+	EndedTotal int
+	// Labels maps the principal of a sender to its display label.
+	Labels map[string]string
+}
+
+// HistoricalStation reads selected identity and inbox summaries without acquiring a delivery.
+func (s *Store) HistoricalStation(ctx context.Context, repo, label string) (HistoricalStation, error) {
+	var out HistoricalStation
 	repo, err := s.swarmRepo(repo)
 	if err != nil {
-		return "", nil, err
+		return out, err
 	}
 	ordinal, err := strconv.ParseInt(strings.TrimPrefix(label, "agent-"), 10, 64)
 	if err != nil {
-		return "Unknown session", nil, nil
+		out.State = "Unknown session"
+		return out, nil
 	}
 	tx, err := s.beginSwarmRead(ctx)
 	if err != nil {
-		return "", nil, err
+		return out, err
 	}
 	defer tx.Rollback(context.Background())
-	var state string
-	var seen time.Time
-	err = tx.QueryRow(ctx, `SELECT CASE WHEN stopped THEN 'Stopped session' WHEN expires_at<=transaction_timestamp() OR database_generation<>(SELECT generation FROM cairn.retrieval_generation WHERE singleton) THEN 'Offline session' ELSE 'Session is joining the census' END,last_seen FROM cairn.agent_session WHERE repo=$1 AND ordinal=$2`, repo, ordinal).Scan(&state, &seen)
+	var now time.Time
+	a := &out.Session
+	err = tx.QueryRow(ctx, `SELECT CASE WHEN stopped THEN 'Stopped session' WHEN expires_at<=transaction_timestamp() OR database_generation<>(SELECT generation FROM cairn.retrieval_generation WHERE singleton) THEN 'Offline session' ELSE 'Session is joining the census' END,last_seen,transaction_timestamp(),agent_id::text,'agent-'||ordinal,owner,coalesce(metadata->>'project',''),coalesce(metadata->>'harness',''),coalesce(nullif(metadata->>'observed_model',''),metadata->>'model','') FROM cairn.agent_session WHERE repo=$1 AND ordinal=$2`, repo, ordinal).Scan(&out.State, &out.Seen, &now, &a.ID, &a.Label, &a.Owner, &a.Project, &a.Harness, &a.Model)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "Unknown session", nil, nil
+		out.State = "Unknown session"
+		return out, nil
 	}
-	return state, &seen, err
+	if err != nil {
+		return out, err
+	}
+	if err = readStationInbox(ctx, tx, repo, "agent/"+a.ID, now, HistoricalStationEnded, &out.Inbox); err != nil {
+		return out, err
+	}
+	var senders []string
+	for _, group := range [][]StationDelivery{out.Inbox.Held, out.Inbox.Queue, out.Inbox.Ended} {
+		for _, d := range group {
+			senders = append(senders, d.Sender)
+		}
+	}
+	if len(out.Inbox.Ended) > 0 {
+		out.EndedTotal = out.Inbox.Ended[0].Total
+	}
+	rows, err := tx.Query(ctx, `SELECT 'agent/'||agent_id::text,'agent-'||ordinal::text FROM cairn.agent_session WHERE repo=$1 AND 'agent/'||agent_id::text=ANY($2)`, repo, senders)
+	if err != nil {
+		return out, err
+	}
+	out.Labels = map[string]string{}
+	var principal, name string
+	if _, err = pgx.ForEachRow(rows, []any{&principal, &name}, func() error {
+		out.Labels[principal] = name
+		return nil
+	}); err != nil {
+		return out, err
+	}
+	return out, tx.Commit(ctx)
 }

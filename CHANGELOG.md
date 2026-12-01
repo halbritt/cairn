@@ -9,6 +9,20 @@ installation with `cairn version`; use
 See [build identity](docs/build-identity.md) for unstamped builds and MCP
 processes.
 
+## 2026-12-01
+
+- The swarm view has an agent directory at `/agents`: every online agent
+  with its line, model, harness, host and Herdr pane, a search, and links to
+  the agent's Station, inbox and message control. Every agent ID shown on any
+  screen is now a link to that agent's Station.
+- The Station of a stopped or offline session shows its record: the last
+  reported identity and a read-only inbox with held, queued and recently
+  ended deliveries. **Inspect inbox** on a "Stopped" row of Needs you opens
+  it, and a delivery that an online agent waits on is marked.
+- Capacity names the agents of each context group, with the age of each
+  measurement and the reason for an agent that is not known.
+- On a phone the five destinations of the bottom navigation stay on one line.
+
 ## 2026-11-29
 
 - The swarm view shows how an Antigravity conversation began when another

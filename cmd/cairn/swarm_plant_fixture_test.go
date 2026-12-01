@@ -25,10 +25,16 @@ func plantFixturePanes(dir string) (swarmPaneObservation, error) {
 	}
 	var input struct {
 		Panes   map[string]swarmPane
+		PaneIDs map[string]string
 		Helpers map[string]string
 	}
 	if err = json.Unmarshal(data, &input); err != nil {
 		return swarmPaneObservation{}, err
+	}
+	for id, name := range input.PaneIDs {
+		pane := input.Panes[id]
+		pane.paneID = name
+		input.Panes[id] = pane
 	}
 	return swarmPaneObservation{ObservedAt: time.Now(), Status: "ok", Panes: input.Panes, Helpers: input.Helpers}, nil
 }

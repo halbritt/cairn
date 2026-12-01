@@ -54,6 +54,55 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
     n.dateTime = stamp;
     return n;
   };
+  // The identity of the session as its sources reported it. A value that no
+  // source reported is named as missing, never left out.
+  function identityRows(a, live) {
+    // On a live Station the line below these names the pane or says why
+    // none is known, so the address appears only when there is one.
+    return [
+      "Project: " + (a.project || "not reported"),
+      "Model: " + (a.model || "not reported"),
+      "Harness: " + (a.harness || "not reported"),
+      "Host: " + (a.host || "not known"),
+      a.pane
+        ? "Herdr pane: " + a.pane
+        : live
+          ? ""
+          : "Herdr pane: none, the session is not online",
+    ]
+      .filter(Boolean)
+      .map(paragraph);
+  }
+  function entryLinks(write) {
+    const target = el("station-links");
+    target.append(
+      link({ url: "/agents", name: "Agent directory" }),
+      " · ",
+      link({ url: "#station-inbox", name: "Inspect inbox" }),
+    );
+    if (!write) return;
+    const message = link({ url: "#station-controls", name: "Message" });
+    message.setAttribute("aria-label", "Message " + label + " through Cairn");
+    target.append(" · ", message);
+  }
+  // A link that names a part of this screen moves focus there once, also
+  // when the part is drawn after the page opened.
+  let focusedPart = "";
+  function focusPart() {
+    const id = location.hash.slice(1);
+    if (
+      !["station-inbox", "station-controls"].includes(id) ||
+      focusedPart === id
+    )
+      return;
+    focusedPart = id;
+    el(id).focus({ preventScroll: true });
+    el(id).scrollIntoView({ block: "start" });
+  }
+  addEventListener("hashchange", () => {
+    focusedPart = "";
+    focusPart();
+  });
   function section(parent, title, items, empty, draw, description) {
     const h = heading(title);
     if (title === "Recently ended" || title === "Messages")
@@ -95,7 +144,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
   function ready() {
     const live = Boolean(
       (line ? current && !current.invalid : current?.label === label) &&
-        state().ready,
+      state().ready,
     );
     set(
       el(scope + "-availability"),
@@ -448,6 +497,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
     screen.hidden = false;
     for (const id of [
       "station-line",
+      "station-links",
       "station-work",
       "station-buttons",
       "station-inbox",
@@ -461,15 +511,90 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
         " ",
         link({ url: "/", name: "Back to Plant" }),
       );
-      if (d.last_seen)
-        el("station-line").append(" · Last seen " + when(d.last_seen));
+      if (d.last_seen) {
+        const seen = duration(d.last_seen);
+        seen.title = when(d.last_seen);
+        el("station-line").append(" · Last seen ", seen, " ago");
+      }
       if (d.needs_key)
         el("station-line").append(
           " · ",
           link({
             url: "/needs?row=" + encodeURIComponent(d.needs_key),
-            name: "Inspect inbox in Needs you",
+            name: "Its row in Needs you",
           }),
+        );
+      if (d.identity) {
+        entryLinks(false);
+        const agent = el("station-agent");
+        agent.append(heading("Agent"), ...identityRows(d.identity, false));
+        const inbox = el("station-inbox");
+        inbox.append(
+          heading("Inbox, read only"),
+          paragraph(
+            "This session is not online. The page shows what its inbox holds and offers no action on it.",
+          ),
+        );
+        const entry = (li, x) => {
+          li.append(
+            x.kind + " from " + x.from + " · " + (x.final || x.state) + " · ",
+            duration(x.at),
+            paragraph(x.text || "No summary"),
+          );
+          const waiters = rows(x.waiting);
+          if (!waiters.length) return;
+          li.className = "station-waited";
+          li.append(
+            paragraph(
+              waiters.join(", ") +
+                (waiters.length === 1 ? " waits" : " wait") +
+                " on this " +
+                x.kind +
+                ". It keeps this inbox in the current list of Needs you.",
+            ),
+          );
+        };
+        const open = [...rows(d.held), ...rows(d.queue)];
+        const waited = open.filter((x) => rows(x.waiting).length).length;
+        inbox.append(
+          paragraph(
+            !open.length
+              ? "No delivery is open here, so this inbox has no row in Needs you."
+              : waited
+                ? "An online agent waits on " +
+                  waited +
+                  " of the " +
+                  (open.length + (d.remaining || 0)) +
+                  " open deliveries, marked below. The row stays in the current list of Needs you while that agent waits and moves to Standing rows when it no longer does."
+                : "No online agent waits on a delivery here, so the row of this inbox is in Standing rows of Needs you.",
+          ),
+        );
+        if (open.length)
+          inbox.append(
+            paragraph(
+              "A delivery leaves this list when the session returns and takes it, or when the owner ends it outside this page. The recovery for stopped inboxes ends every open delivery of the session together, not one of them (docs/event-recovery.md).",
+            ),
+          );
+        section(inbox, "Holds", rows(d.held), "Nothing held.", entry);
+        section(inbox, "Queue", rows(d.queue), "Queue empty.", entry);
+        if (d.remaining) inbox.append(paragraph(d.remaining + " more queued"));
+        const ended = rows(d.ended);
+        section(
+          inbox,
+          "Recently ended",
+          ended,
+          "No delivery has ended.",
+          entry,
+          d.ended_total > ended.length
+            ? paragraph(
+                "The newest " + ended.length + " of " + d.ended_total + ".",
+              )
+            : null,
+        );
+        focusPart();
+      } else
+        el("station-links").append(
+          link({ url: "/agents", name: "Agent directory" }),
         );
       return;
     }
@@ -484,6 +609,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
       " · " + d.state,
     );
     for (const l of rows(d.also)) back.append(" · Also in ", link(l));
+    entryLinks(true);
     const work = el("station-work");
     work.append(
       heading("Works on"),
@@ -690,15 +816,13 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
       if (!c.reason) {
         agent.append(bar, paragraph("Limit: 90% used"));
       }
-      agent.append(
-        paragraph(
-          d.used_tokens +
-            " of " +
-            d.window_tokens +
-            " tokens · measured " +
-            when(c.at),
-        ),
+      const measured = paragraph(
+        d.used_tokens + " of " + d.window_tokens + " tokens · measured ",
       );
+      const at = duration(c.at);
+      at.title = when(c.at);
+      measured.append(at, " ago");
+      agent.append(measured);
     }
     agent.append(
       paragraph(
@@ -709,9 +833,11 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
       ),
       heading("Agent"),
       paragraph(
-        [d.role, d.harness, d.model].filter(Boolean).join(" · ") ||
-          "Role, harness and model not known",
+        "Role: " +
+          (d.role ||
+            (d.member ? "not set" : "none, the agent is in no campaign")),
       ),
+      ...identityRows(d.identity, true),
       paragraph("Subscription: not known"),
       paragraph(d.pane + (d.title ? " · " + d.title : "")),
     );
@@ -730,6 +856,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
       Array.from(screen.querySelectorAll("[data-row]"))
         .find((b) => b.dataset.row === focus)
         ?.focus({ preventScroll: true });
+    focusPart();
     ready();
   }
   return { ready, render, clear, clearBody };

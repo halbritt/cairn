@@ -30,6 +30,7 @@ type windowSource struct {
 type plantObservation struct {
 	windowRead swarmWindowView
 	windows    windowSource
+	directory  json.RawMessage
 	capacity   json.RawMessage
 	line       *lineScope
 	station    *stationScope
@@ -189,6 +190,9 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 				attention = *v.attention
 			}
 			capacity, _ := json.Marshal(s.capacity(&projection, windows, now))
+			directory, _ := json.Marshal(s.agentDirectory(lastFacts, projection, pane, now))
+			directoryChanged := !bytes.Equal(directory, v.directory)
+			v.directory = directory
 			capacityChanged := !bytes.Equal(capacity, v.capacity)
 			v.capacity = capacity
 			for _, l := range projection.Lines {
@@ -207,7 +211,7 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 			detailsChanged := v.attention == nil || !reflect.DeepEqual(v.attention.details, attention.details)
 			v.attention = &attention
 			data, _ := json.Marshal(projection)
-			if capacityChanged || detailsChanged || !bytes.Equal(needs, v.needs) || !bytes.Equal(data, v.census) || (v.store == "live" && h.current.store != "live") {
+			if directoryChanged || capacityChanged || detailsChanged || !bytes.Equal(needs, v.needs) || !bytes.Equal(data, v.census) || (v.store == "live" && h.current.store != "live") {
 				v.needs = needs
 				h.record(&v, data, s.now())
 			}
@@ -338,6 +342,10 @@ func (s *swarmServer) plantHTTP(w http.ResponseWriter, r *http.Request) {
 			writeSwarmJSON(w, status, map[string]any{"shift": v.census, "tick": v.tick(s.now())})
 			return
 		}
+		if r.URL.Path == "/api/swarm/agents" {
+			writeSwarmJSON(w, status, map[string]any{"agents": v.directory, "tick": v.tick(s.now())})
+			return
+		}
 		if r.URL.Path == "/api/swarm/capacity" {
 			v.retainDate = true
 			writeSwarmJSON(w, status, map[string]any{"capacity": v.capacity, "tick": v.tick(s.now())})
@@ -415,6 +423,9 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 	scope := "plant"
 	if r.URL.Path == "/api/swarm/shift/stream" {
 		scope = shiftScope(shiftSelection(r.URL.Query()))
+	}
+	if r.URL.Path == "/api/swarm/agents/stream" {
+		scope = "agents"
 	}
 	if r.URL.Path == "/api/swarm/capacity/stream" {
 		scope = "capacity"
@@ -500,6 +511,9 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 			}
 			now := s.now()
 			data := v.census
+			if scope == "agents" {
+				data = v.directory
+			}
 			if scope == "capacity" {
 				data = v.capacity
 			}

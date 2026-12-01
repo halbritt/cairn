@@ -13,10 +13,10 @@ import (
 )
 
 type swarmPane struct {
-	workspaceNumber, tabNumber int64
-	workspaceLabel, tabLabel   string
-	AgentStatus                string `json:"agent_status"`
-	TerminalTitle              string `json:"terminal_title,omitempty"`
+	workspaceNumber, tabNumber       int64
+	workspaceLabel, tabLabel, paneID string
+	AgentStatus                      string `json:"agent_status"`
+	TerminalTitle                    string `json:"terminal_title,omitempty"`
 }
 
 type swarmPaneObservation struct {
@@ -84,7 +84,7 @@ func newHerdrPaneReader(bindingsDir, procRoot string, stationUsers ...func() int
 				return observation
 			}
 			observation.Panes[match.AgentID] = swarmPane{
-				workspaceNumber: match.WorkspaceNumber, tabNumber: match.TabNumber, workspaceLabel: match.WorkspaceLabel, tabLabel: match.TabLabel,
+				paneID: match.PaneID, workspaceNumber: match.WorkspaceNumber, tabNumber: match.TabNumber, workspaceLabel: match.WorkspaceLabel, tabLabel: match.TabLabel,
 				AgentStatus:   match.AgentStatus,
 				TerminalTitle: match.TerminalTitle,
 			}

@@ -77,6 +77,9 @@
       a.setAttribute("aria-current", "page");
   }
   const shift = factoryShiftPage({ el, node, set });
+  const directoryPage = location.pathname === "/agents";
+  const directory = directoryPage && factoryDirectory({ el, node, set, age });
+  factoryAgentLinks(el("view"));
   const capacityPage = location.pathname === "/capacity";
   const capacity = factoryCapacityPage({ el, node, set, age });
   if (capacityPage) {
@@ -318,6 +321,12 @@
       document.activeElement?.closest("[data-line]")?.dataset.line;
     const previousY = window.scrollY;
     census = c;
+    if (directoryPage) {
+      el("view").hidden = false;
+      directory(c);
+      freshness();
+      return;
+    }
     if (shift.full) {
       shift.render(c);
       freshness();
@@ -423,17 +432,19 @@
     let receivedCensus = false;
     let initialSnapshot;
     const address = new URL(
-      stationID
-        ? "/api/swarm/station/stream"
-        : lineID
-          ? "/api/swarm/line/stream"
-          : attention.full
-            ? "/api/swarm/needs/stream"
-            : capacityPage
-              ? "/api/swarm/capacity/stream"
-              : shift.full
-                ? "/api/swarm/shift/stream"
-                : "/api/swarm/stream",
+      directoryPage
+        ? "/api/swarm/agents/stream"
+        : stationID
+          ? "/api/swarm/station/stream"
+          : lineID
+            ? "/api/swarm/line/stream"
+            : attention.full
+              ? "/api/swarm/needs/stream"
+              : capacityPage
+                ? "/api/swarm/capacity/stream"
+                : shift.full
+                  ? "/api/swarm/shift/stream"
+                  : "/api/swarm/stream",
       location.origin,
     );
     address.searchParams.set("windows", "changes");
@@ -454,17 +465,19 @@
       streamKey = msg.stream;
       began =
         msg.scope ===
-        (stationID
-          ? "station:" + stationID
-          : lineID
-            ? "line:" + lineID
-            : attention.full
-              ? "needs"
-              : capacityPage
-                ? "capacity"
-                : shift.full
-                  ? "shift:" + shift.hours + ":" + shift.kind
-                  : "plant")
+        (directoryPage
+          ? "agents"
+          : stationID
+            ? "station:" + stationID
+            : lineID
+              ? "line:" + lineID
+              : attention.full
+                ? "needs"
+                : capacityPage
+                  ? "capacity"
+                  : shift.full
+                    ? "shift:" + shift.hours + ":" + shift.kind
+                    : "plant")
           ? Date.parse(msg.started)
           : Infinity;
     });
@@ -569,7 +582,12 @@
   };
   async function start() {
     const token = new URLSearchParams(location.hash.slice(1)).get("token");
-    if (location.hash && location.hash !== "#standing")
+    if (
+      location.hash &&
+      !["#standing", "#station-inbox", "#station-controls"].includes(
+        location.hash,
+      )
+    )
       history.replaceState(null, "", location.pathname + location.search);
     try {
       if (token) {

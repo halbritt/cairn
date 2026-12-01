@@ -28,7 +28,23 @@ type capacityPreview struct {
 	Unknown  int              `json:"unknown"`
 	LastGood bool             `json:"last_good,omitempty"`
 }
+
+// capacityMember places one agent of the census in exactly one group of the
+// screen: a band (0 to 3), historic (4) or not known (5). A member that is
+// not known carries the reason, and its last good reading when one exists.
+type capacityMember struct {
+	Agent  string     `json:"agent"`
+	Group  int        `json:"group"`
+	Used   *int       `json:"used,omitempty"`
+	At     *time.Time `json:"at,omitempty"`
+	Reason string     `json:"reason,omitempty"`
+	exact  capacityReading
+}
+
+const capacityHistoric, capacityUnknown = 4, 5
+
 type factoryCapacity struct {
+	Members   []capacityMember `json:"members,omitempty"`
 	Total     int              `json:"total"`
 	Bands     [4]int           `json:"bands"`
 	Historic  int              `json:"historic"`
@@ -82,6 +98,12 @@ func (s *swarmServer) capacity(c *plantCensus, w swarmWindowView, now time.Time)
 			m, ok := w.Windows[a.id]
 			valid := ok && m.WindowTokens > 0 && m.UsedTokens >= 0 && !m.MeasuredAt.IsZero() && !m.MeasuredAt.After(measurementCutoff)
 			historic := valid && measurementCutoff.Sub(m.MeasuredAt) > 24*time.Hour
+			member := capacityMember{Agent: a.Label}
+			if valid {
+				used, at := capacityPercent(m), m.MeasuredAt
+				member.Used, member.At = &used, &at
+				member.exact = capacityReading{Agent: a.Label, tokens: uint64(m.UsedTokens), size: uint64(m.WindowTokens)}
+			}
 			switch {
 			case !healthy || !valid:
 				reason := "Window reader unavailable"
@@ -95,7 +117,12 @@ func (s *swarmServer) capacity(c *plantCensus, w swarmWindowView, now time.Time)
 				}
 				out.Unknown++
 				out.Reasons[reason]++
+				member.Group, member.Reason = capacityUnknown, reason
+				if historic {
+					member.Used, member.At = nil, nil
+				}
 			case historic:
+				member.Group = capacityHistoric
 				out.Historic++
 				if out.Oldest == nil || m.MeasuredAt.Before(*out.Oldest) {
 					at := m.MeasuredAt
@@ -103,6 +130,7 @@ func (s *swarmServer) capacity(c *plantCensus, w swarmWindowView, now time.Time)
 				}
 			}
 			if !valid || historic {
+				out.Members = append(out.Members, member)
 				continue
 			}
 			r := capacityReading{Agent: a.Label, Used: capacityPercent(m), At: m.MeasuredAt, tokens: uint64(m.UsedTokens), size: uint64(m.WindowTokens)}
@@ -124,6 +152,7 @@ func (s *swarmServer) capacity(c *plantCensus, w swarmWindowView, now time.Time)
 				band = 1
 			}
 			if healthy {
+				member.Group = band
 				out.Bands[band]++
 				if band == 3 {
 					l.Idle = false
@@ -134,6 +163,7 @@ func (s *swarmServer) capacity(c *plantCensus, w swarmWindowView, now time.Time)
 				}
 				out.LastBands[band]++
 			}
+			out.Members = append(out.Members, member)
 			if r.Used >= 90 {
 				line := l.Name
 				if l.Withheld {
@@ -153,6 +183,19 @@ func (s *swarmServer) capacity(c *plantCensus, w swarmWindowView, now time.Time)
 	}
 	order(out.Risks)
 	order(out.Previous)
+	sort.SliceStable(out.Members, func(i, j int) bool {
+		a, b := out.Members[i], out.Members[j]
+		if a.Group != b.Group {
+			return a.Group < b.Group
+		}
+		if a.Used != nil && b.Used != nil {
+			return higherContext(a.exact, b.exact)
+		}
+		if (a.Used != nil) != (b.Used != nil) {
+			return a.Used != nil
+		}
+		return a.Agent < b.Agent
+	})
 	preview.Unknown = out.Unknown
 	preview.Risk = len(out.Risks)
 	preview.LastGood = !healthy

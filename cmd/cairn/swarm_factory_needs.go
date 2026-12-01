@@ -270,6 +270,9 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 			r.Title = word + " from " + agent
 		case "stopped":
 			r.Title = "Work in the inbox of " + agent
+			if stationLabel.MatchString(agent) {
+				r.URL = "/agent/" + agent + "#station-inbox"
+			}
 		case "failed":
 			r.Title = "Delivery to " + agent + " failed"
 		}

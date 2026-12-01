@@ -84,7 +84,7 @@ class Seed:
             )
         )
         agents = data["stations"]
-        self.host_facts = {"Panes": {}, "Helpers": {}}
+        self.host_facts = {"Panes": {}, "PaneIDs": {}, "Helpers": {}}
         ids = {a["id"]: uid() for a in agents}
         executions = {a["id"]: uid() for a in agents}
         root = next(
@@ -112,6 +112,8 @@ class Seed:
                     campaigns=[m["name"] for m in a["campaigns"]],
                 )
             )
+        # One pane has an address, so the directory shows a named and a missing pane.
+        self.host_facts["PaneIDs"][records[0]["id"]] = "w7:p3"
         self.directory.joinpath("panes.json").write_text(json.dumps(self.host_facts))
         measured = datetime.now(timezone.utc) - timedelta(minutes=10)
         windows = {}
@@ -280,6 +282,24 @@ class Seed:
         raise RuntimeError("Fixture did not publish its address")
 
 
+# An agent label is shown as a link to that agent, or inside a link, a
+# control or the heading of the agent's own screen.
+UNLINKED_AGENTS = """() => {
+  const out = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const el = n.parentElement;
+    if (!el.checkVisibility() || el.closest('a,button,input,textarea,select,label,summary,h1,[data-no-agent-link]')) continue;
+    for (const id of n.textContent.match(/agent-[1-9][0-9]*/g) || []) out.push(id + ' in ' + n.textContent.trim().slice(0, 60));
+  }
+  return out;
+}"""
+
+
+def unlinked_agents(page):
+    return page.evaluate(UNLINKED_AGENTS)
+
+
 def inspect_browser(seed, url, pw, details=True):
     browser = pw.chromium.launch()
     try:
@@ -337,7 +357,9 @@ def inspect_browser(seed, url, pw, details=True):
         assert [p["recipient"] for p in attention["pairs"]] == expected
         assert [p["since"] for p in attention["pairs"]] == sorted(p["since"] for p in attention["pairs"])
         assert page.get_by_role("heading", name="Unanswered requests: 5 oldest of 7").is_visible()
-        assert page.locator("#pair-rows a").count() == 5
+        # Both ends of a pair lead to the agent when they are agent labels.
+        assert page.locator("#pair-rows a[href^='/agent/agent-']").count() >= 5
+        assert unlinked_agents(page) == []
         for line in c["lines"]:
             assert set(line) <= {
                 "id",
@@ -482,6 +504,7 @@ def inspect_browser(seed, url, pw, details=True):
         if details:
             inspect_shared_screens(ctx, url)
             inspect_capacity(seed, page, url)
+            inspect_directory(seed, page, url)
             inspect_line(seed, page.context, url)
         inspect_factory_needs(seed, page, url, c["needs"])
         if details:
@@ -494,9 +517,16 @@ def inspect_browser(seed, url, pw, details=True):
 
 
 def inspect_shared_screens(context, url):
+    # A browser keeps at most six connections to one origin and every screen
+    # holds one for its stream, so the seventh screen is checked by itself.
+    inspect_screens(context, url, ("/", "/needs", "/line/campaign:search-rework", "/agent/agent-1", "/capacity", "/shift"))
+    inspect_screens(context, url, ("/agents",))
+
+
+def inspect_screens(context, url, paths):
     tabs = []
     try:
-        for path in ("/", "/needs", "/line/campaign:search-rework", "/agent/agent-1", "/capacity", "/shift"):
+        for path in paths:
             tab = context.new_page()
             tabs.append(tab)
             tab.goto(url + path)
@@ -505,7 +535,10 @@ def inspect_shared_screens(context, url):
             for width, height in ((390, 844), (320, 568)):
                 tab.set_viewport_size({"width": width, "height": height})
                 assert tab.evaluate("document.documentElement.scrollWidth <= innerWidth"), (tab.url, width)
-                assert tab.locator(".bottom a:visible").count() == 4, tab.url
+                assert tab.locator(".bottom a:visible").count() == 5, tab.url
+                boxes = [a.bounding_box() for a in tab.locator(".bottom a:visible").all()]
+                assert len({round(b["y"] + b["height"] / 2) // 30 for b in boxes}) == 1, ("bottom navigation wraps", tab.url, width)
+                assert unlinked_agents(tab) == [], tab.url
                 assert tab.locator("a[href^='/classic']").count() == 0, tab.url
                 fresh = tab.locator("#fresh")
                 assert fresh.bounding_box()["height"] >= 44, tab.url
@@ -667,6 +700,99 @@ def inspect_capacity(seed, plant, url):
         observations.write_text(originals)
 
 
+def inspect_directory(seed, plant, url):
+    page = plant.context.new_page()
+    try:
+        page.goto(url + "/agents")
+        page.locator("#directory-list li.directory-row").first.wait_for()
+        page.locator("html[data-store-ready=true]").wait_for()
+        data = page.request.get(url + "/api/swarm/agents").json()
+        assert set(data) == {"agents", "tick"}
+        d = data["agents"]
+        assert set(d) == {"agents", "total", "panes"} and d["panes"] == "live"
+        assert d["total"] == len(d["agents"]) == 100
+        allowed = {"label", "project", "line", "model", "harness", "host", "pane", "state"}
+        assert all(set(a) <= allowed for a in d["agents"])
+        assert "PRIVATE-" not in json.dumps(data)
+        paned = [a for a in d["agents"] if a["pane"]]
+        assert [a["pane"] for a in paned] == ["w7:p3"]
+        assert page.get_by_role("heading", name="Agent directory", exact=True).is_visible()
+        assert "100 agents online" in page.locator("#directory-count").inner_text()
+        for width, height in [(1280, 800), (390, 844), (320, 568)]:
+            page.set_viewport_size({"width": width, "height": height})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+            assert page.locator(".directory-row").count() == 100
+            first = page.locator(".directory-row").first
+            assert first.locator("a[href^='/agent/agent-']").count() == 3
+            assert first.bounding_box()["y"] < height
+            if width != 320:
+                page.screenshot(path=str(seed.directory / f"directory-{width}.png"))
+        # A value that no source reported is named as missing.
+        missing = page.locator(".directory-row").filter(has_not_text="w7:p3").first
+        assert "No matching pane" in missing.inner_text() and "Not reported" in missing.inner_text()
+        # Keyboard only: search, reach the one match, open its Station.
+        page.set_viewport_size({"width": 1280, "height": 800})
+        search = page.get_by_label("Find an agent")
+        search.focus()
+        page.keyboard.type("w7:p3")
+        assert page.locator(".directory-row").count() == 1
+        assert "1 of 100 online agents match" in page.locator("#directory-count").inner_text()
+        assert page.url.endswith("/agents?q=w7%3Ap3")
+        page.keyboard.press("Tab")
+        assert page.evaluate("document.activeElement.dataset.agent") == paned[0]["label"]
+        # An update draws the rows again and keeps the focus and the filter.
+        page.wait_for_timeout(2500)
+        assert page.evaluate("document.activeElement.dataset.agent") == paned[0]["label"]
+        assert page.locator(".directory-row").count() == 1
+        # A store that is not readable keeps the rows and dates them.
+        mode = seed.directory / "mode"
+        mode.write_text("store")
+        page.locator("#fresh:text-matches('Not live')").wait_for(timeout=20000)
+        assert page.locator(".directory-row").count() == 1
+        assert "last good" in page.locator("#directory-screen .last-good").inner_text()
+        mode.write_text("")
+        page.locator("html[data-store-ready=true]").wait_for(timeout=20000)
+        assert page.locator("#directory-screen .last-good").inner_text() == ""
+        # A session that is not online is found by its ID and opens its record.
+        stopped = seed.sql("SELECT 'agent-'||ordinal FROM cairn.agent_session WHERE native_session_id='past-member-stop'")
+        search.fill(stopped)
+        assert page.locator(".directory-row").count() == 0
+        lookup = page.locator(".directory-lookup a")
+        assert lookup.get_attribute("href") == "/agent/" + stopped
+        search.focus()
+        page.keyboard.press("Tab")
+        assert lookup.evaluate("e => e === document.activeElement")
+        page.keyboard.press("Enter")
+        page.locator("#station-line:text-matches('Stopped session')").wait_for()
+        inbox = page.locator("#station-inbox")
+        inbox.get_by_role("heading", name="Inbox, read only").wait_for()
+        # The record says how fresh it is, like every other screen.
+        page.locator("#fresh:text-matches('Live')").wait_for(timeout=15000)
+        assert "ago" in page.locator("#station-line").inner_text()
+        assert inbox.get_by_role("heading", name="Queue", exact=True).is_visible()
+        assert inbox.locator("li").count() >= 1
+        assert "Project: kestrel" in page.locator("#station-agent").inner_text()
+        assert "Herdr pane: none, the session is not online" in page.locator("#station-agent").inner_text()
+        assert page.locator("#station-screen button").count() == 0
+        record = page.request.get(url + "/api/swarm/station?id=" + stopped).json()["station"]
+        assert set(record) == {"invalid", "identity", "last_seen", "needs_key", "held", "queue", "ended", "remaining", "ended_total"}
+        assert all(not t["id"] for t in record["queue"]) and "PRIVATE-" not in json.dumps(record)
+        # The link names the inbox and moves focus to it.
+        page.locator("#station-links").get_by_role("link", name="Inspect inbox").click()
+        assert page.evaluate("document.activeElement.id") == "station-inbox"
+        for width, height in [(1280, 800), (390, 844)]:
+            page.set_viewport_size({"width": width, "height": height})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+            page.screenshot(path=str(seed.directory / f"record-{width}.png"))
+        assert unlinked_agents(page) == []
+        page.goto(url + "/agent/agent-999999")
+        page.locator("#station-line:text-matches('Unknown session')").wait_for()
+        assert page.locator("#station-inbox").inner_text().strip() == ""
+        assert page.locator("#station-links a[href='/agents']").count() == 1
+    finally:
+        page.close()
+
+
 def check_readiness(context, url, census):
     # Drive startup, stale observations and malformed envelopes on the server clock.
     p = context.new_page()
@@ -771,7 +897,7 @@ def inspect_line(seed, context, url):
         seed.sql(f"UPDATE cairn.agent_session SET stopped=true WHERE agent_id='{member}'")
         fold = page.locator("#line-offline")
         fold.locator("summary:text-is('+1 offline')").click()
-        assert "worker · last seen" in fold.inner_text() and not fold.locator("a").count()
+        assert "worker · last seen" in fold.inner_text() and fold.locator("a[href^='/agent/agent-']").count() == 1
         (seed.directory / "mode").write_text("store")
         page.locator("#fresh:text-matches('Not live')").wait_for()
         assert "last seen" in fold.inner_text()
@@ -1034,7 +1160,7 @@ def inspect_details(seed, page, url, census, frames):
             assert f"{states.count(state)} {state}" in words
         assert item.locator(".marks .mark").count() == len(states)
         if line.get("also"):
-            assert item.locator("a").get_attribute("href").startswith("/line/")
+            assert item.locator("a").first.get_attribute("href").startswith("/line/")
     assert (
         "2 helper conversations are counted as agents"
         in page.locator("#helper").inner_text()

@@ -196,17 +196,46 @@ The Line snapshot and stream use `GET /api/swarm/line?id=ID` and
 `GET /api/swarm/line/stream?id=ID`. The ID comes from the Plant census.
 Tabs on the same line share a read-only store snapshot and host observations.
 
+### Agents
+
+Open `/agents` for the directory of online agents. Each entry names the
+agent's line, model, harness, host and Herdr pane, and links to its Station,
+its inbox and the message control of its Station. A value that no source
+reported reads "Not reported". A pane reads "No matching pane" when the pane
+reader is live and found none, and "Not readable" when the reader is not
+live. The directory lists exactly the agents of the Plant census, so both
+show the same count; while the census is not valid it lists nobody.
+
+The search matches the ID, line, model, harness, host, pane and state, and
+the address keeps the search text. A search for the ID of an agent that is
+not online offers the record of that agent.
+
+Every agent ID that a screen shows is a link to that agent's Station. An ID
+inside another link, inside a control or in the heading of the agent's own
+screen stays text.
+
 ### Station
 
 Follow [Swarm navigation](guides/swarm-navigation.md) to look up an agent by
 its display name, UUID or project.
 
-Choose an agent on a Line to open its Station at `/agent/agent-N`. The page
-shows the source of its task, its held and queued deliveries, outstanding
+Choose an agent ID on any screen to open its Station at `/agent/agent-N`. The
+page shows the source of its task, its held and queued deliveries, outstanding
 requests, registered waits, context measurement and recent message envelopes.
 Choose **Read this message** to open one body. Closing the reader, losing the
 stream or signing out clears the body. When Herdr supplies both numbers,
-Station names the workspace and tab alongside their labels.
+Station names the workspace and tab alongside their labels. **Agent** also
+names the project, model, harness, host and, when it is known, the address of
+the Herdr pane. **Inspect inbox** moves to the holds and the queue, and
+**Message** to the actions.
+
+For a session that is stopped or offline, the same address shows its record:
+the last identity that the session reported, when it was last seen, and its
+inbox, read only. The inbox lists held and queued deliveries and the newest
+20 ended ones with sender, state and age, and no message body. A delivery
+that an online agent waits on is marked; it is what keeps the row of that
+inbox in the current list of **Needs you**. The record offers no action.
+**Inspect inbox** on a "Stopped" row of Needs you opens this record.
 
 An active campaign member can receive a request or notice. Each notice sent
 from Station gets its own replacement key. **Replace my earlier notice**
@@ -262,7 +291,10 @@ checks the restore generation, operator principal and expected inbox head.
 
 Open `/capacity` for the agents at risk and the distribution of context use.
 The screen separates historic measurements and unknowns from current readings.
-Select an agent to see its Station. Subscription quota is unavailable.
+**Agents by context room** names the agents of each group with the age of
+each measurement. An agent that is not known carries the reason, and its last
+good measurement when the window reader has failed. Select an agent to see
+its Station. The page does not read subscription quota yet and says so.
 
 ### Shift activity
 
@@ -557,7 +589,7 @@ store's refusal code.
 | `GET /api/swarm/plant` | Shared census and latest store and pane observations. |
 | `GET /api/swarm/plant/heartbeat?stream=KEY` | Acknowledges the Plant stream for the signed-in browser session. |
 | `GET /api/swarm/stream` | Plant event stream. |
-| `GET /api/swarm/needs`, `/line`, `/station`, `/capacity`, `/shift` (all under `/api/swarm`) | Snapshot for the selected screen. Append `/stream` to subscribe. Line and Station take an `id`. Shift takes the selected period and type. |
+| `GET /api/swarm/needs`, `/line`, `/station`, `/agents`, `/capacity`, `/shift` (all under `/api/swarm`) | Snapshot for the selected screen. Append `/stream` to subscribe. Line and Station take an `id`. Shift takes the selected period and type. |
 
 Line and Station read individual message bodies on demand. Needs you owns
 inbox acknowledgement. Station checks the selected agent before allowing a

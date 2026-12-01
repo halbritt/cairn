@@ -515,6 +515,28 @@ func TestCapacityMeasurements(t *testing.T) {
 	if got.Bands != [4]int{1, 2, 2, 3} || got.Historic != 1 || got.Unknown != 3 || got.Oldest == nil || len(got.Risks) != 3 || got.Risks[0].Agent != "agent-8" || got.Risks[1].Used != 101 || line.Context.Agent != "agent-8" || line.Idle {
 		t.Fatalf("capacity: %+v", got)
 	}
+	// Every agent of the census is named once, in the group that counts it.
+	groups := map[int]int{}
+	seen := map[string]bool{}
+	for i, m := range got.Members {
+		if seen[m.Agent] || (i > 0 && got.Members[i-1].Group > m.Group) {
+			t.Fatalf("member %d repeated or out of order: %+v", i, got.Members)
+		}
+		seen[m.Agent] = true
+		groups[m.Group]++
+		switch {
+		case m.Group == capacityUnknown && (m.Reason == "" || m.Used != nil || m.At != nil):
+			t.Fatalf("a member that is not known needs a reason and no reading: %+v", m)
+		case m.Group != capacityUnknown && (m.Reason != "" || m.Used == nil || m.At == nil):
+			t.Fatalf("a measured member needs its reading: %+v", m)
+		}
+	}
+	if len(got.Members) != total || groups[0] != 1 || groups[1] != 2 || groups[2] != 2 || groups[3] != 3 || groups[capacityHistoric] != got.Historic || groups[capacityUnknown] != got.Unknown {
+		t.Fatalf("members by group = %v of %d, bands %v", groups, len(got.Members), got.Bands)
+	}
+	if first := got.Members[groups[0]+groups[1]+groups[2]]; first.Agent != got.Risks[0].Agent {
+		t.Fatalf("the highest reading leads its group: %+v", first)
+	}
 	w.Status = "unavailable"
 	w.lastSuccess = now
 	line.Idle = true
@@ -522,5 +544,19 @@ func TestCapacityMeasurements(t *testing.T) {
 	last := s.capacity(&c, w, now.Add(time.Hour))
 	if len(last.Previous) != 3 || last.Bands != [4]int{} || last.Unknown != total || len(last.Risks) > 0 || !line.Idle || !c.Capacity.LastGood {
 		t.Fatalf("failed reader: %+v", last)
+	}
+	// With a failed reader every agent is not known; a last good reading
+	// stays with the agent it belongs to.
+	withReading := 0
+	for _, m := range last.Members {
+		if m.Group != capacityUnknown || m.Reason != "Window reader unavailable" {
+			t.Fatalf("failed reader member: %+v", m)
+		}
+		if m.Used != nil {
+			withReading++
+		}
+	}
+	if len(last.Members) != total || withReading != 8 {
+		t.Fatalf("failed reader members = %d with %d last good readings", len(last.Members), withReading)
 	}
 }
