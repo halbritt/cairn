@@ -40,14 +40,14 @@ processes.
   room and its pane. No campaign record is needed. `GET /api/swarm/landing`
   gains `agents`, `flow`, `context_room` and `last_sent`, and
   `GET /api/swarm/panes` returns a current observation to a page with no
-  stream ([swarm view](docs/swarm-view.md#landing-page), CAIRN-902).
+  stream ([swarm view](docs/swarm-view.md#plant), CAIRN-902).
 
 ## 2026-11-28
 
 - The landing page of the swarm view leads with what is live: figures, the
   sessions that work, and the rows that need the owner by type, with rows
   older than 7 days folded. A campaign page has a bounded length
-  ([swarm view](docs/swarm-view.md#landing-page), CAIRN-890).
+  ([swarm view](docs/swarm-view.md#plant), CAIRN-890).
 - `cairn swarm serve` can give the page an address on the owner's tailnet
   (`--tailnet-socket`, `--tailnet-origin`, `--tailnet-login`,
   `--tailnet-clients`), by the owner's decision. Tailscale Serve proxies to a
