@@ -774,7 +774,7 @@ def inspect_directory(seed, plant, url):
         page.keyboard.press("Enter")
         page.locator("#station-line:text-matches('Stopped session')").wait_for()
         inbox = page.locator("#station-inbox")
-        inbox.get_by_role("heading", name="Inbox, read only").wait_for()
+        inbox.get_by_role("heading", name="Inbox", exact=True).wait_for()
         # The record says how fresh it is, like every other screen.
         page.locator("#fresh:text-matches('Live')").wait_for(timeout=15000)
         assert "ago" in page.locator("#station-line").inner_text()
@@ -782,6 +782,7 @@ def inspect_directory(seed, plant, url):
         assert inbox.locator("li").count() >= 1
         assert "Project: kestrel" in page.locator("#station-agent").inner_text()
         assert "Herdr pane: none, the session is not online" in page.locator("#station-agent").inner_text()
+        # This inbox holds no pending request, so the record has no control.
         assert page.locator("#station-screen button").count() == 0
         record = page.request.get(url + "/api/swarm/station?id=" + stopped).json()["station"]
         assert set(record) == {"invalid", "identity", "last_seen", "needs_key", "held", "queue", "ended", "remaining", "ended_total"}
@@ -984,7 +985,7 @@ def inspect_station(seed, context, url):
         assert body not in page.content()
         mode.write_text("")
         page.wait_for_function("() => !document.querySelector('#station-buttons button').disabled")
-        page.locator("#station-inbox button:enabled", has_text="Cancel this delivery").first.click()
+        page.locator("#station-inbox button:enabled", has_text=re.compile("Cancel this (delivery|request)")).first.click()
         form = page.locator("#station-form")
         form.get_by_text("Recipient: " + label, exact=False).wait_for()
         form.get_by_label("Reason", exact=True).fill("Fixture delivery no longer needed")
@@ -1043,6 +1044,7 @@ def inspect_station(seed, context, url):
         inspect_station_outside_campaign(seed, page)
         inspect_replies(seed, page, url)
         inspect_owner_decision(seed, page, url)
+        inspect_request_cancel(seed, page, url)
         stopped = seed.sql("SELECT 'agent-'||ordinal FROM cairn.agent_session WHERE native_session_id='past-member-stop'")
         page.goto(url + "/agent/" + stopped)
         page.locator("#station-line:text-matches('Stopped session')").wait_for()
@@ -1112,7 +1114,7 @@ def inspect_station_outside_campaign(seed, page):
         # Cancel one delivery, after its preview.
         before = seed.sql(f"""SELECT string_agg(delivery_id::text||state,',' ORDER BY delivery_id) FROM cairn.agent_delivery
             WHERE consumer<>'agent/{agent}'""")
-        cancel = page.locator("#station-inbox button:enabled", has_text="Cancel this delivery").first
+        cancel = page.locator("#station-inbox button:enabled", has_text=re.compile("Cancel this (delivery|request)")).first
         target = cancel.get_attribute("data-row").removeprefix("delivery/")
         keyboard_press(cancel)
         form.get_by_text("Recipient: " + label, exact=False).wait_for()
@@ -1134,7 +1136,8 @@ def inspect_station_outside_campaign(seed, page):
     assert seed.sql(f"SELECT state FROM cairn.agent_wait WHERE wait_uuid='{wait_id}'") == "cancelled"
     # An ended delivery reads "Already ended" with its final state.
     ended = page.get_by_role("heading", name="Recently ended").locator("+ ul")
-    assert "Already ended · failed" in ended.inner_text()
+    # C8: a delivery that the owner cancelled reads so.
+    assert "Already ended · cancelled by the owner" in ended.inner_text()
 
 
 def inspect_owner_decision(seed, page, url):
@@ -1161,6 +1164,106 @@ def inspect_owner_decision(seed, page, url):
     page.goto(url + "/agent/" + root)
     page.locator("#station-work").get_by_text("waiting on decision from owner", exact=False).wait_for()
     seed.sql("DELETE FROM cairn.campaign_ledger_item WHERE item_key='owner-choice'")
+
+
+def seed_request_to(seed, sender, recipient, summary):
+    """One pending request of an online agent to another session's inbox."""
+    return seed.sql(f"""WITH e AS (
+            INSERT INTO cairn.agent_event(event_id,repo,publisher,kind,record_id,version,sensitivity,destination_type,destination_name,summary)
+            SELECT gen_random_uuid(),'fixture:plant','agent/{sender}','request',record_id,version,'shareable','agent','agent/{recipient}','{summary}'
+            FROM cairn.record_version WHERE repo='fixture:plant' LIMIT 1 RETURNING event_id)
+        INSERT INTO cairn.agent_delivery(delivery_id,event_id,consumer,state,available_at)
+        SELECT gen_random_uuid(),event_id,'agent/{recipient}','pending',now() FROM e RETURNING delivery_id""")
+
+
+def delivery_states(seed):
+    return dict(line.split("|") for line in seed.sql(
+        "SELECT delivery_id||'|'||state||':'||coalesce(code,'') FROM cairn.agent_delivery").splitlines())
+
+
+def inspect_request_cancel(seed, page, url):
+    """Owner requirement owner-cancel-request, C1 to C8, on disposable stores.
+    C4: a stopped recipient in no campaign holds one pending request that an
+    online agent waits on and a separate pending notice. Only the request is
+    cancelled; the row leaves the current list of Needs you, and its current
+    count falls by one. Then a cancel from the record of another stopped
+    session, at 390 px. Everything by keyboard."""
+    stopped = seed.sql("SELECT agent_id FROM cairn.agent_session WHERE native_session_id='past-none'")
+    label = seed.sql(f"SELECT 'agent-'||ordinal FROM cairn.agent_session WHERE agent_id='{stopped}'")
+    assert seed.sql(f"SELECT count(*) FROM cairn.agent_team_member WHERE member='agent/{stopped}'") == "0"
+    notice = seed.sql("SELECT delivery FROM fixture_del WHERE i=1999")
+    assert seed.sql(f"SELECT e.kind||':'||d.state FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE d.delivery_id='{notice}'") == "notice:pending"
+    waiter = seed.sql("""SELECT id FROM fixture_station f JOIN cairn.agent_session s ON s.agent_id=f.id
+        WHERE NOT s.stopped AND s.expires_at>now() ORDER BY f.key LIMIT 1""")
+    target = seed_request_to(seed, waiter, stopped, "Fixture request to a stopped agent")
+
+    def needs():
+        return page.request.get(url + "/api/swarm/needs").json()["needs"]
+
+    def stopped_row(rows):
+        return [r for r in rows if r["kind"] == "Stopped" and r.get("agent") == label]
+
+    deadline = time.time() + 20
+    while not stopped_row(needs()["current"]):
+        assert time.time() < deadline, "the stopped inbox did not become current"
+        time.sleep(0.5)
+    before_rows = needs()["current"]
+    row = stopped_row(before_rows)[0]
+    before = delivery_states(seed)
+
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.goto(url + "/needs?row=" + row["key"])
+    page.locator("html[data-store-ready=true]").wait_for()
+    cancel = page.locator(f'#need-description button[data-cancel="{target}"]')
+    cancel.wait_for()
+    assert page.locator("#need-description button[data-cancel]").count() == 1  # the notice has none
+    keyboard_press(cancel)
+    form = page.locator("#need-cancel")
+    form.get_by_text("Delivery " + target, exact=True).wait_for()
+    assert ("Cancel this request to " + label) in form.inner_text()
+    keyboard_fill(page, "Reason", "The owner no longer needs this", form="#need-cancel")
+    keyboard_press(form.get_by_role("button", name="Confirm cancellation"))
+    page.locator("#detail-notice").get_by_text("Cancelled.", exact=True).wait_for()
+    after = delivery_states(seed)
+    assert after[target] == "failed:operator_cancelled", after[target]
+    assert after[notice] == "pending:", after[notice]
+    assert {k: v for k, v in after.items() if k != target} == {k: v for k, v in before.items() if k != target}
+    deadline = time.time() + 20
+    while stopped_row(needs()["current"]):
+        assert time.time() < deadline, "the row stayed in the current list"
+        time.sleep(0.5)
+    assert len(needs()["current"]) == len(before_rows) - 1
+    page.screenshot(path=str(seed.directory / "needs-cancel-1280.png"))
+
+    # C8: the record names the ending.
+    page.goto(url + "/agent/" + label)
+    ended = page.get_by_role("heading", name="Recently ended").locator("+ ul")
+    ended.get_by_text("cancelled by the owner", exact=False).wait_for()
+
+    # C1 on the record of another stopped session, at 390 px.
+    other = seed.sql("SELECT agent_id FROM cairn.agent_session WHERE native_session_id='past-project'")
+    other_label = seed.sql(f"SELECT 'agent-'||ordinal FROM cairn.agent_session WHERE agent_id='{other}'")
+    second = seed_request_to(seed, waiter, other, "Second fixture request")
+    before = delivery_states(seed)
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(url + "/agent/" + other_label)
+    page.locator("html[data-store-ready=true]").wait_for()
+    button = page.locator(f'#station-inbox button[data-row="delivery/{second}"]')
+    button.wait_for()
+    page.wait_for_function(f"() => !document.querySelector('#station-inbox button[data-row=\"delivery/{second}\"]').disabled")
+    keyboard_press(button)
+    station_form = page.locator("#station-form")
+    station_form.get_by_text("Delivery " + second, exact=True).wait_for()
+    keyboard_fill(page, "Reason", "The owner no longer needs this")
+    keyboard_press(station_form.get_by_role("button", name="Confirm cancellation"))
+    page.locator("#station-result").get_by_text("Cancelled.", exact=True).wait_for()
+    after = delivery_states(seed)
+    assert after[second] == "failed:operator_cancelled", after[second]
+    assert {k: v for k, v in after.items() if k != second} == {k: v for k, v in before.items() if k != second}
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.locator("#station-inbox").get_by_text("cancelled by the owner", exact=False).first.wait_for()
+    page.screenshot(path=str(seed.directory / "record-cancel-390.png"))
+    page.set_viewport_size({"width": 1280, "height": 800})
 
 
 def seed_owner_request(seed, agent, summary):

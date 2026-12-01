@@ -231,11 +231,28 @@ the Herdr pane. **Inspect inbox** moves to the holds and the queue, and
 
 For a session that is stopped or offline, the same address shows its record:
 the last identity that the session reported, when it was last seen, and its
-inbox, read only. The inbox lists held and queued deliveries and the newest
-20 ended ones with sender, state and age, and no message body. A delivery
-that an online agent waits on is marked; it is what keeps the row of that
-inbox in the current list of **Needs you**. The record offers no action.
-**Inspect inbox** on a "Stopped" row of Needs you opens this record.
+inbox. The inbox lists held and queued deliveries and the newest 20 ended
+ones with sender, state and age, and no message body. A delivery that an
+online agent waits on is marked; it is what keeps the row of that inbox in
+the current list of **Needs you**. The record's one action is **Cancel this
+request** on a pending request. **Inspect inbox** on a "Stopped" row of
+Needs you opens this record.
+
+You can cancel one pending request for any recipient, in a campaign or not,
+online or stopped. The detail of a "Stopped" row lists the pending requests
+of that inbox, and the record and the Station offer the same control. It is
+the operator work-cancel (code `operator_cancelled`) on exactly that
+delivery, after a preview that names the recipient, the other deliveries of
+the request and the state of its group. Facts that changed since the
+preview give a fresh preview to confirm; a delivery that a lease or a turn
+holds is unavailable with that reason; an ended one reads "already ended".
+Notices and the rest of the inbox are not touched: the stopped-inbox
+recovery that ends every open delivery is a different operation. The
+cancelled request then reads "cancelled by the owner". The routes are
+`GET /api/swarm/needs/cancel-preview` and `POST /api/swarm/needs/cancel`
+(row key, delivery, stream and window), and
+`/api/swarm/station/action/cancel-request-preview` and `cancel-request` on
+the record.
 
 Every online agent can receive a request or notice from its Station, in a
 campaign or not (owner decision 3 of `docs/plans/swarm-factory-ui.md`). Each

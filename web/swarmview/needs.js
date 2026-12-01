@@ -302,6 +302,25 @@ function factoryAttention({ el, node, set, age, time, state }) {
       info.append(ul);
     }
     if (selected !== replyKey) closeReply();
+    if (rows(d.open_requests).length) {
+      info.append(node("h3", "", "Open requests in this inbox"));
+      const ul = node("ul", "need-open");
+      for (const o of d.open_requests) {
+        const li = node("li");
+        li.append(
+          "Request from " + o.from + " to " + o.to + " · ",
+          ageNode(o.since),
+          " ",
+        );
+        const b = button("Cancel this request", () => openCancel(o));
+        b.dataset.cancel = o.id;
+        b.disabled = !!o.reason;
+        li.append(b);
+        if (o.reason) li.append(" ", node("span", "", o.reason));
+        ul.append(li);
+      }
+      info.append(ul);
+    }
     if (d.row.kind === "Sent to you") {
       if (d.reply) {
         const reply = button("Reply", openReply);
@@ -492,7 +511,142 @@ function factoryAttention({ el, node, set, age, time, state }) {
   let replyKey, replyRetry;
   function closeReply() {
     el("need-reply")?.remove();
+    el("need-cancel")?.remove();
     replyKey = undefined;
+  }
+  // Cancel one pending request of a stopped inbox (owner-cancel-request):
+  // a preview of that one delivery, then the confirmation with a reason.
+  let cancelRetry;
+  async function openCancel(o) {
+    closeReply();
+    replyKey = selected;
+    const key = selected,
+      epoch = state();
+    const form = node("form", "need-reply");
+    form.id = "need-cancel";
+    const status = node("p", "reason");
+    status.setAttribute("role", "status");
+    el("need-actions").after(form);
+    form.append(node("p", "", "Reading the preview of this delivery…"), status);
+    const params = new URLSearchParams({ key, delivery: o.id, stream: epoch.stream, window: epoch.window });
+    try {
+      const res = await fetch("/api/swarm/needs/cancel-preview?" + params);
+      if (res.status === 401) {
+        location.reload();
+        return;
+      }
+      const p = await res.json().catch(() => ({}));
+      if (key !== selected || form !== el("need-cancel")) return;
+      if (!res.ok) throw Error(p.error || "This request is unavailable.");
+      showCancel(form, o, p);
+    } catch (e) {
+      if (form === el("need-cancel")) set(status, e.message);
+    }
+  }
+  function showCancel(form, o, p, message) {
+    form.replaceChildren();
+    const line = (text) => form.append(node("p", "", text));
+    line("Cancel this request to " + p.recipient + " · " + p.state);
+    line("Delivery " + p.target);
+    line("Other deliveries: " + (rows(p.siblings).join(", ") || "none"));
+    line("Direct reply waits that keep waiting: " + p.direct_waits);
+    if (p.group)
+      line(
+        "Group " + p.group + " · " + p.responded + " of " + p.expected + " replied · " +
+          (p.counted ? "this reply counts" : "no counted reply from this recipient"),
+      );
+    const status = node("p", "reason");
+    status.setAttribute("role", "status");
+    if (message) set(status, message);
+    const cancel = button("Close", () => {
+      closeReply();
+      el("need-description").querySelector(`[data-cancel="${o.id}"]`)?.focus();
+    });
+    if (!p.available) {
+      line("Unavailable: " + (p.refusal || p.state));
+      form.append(cancel, status);
+      cancel.focus();
+      return;
+    }
+    const wrap = node("label", "", "Reason");
+    const reason = node("input");
+    reason.required = true;
+    wrap.append(reason);
+    const send = node("button", "", "Confirm cancellation");
+    send.type = "submit";
+    form.append(wrap, send, cancel, status);
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      confirmCancel(form, o, p, reason.value, status, send);
+    };
+    reason.focus();
+  }
+  async function confirmCancel(form, o, p, reason, status, send) {
+    const key = selected,
+      epoch = state();
+    const length = Array.from(reason.trim()).length;
+    if (length < 8 || length > 4000) {
+      set(status, "Enter a cancellation reason of 8 to 4,000 characters.");
+      return;
+    }
+    if (!epoch.ready) {
+      set(status, "Waiting for a fresh store read");
+      return;
+    }
+    // A retry of the same confirmation reuses its ID and reads the outcome.
+    const intent = JSON.stringify([key, o.id, p.preview_token, reason]);
+    if (cancelRetry?.intent !== intent)
+      cancelRetry = { intent, id: crypto.randomUUID() };
+    send.disabled = true;
+    try {
+      const session = await fetch("/api/auth/session");
+      const auth = await session.json();
+      if (!auth.authenticated) {
+        location.reload();
+        return;
+      }
+      const res = await fetch("/api/swarm/needs/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": auth.csrf_token },
+        body: JSON.stringify({
+          key,
+          delivery: o.id,
+          request_id: cancelRetry.id,
+          stream: epoch.stream,
+          window: epoch.window,
+          reason,
+          preview_token: p.preview_token,
+        }),
+      });
+      if (res.status === 401) {
+        location.reload();
+        return;
+      }
+      const d = await res.json().catch(() => ({}));
+      if (key !== selected || form !== el("need-cancel")) return;
+      if (res.status === 409 && d.preview) {
+        showCancel(form, o, d.preview, d.error);
+        return;
+      }
+      if (!res.ok) throw Error(d.error || "Cancellation refused.");
+      cancelRetry = undefined;
+      closeReply();
+      detailCache.delete(key);
+      await loadDetail();
+      set(
+        el("detail-notice"),
+        {
+          cancelled: "Cancelled.",
+          cancel_pending: "Cancel pending.",
+          already_terminal: "This delivery already ended.",
+        }[d.outcome] || d.outcome,
+      );
+      el("detail-title").focus({ preventScroll: true });
+    } catch (e) {
+      if (key === selected) set(status, e.message || "Cancellation unconfirmed. Confirm again to check it.");
+    } finally {
+      send.disabled = false;
+    }
   }
   function openReply() {
     closeReply();

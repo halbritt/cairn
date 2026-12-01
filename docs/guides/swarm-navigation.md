@@ -72,9 +72,11 @@ reconnect before trying again.
 
 **Inspect inbox** on a Station moves to these sections. For a stopped or
 offline session, the record at the same address lists what its inbox holds,
-read only: held and queued deliveries and the newest 20 ended ones, with
-sender, state and age. A delivery that an online agent waits on is marked.
-The record opens no message body and offers no action.
+held and queued deliveries and the newest 20 ended ones, with sender, state
+and age. A delivery that an online agent waits on is marked. The record opens
+no message body. Its one action is **Cancel this request** on a pending
+request, with the same preview as on a live Station; a request you cancelled
+then reads "cancelled by the owner".
 
 For a one-page CLI check of your own registered inbox, use the UUIDs supplied
 for your session and the profile bound to it.

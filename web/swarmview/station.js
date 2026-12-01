@@ -141,9 +141,13 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
   }
   window.addEventListener("pagehide", clear);
   function ready() {
+    // The record of a session that left the census is live for its one
+    // action, the cancel of a pending request.
     const live = Boolean(
-      (line ? current && !current.invalid : current?.label === label) &&
-      state().ready,
+      (line
+        ? current && !current.invalid
+        : current?.label === label || (current?.invalid && current?.identity)) &&
+        state().ready,
     );
     set(
       el(scope + "-availability"),
@@ -432,6 +436,19 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
       }
     }
   }
+  async function previewRequest(id) {
+    const own = begin("cancel-request", id);
+    if (!own) return;
+    try {
+      const d = await api("action/cancel-request-preview", id);
+      if (operation === own) showPreview(own, d);
+    } catch (e) {
+      if (operation === own) {
+        closeForm();
+        set(result, e.message);
+      }
+    }
+  }
   function cancelWait(w) {
     if (!begin("cancel-wait", w.id)) return;
     form.append(
@@ -521,6 +538,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
     const focus = screen.contains(document.activeElement)
       ? document.activeElement.dataset.row
       : null;
+    const previous = current;
     current = d;
     screen.hidden = false;
     for (const id of [
@@ -533,7 +551,8 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
     ])
       el(id).replaceChildren();
     if (d.invalid || d.label !== label) {
-      clear();
+      // A record drawn again keeps an open cancellation and its outcome.
+      if (!(d.identity && previous?.invalid && previous?.identity)) clear();
       el("station-line").append(
         d.invalid || "Station unavailable.",
         " ",
@@ -558,9 +577,9 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
         agent.append(heading("Agent"), ...identityRows(d.identity, false));
         const inbox = el("station-inbox");
         inbox.append(
-          heading("Inbox, read only"),
+          heading("Inbox"),
           paragraph(
-            "This session is not online. The page shows what its inbox holds and offers no action on it.",
+            "This session is not online. The page shows what its inbox holds. Its one action is to cancel a pending request.",
           ),
         );
         const entry = (li, x) => {
@@ -569,6 +588,15 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
             duration(x.at),
             paragraph(x.text || "No summary"),
           );
+          if (x.id)
+            control(
+              li,
+              "Cancel this request",
+              () => previewRequest(x.id),
+              x.state === "pending"
+                ? ""
+                : "Held by " + label + (x.at ? " since " + when(x.at) : ""),
+            ).dataset.row = "delivery/" + x.id;
           const waiters = rows(x.waiting);
           if (!waiters.length) return;
           li.className = "station-waited";
@@ -600,7 +628,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
         if (open.length)
           inbox.append(
             paragraph(
-              "A delivery leaves this list when the session returns and takes it, or when the owner ends it outside this page. The recovery for stopped inboxes ends every open delivery of the session together, not one of them (docs/event-recovery.md).",
+              "A delivery leaves this list when the session returns and takes it, when you cancel a request here, or when the owner ends it outside this page. The recovery for stopped inboxes ends every open delivery of the session together, not one of them (docs/event-recovery.md).",
             ),
           );
         section(inbox, "Holds", rows(d.held), "Nothing held.", entry);
@@ -699,7 +727,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
       );
       const b = control(
         li,
-        "Cancel this delivery",
+        x.kind === "request" ? "Cancel this request" : "Cancel this delivery",
         () => preview(x.id),
         x.state === "pending"
             ? ""
