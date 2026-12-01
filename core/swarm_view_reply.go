@@ -78,10 +78,15 @@ func (s *Store) ReplySwarmRequest(ctx context.Context, req SwarmReplyRequest) (S
 		}
 		return nil
 	}
+	// The intent leaves the campaign out: a reply does not use it, and a
+	// retry after a change of membership must read back the first result.
 	intent := struct {
-		SwarmReplyRequest
 		Collection string `json:"collection"`
-	}{req, req.Repo}
+		DeliveryID string `json:"delivery_id"`
+		Summary    string `json:"summary"`
+		Body       string `json:"body"`
+		Sender     string `json:"sender,omitempty"`
+	}{req.Repo, req.DeliveryID, req.Summary, req.Body, req.Sender}
 	event, err := mutate(ctx, s, "event-publish", req.RequestID, intent, func(tx pgx.Tx) (AgentEvent, error) {
 		var eventID, publisher, correlation, sensitivity, kind string
 		var closed, replied bool
@@ -90,7 +95,8 @@ func (s *Store) ReplySwarmRequest(ctx context.Context, req SwarmReplyRequest) (S
 			EXISTS(SELECT 1 FROM cairn.agent_event r WHERE r.repo=e.repo AND r.causation_id=e.event_id AND r.publisher=d.consumer AND r.kind IN ('response','failure'))
 			FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
 			WHERE e.repo=$1 AND d.delivery_id=$2 AND d.consumer=$3
-			AND NOT (e.destination_type='topic' AND e.destination_name='agent-board')`,
+			AND NOT (e.destination_type='topic' AND e.destination_name='agent-board')
+			FOR SHARE OF d`,
 			req.Repo, req.DeliveryID, s.channel.Principal).Scan(&eventID, &publisher, &correlation, &sensitivity, &kind, &closed, &replied)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && req.Sender != "" && publisher != req.Sender) {
 			return AgentEvent{}, swarmDeliveryNotFound()

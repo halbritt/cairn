@@ -293,8 +293,16 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 		if r.OwnerDecision {
 			d.Text = agent + " is waiting on decision from owner."
 		}
-		if n.Kind == "sent" && n.MessageKind == "request" {
+		// A board question is answered on the board and offers no Reply.
+		if n.Kind == "sent" && n.MessageKind == "request" && !n.Board {
 			d.Reply = &needReply{}
+			switch {
+			case n.Replied != nil:
+				d.Reply.Reason = "Already replied"
+				d.Row.Replied = n.Replied
+			case n.Closed:
+				d.Reply.Reason = "Already ended: the request has closed"
+			}
 		}
 		for a, why := range waitByEvent[n.Event] {
 			d.waiting[a] = why
@@ -309,15 +317,6 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 				d.Row.Waiting = len(d.waiting)
 			}
 			d.Requests = append(d.Requests, rowRequest{label(pair.Recipient), pair.State, pair.Replied, pair.Code == "operator_cancelled"})
-			if d.Reply != nil && pair.Delivery == n.ID {
-				switch {
-				case pair.Reply != "":
-					d.Reply.Reason = "Already replied"
-					d.Row.Replied = pair.Replied
-				case pair.Closed:
-					d.Reply.Reason = "Already ended: the request has closed"
-				}
-			}
 		}
 		if n.Kind == "sent" && !n.Head {
 			d.Refusal = "Not eligible to acknowledge"

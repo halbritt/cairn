@@ -124,21 +124,23 @@ func TestSwarmFactoryReplyAndOwnerDecision(t *testing.T) {
 		Labels: map[string]string{"agent/a": "agent-1"},
 		Rows: []core.PlantNeed{
 			{Kind: "sent", ID: "open", Event: "open-request", Subject: "agent/a", MessageKind: "request", Since: now},
-			{Kind: "sent", ID: "answered", Event: "answered-request", Subject: "agent/a", MessageKind: "request", Since: now},
-			{Kind: "sent", ID: "closed", Event: "closed-request", Subject: "agent/a", MessageKind: "request", Since: now},
+			{Kind: "sent", ID: "answered", Event: "answered-request", Subject: "agent/a", MessageKind: "request", Since: now, Replied: &replied},
+			{Kind: "sent", ID: "closed", Event: "closed-request", Subject: "agent/a", MessageKind: "request", Since: now, Closed: true},
 			{Kind: "sent", ID: "note", Event: "notice", Subject: "agent/a", MessageKind: "notice", Since: now},
+			// A request through a topic has no pair; the store's state decides.
+			{Kind: "sent", ID: "topic", Event: "topic-request", Subject: "agent/a", MessageKind: "request", Since: now, Replied: &replied},
+			{Kind: "sent", ID: "board", Event: "board-request", Subject: "agent/a", MessageKind: "request", Since: now, Board: true},
 			{Kind: "decision", ID: "line/decision/owner", Campaign: "line", Subject: "agent/a", Since: now, OwnerDecision: true},
 			{Kind: "decision", ID: "line/decision/root", Campaign: "line", Subject: "agent/a", Since: now},
 		},
+		// A pair that disagrees with the row's own state does not decide.
 		Pairs: []core.PlantRequestPair{
-			{Event: "open-request", Sender: "agent/a", Recipient: "owner", Delivery: "open"},
-			{Event: "answered-request", Sender: "agent/a", Recipient: "owner", Delivery: "answered", Reply: "reply", Replied: &replied},
-			{Event: "closed-request", Sender: "agent/a", Recipient: "owner", Delivery: "closed", Closed: true},
+			{Event: "open-request", Sender: "agent/a", Recipient: "owner", Delivery: "open", Reply: "stale", Replied: &replied},
 		},
 	}
 	s := &swarmServer{}
 	needs := s.factoryNeeds(f, s.plantCensus(f, swarmPaneView{}, now), swarmPaneView{}, now)
-	for key, want := range map[string]string{"sent:open": "", "sent:answered": "Already replied", "sent:closed": "Already ended: the request has closed"} {
+	for key, want := range map[string]string{"sent:open": "", "sent:answered": "Already replied", "sent:closed": "Already ended: the request has closed", "sent:topic": "Already replied"} {
 		d := needs.details[key]
 		if d == nil || d.Reply == nil || d.Reply.Reason != want {
 			t.Fatalf("%s reply %+v", key, d)
@@ -147,8 +149,11 @@ func TestSwarmFactoryReplyAndOwnerDecision(t *testing.T) {
 	if d := needs.details["sent:answered"]; d.Row.Replied == nil || !d.Row.Replied.Equal(replied) || needs.details["sent:open"].Row.Replied != nil {
 		t.Fatal("replied row", d.Row)
 	}
-	if needs.details["sent:note"].Reply != nil {
-		t.Fatal("a notice offers Reply")
+	if needs.details["sent:note"].Reply != nil || needs.details["sent:board"].Reply != nil {
+		t.Fatal("a notice or a board question offers Reply")
+	}
+	if needs.details["sent:topic"].Row.Replied == nil {
+		t.Fatal("a replied topic request does not read replied")
 	}
 	owner, root := needs.details["decision:line/decision/owner"], needs.details["decision:line/decision/root"]
 	if !owner.Row.OwnerDecision || !strings.Contains(owner.Text, "waiting on decision from owner") || root.Row.OwnerDecision || strings.Contains(root.Text, "waiting on decision from owner") {

@@ -204,6 +204,13 @@ func TestSwarmReplyToOperatorRequest(t *testing.T) {
 	if err != nil || retry != result {
 		t.Fatal("retry gave another response", retry, err)
 	}
+	// A retry from a Station whose agent joined a campaign meanwhile reads
+	// back the same reply: the campaign is not part of a reply (review R3).
+	moved := reply
+	moved.Campaign = f.campaign
+	if again, err := f.op.ReplySwarmRequest(ctx, moved); err != nil || again != result {
+		t.Fatal("retry after a membership change", again, err)
+	}
 	second := reply
 	second.RequestID = uuid.NewString()
 	if _, err = f.op.ReplySwarmRequest(ctx, second); Code(err) != "VERSION_CONFLICT" {
@@ -235,6 +242,54 @@ func TestSwarmReplyToOperatorRequest(t *testing.T) {
 		}
 	}
 
+	// The plant read carries the reply state from the store's rule, also for
+	// a request that reached the owner through a topic, where no request pair
+	// exists (review R1).
+	if _, err = f.op.SetSubscription(ctx, SubscriptionRequest{RequestID: uuid.NewString(), Repo: f.repo, Topic: "owner-topic", Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	topicReq := f.noticeRequest("")
+	topicReq.Destination = EventDestination{"topic", "owner-topic"}
+	topicReq.Kind, topicReq.Action, topicReq.Summary = "request", "", "Topic request"
+	topicEvent, err := soloView.PublishEvent(ctx, topicReq, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topicDelivery := operatorDelivery(soloView, topicEvent)
+	sentRow := func(id string) PlantNeed {
+		t.Helper()
+		facts, err := f.op.ReadSwarmPlant(ctx, f.repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range facts.Attention.Rows {
+			if n.Kind == "sent" && n.ID == id {
+				return n
+			}
+		}
+		t.Fatalf("no sent row for %s", id)
+		return PlantNeed{}
+	}
+	for _, p := range f.op.mustPlantPairs(t, ctx, f.repo) {
+		if p.Delivery == topicDelivery {
+			t.Fatal("the topic request has a request pair; this test needs one without")
+		}
+	}
+	if n := sentRow(topicDelivery); n.Replied != nil || n.Closed || n.Board {
+		t.Fatalf("topic request before reply %+v", n)
+	}
+	// The operator was the group's one member, so its reply also closed the
+	// group; the page names the reply first.
+	if n := sentRow(target); n.Replied == nil || !n.Closed {
+		t.Fatalf("direct request after reply %+v", n)
+	}
+	if _, err = f.op.ReplySwarmRequest(ctx, SwarmReplyRequest{SwarmActionRequest: SwarmActionRequest{Repo: f.repo, RequestID: uuid.NewString()}, DeliveryID: topicDelivery, Summary: "Answer", Body: "Topic answer"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := sentRow(topicDelivery); n.Replied == nil {
+		t.Fatalf("topic request after reply %+v", n)
+	}
+
 	// A notice cannot be answered; a request that closed is refused.
 	ask := func(delivery string) error {
 		_, err := f.op.ReplySwarmRequest(ctx, SwarmReplyRequest{SwarmActionRequest: SwarmActionRequest{Repo: f.repo, RequestID: uuid.NewString()}, DeliveryID: delivery, Summary: "Answer", Body: "Answer"})
@@ -253,4 +308,13 @@ func TestSwarmReplyToOperatorRequest(t *testing.T) {
 	if err = ask(operatorDelivery(soloView, closed)); Code(err) != "VERSION_CONFLICT" {
 		t.Fatal("reply to a closed request", err)
 	}
+}
+
+func (s *Store) mustPlantPairs(t *testing.T, ctx context.Context, repo string) []PlantRequestPair {
+	t.Helper()
+	facts, err := s.ReadSwarmPlant(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return facts.Attention.Pairs
 }

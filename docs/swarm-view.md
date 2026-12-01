@@ -618,8 +618,10 @@ store's refusal code.
 
 Line and Station read individual message bodies on demand. Needs you owns
 inbox acknowledgement. Station checks the selected agent before allowing a
-send, replacement, cancellation or reply
-(`POST /api/swarm/station/action/{send,replace,cancel-delivery,cancel-wait,reply}`). Writes use the signed-in session's CSRF
+send, replacement or cancellation
+(`POST /api/swarm/station/action/{send,replace,cancel-delivery,cancel-wait}`).
+A reply (`action/reply`) is checked against the request instead: it must be
+an open request from this agent in your inbox. Writes use the signed-in session's CSRF
 token and the current scope. Signing out ends the session and its streams.
 
 ## Run it as a user unit

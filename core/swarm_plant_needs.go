@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +21,11 @@ type PlantNeed struct {
 	// OwnerDecision is set for an open ledger decision that the operator
 	// owns: a genuine decision of the owner. A decision of the root is not.
 	OwnerDecision bool
+	// On a "sent" request: the owner's reply, the closed test and the board
+	// route, read by the rule that ReplySwarmRequest applies, so the page
+	// offers Reply exactly when the store would take it.
+	Replied       *time.Time
+	Closed, Board bool
 }
 
 type PlantRequestPair struct {
@@ -139,6 +145,9 @@ func readPlantAttention(ctx context.Context, tx pgx.Tx, repo, operator string, f
 		return err
 	}
 	a.Rows = append(a.Rows, items...)
+	if err = readPlantReplyState(ctx, tx, repo, f.ObservedAt, a.Rows); err != nil {
+		return err
+	}
 	rows, err = tx.Query(ctx, nextEventCandidate, repo, operator, swarmOperatorDestination.AllowLocal)
 	if err != nil {
 		return err
@@ -256,6 +265,41 @@ func readPlantAttention(ctx context.Context, tx pgx.Tx, repo, operator string, f
 		if stopped {
 			a.Stopped[principal] = true
 		}
+		return nil
+	})
+	return err
+}
+
+// readPlantReplyState reads, for each request in the operator's inbox, what
+// decides its Reply: whether the operator already replied, whether the
+// request has closed, and whether it is a board question. It covers every
+// route to the operator, also a topic, where no request pair exists.
+func readPlantReplyState(ctx context.Context, tx pgx.Tx, repo string, now time.Time, needs []PlantNeed) error {
+	index := map[string]int{}
+	var ids []string
+	for i, n := range needs {
+		if n.Kind == "sent" && n.MessageKind == "request" {
+			index[n.ID] = i
+			ids = append(ids, n.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `SELECT d.delivery_id::text,
+ (SELECT min(r.created_at) FROM cairn.agent_event r WHERE r.repo=e.repo AND r.causation_id=e.event_id AND r.publisher=d.consumer AND r.kind IN ('response','failure')),
+ `+fmt.Sprintf(swarmRequestClosedSQL, "$3::timestamptz")+`,
+ e.destination_type='topic' AND e.destination_name='agent-board'
+ FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE e.repo=$1 AND d.delivery_id=ANY($2::uuid[])`, repo, ids, now)
+	if err != nil {
+		return err
+	}
+	var id string
+	var replied *time.Time
+	var closed, board bool
+	_, err = pgx.ForEachRow(rows, []any{&id, &replied, &closed, &board}, func() error {
+		n := &needs[index[id]]
+		n.Replied, n.Closed, n.Board = replied, closed, board
 		return nil
 	})
 	return err
