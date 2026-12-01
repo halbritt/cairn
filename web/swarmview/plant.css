@@ -1073,7 +1073,8 @@ a[data-agent] {
   min-width: 0;
   font-weight: inherit;
   padding: 0.3em 0;
-  overflow-wrap: anywhere;
+  /* An ID stays whole: a line does not break at its hyphen. */
+  white-space: nowrap;
 }
 @media (max-width: 650px) {
   a[data-agent] {
