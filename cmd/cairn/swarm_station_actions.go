@@ -147,7 +147,7 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 			stale()
 			return
 		}
-		s.writeMessageBody(w, body, nil)
+		s.writeMessageBody(r.Context(), w, body, nil)
 		return
 	}
 	if preview {

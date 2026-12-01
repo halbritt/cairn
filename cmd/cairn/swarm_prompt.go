@@ -711,21 +711,30 @@ var (
 )
 
 func swarmPromptMask(line string) string {
+	return swarmPromptLongToken.ReplaceAllStringFunc(swarmPromptMaskCredentials(line), func(run string) string {
+		if swarmPromptTokenLike(run) {
+			return swarmPromptHidden
+		}
+		return run
+	})
+}
+
+func swarmPromptTokenLike(run string) bool {
+	digits, upper, lower := swarmPromptCount(run)
+	return digits >= 2 && upper+lower >= 2
+}
+
+// Keep the credential and base64 checks independent of the generic long-token rule.
+func swarmPromptMaskCredentials(line string) string {
 	line = swarmPromptKnownSecret.ReplaceAllString(line, swarmPromptHidden)
 	line = swarmPromptNamedSecret.ReplaceAllString(line, "${1}"+swarmPromptHidden)
 	line = swarmPromptFlagSecret.ReplaceAllString(line, "${1}"+swarmPromptHidden)
 	line = swarmPromptAuthSecret.ReplaceAllString(line, "${1}${2}"+swarmPromptHidden)
 	line = swarmPromptUserSecret.ReplaceAllString(line, "${1}"+swarmPromptHidden)
 	line = swarmPromptAddressSecret.ReplaceAllString(line, "${1}${2}"+swarmPromptHidden+"@")
-	line = swarmPromptLongBase64.ReplaceAllStringFunc(line, func(run string) string {
+	return swarmPromptLongBase64.ReplaceAllStringFunc(line, func(run string) string {
 		digits, upper, lower := swarmPromptCount(run)
 		if strings.Contains(run, "+") && digits >= 2 && upper >= 2 && lower >= 2 {
-			return swarmPromptHidden
-		}
-		return run
-	})
-	return swarmPromptLongToken.ReplaceAllStringFunc(line, func(run string) string {
-		if digits, upper, lower := swarmPromptCount(run); digits >= 2 && upper+lower >= 2 {
 			return swarmPromptHidden
 		}
 		return run

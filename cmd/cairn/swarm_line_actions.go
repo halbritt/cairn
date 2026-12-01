@@ -15,12 +15,12 @@ type lineScope struct {
 	messages         map[string]bool
 }
 
-func (s *swarmServer) writeMessageBody(w http.ResponseWriter, body string, recipients []core.LineRecipient) {
+func (s *swarmServer) writeMessageBody(ctx context.Context, w http.ResponseWriter, body string, recipients []core.LineRecipient) {
 	out := map[string]any{}
 	if recipients != nil {
 		out["recipients"] = recipients
 	}
-	if !s.needSafeBody(body) {
+	if !s.needSafeBody(ctx, body) {
 		out["withheld"] = true
 	} else {
 		b, _, extra := core.TruncateCleanUTF8(body, 16<<10)
@@ -80,7 +80,7 @@ func (s *swarmServer) lineHTTPAction(w http.ResponseWriter, r *http.Request, ses
 			stale()
 			return
 		}
-		s.writeMessageBody(w, d.Body, d.Recipients)
+		s.writeMessageBody(r.Context(), w, d.Body, d.Recipients)
 		return
 	}
 	if sc.kind != "campaign" || sc.role == "" || !sc.lead.Online {

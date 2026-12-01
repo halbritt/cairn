@@ -8,6 +8,9 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -480,12 +483,7 @@ func (s *swarmServer) factoryNeedHTTP(w http.ResponseWriter, r *http.Request, se
 			writeNeedError(w, err)
 			return
 		}
-		if !s.needSafeBody(body) {
-			writeSwarmJSON(w, 200, map[string]bool{"withheld": true})
-			return
-		}
-		prefix, _, omitted := core.TruncateCleanUTF8(body, 16<<10)
-		writeSwarmJSON(w, 200, map[string]any{"body": prefix, "truncated": omitted > 0})
+		s.writeMessageBody(r.Context(), w, body, nil)
 		return
 	}
 	ch, release := s.plantSubscribe()
@@ -509,8 +507,49 @@ func (s *swarmServer) factoryNeedHTTP(w http.ResponseWriter, r *http.Request, se
 
 var needCredentialURL = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^/\s?#]*@`)
 
-func (s *swarmServer) needSafeBody(body string) bool {
-	return !strings.Contains(body, "```board-card") && !needCredentialURL.MatchString(body) && swarmPromptMask(body) == body && !s.plantNameHasToken(body)
+var fullGitObjectID = regexp.MustCompile(`^(?:[[:xdigit:]]{40}|[[:xdigit:]]{64})$`)
+
+func (s *swarmServer) needSafeBody(ctx context.Context, body string) bool {
+	if strings.Contains(body, "```board-card") || needCredentialURL.MatchString(body) ||
+		swarmPromptMaskCredentials(body) != body || s.plantNameHasToken(body) {
+		return false
+	}
+	var candidates []string
+	for _, run := range swarmPromptLongToken.FindAllString(body, -1) {
+		if !swarmPromptTokenLike(run) {
+			continue
+		}
+		if !fullGitObjectID.MatchString(run) {
+			return false
+		}
+		candidates = append(candidates, strings.ToLower(run))
+	}
+	return len(candidates) == 0 || verifiedBodyCommits(ctx, s.collection, candidates)
+}
+
+// Check object type and full ID together, using only the configured repository.
+// A missing repository, unavailable Git, or incomplete batch withholds the body.
+func verifiedBodyCommits(ctx context.Context, repo string, ids []string) bool {
+	dir, err := filepath.Abs(repo)
+	if err != nil || repo == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "--no-lazy-fetch", "--no-replace-objects",
+		"-c", "protocol.allow=never", "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	cmd.Dir = dir
+	cmd.Env = []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(dir), "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}
+	cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
+	output, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	var expected strings.Builder
+	for _, id := range ids {
+		fmt.Fprintln(&expected, id, "commit")
+	}
+	return string(output) == expected.String()
 }
 
 // New view routes expose fixed failure text. Database and collector errors can

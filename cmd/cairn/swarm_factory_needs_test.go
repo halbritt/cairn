@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -154,7 +156,7 @@ func TestSwarmFactoryWithholdsWholeFields(t *testing.T) {
 	s := newSwarmServer(nil, "fixture", 0, swarmTestToken, swarmNoPanes)
 	for _, secret := range []string{"https://joe@host.example/path", "sk-0123456789abcdefghijk", swarmTestToken} {
 		text := strings.Repeat("v", 290) + " " + secret
-		if s.needSafe(text) || s.needSafeBody(text) {
+		if s.needSafe(text) || s.needSafeBody(t.Context(), text) {
 			t.Fatal("a forbidden field survived")
 		}
 		f := core.PlantFacts{Attention: core.PlantAttention{Rows: []core.PlantNeed{{Kind: "decision", ID: "typed-key", Summary: text}}}}
@@ -167,5 +169,57 @@ func TestSwarmFactoryWithholdsWholeFields(t *testing.T) {
 	writeNeedError(w, errors.New("PRIVATE-COLLECTOR-MARKER"))
 	if strings.Contains(w.Body.String(), "PRIVATE") || w.Code != 503 {
 		t.Fatal("raw store failure in response")
+	}
+}
+
+func TestSwarmMessageBodyCommitID(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_DATE=2020-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2020-01-01T00:00:00Z"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "--quiet", "--template=")
+	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "--quiet", "-m", "first")
+	commit := git("rev-parse", "HEAD")
+	tree := git("rev-parse", "HEAD^{tree}")
+	s := &swarmServer{collection: repo}
+	for _, tc := range []struct {
+		name, body string
+		show       bool
+	}{
+		{"commit", "Review " + commit, true},
+		{"secret beyond the displayed prefix", commit + strings.Repeat(" ", 16<<10) + "\nAuthorization: Bearer synthetic12345", false},
+		{"named credential containing commit", "API_TOKEN=" + commit, false},
+		{"unknown object", strings.Repeat("deadcafe12", 4), false},
+		{"mixed known and unknown objects", commit + " " + strings.Repeat("deadcafe12", 4), false},
+		{"tree", tree, false},
+		{"long prefix", commit[:32], false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			s.writeMessageBody(t.Context(), w, tc.body, nil)
+			var got struct {
+				Body     *string `json:"body"`
+				Withheld bool    `json:"withheld"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if tc.show {
+				if got.Body == nil || *got.Body != tc.body || got.Withheld {
+					t.Fatal("expected the original body")
+				}
+			} else if got.Body != nil || !got.Withheld {
+				t.Fatal("expected the whole body to be withheld")
+			}
+		})
 	}
 }
