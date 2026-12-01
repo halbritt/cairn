@@ -117,7 +117,8 @@ type factoryStation struct {
 	Replacements   []stationTarget     `json:"replacements,omitempty"`
 	// ToYou are this agent's open requests in the owner's inbox, each with
 	// its own Reply (owner decision 3).
-	ToYou []stationRequest `json:"to_you,omitempty"`
+	ToYou     []stationRequest `json:"to_you,omitempty"`
+	ToYouMore int              `json:"to_you_more,omitempty"`
 	// Decisions are open decisions of the owner that this agent waits on.
 	Decisions []stationLink `json:"decisions,omitempty"`
 }
@@ -448,6 +449,7 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 		}
 		sort.Slice(out.Decisions, func(a, b int) bool { return out.Decisions[a].URL < out.Decisions[b].URL })
 	}
+	out.ToYouMore = max(0, f.ToOwnerTotal-len(f.ToOwner))
 	for _, r := range f.ToOwner {
 		sc.replies[r.Delivery] = true
 		out.ToYou = append(out.ToYou, stationRequest{ID: r.Delivery, Text: s.lineSummary(r.Summary), At: r.Since, Replied: r.Replied, Closed: r.Closed})

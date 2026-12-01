@@ -1178,3 +1178,25 @@ a[data-agent] {
     white-space: nowrap;
   }
 }
+/* The reply and cancel forms of a Needs you detail. */
+.need-reply {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+.need-reply label {
+  display: grid;
+  gap: 4px;
+}
+.need-reply input,
+.need-reply textarea {
+  width: 100%;
+  min-height: 32px;
+}
+.need-reply textarea {
+  min-height: 6em;
+}
+.need-reply button {
+  justify-self: start;
+  min-height: 32px;
+}

@@ -1190,7 +1190,8 @@ def inspect_request_cancel(seed, page, url):
     session, at 390 px. Everything by keyboard."""
     stopped = seed.sql("SELECT agent_id FROM cairn.agent_session WHERE native_session_id='past-none'")
     label = seed.sql(f"SELECT 'agent-'||ordinal FROM cairn.agent_session WHERE agent_id='{stopped}'")
-    assert seed.sql(f"SELECT count(*) FROM cairn.agent_team_member WHERE member='agent/{stopped}'") == "0"
+    # The seed keeps an inactive membership row for it: it is in no campaign.
+    assert seed.sql(f"SELECT count(*) FROM cairn.agent_team_member WHERE member='agent/{stopped}' AND active") == "0"
     notice = seed.sql("SELECT delivery FROM fixture_del WHERE i=1999")
     assert seed.sql(f"SELECT e.kind||':'||d.state FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE d.delivery_id='{notice}'") == "notice:pending"
     waiter = seed.sql("""SELECT id FROM fixture_station f JOIN cairn.agent_session s ON s.agent_id=f.id
@@ -1224,6 +1225,9 @@ def inspect_request_cancel(seed, page, url):
     keyboard_fill(page, "Reason", "The owner no longer needs this", form="#need-cancel")
     keyboard_press(form.get_by_role("button", name="Confirm cancellation"))
     page.locator("#detail-notice").get_by_text("Cancelled.", exact=True).wait_for()
+    # The outcome stays while the detail is drawn again (review R5).
+    page.wait_for_timeout(2500)
+    assert page.locator("#detail-notice").inner_text() == "Cancelled."
     after = delivery_states(seed)
     assert after[target] == "failed:operator_cancelled", after[target]
     assert after[notice] == "pending:", after[notice]
@@ -1247,7 +1251,8 @@ def inspect_request_cancel(seed, page, url):
     before = delivery_states(seed)
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(url + "/agent/" + other_label)
-    page.locator("html[data-store-ready=true]").wait_for()
+    # A record is not a valid census screen, so data-store-ready stays false;
+    # its control is enabled once the stream is fresh.
     button = page.locator(f'#station-inbox button[data-row="delivery/{second}"]')
     button.wait_for()
     page.wait_for_function(f"() => !document.querySelector('#station-inbox button[data-row=\"delivery/{second}\"]').disabled")

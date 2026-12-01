@@ -247,7 +247,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
       ? document.activeElement.id
       : "";
     detail = d;
-    set(el("detail-notice"), "");
+    // An outcome stays until the owner selects another row.
+    if (selected !== noticeKey) set(el("detail-notice"), "");
     set(el("detail-title"), d?.row.title || "This row has cleared");
     const info = el("need-description"),
       actions = el("need-actions");
@@ -481,7 +482,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
         clearBody();
         retry = undefined;
         writeDetail(null, false);
-        set(el("detail-notice"), "Acknowledged.");
+        notify("Acknowledged.");
       } else if (res.status === 409) {
         const conflict = await res.json();
         if (key !== selected) return;
@@ -508,7 +509,11 @@ function factoryAttention({ el, node, set, age, time, state }) {
   // Reply (owner decision 3): one response to this request. The delivery
   // stays in the inbox until it is acknowledged, in order (AC-94). The form
   // lives beside the actions, so a fresh detail keeps the draft.
-  let replyKey, replyRetry;
+  let replyKey, replyRetry, noticeKey;
+  function notify(text) {
+    noticeKey = selected;
+    set(el("detail-notice"), text);
+  }
   function closeReply() {
     el("need-reply")?.remove();
     el("need-cancel")?.remove();
@@ -633,8 +638,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
       closeReply();
       detailCache.delete(key);
       await loadDetail();
-      set(
-        el("detail-notice"),
+      notify(
         {
           cancelled: "Cancelled.",
           cancel_pending: "Cancel pending.",
@@ -738,10 +742,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
         closeReply();
         detailCache.delete(key);
         await loadDetail();
-        set(
-          el("detail-notice"),
-          "Replied. The delivery stays in your inbox until you acknowledge it.",
-        );
+        notify("Replied. The delivery stays in your inbox until you acknowledge it.");
         el("detail-title").focus({ preventScroll: true });
         return;
       }

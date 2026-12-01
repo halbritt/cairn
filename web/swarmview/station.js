@@ -299,6 +299,9 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
               "Replied. The delivery stays in your inbox until you acknowledge it.",
           }[d.outcome] || d.outcome,
         );
+        // The form is gone; the outcome takes the focus.
+        result.tabIndex = -1;
+        result.focus({ preventScroll: false });
       } catch (e) {
         if (version === turn && operation === own) set(result, e.message);
       } finally {
@@ -718,6 +721,10 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
         ).dataset.row = "reply/" + r.id;
       },
     );
+    if (d.to_you_more)
+      buttons.append(
+        paragraph(d.to_you_more + " more in your inbox; answer them from Needs you."),
+      );
     const inbox = el("station-inbox");
     const delivery = (li, x) => {
       li.append(

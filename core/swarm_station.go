@@ -44,6 +44,9 @@ type StationFacts struct {
 	ToOwner []StationOwnerRequest
 	// Codes maps a failed delivery of Ended to its code.
 	Codes map[string]string
+	// ToOwnerTotal counts every open request of this agent in the operator's
+	// inbox; ToOwner holds the oldest ten.
+	ToOwnerTotal int
 }
 
 // StationOwnerRequest is one open delivery of a request to the operator.
@@ -461,7 +464,13 @@ func readStationToOwner(ctx context.Context, tx pgx.Tx, repo, principal, operato
 		return err
 	}
 	f.ToOwner, err = pgx.CollectRows(rows, pgx.RowToStructByPos[StationOwnerRequest])
-	return err
+	if err != nil || len(f.ToOwner) < 10 {
+		f.ToOwnerTotal = len(f.ToOwner)
+		return err
+	}
+	return tx.QueryRow(ctx, `SELECT count(*) FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
+ WHERE e.repo=$1 AND e.kind='request' AND e.publisher=$2 AND d.consumer=$3 AND d.state IN ('pending','leased')
+ AND NOT (e.destination_type='topic' AND e.destination_name='agent-board')`, repo, principal, operator).Scan(&f.ToOwnerTotal)
 }
 
 // stationFailedCodes reads the code of each failed delivery, so a page can say
