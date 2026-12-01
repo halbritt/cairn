@@ -237,20 +237,39 @@ that an online agent waits on is marked; it is what keeps the row of that
 inbox in the current list of **Needs you**. The record offers no action.
 **Inspect inbox** on a "Stopped" row of Needs you opens this record.
 
-An active campaign member can receive a request or notice. Each notice sent
-from Station gets its own replacement key. **Replace my earlier notice**
-selects a pending notice you sent to this agent. Cancellation requires a
-preview of the exact delivery or an owned wait. A changed delivery preview
-requires a new confirmation. Writes require a fresh stream for that Station
-in the same signed-in browser session. Agents outside campaigns have read-only
-Stations.
+Every online agent can receive a request or notice from its Station, in a
+campaign or not (owner decision 3 of `docs/plans/swarm-factory-ui.md`). Each
+notice sent from Station gets its own replacement key. **Replace my earlier
+notice** selects a pending notice you sent directly to this agent; it never
+replaces a notice to another agent or one from another sender. Cancellation
+requires a preview of the exact delivery or an owned wait. A changed delivery
+preview requires a new confirmation. Writes require a fresh stream for that
+Station in the same signed-in browser session.
+
+For an agent in no campaign, the store scopes each write to that one session.
+Under the collection lock it checks that the session is still online at the
+execution the page showed, and still in no campaign. A session that stopped,
+restarted or joined a campaign is refused; read the Station again. A
+control the server would refuse shows as unavailable with its reason:
+**Already ended** with the final state, **Held by** the agent that holds the
+delivery, or the owner of a wait that is not this agent's.
+
+**Requests to you** lists this agent's open requests in your inbox, each with
+its own **Reply**. A reply is one response that names the request as its
+cause and keeps its correlation, so a waiting sender resumes and a response
+group counts it. It does not settle your delivery: the row reads "replied,
+not yet acknowledged" until you acknowledge it in inbox order. Reply is
+unavailable once the request has your reply or has closed (its delivery
+ended, its group closed, or its admission or task deadline passed).
 
 ### Needs you
 
 Plant shows the first four current rows, or two on a phone. The link below
 them names any hidden gates. Open **Needs you** at `/needs` for the full
 list. A board question or an open owner decision stays at the top until
-its cause clears. Other rows move to **Standing rows** after 24 hours unless
+its cause clears. A ledger decision that you own reads "waiting on decision
+from owner" on Plant, Needs you, Line and the Station of the agent waiting on
+it. A decision owned by a campaign root does not. Other rows move to **Standing rows** after 24 hours unless
 an online agent waits on them. Work for a stopped agent moves there immediately
 when nobody waits. Every folded row still opens its detail.
 
@@ -274,18 +293,24 @@ Remove the flag to use this fallback for every question.
 
 **Read message** reads one open delivery in the signed-in operator's inbox.
 The browser discards its body on close, sign-out and session loss.
-**Acknowledge** completes only the oldest eligible delivery. A live lease
-skips that delivery until the lease ends. Sending a reply leaves the original
-delivery in place. Acknowledging requires a healthy store read in the current
+**Reply** answers a request in your inbox with one response that names it as
+the cause. **Acknowledge** completes only the oldest eligible delivery. A
+live lease skips that delivery until the lease ends. Sending a reply leaves
+the original delivery in place; its row reads "replied, not yet acknowledged"
+until it is acknowledged. Acknowledging requires a healthy store read in the current
 Needs you connection, even when the census or pane reader has failed.
 
 The Plant and Needs you streams share the store observation. The list is at
 `GET /api/swarm/needs`, its stream at `GET /api/swarm/needs/stream`, and
 its selected row at `GET /api/swarm/needs/detail?key=TYPE:ID`. A message
 body is read separately at `GET /api/swarm/needs/message?key=sent:DELIVERY_ID`.
-The single write uses `POST /api/swarm/needs/acknowledge` with the session's
+Acknowledging uses `POST /api/swarm/needs/acknowledge` with the session's
 CSRF token, row key, request UUID, stream ID and window. The transaction
 checks the restore generation, operator principal and expected inbox head.
+`POST /api/swarm/needs/reply` takes the same fields plus `summary` and
+`body`. A retry with the same request UUID returns the first response; a
+second reply to the same request, or a reply to a closed request, is refused
+with `VERSION_CONFLICT`.
 
 ### Capacity
 
@@ -593,7 +618,8 @@ store's refusal code.
 
 Line and Station read individual message bodies on demand. Needs you owns
 inbox acknowledgement. Station checks the selected agent before allowing a
-send, replacement or cancellation. Writes use the signed-in session's CSRF
+send, replacement, cancellation or reply
+(`POST /api/swarm/station/action/{send,replace,cancel-delivery,cancel-wait,reply}`). Writes use the signed-in session's CSRF
 token and the current scope. Signing out ends the session and its streams.
 
 ## Run it as a user unit

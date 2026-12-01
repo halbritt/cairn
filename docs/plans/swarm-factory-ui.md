@@ -4,7 +4,9 @@ Status: **version 4, 2026-11-29; reviewed in three rounds; ten blocking
 findings were open at the close of the review; see ["Open after
 review"](#11-open-after-review).** The owner answered the five
 decisions on 2026-11-30 with yes to all; see
-[section 9](#9-decisions-for-the-owner). Work: CAIRN-826. Campaign:
+[section 9](#9-decisions-for-the-owner). Slice 10 was built on 2026-12-01 in
+campaign `cairn-ui-improvements`; see ["Proposed for agents in no
+campaign"](#proposed-for-agents-in-no-campaign-owner-decision). Work: CAIRN-826. Campaign:
 `swarm-factory-ui`. This is a design. It builds nothing and changes no running
 system. Its evidence is the campaign's research digest (Cairn record
 `bdc434c6-a040-4443-a5d8-df7e1be44d8a`, version 12) and the lead's own looks
@@ -1245,6 +1247,20 @@ is as today: the services on the host's name are trusted together, and this
 design changes no login.
 
 ### Proposed for agents in no campaign (owner decision)
+
+**Built after owner decision 3 (slice 10, 2026-12-01).** Write, replace my
+notice, cancel one delivery with its preview and cancel a wait now work for
+an agent in no campaign. The store scopes each of them to that one session
+and checks, under the collection lock, that it is still online at the
+execution the page showed and still in no campaign. Replace takes only the
+owner's own direct notices to that session. Reply exists for every agent: on
+Station under "Requests to you" and in the detail of a "Sent to you" request
+row. It follows AC-73 where CAIRN-867 first said otherwise: the reply does not
+complete the owner's delivery; acknowledging stays a separate step in the
+order of the inbox. "Not available: needs a decision of the owner" is no
+longer shown; the other fixed reasons stay. An open ledger decision that the
+owner owns reads "waiting on decision from owner". The text below is the
+design as it was before the decision.
 
 Today a send and a cancellation need a campaign, and 57 of 63 online sessions
 are in none (digest). Until owner decision 3 these controls are shown as "Not
