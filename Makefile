@@ -1,9 +1,13 @@
-.PHONY: build test test-integration test-lifecycle test-hybrid-runtime-operations test-isolated check contract semantic-rust-build semantic-stage-rust test-semantic-package test-semantic-package-real
+.PHONY: build test test-python test-integration test-lifecycle test-hybrid-runtime-operations test-isolated check contract semantic-rust-build semantic-stage-rust test-semantic-package test-semantic-package-real
+PYTHON_TEST_JOBS ?= 6
+
 build:
 	go build -o bin/cairn ./cmd/cairn
 test:
 	go test ./...
-	python3 -B -m unittest discover -s scripts -p 'test_*.py'
+	$(MAKE) test-python
+test-python:
+	python3 -B scripts/run_python_tests.py --jobs $(PYTHON_TEST_JOBS)
 test-integration:
 	bash scripts/test-postgres.sh
 test-lifecycle: build

@@ -22,6 +22,13 @@ exposes them through the shared `host:exec` runner (`mise tasks ls`, `mise run c
 and pinned design-source validation. It does not run the test suites or the
 separate documentation checker.
 
+`make test` runs Go first, then runs the Python unittest files six at a
+time. To run just the Python suite, use `make test-python`. For a serial
+run, set `PYTHON_TEST_JOBS=1` on either command. Each file runs in its
+own interpreter and prints its result and elapsed time. The retained-hook
+census runs after the other files because its live process check has a
+15-second deadline.
+
 ### Lifecycle publication and deadline fixtures
 
 The F-04 state/failure tests and `test_r02_installed_contracts` exercise actual

@@ -288,8 +288,8 @@ print(json.dumps({'schema':'cairn.response/1','ok':True,'status':'OK','data':dat
         self.assertEqual(journal['response']['argv'][-2:], ['1', ref['record_id']])
         return journal
 
-    def calls(self):
-        path = self.f.root / 'fixture-api.jsonl'
+    def calls(self, fixture=None):
+        path = (fixture or self.f).root / 'fixture-api.jsonl'
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def start(self, argv):
@@ -412,15 +412,16 @@ print(json.dumps({'schema':'cairn.response/1','ok':True,'status':'OK','data':dat
         self.assertEqual(self.calls(), before)
 
     def test_real_watcher_rechecks_membership_config_and_image_every_cycle(self):
+        pending = []
         for kind in ('membership', 'config', 'image'):
             with self.subTest(kind=kind):
                 case = self.root / kind
                 case.mkdir(mode=0o700)
                 original_root = self.root
                 self.root = case
-                child = None
+                self.callbacks = []
                 try:
-                    self.prepare()
+                    fixture = self.prepare()
                     self.exchange(self.old_pins, self.new_paths, self.root / 'retained-old')
                     child = self.start(self.go_watch(once=False))
                     self.wait_for(lambda: sum(call['operation'] == 'agent-heartbeat' for call in self.calls()) >= 4, child)
@@ -437,13 +438,16 @@ print(json.dumps({'schema':'cairn.response/1','ok':True,'status':'OK','data':dat
                         replacement = path.with_name('replacement')
                         write(replacement, path.read_bytes() + b'\n', 0o500)
                         os.replace(replacement, path)
-                    self.assertEqual(child.wait(timeout=40), 1)
-                    self.assertEqual(child.r06_stderr.read_bytes(), b'Cairn coordination diagnostic: phase=compatibility_preflight error_class=CompatibilityPreflightError\n')
-                    self.assertEqual(len(self.calls()), before)
+                    pending.append((kind, child, fixture, before, time.monotonic() + 40))
                 finally:
-                    if child is not None and child.poll() is None:
-                        self.stop(child)
                     self.root = original_root
+
+        # Each watcher now waits for its own next cycle in its own fixture.
+        for kind, child, fixture, before, deadline in pending:
+            with self.subTest(kind=kind):
+                self.assertEqual(child.wait(timeout=max(0, deadline - time.monotonic())), 1)
+                self.assertEqual(child.r06_stderr.read_bytes(), b'Cairn coordination diagnostic: phase=compatibility_preflight error_class=CompatibilityPreflightError\n')
+                self.assertEqual(len(self.calls(fixture)), before)
 
     def test_disabled_selection_keeps_effective_cached_grant_visible(self):
         f = self.prepare()

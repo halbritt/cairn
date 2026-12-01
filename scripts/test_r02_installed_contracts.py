@@ -29,6 +29,9 @@ class R02InstalledStateTests(InstalledContractTools, state.F04StateTests):
 
 
 class R02InstalledFailureTests(failures.F04FailureTests):
+    # F04FailureTests already times both complete parent hook budgets.
+    test_actual_parent_timer_uses_the_whole_trusted_hook_budget = None
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -51,6 +54,9 @@ class R02InstalledFailureTests(failures.F04FailureTests):
 
 
 class R02InstalledDeadlineTests(InstalledContractTools, deadlines.F04DeadlineTests):
+    # F04DeadlineTests already checks each bound event's vector and hook budget.
+    test_every_installed_bound_event_uses_its_own_exact_vector_and_budget = None
+
     def test_missing_invalid_or_wrong_row_timeout_refuses_before_activation(self):
         # The producer emits only its selected 13/150 and 2/15 L vectors.
         # Wrong-event calls use those actual Ls. Invalid/missing caller Hs are

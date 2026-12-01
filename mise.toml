@@ -7,14 +7,14 @@ run = '''sh -eu -c '
 if [ "$#" -gt 0 ]; then
   exec mise run test:unit -- "$@"
 fi
-exec mise run host:exec -- make test
+exec mise run host:exec -- --timeout "${HOST_TEST_TIMEOUT:-90m}" -- make test
 ' sh'''
 
 [tasks."test:unit"]
 description = "Run focused Go (./pkg -run ...) or Python unittest (test_name / scripts/test_name.py, preserving load_tests), or all unit checks when given no args"
 run = '''sh -eu -c '
 if [ "$#" -eq 0 ]; then
-  exec mise run host:exec -- make test
+  exec mise run host:exec -- --timeout "${HOST_TEST_TIMEOUT:-90m}" -- make test
 fi
 mode="py"
 for arg in "$@"; do
