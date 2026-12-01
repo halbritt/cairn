@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -307,6 +308,70 @@ func TestSwarmReplyToOperatorRequest(t *testing.T) {
 	}
 	if err = ask(operatorDelivery(soloView, closed)); Code(err) != "VERSION_CONFLICT" {
 		t.Fatal("reply to a closed request", err)
+	}
+
+	// AC-94: the replied delivery is acknowledged in inbox order, now that it
+	// is the oldest; the reply did not settle it.
+	head, err := f.op.NextEvent(ctx, NextEventRequest{Repo: f.repo}, f.dest)
+	if err != nil || head.Delivery == nil || head.Delivery.DeliveryID != target {
+		t.Fatalf("head after the reply %+v %v", head, err)
+	}
+	if _, err = f.op.CompleteEvent(ctx, CompleteEventRequest{RequestID: uuid.NewString(), DeliveryID: target, LeaseID: head.Delivery.LeaseID, Disposition: "handled"}, f.dest); err != nil {
+		t.Fatal("acknowledge after the reply", err)
+	}
+}
+
+// A request closes by its group deadline, its task deadline or its
+// admission expiry while pending; each refuses a reply, as the page says.
+func TestSwarmReplyClosedRequests(t *testing.T) {
+	f := newSwarmFixture(t, "closed")
+	ctx := context.Background()
+	_, soloView := f.session("asker")
+	operator := f.op.channel.Principal
+	cases := map[string]string{
+		"group deadline":   "UPDATE cairn.agent_response_group SET deadline=now()-interval '1 second' WHERE event_id=$1",
+		"task deadline":    "UPDATE cairn.agent_event SET task_deadline=now()-interval '1 second' WHERE event_id=$1",
+		"admission expiry": "UPDATE cairn.agent_event SET admission_expires_at=now()-interval '1 second' WHERE event_id=$1",
+	}
+	for name, close := range cases {
+		group := (*ResponseGroupSpec)(nil)
+		if name == "group deadline" {
+			group = &ResponseGroupSpec{Deadline: time.Now().Add(time.Hour), PartialPolicy: "all"}
+		}
+		event := swarmFlowRequest(f, soloView, operator, name, uuid.NewString(), group)
+		f.exec(close, event.EventID)
+		status, err := soloView.AgentEventStatus(ctx, EventStatusRequest{EventID: event.EventID}, f.dest)
+		if err != nil || len(status.Deliveries) != 1 {
+			t.Fatal(name, status, err)
+		}
+		_, err = f.op.ReplySwarmRequest(ctx, SwarmReplyRequest{SwarmActionRequest: SwarmActionRequest{Repo: f.repo, RequestID: uuid.NewString()}, DeliveryID: status.Deliveries[0].DeliveryID, Summary: "Answer", Body: "Answer"})
+		if Code(err) != "VERSION_CONFLICT" || !strings.Contains(err.Error(), SwarmReplyClosed) {
+			t.Fatal(name, err)
+		}
+	}
+}
+
+// The session scope refuses a stopped or expired session and a generation
+// that is not the store's current one.
+func TestSwarmStationSessionPresence(t *testing.T) {
+	f := newSwarmFixture(t, "presence")
+	ctx := context.Background()
+	for name, change := range map[string]func(AgentInstance, *StationIdentity){
+		"stopped": func(a AgentInstance, _ *StationIdentity) {
+			f.exec("UPDATE cairn.agent_session SET stopped=true WHERE agent_id=$1", a.AgentID)
+		},
+		"expired": func(a AgentInstance, _ *StationIdentity) {
+			f.exec("UPDATE cairn.agent_session SET expires_at=now()-interval '1 second' WHERE agent_id=$1", a.AgentID)
+		},
+		"generation": func(_ AgentInstance, i *StationIdentity) { i.Generation++ },
+	} {
+		a, _ := f.session("presence-" + name)
+		i := StationIdentity{ID: a.AgentID, Execution: a.ExecutionID, Generation: a.DatabaseGeneration, Label: a.DisplayName}
+		change(a, &i)
+		send := SwarmSendRequest{SwarmActionRequest: SwarmActionRequest{Repo: f.repo, RequestID: uuid.NewString()}, To: a.Inbox, Kind: "notice", Action: "none", Summary: "Hello", Body: "Hello", Supersedes: "station/" + name}
+		if _, err := f.op.SendSwarmEvent(WithStationAction(ctx, i), send); Code(err) != "AUTHORITY_DENIED" {
+			t.Fatal(name, err)
+		}
 	}
 }
 
