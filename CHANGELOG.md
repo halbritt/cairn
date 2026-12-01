@@ -22,6 +22,17 @@ processes.
 - Capacity names the agents of each context group, with the age of each
   measurement and the reason for an agent that is not known.
 - On a phone the five destinations of the bottom navigation stay on one line.
+- Station writes to, replaces a notice for and cancels for every online
+  agent, also one in no campaign. The store scopes each action to that one
+  session and refuses it if the session stopped, restarted or joined a
+  campaign since the page read it.
+- **Reply** answers a request in your inbox, from its row in Needs you or
+  from **Requests to you** on the sender's Station. The reply names the
+  request as its cause, so a waiting sender resumes. Your delivery stays in
+  the inbox and reads "replied, not yet acknowledged" until you acknowledge
+  it in order.
+- A ledger decision that you own reads "waiting on decision from owner" on
+  Plant, Needs you, Line and the Station of the agent that waits on it.
 
 ## 2026-11-29
 
