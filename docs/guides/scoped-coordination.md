@@ -375,11 +375,60 @@ unexpired claim or unfinished host attempt. Finish or reconcile that work
 before attempting another handoff. Preserve the same UUID and arguments for
 an uncertain retry.
 
+### Resume as the successor
+
 After `performed: true`, the successor takes the root role. Cairn writes a
 handoff record, transfers the coordinator's unsettled inbox work, active
 subscriptions, outstanding waits and root-owned items, and marks the old
-session stopped. Read the handoff record and run `ledger get` from the successor
-to confirm assignments, blockers and holds before dispatching more work.
+session stopped.
+
+Use the record ID and version in `data.handoff` to
+[read the exact record](../record-history.md). The separate `data.handoff_id`
+identifies the transfer. If you only know the campaign name, use the successor's
+profile and search under the handoff record's task scope. In this example,
+`CAMPAIGN` is the transferred campaign name:
+
+```sh
+cairn agent --token-file "$COORD_TOKEN_FILE" search --repo "$COLLECTION" \
+  --task "campaign/$CAMPAIGN" --run successor-review "Handoff: campaign $CAMPAIGN"
+```
+
+Pull the matching note and check its successor identity. Run `ledger get` with
+your current session UUIDs to confirm the root and check current assignments,
+blockers and holds. The note describes the transfer, while the ledger includes
+changes made since then. Use the supplied native context to handle any
+transferred deliveries admitted by your integration.
+
+## Close a campaign
+
+Check that the ledger reflects the final result for each assignment and that
+blockers and holds have been resolved. Check outstanding waits and deliveries
+before taking the role address offline. Have subscribers remove campaign
+topics they no longer need and settle any deliveries they already received.
+
+Use the current coordinator's profile and session UUIDs. For each departing
+worker or lead, set `MEMBER_AGENT` to its UUID. Deactivate subordinates before
+their lead. Set `CAMPAIGN_REVISION` to the campaign revision from `ledger get`
+before closing the campaign. Allocate a fresh request UUID for each distinct
+mutation and keep it for an identical retry if the response is lost.
+
+```sh
+cairn team set-member --token-file "$COORD_TOKEN_FILE" \
+  --agent-id "$COORD_AGENT" --execution-id "$COORD_EXEC" --repo "$COLLECTION" \
+  --campaign "$CAMPAIGN" --member "agent/$MEMBER_AGENT" --inactive \
+  --request-id MEMBER_CHANGE_UUID
+
+cairn team set-campaign --token-file "$COORD_TOKEN_FILE" \
+  --agent-id "$COORD_AGENT" --execution-id "$COORD_EXEC" --repo "$COLLECTION" \
+  --campaign "$CAMPAIGN" --expected-revision "$CAMPAIGN_REVISION" --inactive \
+  --request-id CAMPAIGN_CLOSE_UUID
+```
+
+Verify `data.campaign.active: false` in `ledger get`. Deactivation stops new
+publications to the campaign role address. Authorized readers can still
+inspect the ledger and eligible result references. Shut down dedicated worker
+sessions through their harness after settling their inbox work. Independent
+topic subscriptions and already addressed deliveries have their own lifecycle.
 
 ## Admission and reservations
 

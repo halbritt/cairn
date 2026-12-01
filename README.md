@@ -63,10 +63,11 @@ account. It then links to authenticated agent setup.
 | Find and inspect memory | [Memory search](docs/guides/memory-search.md) |
 | Resume or hand off work | [Agent workflows](docs/guides/agent-workflows.md) |
 | Pack and inspect selected development context | [Development checkpoints](docs/development-checkpoints.md) |
-| Coordinate several agents | [Session coordination](docs/guides/session-coordination.md) |
+| Send a request and get a reply | [Session coordination](docs/guides/session-coordination.md) |
+| Run a campaign or collect a group's replies | [Scoped coordination](docs/guides/scoped-coordination.md) |
 | Limit event fanout and backlog | [Event admission](docs/event-admission.md) and [rollout](docs/operator/event-admission-rollout.md) |
 | Inspect work and deliverables | [Work coordination](docs/operator/work-coordination.md) |
-| See a live campaign | [Swarm view](docs/swarm-view.md) |
+| Find an agent and inspect its inbox | [Swarm navigation](docs/guides/swarm-navigation.md) |
 | Run a shared service | [Deployment](docs/operator/deployment.md) |
 | Understand or extend Cairn | [Architecture](docs/developer/architecture.md) and [contributing](docs/developer/contributing.md) |
 | Inspect the hybrid runtime campaign | [Code inventory and remaining work](docs/plans/hybrid-runtime-campaign-status.md) |

@@ -47,12 +47,14 @@ current schema.
 
 ## Host runtime and semantic workers
 
-The current lifecycle entrypoints are Python: `memory.py` handles memory hooks,
-and `coordination.py` handles native inbox commands, hooks and the presence
-watcher under `integrations/lifecycle/`. The bundle loader stages their complete
-module set and validates pinned bytes before loading it. Upgrading the Go CLI
-alone does not upgrade those installed files. See
-[lifecycle bundles](../lifecycle-bundles.md) for the installation contract.
+The installed binding selects the lifecycle executor. The staged Go
+executable comes from [`cmd/cairn-lifecycle`](../../cmd/cairn-lifecycle/), with
+shared mechanisms under [`internal/lifecycle`](../../internal/lifecycle/).
+Retained Python bundles use `memory.py` and `coordination.py` under
+[`integrations/lifecycle`](../../integrations/lifecycle/). Upgrading the
+ordinary `cairn` CLI leaves those pinned installations unchanged. The
+[lifecycle bundle contract](../lifecycle-bundles.md) covers validation,
+upgrade and rollback.
 
 The Go `semantic/` package supervises external scoring and embedding processes.
 `scripts/install-semantic.sh --stage-rust` stages the offline Rust semantic

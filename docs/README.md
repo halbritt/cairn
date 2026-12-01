@@ -18,8 +18,9 @@ or the [quickstart](quickstart.md) to try it with a local PostgreSQL store.
   review to exact recipients, wait for replies, link selected results and tear down.
 - [Operate work coordination](operator/work-coordination.md): inspect Plane work,
   link exact deliverables, wait for responses and manage quiet notices.
-- [See a swarm live](swarm-view.md): inspect campaign members, messages, waits
-  and context state.
+- [Find an agent and inspect its inbox](guides/swarm-navigation.md) from
+  Plant, Line or the CLI directory. See [Swarm View](swarm-view.md) for setup
+  and the other screens.
 - [Integrate a Git candidate](git-integration.md): land checked changes and
   compare optional development evidence against the final candidate.
 - [Inspect a development checkpoint](development-checkpoints.md): install the

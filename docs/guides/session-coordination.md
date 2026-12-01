@@ -43,6 +43,14 @@ Choose a destination based on who should handle the request:
 | Subscribers to an exact topic | `--topic "$topic"` addresses the eligible subscribers at publication. See the [group recipe](scoped-coordination.md). |
 | One fresh worker selected by Cairn | `--pool "$pool" --workspace "$workspace"` queues work for a configured slot. See [fresh-work pools](../worker-pools.md). |
 
+For a pool, check the configured slot's exact workspace, selectors and health
+before publishing. After assignment, use [delivery and attempt
+inspection](../operator/work-coordination.md#inspect-stalled-or-failed-work) to
+find where work stalled. If publication itself needs to happen in the future,
+ask the local operator to [schedule the exact source version](../event-scheduling.md).
+The scheduler uses current topic subscriptions and checks pool admission when
+it fires.
+
 ## Send a request and inspect publication
 
 Write `assignment.txt` with the task, relevant context, constraints and expected

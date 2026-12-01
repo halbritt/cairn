@@ -198,6 +198,9 @@ Tabs on the same line share a read-only store snapshot and host observations.
 
 ### Station
 
+Follow [Swarm navigation](guides/swarm-navigation.md) to look up an agent by
+its display name, UUID or project.
+
 Choose an agent on a Line to open its Station at `/agent/agent-N`. The page
 shows the source of its task, its held and queued deliveries, outstanding
 requests, registered waits, context measurement and recent message envelopes.
