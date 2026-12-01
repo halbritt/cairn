@@ -112,6 +112,24 @@ type factoryStation struct {
 	Replacements   []stationTarget     `json:"replacements,omitempty"`
 }
 
+// stationEnding names how a delivery ended with a fixed word. A failed
+// delivery that the owner ended, or that ended with its session, is not
+// shown as a failure of the agent.
+func stationEnding(final, code string) string {
+	if final != "failed" {
+		return final
+	}
+	switch code {
+	case "operator_cancelled":
+		return "cancelled by the owner"
+	case "operator_released":
+		return "released by the owner"
+	case "consumer_retired":
+		return "ended with its stopped session"
+	}
+	return final
+}
+
 func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plantObservation, last *core.StationFacts) (json.RawMessage, *stationScope, error) {
 	var agent plantAgent
 	var line *plantLine
@@ -164,18 +182,23 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 			for _, a := range v.facts.Sessions {
 				online["agent/"+a.ID] = a.Label
 			}
+			// One event can have a delivery in several inboxes. A registered
+			// wait is on the event, so it marks every delivery of it; only the
+			// deliveries of this inbox are looked up below.
 			waiting := map[string][]string{}
-			events := map[string]string{}
+			events := map[string][]string{}
 			for _, pair := range v.facts.Attention.Pairs {
-				events[pair.Event] = pair.Delivery
+				events[pair.Event] = append(events[pair.Event], pair.Delivery)
 				if name := online[pair.Sender]; name != "" && pair.Open() && pair.Group == "" {
 					waiting[pair.Delivery] = append(waiting[pair.Delivery], name)
 				}
 			}
 			for _, w := range v.facts.Attention.Waits {
-				name, delivery := online[w.Owner], events[w.Event]
-				if name != "" && delivery != "" && !slices.Contains(waiting[delivery], name) {
-					waiting[delivery] = append(waiting[delivery], name)
+				name := online[w.Owner]
+				for _, delivery := range events[w.Event] {
+					if name != "" && !slices.Contains(waiting[delivery], name) {
+						waiting[delivery] = append(waiting[delivery], name)
+					}
 				}
 			}
 			// Summaries only, and no delivery ID: the record of a session
@@ -184,6 +207,9 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 				list := []stationTarget{}
 				for _, d := range rows {
 					from := history.Labels[d.Sender]
+					if d.Sender != "" && d.Sender == history.Inbox.Operator {
+						from = "You"
+					}
 					if from == "" {
 						from = "Unknown agent"
 						if d.Sender != "" && !strings.HasPrefix(d.Sender, "agent/") && !plantUUID.MatchString(d.Sender) {
@@ -192,7 +218,7 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 					}
 					t := stationTarget{Kind: d.Kind, From: from, State: d.State, Text: s.lineSummary(d.Summary), At: &d.Since}
 					if d.State == "ended" {
-						t.Final = d.Final
+						t.Final = stationEnding(d.Final, history.Codes[d.ID])
 					} else {
 						t.Waiting = waiting[d.ID]
 						sort.Strings(t.Waiting)

@@ -169,6 +169,9 @@ func TestSwarmHistoricalStationKeepsUnrelatedDeliveries(t *testing.T) {
 	if len(h.Inbox.Ended) != 1 || h.Inbox.Ended[0].Kind != "request" || h.Inbox.Ended[0].Final != "failed" || h.EndedTotal != 1 {
 		t.Fatalf("ended = %+v total=%d", h.Inbox.Ended, h.EndedTotal)
 	}
+	if len(h.Codes) != 1 || h.Codes[h.Inbox.Ended[0].ID] != "operator_cancelled" || h.Inbox.Operator != f.op.channel.Principal || h.Inbox.Operator == "" {
+		t.Fatalf("codes = %v operator = %q", h.Codes, h.Inbox.Operator)
+	}
 
 	// The record shows at most HistoricalStationEnded settled deliveries and
 	// counts the rest.

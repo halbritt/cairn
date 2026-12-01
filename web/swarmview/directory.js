@@ -13,8 +13,10 @@ function agentEntry(label) {
 // heading stays text: the first two already lead somewhere, the heading is
 // the entry itself.
 function factoryAgentLinks(root) {
+  // A form and its heading are skipped too: following a link there would
+  // drop what the owner has typed.
   const skip =
-    "a,button,input,textarea,select,label,summary,h1,[data-no-agent-link]";
+    'a,button,input,textarea,select,label,summary,h1,form,[id$="-form"],[data-no-agent-link]';
   let focused = null;
   function place(link) {
     const container = link.closest("[id]");
@@ -22,6 +24,7 @@ function factoryAgentLinks(root) {
       (a) => a.dataset.agent === link.dataset.agent,
     );
     return {
+      link,
       container: container.id,
       agent: link.dataset.agent,
       n: same.indexOf(link),
@@ -54,6 +57,15 @@ function factoryAgentLinks(root) {
   root.addEventListener("focusin", (e) => {
     focused = e.target.matches?.("a[data-agent]") ? place(e.target) : null;
   });
+  // Focus that the owner moved away is not taken back. Only a link that a
+  // new render removed is still gone from the page a moment after it lost
+  // focus; a link that is still there was left on purpose.
+  root.addEventListener("focusout", (e) => {
+    const link = e.target;
+    setTimeout(() => {
+      if (focused?.link === link && link.isConnected) focused = null;
+    });
+  });
   new MutationObserver((changes) => {
     for (const c of changes) {
       if (c.type === "characterData") scan(c.target);
@@ -67,6 +79,7 @@ function factoryAgentLinks(root) {
         ?.querySelectorAll("a[data-agent]") || []),
     ].filter((a) => a.dataset.agent === focused.agent)[focused.n];
     again?.focus({ preventScroll: true });
+    if (!again) focused = null;
   }).observe(root, { childList: true, subtree: true, characterData: true });
   scan(root);
 }

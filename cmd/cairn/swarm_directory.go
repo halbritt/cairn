@@ -45,8 +45,20 @@ func directoryHost(owner, local string) string {
 	return local
 }
 
+// directoryProject shows a project under the rule of its Plant line: a name
+// that the line withholds is withheld here as well.
+func (s *swarmServer) directoryProject(project string) string {
+	if project == "" {
+		return ""
+	}
+	if _, shown := s.plantLineName("project", project); shown == "" {
+		return "Text withheld"
+	}
+	return s.lineSummary(project)
+}
+
 func (s *swarmServer) directoryIdentity(a core.PlantSession, panes swarmPaneView, now time.Time, local string) directoryAgent {
-	row := directoryAgent{Label: a.Label, Project: s.lineSummary(a.Project), Harness: s.lineSummary(a.Harness), Model: s.lineSummary(a.Model), Host: s.lineSummary(directoryHost(a.Owner, local))}
+	row := directoryAgent{Label: a.Label, Project: s.directoryProject(a.Project), Harness: s.lineSummary(a.Harness), Model: s.lineSummary(a.Model), Host: s.lineSummary(directoryHost(a.Owner, local))}
 	if plantPaneStatus(panes, now) == "live" {
 		row.Pane = s.lineSummary(panes.Panes[a.ID].paneID)
 	}

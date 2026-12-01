@@ -355,6 +355,8 @@ type HistoricalStation struct {
 	EndedTotal int
 	// Labels maps the principal of a sender to its display label.
 	Labels map[string]string
+	// Codes maps a failed delivery of Inbox.Ended to its code.
+	Codes map[string]string
 }
 
 // HistoricalStation reads selected identity and inbox summaries without acquiring a delivery.
@@ -387,10 +389,28 @@ func (s *Store) HistoricalStation(ctx context.Context, repo, label string) (Hist
 	if err = readStationInbox(ctx, tx, repo, "agent/"+a.ID, now, HistoricalStationEnded, &out.Inbox); err != nil {
 		return out, err
 	}
-	var senders []string
+	out.Inbox.Operator = s.channel.Principal
+	var senders, failed []string
 	for _, group := range [][]StationDelivery{out.Inbox.Held, out.Inbox.Queue, out.Inbox.Ended} {
 		for _, d := range group {
 			senders = append(senders, d.Sender)
+			if d.State == "ended" && d.Final == "failed" {
+				failed = append(failed, d.ID)
+			}
+		}
+	}
+	out.Codes = map[string]string{}
+	if len(failed) > 0 {
+		codes, err := tx.Query(ctx, `SELECT delivery_id::text,coalesce(code,'') FROM cairn.agent_delivery WHERE delivery_id=ANY($1::uuid[])`, failed)
+		if err != nil {
+			return out, err
+		}
+		var id, code string
+		if _, err = pgx.ForEachRow(codes, []any{&id, &code}, func() error {
+			out.Codes[id] = code
+			return nil
+		}); err != nil {
+			return out, err
 		}
 	}
 	if len(out.Inbox.Ended) > 0 {

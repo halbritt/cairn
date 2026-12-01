@@ -357,6 +357,14 @@ def inspect_browser(seed, url, pw, details=True):
         assert [p["recipient"] for p in attention["pairs"]] == expected
         assert [p["since"] for p in attention["pairs"]] == sorted(p["since"] for p in attention["pairs"])
         assert page.get_by_role("heading", name="Unanswered requests: 5 oldest of 7").is_visible()
+        # Focus that the owner moves off an agent link stays where it was put,
+        # also when the page draws its rows again.
+        link = page.locator("#view a[data-agent]").first
+        link.focus()
+        assert page.evaluate("document.activeElement.dataset.agent") == link.inner_text()
+        page.mouse.click(2, 300)
+        page.wait_for_timeout(2500)
+        assert page.evaluate("document.activeElement === document.body"), page.evaluate("document.activeElement.outerHTML")
         # Both ends of a pair lead to the agent when they are agent labels.
         assert page.locator("#pair-rows a[href^='/agent/agent-']").count() >= 5
         assert unlinked_agents(page) == []
@@ -955,6 +963,8 @@ def inspect_station(seed, context, url):
                 assert page.get_by_role("heading", name="Holds", exact=True).bounding_box()["y"] < height - 60
             page.screenshot(path=str(seed.directory / f"station-{width}.png"))
         write.click()
+        # A link inside a form would drop the draft when it is followed.
+        assert page.locator("#station-form a[data-agent]").count() == 0
         page.get_by_label("Summary", exact=True).fill("Station test request")
         body = "Only the selected Station message contains these words."
         page.get_by_label("Message", exact=True).fill(body)

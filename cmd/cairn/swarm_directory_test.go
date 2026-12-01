@@ -50,6 +50,14 @@ func TestAgentDirectory(t *testing.T) {
 	if got.Total != 2 || got.Panes != "live" || got.Invalid != "" || len(got.Agents) != 2 || got.Agents[0] != want[0] || got.Agents[1] != want[1] {
 		t.Fatalf("directory = %+v, want %+v", got, want)
 	}
+	// A project that its Plant line withholds is withheld here too.
+	for _, name := range []string{"team@example", "https://example.org/x", "a?b", "cairn publish"} {
+		facts.Sessions[0].Project = name
+		if hidden := s.agentDirectory(facts, census, panes, now).Agents[0].Project; hidden != "Text withheld" {
+			t.Fatalf("project %q is shown as %q", name, hidden)
+		}
+	}
+	facts.Sessions[0].Project = "orchard"
 	raw, _ := json.Marshal(got)
 	if strings.Contains(string(raw), "private") || strings.Contains(string(raw), "local-uid") || strings.Contains(string(raw), `"a"`) {
 		t.Fatalf("a withheld name, an owner or a raw session ID crossed: %s", raw)
@@ -82,12 +90,21 @@ func TestStoppedStationRecord(t *testing.T) {
 		Session: core.PlantSession{ID: "gone", Label: "agent-5", Project: "orchard", Harness: "codex", Model: "model-b", Owner: "local-uid:1000"},
 		Labels:  map[string]string{"agent/waiter": "agent-7", "agent/other": "agent-9"},
 		Inbox: core.StationFacts{Remaining: 4,
+			Operator: "local-uid:1000",
 			Queue: []core.StationDelivery{
+				{ID: "d-fanout", Kind: "request", Sender: "agent/other", Summary: "Sent to two inboxes", State: "pending", Since: since},
+				{ID: "d-owner", Kind: "notice", Sender: "local-uid:1000", State: "pending", Since: since},
 				{ID: "d-request", Kind: "request", Sender: "agent/waiter", Summary: "Please answer", State: "pending", Since: since},
 				{ID: "d-notice", Kind: "notice", Sender: "agent/other", Summary: "https://secret@example.org/x", State: "pending", Since: since},
 				{ID: "d-unknown", Kind: "notice", Sender: "agent/3f0c9f0e-1111-4222-8333-444455556666", State: "pending", Since: since},
 			},
-			Ended: []core.StationDelivery{{ID: "d-ended", Kind: "request", Sender: "agent:cairn-hosted", State: "ended", Final: "handled", Since: since}}},
+			Ended: []core.StationDelivery{
+				{ID: "d-ended", Kind: "request", Sender: "agent:cairn-hosted", State: "ended", Final: "handled", Since: since},
+				{ID: "d-cancelled", Kind: "request", Sender: "agent/waiter", State: "ended", Final: "failed", Since: since},
+				{ID: "d-retired", Kind: "notice", Sender: "agent/waiter", State: "ended", Final: "failed", Since: since},
+				{ID: "d-failed", Kind: "notice", Sender: "agent/waiter", State: "ended", Final: "failed", Since: since},
+			}},
+		Codes:      map[string]string{"d-cancelled": "operator_cancelled", "d-retired": "consumer_retired", "d-failed": "PRIVATE-CODE"},
 		EndedTotal: 31}
 	var asked string
 	s.readHistory = func(_ context.Context, _ string, label string) (core.HistoricalStation, error) {
@@ -99,7 +116,12 @@ func TestStoppedStationRecord(t *testing.T) {
 		{Event: "e-request", Sender: "agent/waiter", Recipient: "agent/gone", Delivery: "d-request"},
 		{Event: "e-closed", Sender: "agent/waiter", Recipient: "agent/gone", Delivery: "d-ended", Closed: true},
 		{Event: "e-offline", Sender: "agent/other", Recipient: "agent/gone", Delivery: "d-notice"},
+		// One request to two inboxes: the delivery of the other recipient
+		// comes last. The registered wait is on the event.
+		{Event: "e-fanout", Sender: "agent/other", Recipient: "agent/gone", Delivery: "d-fanout", Group: "g"},
+		{Event: "e-fanout", Sender: "agent/other", Recipient: "agent/elsewhere", Delivery: "d-elsewhere", Group: "g"},
 	}
+	facts.Attention.Waits = []core.PlantWait{{Event: "e-fanout", Owner: "agent/waiter", ID: "w"}}
 	attention := factoryNeeds{details: map[string]*needDetail{"stopped:k": {Row: needRow{Kind: "Stopped", Agent: "agent-5"}}}}
 	v := plantObservation{facts: facts, projection: &plantCensus{Lines: []*plantLine{}}, attention: &attention}
 	var last core.StationFacts
@@ -127,14 +149,27 @@ func TestStoppedStationRecord(t *testing.T) {
 		t.Fatalf("identity = %+v", id)
 	}
 	q := got.Queue
-	if len(q) != 3 || q[0].From != "agent-7" || len(q[0].Waiting) != 1 || q[0].Waiting[0] != "agent-7" || q[1].From != "agent-9" || len(q[1].Waiting) != 0 || q[2].From != "Unknown agent" {
+	if len(q) != 5 {
 		t.Fatalf("queue = %+v", q)
 	}
-	if e := got.Ended; len(e) != 1 || e[0].Final != "handled" || e[0].From != "agent:cairn-hosted" || len(e[0].Waiting) != 0 {
+	if fanout := q[0]; len(fanout.Waiting) != 1 || fanout.Waiting[0] != "agent-7" {
+		t.Fatalf("a wait on an event with two deliveries must mark the one in this inbox: %+v", fanout)
+	}
+	if owner := q[1]; owner.From != "You" {
+		t.Fatalf("a delivery from the operator = %+v", owner)
+	}
+	if q[2].From != "agent-7" || len(q[2].Waiting) != 1 || q[2].Waiting[0] != "agent-7" || q[3].From != "agent-9" || len(q[3].Waiting) != 0 || q[4].From != "Unknown agent" {
+		t.Fatalf("queue = %+v", q)
+	}
+	e := got.Ended
+	if len(e) != 4 || e[0].Final != "handled" || e[0].From != "agent:cairn-hosted" || len(e[0].Waiting) != 0 {
 		t.Fatalf("ended = %+v", e)
 	}
+	if e[1].Final != "cancelled by the owner" || e[2].Final != "ended with its stopped session" || e[3].Final != "failed" {
+		t.Fatalf("endings = %q, %q, %q", e[1].Final, e[2].Final, e[3].Final)
+	}
 	// The record carries no delivery ID, no session ID and no unsafe text.
-	for _, private := range []string{"d-request", "d-notice", "d-ended", "secret@", `"gone"`, "3f0c9f0e", "local-uid"} {
+	for _, private := range []string{"d-request", "d-notice", "d-ended", "d-fanout", "d-elsewhere", "secret@", `"gone"`, "3f0c9f0e", "local-uid", "PRIVATE-CODE", "operator_cancelled"} {
 		if strings.Contains(string(raw), private) {
 			t.Fatalf("%q crossed in %s", private, raw)
 		}
