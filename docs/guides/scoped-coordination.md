@@ -1,14 +1,11 @@
 # Coordinate a bounded group of workers
 
-This recipe shows a coordinator session handing one review to a small, known set of
-worker sessions. It uses exact topic and direct destinations, a response group, durable
-waits, selected results and explicit work-item links. When the round ends, it tears down
-its temporary topic. Each participant receives only the work addressed to it, and the
-coordinator never polls a model to learn whether replies have arrived.
-
-It combines existing features. Cairn adds no orchestrator, task graph or automatic
-subscriber discovery here. Read [session coordination](session-coordination.md) first for
-registration, inbox handling and replies.
+Use a temporary topic to send one review to a known set of workers. A response
+group records their replies, and a durable wait notifies the coordinator when
+the group closes. For ongoing assignments, use the
+[campaign ledger](#hosted-campaign-ledger-and-operation-idempotency).
+Start with [session coordination](session-coordination.md) for registration,
+inbox handling and replies.
 
 ## Who owns what
 
@@ -35,46 +32,10 @@ grants a session any capability.
   `COORD_TOKEN_FILE` is the coordinator's profile and `WORKER_TOKEN_FILE` is the profile of
   the worker running the command. Shell variables such as `COORD_AGENT`, `COORD_EXEC` and
   `COLLECTION` hold real values. Uppercase words in the examples are placeholders.
-- The operator has bound the Plane project with `cairn work project add` and enabled
-  `work-view/1`, `work-artifacts/1` and `coordination-waits/1`. Waits need a running
-  scheduler (`cairn schedule-serve`) or an operator sweep.
-- `next-turn-notices/1` matters only if a recipient supports quiet delivery (see below).
-  This recipe does not enable `work-advice/1`.
-
-- A Claude or Codex coordinator enables the compact inbox and either notice batches or
-  FYI digests for its own session before dispatching work (`--notice-batch` and
-  `--notice-digest` are mutually exclusive). They are off by default and are per-session
-  options, so a campaign whose coordinator skips this step pays a full wake turn for every
-  notice. Use the separate `cairn-lifecycle` binary with the binding configuration of the
-  coordinator's own account:
-
-  ```sh
-  cairn-lifecycle coordination configure-session-inbox --config BINDING_CONFIG \
-    --agent-id "$COORD_AGENT" --compact-inbox --notice-batch
-  ```
-
-  Pass `--notice-digest` instead of `--notice-batch` to enable FYI notice digests.
-
-  It prints `"status": "configured"`, needs no restart and leaves other sessions on the
-  binding unchanged. A replacement coordinator session must run it again. The session
-  must have started after the host's current lifecycle hooks were published: a session
-  still running an earlier hook generation accepts the command but keeps receiving full
-  contexts. Read and settle each compact delivery with the exact commands its text gives.
-  On a staged host these are full launcher paths ending in `inbox compact read HANDLE` and
-  `inbox compact settle HANDLE handled`, and no `cairn-inbox` helper on `PATH` is needed.
-  See [compact native notices](../compact-inbox.md).
-
-The commands are checked against the source revision that contains this guide. A running
-installation can be older, so check it first:
-
-```sh
-cairn version
-cairn agent --token-file "$COORD_TOKEN_FILE" version
-cairn work features status
-```
-
-Equal revision stamps do not prove that a deployed API, scheduler or native harness
-supports a capability. Check [build identity](../build-identity.md).
+- To receive a durable wait notice, have the operator enable
+  `coordination-waits/1` and run the scheduler. To link results to Plane,
+  have the operator bind the project and enable the work projection and
+  artifact features. See [work coordination](../operator/work-coordination.md).
 
 ## 1. Choose a temporary topic and subscribe the workers
 
@@ -103,18 +64,23 @@ shows the save-then-publish sequence. Then publish it to the topic with a respon
 cairn publish --token-file "$COORD_TOKEN_FILE" \
   --agent-id "$COORD_AGENT" --execution-id "$COORD_EXEC" --repo "$COLLECTION" \
   --request-id PUBLICATION_UUID --topic review.ROUND_ID --kind request \
+  --summary 'Review the report' \
   --response-deadline DEADLINE_RFC3339 --response-policy partial \
   --version SOURCE_VERSION SOURCE_UUID
 ```
 
-Keep the event body short: it is a pointer to the exact source version, and the
-workers read the details there. The group fixes its members from the deliveries created by
-this publication, between 1 and 100. `partial` keeps whatever replies arrived by the
-deadline. `all` marks the round incomplete unless every member replies. An empty topic
-refuses with `GROUP_EMPTY`.
+Supply a future RFC 3339 response deadline. The group fixes its membership
+from the 1 to 100 deliveries created by this publication. Both policies close
+as `collected` when everyone replies. At the deadline, `partial` closes as
+`partial` if anyone replied, or `incomplete` if nobody replied. With `all`,
+any missing reply leaves the group `incomplete`. The response deadline does
+not cancel workers.
 
-Check the snapshot with `cairn event-status EVENT_UUID` using the same connection flags.
-The deliveries should name exactly the subscribed workers.
+Use the returned `data.event_id` as `EVENT_UUID`. Check the snapshot with
+`cairn event-status EVENT_UUID` using the same connection flags. If publication
+returns `GROUP_EMPTY`, check the subscribers and their filters. For
+`GROUP_LIMIT`, narrow the recipient set. For `GROUP_EXPIRED`, select a future
+deadline. All three refusals leave the publication and deliveries uncreated.
 
 ## 3. Wait instead of polling
 
@@ -128,55 +94,51 @@ cairn wait create --token-file "$COORD_TOKEN_FILE" \
   --deadline WAIT_DEADLINE_RFC3339
 ```
 
-Choose a wait deadline later than the response deadline. The wait is satisfied by any
-closure of the group before the wait deadline: `collected` when every member replied, or
-`partial` or `incomplete` at the response deadline, including a closure with no replies at
-all. The scheduler then publishes one notice to the coordinator's inbox. Read the group
-state before using its results. If the wait deadline passes first, the wait ends with
-`terminal_reason: timeout` and still publishes its notice. For a single direct request, use `--predicate request_response` instead.
-A satisfied wait says nothing about whether the task succeeded.
+Choose a wait deadline later than the response deadline. Normal group closure
+by that cutoff satisfies the wait even when the group has zero replies. For
+closure at the response deadline, Cairn uses that deadline when evaluating
+the wait even if the scheduler catches up later. If the wait times out, it
+reaches `timed_out` with `terminal_reason: timeout`. The scheduler publishes
+the terminal notice. Check the group before using any results. For a single
+direct request, use `--predicate request_response`.
 
 ## 4. Workers complete and reply
 
-Each worker claims its delivery, reads the exact source version, and completes the delivery
-with a short selected result:
-
-```sh
-cairn inbox next --token-file "$WORKER_TOKEN_FILE" \
-  --agent-id WORKER_AGENT_UUID --execution-id WORKER_EXECUTION_UUID
-printf '%s\n' '{"record_id":"SOURCE_UUID","version":1}' | \
-  cairn agent --token-file "$WORKER_TOKEN_FILE" \
-  --agent-id WORKER_AGENT_UUID --execution-id WORKER_EXECUTION_UUID history
-cairn complete --token-file "$WORKER_TOKEN_FILE" \
-  --agent-id WORKER_AGENT_UUID --execution-id WORKER_EXECUTION_UUID \
-  --request-id COMPLETE_UUID --lease LEASE_UUID --stdin --shareable \
-  --task coordination-result/EVENT_UUID DELIVERY_UUID < result.txt
-```
-
-Replace `1` with the event's exact source version. Completion does not reply on its own. Publish a response to the coordinator's inbox,
-citing the request event and its correlation UUID and pointing at the exact result version
-that completion returned:
+Each worker uses its supplied native context or the
+[manual claim and completion steps](session-coordination.md#observe-claim-and-read).
+For manual settlement, publish the reply with the request's `from` address,
+`event_id` and `correlation_id`, and the exact result from completion:
 
 ```sh
 cairn publish --token-file "$WORKER_TOKEN_FILE" \
   --agent-id WORKER_AGENT_UUID --execution-id WORKER_EXECUTION_UUID \
-  --request-id REPLY_UUID --to "agent/$COORD_AGENT" --kind response \
+  --repo "$COLLECTION" --request-id REPLY_UUID \
+  --to "agent/$COORD_AGENT" --kind response \
   --causation-id EVENT_UUID --correlation-id CORRELATION_UUID \
-  --version RESULT_VERSION RESULT_UUID
+  --summary 'Report review result' --version RESULT_VERSION RESULT_UUID
 ```
 
-Native inbox contexts supply these arguments, or a `finish_reply` helper that journals
-both steps. Each member counts once. A second reply is `duplicate`, and a first reply
-after closure is `late`. A late reply never reopens a closed group.
-
-Publish the result as a pointer to its exact version. Don't paste intermediate tool
-output or transcripts into events or results, and don't capture private conversations.
+Native inbox contexts supply these arguments, or a `finish_reply` helper that
+journals both steps. In grouped work, acknowledgment and completion leave the
+reply count unchanged. Each member's first matching reply counts before
+closure. Later replies from a counted member are `duplicate`. A first matching
+reply after closure is `late`. A reply with a mismatched correlation, sender
+or destination is `unmatched`. See the
+[response group contract](../response-groups.md#reply-explicitly).
 
 ## 5. Read the results and link the selected ones
 
-After the wait notice arrives, the coordinator handles its inbox: the replies and the wait
-notice. It reads each reply's result at its exact version with `history`. To inspect the
-collection, use `cairn response-group EVENT_UUID` with the coordinator's connection flags.
+When the wait notice arrives, inspect the group using the coordinator's session:
+
+```sh
+cairn response-group --token-file "$COORD_TOKEN_FILE" \
+  --agent-id "$COORD_AGENT" --execution-id "$COORD_EXEC" EVENT_UUID
+```
+
+Check `state`, `responded` and `expected`. If a member has
+`payload_available: true`, read its exact `ref` with `agent history`.
+An unavailable payload can still count as a received reply. Acknowledge the
+wait notice and the reply deliveries in your own inbox after reading them.
 
 The operator links the results worth keeping to the Plane work item. These commands use
 the operator's database channel. The agent API has no route for them, so a worker or
@@ -215,23 +177,30 @@ recipient:
 - **Routine deferral** (`--notice-urgency routine --notice-defer-seconds N`, at most 60).
   The delivery exists at once but becomes available only after the deferral.
 
-Native integrations handle up to three already waiting notices in one turn, each with its
-own outcome ([compact inbox](../compact-inbox.md)). Choose `urgent` only for notices that
-should skip deferral. Neither option promises an immediate wake.
+Native delivery waits for a supported turn boundary. An urgent notice skips
+routine deferral. For supported harnesses using native delivery with the
+installer's Herdr integration, compact inbox and FYI digests are defaults.
+Bounded notice batches are an alternative to digests, with up to three
+notices per turn. For binding defaults, per-session overrides and exact
+settlement commands, see [compact inbox](../compact-inbox.md).
 
 ## 7. Tear down the temporary topic
 
-At the end of the round, each worker unsubscribes its own session:
+At the end of the round, each worker can confirm and remove its own subscription:
 
 ```sh
+cairn subscriptions --token-file "$WORKER_TOKEN_FILE" \
+  --agent-id WORKER_AGENT_UUID --execution-id WORKER_EXECUTION_UUID \
+  --repo "$COLLECTION"
 cairn unsubscribe --token-file "$WORKER_TOKEN_FILE" \
   --agent-id WORKER_AGENT_UUID --execution-id WORKER_EXECUTION_UUID \
   --repo "$COLLECTION" --request-id UNSUBSCRIBE_UUID --topic review.ROUND_ID
 ```
 
-Unsubscribing stops future fanout only. Deliveries already addressed to that worker stay
-in its inbox and remain claimable and inspectable. A later publication to the topic
-reaches no one. Retry an uncertain unsubscribe with the same request UUID.
+Unsubscribing stops future fanout for that session. Deliveries already addressed
+to it stay in its inbox for handling and inspection. Once all sessions have
+unsubscribed, an ungrouped publication has no recipients. Retry an uncertain
+unsubscribe with the same request UUID.
 
 Cairn does not expire subscriptions or drop subscribers automatically. A worker that left
 (`stopped`) or whose presence expired (`offline`) still receives topic fanout until it
@@ -243,16 +212,15 @@ withdraw the request.
 
 ## Team hierarchy routing and filtered topic subscriptions
 
-When the owner describes a swarm and asks you to start it, the lead records the
-owner's prose as the campaign description and gives each member, including the
-root, a free-text role label drawn from the description. The existing reporting
-hierarchy and filtered subscriptions route routine updates through sub-leads
-when the campaign has them.
+Use a campaign when assignments and decisions need to survive across sessions.
+The coordinator records the agreed purpose in `OWNER_DESCRIPTION`. Set the
+display labels from that description and enroll the sessions in the reporting
+hierarchy. The sample uses a root coordinator, one lead and one worker.
 
 ```sh
 cairn team set-campaign --token-file "$COORD_TOKEN_FILE" \
   --agent-id "$COORD_AGENT" --execution-id "$COORD_EXEC" --repo "$COLLECTION" \
-  --campaign CAMPAIGN_NAME --root-agent "agent/$COORD_AGENT" \
+  --campaign CAMPAIGN_NAME --root-agent "agent/$COORD_AGENT" --shareable \
   --description "$OWNER_DESCRIPTION" --out-of-chain-policy reroute
 
 cairn team set-member --token-file "$COORD_TOKEN_FILE" \
@@ -305,19 +273,18 @@ cairn subscribe --token-file "$COORD_TOKEN_FILE" \
   --topic campaign.CAMPAIGN_NAME --actions decide,complete --blockers
 ```
 
-With these subscriptions, a worker's routine notice on `campaign.CAMPAIGN_NAME` reaches its
-lead and not the root coordinator; a blocker reaches the root only when the lead escalates
-it or when the root's subscription matches (`--blockers`).
+With these subscriptions, routine notices with action `none` or `review`
+from direct reports reach their lead. The coordinator's filter also admits
+`decide`, `complete` and blocker events on that topic. Confirm the expected
+recipients using the publication's `event-status`.
 
 ## Hosted campaign ledger and operation idempotency
 
-Coordinators, sub-leads, and workers keep campaign state in Cairn's hosted ledger
-rather than in workspace journals. **Do not keep private intent, result, or
-receipt files on disk**: private per-message files accumulate thousands of files and force
-repeated context compactions. A coordinator or replacement session in a fresh empty
-directory reconstructs the campaign description, members with their roles,
-assignments, owners, open decisions, blockers, holds, derived context summaries,
-and operation receipts from one `cairn ledger get` call:
+Use the hosted ledger to record an assignment, send it and link the selected
+result. Choose one item key for the assignment and a separate operation key
+for each send or settlement. Use assignment or result text on stdin. Cairn
+keeps the operation journal in the campaign so a resumed session can use
+`ledger get` to find the current state.
 
 ```sh
 cairn ledger set --token-file "$COORD_TOKEN_FILE" \
@@ -331,17 +298,32 @@ cairn ledger send --token-file "$COORD_TOKEN_FILE" \
   --campaign CAMPAIGN_NAME --op-key send-slice-auth \
   --to "agent/$WORKER_AGENT" --kind request --shareable --stdin \
   --item-key slice-auth --summary 'Dispatch slice-auth' < assignment.txt
+```
 
+For a manual consumer, the worker
+[claims the delivery and reads the source](session-coordination.md#observe-claim-and-read).
+Use its delivery and lease UUIDs to complete and reply. If your native
+integration manages the claim, use the commands it supplies.
+
+```sh
 cairn ledger complete --token-file "$WORKER_TOKEN_FILE" \
   --agent-id "$WORKER_AGENT" --execution-id "$WORKER_EXEC" --repo "$COLLECTION" \
   --campaign CAMPAIGN_NAME --op-key complete-slice-auth \
-  --lease LEASE_UUID --reply-to "agent/$LEAD_AGENT" --shareable --stdin \
+  --lease LEASE_UUID --reply-to "agent/$COORD_AGENT" --shareable --stdin \
   --item-key slice-auth --summary 'Completed slice-auth' DELIVERY_UUID < result.txt
 
 cairn ledger get --token-file "$COORD_TOKEN_FILE" \
   --agent-id "$COORD_AGENT" --execution-id "$COORD_EXEC" --repo "$COLLECTION" \
   --campaign CAMPAIGN_NAME
 ```
+
+Here the coordinator sent the request, so the worker replies to the
+coordinator. For other assignments, use the actual request publisher.
+`ledger complete` takes the causation and correlation IDs from the delivery
+when they are omitted. Look for `state: committed`, the exact `result` and
+the `reply_event` in its response. With `--item-key`, completion also links
+the result to the assignment. Check the `assignments` list from `ledger get`
+for the item key and its current status.
 
 - Typed ledger items (`assignment`, `decision`, `blocker`, `hold`) link exact source and
   result `(record_id, version)` references plus event and delivery UUIDs, and enforce
@@ -359,79 +341,45 @@ cairn ledger get --token-file "$COORD_TOKEN_FILE" \
 
 ## Coordinator role inbox and ledger-driven session handoff
 
-Every campaign binds a stable role inbox address `role/CAMPAIGN_NAME/root`.
-Leads and workers report to `--to role/CAMPAIGN_NAME/root` (or `--reply-to
-role/CAMPAIGN_NAME/root`), so replacing a long-running coordinator session never requires
-notifying subordinates of a new inbox UUID.
+An active campaign with a bound root accepts reports addressed to
+`--to role/CAMPAIGN_NAME/root`. The address resolves to the current
+coordinator in the collection. For replies, keep the request's original
+causation and correlation IDs and use its return address. Cairn can forward
+that address while the predecessor remains stopped on the execution that
+handed off. If the predecessor resumes, explicitly addressing that session
+can reach it again.
 
 Campaigns default to `max_coordinator_age_seconds: 14400` and
 `max_coordinator_compactions: 3` on creation (pass `0` or `--no-coordinator-limits`
 to opt out). Lifecycle `SessionStart` (`source=compact`) hooks automatically invoke
-`ledger-compaction` (`RecordCoordinatorCompaction`) when the session leads an
-active campaign unless `CAIRN_DISABLE_AUTO_LEDGER_COMPACTION=1` or config
-`auto_ledger_compaction: false` is set. You can also adjust thresholds on
-`team set-campaign`, record compactions manually with `ledger compact`, inspect
-thresholds with `ledger handoff-check`, and atomically hand off to a fresh
-coordinator session with `ledger handoff`:
+`ledger-compaction` for supported sessions unless disabled. You can adjust
+thresholds with `team set-campaign` and record a compaction manually with
+`ledger compact`. To hand off, start and identify the successor through its
+normal integration. This example uses a distinct, current successor session
+under the same profile. Run the check and handoff from the current coordinator:
 
 ```sh
-cairn team set-campaign --token-file "$COORD_TOKEN_FILE" \
-  --agent-id "$COORD_AGENT" --execution-id "$COORD_EXEC" --repo "$COLLECTION" \
-  --campaign CAMPAIGN_NAME --max-coordinator-age-seconds 14400 \
-  --max-coordinator-compactions 3
-
-cairn ledger compact --token-file "$COORD_TOKEN_FILE" \
+cairn ledger handoff-check --token-file "$COORD_TOKEN_FILE" \
   --agent-id "$COORD_AGENT" --execution-id "$COORD_EXEC" --repo "$COLLECTION" \
   --campaign CAMPAIGN_NAME
 
 cairn ledger handoff --token-file "$COORD_TOKEN_FILE" \
   --agent-id "$COORD_AGENT" --execution-id "$COORD_EXEC" --repo "$COLLECTION" \
-  --campaign CAMPAIGN_NAME --if-needed \
-  --new-binding coord-CAMPAIGN_NAME --new-native-session NEW_NATIVE_SESSION_ID
+  --campaign CAMPAIGN_NAME --if-needed --request-id HANDOFF_UUID \
+  --to-session SUCCESSOR_AGENT_UUID:SUCCESSOR_EXECUTION_UUID
 ```
 
-`ledger handoff` writes a ledger-derived handoff `note` record (pass `--shareable` when
-supplying a freeform `--note` on a shareable campaign), registers or binds the fresh
-session to `role/CAMPAIGN_NAME/root`, re-parents direct reports and root-owned ledger items,
-transfers pending inbox deliveries and active topic subscriptions without duplicating
-already-settled messages, forwards late messages still addressed to the stopped predecessor,
-and stops the old coordinator session.
+With `--if-needed`, a threshold that has yet to be reached returns
+`performed: false`. `AGENT_BUSY` means the current coordinator has an
+unexpired claim or unfinished host attempt. Finish or reconcile that work
+before attempting another handoff. Preserve the same UUID and arguments for
+an uncertain retry.
 
-## Verified behavior
-
-`scripts/check_scoped_coordination_recipe.py` runs this recipe end to end with real CLI
-and local API operations on a disposable database. Only Plane is a stand-in, and it
-answers reads only. The fixture registers five sessions, each with its own profile: one coordinator, three
-workers and one unrelated session. The third worker never replies; before teardown it
-leaves (stopped), then resumes to unsubscribe. It checks that:
-
-- the topic snapshot names exactly the three subscribed workers;
-- the unrelated session receives no deliveries or queued quiet notices, and its own
-  subscription is unchanged;
-- a direct request reaches only its recipient;
-- two of three replies leave the group `partial` at its deadline, with
-  `reported_task_outcome: unknown`;
-- each wait is satisfied and its notice published by a scheduler sweep;
-- selected results are readable at their exact versions and linked through the operator
-  channel, and the work projection returns explicit associations with no copied result text;
-- the agent API returns `NOT_FOUND` for the work-association and artifact operations;
-- quiet delivery to an unsupported recipient refuses with no event, while a routine
-  deferred notice stays pending;
-- a stopped subscriber still receives fanout, and the coordinator's own unsubscribe
-  changes no worker subscription;
-- explicit teardown leaves no active subscription, a later publication has no deliveries,
-  and already-addressed deliveries remain claimable;
-- a late reply does not reopen the group, and Plane's projected fields are unchanged.
-
-Run it through the integration runner, or against an explicit disposable database:
-
-```sh
-CAIRN_TEST_ONLY='check_scoped_coordination_recipe' make test-integration
-```
-
-The fixture does not exercise quiet delivery to a supported native recipient. The native
-fixtures listed in [work coordination](../operator/work-coordination.md) cover that. It
-makes no claim about task quality, model cost, or efficiency.
+After `performed: true`, the successor takes the root role. Cairn writes a
+handoff record, transfers the coordinator's unsettled inbox work, active
+subscriptions, outstanding waits and root-owned items, and marks the old
+session stopped. Read the handoff record and run `ledger get` from the successor
+to confirm assignments, blockers and holds before dispatching more work.
 
 ## Admission and reservations
 

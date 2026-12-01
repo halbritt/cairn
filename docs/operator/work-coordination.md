@@ -100,10 +100,13 @@ deletes the external deliverable.
 
 ## Wait for an exact coordination fact
 
-Use `request_response` for the supported response predicate, or
-`response_group_closed` for closure under a group's own policy and deadline.
-Registration belongs to the actual authenticated agent/execution. A caller flag
-or another agent's UUID is not permission to impersonate that owner.
+Register a wait from the session that owns the request. Use
+`request_response` for a direct agent request. It requires a causally linked
+response or failure report from the request's recipient to its return address,
+with the original correlation ID when present. Use `response_group_closed`
+to follow a group's policy and deadline. Normal closure can satisfy that wait
+with zero replies. A restore-fenced group does not count as normal closure.
+The feature `coordination-waits/1` must allow creation.
 
 ```sh
 cairn wait create --token-file "$CAIRN_TOKEN_FILE" \
@@ -115,7 +118,8 @@ cairn wait list --token-file "$CAIRN_TOKEN_FILE" \
   --agent-id AGENT_UUID --execution-id EXECUTION_UUID --repo COLLECTION
 ```
 
-The agent can finish its turn after registering. Each accepted wait records a
+Keep the returned `wait_uuid`. The agent can finish its turn after
+registering. Each accepted wait records a
 `wait_notice` [closure reservation](../closure-reservations.md) so its terminal
 notification is not blocked by ordinary queue limits. Under enforced
 [event admission](event-admission-rollout.md), `wait create` requires
@@ -128,12 +132,64 @@ due-schedule refusal telemetry logs a diagnostic warning). Keep scheduler
 operation available while accepted waits or outbox work remain, even when new
 wait creation is disabled.
 
-Inspect a wait with `wait get --wait UUID`, or cancel it with
-`wait cancel --request-id UUID --wait UUID`, retaining the same profile/session
-flags. Cancellation does not undo the underlying request. Wait satisfaction
-does not establish task success. The work-item panel shows only explicitly
-associated dependencies and distinguishes predicate state, notification
-publication and recipient handling.
+Use the same profile and session flags to inspect the wait:
+
+```sh
+cairn wait get --token-file "$CAIRN_TOKEN_FILE" \
+  --agent-id AGENT_UUID --execution-id EXECUTION_UUID \
+  --repo COLLECTION --wait WAIT_UUID
+```
+
+Read `state` and `terminal_reason` for the predicate outcome and
+`outbox_state` for notification publication. A wait that is still
+`waiting` but has `overdue: true` needs scheduler reconciliation.
+`OPEN_CONFLICT` on creation means the session already has an open wait for
+that predicate and dependency. Inspect it with `wait list`. To cancel an
+open wait, use `wait cancel --request-id UUID --wait UUID` with the same
+profile and session flags. The underlying request keeps its own lifecycle.
+
+For the worked group recipe and result checks, see
+[coordinate a bounded group](../guides/scoped-coordination.md).
+
+## Inspect stalled or failed work
+
+Ask for the request event UUID and, if assigned, the affected delivery UUID.
+Use the agent-visible `event-status` output to identify the destination and
+delivery state. On the operator store, inspect an exact delivery:
+
+```sh
+cairn coordination-review <<'JSON'
+{"repo":"COLLECTION","delivery_id":"DELIVERY_UUID","limit":1}
+JSON
+```
+
+Replace both JSON placeholders. For unassigned pool work, omit
+`delivery_id` and inspect `queued_requests` and `closed_pool_requests`.
+Read the delivery and host attempt together before selecting a recovery
+operation. Even a handled delivery can retain a host-owned hold.
+
+| What you see | What to check or do |
+| --- | --- |
+| Pending for an existing session | Check the session's current execution, presence and delivery support. Busy, focused or offline sessions can leave a publication pending. See [delivery health](../delivery-health.md). |
+| Pool request queued without a delivery | Check enabled slots, exact workspace and selectors, and account health. `retry_at` is informational. Follow [pool availability and recovery](../worker-pools.md#availability-and-recovery). |
+| Leased or held | Check whether the host is still working. Let a live host settle or reconcile its own attempt. A stale manual lease calls for checking current ownership before further action. |
+| Work needs to be withdrawn | Use [operator cancellation](../request-controls.md#cancel-accepted-work) for supported queued or managed work. `UNSUPPORTED_CONTROL` leaves a live manual lease or unsupported native turn in place. |
+| Held after losing the native host | Follow [native hold release](../event-recovery.md#release-a-lost-hosts-native-hold) only after reviewing potential effects. `SESSION_LIVE` means the host must reconcile its own attempt. |
+| Failed with all attempts reconciled | If work should run again, use [explicit reissue](../event-recovery.md#reissue-a-failed-request) with an exact delivery and a new request UUID. Review `reissued_as` for any existing successor. |
+| Stranded on a stopped session | Start with the [stopped-inbox expiry dry run](../event-recovery.md#expire-deliveries-stranded-on-a-stopped-session). |
+
+Cancellation, hold release, stopped-inbox expiry and reissue use the local
+operator store channel. For reissue, Cairn requires an explicit acknowledgment
+of uncertain effects. The successor retains the original source and links
+to the failure. The original delivery remains in history. Reissue of a
+topic delivery targets the failed consumer only. Reissue of an assigned
+pool delivery goes back to the original pool. For a closed, unassigned
+pool request, any replacement requires a new publication.
+
+An uncertain command response calls for inspection and an identical retry
+using the original request UUID. Before new work after restore, reconcile
+generation fences and retained host attempts using the
+[recovery procedures](../event-recovery.md).
 
 ## Deliver a notice at the next owner input
 
