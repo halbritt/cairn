@@ -599,8 +599,9 @@ def inspect_shift(seed, context, url):
                 (SELECT count(*) FROM cairn.agent_session WHERE repo='fixture:plant' AND started_at BETWEEN {period}),
                 (SELECT count(*) FROM cairn.campaign_coordinator_handoff WHERE repo='fixture:plant' AND created_at BETWEEN {period}),
                 (SELECT count(*) FROM cairn.agent_event e JOIN cairn.record_version v USING(record_id,version)
-                WHERE e.publisher='fixture-plant' AND e.repo='fixture:plant' AND v.task_id LIKE 'coordination/swarm/%' AND e.created_at BETWEEN {period})""")
-            assert [counts[k] for k in ("reply","started","handoff","write")] == list(map(int,expected.split("|")))
+                WHERE e.publisher='fixture-plant' AND e.repo='fixture:plant' AND e.kind IN ('request','notice')
+                AND v.task_id LIKE 'coordination/swarm/%' AND e.created_at BETWEEN {period})""")
+            assert [counts[k] for k in ("reply","started","handoff","write")] == list(map(int,expected.split("|"))), (counts, expected)
             assert counts["stopped"] == counts["compaction"] == 1
             assert counts["reply"] > previous
             previous = counts["reply"]
@@ -953,8 +954,9 @@ def inspect_station(seed, context, url):
         write = page.get_by_role("button", name="Write to " + label)
         page.locator("html[data-store-ready=true]").wait_for()
         assert write.is_enabled()
-        assert page.get_by_role("button", name="Reply", exact=True).is_disabled()
-        assert page.get_by_text("Not available: needs a decision of the owner", exact=True).is_visible()
+        # Owner decision 3: no control reads "needs a decision of the owner".
+        assert "decision of the owner" not in page.locator("#station-screen").inner_text()
+        page.get_by_role("heading", name="Requests to you", exact=True).wait_for()
         for width, height in [(1280, 800), (390, 844)]:
             page.set_viewport_size({"width":width, "height":height})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -1038,8 +1040,9 @@ def inspect_station(seed, context, url):
         page.goto(url + "/line/project%3Aorchard")
         page.locator("#line-agents a[href^='/agent/']").first.click()
         page.locator("html[data-store-ready=true]").wait_for()
-        assert page.locator("#station-buttons button:disabled").count() == 5
-        assert page.locator("#station-buttons").inner_text().count("Not available: needs a decision of the owner") == 5
+        inspect_station_outside_campaign(seed, page)
+        inspect_replies(seed, page, url)
+        inspect_owner_decision(seed, page, url)
         stopped = seed.sql("SELECT 'agent-'||ordinal FROM cairn.agent_session WHERE native_session_id='past-member-stop'")
         page.goto(url + "/agent/" + stopped)
         page.locator("#station-line:text-matches('Stopped session')").wait_for()
@@ -1047,6 +1050,188 @@ def inspect_station(seed, context, url):
         assert page.locator("#station-line a[href^='/needs?row=']").count() == 1
     finally:
         page.close()
+
+
+def keyboard_fill(page, label, text, form="#station-form"):
+    page.locator(form).get_by_label(label, exact=True).focus()
+    page.keyboard.type(text)
+
+
+def keyboard_press(locator):
+    locator.focus()
+    assert locator.evaluate("b => b === document.activeElement")
+    locator.page.keyboard.press("Enter")
+
+
+def inspect_station_outside_campaign(seed, page):
+    """Owner decision 3 on the Station of an agent in no campaign: write,
+    replace my notice, cancel one delivery and cancel a wait, each by keyboard,
+    at 1280 px and at 390 px. Each changes exactly its one target."""
+    label = page.locator("#station-name").inner_text()
+    agent = seed.sql(f"SELECT agent_id FROM cairn.agent_session WHERE 'agent-'||ordinal='{label}'")
+    assert seed.sql(f"""SELECT count(*) FROM cairn.agent_team_member
+        WHERE member='agent/{agent}' AND active""") == "0"
+    assert "decision of the owner" not in page.locator("#station-screen").inner_text()
+    # A wait that this agent owns, on a request it sent.
+    seed.sql(f"""INSERT INTO cairn.agent_wait(wait_uuid,collection,owner_principal,owner_agent_uuid,creation_execution_uuid,
+            registration_destination,sensitivity_ceiling,profile_binding_id,predicate_kind,dependency_event_uuid,deadline,
+            generation,reserved_notice_event_uuid,reserved_source_record_uuid)
+        SELECT gen_random_uuid(),'fixture:plant',publisher,'{agent}',
+            (SELECT execution_id FROM cairn.agent_session WHERE agent_id='{agent}'),'{{}}','shareable','seed',
+            'request_response',event_id,now()+interval '1 day',
+            (SELECT generation FROM cairn.retrieval_generation WHERE singleton),gen_random_uuid(),gen_random_uuid()
+        FROM (SELECT e.event_id,'agent/{agent}' publisher FROM cairn.agent_event e
+            WHERE e.repo='fixture:plant' AND e.kind='notice' ORDER BY e.event_id LIMIT 1) d""")
+    form = page.locator("#station-form")
+    result = page.locator("#station-result")
+    for width, height in [(1280, 800), (390, 844)]:
+        page.set_viewport_size({"width": width, "height": height})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.wait_for_function("() => !document.querySelector('#station-buttons button').disabled")
+        # Write: one notice to this agent.
+        summary = f"Outside notice {width}"
+        keyboard_press(page.get_by_role("button", name="Write to " + label))
+        form.get_by_label("Kind", exact=True).select_option("notice")
+        keyboard_fill(page, "Summary", summary)
+        keyboard_fill(page, "Message", "Notice body outside a campaign")
+        keyboard_press(form.get_by_role("button", name="Send", exact=True))
+        result.get_by_text("Sent. Check the message envelope for receipt.", exact=True).wait_for()
+        assert seed.sql(f"""SELECT count(*) FROM cairn.agent_event WHERE repo='fixture:plant'
+            AND publisher='fixture-plant' AND summary='{summary}' AND destination_name='agent/{agent}'""") == "1"
+        # Replace: only my own notice to this same agent.
+        page.locator("#station-inbox").get_by_text(summary + " · sent, not yet seen", exact=True).wait_for()
+        keyboard_press(page.locator("#station-buttons").get_by_role("button", name="Replace my earlier notice"))
+        form.get_by_label("Earlier notice", exact=True).select_option(label=summary)
+        keyboard_fill(page, "Summary", "Revised " + summary)
+        keyboard_fill(page, "Message", "Revised body")
+        keyboard_press(form.get_by_role("button", name="Replace notice", exact=True))
+        page.locator("#station-inbox").get_by_text("Revised " + summary + " · sent, not yet seen", exact=True).wait_for()
+        replaced = seed.sql(f"""SELECT string_agg(d.state||':'||d.code,',') FROM cairn.agent_delivery d
+            JOIN cairn.agent_event e USING(event_id) WHERE e.summary='{summary}'""")
+        assert replaced == "ignored:superseded", replaced
+        # Cancel one delivery, after its preview.
+        before = seed.sql(f"""SELECT string_agg(delivery_id::text||state,',' ORDER BY delivery_id) FROM cairn.agent_delivery
+            WHERE consumer<>'agent/{agent}'""")
+        cancel = page.locator("#station-inbox button:enabled", has_text="Cancel this delivery").first
+        target = cancel.get_attribute("data-row").removeprefix("delivery/")
+        keyboard_press(cancel)
+        form.get_by_text("Recipient: " + label, exact=False).wait_for()
+        form.get_by_text("Delivery " + target, exact=True).wait_for()
+        keyboard_fill(page, "Reason", "Fixture delivery no longer needed")
+        keyboard_press(form.get_by_role("button", name="Confirm cancellation"))
+        result.get_by_text("Cancelled.", exact=True).wait_for()
+        cancelled = seed.sql(f"SELECT state||':'||code FROM cairn.agent_delivery WHERE delivery_id='{target}'")
+        assert cancelled.endswith(":operator_cancelled"), cancelled
+        assert seed.sql(f"""SELECT string_agg(delivery_id::text||state,',' ORDER BY delivery_id) FROM cairn.agent_delivery
+            WHERE consumer<>'agent/{agent}'""") == before
+        page.screenshot(path=str(seed.directory / f"station-outside-{width}.png"))
+    # Cancel the wait this agent owns, with the owner the page shows.
+    wait = page.locator("#station-inbox button:enabled", has_text="Cancel this wait").first
+    wait_id = wait.get_attribute("data-row").removeprefix("wait/")
+    keyboard_press(wait)
+    keyboard_press(form.get_by_role("button", name="Confirm cancellation"))
+    result.get_by_text("Cancelled.", exact=True).wait_for()
+    assert seed.sql(f"SELECT state FROM cairn.agent_wait WHERE wait_uuid='{wait_id}'") == "cancelled"
+    # An ended delivery reads "Already ended" with its final state.
+    ended = page.get_by_role("heading", name="Recently ended").locator("+ ul")
+    assert "Already ended · failed" in ended.inner_text()
+
+
+def inspect_owner_decision(seed, page, url):
+    """Only an open decision that the owner owns reads "waiting on decision
+    from owner", on Plant, Needs you, Line and the Station that waits on it."""
+    root = seed.sql("""SELECT 'agent-'||s.ordinal FROM cairn.agent_team_campaign c JOIN cairn.agent_session s
+        ON 'agent/'||s.agent_id=c.root_agent WHERE c.repo='fixture:plant' AND c.campaign='search-rework'""")
+    seed.sql("""INSERT INTO cairn.campaign_ledger_item(repo,campaign,kind,item_key,owner,status,summary,updated_by)
+        VALUES ('fixture:plant','search-rework','decision','owner-choice','fixture-plant','open','Choose the cutover day','fixture')""")
+    page.goto(url + "/needs")
+    row = page.locator("#need-list .need-row").filter(has_text="Choose the cutover day")
+    row.locator(".need-handoff").get_by_text("waiting on decision from owner", exact=False).wait_for()
+    assert row.locator(".need-handoff").inner_text().startswith("Write your decision to agent-")
+    for width, height in [(390, 844), (1280, 800)]:
+        page.set_viewport_size({"width": width, "height": height})
+        assert row.locator(".need-handoff").is_visible()
+        page.screenshot(path=str(seed.directory / f"needs-owner-decision-{width}.png"))
+    assert page.locator("#need-list .need-row").filter(has_text="waiting on decision from owner").count() == 1
+    page.goto(url + "/line/campaign%3Asearch-rework")
+    gate = page.locator("#line-gates p").filter(has_text="Choose the cutover day")
+    gate.wait_for()
+    assert "waiting on decision from owner" in gate.inner_text()
+    assert page.locator("#line-gates").inner_text().count("waiting on decision from owner") == 1
+    page.goto(url + "/agent/" + root)
+    page.locator("#station-work").get_by_text("waiting on decision from owner", exact=False).wait_for()
+    seed.sql("DELETE FROM cairn.campaign_ledger_item WHERE item_key='owner-choice'")
+
+
+def seed_owner_request(seed, agent, summary):
+    """One open request of an agent to the owner, which the agent waits on."""
+    return seed.sql(f"""WITH e AS (
+            INSERT INTO cairn.agent_event(event_id,repo,publisher,kind,record_id,version,sensitivity,destination_type,destination_name,summary)
+            SELECT gen_random_uuid(),'fixture:plant','agent/{agent}','request',record_id,version,'shareable','agent','fixture-plant','{summary}'
+            FROM cairn.record_version WHERE repo='fixture:plant' LIMIT 1 RETURNING event_id),
+        d AS (INSERT INTO cairn.agent_delivery(delivery_id,event_id,consumer,state,available_at)
+            SELECT gen_random_uuid(),event_id,'fixture-plant','pending',now() FROM e RETURNING delivery_id),
+        w AS (INSERT INTO cairn.agent_wait(wait_uuid,collection,owner_principal,owner_agent_uuid,creation_execution_uuid,
+                registration_destination,sensitivity_ceiling,profile_binding_id,predicate_kind,dependency_event_uuid,deadline,
+                generation,reserved_notice_event_uuid,reserved_source_record_uuid)
+            SELECT gen_random_uuid(),'fixture:plant','agent/{agent}','{agent}',
+                (SELECT execution_id FROM cairn.agent_session WHERE agent_id='{agent}'),'{{}}','shareable','seed',
+                'request_response',event_id,now()+interval '1 day',
+                (SELECT generation FROM cairn.retrieval_generation WHERE singleton),gen_random_uuid(),gen_random_uuid() FROM e)
+        SELECT e.event_id||' '||d.delivery_id FROM e,d""").split()
+
+
+def check_reply(seed, event, delivery):
+    """One response names the request as its cause; the sender stops waiting;
+    the owner's delivery stays pending until it is acknowledged (AC-73, AC-94)."""
+    assert seed.sql(f"""SELECT count(*)||':'||min(destination_name) FROM cairn.agent_event WHERE kind='response'
+        AND causation_id='{event}' AND publisher='fixture-plant'""") == "1:" + seed.sql(
+        f"SELECT publisher FROM cairn.agent_event WHERE event_id='{event}'")
+    assert seed.sql(f"SELECT state FROM cairn.agent_delivery WHERE delivery_id='{delivery}'") == "pending"
+    assert seed.sql(f"SELECT state FROM cairn.agent_wait WHERE dependency_event_uuid='{event}'") == "satisfied"
+
+
+def inspect_replies(seed, page, url):
+    """Reply by keyboard from Station at 390 px and from Needs you at 1280 px."""
+    label = page.locator("#station-name").inner_text()
+    agent = seed.sql(f"SELECT agent_id FROM cairn.agent_session WHERE 'agent-'||ordinal='{label}'")
+    first = seed_owner_request(seed, agent, "Station reply request")
+    second = seed_owner_request(seed, agent, "Needs reply request")
+    page.set_viewport_size({"width": 390, "height": 844})
+    row = page.locator("#station-buttons li").filter(has_text="Station reply request")
+    row.wait_for()
+    assert "waits for your reply" in row.inner_text()
+    keyboard_press(row.get_by_role("button", name="Reply", exact=True))
+    keyboard_fill(page, "Summary", "Station answer")
+    keyboard_fill(page, "Message", "Answer from the Station.")
+    keyboard_press(page.locator("#station-form").get_by_role("button", name="Send reply", exact=True))
+    page.locator("#station-result").get_by_text("Replied.", exact=False).wait_for()
+    check_reply(seed, *first)
+    row.get_by_text("not yet acknowledged", exact=False).wait_for()
+    assert row.get_by_role("button", name="Reply", exact=True).is_disabled() and "Already replied" in row.inner_text()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=str(seed.directory / "station-reply-390.png"))
+
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.goto(url + "/needs?row=sent%3A" + second[1])
+    page.locator("html[data-store-ready=true]").wait_for()
+    keyboard_press(page.locator("#reply-request:enabled"))
+    keyboard_fill(page, "Summary", "Owner answer", form="#need-reply")
+    keyboard_fill(page, "Message", "Go ahead with the cutover.", form="#need-reply")
+    keyboard_press(page.locator("#need-reply").get_by_role("button", name="Send reply"))
+    page.wait_for_function("""() => document.getElementById('detail-notice').textContent.startsWith('Replied.')
+        || document.querySelector('#need-reply .reason')?.textContent""")
+    assert page.locator("#detail-notice").inner_text().startswith("Replied."), page.locator("#need-detail").inner_text()
+    check_reply(seed, *second)
+    page.locator("#reply-request:disabled").wait_for()
+    assert "Already replied" in page.locator("#need-actions").inner_text()
+    replied = page.locator(f'#need-list .need-row:has(a[data-need="sent:{second[1]}"]) .need-handoff')
+    replied.get_by_text("replied, not yet acknowledged", exact=False).wait_for()
+    page.screenshot(path=str(seed.directory / "needs-reply-1280.png"))
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.locator("#close-detail").click()
+    assert replied.is_visible() and "replied, not yet acknowledged" in replied.inner_text()
+    page.screenshot(path=str(seed.directory / "needs-reply-390.png"))
 
 
 def inspect_factory_needs(seed, page, url, attention):
@@ -1110,8 +1295,8 @@ def inspect_factory_needs(seed, page, url, attention):
     opener.click()
     read = page.get_by_role("button", name="Read message")
     read.wait_for()
-    assert page.get_by_role("button", name="Reply", exact=True).is_disabled()
-    assert "Not available: needs a decision of the owner" in page.locator("#need-actions").inner_text()
+    assert page.get_by_role("button", name="Reply", exact=True).is_enabled()
+    assert "decision of the owner" not in page.locator("#need-actions").inner_text()
     body = "The selected delivery's message body."
     assert body not in page.content() + json.dumps(response)
     read.click()

@@ -92,10 +92,6 @@ function factoryAttention({ el, node, set, age, time, state }) {
       row.agent,
       row.since ? ageNode(row.since) : null,
       row.waiting ? row.waiting + " waiting" : null,
-      row.owner_decision ? "waiting on decision from owner" : null,
-      row.replied
-        ? "replied " + time(Date.parse(row.replied)) + ", not yet acknowledged"
-        : null,
     ].filter(Boolean);
     parts.forEach((part, i) => {
       if (i) meta.append(" · ");
@@ -105,8 +101,21 @@ function factoryAttention({ el, node, set, age, time, state }) {
     const action = row.url
       ? link(row.action, row.url)
       : node("span", "", row.action);
-    action.classList.add("need-handoff");
-    li.append(action);
+    // The state of the row stands with its action, which is seen in full at
+    // 1280 px and at 390 px; the meta column is cut or hidden.
+    const status = row.owner_decision
+      ? "waiting on decision from owner"
+      : row.replied
+        ? "replied, not yet acknowledged"
+        : "";
+    if (status) {
+      const words = node("span", "need-handoff");
+      words.append(action, " · " + status);
+      li.append(words);
+    } else {
+      action.classList.add("need-handoff");
+      li.append(action);
+    }
     return li;
   }
   function navCount(n) {
