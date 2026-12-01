@@ -1,38 +1,52 @@
 # Use Cairn in Agy and Hermes
 
-Agy and Hermes can share Cairn notes with other agent hosts through the same
-provisioned collection. Use a hosted destination profile when retrieved content
-will reach a remote model. MCP memory tools and native session coordination are
-separate integrations.
+If Cairn is already installed in your Agy or Hermes session,
+[verify the connection](overview.md#verify-the-connection). For a fresh setup,
+use the [connection variables](overview.md#choose-your-client) for your
+installation. Use a hosted destination profile when retrieved content will
+reach a remote model.
 
 ## Agy
 
-Configure Agy's stdio MCP connection to launch Cairn with explicit connection
-paths and retrieval labels:
+Configure Agy's stdio MCP connection to launch Cairn with explicit retrieval
+labels. See [Agy setup](../agy.md) for the registration command and how to
+disable it later.
 
 ```sh
 cairn mcp \
-  --socket "$CAIRN_HOME/api.sock" \
-  --token-file "$CAIRN_HOME/agent.token" \
+  --socket "$CAIRN_SOCKET" \
+  --token-file "$CAIRN_TOKEN_FILE" \
   --repo "$CAIRN_COLLECTION" --task investigate-storage --run attempt-1 \
   --client-harness agy --tool-profile compact/2
 ```
 
-Set the variables as in the [quickstart](../quickstart.md). For an argument-array
-configuration, substitute expanded absolute paths. Use your installed Agy
-client's MCP registration interface; see [Agy setup](../agy.md) for the supported
-registration recipe. Fixed task/run labels remain fixed across sessions until
-you update them or use a launcher that supplies new labels.
+For an argument-array configuration, substitute expanded absolute paths.
+The task and run labels stay fixed across sessions until you change them or
+use a launcher that supplies new labels.
 
-Start a fresh session, call `cairn_client_info`, and search and pull a known
-shareable note. Registration alone does not verify native tool execution.
+Start a fresh Agy session and follow the
+[read and write checks](overview.md#verify-the-connection).
 
 ## Hermes
 
-Hermes can use the same stdio MCP server for explicit memory tools. Cairn also
-ships a Hermes provider that adds task/resume retrieval and selected capture
-through the shared lifecycle engine. The provider uses Hermes's external
-memory-provider slot; built-in `MEMORY.md` and `USER.md` remain independent.
+For explicit tools, register the stdio server with your active Hermes profile.
+Check `hermes mcp list` for an existing `cairn` entry first.
+
+```sh
+hermes mcp add cairn --command "$(command -v cairn)" --args \
+  mcp --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" \
+  --repo "$CAIRN_COLLECTION" --task investigate-storage --run attempt-1 \
+  --client-harness hermes
+```
+
+When Hermes lists the discovered tools, accept the default to enable them or
+select the tools you need. Include search and pull for the read check, and
+remember for the disposable write check. Start a fresh Hermes session and
+follow the [read and write checks](overview.md#verify-the-connection).
+
+The optional Cairn provider adds task/resume retrieval and selected capture
+through the shared lifecycle engine. It uses Hermes's external memory-provider
+slot. Built-in `MEMORY.md` and `USER.md` remain independent.
 
 Follow [Hermes installation](../hermes-lifecycle.md#installation) for its Python
 environment, existing connection configuration, provider settings, and restart

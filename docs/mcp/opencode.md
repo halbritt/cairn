@@ -1,18 +1,19 @@
 # Use Cairn in OpenCode
 
-OpenCode can access Cairn through its native tools adapter or through MCP. Both
-routes use the authenticated API and a provisioned agent token. Choose one route
-for a project to avoid duplicate memory tools.
+If Cairn is already installed in your OpenCode session,
+[verify the connection](overview.md#verify-the-connection). For a fresh setup,
+choose the native adapter for OpenCode session labels or MCP for explicit task
+and run labels. Configure one route for the project to avoid duplicate tools.
 
 ## Install the native adapter
 
-With the connection variables from the [quickstart](../quickstart.md), run this
-from the project where you want the tools:
+Use the [connection variables](overview.md#choose-your-client) for your
+installation and run this from the project where you want the tools.
 
 ```sh
 cairn opencode-install --project "$PWD" \
-  --socket "$CAIRN_HOME/api.sock" \
-  --token-file "$CAIRN_HOME/agent.token" \
+  --socket "$CAIRN_SOCKET" \
+  --token-file "$CAIRN_TOKEN_FILE" \
   --repo "$CAIRN_COLLECTION"
 ```
 
@@ -34,12 +35,12 @@ proof of a file's contents.
 
 ## Use MCP instead
 
-Generate an OpenCode configuration entry with explicit retrieval labels:
+Generate an OpenCode configuration entry with explicit retrieval labels.
 
 ```sh
 cairn opencode-config \
-  --socket "$CAIRN_HOME/api.sock" \
-  --token-file "$CAIRN_HOME/agent.token" \
+  --socket "$CAIRN_SOCKET" \
+  --token-file "$CAIRN_TOKEN_FILE" \
   --repo "$CAIRN_COLLECTION" --task investigate-storage --run attempt-1 \
   --client-harness opencode
 ```
@@ -59,10 +60,11 @@ hides coordination tools; do not use it for an ordinary coding session.
 
 ## Verify the integration
 
-Start a fresh OpenCode session and check that the Cairn tools are available.
-Search for a known shareable note and pull it, then inspect the connected build
-with the client-info tool. Configuration changes do not establish that an
-already running session reloaded.
+Start a fresh OpenCode session and follow the
+[read and write checks](overview.md#verify-the-connection).
+Use search and pull for either route. The client-info tool is available with
+MCP. OpenCode can prefix the MCP tool names with `cairn_`, so check that your
+permission settings cover the tools for the route you chose.
 
 See the [native adapter contract](../opencode-tools.md) for names and behavior,
 the [MCP overview](overview.md) for the alternate route, and

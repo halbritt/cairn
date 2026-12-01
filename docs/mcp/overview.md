@@ -1,90 +1,87 @@
 # Connect an agent through MCP
 
-Cairn's Model Context Protocol (MCP) server lets an agent search shared memory,
-read selected notes, and save or correct useful findings. It runs as a local
-stdio process and calls the authenticated Cairn API. The agent does not need
-PostgreSQL credentials.
+Cairn's Model Context Protocol (MCP) server lets an agent find, read, and save
+selected notes. The client launches `cairn mcp` over stdio. Cairn connects
+to its authenticated API using a Unix socket and a provisioned token file.
+The client needs no PostgreSQL credentials.
 
-```text
-Agent host → cairn mcp (stdio) → authenticated API → PostgreSQL
-```
+## Choose your client
 
-## Configure the connection
+If the tools are already installed, go straight to
+[verifying the connection](#verify-the-connection). For a fresh setup, obtain
+the API socket path, token-file path, and collection name from your administrator,
+or create a disposable installation with the [quickstart](../quickstart.md).
+The client guides use `CAIRN_SOCKET`, `CAIRN_TOKEN_FILE`, and
+`CAIRN_COLLECTION` as shell variables for those three values.
 
-First complete the [quickstart](../quickstart.md) or obtain a provisioned socket,
-token-file path, and collection name. Configure your MCP host to launch this
-command with actual task and run labels:
+| Client | Setup |
+| --- | --- |
+| Codex | [Generate a TOML entry](codex.md) with native thread labels or explicit task/run labels. |
+| Claude Code | [Generate a JSON configuration](claude-code.md) for a task. |
+| OpenCode | [Install the native tools or configure MCP](opencode.md). The native adapter can use OpenCode's session ID for retrieval labels. |
+| Agy | [Register the stdio server](agy-hermes.md#agy) with explicit labels. |
+| Hermes | [Use explicit tools or install the lifecycle provider](agy-hermes.md#hermes). |
+
+Other stdio MCP clients can use this shell command as a launch template.
 
 ```sh
 cairn mcp \
-  --socket "$CAIRN_HOME/api.sock" \
-  --token-file "$CAIRN_HOME/agent.token" \
+  --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" \
   --repo "$CAIRN_COLLECTION" --task investigate-storage --run attempt-1
 ```
 
-These shell variables must be set before running the example. In a JSON or TOML
-client configuration, use expanded absolute paths; shell syntax is not generally
-expanded in argument arrays. Keep token bytes in the token file.
+In a JSON or TOML argument array, supply expanded absolute paths for the
+executable, socket, and token file. Keep the token bytes in the file. The
+profile controls the authenticated identity, collection access, and whether
+local-only notes are eligible. Task and run labels group retrievals.
+Start a fresh client session after changing its configuration.
 
-The profile determines the authenticated principal, allowed collection, and
-local or hosted destination. The facade's task/run labels group retrievals; they
-do not authenticate an execution. Ordinary `cairn_remember` calls default to
-repository scope, so selected guidance remains available in later sessions.
+## Verify the connection
 
-See the client guides for [Codex](codex.md), [Claude Code](claude-code.md),
-[OpenCode](opencode.md), and [Agy or Hermes](agy-hermes.md). Start a fresh client
-session after changing its configuration. Installing MCP tools does not enable
-automatic recall or capture; those use separate lifecycle adapters.
+1. For MCP, call `cairn_client_info` with `{}`. Look for
+   `api.state: available` and an API build. A response with only facade
+   details can mean the API probe failed. Native OpenCode users can start
+   directly with the search step.
+2. Call `cairn_search` for a note you already know is visible to this profile.
+   With the [quickstart sample](../quickstart.md#save-and-find-a-note), use
+   `{"query":"Cairn quickstart sample"}`. Pass the matching preview's complete
+   `pull_arguments` to `cairn_pull`. Check the returned full body against
+   what you expected. A hosted profile needs a shareable note for this check.
+3. To verify writes, first point the client at the disposable quickstart store
+   and repeat the read check there. Call `cairn_remember` with the example
+   arguments below, replacing `NEW_UUID` with a fresh UUID. Check the returned
+   record ID and version. Then search for `Cairn client check sample`, pull the
+   matching preview, and confirm the body and ID match the note you just saved.
+   On an existing shared installation, use the read check with an existing note.
 
-## Verify the tools
+```json
+{
+  "request_id": "NEW_UUID",
+  "body": "Cairn client check sample: verify a write in the disposable store.",
+  "kind": "note",
+  "shareable": true
+}
+```
 
-Call `cairn_client_info` to inspect the connected facade and API builds and
-capabilities. Then search for a known shareable note and pull it using the
-returned arguments. A configuration entry alone does not establish a working
-connection.
+Keep the same UUID and arguments if you retry an uncertain write. The sample
+uses the default repository scope so a later task can find it. See the
+[tool reference](../reference/mcp-tools.md) for exact requests and responses.
 
-The server exposes these tools:
+## Troubleshoot the connection
 
-| Task | Tools |
+| What you see | What to check |
 | --- | --- |
-| Find and inspect memory | `cairn_search`, `cairn_pull`, `cairn_pull_evidence` |
-| Save and revise notes | `cairn_remember`, `cairn_prepare_note`, `cairn_edit` |
-| Inspect retained versions | `cairn_history` |
-| Record or inspect assessments | `cairn_assess`, `cairn_assessments` |
-| Diagnose the connection | `cairn_client_info` |
+| No Cairn tools | Check the client guide, the configured executable and arguments, and the permissions for starting the server or calling its tools. Open a fresh session after any changes. |
+| `CLIENT_SETUP_FAILED` | Check that the configured token path exists and is readable by the client process. |
+| `API_CONNECTION_FAILED` | Check the configured socket path and that the API service is running. |
+| `api.state` is `unavailable` or `invalid_response` | Read the API diagnostic in `cairn_client_info`. Compare it with `cairn agent ... version` using the same socket and token file. See [build identity](../build-identity.md). |
+| Search succeeds but the expected note is missing | Check the collection, task/run labels, profile destination, and whether the note was shared. See [searching memory](../guides/memory-search.md). |
 
-Use the [tool reference](../reference/mcp-tools.md) for arguments and the
-[MCP contract](../mcp.md) for detailed behavior. Opt-in `cairn mcp --messaging`
-also exposes the seven session inbox tools (`cairn_agents`, `cairn_send`,
-`cairn_inbox`, `cairn_ack`, `cairn_complete`, `cairn_renew`, `cairn_event_status`),
-while full coordination remains a separate CLI/API interface.
+## Tools, budgets, and lifecycle
 
-## Control context use
-
-Search returns required context and bounded candidate previews. Pull relevant
-candidates deliberately. Set `available_tokens` to actual available room and
-`memory_budget_bytes` to the allowance for memory. Cairn uses conservative
-UTF-8 byte accounting. An inspection policy reserves room for a complete source;
-it does not automatically read that source. See
-[searching memory](../guides/memory-search.md).
-
-Tool profiles and search presentation are independent settings:
-
-- `--tool-profile compact/1` shortens search and pull tool descriptions.
-- `--tool-profile compact/2` shortens descriptions across all exposed tools (default).
-- `--search-view compact/1` selects compact search result presentation (default; `full` is also supported).
-
-Tool profiles preserve tool names, schemas, and handlers. No fixed percentage
-saving applies to every host or tokenizer. `--tokens` supplies default result
-room (`16000` by default); `--max-tokens` caps explicit larger requests
-(`160000` by default). Budget the combined context from searches and pulls, not
-just each call in isolation.
-
-## Troubleshoot connection failures
-
-`CLIENT_SETUP_FAILED` indicates that the token file could not be read;
-`API_CONNECTION_FAILED` indicates that the API socket could not be reached.
-Check the configured paths, file permissions, and service. A hosted profile will
-not return local-only note bodies. After a binary or configuration change,
-restart the facade before using its reported build to assess the change.
-See [build identity](../build-identity.md) and [client observations](../client-observations.md).
+Use the [tool reference](../reference/mcp-tools.md) for memory operations and
+optional session messaging, and [searching memory](../guides/memory-search.md)
+for managing context budgets across searches and pulls. The
+[MCP contract](../mcp.md) documents server flags and result profiles.
+Automatic recall, selected capture, and native inbox delivery use the lifecycle
+or coordination setup for your client.

@@ -1,24 +1,24 @@
 # Use Cairn in Codex
 
-Connect Codex to Cairn to carry selected project decisions and procedures between
-conversations. This guide uses Cairn's configuration generator, which writes the
-MCP entry without reading tokens or changing existing Codex settings.
+If Cairn is already installed in your Codex session,
+[verify the connection](overview.md#verify-the-connection). To set it up,
+generate an MCP entry and add it to your Codex configuration.
 
 ## Generate the entry
 
-Set `CAIRN_HOME` and `CAIRN_COLLECTION` as in the [quickstart](../quickstart.md),
-or substitute your provisioned socket, token, and collection:
+Use the [connection variables](overview.md#choose-your-client) for your
+installation.
 
 ```sh
 cairn codex-config \
-  --socket "$CAIRN_HOME/api.sock" \
-  --token-file "$CAIRN_HOME/agent.token" \
+  --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" \
   --repo "$CAIRN_COLLECTION" --codex-thread \
   --client-harness codex --tool-profile compact/2
 ```
 
 The generated TOML uses `[mcp_servers.cairn]`. Merge that block into the Codex
-configuration you intend to use; avoid duplicate entries with the same name.
+configuration you intend to use. If a Cairn entry exists, inspect it before
+replacing it.
 The generator uses an absolute executable path, so install Cairn at a stable
 location before generating a persistent entry.
 
@@ -35,10 +35,8 @@ organize retrieval and are not authenticated execution identities.
 
 ## Check a fresh session
 
-Start a new Codex session. Call `cairn_client_info`, search for a known shareable
-note, and pull its complete body. Then use the
-[search](../guides/memory-search.md) and [capture](../guides/memory-capture.md)
-workflows during real tasks. Capture only selected reusable information.
+Start a fresh Codex session and follow the
+[read and write checks](overview.md#verify-the-connection).
 
 `--client-harness codex` in the command above makes the generated launch report
 that label in [observed clients](../client-observations.md). The generator adds
