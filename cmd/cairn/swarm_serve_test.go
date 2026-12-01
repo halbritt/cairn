@@ -15,8 +15,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,41 +23,6 @@ import (
 
 const swarmTestToken = "0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// swarmScriptedReads plays back stream reads, so that stream behaviour can be
-// tested without a database.
-type swarmScriptedReads struct {
-	mu       sync.Mutex
-	requests []core.SwarmStreamRequest
-	next     func(call int, req core.SwarmStreamRequest) (core.SwarmStreamRead, error)
-}
-
-func (r *swarmScriptedReads) ReadSwarmStream(ctx context.Context, req core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
-	r.mu.Lock()
-	call := len(r.requests)
-	r.requests = append(r.requests, req)
-	r.mu.Unlock()
-	return r.next(call, req)
-}
-
-func (r *swarmScriptedReads) GetSwarmSnapshot(ctx context.Context, req core.SwarmSnapshotRequest) (core.SwarmSnapshot, error) {
-	return core.SwarmSnapshot{Schema: core.SwarmSnapshotSchema, Campaign: core.TeamCampaign{Campaign: req.Campaign}}, nil
-}
-
-func (r *swarmScriptedReads) GetSwarmLanding(ctx context.Context, repo string) (core.SwarmLanding, error) {
-	return core.SwarmLanding{Schema: core.SwarmLandingSchema, Collection: repo}, nil
-}
-
-func (r *swarmScriptedReads) cursors() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]string, len(r.requests))
-	for i, req := range r.requests {
-		out[i] = req.Cursor
-	}
-	return out
-}
-
-// swarmTestServer is a swarm server on a real loopback listener.
 type swarmTestServer struct {
 	t      *testing.T
 	server *swarmServer
@@ -77,7 +40,6 @@ func newSwarmTestServer(t *testing.T, store *core.Store, collection string, pane
 	listener := httptest.NewUnstartedServer(nil)
 	port := listener.Listener.Addr().(*net.TCPAddr).Port
 	server := newSwarmServer(store, collection, port, swarmTestToken, panes)
-	server.tick = 20 * time.Millisecond
 	listener.Config.Handler = server
 	listener.Start()
 	t.Cleanup(listener.Close)
@@ -157,11 +119,6 @@ type swarmStreamEvent struct {
 	Data  string
 }
 
-func (e swarmStreamEvent) hostObservation() bool {
-	return e.ID == "" && (e.Event == "herdr" || e.Event == "window" || e.Event == "prompt" || e.Event == "host")
-}
-
-// swarmStreamConn is one stream connection, as an EventSource holds it.
 type swarmStreamConn struct {
 	Status int
 	Body   []byte // of a refused connection
@@ -198,11 +155,6 @@ func (c *swarmStreamConn) until(t *testing.T, name string) (swarmStreamEvent, []
 		}
 		before = append(before, event)
 	}
-}
-
-func (s *swarmTestServer) stream(campaign, lastEventID string, header map[string]string) *swarmStreamConn {
-	s.t.Helper()
-	return s.testStreamPath("/api/swarm/stream?campaign="+campaign, lastEventID, header)
 }
 
 func (s *swarmTestServer) testStreamPath(path, lastEventID string, header map[string]string) *swarmStreamConn {
@@ -259,7 +211,9 @@ func (s *swarmTestServer) testStreamPath(path, lastEventID string, header map[st
 
 func TestSwarmServerAccessChecks(t *testing.T) {
 	s := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
-	s.server.reads = &swarmScriptedReads{}
+	s.server.plant.read = func(context.Context, string) (core.PlantFacts, error) {
+		return core.PlantFacts{ObservedAt: time.Now()}, nil
+	}
 	port := strconv.Itoa(s.server.port)
 	own := "http://127.0.0.1:" + port
 
@@ -307,7 +261,7 @@ func TestSwarmServerAccessChecks(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "<title>") || resp.Header.Get("X-Frame-Options") != "DENY" || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "default-src 'self'") || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("page: %d %v", resp.StatusCode, resp.Header)
 	}
-	for _, asset := range []string{"/app.js", "/styles.css"} {
+	for _, asset := range []string{"/plant.js", "/plant.css"} {
 		if resp, raw := s.do(http.MethodGet, asset, nil, nil); resp.StatusCode != http.StatusOK || len(raw) == 0 {
 			t.Fatalf("%s: %d", asset, resp.StatusCode)
 		}
@@ -317,7 +271,7 @@ func TestSwarmServerAccessChecks(t *testing.T) {
 	}
 
 	// Nothing but sign-in answers without a session.
-	for _, path := range []string{"/api/swarm/landing", "/api/swarm/campaign?campaign=alpha", "/api/swarm/stream?campaign=alpha", "/api/swarm/panes", "/api/swarm/event", "/api/swarm/action/send", "/api/auth/logout"} {
+	for _, path := range []string{"/api/swarm/plant", "/api/swarm/line?id=campaign:alpha", "/api/swarm/stream", "/api/swarm/capacity", "/api/swarm/needs/detail", "/api/swarm/station/action/send?id=agent-1", "/api/auth/logout"} {
 		if resp, raw := s.do(http.MethodGet, path, nil, nil); resp.StatusCode != http.StatusUnauthorized || swarmErrorCode(raw) != "UNAUTHENTICATED" {
 			t.Fatalf("%s without a session: %d %s", path, resp.StatusCode, raw)
 		}
@@ -361,13 +315,13 @@ func TestSwarmServerAccessChecks(t *testing.T) {
 	if resp, raw := s.do(http.MethodGet, "/api/auth/session", nil, nil); !strings.Contains(string(raw), `"authenticated":true`) || !strings.Contains(string(raw), login.CSRF) || !strings.Contains(string(raw), `"collection":"fixture"`) {
 		t.Fatalf("session: %d %s", resp.StatusCode, raw)
 	}
-	if resp, raw := s.do(http.MethodGet, "/api/swarm/landing", nil, nil); resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), core.SwarmLandingSchema) {
+	if resp, raw := s.do(http.MethodGet, "/api/swarm/plant", nil, nil); resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "census") {
 		t.Fatalf("landing with a session: %d %s", resp.StatusCode, raw)
 	}
 
 	// A cookie of the view on another port is not this view's session.
 	bare := &http.Client{}
-	request, _ := http.NewRequest(http.MethodGet, s.http.URL+"/api/swarm/landing", nil)
+	request, _ := http.NewRequest(http.MethodGet, s.http.URL+"/api/swarm/plant", nil)
 	request.AddCookie(&http.Cookie{Name: "cairn_swarm_" + strconv.Itoa(s.server.port+1), Value: cookie.Value})
 	if other, err := bare.Do(request); err != nil || other.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("cookie named for another port: %v %v", other, err)
@@ -387,13 +341,13 @@ func TestSwarmServerAccessChecks(t *testing.T) {
 		if resp, raw := s.do(http.MethodPost, "/api/auth/logout", nil, header); resp.StatusCode != http.StatusForbidden || swarmErrorCode(raw) != "AUTHORITY_DENIED" {
 			t.Fatalf("%s: %d %s", name, resp.StatusCode, raw)
 		}
-		if resp, raw := s.do(http.MethodPost, "/api/swarm/action/send", map[string]string{}, header); resp.StatusCode != http.StatusForbidden {
+		if resp, raw := s.do(http.MethodPost, "/api/swarm/station/action/send?id=agent-1", map[string]string{}, header); resp.StatusCode != http.StatusForbidden {
 			t.Fatalf("action with %s: %d %s", name, resp.StatusCode, raw)
 		}
 	}
 	// A request that changes state states the page's origin. Without one it
 	// is refused whatever else it carries.
-	for _, path := range []string{"/api/auth/logout", "/api/swarm/action/send", "/api/swarm/action/acknowledge", "/api/swarm/action/cancel-delivery", "/api/swarm/action/cancel-wait"} {
+	for _, path := range []string{"/api/auth/logout", "/api/swarm/station/action/send?id=agent-1", "/api/swarm/needs/acknowledge", "/api/swarm/station/action/cancel-delivery?id=agent-1", "/api/swarm/station/action/cancel-wait?id=agent-1"} {
 		if resp, raw := s.do(http.MethodPost, path, map[string]string{}, map[string]string{"X-CSRF-Token": login.CSRF, "Origin": ""}); resp.StatusCode != http.StatusForbidden {
 			t.Fatalf("POST %s without an Origin: %d %s", path, resp.StatusCode, raw)
 		}
@@ -404,7 +358,7 @@ func TestSwarmServerAccessChecks(t *testing.T) {
 	if resp, raw := s.do(http.MethodPost, "/api/auth/logout", nil, map[string]string{"X-CSRF-Token": login.CSRF, "Origin": "http://localhost:" + port}); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("POST from another spelling of this listener: %d %s", resp.StatusCode, raw)
 	}
-	if resp, raw := s.do(http.MethodGet, "/api/swarm/landing", nil, nil); resp.StatusCode != http.StatusOK {
+	if resp, raw := s.do(http.MethodGet, "/api/swarm/plant", nil, nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("a refused request ended the session: %d %s", resp.StatusCode, raw)
 	}
 
@@ -412,13 +366,13 @@ func TestSwarmServerAccessChecks(t *testing.T) {
 	if resp, raw := s.do(http.MethodPost, "/api/auth/logout", nil, map[string]string{"X-CSRF-Token": login.CSRF}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("logout: %d %s", resp.StatusCode, raw)
 	}
-	if resp, _ := s.do(http.MethodGet, "/api/swarm/landing", nil, nil); resp.StatusCode != http.StatusUnauthorized {
+	if resp, _ := s.do(http.MethodGet, "/api/swarm/plant", nil, nil); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("after logout: %d", resp.StatusCode)
 	}
 	s.login()
 	later := time.Now().Add(swarmSessionLifetime + time.Minute)
 	s.server.now = func() time.Time { return later }
-	if resp, _ := s.do(http.MethodGet, "/api/swarm/landing", nil, nil); resp.StatusCode != http.StatusUnauthorized {
+	if resp, _ := s.do(http.MethodGet, "/api/swarm/plant", nil, nil); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("after the session lifetime: %d", resp.StatusCode)
 	}
 	s.server.now = time.Now
@@ -459,7 +413,7 @@ func TestSwarmRequestIsRefusedWhenItsSessionEndsWhileTheBodyArrives(t *testing.T
 	s := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
 	port := strconv.Itoa(s.server.port)
 	body := `{"campaign":"alpha","request_id":"7b1c1e0e-5a53-4b53-9d0e-3c2f1a6f0a11","to":"agent/x","kind":"request","summary":"s","body":"b","delivery_id":"d","wait_id":"w","reason":"long enough"}`
-	for _, path := range []string{"/api/swarm/action/send", "/api/swarm/action/acknowledge", "/api/swarm/action/cancel-delivery", "/api/swarm/action/cancel-wait"} {
+	for _, path := range []string{"/api/swarm/station/action/send?id=agent-1", "/api/swarm/needs/acknowledge", "/api/swarm/station/action/cancel-delivery?id=agent-1", "/api/swarm/station/action/cancel-wait?id=agent-1"} {
 		for name, end := range map[string]func(id string){
 			"logout": func(id string) {
 				s.server.mu.Lock()
@@ -496,7 +450,7 @@ func TestSwarmRequestIsRefusedWhenItsSessionEndsWhileTheBodyArrives(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:"+port+"/api/swarm/action/nothing", strings.NewReader(body))
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:"+port+"/api/swarm/unknown", strings.NewReader(body))
 	request.Header.Set("Origin", "http://127.0.0.1:"+port)
 	request.Header.Set("X-CSRF-Token", csrf)
 	request.AddCookie(&http.Cookie{Name: "cairn_swarm_" + port, Value: id})
@@ -506,7 +460,7 @@ func TestSwarmRequestIsRefusedWhenItsSessionEndsWhileTheBodyArrives(t *testing.T
 		t.Fatalf("a standing session did not reach the router: %d %s", recorder.Code, recorder.Body)
 	}
 	// A body over the limit is refused before it is acted on.
-	request = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:"+port+"/api/swarm/action/send", strings.NewReader(`{"body":"`+strings.Repeat("x", swarmBodyLimit)+`"}`))
+	request = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:"+port+"/api/swarm/station/action/send?id=agent-1", strings.NewReader(`{"body":"`+strings.Repeat("x", swarmBodyLimit)+`"}`))
 	request.Header.Set("Origin", "http://127.0.0.1:"+port)
 	request.Header.Set("X-CSRF-Token", csrf)
 	request.AddCookie(&http.Cookie{Name: "cairn_swarm_" + port, Value: id})
@@ -688,127 +642,19 @@ func TestSwarmCommitAdmissionExcludesTheEndOfTheSession(t *testing.T) {
 
 // swarmHeldReads answers the landing read only when the test lets it, and
 // ignores cancellation, as a read that has already left for the store does.
-type swarmHeldReads struct {
-	*swarmScriptedReads
-	entered, release chan struct{}
-}
-
-func (r *swarmHeldReads) GetSwarmLanding(ctx context.Context, repo string) (core.SwarmLanding, error) {
-	r.entered <- struct{}{}
-	<-r.release
-	return core.SwarmLanding{Schema: core.SwarmLandingSchema, Collection: "held-landing-marker"}, nil
-}
-
-// An answer is started only for a session that still stands: a read that was
-// under way when the session ended is not sent, and no host reader is started
-// for an ended session.
-func TestSwarmAnswersAreNotStartedForAnEndedSession(t *testing.T) {
-	type answer struct {
-		status int
-		raw    []byte
+func TestSwarmAnswerAfterSignOut(t *testing.T) {
+	s := newSwarmServer(nil, "fixture", 8087, swarmTestToken, swarmNoPanes)
+	id, _, err := s.issueSession()
+	if err != nil {
+		t.Fatal(err)
 	}
-	get := func(s *swarmTestServer, path string) chan answer {
-		out := make(chan answer, 1)
-		go func() {
-			resp, raw := s.do(http.MethodGet, path, nil, nil)
-			out <- answer{resp.StatusCode, raw}
-		}()
-		return out
+	rec := httptest.NewRecorder()
+	w := &swarmSessionWriter{ResponseWriter: rec, alive: func() bool { return s.sessionAlive(id) }}
+	s.signOut(id, s.sessions[id])
+	writeSwarmJSON(w, http.StatusOK, map[string]string{"body": "held-read-marker"})
+	if rec.Code != http.StatusUnauthorized || swarmErrorCode(rec.Body.Bytes()) != "UNAUTHENTICATED" || strings.Contains(rec.Body.String(), "held-read-marker") {
+		t.Fatalf("late read: %d %s", rec.Code, rec.Body)
 	}
-	refused := func(t *testing.T, got chan answer, markers ...string) {
-		t.Helper()
-		select {
-		case a := <-got:
-			if a.status != http.StatusUnauthorized || swarmErrorCode(a.raw) != "UNAUTHENTICATED" {
-				t.Fatalf("an ended session was answered %d %s", a.status, a.raw)
-			}
-			for _, marker := range markers {
-				if strings.Contains(string(a.raw), marker) {
-					t.Fatalf("an ended session was sent %q: %s", marker, a.raw)
-				}
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("the request of an ended session never answered")
-		}
-	}
-	logout := func(t *testing.T, s *swarmTestServer) {
-		t.Helper()
-		if resp, raw := s.do(http.MethodPost, "/api/auth/logout", nil, map[string]string{"X-CSRF-Token": s.csrf}); resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"ok":true`) {
-			t.Fatalf("logout: %d %s", resp.StatusCode, raw)
-		}
-	}
-	t.Run("a store read that returns after sign-out", func(t *testing.T) {
-		s := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
-		held := &swarmHeldReads{swarmScriptedReads: &swarmScriptedReads{}, entered: make(chan struct{}, 1), release: make(chan struct{})}
-		s.server.reads = held
-		s.login()
-		got := get(s, "/api/swarm/landing")
-		<-held.entered
-		logout(t, s)
-		close(held.release)
-		refused(t, got, "held-landing-marker", core.SwarmLandingSchema)
-	})
-	t.Run("host observations, one cached and one still being read", func(t *testing.T) {
-		entered := make(chan struct{}, 4)
-		release := make(chan struct{})
-		s := newSwarmTestServer(t, nil, "fixture", func(ctx context.Context) swarmPaneObservation {
-			entered <- struct{}{}
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-			return swarmPaneObservation{ObservedAt: time.Now(), Status: "ok", Panes: map[string]swarmPane{"agent": {PaneID: "pane-marker", AgentStatus: "working", FocusCommand: "x"}}}
-		})
-		t.Cleanup(func() { close(release) })
-		// The transcript observation arrives at once; the pane one waits.
-		s.server.windows = newSwarmWindowLoop(func(ctx context.Context) swarmWindowObservation {
-			return swarmWindowObservation{ObservedAt: time.Now(), Status: "ok", Windows: map[string]swarmWindow{}, Unknown: map[string]string{"agent": "window-marker"}}
-		}, time.Hour, time.Hour)
-		// So does the prompt observation, with a line of a prompt in it.
-		s.server.prompts = newSwarmPromptLoop(func(ctx context.Context) swarmPromptObservation {
-			return swarmPromptObservation{ObservedAt: time.Now(), Status: "ok", Unknown: map[string]string{},
-				Prompts: map[string]swarmPrompt{"agent": {swarmPromptLine: swarmPromptLine{Text: "prompt-marker", At: time.Now()}, Kind: swarmPromptTyped, Source: "claude prompt history"}}}
-		}, time.Hour, time.Hour)
-		s.login()
-		got := get(s, "/api/swarm/panes")
-		<-entered
-		logout(t, s)
-		refused(t, got, "window-marker", "pane-marker", "prompt-marker", `"herdr"`, `"prompt"`)
-	})
-	t.Run("no host reader is started for a session that ended before the route ran", func(t *testing.T) {
-		started := make(chan struct{}, 4)
-		s := newSwarmTestServer(t, nil, "fixture", func(ctx context.Context) swarmPaneObservation {
-			started <- struct{}{}
-			return swarmNoPanes(ctx)
-		})
-		id, _, err := s.server.issueSession()
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := strconv.Itoa(s.server.port)
-		request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:"+port+"/api/swarm/panes", nil)
-		request.AddCookie(&http.Cookie{Name: "cairn_swarm_" + port, Value: id})
-		// The session ends between the router's check and the route: the
-		// request's context value is read after the cookie was accepted.
-		ended := false
-		s.server.now = func() time.Time {
-			if ended {
-				return time.Now().Add(swarmSessionLifetime + time.Minute)
-			}
-			ended = true
-			return time.Now()
-		}
-		recorder := httptest.NewRecorder()
-		s.server.ServeHTTP(recorder, request)
-		if recorder.Code != http.StatusUnauthorized || swarmErrorCode(recorder.Body.Bytes()) != "UNAUTHENTICATED" {
-			t.Fatalf("panes for a session that ended before the route: %d %s", recorder.Code, recorder.Body)
-		}
-		select {
-		case <-started:
-			t.Fatal("a host reader was started for an ended session")
-		case <-time.After(150 * time.Millisecond):
-		}
-	})
 }
 
 func TestSwarmTokenFile(t *testing.T) {
@@ -863,754 +709,4 @@ func TestSwarmTokenFile(t *testing.T) {
 	if out, err := runSwarmURL([]string{"--port", "8123"}); err != nil || out.(map[string]any)["url"] != "http://127.0.0.1:8123/#token="+token {
 		t.Fatalf("swarm url: %v %v", out, err)
 	}
-}
-
-func swarmScriptedEvent(position int64) core.SwarmEvent {
-	return core.SwarmEvent{Position: position, EventID: fmt.Sprintf("event-%d", position), Kind: "notice", From: "agent/a", Cursor: fmt.Sprintf("cursor-%d", position)}
-}
-
-func swarmScriptedSnapshot(revision int64) core.SwarmSnapshot {
-	return core.SwarmSnapshot{Schema: core.SwarmSnapshotSchema, ObservedAt: time.Now(), MembershipEpoch: "epoch", Campaign: core.TeamCampaign{Campaign: "alpha", Revision: revision}}
-}
-
-// The order of events on one connection, the stream IDs, and what a refused
-// or failed read does.
-func TestSwarmStreamProtocol(t *testing.T) {
-	s := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
-	failing := &core.Error{Code: "STALE_CURSOR", Message: "swarm cursor predates the restore fence; reload the page"}
-	reads := &swarmScriptedReads{next: func(call int, req core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
-		switch call {
-		case 0: // a new window of two events, cut at the batch size
-			return core.SwarmStreamRead{Resync: true, ResyncReason: "new_window", Events: []core.SwarmEvent{swarmScriptedEvent(1), swarmScriptedEvent(2)}, More: true, Cursor: "cursor-2", Snapshot: swarmScriptedSnapshot(1)}, nil
-		case 1: // the rest of the batch, read at once; the state is unchanged
-			return core.SwarmStreamRead{Events: []core.SwarmEvent{swarmScriptedEvent(3)}, Cursor: "cursor-9", Snapshot: swarmScriptedSnapshot(1)}, nil
-		case 2: // nothing new
-			return core.SwarmStreamRead{Cursor: "cursor-9", Snapshot: swarmScriptedSnapshot(1)}, nil
-		case 3: // the store cannot be read
-			return core.SwarmStreamRead{}, errors.New("connection refused")
-		case 4: // it can again, and the state changed
-			return core.SwarmStreamRead{Cursor: "cursor-9", Snapshot: swarmScriptedSnapshot(2)}, nil
-		case 5: // a member joined
-			return core.SwarmStreamRead{Resync: true, ResyncReason: "membership_changed", Events: []core.SwarmEvent{swarmScriptedEvent(1), swarmScriptedEvent(2), swarmScriptedEvent(3), swarmScriptedEvent(12)}, Cursor: "cursor-12", Snapshot: swarmScriptedSnapshot(3)}, nil
-		}
-		return core.SwarmStreamRead{}, failing
-	}}
-	s.server.reads = reads
-	s.login()
-	conn := s.stream("alpha", "", nil)
-	if conn.Status != http.StatusOK {
-		t.Fatalf("stream: %d %s", conn.Status, conn.Body)
-	}
-	var got []string
-	paneEvents := 0
-	for {
-		event := conn.next(t)
-		if event.hostObservation() {
-			// The host observations come from their own loops, so when
-			// they arrive is not part of the order checked here.
-			paneEvents++
-			continue
-		}
-		got = append(got, strings.TrimSpace(event.Event+" "+event.ID))
-		if event.Event == "reset" {
-			if !strings.Contains(event.Data, "STALE_CURSOR") {
-				t.Fatalf("reset data: %s", event.Data)
-			}
-			break
-		}
-		if event.Event == "fault" && !strings.Contains(event.Data, "connection refused") {
-			t.Fatalf("fault data: %s", event.Data)
-		}
-	}
-	want := []string{
-		"hello",
-		"resync", "log cursor-1", "log cursor-2", "snapshot cursor-2", "tick cursor-2",
-		"log cursor-3", "tick cursor-9",
-		"tick cursor-9",
-		"fault",
-		"snapshot cursor-9", "tick cursor-9",
-		"resync", "log cursor-1", "log cursor-2", "log cursor-3", "log cursor-12", "snapshot cursor-12", "tick cursor-12",
-		"reset",
-	}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("stream events:\n got %v\nwant %v", got, want)
-	}
-	if paneEvents == 0 {
-		t.Fatal("the stream sent no pane observation")
-	}
-	if _, open := <-conn.Events; open {
-		t.Fatal("the stream stayed open after reset")
-	}
-	// Every read after the first continues from the cursor of the read before.
-	if cursors := reads.cursors(); strings.Join(cursors, "|") != "|cursor-2|cursor-9|cursor-9|cursor-9|cursor-9|cursor-12" {
-		t.Fatalf("cursors asked for: %v", cursors)
-	}
-
-	// A reconnecting browser sends the last stream ID it received.
-	reads = &swarmScriptedReads{next: func(call int, req core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
-		return core.SwarmStreamRead{Cursor: req.Cursor, Snapshot: swarmScriptedSnapshot(1)}, nil
-	}}
-	s.server.reads = reads
-	conn = s.stream("alpha", "cursor-7", nil)
-	conn.until(t, "tick")
-	conn.close()
-	if cursors := reads.cursors(); cursors[0] != "cursor-7" {
-		t.Fatalf("the first read ignored Last-Event-ID: %v", cursors)
-	}
-
-	// A refused first read is still an event stream. A browser's EventSource
-	// gives up for good on any other answer and cannot read why, so a
-	// reconnect with a cursor from before a restore would strand the page.
-	for name, refusal := range map[string]*core.Error{
-		"stale cursor":     failing,
-		"unknown campaign": {Code: "NOT_FOUND", Message: "team campaign not found"},
-		"malformed cursor": {Code: "INVALID_REQUEST", Message: "invalid swarm cursor"},
-	} {
-		s.server.reads = &swarmScriptedReads{next: func(int, core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
-			return core.SwarmStreamRead{}, refusal
-		}}
-		conn = s.stream("alpha", "old", nil)
-		if conn.Status != http.StatusOK {
-			t.Fatalf("%s at connect: status %d %s", name, conn.Status, conn.Body)
-		}
-		if first := conn.next(t); first.Event != "hello" {
-			t.Fatalf("%s at connect: first event %q", name, first.Event)
-		}
-		reset, before := conn.until(t, "reset")
-		for _, frame := range before {
-			if !frame.hostObservation() {
-				t.Fatalf("%s: received %s before the refusal", name, frame.Event)
-			}
-		}
-		if !strings.Contains(reset.Data, `"code":"`+refusal.Code+`"`) {
-			t.Fatalf("%s at connect: %q %s", name, reset.Event, reset.Data)
-		}
-		if _, open := <-conn.Events; open {
-			t.Fatalf("%s at connect: the stream stayed open", name)
-		}
-	}
-	// A first read that fails because the store is down is a fault, and the
-	// same connection delivers the window once the store answers.
-	s.server.reads = &swarmScriptedReads{next: func(call int, req core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
-		if call < 2 {
-			return core.SwarmStreamRead{}, errors.New("connection refused")
-		}
-		return core.SwarmStreamRead{Resync: true, ResyncReason: "new_window", Events: []core.SwarmEvent{swarmScriptedEvent(1)}, Cursor: "cursor-1", Snapshot: swarmScriptedSnapshot(1)}, nil
-	}}
-	conn = s.stream("alpha", "", nil)
-	var recovered []string
-	for {
-		event := conn.next(t)
-		if event.hostObservation() {
-			continue
-		}
-		recovered = append(recovered, event.Event)
-		if event.Event == "tick" {
-			break
-		}
-	}
-	conn.close()
-	if strings.Join(recovered, "|") != "hello|fault|fault|resync|log|snapshot|tick" {
-		t.Fatalf("store down at connect: %v", recovered)
-	}
-	// The stream is a GET with no Origin header; Sec-Fetch-Site keeps
-	// another local page out.
-	if conn = s.stream("alpha", "", map[string]string{"Sec-Fetch-Site": "same-site"}); conn.Status != http.StatusForbidden {
-		t.Fatalf("stream from another local page: %d %s", conn.Status, conn.Body)
-	}
-	if resp, _ := s.do(http.MethodPost, "/api/swarm/stream?campaign=alpha", nil, map[string]string{"X-CSRF-Token": s.csrf}); resp.StatusCode != http.StatusMethodNotAllowed {
-		t.Fatalf("POST stream: %d", resp.StatusCode)
-	}
-}
-
-func TestSwarmStreamObservesHostWhenStoreIsUnavailable(t *testing.T) {
-	t.Run("store returns errors", func(t *testing.T) { checkSwarmHostDuringOutage(t, false) })
-	t.Run("store read blocks", func(t *testing.T) { checkSwarmHostDuringOutage(t, true) })
-}
-
-func checkSwarmHostDuringOutage(t *testing.T, blockRead bool) {
-	t.Helper()
-	resume := make(chan struct{})
-	release := sync.OnceFunc(func() { close(resume) })
-	defer release()
-	entered := make(chan struct{})
-	started := sync.OnceFunc(func() { close(entered) })
-
-	var offline, hostChanged atomic.Bool
-	panes := func(context.Context) swarmPaneObservation {
-		status := "working"
-		if hostChanged.Load() {
-			status = "idle"
-		}
-		return swarmPaneObservation{Status: "ok", Panes: map[string]swarmPane{"a": {AgentStatus: status}}}
-	}
-	s := newSwarmTestServer(t, nil, "fixture", panes)
-	s.server.panes = newSwarmPaneLoop(panes, time.Millisecond, time.Minute)
-	s.server.windows = newSwarmWindowLoop(func(context.Context) swarmWindowObservation {
-		used := int64(100)
-		if hostChanged.Load() {
-			used = 20
-		}
-		return swarmWindowObservation{Status: "ok", Windows: map[string]swarmWindow{"a": {UsedTokens: used}}}
-	}, time.Millisecond, time.Minute)
-	reads := &swarmScriptedReads{next: func(call int, req core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
-		if offline.Load() {
-			started()
-			if !blockRead {
-				return core.SwarmStreamRead{}, errors.New("store unavailable")
-			}
-			<-resume
-		}
-		return core.SwarmStreamRead{Cursor: "last-good", Snapshot: swarmScriptedSnapshot(1)}, nil
-	}}
-	s.server.reads = reads
-	s.login()
-	conn := s.stream("alpha", "", nil)
-	defer conn.close()
-	conn.until(t, "tick")
-	offline.Store(true)
-	<-entered
-	duringOutage := "fault"
-	if blockRead {
-		duringOutage = "host"
-	}
-	conn.until(t, duringOutage)
-	blockedCount := len(reads.cursors())
-	hostChanged.Store(true)
-
-	var gotPane, gotWindow bool
-	for i := 0; i < 40; i++ {
-		heartbeat, frames := conn.until(t, duringOutage)
-		for _, f := range frames {
-			switch f.Event {
-			case "herdr":
-				gotPane = gotPane || strings.Contains(f.Data, `"agent_status":"idle"`)
-			case "window":
-				gotWindow = gotWindow || strings.Contains(f.Data, `"used_tokens":20`)
-			case "prompt":
-				// The prompt observation is a host observation too.
-			default:
-				t.Fatalf("unexpected %s frame during store outage", f.Event)
-			}
-			if f.ID != "" {
-				t.Fatalf("%s advanced cursor during store outage: %q", f.Event, f.ID)
-			}
-		}
-		if !gotPane || !gotWindow {
-			continue
-		}
-		if heartbeat.ID != "" || strings.Contains(heartbeat.Data, "db_observed_at") {
-			t.Fatalf("host update advanced store observation: %#v", heartbeat)
-		}
-		var payload struct {
-			Panes  swarmPaneView
-			Window swarmWindowView
-		}
-		if err := json.Unmarshal([]byte(heartbeat.Data), &payload); err != nil {
-			t.Fatal(err)
-		}
-		if payload.Panes.ObservedAt.IsZero() || payload.Window.ObservedAt.IsZero() ||
-			payload.Panes.Status != "ok" || payload.Window.Status != "ok" {
-			t.Fatalf("missing current host observations: %s", heartbeat.Data)
-		}
-		break
-	}
-	if !gotPane || !gotWindow {
-		t.Fatal("host observations failed to update while the store was unavailable")
-	}
-	if blockRead && len(reads.cursors()) != blockedCount {
-		t.Fatal("started another store read while the first was blocked")
-	}
-	offline.Store(false)
-	release()
-	tick, _ := conn.until(t, "tick")
-	if tick.ID != "last-good" {
-		t.Fatalf("recovered on the wrong cursor: %s", tick.ID)
-	}
-	for _, cursor := range reads.cursors()[1:] {
-		if cursor != tick.ID {
-			t.Fatalf("outage changed the read cursor: %q", cursor)
-		}
-	}
-}
-
-// The Herdr read runs on its own loop. While it hangs, the store is still
-// read every tick and only the pane data is marked stale. The reads stop when
-// the last browser leaves.
-func TestSwarmStreamPaneLoopIsIndependent(t *testing.T) {
-	release := make(chan struct{})
-	var mu sync.Mutex
-	calls := 0
-	panes := func(ctx context.Context) swarmPaneObservation {
-		mu.Lock()
-		calls++
-		call := calls
-		mu.Unlock()
-		if call == 2 {
-			// Herdr hangs.
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-		}
-		return swarmPaneObservation{ObservedAt: time.Now(), Status: "ok", Sessions: 1, Panes: map[string]swarmPane{"agent-uuid": {PaneID: fmt.Sprintf("w1:p%d", call), AgentStatus: "working", FocusCommand: "herdr agent focus w1:p1"}}}
-	}
-	s := newSwarmTestServer(t, nil, "fixture", panes)
-	s.server.panes = newSwarmPaneLoop(panes, 10*time.Millisecond, 80*time.Millisecond)
-	var revision int64 = 1
-	s.server.reads = &swarmScriptedReads{next: func(call int, req core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		return core.SwarmStreamRead{Cursor: "cursor", Snapshot: swarmScriptedSnapshot(revision)}, nil
-	}}
-	s.login()
-	conn := s.stream("alpha", "", nil)
-
-	type tick struct {
-		Panes struct {
-			Status string `json:"status"`
-			Stale  bool   `json:"stale"`
-		} `json:"panes"`
-	}
-	// The first observation arrives, then the second read hangs and the
-	// observation ages.
-	sawPane := false
-	for {
-		event := conn.next(t)
-		if event.Event == "herdr" && strings.Contains(event.Data, `"w1:p1"`) {
-			sawPane = true
-		}
-		if event.Event == "tick" {
-			var body tick
-			if err := json.Unmarshal([]byte(event.Data), &body); err != nil {
-				t.Fatal(err)
-			}
-			if sawPane && body.Panes.Stale {
-				break
-			}
-		}
-	}
-	// The store state changes while Herdr is still hung: the snapshot
-	// arrives, and the tick still says the pane data is stale.
-	mu.Lock()
-	revision = 2
-	mu.Unlock()
-	snapshot, before := conn.until(t, "snapshot")
-	if !strings.Contains(snapshot.Data, `"revision":2`) {
-		t.Fatalf("snapshot after the change: %s", snapshot.Data)
-	}
-	for _, event := range before {
-		if event.Event == "herdr" && !strings.Contains(event.Data, `"stale":true`) {
-			t.Fatalf("pane data changed while Herdr was hung: %s", event.Data)
-		}
-	}
-	next, _ := conn.until(t, "tick")
-	var body tick
-	if err := json.Unmarshal([]byte(next.Data), &body); err != nil || !body.Panes.Stale || body.Panes.Status != "ok" {
-		t.Fatalf("tick while Herdr is hung: %s %v", next.Data, err)
-	}
-	// Herdr answers again: the pane data is fresh and current.
-	close(release)
-	for {
-		event := conn.next(t)
-		if event.Event == "herdr" && strings.Contains(event.Data, `"stale":false`) && !strings.Contains(event.Data, `"w1:p1"`) {
-			break
-		}
-	}
-
-	// With no browser connected, neither the store nor Herdr is read.
-	conn.close()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		s.server.panes.mu.Lock()
-		users := s.server.panes.users
-		s.server.panes.mu.Unlock()
-		if users == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the pane loop still has a user after the browser left")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	time.Sleep(60 * time.Millisecond)
-	mu.Lock()
-	paneCalls := calls
-	mu.Unlock()
-	storeCalls := len(s.server.reads.(*swarmScriptedReads).cursors())
-	time.Sleep(150 * time.Millisecond)
-	mu.Lock()
-	laterPaneCalls := calls
-	mu.Unlock()
-	if laterStoreCalls := len(s.server.reads.(*swarmScriptedReads).cursors()); laterStoreCalls != storeCalls || laterPaneCalls != paneCalls {
-		t.Fatalf("reads continued with no browser: store %d -> %d, Herdr %d -> %d", storeCalls, laterStoreCalls, paneCalls, laterPaneCalls)
-	}
-}
-
-// A stream lives no longer than the session that opened it: it ends at
-// logout, at the session's lifetime and when the session limit evicts the
-// session, and nothing is read for it afterwards.
-func TestSwarmStreamEndsWithItsSession(t *testing.T) {
-	open := func(t *testing.T) (*swarmTestServer, *swarmScriptedReads, *swarmStreamConn) {
-		t.Helper()
-		s := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
-		reads := &swarmScriptedReads{next: func(call int, req core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
-			return core.SwarmStreamRead{Cursor: "cursor", Snapshot: swarmScriptedSnapshot(int64(call))}, nil
-		}}
-		s.server.reads = reads
-		s.login()
-		conn := s.stream("alpha", "", nil)
-		if conn.Status != http.StatusOK {
-			t.Fatalf("stream: %d %s", conn.Status, conn.Body)
-		}
-		conn.until(t, "tick")
-		return s, reads, conn
-	}
-	ended := func(t *testing.T, reads *swarmScriptedReads, conn *swarmStreamConn) {
-		t.Helper()
-		reset, _ := conn.until(t, "reset")
-		if !strings.Contains(reset.Data, `"code":"UNAUTHENTICATED"`) {
-			t.Fatalf("reset: %s", reset.Data)
-		}
-		if _, open := <-conn.Events; open {
-			t.Fatal("the stream stayed open after its session ended")
-		}
-		before := len(reads.cursors())
-		time.Sleep(120 * time.Millisecond)
-		if after := len(reads.cursors()); after != before {
-			t.Fatalf("the store was read %d more times for an ended session", after-before)
-		}
-	}
-	t.Run("logout", func(t *testing.T) {
-		s, reads, conn := open(t)
-		if resp, raw := s.do(http.MethodPost, "/api/auth/logout", nil, map[string]string{"X-CSRF-Token": s.csrf}); resp.StatusCode != http.StatusOK {
-			t.Fatalf("logout: %d %s", resp.StatusCode, raw)
-		}
-		ended(t, reads, conn)
-		if again := s.stream("alpha", "", nil); again.Status != http.StatusUnauthorized {
-			t.Fatalf("a new stream after logout: %d", again.Status)
-		}
-	})
-	t.Run("lifetime", func(t *testing.T) {
-		s, reads, conn := open(t)
-		// The session reaches its lifetime while the stream is open.
-		s.server.mu.Lock()
-		for id, session := range s.server.sessions {
-			session.expires = time.Now().Add(-time.Second)
-			s.server.sessions[id] = session
-		}
-		s.server.mu.Unlock()
-		ended(t, reads, conn)
-	})
-	t.Run("evicted by the session limit", func(t *testing.T) {
-		s, reads, conn := open(t)
-		for i := 0; i < swarmSessionLimit; i++ {
-			// Other browsers sign in; each takes a session of its own.
-			fresh := &swarmTestServer{t: t, server: s.server, http: s.http, client: &http.Client{}}
-			resp, raw := fresh.do(http.MethodPost, "/api/auth/login", map[string]string{"token": swarmTestToken}, nil)
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("login %d: %d %s", i, resp.StatusCode, raw)
-			}
-		}
-		ended(t, reads, conn)
-	})
-	t.Run("logout while a read is waiting on the store", func(t *testing.T) {
-		s := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
-		blocked := &swarmBlockingReads{after: 1, entered: make(chan struct{}, 1), cancelled: make(chan struct{})}
-		blocked.swarmScriptedReads = &swarmScriptedReads{next: func(call int, req core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
-			return core.SwarmStreamRead{Cursor: "cursor", Snapshot: swarmScriptedSnapshot(1)}, nil
-		}}
-		s.server.reads = blocked
-		s.login()
-		conn := s.stream("alpha", "", nil)
-		conn.until(t, "tick")
-		<-blocked.entered // the second read is waiting on the store
-		if resp, raw := s.do(http.MethodPost, "/api/auth/logout", nil, map[string]string{"X-CSRF-Token": s.csrf}); resp.StatusCode != http.StatusOK {
-			t.Fatalf("logout: %d %s", resp.StatusCode, raw)
-		}
-		// The waiting read is cancelled, and its failure is not reported as
-		// a store fault to a session that no longer exists.
-		for {
-			event := conn.next(t)
-			if event.Event == "fault" || event.Event == "snapshot" || event.Event == "log" {
-				t.Fatalf("%s sent after logout: %s", event.Event, event.Data)
-			}
-			if event.Event == "reset" {
-				if !strings.Contains(event.Data, `"code":"UNAUTHENTICATED"`) {
-					t.Fatalf("reset: %s", event.Data)
-				}
-				break
-			}
-		}
-		select {
-		case <-blocked.cancelled:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the read that was waiting on the store was not cancelled")
-		}
-	})
-	t.Run("logout in the middle of a batch", func(t *testing.T) {
-		s := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
-		const batch = 20000
-		events := make([]core.SwarmEvent, batch)
-		for i := range events {
-			events[i] = swarmScriptedEvent(int64(i + 1))
-			events[i].Summary = strings.Repeat("x", 200)
-		}
-		s.server.reads = &swarmScriptedReads{next: func(call int, req core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
-			return core.SwarmStreamRead{Resync: true, ResyncReason: "new_window", Events: events, Cursor: "cursor", Snapshot: swarmScriptedSnapshot(1)}, nil
-		}}
-		s.login()
-		conn := s.stream("alpha", "", nil)
-		conn.until(t, "log")
-		if resp, raw := s.do(http.MethodPost, "/api/auth/logout", nil, map[string]string{"X-CSRF-Token": s.csrf}); resp.StatusCode != http.StatusOK {
-			t.Fatalf("logout: %d %s", resp.StatusCode, raw)
-		}
-		logs := 1
-		for {
-			event := conn.next(t)
-			if event.Event == "log" {
-				logs++
-				continue
-			}
-			if event.Event != "reset" || !strings.Contains(event.Data, `"code":"UNAUTHENTICATED"`) {
-				t.Fatalf("after logout mid-batch: %s %s", event.Event, event.Data)
-			}
-			break
-		}
-		// Frames already in flight may arrive; the rest of the batch, the
-		// snapshot and the host observations must not.
-		if logs >= batch {
-			t.Fatalf("the whole batch of %d was sent after logout", batch)
-		}
-	})
-	t.Run("another session's logout", func(t *testing.T) {
-		s, _, conn := open(t)
-		other := &swarmTestServer{t: t, server: s.server, http: s.http, client: &http.Client{}}
-		jar, _ := cookiejar.New(nil)
-		other.client.Jar = jar
-		other.login()
-		if resp, raw := other.do(http.MethodPost, "/api/auth/logout", nil, map[string]string{"X-CSRF-Token": other.csrf}); resp.StatusCode != http.StatusOK {
-			t.Fatalf("logout of the other session: %d %s", resp.StatusCode, raw)
-		}
-		for i := 0; i < 3; i++ {
-			if event, _ := conn.until(t, "tick"); event.Event != "tick" {
-				t.Fatalf("the stream of the first session ended: %s", event.Event)
-			}
-		}
-	})
-	// The router admitted the request and the session ended before the
-	// handler ran. Nothing is started for that session and nothing is sent to
-	// it but the request to sign in: no host reader, no store read, no hello
-	// frame with the operator and the tracker address.
-	for name, end := range map[string]func(s *swarmServer, id string){
-		"logged out before the handler ran": func(s *swarmServer, id string) {
-			s.mu.Lock()
-			s.endSessionLocked(id)
-			s.mu.Unlock()
-		},
-		"past its lifetime before the handler ran": func(s *swarmServer, id string) {
-			s.mu.Lock()
-			session := s.sessions[id]
-			session.expires = time.Now().Add(-time.Second)
-			s.sessions[id] = session
-			s.mu.Unlock()
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			started := make(chan string, 8)
-			s := newSwarmTestServer(t, nil, "fixture", func(ctx context.Context) swarmPaneObservation {
-				started <- "pane reader"
-				return swarmNoPanes(ctx)
-			})
-			s.server.windows = newSwarmWindowLoop(func(ctx context.Context) swarmWindowObservation {
-				started <- "transcript reader"
-				return swarmNoWindowReader(ctx)
-			}, time.Hour, time.Hour)
-			s.server.planeURL = "https://tracker.invalid/{id}/"
-			reads := &swarmScriptedReads{next: func(call int, req core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
-				return core.SwarmStreamRead{Cursor: "cursor", Snapshot: swarmScriptedSnapshot(int64(call))}, nil
-			}}
-			s.server.reads = reads
-			id, _, err := s.server.issueSession()
-			if err != nil {
-				t.Fatal(err)
-			}
-			s.server.mu.Lock()
-			session := s.server.sessions[id]
-			s.server.mu.Unlock()
-			// The router's check passed with this copy; then the session ended.
-			end(s.server, id)
-
-			recorder := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodGet, "/api/swarm/stream?campaign=alpha", nil)
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				s.server.handleStream(recorder, request, id, session)
-			}()
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the stream of an ended session did not return")
-			}
-			body := recorder.Body.String()
-			if want := "event: reset\ndata: {\"code\":\"UNAUTHENTICATED\","; !strings.HasPrefix(body, want) || strings.Count(body, "event: ") != 1 {
-				t.Fatalf("an ended session was sent: %q", body)
-			}
-			for _, leak := range []string{"hello", "tracker.invalid", "operator_principal", "fixture"} {
-				if strings.Contains(body, leak) {
-					t.Fatalf("an ended session was sent %q: %q", leak, body)
-				}
-			}
-			if calls := len(reads.cursors()); calls != 0 {
-				t.Fatalf("the store was read %d times for an ended session", calls)
-			}
-			select {
-			case reader := <-started:
-				t.Fatalf("the %s was started for an ended session", reader)
-			case <-time.After(150 * time.Millisecond):
-			}
-		})
-	}
-}
-
-// The context-window observation is a third observation with its own loop
-// and its own time: it reaches the page as its own event and in every tick.
-func TestSwarmStreamCarriesTheWindowObservation(t *testing.T) {
-	s := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
-	s.server.windows = newSwarmWindowLoop(func(ctx context.Context) swarmWindowObservation {
-		return swarmWindowObservation{Status: "ok", Sessions: 2, NearLimitRule: "rule", Unknown: map[string]string{"agent-b": "no usage records"},
-			Windows: map[string]swarmWindow{"agent-a": {UsedTokens: 181948, WindowTokens: 258400, Model: "gpt", MeasuredAt: time.Now(), Source: "codex rollout", NearLimit: false}}}
-	}, 10*time.Millisecond, time.Minute)
-	s.server.reads = &swarmScriptedReads{next: func(int, core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
-		return core.SwarmStreamRead{Cursor: "cursor", Snapshot: swarmScriptedSnapshot(1)}, nil
-	}}
-	s.login()
-	conn := s.stream("alpha", "", nil)
-	defer conn.close()
-	for {
-		event := conn.next(t)
-		if event.Event != "window" || !strings.Contains(event.Data, `"status":"ok"`) {
-			continue
-		}
-		var view swarmWindowView
-		if err := json.Unmarshal([]byte(event.Data), &view); err != nil {
-			t.Fatal(err)
-		}
-		if view.Windows["agent-a"].UsedTokens != 181948 || view.Windows["agent-a"].WindowTokens != 258400 || view.Unknown["agent-b"] == "" || view.Stale || view.ObservedAt.IsZero() {
-			t.Fatalf("window event: %s", event.Data)
-		}
-		break
-	}
-	tick, _ := conn.until(t, "tick")
-	if !strings.Contains(tick.Data, `"window":{`) || !strings.Contains(tick.Data, `"panes":{`) || !strings.Contains(tick.Data, `"db_observed_at"`) {
-		t.Fatalf("tick does not carry each observation's time: %s", tick.Data)
-	}
-	resp, raw := s.do(http.MethodGet, "/api/swarm/panes", nil, nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"herdr":{`) || !strings.Contains(string(raw), `"window":{`) {
-		t.Fatalf("host observations route: %d %s", resp.StatusCode, raw)
-	}
-}
-
-// What each session was asked is a fourth observation with its own loop and
-// its own time. It reaches a signed-in page as its own event, in every tick
-// and in the answer for a page with no stream.
-func TestSwarmStreamCarriesThePromptObservation(t *testing.T) {
-	s := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
-	asked := time.Date(2026, 11, 29, 20, 0, 0, 0, time.UTC)
-	s.server.prompts = newSwarmPromptLoop(func(ctx context.Context) swarmPromptObservation {
-		return swarmPromptObservation{Status: "ok", Sessions: 2, Unknown: map[string]string{"agent-b": swarmPromptNone},
-			Prompts: map[string]swarmPrompt{"agent-a": {swarmPromptLine: swarmPromptLine{Text: "fix it", At: asked},
-				Earlier: &swarmPromptLine{Text: "Rework the landing page", At: asked.Add(-time.Hour), More: true}, Kind: swarmPromptTyped, Source: "claude prompt history"}}}
-	}, 10*time.Millisecond, time.Minute)
-	s.server.reads = &swarmScriptedReads{next: func(int, core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
-		return core.SwarmStreamRead{Cursor: "cursor", Snapshot: swarmScriptedSnapshot(1)}, nil
-	}}
-	s.login()
-	conn := s.stream("alpha", "", nil)
-	defer conn.close()
-	for deadline := time.Now().Add(30 * time.Second); ; {
-		if time.Now().After(deadline) {
-			t.Fatal("the stream sent no prompt observation")
-		}
-		event := conn.next(t)
-		if event.Event != "prompt" || !strings.Contains(event.Data, `"status":"ok"`) {
-			continue
-		}
-		var view swarmPromptView
-		if err := json.Unmarshal([]byte(event.Data), &view); err != nil {
-			t.Fatal(err)
-		}
-		got := view.Prompts["agent-a"]
-		if got.Text != "fix it" || !got.At.Equal(asked) || got.More || got.Kind != "typed" || got.Source != "claude prompt history" ||
-			got.Earlier == nil || got.Earlier.Text != "Rework the landing page" || !got.Earlier.More ||
-			view.Unknown["agent-b"] != swarmPromptNone || view.Sessions != 2 || view.Stale || view.ObservedAt.IsZero() || event.ID != "" {
-			t.Fatalf("prompt event: %s", event.Data)
-		}
-		break
-	}
-	tick, _ := conn.until(t, "tick")
-	if !strings.Contains(tick.Data, `"prompt":{`) || strings.Contains(tick.Data, "fix it") {
-		t.Fatalf("tick does not carry the prompt observation's time, or carries its text: %s", tick.Data)
-	}
-	// The reader runs every 10 ms and gives the same lines with a new time.
-	// The lines are sent once, not with each reading.
-	for range 3 {
-		_, frames := conn.until(t, "tick")
-		for _, frame := range frames {
-			if frame.Event == "prompt" {
-				t.Fatalf("an unchanged prompt observation was sent again: %s", frame.Data)
-			}
-		}
-	}
-	// An observation older than the loop allows is marked stale.
-	if s.server.promptView(time.Now()).Stale || !s.server.promptView(time.Now().Add(2*time.Minute)).Stale {
-		t.Fatal("the stale mark of the prompt observation does not follow its age")
-	}
-	resp, raw := s.do(http.MethodGet, "/api/swarm/panes", nil, nil)
-	var body struct {
-		Prompt swarmPromptView `json:"prompt"`
-	}
-	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &body) != nil || body.Prompt.Prompts["agent-a"].Text != "fix it" || body.Prompt.Status != "ok" {
-		t.Fatalf("host observations route: %d %s", resp.StatusCode, raw)
-	}
-}
-
-// Before a prompt reader is configured, and with --prompt-lines=false, the
-// observation says that it is unavailable and holds no line.
-func TestSwarmPromptObservationWithNoReader(t *testing.T) {
-	s := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
-	s.server.reads = &swarmScriptedReads{}
-	s.login()
-	resp, raw := s.do(http.MethodGet, "/api/swarm/panes", nil, nil)
-	var body struct {
-		Prompt swarmPromptView `json:"prompt"`
-	}
-	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &body) != nil || body.Prompt.Status != "unavailable" ||
-		body.Prompt.Error == "" || body.Prompt.Prompts == nil || len(body.Prompt.Prompts) != 0 {
-		t.Fatalf("host observations route with no prompt reader: %d %s", resp.StatusCode, raw)
-	}
-}
-
-// swarmBlockingReads lets the first reads through and then waits on the
-// store until the read's context ends.
-type swarmBlockingReads struct {
-	*swarmScriptedReads
-	after     int
-	entered   chan struct{}
-	cancelled chan struct{}
-	once      sync.Once
-}
-
-func (r *swarmBlockingReads) ReadSwarmStream(ctx context.Context, req core.SwarmStreamRequest) (core.SwarmStreamRead, error) {
-	if len(r.swarmScriptedReads.cursors()) < r.after {
-		return r.swarmScriptedReads.ReadSwarmStream(ctx, req)
-	}
-	select {
-	case r.entered <- struct{}{}:
-	default:
-	}
-	<-ctx.Done()
-	r.once.Do(func() { close(r.cancelled) })
-	return core.SwarmStreamRead{}, ctx.Err()
 }

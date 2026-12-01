@@ -2,29 +2,12 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync"
 	"time"
-
-	"github.com/halbritt/cairn/core"
 )
-
-// The page holds one server-sent event stream. It carries two things with
-// different rules (docs/swarm-view.md):
-//
-//   - log: each campaign event once, in commit order. The stream ID of an
-//     event is its cursor. A client that reconnects sends the last ID it
-//     received and continues after it.
-//   - snapshot: the whole current state, sent when it differs from the last
-//     one sent on this connection.
-//
-// The database is read every tick, and only while a browser is connected.
-// The Herdr read runs on its own loop with its own timestamp, so that a slow
-// or failed Herdr leaves the delivery data current and marks only the pane
-// data stale.
 
 // swarmPaneView is the latest pane observation with its staleness.
 type swarmPaneView struct {
@@ -66,8 +49,7 @@ type swarmLoop[T any] struct {
 	mu          sync.Mutex
 	wallUsers   int
 	reschedule  chan struct{}
-	users       int       // stream subscriptions, independent of timed holds
-	holdUntil   time.Time // latest deadline of any page request
+	users       int
 	cancel      context.CancelFunc
 	lastGood    *T
 	good        func(*T) bool
@@ -116,7 +98,7 @@ func (l *swarmLoop[T]) release() {
 }
 
 func (l *swarmLoop[T]) stopIfIdleLocked() {
-	if l.wallUsers+l.users == 0 && !time.Now().Before(l.holdUntil) && l.cancel != nil {
+	if l.wallUsers+l.users == 0 && l.cancel != nil {
 		l.cancel()
 		l.cancel = nil
 		if l.forgets {
@@ -131,22 +113,7 @@ func (l *swarmLoop[T]) stopIfIdleLocked() {
 
 func (l *swarmLoop[T]) run(ctx context.Context) {
 	for ctx.Err() == nil {
-		l.mu.Lock()
-		deadline := time.Now().Add(20 * time.Second)
-		holdLimited := l.wallUsers+l.users == 0 && !l.holdUntil.After(deadline)
-		if holdLimited {
-			deadline = l.holdUntil
-		}
-		l.mu.Unlock()
-		readCtx, cancel := context.WithDeadline(ctx, deadline)
-		// The poll can wake before the hold's cleanup callback runs.
-		if readCtx.Err() != nil || !time.Now().Before(deadline) {
-			cancel()
-			l.mu.Lock()
-			l.stopIfIdleLocked()
-			l.mu.Unlock()
-			continue
-		}
+		readCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		observation := l.read(readCtx)
 		l.mu.Lock()
 		// The last user can have gone during the read. release cancels under
@@ -156,31 +123,27 @@ func (l *swarmLoop[T]) run(ctx context.Context) {
 			cancel()
 			return
 		}
-		// A renewal keeps the loop alive, but a read cut short by its
-		// original hold cannot replace the last complete observation.
-		if !holdLimited || readCtx.Err() == nil {
-			if at := l.observed(&observation); at.IsZero() {
-				*at = time.Now()
-			}
-			if l.good != nil {
-				if l.good(&observation) {
-					l.lastGood = &observation
-					l.failedSince = time.Time{}
-				} else if l.failedSince.IsZero() {
-					l.failedSince = *l.observed(&observation)
-				}
-			}
-			l.latest = &observation
-			close(l.arrived)
-			l.arrived = make(chan struct{})
+		if at := l.observed(&observation); at.IsZero() {
+			*at = time.Now()
 		}
+		if l.good != nil {
+			if l.good(&observation) {
+				l.lastGood = &observation
+				l.failedSince = time.Time{}
+			} else if l.failedSince.IsZero() {
+				l.failedSince = *l.observed(&observation)
+			}
+		}
+		l.latest = &observation
+		close(l.arrived)
+		l.arrived = make(chan struct{})
 		l.mu.Unlock()
 		cancel()
 		completed := time.Now()
 		for {
 			l.mu.Lock()
 			delay := l.interval
-			if l.wallUsers > 0 && l.users == 0 && !time.Now().Before(l.holdUntil) {
+			if l.wallUsers > 0 && l.users == 0 {
 				delay = time.Minute
 			}
 			l.mu.Unlock()
@@ -202,7 +165,7 @@ func (l *swarmLoop[T]) run(ctx context.Context) {
 }
 
 // A Plant subscription keeps the window cache at wall-display cadence. A
-// detailed view or classic-page hold restores its normal sampling interval.
+// detailed view restores its normal sampling interval.
 func (l *swarmLoop[T]) wallSubscription(open bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -220,30 +183,6 @@ func (l *swarmLoop[T]) scheduleChanged() {
 	select {
 	case l.reschedule <- struct{}{}:
 	default:
-	}
-}
-
-// swarmObservationHold is how long the host readers keep running after a
-// request for the observations that came from a page with no stream. A page
-// that asks every few seconds keeps them running, and they stop soon after
-// the page is closed.
-const swarmObservationHold = 20 * time.Second
-
-// hold keeps the loop running for a time, as a stream would.
-func (l *swarmLoop[T]) hold(d time.Duration) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	until := time.Now().Add(d)
-	if until.After(l.holdUntil) {
-		l.holdUntil = until
-		l.scheduleChanged()
-		l.startLocked()
-		time.AfterFunc(time.Until(until), func() {
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			l.scheduleChanged()
-			l.stopIfIdleLocked()
-		})
 	}
 }
 
@@ -309,22 +248,6 @@ func (s *swarmServer) paneView(now time.Time) swarmPaneView {
 	return swarmPaneView{swarmPaneObservation: observation, Stale: stale}
 }
 
-// windowView returns the latest context-window observation, read from the
-// harness transcripts of this host.
-func (s *swarmServer) windowView(now time.Time) swarmWindowView {
-	observation, stale, ok := s.windows.get(now)
-	if !ok {
-		return swarmWindowView{swarmWindowObservation: swarmWindowObservation{Status: "pending", Windows: map[string]swarmWindow{}, Unknown: map[string]string{}}}
-	}
-	if observation.Windows == nil {
-		observation.Windows = map[string]swarmWindow{}
-	}
-	if observation.Unknown == nil {
-		observation.Unknown = map[string]string{}
-	}
-	return swarmWindowView{swarmWindowObservation: observation, Stale: stale}
-}
-
 // promptView returns the latest prompt observation, read from the prompt
 // history files of the clients on this host.
 func (s *swarmServer) promptView(now time.Time) swarmPromptView {
@@ -339,11 +262,6 @@ func (s *swarmServer) promptView(now time.Time) swarmPromptView {
 		observation.Unknown = map[string]string{}
 	}
 	return swarmPromptView{swarmPromptObservation: observation, Stale: stale}
-}
-
-type swarmReadResult struct {
-	read core.SwarmStreamRead
-	err  error
 }
 
 type swarmStreamWriter struct {
@@ -369,248 +287,6 @@ func (s *swarmStreamWriter) send(event, id string, data any) error {
 	}
 	s.flusher.Flush()
 	return nil
-}
-
-func swarmSnapshotDigest(snapshot core.SwarmSnapshot) [sha256.Size]byte {
-	// The observation time changes on every read; the state may not.
-	snapshot.ObservedAt = time.Time{}
-	raw, _ := json.Marshal(snapshot)
-	return sha256.Sum256(raw)
-}
-
-func swarmPaneDigest(view swarmPaneView) [sha256.Size]byte {
-	view.ObservedAt = time.Time{}
-	raw, _ := json.Marshal(view)
-	return sha256.Sum256(raw)
-}
-
-func swarmWindowDigest(view swarmWindowView) [sha256.Size]byte {
-	view.ObservedAt = time.Time{}
-	raw, _ := json.Marshal(view)
-	return sha256.Sum256(raw)
-}
-
-func swarmPromptDigest(view swarmPromptView) [sha256.Size]byte {
-	view.ObservedAt = time.Time{}
-	raw, _ := json.Marshal(view)
-	return sha256.Sum256(raw)
-}
-
-// swarmStreamFatal lists the refusals after which the same stream cannot
-// continue. The page then decides: a refused cursor starts a new stream
-// without one, an unknown campaign is shown as such.
-var swarmStreamFatal = map[string]bool{
-	"STALE_CURSOR": true, "INVALID_REQUEST": true, "NOT_FOUND": true, "AUTHORITY_DENIED": true, "SCHEMA_MISMATCH": true,
-}
-
-// handleStream serves one stream connection for a signed-in session.
-//
-// Once the session is accepted the answer is always an event stream, also
-// when the first read is refused or fails. A browser's EventSource gives up
-// for good on any other answer and cannot read its status or body, so a
-// reconnect that carries a cursor from before a restore, or one that arrives
-// while the store is down, would otherwise leave the page stuck until a
-// manual reload. A refusal is a "reset" event; a failed read is a "fault"
-// event and the server keeps trying.
-//
-// The stream lives no longer than its session: it ends at logout, at the
-// session's lifetime, and when the session limit evicts the session.
-func (s *swarmServer) handleStream(w http.ResponseWriter, r *http.Request, sessionID string, session swarmBrowserSession) {
-	if r.Method != http.MethodGet {
-		swarmMethod(w, http.MethodGet)
-		return
-	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		swarmRefuse(w, http.StatusInternalServerError, "INTERNAL", "streaming is not supported by this connection")
-		return
-	}
-	ctx := r.Context()
-	request := core.SwarmStreamRequest{Repo: s.collection, Campaign: r.URL.Query().Get("campaign"), Cursor: r.Header.Get("Last-Event-ID")}
-	if request.Cursor == "" {
-		request.Cursor = r.URL.Query().Get("cursor")
-	}
-	header := w.Header()
-	header.Set("Content-Type", "text/event-stream; charset=utf-8")
-	header.Set("Cache-Control", "no-store")
-	header.Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	stream := &swarmStreamWriter{w: w, flusher: flusher, controller: http.NewResponseController(w)}
-
-	signedOut := func() {
-		_ = stream.send("reset", "", map[string]any{"code": "UNAUTHENTICATED", "error": "the session ended; sign in again"})
-	}
-	// The stream's reads and frames stop when the session ends, not only
-	// between ticks: a read that is waiting on the store is cancelled, and no
-	// frame is written after logout, eviction or the session's lifetime. This
-	// is set up before anything is started or sent, so a session that ended
-	// between the router's check and this point gets nothing.
-	streamCtx, cancel := s.sessionContext(ctx, session)
-	defer cancel()
-	// emit writes one frame for a session that still stands. It reports
-	// false when the stream must end.
-	emit := func(event, id string, data any) bool {
-		if !s.sessionAlive(sessionID) {
-			signedOut()
-			return false
-		}
-		return stream.send(event, id, data) == nil
-	}
-	// wait pauses for one tick. It reports false when the stream must end.
-	wait := func() bool {
-		timer := time.NewTimer(s.tick)
-		defer timer.Stop()
-		select {
-		case <-streamCtx.Done():
-			if ctx.Err() == nil {
-				signedOut()
-			}
-			return false
-		case <-timer.C:
-			return true
-		}
-	}
-	if !s.sessionAlive(sessionID) {
-		signedOut()
-		return
-	}
-	// The host readers run only while a live session's stream needs them.
-	s.panes.acquire()
-	defer s.panes.release()
-	s.windows.acquire()
-	defer s.windows.release()
-	s.prompts.acquire()
-	defer s.prompts.release()
-	operator := ""
-	if s.store != nil {
-		operator = s.store.Channel().Principal
-	}
-	if !emit("hello", "", map[string]any{
-		"schema": core.SwarmStreamSchema, "collection": s.collection, "campaign": request.Campaign,
-		"operator_principal": operator, "tick_ms": s.tick.Milliseconds(),
-		"log_window": core.SwarmFlowEventWindow, "plane_url": s.planeURL, "server_time": s.now(),
-	}) {
-		return
-	}
-	var lastSnapshot, lastPanes, lastWindows, lastPrompts [sha256.Size]byte
-	sentSnapshot, sentPanes, sentWindows, sentPrompts := false, false, false, false
-	observeHost := func() map[string]any {
-		panes := s.paneView(s.now())
-		if digest := swarmPaneDigest(panes); !sentPanes || digest != lastPanes {
-			if !emit("herdr", "", panes) {
-				return nil
-			}
-			lastPanes, sentPanes = digest, true
-		}
-		windows := s.windowView(s.now())
-		if digest := swarmWindowDigest(windows); !sentWindows || digest != lastWindows {
-			if !emit("window", "", windows) {
-				return nil
-			}
-			lastWindows, sentWindows = digest, true
-		}
-		prompts := s.promptView(s.now())
-		if digest := swarmPromptDigest(prompts); !sentPrompts || digest != lastPrompts {
-			if !emit("prompt", "", prompts) {
-				return nil
-			}
-			lastPrompts, sentPrompts = digest, true
-		}
-		// Each observation carries its own time, so the page can show the
-		// age of each and mark one stale without hiding the other.
-		return map[string]any{
-			"panes":  map[string]any{"observed_at": panes.ObservedAt, "status": panes.Status, "error": panes.Error, "stale": panes.Stale},
-			"window": map[string]any{"observed_at": windows.ObservedAt, "status": windows.Status, "error": windows.Error, "stale": windows.Stale},
-			"prompt": map[string]any{"observed_at": prompts.ObservedAt, "status": prompts.Status, "error": prompts.Error, "stale": prompts.Stale},
-		}
-	}
-	readResults := make(chan swarmReadResult, 1)
-	pendingTick := time.NewTicker(s.tick)
-	defer pendingTick.Stop()
-	store := s.reads
-	for {
-		// Nothing is read for a session that has ended.
-		if !s.sessionAlive(sessionID) {
-			signedOut()
-			return
-		}
-		// Only one store read is in flight. While it waits for a connection
-		// or for PostgreSQL, publish the independently sampled host state.
-		pendingTick.Reset(s.tick)
-		go func(request core.SwarmStreamRequest) {
-			read, err := store.ReadSwarmStream(streamCtx, request)
-			readResults <- swarmReadResult{read, err}
-		}(request)
-		var result swarmReadResult
-	waitForRead:
-		for {
-			select {
-			case result = <-readResults:
-				break waitForRead
-			case <-streamCtx.Done():
-				if ctx.Err() == nil {
-					signedOut()
-				}
-				return
-			case <-pendingTick.C:
-				observations := observeHost()
-				if observations == nil || !emit("host", "", observations) {
-					return
-				}
-			}
-		}
-		read, err := result.read, result.err
-		if ctx.Err() != nil {
-			return
-		}
-		if streamCtx.Err() != nil || !s.sessionAlive(sessionID) {
-			// The session ended while the read was in flight. Its result,
-			// or its failure, is not reported.
-			signedOut()
-			return
-		}
-		if err != nil && swarmStreamFatal[core.Code(err)] {
-			emit("reset", "", map[string]any{"code": core.Code(err), "error": err.Error()})
-			return
-		}
-		if err == nil {
-			if read.Resync && !emit("resync", "", map[string]any{"reason": read.ResyncReason, "membership_epoch": read.Snapshot.MembershipEpoch}) {
-				return
-			}
-			for _, event := range read.Events {
-				if !emit("log", event.Cursor, event) {
-					return
-				}
-			}
-			if digest := swarmSnapshotDigest(read.Snapshot); !sentSnapshot || digest != lastSnapshot {
-				if !emit("snapshot", read.Cursor, read.Snapshot) {
-					return
-				}
-				lastSnapshot, sentSnapshot = digest, true
-			}
-		}
-		observations := observeHost()
-		if observations == nil {
-			return
-		}
-		if err != nil {
-			observations["code"] = core.Code(err)
-			observations["error"] = err.Error()
-			observations["at"] = s.now()
-			if !emit("fault", "", observations) || !wait() {
-				return
-			}
-			continue
-		}
-		observations["db_observed_at"] = read.Snapshot.ObservedAt
-		if !emit("tick", read.Cursor, observations) {
-			return
-		}
-		request.Cursor = read.Cursor
-		if !read.More && !wait() {
-			return
-		}
-	}
 }
 
 // The factory keeps the last successful measurements through a reader outage.

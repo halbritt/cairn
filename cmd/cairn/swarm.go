@@ -6,7 +6,7 @@ import (
 	"github.com/halbritt/cairn/core"
 )
 
-const swarmHelp = `cairn swarm: the swarm view, one live page per campaign (local operator)
+const swarmHelp = `cairn swarm: the swarm factory view (local operator)
 
   cairn swarm serve --collection REPO [--port PORT] [--token-file PATH] [--bindings DIR] [--plane-url TEMPLATE]
                     [--tailnet-socket PATH --tailnet-origin URL --tailnet-login LOGIN --tailnet-clients PATH]

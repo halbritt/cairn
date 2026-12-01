@@ -1,12 +1,10 @@
 # Swarm view
 
-The swarm view opens on Plant, a census of online sessions in the collection.
-Choose **Present page** for the campaign and collection views. They show who
-is working on what, who is talking to whom and what is pending, what the owner
-can advance, and which agents are running low on context room. The
-[design](plans/swarm-view-design.md) and
-[decision 0022](decisions/0022-kernel-boundary-and-swarm-view.md) give the
-reasons. This page describes the running surface.
+Plant opens at `/` with a census of online sessions in the collection.
+Choose a Line for assignments and messages, or a Station for one agent's
+queue, context and available actions. Needs you lists work the owner can
+advance. Capacity shows context room, and Shift activity shows what happened
+during the selected period. See the [factory design](plans/swarm-factory-ui.md).
 
 Cairn stores and delivers; it does not act. The view reads state the store
 already holds and the Herdr panes of this host. It does not start, stop or
@@ -157,22 +155,26 @@ A signed-in client can read `GET /api/swarm/plant` or follow
 `GET /api/swarm/stream` without a campaign. Clients share one five-second
 store read and the existing pane reader. The stream sends a census when the
 projection changes and a dated store observation after every successful read.
-A keep-alive only confirms the connection. **Sources** gives the last reading
+The browser requests `windows=changes` on its stream. The first tick carries
+the window source, and later ticks carry it when its status or dates change.
+Clients that omit the parameter receive the full tick. A keep-alive only
+confirms the connection. **Sources** gives the last reading
 of the store and panes separately. A failed pane read falls back to reported
 busy or idle and store-derived stalls. A failed store read dates the last good
-census. Plant starts no transcript, prompt, quota or token reader.
+census. Plant and Needs you share the context-window reader at a one-minute
+interval. Line, Station and Capacity use its normal 15-second interval.
 
 Each client resumes from its own cursor, up to 300 revisions within a store
 generation. A full client queue closes its stream. The browser acknowledges
 keep-alives; the server drops an unresponsive browser after 30 seconds and
-cancels its scope two seconds after the last subscriber leaves. The existing
-20-second hold on `/api/swarm/panes` still applies to the present page.
+cancels its scope two seconds after the last subscriber leaves.
 
 ### Line
 
-Choose a campaign or project on Plant to see its agents. The existing
-`/?campaign=NAME` bookmark opens that campaign's Line. The earlier campaign
-view is available at `/classic?campaign=NAME`.
+Choose a campaign or project on Plant to see its agents. Both
+`/?campaign=NAME` and `/classic?campaign=NAME` redirect to that campaign's
+Line. A bookmark for `/classic` redirects to Plant. A sign-in token in the
+fragment works at either bookmark.
 
 Campaign lines show the ledger's assignment counts and open gates. An owner
 gate links to its row in **Needs you**. Expand the offline count for roles and
@@ -252,9 +254,22 @@ body is read separately at `GET /api/swarm/needs/message?key=sent:DELIVERY_ID`.
 The single write uses `POST /api/swarm/needs/acknowledge` with the session's
 CSRF token, row key, request UUID, stream ID and window. The transaction
 checks the restore generation, operator principal and expected inbox head.
-The present campaign and landing pages remain available at `/classic`.
 
-### Checking Plant on a disposable store
+### Capacity
+
+Open `/capacity` for the agents at risk and the distribution of context use.
+The screen separates historic measurements and unknowns from current readings.
+Select an agent to see its Station. Subscription quota is unavailable.
+
+### Shift activity
+
+Open `/shift` for the last eight hours, 24 hours or seven days. Filter the
+activity by type. Replies, starts, handoffs and owner writes have dated
+sources. Stops and compactions cover reporting harnesses. Completed and
+decided need dated ledger changes, and landed needs verified landing notices.
+Plant links to the full list from its recent activity.
+
+### Checking the screens on a disposable store
 
 `scripts/check_swarm_plant.py` builds its own PostgreSQL database. Supply the
 observed counts of direct, digest and failed delivery-attempt associations
@@ -268,342 +283,17 @@ uv run --project "$HOME/git/uipass" --frozen python -B scripts/check_swarm_plant
 
 Use a fresh output directory for each run. With `--plans`, the fixture checks
 executed SQL plans at three and thirty campaigns, then times the 368-delivery
-backlog. With `--performance`, it runs the six Plant traffic cases. PostgreSQL
+backlog. Use `--scope-budgets` for the two five-tab AC-98 cases.
+With `--performance`, it also runs the Plant traffic cases. PostgreSQL
 needs `pg_stat_statements` and `pg_stat_kcache`. The fixture isolates the page
 in its own database role with application name `cairn-swarm-plant` and counts
 HTTP bytes on each browser's server connections.
 
-## Live updates
-
-The page holds one server-sent event stream:
-`GET /api/swarm/stream?campaign=NAME`. The stream carries two things with
-different rules.
-
-**Events are a log.** Each `agent_event` row of the campaign is sent once, in
-commit order, as a `log` event whose stream ID is a cursor. A client that
-reconnects sends the last ID it received (`Last-Event-ID`, or `?cursor=`) and
-continues after it. Every insert into `agent_event` takes the collection's
-advisory lock and holds it to commit, so positions become visible in order
-and "position above the cursor" skips nothing.
-
-**State is a level.** Roster, deliveries, waits, ledger items, owner attention
-and context room are sent whole as a `snapshot` event when they differ from
-the last snapshot sent on the connection. A client that reconnects gets the
-current snapshot. No transition is replayed.
-
-The server reads the store every 2 seconds in one read-only `REPEATABLE READ`
-transaction, and only while a browser is connected. It takes no lock.
-
-### Which events belong to a campaign
-
-Member details and coordinator totals include all open ledger items held by
-the relevant members. The log links events to the first 500 ledger items in
-kind and key order and labels the links incomplete when that list is capped.
-
-An event is in the campaign's log when it was created after the campaign and
-one of these holds:
-
-- its publisher is a campaign principal;
-- it is addressed to a campaign principal;
-- its routing information names the campaign;
-- it is a topic event that was published to a campaign principal (it has a
-  delivery to one, or a queued next-turn notice for one).
-
-The landing page lists the newest messages that no active campaign claims.
-It uses the same rule, negated over every active campaign, so a message is on
-a campaign page or on the landing page, never on both and never on neither.
-
-The log carries envelopes: sender, recipient, kind and the one-line summary.
-A ledger item's summary can repeat a short message text, so do not treat the
-page as free of message content.
-
-Campaign principals are the members, active or not, every coordinator in the
-handoff lineage, and the campaign's role addresses. Each fact is fixed when
-the event commits. The journal link from an event to a ledger item is written
-in a later transaction, so it is never a filter; it appears in the snapshot as
-`ledger[].event_id`. A pool request gets its delivery at assignment, so a pool
-delivery is not used either.
-
-One of these facts can change after the commit. A coordinator handoff moves
-the old coordinator's pending deliveries and queued notices to its successor,
-so a topic event can enter or leave the log of any campaign that either of
-them is a principal of.
-
-The server therefore keeps a membership epoch for each campaign: the set of
-its principals, and every handoff in the collection that moves work from or to
-one of them. When the epoch changes, events behind the cursor may have entered
-or left the campaign. The server then sends a `resync` event and a new log
-window, and the page replaces its log. "Exactly once" holds within one window
-and its continuation; a new window repeats events on purpose. Making a member
-inactive or changing its role does not change the epoch.
-
-### Stream events
-
-| Event | Stream ID | Data |
-| --- | --- | --- |
-| `hello` | | `schema`, `collection`, `campaign`, `operator_principal`, `tick_ms`, `log_window`, `plane_url`, `server_time`. |
-| `resync` | | `reason` (`new_window` or `membership_changed`), `membership_epoch`. The page clears its log; the `log` events that follow are the new window, oldest first. |
-| `log` | cursor | One event envelope (`SwarmEvent`). No record body. |
-| `snapshot` | cursor | The whole snapshot (`cairn.swarm-snapshot/1`). |
-| `herdr` | | The pane observation: `observed_at`, `status` (`ok`, `unavailable`, `pending`), `error`, `stale`, `sessions`, `panes` by agent UUID. Sent when it changes. |
-| `window` | | The context-window observation read from the harness transcripts of this host: `observed_at`, `status`, `error`, `stale`, `sessions`, `near_limit_rule`, `windows` by agent UUID (`used_tokens`, `window_tokens`, `model`, `measured_at`, `compactions`, `compactions_partial`, `last_compaction_at`, `source`, `near_limit`) and `unknown` by agent UUID with the reason. Sent when it changes. |
-| `prompt` | | The prompt observation read from the clients' prompt histories on this host ([what a session was asked](#what-a-session-was-asked)): `observed_at`, `status`, `error`, `stale`, `sessions`, `prompts` by agent UUID (`text`, `at`, `more`, `kind` (`typed` or `agent message`), `from`, `source`, and `earlier` with `text`, `at`, `more`) and `unknown` by agent UUID with the reason. Sent when it changes. |
-| `tick` | cursor | `db_observed_at`, and `panes`, `window` and `prompt` (`observed_at`, `status`, `error`, `stale` each). Sent after each successful store read. |
-| `host` | | `panes`, `window` and `prompt` observation times and status. Sent each tick while a store read is still pending. The previous database observation ages until the read completes. |
-| `fault` | | `code`, `error`, `at`. The store read failed. The server keeps its cursor, retries, and includes the latest `panes`, `window` and `prompt` observation times and status as in `tick`. |
-| `reset` | | `code`, `error`. The stream cannot continue and the server closes it. |
-
-A stream request from a signed-in session is always answered as an event
-stream, also when the first read is refused or fails. A browser's
-`EventSource` gives up for good on any other answer and cannot read its status,
-so an error status would leave the page stuck until a manual reload. What the
-page does on `reset` depends on the code:
-
-| `reset` code | Meaning | The page |
-| --- | --- | --- |
-| `STALE_CURSOR`, `INVALID_REQUEST` | The cursor cannot continue. | Starts a new stream without a cursor. |
-| `NOT_FOUND` | No such campaign. | Says so and offers the landing page. |
-| `UNAUTHENTICATED` | The session ended. | Asks the owner to sign in again. |
-| any other | The store refuses the read. | Shows the store's reason. |
-
-A stream lives no longer than the session that opened it. It ends at logout,
-at the session's lifetime and when the session limit evicts the session, and
-the store is not read for it afterwards.
-
-A cursor is bound to the collection, the campaign, the restore generation, the
-identity of the restore fence and the membership epoch. A cursor for another
-collection or campaign is refused with `INVALID_REQUEST`. A cursor from before
-a restore, or from another restore of the same backup, is refused with
-`STALE_CURSOR`. The fence identity matters because the generation is a counter
-stored in the database: two restores of one backup reach the same number.
-
-The page keeps the newest 300 log events. The snapshot holds every open
-delivery of the campaign and every delivery of the newest 300 campaign events.
-
-### Each observation has its own age
-
-The database snapshot, the Herdr read, the transcript read, the prompt read
-and the session counters are separate observations. `tick.db_observed_at`,
-`herdr.observed_at`, `window.observed_at`, `prompt.observed_at` and
-`snapshot.context_room.observed_at` carry their times. The page shows the age
-of each and marks one stale without hiding the others. The Herdr read, the
-transcript read and the prompt read each run on their own loop, so a slow or
-failed one leaves delivery data current.
-
-## Length of a campaign page
-
-A campaign page stays of bounded length. The message flow scrolls inside its
-own pane, a description longer than 320 characters shows its start and unfolds
-on a click, and the row of a member whose session is not online is drawn
-quiet and tighter than the row of a member at work.
-
-## Landing page
-
-The present landing page (`/classic`, with no campaign) answers for the whole collection.
-What is live comes first.
-
-- **Five figures** at the top: the sessions outside a campaign that work now,
-  with the number that wait for the owner in a pane and the number that are
-  idle; the rows that need the owner, with the number that are older than 7
-  days; the sessions that are low on context room, with the number whose fill
-  is measured; the messages of the last hour outside a campaign; and the
-  active campaigns, with their members that are online. Each figure links to
-  its rows.
-- **Agents**: every online session outside a campaign has the detail that a
-  campaign page shows for a member, with no campaign record: its state, what
-  it works on, its inbox and waits, its context room and its pane.
-  - *State* is the status that Herdr reports for the pane (working, waiting
-    for you, done, idle). A session with no pane on this host shows the state
-    that it reported itself.
-  - *Working on* is the task text that the session reported; else the request
-    that it holds now; else the first line of the newest prompt that was
-    typed into it, or of the agent message that started it
-    ([what a session was asked](#what-a-session-was-asked)); else the newest
-    message that it sent. Each stand-in is marked as what it
-    is.
-  - *Inbox and waits* lists the oldest pending delivery, the counts of leased,
-    held and failed deliveries, the waits that the session owns and the waits
-    of others on it. Only what exists is listed.
-  - *Context room* is the fill at the session's last request, read from the
-    harness's own record (a Claude transcript, a Codex rollout or an
-    Antigravity conversation store), with the number of compactions when
-    there are any, and what Cairn itself added. Why a fill is unknown is said
-    once below the table, with the number of sessions.
-  - The sessions that wait for the owner in a pane and the ones that work are
-    listed. Idle sessions that are low on context room are listed too. The
-    other idle sessions are counted in one line and unfold by project to the
-    same rows. Members of a campaign are on the page of their campaign.
-- **Needs you**: the rows that opened in the last 7 days, in groups of one
-  type. What every row of a group says in the same words, its detail and its
-  action, is said once above the group. Rows that have been open for more
-  than 7 days are counted and folded away; the fold shows them in the same
-  groups. The command line that resolves a row is behind a fold in the row,
-  and a long detail shows its start.
-- **Active campaigns**: one card each. A campaign with no member online says
-  so.
-- **Messages**: beside the rest on a wide screen. Each shows sender,
-  recipient, age and summary. The newest 12 are listed; earlier ones are
-  behind a fold.
-
-The page asks for a new answer every 5 seconds. An answer that differs only
-in its read time is not drawn again, so a fold that the owner opened stays
-open. On a narrow screen the figures are two to a line and each session is a
-block.
-
-The detail comes from one more read in the landing answer (`agents`, `flow`,
-`context_room` and `last_sent`, for the sessions outside every active
-campaign) and from the host observations. The page asks for the observations
-(`GET /api/swarm/panes`) every 5 seconds too. Each request keeps the Herdr
-reader, the transcript reader and the prompt reader running for 20 seconds and
-waits up to 5 seconds for an observation that is current, so the readers run
-while a page is open and stop soon after it is closed. If the detail read fails, the rows stay
-and the page says that inbox, waits and context room are unavailable. The
-landing page offers no Send and no cancellation: those need a campaign.
-
 ## Herdr pane state
 
-The server reads Herdr about every 5 seconds while a browser is connected.
-It finds the Herdr socket from the environment of a live session process and
-matches panes with the wake path's own resolver, so Codex and Agy panes match.
-The page shows the pane's status, ID and terminal title, with a copy control
-for `herdr agent focus PANE`. A session with no match shows "no pane on this
-host". Nothing read from Herdr is written to the store.
-
-## Message flow
-
-The campaign log shows requests, responses and notices newest first, with the
-sender, recipient, summary and delivery state. Selecting an agent filters the
-log. The snapshot includes deliveries for the newest 300 campaign events and
-open deliveries from older campaign events or to campaign members. It keeps up
-to 2,000 deliveries, giving priority to each member's oldest eligible delivery
-and other open deliveries when the list is truncated. Agent details show open
-deliveries in and out of that inbox.
-
-Event and delivery envelopes identify how Cairn published a message with the
-same optional `system` field. A delivery carries the field even after its
-event leaves the log window, including when a member's oldest pending item
-points to that delivery. `wait_notice` marks a registered wait notification,
-`stopped_delivery_notice` a notice to the original publisher about work in a
-stopped session's inbox, `overdue_checkpoint` an overdue deadline or checkpoint
-notice, and `scheduled_event` a message the scheduler sent from an operator's
-one-shot schedule. Direct sends by the operator or an agent omit this field.
-
-A delivery can be pending, leased, held, settled, superseded, ignored, failed,
-cancelled or expired. Held means an unfinished wake or native attempt owns the
-delivery. Settled means the recipient handled it. An ignored delivery with code
-`superseded` appears as superseded. Failed deliveries with operator cancellation,
-release or consumer retirement codes appear as cancelled. Admission expiry and
-task deadlines appear as expired. Seen means the delivery has been claimed at
-least once. A request shows replied when a response from that recipient names
-the request as its cause.
-
-Each agent row shows its oldest eligible inbox item and the registered waits
-that depend on its reply. An old notice can be first in the inbox while a peer
-waits on a newer request. The view shows the waits each agent owns and lists
-the recipients still awaited. It joins each wait to its exact dependency event
-and labels direct replies and response-group closure separately. The snapshot
-includes all scoped waiting waits and the 300 most recently resolved ones. A
-wait belongs to the campaign through its owner or its dependency event. A peer
-outside the campaign can also appear while its wait is open and an active
-member has a pending, leased or held delivery of the dependency. After the
-wait resolves, its owner or dependency event must belong to the campaign for
-the wait to appear in history.
-The waits feature status appears even when registration is disabled, and
-existing waits remain visible.
-
-## What needs the owner
-
-The Needs you list shows work the owner can advance. Campaign
-pages use the event log's campaign principal set, which includes former
-members. The landing page shows items whose subjects belong to no active
-campaign. Rows with more distinct sessions waiting directly on their events
-come first, then older rows. If a source read fails, the page shows the reason
-and keeps items from the sources it can read. Copy commands use the local
-operator CLI.
-
-When an action involves contacting someone, `refs.principal` identifies
-the recipient. The page checks current campaign membership before offering to
-send. A handoff row includes `since`, the first moment the handoff was due
-under the campaign's current limits, only when Cairn can date every limit that
-is reached: the age limit from the session start, and a compaction limit of
-one from the recorded first compaction. It is absent when a later compaction
-counts toward the limit or when that timestamp is unavailable, because the
-undated crossing may have come first. The view derives `since` on each read
-and stores nothing: while the limits stay as they are it does not move, and
-reaching a second limit does not move it, but changing a limit dates the
-handoff again from the new limit. The snapshot's `handoff.age_reached_at`
-gives the time the current age limit was reached on its own.
-
-Board questions follow the publisher's campaign affiliation regardless of
-when the campaign was created. Both pages read the last 72 hours of requests.
-Cairn reads the first fenced `board-card` block and keeps a question at least
-as long as the board could keep it within the read horizon. Its three outcomes
-are based on Fernside's parser at agent-board commit
-`5ccacf9768ff872ad7f6c822d96967b09b153fb7`.
-
-- A certainly valid card uses its absolute expiry, its TTL from publication,
-  or 24 hours from publication. A default is declared when the card names a
-  verb without a snooze duration.
-- A question with no card or a certainly invalid card has a 24-hour lifetime
-  from publication.
-- An uncertain card stays for at least 24 hours, or its longer readable
-  lifetime. When its lifetime fields or JSON block cannot be read reliably,
-  it stays for 72 hours. The row says “Expiry not known exactly” and carries
-  neither a timestamp nor a default.
-
-Numeric timestamps are certain for zero or plain epoch seconds from 1 up to
-the start of 2100 with at most six decimal places. An expiry at epoch zero,
-whether numeric or an ISO timestamp, falls back to the TTL.
-
-If a source is withdrawn or unavailable, Cairn keeps an envelope-only row
-with a source-unavailable reason until the question is answered or reaches
-the 72-hour cap.
-
-A later board event from the same publisher replaces an earlier question only
-when both cards are certainly valid and match by normalized slot. For senders
-with an unanswered request in the 72-hour horizon, Cairn reads the first
-fenced block of later answered requests in that horizon in the same read-only
-transaction. Those answered requests contribute only a slot to the comparison.
-They supply no snapshot rows or metadata. No note or card text reaches the
-snapshot. Scheduled board questions carry their event's system origin.
-
-Cairn measures the 72-hour maximum from publication. The board measures its
-cap from the time it reads the event, which the Cairn store does not record.
-
-To regenerate the card conformance fixture, run
-`python3 -B scripts/generate_swarm_board_corpus.py ~/git/agent-board`.
-
-Every pending or leased operator delivery has one owner page. If the event's
-routing names an active campaign, that campaign owns the delivery. Otherwise
-ownership follows the active campaign where the publisher is currently the
-root or an active member. Landing owns the delivery when neither rule assigns
-a campaign. A closed campaign can retain the event in its historical log. The
-delivery's Needs You row appears only on its current owner page.
-
-An operator-delivery row carries the optional `system` value when its event
-was published by Cairn. A missed-checkpoint row carries the source event's
-`system` value when it shows the publisher of a request or notice. Workstream
-checkpoints identify their workstream owner.
-
-| Row | When it appears | Owner action |
-| --- | --- | --- |
-| Board question | An unanswered request on `agent-board` within its lifetime. The event summary supplies the title when present. The card supplies its lifetime and whether a default was declared. A response with the request as its cause, including the board's recorded default, clears the row. | Open the event for context and answer on the Fernside board. |
-| Operator delivery | A pending or leased delivery addressed to the operator, shown on its owner page. Only the collection's oldest eligible delivery has `inbox_head: true`. | Open the event from Needs You to read the delivery. Acknowledge it when it reaches the head. |
-| Decision | An open ledger decision owned by the coordinator or operator. A lead's decision appears on the lead's row. | Make the decision and record the outcome in the campaign ledger. |
-| Escalation | A ledger blocker marked escalated. | Review the campaign ledger and resolve the escalation with its owner. |
-| Workstream decision | The workstream has a nonempty `decision_needed` field. | Give the workstream owner a decision and clear the request. |
-| Handoff due | The coordinator reached the campaign's age or compaction limit. | Review the ledger and arrange a handoff with the coordinator. |
-| Owner turn | The session has eligible inbox work and the host reported `owner_turn_required` for its current execution within the existing 120-second freshness window. | Find the session in Herdr and take a turn. |
-| Failed delivery | Unresolved failed deliveries, grouped by their recorded code. The title names the oldest failed event and its recipient. Operator cancellations, releases, and consumer retirements are excluded. A reissue clears its original failure from the list. | Inspect the individual deliveries and review prior effects before choosing recovery. |
-| Stalled agent | A current session meets `pending_starved` or `hold_stalled`. | Inspect the session and its oldest affected delivery before intervening. |
-| Stopped session backlog | A stopped session still has eligible pending or leased work. | Review the stranded deliveries before deciding whether to notify the publishers or recover the work. |
-| Timed-out wait | A registered wait timed out within the last 24 hours in the current restore generation. | Inspect the wait and follow up with its owner. |
-| Missed checkpoint | Cairn emitted an overdue notice and the source still meets the existing unsatisfied checkpoint check. | Open the overdue notice and follow up with the checkpoint sender. |
-
-“Stopped making progress” uses Cairn's existing starvation checks. `pending_starved`
-uses 1,800 seconds for a busy session and 600 seconds for an idle session, with
-the existing checks for idle host conditions and recent inbox handling.
-`hold_stalled` uses 3,600 seconds on a hold with no open tool call recorded.
+The server matches Herdr panes to sessions using the same resolver as inbox
+wakeup. Plant uses pane state in its census. Station also shows the workspace
+and tab when Herdr supplies their numbers. Host observations stay in memory.
 
 ## Context room
 
@@ -638,12 +328,8 @@ With no recorded compaction, the proxy starts at session registration.
 With a recorded compaction, it counts rows after the last observed
 compaction. If the store records several compactions but has no timestamp
 after the first, the current interval is unknown. A value without a
-measurement in the interval is unknown. The source timestamp is the newest
-counter observation among the campaign's sessions. The proxy flags a session
-at 64 KiB of measured Cairn output in the current interval, a fixed
-threshold for accumulated output across multiple hooks. When the transcript gives
-both usage and capacity, its fill determines the near-limit warning. Otherwise
-the page labels high Cairn injection separately and shows the fill as unknown.
+measurement in the interval is unknown. Station shows measured Cairn injection when the window fill is unknown.
+Capacity counts a session at risk when a current measurement reaches 90%.
 
 The transcript reader inspects up to the last 2 MiB. For a longer transcript,
 `compactions_partial` is true and the count covers only markers in that tail.
@@ -719,12 +405,9 @@ readers of all three harnesses.
 
 ## What a session was asked
 
-A session that reports no task text still has a prompt. On 2026-11-29 the
-owner allowed the page to show its first line. The landing page shows it
-under "Working on" when the session reported no task text and holds no
-request. A campaign page shows it in the member's row, as "Newest typed
-prompt" or "Started by an agent message", when the session reported no task
-text.
+Line and Station can show the first eligible prompt line as the source of
+**Works on**. A session started by another agent's message identifies that
+source. The owner enabled this use of the first line on 2026-11-29.
 
 Claude Code, Codex and Antigravity each keep a history file of the prompts
 that were typed into them, one JSON record per line, with the client's own
@@ -744,11 +427,7 @@ separator or a paragraph separator. A line of white space, of marks that only
 combine with another character, or of characters that are drawn as a blank is
 passed over. Control and format characters are removed and a run of white
 space becomes one space, so an escape sequence or a direction override in a
-prompt cannot change how the row looks. The page shows the line, its time,
-and a mark when the prompt goes on. When the newest line is shorter than 24
-characters ("fix it"), the newest earlier line of 24 characters or more is
-shown too; both lengths are those of the line as it was typed, before
-anything is hidden. A slash command with no argument is passed over. The text of a
+prompt cannot change how the row looks. Line and Station select the newest eligible prompt. A slash command with no argument is passed over. The text of a
 record of a session that is not live is not decoded.
 
 Text that looks like a credential is replaced by `[hidden]` before the line
@@ -782,14 +461,9 @@ files. Only the first 2,048 characters of a line are cleaned and searched;
 what could be a piece of a credential at that limit is dropped, and nothing
 after it is given.
 
-The line is shown and not kept. It goes to the page in the `prompt`
-observation (`GET /api/swarm/panes`, and the `prompt` event of a stream),
-which only a signed-in page gets. The server reads the files only while a
-page is open and keeps the lines only in its own memory. When the last page
-has gone (its stream has ended, or 20 seconds have passed since its last
-request), the server drops the observation and what the reader kept, so a
-later page gets nothing that an earlier page left. The server writes a line
-to no store, log or event, and no agent gets it from Cairn.
+Line and Station use prompt observations while subscribed. Once the last
+subscriber releases the reader, it drops its in-memory observations. Cairn
+does not write the prompt line to the store, a log or an event.
 
 A history file is opened as a transcript is: inside the client's directory,
 read-only, with no link followed, and only when it is a regular file of this
@@ -800,8 +474,7 @@ seconds. A reading that a client wrote under is not used. The lines of the
 last reading at rest stay, and a session without one has the reason "Prompt
 history changed while it was read" until the next observation.
 
-A session with no line has a reason in `unknown`, and the page gives the
-reason as the title of "nothing reported":
+The reader records a reason when it cannot supply a line. Common reasons include
 
 - "No typed prompt in the client's prompt history": nobody typed a prompt
   into this session, or its newest record is older than the last 4 MiB
@@ -880,84 +553,13 @@ store's refusal code.
 | `POST /api/auth/logout` | Ends the session. |
 | `GET /api/swarm/plant` | Shared census and latest store and pane observations. |
 | `GET /api/swarm/plant/heartbeat?stream=KEY` | Acknowledges the Plant stream for the signed-in browser session. |
-| `GET /api/swarm/landing` | Active campaigns, online sessions in no campaign with the detail of a member (`agents`, `flow`, `context_room`, `last_sent`), the newest messages that no active campaign claims, and the owner attention rows that belong to no campaign (`cairn.swarm-landing/1`). |
-| `GET /api/swarm/campaign?campaign=NAME` | One snapshot, without a stream. |
-| `GET /api/swarm/panes` | The current pane observation, context-window observation and prompt observation (`{"herdr": ..., "window": ..., "prompt": ...}`), for a page with no stream open. Each request keeps the readers running for 20 seconds and waits up to 5 seconds for an observation that is not stale. |
-| `GET /api/swarm/event?campaign=NAME&event_id=UUID` | One event with its deliveries and note body, read when the owner opens it. |
+| `GET /api/swarm/stream` | Plant event stream. |
+| `GET /api/swarm/needs`, `/line`, `/station`, `/capacity`, `/shift` (all under `/api/swarm`) | Snapshot for the selected screen. Append `/stream` to subscribe. Line and Station take an `id`. Shift takes the selected period and type. |
 
-## Operator actions
-
-The signed-in browser uses the listener's local operator channel. The listener
-sets the collection at startup, and its Store channel supplies the operator
-principal. Every
-`POST` carries the session's CSRF token and a JSON object with `campaign` and
-a canonical `request_id` UUID. A retry of a committed request uses the same
-UUID and the same fields. Reusing that UUID with a different intent returns
-`IDEMPOTENCY_CONFLICT`. The server rejects unknown fields.
-Acknowledge and Event detail accept an empty `campaign`, which selects the
-landing page. Send, Cancel delivery, Cancel wait and Cancel preview require a
-campaign name.
-An unknown campaign returns HTTP 404 with `NOT_FOUND` and the message
-“team campaign not found” on every route. The server resolves the campaign
-before looking up the requested target.
-
-| Route | Other request fields | Successful reply |
-| --- | --- | --- |
-| `POST /api/swarm/action/send` | `to` (current campaign principal), `kind` (`request` or `notice`), `summary`, `body`. Notices require `action` (`none`, `review` or `decide`) and may carry a `supersedes` key. | `{event, deliveries}`. The store commits one shareable source with the event. |
-| `POST /api/swarm/action/acknowledge` | `delivery_id` (the operator's expected delivery). | `{delivery}`, with `delivery: null` when the inbox is empty. The server claims and completes the oldest eligible delivery in one transaction. |
-| `GET /api/swarm/action/cancel-preview` | Query `campaign`, `delivery_id`. | `SwarmCancelPreview` (`cairn.swarm-cancel-preview/1`), with an opaque `preview_token` for confirmation. It gives the recipient, sibling deliveries, refusal if any, direct-reply waits and, for a grouped request, the group state, reply count, whether this delivery's reply counts and closure waits. Waits appear while their state is `waiting`. Each lookup reports `found`, `empty` or `unavailable`. For an unavailable lookup the browser receives a fixed message and the server log records the diagnostic. |
-| `POST /api/swarm/action/cancel-delivery` | `delivery_id`, `reason` (8–4000 characters), `preview_token` from the preview. | `{outcome, delivery, detail?}`. The outcome is `cancelled`, `cancel_pending` while a supported native turn still has an open delivery, or `already_terminal` when the delivery reached another terminal outcome first. The reply includes the current delivery. |
-| `POST /api/swarm/action/cancel-wait` | `wait_id`, `expected_owner` (the wait owner shown in the view). | `{outcome: "cancelled", wait}` with the resolved wait. |
-| `GET /api/swarm/event` | Query `campaign`, `event_id`. | `{event, deliveries, body?, body_truncated?, body_unavailable?}`. Returns the exact referenced version up to 16 KiB of UTF-8, with `body_truncated: true` when cut. Every reply has either `body` or `body_unavailable`. |
-
-Event detail uses the same read rule on campaign pages and landing. The event
-must be in the page's log or have a pending or leased operator delivery owned
-by that page. Log attribution can make an event readable on a second page.
-An event outside both parts of the page's scope returns the same `NOT_FOUND`
-as an unknown event ID.
-
-Sending requires an active campaign. Both the chosen address and the
-resolved destination must be its current root, an active member, or a role
-address of that campaign. Historic principals remain in the log. A
-supersession replaces eligible notices from the same publisher and recipient
-only when every affected notice belongs to a campaign event. Otherwise the
-whole send is refused with `AUTHORITY_DENIED` and the message “this notice
-cannot replace an earlier one from this page”.
-
-Delivery cancellation and preview require a campaign consumer. The delivery
-must belong to a campaign event or be live for an active member. Siblings in
-a preview give context about a shared event. Wait cancellation requires a
-waiting state and a campaign owner. A wait can be visible through its
-dependency even when that owner is outside the campaign. The flow marks
-scope on each delivery and waiting wait so the page offers cancellation
-only where this campaign can act. The preview rechecks current state. An out-of-scope
-target and an unknown ID both return `NOT_FOUND` before confirmation fields
-are checked. A matching committed cancellation receipt can read back its
-terminal result if the recipient or wait owner still passes campaign scope.
-
-Acknowledge uses collection-wide claim order and the same owner-page rule as
-`inbox_head` in Needs You. An active campaign named by
-routing takes priority over the publisher's current active campaign. With
-neither, the owner is landing (`campaign: ""`). Closed campaigns cannot
-acknowledge operator deliveries. A wrong inbox head or a request from the
-wrong page returns HTTP 409 with
-`{error, code: "VERSION_CONFLICT", expected, oldest}`. The oldest delivery
-is unchanged. `oldest` is null on landing or when the expected delivery or
-inbox head belongs to another page. A live manual lease is refused
-with `UNSUPPORTED_CONTROL`. The preview token binds
-the recipient, siblings, group reply counts, wait lookup statuses, and the
-ID, owner, predicate and dependency of each listed wait. When those facts
-change, HTTP 409 returns
-`{error, code: "VERSION_CONFLICT", preview}` with a fresh token. If the
-eligible wait's owner changed, HTTP 409 returns
-`{error, code: "VERSION_CONFLICT", wait}`. A conflict leaves the target
-untouched, and the browser asks for confirmation again.
-
-A delivery cancellation changes one delivery. Siblings and replies that
-already count in a response group keep their stored state. A wait on the
-request or group keeps its own deadline. The next live snapshot reflects the
-action. A published delivery appears as sent and not yet seen until the
-recipient claims it.
+Line and Station read individual message bodies on demand. Needs you owns
+inbox acknowledgement. Station checks the selected agent before allowing a
+send, replacement or cancellation. Writes use the signed-in session's CSRF
+token and the current scope. Signing out ends the session and its streams.
 
 ## Run it as a user unit
 

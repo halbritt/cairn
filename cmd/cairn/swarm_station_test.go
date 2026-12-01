@@ -87,7 +87,7 @@ func TestStationProjection(t *testing.T) {
 	s.readStation = func(_ context.Context, _ string, i core.StationIdentity) (core.StationFacts, error) {
 		return core.StationFacts{Identity: i, Harness: "agy", Task: "Plan CAIRN-912", Held: []core.StationDelivery{{Kind: "request", Summary: "Held task"}}, Messages: []core.StationMessage{{ID: "message", Summary: "https://secret@example.org/message", Readable: true}}}, nil
 	}
-	s.panes.latest = &swarmPaneObservation{Status: "ok", ObservedAt: now, Panes: map[string]swarmPane{"worker": {workspaceNumber: 12, tabNumber: 4, PaneID: "internal-pane", TerminalTitle: "Compiler"}}, family: map[string][]stationHelperRef{"worker/run": {{ID: "child", Execution: "child-run", State: "active"}}}}
+	s.panes.latest = &swarmPaneObservation{Status: "ok", ObservedAt: now, Panes: map[string]swarmPane{"worker": {workspaceNumber: 12, tabNumber: 4, TerminalTitle: "Compiler"}}, family: map[string][]stationHelperRef{"worker/run": {{ID: "child", Execution: "child-run", State: "active"}}}}
 	s.prompts.latest = &swarmPromptObservation{Status: "ok", ObservedAt: now, Prompts: map[string]swarmPrompt{"worker": {swarmPromptLine: swarmPromptLine{Text: "Typed prompt"}, Kind: swarmPromptTyped}}}
 	var last core.StationFacts
 	read := func() factoryStation {

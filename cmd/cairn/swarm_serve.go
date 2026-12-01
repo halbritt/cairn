@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/halbritt/cairn/core"
-	"github.com/halbritt/cairn/internal/refusal"
 	"github.com/halbritt/cairn/web/swarmview"
 )
 
@@ -405,12 +404,6 @@ func (c *swarmSessionCommits) drain() {
 
 // swarmReads is the read side of the view. The store implements it; a test
 // can script it.
-type swarmReads interface {
-	ReadSwarmStream(ctx context.Context, req core.SwarmStreamRequest) (core.SwarmStreamRead, error)
-	GetSwarmSnapshot(ctx context.Context, req core.SwarmSnapshotRequest) (core.SwarmSnapshot, error)
-	GetSwarmLanding(ctx context.Context, repo string) (core.SwarmLanding, error)
-}
-
 type swarmServer struct {
 	stationUsers     atomic.Int32
 	readShift        func(context.Context, string, int, string) (core.ShiftFacts, time.Time, int64, error)
@@ -420,27 +413,22 @@ type swarmServer struct {
 	linesMu          sync.Mutex
 	lines            map[string]*plantHub
 	readLine         func(context.Context, string, string, string, int64) (core.LineFacts, error)
-	// store performs the operator actions. reads is the same store.
-	store      *core.Store
-	reads      swarmReads
-	collection string
-	port       int
-	tokenHash  [sha256.Size]byte
+	store            *core.Store
+	collection       string
+	port             int
+	tokenHash        [sha256.Size]byte
 	// planeURL is the address of a tracker item with "{id}" for the
 	// identifier, or empty. Plane is linked, never read.
 	planeURL string
 	boardURL string
 	// tailnet is the optional tailnet door, or nil.
 	tailnet *swarmTailnet
-	tick    time.Duration
 	panes   *swarmLoop[swarmPaneObservation]
 	windows *swarmLoop[swarmWindowObservation]
 	prompts *swarmLoop[swarmPromptObservation]
 	now     func() time.Time
 	// beforeCommit, when set by a test, runs as the store asks to commit.
 	beforeCommit func()
-	// observationHold, when set by a test, replaces swarmObservationHold.
-	observationHold time.Duration
 
 	mu       sync.Mutex
 	sessions map[string]swarmBrowserSession
@@ -448,8 +436,8 @@ type swarmServer struct {
 
 func newSwarmServer(store *core.Store, collection string, port int, token string, panes swarmPaneReader) *swarmServer {
 	return &swarmServer{
-		readShift: store.ReadSwarmShift, readStation: store.ReadSwarmStation, readLine: store.ReadSwarmLine, plantTokenLength: len(token), store: store, reads: store, collection: collection, port: port, tokenHash: sha256.Sum256([]byte(token)),
-		tick: 2 * time.Second, panes: newSwarmPaneLoop(panes, 5*time.Second, 15*time.Second),
+		readShift: store.ReadSwarmShift, readStation: store.ReadSwarmStation, readLine: store.ReadSwarmLine, plantTokenLength: len(token), store: store, collection: collection, port: port, tokenHash: sha256.Sum256([]byte(token)),
+		panes:   newSwarmPaneLoop(panes, 5*time.Second, 15*time.Second),
 		windows: newSwarmWindowLoop(swarmNoWindowReader, 15*time.Second, 60*time.Second),
 		prompts: newSwarmPromptLoop(swarmNoPromptReader, 15*time.Second, 60*time.Second),
 		now:     time.Now, sessions: map[string]swarmBrowserSession{},
@@ -809,24 +797,6 @@ func writeSwarmJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-func writeSwarmError(w http.ResponseWriter, err error) {
-	if errors.Is(err, context.Canceled) || errors.Is(err, errSwarmSessionEnded) {
-		// The request's context ends with its session. (When the browser went
-		// away instead, nobody reads this answer.)
-		swarmRefuse(w, http.StatusUnauthorized, "UNAUTHENTICATED", "the session ended before the request completed; sign in again")
-		return
-	}
-	code := core.Code(err)
-	status := refusal.Classify(code).HTTPStatus
-	if status == 0 {
-		status = http.StatusInternalServerError
-	}
-	if code == "" {
-		code = "INTERNAL"
-	}
-	writeSwarmJSON(w, status, map[string]any{"error": err.Error(), "code": code})
-}
-
 func swarmRefuse(w http.ResponseWriter, status int, code, message string) {
 	writeSwarmJSON(w, status, map[string]any{"error": message, "code": code})
 }
@@ -855,12 +825,9 @@ var swarmAssets = map[string][2]string{
 	"/capacity":    {"plant.html", "text/html; charset=utf-8"},
 	"/capacity.js": {"capacity.js", "application/javascript; charset=utf-8"},
 	"/needs":       {"plant.html", "text/html; charset=utf-8"},
-	"/classic":     {"index.html", "text/html; charset=utf-8"},
 	"/":            {"plant.html", "text/html; charset=utf-8"},
 	"/plant.js":    {"plant.js", "application/javascript; charset=utf-8"},
 	"/plant.css":   {"plant.css", "text/css; charset=utf-8"},
-	"/app.js":      {"app.js", "application/javascript; charset=utf-8"},
-	"/styles.css":  {"styles.css", "text/css; charset=utf-8"},
 }
 
 func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -881,14 +848,18 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 	assetPath := r.URL.Path
-	if assetPath == "/" && r.URL.Query().Has("campaign") {
+	if assetPath == "/classic" || (assetPath == "/" && r.URL.Query().Has("campaign")) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			swarmMethod(w, http.MethodGet)
 			return
 		}
-		id, _ := s.plantLineName("campaign", r.URL.Query().Get("campaign"))
+		destination := "/"
+		if campaign := r.URL.Query().Get("campaign"); campaign != "" || assetPath == "/" {
+			id, _ := s.plantLineName("campaign", campaign)
+			destination = "/line/" + url.PathEscape(id)
+		}
 		header.Set("Cache-Control", "no-store")
-		http.Redirect(w, r, "/line/"+url.PathEscape(id), http.StatusFound)
+		http.Redirect(w, r, destination, http.StatusFound)
 		return
 	}
 	if name, ok := strings.CutPrefix(assetPath, "/line/"); ok && !s.validLineID(name) {
@@ -1011,17 +982,6 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.signOut(id, session)
 		http.SetCookie(plain, s.sessionCookie(tailnet, "", -1))
 		writeSwarmJSON(plain, http.StatusOK, map[string]any{"ok": true})
-	case r.URL.Path == "/api/swarm/landing":
-		if r.Method != http.MethodGet {
-			swarmMethod(w, http.MethodGet)
-			return
-		}
-		landing, err := s.reads.GetSwarmLanding(r.Context(), s.collection)
-		if err != nil {
-			writeSwarmError(w, err)
-			return
-		}
-		writeSwarmJSON(w, http.StatusOK, landing)
 	case r.URL.Path == "/api/swarm/plant/heartbeat":
 		s.plantHeartbeat(w, r, id)
 	case strings.HasPrefix(r.URL.Path, "/api/swarm/line") && !s.validLineID(r.URL.Query().Get("id")):
@@ -1040,51 +1000,8 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.factoryNeedHTTP(w, r, id)
 	case r.URL.Path == "/api/swarm/shift", r.URL.Path == "/api/swarm/capacity", r.URL.Path == "/api/swarm/station", r.URL.Path == "/api/swarm/plant", r.URL.Path == "/api/swarm/needs", r.URL.Path == "/api/swarm/line":
 		s.plantHTTP(w, r)
-	case r.URL.Path == "/api/swarm/campaign":
-		if r.Method != http.MethodGet {
-			swarmMethod(w, http.MethodGet)
-			return
-		}
-		snapshot, err := s.reads.GetSwarmSnapshot(r.Context(), core.SwarmSnapshotRequest{Repo: s.collection, Campaign: r.URL.Query().Get("campaign")})
-		if err != nil {
-			writeSwarmError(w, err)
-			return
-		}
-		writeSwarmJSON(w, http.StatusOK, snapshot)
-	case r.URL.Path == "/api/swarm/panes":
-		if r.Method != http.MethodGet {
-			swarmMethod(w, http.MethodGet)
-			return
-		}
-		// The observations for a page with no stream open: the landing page
-		// asks for them every few seconds. No host reader is started for a
-		// session that has ended, and the guarded writer looks again before
-		// the observation is sent. Each request keeps the readers running for
-		// a short time and waits, within a limit, for an observation that is
-		// current, so the page never gets what an earlier stream left behind.
-		if !s.sessionAlive(id) {
-			swarmRefuse(plain, http.StatusUnauthorized, "UNAUTHENTICATED", "the session ended; sign in again")
-			return
-		}
-		hold := s.observationHold
-		if hold <= 0 {
-			hold = swarmObservationHold
-		}
-		s.panes.hold(hold)
-		s.windows.hold(hold)
-		s.prompts.hold(hold)
-		s.panes.current(r.Context(), s.now, 5*time.Second)
-		s.windows.current(r.Context(), s.now, 5*time.Second)
-		s.prompts.current(r.Context(), s.now, 5*time.Second)
-		writeSwarmJSON(w, http.StatusOK, map[string]any{"herdr": s.paneView(s.now()), "window": s.windowView(s.now()), "prompt": s.promptView(s.now())})
-	case r.URL.Path == "/api/swarm/stream":
-		if !r.URL.Query().Has("campaign") {
-			s.plantStream(plain, stream, id, session)
-		} else {
-			s.handleStream(plain, stream, id, session)
-		}
-	case strings.HasPrefix(r.URL.Path, "/api/swarm/action/"), r.URL.Path == "/api/swarm/event":
-		s.handleAction(w, r)
+	case r.URL.Path == "/api/swarm/stream" && !r.URL.Query().Has("campaign"):
+		s.plantStream(plain, stream, id, session)
 	default:
 		swarmRefuse(w, http.StatusNotFound, "NOT_FOUND", "no such route")
 	}

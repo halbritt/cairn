@@ -416,6 +416,7 @@
   }
   function connect() {
     const own = ++epoch;
+    windows = {};
     connected = false;
     began = Infinity;
     store = "waiting";
@@ -435,6 +436,7 @@
                 : "/api/swarm/stream",
       location.origin,
     );
+    address.searchParams.set("windows", "changes");
     if (shift.full) {
       address.searchParams.set("hours", shift.hours);
       if (shift.kind) address.searchParams.set("type", shift.kind);
@@ -503,7 +505,7 @@
         if (!observed?.invalid && Number.isInteger(observed?.total))
           good = { n: observed.total, at: db };
       }
-      windows = t.windows || {};
+      if (t.windows) windows = t.windows;
       paneState = t.pane_status || "waiting";
       if (t.panes_observed_at) panes = Date.parse(t.panes_observed_at);
       partial = Boolean(t.partial);

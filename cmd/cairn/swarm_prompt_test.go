@@ -87,9 +87,8 @@ func TestSwarmPromptClaudeNewestLineAndCache(t *testing.T) {
 	got := observed.Prompts["agent-claude"]
 	if observed.Status != "ok" || observed.Sessions != 1 || len(observed.Unknown) != 0 ||
 		got.Text != "fix it" || got.More || !got.At.Equal(swarmPromptMillis(swarmPromptBase+2000)) ||
-		got.Kind != "typed" || got.Source != "claude prompt history" ||
-		got.Earlier == nil || got.Earlier.Text != long || !got.Earlier.More || !got.Earlier.At.Equal(swarmPromptMillis(swarmPromptBase)) {
-		t.Fatalf("unexpected observation: %+v, earlier %+v", observed, got.Earlier)
+		got.Kind != "typed" || got.Source != "claude prompt history" {
+		t.Fatalf("unexpected observation: %+v", observed)
 	}
 	data, err := json.Marshal(observed)
 	if err != nil || strings.Contains(string(data), swarmPromptPrivate) {
@@ -115,7 +114,7 @@ func TestSwarmPromptClaudeNewestLineAndCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A new record replaces the line, and a long one needs no earlier line.
+	// A newer record replaces the line.
 	f, err := os.OpenFile(history, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -130,8 +129,8 @@ func TestSwarmPromptClaudeNewestLineAndCache(t *testing.T) {
 	}
 	before := reads
 	changed := read(t.Context())
-	if got := changed.Prompts["agent-claude"]; reads <= before || got.Text != next || got.More || got.Earlier != nil {
-		t.Fatalf("changed history: %+v, earlier %+v", got, got.Earlier)
+	if got := changed.Prompts["agent-claude"]; reads <= before || got.Text != next || got.More {
+		t.Fatalf("changed history: %+v", got)
 	}
 	if data, _ := json.Marshal(changed); strings.Contains(string(data), swarmPromptPrivate) {
 		t.Fatal("a session that is no longer live is still answered")
@@ -139,7 +138,7 @@ func TestSwarmPromptClaudeNewestLineAndCache(t *testing.T) {
 }
 
 // When two records carry the same time, the later one in the file is the
-// newer one, for the newest line and for the earlier one.
+// newer one.
 func TestSwarmPromptSameTimeTakesTheLaterRecord(t *testing.T) {
 	bindings, _, proc, home := fixtureSwarmPromptClaude(t)
 	writeSwarmWindowFixture(t, filepath.Join(home, swarmPromptHistory), strings.Join([]string{
@@ -149,11 +148,11 @@ func TestSwarmPromptSameTimeTakesTheLaterRecord(t *testing.T) {
 		claudePromptRecord(t, swarmPromptClaudeNative, "yes", swarmPromptBase+1),
 	}, "\n")+"\n")
 	got := newPromptHistoryReader(bindings, proc)(t.Context()).Prompts["agent-claude"]
-	if got.Text != "yes" || got.Earlier == nil || got.Earlier.Text != "The second long line of the same second" {
-		t.Fatalf("got %+v, earlier %+v", got, got.Earlier)
+	if got.Text != "yes" {
+		t.Fatalf("got %+v", got)
 	}
 
-	// The same for two older long lines that follow the newest line in the file.
+	// Older records later in the file cannot displace the newest line.
 	bindings, _, proc, home = fixtureSwarmPromptClaude(t)
 	writeSwarmWindowFixture(t, filepath.Join(home, swarmPromptHistory), strings.Join([]string{
 		claudePromptRecord(t, swarmPromptClaudeNative, "yes", swarmPromptBase+5),
@@ -161,26 +160,8 @@ func TestSwarmPromptSameTimeTakesTheLaterRecord(t *testing.T) {
 		claudePromptRecord(t, swarmPromptClaudeNative, "The second older long line of one second", swarmPromptBase),
 	}, "\n")+"\n")
 	got = newPromptHistoryReader(bindings, proc)(t.Context()).Prompts["agent-claude"]
-	if got.Text != "yes" || got.Earlier == nil || got.Earlier.Text != "The second older long line of one second" {
-		t.Fatalf("older lines of one time: got %+v, earlier %+v", got, got.Earlier)
-	}
-}
-
-// The earlier line is the newest long one before the newest line, wherever
-// the records are in the file.
-func TestSwarmPromptEarlierLineInAnyFileOrder(t *testing.T) {
-	bindings, _, proc, home := fixtureSwarmPromptClaude(t)
-	writeSwarmWindowFixture(t, filepath.Join(home, swarmPromptHistory), strings.Join([]string{
-		claudePromptRecord(t, swarmPromptClaudeNative, "ok", swarmPromptBase+9000),
-		claudePromptRecord(t, swarmPromptClaudeNative, "The long line of the middle is the one to show", swarmPromptBase+5000),
-		claudePromptRecord(t, swarmPromptClaudeNative, "The oldest long line is not the one to show at all", swarmPromptBase+1000),
-		claudePromptRecord(t, swarmPromptClaudeNative, "short", swarmPromptBase+7000),
-		claudePromptRecord(t, swarmPromptClaudeNative, "A long line that is older than the middle one, late in the file", swarmPromptBase+3000),
-	}, "\n")+"\n")
-	got := newPromptHistoryReader(bindings, proc)(t.Context()).Prompts["agent-claude"]
-	if got.Text != "ok" || got.Earlier == nil || got.Earlier.Text != "The long line of the middle is the one to show" ||
-		!got.Earlier.At.Equal(swarmPromptMillis(swarmPromptBase+5000)) {
-		t.Fatalf("got %+v, earlier %+v", got, got.Earlier)
+	if got.Text != "yes" {
+		t.Fatalf("got %+v", got)
 	}
 }
 
@@ -319,7 +300,7 @@ func TestSwarmPromptPassesOverDamagedRecords(t *testing.T) {
 		``,
 	}, "\n"))
 	observed := newPromptHistoryReader(bindings, proc)(t.Context())
-	if got := observed.Prompts["agent-claude"]; got.Text != "ok then" || got.Earlier != nil || len(observed.Unknown) != 0 {
+	if got := observed.Prompts["agent-claude"]; got.Text != "ok then" || len(observed.Unknown) != 0 {
 		t.Fatalf("unexpected observation: %+v", observed)
 	}
 	if data, _ := json.Marshal(observed); strings.Contains(string(data), swarmPromptPrivate) {
@@ -723,7 +704,7 @@ func TestSwarmPromptAgyConversationStartedByAnAgent(t *testing.T) {
 		observed.Unknown["agent-other-client"] != swarmPromptNoHarness ||
 		typed.Kind != "typed" || typed.Text != "Split the work between two helpers" || typed.From != "" || typed.Source != "agy prompt history" ||
 		started.Kind != "agent message" || started.Text != "Count the [1mtokens[0m of each session" || !started.More || started.From != "agent-lead" ||
-		started.Source != "agy conversation store" || !started.At.Equal(agyTime(2)) || started.Earlier != nil ||
+		started.Source != "agy conversation store" || !started.At.Equal(agyTime(2)) ||
 		alone.Kind != "agent message" || alone.Text != "Review the parser" || alone.More || alone.From != "" ||
 		observed.Unknown["agent-bare"] != swarmPromptNone ||
 		observed.Unknown["agent-absent"] != "Antigravity has no conversation store for this session" {
@@ -896,33 +877,6 @@ func TestSwarmPromptHidesWhatLooksLikeACredential(t *testing.T) {
 	line, _ = swarmPromptFirstLine(strings.Repeat("w ", swarmPromptScan) + secret)
 	if strings.Contains(line, "Zq9") || utf8.RuneCountInString(line) > swarmPromptRunes {
 		t.Errorf("a credential after the cleaned part: %d characters", utf8.RuneCountInString(line))
-	}
-}
-
-// A line of 24 characters is not short. A shorter one also gets the newest
-// earlier line of 24 characters or more.
-func TestSwarmPromptShortMeansUnderTwentyFourCharacters(t *testing.T) {
-	under, exact := strings.Repeat("a", 23), strings.Repeat("b", 24)
-	for _, test := range []struct {
-		name, older, newest, earlier string
-	}{
-		{"23 characters are short", exact, under, exact},
-		{"24 characters are not short", exact + " and more", exact, ""},
-		{"an earlier line of 23 characters does not count", under, "ok", ""},
-		{"an earlier line of 24 characters counts", exact, "ok", exact},
-	} {
-		bindings, _, proc, home := fixtureSwarmPromptClaude(t)
-		writeSwarmWindowFixture(t, filepath.Join(home, swarmPromptHistory),
-			claudePromptRecord(t, swarmPromptClaudeNative, test.older, swarmPromptBase)+"\n"+
-				claudePromptRecord(t, swarmPromptClaudeNative, test.newest, swarmPromptBase+1000)+"\n")
-		got := newPromptHistoryReader(bindings, proc)(t.Context()).Prompts["agent-claude"]
-		earlier := ""
-		if got.Earlier != nil {
-			earlier = got.Earlier.Text
-		}
-		if got.Text != test.newest || earlier != test.earlier {
-			t.Errorf("%s: got %q with earlier %q, want earlier %q", test.name, got.Text, earlier, test.earlier)
-		}
 	}
 }
 
@@ -1116,25 +1070,23 @@ func TestSwarmPromptLoopForTheFlag(t *testing.T) {
 
 // docs/swarm-view.md ("What a session was asked") states these numbers.
 func TestSwarmPromptLimitsAreTheDocumentedOnes(t *testing.T) {
-	if swarmPromptRunes != 240 || swarmPromptMaxTail != 4<<20 || swarmPromptAttempts != 3 || swarmPromptShort != 24 ||
+	if swarmPromptRunes != 240 || swarmPromptMaxTail != 4<<20 || swarmPromptAttempts != 3 ||
 		swarmPromptRest != 2*time.Second || swarmPromptScan != 2048 || swarmPromptHidden != "[hidden]" {
 		t.Fatal("a documented limit of the prompt reader changed; change docs/swarm-view.md with it")
 	}
 }
 
 // The lines that the history reader gives are searched for credentials and
-// cut, the newest one and the earlier one. "Short" is measured on the line
-// as it was typed, before anything is hidden.
+// bounded before they reach the projection.
 func TestSwarmPromptHistoryLinesAreHiddenAndCut(t *testing.T) {
 	join := func(parts ...string) string { return strings.Join(parts, "") }
 	secret := join("sk", "-", strings.Repeat("Zq9", 12))
 	long := "Rotate the key " + secret + " " + strings.Repeat("and check every service that holds a copy ", 8)
 	for _, test := range []struct {
 		name, newest, text string
-		earlier            bool
 	}{
-		{"a short newest line", "pw=hunter22", "pw=[hidden]", true},
-		{"a newest line that is short only after hiding", "use " + strings.Repeat("0a1b", 10), "use [hidden]", false},
+		{"a short newest line", "pw=hunter22", "pw=[hidden]"},
+		{"a newest line that is short only after hiding", "use " + strings.Repeat("0a1b", 10), "use [hidden]"},
 	} {
 		bindings, _, proc, home := fixtureSwarmPromptClaude(t)
 		writeSwarmWindowFixture(t, filepath.Join(home, swarmPromptHistory),
@@ -1143,12 +1095,8 @@ func TestSwarmPromptHistoryLinesAreHiddenAndCut(t *testing.T) {
 		observed := newPromptHistoryReader(bindings, proc)(t.Context())
 		got := observed.Prompts["agent-claude"]
 		data, _ := json.Marshal(observed)
-		if got.Text != test.text || (got.Earlier != nil) != test.earlier || strings.Contains(string(data), "Zq9") || strings.Contains(string(data), "hunter") {
-			t.Fatalf("%s: got %q, earlier %v", test.name, got.Text, got.Earlier != nil)
-		}
-		if earlier := got.Earlier; earlier != nil && (!strings.HasPrefix(earlier.Text, "Rotate the key [hidden] and check") || !earlier.More ||
-			utf8.RuneCountInString(earlier.Text) > swarmPromptRunes || utf8.RuneCountInString(earlier.Text) < swarmPromptRunes-1) {
-			t.Fatalf("%s: the earlier line is not hidden and cut: %d characters, more %v", test.name, utf8.RuneCountInString(earlier.Text), earlier.More)
+		if got.Text != test.text || strings.Contains(string(data), "Zq9") || strings.Contains(string(data), "hunter") {
+			t.Fatalf("%s: got %q", test.name, got.Text)
 		}
 	}
 	// A newest line that is longer than what is shown says so.

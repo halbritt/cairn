@@ -40,8 +40,8 @@ printf '%s\n' '{"result":{"agents":[{"pane_id":"w1:p2","tab_id":"w1:t3","workspa
 
 	got := newHerdrPaneReader("", procRoot)(t.Context())
 	want := swarmPane{
-		PaneID: "w1:p2", TabID: "w1:t3", WorkspaceID: "w1", AgentStatus: "working",
-		TerminalTitle: "Ready", Focused: true, FocusCommand: "herdr agent focus w1:p2",
+		AgentStatus:   "working",
+		TerminalTitle: "Ready",
 	}
 	if got.Status != "ok" || got.Error != "" || got.Sessions != 2 || len(got.Panes) != 1 || got.Panes["active-agent"] != want {
 		t.Fatalf("observation = %+v, want one pane %+v out of two live sessions", got, want)
@@ -98,7 +98,7 @@ JSON
 
 	got := newHerdrPaneReader(bindings, procRoot)(t.Context())
 	if got.Status != "ok" || got.Error != "" || got.Sessions != 2 || got.SkippedStateFiles != 1 ||
-		len(got.Panes) != 2 || got.Panes["agent-one"].PaneID != "w1:p2" || got.Panes["agent-two"].PaneID != "w1:p3" {
+		len(got.Panes) != 2 || got.Panes["agent-one"].AgentStatus != "working" || got.Panes["agent-two"].AgentStatus != "idle" {
 		t.Fatalf("observation = %+v, want both live panes and one skipped state file", got)
 	}
 }

@@ -297,18 +297,19 @@ func (b *plantTraffic) allow(now time.Time, size int, changed bool, first bool) 
 }
 
 type plantTick struct {
-	Windows    windowSource `json:"windows"`
-	ServerTime time.Time    `json:"server_time"`
-	PaneStatus string       `json:"pane_status"`
-	Store      string       `json:"store"`
-	Observed   *time.Time   `json:"db_observed_at,omitempty"`
-	Panes      *time.Time   `json:"panes_observed_at,omitempty"`
-	Partial    bool         `json:"partial,omitempty"`
-	Omitted    int          `json:"omitted,omitempty"`
+	Windows    *windowSource `json:"windows,omitempty"`
+	ServerTime time.Time     `json:"server_time"`
+	PaneStatus string        `json:"pane_status"`
+	Store      string        `json:"store"`
+	Observed   *time.Time    `json:"db_observed_at,omitempty"`
+	Panes      *time.Time    `json:"panes_observed_at,omitempty"`
+	Partial    bool          `json:"partial,omitempty"`
+	Omitted    int           `json:"omitted,omitempty"`
 }
 
 func (v plantObservation) tick(now time.Time) plantTick {
-	t := plantTick{Windows: v.windows, ServerTime: now, Store: v.store, PaneStatus: v.paneStatus}
+	windows := v.windows
+	t := plantTick{Windows: &windows, ServerTime: now, Store: v.store, PaneStatus: v.paneStatus}
 	if v.store == "live" || v.retainDate && !v.db.IsZero() {
 		t.Observed = &v.db
 	}
@@ -448,6 +449,8 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 	first := true
 	grantedWindow := ""
 	var traffic plantTraffic
+	windowChanges := r.URL.Query().Get("windows") == "changes"
+	var sentWindows *windowSource
 	for {
 		select {
 		case <-ctx.Done():
@@ -476,6 +479,15 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 				v.retainDate = true
 			}
 			t := v.tick(s.now())
+			// The factory keeps the latest window source on this connection.
+			// Send its first reading and every change, including a reader failure.
+			if windowChanges {
+				if reflect.DeepEqual(sentWindows, t.Windows) {
+					t.Windows = nil
+				} else {
+					sentWindows = t.Windows
+				}
+			}
 			if first && cursorText != "" {
 				replay, valid := history.replay(window, cursor, v.revision)
 				if !valid {

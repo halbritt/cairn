@@ -480,6 +480,7 @@ def inspect_browser(seed, url, pw, details=True):
             if mode == "panes":
                 assert "finished" not in page.locator("#legend").inner_text()
         if details:
+            inspect_shared_screens(ctx, url)
             inspect_capacity(seed, page, url)
             inspect_line(seed, page.context, url)
         inspect_factory_needs(seed, page, url, c["needs"])
@@ -490,6 +491,34 @@ def inspect_browser(seed, url, pw, details=True):
         assert not unexpected
     finally:
         browser.close()
+
+
+def inspect_shared_screens(context, url):
+    tabs = []
+    try:
+        for path in ("/", "/needs", "/line/campaign:search-rework", "/agent/agent-1", "/capacity", "/shift"):
+            tab = context.new_page()
+            tabs.append(tab)
+            tab.goto(url + path)
+            tab.locator("html[data-store-ready=true]").wait_for()
+        for tab in tabs:
+            for width, height in ((390, 844), (320, 568)):
+                tab.set_viewport_size({"width": width, "height": height})
+                assert tab.evaluate("document.documentElement.scrollWidth <= innerWidth"), (tab.url, width)
+                assert tab.locator(".bottom a:visible").count() == 4, tab.url
+                assert tab.locator("a[href^='/classic']").count() == 0, tab.url
+                fresh = tab.locator("#fresh")
+                assert fresh.bounding_box()["height"] >= 44, tab.url
+                fresh.focus()
+                tab.keyboard.press("Enter")
+                tab.locator("#sources:visible").wait_for()
+                tab.keyboard.press("Escape")
+                assert fresh.evaluate("e => e === document.activeElement"), tab.url
+            stored = tab.evaluate("JSON.stringify([localStorage,sessionStorage])")
+            assert all(value not in tab.url + stored for value in (TOKEN, "PRIVATE-", "Inspect the roof"))
+    finally:
+        for tab in tabs:
+            tab.close()
 
 
 def inspect_shift(seed, context, url):
@@ -761,8 +790,16 @@ def inspect_line(seed, context, url):
         assert page.locator("#line-header").inner_text().count("no campaign assignments, gates or roles") == 1
         page.screenshot(path=str(seed.directory / "line-1280.png"))
         print("Line 1280×1100 twelfth agent bottom", round(rows.nth(11).bounding_box()["y"] + rows.nth(11).bounding_box()["height"]), flush=True)
-        page.goto(url + "/classic?campaign=search-rework")
-        assert page.locator('script[src$="app.js"]').count() == 1
+        for bookmark, target in (("/classic", "/"), ("/classic?campaign=search-rework", "/line/campaign:search-rework")):
+            fresh = context.browser.new_context()
+            try:
+                redirected = fresh.new_page()
+                redirected.goto(url + bookmark + "#token=" + TOKEN)
+                redirected.locator("html[data-store-ready=true]").wait_for()
+                assert redirected.evaluate("decodeURIComponent(location.pathname) + location.search + location.hash") == target
+                assert redirected.locator('a[href^="/classic"]').count() == 0
+            finally:
+                fresh.close()
     finally:
         page.close()
         (seed.directory / "mode").write_text("")

@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/halbritt/cairn/core"
@@ -126,9 +128,9 @@ func TestPlantFieldsAndDoors(t *testing.T) {
 			t.Fatal("embedded field was not withheld whole")
 		}
 	}
-	for _, path := range []string{"/", "/classic?campaign=alpha", "/?campaign=alpha", "/line/project:alpha", "/needs"} {
+	for _, path := range []string{"/", "/classic", "/classic?campaign=alpha", "/?campaign=alpha", "/line/project:alpha", "/needs"} {
 		r, b := host.do(http.MethodGet, path, nil, nil)
-		if r.StatusCode != 200 || r.Header.Get("Cache-Control") != "no-store" || strings.Contains(string(b), "/plant.js") != (path == "/" || path == "/?campaign=alpha" || path == "/needs" || strings.HasPrefix(path, "/line/")) {
+		if r.StatusCode != 200 || r.Header.Get("Cache-Control") != "no-store" || !strings.Contains(string(b), "/plant.js") {
 			t.Fatal(path)
 		}
 	}
@@ -142,6 +144,42 @@ func TestPlantFieldsAndDoors(t *testing.T) {
 	}
 	if r.StatusCode != 200 || json.Unmarshal(b, &body) != nil || body.Census.Total == nil || *body.Census.Total != 0 || body.Tick.Observed == nil {
 		t.Fatalf("empty plant: %d %s", r.StatusCode, b)
+	}
+}
+
+func TestPlantClassicBookmarksAndRetiredRoutes(t *testing.T) {
+	var polls atomic.Int32
+	host := newSwarmTestServer(t, nil, "fixture", func(ctx context.Context) swarmPaneObservation {
+		polls.Add(1)
+		return swarmNoPanes(ctx)
+	})
+	host.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		for path, want := range map[string]string{
+			"/classic": "/", "/classic?campaign=": "/", "/classic?campaign=alpha&extra=discard": "/line/campaign:alpha",
+		} {
+			resp, _ := host.do(method, path, nil, nil)
+			if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != want || resp.Header.Get("Cache-Control") != "no-store" {
+				t.Fatalf("%s %s: %d, Location %q", method, path, resp.StatusCode, resp.Header.Get("Location"))
+			}
+		}
+	}
+	if r, _ := host.do(http.MethodPost, "/classic", nil, nil); r.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /classic: %d", r.StatusCode)
+	}
+	host.login()
+	for _, path := range []string{"/app.js", "/styles.css", "/api/swarm/panes", "/api/swarm/campaign?campaign=alpha", "/api/swarm/landing", "/api/swarm/stream?campaign=alpha", "/api/swarm/event", "/api/swarm/action/cancel-preview"} {
+		if r, _ := host.do(http.MethodGet, path, nil, nil); r.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s: %d", path, r.StatusCode)
+		}
+	}
+	for _, action := range []string{"acknowledge", "send", "cancel-delivery", "cancel-wait"} {
+		if r, _ := host.do(http.MethodPost, "/api/swarm/action/"+action, nil, map[string]string{"X-CSRF-Token": host.csrf}); r.StatusCode != http.StatusNotFound {
+			t.Errorf("retired action %s: %d", action, r.StatusCode)
+		}
+	}
+	if polls.Load() != 0 {
+		t.Fatal("retired route polled Herdr")
 	}
 }
 
@@ -224,7 +262,7 @@ func TestPlantDestinationTemplate(t *testing.T) {
 // Exercise the real connection, including an SSE client whose socket still
 // accepts writes but whose application never acknowledges a keep-alive.
 func TestPlantReaderLifetime(t *testing.T) {
-	for _, mode := range []string{"clean", "half-open", "classic-and-plant"} {
+	for _, mode := range []string{"clean", "half-open"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			var reads, panes, transcripts atomic.Int32
@@ -255,27 +293,15 @@ func TestPlantReaderLifetime(t *testing.T) {
 				t.Fatal("unexpected Plant reader")
 			}
 			deadline := time.Now().Add(5 * time.Second)
-			storeDeadline := deadline
 			switch mode {
-			case "classic-and-plant":
-				r, _ := host.do(http.MethodGet, "/api/swarm/panes", nil, nil)
-				if r.StatusCode != 200 || panes.Load() != 1 || transcripts.Load() != 1 {
-					t.Fatal("classic started a second pane reader or missed the transcript")
-				}
-				storeDeadline = time.Now().Add(5 * time.Second)
-				deadline = time.Now().Add(20 * time.Second)
-				c.close()
 			case "half-open":
 				deadline = time.Now().Add(35 * time.Second)
-				storeDeadline = deadline
 			default:
 				c.close()
 			}
 			// Report the timestamp of actual work against the deadline.
-			// A test timer waking at the same instant as the 20 s hold
-			// does not establish which scheduled callback has run first.
 			time.Sleep(time.Until(deadline.Add(time.Second)))
-			if lastPane.Load() > deadline.UnixNano() || lastWindow.Load() > deadline.UnixNano() || lastQuery.Load() > storeDeadline.UnixNano() {
+			if lastPane.Load() > deadline.UnixNano() || lastWindow.Load() > deadline.UnixNano() || lastQuery.Load() > deadline.UnixNano() {
 				t.Fatalf("%s reader started after its deadline", mode)
 			}
 			h := &host.server.plant
@@ -298,6 +324,45 @@ func TestPlantReaderLifetime(t *testing.T) {
 			}
 		})
 	}
+}
+
+// AC-92 applies to the host readers and every factory scope after the last tab closes.
+func TestPlantAllScreensReleaseReaders(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSwarmServer(nil, "fixture", 8087, swarmTestToken, swarmNoPanes)
+		s.plant.read = func(context.Context, string) (core.PlantFacts, error) {
+			return core.PlantFacts{Total: 1, ObservedAt: time.Now(), Sessions: []core.PlantSession{{ID: "worker", Execution: "exec", Label: "agent-1", Project: "orchard", Online: true}}}, nil
+		}
+		s.readLine = func(context.Context, string, string, string, int64) (core.LineFacts, error) {
+			return core.LineFacts{}, nil
+		}
+		s.readStation = func(_ context.Context, _ string, id core.StationIdentity) (core.StationFacts, error) {
+			return core.StationFacts{Identity: id}, nil
+		}
+		s.readShift = func(context.Context, string, int, string) (core.ShiftFacts, time.Time, int64, error) {
+			return core.ShiftFacts{}, time.Now(), 0, nil
+		}
+		var releases []func()
+		for _, path := range []string{"stream", "needs/stream", "line/stream?id=project:orchard", "station/stream?id=agent-1", "capacity/stream", "shift/stream"} {
+			ch, release, _ := s.subscribeFactory(httptest.NewRequest(http.MethodGet, "/api/swarm/"+path, nil))
+			releases = append(releases, release)
+			if v := <-ch; v.store != "live" {
+				t.Errorf("%s: store status %s", path, v.store)
+			}
+		}
+		synctest.Wait()
+		if s.panes.cancel == nil || s.windows.cancel == nil || s.prompts.cancel == nil || s.stationUsers.Load() != 1 {
+			t.Error("all screens opened without exercising the detailed readers")
+		}
+		for _, release := range releases {
+			release()
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if len(s.lines) != 0 || s.plant.cancel != nil || s.panes.cancel != nil || s.windows.cancel != nil || s.prompts.cancel != nil || s.prompts.latest != nil || s.stationUsers.Load() != 0 {
+			t.Fatal("a scope, host reader or prompt observation outlived its last tab")
+		}
+	})
 }
 
 func TestPlantLineOrderDoesNotFollowInput(t *testing.T) {
@@ -345,6 +410,50 @@ func TestPlantRestoreStartsNewWindow(t *testing.T) {
 	w2, n, _ := strings.Cut(next.ID, "/")
 	if w1 == w2 || n != "1" {
 		t.Fatal("unchanged census crossed store generation")
+	}
+}
+
+func TestPlantStreamWindowChanges(t *testing.T) {
+	host := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
+	host.server.plant.read = func(context.Context, string) (core.PlantFacts, error) {
+		return core.PlantFacts{ObservedAt: time.Now(), Generation: 1}, nil
+	}
+	host.login()
+	open := func(query string) *swarmStreamConn {
+		c := host.testStreamPath("/api/swarm/stream"+query, "", nil)
+		t.Cleanup(c.close)
+		return c
+	}
+	read := func(c *swarmStreamConn) *windowSource {
+		t.Helper()
+		e, _ := c.until(t, "tick")
+		var tick plantTick
+		if err := json.Unmarshal([]byte(e.Data), &tick); err != nil || tick.Observed == nil {
+			t.Fatalf("missing store observation: %s", e.Data)
+		}
+		return tick.Windows
+	}
+	changes, full := open("?windows=changes"), open("")
+	if read(changes) == nil || read(full) == nil {
+		t.Fatal("missing first window reading")
+	}
+	h := &host.server.plant
+	h.mu.Lock()
+	h.publish(h.current)
+	h.mu.Unlock()
+	if read(changes) != nil || read(full) == nil {
+		t.Fatal("unchanged window reading was sent to the wrong clients")
+	}
+	h.mu.Lock()
+	v := h.current
+	v.windows = windowSource{Status: "old"}
+	h.publish(v)
+	h.mu.Unlock()
+	if w := read(changes); w == nil || w.Status != "old" {
+		t.Fatal("window status change was lost")
+	}
+	if w := read(open("?windows=changes")); w == nil || w.Status != "old" {
+		t.Fatal("reconnected client missed the current window status")
 	}
 }
 

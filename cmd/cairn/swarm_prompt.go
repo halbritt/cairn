@@ -45,9 +45,6 @@ const (
 	// A line is cleaned, and searched for what looks like a credential, up to
 	// this many characters.
 	swarmPromptScan = 2048
-	// A newest line shorter than this says little ("fix it"), so the newest
-	// longer line before it is given too.
-	swarmPromptShort = 24
 	// A history file that changes during a reading is read again.
 	swarmPromptAttempts = 3
 	// Antigravity rewrites its history file in place: for a moment the file
@@ -76,9 +73,7 @@ type swarmPromptLine struct {
 
 type swarmPrompt struct {
 	swarmPromptLine
-	// Earlier is the newest longer line before a short newest one.
-	Earlier *swarmPromptLine `json:"earlier,omitempty"`
-	Kind    string           `json:"kind"`
+	Kind string `json:"kind"`
 	// From is the agent whose message started the conversation, when the
 	// kind is an agent message and that agent is a live session of this host.
 	From   string `json:"from,omitempty"`
@@ -483,7 +478,6 @@ type swarmPromptEntry struct {
 	cleaned string
 	at      time.Time
 	more    bool
-	runes   int
 }
 
 func (entry swarmPromptEntry) line() swarmPromptLine {
@@ -505,7 +499,6 @@ func readSwarmPromptTail(input io.ReaderAt, size int64, file swarmPromptHistoryF
 	// A tail that begins inside a record needs no care: the rest of that
 	// record is not a JSON object, so it is passed over like any damaged line.
 	newest := make(map[string]swarmPromptEntry)
-	longer := make(map[string]swarmPromptEntry)
 	for len(tail) > 0 {
 		line := tail
 		if end := bytes.IndexByte(tail, '\n'); end >= 0 {
@@ -533,27 +526,14 @@ func readSwarmPromptTail(input io.ReaderAt, size int64, file swarmPromptHistoryF
 		if first == "" || swarmPromptBareCommand.MatchString(first) {
 			continue
 		}
-		entry := swarmPromptEntry{cleaned: first, at: at, more: more, runes: utf8.RuneCountInString(first)}
 		// A later record of the same time is the newer one.
 		if current, seen := newest[id]; !seen || !at.Before(current.at) {
-			if seen && current.runes >= swarmPromptShort {
-				longer[id] = current
-			}
-			newest[id] = entry
-		} else if entry.runes >= swarmPromptShort {
-			if current, seen := longer[id]; !seen || !at.Before(current.at) {
-				longer[id] = entry
-			}
+			newest[id] = swarmPromptEntry{cleaned: first, at: at, more: more}
 		}
 	}
 	found := make(map[string]swarmPrompt, len(newest))
 	for id, entry := range newest {
-		prompt := swarmPrompt{swarmPromptLine: entry.line(), Kind: swarmPromptTyped, Source: file.source()}
-		if earlier, ok := longer[id]; ok && entry.runes < swarmPromptShort {
-			line := earlier.line()
-			prompt.Earlier = &line
-		}
-		found[id] = prompt
+		found[id] = swarmPrompt{swarmPromptLine: entry.line(), Kind: swarmPromptTyped, Source: file.source()}
 	}
 	return found, nil
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/halbritt/cairn/core"
 	"io"
 	"maps"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -40,7 +42,9 @@ func newSwarmTailnetTestServer(t *testing.T) *swarmServer {
 	}
 	server := newSwarmServer(nil, "fixture", 8087, swarmTestToken, swarmNoPanes)
 	door.clients = map[netip.Addr]struct{}{netip.MustParseAddr(swarmTestClient): {}, netip.MustParseAddr(swarmTestClientV6): {}}
-	server.reads = &swarmScriptedReads{}
+	server.plant.read = func(context.Context, string) (core.PlantFacts, error) {
+		return core.PlantFacts{ObservedAt: time.Now()}, nil
+	}
 	server.tailnet = door
 	return server
 }
@@ -320,7 +324,7 @@ func TestSwarmTailnetDoorAccessChecks(t *testing.T) {
 		"null origin":          door(swarmDoorRequest{header: swarmTailnetHeader(map[string]string{"Origin": "null"})}),
 		"origin with a path":   door(swarmDoorRequest{header: swarmTailnetHeader(map[string]string{"Origin": swarmTestTailnetOrigin + "/"})}),
 	} {
-		for _, path := range []string{"/", "/app.js", "/api/auth/session", "/api/swarm/landing"} {
+		for _, path := range []string{"/", "/plant.js", "/api/auth/session", "/api/swarm/plant"} {
 			q.path = path
 			if rec := q.do(server); rec.Code != http.StatusForbidden || len(rec.Result().Cookies()) != 0 {
 				t.Fatalf("%s %s: %d %s", name, path, rec.Code, rec.Body)
@@ -447,11 +451,11 @@ func TestSwarmTailnetDoorSignsInByLogin(t *testing.T) {
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &again) != nil || !again.Authenticated || again.CSRF != first.CSRF || len(rec.Result().Cookies()) != 0 || swarmSessionCount(server) != 1 {
 		t.Fatalf("second question: %d %s, %d sessions", rec.Code, rec.Body, swarmSessionCount(server))
 	}
-	if rec = tailnet(http.MethodGet, "/api/swarm/landing", sameOrigin, cookie); rec.Code != http.StatusOK {
+	if rec = tailnet(http.MethodGet, "/api/swarm/plant", sameOrigin, cookie); rec.Code != http.StatusOK {
 		t.Fatalf("landing with the tailnet session: %d %s", rec.Code, rec.Body)
 	}
 	// Without the cookie nothing but the session question answers.
-	if rec = tailnet(http.MethodGet, "/api/swarm/landing", sameOrigin); rec.Code != http.StatusUnauthorized {
+	if rec = tailnet(http.MethodGet, "/api/swarm/plant", sameOrigin); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("landing without a session: %d %s", rec.Code, rec.Body)
 	}
 
@@ -466,23 +470,23 @@ func TestSwarmTailnetDoorSignsInByLogin(t *testing.T) {
 		"no asked-for host":  {header: swarmTailnetHeader(nil), noAsked: true},
 		"another host":       {header: swarmTailnetHeader(nil), asked: []string{"example.com:8087"}},
 	} {
-		q.path, q.host, q.tailnet, q.cookies = "/api/swarm/landing", swarmTestTailnetHost, true, []*http.Cookie{cookie}
+		q.path, q.host, q.tailnet, q.cookies = "/api/swarm/plant", swarmTestTailnetHost, true, []*http.Cookie{cookie}
 		if rec = q.do(server); rec.Code != http.StatusForbidden {
 			t.Fatalf("good cookie with %s: %d %s", name, rec.Code, rec.Body)
 		}
 	}
-	if rec = tailnet(http.MethodGet, "/api/swarm/landing", sameOrigin, cookie); rec.Code != http.StatusOK {
+	if rec = tailnet(http.MethodGet, "/api/swarm/plant", sameOrigin, cookie); rec.Code != http.StatusOK {
 		t.Fatalf("tailnet session after the refused requests: %d %s", rec.Code, rec.Body)
 	}
 
 	// A session is good only at its own door. The loopback door refuses the
 	// tailnet session under either cookie name and leaves it standing.
 	for _, name := range []string{swarmTestTailnetCookie, "cairn_swarm_8087"} {
-		if rec = loopback("/api/swarm/landing", &http.Cookie{Name: name, Value: cookie.Value}); rec.Code != http.StatusUnauthorized || swarmErrorCode(rec.Body.Bytes()) != "UNAUTHENTICATED" {
+		if rec = loopback("/api/swarm/plant", &http.Cookie{Name: name, Value: cookie.Value}); rec.Code != http.StatusUnauthorized || swarmErrorCode(rec.Body.Bytes()) != "UNAUTHENTICATED" {
 			t.Fatalf("tailnet session at the loopback door as %s: %d %s", name, rec.Code, rec.Body)
 		}
 	}
-	if rec = tailnet(http.MethodGet, "/api/swarm/landing", sameOrigin, cookie); rec.Code != http.StatusOK {
+	if rec = tailnet(http.MethodGet, "/api/swarm/plant", sameOrigin, cookie); rec.Code != http.StatusOK {
 		t.Fatalf("tailnet session after the loopback attempts: %d %s", rec.Code, rec.Body)
 	}
 	// And the tailnet door refuses a loopback session, which stays good at
@@ -492,11 +496,11 @@ func TestSwarmTailnetDoorSignsInByLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{swarmTestTailnetCookie, "cairn_swarm_8087"} {
-		if rec = tailnet(http.MethodGet, "/api/swarm/landing", sameOrigin, &http.Cookie{Name: name, Value: local}); rec.Code != http.StatusUnauthorized {
+		if rec = tailnet(http.MethodGet, "/api/swarm/plant", sameOrigin, &http.Cookie{Name: name, Value: local}); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("loopback session at the tailnet door as %s: %d %s", name, rec.Code, rec.Body)
 		}
 	}
-	if rec = loopback("/api/swarm/landing", &http.Cookie{Name: "cairn_swarm_8087", Value: local}); rec.Code != http.StatusOK {
+	if rec = loopback("/api/swarm/plant", &http.Cookie{Name: "cairn_swarm_8087", Value: local}); rec.Code != http.StatusOK {
 		t.Fatalf("loopback session at its own door: %d %s", rec.Code, rec.Body)
 	}
 
@@ -512,7 +516,7 @@ func TestSwarmTailnetDoorSignsInByLogin(t *testing.T) {
 	if rec.Code != http.StatusOK || len(cleared) != 1 || cleared[0].Name != swarmTestTailnetCookie || cleared[0].Value != "" || cleared[0].MaxAge >= 0 || !cleared[0].Secure {
 		t.Fatalf("sign-out: %d %s %+v", rec.Code, rec.Body, cleared)
 	}
-	if rec = tailnet(http.MethodGet, "/api/swarm/landing", sameOrigin, cookie); rec.Code != http.StatusUnauthorized {
+	if rec = tailnet(http.MethodGet, "/api/swarm/plant", sameOrigin, cookie); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("landing after sign-out: %d %s", rec.Code, rec.Body)
 	}
 
@@ -523,7 +527,7 @@ func TestSwarmTailnetDoorSignsInByLogin(t *testing.T) {
 	if rec.Code != http.StatusOK || len(issued) != 1 || issued[0].Name != swarmTestTailnetCookie || !issued[0].Secure {
 		t.Fatalf("token sign-in at the tailnet door: %d %s %+v", rec.Code, rec.Body, issued)
 	}
-	if rec = loopback("/api/swarm/landing", &http.Cookie{Name: "cairn_swarm_8087", Value: issued[0].Value}); rec.Code != http.StatusUnauthorized {
+	if rec = loopback("/api/swarm/plant", &http.Cookie{Name: "cairn_swarm_8087", Value: issued[0].Value}); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("token session of the tailnet door at the loopback door: %d", rec.Code)
 	}
 }
@@ -663,7 +667,9 @@ func TestSwarmDoorServersMarkOnlyTheSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := newSwarmServer(nil, "fixture", port, swarmTestToken, swarmNoPanes)
-	server.reads = &swarmScriptedReads{}
+	server.plant.read = func(context.Context, string) (core.PlantFacts, error) {
+		return core.PlantFacts{ObservedAt: time.Now()}, nil
+	}
 	if server.tailnet, err = parseSwarmTailnet(swarmTestTailnetOrigin, swarmTestTailnetLogin); err != nil {
 		t.Fatal(err)
 	}

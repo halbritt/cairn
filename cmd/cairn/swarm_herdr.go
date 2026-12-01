@@ -6,8 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"time"
 
 	"github.com/halbritt/cairn/internal/lifecycle/value"
@@ -17,13 +15,8 @@ import (
 type swarmPane struct {
 	workspaceNumber, tabNumber int64
 	workspaceLabel, tabLabel   string
-	PaneID                     string `json:"pane_id"`
-	TabID                      string `json:"tab_id,omitempty"`
-	WorkspaceID                string `json:"workspace_id,omitempty"`
 	AgentStatus                string `json:"agent_status"`
 	TerminalTitle              string `json:"terminal_title,omitempty"`
-	Focused                    bool   `json:"focused,omitempty"`
-	FocusCommand               string `json:"focus_command"`
 }
 
 type swarmPaneObservation struct {
@@ -92,13 +85,8 @@ func newHerdrPaneReader(bindingsDir, procRoot string, stationUsers ...func() int
 			}
 			observation.Panes[match.AgentID] = swarmPane{
 				workspaceNumber: match.WorkspaceNumber, tabNumber: match.TabNumber, workspaceLabel: match.WorkspaceLabel, tabLabel: match.TabLabel,
-				PaneID:        match.PaneID,
-				TabID:         match.TabID,
-				WorkspaceID:   match.WorkspaceID,
 				AgentStatus:   match.AgentStatus,
 				TerminalTitle: match.TerminalTitle,
-				Focused:       match.Focused,
-				FocusCommand:  swarmPaneFocusCommand(match.PaneID),
 			}
 		}
 		observation.Status = "ok"
@@ -301,15 +289,6 @@ func readSwarmHerdrFile(path string) ([]byte, error) {
 		return nil, errors.New("Cairn lifecycle file exceeds size limit")
 	}
 	return data, nil
-}
-
-var plainSwarmPaneID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]*$`)
-
-func swarmPaneFocusCommand(paneID string) string {
-	if plainSwarmPaneID.MatchString(paneID) {
-		return "herdr agent focus " + paneID
-	}
-	return "herdr agent focus -- '" + strings.ReplaceAll(paneID, "'", "'\"'\"'") + "'"
 }
 
 type stationHelperRef struct{ ID, Execution, State string }
