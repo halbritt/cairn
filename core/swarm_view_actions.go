@@ -945,39 +945,50 @@ func (s *Store) AcknowledgeSwarmDelivery(ctx context.Context, req SwarmDeliveryA
 }
 
 func (s *Store) CancelSwarmDelivery(ctx context.Context, req SwarmCancelDeliveryRequest) (SwarmCancelDeliveryResult, error) {
-	var out SwarmCancelDeliveryResult
 	if err := s.normalizeSwarmCampaignAction(ctx, &req.SwarmActionRequest); err != nil {
-		return out, err
-	}
-	var sc swarmScope
-	guard := s.swarmActionGuard(ctx, req.SwarmActionRequest, func(_ pgx.Tx, scope swarmScope) error {
-		sc = scope
-		return validID(req.DeliveryID)
-	})
-	replay := func(tx pgx.Tx) error {
-		delivery, err := swarmActionDeliveryTx(ctx, tx, sc, req.DeliveryID)
-		if i, ok := ctx.Value(stationActionKey{}).(StationIdentity); err == nil && ok && delivery.Consumer != i.Principal() {
-			return swarmDeliveryNotFound()
-		}
-		if err == nil && !delivery.canReadCancellation(sc) {
-			return swarmDeliveryNotFound()
-		}
-		return err
+		return SwarmCancelDeliveryResult{}, err
 	}
 	intent := struct {
 		SwarmCancelDeliveryRequest
 		Collection string `json:"collection"`
 	}{req, req.Repo}
+	return s.cancelSwarmDeliveryScoped(ctx, req, intent, func(check func(pgx.Tx, swarmScope) error) func(pgx.Tx) error {
+		return s.swarmActionGuard(ctx, req.SwarmActionRequest, check)
+	}, func() (pgx.Tx, swarmScope, error) {
+		return s.beginSwarmActionRead(ctx, req.Repo, req.Campaign, false)
+	}, func(d swarmActionDelivery) bool {
+		i, ok := ctx.Value(stationActionKey{}).(StationIdentity)
+		return !ok || d.Consumer == i.Principal()
+	}, swarmDeliveryNotFound)
+}
+
+// cancelSwarmDeliveryScoped cancels one delivery through the operator
+// work-cancel. guard resolves the scope under the collection lock, read
+// opens the read after the cancel, owns limits which deliveries of the scope
+// this caller may cancel, and notFound is the one refusal for the rest.
+func (s *Store) cancelSwarmDeliveryScoped(ctx context.Context, req SwarmCancelDeliveryRequest, intent any,
+	guarded func(check func(pgx.Tx, swarmScope) error) func(pgx.Tx) error,
+	read func() (pgx.Tx, swarmScope, error), owns func(swarmActionDelivery) bool, notFound func() error) (SwarmCancelDeliveryResult, error) {
+	var out SwarmCancelDeliveryResult
+	var sc swarmScope
+	guard := guarded(func(_ pgx.Tx, scope swarmScope) error {
+		sc = scope
+		return validID(req.DeliveryID)
+	})
+	replay := func(tx pgx.Tx) error {
+		delivery, err := swarmActionDeliveryTx(ctx, tx, sc, req.DeliveryID)
+		if err == nil && (!owns(delivery) || !delivery.canReadCancellation(sc)) {
+			return notFound()
+		}
+		return err
+	}
 	confirm := func(tx pgx.Tx) error {
 		delivery, err := swarmActionDeliveryTx(ctx, tx, sc, req.DeliveryID)
 		if err != nil {
 			return err
 		}
-		if i, ok := ctx.Value(stationActionKey{}).(StationIdentity); ok && delivery.Consumer != i.Principal() {
-			return swarmDeliveryNotFound()
-		}
-		if !delivery.canCancel(sc) {
-			return swarmDeliveryNotFound()
+		if !owns(delivery) || !delivery.canCancel(sc) {
+			return notFound()
 		}
 		if err := reasonValid(req.Reason); err != nil {
 			return err
@@ -1000,7 +1011,7 @@ func (s *Store) CancelSwarmDelivery(ctx context.Context, req SwarmCancelDelivery
 		return nil
 	}
 	scope := &scopedCancellation{
-		intent: intent, resolvePage: guard, authorizeReplay: replay, confirm: confirm, notFound: swarmDeliveryNotFound,
+		intent: intent, resolvePage: guard, authorizeReplay: replay, confirm: confirm, notFound: notFound,
 	}
 	cancel, cancelErr := s.cancelWork(ctx, CancelWorkRequest{
 		RequestID: req.RequestID, Repo: req.Repo, DeliveryID: req.DeliveryID, Reason: req.Reason,
@@ -1010,7 +1021,7 @@ func (s *Store) CancelSwarmDelivery(ctx context.Context, req SwarmCancelDelivery
 	if cancelErr != nil && !terminal {
 		return out, cancelErr
 	}
-	tx, sc, err := s.beginSwarmActionRead(ctx, req.Repo, req.Campaign, false)
+	tx, sc, err := read()
 	if err != nil {
 		return out, err
 	}
@@ -1020,8 +1031,8 @@ func (s *Store) CancelSwarmDelivery(ctx context.Context, req SwarmCancelDelivery
 		return out, err
 	}
 	// A terminal refusal did not commit a cancellation receipt.
-	if (terminal && !delivery.canCancel(sc)) || (!terminal && !delivery.canReadCancellation(sc)) {
-		return out, swarmDeliveryNotFound()
+	if !owns(delivery) || (terminal && !delivery.canCancel(sc)) || (!terminal && !delivery.canReadCancellation(sc)) {
+		return out, notFound()
 	}
 	out.Delivery = delivery.SwarmDelivery
 	switch {
