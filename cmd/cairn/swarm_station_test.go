@@ -50,6 +50,27 @@ func TestStationRequiresFreshScopedSnapshot(t *testing.T) {
 			}
 		}
 	}
+	// A live Station has no request cancel, and the record of a session that
+	// left the census has nothing but it; neither reaches the store.
+	post := func(op string) int {
+		req := httptest.NewRequest("POST", "/api/swarm/station/action/"+op+"?id=agent-1", strings.NewReader(`{"target":"d-1","reason":"Not needed now","preview_token":"t"}`))
+		req.Header.Set("X-Station-Stream", "key")
+		req.Header.Set("X-Station-Cursor", "win/3")
+		w := httptest.NewRecorder()
+		s.stationHTTPAction(w, req, "login")
+		return w.Code
+	}
+	scope.identity.Campaign = ""
+	if code := post("cancel-request"); code != 404 {
+		t.Fatal("live Station request cancel", code)
+	}
+	scope.record, scope.requests = true, map[string]string{}
+	for _, op := range []string{"send", "replace", "cancel-delivery", "cancel-wait", "reply", "cancel-request"} {
+		if code := post(op); code != 404 {
+			t.Fatal("record", op, code)
+		}
+	}
+	scope.record, scope.requests = false, nil
 	s.plant.current.projection.Invalid = "invalid"
 	if _, unlock, ok := s.lockStation("login", "agent-1", "key", "win/3", true); !ok {
 		t.Fatal("valid scoped message read refused during invalid census")

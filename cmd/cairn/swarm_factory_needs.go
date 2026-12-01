@@ -93,6 +93,18 @@ type needDetail struct {
 	// Reply is set on a request in the owner's inbox. Reason is empty when
 	// the reply is available, else the fixed reason it is not.
 	Reply *needReply `json:"reply,omitempty"`
+	// Open are the pending requests in the inbox of a stopped session, each
+	// of which the owner may cancel (owner requirement owner-cancel-request).
+	Open []needOpen `json:"open_requests,omitempty"`
+}
+
+type needOpen struct {
+	consumer string
+	To       string    `json:"to"`
+	ID       string    `json:"id"`
+	From     string    `json:"from"`
+	Since    time.Time `json:"since"`
+	Reason   string    `json:"reason,omitempty"`
 }
 
 type needReply struct {
@@ -222,6 +234,23 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 			}
 		}
 	}
+	// A pending request of a stopped inbox, by its own delivery ID. A lease
+	// or a turn that holds it makes the control unavailable with the reason.
+	openRequest := func(d *needDetail, n core.PlantNeed) {
+		if n.Kind != "stopped" || n.MessageKind != "request" || n.Delivery == "" {
+			return
+		}
+		o := needOpen{consumer: n.Subject, To: label(n.Subject), ID: n.Delivery, From: "Unknown agent", Since: n.Since}
+		for _, pair := range pairs[n.Event] {
+			if pair.Delivery == n.Delivery {
+				o.From = label(pair.Sender)
+			}
+		}
+		if n.Leased {
+			o.Reason = "Held by " + label(n.Subject)
+		}
+		d.Open = append(d.Open, o)
+	}
 	otherReplies := map[string]map[string]int{}
 	for _, o := range f.Attention.Observations {
 		if otherReplies[o.Event] == nil {
@@ -243,6 +272,7 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 				d.waiting[a] = why
 			}
 			d.Row.Waiting = len(d.waiting)
+			openRequest(d, n)
 			continue
 		}
 		agent := label(n.Subject)
@@ -304,6 +334,7 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 				d.Reply.Reason = "Already ended: the request has closed"
 			}
 		}
+		openRequest(d, n)
 		for a, why := range waitByEvent[n.Event] {
 			d.waiting[a] = why
 		}
@@ -396,6 +427,7 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 			for a, v := range out.details[m.Key].waiting {
 				d.waiting[a] = v
 			}
+			d.Open = append(d.Open, out.details[m.Key].Open...)
 		}
 		r.Waiting = len(d.waiting)
 		d.Row = r
@@ -452,6 +484,10 @@ func (s *swarmServer) scopeGrant(session, key, window string) (int64, bool) {
 func (s *swarmServer) factoryNeedHTTP(w http.ResponseWriter, r *http.Request, session string) {
 	if r.URL.Path == "/api/swarm/needs/reply" {
 		s.factoryNeedReply(w, r, session)
+		return
+	}
+	if r.URL.Path == "/api/swarm/needs/cancel-preview" || r.URL.Path == "/api/swarm/needs/cancel" {
+		s.factoryNeedCancel(w, r, session)
 		return
 	}
 	if r.URL.Path == "/api/swarm/needs/acknowledge" {
@@ -585,6 +621,94 @@ func (s *swarmServer) factoryNeedReply(w http.ResponseWriter, r *http.Request, s
 	writeNeedError(w, err)
 }
 
+// factoryNeedCancel previews and cancels one pending request of a stopped
+// inbox (owner requirement owner-cancel-request). The delivery must be one
+// that the row's current detail lists; the store decides again.
+func (s *swarmServer) factoryNeedCancel(w http.ResponseWriter, r *http.Request, session string) {
+	preview := r.URL.Path == "/api/swarm/needs/cancel-preview"
+	method := http.MethodPost
+	if preview {
+		method = http.MethodGet
+	}
+	if r.Method != method {
+		swarmMethod(w, method)
+		return
+	}
+	var req struct {
+		Key       string `json:"key"`
+		Delivery  string `json:"delivery"`
+		RequestID string `json:"request_id"`
+		Stream    string `json:"stream"`
+		Window    string `json:"window"`
+		Reason    string `json:"reason"`
+		Token     string `json:"preview_token"`
+	}
+	if preview {
+		q := r.URL.Query()
+		req.Key, req.Delivery, req.Stream, req.Window = q.Get("key"), q.Get("delivery"), q.Get("stream"), q.Get("window")
+	} else if !decodeSwarmBody(w, r, &req) {
+		return
+	}
+	if _, ok := s.scopeGrant(session, req.Stream, req.Window); !ok {
+		swarmRefuse(w, 409, "VERSION_CONFLICT", "Read a fresh Needs you snapshot.")
+		return
+	}
+	ch, release := s.plantSubscribe()
+	defer release()
+	var v plantObservation
+	select {
+	case <-r.Context().Done():
+		return
+	case v = <-ch:
+	}
+	var open *needOpen
+	if v.attention != nil {
+		if d := v.attention.details[req.Key]; d != nil {
+			for i := range d.Open {
+				if d.Open[i].ID == req.Delivery {
+					open = &d.Open[i]
+				}
+			}
+		}
+	}
+	if open == nil || v.facts == nil {
+		http.NotFound(w, r)
+		return
+	}
+	view := func(p core.SwarmCancelPreview) map[string]any {
+		return cancelPreviewView(p, open.To, v.facts.Attention.Labels)
+	}
+	if preview {
+		p, err := s.store.GetSwarmRequestCancelPreview(r.Context(), s.collection, req.Delivery, open.consumer)
+		if err != nil {
+			writeNeedError(w, err)
+			return
+		}
+		writeSwarmJSON(w, 200, view(p))
+		return
+	}
+	result, err := s.store.CancelSwarmRequest(r.Context(), core.SwarmRequestCancelRequest{
+		SwarmActionRequest: core.SwarmActionRequest{Repo: s.collection, RequestID: req.RequestID},
+		DeliveryID:         req.Delivery, Reason: req.Reason, PreviewToken: req.Token, Consumer: open.consumer,
+	})
+	var conflict *core.SwarmPreviewConflict
+	if errors.As(err, &conflict) {
+		writeSwarmJSON(w, 409, map[string]any{"error": "The delivery changed. Review the new preview.", "preview": view(conflict.Preview)})
+		return
+	}
+	if err != nil {
+		writeNeedError(w, err)
+		return
+	}
+	s.plant.mu.Lock()
+	select {
+	case s.plant.refresh <- struct{}{}:
+	default:
+	}
+	s.plant.mu.Unlock()
+	writeSwarmJSON(w, 200, map[string]string{"outcome": result.Outcome})
+}
+
 var needCredentialURL = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^/\s?#]*@`)
 
 var fullGitObjectID = regexp.MustCompile(`^(?:[[:xdigit:]]{40}|[[:xdigit:]]{64})$`)
@@ -646,6 +770,9 @@ func writeNeedError(w http.ResponseWriter, err error) {
 		swarmRefuse(w, 400, code, "Invalid request.")
 	case "VERSION_CONFLICT", "IDEMPOTENCY_CONFLICT":
 		swarmRefuse(w, 409, code, "The inbox changed. Read its current head.")
+	case "UNSUPPORTED_CONTROL":
+		// A cancel that a live lease or an agent's turn refuses.
+		swarmRefuse(w, 409, code, "A session or a turn holds this delivery.")
 	default:
 		swarmRefuse(w, 503, "UNAVAILABLE", "Store not readable.")
 	}

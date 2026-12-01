@@ -42,6 +42,8 @@ type StationFacts struct {
 	// ToOwner are the open requests of this agent in the operator's inbox:
 	// the targets of "Reply" (owner decision 3).
 	ToOwner []StationOwnerRequest
+	// Codes maps a failed delivery of Ended to its code.
+	Codes map[string]string
 }
 
 // StationOwnerRequest is one open delivery of a request to the operator.
@@ -199,6 +201,15 @@ func (s *Store) ReadSwarmStation(ctx context.Context, repo string, i StationIden
 		return f, err
 	}
 	if err = readStationToOwner(ctx, tx, repo, principal, s.channel.Principal, now, &f); err != nil {
+		return f, err
+	}
+	var failed []string
+	for _, d := range f.Ended {
+		if d.Final == "failed" {
+			failed = append(failed, d.ID)
+		}
+	}
+	if f.Codes, err = stationFailedCodes(ctx, tx, failed); err != nil {
 		return f, err
 	}
 	err = readLinePairs(ctx, tx, repo, []string{principal}, now, &f.Requests)
@@ -417,19 +428,8 @@ func (s *Store) HistoricalStation(ctx context.Context, repo, label string) (Hist
 			}
 		}
 	}
-	out.Codes = map[string]string{}
-	if len(failed) > 0 {
-		codes, err := tx.Query(ctx, `SELECT delivery_id::text,coalesce(code,'') FROM cairn.agent_delivery WHERE delivery_id=ANY($1::uuid[])`, failed)
-		if err != nil {
-			return out, err
-		}
-		var id, code string
-		if _, err = pgx.ForEachRow(codes, []any{&id, &code}, func() error {
-			out.Codes[id] = code
-			return nil
-		}); err != nil {
-			return out, err
-		}
+	if out.Codes, err = stationFailedCodes(ctx, tx, failed); err != nil {
+		return out, err
 	}
 	if len(out.Inbox.Ended) > 0 {
 		out.EndedTotal = out.Inbox.Ended[0].Total
@@ -462,4 +462,23 @@ func readStationToOwner(ctx context.Context, tx pgx.Tx, repo, principal, operato
 	}
 	f.ToOwner, err = pgx.CollectRows(rows, pgx.RowToStructByPos[StationOwnerRequest])
 	return err
+}
+
+// stationFailedCodes reads the code of each failed delivery, so a page can say
+// how it ended (for example, cancelled by the owner) without the code itself.
+func stationFailedCodes(ctx context.Context, tx pgx.Tx, failed []string) (map[string]string, error) {
+	out := map[string]string{}
+	if len(failed) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT delivery_id::text,coalesce(code,'') FROM cairn.agent_delivery WHERE delivery_id=ANY($1::uuid[])`, failed)
+	if err != nil {
+		return out, err
+	}
+	var id, code string
+	_, err = pgx.ForEachRow(rows, []any{&id, &code}, func() error {
+		out[id] = code
+		return nil
+	})
+	return out, err
 }

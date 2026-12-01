@@ -22,6 +22,10 @@ type stationScope struct {
 	identity             core.StationIdentity
 	deliveries, messages map[string]bool
 	replies              map[string]bool
+	// record is the scope of a session that left the census: only the
+	// cancel of one of its pending requests is open (owner-cancel-request).
+	record   bool
+	requests map[string]string // delivery ID to its recipient principal
 
 	labels map[string]string
 }
@@ -215,8 +219,11 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 					}
 				}
 			}
-			// Summaries only, and no delivery ID: the record of a session
-			// that left the census offers no action and opens no body.
+			// Summaries only; it opens no body. The one action is to cancel a
+			// pending request (owner-cancel-request), so only those carry
+			// their delivery ID.
+			record := &stationScope{identity: core.StationIdentity{ID: history.Session.ID, Label: label, Generation: v.facts.Generation},
+				record: true, requests: map[string]string{}, labels: history.Labels}
 			targets := func(rows []core.StationDelivery) []stationTarget {
 				list := []stationTarget{}
 				for _, d := range rows {
@@ -236,6 +243,10 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 					} else {
 						t.Waiting = waiting[d.ID]
 						sort.Strings(t.Waiting)
+						if d.Kind == "request" {
+							t.ID = d.ID
+							record.requests[d.ID] = "agent/" + history.Session.ID
+						}
 					}
 					list = append(list, t)
 				}
@@ -244,6 +255,8 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 			info["held"], info["queue"], info["ended"] = targets(history.Inbox.Held), targets(history.Inbox.Queue), targets(history.Inbox.Ended)
 			info["remaining"] = history.Inbox.Remaining
 			info["ended_total"] = history.EndedTotal
+			data, err := json.Marshal(info)
+			return data, record, err
 		}
 		data, err := json.Marshal(info)
 		return data, nil, err
@@ -298,7 +311,7 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 		for _, d := range rows {
 			t := stationTarget{ID: d.ID, Kind: d.Kind, From: name(d.Sender), Text: s.lineSummary(d.Summary), State: d.State, At: &d.Since}
 			if d.State == "ended" {
-				t.Final = d.Final
+				t.Final = stationEnding(d.Final, f.Codes[d.ID])
 			}
 			if d.State == "leased" || d.State == "held by a turn" {
 				t.At = d.HoldSince

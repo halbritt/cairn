@@ -161,6 +161,52 @@ func TestSwarmFactoryReplyAndOwnerDecision(t *testing.T) {
 	}
 }
 
+// A stopped inbox lists its pending requests, each by its own delivery and
+// recipient, so the owner can cancel one (owner-cancel-request). A notice is
+// not listed; a held request reads why it is unavailable. The group row of
+// several stopped inboxes lists the requests of all of them.
+func TestSwarmFactoryStoppedOpenRequests(t *testing.T) {
+	now := time.Now()
+	f := core.PlantFacts{Total: 1, Sessions: []core.PlantSession{{ID: "w", Label: "agent-7", Online: true}}}
+	f.Attention = core.PlantAttention{
+		Labels: map[string]string{"agent/w": "agent-7", "agent/a": "agent-1", "agent/b": "agent-2"},
+		Rows: []core.PlantNeed{
+			{Kind: "stopped", ID: "a", Subject: "agent/a", Event: "e1", Cause: "all", MessageKind: "request", Delivery: "d1", Since: now},
+			{Kind: "stopped", ID: "a", Subject: "agent/a", Event: "e2", Cause: "all", MessageKind: "notice", Delivery: "d2", Since: now},
+			{Kind: "stopped", ID: "a", Subject: "agent/a", Event: "e3", Cause: "all", MessageKind: "request", Delivery: "d3", Since: now, Leased: true},
+		},
+		Pairs: []core.PlantRequestPair{{Event: "e1", Sender: "agent/w", Recipient: "agent/a", Delivery: "d1"}},
+	}
+	s := &swarmServer{}
+	needs := s.factoryNeeds(f, s.plantCensus(f, swarmPaneView{}, now), swarmPaneView{}, now)
+	d := needs.details["stopped:a"]
+	if d == nil || len(d.Open) != 2 {
+		t.Fatalf("open requests %+v", d)
+	}
+	if o := d.Open[0]; o.ID != "d1" || o.From != "agent-7" || o.To != "agent-1" || o.consumer != "agent/a" || o.Reason != "" {
+		t.Fatalf("request %+v", o)
+	}
+	if o := d.Open[1]; o.ID != "d3" || o.Reason != "Held by agent-1" {
+		t.Fatalf("held request %+v", o)
+	}
+	// Current rows group; a stopped inbox that nobody waits on is standing.
+	f.Attention.Rows = append(f.Attention.Rows, core.PlantNeed{Kind: "stopped", ID: "b", Subject: "agent/b", Event: "e4", Cause: "all", MessageKind: "request", Delivery: "d4", Since: now})
+	f.Attention.Pairs = append(f.Attention.Pairs, core.PlantRequestPair{Event: "e4", Sender: "agent/w", Recipient: "agent/b", Delivery: "d4"})
+	needs = s.factoryNeeds(f, s.plantCensus(f, swarmPaneView{}, now), swarmPaneView{}, now)
+	groups := 0
+	for key, d := range needs.details {
+		if d.Row.Members == 2 {
+			groups++
+			if len(d.Open) != 3 {
+				t.Fatal("group", key, d.Open)
+			}
+		}
+	}
+	if groups != 1 {
+		t.Fatal("no group row of the two stopped inboxes")
+	}
+}
+
 func TestSwarmFactoryAcknowledgementEpoch(t *testing.T) {
 	now := time.Now()
 	s := &swarmServer{now: func() time.Time { return now }}

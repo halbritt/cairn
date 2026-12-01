@@ -62,8 +62,14 @@ func (s *swarmServer) waitGuard(i core.StationIdentity, wait string) string {
 }
 
 func stationPreview(p core.SwarmCancelPreview, sc *stationScope) map[string]any {
+	return cancelPreviewView(p, sc.identity.Label, sc.labels)
+}
+
+// cancelPreviewView is the preview of one delivery's cancellation as the page
+// shows it: the recipient by its label, never a principal.
+func cancelPreviewView(p core.SwarmCancelPreview, recipient string, labels map[string]string) map[string]any {
 	label := func(principal string) string {
-		if n := sc.labels[principal]; n != "" {
+		if n := labels[principal]; n != "" {
 			return n
 		}
 		return "Unknown recipient"
@@ -78,10 +84,10 @@ func stationPreview(p core.SwarmCancelPreview, sc *stationScope) map[string]any 
 		}
 		return strconv.Itoa(len(w.Waits))
 	}
-	out := map[string]any{"recipient": sc.identity.Label, "target": p.Delivery.DeliveryID, "state": p.Delivery.Display, "siblings": siblings, "preview_token": p.PreviewToken, "available": p.Cancellable, "direct_waits": waits(p.DirectReplyWaits)}
+	out := map[string]any{"recipient": recipient, "target": p.Delivery.DeliveryID, "state": p.Delivery.Display, "siblings": siblings, "preview_token": p.PreviewToken, "available": p.Cancellable, "direct_waits": waits(p.DirectReplyWaits)}
 	if p.Delivery.Held || p.Delivery.Display == "leased" || p.Delivery.Display == "held" {
 		out["available"] = false
-		out["refusal"] = "Held by " + sc.identity.Label
+		out["refusal"] = "Held by " + recipient
 	}
 	if p.Refusal != nil {
 		out["refusal"] = p.Refusal.Message
@@ -101,7 +107,7 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 	label := q.Get("id")
 	op := strings.TrimPrefix(r.URL.Path, "/api/swarm/station/action/")
 	read := r.URL.Path == "/api/swarm/station/message"
-	preview := op == "cancel-preview"
+	preview := op == "cancel-preview" || op == "cancel-request-preview"
 	method := "POST"
 	if read || preview {
 		method = "GET"
@@ -119,9 +125,29 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 	}
 	release()
 	// A Station in no campaign acts on its one session (owner decision 3);
-	// the store checks that scope again under the collection lock.
+	// the store checks that scope again under the collection lock. The
+	// record of a session that left the census opens only the cancel of one
+	// pending request, and a live Station uses its own cancellation.
 	i := sc.identity
 	target := q.Get("target")
+	if sc.record != (op == "cancel-request" || op == "cancel-request-preview") {
+		http.NotFound(w, r)
+		return
+	}
+	if op == "cancel-request-preview" {
+		consumer := sc.requests[target]
+		if consumer == "" {
+			http.NotFound(w, r)
+			return
+		}
+		p, err := s.store.GetSwarmRequestCancelPreview(r.Context(), s.collection, target, consumer)
+		if err != nil {
+			writeNeedError(w, err)
+			return
+		}
+		writeSwarmJSON(w, 200, stationPreview(p, sc))
+		return
+	}
 	if read {
 		if !sc.messages[target] {
 			http.NotFound(w, r)
@@ -236,6 +262,20 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 				owner = "Unknown agent"
 			}
 			writeSwarmJSON(w, 409, map[string]string{"error": "The wait changed. Its owner is " + owner + " and its state is " + c.Wait.State + "."})
+			return
+		}
+	case "cancel-request":
+		consumer := sc.requests[req.Target]
+		if consumer == "" {
+			http.NotFound(w, r)
+			return
+		}
+		var result core.SwarmCancelDeliveryResult
+		result, err = s.store.CancelSwarmRequest(ctx, core.SwarmRequestCancelRequest{SwarmActionRequest: base, DeliveryID: req.Target, Reason: req.Reason, PreviewToken: req.Token, Consumer: consumer})
+		outcome = result.Outcome
+		var conflict *core.SwarmPreviewConflict
+		if errors.As(err, &conflict) {
+			writeSwarmJSON(w, 409, map[string]any{"error": "The delivery changed. Review the new preview.", "preview": stationPreview(conflict.Preview, sc)})
 			return
 		}
 	case "reply":

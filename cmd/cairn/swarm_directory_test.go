@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -126,7 +127,10 @@ func TestStoppedStationRecord(t *testing.T) {
 	v := plantObservation{facts: facts, projection: &plantCensus{Lines: []*plantLine{}}, attention: &attention}
 	var last core.StationFacts
 	raw, scope, err := s.stationSnapshot(t.Context(), "agent-5", v, &last)
-	if err != nil || scope != nil || asked != "agent-5" {
+	// The record's one action is the cancel of a pending request: its scope
+	// names those deliveries and their recipient, and nothing else.
+	if err != nil || scope == nil || !scope.record || asked != "agent-5" || len(scope.deliveries)+len(scope.messages)+len(scope.replies) != 0 ||
+		!reflect.DeepEqual(scope.requests, map[string]string{"d-request": "agent/gone", "d-fanout": "agent/gone"}) {
 		t.Fatal("record", scope, asked, err)
 	}
 	var got struct {
@@ -168,8 +172,12 @@ func TestStoppedStationRecord(t *testing.T) {
 	if e[1].Final != "cancelled by the owner" || e[2].Final != "ended with its stopped session" || e[3].Final != "failed" {
 		t.Fatalf("endings = %q, %q, %q", e[1].Final, e[2].Final, e[3].Final)
 	}
-	// The record carries no delivery ID, no session ID and no unsafe text.
-	for _, private := range []string{"d-request", "d-notice", "d-ended", "d-fanout", "d-elsewhere", "secret@", `"gone"`, "3f0c9f0e", "local-uid", "PRIVATE-CODE", "operator_cancelled"} {
+	// Only a pending request carries its delivery ID, for its cancel. The
+	// record carries no other delivery ID, no session ID and no unsafe text.
+	if q[0].ID != "d-fanout" || q[2].ID != "d-request" || q[3].ID != "" || e[1].ID != "" {
+		t.Fatalf("delivery IDs: %+v %+v", q, e)
+	}
+	for _, private := range []string{"d-notice", "d-ended", "d-elsewhere", "secret@", `"gone"`, "3f0c9f0e", "local-uid", "PRIVATE-CODE", "operator_cancelled"} {
 		if strings.Contains(string(raw), private) {
 			t.Fatalf("%q crossed in %s", private, raw)
 		}
