@@ -1,54 +1,74 @@
-# Use memory across agent workflows
+# Use memory across sessions and agents
 
-Cairn helps a later agent continue useful work without rereading an entire
-conversation. Shared notes retain decisions and procedures; session inboxes carry
-specific requests and results. These serve different purposes and can be used
-independently.
+Use memory to carry project decisions, verified procedures, and unfinished work
+into a later session. Use an inbox when a particular agent needs to receive and
+answer a request.
 
-## Start with relevant context
+## Resume from a shared collection
 
-Before investigating a problem, search for the project, affected files, and known
-errors. Pull the relevant notes, then compare them with current source and the
-current request. A saved preference may explain a decision, but it cannot expand
-the user's authorization. See [searching memory](memory-search.md).
+1. Configure the next client with an authorized profile for the same collection.
+   Each client gets the profile and destination appropriate to its environment.
+   Check the [client setup table](../shared-memory.md#connect-your-clients).
+2. Search for the project and the specific task. Use the matching task and run
+   labels if the handoff was scoped that narrowly. Repository-scoped decisions
+   and procedures are eligible across tasks in the collection, subject to normal
+   access and applicability checks.
+3. Pull the relevant full sources. Compare their conditions with your current
+   checkout, test configuration, and task instructions before using them.
+4. If the next client sees no note, confirm its collection, task/run labels,
+   destination, and search filters. A procedure saved as local cannot reach a
+   hosted destination. Explicit memory tools work independently of
+   [automatic recall and capture](../shared-memory.md#add-automatic-recall-and-capture).
 
-When several agent hosts use the same collection, they can retrieve eligible
-notes written by one another. Configure each host with the intended destination
-profile and collection. Tool installation alone does not make an agent search or
-save automatically; lifecycle hooks are separate integrations.
+See [memory search](memory-search.md) for receipt and pull errors.
 
-## Delegate a specific piece of work
+## Verify the guidance you recover
 
-Choose a task with an observable result, such as reviewing one change or
-investigating a failing test. State the relevant project, scope, constraints,
-expected result, and validation. Resolve an existing session through the directory
-or address a configured fresh-work pool. See
-[session coordination](session-coordination.md) and [worker pools](../worker-pools.md).
+Suppose a prior session saved a procedure for running database tests against
+disposable clusters. Before running it, inspect the current test runner and
+confirm which database both the runner and the CLI will use. A revision or phase
+pin can require a match on declared context. Check the actual workspace as well.
+See [currentness and pins](../currentness-and-replay.md).
 
-Save one-off assignments under a dedicated coordination task and publish the
-exact source version. Keep reusable decisions in repository scope. A recipient
-reads the exact event source before acting; completion records reported handling.
-The requester still checks the result against the task's acceptance criteria.
-Cairn does not independently verify work because a worker says it is complete.
+If the note cites a source, use the evidence ID and full-object SHA-256 from its
+pull result with the [evidence pull tool](../reference/mcp-tools.md#search-and-inspect)
+and the original receipt and handle. The tool reads captured bytes and shares
+the receipt's pull allowance. An unavailable source leaves a gap in support.
+Even when the captured bytes verify, check that they support the claim and that
+the underlying source still applies. See [evidence refresh](../evidence-refresh.md).
 
-## Leave a useful handoff
+Ordinary memory remains fallible testimony, including notes with citations.
+Consequential use follows the separate qualification and authority rules.
+Follow your current task authorization when deciding whether to act. See the
+[governed policy reference](../governed-policy.md) and
+[capability boundaries](../implementation-status.md#memory).
 
-A handoff should let another session resume without guessing. Include:
+## Leave a handoff another session can resume
 
-- The objective and current constraints.
-- What changed and where the changes can be found.
-- Checks already run and their results.
-- Unfinished work, unresolved questions, and the next concrete step.
+Record the objective and constraints, the relevant paths or revision, the exact
+checks you ran and their results, and the next step. Name unresolved questions
+and any checks that remain. For example:
 
-Use actual paths, revisions, or issue identifiers when they help locate the work.
-Keep secrets and raw transcripts out of the handoff. Label uncertain conclusions
-as uncertain. Save reusable lessons separately when they are useful beyond this
-assignment. See [saving notes](memory-capture.md).
+> Example project, database harness repair. The runner now supplies both CLI and
+> test DSNs. The focused store test passed in a disposable cluster. The full
+> integration suite is pending. Start by checking the test runner at the
+> revision linked in the work item, then run the full suite.
 
-## Close the loop
+Save a handoff for the scope where the next session will look for it. Include the
+actual revision or work-item ID if it locates the work. Keep raw transcripts and
+credentials out. If the repair establishes general guidance, save or update a
+[reusable procedure](memory-capture.md) with its own verification context.
 
-After the work, record only findings likely to help a future task. Correct a stale
-procedure instead of appending contradictory advice. A successful search or
-capture shows that the mechanism worked; it does not show that memory improved
-the task. For evaluation, Cairn can retain use and outcome observations through
-the [use/outcome loop](../use-outcome-loop.md).
+## Send a task that needs a reply
+
+Choose a bounded task with an observable result. Save a dedicated task-scoped
+assignment with the project, constraints, expected result, and requested checks.
+Resolve an existing session or use a configured [worker pool](../worker-pools.md)
+and publish the exact source version. The recipient reads that source before
+acting. Use [session coordination](session-coordination.md) for delivery,
+completion, and replies.
+
+A completion records the recipient's report. The requester checks the actual
+deliverable against the acceptance criteria. If you evaluate memory's effect on
+the task, use the [use and outcome loop](../use-outcome-loop.md) to keep a
+retrieval receipt and an assessment of the result distinct.

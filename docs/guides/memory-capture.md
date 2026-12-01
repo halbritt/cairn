@@ -1,92 +1,116 @@
-# Save and correct useful notes
+# Save, correct, or remove a memory note
 
-Save information that another session can act on: a decision and its reason, a
-verified repair procedure, a recurring preference, or a handoff for unfinished
-work. Include the project, conditions, and a way to check the claim. Avoid raw
-conversation logs and temporary output that will not help later work.
+Save a decision and its reason, a verified procedure, a recurring preference, or
+a handoff someone can resume. Name the project, say when the guidance applies,
+and point to the source or check that supports it. Record unfinished work as
+unfinished. Keep credentials, private conversations, and raw session logs out of
+notes.
 
-## Save a note
+## Choose what to save and who can read it
 
-Use an existing profile and its provisioned collection. This example uses the
-default socket and token paths; connection overrides go after `cairn agent`.
+[Search for existing guidance](memory-search.md) and pull likely matches before
+writing. If your client offers `cairn_prepare_note`, it can search for possible
+predecessors. Edit the existing note when the same guidance changes. Save a new
+note for a distinct decision or procedure.
+
+| Decision | What to choose |
+| --- | --- |
+| Reusable across tasks | Use repository scope, the default. Your provisioned collection can serve multiple projects, so name the actual project in the note. |
+| Applies to one task or run | In the CLI, add `--task TASK` and, for one run, `--run RUN`. In MCP, use `scope: "task"` or `"run"` to use the labels configured by your host. |
+| Suitable for hosted delivery | Use `--shareable` in the CLI or `shareable: true` in MCP. The default is local sensitivity, which excludes the note from hosted searches. A local destination still applies the profile's access checks. |
+| Applies only under specific conditions | Write the conditions in the note. Use [explicit applicability pins](../currentness-and-replay.md#saving-guidance-with-explicit-applicability) when retrieval itself should require a matching revision, task phase, or other supported constraint. |
+
+Scope and pins constrain retrieval using declared labels. Changes to either
+require a separate workflow because ordinary edits preserve them. A kind such
+as `procedure` or `decision` helps readers filter notes. Ordinary capture creates
+Class A testimony with an authenticated writer. Readers still need to check the
+claim and their authority to act.
+
+## Save a selected note
+
+Use an [existing agent profile](../quickstart.md#create-an-agent-profile). In the
+shell examples, set `CAIRN_COLLECTION`, `CAIRN_SOCKET`, and
+`CAIRN_AGENT_TOKEN_FILE` to its collection name, API socket path, and token-file
+path.
 
 ```sh
 capture_request="$(python3 -c 'import uuid; print(uuid.uuid4())')"
-cairn agent remember --repo "$CAIRN_COLLECTION" \
-  --request-id "$capture_request" --kind procedure --shareable \
+cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_AGENT_TOKEN_FILE" remember \
+  --repo "$CAIRN_COLLECTION" --request-id "$capture_request" --kind procedure --shareable \
   'Example project: run database tests against disposable clusters. Check the test runner configuration before changing the database URL.'
 ```
 
-Keep the request UUID and exact arguments if you need to retry a lost response.
-A changed request with the same UUID returns `IDEMPOTENCY_CONFLICT`; generating
-a new UUID creates new intent. Use `--stdin < note.txt` for an explicitly selected
-text file. A body must contain 1–65,536 bytes of nonblank UTF-8 text.
+Keep the returned `record_id` and `version`. For multiline text, use
+`--stdin < note.txt` in place of the text argument. A note body must be nonblank,
+valid UTF-8 and at most 65,536 bytes. In MCP, call `cairn_remember` with
+`request_id`, `body`, and your chosen `kind`, `scope`, and `shareable` values.
+See the [MCP tool reference](../reference/mcp-tools.md#save-and-correct).
 
-The MCP equivalent is `cairn_remember` with `request_id`, `body`, `kind`,
-`shareable`, and optional `scope`. Ordinary capture creates Class A testimony:
-authentication identifies the writer, but does not establish truth or grant
-permission to act.
+If a response is lost, repeat the write with the same request UUID and exactly
+the same arguments. Changing the arguments under an already accepted UUID
+returns `IDEMPOTENCY_CONFLICT`. Use a fresh UUID when you intend a different write.
 
-## Choose scope and sharing
+## Correct existing guidance
 
-Repository scope is the default for reusable guidance. In the CLI it uses the
-provisioned `--repo` with task and run wildcards. Set `--task TASK` for guidance
-limited to a task, and add `--run RUN` for a particular run. MCP accepts
-`scope: "repository"`, `"task"`, or `"run"` using the host's configured labels.
-These labels control retrieval applicability; they are not execution attestation
-or independent access-control boundaries.
-
-The collection's `repo` value may be shared by several projects. Include the
-actual project in the note so readers can judge applicability.
-
-Notes default to `local` sensitivity. Use `--shareable` in the CLI or
-`shareable: true` in MCP only for content suitable for hosted delivery. A hosted
-profile cannot read a local note. Local destination permits local content under
-the profile's other access checks; it does not imply unrestricted access.
-
-Kinds such as `note`, `decision`, `preference`, `lesson`, and `procedure` help
-organize and filter notes. Choose the label that describes the content. A kind
-does not certify a claim or make an instruction authoritative.
-
-## Correct an existing note
-
-Search and pull the current note before editing it. Correct the existing record
-when the same decision or procedure has changed, keeping unrelated information
-and explaining what superseded the old guidance.
-
-For MCP, replace the body with `cairn_edit`:
+Pull the complete current note to get its version. Keep unrelated information
+and explain what superseded the old advice. For a body-only change, pass the
+following request shape to `cairn_edit`, replacing the UUID placeholders and
+using the version you pulled.
 
 ```json
 {
   "request_id": "NEW_REQUEST_UUID",
   "record_id": "RECORD_UUID",
-  "expected_version": 3,
-  "body": "Example project: the updated procedure and its verification context."
+  "expected_version": 1,
+  "body": "Example project: run database tests against disposable clusters. Confirm that both CLI and test connections use the disposable database."
 }
 ```
 
-Replace UUID placeholders with actual IDs. Supply exactly one edit mode:
-`body`, `append`, `replace`, `set_sections`, `draft`, or `evidence_citations`.
-Body edits preserve stored metadata. `replace` takes `old_text` and `new_text`,
-and the old text must occur exactly once. `set_sections` maps Markdown `##`
-heading titles to replacement section bodies.
+To submit the same body change over the CLI, add a `repo` field with your
+collection to that JSON, save it as `revision.json`, and run:
 
-The CLI JSON interface differs: `cairn agent revise` replaces a body,
-`append`, `replace`, `set-sections`, and `cite` make targeted changes, and
-`edit` requires a complete `draft`. Use their `--help` output for request
-shapes. Do not send the MCP example unchanged to `agent edit`.
+```sh
+cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_AGENT_TOKEN_FILE" revise < revision.json
+```
 
-`VERSION_CONFLICT` means someone changed the record after your read. Pull the
-current version and reconcile it before making a new request. Earlier versions
-remain in [record history](../record-history.md), subject to forgetting and
-access checks.
+A successful correction keeps the record ID and creates a new version. On
+`VERSION_CONFLICT`, search and pull again, reconcile the intervening changes,
+and submit a fresh request UUID with the new expected version. Use
+[record history](memory-search.md#compare-earlier-wording) to compare the old
+wording.
 
-## Evidence and lifecycle changes
+For a smaller change, MCP can append text, replace one exact passage, or update
+a named Markdown section. The CLI has corresponding `append`, `replace`, and
+`set-sections` operations. Use [the edit reference](../reference/mcp-tools.md#save-and-correct)
+or `cairn agent OPERATION --help` for the request shape. The CLI's `edit`
+operation requires a complete draft.
 
-Attach [evidence citations](../evidence-citations.md) when a note needs a retained
-source. Citations require the source identity and digest; they do not promote an
-ordinary note into a qualified claim. Separate contracts govern
-[supersession](../supersession.md) (agent API for A records; operator CLI for B),
-[ordinary deletion](../ordinary-delete.md) (agent API or operator CLI for
-unreferenced A records), and [audited forgetting](../deletion.md) (operator CLI).
-Choose the operation for the intended effect; editing a body does not erase history.
+## Cite the source behind a note
+
+If a reader needs to inspect an exact passage, [capture a selected source
+file](../evidence-refresh.md#capture-a-selected-file) and keep its evidence ID and
+SHA-256. Use [ordinary evidence citations](../evidence-citations.md#ordinary-notes)
+to attach the source, optionally selecting byte ranges. A shareable note requires
+shareable sources. A citation update creates a new note version. Earlier versions
+retain their citations, and a body-only edit preserves the current citations, so
+review the links when the basis for the advice changes.
+
+## Retire or remove a note
+
+| Intended result | Operation |
+| --- | --- |
+| Keep the note and fix its guidance | Revise the existing record. Earlier bodies remain in history. |
+| Point readers to a different note | [Supersede](../supersession.md) the old note using an impact preview. For ordinary A notes, this workflow is available to local agent profiles. Hosted profiles lack the protected preview. |
+| Stop future retrieval and keep history | Ask an operator to [retract](../ordinary-delete.md#retire-obsolete-advice-while-retaining-history) the note with a grant and an impact preview. |
+| Remove an active ordinary note with no protected references or privileged history | Use [ordinary deletion](../ordinary-delete.md), including `cairn agent delete`. Pass the record ID, expected version, and a new request UUID. |
+| Exclude a retained body and purge managed copies | Use the operator's [audited forgetting workflow](../deletion.md). The operator reviews the deletion preview, submits `forget` with a live redaction grant, and checks and runs the recorded purge effects. |
+
+Ordinary deletion can return `FORGET_REQUIRED` even if you only found the
+note in a search preview. Retained candidate detail can protect it. Choose
+retirement if you only need to stop future retrieval. An `OPEN_CONFLICT`
+refusal requires operator review of the conflict.
+
+Forgetting excludes the body from future retrieval and historical reads after it
+commits. Check `deletion-status` to see which managed purge effects remain.
+Already delivered copies, backups, and separately captured evidence can still
+exist. See [remaining copies and limits](../deletion.md#remaining-copies-and-limits).
