@@ -173,6 +173,9 @@ type swarmScope struct {
 	// generation number with different fences.
 	Fence string
 	Epoch string
+	// Session is set when the scope is one session in no campaign: the
+	// Station actions of owner decision 3. Principals then holds only it.
+	Session string
 }
 
 func (sc swarmScope) isMember(principal string) bool {

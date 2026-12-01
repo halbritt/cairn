@@ -188,6 +188,14 @@ func (s *Store) beginSwarmActionRead(ctx context.Context, repo, campaign string,
 	if err != nil {
 		return nil, swarmScope{}, err
 	}
+	if i, ok := stationSession(ctx); ok && campaign == "" {
+		sc, err := s.swarmSessionScopeTx(ctx, tx, repo, i)
+		if err != nil {
+			tx.Rollback(context.Background())
+			return nil, swarmScope{}, err
+		}
+		return tx, sc, nil
+	}
 	if allowLanding && campaign == "" {
 		return tx, swarmScope{Repo: repo, Operator: s.channel.Principal}, nil
 	}
@@ -208,7 +216,34 @@ func swarmDeliveryNotFound() error {
 	return failure("NOT_FOUND", "delivery not found in this campaign")
 }
 
+// stationSession is the Station identity of an agent in no campaign. Owner
+// decision 3 (2026-11-30) lets the owner write to, cancel for and reply to such
+// an agent. The scope of each action is that one session at its execution.
+func stationSession(ctx context.Context) (StationIdentity, bool) {
+	i, ok := ctx.Value(stationActionKey{}).(StationIdentity)
+	return i, ok && i.Campaign == ""
+}
+
+// swarmSessionScopeTx scopes the reads of an action to one session. It does
+// not check presence; the action guard does that under the collection lock.
+func (s *Store) swarmSessionScopeTx(ctx context.Context, tx pgx.Tx, repo string, i StationIdentity) (swarmScope, error) {
+	if validID(i.ID) != nil {
+		return swarmScope{}, swarmSessionRefusal()
+	}
+	sc := swarmScope{Repo: repo, Operator: s.channel.Principal, Sessions: map[string]AgentInstance{}, Session: i.Principal(),
+		Principals: []string{i.Principal()}, MemberPrincipals: []string{i.Principal()}}
+	err := tx.QueryRow(ctx, `SELECT clock_timestamp(), (SELECT generation FROM cairn.retrieval_generation WHERE singleton)`).Scan(&sc.Now, &sc.Generation)
+	return sc, err
+}
+
+func swarmSessionRefusal() error {
+	return failure("AUTHORITY_DENIED", "the agent stopped, restarted or joined a campaign")
+}
+
 func swarmActiveMember(sc swarmScope, principal string) bool {
+	if sc.Session != "" {
+		return principal == sc.Session
+	}
 	if principal == sc.Campaign.RootAgent {
 		return true
 	}
@@ -510,9 +545,14 @@ func (s *Store) normalizeSwarmAction(req *SwarmActionRequest) error {
 	return err
 }
 
-func (s *Store) normalizeSwarmCampaignAction(req *SwarmActionRequest) error {
+// normalizeSwarmCampaignAction requires a campaign, except for the Station of
+// an agent in no campaign (owner decision 3), whose scope is its session.
+func (s *Store) normalizeSwarmCampaignAction(ctx context.Context, req *SwarmActionRequest) error {
 	if err := s.normalizeSwarmAction(req); err != nil {
 		return err
+	}
+	if _, ok := stationSession(ctx); ok && req.Campaign == "" {
+		return nil
 	}
 	if !swarmCampaignName.MatchString(req.Campaign) {
 		return failure("INVALID_REQUEST", "campaign name is required")
@@ -527,6 +567,24 @@ func (s *Store) swarmActionGuard(ctx context.Context, req SwarmActionRequest, ch
 	return func(tx pgx.Tx) error {
 		if err := lock(ctx, tx, "agent-events:"+req.Repo); err != nil {
 			return err
+		}
+		if i, ok := stationSession(ctx); ok && req.Campaign == "" {
+			sc, err := s.swarmSessionScopeTx(ctx, tx, req.Repo, i)
+			if err != nil {
+				return err
+			}
+			// The session is still online at the execution the page showed,
+			// and still in no campaign. Joining a campaign moves it to the
+			// campaign's rules, so the page must read the Station again.
+			var primary string
+			err = tx.QueryRow(ctx, `SELECT coalesce((SELECT m.campaign FROM (`+stationMembership+`) m),'') FROM cairn.agent_session a WHERE a.repo=$1 AND a.agent_id=$2 AND a.execution_id=$3 AND a.database_generation=$4 AND NOT a.stopped AND a.expires_at>clock_timestamp() FOR SHARE OF a`, sc.Repo, i.ID, i.Execution, i.Generation).Scan(&primary)
+			if errors.Is(err, pgx.ErrNoRows) || (err == nil && (primary != "" || sc.Generation != i.Generation)) {
+				return swarmSessionRefusal()
+			}
+			if err != nil {
+				return err
+			}
+			return check(tx, sc)
 		}
 		if req.Campaign == "" { // Acknowledge can use the landing page.
 			return check(tx, swarmScope{Repo: req.Repo})
@@ -556,6 +614,18 @@ func (s *Store) swarmActionGuard(ctx context.Context, req SwarmActionRequest, ch
 }
 
 func (s *Store) swarmActionEventTx(ctx context.Context, tx pgx.Tx, sc swarmScope, eventID string) (SwarmEvent, error) {
+	if sc.Session != "" {
+		// One session in no campaign: its own events, nothing of the landing page.
+		events, err := s.swarmEventsTx(ctx, tx, sc, `SELECT `+eventColumns+` FROM cairn.agent_event e WHERE e.repo=$1 AND e.event_id=$5 AND (`+swarmEventInCampaign+`)`, eventID)
+		if err != nil {
+			return SwarmEvent{}, err
+		}
+		if len(events) == 0 {
+			return SwarmEvent{}, failure("NOT_FOUND", "event not found on this page")
+		}
+		events[0].Cursor = ""
+		return events[0], nil
+	}
 	query := `SELECT ` + eventColumns + ` FROM cairn.agent_event e WHERE e.repo=$1 AND e.event_id=$5 AND (
 		($3::text='' AND (` + swarmLandingEvent + `))
 		OR ($3<>'' AND (` + swarmEventInCampaign + `))
@@ -633,6 +703,12 @@ func swarmSendRecipientRefusal() error {
 }
 
 func swarmCheckSendRecipient(ctx context.Context, tx pgx.Tx, sc swarmScope, recipient string) error {
+	if sc.Session != "" {
+		if recipient != sc.Session {
+			return swarmSendRecipientRefusal()
+		}
+		return nil
+	}
 	if !sc.Campaign.Active {
 		return failure("AUTHORITY_DENIED", "campaign is inactive")
 	}
@@ -658,6 +734,22 @@ func swarmCheckSendRecipient(ctx context.Context, tx pgx.Tx, sc swarmScope, reci
 }
 
 func swarmCheckSupersededEvents(ctx context.Context, tx pgx.Tx, sc swarmScope, ids []string) error {
+	if sc.Session != "" {
+		// Outside a campaign only the owner's own direct notices to this
+		// session can be replaced, never a notice by another sender or to a
+		// topic, a role or another agent.
+		var outside bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cairn.agent_event e
+			WHERE e.event_id=ANY($1::uuid[]) AND NOT (e.repo=$2 AND e.kind='notice' AND e.publisher=$3
+			AND e.destination_type='agent' AND e.destination_name=$4))`, ids, sc.Repo, sc.Operator, sc.Session).Scan(&outside)
+		if err != nil {
+			return err
+		}
+		if outside {
+			return failure("AUTHORITY_DENIED", "this notice cannot replace an earlier one from this page")
+		}
+		return nil
+	}
 	var outside bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cairn.agent_event e
 		WHERE e.event_id=ANY($5::uuid[]) AND (`+swarmEventInCampaign+`) IS NOT TRUE)`,
@@ -671,8 +763,17 @@ func swarmCheckSupersededEvents(ctx context.Context, tx pgx.Tx, sc swarmScope, i
 	return nil
 }
 
+// swarmMessageTask labels the note of a message written on the page. A
+// campaign name never holds a slash, so the two forms cannot collide.
+func swarmMessageTask(ctx context.Context, campaign, requestID string) string {
+	if i, ok := stationSession(ctx); ok && campaign == "" {
+		return "coordination/swarm/agent/" + i.ID + "/" + requestID
+	}
+	return "coordination/swarm/" + campaign + "/" + requestID
+}
+
 func (s *Store) SendSwarmEvent(ctx context.Context, req SwarmSendRequest) (SwarmEventDetails, error) {
-	if err := s.normalizeSwarmCampaignAction(&req.SwarmActionRequest); err != nil {
+	if err := s.normalizeSwarmCampaignAction(ctx, &req.SwarmActionRequest); err != nil {
 		return SwarmEventDetails{}, err
 	}
 	var sc swarmScope
@@ -707,7 +808,7 @@ func (s *Store) SendSwarmEvent(ctx context.Context, req SwarmSendRequest) (Swarm
 		noteRequest := uuid.NewSHA1(uuid.MustParse(req.RequestID), []byte("cairn.swarm.message")).String()
 		note, err := s.normalizeCreateRequest(CreateRequest{RequestID: noteRequest, Draft: Draft{
 			Kind: "note", ClaimType: "self", Sensitivity: "shareable", Body: req.Body,
-			Scope: Scope{Repo: req.Repo, TaskID: "coordination/swarm/" + req.Campaign + "/" + req.RequestID, RunID: "*"},
+			Scope: Scope{Repo: req.Repo, TaskID: swarmMessageTask(ctx, req.Campaign, req.RequestID), RunID: "*"},
 		}})
 		if err != nil {
 			return AgentEvent{}, err
@@ -845,7 +946,7 @@ func (s *Store) AcknowledgeSwarmDelivery(ctx context.Context, req SwarmDeliveryA
 
 func (s *Store) CancelSwarmDelivery(ctx context.Context, req SwarmCancelDeliveryRequest) (SwarmCancelDeliveryResult, error) {
 	var out SwarmCancelDeliveryResult
-	if err := s.normalizeSwarmCampaignAction(&req.SwarmActionRequest); err != nil {
+	if err := s.normalizeSwarmCampaignAction(ctx, &req.SwarmActionRequest); err != nil {
 		return out, err
 	}
 	var sc swarmScope
@@ -959,7 +1060,7 @@ func swarmActionWaitTx(ctx context.Context, tx pgx.Tx, sc swarmScope, waitID str
 
 func (s *Store) CancelSwarmWait(ctx context.Context, req SwarmCancelWaitRequest) (SwarmCancelWaitResult, error) {
 	var out SwarmCancelWaitResult
-	if err := s.normalizeSwarmCampaignAction(&req.SwarmActionRequest); err != nil {
+	if err := s.normalizeSwarmCampaignAction(ctx, &req.SwarmActionRequest); err != nil {
 		return out, err
 	}
 	var sc swarmScope

@@ -163,25 +163,25 @@ func (s *Store) ReadSwarmStation(ctx context.Context, repo string, i StationIden
 	if err != nil {
 		return f, err
 	}
-	if f.Identity.Campaign != "" {
-		// A key may supersede a topic delivery as well as a direct notice.
-		// Offer replacement only when it would affect this one direct event.
-		rows, err = tx.Query(ctx, `WITH pending AS (
+	// A key may supersede a topic delivery as well as a direct notice.
+	// Offer replacement only when it would affect this one direct event.
+	// In a campaign the notice also belongs to the campaign; outside one
+	// (owner decision 3) any direct notice of the owner to this session.
+	rows, err = tx.Query(ctx, `WITH pending AS (
    SELECT e.event_id,e.destination_type,e.destination_name,e.created_at,e.position,`+lineEnvelopeSummary+` summary,
     count(*) OVER(PARTITION BY e.notice_supersedes) matches
    FROM cairn.agent_event e WHERE e.repo=$1 AND e.kind='notice' AND e.publisher=$3 AND e.notice_supersedes IS NOT NULL
    AND (EXISTS(SELECT 1 FROM cairn.agent_delivery d WHERE d.event_id=e.event_id AND d.consumer=$2 AND d.state='pending' AND `+wakeHold+` AND `+sessionInboxHold+`)
    OR EXISTS(SELECT 1 FROM cairn.agent_organic_notice q WHERE q.event_id=e.event_id AND q.recipient_inbox=$2 AND q.state='queued')))
    SELECT event_id::text,summary FROM pending WHERE matches=1 AND destination_type='agent' AND destination_name=$2
-   AND created_at>=(SELECT created_at FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$4)
-   ORDER BY created_at DESC,position DESC`, repo, principal, s.channel.Principal, i.Campaign)
-		if err != nil {
-			return f, err
-		}
-		f.Replacements, err = pgx.CollectRows(rows, pgx.RowToStructByPos[StationNotice])
-		if err != nil {
-			return f, err
-		}
+   AND ($4::text='' OR created_at>=(SELECT created_at FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$4))
+   ORDER BY created_at DESC,position DESC`, repo, principal, s.channel.Principal, f.Identity.Campaign)
+	if err != nil {
+		return f, err
+	}
+	f.Replacements, err = pgx.CollectRows(rows, pgx.RowToStructByPos[StationNotice])
+	if err != nil {
+		return f, err
 	}
 	err = readLinePairs(ctx, tx, repo, []string{principal}, now, &f.Requests)
 	if err != nil {
