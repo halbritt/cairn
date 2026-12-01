@@ -21,6 +21,7 @@ var stationLabel = regexp.MustCompile(`^agent-[1-9][0-9]{0,18}$`)
 type stationScope struct {
 	identity             core.StationIdentity
 	deliveries, messages map[string]bool
+	replies              map[string]bool
 
 	labels map[string]string
 }
@@ -110,6 +111,19 @@ type factoryStation struct {
 	Waits          []stationWait       `json:"waits,omitempty"`
 	Messages       []stationMessage    `json:"messages,omitempty"`
 	Replacements   []stationTarget     `json:"replacements,omitempty"`
+	// ToYou are this agent's open requests in the owner's inbox, each with
+	// its own Reply (owner decision 3).
+	ToYou []stationRequest `json:"to_you,omitempty"`
+	// Decisions are open decisions of the owner that this agent waits on.
+	Decisions []stationLink `json:"decisions,omitempty"`
+}
+
+type stationRequest struct {
+	ID      string     `json:"id"`
+	Text    string     `json:"text,omitempty"`
+	At      time.Time  `json:"at"`
+	Replied *time.Time `json:"replied,omitempty"`
+	Closed  bool       `json:"closed,omitempty"`
 }
 
 // stationEnding names how a delivery ended with a fixed word. A failed
@@ -260,7 +274,7 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 	}
 	*last = f
 	out := factoryStation{CensusInvalid: v.projection.Invalid != "", Label: label, State: agent.State, Member: i.Campaign != "", Line: link(line), Also: also, Role: s.lineSummary(f.Role), Harness: s.lineSummary(f.Harness), Model: s.lineSummary(f.Model), Started: f.Started, Remaining: f.Remaining}
-	sc := &stationScope{identity: i, deliveries: map[string]bool{}, messages: map[string]bool{}, labels: maps.Clone(f.Requests.Labels)}
+	sc := &stationScope{identity: i, deliveries: map[string]bool{}, messages: map[string]bool{}, replies: map[string]bool{}, labels: maps.Clone(f.Requests.Labels)}
 	name := func(p string) string {
 		if p == f.Operator {
 			return "You"
@@ -402,7 +416,7 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 			out.Waits = append(out.Waits, stationWait{ID: w.ID, State: w.State, Owner: name(w.Owner), Until: w.Deadline, Own: w.Owner == i.Principal()})
 		}
 		row := &out.Waits[len(out.Waits)-1]
-		if row.Own && w.State == "waiting" && i.Campaign != "" {
+		if row.Own && w.State == "waiting" {
 			row.Guard = s.waitGuard(i, w.ID)
 		}
 		if w.On != "" {
@@ -412,6 +426,18 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 	for _, m := range f.Messages {
 		sc.messages[m.ID] = m.Readable
 		out.Messages = append(out.Messages, stationMessage{lineMessage: lineMessage{name(m.Sender), name(m.To), m.Kind, s.lineSummary(m.Summary), m.At}, ID: m.ID, Unseen: m.Unseen, Readable: m.Readable})
+	}
+	if v.attention != nil {
+		for key, d := range v.attention.details {
+			if d.Row.OwnerDecision && d.Row.Agent == label {
+				out.Decisions = append(out.Decisions, stationLink{d.Row.Title, "/needs?row=" + url.QueryEscape(key)})
+			}
+		}
+		sort.Slice(out.Decisions, func(a, b int) bool { return out.Decisions[a].URL < out.Decisions[b].URL })
+	}
+	for _, r := range f.ToOwner {
+		sc.replies[r.Delivery] = true
+		out.ToYou = append(out.ToYou, stationRequest{ID: r.Delivery, Text: s.lineSummary(r.Summary), At: r.Since, Replied: r.Replied, Closed: r.Closed})
 	}
 	for _, r := range f.Replacements {
 

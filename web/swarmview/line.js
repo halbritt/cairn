@@ -132,7 +132,12 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
       more = all.filter((g) => !g.owner);
     function gate(g) {
       const p = node("p", g.owner ? "owner-gate" : "");
-      const text = (g.owner ? "Needs you · " : "") + g.kind + " · " + g.title;
+      const text =
+        (g.owner ? "Needs you · " : "") +
+        g.kind +
+        " · " +
+        g.title +
+        (g.owner_decision ? " · waiting on decision from owner" : "");
       p.append(
         g.key ? link("/needs?row=" + encodeURIComponent(g.key), text) : text,
       );

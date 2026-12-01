@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -33,11 +34,21 @@ type SwarmReplyResult struct {
 	RequestEventID  string `json:"request_event_id"`
 }
 
+// The fixed refusals of a reply. The page names the first two in words.
 const (
-	swarmReplyClosed  = "the request has closed"
-	swarmReplyRepeat  = "the request already has your reply"
+	SwarmReplyClosed  = "the request has closed"
+	SwarmReplyRepeat  = "the request already has your reply"
 	swarmReplyRequest = "only a request can be answered"
 )
+
+// swarmRequestClosedSQL is the closed test of a request pair (swarmPairsCTE)
+// for one delivery d of request e: the page and the reply use one rule.
+// %[1]s is the time of the read.
+const swarmRequestClosedSQL = `(d.state NOT IN ('pending','leased')
+ OR EXISTS(SELECT 1 FROM cairn.agent_closure_reservation cl WHERE cl.request_delivery_id=d.delivery_id AND cl.state IN ('released','delivered'))
+ OR coalesce(e.task_deadline<=%[1]s,false)
+ OR coalesce(e.admission_expires_at<=%[1]s AND d.state='pending',false)
+ OR EXISTS(SELECT 1 FROM cairn.agent_response_group g WHERE g.event_id=e.event_id AND (g.state<>'open' OR g.deadline<=%[1]s)))`
 
 // ReplySwarmRequest publishes the operator's one reply to an open request.
 func (s *Store) ReplySwarmRequest(ctx context.Context, req SwarmReplyRequest) (SwarmReplyResult, error) {
@@ -72,16 +83,15 @@ func (s *Store) ReplySwarmRequest(ctx context.Context, req SwarmReplyRequest) (S
 		Collection string `json:"collection"`
 	}{req, req.Repo}
 	event, err := mutate(ctx, s, "event-publish", req.RequestID, intent, func(tx pgx.Tx) (AgentEvent, error) {
-		var eventID, publisher, correlation, sensitivity, kind, state string
-		var groupOpen *bool
-		var replied bool
-		err := tx.QueryRow(ctx, `SELECT e.event_id::text,e.publisher,coalesce(e.correlation_id::text,''),e.sensitivity,e.kind,d.state,
-			(SELECT g.state='open' AND g.deadline>clock_timestamp() FROM cairn.agent_response_group g WHERE g.event_id=e.event_id),
+		var eventID, publisher, correlation, sensitivity, kind string
+		var closed, replied bool
+		err := tx.QueryRow(ctx, `SELECT e.event_id::text,e.publisher,coalesce(e.correlation_id::text,''),e.sensitivity,e.kind,
+			`+fmt.Sprintf(swarmRequestClosedSQL, "clock_timestamp()")+`,
 			EXISTS(SELECT 1 FROM cairn.agent_event r WHERE r.repo=e.repo AND r.causation_id=e.event_id AND r.publisher=d.consumer AND r.kind IN ('response','failure'))
 			FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
 			WHERE e.repo=$1 AND d.delivery_id=$2 AND d.consumer=$3
 			AND NOT (e.destination_type='topic' AND e.destination_name='agent-board')`,
-			req.Repo, req.DeliveryID, s.channel.Principal).Scan(&eventID, &publisher, &correlation, &sensitivity, &kind, &state, &groupOpen, &replied)
+			req.Repo, req.DeliveryID, s.channel.Principal).Scan(&eventID, &publisher, &correlation, &sensitivity, &kind, &closed, &replied)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && req.Sender != "" && publisher != req.Sender) {
 			return AgentEvent{}, swarmDeliveryNotFound()
 		}
@@ -92,9 +102,9 @@ func (s *Store) ReplySwarmRequest(ctx context.Context, req SwarmReplyRequest) (S
 		case kind != "request":
 			return AgentEvent{}, failure("INVALID_REQUEST", swarmReplyRequest)
 		case replied:
-			return AgentEvent{}, failure("VERSION_CONFLICT", swarmReplyRepeat)
-		case state != "pending" && state != "leased", groupOpen != nil && !*groupOpen:
-			return AgentEvent{}, failure("VERSION_CONFLICT", swarmReplyClosed)
+			return AgentEvent{}, failure("VERSION_CONFLICT", SwarmReplyRepeat)
+		case closed:
+			return AgentEvent{}, failure("VERSION_CONFLICT", SwarmReplyClosed)
 		}
 		// The note keeps the sensitivity of the request: a local request
 		// cannot be the cause of a shareable reply.

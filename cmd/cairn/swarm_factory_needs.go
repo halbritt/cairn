@@ -56,6 +56,11 @@ type needRow struct {
 	Waiting  int        `json:"waiting,omitempty"`
 	Members  int        `json:"members,omitempty"`
 	Withheld bool       `json:"withheld,omitempty"`
+	// Replied is the time of the owner's reply to this request. The row
+	// stays until the delivery is acknowledged (AC-73, AC-94).
+	Replied *time.Time `json:"replied,omitempty"`
+	// OwnerDecision marks an open ledger decision that the owner owns.
+	OwnerDecision bool `json:"owner_decision,omitempty"`
 }
 
 type needPair struct {
@@ -85,6 +90,13 @@ type needDetail struct {
 	Group        string         `json:"request_group,omitempty"`
 	Requests     []rowRequest   `json:"recipients,omitempty"`
 	Observations map[string]int `json:"other_replies,omitempty"`
+	// Reply is set on a request in the owner's inbox. Reason is empty when
+	// the reply is available, else the fixed reason it is not.
+	Reply *needReply `json:"reply,omitempty"`
+}
+
+type needReply struct {
+	Reason string `json:"reason,omitempty"`
 }
 type needList struct {
 	Current  []needRow `json:"current"`
@@ -255,6 +267,7 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 		case "decision", "workstream":
 			r.Action = "Write your decision to " + agent
 			r.Title = "Decision for " + agent
+			r.OwnerDecision = n.OwnerDecision
 			if n.Summary != "" {
 				if s.needSafe(n.Summary) && !plantUUID.MatchString(n.Summary) {
 					r.Title, _, _ = core.TruncateCleanUTF8(n.Summary, 280)
@@ -277,6 +290,12 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 			r.Title = "Delivery to " + agent + " failed"
 		}
 		d := &needDetail{Row: r, Text: t.detail, waiting: map[string]string{}, Head: n.Head, Observations: otherReplies[n.Event]}
+		if r.OwnerDecision {
+			d.Text = agent + " is waiting on decision from owner."
+		}
+		if n.Kind == "sent" && n.MessageKind == "request" {
+			d.Reply = &needReply{}
+		}
 		for a, why := range waitByEvent[n.Event] {
 			d.waiting[a] = why
 		}
@@ -290,6 +309,15 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 				d.Row.Waiting = len(d.waiting)
 			}
 			d.Requests = append(d.Requests, rowRequest{label(pair.Recipient), pair.State, pair.Replied, pair.Code == "operator_cancelled"})
+			if d.Reply != nil && pair.Delivery == n.ID {
+				switch {
+				case pair.Reply != "":
+					d.Reply.Reason = "Already replied"
+					d.Row.Replied = pair.Replied
+				case pair.Closed:
+					d.Reply.Reason = "Already ended: the request has closed"
+				}
+			}
 		}
 		if n.Kind == "sent" && !n.Head {
 			d.Refusal = "Not eligible to acknowledge"
@@ -423,6 +451,10 @@ func (s *swarmServer) scopeGrant(session, key, window string) (int64, bool) {
 }
 
 func (s *swarmServer) factoryNeedHTTP(w http.ResponseWriter, r *http.Request, session string) {
+	if r.URL.Path == "/api/swarm/needs/reply" {
+		s.factoryNeedReply(w, r, session)
+		return
+	}
 	if r.URL.Path == "/api/swarm/needs/acknowledge" {
 		if r.Method != http.MethodPost {
 			swarmMethod(w, http.MethodPost)
@@ -506,6 +538,52 @@ func (s *swarmServer) factoryNeedHTTP(w http.ResponseWriter, r *http.Request, se
 		}
 		writeSwarmJSON(w, 200, d)
 	}
+}
+
+// factoryNeedReply answers one request in the owner's inbox (owner decision
+// 3). The reply leaves the delivery in the inbox; acknowledging it stays a
+// separate step, in the order of the inbox (AC-94).
+func (s *swarmServer) factoryNeedReply(w http.ResponseWriter, r *http.Request, session string) {
+	if r.Method != http.MethodPost {
+		swarmMethod(w, http.MethodPost)
+		return
+	}
+	var req struct {
+		Key       string `json:"key"`
+		RequestID string `json:"request_id"`
+		Stream    string `json:"stream"`
+		Window    string `json:"window"`
+		Summary   string `json:"summary"`
+		Body      string `json:"body"`
+	}
+	if !decodeSwarmBody(w, r, &req) {
+		return
+	}
+	gen, ok := s.scopeGrant(session, req.Stream, req.Window)
+	if !ok {
+		swarmRefuse(w, 409, "VERSION_CONFLICT", "Read a fresh Needs you snapshot.")
+		return
+	}
+	id, ok := strings.CutPrefix(req.Key, "sent:")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	_, err := s.store.ReplySwarmRequest(r.Context(), core.SwarmReplyRequest{SwarmActionRequest: core.SwarmActionRequest{Repo: s.collection, RequestID: req.RequestID}, DeliveryID: id, Summary: req.Summary, Body: req.Body, Generation: gen})
+	if err == nil {
+		s.plant.mu.Lock()
+		select {
+		case s.plant.refresh <- struct{}{}:
+		default:
+		}
+		s.plant.mu.Unlock()
+		writeSwarmJSON(w, 200, map[string]bool{"replied": true})
+		return
+	}
+	if writeReplyRefusal(w, err) {
+		return
+	}
+	writeNeedError(w, err)
 }
 
 var needCredentialURL = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^/\s?#]*@`)

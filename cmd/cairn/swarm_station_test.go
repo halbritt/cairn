@@ -34,19 +34,18 @@ func TestStationRequiresFreshScopedSnapshot(t *testing.T) {
 		}
 	}
 	check("login", "agent-1", "win/3", true)
+	// Owner decision 3 opens the actions for an agent in no campaign and the
+	// reply for every agent. A target outside the Station's snapshot is not
+	// found, before the store is asked.
 	for _, campaign := range []string{"", "test"} {
 		scope.identity.Campaign = campaign
-		ops := []string{"reply"}
-		if campaign == "" {
-			ops = append(ops, "send", "replace", "cancel-delivery", "cancel-wait")
-		}
-		for _, op := range ops {
-			req := httptest.NewRequest("POST", "/api/swarm/station/action/"+op+"?id=agent-1", strings.NewReader("{}"))
+		for op, want := range map[string]int{"reply": 404, "cancel-wait": 404, "replace": 400} {
+			req := httptest.NewRequest("POST", "/api/swarm/station/action/"+op+"?id=agent-1", strings.NewReader(`{"target":"00000000-0000-4000-8000-000000000001"}`))
 			req.Header.Set("X-Station-Stream", "key")
 			req.Header.Set("X-Station-Cursor", "win/3")
 			w := httptest.NewRecorder()
 			s.stationHTTPAction(w, req, "login")
-			if w.Code != 403 || !strings.Contains(w.Body.String(), stationUnavailable) {
+			if w.Code != want || strings.Contains(w.Body.String(), "decision of the owner") {
 				t.Fatal(campaign, op, w.Code, w.Body.String())
 			}
 		}

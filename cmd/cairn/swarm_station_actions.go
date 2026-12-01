@@ -14,8 +14,6 @@ import (
 	"github.com/halbritt/cairn/core"
 )
 
-const stationUnavailable = "Not available: needs a decision of the owner"
-
 // Hold the selected projection and stream lease through commit admission.
 // Both are immutable to the caller after the initial read.
 func (s *swarmServer) lockStation(session, label, stream, cursor string, reading bool) (*stationScope, func(), bool) {
@@ -120,11 +118,9 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	release()
+	// A Station in no campaign acts on its one session (owner decision 3);
+	// the store checks that scope again under the collection lock.
 	i := sc.identity
-	if !read && (i.Campaign == "" || op == "reply") {
-		swarmRefuse(w, 403, "AUTHORITY_DENIED", stationUnavailable)
-		return
-	}
 	target := q.Get("target")
 	if read {
 		if !sc.messages[target] {
@@ -155,7 +151,7 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 			http.NotFound(w, r)
 			return
 		}
-		p, err := s.store.GetSwarmCancelPreview(r.Context(), core.SwarmCancelPreviewRequest{Repo: s.collection, Campaign: i.Campaign, DeliveryID: target})
+		p, err := s.store.GetSwarmCancelPreview(core.WithStationAction(r.Context(), i), core.SwarmCancelPreviewRequest{Repo: s.collection, Campaign: i.Campaign, DeliveryID: target})
 		if err != nil {
 			writeNeedError(w, err)
 			return
@@ -242,6 +238,16 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 			writeSwarmJSON(w, 409, map[string]string{"error": "The wait changed. Its owner is " + owner + " and its state is " + c.Wait.State + "."})
 			return
 		}
+	case "reply":
+		if !sc.replies[req.Target] {
+			http.NotFound(w, r)
+			return
+		}
+		_, err = s.store.ReplySwarmRequest(ctx, core.SwarmReplyRequest{SwarmActionRequest: base, DeliveryID: req.Target, Summary: req.Summary, Body: req.Body, Sender: i.Principal(), Generation: i.Generation})
+		outcome = "replied"
+		if writeReplyRefusal(w, err) {
+			return
+		}
 	default:
 		http.NotFound(w, r)
 		return
@@ -251,7 +257,7 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 		case "VERSION_CONFLICT":
 			swarmRefuse(w, 409, "VERSION_CONFLICT", "The Station or target changed. Check its current state.")
 		case "AUTHORITY_DENIED", "NOT_FOUND":
-			swarmRefuse(w, 403, "AUTHORITY_DENIED", "This target is no longer eligible for this campaign action.")
+			swarmRefuse(w, 403, "AUTHORITY_DENIED", "This agent or target is no longer eligible for this action. Check its current state.")
 		default:
 			writeNeedError(w, err)
 		}
@@ -264,4 +270,22 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 	}
 	s.plant.mu.Unlock()
 	writeSwarmJSON(w, 200, map[string]string{"outcome": outcome})
+}
+
+// writeReplyRefusal answers the refusals of a reply that the page shows in
+// words: the request closed, or it already has the owner's reply.
+func writeReplyRefusal(w http.ResponseWriter, err error) bool {
+	var e *core.Error
+	if !errors.As(err, &e) || e.Code != "VERSION_CONFLICT" {
+		return false
+	}
+	switch e.Message {
+	case core.SwarmReplyClosed:
+		swarmRefuse(w, 409, "VERSION_CONFLICT", "Already ended: the request has closed.")
+	case core.SwarmReplyRepeat:
+		swarmRefuse(w, 409, "VERSION_CONFLICT", "Already replied: this request has your reply.")
+	default:
+		return false
+	}
+	return true
 }

@@ -14,7 +14,6 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
   }
   const waiting =
     "Waiting for a fresh " + (line ? "Line" : "Station") + " snapshot.";
-  const unavailable = "Not available: needs a decision of the owner";
   let current,
     readController,
     readTarget,
@@ -150,7 +149,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
       el(scope + "-availability"),
       current?.census_invalid
         ? "Census not valid. Actions unavailable."
-        : live || !(line ? current?.kind === "campaign" : current?.member)
+        : live || (line && current?.kind !== "campaign")
           ? ""
           : waiting,
     );
@@ -292,6 +291,8 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
             cancelled: "Cancelled.",
             already_terminal: "This delivery already ended.",
             cancel_pending: "Cancel pending.",
+            replied:
+              "Replied. The delivery stays in your inbox until you acknowledge it.",
           }[d.outcome] || d.outcome,
         );
       } catch (e) {
@@ -445,6 +446,33 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
       guard: w.guard,
     }));
     form.querySelector("button")?.focus();
+  }
+  // Reply (owner decision 3): one response that names the request as its
+  // cause. The owner's delivery stays in the inbox until it is acknowledged.
+  function reply(r) {
+    if (!begin("reply", r.id)) return;
+    form.append(
+      heading("Reply to " + label),
+      paragraph("Request: " + (r.text || "No summary")),
+      paragraph(
+        "The reply names this request as its cause. The delivery stays in your inbox until you acknowledge it.",
+      ),
+    );
+    const summary = field("Summary", "input");
+    summary.maxLength = 280;
+    const body = field("Message", "textarea");
+    submitControl("Send reply", () => {
+      if (!summary.value.trim() || !body.value.trim()) {
+        set(result, "Enter a summary and a message.");
+        return;
+      }
+      if (new TextEncoder().encode(summary.value).length > 280) {
+        set(result, "Shorten the summary to 280 UTF-8 bytes.");
+        return;
+      }
+      return { target: r.id, summary: summary.value, body: body.value };
+    });
+    summary.focus();
   }
   function render(d) {
     if (line) {
@@ -617,29 +645,51 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
       paragraph(d.source),
     );
     for (const t of rows(d.tracker)) work.append(link(t), " ");
+    for (const x of rows(d.decisions)) {
+      const p = paragraph("waiting on decision from owner · ");
+      p.append(link(x));
+      work.append(p);
+    }
     const buttons = el("station-buttons");
     buttons.append(heading("Actions"));
-    control(
-      buttons,
-      "Write to " + label,
-      () => compose(false),
-      d.member ? "" : unavailable,
-    );
+    control(buttons, "Write to " + label, () => compose(false), "");
     control(
       buttons,
       "Replace my earlier notice",
       () => compose(true),
-      !d.member
-        ? unavailable
-        : rows(d.replacements).length
-          ? ""
-          : "No pending notice of yours can be replaced.",
+      rows(d.replacements).length
+        ? ""
+        : "No pending notice of yours can be replaced.",
     );
-    if (!d.member) {
-      control(buttons, "Cancel this delivery", null, unavailable);
-      control(buttons, "Cancel this wait", null, unavailable);
-    }
-    control(buttons, "Reply", null, unavailable);
+    section(
+      buttons,
+      "Requests to you",
+      rows(d.to_you),
+      "No open request from " + label + " is in your inbox.",
+      (li, r) => {
+        li.append(
+          (r.text || "No summary") +
+            " · " +
+            (r.replied
+              ? "replied " + when(r.replied) + ", not yet acknowledged"
+              : r.closed
+                ? "closed"
+                : "waits for your reply") +
+            " · ",
+          duration(r.at),
+        );
+        control(
+          li,
+          "Reply",
+          () => reply(r),
+          r.replied
+            ? "Already replied"
+            : r.closed
+              ? "Already ended: the request has closed"
+              : "",
+        ).dataset.row = "reply/" + r.id;
+      },
+    );
     const inbox = el("station-inbox");
     const delivery = (li, x) => {
       li.append(
@@ -651,9 +701,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
         li,
         "Cancel this delivery",
         () => preview(x.id),
-        !d.member
-          ? unavailable
-          : x.state === "pending"
+        x.state === "pending"
             ? ""
             : x.state === "ended"
               ? "Already ended · " + x.final
@@ -754,13 +802,11 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
           li,
           "Cancel this wait",
           () => cancelWait(w),
-          !d.member
-            ? unavailable
-            : w.state !== "waiting"
-              ? "Already ended · " + w.state
-              : !w.own
-                ? "This wait belongs to " + w.owner + "."
-                : "",
+          w.state !== "waiting"
+            ? "Already ended · " + w.state
+            : !w.own
+              ? "This wait belongs to " + w.owner + "."
+              : "",
         ).dataset.row = "wait/" + w.id;
       },
     );

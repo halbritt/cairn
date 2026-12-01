@@ -995,6 +995,8 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/swarm/station/action/"), r.URL.Path == "/api/swarm/station/message":
 		s.stationHTTPAction(w, r, id)
+	case r.URL.Path == "/api/swarm/needs/reply":
+		s.factoryNeedHTTP(w, r, id)
 	case strings.HasPrefix(r.URL.Path, "/api/swarm/shift") && !core.ValidShift(shiftSelection(r.URL.Query())):
 		swarmRefuse(w, http.StatusBadRequest, "INVALID_REQUEST", "Unknown shift or activity type.")
 	case r.URL.Path == "/api/swarm/agents/stream", r.URL.Path == "/api/swarm/shift/stream", r.URL.Path == "/api/swarm/capacity/stream", r.URL.Path == "/api/swarm/station/stream", r.URL.Path == "/api/swarm/needs/stream", r.URL.Path == "/api/swarm/line/stream":

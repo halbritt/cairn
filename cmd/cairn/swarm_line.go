@@ -32,6 +32,8 @@ type lineGate struct {
 	Owner bool       `json:"owner,omitempty"`
 	Since time.Time  `json:"since"`
 	Due   *time.Time `json:"due,omitempty"`
+	// OwnerDecision: an open ledger decision that the owner owns.
+	OwnerDecision bool `json:"owner_decision,omitempty"`
 }
 type lineOffline struct {
 	Label string     `json:"label"`
@@ -239,6 +241,7 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 		if d := v.attention.details[key]; d != nil {
 			gate.Key = key
 			gate.Owner = d.Row.Gate
+			gate.OwnerDecision = d.Row.OwnerDecision
 		}
 		out.Gates = append(out.Gates, gate)
 	}

@@ -40,6 +40,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
     detailController?.abort();
     clearBody();
     selected = detail = retry = undefined;
+    closeReply();
     if (dialog.open) dialog.close();
     desktop.append(panel);
     panel.hidden = true;
@@ -91,6 +92,10 @@ function factoryAttention({ el, node, set, age, time, state }) {
       row.agent,
       row.since ? ageNode(row.since) : null,
       row.waiting ? row.waiting + " waiting" : null,
+      row.owner_decision ? "waiting on decision from owner" : null,
+      row.replied
+        ? "replied " + time(Date.parse(row.replied)) + ", not yet acknowledged"
+        : null,
     ].filter(Boolean);
     parts.forEach((part, i) => {
       if (i) meta.append(" · ");
@@ -241,6 +246,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
     actions.replaceChildren();
     if (!d) {
       clearBody();
+      closeReply();
       return;
     }
     info.append(node("p", "", d.text));
@@ -286,9 +292,15 @@ function factoryAttention({ el, node, set, age, time, state }) {
       ul.append(...d.members.map(rowView));
       info.append(ul);
     }
+    if (selected !== replyKey) closeReply();
     if (d.row.kind === "Sent to you") {
-      const reply=node("button","","Reply");reply.disabled=true;
-      actions.append(reply,node("span","","Not available: needs a decision of the owner"));
+      if (d.reply) {
+        const reply = button("Reply", openReply);
+        reply.id = "reply-request";
+        reply.disabled = !!d.reply.reason;
+        actions.append(reply);
+        if (d.reply.reason) actions.append(node("span", "", d.reply.reason));
+      }
       const read = button("Read message", openMessage);
       read.id = "read-message";
       actions.append(read);
@@ -463,6 +475,124 @@ function factoryAttention({ el, node, set, age, time, state }) {
         );
         ready();
       }
+    }
+  }
+  // Reply (owner decision 3): one response to this request. The delivery
+  // stays in the inbox until it is acknowledged, in order (AC-94). The form
+  // lives beside the actions, so a fresh detail keeps the draft.
+  let replyKey, replyRetry;
+  function closeReply() {
+    el("need-reply")?.remove();
+    replyKey = undefined;
+  }
+  function openReply() {
+    closeReply();
+    replyKey = selected;
+    const form = node("form", "need-reply");
+    form.id = "need-reply";
+    const field = (label, tag) => {
+      const wrap = node("label", "", label);
+      const input = node(tag);
+      input.required = true;
+      wrap.append(input);
+      form.append(wrap);
+      return input;
+    };
+    form.append(
+      node("p", "", "Reply to " + (detail?.row.agent || "the sender") +
+        ". It names this request as its cause. The delivery stays in your inbox until you acknowledge it."),
+    );
+    const summary = field("Summary", "input");
+    summary.maxLength = 280;
+    const body = field("Message", "textarea");
+    const send = node("button", "", "Send reply");
+    send.type = "submit";
+    const cancel = button("Cancel", () => {
+      closeReply();
+      el("reply-request")?.focus();
+    });
+    const status = node("p", "reason");
+    status.setAttribute("role", "status");
+    form.append(send, cancel, status);
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      sendReply(summary.value, body.value, status, send);
+    };
+    el("need-actions").after(form);
+    summary.focus();
+  }
+  async function sendReply(summary, body, status, send) {
+    const key = selected,
+      epoch = state();
+    if (!summary.trim() || !body.trim()) {
+      set(status, "Enter a summary and a message.");
+      return;
+    }
+    if (new TextEncoder().encode(summary).length > 280) {
+      set(status, "Shorten the summary to 280 UTF-8 bytes.");
+      return;
+    }
+    if (!epoch.ready) {
+      set(status, "Waiting for a fresh store read");
+      return;
+    }
+    // A retry of the same words reuses its ID and gets the first result.
+    const intent = JSON.stringify([key, summary, body]);
+    if (replyRetry?.intent !== intent)
+      replyRetry = { intent, id: crypto.randomUUID() };
+    send.disabled = true;
+    try {
+      const session = await fetch("/api/auth/session");
+      const auth = await session.json();
+      if (!auth.authenticated) {
+        clearBody();
+        location.reload();
+        return;
+      }
+      const res = await fetch("/api/swarm/needs/reply", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": auth.csrf_token,
+        },
+        body: JSON.stringify({
+          key,
+          request_id: replyRetry.id,
+          stream: epoch.stream,
+          window: epoch.window,
+          summary,
+          body,
+        }),
+      });
+      if (res.status === 401) {
+        clearBody();
+        location.reload();
+        return;
+      }
+      if (key !== selected) return;
+      if (res.ok) {
+        replyRetry = undefined;
+        closeReply();
+        detailCache.delete(key);
+        await loadDetail();
+        set(
+          el("detail-notice"),
+          "Replied. The delivery stays in your inbox until you acknowledge it.",
+        );
+        el("detail-title").focus({ preventScroll: true });
+        return;
+      }
+      const refusal = await res.json().catch(() => ({}));
+      set(status, refusal.error || "Reply refused.");
+      if (res.status === 409) {
+        detailCache.delete(key);
+        await loadDetail();
+      }
+    } catch {
+      if (key === selected)
+        set(status, "Reply unconfirmed. Send again to check it.");
+    } finally {
+      send.disabled = false;
     }
   }
   function dismiss() {

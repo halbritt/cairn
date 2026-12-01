@@ -112,6 +112,50 @@ func TestSwarmFactoryGroupWaitFollowsMemberDelivery(t *testing.T) {
 	}
 }
 
+// Owner decision 3: a request in the owner's inbox offers Reply until the
+// owner replied or the request closed. After the reply the row stays and reads
+// "replied, not yet acknowledged". Only a decision that the owner owns reads
+// "waiting on decision from owner".
+func TestSwarmFactoryReplyAndOwnerDecision(t *testing.T) {
+	now := time.Now()
+	replied := now.Add(-time.Minute)
+	f := core.PlantFacts{Total: 1, Sessions: []core.PlantSession{{ID: "a", Label: "agent-1", Online: true}}}
+	f.Attention = core.PlantAttention{
+		Labels: map[string]string{"agent/a": "agent-1"},
+		Rows: []core.PlantNeed{
+			{Kind: "sent", ID: "open", Event: "open-request", Subject: "agent/a", MessageKind: "request", Since: now},
+			{Kind: "sent", ID: "answered", Event: "answered-request", Subject: "agent/a", MessageKind: "request", Since: now},
+			{Kind: "sent", ID: "closed", Event: "closed-request", Subject: "agent/a", MessageKind: "request", Since: now},
+			{Kind: "sent", ID: "note", Event: "notice", Subject: "agent/a", MessageKind: "notice", Since: now},
+			{Kind: "decision", ID: "line/decision/owner", Campaign: "line", Subject: "agent/a", Since: now, OwnerDecision: true},
+			{Kind: "decision", ID: "line/decision/root", Campaign: "line", Subject: "agent/a", Since: now},
+		},
+		Pairs: []core.PlantRequestPair{
+			{Event: "open-request", Sender: "agent/a", Recipient: "owner", Delivery: "open"},
+			{Event: "answered-request", Sender: "agent/a", Recipient: "owner", Delivery: "answered", Reply: "reply", Replied: &replied},
+			{Event: "closed-request", Sender: "agent/a", Recipient: "owner", Delivery: "closed", Closed: true},
+		},
+	}
+	s := &swarmServer{}
+	needs := s.factoryNeeds(f, s.plantCensus(f, swarmPaneView{}, now), swarmPaneView{}, now)
+	for key, want := range map[string]string{"sent:open": "", "sent:answered": "Already replied", "sent:closed": "Already ended: the request has closed"} {
+		d := needs.details[key]
+		if d == nil || d.Reply == nil || d.Reply.Reason != want {
+			t.Fatalf("%s reply %+v", key, d)
+		}
+	}
+	if d := needs.details["sent:answered"]; d.Row.Replied == nil || !d.Row.Replied.Equal(replied) || needs.details["sent:open"].Row.Replied != nil {
+		t.Fatal("replied row", d.Row)
+	}
+	if needs.details["sent:note"].Reply != nil {
+		t.Fatal("a notice offers Reply")
+	}
+	owner, root := needs.details["decision:line/decision/owner"], needs.details["decision:line/decision/root"]
+	if !owner.Row.OwnerDecision || !strings.Contains(owner.Text, "waiting on decision from owner") || root.Row.OwnerDecision || strings.Contains(root.Text, "waiting on decision from owner") {
+		t.Fatal("owner decision wording", owner, root)
+	}
+}
+
 func TestSwarmFactoryAcknowledgementEpoch(t *testing.T) {
 	now := time.Now()
 	s := &swarmServer{now: func() time.Time { return now }}

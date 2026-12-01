@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +39,20 @@ type StationFacts struct {
 	Messages                                         []StationMessage
 	Replacements                                     []StationNotice
 	Requests                                         LineFacts
+	// ToOwner are the open requests of this agent in the operator's inbox:
+	// the targets of "Reply" (owner decision 3).
+	ToOwner []StationOwnerRequest
+}
+
+// StationOwnerRequest is one open delivery of a request to the operator.
+// Replied is set after the operator's reply; the delivery stays until it is
+// acknowledged in the order of the inbox. Closed is set when its response
+// group closed, so a reply would be refused.
+type StationOwnerRequest struct {
+	Delivery, Summary string
+	Since             time.Time
+	Replied           *time.Time
+	Closed            bool
 }
 type StationDelivery struct {
 	ID, Kind, Sender, Summary, State, Final string
@@ -181,6 +196,9 @@ func (s *Store) ReadSwarmStation(ctx context.Context, repo string, i StationIden
 	}
 	f.Replacements, err = pgx.CollectRows(rows, pgx.RowToStructByPos[StationNotice])
 	if err != nil {
+		return f, err
+	}
+	if err = readStationToOwner(ctx, tx, repo, principal, s.channel.Principal, now, &f); err != nil {
 		return f, err
 	}
 	err = readLinePairs(ctx, tx, repo, []string{principal}, now, &f.Requests)
@@ -429,4 +447,19 @@ func (s *Store) HistoricalStation(ctx context.Context, repo, label string) (Hist
 		return out, err
 	}
 	return out, tx.Commit(ctx)
+}
+
+func readStationToOwner(ctx context.Context, tx pgx.Tx, repo, principal, operator string, now time.Time, f *StationFacts) error {
+	rows, err := tx.Query(ctx, `SELECT d.delivery_id::text,`+lineEnvelopeSummary+`,e.created_at,
+ (SELECT min(r.created_at) FROM cairn.agent_event r WHERE r.repo=e.repo AND r.causation_id=e.event_id AND r.publisher=d.consumer AND r.kind IN ('response','failure')),
+ `+fmt.Sprintf(swarmRequestClosedSQL, "$4::timestamptz")+`
+ FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
+ WHERE e.repo=$1 AND e.kind='request' AND e.publisher=$2 AND d.consumer=$3 AND d.state IN ('pending','leased')
+ AND NOT (e.destination_type='topic' AND e.destination_name='agent-board')
+ ORDER BY e.created_at,e.position LIMIT 10`, repo, principal, operator, now)
+	if err != nil {
+		return err
+	}
+	f.ToOwner, err = pgx.CollectRows(rows, pgx.RowToStructByPos[StationOwnerRequest])
+	return err
 }
