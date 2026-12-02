@@ -56,9 +56,8 @@ in [`025bcc4f`](https://github.com/halbritt/cairn/commit/025bcc4ff98c313a5c9a78f
 on 2026-11-11. It separates implemented code and disposable-client evidence
 from qualification of an installed activation unit. The private
 [`cairn-lifecycle` image](../../cmd/cairn-lifecycle/main.go) supplies the checked
-entries; the public [`cairn lifecycle` registration](../../cmd/cairn/lifecycle.go)
-remains disabled. A checked binary or staged configuration does not authorize
-live activation.
+entries; `cairn` exposes no public `lifecycle` command (`cmd/cairn/no_lifecycle_test.go`).
+A checked binary or staged configuration does not authorize live activation.
 
 | Release slice | Landed source and evidence | Remaining boundary |
 | --- | --- | --- |

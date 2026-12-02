@@ -178,7 +178,7 @@ class GenerationInstallation(unittest.TestCase):
         self.inspect(newer)
         public = self.call([str(final / "cairn"), "lifecycle", "check"], b"unparsed input")
         self.assertNotEqual(public.returncode, 0)
-        self.assertIn(b"LIFECYCLE_DISABLED", public.stdout + public.stderr)
+        self.assertIn(b"INVALID_REQUEST", public.stdout + public.stderr)
 
         # Reverse selection is explicitly the original independently pinned
         # generation and its exact stored argv, never a new executor or /2 rewrite.

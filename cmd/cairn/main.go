@@ -18,9 +18,6 @@ import (
 	"github.com/halbritt/cairn/runner"
 )
 
-// No environment, configuration, payload or command-line option can open this gate.
-const lifecycleCommandEnabled = false
-
 type response struct {
 	RefusalID string                      `json:"refusal_id,omitempty"`
 	Admission *core.EventAdmissionRefusal `json:"admission,omitempty"`
@@ -111,18 +108,6 @@ func main() {
 			os.Exit(1)
 		}
 		return
-	}
-	if plan, ok := data.(lifecycleCoordinationPlan); ok && err == nil {
-		// Unregister main's SIGINT/SIGTERM NotifyContext before running the
-		// non-watch coordination CLI so OS signals keep Source's default
-		// process-termination behavior instead of becoming context.Canceled.
-		cancel()
-		code, runErr := plan.execute(context.Background(), os.Stdout, os.Stderr)
-		if runErr != nil {
-			fmt.Fprintln(os.Stderr, runErr)
-			os.Exit(1)
-		}
-		os.Exit(code)
 	}
 	watchOutput := false
 	if plan, ok := data.(watchPlan); ok {

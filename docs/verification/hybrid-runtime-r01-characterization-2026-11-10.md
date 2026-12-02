@@ -193,8 +193,8 @@ The five IDs are `TestLifecycleCoordinationClassAPythonGoDifferential`,
 `TestLifecycleCoordinationClassBRefusals`,
 `TestLifecycleCoordinationMemoryBindingValidation`,
 `TestStage2DClassAPythonGoCoordinationCorpus` and
-`TestStage2DClassAPythonGoJournalCorpus`. Their source locations are
-[cmd/cairn](../../cmd/cairn/lifecycle_coordination_test.go),
+`TestStage2DClassAPythonGoJournalCorpus`. Their historical `87b2ad3c` source locations were
+`cmd/cairn/lifecycle_coordination_test.go` (stub since retired),
 [coordination](../../internal/lifecycle/coordination/stage2d_parity_test.go) and
 [journal](../../internal/lifecycle/journal/stage2d_parity_test.go).
 At `87b2ad3c`, all five required literal HOME=`/tmp/home`; the private disposable

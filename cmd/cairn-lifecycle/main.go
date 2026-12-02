@@ -1,6 +1,6 @@
 // cairn-lifecycle is the private receipt-selected activation and coordination
-// image. It exposes no store or public command dispatcher and has no flag that
-// enables cairn's separately disabled public lifecycle registration.
+// image. It exposes no store or public command dispatcher; cairn itself exposes
+// no public lifecycle subcommand.
 // Operator bootstrap uses a fresh selected-unit fence; it opens no database.
 package main
 

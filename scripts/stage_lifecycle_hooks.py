@@ -314,7 +314,11 @@ def opencode_payloads(plan, rows):
         config = json.loads(original.decode('utf-8'))
         if type(config) is not dict:
             raise ValueError('plugin configuration must be an object')
-        config['commands'] = {row['event']: row['argv'] for row in rows if row['role'] == role}
+        role_rows = [row for row in rows if row['role'] == role]
+        if role_rows and all(row['implementation'] == 'go' for row in role_rows):
+            config.pop('python', None)
+            config.pop('script', None)
+        config['commands'] = {row['event']: row['argv'] for row in role_rows}
         configuration = 'cairn-' + name + '.json'
         plugin = 'cairn-' + name + '.ts'
         payloads[configuration] = installation.encoded(config)

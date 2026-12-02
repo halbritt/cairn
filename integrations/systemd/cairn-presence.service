@@ -1,0 +1,16 @@
+[Unit]
+Description=Cairn native session presence
+After=cairn-api.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/cairn-lifecycle coordination watch --config-dir %h/.local/share/cairn/coordination/bindings
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=10s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

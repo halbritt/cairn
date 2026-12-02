@@ -3,6 +3,9 @@ PYTHON_TEST_JOBS ?= 6
 
 build:
 	go build -o bin/cairn ./cmd/cairn
+	go build -o bin/cairn-lifecycle ./cmd/cairn-lifecycle
+	go build -o bin/cairn-stage-lifecycle ./cmd/cairn-stage-lifecycle
+	go build -o bin/cairn-codex-launch ./cmd/cairn-codex-launch
 test:
 	go test ./...
 	$(MAKE) test-python

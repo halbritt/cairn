@@ -13,15 +13,46 @@ from agent.memory_provider import MemoryProvider
 from agent.context_compressor import is_compaction_summary_message
 from hermes_constants import get_hermes_home
 from tools.terminal_tool import get_session_cwd, resolve_task_overrides
-from .memory import bounded_dialogue, project_for
 from .controls import conversation_key, read_control, change_control, dialogue_digest
 
 logger = logging.getLogger(__name__)
 CONTEXT_BYTES = 12000
+TEXT_BYTES = 24000
 ENGINE_TIMEOUT = 150
 SELECTED_TIMEOUTS = {'SessionStart': 13, 'UserPromptSubmit': 13,
                      'PostToolUse': 13, 'PostToolUseFailure': 13,
                      'PreCompact': 150, 'SessionEnd': 150}
+
+
+def _encoded_dialogue(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+
+
+def bounded_dialogue(messages):
+    if not isinstance(messages, list) or any(
+            not isinstance(m, dict) or m.get('role') not in ('user', 'assistant')
+            or not isinstance(m.get('text'), str) for m in messages):
+        raise ValueError('invalid host dialogue')
+    selected = []
+    for message in reversed(messages):
+        candidate = [message, *selected]
+        if len(_encoded_dialogue(candidate).encode('utf-8')) <= TEXT_BYTES:
+            selected = candidate
+            continue
+        text = message['text']
+        while text:
+            text = text[:len(text) // 2]
+            candidate = [dict(message, text='[excerpt truncated]\n' + text), *selected]
+            if len(_encoded_dialogue(candidate).encode('utf-8')) <= TEXT_BYTES:
+                selected = candidate
+                break
+        break
+    return selected
+
+
+def project_for(cwd):
+    path = Path(cwd).resolve()
+    return next((parent for parent in (path, *path.parents) if (parent / '.git').exists()), path)
 
 
 def run_engine(command, payload, timeout=ENGINE_TIMEOUT):
