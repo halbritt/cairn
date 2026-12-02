@@ -7,10 +7,21 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 )
+
+func disableProcLocksRetrySleep(t *testing.T) {
+	t.Helper()
+	prev := procLocksRetrySleep
+	procLocksRetrySleep = func(time.Duration) {}
+	t.Cleanup(func() { procLocksRetrySleep = prev })
+}
 
 type procLocksFixture struct {
 	t      *testing.T
@@ -52,49 +63,85 @@ func (c *procLocksChunk) Read(p []byte) (int, error) {
 func (c *procLocksChunk) Close() error { c.fixture.closed++; return nil }
 
 func TestProcLockDrainReadsThroughEOF(t *testing.T) {
+	disableProcLocksRetrySleep(t)
 	unrelated := strings.Repeat("1: FLOCK ADVISORY WRITE 123 00:af:789 0 EOF\n", 220)
 	selected := "2: FLOCK ADVISORY WRITE 123 00:c0:456 0 EOF\n"
-	f := &procLocksFixture{t: t, tables: []string{unrelated + selected, selected}}
+	f := &procLocksFixture{t: t, tables: []string{unrelated + selected, selected, selected}}
 	r := &watchDrainRead{locks: map[string]string{"0:c0:456": "/selected.lock"}}
 	if err := r.lockOwnersFrom(f.open); err == nil || !strings.Contains(err.Error(), "owner or waiter") {
 		t.Fatalf("selected owner after short chunks was lost: %v", err)
 	}
-	if f.opened != 2 || f.closed != 2 || f.eof != 2 {
+	if f.opened != 3 || f.closed != 3 || f.eof != 3 {
 		t.Fatalf("incomplete observations: %+v", f)
 	}
 }
 
-func TestProcLockDrainWaitsForConsecutiveEmptyObservations(t *testing.T) {
-	owner := "1: FLOCK ADVISORY WRITE 123 00:c0:456 0 EOF\n"
-	f := &procLocksFixture{t: t, tables: []string{owner, "", ""}}
-	r := &watchDrainRead{locks: map[string]string{"0:c0:456": "/selected.lock"}}
-	if err := r.lockOwnersFrom(f.open); err != nil {
-		t.Fatal("two complete clear observations refused:", err)
-	}
-	if f.opened != 3 || f.closed != 3 || f.eof != 3 {
-		t.Fatalf("clear result without consecutive complete observations: %+v", f)
-	}
-}
-
-func TestProcLockDrainTornDuplicateNeverPairs(t *testing.T) {
+func TestProcLockDrainUnionRefusesSkippedOwner(t *testing.T) {
+	disableProcLocksRetrySleep(t)
 	owner := "1: FLOCK ADVISORY WRITE 123 00:c0:456 0 EOF\n"
 	torn := owner + strings.Replace(owner, "1:", "7:", 1)
 	for _, tc := range []struct {
 		name   string
 		tables []string
+	}{
+		{"owner-then-three-skips", []string{owner, "", "", ""}},
+		{"torn-owner-then-three-skips", []string{torn, "", "", ""}},
+		{"skip-then-owner-then-three-skips", []string{"", owner, "", "", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &procLocksFixture{t: t, tables: tc.tables}
+			r := &watchDrainRead{locks: map[string]string{"0:c0:456": "/selected.lock"}}
+			if err := r.lockOwnersFrom(f.open); err == nil || !strings.Contains(err.Error(), "owner or waiter") {
+				t.Fatalf("skipped owner became false clear (%s): %v", tc.name, err)
+			}
+			if f.opened != len(tc.tables) || f.closed != f.opened || f.eof != f.opened {
+				t.Fatalf("incomplete observations: %+v", f)
+			}
+		})
+	}
+}
+
+func TestProcLockDrainRequiresConsecutiveClearObservations(t *testing.T) {
+	disableProcLocksRetrySleep(t)
+	f := &procLocksFixture{t: t, tables: []string{"", "", ""}}
+	r := &watchDrainRead{locks: map[string]string{"0:c0:456": "/selected.lock"}}
+	if err := r.lockOwnersFrom(f.open); err != nil {
+		t.Fatal("three complete clear observations refused:", err)
+	}
+	if f.opened != 3 || f.closed != 3 || f.eof != 3 {
+		t.Fatalf("clear result without three consecutive complete observations: %+v", f)
+	}
+}
+
+func TestProcLockDrainTornDuplicateNeverPairs(t *testing.T) {
+	disableProcLocksRetrySleep(t)
+	owner := "1: FLOCK ADVISORY WRITE 123 00:c0:456 0 EOF\n"
+	torn := owner + strings.Replace(owner, "1:", "7:", 1)
+	alternating := make([]string, procLocksAttempts)
+	for i := range alternating {
+		if i%2 == 0 {
+			alternating[i] = ""
+		} else {
+			alternating[i] = torn
+		}
+	}
+	mostlyTorn := slices.Repeat([]string{torn}, procLocksAttempts)
+	mostlyTorn[procLocksAttempts-1] = owner
+	for _, tc := range []struct {
+		name   string
+		tables []string
 		reason string
 	}{
-		// Neither torn read may count as the first of two agreeing observations.
-		{"owner-after-torn", []string{torn, "", owner, owner}, "owner or waiter"},
-		{"clear-after-torn", []string{torn, "", ""}, ""},
-		{"torn-between", []string{"", torn, "", owner}, "unstable"},
-		{"mostly-torn", []string{torn, torn, torn, owner}, "unstable"},
+		// Neither torn read may count as the first of agreeing observations.
+		{"owner-after-torn", []string{torn, "", owner, owner, owner}, "owner or waiter"},
+		{"torn-between", alternating, "unstable"},
+		{"mostly-torn", mostlyTorn, "unstable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &procLocksFixture{t: t, tables: tc.tables}
 			r := &watchDrainRead{locks: map[string]string{"0:c0:456": "/selected.lock"}}
 			err := r.lockOwnersFrom(f.open)
-			if (tc.reason == "" && err != nil) || (tc.reason != "" && (err == nil || !strings.Contains(err.Error(), tc.reason))) {
+			if err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("torn observation %s: %v", tc.name, err)
 			}
 			if f.opened != len(tc.tables) || f.closed != f.opened || f.eof != f.opened {
@@ -129,6 +176,7 @@ func TestProcLockDrainWiredRefusals(t *testing.T) {
 }
 
 func TestProcLockDrainInodelessKernelRows(t *testing.T) {
+	disableProcLocksRetrySleep(t)
 	for _, tc := range []struct {
 		row string
 		ok  bool
@@ -139,7 +187,7 @@ func TestProcLockDrainInodelessKernelRows(t *testing.T) {
 		{"1: POSIX *NOINODE* WRITE bad:0 0 EOF\n", false},
 		{"1: FLOCK ADVISORY WRITE 123:0 0 EOF\n", false},
 	} {
-		f := &procLocksFixture{t: t, tables: []string{tc.row, tc.row}}
+		f := &procLocksFixture{t: t, tables: []string{tc.row, tc.row, tc.row}}
 		r := &watchDrainRead{locks: map[string]string{"0:c0:456": "/selected.lock"}}
 		if err := r.lockOwnersFrom(f.open); (err == nil) != tc.ok {
 			t.Fatalf("inode-less row %q: %v", tc.row, err)
@@ -173,7 +221,8 @@ func procLocksOwnedFixture(t *testing.T) (*watchDrainRead, *LockLease, string) {
 }
 
 func TestProcLockBootstrapRequiresUniqueStableOwnedRow(t *testing.T) {
-	for _, name := range []string{"unique", "missing", "duplicate", "torn-duplicate", "waiter", "device-alias", "other-owner", "unstable", "unrelated-change", "other-selected-owner"} {
+	disableProcLocksRetrySleep(t)
+	for _, name := range []string{"unique", "missing", "duplicate", "torn-duplicate", "torn-skip", "waiter", "skipped-waiter", "device-alias", "other-owner", "unstable", "unrelated-change", "other-selected-owner"} {
 		t.Run(name, func(t *testing.T) {
 			r, lease, own := procLocksOwnedFixture(t)
 			inode, err := strconv.ParseUint(strings.Split(strings.Fields(own)[5], ":")[2], 10, 64)
@@ -186,19 +235,26 @@ func TestProcLockBootstrapRequiresUniqueStableOwnedRow(t *testing.T) {
 			shifted[0] = "999:"
 			renumbered := strings.Join(shifted, " ") + "\n"
 			before := maps.Clone(r.locks)
-			tables, reason := []string{own, own}, ""
+			tables, reason := []string{own, own, own}, ""
 			switch name {
 			case "missing":
-				tables, reason = []string{"", ""}, "not uniquely observed"
+				tables, reason = slices.Repeat([]string{""}, procLocksAttempts), "not uniquely observed"
 			case "duplicate":
 				dup := own + renumbered
-				tables, reason = []string{dup, dup, dup, dup}, "duplicates"
+				tables, reason = slices.Repeat([]string{dup}, procLocksAttempts), "duplicates"
 			case "torn-duplicate":
 				// Host lock churn between seq_file reads repeats the owned row once.
-				tables = []string{own + renumbered, own, own}
+				tables = []string{own + renumbered, own, own, own}
+			case "torn-skip":
+				// Host lock churn between seq_file reads skips the held owned row twice before settling.
+				tables = []string{"", "", own, own, own}
 			case "waiter":
 				waiter := strings.Replace(own, " FLOCK", " -> FLOCK", 1)
-				tables, reason = []string{own + waiter, own + waiter}, "another owner/waiter"
+				tables, reason = []string{own + waiter, own + waiter, own + waiter}, "another owner/waiter"
+			case "skipped-waiter":
+				// A waiter observed once cannot be erased by later reads that skip it.
+				waiter := strings.Replace(own, " FLOCK", " -> FLOCK", 1)
+				tables, reason = []string{own + waiter, own, own, own}, "another owner/waiter"
 			case "device-alias", "other-owner":
 				fields := strings.Fields(own)
 				if name == "device-alias" {
@@ -208,16 +264,19 @@ func TestProcLockBootstrapRequiresUniqueStableOwnedRow(t *testing.T) {
 					fields[4] = "-1"
 				}
 				body := strings.Join(fields, " ") + "\n"
-				tables, reason = []string{body, body}, "another owner/waiter"
+				tables, reason = []string{body, body, body}, "another owner/waiter"
 			case "unstable":
-				tables, reason = []string{own, "", own, ""}, "unstable"
+				alt := make([]string, procLocksAttempts)
+				alt[0] = own
+				alt[1] = own
+				tables, reason = alt, "unstable"
 			case "unrelated-change":
-				tables = []string{own, otherRow + renumbered}
+				tables = []string{own, otherRow + renumbered, own}
 			case "other-selected-owner":
 				r.locks[otherKey] = "/other.lock"
 				before = maps.Clone(r.locks)
 				body := own + otherRow
-				tables, reason = []string{body, body}, "owner or waiter"
+				tables, reason = []string{body, body, body}, "owner or waiter"
 			}
 			f := &procLocksFixture{t: t, tables: tables}
 			err = bootstrapLockOwnersFrom(r, lease, f.open)
@@ -260,10 +319,90 @@ func TestProcLockDrainRefusesIncompleteObservations(t *testing.T) {
 }
 
 func TestProcLockDrainAcceptsExactBoundOnlyAfterEOF(t *testing.T) {
+	disableProcLocksRetrySleep(t)
 	open := func() (io.ReadCloser, error) {
 		return io.NopCloser(strings.NewReader(strings.Repeat(" ", procLocksMaxBytes-1) + "\n")), nil
 	}
 	if err := (&watchDrainRead{}).lockOwnersFrom(open); err != nil {
 		t.Fatal("complete exact-bound empty table refused:", err)
+	}
+}
+
+func TestProcLockRealKernelUnderHostFlockChurn(t *testing.T) {
+	dir := t.TempDir()
+	owned, err := TryAcquireIntentLock(dir, "owned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mustRelease(t, owned)
+	foreign, err := TryAcquireIntentLock(dir, "foreign")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mustRelease(t, foreign)
+
+	bootstrapRead := &watchDrainRead{cli: &CLI{ProcRoot: "/proc"}, locks: map[string]string{}, facts: map[string]string{}}
+	if err := bootstrapRead.lockFile(IntentLockPath(dir, "owned")); err != nil {
+		t.Fatal(err)
+	}
+	drainRead := &watchDrainRead{cli: &CLI{ProcRoot: "/proc"}, locks: map[string]string{}, facts: map[string]string{}}
+	if err := drainRead.lockFile(IntentLockPath(dir, "foreign")); err != nil {
+		t.Fatal(err)
+	}
+
+	freeRead := &watchDrainRead{cli: &CLI{ProcRoot: "/proc"}, locks: map[string]string{}, facts: map[string]string{}}
+	freePath := IntentLockPath(dir, "free")
+	if err := os.WriteFile(freePath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := freeRead.lockFile(freePath); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for worker := 0; worker < 4; worker++ {
+		files := make([]*os.File, 25)
+		for i := range files {
+			f, err := os.Create(filepath.Join(dir, fmt.Sprintf("churn-%d-%d.lock", worker, i)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[i] = f
+			t.Cleanup(func() { _ = f.Close() })
+		}
+		wg.Add(1)
+		go func(fs []*os.File) {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				for _, f := range fs {
+					_ = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+				}
+				for _, f := range fs {
+					_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+				}
+			}
+		}(files)
+	}
+	defer func() {
+		close(stop)
+		wg.Wait()
+	}()
+
+	for i := 0; i < 15; i++ {
+		if err := bootstrapLockOwners(bootstrapRead, owned); err != nil {
+			t.Fatalf("bootstrapLockOwners failed under churn on iter %d: %v", i, err)
+		}
+		if err := drainRead.lockOwners(); err == nil {
+			t.Fatalf("lockOwners falsely cleared held foreign lock under churn on iter %d", i)
+		}
+		if err := freeRead.lockOwners(); err != nil {
+			t.Fatalf("lockOwners refused free lock under churn on iter %d: %v", i, err)
+		}
 	}
 }

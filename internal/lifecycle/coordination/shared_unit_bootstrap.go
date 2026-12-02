@@ -1321,8 +1321,18 @@ func bootstrapLockOwnersFrom(r *watchDrainRead, owned *LockLease, open procLocks
 	if err != nil {
 		return err
 	}
+	ownKey, ownInode, err := procLockIdentity(own[4])
+	if err != nil || ownInode != st.Ino {
+		return errors.New("bootstrap exact owned watcher flock identity is unknown")
+	}
+	requiredOwn := procLockRow{
+		fields: strings.Join(own, " "),
+		kind:   own[0],
+		key:    ownKey,
+		inode:  ownInode,
+	}
 	inodes[st.Ino] = true
-	rows, err := stableProcLocks(open, inodes)
+	rows, err := stableProcLocksWithOwn(open, inodes, &requiredOwn)
 	if err != nil {
 		return fmt.Errorf("bootstrap kernel lock visibility is unknown: %w", err)
 	}

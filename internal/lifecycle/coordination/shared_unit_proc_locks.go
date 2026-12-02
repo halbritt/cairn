@@ -9,13 +9,19 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
-	procLocksReadSize = 64 * 1024
-	procLocksMaxBytes = 4 * 1024 * 1024
-	procLocksAttempts = 4
+	procLocksReadSize      = 64 * 1024
+	procLocksMaxBytes      = 4 * 1024 * 1024
+	procLocksConfirmations = 3
+	procLocksAttempts      = 16
+	procLocksRetryDelay    = 1 * time.Millisecond
 )
+
+// Tests may replace the brief pause between multi-chunk or retry rereads.
+var procLocksRetrySleep = time.Sleep
 
 type procLocksOpen func() (io.ReadCloser, error)
 
@@ -63,34 +69,37 @@ func (r *watchDrainRead) lockInodes() (map[uint64]bool, error) {
 }
 
 // A short seq_file read is not EOF. Never certify a bounded prefix as a table.
-func readCompleteProcLocks(open procLocksOpen) (raw []byte, err error) {
+func readCompleteProcLocks(open procLocksOpen) (raw []byte, chunks int, err error) {
 	file, err := open()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
 	buffer := make([]byte, procLocksReadSize)
 	for {
 		n, readErr := file.Read(buffer)
 		if n > procLocksMaxBytes-len(raw) {
-			return nil, errors.New("kernel lock table exceeds observation bound")
+			return nil, chunks, errors.New("kernel lock table exceeds observation bound")
 		}
-		raw = append(raw, buffer[:n]...)
+		if n > 0 {
+			chunks++
+			raw = append(raw, buffer[:n]...)
+		}
 		if readErr == io.EOF {
-			return raw, nil
+			return raw, chunks, nil
 		}
 		if readErr != nil {
-			return nil, readErr
+			return nil, chunks, readErr
 		}
 		if n == 0 {
-			return nil, io.ErrNoProgress
+			return nil, chunks, io.ErrNoProgress
 		}
 	}
 }
 
-func selectedProcLocks(raw []byte, inodes map[uint64]bool) ([]procLockRow, error) {
+func selectedProcLocks(raw []byte, inodes map[uint64]bool) ([]procLockRow, bool, error) {
 	if len(raw) != 0 && raw[len(raw)-1] != '\n' {
-		return nil, errors.New("kernel lock table has an incomplete row")
+		return nil, false, errors.New("kernel lock table has an incomplete row")
 	}
 	var rows []procLockRow
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -106,27 +115,31 @@ func selectedProcLocks(raw []byte, inodes map[uint64]bool) ([]procLockRow, error
 			continue
 		}
 		if len(fields) != typeIndex+7 || !strings.HasSuffix(fields[0], ":") {
-			return nil, errors.New("kernel lock row is malformed")
+			return nil, false, errors.New("kernel lock row is malformed")
 		}
 		numbersErr := procLockNumbers(fields[0], fields[typeIndex+3], fields[typeIndex+5], fields[typeIndex+6])
 		key, inode, identityErr := procLockIdentity(fields[typeIndex+4])
 		if err := errors.Join(numbersErr, identityErr); err != nil {
-			return nil, fmt.Errorf("kernel lock row is malformed: %w", err)
+			return nil, false, fmt.Errorf("kernel lock row is malformed: %w", err)
 		}
 		if inodes[inode] {
 			if err := procLockKind(fields[typeIndex : typeIndex+3]); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			rows = append(rows, procLockRow{strings.Join(fields[1:], " "), fields[typeIndex], key, inode})
 		}
 	}
 	slices.SortFunc(rows, func(a, b procLockRow) int { return strings.Compare(a.fields, b.fields) })
-	for i := 1; i < len(rows); i++ {
-		if rows[i-1] == rows[i] {
-			return nil, errProcLocksDuplicate
+	duplicate := false
+	unique := rows[:0]
+	for _, row := range rows {
+		if len(unique) > 0 && unique[len(unique)-1] == row {
+			duplicate = true
+			continue
 		}
+		unique = append(unique, row)
 	}
-	return rows, nil
+	return unique, duplicate, nil
 }
 
 // Kernel access/lease rows can explicitly have no backing inode. Preserve the
@@ -189,37 +202,94 @@ func procLockKind(fields []string) error {
 	return errors.New("kernel lock candidate kind is malformed or unknown")
 }
 
+func procLockUnion(seen map[procLockRow]bool) []procLockRow {
+	rows := make([]procLockRow, 0, len(seen))
+	for row := range seen {
+		rows = append(rows, row)
+	}
+	slices.SortFunc(rows, func(a, b procLockRow) int { return strings.Compare(a.fields, b.fields) })
+	return rows
+}
+
 // Agreement concerns selected inode candidates, including device aliases and
 // waiters. It is not a claim that /proc/locks provides an atomic snapshot.
 // Each read(2) of the seq_file returns at most one buffer (a page), and the
 // kernel resumes by row position, so a lock taken or released anywhere on the
-// host between reads repeats or skips a row. A repeated selected row is such a
-// torn observation; it never pairs with another read. Only duplicates seen in
-// every observation are reported as duplicates.
+// host between reads repeats or skips a row.
+//
+// A repeated selected row is a torn observation that never pairs with another
+// read; duplicates refuse only when every observation shows them. Because a
+// torn read can skip an existing lock row but never fabricates a lock on an
+// unlocked inode, all selected rows observed across attempts are retained in a
+// conservative union and clear/stable convergence requires procLocksConfirmations
+// consecutive clean observations. When requiredOwn is non-nil (the caller holds
+// an exclusive flock), a clean read that observes no row on requiredOwn.inode
+// is treated as a possible torn skip and retried within the attempt bound
+// rather than settling early.
 func stableProcLocks(open procLocksOpen, inodes map[uint64]bool) ([]procLockRow, error) {
+	return stableProcLocksWithOwn(open, inodes, nil)
+}
+
+func stableProcLocksWithOwn(open procLocksOpen, inodes map[uint64]bool, requiredOwn *procLockRow) ([]procLockRow, error) {
+	seen := map[procLockRow]bool{}
 	var previous []procLockRow
-	compared, duplicates := false, 0
+	cleanStreak, cleanCount, duplicates, missingOwn := 0, 0, 0, 0
+	sawOwn := false
+	lastMultiChunk := false
 	for attempt := 0; attempt < procLocksAttempts; attempt++ {
-		raw, err := readCompleteProcLocks(open)
+		if attempt > 0 && (lastMultiChunk || cleanStreak == 0) {
+			procLocksRetrySleep(procLocksRetryDelay)
+		}
+		raw, chunks, err := readCompleteProcLocks(open)
 		if err != nil {
 			return nil, err
 		}
-		rows, err := selectedProcLocks(raw, inodes)
-		if errors.Is(err, errProcLocksDuplicate) {
+		lastMultiChunk = chunks > 1
+		rows, duplicate, err := selectedProcLocks(raw, inodes)
+		if err != nil {
+			return nil, err
+		}
+		hasOwnInode := false
+		for _, row := range rows {
+			seen[row] = true
+			if requiredOwn != nil {
+				if row == *requiredOwn {
+					sawOwn = true
+				}
+				if row.inode == requiredOwn.inode {
+					hasOwnInode = true
+				}
+			}
+		}
+		if duplicate {
 			duplicates++
-			previous, compared = nil, false
+			if requiredOwn == nil || len(rows) != 1 || rows[0] != *requiredOwn {
+				previous, cleanStreak = nil, 0
+			}
 			continue
 		}
-		if err != nil {
-			return nil, err
+		cleanCount++
+		if requiredOwn != nil && !hasOwnInode {
+			missingOwn++
+			if len(rows) != 0 {
+				previous, cleanStreak = nil, 0
+			}
+			continue
 		}
-		if compared && slices.Equal(rows, previous) {
-			return rows, nil
+		if cleanStreak > 0 && slices.Equal(rows, previous) {
+			cleanStreak++
+		} else {
+			previous, cleanStreak = rows, 1
 		}
-		previous, compared = rows, true
+		if cleanStreak >= procLocksConfirmations {
+			return procLockUnion(seen), nil
+		}
 	}
 	if duplicates == procLocksAttempts {
 		return nil, errProcLocksDuplicate
+	}
+	if requiredOwn != nil && cleanCount > 0 && missingOwn == cleanCount && !sawOwn {
+		return procLockUnion(seen), nil
 	}
 	return nil, errors.New("kernel lock observations are unstable")
 }
