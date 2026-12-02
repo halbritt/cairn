@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +10,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -108,6 +112,37 @@ func (l plantFixtureListener) Accept() (net.Conn, error) {
 	return &plantFixtureConn{Conn: c}, nil
 }
 
+var plantFixtureTime = regexp.MustCompile(`"@([+-][0-9]+)"`)
+
+// plantFixtureHostServices stands in for the two usage services of the host.
+// A time in a fixture file is written in seconds from the moment of the read.
+func plantFixtureHostServices(dir string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		if name != "quota" && name != "tokens" {
+			http.NotFound(w, r)
+			return
+		}
+		if _, err := os.Stat(filepath.Join(dir, name+"-failed")); err == nil {
+			http.Error(w, "PRIVATE-HOST-SERVICE-ERROR", http.StatusInternalServerError)
+			return
+		}
+		data, err := os.ReadFile(filepath.Join(dir, name+".json"))
+		if err != nil {
+			http.Error(w, "PRIVATE-HOST-SERVICE-ERROR", http.StatusInternalServerError)
+			return
+		}
+		now := time.Now().UTC()
+		data = plantFixtureTime.ReplaceAllFunc(data, func(m []byte) []byte {
+			seconds, _ := strconv.Atoi(string(plantFixtureTime.FindSubmatch(m)[1]))
+			return []byte(`"` + now.Add(time.Duration(seconds)*time.Second).Format(time.RFC3339Nano) + `"`)
+		})
+		data = bytes.ReplaceAll(data, []byte(`"@day"`), []byte(`"`+now.Format("2006-01-02")+`"`))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(data)
+	})
+}
+
 // Host observations are synthetic. Store reads use the disposable database.
 func TestPlantBrowserHost(t *testing.T) {
 	dir := os.Getenv("CAIRN_PLANT_FIXTURE_DIR")
@@ -172,6 +207,15 @@ func TestPlantBrowserHost(t *testing.T) {
 		return observation
 	}
 	service.prompts.read = func(ctx context.Context) swarmPromptObservation { promptReads.Add(1); return originalPrompt(ctx) }
+	// Quota and tokens go through the real readers, at a short interval.
+	hostServices := httptest.NewServer(plantFixtureHostServices(dir))
+	defer hostServices.Close()
+	service.usage = newSwarmUsageLoop(newSwarmUsageReader(hostServices.URL+"/quota"), time.Second, 5*time.Second)
+	service.tokens = newSwarmTokenLoop(newSwarmTokenReader(hostServices.URL+"/tokens"), time.Second, 5*time.Second)
+	if service.subscriptions, err = readSwarmSubscriptions(filepath.Join(dir, "subscriptions.json")); err != nil {
+		t.Fatal(err)
+	}
+	service.quotaPage, service.tokenPage = "https://usage.example.invalid/quota", "https://usage.example.invalid/tokens"
 	var totals, streams sync.Map
 	listener.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if cookie, err := r.Cookie("plant-fixture-client"); err == nil {

@@ -927,7 +927,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
             (d.member ? "not set" : "none, the agent is in no campaign")),
       ),
       ...identityRows(d.identity, true),
-      paragraph("Subscription: not known"),
+      paragraph("Subscription: " + (d.identity?.subscription || "not known")),
       paragraph(d.pane + (d.title ? " · " + d.title : "")),
     );
     const online = paragraph("Online for ");

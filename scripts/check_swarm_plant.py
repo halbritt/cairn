@@ -110,6 +110,7 @@ class Seed:
                     harness="agy" if a.get("countedHelper") else a["harness"],
                     state=a["state"],
                     campaigns=[m["name"] for m in a["campaigns"]],
+                    binding="bind-" + a["account"] if a.get("account") else "seed",
                 )
             )
         # One pane has an address, so the directory shows a named and a missing pane.
@@ -125,6 +126,7 @@ class Seed:
                                 measured_at=stamp.isoformat(), compactions=2,
                                 model="PRIVATE-WINDOW-MODEL")
         self.directory.joinpath("windows.json").write_text(json.dumps(windows))
+        self.write_host_services()
         generation = int(
             self.sql(
                 "select generation from cairn.retrieval_generation where singleton"
@@ -138,10 +140,10 @@ class Seed:
           CREATE ROLE plant_reader LOGIN; GRANT USAGE ON SCHEMA cairn TO plant_reader;
           GRANT SELECT ON ALL TABLES IN SCHEMA cairn, public TO plant_reader;
           CREATE TABLE fixture_station AS SELECT * FROM jsonb_to_recordset('{rows}'::jsonb)
-            AS x(id uuid,execution uuid,key text,project text,harness text,state text,campaigns jsonb);
+            AS x(id uuid,execution uuid,key text,project text,harness text,state text,campaigns jsonb,binding text);
           INSERT INTO cairn.agent_session(agent_id,execution_id,repo,owner,binding,native_session_id,visibility,
                                          database_generation,metadata,expires_at)
-          SELECT id,execution,'fixture:plant','fixture','seed',key,'hosted',{generation},
+          SELECT id,execution,'fixture:plant','fixture',binding,key,'hosted',{generation},
             jsonb_build_object('project',project,'state',case when state='working' then 'busy' else 'idle' end,
               'harness',harness,'task_summary','PRIVATE-TASK-MARKER','prompt','PRIVATE-PROMPT','helper_task','PRIVATE-HELPER'),now()+interval '1 day' FROM fixture_station;
           INSERT INTO cairn.agent_team_campaign(repo,campaign,root_agent,created_at)
@@ -248,6 +250,98 @@ class Seed:
             FROM cairn.record_version v,fixture_del f WHERE e.event_id=f.event AND f.i IN(1995,2000)
             AND v.repo='fixture:plant' AND v.body='The selected delivery''s message body.'""")
 
+    # The two usage services of the host are invented. A time is written as
+    # "@-240" or "@+3600": seconds before or after the moment of the read.
+    def write_host_services(self):
+        def window(seconds, left, resets, **more):
+            return dict(
+                window_id="PRIVATE-WINDOW-ID",
+                duration_seconds=seconds,
+                remaining_percent=left,
+                value_state="observed",
+                resets_at=resets,
+                reset_state="scheduled",
+                freshness="fresh",
+                applicability=more.get(
+                    "applicability", dict(state="unknown", kind="unknown", ids=[])
+                ),
+            )
+
+        def account(name, age, *windows, freshness="fresh"):
+            return dict(
+                account_id=name,
+                source_id="PRIVATE-QUOTA-SOURCE",
+                plan="PRIVATE-QUOTA-PLAN",
+                freshness=freshness,
+                observed_at=f"@-{age}",
+                windows=list(windows),
+            )
+
+        pool = dict(state="known", kind="provider_pool", ids=["demo:weekly"])
+        usage = dict(
+            schema="agent-usage-quota-observations/1",
+            purpose="observational_only",
+            stale_after_seconds=600,
+            accounts=[
+                account(
+                    "claude-a",
+                    120,
+                    window(604800, 62, "@+273600", applicability=pool),
+                    window(18000, 16, "@+7800"),
+                ),
+                # The service sends no row for claude-b.
+                account("codex-a", 180, window(604800, 48.4, "@+104400")),
+                account("codex-b", 240, window(604800, 12, "@+446400")),
+                account(
+                    "agy-a",
+                    240,
+                    window(None, 39, "@+144000"),
+                    window(None, 99, None),
+                ),
+                # Values that cannot be true, and a reading from before the
+                # reset of its window.
+                account(
+                    "agy-b",
+                    240,
+                    window(86400, 104, "@+50400"),
+                    window(604800, -3, "@+432000"),
+                    window(18000, 4, "@-2160"),
+                ),
+                account(
+                    "codex-c",
+                    691200,
+                    window(2592000, 100, "@+1814400"),
+                    freshness="stale",
+                ),
+            ],
+        )
+        self.usage = usage
+        (self.directory / "quota.json").write_text(json.dumps(usage))
+        self.tokens = dict(
+            schema_version="token-dashboard.daily-burn.v1",
+            generated_at="@-200",
+            timezone="Etc/UTC",
+            source_roots=["PRIVATE-TOKEN-ROOT"],
+            days=[
+                dict(date="2020-01-01", total_tokens=5, fidelities=["exact"]),
+                dict(
+                    date="@day",
+                    total_tokens=459000000,
+                    fidelities=["exact", "scraped"],
+                    coverage_status="live",
+                    evidence=[dict(note="PRIVATE-TOKEN-EVIDENCE")],
+                    drivers=[dict(driver="PRIVATE-TOKEN-DRIVER", total_tokens=1)],
+                ),
+            ],
+        )
+        (self.directory / "tokens.json").write_text(json.dumps(self.tokens))
+        names = [("Claude A", "claude-a", "claude"), ("Claude B", "claude-b", "claude"),
+                 ("Codex A", "codex-a", "codex"), ("Codex B", "codex-b", "codex"), ("Agy A", "agy-a", "agy")]
+        (self.directory / "subscriptions.json").write_text(json.dumps(dict(
+            schema="cairn.swarm-subscriptions/1",
+            subscriptions=[dict(name=n, account=a, harness=h, bindings=["bind-" + a]) for n, a, h in names],
+        )))
+
     def start(self):
         dsn = self.dsn
         env = dict(
@@ -345,7 +439,12 @@ def inspect_browser(seed, url, pw, details=True):
             "shift",
             "invalid",
             "needs",
+            "quota",
         }
+        # Plant gets the one usage measure and the state of its reader only.
+        assert set(c["quota"]) <= {"source", "least"} and set(c["quota"]["source"]) <= {"status", "reason", "read", "failed"}
+        assert set(c["quota"].get("least", {})) <= {"name", "window", "used", "left", "low"} and "read" not in c["quota"]["source"]
+        assert set(payload["tick"]["quota"]) <= {"status", "reason", "read", "failed"} >= set(payload["tick"]["tokens"])
         attention = c["needs"]
         assert set(attention) <= {"count", "gates", "waiting", "standing", "oldest", "rows", "other_gates", "unanswered", "pairs"}
         allowed_row = {"key", "kind", "group", "gate", "title", "line", "agent", "action", "url", "since", "waiting", "members", "withheld"}
@@ -514,6 +613,7 @@ def inspect_browser(seed, url, pw, details=True):
         if details:
             inspect_shared_screens(ctx, url)
             inspect_capacity(seed, page, url)
+            inspect_quota(seed, page, url)
             inspect_directory(seed, page, url)
             inspect_line(seed, page.context, url)
         inspect_factory_needs(seed, page, url, c["needs"])
@@ -706,7 +806,11 @@ def inspect_capacity(seed, plant, url):
             for frame, selector in [(plant,"#plant-capacity"), (page,"#capacity-screen .quota")]:
                 box = frame.locator(selector).bounding_box()
                 assert box and box["y"] >= 0 and box["y"] + box["height"] < height - (45 if width == 390 else 0), (width,selector,box)
-            assert "Quota: not available" in plant.locator("#plant-capacity").inner_text()
+            # AC-102: each frame names what it measures, and no percent stands alone.
+            assert "Quota of Codex B, weekly window: 88% used" in plant.locator("#plant-capacity").inner_text()
+            for frame, selector in [(plant,"#plant-capacity"), (page,"#capacity-quota")]:
+                text = frame.locator(selector).inner_text()
+                assert re.findall(r"\d+%", text) and not re.search(r"\d+%(?! (used|left))", text), text
             assert "Context of " + data["highest"]["agent"] in plant.locator("#capacity-peak").inner_text()
             rows = page.locator("#capacity-risks li")
             assert rows.count() == 5 and page.locator("#capacity-more summary").is_visible()
@@ -755,6 +859,222 @@ def inspect_capacity(seed, plant, url):
         flag.unlink(missing_ok=True)
         mode.write_text("")
         observations.write_text(originals)
+
+
+# Slice 8: quota and tokens come from two host services, each with its own
+# reader. The fixture serves invented answers through the real readers.
+def inspect_quota(seed, plant, url):
+    page = plant.context.new_page()
+    quota_failed = seed.directory / "quota-failed"
+    tokens_failed = seed.directory / "tokens-failed"
+    mode = seed.directory / "mode"
+    meters = "#quota-rows .quota-meter"
+
+    def row(name):
+        return page.locator("#quota-rows li.quota-row").filter(has=page.locator("strong", has_text=re.compile("^" + re.escape(name) + "$")))
+
+    def capacity():
+        return page.request.get(url + "/api/swarm/capacity").json()
+
+    try:
+        page.goto(url + "/capacity")
+        page.locator(meters).first.wait_for(timeout=20000)
+        answer = capacity()
+        data, tick = answer["capacity"], answer["tick"]
+        quota, tokens = data["quota"], data["tokens"]
+        assert tick["quota"]["status"] == tick["tokens"]["status"] == "live", tick
+        # The time of a read goes with the tick: a read alone sends no snapshot.
+        assert quota["source"] == {"status": "live"} == tokens["source"] and tick["quota"]["read"] and tick["tokens"]["read"]
+        assert re.fullmatch(r"Read \d\d:\d\d( [AP]M)?\.", page.locator("#quota-reader").inner_text())
+        # Nothing of a service but checked names and numbers leaves the server,
+        # and no binding or account name of a mapped subscription does.
+        sent = json.dumps(answer) + page.content() + plant.content()
+        for private in ["PRIVATE-", "bind-", "claude-a", "codex-b", "window_id", "source_id"]:
+            assert private not in sent, private
+        # AC-54, AC-86: the agents by subscription and "subscription not known"
+        # add up to the census. A subscription with no row of the service stays.
+        rows = {r["name"]: r for r in quota["rows"]}
+        assert list(rows) == ["Claude A", "Claude B", "Codex A", "Codex B", "Agy A", "agy-b", "codex-c"], list(rows)
+        assert [len(rows[n]["agents"]) for n in ["Claude A", "Claude B", "Codex A", "Codex B", "Agy A"]] == [16, 16, 26, 14, 26]
+        assert sum(len(r["agents"]) for r in quota["rows"]) + len(quota["unknown"]) == data["total"] == 100
+        assert len(quota["unknown"]) == 2 and not quota.get("invalid")
+        assert rows["Claude B"]["reading"] == "none" and "windows" not in rows["Claude B"]
+        assert "The service reports no reading." in row("Claude B").inner_text() and "16 agents online" in row("Claude B").inner_text()
+        assert rows["agy-b"]["unmapped"] and rows["agy-b"]["agents"] == []
+        assert "The agents of all rows together are 100, of 100 agents online." == page.locator("#quota-sum").inner_text()
+        assert "2 agents online" in row("Subscription not known").inner_text()
+        # AC-82: the one usage measure is the valid fresh window with the least
+        # left: not the invalid, not the reset and not the old one.
+        assert quota["least"] == {"name": "Codex B", "window": "weekly window", "used": 88, "left": 12, "low": True, "at": quota["least"]["at"]}
+        states = [w["state"] for w in rows["agy-b"]["windows"]]
+        assert states == ["invalid", "invalid", "historic"], states
+        assert all("left" not in w and "used" not in w for w in rows["agy-b"]["windows"][:2])
+        assert rows["codex-c"]["reading"] == "old" and rows["codex-c"]["windows"][0]["state"] == "old"
+        for width, height in [(1280, 800), (390, 844)]:
+            page.set_viewport_size({"width": width, "height": height})
+            measure = page.locator("#capacity-quota")
+            text = measure.inner_text()
+            assert re.fullmatch(r"Quota of Codex B, weekly window: 88% used of the allowance of this window, read \d+ (s|min) ago · low: under 15% left", text), text
+            box = measure.bounding_box()
+            risk = page.locator("#capacity-risks li").first.bounding_box()
+            assert risk["y"] < box["y"] and box["y"] + box["height"] < height - (45 if width == 390 else 0), (width, box)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.screenshot(path=str(seed.directory / f"quota-{width}.png"), full_page=True)
+        # AC-54, AC-20: a row says used and left in words, the window, the reset
+        # and the age. 12% left is low; 16% left is not.
+        weekly = row("Claude A").locator(".quota-window").nth(0)
+        assert re.search(r"38% used, 62% left of the weekly window, resets in 3 d \d+ h, read \d+ (s|min) ago", weekly.inner_text()), weekly.inner_text()
+        assert "limit: 15% left" in weekly.inner_text() and "% of the window has passed" in weekly.inner_text()
+        assert "covers demo:weekly (provider pool)" in weekly.inner_text()
+        label = weekly.get_by_role("img").get_attribute("aria-label")
+        assert label.startswith("38% used; limit: 15% left; ") and label.endswith("% of the window has passed"), label
+        assert weekly.locator(".quota-meter u").count() == 1 and weekly.locator(".low").count() == 0
+        five = row("Claude A").locator(".quota-window").nth(1)
+        assert "84% used, 16% left of the 5-hour window" in five.inner_text() and five.locator(".low").count() == 0
+        low = row("Codex B").locator(".quota-window")
+        assert "88% used, 12% left of the weekly window" in low.inner_text() and low.locator("b.low").count() == 1 and low.locator(".quota-meter.low").count() == 1
+        amber = low.locator("b.low").evaluate("e => getComputedStyle(e).color")
+        assert amber != five.locator("b").evaluate("e => getComputedStyle(e).color")
+        assert "52% used, 48% left" in row("Codex A").inner_text()  # 48.4% left is never rounded up
+        # A window that the service does not name keeps its number, and has no
+        # mark for time passed.
+        unnamed = row("Agy A").locator(".quota-window")
+        assert "39% left of a window that the service does not name, 61% used, resets in 1 d" in unnamed.nth(0).inner_text()
+        assert "the service gives no time of reset" in unnamed.nth(1).inner_text()
+        assert unnamed.locator(".quota-meter").count() == 2 and unnamed.locator(".quota-meter u").count() == 0
+        assert "has passed" not in row("Agy A").inner_text()
+        assert "the service does not say what this window covers" in unnamed.nth(0).inner_text()
+        # AC-86, AC-64, AC-19: a value that cannot be true, a reading from
+        # before the reset of its window and a reading that is too old show no
+        # bar; the old one keeps its age.
+        bad = row("agy-b")
+        assert bad.inner_text().count("not known: the reading is not valid") == 2 and bad.locator(".quota-meter").count() == 0
+        assert "104" not in bad.inner_text() and "-3" not in bad.inner_text()
+        assert re.search(r"5-hour window: historic, its window has reset since this reading: 96% used, 4% left, read \d+ (s|min) ago", bad.inner_text()), bad.inner_text()
+        old = row("codex-c")
+        assert old.locator(".quota-meter").count() == 0 and old.locator(".low").count() == 0
+        assert re.search(r"last reading: 0% used, 100% left of the 30-day window, read 8 d ago", old.inner_text()), old.inner_text()
+        assert page.locator(meters).count() == 6
+        # Every percent of the part has its word.
+        part = page.locator("#quota-rows").inner_text()
+        assert not re.search(r"\d+%(?! (used|left|of the window has passed))", part), part
+        # AC-55: the token total has its unit, scope, period in UTC, fidelity
+        # and age. No screen names a cost or a price.
+        assert tokens["total"] == 459000000 and tokens["fidelity"] == ["exact", "scraped"]
+        assert set(tokens) == {"source", "total", "from", "until", "fidelity", "coverage", "page"}
+        assert re.fullmatch(r"459\.0 million tokens, all harnesses that the token service of this host counts, counted \d+ (s|min) ago", page.locator("#token-total").inner_text())
+        assert re.fullmatch(r"Period: \d+ \w+, 00:00 to \d\d:\d\d UTC\. This is the count of one UTC day as the token service keeps it, not a rolling 24 hours\.", page.locator("#token-period").inner_text())
+        assert page.locator("#token-fidelity").inner_text() == "How exact, as the token service reports it: exact, scraped."
+        assert page.locator("#quota-page").get_attribute("href") == "https://usage.example.invalid/quota"
+        assert page.locator("#token-page").get_attribute("href") == "https://usage.example.invalid/tokens"
+        assert page.locator("#token-page").get_attribute("rel") == "noreferrer"
+        for frame in [page, plant]:
+            words = frame.locator("body").inner_text()
+            assert not re.search(r"\bcosts?\b|[$€£]\s?\d|\d\s?(USD|EUR|dollars)", words, re.I)
+        # The list of the freshness control names both readers.
+        page.locator("#fresh").click()
+        assert page.locator("#quota-age").inner_text().startswith("live · last read ")
+        assert page.locator("#token-age").inner_text().startswith("live · last read ")
+        page.keyboard.press("Escape")
+        # An update keeps an opened list of agents and the focus in it.
+        fold = row("Codex B").locator("summary")
+        fold.focus()
+        page.keyboard.press("Enter")
+        first = row("Codex B").locator("details a").first
+        assert first.inner_text() == rows["Codex B"]["agents"][0] and not unlinked_agents(page)
+        first.focus()
+        usage = json.loads(json.dumps(seed.usage))
+        usage["accounts"][0]["windows"][0]["remaining_percent"] = 61
+        (seed.directory / "quota.json").write_text(json.dumps(usage))
+        row("Claude A").get_by_text("39% used, 61% left", exact=False).wait_for(timeout=15000)
+        assert row("Codex B").locator("details").evaluate("e => e.open")
+        assert page.evaluate("document.activeElement.textContent") == rows["Codex B"]["agents"][0]
+        (seed.directory / "quota.json").write_text(json.dumps(seed.usage))
+        # N7 on Station: the subscription by name, or "not known".
+        station = plant.context.new_page()
+        try:
+            for label, words in [(rows["Claude A"]["agents"][0], "Subscription: Claude A"), (quota["unknown"][0], "Subscription: not known")]:
+                station.goto(url + "/agent/" + label)
+                station.locator("#station-agent").get_by_text(words, exact=True).wait_for(timeout=20000)
+        finally:
+            station.close()
+
+        # AC-87: the quota reader fails alone. Its values are last good ones,
+        # in words, with no bar and no mark for low. The rows and their agents
+        # stay, and the tokens stay as they are read.
+        before = page.locator("#token-total").inner_text().split(", counted")[0]
+        quota_failed.touch()
+        page.locator("#capacity-quota:text-matches('not readable since')").wait_for(timeout=20000)
+        text = page.locator("#capacity-quota").inner_text()
+        assert re.fullmatch(r"Quota of Codex B, weekly window: last good reading 88% used of the allowance of this window, read \d+ (s|min) ago · not readable since \d\d:\d\d( [AP]M)? \(refused\)", text), text
+        assert page.locator(meters).count() == 0 and page.locator("#capacity-screen .low").count() == 0
+        assert "last reading: 88% used, 12% left of the weekly window" in row("Codex B").inner_text()
+        assert "14 agents online" in row("Codex B").inner_text() and "16 agents online" in row("Claude B").inner_text()
+        assert "No row is marked as low." in page.locator("#quota-reader").inner_text()
+        failed = capacity()
+        assert failed["tick"]["quota"]["status"] == "not readable" and failed["tick"]["quota"]["reason"] == "refused"
+        assert failed["tick"]["quota"]["failed"] and failed["tick"]["quota"]["read"]
+        assert failed["tick"]["tokens"]["status"] == "live" and failed["tick"]["store"] == "live"
+        assert not failed["capacity"]["quota"]["least"].get("low")
+        assert all(w["state"] != "fresh" and not w.get("low") and "passed" not in w
+                   for r in failed["capacity"]["quota"]["rows"] for w in r.get("windows", []))
+        assert "PRIVATE-" not in json.dumps(failed) and "PRIVATE-" not in page.content()
+        assert page.locator("#token-total").inner_text().startswith(before + ", counted ")
+        assert page.locator("#status").inner_text() == "Not readable: quota"
+        # AC-64: the failed reader is named on Plant, and its figure says since when.
+        plant.locator("#plant-quota").filter(has_text=re.compile(r"^Quota: not readable since \d\d:\d\d( [AP]M)?$")).wait_for(timeout=20000)
+        assert plant.locator("#plant-quota .low").count() == 0 and "%" not in plant.locator("#plant-quota").inner_text()
+        assert plant.locator("#status").inner_text() == "Not readable: quota"
+        assert plant.locator("html[data-store-ready=true]").count() == 1
+        for path in ["/line/campaign%3Asearch-rework", "/agent/" + rows["Claude A"]["agents"][0]]:
+            other = plant.context.new_page()
+            try:
+                other.goto(url + path)
+                other.locator("#status:text-is('Not readable: quota')").wait_for(timeout=20000)
+                # What needs only the store still works.
+                other.locator("html[data-store-ready=true]").wait_for(timeout=20000)
+            finally:
+                other.close()
+        page.locator("#fresh").click()
+        assert re.match(r"not readable since \S+( [AP]M)? \(refused\) · last good ", page.locator("#quota-age").inner_text())
+        assert page.locator("#token-age").inner_text().startswith("live")
+        page.keyboard.press("Escape")
+        # The store fails and returns. That does not clear the failed reader.
+        mode.write_text("store")
+        page.locator("#status:text-matches('store')").wait_for(timeout=20000)
+        assert "quota" in page.locator("#status").inner_text()
+        mode.write_text("")
+        page.locator("html[data-store-ready=true]").wait_for(timeout=20000)
+        assert page.locator("#status").inner_text() == "Not readable: quota" and page.locator(meters).count() == 0
+        # The tokens fail while quota is failed, and quota returns alone.
+        tokens_failed.touch()
+        page.locator("#token-total:text-matches('not readable since')").wait_for(timeout=20000)
+        assert re.fullmatch(re.escape(before) + r", last good reading \d\d:\d\d( [AP]M)? · not readable since \d\d:\d\d( [AP]M)? \(refused\)", page.locator("#token-total").inner_text()), page.locator("#token-total").inner_text()
+        assert page.locator("#status").inner_text() == "Not readable: quota, tokens"
+        quota_failed.unlink()
+        page.locator(meters).first.wait_for(timeout=20000)
+        assert page.locator(meters).count() == 6 and row("Codex B").locator("b.low").count() == 1
+        assert "not readable since" in page.locator("#token-total").inner_text()
+        assert page.locator("#status").inner_text() == "Not readable: tokens"
+        back = capacity()
+        assert back["tick"]["quota"] == {"status": "live", "read": back["tick"]["quota"]["read"]}
+        assert back["capacity"]["tokens"]["total"] == 459000000 and back["capacity"]["tokens"]["source"]["status"] == "not readable"
+        # The tokens return alone, with their own new reading.
+        changed = dict(seed.tokens, days=[dict(seed.tokens["days"][1], total_tokens=460500000)])
+        (seed.directory / "tokens.json").write_text(json.dumps(changed))
+        tokens_failed.unlink()
+        page.locator("#token-total").filter(has_text=re.compile(r"^460\.5 million tokens.*counted")).wait_for(timeout=20000)
+        page.wait_for_function("() => document.querySelector('#status').textContent === ''", timeout=20000)
+        # A count that the service has not renewed is old by its own time.
+        (seed.directory / "tokens.json").write_text(json.dumps(dict(changed, generated_at="@-1200")))
+        page.locator("#token-total:text-matches('old, no new reading since')").wait_for(timeout=20000)
+        assert capacity()["tick"]["tokens"]["reason"] == "reading too old"
+    finally:
+        page.close()
+        quota_failed.unlink(missing_ok=True)
+        tokens_failed.unlink(missing_ok=True)
+        mode.write_text("")
+        seed.write_host_services()
 
 
 def inspect_directory(seed, plant, url):

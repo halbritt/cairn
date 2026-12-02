@@ -26,6 +26,10 @@ func TestSwarmPlantStore(t *testing.T) {
 		if q := read.Queues[b.Inbox]; s.ID == b.AgentID && (q.Count != 1 || q.Oldest.IsZero() || s.Stalled) {
 			t.Fatalf("unresolved inbox projected incorrectly: %+v", s)
 		}
+		// The view maps the binding of a session to its subscription.
+		if s.ID == b.AgentID && s.Binding != "outside" || s.ID == a.AgentID && s.Binding != "member" || s.Binding == "" {
+			t.Fatalf("binding of %s = %q", s.Label, s.Binding)
+		}
 	}
 	if !found[a.AgentID] || !found[b.AgentID] || !found[f.root.AgentID] {
 		t.Fatal("missing a registered online session")

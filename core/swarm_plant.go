@@ -21,7 +21,10 @@ type PlantFacts struct {
 
 type PlantSession struct {
 	ID, Execution, Label, Project, Harness, Reported, Model, Owner string
-	Online, OwnerTurn, Stalled                                     bool
+	// Binding names the client profile of the session. The view maps it to a
+	// subscription; it is never sent to the page.
+	Binding                    string
+	Online, OwnerTurn, Stalled bool
 }
 type PlantQueue struct {
 	Count  int
@@ -89,13 +92,13 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 		return out, err
 	}
 	out.Generation = generation
-	rows, err := tx.Query(ctx, `SELECT agent_id::text,execution_id::text,'agent-'||ordinal::text,coalesce(metadata->>'project',''),coalesce(metadata->>'harness',''),coalesce(metadata->>'state',''),coalesce(nullif(metadata->>'observed_model',''),metadata->>'model',''),owner FROM cairn.agent_session WHERE repo=$1 AND `+plantOnline+` ORDER BY ordinal`, repo, out.ObservedAt, generation)
+	rows, err := tx.Query(ctx, `SELECT agent_id::text,execution_id::text,'agent-'||ordinal::text,coalesce(metadata->>'project',''),coalesce(metadata->>'harness',''),coalesce(metadata->>'state',''),coalesce(nullif(metadata->>'observed_model',''),metadata->>'model',''),owner,binding FROM cairn.agent_session WHERE repo=$1 AND `+plantOnline+` ORDER BY ordinal`, repo, out.ObservedAt, generation)
 	if err != nil {
 		return out, err
 	}
 	out.Sessions, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (PlantSession, error) {
 		a := PlantSession{Online: true}
-		err := r.Scan(&a.ID, &a.Execution, &a.Label, &a.Project, &a.Harness, &a.Reported, &a.Model, &a.Owner)
+		err := r.Scan(&a.ID, &a.Execution, &a.Label, &a.Project, &a.Harness, &a.Reported, &a.Model, &a.Owner, &a.Binding)
 		return a, err
 	})
 	if err != nil {

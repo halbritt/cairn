@@ -50,6 +50,7 @@ func (l *plantLine) addQueue(q core.PlantQueue) {
 type plantCensus struct {
 	Shift          *factoryShift    `json:"shift,omitempty"`
 	Capacity       *capacityPreview `json:"capacity,omitempty"`
+	Quota          *quotaPreview    `json:"quota,omitempty"`
 	Needs          *needPreview     `json:"needs,omitempty"`
 	Total          *int             `json:"total,omitempty"`
 	Invalid        string           `json:"invalid,omitempty"`

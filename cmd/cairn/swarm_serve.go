@@ -435,7 +435,15 @@ type swarmServer struct {
 	panes   *swarmLoop[swarmPaneObservation]
 	windows *swarmLoop[swarmWindowObservation]
 	prompts *swarmLoop[swarmPromptObservation]
-	now     func() time.Time
+	// usage and tokens read the two usage services of the host, or are nil
+	// when the configuration names no target. subscriptions is the map from
+	// a binding to a subscription, or nil.
+	usage         *swarmLoop[swarmUsageObservation]
+	tokens        *swarmLoop[swarmTokenObservation]
+	subscriptions *swarmSubscriptions
+	quotaPage     string
+	tokenPage     string
+	now           func() time.Time
 	// beforeCommit, when set by a test, runs as the store asks to commit.
 	beforeCommit func()
 
@@ -1080,11 +1088,16 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 	tailnetLogin := fs.String("tailnet-login", "", "the tailnet login that may open the page on the tailnet address")
 	tailnetClients := fs.String("tailnet-clients", "", "file that lists the tailnet addresses of the devices that may open the page there")
 	promptLines := fs.Bool("prompt-lines", true, "show the first line of the newest prompt typed into each session, read from the clients' own prompt history files")
+	usageURL := fs.String("usage-url", "", "loopback address of the host's quota observations (agent-usage-quota-observations/1)")
+	tokensURL := fs.String("tokens-url", "", "loopback address of the host's token counts (token-dashboard.daily-burn.v1)")
+	subscriptionMap := fs.String("subscriptions", "", "file that maps each binding to a subscription and its account name of the usage service")
+	usagePage := fs.String("usage-page-url", "", "address of the host's page with the detail of quota")
+	tokensPage := fs.String("tokens-page-url", "", "address of the host's page with the detail of token use")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
 	if fs.NArg() != 0 || strings.TrimSpace(*collection) == "" || *port < 0 || *port > 65535 {
-		return nil, invalid("usage: cairn swarm serve --collection REPO [--port PORT] [--token-file PATH] [--bindings DIR] [--plane-url TEMPLATE] [--prompt-lines=false] [--tailnet-socket PATH --tailnet-origin URL --tailnet-login LOGIN --tailnet-clients PATH]")
+		return nil, invalid("usage: cairn swarm serve --collection REPO [--port PORT] [--token-file PATH] [--bindings DIR] [--plane-url TEMPLATE] [--prompt-lines=false] [--usage-url URL] [--tokens-url URL] [--subscriptions PATH] [--usage-page-url URL] [--tokens-page-url URL] [--tailnet-socket PATH --tailnet-origin URL --tailnet-login LOGIN --tailnet-clients PATH]")
 	}
 	var tailnet *swarmTailnet
 	if *tailnetSocket != "" || *tailnetOrigin != "" || *tailnetLogin != "" || *tailnetClients != "" {
@@ -1112,6 +1125,19 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 	}
 	if !validSwarmTrackerTemplate(*planeURL) {
 		return nil, invalid("TRACKER_DESTINATION_REFUSED")
+	}
+	if *usageURL != "" && !validSwarmHostTarget(*usageURL) || *tokensURL != "" && !validSwarmHostTarget(*tokensURL) {
+		return nil, invalid("HOST_READ_TARGET_REFUSED")
+	}
+	if !validSwarmUsagePage(*usagePage) || !validSwarmUsagePage(*tokensPage) {
+		return nil, invalid("USAGE_DESTINATION_REFUSED")
+	}
+	var subscriptions *swarmSubscriptions
+	if *subscriptionMap != "" {
+		var sErr error
+		if subscriptions, sErr = readSwarmSubscriptions(*subscriptionMap); sErr != nil {
+			return nil, sErr
+		}
 	}
 	// The view never writes a schema, so it needs the store it was built for.
 	if err := store.CheckCompatibilityFloor(ctx, 98); err != nil {
@@ -1158,6 +1184,13 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 	// The true window fill comes from the harness transcripts of this host.
 	server.windows = newSwarmWindowLoop(newTranscriptWindowReader(directory, "/proc"), 15*time.Second, 60*time.Second)
 	server.prompts = swarmPromptLoopFor(*promptLines, directory)
+	server.subscriptions, server.quotaPage, server.tokenPage = subscriptions, *usagePage, *tokensPage
+	if *usageURL != "" {
+		server.usage = newSwarmUsageLoop(newSwarmUsageReader(*usageURL), usageInterval, usageDeadline)
+	}
+	if *tokensURL != "" {
+		server.tokens = newSwarmTokenLoop(newSwarmTokenReader(*tokensURL), tokenInterval, tokenDeadline)
+	}
 	fmt.Fprintf(os.Stderr, "cairn swarm view: http://127.0.0.1:%d/ (collection %s; token file %s)\n", bound, *collection, path)
 	httpServer, tailnetServer := swarmDoorServers(ctx, server, tailnetListener != nil)
 	servers := []*http.Server{httpServer}

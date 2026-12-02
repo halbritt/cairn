@@ -123,20 +123,7 @@ func (l *swarmLoop[T]) run(ctx context.Context) {
 			cancel()
 			return
 		}
-		if at := l.observed(&observation); at.IsZero() {
-			*at = time.Now()
-		}
-		if l.good != nil {
-			if l.good(&observation) {
-				l.lastGood = &observation
-				l.failedSince = time.Time{}
-			} else if l.failedSince.IsZero() {
-				l.failedSince = *l.observed(&observation)
-			}
-		}
-		l.latest = &observation
-		close(l.arrived)
-		l.arrived = make(chan struct{})
+		l.keepLocked(&observation)
 		l.mu.Unlock()
 		cancel()
 		completed := time.Now()
@@ -162,6 +149,25 @@ func (l *swarmLoop[T]) run(ctx context.Context) {
 			break
 		}
 	}
+}
+
+// keepLocked makes one observation the latest. A good one is also the last
+// good one; the first failed one after it dates the failure.
+func (l *swarmLoop[T]) keepLocked(observation *T) {
+	if at := l.observed(observation); at.IsZero() {
+		*at = time.Now()
+	}
+	if l.good != nil {
+		if l.good(observation) {
+			l.lastGood = observation
+			l.failedSince = time.Time{}
+		} else if l.failedSince.IsZero() {
+			l.failedSince = *l.observed(observation)
+		}
+	}
+	l.latest = observation
+	close(l.arrived)
+	l.arrived = make(chan struct{})
 }
 
 // A Plant subscription keeps the window cache at wall-display cadence. A

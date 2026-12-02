@@ -140,7 +140,7 @@ func TestSwarmHistoricalStationKeepsUnrelatedDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := h.Session
-	if h.State != "Stopped session" || h.Seen.IsZero() || a.ID != stopped.AgentID || a.Label != stopped.DisplayName || a.Harness != "codex" || a.Model != "model-under-test" || a.Project != "orchard" || a.Owner == "" {
+	if h.State != "Stopped session" || h.Seen.IsZero() || a.ID != stopped.AgentID || a.Label != stopped.DisplayName || a.Harness != "codex" || a.Model != "model-under-test" || a.Project != "orchard" || a.Owner == "" || a.Binding != "stopped-outside" {
 		t.Fatalf("identity = %+v state=%q", a, h.State)
 	}
 	if len(h.Inbox.Queue) != 2 || len(h.Inbox.Held) != 0 || len(h.Inbox.Ended) != 0 || h.EndedTotal != 0 {

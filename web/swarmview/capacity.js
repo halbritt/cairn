@@ -1,5 +1,5 @@
 "use strict";
-function factoryCapacityPage({ el, node, set, age }) {
+function factoryCapacityPage({ el, node, set, age, time, until }) {
   const used = (n) => (n > 100 ? "over 100% used, as measured" : n + "% used");
   const dated = (at) => {
     const t = node("time", "context-age", age(Date.parse(at)));
@@ -22,11 +22,10 @@ function factoryCapacityPage({ el, node, set, age }) {
     set(
       el("capacity-counts"),
       p
-        ? " · " +
-            (p.last_good ? "Current risk not known" : p.risk + " at risk") +
-            " · " +
-            p.unknown +
-            " not known"
+        ? // With a failed reader every agent is not known: the count adds nothing.
+          p.last_good
+          ? " · Current risk not known"
+          : " · " + p.risk + " at risk · " + p.unknown + " not known"
         : "",
     );
   }
@@ -183,6 +182,7 @@ function factoryCapacityPage({ el, node, set, age }) {
         .map(([reason, n]) => n + " · " + reason)
         .join(" / "),
     );
+    if (c.quota && c.tokens) hostParts(c);
     if (c.invalid) {
       set(el("capacity-note"), c.invalid);
       return;
@@ -213,5 +213,339 @@ function factoryCapacityPage({ el, node, set, age }) {
       node("dd", "", c.unknown),
     );
   }
-  return { measure, preview, render, source };
+  // Quota and tokens are two sources of their own. A reader that is not live
+  // gives a last good reading: it is said in words on the value, with no bar
+  // and no mark for a low window.
+  const clock = (at) => time(Date.parse(at));
+  function sourceState(src) {
+    if (!src || src.status === "waiting") return "waiting for the first read";
+    if (src.status === "live") return "live";
+    if (src.status === "not set up") return "not set up on this server";
+    const since = src.failed ? " since " + clock(src.failed) : "";
+    return src.status === "old"
+      ? "old, no new reading" + since
+      : "not readable" + since + (src.reason ? " (" + src.reason + ")" : "");
+  }
+  const sourceWords = (name, src) => name + ": " + sourceState(src);
+  const windowName = (w) => w || "a window that the service does not name";
+  function quotaMeasure(target, q, long) {
+    const src = q?.source,
+      least = q?.least;
+    const live = src?.status === "live";
+    // Plant has one line for the measure. With a reader that is not live it
+    // says only that, and since when; Capacity has the last good reading.
+    if (!least || (!long && !live)) {
+      set(
+        target,
+        live
+          ? "Quota: no current and valid reading"
+          : sourceWords(
+              "Quota",
+              long || !src ? src : { ...src, reason: "" },
+            ),
+      );
+      return;
+    }
+    const figure = node("b", live && least.low ? "low" : "", least.used + "% used");
+    const parts = [
+      "Quota of " +
+        least.name +
+        ", " +
+        (least.window || (long ? windowName() : "a window with no name")) +
+        ": ",
+      live ? "" : "last good reading ",
+      figure,
+    ];
+    if (long) {
+      parts.push(
+        " of the allowance of this window, read ",
+        dated(least.at),
+        " ago",
+      );
+      if (live && least.low) parts.push(" · low: under 15% left");
+    }
+    if (!live) parts.push(" · " + sourceState(src));
+    target.replaceChildren(...parts);
+  }
+  function agentFold(labels, invalid) {
+    if (invalid) return node("span", "quota-agents", "agents not counted");
+    if (!labels.length) return node("span", "quota-agents", "no agent online");
+    const d = node("details", "quota-agents");
+    d.append(
+      node(
+        "summary",
+        "",
+        labels.length + (labels.length === 1 ? " agent" : " agents") + " online",
+      ),
+    );
+    const list = node("span", "");
+    labels.forEach((label, i) => {
+      if (i) list.append(", ");
+      list.append(agentEntry(label));
+    });
+    d.append(list);
+    return d;
+  }
+  function resetWords(w) {
+    if (!w.resets) return [", the service gives no time of reset"];
+    const t = node("time", "until", until(Date.parse(w.resets)));
+    t.dateTime = w.resets;
+    return [", resets ", t];
+  }
+  function windowRow(w, row) {
+    const box = node("div", "quota-window");
+    const name = windowName(w.window);
+    const text = node("div", "");
+    const covers = node(
+      "small",
+      "",
+      w.covers
+        ? "covers " + w.covers
+        : "the service does not say what this window covers",
+    );
+    if (w.state === "invalid" || w.state === "none") {
+      text.append(
+        name +
+          ": not known: " +
+          (w.state === "invalid"
+            ? "the reading is not valid"
+            : "the service reports no value"),
+      );
+      box.append(text, covers);
+      return box;
+    }
+    const numbers = w.window
+      ? w.used + "% used, " + w.left + "% left of the " + w.window
+      : w.left + "% left of " + name + ", " + w.used + "% used";
+    const read = [", read ", dated(row.at), " ago"];
+    if (w.state === "fresh") {
+      const figure = node("b", w.low ? "low" : "", numbers);
+      text.append(figure, ...resetWords(w), ...read);
+      const meter = node("span", "quota-meter" + (w.low ? " low" : ""));
+      meter.setAttribute("role", "img");
+      const passed =
+        w.passed == null ? "" : w.passed + "% of the window has passed";
+      meter.setAttribute(
+        "aria-label",
+        w.used + "% used; limit: 15% left" + (passed ? "; " + passed : ""),
+      );
+      const fill = node("i");
+      fill.style.width = w.used + "%";
+      meter.append(fill);
+      if (passed) {
+        const tick = node("u");
+        tick.style.left = w.passed + "%";
+        meter.append(tick);
+      }
+      box.append(
+        text,
+        meter,
+        node(
+          "small",
+          "quota-limit",
+          (w.low ? "low · " : "") +
+            "limit: 15% left" +
+            (passed ? " · time: " + passed : ""),
+        ),
+        covers,
+      );
+      return box;
+    }
+    if (w.state === "historic") {
+      text.append(
+        name +
+          ": historic, its window has reset since this reading: " +
+          w.used +
+          "% used, " +
+          w.left +
+          "% left",
+        ...read,
+      );
+    } else text.append("last reading: " + numbers, ...read);
+    box.append(text, covers);
+    return box;
+  }
+  function quotaRows(c) {
+    const q = c.quota,
+      box = el("quota-rows");
+    const open = new Set(
+      [...box.querySelectorAll("details[open]")].map(
+        (d) => d.closest("li").dataset.name,
+      ),
+    );
+    const focus = document.activeElement?.closest("#quota-rows li");
+    const focused = focus && {
+      name: focus.dataset.name,
+      href: document.activeElement.getAttribute("href"),
+      summary: document.activeElement.tagName === "SUMMARY",
+    };
+    const src = q.source;
+    quotaSource = src;
+    readers();
+    const rows = q.rows.map((r) => {
+      const li = node("li", "quota-row");
+      li.dataset.name = r.name;
+      const head = node("div", "quota-head");
+      head.append(node("strong", "", r.name));
+      if (r.harness) head.append(" · " + r.harness);
+      head.append(" · ", agentFold(r.agents, q.invalid));
+      li.append(head);
+      if (r.unmapped)
+        li.append(
+          node(
+            "small",
+            "",
+            "This account is not in the subscription map of this server, so no agent is counted for it.",
+          ),
+        );
+      if (r.reading === "none")
+        li.append(node("div", "", "The service reports no reading."));
+      else if (r.reading === "old" && src.status === "live")
+        li.append(
+          node(
+            "div",
+            "",
+            "The reading of the service is too old to be current.",
+          ),
+        );
+      for (const w of r.windows || []) li.append(windowRow(w, r));
+      return li;
+    });
+    const unknown = node("li", "quota-row");
+    unknown.dataset.name = "";
+    const head = node("div", "quota-head");
+    head.append(
+      node("strong", "", "Subscription not known"),
+      " · ",
+      agentFold(q.unknown, q.invalid),
+    );
+    unknown.append(
+      head,
+      node(
+        "div",
+        "",
+        "No quota can be shown for an agent whose subscription this server does not know.",
+      ),
+    );
+    box.replaceChildren(...rows, unknown);
+    for (const li of box.children) {
+      const d = li.querySelector("details");
+      if (d && open.has(li.dataset.name)) d.open = true;
+      if (focused && focused.name === li.dataset.name) {
+        const target = focused.summary
+          ? li.querySelector("summary")
+          : [...li.querySelectorAll("a")].find(
+              (a) => a.getAttribute("href") === focused.href,
+            );
+        target?.focus({ preventScroll: true });
+      }
+    }
+    const counted =
+      q.rows.reduce((n, r) => n + r.agents.length, 0) + q.unknown.length;
+    set(
+      el("quota-sum"),
+      q.invalid
+        ? "No agent is counted by subscription while the census is not valid."
+        : "The agents of all rows together are " +
+            counted +
+            ", of " +
+            c.total +
+            " agents online.",
+    );
+  }
+  const millions = (n) =>
+    n >= 1e9
+      ? (n / 1e9).toFixed(2) + " billion"
+      : n >= 1e6
+        ? (n / 1e6).toFixed(1) + " million"
+        : n >= 1e4
+          ? Math.round(n / 1e3) + " thousand"
+          : String(n);
+  const utc = (at, options) =>
+    new Date(at).toLocaleString("en-GB", { timeZone: "UTC", ...options });
+  function tokens(t) {
+    const src = t.source,
+      live = src.status === "live";
+    const total = el("token-total");
+    if (t.total == null) {
+      set(
+        total,
+        live && t.missing
+          ? "Tokens: not known. The token service has no count for this UTC day yet."
+          : sourceWords("Tokens", src),
+      );
+      set(el("token-period"), "");
+      el("token-fidelity").replaceChildren();
+    } else {
+      total.replaceChildren(
+        node("b", "", millions(t.total) + " tokens"),
+        ", all harnesses that the token service of this host counts",
+        ...(live
+          ? [", counted ", dated(t.until), " ago"]
+          : [
+              ", last good reading " + clock(t.until),
+              " · " + sourceState(src),
+            ]),
+      );
+      const hm = { hour: "2-digit", minute: "2-digit" };
+      set(
+        el("token-period"),
+        "Period: " +
+          utc(t.from, { day: "numeric", month: "short" }) +
+          ", " +
+          utc(t.from, hm) +
+          " to " +
+          utc(t.until, hm) +
+          " UTC. This is the count of one UTC day as the token service keeps it, not a rolling 24 hours.",
+      );
+      const how = el("token-fidelity");
+      how.replaceChildren(
+        "How exact, as the token service reports it: " +
+          (t.fidelity?.length ? t.fidelity.join(", ") : "not stated") +
+          "." +
+          (t.coverage && t.coverage !== "live"
+            ? " The service marks this day as " +
+              t.coverage.replaceAll("_", " ") +
+              "."
+            : ""),
+      );
+    }
+  }
+  function pageLink(id, page) {
+    const link = el(id);
+    link.parentElement.hidden = !page;
+    if (page && link.getAttribute("href") !== page) link.href = page;
+  }
+  // The time of a read comes with each tick, not with the snapshot.
+  let quotaSource, quotaRead;
+  function readers(tick) {
+    if (tick) quotaRead = tick.read;
+    if (!quotaSource) return;
+    set(
+      el("quota-reader"),
+      quotaSource.status === "live"
+        ? quotaRead
+          ? "Read " + clock(quotaRead) + "."
+          : ""
+        : sourceWords("Quota", quotaSource) +
+            ". Each row shows its last good reading with its age. No row is marked as low.",
+    );
+  }
+  function hostParts(c) {
+    quotaMeasure(el("capacity-quota"), c.quota, true);
+    quotaRows(c);
+    tokens(c.tokens);
+    pageLink("quota-page", c.quota.page);
+    pageLink("token-page", c.tokens.page);
+  }
+  const plantQuota = (q) => quotaMeasure(el("plant-quota"), q, false);
+  return {
+    measure,
+    preview,
+    render,
+    source,
+    sourceState,
+    plantQuota,
+    readers,
+  };
 }

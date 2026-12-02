@@ -33,6 +33,10 @@
           <dd id="pane-age"></dd>
           <dt id="window-source">Windows</dt>
           <dd id="window-age"></dd>
+          <dt>Quota</dt>
+          <dd id="quota-age"></dd>
+          <dt>Tokens</dt>
+          <dd id="token-age"></dd>
         </dl>
         <button type="button" id="sign-out">Sign out</button>
       </section>
@@ -102,10 +106,7 @@
             <summary></summary>
             <ul></ul>
           </details>
-          <p class="quota">
-            Quota: not available. This page does not read subscription quota
-            yet.
-          </p>
+          <p class="quota" id="capacity-quota"></p>
           <h2>Context room of the plant</h2>
           <p id="capacity-census"></p>
           <p id="capacity-band-date"></p>
@@ -114,6 +115,32 @@
           <h2>Agents by context room</h2>
           <p id="capacity-members-note"></p>
           <div id="capacity-members"></div>
+          <h2>Quota of each subscription</h2>
+          <p id="quota-reader"></p>
+          <p id="quota-note">
+            Each percent is a share of the allowance of that window, as the
+            provider reports it. The limit for a low window is 15% left.
+          </p>
+          <ul id="quota-rows"></ul>
+          <p id="quota-sum"></p>
+          <p hidden>
+            <a id="quota-page" rel="noreferrer"
+              >Open the usage page of the host</a
+            >
+          </p>
+          <h2>Tokens</h2>
+          <p id="token-total"></p>
+          <p id="token-period"></p>
+          <p id="token-fidelity"></p>
+          <p hidden>
+            <a id="token-page" rel="noreferrer"
+              >Open the token page of the host</a
+            >
+          </p>
+          <p id="capacity-measures">
+            Quota left and tokens used are two different measures. Neither is
+            an amount of money: Cairn knows no prices.
+          </p>
         </section>
         <section id="line-screen" hidden>
           <p id="line-empty" hidden></p>
@@ -179,7 +206,8 @@
           <div id="plant-capacity">
             <strong><a href="/capacity">Capacity</a></strong>
             <span id="capacity-peak"></span>
-            <span id="capacity-counts"></span> · Quota: not available
+            <span id="capacity-counts"></span> ·
+            <span id="plant-quota">Quota: waiting for the first read</span>
           </div>
           <a id="plant-shift" href="/shift"
             ><strong>Shift activity</strong>

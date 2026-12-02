@@ -837,6 +837,82 @@ button:disabled {
   padding: 0.55rem 0;
   margin: 0.5rem 0 1rem;
 }
+#capacity-screen .low,
+#plant-quota .low {
+  color: var(--amber);
+}
+#capacity-screen h2 {
+  margin-top: 1.25rem;
+}
+#capacity-screen h2:first-child {
+  margin-top: 0;
+}
+#quota-rows {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.quota-row {
+  border-top: 1px solid var(--rule);
+  padding: 0.5rem 0;
+}
+.quota-window {
+  margin: 0.4rem 0 0 0.75rem;
+}
+.quota-window small,
+.quota-row > small {
+  display: block;
+  color: var(--mute);
+}
+.quota-agents {
+  display: inline;
+}
+details.quota-agents {
+  display: inline-block;
+  vertical-align: top;
+}
+.quota-agents summary {
+  cursor: pointer;
+  min-height: 28px;
+}
+/* The bar shows use. The line marks the limit of 15% left. The diamond is
+   time, not use: the share of the window that has passed. */
+.quota-meter {
+  display: block;
+  width: min(14rem, 100%);
+  height: 6px;
+  margin: 6px 0;
+  background: var(--rule);
+  position: relative;
+}
+.quota-meter i {
+  display: block;
+  height: 100%;
+  background: var(--ink);
+}
+.quota-meter.low i {
+  background: var(--amber);
+}
+.quota-meter::after {
+  content: "";
+  position: absolute;
+  left: 85%;
+  top: -2px;
+  bottom: -2px;
+  border-left: 2px solid var(--ink);
+}
+.quota-meter u {
+  position: absolute;
+  top: 7px;
+  width: 7px;
+  height: 7px;
+  margin-left: -3.5px;
+  background: var(--line);
+  transform: rotate(45deg);
+}
+.quota-meter:has(u) {
+  margin-bottom: 12px;
+}
 .capacity-risk {
   padding: 0.25rem 0;
   border-bottom: 1px solid var(--rule);
@@ -899,6 +975,9 @@ button:disabled {
 }
 @media (max-width: 650px) {
   #plant-capacity {
+    /* Two measures share this figure. Denser type keeps the lines below it
+       on the first screen when a source has failed. */
+    font-size: 0.78rem;
     line-height: 1.22;
     align-content: center;
     min-height: 44px;

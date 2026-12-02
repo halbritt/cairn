@@ -30,6 +30,8 @@ type windowSource struct {
 type plantObservation struct {
 	windowRead swarmWindowView
 	windows    windowSource
+	quota      hostSource
+	tokens     hostSource
 	directory  json.RawMessage
 	capacity   json.RawMessage
 	line       *lineScope
@@ -90,6 +92,7 @@ func (s *swarmServer) plantSubscribe() (chan plantObservation, func()) {
 		h.refresh = make(chan struct{}, 1)
 		s.panes.acquire()
 		s.windows.wallSubscription(true)
+		s.hostReaders(true)
 		go s.observePlant(ctx, h.refresh)
 	} else if h.current.store != "" {
 		v := h.current
@@ -113,6 +116,7 @@ func (s *swarmServer) plantSubscribe() (chan plantObservation, func()) {
 					h.cancel = nil
 					s.panes.release()
 					s.windows.wallSubscription(false)
+					s.hostReaders(false)
 				}
 				h.current = plantObservation{}
 				h.stop = nil
@@ -125,6 +129,10 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 	h := &s.plant
 	s.panes.current(ctx, s.now, time.Second)
 	s.windows.first(ctx, time.Second)
+	if s.usage != nil {
+		// The quota answer is small. The token answer is not waited for.
+		s.usage.current(ctx, s.now, time.Second)
+	}
 	var lastFacts *core.PlantFacts
 	var lastPane swarmPaneView
 	ticker := time.NewTicker(5 * time.Second)
@@ -148,6 +156,10 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 		}
 		v := h.current
 		v.windows, v.windowRead = source, windows
+		tokens := s.factoryTokens(now)
+		v.tokens = tokens.Source
+		tokens.Source.Read = nil
+		_, v.quota = hostSourceOf(s.usage, now, usageReason)
 		v.changed = false
 		var factsChanged bool
 		if err != nil {
@@ -189,7 +201,17 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 			} else {
 				attention = *v.attention
 			}
-			capacity, _ := json.Marshal(s.capacity(&projection, windows, now))
+			bindings := make(map[string]string, len(lastFacts.Sessions))
+			for _, a := range lastFacts.Sessions {
+				bindings[a.ID] = a.Binding
+			}
+			room := s.capacity(&projection, windows, now)
+			quota := s.factoryQuota(&projection, bindings, now)
+			v.quota = quota.Source
+			projection.Quota = quota.plantPreview()
+			quota.Source.Read = nil
+			room.Quota, room.Tokens = &quota, &tokens
+			capacity, _ := json.Marshal(room)
 			directory, _ := json.Marshal(s.agentDirectory(lastFacts, projection, pane, now))
 			directoryChanged := !bytes.Equal(directory, v.directory)
 			v.directory = directory
@@ -224,6 +246,25 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 			return
 		case <-ticker.C:
 		case <-refresh:
+		}
+	}
+}
+
+// hostReaders starts or stops the readers of quota and tokens with the first
+// and the last page. A reader that is not set up reads nothing.
+func (s *swarmServer) hostReaders(open bool) {
+	if s.usage != nil {
+		if open {
+			s.usage.acquire()
+		} else {
+			s.usage.release()
+		}
+	}
+	if s.tokens != nil {
+		if open {
+			s.tokens.acquire()
+		} else {
+			s.tokens.release()
 		}
 	}
 }
@@ -302,6 +343,8 @@ func (b *plantTraffic) allow(now time.Time, size int, changed bool, first bool) 
 
 type plantTick struct {
 	Windows    *windowSource `json:"windows,omitempty"`
+	Quota      *hostSource   `json:"quota,omitempty"`
+	Tokens     *hostSource   `json:"tokens,omitempty"`
 	ServerTime time.Time     `json:"server_time"`
 	PaneStatus string        `json:"pane_status"`
 	Store      string        `json:"store"`
@@ -314,6 +357,10 @@ type plantTick struct {
 func (v plantObservation) tick(now time.Time) plantTick {
 	windows := v.windows
 	t := plantTick{Windows: &windows, ServerTime: now, Store: v.store, PaneStatus: v.paneStatus}
+	if v.quota.Status != "" && v.tokens.Status != "" {
+		quota, tokens := v.quota, v.tokens
+		t.Quota, t.Tokens = &quota, &tokens
+	}
 	if v.store == "live" || v.retainDate && !v.db.IsZero() {
 		t.Observed = &v.db
 	}

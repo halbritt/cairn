@@ -23,7 +23,28 @@
       ? s + " s"
       : s < 3600
         ? Math.floor(s / 60) + " min"
-        : Math.floor(s / 3600) + " h";
+        : s < 172800
+          ? Math.floor(s / 3600) + " h"
+          : Math.floor(s / 86400) + " d";
+  };
+  // The time until a provider's moment, by the server clock.
+  const until = (ms) => {
+    const s = Math.floor(-elapsed(ms) / 1000);
+    if (!Number.isFinite(s)) return "at a time not known";
+    if (s <= 0) return "now";
+    const d = Math.floor(s / 86400),
+      h = Math.floor((s % 86400) / 3600),
+      m = Math.floor((s % 3600) / 60);
+    return (
+      "in " +
+      (d
+        ? d + " d " + h + " h"
+        : h
+          ? h + " h " + m + " min"
+          : m
+            ? m + " min"
+            : s + " s")
+    );
   };
   const set = (node, value) => {
     if (node.textContent !== value) node.textContent = value;
@@ -82,7 +103,7 @@
   const directory = directoryPage && factoryDirectory({ el, node, set, age });
   factoryAgentLinks(el("view"));
   const capacityPage = location.pathname === "/capacity";
-  const capacity = factoryCapacityPage({ el, node, set, age });
+  const capacity = factoryCapacityPage({ el, node, set, age, time, until });
   if (capacityPage) {
     document.body.classList.add("capacity-page");
     set(document.querySelector("h1"), "Capacity");
@@ -96,7 +117,9 @@
   el("window-source").hidden = el("window-age").hidden =
     attention.full || shift.full;
   el("pane-source").hidden = el("pane-age").hidden = shift.full;
-  let windows = {};
+  let windows = {},
+    quota,
+    tokens;
   let lineID = "";
   if (location.pathname.startsWith("/line/")) {
     try {
@@ -160,7 +183,30 @@
           ? " · last good " + age(Date.parse(windows.good)) + " ago"
           : ""),
     );
+    // Quota and tokens fail apart from the store and from each other. A
+    // server with no target for them names that in the list, not as a fault.
+    for (const [id, name, src] of [
+      ["quota-age", "quota", quota],
+      ["token-age", "tokens", tokens],
+    ]) {
+      if (
+        !attention.full &&
+        !shift.full &&
+        src &&
+        ["old", "not readable"].includes(src.status)
+      )
+        problems.push(name);
+      set(
+        el(id),
+        capacity.sourceState(src) +
+          (src?.read
+            ? (src.status === "live" ? " · last read " : " · last good ") +
+              time(Date.parse(src.read))
+            : ""),
+      );
+    }
     if (capacityPage && census) capacity.source(windows, time);
+    if (capacityPage && quota) capacity.readers(quota);
     const label = live
       ? problems.length
         ? "Sources · " + problems.length + " unavailable"
@@ -179,12 +225,14 @@
     view.dataset.stale = String(stale);
     if (live || waiting) {
       for (const value of view.querySelectorAll(
-        "time[datetime]:not(.shift-clock)",
+        "time[datetime]:not(.shift-clock):not(.until)",
       ))
         set(value, age(Date.parse(value.dateTime)));
     }
     for (const value of view.querySelectorAll("time.context-age"))
       set(value, age(Date.parse(value.dateTime)));
+    for (const value of view.querySelectorAll("time.until"))
+      set(value, until(Date.parse(value.dateTime)));
     const stamp = stale && Number.isFinite(db) ? "last good " + time(db) : "";
     for (const n of view.querySelectorAll(".last-good")) set(n, stamp);
     set(
@@ -356,6 +404,7 @@
     }
     shift.render(c.shift);
     capacity.preview(c.capacity);
+    capacity.plantQuota(c.quota);
     attention.renderPlant(c.needs);
     el("view").hidden = false;
     const fail = c.invalid;
@@ -432,6 +481,7 @@
     if (!authenticated || document.hidden) return;
     const own = ++epoch;
     windows = {};
+    quota = tokens = undefined;
     connected = false;
     began = Infinity;
     store = "waiting";
@@ -556,6 +606,8 @@
           good = { n: observed.total, at: db };
       }
       if (t.windows) windows = t.windows;
+      if (t.quota) quota = t.quota;
+      if (t.tokens) tokens = t.tokens;
       paneState = t.pane_status || "waiting";
       if (t.panes_observed_at) panes = Date.parse(t.panes_observed_at);
       partial = Boolean(t.partial);

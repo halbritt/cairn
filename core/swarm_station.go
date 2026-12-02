@@ -445,7 +445,7 @@ func (s *Store) HistoricalStation(ctx context.Context, repo, label string) (Hist
 	}
 	defer tx.Rollback(context.Background())
 	a := &out.Session
-	err = tx.QueryRow(ctx, `SELECT CASE WHEN stopped THEN 'Stopped session' WHEN expires_at<=transaction_timestamp() OR database_generation<>(SELECT generation FROM cairn.retrieval_generation WHERE singleton) THEN 'Offline session' ELSE 'Session is joining the census' END,last_seen,execution_id::text,agent_id::text,'agent-'||ordinal,owner,coalesce(metadata->>'project',''),coalesce(metadata->>'harness',''),coalesce(nullif(metadata->>'observed_model',''),metadata->>'model','') FROM cairn.agent_session WHERE repo=$1 AND ordinal=$2`, repo, ordinal).Scan(&out.State, &out.Seen, &a.Execution, &a.ID, &a.Label, &a.Owner, &a.Project, &a.Harness, &a.Model)
+	err = tx.QueryRow(ctx, `SELECT CASE WHEN stopped THEN 'Stopped session' WHEN expires_at<=transaction_timestamp() OR database_generation<>(SELECT generation FROM cairn.retrieval_generation WHERE singleton) THEN 'Offline session' ELSE 'Session is joining the census' END,last_seen,execution_id::text,agent_id::text,'agent-'||ordinal,owner,coalesce(metadata->>'project',''),coalesce(metadata->>'harness',''),coalesce(nullif(metadata->>'observed_model',''),metadata->>'model',''),binding FROM cairn.agent_session WHERE repo=$1 AND ordinal=$2`, repo, ordinal).Scan(&out.State, &out.Seen, &a.Execution, &a.ID, &a.Label, &a.Owner, &a.Project, &a.Harness, &a.Model, &a.Binding)
 	if errors.Is(err, pgx.ErrNoRows) {
 		out.State = "Unknown session"
 		return out, nil

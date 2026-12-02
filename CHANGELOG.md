@@ -23,6 +23,18 @@ processes.
   available".
 - Plant's shift figure adds completed, decided and landed once each has a
   source and names each type that is not available.
+- Capacity in the swarm view shows quota and tokens. `cairn swarm serve`
+  reads two usage services of the host on loopback when `--usage-url` and
+  `--tokens-url` name them, each with its own reader and status, and stores
+  nothing. One line gives the subscription window with the least left;
+  **Quota of each subscription** gives each window in words with its reset
+  and age; **Tokens** gives the count of the UTC day so far. Plant shows the
+  usage measure in its Capacity figure.
+- `--subscriptions` names a file that maps each binding to a subscription.
+  Capacity lists the online agents of each subscription, and Station names
+  the subscription of its agent. An agent with no entry is counted under
+  "Subscription not known". See
+  [quota and tokens](docs/swarm-view.md#quota-and-tokens).
 
 ## 2026-12-01
 

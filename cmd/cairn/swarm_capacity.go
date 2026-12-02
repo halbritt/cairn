@@ -56,6 +56,10 @@ type factoryCapacity struct {
 	Risks     []capacityRisk   `json:"risks"`
 	Previous  []capacityRisk   `json:"previous,omitempty"`
 	Invalid   string           `json:"invalid,omitempty"`
+	// Quota and tokens are sources of their own. They are set also when the
+	// census is not valid.
+	Quota  *factoryQuota  `json:"quota,omitempty"`
+	Tokens *factoryTokens `json:"tokens,omitempty"`
 }
 
 // Integer division keeps a value just below a threshold in the lower band.

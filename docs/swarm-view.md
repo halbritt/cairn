@@ -32,6 +32,11 @@ in and removes it from the address bar.
 | `--bindings DIR` | Coordination bindings directory for the Herdr read. Default `coordination/bindings` in the Cairn state directory. |
 | `--plane-url TEMPLATE` | Address of a tracker item, with `{id}` for the identifier. Optional. |
 | `--prompt-lines=false` | Do not read the clients' prompt histories for [what a session was asked](#what-a-session-was-asked). Default: read them. |
+| `--usage-url URL` | Loopback address of the host's quota observations. Optional; see [Quota and tokens](#quota-and-tokens). |
+| `--tokens-url URL` | Loopback address of the host's token counts. Optional. |
+| `--subscriptions PATH` | File that maps each binding to a subscription. Optional. |
+| `--usage-page-url URL` | Address of the host's page with the detail of quota, for a link on Capacity. Optional. |
+| `--tokens-page-url URL` | Address of the host's page with the detail of token use, for a link on Capacity. Optional. |
 | `--tailnet-socket PATH` | Unix socket of the [tailnet address](#tailnet-address). Optional; needs the three flags below. |
 | `--tailnet-origin URL` | The page's `https` address on the tailnet, with no path. |
 | `--tailnet-login LOGIN` | The one tailnet login that may open the page at that address. |
@@ -344,7 +349,12 @@ The screen separates historic measurements and unknowns from current readings.
 **Agents by context room** names the agents of each group with the age of
 each measurement. An agent that is not known carries the reason, and its last
 good measurement when the window reader has failed. Select an agent to see
-its Station. The page does not read subscription quota yet and says so.
+its Station.
+
+Below the agents at risk, one line gives the usage measure: the subscription
+window with the least left, among the windows with a valid fresh reading.
+**Quota of each subscription** and **Tokens** follow further down. See
+[Quota and tokens](#quota-and-tokens) for what they read and how they fail.
 
 ### Shift activity
 
@@ -503,6 +513,102 @@ runtime raised is named in the reason (for example an index that is out of
 range); it holds numbers and type names only. Any other failure value stays
 unread, so no transcript text can leave through it. This applies to the
 readers of all three harnesses.
+
+## Quota and tokens
+
+Capacity and the Capacity figure of Plant can show what quota is left and
+how many tokens were used. The server reads two services of the host on
+loopback, each with its own reader, its own age and its own status. It reads
+only the addresses that its flags name, follows no redirect, sends no
+credentials and stores nothing. Without the flags the page says "Quota: not
+set up on this server" and "Tokens: not set up on this server".
+
+| Reader | Flag | Contract | Read every | Not live after |
+| --- | --- | --- | --- | --- |
+| Quota | `--usage-url` | `agent-usage-quota-observations/1` | 1 minute | two missed reads |
+| Tokens | `--tokens-url` | `token-dashboard.daily-burn.v1` | 5 minutes | 15 minutes |
+
+The readers run while a page is open. An answer is limited in time (5 and
+15 seconds) and in size (1 MiB and 128 MiB). The token answer holds every
+day that the token service keeps, so the server reads it as a stream and
+keeps only the count of the present UTC day.
+
+To turn the readers on, add their flags to `ExecStart` in the drop-in of
+the [user unit](#run-it-as-a-user-unit) and restart the unit. The addresses
+are the ones that the two services of the host listen on, for example:
+
+```text
+--usage-url http://127.0.0.1:8796/api/machine/quotas/v1
+--tokens-url http://127.0.0.1:3002/api/daily-burn
+--subscriptions %h/.config/cairn/swarm-subscriptions.json
+```
+
+A target must be plain `http` on loopback. `--usage-page-url` and
+`--tokens-page-url` add a link to each service's own page; they follow the
+rule of `--plane-url` for a link out, without an identifier.
+
+**The subscription map.** A session has a binding, the client profile that
+it was started with. The file named by `--subscriptions` maps bindings to
+subscriptions. It holds names and no credentials:
+
+```json
+{
+  "schema": "cairn.swarm-subscriptions/1",
+  "subscriptions": [
+    {
+      "name": "Team A",
+      "account": "team-a",
+      "harness": "claude",
+      "bindings": ["claude-one"]
+    }
+  ]
+}
+```
+
+`name` is shown on the page. `account` is the `account_id` of the usage
+service. A binding belongs to at most one subscription. The server reads the
+file when it starts and refuses to start with a file that is not valid. An
+agent whose binding has no entry is counted under "Subscription not known",
+so the agents of all rows add up to the agents online. Station shows the
+subscription of its agent by name. A subscription stays in the list, with its
+agents, when the usage service sends no reading for it. An account that the
+service sends and the map does not name is listed under its account name,
+with no agents.
+
+**What a quota row says.** For each window: what is used and what is left,
+in percent of the allowance of that window; the window by its length
+("weekly window", "5-hour window"); when it resets; and the age of the
+reading. The server takes these from the provider's own values and adds no
+rule of its own:
+
+| The service says | The row shows |
+| --- | --- |
+| A percent from 0 to 100 | The numbers, a bar of use with a mark at the limit of 15% left, and amber under 15% left. |
+| The length of the window and its reset time | A second mark of another shape for the share of the window that has passed. Time passed is not use. |
+| No length for the window | "N% left of a window that the service does not name", with no mark for time. The page does not guess its length. |
+| What the window covers | "covers NAME". Otherwise "the service does not say what this window covers". |
+| A percent below 0, above 100, signed or not a number | "not known: the reading is not valid". It is never the least left. |
+| No value for the window | "not known: the service reports no value". |
+| A reset time that has passed | "historic": the last numbers in words, with no bar. It is never the least left. |
+| A reading older than its own `stale_after_seconds`, or `stale` | The last reading in words with its age, with no bar and no amber. |
+
+A percent is a share of a provider's window. The page does not turn it into
+tokens or money, and Cairn knows no prices.
+
+**Tokens.** One total for the UTC day so far, with its boundaries, as the
+token service keeps it. This is not a rolling 24 hours. The line names the
+fidelity that the service reports and the age of the count.
+
+**When a reader fails.** Each reader fails and returns alone. The list
+behind the freshness control names both, with one fixed reason: not set up,
+not reachable, timed out, refused, answer not valid, answer too large, or
+reading too old. The text of an error never reaches the page. While the
+quota reader is not live, every row keeps its agents and shows its last good
+reading in words, with no bar and no amber, and the measure reads "last good
+reading" with the time since which the reader has failed. While the token
+reader is not live, the last good total stays with its time. A failed reader
+changes nothing that comes from the store, and the return of the store does
+not clear it.
 
 ## What a session was asked
 
