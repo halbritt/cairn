@@ -1,0 +1,12 @@
+{
+  "name": "cairn",
+  "metadata": { "description": "Claude Code integrations for Cairn shared memory." },
+  "owner": { "name": "Cairn maintainers" },
+  "plugins": [
+    {
+      "name": "cairn-windows",
+      "source": "./plugins/cairn-windows",
+      "description": "Use shared Cairn memory from native Windows Claude Code over SSH."
+    }
+  ]
+}

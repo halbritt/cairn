@@ -1,0 +1,21 @@
+{
+  "name": "cairn-windows",
+  "version": "1.0.0",
+  "description": "Search, read, save, and correct shared Cairn memory from native Windows Claude Code.",
+  "author": { "name": "Cairn maintainers" },
+  "mcpServers": {
+    "cairn": {
+      "type": "stdio",
+      "command": "ssh.exe",
+      "args": [
+        "-T",
+        "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=yes",
+        "-o", "IdentitiesOnly=yes",
+        "-o", "ClearAllForwardings=yes",
+        "cairn-mcp",
+        "exit 1"
+      ]
+    }
+  }
+}
