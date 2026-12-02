@@ -129,9 +129,16 @@ def seed_opencode_plugin_deps(*targets):
         locked = set()
         for field in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
             locked.update((root_lock.get(field) or {}).keys())
-        if needed <= locked:
-            source = cand
-            break
+        if not needed <= locked:
+            continue
+        # npm's relative .bin links remain valid inside a private copy.
+        # A linked development package can point outside the installed tree.
+        modules_root = nm.resolve()
+        if any(link.readlink().is_absolute() or not link.resolve().is_relative_to(modules_root)
+               for link in nm.rglob("*") if link.is_symlink()):
+            continue
+        source = cand
+        break
     if source is None:
         return False
     for target in targets:
@@ -139,7 +146,7 @@ def seed_opencode_plugin_deps(*targets):
         target.mkdir(parents=True, exist_ok=True)
         dest_nm = target / "node_modules"
         if not dest_nm.exists() and not dest_nm.is_symlink():
-            os.symlink(source / "node_modules", dest_nm)
+            shutil.copytree(source / "node_modules", dest_nm, symlinks=True)
         shutil.copy2(source / "package.json", target / "package.json")
         shutil.copy2(source / "package-lock.json", target / "package-lock.json")
     return True
