@@ -15,6 +15,7 @@ import sys
 import time
 import uuid
 
+import coordination_config
 import disposable_host
 
 
@@ -79,42 +80,20 @@ def check(binary):
         selector.chmod(0o700)
         common = dict(cairn=str(binary), socket=str(socket),
                       token_file=str(home / "worker.token"), repo=repo,
-                      harness="codex", inbox_recall_binding=str(binding_path))
-        coordination_config = home / "coordination.json"
-        memory_config = home / "memory.json"
+                      harness="codex")
         coord = dict(common, state_dir=str(coord_state), binding="resume-probe",
                      native_delivery=True, model="synthetic/probe",
                      process_names=["python3"])
         mem = dict(common, state_dir=str(memory_state), recall_mode="agent_tools",
                    context_lifecycle="compact/1", context_bytes=9500,
                    claude=str(selector))
-        for path, value in ((coordination_config, coord), (memory_config, mem)):
-            path.write_text(json.dumps(value), encoding="utf-8")
-            path.chmod(0o600)
-        source_lifecycle = Path(__file__).resolve().parents[1] / "integrations/lifecycle"
-        lifecycle = home / "lifecycle"
-        spec = importlib.util.spec_from_file_location("fixture_lifecycle_bundle",
-                                                    source_lifecycle / "lifecycle_bundle.py")
-        bundle = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(bundle)
-        bundle.stage_runtime(source_lifecycle, lifecycle)
-        descriptor = bundle.bundle_descriptor(lifecycle)
-
-        def pinned(path):
-            return dict(path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
-
-        manifest = dict(schema="cairn.inbox-recall-binding/2", enabled=True,
-            bridge=dict(pinned(lifecycle / "inbox_recall.py"), bundle=descriptor),
-            engine=dict(pinned(lifecycle / "memory.py"), bundle=descriptor),
-            memory_config=pinned(memory_config), coordination_configs=[pinned(coordination_config)])
-        binding_path.write_text(json.dumps(manifest), encoding="utf-8")
-        binding_path.chmod(0o600)
-        bridge = bundle.Bundle(lifecycle).load_pinned(manifest["bridge"], "inbox_recall")
-        bridge.validate_binding(mem, require_enabled=True)
+        staged = coordination_config.stage_bound_go_lifecycle(
+            cluster.stager_binary(), cluster.lifecycle_binary(), home / "lifecycle-stage", mem, coord)
+        coordination_config_path = staged["coord_config"]
 
         base_event = dict(session_id=session_id, turn_id=turn_id, cwd=str(work),
                           workstream="Fixture repair", model="synthetic/probe")
-        owner = disposable_host.HookOwner.start(lifecycle / "coordination.py", coordination_config,
+        owner = disposable_host.HookOwner.start(staged["coord_launcher"], coordination_config_path,
                                                 env, hook_timeout=15, reply_timeout=20)
 
         def coord_hook(name):
@@ -126,8 +105,7 @@ def check(binary):
 
         def memory_hook(name, source="startup"):
             event = dict(base_event, hook_event_name=name, source=source, prompt="")
-            result = subprocess.run([sys.executable, str(lifecycle / "memory.py"),
-                                     "--config", str(memory_config)], input=json.dumps(event),
+            result = subprocess.run([staged["memory_launcher"]], input=json.dumps(event),
                                     capture_output=True, text=True, env=env, timeout=20)
             require(result.returncode == 0,
                     f"memory {name}/{source}: {result.stdout} {result.stderr}")
@@ -192,8 +170,7 @@ def check(binary):
         transcript = work / "empty-rollout.jsonl"
         transcript.write_text("", encoding="utf-8")
         pre = dict(base_event, hook_event_name="PreCompact", transcript_path=str(transcript))
-        pre_result = subprocess.run([sys.executable, str(lifecycle / "memory.py"),
-            "--config", str(memory_config)], input=json.dumps(pre), text=True,
+        pre_result = subprocess.run([staged["capture_launcher"]], input=json.dumps(pre), text=True,
             capture_output=True, env=env, timeout=20)
         require(pre_result.returncode == 0, f"synthetic PreCompact failed: {pre_result.stderr}")
         compact = memory_hook("SessionStart", "compact")

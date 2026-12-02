@@ -47,21 +47,22 @@ current schema.
 
 ## Host runtime and semantic workers
 
-The installed binding selects the lifecycle executor. The staged Go
+The installed binding selects the lifecycle executor. The Go lifecycle
 executable comes from [`cmd/cairn-lifecycle`](../../cmd/cairn-lifecycle/), with
-shared mechanisms under [`internal/lifecycle`](../../internal/lifecycle/).
-Retained Python bundles use `memory.py` and `coordination.py` under
-[`integrations/lifecycle`](../../integrations/lifecycle/). Upgrading the
-ordinary `cairn` CLI leaves those pinned installations unchanged. The
-[lifecycle bundle contract](../lifecycle-bundles.md) covers validation,
-upgrade and rollback.
+shared mechanisms under [`internal/lifecycle`](../../internal/lifecycle/) and
+immutable staging under [`cmd/cairn-stage-lifecycle`](../../cmd/cairn-stage-lifecycle/).
+The former `integrations/lifecycle` Python bundle has been retired in source;
+upgrading the ordinary `cairn` CLI leaves already-staged host generations
+unchanged. The [lifecycle bundle contract](../lifecycle-bundles.md) covers
+validation, upgrade and rollback.
 
 The Go `semantic/` package supervises external scoring and embedding processes.
-`scripts/install-semantic.sh --stage-rust` stages the offline Rust semantic
-worker package and its model assets via `scripts/semantic_package.py`;
-`cairn serve` selects a worker explicitly (for example via
-`--semantic-rust-config`). The Go supervisor's presence does not mean inference
-runs in Go or that a worker has been configured on a given server.
+`scripts/install-semantic.sh --stage-rust` stages, qualifies (`--qualify`) and
+reversibly activates (`--activate` / `--deactivate`) the offline Rust semantic
+worker package via `scripts/semantic_package.py`; `cairn serve` uses an
+explicit `--semantic-*` flag when supplied, or auto-discovers an owner-only
+`<CAIRN_HOME>/semantic-rust/active-embed.json` unless `--no-semantic-rust` is
+set. The Go supervisor's presence does not mean inference runs in Go.
 
 The [hybrid runtime plan](../plans/hybrid-runtime-consolidation.md) specifies
 moving lifecycle policy to Go and inference to a separate Rust worker. Read its

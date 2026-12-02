@@ -73,6 +73,7 @@ class SelectedMemoryCommands(unittest.TestCase):
                 self.assertNotIn('PRIVATE', str(logs.output))
 
     def test_removed_selected_table_cannot_revive_retained_script(self):
+        self.provider.config.pop('commands', None)
         self.provider.config['lifecycle_selection'] = {'path': '/selected/manifest.json', 'sha256': 'a' * 64}
         with patch.object(plugin, 'run_engine', return_value=types.SimpleNamespace(returncode=1)) as run:
             with self.assertLogs(plugin.logger, 'WARNING'):

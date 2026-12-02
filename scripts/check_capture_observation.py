@@ -7,9 +7,14 @@ import hashlib
 import importlib.util
 import json
 import os
+from http.server import BaseHTTPRequestHandler
+import http.client
 from pathlib import Path
+import socket
+import socketserver
 import subprocess
 import sys
+import threading
 import time
 from unittest.mock import patch
 import uuid
@@ -18,9 +23,6 @@ import disposable_host
 
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("capture_observation_engine", ROOT / "integrations/lifecycle/memory.py")
-engine = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(engine)
 
 SELECTOR = '''#!/usr/bin/env python3
 import json, os, sys, time
@@ -44,18 +46,58 @@ print(json.dumps(dict(type="result", is_error=False, structured_output=selected,
                cache_read_input_tokens=90), modelUsage={"fixture-sonnet-2026-10": {}})))
 '''
 
-CLI_SHIM = '''#!/usr/bin/env python3
-import json, os, sys
-operation = sys.argv[-1]
-blocked = ((operation == "create" and os.environ.get("CAIRN_CAPTURE_PROBE_FAIL_CREATE") == "1")
-           or (operation == "capture-observation" and os.environ.get("CAIRN_CAPTURE_PROBE_FAIL_REPORT") == "1"))
-if blocked:
-    print(json.dumps(dict(schema="cairn.response/1", ok=False, status="AUTHORITY_DENIED",
-                          message="fixture refusal")))
-    sys.exit(1)
-binary = os.environ["CAIRN_CAPTURE_PROBE_REAL_CAIRN"]
-os.execv(binary, [binary, *sys.argv[1:]])
-'''
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, sock_path):
+        super().__init__("localhost")
+        self._sock_path = str(sock_path)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(self._sock_path)
+
+
+class _UnixProxyServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+def _start_fault_proxy(proxy_sock, real_sock, fault_state):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length else b""
+            op = self.path.rsplit("/", 1)[-1]
+            if (op == "create" and fault_state["fail_create"]) or (op == "capture-observation" and fault_state["fail_report"]):
+                payload = json.dumps(dict(schema="cairn.response/1", ok=False, status="AUTHORITY_DENIED", message="fixture refusal")).encode()
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            conn = _UnixHTTPConnection(real_sock)
+            try:
+                fwd_headers = {k: v for k, v in self.headers.items() if k.lower() != "host"}
+                conn.request("POST", self.path, body=body, headers=fwd_headers)
+                resp = conn.getresponse()
+                resp_body = resp.read()
+                self.send_response(resp.status)
+                for k, v in resp.getheaders():
+                    if k.lower() not in ("transfer-encoding", "connection", "content-length"):
+                        self.send_header(k, v)
+                self.send_header("Content-Length", str(len(resp_body)))
+                self.end_headers()
+                self.wfile.write(resp_body)
+            finally:
+                conn.close()
+
+    server = _UnixProxyServer(str(proxy_sock), Handler)
+    os.chmod(proxy_sock, 0o600)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server
 
 
 def check(binary, directory):
@@ -69,9 +111,9 @@ def check(binary, directory):
     selector = root / "selector"
     selector.write_text(SELECTOR)
     selector.chmod(0o700)
-    shim = root / "cli-shim"
-    shim.write_text(CLI_SHIM)
-    shim.chmod(0o700)
+    fault_state = {"fail_create": False, "fail_report": False}
+    proxy_sock = root / "proxy.sock"
+    proxy_server = _start_fault_proxy(proxy_sock, root / "api.sock", fault_state)
     calls = root / "selector-calls"
     work = root / "work"
     (work / ".git").mkdir(parents=True)
@@ -83,7 +125,7 @@ def check(binary, directory):
             result = host.agent(name, operation, body, expected=expected)
             return result if expected == "OK" else result.get("data")
 
-        config = dict(cairn=str(shim), claude=str(selector), socket=str(root / "api.sock"),
+        config = dict(cairn=str(binary), claude=str(selector), socket=str(proxy_sock),
                       token_file=str(root / "hook.token"), repo=repo, state_dir=str(state_dir),
                       harness="claude", model="requested-stub-model", capture_observations=True)
         sessions = {name: str(uuid.uuid4()) for name in (
@@ -107,18 +149,34 @@ def check(binary, directory):
             assert result["more"] is False
             return result["rows"]
 
+        lifecycle_bin = str(Path(binary).resolve().with_name("cairn-lifecycle"))
+        cfg_dir = root / "configs"
+        cfg_dir.mkdir(mode=0o700, exist_ok=True)
+        cfg_seq = 0
+
         def invoke(name, mode, messages=None, *, fail_create=False, fail_report=False, short_timeout=False):
-            settings = dict(CAIRN_HOME=str(root), CAIRN_CAPTURE_PROBE_MODE=mode,
-                            CAIRN_CAPTURE_PROBE_CALLS=str(calls), CAIRN_CAPTURE_PROBE_REAL_CAIRN=binary,
-                            CAIRN_CAPTURE_PROBE_FAIL_CREATE="1" if fail_create else "0",
-                            CAIRN_CAPTURE_PROBE_FAIL_REPORT="1" if fail_report else "0")
-            with patch.dict(os.environ, settings):
-                if short_timeout:
-                    original = engine.select_json
-                    with patch.object(engine, "select_json", side_effect=lambda *args, **kwargs:
-                                      original(*args, timeout=0.2, **kwargs)):
-                        return engine.handle(config, event(name, messages))
-                return engine.handle(config, event(name, messages))
+            nonlocal cfg_seq
+            cfg_seq += 1
+            fault_state["fail_create"] = fail_create
+            fault_state["fail_report"] = fail_report
+            cfg_data = dict(config)
+            if short_timeout:
+                cfg_data["selector_timeout_ms"] = 200
+            cfg_path = cfg_dir / f"cfg-{cfg_seq}.json"
+            cfg_path.write_text(json.dumps(cfg_data))
+            cfg_path.chmod(0o600)
+            run_env = dict(os.environ, CAIRN_HOME=str(root), CAIRN_CAPTURE_PROBE_MODE=mode,
+                           CAIRN_CAPTURE_PROBE_CALLS=str(calls))
+            try:
+                res = subprocess.run([lifecycle_bin, "memory", "--config", str(cfg_path)],
+                                     input=json.dumps(event(name, messages)), text=True,
+                                     capture_output=True, env=run_env, timeout=20)
+            finally:
+                fault_state["fail_create"] = False
+                fault_state["fail_report"] = False
+            if res.returncode != 0:
+                raise RuntimeError(f"capture hook failed ({res.returncode}): {res.stderr}")
+            return json.loads(res.stdout) if res.stdout.strip() else {}
 
         saved = invoke("saved", "saved")
         saved_state = state("saved")
@@ -163,7 +221,7 @@ def check(binary, directory):
             try:
                 invoke(name, mode, **options)
                 raise AssertionError(name + " should fail capture")
-            except engine.HookError:
+            except RuntimeError:
                 pass
             row, = rows(name)
             expected = "write_error" if name == "write_failure" else "error" if name == "provider_error" else "timeout"
@@ -201,12 +259,10 @@ def check(binary, directory):
         for path in state_dir.glob("*.json"):
             assert "RAW_DIALOGUE_SENTINEL" not in path.read_text()
             assert "RAW_SELECTOR_SENTINEL" not in path.read_text()
-        codex = os.environ.get("CAIRN_CODEX_BINARY")
-        if codex:
-            from check_codex_capture_observation_native import check as check_native_codex_capture
-            check_native_codex_capture(codex, binary, root, repo, agent, selector, shim)
         print("Capture hook/CLI/API metering: saved, no selection, skips, timeout, provider and write errors, unknown report; source/output excluded")
     finally:
+        proxy_server.shutdown()
+        proxy_server.server_close()
         host.close()
 
 

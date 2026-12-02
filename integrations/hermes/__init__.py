@@ -115,9 +115,7 @@ class CairnProvider(MemoryProvider):
         self._started_sessions = set()
 
     def _supports_session_start(self):
-        if 'commands' not in self.config and 'lifecycle_selection' not in self.config:
-            return True
-        commands = self.config.get('commands')
+        commands = self.config.get('commands') if type(self.config) is dict else None
         return isinstance(commands, dict) and 'SessionStart' in commands
 
     def is_available(self):
@@ -202,8 +200,6 @@ class CairnProvider(MemoryProvider):
     def engine_command(self, event):
         if type(self.config) is not dict:
             raise ValueError('invalid memory command configuration')
-        if 'commands' not in self.config and 'lifecycle_selection' not in self.config:
-            return [sys.executable, self.config['script'], '--config', self.config['engine_config']], ENGINE_TIMEOUT
         commands = self.config.get('commands')
         argv = commands.get(event) if type(commands) is dict else None
         if (event not in SELECTED_TIMEOUTS or type(argv) is not list or not argv

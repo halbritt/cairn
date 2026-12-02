@@ -535,21 +535,6 @@ def load_coordination_installer(name: str = "codex_coordination_installer"):
     )
 
 
-def lifecycle_bundle():
-    return load_script_module(
-        Path(__file__).resolve().parents[1] / "integrations/lifecycle/lifecycle_bundle.py",
-        "codex_fixture_lifecycle_bundle",
-    )
-
-
-def stage_lifecycle_runtime(destination: Path | str, *, entrypoints=None):
-    return lifecycle_bundle().stage_runtime(
-        Path(__file__).resolve().parents[1] / "integrations/lifecycle",
-        destination,
-        entrypoints=entrypoints,
-    )
-
-
 def stage_hook_metadata_wrapper(profile_dir: Path | str) -> Path:
     """Stage record_codex_hook_metadata.py and codex_fixture_diagnostic.py into profile_dir."""
     source_dir = Path(__file__).resolve().parent
@@ -571,7 +556,7 @@ def wrap_hook_commands(
     wrapper_path: Path | str | None = None,
     diagnostic_path: Path | str | None = None,
     include_hook_kind: bool = False,
-    match_targets: tuple[str, ...] = ("coordination.py",),
+    match_targets: tuple[str, ...] = ("cairn-lifecycle",),
     path_replacements: tuple[tuple[str, str], ...] = (),
 ) -> dict[str, str]:
     """Rewrite hooks.json to wrap matching hook commands with record_codex_hook_metadata.py."""
@@ -599,7 +584,7 @@ def wrap_hook_commands(
                 original = hook.get("command", "")
                 if "--config" not in original or not any(t in original for t in match_targets):
                     continue
-                hook_kind = "coordination" if "coordination.py" in original else "memory"
+                hook_kind = "coordination" if "coordination" in shlex.split(original) else "memory"
                 prefix = [
                     sys.executable,
                     str(wrapper),
@@ -626,27 +611,14 @@ def stage_codex_binding_and_hooks(
     *,
     binding: str,
     config_data: dict[str, Any],
-    python_executable: str = "/usr/bin/python3",
 ) -> tuple[Path, str]:
-    """Write a private Codex binding config and matching 6-event hooks.json."""
+    """Write a private Codex binding config and matching 6-event Go hooks.json."""
+    installer = load_coordination_installer()
     engine_path = Path(engine_root)
     profile_path = Path(profile_dir)
-    bindings = engine_path / "bindings"
-    state_dir = engine_path / "state"
-    bindings.mkdir(parents=True, exist_ok=True, mode=0o700)
-    state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    config_path = bindings / f"{binding}.json"
-    config_path.write_text(json.dumps(config_data), encoding="utf-8")
-    config_path.chmod(0o600)
-    runtime = stage_lifecycle_runtime(engine_path)
-    command = shlex.join([python_executable, str(runtime["coordination.py"]), "hook", "--config", str(config_path)])
-    hooks: dict[str, list[dict[str, Any]]] = {}
-    for event in CODEX_HOOK_EVENTS:
-        timeout = 2 if event in ("SessionEnd", "Interrupt", "PostToolUse") else 15
-        hooks[event] = [{"hooks": [{"type": "command", "command": command, "timeout": timeout}]}]
-    hooks_path = profile_path / "hooks.json"
-    hooks_path.write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
-    hooks_path.chmod(0o600)
+    config_path = installer.install(engine_path, profile_path / "hooks.json", dict(config_data, binding=binding, harness="codex"))
+    lifecycle_bin = installer.resolve_lifecycle_binary(config_data)
+    command = shlex.join([lifecycle_bin, "coordination", "hook", "--config", str(config_path)])
     return config_path, command
 
 

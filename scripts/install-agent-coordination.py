@@ -19,12 +19,34 @@ import sys
 from trial_codex_turn_deadline import ActiveTurnDeadline
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('coordination', ROOT / 'integrations/lifecycle/coordination.py')
-engine = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(engine)
-_bundle_spec = importlib.util.spec_from_file_location('cairn_lifecycle_bundle_installer', ROOT / 'integrations/lifecycle/lifecycle_bundle.py')
-bundle = importlib.util.module_from_spec(_bundle_spec)
-_bundle_spec.loader.exec_module(bundle)
+if str(ROOT / 'scripts') not in sys.path:
+    sys.path.insert(0, str(ROOT / 'scripts'))
+import coordination_config as engine
+
+PLUGIN_COORDINATION_EVENTS = ('TurnStart', 'TurnEnd', 'PostToolUse', 'ProviderObservation', 'ToolStart', 'ToolEnd', 'SessionEnd', 'Interrupt')
+RETIRED_BUNDLE_FILES = (
+    'lifecycle-bundle.json', 'lifecycle_bundle.py', 'memory.py', 'coordination.py',
+    'inbox_recall.py', 'inbox_binding.py', 'grant_ledger.py', 'transcript_recovery.py',
+    'unix_peer_transport.py', 'wake_transport.py', 'process_scan.py', 'codex_queue.py',
+    'claude_channel.py', 'opencode_queue.py', 'hermes_queue.py', 'recall_dispatch.py',
+    'hook_admission.py', 'native_session.py',
+)
+
+
+def resolve_cairn_lifecycle(cairn_executable=None, explicit=None):
+    if explicit:
+        path = Path(explicit).resolve()
+        if not path.is_file():
+            raise ValueError(f'cairn-lifecycle executable does not exist: {path}')
+        return str(path)
+    candidates = []
+    if cairn_executable:
+        candidates.append(Path(cairn_executable).resolve().with_name('cairn-lifecycle'))
+    candidates.extend([shutil.which('cairn-lifecycle'), ROOT / 'bin/cairn-lifecycle'])
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return str(Path(candidate).resolve())
+    raise ValueError('installed cairn-lifecycle executable is required')
 
 
 def backup(path):
@@ -34,15 +56,17 @@ def backup(path):
         target.chmod(0o600)
 
 
-def install_compact_inbox_launcher(root, home):
+def install_compact_inbox_launcher(root, home, cairn_executable=None, cairn_lifecycle=None):
     target = home / '.local/bin/cairn-inbox'
     if str(target.parent) not in os.environ.get('PATH', '').split(os.pathsep):
         raise RuntimeError('compact inbox needs ~/.local/bin on PATH')
-    script = ('#!/bin/sh\nexec env CAIRN_INBOX_ROOT=' + shlex.quote(str(root)) + ' ' +
-              shlex.quote(sys.executable) + ' ' + shlex.quote(str(root / 'coordination.py')) +
-              ' inbox compact "$@"\n')
-    if target.exists() and target.read_text() != script:
-        raise RuntimeError(f'compact inbox launcher at {target} belongs to another installation')
+    lifecycle_bin = resolve_cairn_lifecycle(cairn_executable, cairn_lifecycle)
+    root_prefix = '#!/bin/sh\nexec env CAIRN_INBOX_ROOT=' + shlex.quote(str(root)) + ' '
+    script = root_prefix + shlex.quote(lifecycle_bin) + ' coordination inbox compact "$@"\n'
+    if target.exists():
+        existing = target.read_text()
+        if existing != script and not existing.startswith(root_prefix):
+            raise RuntimeError(f'compact inbox launcher at {target} belongs to another installation')
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     target.write_text(script)
     target.chmod(0o700)
@@ -59,7 +83,7 @@ INBOX_OPTION_KEYS = (
 )
 
 
-def install(root, settings, config, *, reset_inbox_options=False):
+def install(root, settings, config, *, reset_inbox_options=False, cairn_lifecycle=None):
     config = dict(config, state_dir=str(root / 'state' / config['binding']))
     # Several accounts can share this runtime directory; every existing bound
     # account must be disabled before any of its implementation files change.
@@ -87,22 +111,21 @@ def install(root, settings, config, *, reset_inbox_options=False):
         if manifest.get('enabled') is not False:
             raise ValueError('disable the recall binding before reinstalling; repin and validate before re-enabling')
     engine.validate_config(config)
+    lifecycle_bin = resolve_cairn_lifecycle(config['cairn'], cairn_lifecycle)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     bindings = root / 'bindings'
     bindings.mkdir(exist_ok=True, mode=0o700)
     config_path = bindings / (config['binding'] + '.json')
-    script = root / 'coordination.py'
     engine.write_state(config_path, config)
     engine.load_config(config_path)
-    bundle.stage_runtime(ROOT / 'integrations/lifecycle', root)
-    command = [sys.executable, str(script), 'hook', '--config', str(config_path)]
+    for stale in RETIRED_BUNDLE_FILES:
+        (root / stale).unlink(missing_ok=True)
+    command = [lifecycle_bin, 'coordination', 'hook', '--config', str(config_path)]
+    legacy_py = shlex.join([sys.executable, str(root / 'coordination.py'), 'hook', '--config', str(config_path)])
     harness = config['harness']
     if harness in ('codex', 'claude'):
         data = json.loads(settings.read_text()) if settings.exists() else {}
         hooks = data.setdefault('hooks', {})
-        # Codex also reports Interrupt: a natively interrupted turn is actually
-        # idle for presence, while its tools may still be running.
-        # PostToolUse makes one bounded read-only count lookup to cue new inbox work mid-turn.
         events = ('SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd', 'PostToolUse')
         if harness == 'codex':
             events = ('SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd', 'Interrupt', 'PostToolUse')
@@ -110,7 +133,7 @@ def install(root, settings, config, *, reset_inbox_options=False):
             text = shlex.join(command)
             groups = hooks.setdefault(event, [])
             for group in groups:
-                group['hooks'] = [h for h in group['hooks'] if h.get('command') != text]
+                group['hooks'] = [h for h in group['hooks'] if h.get('command') not in (text, legacy_py)]
             groups[:] = [group for group in groups if group['hooks']]
             groups.append({'hooks': [{'type': 'command', 'command': text, 'timeout': 2 if event in ('SessionEnd', 'Interrupt', 'PostToolUse') else 15}]})
         backup(settings)
@@ -125,7 +148,8 @@ def install(root, settings, config, *, reset_inbox_options=False):
         plugins = settings / 'plugins'
         plugins.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / 'integrations/opencode/coordination.ts', plugins / 'cairn-coordination.ts')
-        engine.write_state(settings / 'cairn-coordination.json', dict(python=sys.executable, script=str(script), config=str(config_path)))
+        commands = {ev: [*command] for ev in PLUGIN_COORDINATION_EVENTS}
+        engine.write_state(settings / 'cairn-coordination.json', dict(commands=commands, config=str(config_path), binary=lifecycle_bin))
     elif harness == 'hermes':
         import yaml
         path = settings / 'config.yaml'
@@ -138,7 +162,8 @@ def install(root, settings, config, *, reset_inbox_options=False):
         enabled = data.setdefault('plugins', {}).setdefault('enabled', [])
         if 'cairn-coordination' not in enabled:
             enabled.append('cairn-coordination')
-        engine.write_state(settings / 'cairn-coordination.json', dict(script=str(script), config=str(config_path)))
+        commands = {ev: [*command] for ev in PLUGIN_COORDINATION_EVENTS}
+        engine.write_state(settings / 'cairn-coordination.json', dict(commands=commands, config=str(config_path), binary=lifecycle_bin))
         backup(path)
         engine.write_state(path, data)  # JSON is valid YAML; preserve unrelated values.
     else:
@@ -404,10 +429,11 @@ def register_claude_channel(cairn, directory, config_home):
           'MCP registration alone does not enable the channel and org policy is not bypassed.')
 
 
-def install_service(root):
+def install_service(root, cairn_executable=None, cairn_lifecycle=None):
     service = Path.home() / '.config/systemd/user/cairn-presence.service'
     service.parent.mkdir(parents=True, exist_ok=True)
-    command = shlex.join([sys.executable, str(root / 'coordination.py'), 'watch', '--config-dir', str(root / 'bindings')])
+    lifecycle_bin = resolve_cairn_lifecycle(cairn_executable, cairn_lifecycle)
+    command = shlex.join([lifecycle_bin, 'coordination', 'watch', '--config-dir', str(root / 'bindings')])
     service.write_text(f'''[Unit]
 Description=Cairn native session presence
 After=cairn-api.service
@@ -415,7 +441,6 @@ After=cairn-api.service
 [Service]
 Type=simple
 ExecStart={command}
-Environment=PYTHONDONTWRITEBYTECODE=1
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=10
@@ -484,7 +509,7 @@ def configure_installed_session(args, home):
     if (args.compact_inbox and manifest_schema != 'cairn.inbox-recall-binding/3'
             and not (config_path.parent / 'receipt.json').is_file()
             and (args.config is None or config_path == default_cfg_path)):
-        install_compact_inbox_launcher(root, home)
+        install_compact_inbox_launcher(root, home, installed.get('cairn'), args.cairn_lifecycle)
     result = engine.configure_session_inbox(
         installed, native_session_id=native,
         compact_inbox=args.compact_inbox, notice_batch=args.notice_batch,
@@ -506,6 +531,7 @@ def main():
     parser.add_argument('--clear-session-options', action='store_true', help='remove per-session compact/batch options')
     parser.add_argument('--root', type=Path, default=home / '.local/share/cairn/coordination')
     parser.add_argument('--cairn', default=shutil.which('cairn'))
+    parser.add_argument('--cairn-lifecycle', help='cairn-lifecycle executable (default: beside --cairn or on PATH)')
     parser.add_argument('--socket', type=Path, default=home / '.local/share/cairn/api.sock')
     parser.add_argument('--token-file', type=Path, default=home / '.local/share/cairn/hosted-agent.token')
     parser.add_argument('--repo', default=str(home / 'git/cairn'))
@@ -666,19 +692,18 @@ def main():
         target = ensure_herdr_integration(Path(args.herdr).resolve(), args.harness, args.settings.resolve())
         if target:
             print(f'Herdr {target} integration is current in the selected {args.harness} account home.')
+    lifecycle_bin = resolve_cairn_lifecycle(config['cairn'], args.cairn_lifecycle)
     if compact_inbox:
-        install_compact_inbox_launcher(args.root.resolve(), home)
-    installed = install(args.root.resolve(), args.settings.resolve(), config, reset_inbox_options=True)
+        install_compact_inbox_launcher(args.root.resolve(), home, config['cairn'], lifecycle_bin)
+    installed = install(args.root.resolve(), args.settings.resolve(), config, reset_inbox_options=True, cairn_lifecycle=lifecycle_bin)
     if args.claude_channel_dir is not None:
         register_claude_channel(Path(args.cairn).resolve(), config['claude_channel_dir'],
                                 Path(config['config_home']))
     if args.harness == 'codex':
-        # Codex starts natively (no launcher shim), as on every staged Go
-        # cohort; Herdr idle wake and turn-boundary delivery reach it.
-        command = shlex.join([sys.executable, str(args.root.resolve() / 'coordination.py'), 'hook', '--config', str(installed)])
+        command = shlex.join([lifecycle_bin, 'coordination', 'hook', '--config', str(installed)])
         trust_codex_hooks(args.settings.resolve().parent, args.settings.resolve(), command)
     if not args.no_service:
-        install_service(args.root.resolve())
+        install_service(args.root.resolve(), config['cairn'], lifecycle_bin)
     print(f'Installed {args.harness} coordination binding {args.binding}; start a fresh native session to load hooks.')
 
 

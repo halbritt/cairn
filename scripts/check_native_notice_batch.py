@@ -14,6 +14,7 @@ import sys
 import time
 import uuid
 
+import coordination_config
 import disposable_host
 
 from native_notice_batch_diagnostics import AdvanceDiagnosticWriter
@@ -22,14 +23,6 @@ from native_notice_batch_diagnostics import AdvanceDiagnosticWriter
 def require(value, message):
     if not value:
         raise AssertionError(message)
-
-
-def native_coordinator():
-    path = Path(__file__).resolve().parents[1] / "integrations/lifecycle/coordination.py"
-    spec = importlib.util.spec_from_file_location("disposable_notice_batch", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module, path
 
 
 def call(binary, home, env, role, operation, body):
@@ -45,7 +38,7 @@ def operator(binary, env, operation, body=None, args=()):
 
 def compact(script, root, env, native_session_id, operation, handle, disposition=None, code=None,
             diagnostic_writer=None):
-    command = [sys.executable, str(script), "inbox", "compact", operation, handle]
+    command = [str(script), "coordination", "inbox", "compact", operation, handle]
     if disposition:
         command.append(disposition)
     if code:
@@ -117,7 +110,7 @@ def check(binary, diagnostic_output=None):
             "reason": "Authorize forgetting one source in a disposable native batch fixture"})
         session_id = f"synthetic-native-batch-{uuid.uuid4()}"
         registered = call(binary, home, env, "worker", "agent-register", {
-            "request_id": str(uuid.uuid4()), "binding": session_id,
+            "request_id": str(uuid.uuid4()), "binding": "worker",
             "native_session_id": session_id,
             "metadata": {"harness": "codex", "project": "fixture",
                          "workspace": str(cluster), "state": "idle",
@@ -164,7 +157,7 @@ def check(binary, diagnostic_output=None):
         first = call(binary, home, env, "worker", "session-inbox-claim", claim)["attempt"]
         require(first is not None and first["delivery"]["event"]["event_id"] == events[0]["event_id"],
                 "initial native claim differs")
-        coordinator, script = native_coordinator()
+        script = provided.lifecycle_binary()
         root = cluster / "native-notice-batch-coordination"
         state_dir = root / "state" / "worker"
         state_dir.mkdir(parents=True, mode=0o700)
@@ -173,19 +166,22 @@ def check(binary, diagnostic_output=None):
         config = {"cairn": str(binary), "socket": str(home / "api.sock"),
                   "token_file": str(home / "worker.token"),
                   "state_dir": str(state_dir), "binding": "worker", "harness": "codex",
-                  "repo": repo, "native_delivery": True,
+                  "repo": repo, "native_delivery": True, "process_names": ["python3"],
                   "compact_inbox_version": 1, "notice_batch_version": 1}
-        coordinator.write_state(binding_dir / "worker.json", config)
-        state_path = state_dir / "session.json"
-        state = {"agent": registered, "process": coordinator.process_reference(os.getpid()),
-                 "inbox_intent": {"request_id": claim["request_id"], "session": session,
+        cfg_path = binding_dir / "worker.json"
+        coordination_config.write_state(cfg_path, config)
+        state_path = coordination_config.state_path(config, session_id)
+        state = {"agent": registered, "process": coordination_config.process_reference(os.getpid()),
+                 "inbox_intent": {"request_id": first["attempt_id"], "session": session,
                                   "native_turn_id": turn_id}, "inbox_attempt": first}
-        coordinator.write_state(state_path, state)
-        # The synthetic owner is this script's live process. Helper subprocesses
-        # must descend from it, and all Store calls use the dedicated API socket.
-        cue = coordinator.inbox_context(config, state, state_path,
-                                        {"event": "UserPromptSubmit", "phase": "busy",
-                                         "native_turn_id": turn_id})
+        coordination_config.write_state(state_path, state)
+        wake = coordination_config.wake_message({"session": session, "delivery_id": events[0]["delivery_id"]})
+        hook_ev = {"session_id": session_id, "turn_id": turn_id, "cwd": str(cluster),
+                   "hook_event_name": "UserPromptSubmit", "prompt": wake}
+        hook_res = subprocess.run([str(script), "coordination", "hook", "--config", str(cfg_path)],
+                                  input=json.dumps(hook_ev), text=True, capture_output=True, env=env, timeout=15)
+        require(hook_res.returncode == 0, f"initial Go hook failed: {hook_res.stderr}")
+        cue = json.loads(hook_res.stdout).get("hookSpecificOutput", {}).get("additionalContext", "")
         require("cairn-inbox" in cue and events[0]["body"] in cue,
                 "first compact notice did not expose exact short source")
         attempts = []
@@ -227,7 +223,7 @@ def check(binary, diagnostic_output=None):
                 read_env = dict(env, CAIRN_INBOX_ROOT=str(root), CODEX_THREAD_ID=session_id)
                 read_env.pop("CLAUDE_SESSION_ID", None)
                 unavailable = subprocess.run(
-                    [sys.executable, str(script), "inbox", "compact", "read", handle],
+                    [str(script), "coordination", "inbox", "compact", "read", handle],
                     env=read_env, text=True, capture_output=True, timeout=30)
                 response = json.loads(unavailable.stdout)
                 require(unavailable.returncode != 0
@@ -284,6 +280,11 @@ def check(binary, diagnostic_output=None):
             "attempt_id": final_attempt["attempt_id"], "reason": "delivery_completed"})
         require(closed["finished_at"] is not None,
                 "final native hold not reconciled")
+        cur_agent = json.loads(state_path.read_text())["agent"]
+        registered = call(binary, home, env, "worker", "agent-context", {
+            "request_id": str(uuid.uuid4()), "session": session,
+            "expected_revision": cur_agent["context_revision"],
+            "metadata": dict(cur_agent["metadata"], state="idle")})
         ready = call(binary, home, env, "worker", "session-inbox-ready", session)
         require(ready["delivery_id"] == events[3]["delivery_id"],
                 "fourth notice not available for later turn")
@@ -314,16 +315,21 @@ def check(binary, diagnostic_output=None):
             "request_id": str(uuid.uuid4()), "kind": "notice", "action": "review", "ref": later_ref,
             "destination": {"type": "agent", "name": registered["inbox"]},
             "notice_policy": {"version": 1, "urgency": "urgent", "defer_seconds": 0}})
-        priority_state = {"agent": registered, "process": coordinator.process_reference(os.getpid()),
+        priority_state = {"agent": registered, "process": coordination_config.process_reference(os.getpid()),
                           "inbox_intent": {"request_id": first_priority_batch["attempt_id"],
                                            "session": session, "native_turn_id": next_turn},
                           "inbox_attempt": first_priority_batch,
                           "inbox_journals": [first_priority_batch["attempt_id"]],
                           "inbox_result_policy": {"claim_request_id": first_priority_batch["attempt_id"],
                                                    "version": 1}}
-        coordinator.write_state(state_path, priority_state)
-        priority_cue = coordinator.inbox_context(config, priority_state, state_path,
-            {"event": "UserPromptSubmit", "phase": "busy", "native_turn_id": next_turn})
+        coordination_config.write_state(state_path, priority_state)
+        p_wake = coordination_config.wake_message({"session": session, "delivery_id": first_priority_batch["delivery"]["delivery_id"]})
+        p_ev = {"session_id": session_id, "turn_id": next_turn, "cwd": str(cluster),
+                "hook_event_name": "UserPromptSubmit", "prompt": p_wake}
+        p_res = subprocess.run([str(script), "coordination", "hook", "--config", str(cfg_path)],
+                               input=json.dumps(p_ev), text=True, capture_output=True, env=env, timeout=15)
+        require(p_res.returncode == 0, f"priority Go hook failed: {p_res.stderr}")
+        priority_cue = json.loads(p_res.stdout).get("hookSpecificOutput", {}).get("additionalContext", "")
         require("cairn-inbox" in priority_cue, "new routine item did not receive its own compact context")
         priority_context = json.loads((state_dir / "inbox" /
                                        (first_priority_batch["attempt_id"] + ".json")).read_text())

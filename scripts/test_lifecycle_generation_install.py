@@ -74,18 +74,10 @@ class GenerationInstallation(unittest.TestCase):
         self.work = self.base / "workspace"
         self.work.mkdir(mode=0o700)
         self.inputs = self.base / "old-inputs"
-        spec = importlib.util.spec_from_file_location("r02_legacy_bundle", ROOT / "integrations/lifecycle/lifecycle_bundle.py")
-        bundle = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(bundle)
-        bundle.stage_runtime(ROOT / "integrations/lifecycle", self.inputs)
+        self.inputs.mkdir(mode=0o700)
+        shutil.copyfile(CAIRN, self.inputs / "cairn")
         self.old_dir = self.releases / ("selection-" + OLD_ID)
-        self.write_configs(self.inputs, self.old_dir, "cairn.inbox-recall-binding/2", bundle)
-        self.launches = {
-            "memory": [sys.executable, "-I", "-B", str(self.old_dir / "memory.py"), "--config", str(self.old_dir / "memory.json")],
-            "coordination": [sys.executable, "-I", "-B", str(self.old_dir / "coordination.py"), "hook", "--config", str(self.old_dir / "coordination.json")],
-        }
-        (self.inputs / "retained-argv.json").write_text(json.dumps(self.launches))
-        (self.inputs / "retained-argv.json").chmod(0o600)
+        self.write_configs(self.inputs, self.old_dir, "cairn.inbox-recall-binding/3")
         self.old = self.stage(self.inputs, OLD_ID)
 
     def call(self, argv, payload=None):
@@ -164,10 +156,8 @@ class GenerationInstallation(unittest.TestCase):
         checked = self.call([sys.executable, "-I", "-B", "-c", check, str(self.old_dir)])
         self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, b"validated /2\n", b""))
 
-    def test_install_and_reverse_retains_real_legacy_bytes_and_argv(self):
+    def test_install_and_reverse_retains_go_generation_bytes_and_refuses_public_stub(self):
         original = self.inspect(self.old)
-        before = self.legacy_frontends(self.launches)
-        self.validate_legacy()
 
         new_inputs = self.base / "new-inputs"
         new_inputs.mkdir(mode=0o700)
@@ -180,24 +170,15 @@ class GenerationInstallation(unittest.TestCase):
         self.assertNotEqual(public.returncode, 0)
         self.assertIn(b"INVALID_REQUEST", public.stdout + public.stderr)
 
-        # Reverse selection is explicitly the original independently pinned
-        # generation and its exact stored argv, never a new executor or /2 rewrite.
         self.assertEqual(self.inspect(self.old), original)
-        reverse = json.loads((self.old_dir / "retained-argv.json").read_bytes())
-        self.assertEqual(reverse, self.launches)
-        self.assertEqual(self.legacy_frontends(reverse), before)
         self.assert_preserved()
 
-    def test_tampered_retained_member_refuses_before_reverse_selection(self):
-        before = self.call(self.launches["memory"], self.legacy_event())
-        self.assertEqual((before.returncode, before.stdout, before.stderr), (0, b"{}\n", b""))
-        helper = self.old_dir / "hook_admission.py"
-        helper.chmod(0o600)
-        helper.write_bytes(b"changed installed helper\n")
-        helper.chmod(0o400)
+    def test_tampered_generation_member_refuses_inspection(self):
+        cfg = self.old_dir / "memory.json"
+        cfg.chmod(0o600)
+        cfg.write_bytes(b'{"tampered":true}\n')
+        cfg.chmod(0o400)
         self.inspect(self.old, success=False)
-        result = self.call(self.launches["memory"], self.legacy_event())
-        self.assertNotEqual(result.returncode, 0)
         self.assert_preserved()
 
 

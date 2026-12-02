@@ -42,7 +42,7 @@ The existing source event tables are in the
 [Codex installer](https://github.com/halbritt/cairn/blob/c0c6ddce699b474d1d31b93fe5705c9c0688afb9/scripts/install-codex-hooks.py),
 [OpenCode plugin](../../integrations/opencode/lifecycle.ts),
 [Hermes provider](../../integrations/hermes/__init__.py) and
-[coordination frontend](../../integrations/lifecycle/coordination.py).
+`coordination frontend`.
 They do not by themselves prove which callbacks a running client loaded.
 
 | Harness | Ordinary memory source support | Coordination and unsupported boundary | Current evidence limit |
@@ -65,9 +65,9 @@ to bound-recall acceptance. Retain asynchronous capture uncertainty.
 
 An independent clean source clone fixed the source at `87b2ad3c`; its Git metadata
 was visible inside the existing wrapper. The runner is
-[`check_hybrid_release_baseline.py`](../../scripts/check_hybrid_release_baseline.py),
+`check_hybrid_release_baseline.py`,
 SHA-256 `351a47d8b62159ab0e77cb3f7821291f295cef5fc93a2c91bef66b76385c6e48`.
-Its [companion](../../scripts/test_hybrid_release_baseline.py) is SHA-256
+Its `companion` is SHA-256
 `a756f4dae0f90a939345861362cf986d5e80ef89f71f895d7bb4ba833b7bebb5`.
 The 16 suite pins below matched the captured bytes. The runner retains all
 141 named IDs and the 35/23/83 profile split; no failing assertion was removed.
@@ -100,21 +100,21 @@ The installer row uses the Herdr follow-up; all other rows use the original run.
 
 | Fixture | IDs | SHA-256 | Suite seconds, samples 1 / 2 / 3 |
 | --- | ---: | --- | ---: |
-| [test_installed_lifecycle_bundle.py](../../scripts/test_installed_lifecycle_bundle.py) | 7 | `d3c9067614baf538dc45bf37b293e763240333a185b0ef0a63ceae9f512b49a0` | 0.300580 / 0.334990 / 0.425103 |
-| [test_lifecycle_bundle.py](../../integrations/lifecycle/test_lifecycle_bundle.py) | 6 | `ee4cbbd05832dc717536b98c4491f25721e846ac9a6e91c84ac10c6e8d940966` | 1.005654 / 1.095863 / 1.518356 |
+| `test_installed_lifecycle_bundle.py` | 7 | `d3c9067614baf538dc45bf37b293e763240333a185b0ef0a63ceae9f512b49a0` | 0.300580 / 0.334990 / 0.425103 |
+| `test_lifecycle_bundle.py` | 6 | `ee4cbbd05832dc717536b98c4491f25721e846ac9a6e91c84ac10c6e8d940966` | 1.005654 / 1.095863 / 1.518356 |
 | [test_install_agent_coordination.py](../../scripts/test_install_agent_coordination.py) | 20 | `5bab96d52c0a907b9974670338c98a264695211a0d144919da770a5c98ee6935` | 1.734642 / 1.750113 / 1.704797 |
 | [test_install_agent_coordination_timeout.py](../../scripts/test_install_agent_coordination_timeout.py) | 1 | `2af1de2aeb69672039962c51d71466d116d3d75c2ed928e26542aeb78af5f5c4` | 1.278299 / 1.287700 / 1.331095 |
 | [test_install_agent_coordination_active_turn.py](../../scripts/test_install_agent_coordination_active_turn.py) | 1 | `dc62d773318658f5d5446072118fa6f59b177422397035d852055574dc3366b8` | 1.211372 / 1.218895 / 1.293574 |
-| [test_claude_lifecycle.py](../../scripts/test_claude_lifecycle.py) | 10 | `4f93c793b3730de135ed5155d3491b35c768f6d26e3ddd461729a744b1d4af1a` | 0.174950 / 0.194815 / 0.210614 |
-| [test_codex_lifecycle.py](../../scripts/test_codex_lifecycle.py) | 5 | `0ed57dbe391babaca4bec8e27edfaf041b64613a4dacfde2cd22e2ed032b6800` | 0.145621 / 0.210711 / 0.189987 |
+| `test_claude_lifecycle.py` | 10 | `4f93c793b3730de135ed5155d3491b35c768f6d26e3ddd461729a744b1d4af1a` | 0.174950 / 0.194815 / 0.210614 |
+| `test_codex_lifecycle.py` | 5 | `0ed57dbe391babaca4bec8e27edfaf041b64613a4dacfde2cd22e2ed032b6800` | 0.145621 / 0.210711 / 0.189987 |
 | [test_hermes_lifecycle.py](../../scripts/test_hermes_lifecycle.py) | 4 | `f9bfa9972b974b966984e8752234f09af54b09276dd7356692b371aa486bfdf8` | 1.089272 / 1.155779 / 1.166273 |
-| [test_claude_inbox_recall.py](../../scripts/test_claude_inbox_recall.py) | 3 | `2912f544d44a38d6d10a6bef27bf8a1f4a1965a23861fa3dfcea5c5544cafc03` | 1.289869 / 3.013359 / 1.976461 |
-| [test_inbox_recall_bridge.py](../../scripts/test_inbox_recall_bridge.py) | 1 | `7133f88fe4f8d14b41c8a46f9b4dd1d9ebaabced70606fc53c4cd229e16a1949` | 0.335140 / 0.714761 / 0.430500 |
-| [test_inbox_recovery.py](../../scripts/test_inbox_recovery.py) | 53 | `224605b00dfce70416c918bacc249fd419fc26f5cac925126eb6ddf6ee224e14` | 15.503840 / 19.721705 / 16.982764 |
-| [test_native_session.py](../../integrations/lifecycle/test_native_session.py) | 10 | `d1d41372735ff299fec80244bcc04e835322e47a50a870148f6542b3ff499db5` | 0.009275 / 0.016305 / 0.009704 |
-| [test_unix_peer_transport.py](../../integrations/lifecycle/test_unix_peer_transport.py) | 6 | `1cbc130943d9c2391ab22660cdf66eb2a14d95ef515c8609d444932dd13c4f29` | 0.031313 / 0.039420 / 0.037249 |
-| [test_activation_contention.py](../../scripts/test_activation_contention.py) | 3 | `be2ebd69a02654a4f163582d6cc2864f4fe5cefcb23a167827b1d4c87e119cf5` | 3.785981 / 4.637329 / 3.958718 |
-| [test_idle_wakeup.py](../../scripts/test_idle_wakeup.py) | 4 | `83975cebd94029fc3af92057e46cb69fe5233775813a91a9da153d31908084a8` | 1.898730 / 4.133436 / 2.924964 |
+| `test_claude_inbox_recall.py` | 3 | `2912f544d44a38d6d10a6bef27bf8a1f4a1965a23861fa3dfcea5c5544cafc03` | 1.289869 / 3.013359 / 1.976461 |
+| `test_inbox_recall_bridge.py` | 1 | `7133f88fe4f8d14b41c8a46f9b4dd1d9ebaabced70606fc53c4cd229e16a1949` | 0.335140 / 0.714761 / 0.430500 |
+| `test_inbox_recovery.py` | 53 | `224605b00dfce70416c918bacc249fd419fc26f5cac925126eb6ddf6ee224e14` | 15.503840 / 19.721705 / 16.982764 |
+| `test_native_session.py` | 10 | `d1d41372735ff299fec80244bcc04e835322e47a50a870148f6542b3ff499db5` | 0.009275 / 0.016305 / 0.009704 |
+| `test_unix_peer_transport.py` | 6 | `1cbc130943d9c2391ab22660cdf66eb2a14d95ef515c8609d444932dd13c4f29` | 0.031313 / 0.039420 / 0.037249 |
+| `test_activation_contention.py` | 3 | `be2ebd69a02654a4f163582d6cc2864f4fe5cefcb23a167827b1d4c87e119cf5` | 3.785981 / 4.637329 / 3.958718 |
+| `test_idle_wakeup.py` | 4 | `83975cebd94029fc3af92057e46cb69fe5233775813a91a9da153d31908084a8` | 1.898730 / 4.133436 / 2.924964 |
 | [test_install_wake_service.py](../../scripts/test_install_wake_service.py) | 7 | `e1617dc7b8a1f6e0c0fc05824597b4ddbdc3fed046b041e951a66fbccb4e7bbd` | 0.032060 / 0.054033 / 0.034148 |
 
 The same five nonpassing IDs occur in both applicable populations:
@@ -195,8 +195,8 @@ The five IDs are `TestLifecycleCoordinationClassAPythonGoDifferential`,
 `TestStage2DClassAPythonGoCoordinationCorpus` and
 `TestStage2DClassAPythonGoJournalCorpus`. Their historical `87b2ad3c` source locations were
 `cmd/cairn/lifecycle_coordination_test.go` (stub since retired),
-[coordination](../../internal/lifecycle/coordination/stage2d_parity_test.go) and
-[journal](../../internal/lifecycle/journal/stage2d_parity_test.go).
+`coordination` and
+`journal`.
 At `87b2ad3c`, all five required literal HOME=`/tmp/home`; the private disposable
 host HOME differed. Do not spoof that guard to imply namespace isolation.
 Coordination replaced the guards with per-test temporary homes in `7cbf6a56`,

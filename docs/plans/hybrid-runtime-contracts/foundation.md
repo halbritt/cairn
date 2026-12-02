@@ -122,10 +122,10 @@ schema, authority and compatibility disputes.
 ## Admission and binding contract
 
 The current reference is
-[`hook_admission.py`](../../../integrations/lifecycle/hook_admission.py),
-[`inbox_binding.py`](../../../integrations/lifecycle/inbox_binding.py),
-[`lifecycle_bundle.py`](../../../integrations/lifecycle/lifecycle_bundle.py) and
-[`recall_dispatch.py`](../../../integrations/lifecycle/recall_dispatch.py).
+`hook_admission.py`,
+`inbox_binding.py`,
+`lifecycle_bundle.py` and
+`recall_dispatch.py`.
 The future Go admission operation returns an explicit run/skip/invalid decision,
 reason and normalized observation; callers retain their existing refusal envelope.
 The decision itself grants no store authority.
@@ -326,7 +326,7 @@ current send-journal strings while lifecycle callers use their own mapped text.
 
 The existing sources are
 [`internal/claudechannel`](../../../internal/claudechannel/claudechannel.go) and
-[`unix_peer_transport.py`](../../../integrations/lifecycle/unix_peer_transport.py).
+`unix_peer_transport.py`.
 The proposed `internal/procpeer` owns shared Linux measurement and framing.
 F-01 extracts only operations with real first consumers: `claudechannel` uses
 identity measurement, its existing liveness policy, bounded server framing and
@@ -379,8 +379,8 @@ process-death tests target only children created by that test.
 ## Session and grant-ledger contract
 
 The current state owners are
-[`native_session.py`](../../../integrations/lifecycle/native_session.py) and
-[`grant_ledger.py`](../../../integrations/lifecycle/grant_ledger.py). F-04 supplies
+`native_session.py` and
+`grant_ledger.py`. F-04 supplies
 locked load/update/persist operations to a real lifecycle consumer. It does not
 port the Coordination journal or independently select retries, claims or custody.
 
@@ -959,8 +959,8 @@ successful flush.
 
 ## Memory hook and local API contract
 
-The reference is [`memory.py`](../../../integrations/lifecycle/memory.py),
-[`inbox_recall.py`](../../../integrations/lifecycle/inbox_recall.py) and
+The reference is `memory.py`,
+`inbox_recall.py` and
 [`localapi.Client`](../../../localapi/client.go). `NewClient(socket, tokenFile)`,
 `Call`, `WithDiagnostics` and `ForAgentSession` exist today. F-02/F-03 replace CLI
 subprocess hops with those authenticated local client operations. They preserve

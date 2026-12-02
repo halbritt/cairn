@@ -173,7 +173,7 @@ func NewCoordinationCLI(options CoordinationCLIOptions) (*coordination.CLI, erro
 	reader.ExpectedUID = uid
 	reader.Now = clock
 	engine := reader.BindRecovery(host, coordination.RecoveryHooks{})
-	return &coordination.CLI{
+	cli := &coordination.CLI{
 		Host:          host,
 		Engine:        engine,
 		Profile:       profile,
@@ -186,7 +186,11 @@ func NewCoordinationCLI(options CoordinationCLIOptions) (*coordination.CLI, erro
 		Env:           options.Env,
 		LookupEnv:     options.LookupEnv,
 		ReadInput:     coordination.ReadUTF8Input,
-	}, nil
+	}
+	cli.NextContext = func(ctx context.Context, config, state *value.Value, statePath string, obs *value.Value) (*value.Value, error) {
+		return cli.RenderActiveAttemptContext(ctx, config, state, statePath, obs)
+	}
+	return cli, nil
 }
 
 // NewCoordinationProfile returns the SourceReaderProfile for coordination and

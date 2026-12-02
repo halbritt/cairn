@@ -157,9 +157,9 @@ derives session paths from it and
 its parent with `0700`. Go memory activation
 [`DecideActivation`](../../internal/lifecycle/ledger/activation.go) checks an
 absolute, owner-controlled directory without a plan-root containment rule.
-Python coordination [`validate_config`](../../integrations/lifecycle/coordination.py)
+Python coordination `validate_config`
 also requires an absolute selector; Python memory
-[`handle_event`](../../integrations/lifecycle/memory.py) creates its selected state
+`handle_event` creates its selected state
 directory with `0700`. Neither runtime requires the existing external parent
 to be private or the state to lie inside this bootstrap plan root. Their
 runtime code and the generic compatibility reader are unchanged.
@@ -274,8 +274,8 @@ originating Codex/Claude account; transcript selection
 ([transcript.go](../../internal/lifecycle/transcript/transcript.go):601–614)
 passes the selected home. None requires account mode `0700` or Cairn-root
 containment. Python reverse retains
-[inbox_binding.py](../../integrations/lifecycle/inbox_binding.py):39–51 and
-[hook_admission.py](../../integrations/lifecycle/hook_admission.py):141–145:
+`inbox_binding.py`:39–51 and
+`hook_admission.py`:141–145:
 coordinator home is optional for a single profile, memory home is not required,
 and account matching resolves configured/active paths. No runtime code changes
 are part of this bootstrap cut.

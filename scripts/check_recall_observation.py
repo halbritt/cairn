@@ -16,12 +16,10 @@ import sys
 import time
 import uuid
 
+import coordination_config
 import disposable_host
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('recall_observation_engine', ROOT / 'integrations/lifecycle/memory.py')
-engine = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(engine)
 
 SELECTOR = '''#!/usr/bin/env python3
 import json, sys
@@ -65,15 +63,37 @@ def check(binary, root):
             scope=dict(repo=repo, task_id='*', run_id='*'), claim_type='self', sensitivity='shareable')))
         assert note['record_id']
 
+        lifecycle_bin = str(Path(binary).resolve().with_name('cairn-lifecycle'))
+        stager_bin = str(Path(binary).resolve().with_name('cairn-stage-lifecycle'))
+        cfg_dir = root / 'configs'
+        cfg_dir.mkdir(mode=0o700, exist_ok=True)
+        cfg_seq = 0
+
+        def run_memory_cli(config, event):
+            nonlocal cfg_seq
+            cfg_seq += 1
+            if config.get('harness') == 'codex':
+                staged = coordination_config.stage_unbound_go_memory(
+                    stager_bin, lifecycle_bin, cfg_dir / f'stage-{cfg_seq}', config)
+                argv = [staged['memory_launcher']]
+            else:
+                cfg_path = cfg_dir / f'cfg-{cfg_seq}.json'
+                cfg_path.write_text(json.dumps(config))
+                cfg_path.chmod(0o600)
+                argv = [lifecycle_bin, 'memory', '--config', str(cfg_path)]
+            res = subprocess.run(argv, input=json.dumps(event), text=True,
+                                 capture_output=True, env=env, timeout=20)
+            if res.returncode != 0:
+                raise RuntimeError(f'memory hook failed ({res.returncode}): {res.stderr}')
+            return json.loads(res.stdout) if res.stdout.strip() else {}
+
         def run_hook(harness, selector_on, session=None):
             config = dict(cairn=binary, claude=str(selector), socket=socket, token_file=str(root / 'agent.token'),
-                          repo=repo, state_dir=str(root / ('state-%s-%s' % (harness, selector_on))),
+                          repo=repo, harness=harness, state_dir=str(root / ('state-%s-%s' % (harness, selector_on))),
                           context_bytes=9500, semantic_fallback=selector_on)
-            if harness != 'claude':
-                config['harness'] = harness
             event = dict(hook_event_name='UserPromptSubmit', cwd=str(work), session_id=session or SESSIONS[harness],
                          prompt='Repair lease expiry before it expires')
-            return engine.handle(config, event)
+            return run_memory_cli(config, event)
 
         for harness in ('claude', 'codex', 'opencode'):
             for selector_on in (False, True):
@@ -144,12 +164,12 @@ def check(binary, root):
         assert len(report('--limit', '200', repo)['recall_rollups']['rows']) == before
         # A failure with nothing observed is unknown: a hook that cannot reach the API records nothing, not zeros.
         config = dict(cairn=binary, socket=str(root / 'absent.sock'), token_file=str(root / 'agent.token'), repo=repo,
-                      state_dir=str(root / 'state-unreachable'), context_bytes=9500)
+                      harness='claude', state_dir=str(root / 'state-unreachable'), context_bytes=9500)
         try:
-            engine.handle(config, dict(hook_event_name='UserPromptSubmit', cwd=str(work), session_id=SESSIONS['claude'],
-                                       prompt='Repair lease expiry'))
+            run_memory_cli(config, dict(hook_event_name='UserPromptSubmit', cwd=str(work), session_id=SESSIONS['claude'],
+                                        prompt='Repair lease expiry'))
             raise AssertionError('an unreachable API should fail the hook')
-        except engine.HookError:
+        except RuntimeError:
             pass
         after = report('--limit', '200', repo)
         assert sum(r['observations'] for r in after['recall_rollups']['rows']) == 6

@@ -1,6 +1,6 @@
 # Complete owned native unit driver
 
-The [driver](../../scripts/check_r06_native_unit.py) and private
+The `driver` and private
 [Go helper](../../cmd/cairn-lifecycle/native_unit_fixture_test.go) have two
 separate operations. `--prepare-unit` stages the declared retained Python `/2`
 and Go `/3` installations without starting a native client. `--native-unit`

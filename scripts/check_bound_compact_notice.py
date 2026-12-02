@@ -14,6 +14,7 @@ import sys
 import time
 import uuid
 
+import coordination_config
 import disposable_host
 
 
@@ -76,41 +77,21 @@ def check(binary):
         selector.chmod(0o700)
         common = dict(cairn=str(binary), socket=str(socket),
                       token_file=str(home / 'worker.token'), repo=repo,
-                      harness='codex', inbox_recall_binding=str(binding_path))
-        bindings_dir = home / 'bindings'
-        bindings_dir.mkdir(mode=0o700)
-        coord_config = bindings_dir / 'bound-compact-probe.json'
-        memory_config = home / 'memory.json'
+                      harness='codex')
         coord = dict(common, state_dir=str(coord_state), binding='bound-compact-probe',
                      native_delivery=True, compact_inbox_version=1,
                      model='synthetic/probe', process_names=['python3'])
         mem = dict(common, state_dir=str(memory_state), recall_mode='agent_tools',
                    context_bytes=3000, claude=str(selector))
-        for path, value in ((coord_config, coord), (memory_config, mem)):
-            path.write_text(json.dumps(value), encoding='utf-8')
-            path.chmod(0o600)
-        source_lifecycle = Path(__file__).resolve().parents[1] / "integrations/lifecycle"
-        lifecycle = home / "lifecycle"
-        spec = importlib.util.spec_from_file_location("fixture_lifecycle_bundle",
-                                                    source_lifecycle / "lifecycle_bundle.py")
-        bundle = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(bundle)
-        bundle.stage_runtime(source_lifecycle, lifecycle)
-        descriptor = bundle.bundle_descriptor(lifecycle)
+        staged = coordination_config.stage_bound_go_lifecycle(
+            cluster.stager_binary(), cluster.lifecycle_binary(), home / 'lifecycle-stage', mem, coord)
+        coord_config = staged['coord_config']
+        coord = staged['coord']
+        bindings_dir = home / 'bindings'
+        bindings_dir.mkdir(mode=0o700)
+        coordination_config.write_state(bindings_dir / 'bound-compact-probe.json', coord)
 
-        def pinned(path):
-            return dict(path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
-
-        manifest = dict(schema="cairn.inbox-recall-binding/2", enabled=True,
-            bridge=dict(pinned(lifecycle / "inbox_recall.py"), bundle=descriptor),
-            engine=dict(pinned(lifecycle / "memory.py"), bundle=descriptor),
-            memory_config=pinned(memory_config), coordination_configs=[pinned(coord_config)])
-        binding_path.write_text(json.dumps(manifest), encoding="utf-8")
-        binding_path.chmod(0o600)
-        bridge = bundle.Bundle(lifecycle).load_pinned(manifest["bridge"], "inbox_recall")
-        bridge.validate_binding(mem, require_enabled=True)
-
-        owner = disposable_host.HookOwner.start(lifecycle / 'coordination.py', coord_config, env,
+        owner = disposable_host.HookOwner.start(staged['coord_launcher'], coord_config, env,
                                                 hook_timeout=20, reply_timeout=30)
 
         def owner_request(request, expected_code=0):
@@ -161,16 +142,12 @@ def check(binary):
         require(admitted and admitted['delivery']['delivery_id'] == delivery['delivery_id']
                 and admitted['native_turn_id'] == turn_id,
                 'synthetic host admission did not pin exact delivery and turn')
-        engine_spec = importlib.util.spec_from_file_location('bound_compact_probe_coord',
-                                                            lifecycle / 'coordination.py')
-        engine = importlib.util.module_from_spec(engine_spec)
-        engine_spec.loader.exec_module(engine)
-        state_path = engine.state_path(coord, native_id)
+        state_path = coordination_config.state_path(coord, native_id)
         saved = json.loads(state_path.read_text())
         saved['inbox_intent'] = dict(request_id=claim_id, session=session, native_turn_id=turn_id)
         saved['inbox_attempt'] = admitted
-        engine.write_state(state_path, saved)
-        wake = engine.wake_message(dict(session=session, delivery_id=delivery['delivery_id']))
+        coordination_config.write_state(state_path, saved)
+        wake = coordination_config.wake_message(dict(session=session, delivery_id=delivery['delivery_id']))
         output = hook('UserPromptSubmit', prompt=wake)
         text = output['hookSpecificOutput']['additionalContext']
         contexts = [json.loads(path.read_text()) for path in (coord_state / 'inbox').glob('*.json')]
@@ -182,8 +159,8 @@ def check(binary):
                 and len(context['compact_handle']) == 16, 'compact context identity differs')
         handle = context['compact_handle']
         require(required_body in text and source_body not in text
-                and f'cairn-inbox read {handle}' in text
-                and f'cairn-inbox settle {handle}' in text,
+                and f'read {handle}' in text
+                and f'settle {handle}' in text,
                 'bound hook lost required context or failed scoped source fallback')
         require(len(json.dumps(output, ensure_ascii=False, separators=(',', ':')).encode()) <= 3000,
                 'bound hook exceeded configured byte budget')

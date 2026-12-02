@@ -14,6 +14,30 @@ import sys
 import time
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import coordination_config
+
+
+HOST = r'''#!/usr/bin/env python3
+import json, pathlib, sys
+root=pathlib.Path(__file__).parent
+fixture=json.loads((root/'fixture.json').read_text())
+args=sys.argv[1:]
+if args[:2]==['agent','list']: result={'agents':fixture.get('extra_hosts',[])+[fixture['host']]}
+elif args[:2]==['agent','get']: result={'agent':dict(fixture['host'],**fixture.get('on_recheck',{}))}
+elif args[:2]==['pane','process-info']:
+    if args[-1]==fixture.get('closed_pane'):
+        print(json.dumps({'error':{'code':'pane_not_found'}}),file=sys.stderr)
+        raise SystemExit(1)
+    result={'process_info':fixture['process_info']}
+elif args[:2]==['agent','prompt']:
+    with (root/'prompts.jsonl').open('a') as f: f.write(json.dumps(args)+'\n')
+    if fixture.get('lost_reply'): raise SystemExit(1)
+    result={'type':'agent_prompted','agent':fixture['host']}
+else: raise SystemExit('unexpected host command')
+print(json.dumps({'result':result}))
+'''
+
 
 OWNER = r'''
 import json, os, subprocess, sys
@@ -22,10 +46,10 @@ for line in sys.stdin:
     request = json.loads(line)
     if '_compact' in request:
         env = dict(os.environ, CODEX_THREAD_ID=request['session_id'])
-        result = subprocess.run([sys.executable, script, 'inbox', 'compact', *request['_compact']],
+        result = subprocess.run([script, 'coordination', 'inbox', 'compact', *request['_compact']],
             env=env, text=True, capture_output=True, timeout=15)
     else:
-        result = subprocess.run([sys.executable, script, 'hook', '--config', config],
+        result = subprocess.run([script, 'coordination', 'hook', '--config', config],
             input=line, text=True, capture_output=True, timeout=15)
     print(json.dumps(dict(code=result.returncode, stdout=result.stdout, stderr=result.stderr)), flush=True)
 '''
@@ -33,7 +57,10 @@ for line in sys.stdin:
 
 def check(binary, root, repo, api_call):
     assert os.environ.get("CAIRN_TEST_DATABASE_URL")
-    script = Path(__file__).resolve().parents[1] / "integrations/lifecycle/coordination.py"
+    script = Path(binary).resolve().with_name("cairn-lifecycle")
+    if not script.is_file():
+        script = Path(__file__).resolve().parents[1] / "bin/cairn-lifecycle"
+    assert script.is_file(), f"missing cairn-lifecycle binary near {binary}"
     compact_root = root / "compact-native"
     compact_root.mkdir(mode=0o700)
     configs = compact_root / "bindings"
@@ -79,7 +106,7 @@ def check(binary, root, repo, api_call):
         return output
 
     def watch():
-        subprocess.run([sys.executable, str(script), "watch", "--config-dir", str(configs), "--once"],
+        subprocess.run([str(script), "coordination", "watch", "--config-dir", str(configs), "--once"],
                        capture_output=True, text=True, timeout=15, check=True)
 
     def entry(ident, offline=False):
@@ -272,7 +299,7 @@ def check(binary, root, repo, api_call):
         assert read['body'] == small and read['source'] == notice['ref']
         assert api_call('alice', 'event-status', notice['event_id'])['deliveries'][0]['state'] == 'leased'
         compact(second, 'wrong-native-session', 'settle', handle, 'handled', status='NOT_THIS_SESSION')
-        outsider = subprocess.run([sys.executable, str(script), 'inbox', 'compact', 'settle', handle, 'handled'],
+        outsider = subprocess.run([str(script), 'coordination', 'inbox', 'compact', 'settle', handle, 'handled'],
                                  env=dict(os.environ, CAIRN_INBOX_ROOT=str(compact_root), CODEX_THREAD_ID='native-compact-notice'),
                                  capture_output=True, text=True, timeout=15)
         assert outsider.returncode and json.loads(outsider.stdout)['status'] == 'NOT_THIS_SESSION', outsider.stdout
@@ -359,7 +386,6 @@ def check(binary, root, repo, api_call):
         hook(second, dict(event, session_id='native-compact-response-handled', hook_event_name='SessionEnd'))
         print('Compact handled response: exact source/version and causation preserved; explicit handled settlement committed once across identical retry')
         print('Compact native inbox: real notice/response and oversized history, explicit settlements, process/session/expiry refusals')
-        from test_idle_wakeup import HOST
         idle_root = root/'idle-host'
         idle_root.mkdir()
         herdr = idle_root/'herdr'
@@ -418,15 +444,13 @@ def check(binary, root, repo, api_call):
         assert 'structured inbox context' not in hook(queued_owner, queued_event).get('hookSpecificOutput', {}).get('additionalContext', '')
         queued_delivery = api_call('alice','event-status',queued_message['event_id'])['deliveries'][0]
         assert queued_delivery['state']=='pending' and queued_delivery['attempts']==0
-        spec = importlib.util.spec_from_file_location('native_binding_engine',script)
-        engine = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(engine)
-        queued_path = engine.state_path(installed_config,queued_event['session_id'])
+        queued_path = coordination_config.state_path(installed_config, queued_event['session_id'])
         queued_state = json.loads(queued_path.read_text())
-        marker = dict(transport='codex-queue',session=engine.session_ref(queued_agent),delivery_id=queued_delivery['delivery_id'])
+        marker = dict(transport='codex-queue', session={k: queued_agent[k] for k in ('agent_id', 'execution_id')},
+                      delivery_id=queued_delivery['delivery_id'])
         queued_state['idle_wake'] = marker
-        engine.write_state(queued_path,queued_state)
-        wake_event = dict(queued_event, prompt=engine.wake_message(marker), turn_id='queue-turn')
+        coordination_config.write_state(queued_path, queued_state)
+        wake_event = dict(queued_event, prompt=coordination_config.wake_message(marker), turn_id='queue-turn')
         hook(queued_owner,wake_event)
         queued_context = next(json.loads(p.read_text()) for p in (state/'inbox').glob('*.json')
                               if json.loads(p.read_text())['event_id']==queued_message['event_id'])
@@ -453,13 +477,13 @@ def check(binary, root, repo, api_call):
         assert interrupted_entry['metadata']['state']=='idle', 'Interrupt did not restore idle presence'
         pending = api_call('alice','event-status',interrupt_message['event_id'])['deliveries'][0]
         assert pending['state']=='pending' and pending['attempts']==0, 'Interrupt claimed inbox work'
-        interrupt_path = engine.state_path(installed_config,'native-interrupt')
+        interrupt_path = coordination_config.state_path(installed_config, 'native-interrupt')
         interrupt_state = json.loads(interrupt_path.read_text())
-        interrupt_marker = dict(transport='codex-queue',session=engine.session_ref(interrupt_agent),
+        interrupt_marker = dict(transport='codex-queue', session={k: interrupt_agent[k] for k in ('agent_id', 'execution_id')},
                                 delivery_id=pending['delivery_id'])
         interrupt_state['idle_wake'] = interrupt_marker
-        engine.write_state(interrupt_path,interrupt_state)
-        interrupt_wake = dict(interrupt_event, prompt=engine.wake_message(interrupt_marker), turn_id='interrupt-wake-turn')
+        coordination_config.write_state(interrupt_path, interrupt_state)
+        interrupt_wake = dict(interrupt_event, prompt=coordination_config.wake_message(interrupt_marker), turn_id='interrupt-wake-turn')
         hook(interrupt_owner,interrupt_wake)
         interrupt_context = next(json.loads(p.read_text()) for p in (state/'inbox').glob('*.json')
                               if json.loads(p.read_text())['event_id']==interrupt_message['event_id'])
@@ -503,7 +527,7 @@ def check(binary, root, repo, api_call):
         restore_event = api_call('alice', 'publish', '--request-id', str(uuid.uuid4()), '--to', restoring['inbox'],
             '--kind', 'request', '--version', str(source['version']), source['record_id'])
         hook(second, dict(event, session_id='native-restore-uncertain'))
-        restore_state = next(p for p in state.glob('*.json') if json.loads(p.read_text()).get('registration', {}).get('native_session_id') == 'native-restore-uncertain')
+        restore_state = coordination_config.state_path(installed_config, 'native-restore-uncertain')
         uncertain_state = json.loads(restore_state.read_text())
         # Crash point: the database committed the claim, but only its original
         # intent survived locally. A restore then fences the execution.
@@ -625,7 +649,8 @@ def check(binary, root, repo, api_call):
             assert native['agent_id'] in output['response'], 'Agy did not observe its registered identity'
             assert native['metadata']['observed_model'] == model and native['metadata']['state'] == 'idle'
             finish_native_wake(wake_id, output['conversation_id'])
-            installer.engine.watch_once(installer.engine.load_config(installed))
+            subprocess.run([str(script), 'coordination', 'watch', '--config-dir', str(root / 'native-agy-engine/bindings'), '--once'],
+                check=True, capture_output=True, timeout=15)
             assert not entry(native['agent_id']), 'Exited Agy remained live'
             print('Installed Agy PreInvocation/Stop supplied native identity/model and ended presence after exit')
         if os.environ.get("CAIRN_CLAUDE_BINARY"):
@@ -677,13 +702,13 @@ def check(binary, root, repo, api_call):
                         os.killpg(native.pid, signal.SIGKILL)
                         native.wait(timeout=5)
             finish_native_wake(wake_id, ident)
-            subprocess.run([sys.executable, str(root / "native-claude-engine/coordination.py"), "watch", "--config-dir", str(root / "native-claude-engine/bindings"), "--once"], check=True, capture_output=True, timeout=15)
+            subprocess.run([str(script), "coordination", "watch", "--config-dir", str(root / "native-claude-engine/bindings"), "--once"], check=True, capture_output=True, timeout=15)
             assert not api_call("bob", "agents", "list", "--harness", "claude")["agents"]
             print("Installed Claude hooks associated the actual native conversation with its fresh wake")
         if os.environ.get("CAIRN_NODE_BINARY"):
             opencode_config = configs / "opencode-probe.json"
             opencode_config.write_text(json.dumps(dict(json.loads(config.read_text()), harness="opencode", binding="opencode-probe", state_dir=str(root / "opencode-state"))))
-            subprocess.run([os.environ["CAIRN_NODE_BINARY"], str(Path(__file__).with_name("check_opencode_coordination.mjs")), str(root / "opencode-plugin"), sys.executable, str(script), str(opencode_config)], check=True, timeout=30)
+            subprocess.run([os.environ["CAIRN_NODE_BINARY"], str(Path(__file__).with_name("check_opencode_coordination.mjs")), str(root / "opencode-plugin"), str(script), "coordination", str(opencode_config)], check=True, timeout=30)
             records = api_call("bob", "agents", "list", "--harness", "opencode", "--include-offline")["agents"]
             records = [a for a in records if a['native_session_id'] == 'ses_coordination']
             assert len(records) == 1 and records[0]["stopped"] and records[0]["metadata"]["observed_model"] == "fixture/probe"
@@ -698,7 +723,7 @@ def check(binary, root, repo, api_call):
             (native_home / "config.toml").write_text('model_provider = "fixture"\n[model_providers.fixture]\nname = "Fixture"\nbase_url = "http://127.0.0.1:1/v1"\nwire_api = "responses"\nrequires_openai_auth = false\nrequest_max_retries = 0\nstream_max_retries = 0\n')
             native_config = dict(json.loads(config.read_text()), binding="codex-native", process_names=["codex"], config_home=str(native_home))
             installed = installer.install(root / "native-codex-engine", native_home / "hooks.json", native_config)
-            native_command = shlex.join([sys.executable, str(root / "native-codex-engine/coordination.py"), "hook", "--config", str(installed)])
+            native_command = shlex.join([str(script), "coordination", "hook", "--config", str(installed)])
             native_ids = []
             wake_file, wake_id = prepare_native_wake('codex-native-wake')
             def native_start(rpc):
@@ -723,182 +748,9 @@ def check(binary, root, repo, api_call):
                 else:
                     os.environ['CAIRN_WAKE_CONTEXT'] = previous_wake
             finish_native_wake(wake_id, native_ids[0])
-            subprocess.run([sys.executable, str(root / "native-codex-engine/coordination.py"), "watch", "--config-dir", str(root / "native-codex-engine/bindings"), "--once"], check=True, capture_output=True, timeout=15)
+            subprocess.run([str(script), "coordination", "watch", "--config-dir", str(root / "native-codex-engine/bindings"), "--once"], check=True, capture_output=True, timeout=15)
             remaining = api_call("bob", "agents", "list", "--harness", "codex")["agents"]
             assert not any(a["native_session_id"] in native_ids for a in remaining), "Exited native Codex stayed live"
-
-            candidate_path = os.environ.get("CAIRN_COMPACT_STAGE")
-            if candidate_path:
-                candidate_root = Path(candidate_path).resolve()
-                source_home = candidate_root / "codex"
-                staged_home = root / "native-compact-codex-home"
-                shutil.copytree(source_home, staged_home)
-                (staged_home / "config.toml").write_text(
-                    'model_provider = "fixture"\n'
-                    '[model_providers.fixture]\n'
-                    'name = "Fixture"\n'
-                    'base_url = "http://127.0.0.1:1/v1"\n'
-                    'wire_api = "responses"\n'
-                    'requires_openai_auth = false\n'
-                    'request_max_retries = 0\n'
-                    'stream_max_retries = 0\n', encoding="utf-8")
-                (staged_home / "config.toml").chmod(0o600)
-
-                def replace_stage_paths(value):
-                    if isinstance(value, str):
-                        return value.replace(str(source_home), str(staged_home))
-                    if isinstance(value, list):
-                        return [replace_stage_paths(item) for item in value]
-                    if isinstance(value, dict):
-                        return {key: replace_stage_paths(item) for key, item in value.items()}
-                    return value
-
-                settings_path = staged_home / "hooks.json"
-                settings = replace_stage_paths(json.loads(settings_path.read_text(encoding="utf-8")))
-                settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-                settings_path.chmod(0o600)
-                memory_path = staged_home / "ordinary/config.json"
-                memory = json.loads(memory_path.read_text(encoding="utf-8"))
-                memory.update(cairn=str(candidate_root / "bin/cairn"),
-                              socket=str(root / "api.sock"),
-                              token_file=str(root / "carol.token"), repo=repo,
-                              state_dir=str(staged_home / "ordinary/state"),
-                              inbox_recall_binding=str(staged_home / "binding.json"))
-                memory_path.write_text(json.dumps(memory, indent=2) + "\n", encoding="utf-8")
-                memory_path.chmod(0o600)
-                coordination_path = staged_home / "coordination/bindings/codex-one.json"
-                coordination = json.loads(coordination_path.read_text(encoding="utf-8"))
-                coordination.update(cairn=str(candidate_root / "bin/cairn"),
-                                    socket=str(root / "api.sock"),
-                                    token_file=str(root / "carol.token"), repo=repo,
-                                    config_home=str(staged_home),
-                                    state_dir=str(staged_home / "coordination/state/codex-one"),
-                                    inbox_recall_binding=str(staged_home / "binding.json"))
-                coordination_path.write_text(json.dumps(coordination, indent=2) + "\n", encoding="utf-8")
-                coordination_path.chmod(0o600)
-                bridge_path = staged_home / "inbox_recall.py"
-                memory_engine = staged_home / "ordinary/memory.py"
-                manifest = json.loads((staged_home / "binding.json").read_text(encoding="utf-8"))
-                if manifest.get("schema") != "cairn.inbox-recall-binding/2":
-                    raise RuntimeError("restage the candidate with a complete lifecycle bundle before native verification")
-                manifest.update(enabled=True,
-                    bridge=dict(manifest["bridge"], path=str(bridge_path)),
-                    engine=dict(manifest["engine"], path=str(memory_engine)),
-                    memory_config=dict(path=str(memory_path), sha256=hashlib.sha256(memory_path.read_bytes()).hexdigest()),
-                    coordination_configs=[dict(path=str(coordination_path), sha256=hashlib.sha256(coordination_path.read_bytes()).hexdigest())])
-                manifest_path = staged_home / "binding.json"
-                manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-                manifest_path.chmod(0o600)
-                from codex_loopback_fixture import lifecycle_bundle
-                bridge = lifecycle_bundle().Bundle(staged_home).load_pinned(manifest["bridge"], "inbox_recall")
-                bridge.validate_binding(memory, require_enabled=True)
-                bridge.validate_binding(coordination, require_enabled=True)
-
-                command = next(hook["command"] for groups in settings["hooks"].values()
-                               for group in groups for hook in group["hooks"]
-                               if "coordination.py" in hook.get("command", "")
-                               and "--config" in hook.get("command", ""))
-                native_ids = []
-                wake_file, wake_id = prepare_native_wake("codex-staged-compact")
-
-                def staged_native_start(rpc):
-                    started = rpc("thread/start", dict(cwd=str(root), model="gpt-6-astra",
-                        approvalPolicy="never", sandbox="read-only", ephemeral=True))
-                    ident = started["thread"]["id"]
-                    native_ids.append(ident)
-                    rpc("turn/start", dict(threadId=ident,
-                        input=[dict(type="text", text="Reply OK", text_elements=[])]))
-                    deadline = time.monotonic() + 8
-                    while True:
-                        entries = api_call("carol", "agents", "list", "--harness", "codex")["agents"]
-                        linked = raw_slot("wake-attempts", dict(attempt_id=wake_id))["attempts"][0].get("session")
-                        if (any(agent["native_session_id"] == ident for agent in entries)
-                                and linked):
-                            return
-                        assert time.monotonic() < deadline, "Staged compact binding did not register the native Codex first turn"
-                        time.sleep(.1)
-
-                previous_wake = os.environ.get("CAIRN_WAKE_CONTEXT")
-                os.environ["CAIRN_WAKE_CONTEXT"] = str(wake_file)
-                try:
-                    installer.trust_codex_hooks(staged_home, settings_path, command,
-                        verify=staged_native_start, codex_binary=os.environ["CAIRN_CODEX_BINARY"])
-                finally:
-                    if previous_wake is None:
-                        os.environ.pop("CAIRN_WAKE_CONTEXT", None)
-                    else:
-                        os.environ["CAIRN_WAKE_CONTEXT"] = previous_wake
-                attempt = raw_slot("wake-attempts", dict(attempt_id=wake_id))["attempts"][0]
-                agent = next(agent for agent in api_call("carol", "agents", "list", "--harness", "codex", "--include-offline")["agents"]
-                             if agent["native_session_id"] == native_ids[0])
-                assert attempt.get("session", {}).get("agent_id") == agent["agent_id"]
-                assert agent["metadata"]["observed_model"] == "gpt-6-astra"
-                raw_slot("wake-change", dict(request_id=str(uuid.uuid4()), attempt_id=wake_id,
-                                              operation="finish", reason="fixture_process_stopped"))
-                subprocess.run([sys.executable, str(staged_home / "coordination/coordination.py"),
-                    "watch", "--config-dir", str(staged_home / "coordination/bindings"), "--once"],
-                    check=True, capture_output=True, timeout=15)
-                stopped = api_call("carol", "agents", "list", "--agent-id", agent["agent_id"],
-                                   "--include-offline")["agents"]
-                assert stopped and stopped[0]["stopped"]
-                print("Staged compact Codex binding loaded and registered an actual native first turn against the disposable API; fixture provider only")
-                from check_codex_compact_native import check as check_codex_compact_native
-                for scenario in ("notice", "response", "batch-admission"):
-                    check_codex_compact_native(os.environ["CAIRN_CODEX_BINARY"],
-                        root / ("native-compact-codex-" + scenario), json.loads(config.read_text()),
-                        api_call, candidate_root, scenario=scenario)
-                codex_entry = os.environ.get("CAIRN_CODEX_ENTRY")
-                codex_root = os.environ.get("CAIRN_CODEX_ROOT")
-                if codex_entry and codex_root:
-                    from check_codex_full_inbox_native import check as check_codex_full_inbox_native
-                    route_config = dict(json.loads(config.read_text()),
-                        cairn=str(candidate_root / "bin/cairn"),
-                        socket=str(root / "api.sock"), token_file=str(root / "carol.token"))
-                    complete_fixture = check_codex_full_inbox_native(
-                        binary=os.environ["CAIRN_CODEX_BINARY"],
-                        root=root / "native-full-inbox-codex",
-                        config=route_config, api_call=api_call,
-                        candidate_root=candidate_root, sandbox_auth_file=None,
-                        turn_timeout=120, codex_entry=codex_entry, codex_root=codex_root,
-                        api_role="carol")
-                    assert complete_fixture["result"] == "PASS" and complete_fixture["provider_call"] is False
-                    stall_fixture = check_codex_full_inbox_native(
-                        binary=os.environ["CAIRN_CODEX_BINARY"],
-                        root=root / "native-full-inbox-codex-stall",
-                        config=route_config, api_call=api_call,
-                        candidate_root=candidate_root, sandbox_auth_file=None,
-                        turn_timeout=2, codex_entry=codex_entry, codex_root=codex_root,
-                        mode="stall", api_role="carol")
-                    assert stall_fixture["result"] == "PASS" and stall_fixture["runtime_timeout_proven"] is True
-            if (not os.environ.get("CAIRN_COMPACT_STAGE") and
-                    os.environ.get("CAIRN_CODEX_ENTRY") and os.environ.get("CAIRN_CODEX_ROOT")):
-                from check_codex_full_inbox_native import check as check_codex_full_inbox_native
-                batch_candidate = root / "native-batch-candidate"
-                batch_bin = batch_candidate / "bin"
-                batch_bin.mkdir(parents=True, mode=0o700)
-                shutil.copyfile(Path(binary).resolve(strict=True), batch_bin / "cairn")
-                (batch_bin / "cairn").chmod(0o700)
-                route_config = dict(json.loads(config.read_text()),
-                    cairn=str(batch_bin / "cairn"), socket=str(root / "api.sock"),
-                    token_file=str(root / "carol.token"))
-                trace_dir = Path.home() / ".cache/cairn-221-native-batch-actor"
-                trace_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-                trace_info = trace_dir.lstat()
-                assert stat.S_ISDIR(trace_info.st_mode) and trace_info.st_uid == os.getuid()
-                assert stat.S_IMODE(trace_info.st_mode) == 0o700, \
-                    "native batch actor trace directory must be private"
-                trace_path = trace_dir / ("actor-" + str(uuid.uuid4()) + ".jsonl")
-                batch_fixture = check_codex_full_inbox_native(
-                    binary=os.environ["CAIRN_CODEX_BINARY"],
-                    root=root / "native-batch-codex", config=route_config,
-                    api_call=api_call, candidate_root=batch_candidate,
-                    sandbox_auth_file=None, turn_timeout=120,
-                    codex_entry=os.environ["CAIRN_CODEX_ENTRY"],
-                    codex_root=os.environ["CAIRN_CODEX_ROOT"],
-                    scenario="batch", diagnostic_output=trace_path, api_role="carol")
-                assert batch_fixture["result"] == "PASS"
-                print("Three-notice native Codex fixture retained sanitized response/tool-result classes at:",
-                      str(trace_path))
         print("Native coordination: process ownership, death, resume, fork, model/task context and transcript exclusion passed")
         if os.environ.get("CAIRN_CODEX_BINARY"):
             print("Installed Codex first-turn hooks registered the actual native thread with a fixture-only provider")

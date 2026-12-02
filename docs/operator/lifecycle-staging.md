@@ -140,7 +140,7 @@ refuses any row that would need the retained Python caller, for example any
 bound OpenCode memory row, with "a Go-only generation cannot select the
 retained Python caller". Rows carry `retained_launcher: []`.
 
-[test_r04_host_wiring](../../scripts/test_r04_host_wiring.py) runs the memory
+`test_r04_host_wiring` runs the memory
 and coordination hooks of such a generation for OpenCode, Codex and Claude
 after removing the installer package and every snapshot.
 
@@ -522,7 +522,7 @@ Every row records its `implementation` and `reason`. Current routing is:
 | Other bound callbacks | Existing receipt-selected Python caller. |
 | Unbound Codex/Claude recall and OpenCode ambient/default recall | Receipt-checked ordinary Go `memory` with H=13, including the configured provider pipeline. All selected profiles must be unbound. |
 | Unbound Claude PostToolUse/PostToolUseFailure | Receipt-checked ordinary Go `memory` with H=13; preserves Source tool hints without starting recall or a selector. |
-| OpenCode unbound ambient or omitted/default PostToolUse/PostToolUseFailure | Receipt-checked ordinary Go tool observation with H=13, as for `agent_tools`. Ambient OpenCode installs no PreToolUse row. [Source/Go pairs](../../scripts/test_f02_opencode_ambient.py) compare the hints and state each side writes. |
+| OpenCode unbound ambient or omitted/default PostToolUse/PostToolUseFailure | Receipt-checked ordinary Go tool observation with H=13, as for `agent_tools`. Ambient OpenCode installs no PreToolUse row. `Source/Go pairs` compare the hints and state each side writes. |
 | Unbound Codex PreCompact/Stop and Claude/OpenCode PreCompact/SessionEnd | Receipt-checked Go `memory-capture` with H=150; every selected profile must be unbound. The receipt role stays `memory`, and Codex Stop stays asynchronous. |
 | Other harnesses' tool observation | Existing receipt-selected Python caller. |
 | Coordination hooks for all supported harnesses | Receipt-checked Go `/3` hook entry. Issued inbox commands (completion, acknowledgement, response, finish-reply, drain and compact read/settle/advance) name the checked Go coordination launcher for the same selection when staging published it, and the retained R-02 launcher only when it did not. A present Go launcher with other bytes or mode refuses instead of falling back. Contexts already issued with the retained launcher keep running it until settled. |
@@ -536,7 +536,7 @@ pairs do not qualify a native client, installed hook or live refresh.
 The [checked memory host](../../internal/lifecycle/memoryhost/bound.go) admits
 only the two Claude `agent_tools` tool rows at H=13 before using the existing
 activation, body and post-body check. The
-[bound tool tests](../../scripts/test_r04_bound_tool_wiring.py) require actual
+`bound tool tests` require actual
 emitted Source/Go hint updates, disabled/required/owner exclusions, account and
 privacy boundaries, exact state/stream/request keys and immutable caller
 refusals. Typed configuration-data failures retain the optional Source

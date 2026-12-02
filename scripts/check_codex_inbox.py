@@ -148,7 +148,7 @@ def check(binary, root, config, api_call):
     )
     server.write_config_toml(home, include_model=False, provider_name="Fixture")
     command = shlex.join(
-        [os.sys.executable, str(root / "engine/coordination.py"), "hook", "--config", str(installed)]
+        [installer.resolve_lifecycle_binary(config), "coordination", "hook", "--config", str(installed)]
     )
 
     def verify(rpc):

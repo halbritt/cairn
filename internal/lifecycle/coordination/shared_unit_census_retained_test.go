@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"testing"
 
@@ -120,16 +119,9 @@ func censusRetainedRow(t *testing.T, role string) (*watchCensusRead, WatchCensus
 	if err := os.Chmod(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	_, source, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot locate retained source")
-	}
 	files := map[string]string{}
 	for _, name := range []string{"memory", "coordination"} {
-		raw, err := os.ReadFile(filepath.Join(filepath.Dir(source), "../../../integrations/lifecycle", name+".py"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		raw := []byte("# synthetic closure member " + name + ".py\n")
 		path := filepath.Join(root, name+".py")
 		files[path] = writePrivateFile(t, path, raw, 0400)
 	}

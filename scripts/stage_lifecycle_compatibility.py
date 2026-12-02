@@ -373,6 +373,9 @@ class Assembler:
 
 
 def stage(stager, root, plan):
+    plan = dict(plan)
+    if 'receipt_schema' not in plan and 'sources' not in plan:
+        plan['receipt_schema'] = GO_ONLY_SCHEMA
     required = {'id', 'enabled', 'sources', 'source_revision', 'binary', 'memory_config', 'coordination_configs', 'aliases', 'python', 'shell'}
     if plan.get('receipt_schema') == GO_ONLY_SCHEMA:
         # No sources, aliases or interpreter: a /2 generation has no Python.

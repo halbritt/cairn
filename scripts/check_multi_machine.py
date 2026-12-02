@@ -18,19 +18,12 @@ import time
 from unittest.mock import patch
 import uuid
 
+import coordination_config
 import disposable_host
 
 
 def uid():
     return str(uuid.uuid4())
-
-
-def native_coordination():
-    source = Path(__file__).resolve().parents[1] / "integrations/lifecycle/coordination.py"
-    spec = importlib.util.spec_from_file_location("multi_machine_coordination", source)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def journal_command(argv, body, expected):
@@ -547,7 +540,7 @@ def check(binary, directory):
         # Run the native lifecycle's own durable journal and watcher across
         # two relay outages. The first outage loses completion before send;
         # the second loses the response after the attempt was reconciled.
-        coordination = native_coordination()
+        lifecycle_bin = str(Path(binary).resolve().with_name("cairn-lifecycle"))
         journal_request = a.event("publish", "--request-id", uid(), "--to", b_session["inbox"],
                                   "--kind", "request", "--version", "1",
                                   shareable["record_id"], session=a_session)
@@ -559,20 +552,31 @@ def check(binary, directory):
         journal_attempt = b.call("session-inbox-claim", body=json.dumps(journal_claim))["attempt"]
         state_dir = b_dir / "native-state"
         state_dir.mkdir(mode=0o700)
-        state_path = state_dir / "session.json"
-        native_config = dict(cairn=binary, socket=str(b.socket), token_file=str(b.token_file),
+        bindings_dir = b_dir / "native-bindings"
+        bindings_dir.mkdir(mode=0o700)
+        native_id = b_session.get("native_session_id") or "two-host-native-session"
+        native_config = dict(cairn=str(binary), socket=str(b.socket), token_file=str(b.token_file),
                              state_dir=str(state_dir), binding="two-host-journal", harness="codex",
-                             repo=repo, native_delivery=True)
-        native_state = dict(agent=b_session, process=coordination.process_reference(os.getpid()),
+                             repo=repo, native_delivery=True, process_names=["python3"])
+        cfg_path = bindings_dir / "two-host-journal.json"
+        coordination_config.write_state(cfg_path, native_config)
+        state_path = coordination_config.state_path(native_config, native_id)
+        native_state = dict(agent=b_session, workspace=str(b_dir),
+                            process=coordination_config.process_reference(os.getpid()),
                             inbox_intent=dict(request_id=journal_claim["request_id"],
                                               session=journal_claim["session"],
                                               native_turn_id=journal_claim["native_turn_id"]),
                             inbox_attempt=journal_attempt)
-        coordination.write_state(state_path, native_state)
-        with patch.dict(os.environ, client_env(), clear=True):
-            prompt = coordination.inbox_context(native_config, native_state, state_path,
-                dict(event="UserPromptSubmit", phase="busy", native_turn_id="two-host-journal-turn"))
-        assert "Cairn has a request" in prompt
+        coordination_config.write_state(state_path, native_state)
+        wake = coordination_config.wake_message(dict(session=claim["session"], delivery_id=journal_delivery["delivery_id"]))
+        hook_ev = dict(session_id=native_id, turn_id="two-host-journal-turn", cwd=str(b_dir),
+                       hook_event_name="UserPromptSubmit", prompt=wake)
+        hook_res = subprocess.run([lifecycle_bin, "coordination", "hook", "--config", str(cfg_path)],
+                                  input=json.dumps(hook_ev), text=True, capture_output=True,
+                                  env=client_env(), timeout=15)
+        assert hook_res.returncode == 0, hook_res.stderr
+        prompt = json.loads(hook_res.stdout).get("hookSpecificOutput", {}).get("additionalContext", "")
+        assert "Cairn has a request" in prompt, prompt
         context_path = state_dir / "inbox" / (journal_attempt["attempt_id"] + ".json")
         context = json.loads(context_path.read_text())
         assert context["schema"] == "cairn.session-inbox/1"
@@ -581,13 +585,15 @@ def check(binary, directory):
                         "API_CONNECTION_FAILED")
         expire_delivery(journal_delivery["delivery_id"])
         b_relay = start_relay(binary, b_dir, faults.port, cert)
-        with patch.dict(os.environ, client_env(), clear=True):
-            coordination.watch_inbox(native_config, native_state, state_path)
+        watch_res = subprocess.run([lifecycle_bin, "coordination", "watch", "--config-dir", str(bindings_dir), "--once"],
+                                   text=True, capture_output=True, env=client_env(), timeout=15)
+        assert watch_res.returncode == 0, watch_res.stderr
+        native_state = json.loads(state_path.read_text())
         journal_status = a.event("event-status", journal_request["event_id"],
                                  session=a_session)["deliveries"][0]
         assert journal_status["state"] == "handled" and journal_status["late"]
         assert "inbox_intent" not in native_state
-        intent = json.loads(coordination.intent_path(str(state_dir),
+        intent = json.loads(coordination_config.intent_path(str(state_dir),
                             journal_attempt["attempt_id"]).read_text())
         assert intent["completion"]["status"] == "committed"
         result_ref = intent["completion"]["result"]
@@ -596,9 +602,10 @@ def check(binary, directory):
         journal_command([*context["response"], "--version", str(result_ref["version"]),
                          result_ref["record_id"]], "", "API_CONNECTION_FAILED")
         b_relay = start_relay(binary, b_dir, faults.port, cert)
-        with patch.dict(os.environ, client_env(), clear=True):
-            coordination.watch_inbox(native_config, native_state, state_path)
-        intent = json.loads(coordination.intent_path(str(state_dir),
+        watch_res2 = subprocess.run([lifecycle_bin, "coordination", "watch", "--config-dir", str(bindings_dir), "--once"],
+                                    text=True, capture_output=True, env=client_env(), timeout=15)
+        assert watch_res2.returncode == 0, watch_res2.stderr
+        intent = json.loads(coordination_config.intent_path(str(state_dir),
                             journal_attempt["attempt_id"]).read_text())
         assert intent["response"]["status"] == "committed"
         assert disposable_count("SELECT count(*) FROM cairn.agent_event WHERE kind='response' "

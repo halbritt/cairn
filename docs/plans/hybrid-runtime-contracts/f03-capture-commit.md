@@ -3,7 +3,7 @@
 `memoryclient.Client.CommitCaptureSelection(ctx, CaptureInput)` validates a
 selected checkpoint and up to three reusable notes, then saves the resulting
 records in order. It ports the selection and save portion of
-[`integrations/lifecycle/memory.py`](../../../integrations/lifecycle/memory.py)
+`integrations/lifecycle/memory.py`
 (`selected_writes`, `save_note`, and the capture save loop). The Source SHA-256
 is `6c9cafcde3600671ed11e4f49f220c086e33ebf998051969931a9e232059f597`.
 The accepted F-R1 criteria are `68719609-0aea-43eb-aa5a-a9b570330227/v1`,

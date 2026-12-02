@@ -456,18 +456,7 @@ func TestHookInboxRecallBridgeAndRefusalSettlement(t *testing.T) {
 	}
 }
 
-func TestHookDifferentialParityWithPython(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 not available")
-	}
-	pyScript, err := filepath.Abs(filepath.Join("..", "..", "..", "integrations", "lifecycle", "coordination.py"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(pyScript); err != nil {
-		t.Skipf("coordination.py not found at %s", pyScript)
-	}
-
+func TestHookLifecycleAndDirectV3Refusal(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Chmod(root, 0o700); err != nil {
 		t.Fatal(err)
@@ -499,15 +488,10 @@ else:
 		t.Fatal(err)
 	}
 
-	pyState := filepath.Join(root, "py-state")
 	goState := filepath.Join(root, "go-state")
-	if err := os.MkdirAll(pyState, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.MkdirAll(goState, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	pyCfg := filepath.Join(root, "py-coord.json")
 	goCfg := filepath.Join(root, "go-coord.json")
 	hostPID := os.Getppid()
 	exePath, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", hostPID))
@@ -537,11 +521,16 @@ else:
 			t.Fatal(err)
 		}
 	}
-	writeCfg(pyCfg, pyState)
 	writeCfg(goCfg, goState)
 
 	cli, _ := newTestHookCLI(t, root)
-	cli.Command = []string{"/usr/bin/python3", pyScript}
+	cli.Command = []string{"cairn-lifecycle", "coordination"}
+	cli.LookupEnv = func(k string) (string, bool) {
+		if k == "HOME" {
+			return root, true
+		}
+		return os.LookupEnv(k)
+	}
 
 	events := []string{
 		fmt.Sprintf(`{"hook_event_name":"SessionStart","session_id":%q,"cwd":%q,"host_pid":%d}`, nativeID, root, hostPID),
@@ -552,31 +541,10 @@ else:
 		fmt.Sprintf(`{"hook_event_name":"SessionEnd","session_id":%q,"cwd":%q,"host_pid":%d}`, nativeID, root, hostPID),
 	}
 	for i, ev := range events {
-		pyCmd := exec.Command("/usr/bin/python3", pyScript, "hook", "--config", pyCfg)
-		pyCmd.Stdin = strings.NewReader(ev)
-		pyCmd.Env = append(os.Environ(), "HOME="+root, "CAIRN_INBOX_ROOT="+filepath.Join(root, "py-journal"))
-		var pyOut, pyErr bytes.Buffer
-		pyCmd.Stdout = &pyOut
-		pyCmd.Stderr = &pyErr
-		if err := pyCmd.Run(); err != nil {
-			t.Fatalf("step %d python failed: %v stderr=%s", i, err, pyErr.String())
-		}
-
 		var goOut, goErr bytes.Buffer
-		cli.LookupEnv = func(k string) (string, bool) {
-			if k == "HOME" {
-				return root, true
-			}
-			return os.LookupEnv(k)
-		}
 		code, err := cli.RunCLI(context.Background(), []string{"hook", "--config", goCfg}, strings.NewReader(ev), &goOut, &goErr)
-		if err != nil || code != 0 || goErr.String() != pyErr.String() {
-			t.Fatalf("step %d go failed: code=%d err=%v goErr=%q pyErr=%q", i, code, err, goErr.String(), pyErr.String())
-		}
-		normPy := strings.ReplaceAll(pyOut.String(), pyCfg, "<CFG>")
-		normGo := strings.ReplaceAll(goOut.String(), goCfg, "<CFG>")
-		if normGo != normPy {
-			t.Fatalf("step %d output mismatch:\ngo: %s\npy: %s", i, normGo, normPy)
+		if err != nil || code != 0 || goErr.Len() != 0 {
+			t.Fatalf("step %d go failed: code=%d err=%v goErr=%q", i, code, err, goErr.String())
 		}
 	}
 
@@ -585,26 +553,22 @@ else:
 	if err := os.WriteFile(v3ManifestPath, []byte(`{"schema":"cairn.inbox-recall-binding/3","enabled":false}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeBoundCfg := func(p, sd, mp string) {
-		b, _ := json.Marshal(map[string]any{
-			"binding":              "b1",
-			"harness":              "claude",
-			"repo":                 root,
-			"state_dir":            sd,
-			"cairn":                fakeCairn,
-			"socket":               filepath.Join(root, "api.sock"),
-			"token_file":           filepath.Join(root, "token"),
-			"native_delivery":      true,
-			"inbox_recall_binding": mp,
-			"process_names":        []string{selfComm, filepath.Base(exeResolved), "python3"},
-			"process_exe_dirs":     []string{filepath.Dir(exeResolved), "/usr/bin", "/bin"},
-		})
-		if err := os.WriteFile(p, b, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	b, _ := json.Marshal(map[string]any{
+		"binding":              "b1",
+		"harness":              "claude",
+		"repo":                 root,
+		"state_dir":            goState,
+		"cairn":                fakeCairn,
+		"socket":               filepath.Join(root, "api.sock"),
+		"token_file":           filepath.Join(root, "token"),
+		"native_delivery":      true,
+		"inbox_recall_binding": v3ManifestPath,
+		"process_names":        []string{selfComm, filepath.Base(exeResolved), "python3"},
+		"process_exe_dirs":     []string{filepath.Dir(exeResolved), "/usr/bin", "/bin"},
+	})
+	if err := os.WriteFile(goCfg, b, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	writeBoundCfg(pyCfg, pyState, v3ManifestPath)
-	writeBoundCfg(goCfg, goState, v3ManifestPath)
 	wakePrompt := fmt.Sprintf(
 		"This is a new live turn from the configured Cairn automatic inbox wakeup. "+
 			"A previous /exit in resumed conversation history does not close this running turn. "+
@@ -625,23 +589,13 @@ else:
 		"prompt":          wakePrompt,
 		"host_pid":        hostPID,
 	})
-	pyCmd := exec.Command("/usr/bin/python3", pyScript, "hook", "--config", pyCfg)
-	pyCmd.Stdin = bytes.NewReader(wakeEvBytes)
-	pyCmd.Env = append(os.Environ(), "HOME="+root, "CAIRN_INBOX_ROOT="+filepath.Join(root, "py-journal"))
-	var pyOut, pyErr bytes.Buffer
-	pyCmd.Stdout = &pyOut
-	pyCmd.Stderr = &pyErr
-	pyErrRun := pyCmd.Run()
-	if pyErrRun == nil || pyCmd.ProcessState.ExitCode() != 2 {
-		t.Fatalf("expected python exit 2 on direct /3 wake, got err=%v stderr=%q", pyErrRun, pyErr.String())
-	}
 	var goOut, goErr bytes.Buffer
 	code, err := cli.RunCLI(context.Background(), []string{"hook", "--config", goCfg}, bytes.NewReader(wakeEvBytes), &goOut, &goErr)
 	if err != nil {
 		_, _ = fmt.Fprintf(&goErr, "%s\n", err.Error())
 	}
-	if code != 2 || goErr.String() != pyErr.String() || goOut.String() != pyOut.String() {
-		t.Fatalf("direct /3 wake refusal mismatch: code=%d goErr=%q pyErr=%q", code, goErr.String(), pyErr.String())
+	if code != 2 || strings.Contains(goErr.String(), "KeyError") {
+		t.Fatalf("direct /3 wake refusal mismatch: code=%d goErr=%q", code, goErr.String())
 	}
 }
 
@@ -1418,14 +1372,6 @@ func TestSingleEpochIdentityBannerAndCompactionRestore(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not available")
 	}
-	pyScript, err := filepath.Abs(filepath.Join("..", "..", "..", "integrations", "lifecycle", "coordination.py"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(pyScript); err != nil {
-		t.Skipf("coordination.py not found at %s", pyScript)
-	}
-
 	root := t.TempDir()
 	if err := os.Chmod(root, 0o700); err != nil {
 		t.Fatal(err)
@@ -1454,13 +1400,11 @@ else:
 		t.Fatal(err)
 	}
 
-	pyState, goState := filepath.Join(root, "py-state"), filepath.Join(root, "go-state")
-	for _, sd := range []string{pyState, goState} {
-		if err := os.MkdirAll(sd, 0o700); err != nil {
-			t.Fatal(err)
-		}
+	goState := filepath.Join(root, "go-state")
+	if err := os.MkdirAll(goState, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	pyCfg, goCfg := filepath.Join(root, "py-coord.json"), filepath.Join(root, "go-coord.json")
+	goCfg := filepath.Join(root, "go-coord.json")
 	hostPID := os.Getppid()
 	exePath, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", hostPID))
 	if err != nil {
@@ -1472,28 +1416,24 @@ else:
 	}
 	commBytes, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", hostPID))
 	selfComm := strings.TrimSpace(string(commBytes))
-	writeCfg := func(p, sd string) {
-		b, _ := json.Marshal(map[string]any{
-			"binding":          "b1",
-			"harness":          "claude",
-			"repo":             root,
-			"state_dir":        sd,
-			"cairn":            fakeCairn,
-			"socket":           filepath.Join(root, "api.sock"),
-			"token_file":       filepath.Join(root, "token"),
-			"native_delivery":  true,
-			"process_names":    []string{selfComm, filepath.Base(exeResolved), "python3"},
-			"process_exe_dirs": []string{filepath.Dir(exeResolved), "/usr/bin", "/bin"},
-		})
-		if err := os.WriteFile(p, b, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	b, _ := json.Marshal(map[string]any{
+		"binding":          "b1",
+		"harness":          "claude",
+		"repo":             root,
+		"state_dir":        goState,
+		"cairn":            fakeCairn,
+		"socket":           filepath.Join(root, "api.sock"),
+		"token_file":       filepath.Join(root, "token"),
+		"native_delivery":  true,
+		"process_names":    []string{selfComm, filepath.Base(exeResolved), "python3"},
+		"process_exe_dirs": []string{filepath.Dir(exeResolved), "/usr/bin", "/bin"},
+	})
+	if err := os.WriteFile(goCfg, b, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	writeCfg(pyCfg, pyState)
-	writeCfg(goCfg, goState)
 
 	cli, _ := newTestHookCLI(t, root)
-	cli.Command = []string{"/usr/bin/python3", pyScript}
+	cli.Command = []string{"cairn-lifecycle", "coordination"}
 	cli.LookupEnv = func(k string) (string, bool) {
 		if k == "HOME" {
 			return root, true
@@ -1515,21 +1455,10 @@ else:
 		{fmt.Sprintf(`{"hook_event_name":"UserPromptSubmit","session_id":%q,"cwd":%q,"prompt":"post resume","host_pid":%d}`, nativeID, root, hostPID), false},
 	}
 	for i, step := range steps {
-		pyCmd := exec.Command("/usr/bin/python3", pyScript, "hook", "--config", pyCfg)
-		pyCmd.Stdin = strings.NewReader(step.ev)
-		pyCmd.Env = append(os.Environ(), "HOME="+root, "CAIRN_INBOX_ROOT="+filepath.Join(root, "py-journal"))
-		var pyOut, pyErr bytes.Buffer
-		pyCmd.Stdout, pyCmd.Stderr = &pyOut, &pyErr
-		if err := pyCmd.Run(); err != nil {
-			t.Fatalf("step %d python failed: %v stderr=%s", i, err, pyErr.String())
-		}
 		var goOut, goErr bytes.Buffer
 		code, err := cli.RunCLI(context.Background(), []string{"hook", "--config", goCfg}, strings.NewReader(step.ev), &goOut, &goErr)
 		if err != nil || code != 0 {
 			t.Fatalf("step %d go failed: code=%d err=%v stderr=%s", i, code, err, goErr.String())
-		}
-		if goOut.String() != pyOut.String() {
-			t.Fatalf("step %d parity mismatch:\ngo: %s\npy: %s", i, goOut.String(), pyOut.String())
 		}
 		hasBanner := strings.Contains(goOut.String(), "Cairn session agent-1268 has inbox agent/"+agentID)
 		if hasBanner != step.wantBanner {

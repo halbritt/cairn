@@ -38,7 +38,13 @@ type selectorSpec struct {
 }
 
 func captureProvider(ctx context.Context, config, excerpt, observed *value.Value) (*value.Value, error) {
-	return selectorProvider(ctx, config, excerpt, observed, selectorSpec{captureSchemaJSON, capturePrompt, "capture", 35 * time.Second})
+	timeout := 35 * time.Second
+	if v := config.Get("selector_timeout_ms"); v != nil && v.Kind == value.Int {
+		if n, ok := captureMetric(v, 150000); ok && n > 0 {
+			timeout = time.Duration(n) * time.Millisecond
+		}
+	}
+	return selectorProvider(ctx, config, excerpt, observed, selectorSpec{captureSchemaJSON, capturePrompt, "capture", timeout})
 }
 
 func selectorProvider(ctx context.Context, config, excerpt, observed *value.Value, spec selectorSpec) (*value.Value, error) {

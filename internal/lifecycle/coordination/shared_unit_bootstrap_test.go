@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -53,16 +52,12 @@ func bootstrapEffectFixture(t *testing.T) (*grantCurrentnessFixture, *UnitBootst
 	if err := os.Mkdir(sourceDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	_, source, _, _ := runtime.Caller(0)
 	files := value.Mapping()
 	for _, name := range CompatibilityClosureMembers {
 		if name == "lifecycle_compatibility.py" {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(filepath.Dir(source), "../../../integrations/lifecycle", name))
-		if err != nil {
-			t.Fatal(err)
-		}
+		raw := []byte("# synthetic closure member " + name + "\n")
 		files.Set(name, value.Text(writePrivateFile(t, filepath.Join(sourceDir, name), raw, 0400)))
 	}
 	digest, err := canonicalSortedJSONSHA256(files)
@@ -190,14 +185,10 @@ func bootstrapCurrent3Fixture(t *testing.T, f *grantCurrentnessFixture, target *
 	coords := nativeList(toValue(profiles["coord"]))
 	manifest := nativeMap("schema", "cairn.inbox-recall-binding/3", "enabled", false, "binary", bin, "memory_config", toValue(profiles["memory"]), "coordination_configs", coords)
 	bindingSHA := writePrivateFile(t, bindingPath, mustCurrentnessJSON(t, manifest), 0400)
-	_, source, _, _ := runtime.Caller(0)
 	hashes := map[string]string{}
 	bodies := map[string][]byte{}
 	for _, name := range CompatibilityClosureMembers {
-		raw, err := os.ReadFile(filepath.Join(filepath.Dir(source), "../../../integrations/lifecycle", name))
-		if err != nil {
-			t.Fatal(err)
-		}
+		raw := []byte("# synthetic closure member " + name + "\n")
 		bodies[name] = raw
 		path := filepath.Join(root, "source-inputs", name)
 		hashes[name] = writePrivateFile(t, path, raw, 0400)

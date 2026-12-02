@@ -33,7 +33,9 @@ try {
     const text = 'Cairn lifecycle memory:\\n' + JSON.stringify({selected:[], index:[{record_id:"note", version:1}], expanded:{selection:{record:{body:"Useful PostgreSQL lesson"}}}});
     console.log(JSON.stringify(recall && !event.retained_record_ids.includes("note") ? {hookSpecificOutput:{additionalContext:text}} : {}));
   `)
-  await writeFile(join(root, "cairn-lifecycle.json"), JSON.stringify({ python: process.execPath, script: join(root, "engine.mjs"), engine_config: "unused" }))
+  const engineArgv = [process.execPath, join(root, "engine.mjs"), "--config", "unused"]
+  const commands = Object.fromEntries(["SessionStart", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PreCompact", "SessionEnd"].map(name => [name, engineArgv]))
+  await writeFile(join(root, "cairn-lifecycle.json"), JSON.stringify({ commands, engine_config: "unused" }))
   const plugin = (await import(pathToFileURL(join(root, "plugins/lifecycle.ts")))).default
   const owner = (id = "one", sessionID = "ses_owner") => ({ info: { role: "user", id, sessionID }, parts: [{ type: "text", text: "Continue PostgreSQL migration." }] })
   const client = { session: {
@@ -101,7 +103,7 @@ try {
   console.warn = msg => warnings.push(msg)
   try {
     await writeFile(join(root, "engine-err.mjs"), 'console.error("Cairn lifecycle: specific error diagnostic; use native tools or an explicit handoff."); process.exit(1);')
-    await writeFile(join(root, "cairn-lifecycle.json"), JSON.stringify({ python: process.execPath, script: join(root, "engine-err.mjs"), engine_config: "unused" }))
+    await writeFile(join(root, "cairn-lifecycle.json"), JSON.stringify({ commands: { SessionStart: [process.execPath, join(root, "engine-err.mjs"), "--config", "unused"] }, engine_config: "unused" }))
     const errPlugin = (await import(pathToFileURL(join(root, "plugins/lifecycle.ts")) + "?v=err")).default
     const errHooks = await errPlugin({ client, directory: root, worktree: root })
     await errHooks["experimental.chat.messages.transform"]({}, { messages: [owner("err", "ses_err")] })

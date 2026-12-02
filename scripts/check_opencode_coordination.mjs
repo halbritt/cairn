@@ -1,13 +1,17 @@
-// Real Python coordinator/API with the installed OpenCode plugin interface.
+// Real Go coordinator/API with the installed OpenCode plugin interface.
 import assert from "node:assert/strict"
 import { mkdir, copyFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 
-const [root, python, script, config] = process.argv.slice(2)
+const [root, executable, subcommand, config] = process.argv.slice(2)
 await mkdir(join(root, "plugins"), { recursive: true })
 await copyFile(new URL("../integrations/opencode/coordination.ts", import.meta.url), join(root, "plugins/coordination.ts"))
-await writeFile(join(root, "cairn-coordination.json"), JSON.stringify({ python, script, config }))
+const hookArgv = subcommand.endsWith(".py")
+  ? [executable, subcommand, "hook", "--config", config]
+  : [executable, subcommand, "hook", "--config", config]
+const commands = Object.fromEntries(["TurnStart", "TurnEnd", "PostToolUse", "SessionEnd", "Interrupt"].map(event => [event, [...hookArgv]]))
+await writeFile(join(root, "cairn-coordination.json"), JSON.stringify({ commands, config }))
 const plugin = (await import(pathToFileURL(join(root, "plugins/coordination.ts")))).default
 const hooks = await plugin({ directory: root })
 const owner = { info: { role: "user", id: "msg_probe", sessionID: "ses_coordination", model: { providerID: "fixture", modelID: "probe" } },

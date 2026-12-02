@@ -93,9 +93,7 @@ const plugin: Plugin = async ({ directory, client }) => {
 
   function invoke(id: string, event: string, model = "", turn_id = "", admission?: Admission,
                   extra: Record<string, string> = {}, timeout = 15000): Promise<any> {
-    const argv = config.commands === undefined
-      ? [config.python, config.script, "hook", "--config", config.config]
-      : config.commands[event]
+    const argv = config.commands?.[event]
     if (!Array.isArray(argv) || argv.length === 0 || argv.some(value => typeof value !== "string" || !value || value.includes("\0"))) {
       return Promise.reject(new Error("Invalid selected coordination command"))
     }

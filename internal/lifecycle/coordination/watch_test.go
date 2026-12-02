@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -183,6 +182,16 @@ func TestWatchRetiresStaleSessionAndSuppressesWake(t *testing.T) {
 	}
 	if len(ops) != 0 || errOut.Len() != 0 {
 		t.Fatalf("expected zero ops/errors on subsequent watch of retired session, got ops=%v errOut=%q", ops, errOut.String())
+	}
+
+	// Same live process firing a hook after watcher stale-retirement must still
+	// refuse with STALE_SESSION rather than usurping a newer execution.
+	ns := cli.newNativeSession(cfg, after, sPath)
+	obs := nativeMap("native_session_id", "11111111-1111-4111-8111-111111111111", "phase", "busy", "workspace", root, "project", "repo")
+	proc := nativeMap("pid", liveRef.PID, "start", int64(liveRef.Start), "boot", liveRef.Boot)
+	hookErr := cli.ensureHookAgentSession(context.Background(), ns, cfg, obs, proc, nil, true)
+	if nativeCode(hookErr) != "STALE_SESSION" {
+		t.Fatalf("expected STALE_SESSION on same-process hook after watcher stale-retire, got %v", hookErr)
 	}
 }
 
@@ -673,49 +682,26 @@ func TestWatchCodexErrorWakeAlgorithmAndClaudeChannelIdentity(t *testing.T) {
 	}
 }
 
-func TestFlushJournalStderrDiagnosticsParityWithPython(t *testing.T) {
-	pyCoord, err := filepath.Abs(filepath.Join("..", "..", "..", "integrations", "lifecycle", "coordination.py"))
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestFlushJournalStderrDiagnostics(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		code     string
 		exitCode int
+		wantSub  string
 	}{
-		{name: "uncertain_pending", code: "API_UNAVAILABLE", exitCode: 7},
-		{name: "final_refused", code: "STALE_LEASE", exitCode: 4},
+		{name: "uncertain_pending", code: "API_UNAVAILABLE", exitCode: 7, wantSub: "API_UNAVAILABLE"},
+		{name: "final_refused", code: "STALE_LEASE", exitCode: 4, wantSub: "STALE_LEASE"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pyDir := filepath.Join(t.TempDir(), "state")
 			goDir := filepath.Join(t.TempDir(), "state")
 			attemptID := "11111111-1111-4111-8111-111111111111"
 			fakeCairn := filepath.Join(t.TempDir(), "fake-cairn.sh")
 			script := "#!/bin/sh\nprintf '{\"schema\":\"cairn.response/1\",\"ok\":false,\"status\":\"%s\",\"message\":\"synthetic\"}\\n'\nexit %d\n"
 			writePrivateFile(t, fakeCairn, []byte(strings.Replace(strings.Replace(script, "%s", tc.code, 1), "%d", string(rune('0'+tc.exitCode)), 1)), 0o700)
 
-			writeIntent := func(dir string) {
-				intentPath := filepath.Join(dir, "intents", attemptID+".json")
-				body := `{"schema":"cairn.inbox-intent/1","attempt_id":"` + attemptID + `","delivery_id":"22222222-2222-4222-8222-222222222222","kind":"request","session":{"agent_id":"301e246e-a3b7-498b-b6a7-3d84e592097f","execution_id":"da3e0447-4f10-40f7-b64d-6b66de691ef2"},"completion":{"kind":"complete","status":"pending","code":"` + tc.code + `","request_id":"33333333-3333-4333-8333-333333333333","argv":["` + fakeCairn + `"],"input":"ok"}}`
-				writePrivateFile(t, intentPath, []byte(body), 0o600)
-			}
-			writeIntent(pyDir)
-			writeIntent(goDir)
-
-			pySnippet := `import importlib.util, sys
-spec = importlib.util.spec_from_file_location("coordination", sys.argv[1])
-m = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(m)
-cfg = {"binding": "b1", "state_dir": sys.argv[2]}
-state = {"agent": {"agent_id": "301e246e-a3b7-498b-b6a7-3d84e592097f", "execution_id": "da3e0447-4f10-40f7-b64d-6b66de691ef2"}, "inbox_journals": [sys.argv[3]]}
-m.flush_inbox_intents(cfg, state, scope="attempt")
-`
-			cmd := exec.Command("python3", "-c", pySnippet, pyCoord, pyDir, attemptID)
-			var pyStderr bytes.Buffer
-			cmd.Stderr = &pyStderr
-			if err := cmd.Run(); err != nil {
-				t.Fatalf("python flush_inbox_intents failed: %v (stderr=%q)", err, pyStderr.String())
-			}
+			intentPath := filepath.Join(goDir, "intents", attemptID+".json")
+			body := `{"schema":"cairn.inbox-intent/1","attempt_id":"` + attemptID + `","delivery_id":"22222222-2222-4222-8222-222222222222","kind":"request","session":{"agent_id":"301e246e-a3b7-498b-b6a7-3d84e592097f","execution_id":"da3e0447-4f10-40f7-b64d-6b66de691ef2"},"completion":{"kind":"complete","status":"pending","code":"` + tc.code + `","request_id":"33333333-3333-4333-8333-333333333333","argv":["` + fakeCairn + `"],"input":"ok"}}`
+			writePrivateFile(t, intentPath, []byte(body), 0o600)
 
 			var goLines []string
 			adapter := &SessionJournalAdapter{
@@ -732,10 +718,9 @@ m.flush_inbox_intents(cfg, state, scope="attempt")
 			if _, err := adapter.FlushInboxIntents(context.Background(), goCfg, goState, FlushAttempt); err != nil {
 				t.Fatalf("go FlushInboxIntents failed: %v", err)
 			}
-			gotGo := strings.ReplaceAll(strings.Join(goLines, ""), goDir, "<STATE>")
-			wantPy := strings.ReplaceAll(pyStderr.String(), pyDir, "<STATE>")
-			if gotGo != wantPy || gotGo == "" {
-				t.Fatalf("flush_journal stderr mismatch:\ngo: %q\npy: %q", gotGo, wantPy)
+			gotGo := strings.Join(goLines, "")
+			if !strings.Contains(gotGo, tc.wantSub) || !strings.Contains(gotGo, attemptID) {
+				t.Fatalf("flush_journal stderr missing expected diagnostic (%s / %s): %q", tc.wantSub, attemptID, gotGo)
 			}
 		})
 	}

@@ -106,7 +106,7 @@ def check(binary, root, config, api_call, scenario='response'):
                     if 'compact_read' not in tool_results:
                         source_visibility['before_read'] = body in serialized
                         assert not source_visibility['before_read'], 'full source was present before explicit compact read'
-                        command = shlex.join([str(Path(installed).parents[1] / 'coordination.py'),
+                        command = shlex.join([installer.resolve_lifecycle_binary(config), 'coordination',
                             'inbox', 'compact', 'read', handle])
                         block = dict(type='tool_use', id='compact_read', name='Bash',
                                      input=dict(command=command, description='Read exact compact inbox source'))
@@ -115,7 +115,7 @@ def check(binary, root, config, api_call, scenario='response'):
                         rendered = json.dumps(result.get('content'))
                         assert body in rendered and source['record_id'] in rendered and scenario in rendered
                         source_visibility['after_read'] = body in serialized
-                        command = shlex.join([str(Path(installed).parents[1] / 'coordination.py'),
+                        command = shlex.join([installer.resolve_lifecycle_binary(config), 'coordination',
                             'inbox', 'compact', 'settle', handle, 'handled'])
                         block = dict(type='tool_use', id='compact_settle', name='Bash',
                                      input=dict(command=command, description='Explicitly settle compact inbox item'))

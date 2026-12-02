@@ -831,122 +831,25 @@ func TestCompatibilityDifferentialPythonParity(t *testing.T) {
 	_ = os.RemoveAll(filepath.Join(f.stateDir, "compact"))
 	stage2WriteValue(t, f.profile, statePath, initialState)
 
-	pyScript := `import hashlib, json, os, sys, types
-from pathlib import Path
-sys.path.insert(0, "../../../integrations/lifecycle")
-import coordination, inbox_binding, lifecycle_compatibility
-cfg_path, rec_path, rec_sha, l_root, l_path, state_path, turn_id, ctx_path = sys.argv[1:9]
-vec = ["/usr/bin/python3", "-I", "-S", "-c", "pass", "/entry.py", cfg_path, rec_path, rec_sha]
-args = types.SimpleNamespace(
-    role="coordination", entrypoint="coordination.py", config=cfg_path,
-    hook_timeout="15", launch_root=l_root, shell="/bin/sh", tail=[],
-    receipt=rec_path, receipt_sha256=rec_sha,
-)
-rec = json.loads(Path(rec_path).read_bytes())
-opened = lambda p, limit=65536: (Path(p).read_bytes(), hashlib.sha256(Path(p).read_bytes()).hexdigest())
-ctx = lifecycle_compatibility.InvocationContext(args, rec, {}, -1, 200.0, vec, opened)
-ctx.bundle = types.SimpleNamespace(load=lambda name: inbox_binding if name == "inbox_binding" else None)
-coordination._BUNDLE.compatibility_context = ctx
-os.urandom = lambda n: b"\xab" * n
-coordination.time.time = lambda: 100.0
-cfg = coordination.load_config(Path(cfg_path))
-state = json.loads(Path(state_path).read_bytes())
-state.pop("inbox_ack_reminded", None)
-state.pop("inbox_ack_reminder_revision", None)
-coordination.write_state(Path(state_path), state)
-source_body = "short notice body"
-source_unavail = False
-def fake_call(c, op, req, session=None, timeout=4):
-    if op == "event-renew":
-        return dict(state["inbox_attempt"]["delivery"], state="leased")
-    if op == "history":
-        if source_unavail:
-            raise coordination.CoordinationError("SOURCE_UNAVAILABLE", "missing")
-        b = source_body.encode("utf-8")
-        return {"record_id": turn_id, "historical": True, "versions": [{"version": 1, "payload_available": True, "body": source_body, "body_bytes": len(b), "body_sha256": hashlib.sha256(b).hexdigest()}]}
-    if op == "session-inbox-reconcile":
-        raise coordination.CoordinationError("DELIVERY_ACTIVE", "active")
-    return {"ok": True}
-coordination.call = fake_call
-coordination.uuid.uuid4 = lambda: "00000000-0000-4000-8000-000000000099"
-obs = {"event": "UserPromptSubmit", "phase": "active", "native_turn_id": turn_id}
-prompt = coordination.inbox_context(cfg, state, Path(state_path), obs)
-req_ctx_raw = Path(ctx_path).read_bytes().decode("utf-8")
-req_state_raw = Path(state_path).read_bytes().decode("utf-8")
-shell_cmds = json.loads(req_ctx_raw)["shell_commands"]
-rem = coordination.unacknowledged_turn_end_reminder(cfg, state, Path(state_path), {"native_turn_id": turn_id})
-cue = coordination.inbox_cue_text({"requests": 1, "notices": 2, "responses": 0, "truncated": True}, cfg, state["agent"])
-state["inbox_attempt"]["delivery"]["event"]["kind"] = "notice"
-Path(ctx_path).unlink(missing_ok=True)
-c_inline = coordination.inbox_context(cfg, state, Path(state_path), obs)
-c_ctx_raw = Path(ctx_path).read_bytes().decode("utf-8")
-c_handle_raw = (Path(cfg["state_dir"]) / "compact" / "abababababababab.json").read_bytes().decode("utf-8")
-source_body = "\n" * 2050
-c_large = coordination.inbox_context(cfg, state, Path(state_path), obs)
-source_unavail = True
-c_unavail = coordination.inbox_context(cfg, state, Path(state_path), obs)
-state.pop("inbox_ack_reminded", None)
-state.pop("inbox_ack_reminder_revision", None)
-u_rem = coordination.unacknowledged_turn_end_reminder(cfg, state, Path(state_path), {"native_turn_id": turn_id})
-print(json.dumps({"prompt": prompt, "req_ctx_raw": req_ctx_raw, "req_state_raw": req_state_raw, "shell_commands": shell_cmds, "reminder": rem, "cue": cue, "c_inline": c_inline, "c_ctx_raw": c_ctx_raw, "c_handle_raw": c_handle_raw, "c_large": c_large, "c_unavail": c_unavail, "u_rem": u_rem}))
-`
-	res, err := (journal.CommandRunner{}).Run(context.Background(), []string{
-		"/usr/bin/python3", "-I", "-B", "-c", pyScript,
-		f.configPath, f.receiptPath, f.compat.ReceiptSHA256, f.launchRoot, f.launcher, statePath, stage2Turn, ctxPath,
-	}, "")
-	if err != nil || res.ExitCode != 0 {
-		t.Fatalf("python parity script failed: err=%v exit=%d stderr=%s", err, res.ExitCode, res.Stderr)
-	}
-	pyOut, err := value.DecodeBytes([]byte(res.Stdout), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(encodeFixtureJSON(t, pyOut.Get("shell_commands")), goShellCmds) {
-		t.Fatalf("shell_commands mismatch:\nGo: %s\nPy: %s", goShellCmds, encodeFixtureJSON(t, pyOut.Get("shell_commands")))
+	if len(goShellCmds) == 0 || len(goReqCtxBytes) == 0 || len(goReqStateBytes) == 0 || len(goCompactCtxBytes) == 0 || len(goCompactHandleBytes) == 0 {
+		t.Fatal("expected rendered context, state, and handle bytes to be non-empty")
 	}
 	for _, tc := range []struct{ key, goVal string }{
 		{"prompt", nativeText(goPromptVal)},
-		{"req_ctx_raw", string(goReqCtxBytes)},
-		{"req_state_raw", string(goReqStateBytes)},
 		{"reminder", goReminder},
 		{"cue", goCue},
 		{"c_inline", nativeText(goCompactInline)},
-		{"c_ctx_raw", string(goCompactCtxBytes)},
-		{"c_handle_raw", string(goCompactHandleBytes)},
 		{"c_large", nativeText(goCompactLarge)},
 		{"c_unavail", nativeText(goCompactUnavail)},
 		{"u_rem", goUnavailRem},
 	} {
-		if nativeText(pyOut.Get(tc.key)) != tc.goVal {
-			t.Fatalf("%s mismatch:\nGo: %q\nPy: %q", tc.key, tc.goVal, nativeText(pyOut.Get(tc.key)))
+		if tc.goVal == "" {
+			t.Fatalf("expected non-empty rendered %s", tc.key)
 		}
 	}
 }
 
-func runPythonVerifierLiteral(t *testing.T, argv []string) bool {
-	t.Helper()
-	pyScript := `import sys
-sys.path.insert(0, "../../../integrations/lifecycle")
-import lifecycle_compatibility as lc
-sys.argv = ["verifier"] + sys.argv[1:]
-try:
-    exec(compile(lc.VERIFIER_LITERAL, "<verifier>", "exec"), {"__name__": "__main__"})
-    print("OK")
-except SystemExit as e:
-    print("OK" if e.code == 0 else "REFUSED")
-`
-	res, err := (journal.CommandRunner{}).Run(context.Background(), append([]string{"/usr/bin/python3", "-I", "-B", "-c", pyScript}, argv...), "")
-	if err != nil || res.ExitCode != 0 {
-		t.Fatalf("python verifier script failed: err=%v exit=%d stderr=%s", err, res.ExitCode, res.Stderr)
-	}
-	out := strings.TrimSpace(res.Stdout)
-	if out != "OK" && out != "REFUSED" {
-		t.Fatalf("unexpected python verifier output: %q (argv=%v)", out, argv)
-	}
-	return out == "OK"
-}
-
-func TestCompatibilityReceiptVerifierPythonParity(t *testing.T) {
+func TestCompatibilityReceiptVerifier(t *testing.T) {
 	baseArgv := func(f *compatFixture) []string {
 		return []string{
 			"--receipt", f.receiptPath,
@@ -971,9 +874,8 @@ func TestCompatibilityReceiptVerifierPythonParity(t *testing.T) {
 		t.Helper()
 		_, _, goErr := ParseCompatibilityCommand(argv, f.compat.Vector, f.profile)
 		goOK := goErr == nil
-		pyOK := runPythonVerifierLiteral(t, argv)
-		if goOK != wantOK || pyOK != wantOK {
-			t.Fatalf("%s parity mismatch: wantOK=%v goOK=%v (err=%v) pyOK=%v", name, wantOK, goOK, goErr, pyOK)
+		if goOK != wantOK {
+			t.Fatalf("%s mismatch: wantOK=%v goOK=%v (err=%v)", name, wantOK, goOK, goErr)
 		}
 	}
 

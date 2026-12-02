@@ -11,9 +11,7 @@ import time
 
 
 SCRIPTS = Path(__file__).resolve().parent
-SERIAL = {
-    "test_r06_retained_hook_census.py",  # Its 15-second live process census timed out with other tests running.
-}
+SERIAL = set()
 # Whole-suite discovery allows helper modules with zero cases. Use unittest's
 # result, so an empty module succeeds but a crashed interpreter still fails.
 DISCOVER = """import unittest

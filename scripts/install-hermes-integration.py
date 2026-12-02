@@ -13,9 +13,27 @@ import tempfile
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-_bundle_spec = importlib.util.spec_from_file_location('cairn_lifecycle_bundle_installer', ROOT / 'integrations/lifecycle/lifecycle_bundle.py')
-bundle = importlib.util.module_from_spec(_bundle_spec)
-_bundle_spec.loader.exec_module(bundle)
+HERMES_MEMORY_EVENTS = ('SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'SessionEnd')
+RETIRED_BUNDLE_FILES = (
+    'lifecycle-bundle.json', 'lifecycle_bundle.py', 'memory.py', 'coordination.py',
+    'inbox_recall.py', 'inbox_binding.py', 'grant_ledger.py', 'transcript_recovery.py',
+    'unix_peer_transport.py', 'wake_transport.py', 'process_scan.py', 'codex_queue.py',
+    'claude_channel.py', 'opencode_queue.py', 'hermes_queue.py', 'recall_dispatch.py',
+    'hook_admission.py', 'native_session.py',
+)
+
+
+def resolve_cairn_lifecycle(cairn_executable, explicit=None):
+    if explicit:
+        path = Path(explicit).resolve()
+        if not path.is_file():
+            raise ValueError(f'cairn-lifecycle executable does not exist: {path}')
+        return str(path)
+    sibling = Path(cairn_executable).resolve().with_name('cairn-lifecycle')
+    for candidate in (sibling, shutil.which('cairn-lifecycle'), ROOT / 'bin/cairn-lifecycle'):
+        if candidate and Path(candidate).is_file():
+            return str(Path(candidate).resolve())
+    raise ValueError('installed cairn-lifecycle executable is required')
 
 
 # Engine-config retention helpers. They were shared with the retired direct
@@ -130,7 +148,7 @@ def selected_memory(selection, stager):
 
 
 def install(home, native, claude, skill, model=None, preview_model=None, recall_model=None, recall_mode=None,
-            *, lifecycle_selection=None, stager=None):
+            *, lifecycle_selection=None, stager=None, cairn_lifecycle=None):
     if (lifecycle_selection is None) != (stager is None):
         raise ValueError('lifecycle selection and stager must be supplied together')
     if lifecycle_selection is not None and any(value is not None for value in (model, preview_model, recall_model, recall_mode)):
@@ -149,6 +167,7 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
         if not isinstance(native.get(key), str) or not native[key]:
             raise ValueError(f'missing Cairn profile field: {key}')
     selected = selected_memory(lifecycle_selection, stager) if lifecycle_selection is not None else None
+    lifecycle_bin = None if selected is not None else resolve_cairn_lifecycle(native['executable'], cairn_lifecycle)
     engine_path = home / 'cairn/engine.json'
     model_overrides = retain_model_overrides({}, engine_path, preview_model, recall_model)
     model_overrides = retain_recall_mode(model_overrides, engine_path, recall_mode)
@@ -159,7 +178,8 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
     for source, target in [(ROOT / 'integrations/hermes/__init__.py', plugin / '__init__.py'),
                            (ROOT / 'integrations/hermes/controls.py', plugin / 'controls.py')]:
         shutil.copyfile(source, target)
-    runtime = bundle.stage_runtime(ROOT / 'integrations/lifecycle', plugin)
+    for stale in RETIRED_BUNDLE_FILES:
+        (plugin / stale).unlink(missing_ok=True)
     commands = home / 'plugins/cairn-controls'
     commands.mkdir(parents=True, exist_ok=True, mode=0o700)
     for source, name in [('commands.py', '__init__.py'), ('controls.py', 'controls.py'), ('commands-plugin.yaml', 'plugin.yaml')]:
@@ -176,9 +196,31 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
     if native.get('context'):
         engine['context'] = native['context']
     if selected is None:
-        write_json(engine_path, {**engine, **model_overrides})
+        merged_engine = {**engine, **model_overrides}
+        write_json(engine_path, merged_engine)
+        stager_candidates = (
+            Path(native['executable']).resolve().with_name('cairn-stage-lifecycle'),
+            Path(lifecycle_bin).resolve().with_name('cairn-stage-lifecycle'),
+            shutil.which('cairn-stage-lifecycle'),
+            ROOT / 'bin/cairn-stage-lifecycle',
+        )
+        stager_bin = next((str(Path(c).resolve()) for c in stager_candidates if c and Path(c).is_file()), None)
+        if stager_bin and not merged_engine.get('inbox_recall_binding') and Path(lifecycle_bin).stat().st_size > 1024:
+            if str(ROOT / 'scripts') not in sys.path:
+                sys.path.insert(0, str(ROOT / 'scripts'))
+            import coordination_config
+            staged_go = coordination_config.stage_unbound_go_memory(
+                stager_bin, lifecycle_bin, home / 'cairn/go-selection', merged_engine)
+            default_commands = {
+                event: [staged_go['capture_launcher'] if event in ('PreCompact', 'SessionEnd') else staged_go['memory_launcher']]
+                for event in HERMES_MEMORY_EVENTS
+            }
+        else:
+            default_commands = {event: [lifecycle_bin, 'memory', '--config', str(engine_path)] for event in HERMES_MEMORY_EVENTS}
+    else:
+        default_commands = None
     write_json(home / 'cairn-lifecycle.json', selected if selected is not None else
-                      dict(script=str(plugin / 'memory.py'), engine_config=str(engine_path)))
+                      dict(commands=default_commands, engine_config=str(engine_path), binary=lifecycle_bin))
     skill_dir = home / 'skills/cairn'
     skill_dir.mkdir(parents=True, exist_ok=True)
     skill_dir.joinpath('SKILL.md').write_bytes(skill_body)
@@ -206,13 +248,13 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
     except (OSError,subprocess.SubprocessError):
         pass  # An archive install has hashes but no verified Git identity.
     write_json(home / 'cairn/installed.json', {
-        'schema': 'cairn.hermes-install/1',
+        'schema': 'cairn.hermes-install/2',
         'source_revision': revision, 'source_modified': modified,
         'selected_memory': selected,
+        'lifecycle_binary': lifecycle_bin,
         'files': {str(p.relative_to(home)): hashlib.sha256(p.read_bytes()).hexdigest()
                   for p in (plugin / '__init__.py', plugin / 'controls.py',
-                            commands / '__init__.py', commands / 'controls.py', commands / 'plugin.yaml', skill_dir / 'SKILL.md',
-                            *runtime.values())}})
+                            commands / '__init__.py', commands / 'controls.py', commands / 'plugin.yaml', skill_dir / 'SKILL.md')}})
     return config
 
 
@@ -231,6 +273,7 @@ def main():
     parser.add_argument('--lifecycle-selection', type=Path,
                         help='JSON path/sha256 descriptor for an existing immutable R-02 selection')
     parser.add_argument('--stager', help='approved immutable cairn-stage-lifecycle executable')
+    parser.add_argument('--cairn-lifecycle', help='cairn-lifecycle executable for standard Go installation')
     args = parser.parse_args()
     if (args.lifecycle_selection is None) != (args.stager is None):
         parser.error('--lifecycle-selection and --stager must be supplied together')
@@ -244,7 +287,7 @@ def main():
             str(Path(args.claude).absolute()) if args.claude else None,
             args.skill, model, args.preview_model, args.recall_model, args.recall_mode,
             lifecycle_selection=json.loads(args.lifecycle_selection.read_bytes()) if args.lifecycle_selection else None,
-            stager=args.stager)
+            stager=args.stager, cairn_lifecycle=args.cairn_lifecycle)
     if args.lifecycle_selection:
         print(f'Installed selected Hermes memory in {args.hermes_home}; validate it and start a fresh CLI.')
     else:

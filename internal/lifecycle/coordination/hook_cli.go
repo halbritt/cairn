@@ -547,7 +547,9 @@ func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation
 
 func (c *CLI) ensureHookAgentSession(ctx context.Context, ns *NativeSession, config, observation, process, wakeVal *value.Value, sameProc bool) error {
 	state := ns.Record
-	if !value.Truth(state) || value.Truth(state.Get("retired")) || !sameProc {
+	staleSameProc := sameProc && value.Truth(state.Get("retired")) &&
+		(value.SameText(state.Get("ending_reason"), "stale_session") || value.SameText(state.Get("ending_reason"), "not_found"))
+	if !value.Truth(state) || (value.Truth(state.Get("retired")) && !staleSameProc) || !sameProc {
 		var retained *value.Value
 		if value.Truth(state.Get("agent")) {
 			page, err := c.call(ctx, config, "agent-directory", nativeMap("repo", config.Get("repo"), "agent_id", state.Get("agent").Get("agent_id"), "include_offline", true), NativeCallOptions{})
@@ -646,7 +648,7 @@ func (c *CLI) resumeStaleHookSession(ctx context.Context, ns *NativeSession, con
 		}
 	}
 	state.Set("registration", c.registration(config, observation, current.Get("metadata")))
-	nativePop(state, "agent")
+	nativePop(state, "agent", "retired", "ending", "ending_reason")
 	if err := ns.Save(); err != nil {
 		return err
 	}

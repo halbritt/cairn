@@ -145,7 +145,7 @@ helper/context commands are separate contracts and are not rewritten here.
 The initial R07 hook/binding cutover conditionally retains the current raw
 Python presence watcher selector and bytes. This boundary requires the actual
 captured watcher to pass
-[`check_r07_captured_watcher.py`](../../scripts/check_r07_captured_watcher.py)
+`scripts/check_r07_captured_watcher.py`
 against a complete target `/3` selection. That fixture uses real disposable
 API/PostgreSQL authentication and clients, eight member profiles in six cohorts,
 shared Codex member distinctions, and the same watcher-lock inode. The terminal

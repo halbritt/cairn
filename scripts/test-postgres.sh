@@ -147,6 +147,8 @@ if [[ -n "$go_package" ]]; then
     exit
 fi
 go build -o "$test_root/cairn" ./cmd/cairn
+go build -o "$test_root/cairn-lifecycle" ./cmd/cairn-lifecycle
+go build -o "$test_root/cairn-stage-lifecycle" ./cmd/cairn-stage-lifecycle
 "$pg_bin/createdb" -h "$test_root/socket" cairn_template
 CAIRN_DATABASE_URL="host=$test_root/socket dbname=cairn_template sslmode=disable" \
     "$test_root/cairn" migrate

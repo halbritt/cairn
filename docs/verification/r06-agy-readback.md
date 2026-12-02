@@ -41,7 +41,7 @@ These point observations are not a global atomic barrier.
 
 ## Consumed proof and limits
 
-The maintained [probe](../../scripts/check_r06_agy_readback.py) constructs actual
+The maintained probe (`scripts/check_r06_agy_readback.py`) constructs actual
 R02/R04 Agy material and invokes the existing process helper that calls public
 `CLI.InspectWatchUnitCensus`. Agy's actual profiles remain null/unbound, and the
 producer still emits only coordination `PreInvocation`/`Stop`, with ordinary

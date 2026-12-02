@@ -234,6 +234,9 @@ class ScratchOpenCodeBinding(unittest.TestCase):
         self.cairn = self.bin / 'cairn'
         self.cairn.write_text('#!/bin/sh\nexit 0\n')
         self.cairn.chmod(0o700)
+        self.cairn_lifecycle = self.bin / 'cairn-lifecycle'
+        self.cairn_lifecycle.write_text('#!/bin/sh\nexit 0\n')
+        self.cairn_lifecycle.chmod(0o700)
         self.token = self.scratch / 'agent.token'
         self.token.write_text('scratch-token')
         self.settings = self.scratch / 'opencode'
@@ -296,28 +299,11 @@ class ScratchOpenCodeBinding(unittest.TestCase):
                                       '--no-herdr').returncode, 0)
         engine = installer.engine
         config = engine.load_config(self.root / 'bindings/scratch.json')
-        session = dict(agent_id='fixture-agent', execution_id='fixture-execution')
-        state = dict(workspace=str(self.scratch), process=dict(pid=os.getpid(), start=1, boot='boot'),
-                     agent=dict(**session, native_session_id='ses_scratch',
-                                metadata=dict(workspace=str(self.scratch), state='idle',
-                                              delivery_mode='existing-session')))
-        path = Path(config['state_dir']) / 'session.json'
-        engine.write_state(path, state)
-        delivery = '00000000-0000-4000-8000-000000000001'
-
-        def store(_config, operation, _request, **_kwargs):
-            self.assertEqual(operation, 'session-inbox-ready')
-            return dict(delivery_id=delivery)
-
-        with mock.patch.object(engine, 'call', side_effect=store), \
-                mock.patch.object(engine, 'opencode_idle_endpoint', return_value='/tmp/cairn-opencode-fixture.sock'), \
-                mock.patch.object(engine, 'opencode_capture_available', return_value=False), \
-                mock.patch.object(engine, 'herdr_environment', side_effect=AssertionError('Herdr environment read')), \
-                mock.patch.object(engine, 'bounded_herdr_command', side_effect=AssertionError('Herdr run')), \
-                engine.session_lock(path):
-            prepared = engine.prepare_idle_wake(config, state, path)
-        self.assertEqual(prepared['wake']['transport'], 'opencode-queue')
-        self.assertEqual((prepared['wake']['delivery_id'], prepared['wake']['native_id']), (delivery, 'ses_scratch'))
+        self.assertIs(config['idle_wakeup'], True)
+        plugin_cfg = json.loads((self.settings / 'cairn-coordination.json').read_text())
+        self.assertIn('commands', plugin_cfg)
+        for event in ('TurnStart', 'TurnEnd', 'PostToolUse', 'ToolStart', 'ToolEnd', 'SessionEnd'):
+            self.assertEqual(plugin_cfg['commands'][event][1:3], ['coordination', 'hook'])
 
     def test_without_the_flag_a_scratch_directory_is_refused_and_points_to_it(self):
         state = dict(status=[f'opencode: outdated (v10 < v11) ({self.home}/.config/opencode/plugins/herdr-agent-state.js)'],
@@ -391,13 +377,6 @@ class BridgeOnlyIdleWakeConfig(unittest.TestCase):
                 engine.validate_config(self.config(root, **override))
             self.assertEqual(caught.exception.code, 'INVALID_CONFIG')
 
-    def test_a_bridge_only_binding_cannot_be_run_as_a_herdr_command(self):
-        engine = installer.engine
-        with mock.patch.object(engine, 'bounded_herdr_command', side_effect=AssertionError('ran a command')):
-            with self.assertRaises(engine.CoordinationError) as caught:
-                engine.herdr_call(dict(idle_wakeup=True), {}, 'agent', 'list')
-        self.assertEqual(caught.exception.code, 'HOST_UNAVAILABLE')
-
 
 class CompactInboxInstaller(unittest.TestCase):
     def test_notice_batch_requires_compact_native_binding(self):
@@ -437,16 +416,17 @@ class CompactInboxInstaller(unittest.TestCase):
             root.mkdir()
             bin_dir = home / '.local/bin'
             bin_dir.mkdir(parents=True)
-            (root / 'coordination.py').write_text(
-                'import json,os,sys\nprint(json.dumps(dict(root=os.environ.get("CAIRN_INBOX_ROOT"),argv=sys.argv[1:])))\n')
+            fake_lc = Path(directory) / 'fake-cairn-lifecycle'
+            fake_lc.write_text('#!/usr/bin/env python3\nimport json,os,sys\nprint(json.dumps(dict(root=os.environ.get("CAIRN_INBOX_ROOT"),argv=sys.argv[1:])))\n')
+            fake_lc.chmod(0o700)
             with mock.patch.dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH']):
-                installer.install_compact_inbox_launcher(root, home)
-                installer.install_compact_inbox_launcher(root, home)
+                installer.install_compact_inbox_launcher(root, home, cairn_lifecycle=fake_lc)
+                installer.install_compact_inbox_launcher(root, home, cairn_lifecycle=fake_lc)
                 result = subprocess.run(['cairn-inbox', 'settle', 'abcd1234', 'handled'],
                                         capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), dict(root=str(root),
-                argv=['inbox', 'compact', 'settle', 'abcd1234', 'handled']))
+                argv=['coordination', 'inbox', 'compact', 'settle', 'abcd1234', 'handled']))
 
     def test_active_pinned_recall_blocks_config_change_before_install(self):
         with tempfile.TemporaryDirectory() as directory:

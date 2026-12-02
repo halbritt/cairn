@@ -72,7 +72,7 @@ commits from separate lenses before any slice lands:
 
 ## Complete CLI and issued-command compatibility grammar
 
-Reference source: [`coordination.py`](../../../integrations/lifecycle/coordination.py)
+Reference source: `coordination.py`
 (`lines 2020-2305, 2611-2625, 2848-2869, 2955-2964, 4289-4520`) and
 [`install-agent-coordination.py`](../../../scripts/install-agent-coordination.py) (`lines 37-48`).
 Both the proposed Go `cairn lifecycle coordination` surface and retained `/2`
@@ -283,9 +283,9 @@ Serialization parity across `/2` and `/3`:
 
 ## Journal execution, recovery, and inspection contract (`J-01`–`J-03`)
 
-Reference source: [`coordination.py`](../../../integrations/lifecycle/coordination.py)
+Reference source: `coordination.py`
 (`lines 1470-1487, 1829-2136, 2255-2268, 2308-2460, 3184-3199, 3724-3829`) and
-[`test_inbox_recovery.py`](../../../scripts/test_inbox_recovery.py).
+`test_inbox_recovery.py`.
 `internal/lifecycle/journal` is the **sole** Go execution and transition owner for
 `cairn.inbox-intent/1` at `<state_dir>/intents/<attempt_id>.json` (`0600`, lock at
 `<state_dir>/intents/<attempt_id>.lock`, directory `700`):
@@ -493,10 +493,10 @@ type JournalBoundary interface {
 
 ## Session custody, locking, cancellation, and watcher contract (`J-05`)
 
-Reference source: [`native_session.py`](../../../integrations/lifecycle/native_session.py),
-[`grant_ledger.py`](../../../integrations/lifecycle/grant_ledger.py),
-[`process_scan.py`](../../../integrations/lifecycle/process_scan.py), and
-[`coordination.py`](../../../integrations/lifecycle/coordination.py) (`lines 1315-1351, 1490-1499, 1614-1813, 2990-3001, 3814-3816, 4093-4141`).
+Reference source: `native_session.py`,
+`grant_ledger.py`,
+`process_scan.py`, and
+`coordination.py` (`lines 1315-1351, 1490-1499, 1614-1813, 2990-3001, 3814-3816, 4093-4141`).
 
 1. **Coordination Lifecycle 5-Family BSD `flock(2)` Inventory, Coexistence & Hierarchy:**
    Go MUST use `syscall.Flock` (BSD `flock(2)`, never `fcntl`/OFD locks) and adopt
@@ -596,13 +596,13 @@ Reference source: [`native_session.py`](../../../integrations/lifecycle/native_s
 
 ## Peer identity and wake transport contracts (`J-04`)
 
-Reference source: [`unix_peer_transport.py`](../../../integrations/lifecycle/unix_peer_transport.py) (`lines 70-136, 295-331`),
-[`wake_transport.py`](../../../integrations/lifecycle/wake_transport.py) (`lines 378-406`),
-[`codex_queue.py`](../../../integrations/lifecycle/codex_queue.py) (`lines 54-68, 113-131, 185, 245-250`),
-[`claude_channel.py`](../../../integrations/lifecycle/claude_channel.py) (`lines 51-70`),
-[`opencode_queue.py`](../../../integrations/lifecycle/opencode_queue.py) (`lines 92-99, 150-158`),
-[`hermes_queue.py`](../../../integrations/lifecycle/hermes_queue.py) (`lines 54-61, 149-168`),
-[`coordination.py`](../../../integrations/lifecycle/coordination.py) (`lines 261-300, 1031-1190, 3084-3099`),
+Reference source: `unix_peer_transport.py` (`lines 70-136, 295-331`),
+`wake_transport.py` (`lines 378-406`),
+`codex_queue.py` (`lines 54-68, 113-131, 185, 245-250`),
+`claude_channel.py` (`lines 51-70`),
+`opencode_queue.py` (`lines 92-99, 150-158`),
+`hermes_queue.py` (`lines 54-61, 149-168`),
+`coordination.py` (`lines 261-300, 1031-1190, 3084-3099`),
 [`claudechannel.go`](../../../internal/claudechannel/claudechannel.go),
 [`frame.go`](../../../internal/procpeer/frame.go) (`lines 13-41`), and
 [`process.go`](../../../internal/procpeer/process.go) (`lines 13-54`).
@@ -675,8 +675,8 @@ Reference source: [`unix_peer_transport.py`](../../../integrations/lifecycle/uni
 
 ## Offline transcript recovery and health modes (`J-06`)
 
-Reference source: [`transcript_recovery.py`](../../../integrations/lifecycle/transcript_recovery.py)
-and [`coordination.py`](../../../integrations/lifecycle/coordination.py) (`lines 523, 3394-3407, 4381-4464`).
+Reference source: `transcript_recovery.py`
+and `coordination.py` (`lines 523, 3394-3407, 4381-4464`).
 
 1. **Path Derivation, File Safety, Bounded Scans, & JSON Decoding:**
    - **Never accept caller-supplied transcript paths or filename globs:** Claude

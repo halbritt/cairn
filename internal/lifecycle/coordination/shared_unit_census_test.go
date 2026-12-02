@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -469,20 +468,13 @@ func TestWatchCensusMixedRuntimeRefuses(t *testing.T) {
 
 func TestWatchCensusLegacyBundlePinsAndIndependentModes(t *testing.T) {
 	f := newCensusFixture(t)
-	_, source, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("test source location unavailable")
-	}
 	root := filepath.Join(f.root, "legacy-runtime")
 	files := map[string]string{}
 	for _, name := range CompatibilityClosureMembers {
 		if name == "lifecycle_compatibility.py" {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(filepath.Dir(source), "..", "..", "..", "integrations", "lifecycle", name))
-		if err != nil {
-			t.Fatal(err)
-		}
+		raw := []byte("# synthetic legacy member " + name + "\n")
 		files[name] = writePrivateFile(t, filepath.Join(root, name), raw, 0600)
 	}
 	raw, err := json.Marshal(files)

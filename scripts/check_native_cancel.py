@@ -1,7 +1,8 @@
 """Real-API native cancellation checks on an explicitly disposable store.
 
-Drives integrations/lifecycle/native_control.py through the authenticated CLI
-so generated mutation identities meet the same validation as any caller.
+Drives session-tool-capture, session-tool-stop and session-inbox-reconcile
+through the authenticated CLI so generated mutation identities meet the same
+validation as any caller.
 """
 import json
 import os

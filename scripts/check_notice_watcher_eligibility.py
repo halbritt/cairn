@@ -16,20 +16,13 @@ import sys
 import time
 import uuid
 
+import coordination_config
 import disposable_host
 
 
 def require(value, message):
     if not value:
         raise AssertionError(message)
-
-
-def coordinator():
-    script = Path(__file__).resolve().parents[1] / "integrations/lifecycle/coordination.py"
-    spec = importlib.util.spec_from_file_location("disposable_notice_watcher", script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module, script
 
 
 def call(binary, home, env, role, operation, body, expected="OK", session=None):
@@ -89,7 +82,7 @@ def check(binary, real_clock_pilot=False):
         owner_lifetime = "240" if os.environ.get("CAIRN_MULTI_ARRIVAL_PILOT") == "1" else "90"
         owner = subprocess.Popen(["sleep", owner_lifetime], env=env, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL)
-        engine, script = coordinator()
+        lifecycle_bin = str(provided.lifecycle_binary())
         root = cluster / "notice-watcher-coordination"
         bindings = root / "bindings"
         state_dir = root / "state" / "worker"
@@ -99,16 +92,16 @@ def check(binary, real_clock_pilot=False):
                   "token_file": str(home / "worker.token"), "state_dir": str(state_dir),
                   "binding": "worker", "harness": "codex", "repo": repo,
                   "native_delivery": True, "idle_wakeup": "/bin/false"}
-        engine.write_state(bindings / "worker.json", config)
+        coordination_config.write_state(bindings / "worker.json", config)
         state_path = state_dir / "session.json"
-        engine.write_state(state_path, {"agent": registered,
-                                        "workspace": str(cluster),
-                                        "process": engine.process_reference(owner.pid)})
+        coordination_config.write_state(state_path, {"agent": registered,
+                                                     "workspace": str(cluster),
+                                                     "process": coordination_config.process_reference(owner.pid)})
 
         def watch():
             started_at = utc_now()
             started = time.monotonic()
-            result = subprocess.run([sys.executable, str(script), "watch", "--config-dir", str(bindings),
+            result = subprocess.run([lifecycle_bin, "coordination", "watch", "--config-dir", str(bindings),
                                      "--once"], env=env, text=True, capture_output=True, timeout=10)
             require(result.returncode == 0 and "; presence may expire" not in result.stderr,
                     "disposable watcher failed")
@@ -347,8 +340,8 @@ def check(binary, real_clock_pilot=False):
             call(binary, home, env, "worker", "session-inbox-reconcile", {
                 "request_id": str(uuid.uuid4()), "session": session,
                 "attempt_id": delayed_claim["attempt_id"], "reason": "delivery_completed"})
-            engine.write_state(state_path, {"agent": registered, "workspace": str(cluster),
-                                            "process": engine.process_reference(owner.pid)})
+            coordination_config.write_state(state_path, {"agent": registered, "workspace": str(cluster),
+                                                         "process": coordination_config.process_reference(owner.pid)})
             natural = call(binary, home, env, "sender", "event-publish", {
                 "request_id": str(uuid.uuid4()), "kind": "notice", "action": "review", "ref": ref,
                 "destination": {"type": "agent", "name": registered["inbox"]},

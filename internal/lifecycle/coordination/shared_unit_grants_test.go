@@ -5,13 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/halbritt/cairn/internal/lifecycle/install"
 	"github.com/halbritt/cairn/internal/lifecycle/journal"
@@ -367,97 +364,5 @@ func TestR06GrantCurrentnessEndChangeInvalidatesPublication(t *testing.T) {
 			}
 			assertCurrentnessSnapshot(t, old, censusTestSnapshot(t, f.selected.Directory))
 		})
-	}
-}
-
-func TestR06GrantCurrentnessIndependentSourceOwnerLedgers(t *testing.T) {
-	for _, harness := range []string{"codex", "claude"} {
-		for _, ended := range []bool{true, false} {
-			name := "ended"
-			if !ended {
-				name = "unknown-or-current"
-			}
-			t.Run(harness+"/"+name, func(t *testing.T) {
-				f := newGrantCurrentnessFixture(t, harness)
-				directory := filepath.Join(f.root, "independent-source")
-				if err := os.Mkdir(directory, 0700); err != nil {
-					t.Fatal(err)
-				}
-				_, here, _, ok := runtime.Caller(0)
-				if !ok {
-					t.Fatal("cannot locate unchanged Source")
-				}
-				source := filepath.Join(filepath.Dir(here), "..", "..", "..", "integrations", "lifecycle")
-				code := `import importlib.util,pathlib,sys,time,types
-source,directory,harness,session,turn,later,advance=sys.argv[1:]
-sys.path.insert(0,source)
-spec=importlib.util.spec_from_file_location('currentness_source_memory',str(pathlib.Path(source)/'memory.py'))
-memory=importlib.util.module_from_spec(spec);spec.loader.exec_module(memory)
-grants=memory._grant_ledger
-config=dict(state_dir=directory,harness=harness,context_bytes=9500)
-assert grants.activation_decision(config,harness,session,turn,True) is True
-def ordinary(owner):
-    event=dict(hook_event_name='UserPromptSubmit',session_id=session,turn_id=owner,prompt='ordinary owner prompt')
-    memory.codex_agent_context(types.SimpleNamespace(config=config),event,dict(selected=[],index=[]),9500,dict(rejected={}),time.monotonic()+10,{})
-if harness=='codex': ordinary(turn)
-assert grants.activation_decision(config,harness,session,later,False) is False
-if harness=='codex' and advance=='yes': ordinary(later)
-assert grants.activation_decision(config,harness,session,turn,False) is True
-`
-				later := currentnessLater
-				if harness == "claude" {
-					later = "claude-channel:later-prompt"
-				}
-				advance := "no"
-				if ended {
-					advance = "yes"
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				command := exec.CommandContext(ctx, "python3", "-I", "-S", "-B", "-c", code, source, directory, harness, currentnessSession, f.turn, later, advance)
-				if output, err := command.CombinedOutput(); err != nil {
-					t.Fatalf("actual unmodified Source owner operations: %v: %s", err, output)
-				}
-				for _, file := range []string{"grant_ledger.py", "memory.py"} {
-					raw, err := os.ReadFile(filepath.Join(source, file))
-					if err != nil {
-						t.Fatal(err)
-					}
-					sum := sha256.Sum256(raw)
-					t.Logf("unchanged Python owner %s sha256=%x", file, sum)
-				}
-				entries, err := os.ReadDir(directory)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, entry := range entries {
-					if strings.HasSuffix(entry.Name(), ".lock") {
-						continue
-					}
-					raw, err := os.ReadFile(filepath.Join(directory, entry.Name()))
-					if err != nil {
-						t.Fatal(err)
-					}
-					writePrivateFile(t, filepath.Join(f.memory, entry.Name()), raw, 0600)
-				}
-				produced := mustCurrentnessRead(t, f.ledgerPath)
-				laterDecision := produced.Get("inbox_activation").Get(later)
-				if !exactTrue(produced.Get("inbox_activation").Get(f.turn)) || laterDecision == nil || laterDecision.Kind != value.Bool || laterDecision.Boolean {
-					t.Fatal("independent owner did not retain both exact decisions", produced)
-				}
-				if !ended && harness == "claude" {
-					nativePop(f.remote, "turn_stop_state")
-				}
-				before := censusTestSnapshot(t, f.root)
-				receipt, err := f.cli.CaptureWatchDrain(context.Background(), f.selected, []*value.Value{})
-				if ended && (err != nil || receipt == nil) {
-					t.Fatal("independent Source owner ledger refused", err)
-				}
-				if !ended && (err == nil || receipt != nil || !strings.Contains(err.Error(), retainedGrantRefusal)) {
-					t.Fatal("newer false alone cleared an unended Source owner", err)
-				}
-				assertCurrentnessSnapshot(t, before, censusTestSnapshot(t, f.root))
-			})
-		}
 	}
 }

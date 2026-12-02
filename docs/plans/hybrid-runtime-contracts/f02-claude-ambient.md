@@ -14,10 +14,10 @@ outside this checked unbound cell. Existing bare-Claude behavior is unchanged;
 the leaf adds no bare case or policy.
 
 Claude's producer-shaped positive input uses a UUID session identity, as required
-by [Source admission](../../../integrations/lifecycle/hook_admission.py):231–244.
+by `Source admission`:231–244.
 Absent explicit configuration overrides, the literal index task is
 `claude/` plus that session UUID, and the run is the session UUID itself
-([Source memory.py](../../../integrations/lifecycle/memory.py):859–860).
+(`Source memory.py`:859–860).
 Overrides retain their existing semantics. Claude uses the raw UUID for its
 `.json` and `.lock` state filenames; only Hermes hashes its label
 (memory.py:3351–3356,3366). Hermes arbitrary-label acceptance is not a Claude

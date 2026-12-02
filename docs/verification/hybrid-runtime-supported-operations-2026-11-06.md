@@ -11,7 +11,7 @@ installed-client acceptance or close R-01. The
 [November 10 characterization](hybrid-runtime-r01-characterization-2026-11-10.md)
 records a later frozen selection, failed measurements and current inspection gaps.
 
-At discovery, the [bundle inventory](../../integrations/lifecycle/lifecycle_bundle.py#L16)
+At discovery, the `bundle inventory`
 had 17 members. Its source-derived descriptor, after the normal installed-loader
 marker is applied, is SHA-256
 `53649855290f423dbb82992873a7c2f0bc7be6f91d78a807f9036009421398f1`.
@@ -25,20 +25,20 @@ Bundle identity and memory caller-origin identity remain separate; see
 Ordinary memory hooks operate independently of native inbox admission. Recall
 must preserve whole required context; optional recall can defer or degrade under
 the documented conditions. Capture saves selected knowledge from bounded
-original dialogue. The [shared admission module](../../integrations/lifecycle/hook_admission.py#L317)
+original dialogue. The `shared admission module`
 applies account, environment, identity and privacy checks.
 
 | Harness | Ordinary recall / capture boundary | Limits and source |
 | --- | --- | --- |
 | Claude | `SessionStart` and `UserPromptSubmit` recall; `PostToolUse` / `PostToolUseFailure` retain hints; `PreCompact` and `SessionEnd` capture. | Ordinary `Stop` does not capture. The [installer](https://github.com/halbritt/cairn/blob/c0c6ddce699b474d1d31b93fe5705c9c0688afb9/scripts/install-claude-hooks.py#L91) installs the six memory hooks; coordination has its own Stop hook. [Guide](../claude-lifecycle.md). |
-| Codex | `SessionStart` / `UserPromptSubmit` recall; `PreCompact` and asynchronous `Stop` capture. | Stop normally requires six new top-level messages; a pending capture retry has its documented exception. A `stop_hook_active` continuation is not a new capture boundary. No ordinary `SessionEnd` capture or tool-hint hook is installed. [Event table](https://github.com/halbritt/cairn/blob/c0c6ddce699b474d1d31b93fe5705c9c0688afb9/scripts/install-codex-hooks.py#L24), [admission](../../integrations/lifecycle/hook_admission.py#L344), [guide](../codex-lifecycle.md). |
+| Codex | `SessionStart` / `UserPromptSubmit` recall; `PreCompact` and asynchronous `Stop` capture. | Stop normally requires six new top-level messages; a pending capture retry has its documented exception. A `stop_hook_active` continuation is not a new capture boundary. No ordinary `SessionEnd` capture or tool-hint hook is installed. [Event table](https://github.com/halbritt/cairn/blob/c0c6ddce699b474d1d31b93fe5705c9c0688afb9/scripts/install-codex-hooks.py#L24), `admission`, [guide](../codex-lifecycle.md). |
 | OpenCode | The TS plugin recalls for a new top-level user message through the task-request transformation, collects tool hints, and captures before compaction and on idle/disposal. | It changes the request copy, excludes child sessions, and bounds retained context. Idle/disposal capture can fail or be lost on abrupt termination. The required TS host plugin remains part of the path. [Plugin](../../integrations/opencode/lifecycle.ts#L33), [guide](../opencode-lifecycle.md). |
-| Agy | No ordinary lifecycle memory installer or host adapter exists in this installer set. Explicit MCP memory uses declared scope. | The ordinary installed fixture enumerates Claude, Codex, OpenCode and Hermes. Agy's coordination hooks do not imply ordinary automatic recall/capture. [Fixture](../../scripts/test_installed_lifecycle_bundle.py#L72), [scope guide](../agy.md). |
+| Agy | No ordinary lifecycle memory installer or host adapter exists in this installer set. Explicit MCP memory uses declared scope. | The ordinary installed fixture enumerates Claude, Codex, OpenCode and Hermes. Agy's coordination hooks do not imply ordinary automatic recall/capture. `Fixture`, [scope guide](../agy.md). |
 | Hermes | The Python memory provider recalls before an owner turn, adds context through request middleware, and captures completed turns and before compaction. | Host session/profile checks, registration disposal and bounded original dialogue remain required. A failed operation can retain pending capture. Required Hermes Python is part of the integration. [Provider](../../integrations/hermes/__init__.py#L192), [guide](../hermes-lifecycle.md). |
 
 Codex exit does not guarantee a checkpoint: unfinished async Stop work can be
 cancelled and dialogue after the last completed capture can remain unsaved.
-The [capture-marker assertions](../../scripts/test_codex_lifecycle.py#L398)
+The `capture-marker assertions`
 distinguish changed/truncated transcripts, failed capture and Stop continuations.
 
 ## Bound required inbox recall
@@ -50,15 +50,15 @@ native turn or channel-prompt ownership before source reads. Wake text alone
 does not authenticate an assignment. OpenCode, Agy and Hermes do not gain this
 bridge from their ordinary memory or coordination adapters.
 
-The [binding validator](../../integrations/lifecycle/inbox_binding.py#L75) and
+The `binding validator` and
 [bound-recall guide](../inbox-recall.md) describe these conditions. Pin drift,
 wrong ownership, unavailable required context or lost lease can refuse the
 native prompt. Repeating a bound delivery cannot renew optional credits.
 Claude `SessionStart` failure remains nonblocking; known required-context
 obligations are retained for a later supported prompt refusal, rather than
 guaranteeing that every intervening dispatch is blocked. Source assertions:
-[Claude required-context handling](../../scripts/test_claude_inbox_recall.py#L145)
-and [bound repeat / lease failures](../../scripts/test_inbox_recall_bridge.py#L595).
+`Claude required-context handling`
+and `bound repeat / lease failures`.
 Those suites were inspected, not executed in this discovery.
 
 ## Native delivery, idle wake and cancellation
@@ -70,7 +70,7 @@ have separate bounded advance rules; batch delivery was not exercised here.
 Idle wake is an additional capability; a missing native endpoint
 does not authorize a terminal-input fallback. See
 [native inbox boundaries](../native-inbox.md#boundaries-and-ownership) and the
-[transport implementations](../../integrations/lifecycle/wake_transport.py).
+`transport implementations`.
 
 | Harness | Delivery / idle wake | Cancellation boundary |
 | --- | --- | --- |
@@ -80,14 +80,14 @@ does not authorize a terminal-input fallback. See
 | Agy | `PreInvocation` injects context; a fully idle Stop can continue once. Background work keeps Stop busy. Only top-level idle conversations have the Herdr wake route; a subagent inside its parent's process waits for a parent-initiated turn. | No supported public native request cancellation route. A parent's pane identity cannot be substituted for a subagent's conversation. |
 | Hermes | Context arrives before a turn through host hooks/middleware. Idle wake uses the exact-session native queue; post-turn reconciliation does not itself create a turn. | The host-local `session/abort` handler has exact queue/admission/turn checks. It does not attest Store-owned exclusive request cancellation; public native cancellation remains unsupported. |
 
-The [coordination hook](../../integrations/lifecycle/coordination.py#L2689)
-owns admission. Its [Interrupt boundary](../../integrations/lifecycle/coordination.py#L4011)
-and [Agy output](../../integrations/lifecycle/coordination.py#L4079) are distinct
+The `coordination hook`
+owns admission. Its `Interrupt boundary`
+and `Agy output` are distinct
 host contracts. [Request controls](../request-controls.md#native-interactive-cancellation-opencode-trial-gate)
 qualifies OpenCode's trial; the
-[OpenCode wake transport](../../integrations/lifecycle/wake_transport.py#L195)
+`OpenCode wake transport`
 checks capabilities, and
-[tool capture](../../integrations/lifecycle/coordination.py#L1672) rejects
+`tool capture` rejects
 unsupported tools. Hermes's [local abort handler](../../integrations/hermes/coordination.py#L292)
 does not broaden that public contract.
 
@@ -99,13 +99,13 @@ pending entries; refused outcomes are final for that recovery path. Preserve
 the existing `finish_reply` exception: if completion committed without its exact
 result reference and no response exists, recovery retries that same completion
 to obtain the reference before creating its reply. This does not replay arbitrary
-settled commands. See [the journal owner](../../integrations/lifecycle/coordination.py#L2353)
-and [explicit retry / refusal assertions](../../scripts/test_inbox_recovery.py#L810).
+settled commands. See `the journal owner`
+and `explicit retry / refusal assertions`.
 
 Supported explicit recovery remains evidence-bound. Codex refusal/ended-turn
 recovery and Claude channel refusal recovery do not authorize another session's
 claim, fabricated turn identity or automatic resubmission of uncertain work.
-The [recovery implementations](../../integrations/lifecycle/coordination.py#L3295)
+The `recovery implementations`
 and [native recovery guide](../native-inbox.md) define those paths.
 
 A current complete bundle is required by the bound bridge. An enabled binding
@@ -114,8 +114,8 @@ coordination runtime. Reinstall preserves configured state and retained ledger
 bytes. Disabled staging and later activation have their own drain/pin procedure;
 they do not establish mixed-version fencing or full live-client refresh.
 [Bundle upgrade guide](../lifecycle-bundles.md#upgrade-and-rollback),
-[installed preservation/refusal tests](../../scripts/test_installed_lifecycle_bundle.py#L120),
-[validated-byte isolation tests](../../integrations/lifecycle/test_lifecycle_bundle.py#L70).
+`installed preservation/refusal tests`,
+`validated-byte isolation tests`.
 Historical binding/trial selections were not rerun here.
 
 ## Fixture coverage observed in discovery
@@ -128,8 +128,8 @@ It changed no assertion or expected outcome. No Go/Rust build was needed.
 
 | Executed group | Distinct tests | What the result covers |
 | --- | --- | --- |
-| [Installed lifecycle bundle](../../scripts/test_installed_lifecycle_bundle.py) | 7 | Four ordinary-memory and five coordination installations; help and PostToolUse entry points without a source checkout; synthetic profiles, network isolation, preservation, enabled/shared-binding refusal and helper drift. Coordination hooks use the fixture's privacy exclusion. Help/hint/excluded calls are closure smoke, not effectful recall/capture or native-delivery acceptance. |
-| [Lifecycle bundle](../../integrations/lifecycle/test_lifecycle_bundle.py) | 6 | Complete inventory; changed/missing/nonregular/alias refusals; bundle-local validated bytes; [shared staged hook admission](../../integrations/lifecycle/test_lifecycle_bundle.py#L102); queue-adapter loading; checked bundle copy. These do not establish host callback reload. |
+| `Installed lifecycle bundle` | 7 | Four ordinary-memory and five coordination installations; help and PostToolUse entry points without a source checkout; synthetic profiles, network isolation, preservation, enabled/shared-binding refusal and helper drift. Coordination hooks use the fixture's privacy exclusion. Help/hint/excluded calls are closure smoke, not effectful recall/capture or native-delivery acceptance. |
+| `Lifecycle bundle` | 6 | Complete inventory; changed/missing/nonregular/alias refusals; bundle-local validated bytes; `shared staged hook admission`; queue-adapter loading; checked bundle copy. These do not establish host callback reload. |
 | [Coordination installer](../../scripts/test_install_agent_coordination.py) | 20 | Scratch installation limits, unrelated-profile preservation, shared-watcher refusal, compact configuration checks and Herdr installation in an isolated account home. No provider task or production watcher was started. |
 | [Setup deadline](../../scripts/test_install_agent_coordination_timeout.py) | 1 | Termination of a synthetic app-server stalled during setup RPC. |
 | [Active-turn deadline](../../scripts/test_install_agent_coordination_active_turn.py) | 1 | Exact synthetic turn interruption, sandbox descendant cleanup and absence of false settlement. This uses a Node stand-in, not a real model. |
@@ -159,9 +159,9 @@ task latency, performance improvement or measured usefulness.
 
 | Source-inspected assertions, not run in discovery | Remaining claim boundary |
 | --- | --- |
-| [Bound source/required-context/lease/pin failures](../../scripts/test_inbox_recall_bridge.py#L595) and [Claude prompt ownership](../../scripts/test_claude_inbox_recall.py#L125) | No effectful installed bound-recall acceptance from the closure smoke above. |
-| [Both output pipes and input/output pressure](../../scripts/test_claude_lifecycle.py#L525), [capture locking](../../scripts/test_claude_lifecycle.py#L248), [Hermes timeout/shutdown](../../scripts/test_hermes_lifecycle.py#L140) | These assertions do not establish a real multi-process writer-crash/restart campaign here. |
-| [Completion/reply persistence and lost responses](../../scripts/test_inbox_recovery.py#L493), [peer identity and frame bounds](../../integrations/lifecycle/test_unix_peer_transport.py#L54) | Simulated loss/restart and same-process sockets do not replace abrupt process death or independent-peer acceptance. |
+| `Bound source/required-context/lease/pin failures` and `Claude prompt ownership` | No effectful installed bound-recall acceptance from the closure smoke above. |
+| `Both output pipes and input/output pressure`, `capture locking`, [Hermes timeout/shutdown](../../scripts/test_hermes_lifecycle.py#L140) | These assertions do not establish a real multi-process writer-crash/restart campaign here. |
+| `Completion/reply persistence and lost responses`, `peer identity and frame bounds` | Simulated loss/restart and same-process sockets do not replace abrupt process death or independent-peer acceptance. |
 
 Effectful installed search/capture, representative native delivery/idle-wake and
 recovery cycles, actual multi-process crash/restart/rollback, model execution,
@@ -173,7 +173,7 @@ this source/fixture record. The [testing guide](../developer/testing.md) and
 
 ## Runnable legacy baseline
 
-[check_hybrid_release_baseline.py](../../scripts/check_hybrid_release_baseline.py)
+`check_hybrid_release_baseline.py`
 pins 16 existing fixture files and 141 selected test IDs. It uses a loader with
 an explicit import root and named IDs, including the two fixture files without
 `unittest.main()`. Every sample must produce exactly the selected ID multiset;
@@ -237,8 +237,8 @@ The following are expectations for later effectful checks. Each uses synthetic
 inputs and a disposable API/store and home, with the selected installed bytes.
 Capture exact stdin, stdout/stderr, status and resulting state; a JSON field's
 presence, a help call or a fake API reply alone does not prove the effect.
-The current source [memory frontend](../../integrations/lifecycle/memory.py)
-and [coordination frontend](../../integrations/lifecycle/coordination.py) own
+The current source `memory frontend`
+and `coordination frontend` own
 serialization and error order. Do not normalize refusal, identity, ordering,
 request IDs or state differences away.
 
@@ -269,7 +269,7 @@ harness/operation table with the remaining gaps.
 
 Inventory selection schema and executable shape independently: historical `/1`,
 historical two-file pins and complete `/2` bundles are separate facts.
-[check_effective_recall_deployment.py](../../scripts/check_effective_recall_deployment.py)
+`check_effective_recall_deployment.py`
 recognizes historical selections. Reading their metadata does not rerun frozen
 trials or qualify them for migration. `/2` never authenticates a Go executable.
 

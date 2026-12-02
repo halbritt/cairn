@@ -19,7 +19,7 @@ The common `SESSION.inbox-recall.initialized` marker and
 The repair prevents the extra work; it does not remove the extra state after
 creating it or filter keys, streams or markers from the comparison.
 
-The [focused regression](../../scripts/test_f02_claude_wake_state.py) checks
+The `focused regression` checks
 first and repeated wake streams, all state/file names, retained activation
 state, released locks, zero API/provider calls and matching invocation traces.
 Only validated trace invocation IDs, PIDs and clock fields follow the existing
@@ -37,7 +37,7 @@ The immutable original provider-corpus RED, including its two separate
 disabled-fixture errors, is not rewritten or reported as fixed by this repair.
 
 The checked-entry regression is complemented by
-[staged producer tests](../../scripts/test_r04_bound_provider_wiring.py).
+`staged producer tests`.
 For enabled bound Claude `agent_tools`, the producer selects the existing
 eight-flag Go memory command for `UserPromptSubmit`, with H=13. After removing
 the source package, the tests compare the retained Python callback and actual

@@ -1,11 +1,9 @@
 package procpeer
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -61,23 +59,6 @@ func TestGoPolicyMeasuresOwnedZombieUntilReaped(t *testing.T) {
 	ref, err := ProcessRefOf(child.Process.Pid)
 	if err != nil || !Live(ref) {
 		t.Fatalf("existing Go measurement policy changed for actual Z: %+v, %v", ref, err)
-	}
-	// The retained Python reader sees this very same real Z process and refuses
-	// it. Keep that deliberate policy difference rather than forcing parity.
-	source, err := filepath.Abs("../../integrations/lifecycle/unix_peer_transport.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(ref)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	observed, err := exec.CommandContext(ctx, "python3", "-I", "-c",
-		`import json,runpy,sys; p=runpy.run_path(sys.argv[1]); print(json.dumps(p["process_alive"](json.loads(sys.argv[2]))))`, source, string(raw)).CombinedOutput()
-	if err != nil || strings.TrimSpace(string(observed)) != "false" {
-		t.Fatalf("Python policy for same actual Z: %q, %v", observed, err)
 	}
 	if err := child.Wait(); err != nil {
 		t.Fatal(err)

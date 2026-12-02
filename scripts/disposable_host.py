@@ -288,6 +288,18 @@ class ProvidedCluster:
             require(Path(candidate).resolve() == binary.resolve(), "disposable Cairn binary required")
         return binary
 
+    def lifecycle_binary(self):
+        """The disposable cairn-lifecycle binary built beside the cluster."""
+        binary = self.root / "cairn-lifecycle"
+        require(binary.is_file() and not binary.is_symlink(), "disposable cairn-lifecycle binary required")
+        return binary
+
+    def stager_binary(self):
+        """The disposable cairn-stage-lifecycle binary built beside the cluster."""
+        binary = self.root / "cairn-stage-lifecycle"
+        require(binary.is_file() and not binary.is_symlink(), "disposable cairn-stage-lifecycle binary required")
+        return binary
+
     def dsn(self, database):
         return f"host={self.socket} dbname={database} sslmode=disable"
 
@@ -758,15 +770,22 @@ class DisposableHost:
 
 OWNER_PROGRAM = r'''
 import json, os, subprocess, sys
+from pathlib import Path
 script, config, timeout = sys.argv[1], sys.argv[2], float(sys.argv[3])
+if script.endswith('.py'):
+    prefix = [sys.executable, script]
+elif Path(script).name == 'inbox':
+    prefix = [script]
+else:
+    prefix = [script, 'coordination']
 for line in sys.stdin:
     request = json.loads(line)
     if '_compact' in request:
         env = dict(os.environ, CODEX_THREAD_ID=request['session_id'])
-        result = subprocess.run([sys.executable, script, 'inbox', 'compact', *request['_compact']],
+        result = subprocess.run([*prefix, 'inbox', 'compact', *request['_compact']],
             env=env, text=True, capture_output=True, timeout=timeout)
     else:
-        result = subprocess.run([sys.executable, script, 'hook', '--config', config],
+        result = subprocess.run([*prefix, 'hook', '--config', config],
             input=line, text=True, capture_output=True, timeout=timeout)
     print(json.dumps(dict(code=result.returncode, stdout=result.stdout,
                           stderr=result.stderr)), flush=True)

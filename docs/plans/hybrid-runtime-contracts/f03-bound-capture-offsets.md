@@ -1,6 +1,6 @@
 # Bound Codex transcript offsets
 
-The two methods in [test_f03_bound_capture_offsets.py](../../../scripts/test_f03_bound_capture_offsets.py)
+The two methods in `test_f03_bound_capture_offsets.py`
 carry the original transcript-offset oracles through the receipt-selected bound
 memory caller. They use the installed checked Source launcher and Go
 `IMAGE memory` entry at H150 with the same selected bound profiles and event
@@ -10,7 +10,7 @@ This leaf covers the existing Codex PreCompact and Stop cells.
 ## Original corpus
 
 The test methods are unchanged function aliases from
-[test_f03_capture_boundary.py](../../../scripts/test_f03_capture_boundary.py):
+`test_f03_capture_boundary.py`:
 
 - `test_short_stop_and_repeated_append_truncate_keep_exact_offsets`, lines
   172–189: six complete pair sites and ten explicit assertion expressions;
@@ -129,7 +129,7 @@ Project check, docs tiers 1 and 3, and manual source/command/scope review qualif
 the final guide candidate separately.
 
 The Source snapshot and offset behavior is in
-[memory.py](../../../integrations/lifecycle/memory.py):936–987, 3048–3087,
+`memory.py`:936–987, 3048–3087,
 3144–3157 and 3223–3305. The corresponding Go code is in
 [capture_dialogue.go](../../../internal/lifecycle/memoryhook/capture_dialogue.go)
 and [capture_body.go](../../../internal/lifecycle/memoryhook/capture_body.go),

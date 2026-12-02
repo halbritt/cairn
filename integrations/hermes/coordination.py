@@ -41,11 +41,8 @@ def register(ctx):
     def invoke(session_id, event, task_id='', model='', turn_id='', **selected):
         if type(config) is not dict:
             raise ValueError('Invalid selected coordination command')
-        if 'commands' not in config:
-            argv = [config.get('python', sys.executable), config.get('script'), 'hook', '--config', config.get('config')]
-        else:
-            commands = config['commands']
-            argv = commands.get(event) if type(commands) is dict else None
+        commands = config.get('commands')
+        argv = commands.get(event) if type(commands) is dict else None
         if type(argv) is not list or not argv or any(type(value) is not str or not value or '\0' in value for value in argv):
             raise ValueError('Invalid selected coordination command')
         cwd = (get_session_cwd(task_id) or get_session_cwd(session_id)

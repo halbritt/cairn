@@ -18,18 +18,6 @@ from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SOURCE = REPO_ROOT / 'integrations/lifecycle/operations'
-F1_CLOSURES = {
-    'collector-code': ('collector.py', 'parsers.py', 'read_process.py'),
-    'helper-code': ('metadata_helper.py', 'parsers.py', 'read_process.py'),
-}
-F3_MODULES = (
-    'claims.py', 'domains.py', 'effects.py', 'journal.py',
-    'runner.py', 'sequence.py', 'transport.py',
-    'backend_binding.py', 'backend_entry.py', 'backend_files.py',
-    'backend_process.py', 'backend_proof.py', 'backend_wire.py',
-    'remote_executor.py', 'root_launcher.py',
-)
 OS_SYSTEM_DIRS = frozenset({
     '/', '/bin', '/sbin', '/usr', '/usr/bin', '/usr/sbin', '/usr/games',
     '/usr/lib', '/usr/lib64', '/lib', '/lib64', '/dev', '/etc',
@@ -50,31 +38,6 @@ def is_production_home(path):
 def private_copy(source, destination):
     shutil.copyfile(source, destination)
     destination.chmod(0o600)
-
-
-def stage(suite, destination):
-    destination.mkdir(mode=0o700)
-    destination.chmod(0o700)
-    source = SOURCE / suite
-    if suite == 'f1':
-        for directory, names in F1_CLOSURES.items():
-            origin = source / directory
-            if {p.name for p in origin.iterdir()} != set(names):
-                raise RuntimeError('unexpected F1 code closure: ' + directory)
-            target = destination / directory
-            target.mkdir(mode=0o700)
-            target.chmod(0o700)
-            for name in names:
-                private_copy(origin / name, target / name)
-        for name in ('test_f1.py', 'executor.py', 'test_executor.py'):
-            private_copy(source / name, destination / name)
-    else:
-        for name in F3_MODULES:
-            private_copy(source / name, destination / name)
-        (destination / 'tests').mkdir(mode=0o700)
-        (destination / 'tests').chmod(0o700)
-        for path in sorted((source / 'tests').glob('*.py')):
-            private_copy(path, destination / 'tests' / path.name)
 
 
 def is_under(child, parent):
@@ -741,27 +704,13 @@ def main(argv=None):
             write_receipt(args.receipt, 'command', [{'command': command, 'returncode': rc, 'self_test': report}])
         return rc
 
-    commands = {
-        'f1': ['-m', 'unittest', 'discover', '-s', '/work', '-p', 'test_*.py', '-v'],
-        'f3': ['-m', 'unittest', 'discover', '-s', '/work/tests', '-v'],
-    }
-    runs = []
-    with tempfile.TemporaryDirectory(prefix='cairn-operations-tests-') as temporary:
-        root = Path(temporary)
-        root.chmod(0o700)
-        for suite, suite_cmd in commands.items():
-            source = root / suite
-            stage(suite, source)
-            print('Running inactive operations ' + suite + ' fixtures', flush=True)
-            rc, report = run_isolated(source, suite_cmd, timeout=args.timeout or 60)
-            runs.append({'suite': suite, 'command': suite_cmd, 'returncode': rc, 'self_test': report})
-            if rc:
-                if args.receipt:
-                    write_receipt(args.receipt, 'operations', runs)
-                return rc
+    rc, report = run_isolated(
+        REPO_ROOT, [], chdir=chdir, timeout=args.timeout or 60,
+        self_test_only=True, ro_binds=args.ro_binds,
+    )
     if args.receipt:
-        write_receipt(args.receipt, 'operations', runs)
-    return 0
+        write_receipt(args.receipt, 'self-test-only', [{'command': [], 'returncode': rc, 'self_test': report}])
+    return rc
 
 
 class HybridRuntimeIsolationTests(unittest.TestCase):

@@ -32,12 +32,9 @@ const plugin: Plugin = async ({ client, directory, worktree }) => {
   }
   async function invoke(id: string, event: object): Promise<any> {
     if (await disabled()) return {}
-    // Staged installations select an exact argv for each host callback. Do
-    // not fall back to Python when a selected command is malformed.
+    // Staged and standard installations select an exact Go argv for each host callback.
     const name = (event as { hook_event_name?: string }).hook_event_name
-    const argv = config.commands === undefined
-      ? [config.python, config.script, "--config", config.engine_config]
-      : config.commands[name ?? ""]
+    const argv = config.commands?.[name ?? ""]
     if (!Array.isArray(argv) || argv.length === 0 || argv.some(value => typeof value !== "string" || !value || value.includes("\0"))) {
       throw new Error("Invalid selected lifecycle command")
     }
