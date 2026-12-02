@@ -1,0 +1,13 @@
+{
+  "name": "cairn-windows",
+  "version": "1.0.0",
+  "description": "Search, read, save, and correct shared Cairn memory from native Windows Codex.",
+  "author": { "name": "Cairn maintainers" },
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Cairn for Windows",
+    "shortDescription": "Use shared Cairn memory over Windows OpenSSH.",
+    "category": "Productivity"
+  }
+}
