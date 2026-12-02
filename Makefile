@@ -31,3 +31,4 @@ check:
 	go run ./internal/apicontract/cmd/cairn-contract -check
 	test -z "$$(gofmt -l core cmd runner localapi artifacts mcpapi semantic integrations internal)"
 	python3 -B scripts/check_design_sources.py
+	python3 -B scripts/verify_docs.py

@@ -177,6 +177,7 @@ def run_tier1_links(repo_root, md_files=None, verbose=False):
             doc_contents[rel_path] = ""
             doc_anchors[rel_path] = set()
 
+    root = Path(repo_root).resolve()
     broken_links = []
     total_links = 0
     external_links = 0
@@ -213,10 +214,11 @@ def run_tier1_links(repo_root, md_files=None, verbose=False):
                 # Resolve relative to repository root
                 candidate2 = os.path.normpath(file_part.lstrip("/"))
 
-                if os.path.exists(os.path.join(repo_root, candidate1)):
-                    target_rel_path = candidate1
-                elif os.path.exists(os.path.join(repo_root, candidate2)):
-                    target_rel_path = candidate2
+                for candidate in (candidate1, candidate2):
+                    path = (root / candidate).resolve()
+                    if path.is_relative_to(root) and path.exists():
+                        target_rel_path = path.relative_to(root).as_posix()
+                        break
                 else:
                     broken_links.append({
                         "file": rel_path,

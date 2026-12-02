@@ -289,27 +289,26 @@ inputs; they are not the current FINAL5 or current native ledger.
 
 ## Historical sealed evidence before886
 
-These are private operator artifact locators, not portable public downloads.
-Only selected criteria/status and pins are recorded here; credentials, DSNs,
-raw sessions, model output and operational memory are not repository content.
+Historical evidence names and SHA256 digests follow. The operator archive
+locators are retained in commit `af4c6b6e`.
 
-| Evidence | Primary locator | SHA256 |
+| Evidence | Artifact | SHA256 |
 | --- | --- | --- |
-| Controlled five-role manifest | [images-host.json](/home/halbritt/.cache/cairn301-release-1465/r06-main-images-15080de3-controlled-20261114/images-host.json) | `e132531f982044e89546e67242f0ae28d7b0d3db05e8fee4f21c8f428feca068` |
-| Historical1508 image candidate | [candidate.json](/home/halbritt/.cache/cairn301-release-1465/r06-main-images-15080de3-controlled-20261114/candidate.json) | `4e14e15f0f0aaa8a43cbdaf36bd396355f42dfdfd748584443b5570b0bb60397` |
-| Controlled index | [index.json](/home/halbritt/.cache/cairn301-release-1465/r06-main-images-15080de3-controlled-20261114/index.json) | `f169590e02f41ba1b9e6578713a7f030a24d0a1f21432bf2a2c118bc200bbeaa` |
-| Controlled-copy lineage | [lineage.json](/home/halbritt/.cache/cairn301-release-1465/r06-main-images-15080de3-controlled-20261114/lineage.json) | `61cedd96993792cdc9d0d6becc3633e33c2a4361752f9b377f2bd3c3b2dc43b5` |
-| Final metadata diff, separately pinned | [lineage-final.json](/home/halbritt/.cache/cairn301-release-1465/r06-main-images-15080de3-controlled-20261114/communication/lineage-final.json) | `3a5ebeebde91562fd1bb99856ce661c99cbba739a9fb204877fcba7ab0dbae13` |
-| Full independent preparation review index | [review index](/home/halbritt/.cache/cairn301-review-1415/r06-auth-prep-33-20261114/index.json) | `022cec5a17590f1a6bf223f2278c67c489df2d3976d53942973f90cfe3351d72` |
-| Root source/raw/custody reconciliation | [review-custody-verification.json](/home/halbritt/.cache/cairn301-release-1481/wake-f1210ea1-20261114/review-custody-verification.json) | `9305fb9a1305038ba4fc1025e3864e94d0499bb4e29fbce6911609fda52f7769` |
-| Exact-tree landing | [landing-verification.json](/home/halbritt/.cache/cairn301-release-1481/wake-f1210ea1-20261114/landing-verification.json) | `5dc3ca28db98f4cd8f68b44b7048a27b8c0014fef5aa940df687e4cc87bde792` |
-| Finite global12 custody | [native12-custody.json](/home/halbritt/.cache/cairn301-release-1383/native-closures-20261113/wake-5c214bf2/native12-custody.json) | `8b9f7adfe00cbc454d881b7a9cf5aa5d298ecac09b182dbddb380f0179a1a009` |
-| Global12 sealed raw population | [native12 evidence index](/home/halbritt/.cache/cairn-r06-native12-1468-20261113/evidence-index.json) | `b2fb7b2950e9fa2d19204f35aed6f31c62a7ba57aa0d6e2a61f0a1703938493c` |
-| Finite Hermes3 custody | [native3-custody.json](/home/halbritt/.cache/cairn301-release-1383/native-closures-20261113/wake-619a4bc8/native3-custody.json) | `1b05a870fd3006f094d152aeb6fafc95ec06ba7c4690855e703fc5a4495b7823` |
-| Hermes3 actual command/image map | [actual-command-image-map.json](/home/halbritt/.cache/cairn301-hermes-run3-native-1467-20261114/actual-command-image-map.json) | `887bfa932125bd38108ace5a1067c0e8ed4ef9611dd0e2a966093c8fc56066a0` |
-| Installed-layout proposal | [inventory report](/home/halbritt/.cache/cairn301-r07-installed-layout-1467-20261114/report.md) | `4db796b61102022514f2a6824c959e02ace52fb889fa094f8f109f94b65d3217` |
-| Semantic staged/reverse correspondence | [SUMMARY.md](/home/halbritt/.cache/cairn301-semantic-1382/r07-prep-20261113/SUMMARY.md) | `9c2ec45bbff741f1858fb0f8a9cd3279396236774655630a5e3bdc7400adefc1` |
-| Proposed semantic reverse closure | [reverse-closure.json](/home/halbritt/.cache/cairn301-semantic-1382/r07-prep-20261113/reverse-closure.json) | `6bc3a9d8392840d2e314a0ffaf44ef0a65e6a99b16db09c7df26ac65d44da287` |
+| Controlled five-role manifest | `images-host.json` | `e132531f982044e89546e67242f0ae28d7b0d3db05e8fee4f21c8f428feca068` |
+| Historical1508 image candidate | `candidate.json` | `4e14e15f0f0aaa8a43cbdaf36bd396355f42dfdfd748584443b5570b0bb60397` |
+| Controlled index | `index.json` | `f169590e02f41ba1b9e6578713a7f030a24d0a1f21432bf2a2c118bc200bbeaa` |
+| Controlled-copy lineage | `lineage.json` | `61cedd96993792cdc9d0d6becc3633e33c2a4361752f9b377f2bd3c3b2dc43b5` |
+| Final metadata diff, separately pinned | `lineage-final.json` | `3a5ebeebde91562fd1bb99856ce661c99cbba739a9fb204877fcba7ab0dbae13` |
+| Full independent preparation review index | `review index` | `022cec5a17590f1a6bf223f2278c67c489df2d3976d53942973f90cfe3351d72` |
+| Root source/raw/custody reconciliation | `review-custody-verification.json` | `9305fb9a1305038ba4fc1025e3864e94d0499bb4e29fbce6911609fda52f7769` |
+| Exact-tree landing | `landing-verification.json` | `5dc3ca28db98f4cd8f68b44b7048a27b8c0014fef5aa940df687e4cc87bde792` |
+| Finite global12 custody | `native12-custody.json` | `8b9f7adfe00cbc454d881b7a9cf5aa5d298ecac09b182dbddb380f0179a1a009` |
+| Global12 sealed raw population | `native12 evidence index` | `b2fb7b2950e9fa2d19204f35aed6f31c62a7ba57aa0d6e2a61f0a1703938493c` |
+| Finite Hermes3 custody | `native3-custody.json` | `1b05a870fd3006f094d152aeb6fafc95ec06ba7c4690855e703fc5a4495b7823` |
+| Hermes3 actual command/image map | `actual-command-image-map.json` | `887bfa932125bd38108ace5a1067c0e8ed4ef9611dd0e2a966093c8fc56066a0` |
+| Installed-layout proposal | `inventory report` | `4db796b61102022514f2a6824c959e02ace52fb889fa094f8f109f94b65d3217` |
+| Semantic staged/reverse correspondence | `SUMMARY.md` | `9c2ec45bbff741f1858fb0f8a9cd3279396236774655630a5e3bdc7400adefc1` |
+| Proposed semantic reverse closure | `reverse-closure.json` | `6bc3a9d8392840d2e314a0ffaf44ef0a65e6a99b16db09c7df26ac65d44da287` |
 
 The original mode-0664 packet remains immutable. The controlled packet has
 138 indexed mode-0600 members and preserves five external mode-0500 images.

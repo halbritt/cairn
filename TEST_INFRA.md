@@ -38,6 +38,5 @@ environment. A passing check means the selected mechanical checks found no
 violations in that checkout. It does not establish that every example runs or
 that a deployment is ready.
 
-The checker is separate from `make check`; run both when a change affects Go
-contracts and their documentation. See [developer testing](docs/developer/testing.md)
+`make check` runs all four documentation tiers. See [developer testing](docs/developer/testing.md)
 for the full validation workflow.

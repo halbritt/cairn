@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import select
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -25,7 +26,6 @@ from test_r02_compatibility_install import InstalledFixture, InstalledTools
 from test_r04_hook_settings import HookFixture, pin
 
 
-CLAUDE = Path('/home/halbritt/.local/share/claude/versions/2.1.326')
 CLAUDE_SHA = 'b6b3647d981130dc44fc670846ae97b6cde531ffb667cf9c4d17cfcafb38cb37'
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -57,7 +57,7 @@ def metadata(path):
                 xattrs={key: os.getxattr(path, key) for key in os.listxattr(path)})
 
 
-def old_package(root, forward, host):
+def old_package(root, forward, host, client):
     """Construct Source /2 inputs, then seal them once through its real producer."""
     plan = retained.fixture(root, harness='claude', count=1, client=host.binary)
     package, material = plan['package'], plan['material']
@@ -77,7 +77,7 @@ def old_package(root, forward, host):
         if name == 'memory.json':
             config['claude'] = str(selector)
         if name.startswith('coordination'):
-            config['process_exe_dirs'] = [str(CLAUDE.parent)]
+            config['process_exe_dirs'] = [str(client.parent)]
         selected = package['profiles'][name]
         write(Path(selected['path']), encoded(config))
         selected.update(pin(Path(selected['path'])))
@@ -106,12 +106,12 @@ def old_package(root, forward, host):
 
 
 class Controller:
-    def __init__(self, stager, root, source, account, work):
+    def __init__(self, stager, root, source, account, work, client):
         self.diagnostic = (root / 'controller.stderr').open('wb')
         self.trace = root / 'exec.trace'
         self.process = subprocess.Popen([
             'strace', '-f', '-s', '8192', '-e', 'trace=execve,clone,clone3', '-o', str(self.trace),
-            str(stager), 'native-claude-owner', '--client', str(CLAUDE),
+            str(stager), 'native-claude-owner', '--client', str(client),
             '--client-sha256', CLAUDE_SHA, '--client-version', '2.1.326',
             '--source-settings', str(source), '--source-sha256', pin(source)['sha256'],
             '--parent', str(private(root / 'owners')), '--account-home', str(account),
@@ -315,8 +315,13 @@ def mixed_state(root, host, forward, old_plan, work, required_body):
 
 
 def check(binary, report_directory=None):
-    require(CLAUDE.exists() and pin(CLAUDE)['sha256'] == CLAUDE_SHA,
-            'pinned Claude 2.1.326 is required; no alternate client is permitted')
+    selected = os.environ.get('CAIRN_CLAUDE_BINARY', 'claude')
+    executable = shutil.which(selected)
+    if not executable:
+        raise SystemExit(f'Claude executable {selected!r} unavailable. Set CAIRN_CLAUDE_BINARY to the pinned 2.1.326 binary.')
+    client = Path(executable).resolve()
+    if pin(client)['sha256'] != CLAUDE_SHA:
+        raise SystemExit(f'{client} differs from the pinned Claude 2.1.326 image. Set CAIRN_CLAUDE_BINARY to that binary.')
     provided = disposable_host.ProvidedCluster.from_environment()
     root = private(provided.root / ('native-slice1-' + uuid.uuid4().hex))
     host = disposable_host.DisposableHost.start(
@@ -333,7 +338,7 @@ def check(binary, report_directory=None):
             mandatory=True, policy_key='slice1-required', category='workflow', reason='Native and mixed fixture coverage',
             draft=dict(kind='instruction', body=required_body, claim_type='self', sensitivity='shareable',
                        scope=dict(repo=host.repo, task_id='*', run_id='*'))))
-        plan, old_configs = old_package(root / 'retained', forward, host)
+        plan, old_configs = old_package(root / 'retained', forward, host, client)
         old = retained.product.stage_retained_package(
             str(InstalledTools.stager), private(root / 'retained-generations'), plan)
         initial = root / 'initial-settings.json'
@@ -353,7 +358,7 @@ def check(binary, report_directory=None):
         InstalledFixture.publish_configuration(forward, enabled=True)
         work = private(root / 'work')
         private(work / '.git')
-        controller = Controller(InstalledTools.stager, root, original, forward.account, work)
+        controller = Controller(InstalledTools.stager, root, original, forward.account, work, client)
         settings = Path(controller.observation['settings'])
         original_owned = metadata(settings)
         require(controller.observation['verdict'] == 'UNKNOWN', 'empty owner certified quiescence')

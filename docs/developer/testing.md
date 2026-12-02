@@ -94,7 +94,8 @@ This focused command does not replace the full integration check for store chang
 
 For the explicit installed-Claude control-only qualification, use
 `mise run test:native-slice1 -- /absolute/fresh-report-directory`. It uses the
-same disposable API/PostgreSQL fixture and the pinned installed client; no model
+same disposable API/PostgreSQL fixture. Set `CAIRN_CLAUDE_BINARY` to the pinned
+Claude 2.1.326 executable, or put that version of `claude` on `PATH`. No model
 prompt or installed settings change is made. See the
 [fresh native owner contract](../native-claude-owner.md).
 
