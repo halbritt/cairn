@@ -1114,7 +1114,7 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 		return nil, invalid("TRACKER_DESTINATION_REFUSED")
 	}
 	// The view never writes a schema, so it needs the store it was built for.
-	if err := store.CheckCompatibilityFloor(ctx, 96); err != nil {
+	if err := store.CheckCompatibilityFloor(ctx, 98); err != nil {
 		return nil, err
 	}
 	path, err := swarmTokenPath(*tokenFile)

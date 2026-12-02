@@ -49,6 +49,14 @@ def _status(cwd: Path) -> list[str]:
     return res.stdout.splitlines()
 
 
+def _reply(recorded: bool) -> str:
+    """The cairn CLI's success envelope for landing-notice."""
+    return json.dumps({"schema": "cairn.response/1", "ok": True, "status": "OK",
+                       "protocol": {"min": 1, "current": 2},
+                       "data": {"project": "repo", "commit": "0" * 40,
+                                "landed_at": "2026-12-02T01:00:00Z", "recorded": recorded}})
+
+
 class GitTrunkToolsTests(unittest.TestCase):
     maxDiff = None
 
@@ -809,7 +817,7 @@ class GitTrunkToolsTests(unittest.TestCase):
         return [json.loads(line) for line in calls.read_text().splitlines()]
 
     def test_landing_notice_names_project_commit_subject_and_session(self) -> None:
-        calls = self._fake_cairn((0, '{"recorded": true}'))
+        calls = self._fake_cairn((0, _reply(True)))
         wt = self._landing_worktree("notice", {"n.txt": "n\n"})
         env = {"PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"],
                "CLAUDE_CODE_SESSION_ID": "0b3c-session", "CODEX_THREAD_ID": ""}
@@ -827,7 +835,7 @@ class GitTrunkToolsTests(unittest.TestCase):
                                 "harness": "claude", "native_session_id": "0b3c-session"})
 
     def test_landing_notice_is_sent_only_after_a_push_that_succeeded(self) -> None:
-        calls = self._fake_cairn((0, '{"recorded": true}'))
+        calls = self._fake_cairn((0, _reply(True)))
         path = {"PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"]}
         wt = self._landing_worktree("unpushed", {"u.txt": "u\n"})
         with patch.dict(os.environ, path):
@@ -863,11 +871,26 @@ class GitTrunkToolsTests(unittest.TestCase):
         with patch.dict(os.environ, {"PATH": str(self.root / "absent") + os.pathsep + os.environ["PATH"]}):
             result = git_land(self._landing_worktree("no-profile", {"p.txt": "p\n"}))
         self.assertEqual(result["landing_notice"], "skipped: no git-land profile")
-        calls = self._fake_cairn((0, '{"recorded": false}'))
+        calls = self._fake_cairn((0, _reply(False)))
         with patch.dict(os.environ, {"PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"]}):
             result = git_land(self._landing_worktree("again", {"a.txt": "a\n"}))
         self.assertEqual(result["landing_notice"], "already recorded")
         self.assertEqual(len(self._calls(calls)), 1)
+
+    def test_landing_notice_with_unreadable_reply_is_not_called_recorded(self) -> None:
+        for n, out in enumerate(('{"recorded": true}', "not json", '{"ok": true, "data": {}}',
+                                 '{"ok": false, "data": {"recorded": true}}')):
+            with self.subTest(out=out):
+                result = subprocess.CompletedProcess([], 0, out, "")
+                home = self.root / f"home-{n}"
+                (home / "event-profiles").mkdir(parents=True)
+                (home / "event-profiles/git-land.token").write_text("t\n")
+                with patch.dict(os.environ, {"CAIRN_HOME": str(home)}), \
+                        patch("git_trunk_tools.shutil.which", return_value="/bin/cairn"), \
+                        patch("git_trunk_tools.subprocess.run", return_value=result):
+                    from git_trunk_tools import _landing_notice
+                    head = _git(self.repo, "rev-parse", "HEAD")
+                    self.assertEqual(_landing_notice(self.repo, self.repo, head), "unknown: unreadable reply")
 
     def test_unavailable_or_invalid_comparator_is_unknown(self) -> None:
         with patch.dict(os.environ, {"PATH": str(self.root / "absent")}):

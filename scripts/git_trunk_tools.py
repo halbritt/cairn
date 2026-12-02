@@ -351,11 +351,18 @@ def _landing_notice(repo: Path, primary: Path, head: str) -> str:
             reason = type(exc).__name__
             continue
         if sent.returncode == 0:
+            # The CLI answers {"schema":"cairn.response/1","ok":true,...,"data":{...}}.
+            # Without a readable outcome the notice is not called recorded.
             try:
-                recorded = json.loads(sent.stdout).get("recorded")
-            except (ValueError, AttributeError):
+                reply = json.loads(sent.stdout)
+                recorded = reply["data"]["recorded"] if reply.get("ok") is True else None
+            except (ValueError, TypeError, KeyError, AttributeError):
+                recorded = None
+            if recorded is True:
                 return "recorded"
-            return "recorded" if recorded is not False else "already recorded"
+            if recorded is False:
+                return "already recorded"
+            return "unknown: unreadable reply"
         reason = (sent.stderr.strip().splitlines() or [f"exit {sent.returncode}"])[-1][:200]
     return f"not recorded: {reason}"
 
@@ -481,7 +488,7 @@ def git_land(
     landing_notice = "skipped: not pushed"
     if pushed:
         landing_notice = _landing_notice(primary, primary, landed_head)
-        if landing_notice.startswith("not recorded"):
+        if landing_notice.startswith(("not recorded", "unknown")):
             print(f"git-land: landing notice {landing_notice}", file=sys.stderr)
 
     return {

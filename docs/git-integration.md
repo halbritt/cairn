@@ -151,7 +151,9 @@ these notices as **landed**; nothing else makes a landing.
 - git-land sends it after it releases the integration lock, retries once with
   the same request, and waits at most 15 seconds for each try. A failure prints
   `git-land: landing notice not recorded: REASON` and never fails the landing:
-  the push already happened. The JSON result reports `landing_notice`.
+  the push already happened. A reply without a readable outcome is reported
+  as `unknown: unreadable reply`, never as recorded. The JSON result reports
+  `landing_notice`.
 - Without the profile, git-land sends nothing (`skipped: no git-land profile`).
 
 To turn landing notices on for this host, provision the profile and restart

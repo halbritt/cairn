@@ -38,7 +38,8 @@ in and removes it from the address bar.
 | `--tailnet-clients PATH` | File that lists the tailnet addresses of the devices that may open it. |
 
 The server opens the store with the local operator channel, as other operator
-commands do. It needs schema version 96 or later.
+commands do. It needs schema version 98 or later: Shift activity reads the
+ledger's transition journal (097) and the landing notices (098).
 
 ## Access
 
