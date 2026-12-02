@@ -230,8 +230,8 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 			if pair.Group == "" {
 				addWait(pair.Event, pair.Sender, "Asked for a reply")
 			}
+			out.preview.Unanswered = max(out.preview.Unanswered, pair.OpenTotal)
 			if pair.OpenRank > 0 {
-				out.preview.Unanswered = pair.OpenTotal
 				out.preview.Pairs = append(out.preview.Pairs, needPair{label(pair.Sender), label(pair.Recipient), pair.Since})
 			}
 		}

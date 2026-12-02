@@ -48,6 +48,7 @@
     cursor = "",
     delay = 1000,
     epoch = 0;
+  let authenticated = false, source, streamLimited = false;
   function recentStoreRead() {
     const age = elapsed(db);
     return connected && store === "live" && age >= 0 && age <= 10000;
@@ -198,7 +199,11 @@
     );
     set(
       el("status"),
-      problems.length
+      streamLimited
+        ? census
+          ? "Five other Swarm views are live. Showing a snapshot while waiting for a connection."
+          : "Five other Swarm views are live. Waiting for a snapshot."
+        : problems.length
         ? "Not readable: " +
             problems.join(", ") +
             (stale ? " · as of " + time(db) : "")
@@ -424,6 +429,7 @@
     freshness();
   }
   function connect() {
+    if (!authenticated || document.hidden) return;
     const own = ++epoch;
     windows = {};
     connected = false;
@@ -455,13 +461,44 @@
     if (stationID || lineID)
       address.searchParams.set("id", stationID || lineID);
     if (cursor) address.searchParams.set("cursor", cursor);
-    const source = new EventSource(address);
+    source = new EventSource(address);
     function on(type, fn) {
       source.addEventListener(type, (e) => {
         if (own === epoch) fn(JSON.parse(e.data), e);
       });
     }
+    on("stream-limit", async () => {
+      source.close();
+      streamLimited = true;
+      freshness();
+      const snapshot = new URL(address);
+      snapshot.pathname = snapshot.pathname === "/api/swarm/stream"
+        ? "/api/swarm/plant" : snapshot.pathname.replace(/\/stream$/, "");
+      const field = snapshot.pathname.split("/").pop();
+      try {
+        const response = await fetch(snapshot);
+        if (own !== epoch) return;
+        if (response.status === 401) {
+          location.reload();
+          return;
+        }
+        const data = await response.json();
+        if (own !== epoch) return;
+        const value = data[field === "plant" ? "census" : field];
+        if (value && data.tick) {
+          receivedAtTick = performance.now();
+          serverAtTick = Date.parse(data.tick.server_time);
+          db = Date.parse(data.tick.db_observed_at);
+          windows = data.tick.windows || {};
+          render(value);
+        }
+      } catch {
+        // The next connection attempt refreshes the snapshot too.
+      }
+      if (own === epoch) setTimeout(() => { if (epoch === own) connect(); }, 5000);
+    });
     on("hello", (msg) => {
+      streamLimited = false;
       streamKey = msg.stream;
       began =
         msg.scope ===
@@ -559,6 +596,22 @@
       delay = Math.min(30000, delay * 2);
     };
   }
+  function suspend() {
+    ++epoch;
+    source?.close();
+    source = undefined;
+    connected = false;
+    streamLimited = false;
+    attention.clearBody();
+    if (detail) detail.clearBody();
+    freshness();
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) suspend();
+    else if (!source) connect();
+  });
+  window.addEventListener("pagehide", suspend);
+  window.addEventListener("pageshow", () => { if (!source) connect(); });
   async function login(token) {
     const r = await fetch("/api/auth/login", {
       method: "POST",
@@ -567,6 +620,7 @@
     });
     if (!r.ok) throw Error();
     el("login").hidden = true;
+    authenticated = true;
     connect();
   }
   el("login").onsubmit = async (e) => {
@@ -596,6 +650,7 @@
       }
       const r = await fetch("/api/auth/session");
       if (r.ok && (await r.json()).authenticated) {
+        authenticated = true;
         connect();
         return;
       }

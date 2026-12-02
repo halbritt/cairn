@@ -114,6 +114,8 @@ class Seed:
             )
         # One pane has an address, so the directory shows a named and a missing pane.
         self.host_facts["PaneIDs"][records[0]["id"]] = "w7:p3"
+        for session in records[1:3]:
+            self.host_facts["PaneIDs"][session["id"]] = "w7:p4"
         self.directory.joinpath("panes.json").write_text(json.dumps(self.host_facts))
         measured = datetime.now(timezone.utc) - timedelta(minutes=10)
         windows = {}
@@ -172,7 +174,7 @@ class Seed:
               WHERE f.delivery=d.delivery_id AND f.i BETWEEN 6401 AND 6406;""")
         # Handling a delivery does not answer its request. These six historical
         # pairs precede the new owner's request, with a deterministic order.
-        self.sql(f"""UPDATE cairn.agent_event e SET publisher='agent/{ids[root]}',kind='request',
+        self.sql(f"""UPDATE cairn.agent_event e SET publisher=CASE WHEN f.i>=2006 THEN 'fixture-archived' ELSE 'agent/{ids[root]}' END,kind='request',
             created_at=now()-(f.i-2000)*interval '1 hour'
             FROM fixture_del f WHERE e.event_id=f.event AND f.i BETWEEN 2002 AND 2007;""")
         # Older waiting deliveries expose stalled agents without marking every member stalled.
@@ -242,8 +244,8 @@ class Seed:
         record["request_id"] = uid()
         record["draft"]["body"] = "The selected delivery's message body."
         run(["go", "run", "./cmd/cairn", "create"], env=self.env, input=json.dumps(record), cwd=ROOT)
-        self.sql("""UPDATE cairn.agent_event e SET record_id=v.record_id,version=v.version,summary='A separate inbox summary'
-            FROM cairn.record_version v,fixture_del f WHERE e.event_id=f.event AND f.i=2000
+        self.sql("""UPDATE cairn.agent_event e SET record_id=v.record_id,version=v.version,summary=CASE WHEN f.i=2000 THEN 'A separate inbox summary' END
+            FROM cairn.record_version v,fixture_del f WHERE e.event_id=f.event AND f.i IN(1995,2000)
             AND v.repo='fixture:plant' AND v.body='The selected delivery''s message body.'""")
 
     def start(self):
@@ -353,10 +355,10 @@ def inspect_browser(seed, url, pw, details=True):
         assert all(set(p) == {"sender", "recipient", "since"} for p in attention["pairs"])
         expected = seed.sql("""SELECT 'agent-'||s.ordinal FROM fixture_del f
             JOIN cairn.agent_session s ON s.agent_id=f.agent
-            WHERE f.i BETWEEN 2003 AND 2007 ORDER BY f.i DESC""").splitlines()
-        assert [p["recipient"] for p in attention["pairs"]] == expected
+            WHERE f.i BETWEEN 2002 AND 2005 ORDER BY f.i DESC""").splitlines()
+        assert [p["recipient"] for p in attention["pairs"]] == [*expected, "You"]
         assert [p["since"] for p in attention["pairs"]] == sorted(p["since"] for p in attention["pairs"])
-        assert page.get_by_role("heading", name="Unanswered requests: 5 oldest of 7").is_visible()
+        assert page.get_by_role("heading", name="Unanswered requests (7 total)").is_visible()
         # Focus that the owner moves off an agent link stays where it was put,
         # also when the page draws its rows again.
         link = page.locator("#view a[data-agent]").first
@@ -525,20 +527,15 @@ def inspect_browser(seed, url, pw, details=True):
 
 
 def inspect_shared_screens(context, url):
-    # A browser keeps at most six connections to one origin and every screen
-    # holds one for its stream, so the seventh screen is checked by itself.
-    inspect_screens(context, url, ("/", "/needs", "/line/campaign:search-rework", "/agent/agent-1", "/capacity", "/shift"))
-    inspect_screens(context, url, ("/agents",))
-
-
-def inspect_screens(context, url, paths):
+    paths = ("/", "/needs", "/line/campaign:search-rework", "/agent/agent-1", "/capacity", "/shift", "/agents")
     tabs = []
     try:
         for path in paths:
             tab = context.new_page()
             tabs.append(tab)
             tab.goto(url + path)
-            tab.locator("html[data-store-ready=true]").wait_for()
+            tab.locator("#view:visible").wait_for()
+            tab.locator("html[data-store-ready=true], #status:text-matches('Five other Swarm views')").first.wait_for()
         for tab in tabs:
             for width, height in ((390, 844), (320, 568)):
                 tab.set_viewport_size({"width": width, "height": height})
@@ -557,6 +554,10 @@ def inspect_screens(context, url, paths):
                 assert fresh.evaluate("e => e === document.activeElement"), tab.url
             stored = tab.evaluate("JSON.stringify([localStorage,sessionStorage])")
             assert all(value not in tab.url + stored for value in (TOKEN, "PRIVATE-", "Inspect the roof"))
+        # The newest view can take a released stream and enable actions again.
+        for tab in tabs[:-1]:
+            tab.close()
+        tabs[-1].locator("html[data-store-ready=true]").wait_for(timeout=20000)
     finally:
         for tab in tabs:
             tab.close()
@@ -582,8 +583,17 @@ def inspect_shift(seed, context, url):
         SELECT gen_random_uuid(),'fixture','fixture:plant','codex',kind,'test',repeat('1',64),'empty',key,now()
         FROM (VALUES ('PreCompact'),('PreCompact'),('SessionEnd')) k(kind)
         CROSS JOIN (SELECT key FROM fixture_station WHERE harness='codex' LIMIT 1) a;""")
+    # The SessionEnd hook can arrive just after the watcher retired the session.
+    stopped = seed.sql("""UPDATE cairn.agent_session SET expires_at=now()-interval '1 second',
+        metadata=metadata||'{"harness":"codex"}' WHERE native_session_id='past-member-stop'
+        RETURNING 'agent-'||ordinal""")
+    seed.sql("""INSERT INTO cairn.capture_observation(observation_id,caller,repo,harness,hook_event,method,session_sha256,
+        outcome,native_session_id,observed_at) VALUES(gen_random_uuid(),'fixture','fixture:plant','codex','SessionEnd',
+        'test',repeat('2',64),'empty','past-member-stop',now())""")
     page = context.new_page()
     try:
+        page.goto(url + "/shift?type=stopped")
+        page.locator(f'#shift-rows a[href="/agent/{stopped}"]').wait_for()
         page.goto(url + "/shift")
         page.locator("#shift-rows li").first.wait_for()
         get = lambda hours, kind="": page.request.get(url + f"/api/swarm/shift?hours={hours}&type={kind}").json()["shift"]
@@ -602,7 +612,7 @@ def inspect_shift(seed, context, url):
                 WHERE e.publisher='fixture-plant' AND e.repo='fixture:plant' AND e.kind IN ('request','notice')
                 AND v.task_id LIKE 'coordination/swarm/%' AND e.created_at BETWEEN {period})""")
             assert [counts[k] for k in ("reply","started","handoff","write")] == list(map(int,expected.split("|"))), (counts, expected)
-            assert counts["stopped"] == counts["compaction"] == 1
+            assert counts["stopped"] == 2 and counts["compaction"] == 1
             assert counts["reply"] > previous
             previous = counts["reply"]
             keys = [e["key"] for e in data["rows"]]
@@ -724,7 +734,9 @@ def inspect_directory(seed, plant, url):
         assert all(set(a) <= allowed for a in d["agents"])
         assert "PRIVATE-" not in json.dumps(data)
         paned = [a for a in d["agents"] if a["pane"]]
-        assert [a["pane"] for a in paned] == ["w7:p3"]
+        assert sorted(a["pane"] for a in paned) == ["w7:p3", "w7:p4", "w7:p4"]
+        assert page.locator(".directory-row").filter(has_text="w7:p4 (shared by 2 agents)").count() == 2
+        single = next(a for a in paned if a["pane"] == "w7:p3")
         assert page.get_by_role("heading", name="Agent directory", exact=True).is_visible()
         assert "100 agents online" in page.locator("#directory-count").inner_text()
         for width, height in [(1280, 800), (390, 844), (320, 568)]:
@@ -737,7 +749,7 @@ def inspect_directory(seed, plant, url):
             if width != 320:
                 page.screenshot(path=str(seed.directory / f"directory-{width}.png"))
         # A value that no source reported is named as missing.
-        missing = page.locator(".directory-row").filter(has_not_text="w7:p3").first
+        missing = page.locator(".directory-row").filter(has_text="No matching pane").first
         assert "No matching pane" in missing.inner_text() and "Not reported" in missing.inner_text()
         # Keyboard only: search, reach the one match, open its Station.
         page.set_viewport_size({"width": 1280, "height": 800})
@@ -748,10 +760,10 @@ def inspect_directory(seed, plant, url):
         assert "1 of 100 online agents match" in page.locator("#directory-count").inner_text()
         assert page.url.endswith("/agents?q=w7%3Ap3")
         page.keyboard.press("Tab")
-        assert page.evaluate("document.activeElement.dataset.agent") == paned[0]["label"]
+        assert page.evaluate("document.activeElement.dataset.agent") == single["label"]
         # An update draws the rows again and keeps the focus and the filter.
         page.wait_for_timeout(2500)
-        assert page.evaluate("document.activeElement.dataset.agent") == paned[0]["label"]
+        assert page.evaluate("document.activeElement.dataset.agent") == single["label"]
         assert page.locator(".directory-row").count() == 1
         # A store that is not readable keeps the rows and dates them.
         mode = seed.directory / "mode"
@@ -782,8 +794,13 @@ def inspect_directory(seed, plant, url):
         assert inbox.locator("li").count() >= 1
         assert "Project: kestrel" in page.locator("#station-agent").inner_text()
         assert "Herdr pane: none, the session is not online" in page.locator("#station-agent").inner_text()
-        # This inbox holds no pending request, so the record has no control.
-        assert page.locator("#station-screen button").count() == 0
+        assert inbox.get_by_role("button", name="Cancel this request").count() == 0
+        message = "The selected delivery's message body."
+        assert message not in page.content()
+        inbox.get_by_role("button", name="Read this message").first.click()
+        page.get_by_text(message, exact=True).wait_for()
+        page.locator("#station-reader button").click()
+        assert page.locator("#station-reader pre").text_content() == ""
         record = page.request.get(url + "/api/swarm/station?id=" + stopped).json()["station"]
         assert set(record) == {"invalid", "identity", "last_seen", "needs_key", "held", "queue", "ended", "remaining", "ended_total"}
         assert all(not t["id"] for t in record["queue"]) and "PRIVATE-" not in json.dumps(record)

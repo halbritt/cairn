@@ -445,6 +445,21 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 	if h.leases == nil {
 		h.leases = map[string]plantLease{}
 	}
+	// HTTP/1 browsers allow six connections to this origin. Leave one for
+	// navigation, asset reads, heartbeat calls and operator actions.
+	if r.ProtoMajor == 1 {
+		active := 0
+		for _, lease := range h.leases {
+			if lease.session == id {
+				active++
+			}
+		}
+		if active >= 5 {
+			h.mu.Unlock()
+			send("stream-limit", "", struct{}{})
+			return
+		}
+	}
 	h.leases[key] = plantLease{session: id, seen: started, started: started, scope: scope}
 	h.mu.Unlock()
 	defer func() { h.mu.Lock(); delete(h.leases, key); h.mu.Unlock() }()

@@ -112,6 +112,11 @@ function factoryDirectory({ el, node, set, age }) {
     if (!snapshot) return;
     const query = search.value.trim().toLowerCase();
     const all = snapshot.agents || [];
+    // Resolve sharing against the whole directory, even when search hides a peer.
+    const paneCounts = new Map();
+    for (const agent of all) {
+      if (agent.pane) paneCounts.set(agent.pane, (paneCounts.get(agent.pane) || 0) + 1);
+    }
     const rows = all.filter((a) =>
       [a.label, a.state, a.project, ...fields.map(([k]) => a[k])].some((v) =>
         (v || "").toLowerCase().includes(query),
@@ -146,7 +151,9 @@ function factoryDirectory({ el, node, set, age }) {
         row.append(
           cell(
             title,
-            a[key],
+            key === "pane" && paneCounts.get(a.pane) > 1
+              ? a.pane + " (shared by " + paneCounts.get(a.pane) + " agents)"
+              : a[key],
             key === "pane"
               ? snapshot.panes === "live"
                 ? "No matching pane"

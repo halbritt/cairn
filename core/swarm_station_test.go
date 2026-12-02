@@ -154,6 +154,15 @@ func TestSwarmHistoricalStationKeepsUnrelatedDeliveries(t *testing.T) {
 		t.Fatalf("sender labels = %v", senders)
 	}
 
+	identity := StationIdentity{ID: a.ID, Label: a.Label, Execution: a.Execution, Generation: stopped.DatabaseGeneration}
+	if body, err := f.op.ReadHistoricalStationMessage(ctx, f.repo, identity, request.EventID); err != nil || body == "" {
+		t.Fatalf("read stopped recipient's request: %q, %v", body, err)
+	}
+	foreign := f.notice(f.rootView, f.root.Inbox)
+	if _, err := f.op.ReadHistoricalStationMessage(ctx, f.repo, identity, foreign.EventID); Code(err) != "NOT_FOUND" {
+		t.Fatalf("foreign delivery: %v", err)
+	}
+
 	// End only the request, as a cancellation of that one delivery does.
 	f.exec(`UPDATE cairn.agent_delivery SET state='failed',code='operator_cancelled',completed_at=clock_timestamp() WHERE event_id=$1`, request.EventID)
 	if rows, _ := stoppedRows(); rows != 1 {
@@ -182,6 +191,13 @@ func TestSwarmHistoricalStationKeepsUnrelatedDeliveries(t *testing.T) {
 	h, err = f.op.HistoricalStation(ctx, f.repo, stopped.DisplayName)
 	if err != nil || len(h.Inbox.Ended) != HistoricalStationEnded || h.EndedTotal != HistoricalStationEnded+3 || len(h.Inbox.Queue) != 1 {
 		t.Fatalf("ended=%d total=%d queue=%d err=%v", len(h.Inbox.Ended), h.EndedTotal, len(h.Inbox.Queue), err)
+	}
+	if _, err := f.op.ReadHistoricalStationMessage(ctx, f.repo, identity, request.EventID); Code(err) != "NOT_FOUND" {
+		t.Fatalf("message outside visible ended history: %v", err)
+	}
+	f.exec(`UPDATE cairn.agent_session SET stopped=false,expires_at=now()+interval '5 minutes' WHERE agent_id=$1`, a.ID)
+	if _, err := f.op.ReadHistoricalStationMessage(ctx, f.repo, identity, h.Inbox.Queue[0].Message); Code(err) != "NOT_FOUND" {
+		t.Fatalf("resumed execution still served historical body: %v", err)
 	}
 	if unknown, err := f.op.HistoricalStation(ctx, f.repo, "agent-999999999"); err != nil || unknown.State != "Unknown session" || unknown.Session.ID != "" {
 		t.Fatal("unknown session", unknown, err)

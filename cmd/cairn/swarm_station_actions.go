@@ -130,7 +130,7 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 	// pending request, and a live Station uses its own cancellation.
 	i := sc.identity
 	target := q.Get("target")
-	if sc.record != (op == "cancel-request" || op == "cancel-request-preview") {
+	if !read && sc.record != (op == "cancel-request" || op == "cancel-request-preview") {
 		http.NotFound(w, r)
 		return
 	}
@@ -153,7 +153,11 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 			http.NotFound(w, r)
 			return
 		}
-		body, err := s.store.ReadStationMessage(r.Context(), s.collection, i, target)
+		readMessage := s.store.ReadStationMessage
+		if sc.record {
+			readMessage = s.store.ReadHistoricalStationMessage
+		}
+		body, err := readMessage(r.Context(), s.collection, i, target)
 		if err != nil {
 			writeNeedError(w, err)
 			return
@@ -163,7 +167,7 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 			stale()
 			return
 		}
-		valid = current.messages[target] && current.identity == i
+		valid = current.record == sc.record && current.messages[target] && current.identity == i
 		unlock()
 		if !valid {
 			stale()

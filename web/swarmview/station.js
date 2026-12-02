@@ -582,7 +582,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
         inbox.append(
           heading("Inbox"),
           paragraph(
-            "This session is not online. The page shows what its inbox holds. Its one action is to cancel a pending request.",
+            "This session is offline. You can read a message or cancel a pending request.",
           ),
         );
         const entry = (li, x) => {
@@ -591,6 +591,8 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
             duration(x.at),
             paragraph(x.text || "No summary"),
           );
+          if (x.message)
+            control(li, "Read this message", () => read(x.message)).dataset.row = "message/" + x.message;
           if (x.id)
             control(
               li,
@@ -614,6 +616,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
           );
         };
         const open = [...rows(d.held), ...rows(d.queue)];
+        if (readTarget && ![...open, ...rows(d.ended)].some((x) => x.message === readTarget)) clearBody();
         const waited = open.filter((x) => rows(x.waiting).length).length;
         inbox.append(
           paragraph(

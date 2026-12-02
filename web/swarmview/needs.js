@@ -162,9 +162,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
     set(el("plant-standing"), data.standing + " standing rows");
     el("plant-standing").hidden = !data.standing;
     set(el("empty-needs"), shown.length ? "" : "Nothing needs you.");
-    set(el("pair-heading"), data.unanswered > 5
-      ? "Unanswered requests: 5 oldest of " + data.unanswered
-      : "Unanswered requests (" + data.unanswered + ")");
+    set(el("pair-heading"), "Unanswered requests (" + data.unanswered + " total)");
     const pairRows = rows(data.pairs).map((p) => {
       const li = node("li");
       li.append(
@@ -177,7 +175,10 @@ function factoryAttention({ el, node, set, age, time, state }) {
       return li;
     });
     if (!pairRows.length)
-      pairRows.push(node("li", "", "No request is without a reply."));
+      pairRows.push(node("li", "", data.unanswered
+        ? "No online agent is waiting for a reply to its request."
+        : "No request is without a reply."));
+    el("pair-order").hidden = !rows(data.pairs).length;
     el("pair-rows").replaceChildren(...pairRows);
   }
   function renderList(data) {

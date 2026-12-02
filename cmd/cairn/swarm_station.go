@@ -34,13 +34,14 @@ type stationLink struct {
 	URL  string `json:"url"`
 }
 type stationTarget struct {
-	Final string     `json:"final,omitempty"`
-	ID    string     `json:"id"`
-	Kind  string     `json:"kind"`
-	From  string     `json:"from"`
-	Text  string     `json:"text,omitempty"`
-	State string     `json:"state"`
-	At    *time.Time `json:"at,omitempty"`
+	Message string     `json:"message,omitempty"`
+	Final   string     `json:"final,omitempty"`
+	ID      string     `json:"id"`
+	Kind    string     `json:"kind"`
+	From    string     `json:"from"`
+	Text    string     `json:"text,omitempty"`
+	State   string     `json:"state"`
+	At      *time.Time `json:"at,omitempty"`
 	// Waiting names the online agents that wait on this delivery. Only the
 	// record of a session that left the census fills it.
 	Waiting []string `json:"waiting,omitempty"`
@@ -234,8 +235,8 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 				labels["agent/"+a.ID] = a.Label
 			}
 			maps.Copy(labels, history.Labels)
-			record := &stationScope{identity: core.StationIdentity{ID: history.Session.ID, Label: label, Generation: v.facts.Generation},
-				record: true, requests: map[string]string{}, labels: labels}
+			record := &stationScope{identity: core.StationIdentity{ID: history.Session.ID, Execution: history.Session.Execution, Label: label, Generation: v.facts.Generation},
+				record: true, messages: map[string]bool{}, requests: map[string]string{}, labels: labels}
 			targets := func(rows []core.StationDelivery) []stationTarget {
 				list := []stationTarget{}
 				for _, d := range rows {
@@ -249,7 +250,10 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 							from = s.lineSummary(d.Sender)
 						}
 					}
-					t := stationTarget{Kind: d.Kind, From: from, State: d.State, Text: s.lineSummary(d.Summary), At: &d.Since}
+					t := stationTarget{Message: d.Message, Kind: d.Kind, From: from, State: d.State, Text: s.lineSummary(d.Summary), At: &d.Since}
+					if d.Message != "" {
+						record.messages[d.Message] = true
+					}
 					if d.State == "leased" || d.State == "held by a turn" {
 						t.At = d.HoldSince
 					}

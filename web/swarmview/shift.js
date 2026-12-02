@@ -67,7 +67,10 @@ function factoryShiftPage({ el, node, set }) {
     identity.append(stamp, " · ", node("strong", "", entryLabels[r.kind]));
     const content = node("span", "shift-content");
     content.append(
-      [r.line, r.agent].filter(Boolean).join(" · ") || "Agent not known",
+      [r.line, r.agent].filter(Boolean).join(" · ") ||
+        (r.kind === "stopped" || r.kind === "compaction"
+          ? "Hook could not be matched to a unique agent"
+          : "Agent not known"),
     );
     if (r.summary) content.append(" · " + r.summary);
     for (const issue of r.issues || []) {

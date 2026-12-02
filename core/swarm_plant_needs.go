@@ -84,10 +84,17 @@ WHERE e.repo=$1 AND e.kind='request'
 AND ((e.destination_type='agent' AND e.destination_name=d.consumer AND g.event_id IS NULL) OR m.delivery_id IS NOT NULL)`
 
 const plantRequestPairsSQL = `WITH ` + swarmRepliesCTE + swarmPairsCTE + `
+), online_senders AS (
+ SELECT 'agent/'||agent_id::text principal FROM cairn.agent_session
+ WHERE repo=$1 AND NOT stopped AND expires_at>$3
+ AND database_generation=(SELECT generation FROM cairn.retrieval_generation WHERE singleton)
 ), oldest AS (
- SELECT delivery,row_number() OVER (ORDER BY created,event,consumer) AS ordinal,count(*) OVER () AS total
- FROM pairs WHERE reply IS NULL AND NOT closed
- ORDER BY created,event,consumer LIMIT 5
+ SELECT delivery,CASE WHEN s.principal IS NOT NULL THEN
+ row_number() OVER (ORDER BY (s.principal IS NULL),created,event,consumer) ELSE 0 END ordinal,
+ count(*) OVER () AS total
+ FROM pairs LEFT JOIN online_senders s ON s.principal=pairs.publisher
+ WHERE reply IS NULL AND NOT closed
+ ORDER BY (s.principal IS NULL),created,event,consumer LIMIT 5
 ), subjects AS (
  SELECT event FROM pairs WHERE expect_by<=$3 AND reply IS NULL AND NOT closed
  UNION SELECT unnest($2::uuid[])

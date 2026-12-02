@@ -60,10 +60,10 @@ type StationOwnerRequest struct {
 	Closed            bool
 }
 type StationDelivery struct {
-	ID, Kind, Sender, Summary, State, Final string
-	Since                                   time.Time
-	HoldSince                               *time.Time
-	Total                                   int
+	ID, Message, Kind, Sender, Summary, State, Final string
+	Since                                            time.Time
+	HoldSince                                        *time.Time
+	Total                                            int
 }
 type StationWait struct {
 	ID, Owner, On, State string
@@ -117,7 +117,7 @@ func (s *Store) ReadSwarmStation(ctx context.Context, repo string, i StationIden
 		return f, err
 	}
 	principal := i.Principal()
-	if err = readStationInbox(ctx, tx, repo, principal, now, 3, &f); err != nil {
+	if err = readStationInbox(ctx, tx, repo, principal, 3, &f); err != nil {
 		return f, err
 	}
 	var rows pgx.Rows
@@ -297,6 +297,40 @@ func (s *Store) ReadStationMessage(ctx context.Context, repo string, i StationId
 	return factoryMessageBody(ctx, tx, repo, id)
 }
 
+// ReadHistoricalStationMessage rechecks that this execution is still outside the
+// census and that its bounded inbox currently shows this message.
+func (s *Store) ReadHistoricalStationMessage(ctx context.Context, repo string, i StationIdentity, id string) (string, error) {
+	if err := s.requireOperator(); err != nil {
+		return "", err
+	}
+	repo, err := s.swarmRepo(repo)
+	if err != nil {
+		return "", err
+	}
+	if validID(id) != nil {
+		return "", swarmDeliveryNotFound()
+	}
+	tx, err := s.beginSwarmRead(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(context.Background())
+	var allowed bool
+	err = tx.QueryRow(ctx, `WITH visible AS (`+stationInboxSQL+`) SELECT EXISTS(
+ SELECT 1 FROM visible WHERE message=$4 AND EXISTS (
+ SELECT 1 FROM cairn.agent_session a JOIN cairn.retrieval_generation g ON g.singleton
+ WHERE a.repo=$1 AND a.agent_id=$5 AND a.execution_id=$6 AND 'agent-'||a.ordinal=$7 AND g.generation=$8
+ AND (a.stopped OR a.expires_at<=transaction_timestamp() OR a.database_generation<>g.generation)))`,
+		repo, i.Principal(), HistoricalStationEnded, id, i.ID, i.Execution, i.Label, i.Generation).Scan(&allowed)
+	if err != nil {
+		return "", err
+	}
+	if !allowed {
+		return "", swarmDeliveryNotFound()
+	}
+	return factoryMessageBody(ctx, tx, repo, id)
+}
+
 // Call only after checking the current envelope and its scope in this transaction.
 func factoryMessageBody(ctx context.Context, tx pgx.Tx, repo, id string) (string, error) {
 	var body string
@@ -342,16 +376,18 @@ func (s *Store) ReadStationNoticeKey(ctx context.Context, repo string, i Station
 	return key, err
 }
 
-// readStationInbox reads the summaries of one inbox. It takes no delivery and
-// changes no row. ended bounds the settled deliveries that are returned.
-func readStationInbox(ctx context.Context, tx pgx.Tx, repo, principal string, now time.Time, ended int, f *StationFacts) error {
-	rows, err := tx.Query(ctx, swarmCustodyCTE+`, inbox AS (
- SELECT d.delivery_id::text id,e.kind,e.publisher,`+lineEnvelopeSummary+` summary,
- CASE WHEN h.started IS NOT NULL THEN 'held by a turn' WHEN d.state='leased' AND d.lease_until>$3 THEN 'leased' WHEN d.state IN ('pending','leased') THEN 'pending' ELSE 'ended' END state,
+const stationInboxSQL = swarmCustodyCTE + `, inbox AS (
+ SELECT d.delivery_id::text id,CASE WHEN e.destination_type='topic' AND e.destination_name='agent-board' THEN '' ELSE e.event_id::text END message,e.kind,e.publisher,` + lineEnvelopeSummary + ` summary,
+ CASE WHEN h.started IS NOT NULL THEN 'held by a turn' WHEN d.state='leased' AND d.lease_until>transaction_timestamp() THEN 'leased' WHEN d.state IN ('pending','leased') THEN 'pending' ELSE 'ended' END state,
  d.state final,coalesce(d.completed_at,d.available_at) available_at,h.started
  FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) LEFT JOIN held h USING(delivery_id) WHERE e.repo=$1 AND d.consumer=$2
- ), ranked AS (SELECT *,row_number() OVER(PARTITION BY state ORDER BY CASE WHEN state='ended' THEN available_at END DESC,available_at,id) n,count(*) OVER(PARTITION BY state) total FROM inbox WHERE state<>'pending' OR available_at<=$3)
- SELECT id,kind,publisher,summary,state,final,available_at,started,total FROM ranked WHERE state IN ('held by a turn','leased') OR state='pending' AND n<=10 OR state='ended' AND n<=$4 ORDER BY state,n`, repo, principal, now, ended)
+ ), ranked AS (SELECT *,row_number() OVER(PARTITION BY state ORDER BY CASE WHEN state='ended' THEN available_at END DESC,available_at,id) n,count(*) OVER(PARTITION BY state) total FROM inbox WHERE state<>'pending' OR available_at<=transaction_timestamp())
+ SELECT id,message,kind,publisher,summary,state,final,available_at,started,total FROM ranked WHERE state IN ('held by a turn','leased') OR state='pending' AND n<=10 OR state='ended' AND n<=$3 ORDER BY state,n`
+
+// readStationInbox reads the summaries of one inbox. It takes no delivery and
+// changes no row. ended bounds the settled deliveries that are returned.
+func readStationInbox(ctx context.Context, tx pgx.Tx, repo, principal string, ended int, f *StationFacts) error {
+	rows, err := tx.Query(ctx, stationInboxSQL, repo, principal, ended)
 	if err != nil {
 		return err
 	}
@@ -408,9 +444,8 @@ func (s *Store) HistoricalStation(ctx context.Context, repo, label string) (Hist
 		return out, err
 	}
 	defer tx.Rollback(context.Background())
-	var now time.Time
 	a := &out.Session
-	err = tx.QueryRow(ctx, `SELECT CASE WHEN stopped THEN 'Stopped session' WHEN expires_at<=transaction_timestamp() OR database_generation<>(SELECT generation FROM cairn.retrieval_generation WHERE singleton) THEN 'Offline session' ELSE 'Session is joining the census' END,last_seen,transaction_timestamp(),agent_id::text,'agent-'||ordinal,owner,coalesce(metadata->>'project',''),coalesce(metadata->>'harness',''),coalesce(nullif(metadata->>'observed_model',''),metadata->>'model','') FROM cairn.agent_session WHERE repo=$1 AND ordinal=$2`, repo, ordinal).Scan(&out.State, &out.Seen, &now, &a.ID, &a.Label, &a.Owner, &a.Project, &a.Harness, &a.Model)
+	err = tx.QueryRow(ctx, `SELECT CASE WHEN stopped THEN 'Stopped session' WHEN expires_at<=transaction_timestamp() OR database_generation<>(SELECT generation FROM cairn.retrieval_generation WHERE singleton) THEN 'Offline session' ELSE 'Session is joining the census' END,last_seen,execution_id::text,agent_id::text,'agent-'||ordinal,owner,coalesce(metadata->>'project',''),coalesce(metadata->>'harness',''),coalesce(nullif(metadata->>'observed_model',''),metadata->>'model','') FROM cairn.agent_session WHERE repo=$1 AND ordinal=$2`, repo, ordinal).Scan(&out.State, &out.Seen, &a.Execution, &a.ID, &a.Label, &a.Owner, &a.Project, &a.Harness, &a.Model)
 	if errors.Is(err, pgx.ErrNoRows) {
 		out.State = "Unknown session"
 		return out, nil
@@ -418,7 +453,7 @@ func (s *Store) HistoricalStation(ctx context.Context, repo, label string) (Hist
 	if err != nil {
 		return out, err
 	}
-	if err = readStationInbox(ctx, tx, repo, "agent/"+a.ID, now, HistoricalStationEnded, &out.Inbox); err != nil {
+	if err = readStationInbox(ctx, tx, repo, "agent/"+a.ID, HistoricalStationEnded, &out.Inbox); err != nil {
 		return out, err
 	}
 	out.Inbox.Operator = s.channel.Principal

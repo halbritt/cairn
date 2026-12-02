@@ -232,10 +232,9 @@ the Herdr pane. **Inspect inbox** moves to the holds and the queue, and
 For a session that is stopped or offline, the same address shows its record:
 the last identity that the session reported, when it was last seen, and its
 inbox. The inbox lists held and queued deliveries and the newest 20 ended
-ones with sender, state and age, and no message body. A delivery that an
+ones with sender, state and age. Select **Read this message** to open a body. A delivery that an
 online agent waits on is marked; it is what keeps the row of that inbox in
-the current list of **Needs you**. The record's one action is **Cancel this
-request** on a pending request. **Inspect inbox** on a "Stopped" row of
+the current list of **Needs you**. A pending request also offers **Cancel this request**. **Inspect inbox** on a "Stopped" row of
 Needs you opens this record.
 
 You can cancel one pending request for any recipient, in a campaign or not,
@@ -298,7 +297,7 @@ event. A registered wait must belong to the session's current execution.
 A direct request needs a causal reply from its recipient to its sender with
 the same correlation. The response-group membership records supply the
 counted replies for a group. The **Unanswered requests** section on Plant
-shows the five oldest outstanding pairs and the total.
+shows up to five outstanding pairs from online senders, oldest first. The total includes requests from offline and stopped senders.
 
 Failed deliveries with the same code, waits on the same dependency, stalls
 of the same kind on a line, checkpoints on a line, and stopped-session
@@ -319,6 +318,11 @@ live lease skips that delivery until the lease ends. Sending a reply leaves
 the original delivery in place; its row reads "replied, not yet acknowledged"
 until it is acknowledged. Acknowledging requires a healthy store read in the current
 Needs you connection, even when the census or pane reader has failed.
+
+Background tabs release their live connections. With five Swarm views already
+streaming over HTTP/1, another visible view shows a snapshot and retries until
+a connection opens. Controls that need a live read become available when it
+reconnects.
 
 The Plant and Needs you streams share the store observation. The list is at
 `GET /api/swarm/needs`, its stream at `GET /api/swarm/needs/stream`, and

@@ -92,6 +92,13 @@ func TestSwarmFactoryNeedsOrderCoverageAndPrivacy(t *testing.T) {
 	if unknown.list.Waiting != 2 || group.Row.Waiting != 2 || len(group.Waiters) != 2 {
 		t.Fatal("missing display labels collapsed independent waiters")
 	}
+	for i := range f.Attention.Pairs {
+		f.Attention.Pairs[i].OpenRank = 0
+	}
+	archived := s.factoryNeeds(f, c, p, now).preview
+	if archived.Unanswered != 8 || len(archived.Pairs) != 0 {
+		t.Fatalf("no live senders: total %d, preview %v", archived.Unanswered, archived.Pairs)
+	}
 }
 
 func TestSwarmFactoryGroupWaitFollowsMemberDelivery(t *testing.T) {

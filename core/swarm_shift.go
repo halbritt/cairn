@@ -58,6 +58,7 @@ func (s *Store) ReadSwarmShift(ctx context.Context, repo string, hours int, kind
 // Count before applying the type filter and row limit. A hook retry with the
 // same session, hook and timestamp describes the same occurrence. If multiple
 // registrations match a capture, the hook still happened but its agent is unknown.
+// SessionEnd can be captured after the registration records the stop.
 const shiftSQL = `
 WITH captures AS (
  SELECT DISTINCT c.hook_event,c.harness,c.native_session_id,coalesce(nullif(c.native_session_id,''),c.session_sha256) AS session_key,
@@ -69,7 +70,7 @@ WITH captures AS (
  SELECT CASE WHEN c.hook_event='SessionEnd' THEN 'stopped' ELSE 'compaction' END kind,
  jsonb_build_array(c.harness,c.session_key,extract(epoch from c.observed_at))::text id,c.observed_at at,CASE WHEN count(s.agent_id)=1 THEN 'agent/'||min(s.agent_id::text) END principal
  FROM captures c LEFT JOIN cairn.agent_session s ON s.repo=$1 AND s.native_session_id=c.native_session_id
- AND s.metadata->>'harness'=c.harness AND s.started_at<=c.observed_at AND (NOT s.stopped OR s.expires_at>=c.observed_at)
+ AND s.metadata->>'harness'=c.harness AND s.started_at<=c.observed_at AND (c.hook_event='SessionEnd' OR NOT s.stopped OR s.expires_at>=c.observed_at)
  GROUP BY c.hook_event,c.harness,c.session_key,c.observed_at
 ), activity(kind,id,at,principal,campaign,summary) AS MATERIALIZED (
  SELECT 'reply',e.event_id::text,e.created_at,e.publisher,'',
