@@ -60,6 +60,15 @@ type queryRower interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+const (
+	activeWorkArtifactLinks      = `SELECT 1 FROM cairn.work_artifact_link WHERE state = 'active'`
+	pendingAdviceArtifactActions = `SELECT 1 FROM cairn.work_advice_action WHERE action_type = 'link_artifact' AND status = 'pending'`
+	inFlightAdviceJobs           = `SELECT 1 FROM cairn.work_advice_job WHERE status IN ('pending', 'running', 'cleanup_unconfirmed', 'uncertain')`
+	pendingAdviceProposals       = `SELECT 1 FROM cairn.work_advice_proposal p
+		WHERE p.status IN ('pending', 'partially_applied')
+		  AND EXISTS (SELECT 1 FROM cairn.work_advice_action a WHERE a.proposal_uuid = p.proposal_uuid AND a.status = 'pending')`
+)
+
 func countRequiredWorkFeatureState(ctx context.Context, q queryRower, featureName string) (int, string, error) {
 	switch featureName {
 	case "work-view/1":
@@ -83,7 +92,7 @@ func countRequiredWorkFeatureState(ctx context.Context, q queryRower, featureNam
 		}
 		if tblExists {
 			var count int
-			err := q.QueryRow(ctx, `SELECT count(*) FROM cairn.work_artifact_link WHERE state = 'active'`).Scan(&count)
+			err := q.QueryRow(ctx, `SELECT count(*) FROM (`+activeWorkArtifactLinks+`) AS links`).Scan(&count)
 			if err != nil {
 				return 0, "", err
 			}
@@ -97,7 +106,7 @@ func countRequiredWorkFeatureState(ctx context.Context, q queryRower, featureNam
 		}
 		if adviceActExists {
 			var unsettled int
-			err := q.QueryRow(ctx, `SELECT count(*) FROM cairn.work_advice_action WHERE action_type = 'link_artifact' AND status = 'pending'`).Scan(&unsettled)
+			err := q.QueryRow(ctx, `SELECT count(*) FROM (`+pendingAdviceArtifactActions+`) AS actions`).Scan(&unsettled)
 			if err != nil {
 				return 0, "", err
 			}
@@ -184,22 +193,14 @@ func countRequiredWorkFeatureState(ctx context.Context, q queryRower, featureNam
 		var count int
 		if jobExists {
 			var c int
-			if err := q.QueryRow(ctx, `SELECT count(*) FROM cairn.work_advice_job WHERE status IN ('pending', 'running', 'cleanup_unconfirmed', 'uncertain')`).Scan(&c); err != nil {
+			if err := q.QueryRow(ctx, `SELECT count(*) FROM (`+inFlightAdviceJobs+`) AS jobs`).Scan(&c); err != nil {
 				return 0, "", err
 			}
 			count += c
 		}
 		if propExists && actExists {
 			var c int
-			if err := q.QueryRow(ctx, `
-				SELECT count(*)
-				FROM cairn.work_advice_proposal p
-				WHERE p.status IN ('pending', 'partially_applied')
-				  AND EXISTS (
-				      SELECT 1 FROM cairn.work_advice_action a
-				      WHERE a.proposal_uuid = p.proposal_uuid AND a.status = 'pending'
-				  )
-			`).Scan(&c); err != nil {
+			if err := q.QueryRow(ctx, `SELECT count(*) FROM (`+pendingAdviceProposals+`) AS proposals`).Scan(&c); err != nil {
 				return 0, "", err
 			}
 			count += c
@@ -258,16 +259,32 @@ func (s *Store) SetWorkFeatureStatus(ctx context.Context, req SetWorkFeatureStat
 		return failure("INVALID_REQUEST", "feature_name is required")
 	}
 	policy := s.effectivePolicy()
-	if !policy.SupportedWorkFeatures[req.FeatureName] {
-		return failure("INVALID_REQUEST", fmt.Sprintf("unsupported work feature %q", req.FeatureName))
-	}
 	if req.Status != "active" && req.Status != "disabled" && req.Status != "retired" {
 		return failure("INVALID_REQUEST", fmt.Sprintf("invalid feature status %q: must be active, disabled, or retired", req.Status))
+	}
+	if !policy.SupportedWorkFeatures[req.FeatureName] {
+		switch req.FeatureName {
+		case "work-advice/1", "work-artifacts/1":
+			// Retain feature controls and replays for historical stores.
+		default:
+			return failure("INVALID_REQUEST", fmt.Sprintf("unsupported work feature %q", req.FeatureName))
+		}
 	}
 	if req.RequestID == "" {
 		req.RequestID = uuid.NewString()
 	}
 	_, err := mutate(ctx, s, "work-feature-set", req.RequestID, req, func(tx pgx.Tx) (any, error) {
+		if req.Status == "active" {
+			if err := s.checkWorkWriterSupport(req.FeatureName); err != nil {
+				return nil, err
+			}
+		}
+		// Advice application acquires the advice lock before the artifact lock.
+		if req.FeatureName == "work-artifacts/1" && req.Status == "retired" {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended('work-feature:work-advice/1', 0))`); err != nil {
+				return nil, err
+			}
+		}
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('work-feature:' || $1, 0))`, req.FeatureName); err != nil {
 			return nil, err
 		}
@@ -278,14 +295,14 @@ func (s *Store) SetWorkFeatureStatus(ctx context.Context, req SetWorkFeatureStat
 		} else if err != nil {
 			return nil, err
 		}
-		if current == "retired" && req.Status != "retired" {
-			return nil, failure("FEATURE_RETIRED", fmt.Sprintf("feature %q is already retired and cannot be reactivated", req.FeatureName))
+		if current == "retired" {
+			if req.Status != "retired" {
+				return nil, failure("FEATURE_RETIRED", fmt.Sprintf("feature %q is already retired and cannot be reactivated", req.FeatureName))
+			}
+			return nil, nil
 		}
 		if req.Status == "retired" {
 			if req.FeatureName == "work-artifacts/1" {
-				if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended('work-feature:work-advice/1', 0))`); err != nil {
-					return nil, err
-				}
 				adviceStatus, err := s.getWorkFeatureStatusForShareTx(ctx, tx, "work-advice/1")
 				if err != nil {
 					return nil, err
@@ -340,6 +357,9 @@ func (s *Store) lockAndCheckFeatureAdmissionTx(ctx context.Context, tx pgx.Tx, f
 	if featureName == "" {
 		featureName = "work-view/1"
 	}
+	if err := s.checkWorkWriterSupport(featureName); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended('work-feature:' || $1, 0))`, featureName); err != nil {
 		return err
 	}
@@ -352,6 +372,16 @@ func (s *Store) lockAndCheckFeatureAdmissionTx(ctx context.Context, tx pgx.Tx, f
 	}
 	if status != "active" {
 		return failure("FEATURE_DISABLED", fmt.Sprintf("%s feature is disabled", featureName))
+	}
+	return nil
+}
+
+func (s *Store) checkWorkWriterSupport(featureName string) error {
+	switch featureName {
+	case "work-advice/1", "work-artifacts/1":
+		if !s.effectivePolicy().SupportedWorkFeatures[featureName] {
+			return failure("FEATURE_RETIRED", fmt.Sprintf("%s writer is retired", featureName))
+		}
 	}
 	return nil
 }
@@ -374,8 +404,4 @@ func (s *Store) checkFeatureEnabledTx(ctx context.Context, tx pgx.Tx, featureNam
 
 func (s *Store) checkWorkArtifactFeatureTx(ctx context.Context, tx pgx.Tx) error {
 	return s.lockAndCheckFeatureAdmissionTx(ctx, tx, "work-artifacts/1")
-}
-
-func (s *Store) checkWorkAdviceFeatureTx(ctx context.Context, tx pgx.Tx) error {
-	return s.lockAndCheckFeatureAdmissionTx(ctx, tx, "work-advice/1")
 }

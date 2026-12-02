@@ -16,7 +16,7 @@ import (
 func TestWorkAdviceReviewExpiredInputHiddenBeforeSweep(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	s := restoreTestStore(t)
+	s := legacyWorkRestoreTestStore(t)
 	sentinel := "EXPIRED_ADVICE_INPUT_" + uuid.NewString()
 	f := newAdviceReviewCase(t, ctx, s, sentinel)
 	controlText := "UNEXPIRED_ADVICE_INPUT_" + uuid.NewString()
@@ -64,7 +64,7 @@ func TestWorkAdviceReviewExpiredInputHiddenBeforeSweep(t *testing.T) {
 func TestWorkAdviceReviewSweepPurgesUnappliedTextKeepsAppliedForgetDependency(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	s := restoreTestStore(t)
+	s := legacyWorkRestoreTestStore(t)
 	unappliedText := "UNAPPLIED_ADVICE_RETENTION_" + uuid.NewString()
 	unapplied := newAdviceReviewCase(t, ctx, s, unappliedText)
 	appliedText := "APPLIED_ADVICE_RETENTION_" + uuid.NewString()

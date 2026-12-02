@@ -23,8 +23,8 @@ import (
 
 func TestWorkAdviceMigrationAndFeatureControl(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
-	agentStore := testStore(t, Channel{Principal: "agent:test", Operator: false})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
+	agentStore := legacyWorkTestStore(t, Channel{Principal: "agent:test", Operator: false})
 
 	// 1. Feature should start disabled by migration
 	enabled, err := operatorStore.CheckAdviceFeature(ctx)
@@ -60,8 +60,8 @@ func TestWorkAdviceMigrationAndFeatureControl(t *testing.T) {
 
 func TestWorkAdviceJobLifecycle(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
-	agentStore := testStore(t, Channel{Principal: "agent:test", Operator: false})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
+	agentStore := legacyWorkTestStore(t, Channel{Principal: "agent:test", Operator: false})
 
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
@@ -128,8 +128,8 @@ func TestWorkAdviceJobLifecycle(t *testing.T) {
 
 func TestWorkAdviceProposalAndActions(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
-	agentStore := testStore(t, Channel{Principal: "agent:test", Operator: false})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
+	agentStore := legacyWorkTestStore(t, Channel{Principal: "agent:test", Operator: false})
 
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
@@ -315,7 +315,7 @@ func seedWorkAdviceTestEntities(t *testing.T, ctx context.Context, s *Store, bin
 
 func TestWorkAdviceExecuteJob_LifecycleAndEligibility(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 
 	bindingID := uuid.New()
 	planeItemUUID := uuid.New()
@@ -431,7 +431,7 @@ func TestWorkAdviceExecuteJob_LifecycleAndEligibility(t *testing.T) {
 
 func TestWorkAdviceApplyAndUndoProposal(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 
 	bindingID := uuid.New()
 	planeItemUUID := uuid.New()
@@ -622,7 +622,7 @@ func (m *mockCleanupProvider) GenerateAdvice(ctx context.Context, snapshot *advi
 
 func TestWorkAdviceGenerateLifecycle(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
@@ -788,7 +788,7 @@ func adviceIs(err error, target **advice.CleanupUnconfirmedError) bool {
 
 func TestWorkAdviceGuardedUndoConflict(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
@@ -866,7 +866,7 @@ func TestWorkAdviceGuardedUndoConflict(t *testing.T) {
 
 func TestWorkAdviceForgetPrivacyPurge(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
@@ -980,7 +980,7 @@ func (c *countedAdviceProvider) GenerateAdvice(ctx context.Context, snapshot *ad
 
 func TestWorkAdvice_CountedProvider_StateRefusals(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
 	states := []struct {
@@ -1087,7 +1087,7 @@ func TestWorkAdvice_CountedProvider_StateRefusals(t *testing.T) {
 
 func TestWorkAdvice_ConcurrentAndIdempotentLaunch(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
 	bindingID := uuid.New()
@@ -1163,8 +1163,8 @@ func TestWorkAdvice_ConcurrentAndIdempotentLaunch(t *testing.T) {
 
 func TestWorkAdvice_PolicyRefusal(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
-	agentStore := testStore(t, Channel{Principal: "agent:test", Operator: false})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
+	agentStore := legacyWorkTestStore(t, Channel{Principal: "agent:test", Operator: false})
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
 	bindingID := uuid.New()
@@ -1212,7 +1212,7 @@ func TestWorkAdvice_PolicyRefusal(t *testing.T) {
 
 func TestWorkAdvice_StalePlaneAndAbsentRefusal(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
 	bindingID := uuid.New()
@@ -1279,7 +1279,7 @@ func TestWorkAdvice_StalePlaneAndAbsentRefusal(t *testing.T) {
 
 func TestWorkAdvice_MetadataExclusionRefusal(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
 	bindingID := uuid.New()
@@ -1343,7 +1343,7 @@ func TestWorkAdvice_MetadataExclusionRefusal(t *testing.T) {
 
 func TestWorkAdvice_RestoreFenceAndStaleManifestRevalidation(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
 	bindingID := uuid.New()
@@ -1416,7 +1416,7 @@ func TestWorkAdvice_RestoreFenceAndStaleManifestRevalidation(t *testing.T) {
 
 func TestWorkAdvice_ArtifactLinkAndUndoRestore(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
 	bindingID := uuid.New()
@@ -1535,7 +1535,7 @@ func TestWorkAdvice_ArtifactLinkAndUndoRestore(t *testing.T) {
 }
 
 func TestWorkAdvice_OpenStoreAfterFeatureActive(t *testing.T) {
-	s := restoreTestStore(t)
+	s := legacyWorkRestoreTestStore(t)
 	ctx := context.Background()
 	if err := s.SetAdviceFeature(ctx, "active"); err != nil {
 		t.Fatal(err)
@@ -1553,7 +1553,7 @@ func TestWorkAdvice_OpenStoreAfterFeatureActive(t *testing.T) {
 	}
 	dsn := fmt.Sprintf("host=%s port=%d dbname=%s sslmode=disable", cfg.ConnConfig.Host, cfg.ConnConfig.Port, currentDB)
 
-	freshStore, err := Open(ctx, dsn, Channel{Principal: "test-fresh-operator", Operator: true})
+	freshStore, err := OpenWithCompatibility(ctx, dsn, Channel{Principal: "test-fresh-operator", Operator: true}, legacyWorkTestPolicy())
 	if err != nil {
 		t.Fatalf("Open failed after work-advice/1 activated: %v", err)
 	}
@@ -1569,7 +1569,7 @@ func TestWorkAdvice_OpenStoreAfterFeatureActive(t *testing.T) {
 }
 
 func TestWorkAdviceProfileRegistration(t *testing.T) {
-	s := restoreTestStore(t)
+	s := legacyWorkRestoreTestStore(t)
 	ctx := context.Background()
 
 	prof := &advice.Profile{
@@ -1654,7 +1654,7 @@ func (s *slowAdviceProvider) GenerateAdvice(ctx context.Context, snapshot *advic
 
 func TestWorkAdvice_ProposalCaptureTimeExpiry(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
 	bindingID := uuid.New()
@@ -1694,7 +1694,7 @@ func TestWorkAdvice_ProposalCaptureTimeExpiry(t *testing.T) {
 
 func TestWorkAdvice_30DayRetentionAndTombstoneDedupe(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
 	bindingID := uuid.New()
@@ -1817,7 +1817,7 @@ func TestWorkAdvice_ArtifactLinkRationalePersistenceAndScrubbing(t *testing.T) {
 	ctx := context.Background()
 	// Forget requires bootstrapping this fixture's authority root. The package
 	// database may already have a different root from an earlier test.
-	operatorStore := restoreTestStore(t)
+	operatorStore := legacyWorkRestoreTestStore(t)
 	for _, feature := range []string{"work-view/1", "work-artifacts/1", "work-advice/1"} {
 		if err := operatorStore.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{RequestID: uuid.NewString(), FeatureName: feature, Status: "active"}); err != nil {
 			t.Fatal(err)
@@ -2011,7 +2011,7 @@ func TestWorkAdvice_ArtifactLinkRationalePersistenceAndScrubbing(t *testing.T) {
 
 func TestWorkAdvice_ProvenanceScrub_ExistingLinkUnlinkAndForget(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := restoreTestStore(t)
+	operatorStore := legacyWorkRestoreTestStore(t)
 	for _, f := range []string{"work-view/1", "work-artifacts/1", "work-advice/1"} {
 		_ = operatorStore.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{FeatureName: f, Status: "active"})
 	}
@@ -2243,7 +2243,7 @@ func TestWorkAdvice_ProvenanceScrub_ExistingLinkUnlinkAndForget(t *testing.T) {
 
 func TestWorkAdvice_ProvenanceScrub_NonExistentLinkReplacedByOperator(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := restoreTestStore(t)
+	operatorStore := legacyWorkRestoreTestStore(t)
 	for _, f := range []string{"work-view/1", "work-artifacts/1", "work-advice/1"} {
 		_ = operatorStore.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{FeatureName: f, Status: "active"})
 	}
@@ -2462,7 +2462,7 @@ func TestWorkAdvice_ProvenanceScrub_NonExistentLinkReplacedByOperator(t *testing
 
 func TestWorkAdvice_ConcurrentPatchAdviceControlDisjointDisables(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 	t.Cleanup(func() {
 		_, _ = operatorStore.SetAdviceControl(context.Background(), true, true)
 	})
@@ -2522,7 +2522,7 @@ func TestWorkAdvice_ConcurrentPatchAdviceControlDisjointDisables(t *testing.T) {
 
 func TestWorkAdvice_ApplyAndUndoAgainstRemovedLinkEdge(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 	for _, f := range []string{"work-view/1", "work-artifacts/1", "work-advice/1"} {
 		_ = operatorStore.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{FeatureName: f, Status: "active"})
 	}
@@ -2704,7 +2704,7 @@ func (p *realHeldAdviceProvider) GenerateAdvice(ctx context.Context, snapshot *a
 func TestWorkAdvice_RealHeldProviderLifecycle(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	operatorStore := restoreTestStore(t)
+	operatorStore := legacyWorkRestoreTestStore(t)
 	for _, f := range []string{"work-view/1", "work-artifacts/1", "work-advice/1"} {
 		_ = operatorStore.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{FeatureName: f, Status: "active"})
 	}
@@ -2866,7 +2866,7 @@ func TestWorkAdvice_RealHeldProviderLifecycle(t *testing.T) {
 
 func TestWorkAdvice_30DayTombstoneTerminalOutcomeReplay(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 	_, _ = operatorStore.SetAdviceControl(ctx, true, true)
 
@@ -2992,7 +2992,7 @@ func TestWorkAdvice_30DayTombstoneTerminalOutcomeReplay(t *testing.T) {
 
 func TestWorkAdvice_DisabledUnsupportedFeatureUndoAndRetirement(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := restoreTestStore(t)
+	operatorStore := legacyWorkRestoreTestStore(t)
 	for _, f := range []string{"work-view/1", "work-artifacts/1", "work-advice/1"} {
 		if err := operatorStore.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{FeatureName: f, Status: "active"}); err != nil {
 			t.Fatal(err)
@@ -3105,7 +3105,7 @@ func TestWorkAdvice_DisabledUnsupportedFeatureUndoAndRetirement(t *testing.T) {
 
 func TestWorkAdvice_ReceiptHydrationAndRepoScoping(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 	_, _ = operatorStore.SetAdviceControl(ctx, true, true)
 
@@ -3201,12 +3201,12 @@ func TestWorkAdvice_ReceiptHydrationAndRepoScoping(t *testing.T) {
 	var collection string
 	_ = operatorStore.pool.QueryRow(ctx, `SELECT collection FROM cairn.work_project WHERE binding_id = $1`, bindingID).Scan(&collection)
 
-	matchingOpStore := testStore(t, Channel{Principal: "op:matching", Operator: true, Repo: collection})
+	matchingOpStore := legacyWorkTestStore(t, Channel{Principal: "op:matching", Operator: true, Repo: collection})
 	if _, err := matchingOpStore.GetAdviceReceipt(ctx, receipt.RequestUUID); err != nil {
 		t.Fatalf("matching repo operator failed: %v", err)
 	}
 
-	crossOpStore := testStore(t, Channel{Principal: "op:other", Operator: true, Repo: "other-repo-" + uuid.NewString()[:8]})
+	crossOpStore := legacyWorkTestStore(t, Channel{Principal: "op:other", Operator: true, Repo: "other-repo-" + uuid.NewString()[:8]})
 	if _, err := crossOpStore.GetAdviceReceipt(ctx, receipt.RequestUUID); err == nil {
 		t.Fatalf("expected cross-repo operator to be rejected with repo mismatch")
 	}
@@ -3214,8 +3214,8 @@ func TestWorkAdvice_ReceiptHydrationAndRepoScoping(t *testing.T) {
 
 func TestWorkAdvice_AnnotationHistorySnapshotAuthAndScoping(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := testStore(t, Channel{Principal: "operator:test", Operator: true})
-	agentStore := testStore(t, Channel{Principal: "agent:test", Operator: false})
+	operatorStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true})
+	agentStore := legacyWorkTestStore(t, Channel{Principal: "agent:test", Operator: false})
 	_ = operatorStore.SetAdviceFeature(ctx, "active")
 
 	bindingID := uuid.New()
@@ -3248,14 +3248,14 @@ func TestWorkAdvice_AnnotationHistorySnapshotAuthAndScoping(t *testing.T) {
 	}
 
 	// 2. Wrong-repo operator refusal
-	wrongOpStore := testStore(t, Channel{Principal: "op:wrong", Operator: true, Repo: "other-repo-" + uuid.NewString()[:8]})
+	wrongOpStore := legacyWorkTestStore(t, Channel{Principal: "op:wrong", Operator: true, Repo: "other-repo-" + uuid.NewString()[:8]})
 	_, _, _, err = wrongOpStore.GetAnnotationHistorySnapshot(ctx, annotID, 1)
 	if err == nil {
 		t.Fatalf("expected wrong-repo operator refusal, got nil")
 	}
 
 	// 3. Matching-repo operator success
-	matchOpStore := testStore(t, Channel{Principal: "op:match", Operator: true, Repo: collection})
+	matchOpStore := legacyWorkTestStore(t, Channel{Principal: "op:match", Operator: true, Repo: collection})
 	body, state, ok, err := matchOpStore.GetAnnotationHistorySnapshot(ctx, annotID, 1)
 	if err != nil || !ok {
 		t.Fatalf("expected success, got ok=%v, err=%v", ok, err)
@@ -3267,7 +3267,7 @@ func TestWorkAdvice_AnnotationHistorySnapshotAuthAndScoping(t *testing.T) {
 
 func TestWorkAdvice_ReconcilePreservesUncertainStatusWithChildKill(t *testing.T) {
 	ctx := context.Background()
-	operatorStore := restoreTestStore(t)
+	operatorStore := legacyWorkRestoreTestStore(t)
 	for _, f := range []string{"work-view/1", "work-artifacts/1", "work-advice/1"} {
 		_ = operatorStore.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{FeatureName: f, Status: "active"})
 	}

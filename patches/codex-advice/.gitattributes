@@ -1,2 +1,0 @@
-# Unified diff context includes a space on otherwise empty lines.
-advice.patch -whitespace

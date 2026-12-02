@@ -4,7 +4,7 @@
 One coordinator session, three worker sessions and one unrelated session share a
 disposable collection. The candidate CLI and local API perform every step: exact
 topic and direct requests, a response group, durable waits, selected results,
-operator-only work associations and artifact links, quiet-notice refusal, routine
+operator-only work associations, quiet-notice refusal, routine
 deferral and explicit subscription teardown. Only the Plane CLI is synthetic and
 it answers reads only, so any attempt to change Plane state fails the fixture.
 No model, network or production store is used.
@@ -33,7 +33,7 @@ from disposable_host import (DisposableHost, OwnedCluster, ProvidedCluster,
 
 ROLES = ("coordinator", "worker_a", "worker_b", "worker_c", "bystander")
 WORKERS = ("worker_a", "worker_b", "worker_c")
-FEATURES = ("work-view/1", "work-artifacts/1", "coordination-waits/1", "next-turn-notices/1")
+FEATURES = ("work-view/1", "coordination-waits/1", "next-turn-notices/1")
 GROUP_SECONDS = 10
 
 
@@ -207,8 +207,8 @@ class Recipe:
         listed = listed["features"] if isinstance(listed, dict) else listed
         status = {f["feature_name"]: f["status"] for f in listed}
         require(all(status.get(f) == "active" for f in FEATURES), "selected work features are not active")
-        # The recipe keeps model advice disabled.
-        require(status.get("work-advice/1") == "disabled", "work advice is not present and disabled")
+        for feature in ("work-advice/1", "work-artifacts/1"):
+            require(status.get(feature) == "disabled", f"{feature} admitted by default")
         self.report["work_features"] = status
         self.work("project", "add", "--slug", self.project, "--workspace", workspace,
                   "--project", project, "--request-id", uid())
@@ -223,7 +223,7 @@ class Recipe:
         self.report["stages"].append("plane_bound_sessions_registered_workers_subscribed")
 
     def operator_only_links(self):
-        # Association and artifact commands use the operator database channel.
+        # Association commands use the operator database channel.
         # The authenticated agent API has no route for them; a known agent route
         # through the same raw request path is the positive control.
         control = self.raw_api("coordinator", "event-subscriptions")
@@ -333,29 +333,23 @@ class Recipe:
         self.report["stages"].append("direct_request_exact_recipient_and_wait")
 
     def selected_results(self):
-        listed_ids = []
+        selected = []
         for name in ("worker_a", "worker_b"):
             result = self.results[name]
             self.associate("result_record", f"{result['record_id']}:{result['version']}")
-            revision = self.work("artifact", "register", "--kind", "cairn_result", "--record",
-                                 result["record_id"], "--version", str(result["version"]),
-                                 "--display-name", f"Selected result from {name}", "--request-id", uid())
-            self.work("artifact", "link", "--project", self.project, "--item", self.item,
-                      "--revision", revision["revision_id"], "--role", "output",
-                      "--rationale", "Selected recipe result", "--request-id", uid())
-            listed_ids.append(revision["revision_id"])
+            selected.append(result)
             read = self.agent("coordinator", "history", ref(result))
             exact = [v for v in read["versions"] if v["version"] == result["version"]]
             require(exact and exact[0]["payload_available"] and self.markers[name] in exact[0]["body"],
                     "selected result is not readable at its exact version")
-        markers = tuple(self.markers.values())
-        listed = self.work("artifact", "list", "--project", self.project, "--item", self.item,
-                           forbidden=markers)
-        require(all(revision in json.dumps(listed) for revision in listed_ids),
-                "work item does not list both exact selected result revisions")
-        shown = self.work("show", "--project", self.project, "--item", self.item, forbidden=markers)
-        self.report["work_show_keys"] = sorted(shown) if isinstance(shown, dict) else None
-        self.report["stages"].append("selected_results_operator_artifact_links_without_payload_copy")
+        shown = self.work("show", "--project", self.project, "--item", self.item,
+                          forbidden=tuple(self.markers.values()))
+        associations = shown["associations"]
+        require(all(any(result["record_id"] in json.dumps(association)
+                        for association in associations) for result in selected),
+                "work item does not show both selected result associations")
+        self.report["work_show_keys"] = sorted(shown)
+        self.report["stages"].append("selected_result_associations_without_payload_copy")
 
     def notices(self):
         note = self.source("coordinator", "Routine status: the review round closed.", "coordination/status")

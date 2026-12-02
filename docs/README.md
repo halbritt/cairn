@@ -124,7 +124,6 @@ The feature references below cover behavior, configuration, and failure paths.
 - [F-02 inbox recall caller and post-lock report scheduling](f02-inbox-caller.md)
 - [Fresh Claude settings owner](native-claude-owner.md)
 - [Native owner input for quiet notices](native-owner-origin.md)
-- [Native work advice adapter](native-work-advice.md)
 - [Start a harness with compact memory](compact-start.md)
 - [Run a harness with an observed compact index](observed-index.md)
 - [Run a harness through an authenticated observer](authenticated-runner.md)

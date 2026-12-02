@@ -40,7 +40,7 @@ func (p *reviewAdviceProvider) GenerateAdvice(ctx context.Context, snapshot *adv
 // A real INSERT trigger holds each job after admission has checked capacity.
 // Distinct items must share the host fence; per-item locks cannot protect it.
 func TestWorkAdviceReviewHostAdmissionAcrossItems(t *testing.T) {
-	s := restoreTestStore(t)
+	s := legacyWorkRestoreTestStore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := s.SetAdviceFeature(ctx, "active"); err != nil {
@@ -109,7 +109,7 @@ WHERE datname=current_database() AND state='active' AND cardinality(pg_blocking_
 }
 
 func TestWorkAdviceReviewChangedModelIntentRefused(t *testing.T) {
-	s := restoreTestStore(t)
+	s := legacyWorkRestoreTestStore(t)
 	ctx := context.Background()
 	if err := s.SetAdviceFeature(ctx, "active"); err != nil {
 		t.Fatal(err)
@@ -124,7 +124,7 @@ func TestWorkAdviceReviewChangedModelIntentRefused(t *testing.T) {
 }
 
 func TestWorkAdviceReviewTerminalPersistenceFailureIsReported(t *testing.T) {
-	s := restoreTestStore(t)
+	s := legacyWorkRestoreTestStore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := s.SetAdviceFeature(ctx, "active"); err != nil {

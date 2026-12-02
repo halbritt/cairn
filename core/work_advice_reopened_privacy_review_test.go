@@ -15,7 +15,7 @@ func TestWorkAdviceReviewForgetReopenedBlockerPreservesManualReplacement(t *test
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	sentinel := "REOPENED_BLOCKER_A_" + uuid.NewString()
-	f := newAdviceReviewCase(t, ctx, restoreTestStore(t), sentinel)
+	f := newAdviceReviewCase(t, ctx, legacyWorkRestoreTestStore(t), sentinel)
 	_, oldProgress := applyCapturedReview(t, ctx, f, capturedReviewGeneration{f.job, f.proposal, f.actions[0]}, "progress", sentinel)
 	manualText := "Independent operator replacement " + uuid.NewString()
 	manual, err := f.store.EditProgressAnnotation(ctx, EditProgressAnnotationRequest{RequestID: uuid.NewString(), Collection: f.collection,

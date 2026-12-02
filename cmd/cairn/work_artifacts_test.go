@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 
@@ -11,28 +10,6 @@ import (
 	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/internal/plane"
 )
-
-func testWorkArtifactStore(t *testing.T, repo string) *core.Store {
-	t.Helper()
-	dsn := os.Getenv("CAIRN_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("PostgreSQL integration test: run make test-integration")
-	}
-	channel := core.Channel{
-		Principal: "operator:test",
-		Operator:  true,
-		Repo:      repo,
-	}
-	s, err := core.Open(context.Background(), dsn, channel)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	if err = s.Migrate(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
 
 func setupCLIWorkProjectAndItem(t *testing.T, s *core.Store, ctx context.Context, slug string) (uuid.UUID, uuid.UUID) {
 	t.Helper()
@@ -116,7 +93,7 @@ func TestWorkArtifactCLI_Help(t *testing.T) {
 }
 
 func TestWorkArtifactCLI_RegisterAndShow(t *testing.T) {
-	s := testWorkArtifactStore(t, "repo:cli-test")
+	s := testLegacyWorkStore(t, "repo:cli-test")
 	ctx := context.Background()
 	enableWorkArtifactFeatureCLI(t, s, ctx)
 
@@ -260,7 +237,7 @@ func TestWorkArtifactCLI_RegisterAndShow(t *testing.T) {
 }
 
 func TestWorkArtifactCLI_LinkListUnlink(t *testing.T) {
-	s := testWorkArtifactStore(t, "repo:cli-test-link")
+	s := testLegacyWorkStore(t, "repo:cli-test-link")
 	ctx := context.Background()
 	enableWorkArtifactFeatureCLI(t, s, ctx)
 
@@ -404,7 +381,7 @@ func TestWorkArtifactCLI_LinkListUnlink(t *testing.T) {
 }
 
 func TestWorkArtifactCLI_ReverseImpact(t *testing.T) {
-	s := testWorkArtifactStore(t, "repo:cli-test-impact")
+	s := testLegacyWorkStore(t, "repo:cli-test-impact")
 	ctx := context.Background()
 	enableWorkArtifactFeatureCLI(t, s, ctx)
 
@@ -486,7 +463,7 @@ func TestWorkArtifactCLI_ReverseImpact(t *testing.T) {
 }
 
 func TestWorkArtifactCLI_ValidationRefusals(t *testing.T) {
-	s := testWorkArtifactStore(t, "repo:cli-test-refusals")
+	s := testLegacyWorkStore(t, "repo:cli-test-refusals")
 	ctx := context.Background()
 	enableWorkArtifactFeatureCLI(t, s, ctx)
 

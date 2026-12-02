@@ -80,12 +80,11 @@ stalled or failed work. Cancellation has host-specific gates described in
 [request controls](request-controls.md); it is not universally available for
 arbitrary running agent tasks.
 
-The [work coordination CLI](operator/work-coordination.md) projects an explicitly bound Plane
-project and combines it with local annotations, exact artifact revisions and
-selected coordination associations. It does not update Plane's issue state or
-infer task acceptance from presence or message handling. Artifact registration,
-link history and reverse impact remain subject to current scope and source
-visibility.
+The [work coordination CLI](operator/work-coordination.md) projects an explicitly
+bound Plane project and combines it with local annotations and selected
+coordination associations. Plane retains issue state and assignment. Prior
+artifact revisions and links remain inspectable under their collection and
+source visibility checks.
 
 The [swarm view](swarm-view.md) (`cairn swarm serve`) serves the live Plant,
 Line, Agents, Station, Needs you, Capacity, and Shift activity screens over
@@ -106,25 +105,16 @@ input without waking a conversation. Quiet admission currently requires the
 unpatched Codex remain unsupported for this delivery mode. Neither a source
 checkout nor a successful probe installs that package in a running session.
 
-Model suggestions use a separately pinned [native subscription
-adapter](native-work-advice.md) and explicit project input policy. One bounded
-request produces a retained proposal for local progress, blockers or exact
-artifact links. An operator reviews the captured input and selects actions;
-generation itself changes no work item. Application receipts support guarded
-Undo without overwriting later edits. Generation and application have separate
-controls, and retained requests remain inspectable after admission is disabled.
-See the [operator workflow](operator/work-coordination.md#review-model-suggestions).
+The `work-advice/1` and `work-artifacts/1` writers are retired. Historical
+advice proposals, application receipts, guarded Undo, artifact links and
+purge/restore handling remain available. Follow the [operator runbook](operator/work-coordination.md)
+when upgrading or restoring a store with historical feature state.
 
-Versioned feature controls distinguish admission, retained maintenance and
-retirement, separately from per-command schema floors. `cairn swarm serve`
-requires schema floor `098`, event admission `enforce` mode requires schema
-floor `084` plus closure reconciliation, and `cairn work` commands require
-schema floor `075` alongside the `cairn.work_feature` gates (`work-view/1`,
-`work-artifacts/1`, `coordination-waits/1`, `next-turn-notices/1`,
-`work-advice/1`). Use the [operator runbook](operator/work-coordination.md) for the
-combined migration boundary and settlement requirements before changing binary
-support. A physical restore also requires the normal recovery witness and
-admission procedure.
+Cairn tracks feature admission separately from per-command schema floors.
+`cairn swarm serve` requires schema `098`, event admission enforcement requires
+`084` and closure reconciliation, and work coordination requires `075` and
+the applicable `cairn.work_feature` gate. Physical restore also requires the
+normal recovery witness and readmission procedure.
 
 ## Operations and developer interfaces
 

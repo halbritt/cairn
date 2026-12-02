@@ -89,7 +89,7 @@ func newAdviceReviewCase(t *testing.T, ctx context.Context, s *Store, text strin
 func TestWorkAdviceReviewSelectedSourceIntentIsImmutable(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	f := newAdviceReviewCase(t, ctx, restoreTestStore(t), "Selected source A")
+	f := newAdviceReviewCase(t, ctx, legacyWorkRestoreTestStore(t), "Selected source A")
 	b, err := f.store.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: Draft{Kind: "note", Body: "Eligible source B",
 		ClaimType: "self", Sensitivity: "shareable", Scope: Scope{Repo: f.collection, TaskID: "*", RunID: "*"}}})
 	if err != nil {
@@ -108,7 +108,7 @@ func TestWorkAdviceReviewSelectedSourceIntentIsImmutable(t *testing.T) {
 func TestWorkAdviceReviewManualProgressWinsBeforeApply(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	f := newAdviceReviewCase(t, ctx, restoreTestStore(t), "Proposed progress")
+	f := newAdviceReviewCase(t, ctx, legacyWorkRestoreTestStore(t), "Proposed progress")
 	manual, err := f.store.EditProgressAnnotation(ctx, EditProgressAnnotationRequest{RequestID: uuid.NewString(), Collection: f.collection,
 		ProjectSlug: f.project.LocalSlug, ItemUUID: f.item, AnnotationID: f.prior.AnnotationID, ExpectedRevision: f.prior.Revision, Body: "Later operator progress"})
 	if err != nil {
@@ -131,7 +131,7 @@ func TestWorkAdviceReviewManualProgressWinsBeforeApply(t *testing.T) {
 func TestWorkAdviceReviewForgetScrubsKnownDerivedTextWithoutOutputSourceID(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	s := restoreTestStore(t)
+	s := legacyWorkRestoreTestStore(t)
 	sentinel := "ADVICE_FORGET_SENTINEL_" + uuid.NewString()
 	f := newAdviceReviewCase(t, ctx, s, sentinel)
 	control := newAdviceReviewCase(t, ctx, s, "Independent control proposal")

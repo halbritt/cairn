@@ -43,10 +43,8 @@ func DefaultCompatibilityPolicy() CompatibilityPolicy {
 		MaxMigrationVersion: defaultMaxMigrationVersion(),
 		SupportedWorkFeatures: map[string]bool{
 			"work-view/1":          true,
-			"work-artifacts/1":     true,
 			"coordination-waits/1": true,
 			"next-turn-notices/1":  true,
-			"work-advice/1":        true,
 		},
 	}
 }
@@ -199,13 +197,7 @@ func (s *Store) effectivePolicy() CompatibilityPolicy {
 		pol.MaxMigrationVersion = defaultMaxMigrationVersion()
 	}
 	if pol.SupportedWorkFeatures == nil {
-		pol.SupportedWorkFeatures = map[string]bool{
-			"work-view/1":          true,
-			"work-artifacts/1":     true,
-			"coordination-waits/1": true,
-			"next-turn-notices/1":  true,
-			"work-advice/1":        true,
-		}
+		pol.SupportedWorkFeatures = DefaultCompatibilityPolicy().SupportedWorkFeatures
 	}
 	return pol
 }
@@ -234,20 +226,37 @@ func (s *Store) checkCompatibilityTx(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
+		// Schema 079 installs the last of the retired writers' tables. Check
+		// their obligations with the active-feature query on the transaction path.
+		knownRetiredTables := wfExists && maxVersion >= 79
 		if wfExists {
-			rows, err := tx.Query(ctx, `SELECT feature_name, status FROM cairn.work_feature WHERE status = 'active'`)
+			query := `SELECT feature_name, true FROM cairn.work_feature WHERE status = 'active'`
+			var args []any
+			if knownRetiredTables && (!policy.SupportedWorkFeatures["work-artifacts/1"] || !policy.SupportedWorkFeatures["work-advice/1"]) {
+				query += `
+					UNION ALL SELECT 'work-artifacts/1', false
+					WHERE $1 AND (EXISTS (` + activeWorkArtifactLinks + `) OR EXISTS (` + pendingAdviceArtifactActions + `))
+					UNION ALL SELECT 'work-advice/1', false
+					WHERE $2 AND (EXISTS (` + inFlightAdviceJobs + `) OR EXISTS (` + pendingAdviceProposals + `))`
+				args = []any{!policy.SupportedWorkFeatures["work-artifacts/1"], !policy.SupportedWorkFeatures["work-advice/1"]}
+			}
+			rows, err := tx.Query(ctx, query, args...)
 			if err != nil {
 				return err
 			}
 			for rows.Next() {
-				var featName, status string
-				if err := rows.Scan(&featName, &status); err != nil {
+				var featName string
+				var active bool
+				if err := rows.Scan(&featName, &active); err != nil {
 					rows.Close()
 					return err
 				}
 				if !policy.SupportedWorkFeatures[featName] {
 					rows.Close()
-					return failure("SCHEMA_MISMATCH", fmt.Sprintf("active work feature %q is not supported by policy", featName))
+					if active {
+						return failure("SCHEMA_MISMATCH", fmt.Sprintf("active work feature %q is not supported by policy", featName))
+					}
+					return failure("SCHEMA_MISMATCH", fmt.Sprintf("required state for work feature %q is not supported by policy", featName))
 				}
 			}
 			if err := rows.Err(); err != nil {
@@ -258,6 +267,9 @@ func (s *Store) checkCompatibilityTx(ctx context.Context, tx pgx.Tx) error {
 		}
 
 		for _, feat := range []string{"work-view/1", "work-artifacts/1", "coordination-waits/1", "next-turn-notices/1", "work-advice/1"} {
+			if knownRetiredTables && (feat == "work-artifacts/1" || feat == "work-advice/1") {
+				continue
+			}
 			if !policy.SupportedWorkFeatures[feat] {
 				count, reason, err := countRequiredWorkFeatureState(ctx, tx, feat)
 				if err != nil {

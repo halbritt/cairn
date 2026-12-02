@@ -142,24 +142,18 @@ wait notice and the reply deliveries in your own inbox after reading them.
 
 The operator links the results worth keeping to the Plane work item. These commands use
 the operator's database channel. The agent API has no route for them, so a worker or
-coordinator session cannot create associations or artifact links:
+coordinator session cannot create work associations:
 
 ```sh
 cairn work associate --project SLUG --item ITEM_UUID --collection "$COLLECTION" \
   --target-type response_group --target-id EVENT_UUID --request-id ASSOCIATE_UUID
 cairn work associate --project SLUG --item ITEM_UUID --collection "$COLLECTION" \
   --target-type result_record --target-id RESULT_UUID:RESULT_VERSION --request-id ASSOCIATE2_UUID
-cairn work artifact register --kind cairn_result --record RESULT_UUID \
-  --version RESULT_VERSION --display-name 'Selected review' \
-  --collection "$COLLECTION" --request-id REGISTER_UUID
-cairn work artifact link --project SLUG --item ITEM_UUID --revision REVISION_UUID \
-  --role output --collection "$COLLECTION" --request-id LINK_UUID
 ```
 
 Other target types are `session` (`AGENT_UUID:EXECUTION_UUID`), `event` and
-`run_receipt`. Use `cairn work artifact list` to read the links and exact
-revisions. A result read remains subject to its current scope,
-sensitivity and forgetting.
+`run_receipt`. Use `cairn work show` to inspect associations. A result body
+remains subject to its current scope, sensitivity and forgetting.
 
 ## 6. Optional updates: quiet or deferred notices
 

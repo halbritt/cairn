@@ -15,7 +15,7 @@ import (
 // as ordinary work-item reads, without discarding locally asserted relationships.
 func TestWorkArtifactReadsMaskRejectedPlaneProject(t *testing.T) {
 	collection := "repo:artifact-auth-privacy:" + uuid.NewString()
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: collection})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: collection})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	enableWorkArtifactFeature(t, s, ctx)

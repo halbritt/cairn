@@ -28,7 +28,7 @@ func TestWorkAdviceReviewLinkRationaleForgetLineage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
-			s := restoreTestStore(t)
+			s := legacyWorkRestoreTestStore(t)
 			for _, feature := range []string{"work-view/1", "work-artifacts/1", "work-advice/1"} {
 				if err := s.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{RequestID: uuid.NewString(), FeatureName: feature, Status: "active"}); err != nil {
 					t.Fatal(err)

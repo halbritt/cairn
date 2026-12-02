@@ -201,7 +201,7 @@ func TestWorkAdviceReviewForgetCapturedProgressBeforePreservesIndependentOutput(
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	sentinel := "CAPTURED_PROGRESS_A_" + uuid.NewString()
-	f := newAdviceReviewCase(t, ctx, restoreTestStore(t), sentinel)
+	f := newAdviceReviewCase(t, ctx, legacyWorkRestoreTestStore(t), sentinel)
 	_, prior := applyCapturedReview(t, ctx, f, capturedReviewGeneration{f.job, f.proposal, f.actions[0]}, "progress", sentinel)
 	sourceB, checkControl := newCapturedReviewControl(t, ctx, f)
 	independent := "Independent B progress " + uuid.NewString()
@@ -249,7 +249,7 @@ func TestWorkAdviceReviewForgetCapturedBlockerScrubsTransitiveOutput(t *testing.
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	sentinel := "CAPTURED_BLOCKER_A_" + uuid.NewString()
-	f := newAdviceReviewCase(t, ctx, restoreTestStore(t), sentinel)
+	f := newAdviceReviewCase(t, ctx, legacyWorkRestoreTestStore(t), sentinel)
 	raw, err := json.Marshal(map[string]any{"actions": []any{map[string]any{"action_type": advice.ActionAnnotateBlocker, "blocker_action": "create", "text": sentinel}}})
 	if err != nil {
 		t.Fatal(err)

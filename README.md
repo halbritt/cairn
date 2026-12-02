@@ -66,7 +66,7 @@ account. It then links to authenticated agent setup.
 | Send a request and get a reply | [Session coordination](docs/guides/session-coordination.md) |
 | Run a campaign or collect a group's replies | [Scoped coordination](docs/guides/scoped-coordination.md) |
 | Limit event fanout and backlog | [Event admission](docs/event-admission.md) and [rollout](docs/operator/event-admission-rollout.md) |
-| Inspect work and deliverables | [Work coordination](docs/operator/work-coordination.md) |
+| Inspect work and historical deliverables | [Work coordination](docs/operator/work-coordination.md) |
 | Find an agent and inspect its inbox | [Swarm navigation](docs/guides/swarm-navigation.md) |
 | Run a shared service | [Deployment](docs/operator/deployment.md) |
 | Understand or extend Cairn | [Architecture](docs/developer/architecture.md) and [contributing](docs/developer/contributing.md) |

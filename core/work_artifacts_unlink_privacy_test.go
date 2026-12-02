@@ -16,7 +16,7 @@ func TestWorkArtifactUnlinkRespectsCurrentSourcePrivacy(t *testing.T) {
 		"current_scope_moved_after_unlink",
 	} {
 		t.Run(scenario, func(t *testing.T) {
-			s, root := testOperator(t)
+			s, root := legacyWorkTestOperator(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			enableWorkArtifactFeature(t, s, ctx)

@@ -60,7 +60,7 @@ func enableWorkArtifactFeature(t *testing.T, s *Store, ctx context.Context) {
 // AC-12: Many items can link to one revision and one item to many revisions with independent
 // input/output/evidence roles; exact duplicate links retry safely.
 func TestAC12_ManyItemsAndRevisionsIndependentRoles(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -189,7 +189,7 @@ func TestAC12_ManyItemsAndRevisionsIndependentRoles(t *testing.T) {
 // AC-13: Registering a newer revision does not alter prior links, provenance or task state.
 // Mutable/unverified report locators are labelled as such.
 func TestAC13_RevisionImmutabilityAndReportLocators(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -286,7 +286,7 @@ func TestAC13_RevisionImmutabilityAndReportLocators(t *testing.T) {
 // AC-14: Reverse lookup paginates all visible matches and exposes source timestamps.
 // A digest, basename or item display ID cannot merge unrelated identities.
 func TestAC14_ReverseImpactPaginationAndIdentitySeparation(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -441,7 +441,7 @@ func TestAC14_ReverseImpactPaginationAndIdentitySeparation(t *testing.T) {
 // AC-15: A source becoming unavailable masks its referenced data; unlink and purge have
 // distinct effects and neither deletes the external artifact.
 func TestAC15_SourceUnavailableMaskingUnlinkAndPurge(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -578,7 +578,7 @@ func TestAC15_SourceUnavailableMaskingUnlinkAndPurge(t *testing.T) {
 // AC-16: Malicious schemes, credential-bearing URLs, invalid object IDs and unknown
 // source revisions refuse atomically. No registration fetches URLs, runs hooks, executes content or edits Plane.
 func TestAC16_ValidationAndAtomicity(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -692,7 +692,7 @@ func TestAC16_ValidationAndAtomicity(t *testing.T) {
 }
 
 func TestART_Identity_TupleAndConflictRefusal(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -818,7 +818,7 @@ func TestART_Identity_TupleAndConflictRefusal(t *testing.T) {
 	}
 
 	// 5. Non-operator caller cannot assert verified report provenance
-	nonOpStore := testStore(t, Channel{Principal: "user:test", Operator: false, Repo: "repo:test"})
+	nonOpStore := legacyWorkTestStore(t, Channel{Principal: "user:test", Operator: false, Repo: "repo:test"})
 	_, err = nonOpStore.RegisterWorkArtifact(ctx, RegisterWorkArtifactRequest{
 		Collection:       "repo:test",
 		Kind:             "report",
@@ -833,7 +833,7 @@ func TestART_Identity_TupleAndConflictRefusal(t *testing.T) {
 }
 
 func TestART_Read_RepeatedRolesAndCompleteContext(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -918,7 +918,7 @@ func TestART_Read_RepeatedRolesAndCompleteContext(t *testing.T) {
 }
 
 func TestART_Privacy_SensitivityChangeAndMasking(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -994,7 +994,7 @@ func TestART_Privacy_SensitivityChangeAndMasking(t *testing.T) {
 	}
 
 	// Forget the memory record and purge deletion effects
-	op, root := testOperator(t)
+	op, root := legacyWorkTestOperator(t)
 	rootGrantID := root.ID
 	prev, err := op.PreviewDeletion(ctx, created.RecordID)
 	if err != nil {
@@ -1133,7 +1133,7 @@ func TestART_Privacy_SensitivityChangeAndMasking(t *testing.T) {
 }
 
 func TestART_Purge_BackupRestoreExclusionFence(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -1237,7 +1237,7 @@ func TestART_Purge_BackupRestoreExclusionFence(t *testing.T) {
 	}
 
 	// 4. Trigger restore recovery fence (which calls ReapplyExclusions)
-	unscopedStore := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: ""})
+	unscopedStore := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: ""})
 	_, err = unscopedStore.FenceRestore(ctx, RestoreFenceRequest{
 		RequestID: uuid.NewString(),
 		Reason:    "reapplying exclusions after test restore",
@@ -1266,7 +1266,7 @@ func TestART_Purge_BackupRestoreExclusionFence(t *testing.T) {
 }
 
 func TestART_Admission_ProjectStatusAndConcurrency(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -1351,7 +1351,7 @@ func TestART_Admission_ProjectStatusAndConcurrency(t *testing.T) {
 }
 
 func TestART_OperatorBoundary(t *testing.T) {
-	s := testStore(t, Channel{Principal: "user:non-operator", Operator: false, Repo: "repo:test"})
+	s := legacyWorkTestStore(t, Channel{Principal: "user:non-operator", Operator: false, Repo: "repo:test"})
 	ctx := context.Background()
 
 	dummyUUID := uuid.New()
@@ -1406,7 +1406,7 @@ func TestART_OperatorBoundary(t *testing.T) {
 }
 
 func TestART_MaintenanceWhenDisabled(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -1576,7 +1576,7 @@ func TestART_MaintenanceWhenDisabled(t *testing.T) {
 }
 
 func TestART_CollectionIsolation_PurgeAndRecovery(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: ""})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: ""})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -1683,7 +1683,7 @@ func TestART_CollectionIsolation_PurgeAndRecovery(t *testing.T) {
 }
 
 func TestART_CachedRetry_ActiveAndDisabled_PurgeIdempotency(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -1820,7 +1820,8 @@ func TestART_CachedRetry_ActiveAndDisabled_PurgeIdempotency(t *testing.T) {
 }
 
 func TestART_Recovery_SurvivingReceiptGapNegative(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: ""})
+	legacyWorkTestOperator(t)
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: ""})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -1930,7 +1931,7 @@ func TestART_Recovery_SurvivingReceiptGapNegative(t *testing.T) {
 }
 
 func TestART_CairnResult_CurrentScopeChange_ReplayRefusal(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:initial"})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:initial"})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 
@@ -2067,7 +2068,7 @@ func TestART_CairnResult_CurrentScopeChange_ReplayRefusal(t *testing.T) {
 }
 
 func TestART_Unlink_Refusals(t *testing.T) {
-	s := testStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
+	s := legacyWorkTestStore(t, Channel{Principal: "operator:test", Operator: true, Repo: "repo:test"})
 	ctx := context.Background()
 	enableWorkArtifactFeature(t, s, ctx)
 

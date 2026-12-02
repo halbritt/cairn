@@ -50,7 +50,7 @@ hosted at `cairn swarm serve` ([Swarm view](swarm-view.md);
 [decision 0025](decisions/0025-swarm-view-factory-and-host-reads.md)). No
 agent's prompt grows because the view exists.
 
-Delivered (V1–V6, V10):
+Delivered (V1–V6, V10–V11):
 
 - **V1–V6, V10 (CAIRN-828 to CAIRN-833, CAIRN-837):** Campaign descriptions and
   role labels (migration 096); Plant, Line, Agents directory, Station (including
@@ -60,6 +60,9 @@ Delivered (V1–V6, V10):
   097 and `git-land` notices 098); Tailscale Serve tailnet door and prompt-line
   reader; activation as `cairn-swarm.service` and removal of the Work View
   browser server and `web/workview/`.
+- **V11 (CAIRN-840):** Work projection remains active. The advice and artifact
+  writers are retired under [decision 0027](decisions/0027-retire-work-advice-and-artifacts.md).
+  [Historical reads and restore](operator/work-coordination.md) remain supported.
 
 Remaining open under CAIRN-826:
 
@@ -68,7 +71,6 @@ Remaining open under CAIRN-826:
 | V7 | CAIRN-834 | Single-wake routing: an unaddressed post wakes one agent. |
 | V8 | CAIRN-835 | Single-holder custody with a lease on campaign ledger items. |
 | V9 | CAIRN-836 | A byte budget and a record for every model-visible injection. |
-| V11 | CAIRN-840 | Retire unused work features (`work-advice/1`, artifacts) while preserving `work-view` and historical reads/restore. |
 
 ## Later
 

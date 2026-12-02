@@ -106,21 +106,7 @@ type AdviceInputSpec struct {
 
 // checkAdviceFeatureTx verifies that work-advice/1 is active in the current transaction.
 func (s *Store) checkAdviceFeatureTx(ctx context.Context, tx pgx.Tx) error {
-	var status string
-	err := tx.QueryRow(ctx, `SELECT status FROM cairn.work_feature WHERE feature_name = 'work-advice/1' FOR SHARE`).Scan(&status)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return failure("FEATURE_DISABLED", "work-advice/1 feature is disabled")
-	}
-	if err != nil {
-		return err
-	}
-	if status == "retired" {
-		return failure("FEATURE_RETIRED", "work-advice/1 feature is retired")
-	}
-	if status != "active" {
-		return failure("FEATURE_DISABLED", "work-advice/1 feature is disabled")
-	}
-	return nil
+	return s.lockAndCheckFeatureAdmissionTx(ctx, tx, "work-advice/1")
 }
 
 // CheckAdviceFeature checks whether work-advice/1 is active.
@@ -190,6 +176,9 @@ func (s *Store) PatchAdviceControl(ctx context.Context, genEnabled, applyEnabled
 	if err := s.requireOperator(); err != nil {
 		return nil, err
 	}
+	if err := s.checkWorkWriterSupport("work-advice/1"); err != nil {
+		return nil, err
+	}
 	if genEnabled == nil && applyEnabled == nil {
 		return nil, failure("INVALID_REQUEST", "at least one control field is required")
 	}
@@ -226,6 +215,9 @@ func (s *Store) SetAdviceControl(ctx context.Context, genEnabled, applyEnabled b
 // CreateAdviceJob registers a new advice generation attempt in PostgreSQL, enforcing launch intent uniqueness.
 func (s *Store) CreateAdviceJob(ctx context.Context, job *WorkAdviceJob) error {
 	if err := s.requireOperator(); err != nil {
+		return err
+	}
+	if err := s.checkWorkWriterSupport("work-advice/1"); err != nil {
 		return err
 	}
 	if job == nil {
@@ -1106,6 +1098,9 @@ func (s *Store) RecordAdviceProposal(ctx context.Context, proposal *WorkAdvicePr
 	if err := s.requireOperator(); err != nil {
 		return err
 	}
+	if err := s.checkWorkWriterSupport("work-advice/1"); err != nil {
+		return err
+	}
 	if proposal == nil {
 		return failure("INVALID_REQUEST", "proposal is nil")
 	}
@@ -1196,6 +1191,9 @@ func (s *Store) RecordAdviceProposal(ctx context.Context, proposal *WorkAdvicePr
 // RecordAdviceProposalWithJobCompletion records a proposal, actions, and marks the job completed atomically in one transaction.
 func (s *Store) RecordAdviceProposalWithJobCompletion(ctx context.Context, proposal *WorkAdviceProposal, actions []*WorkAdviceAction, processIdentity json.RawMessage) error {
 	if err := s.requireOperator(); err != nil {
+		return err
+	}
+	if err := s.checkWorkWriterSupport("work-advice/1"); err != nil {
 		return err
 	}
 	if proposal == nil {
@@ -1643,6 +1641,9 @@ func isControllerProvenDead(ctrl *advice.ProcessIdentity) bool {
 // SetWorkAdvicePolicy configures the allowed advice field policy for a work project.
 func (s *Store) SetWorkAdvicePolicy(ctx context.Context, bindingID uuid.UUID, allowedFields []string) error {
 	if err := s.requireOperator(); err != nil {
+		return err
+	}
+	if err := s.checkWorkWriterSupport("work-advice/1"); err != nil {
 		return err
 	}
 	tx, err := s.begin(ctx)
@@ -2186,6 +2187,9 @@ func (s *Store) ExecuteAdviceJob(ctx context.Context, job *WorkAdviceJob, spec A
 	if err := s.requireOperator(); err != nil {
 		return nil, nil, err
 	}
+	if err := s.checkWorkWriterSupport("work-advice/1"); err != nil {
+		return nil, nil, err
+	}
 	if job == nil {
 		return nil, nil, failure("INVALID_REQUEST", "job is required")
 	}
@@ -2374,18 +2378,9 @@ func (s *Store) ExecuteAdviceJob(ctx context.Context, job *WorkAdviceJob, spec A
 			return nil, nil, failure("INVALID_REQUEST", fmt.Sprintf("model route %q does not match registered profile model %q", job.ModelRoute, prof.Model))
 		}
 		job.ModelRoute = prof.Model
-		if provider == nil {
-			adp, err := prof.CreateAdapter()
-			if err != nil {
-				return nil, nil, failure("SUBSCRIPTION_REQUIRED", err.Error())
-			}
-			provider = adp
-		}
-	} else if provider == nil {
-		if job.ProfileName == "" {
-			return nil, nil, failure("INVALID_REQUEST", "profile name is required")
-		}
-		return nil, nil, failure("SUBSCRIPTION_REQUIRED", fmt.Sprintf("registered advice profile %q not found", job.ProfileName))
+	}
+	if provider == nil {
+		return nil, nil, failure("FEATURE_RETIRED", "native work advice provider is retired")
 	}
 
 	if job.ProfileName == "" {
@@ -3142,12 +3137,7 @@ func (s *Store) ApplyAdviceProposal(ctx context.Context, receipt *WorkAdviceAppl
 				return nil, err
 			}
 
-			var featureStatus string
-			err = tx.QueryRow(ctx, `SELECT status FROM cairn.work_feature WHERE feature_name = 'work-artifacts/1'`).Scan(&featureStatus)
-			if errors.Is(err, pgx.ErrNoRows) || featureStatus != "active" {
-				return nil, failure("FEATURE_DISABLED", "feature work-artifacts/1 is not active")
-			}
-			if err != nil {
+			if err := s.checkWorkArtifactFeatureTx(ctx, tx); err != nil {
 				return nil, err
 			}
 
@@ -4671,6 +4661,9 @@ func (s *Store) SweepExpiredAdvice(ctx context.Context) (int64, error) {
 // Re-registering an identical profile is idempotent. Differing configuration returns CONFLICT.
 func (s *Store) RegisterAdviceProfile(ctx context.Context, prof *advice.Profile) error {
 	if err := s.requireOperator(); err != nil {
+		return err
+	}
+	if err := s.checkWorkWriterSupport("work-advice/1"); err != nil {
 		return err
 	}
 	if prof == nil || prof.Name == "" {

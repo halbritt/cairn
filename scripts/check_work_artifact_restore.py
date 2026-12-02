@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Prove artifact purge and request identity survive an actual older restore.
 
-Only the external Plane command is synthetic. The candidate CLI performs every
-artifact, link, purge and recovery operation in databases this fixture owns.
+The last pre-retirement CLI populates the historical data. The candidate CLI
+retires the features, reads history, applies purge fences and resumes the
+restored database. Every operation uses fixture-owned PostgreSQL.
 """
 
 import argparse
@@ -16,6 +17,9 @@ from disposable_host import (DisposableHost, OwnedCluster, ProvidedCluster,
                              ProvidedDatabase, checked, require, write_private)
 
 
+LEGACY_WORK_REVISION = "23d5a20dfa0e1165d974a6533724885a03a53461"
+
+
 def contains_artifact_witness(value, artifact_id):
     if isinstance(value, dict):
         if value.get("artifact_id") == artifact_id and value.get("canonical_key"):
@@ -26,14 +30,16 @@ def contains_artifact_witness(value, artifact_id):
     return False
 
 
-def scenario(cluster, binary, report):
+def scenario(cluster, binary, legacy_binary, report):
     repo = "fixture:artifact-restore:" + uid()
     other_collection = repo + ":other"
     workspace, project, item = uid(), uid(), uid()
     marker = "artifact_copied_" + uid()
-    with DisposableHost.start(cluster, repo=repo, binary=binary,
-                              database="cairn_artifact_before_restore",
+    live_dsn = cluster.create_database("cairn_artifact_before_restore")
+    with DisposableHost.start(ProvidedDatabase(live_dsn), repo=repo, binary=legacy_binary,
+                              home=cluster.root / "artifact-legacy-home",
                               roles=(), serve=False) as live:
+        checked([live.binary, "migrate"], "migrate legacy artifact store", env=live.env, timeout=300)
         for name in list(live.env):
             if name.startswith("PLANE_") or name == "CAIRN_PLANE_BIN":
                 del live.env[name]
@@ -88,7 +94,10 @@ def scenario(cluster, binary, report):
             output = ["link", "--project", "artifact-proof", "--item", item,
                       "--revision", revision["revision_id"], "--role", "output",
                       "--rationale", marker, "--request-id", uid()]
-            artifact(live, *output)
+            output_link = artifact(live, *output)
+            artifact(live, "unlink", "--project", "artifact-proof", "--item", item,
+                     "--link-id", output_link["link_id"], "--expected-revision",
+                     str(output_link["revision"]), "--request-id", uid())
             retained[name] = {"id": revision["artifact_id"], "revision": revision["revision_id"],
                               "history_link": linked["link_id"],
                               "commands": [register, link, unlink, output], "receipts": {}}
@@ -129,6 +138,20 @@ def scenario(cluster, binary, report):
             "claim_type": "self", "sensitivity": "shareable"}})
         control_receipt = live.operator("compile", {"request_id": uid(), "scope": control_scope,
             "query": "", "purpose": "context", "available_tokens": 64000})
+        # An active historical writer is incompatible even after all links settle.
+        live.binary = binary
+        work(live, "features", "status", expected="SCHEMA_MISMATCH")
+        live.binary = legacy_binary
+        live.command(["work", "features", "disable", "--feature", "work-artifacts/1", "--request-id", uid()])
+        live.binary = binary
+        checked([live.binary, "migrate"], "migrate current artifact store", env=live.env, timeout=300)
+        for feature in ("work-advice/1", "work-artifacts/1"):
+            status = live.command(["work", "features", "status", "--feature", feature])
+            require(status["status"] == "disabled" and status["pending_count"] == 0,
+                    "historical feature must be disabled and settled before retirement")
+            retired = live.command(["work", "features", "retire", "--feature", feature, "--request-id", uid()])
+            require(retired["status"] == "retired", "retirement was not recorded")
+        report["stages"].append("legacy_writer_refused_then_settled_features_retired")
         checkpoint = live.operator("checkpoint", {"request_id": uid(), "export_id": "artifact-before-purge.dump"})
         backup = live.home / "artifact-before-purge.dump"
         checked([cluster.pg_bin / "pg_dump", "--format=custom", "--file", backup, live.dsn],
@@ -181,12 +204,11 @@ def scenario(cluster, binary, report):
                                  control["history_link"] + "' AND rationale LIKE '%" + marker + "%'").strip()) > 0,
                     "purge removed unrelated artifact history")
 
-        live.command(["work", "features", "disable", "--feature", "work-artifacts/1", "--request-id", uid()])
         purge = ["purge", "--artifact", selected["id"], "--request-id", uid()]
         purged = artifact(live, *purge)
         require(artifact(live, *purge) == purged, "purge lost-reply retry changed result")
         assert_purged(live)
-        report["stages"].append("disabled_purge_preserves_scope_and_request_identity")
+        report["stages"].append("retired_purge_preserves_scope_and_request_identity")
 
         external = live.home / "post-backup-artifact-recovery.json"
         exported = live.operator("recovery-export", args=[external])
@@ -258,21 +280,13 @@ def scenario(cluster, binary, report):
                 "policy": "local-restore/1", "reason": "Resume checked artifact recovery"})
             assert_purged(restored)
             report["stages"].append("actual_older_restore_reapply_resume_and_fresh_process_reads")
-            restored.command(["work", "features", "enable", "--feature", "work-artifacts/1", "--request-id", uid()])
-            foreign_new_intent = list(foreign_register)
-            foreign_new_intent[foreign_new_intent.index("--request-id") + 1] = uid()
-            foreign_registered = foreign_artifact(restored, *foreign_new_intent)
-            require(foreign_registered["artifact_id"] == foreign_revision["artifact_id"] and
-                    foreign_registered["revision_id"] == foreign_revision["revision_id"],
-                    "restored purge fence blocked or replaced another collection's same locator")
-            new_intent = list(selected["commands"][0])
+            for feature in ("work-advice/1", "work-artifacts/1"):
+                restored.command(["work", "features", "enable", "--feature", feature, "--request-id", uid()],
+                                 expected="FEATURE_RETIRED")
+            new_intent = list(foreign_register)
             new_intent[new_intent.index("--request-id") + 1] = uid()
-            artifact(restored, *new_intent, expected="INVALID_REQUEST")
-            new_intent[new_intent.index("--url") + 1] = "https://reports.invalid/allowed-new-identity/" + uid()
-            new_intent[new_intent.index("--request-id") + 1] = uid()
-            require(artifact(restored, *new_intent)["artifact_id"] != selected["id"],
-                    "purge fence incorrectly disabled all new registrations")
-            report["stages"].append("restored_identity_fence_with_new_registration_positive_control")
+            foreign_artifact(restored, *new_intent, expected="FEATURE_RETIRED")
+            report["stages"].append("restored_features_refuse_new_admission")
 
 
 def main():
@@ -296,7 +310,19 @@ def main():
             cluster = OwnedCluster(root)
             cluster = OwnedCluster.start(root)
             report["cluster_cleanup_owner"] = "fixture"
-        scenario(cluster, args.binary.resolve(), report)
+        with tempfile.TemporaryDirectory(prefix="cairn-legacy-work-", dir=Path.home() / ".cache") as scratch:
+            source = Path(scratch)
+            archive = source / "legacy.tar"
+            repo = Path(__file__).resolve().parent.parent
+            checked(["git", "-C", repo, "archive", "--output", archive, LEGACY_WORK_REVISION],
+                    "extract pinned pre-retirement source", timeout=30)
+            checked(["tar", "-xf", archive, "-C", source], "unpack pre-retirement source", timeout=30)
+            legacy = source / "cairn-legacy"
+            checked(["go", "-C", source, "build", "-o", legacy, "./cmd/cairn"],
+                    "build pinned pre-retirement CLI", timeout=300)
+            report["legacy_revision"] = LEGACY_WORK_REVISION
+            report["legacy_binary_sha256"] = digest(legacy)
+            scenario(cluster, args.binary.resolve(), legacy, report)
         require(digest(args.binary) == report["binary_sha256"], "candidate changed during proof")
         report["status"] = "passed"
     except Exception as error:

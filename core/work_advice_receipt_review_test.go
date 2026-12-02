@@ -13,7 +13,7 @@ import (
 func TestWorkAdviceReviewFreshApplicationMatchesRetainedRetry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	f := newAdviceReviewCase(t, ctx, restoreTestStore(t), "Exact receipt fixture")
+	f := newAdviceReviewCase(t, ctx, legacyWorkRestoreTestStore(t), "Exact receipt fixture")
 	intent := WorkAdviceApplicationReceipt{RequestUUID: uuid.New(), ProposalUUID: f.proposal.ProposalUUID}
 	apply := func() *WorkAdviceApplicationReceipt {
 		t.Helper()
@@ -53,7 +53,7 @@ func TestWorkAdviceReviewFreshApplicationMatchesRetainedRetry(t *testing.T) {
 func TestWorkAdviceReviewForgetPreservesIndependentEditRetry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	f := newAdviceReviewCase(t, ctx, restoreTestStore(t), "Private source text "+uuid.NewString())
+	f := newAdviceReviewCase(t, ctx, legacyWorkRestoreTestStore(t), "Private source text "+uuid.NewString())
 	_, old := applyCapturedReview(t, ctx, f, capturedReviewGeneration{f.job, f.proposal, f.actions[0]}, "progress", f.source.Body)
 	request := EditProgressAnnotationRequest{RequestID: uuid.NewString(), Collection: f.collection,
 		ProjectSlug: f.project.LocalSlug, ItemUUID: f.item, AnnotationID: old.AnnotationID,

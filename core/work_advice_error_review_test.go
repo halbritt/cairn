@@ -40,7 +40,7 @@ func TestWorkAdviceReviewProviderFailureCodeSurvivesStoreAndRetry(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			f := newAdviceReviewCase(t, ctx, restoreTestStore(t), "Selected synthetic provider error input")
+			f := newAdviceReviewCase(t, ctx, legacyWorkRestoreTestStore(t), "Selected synthetic provider error input")
 			provider := &errorReviewAdviceProvider{err: tc.err}
 			job := &WorkAdviceJob{BindingID: f.project.BindingID, PlaneItemUUID: f.item, ProfileName: advice.RouteCodexSubscription,
 				ModelRoute: "fixture-model", TemplateVersion: 1, RequestUUID: uuid.New()}

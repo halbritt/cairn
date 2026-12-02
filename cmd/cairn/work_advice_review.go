@@ -130,41 +130,6 @@ type WorkAdviceShowEnvelope struct {
 	Applications      []ReviewedApplication    `json:"applications"`
 }
 
-func computeAvailability(st string, ctrl *core.WorkAdviceControl, prop *core.WorkAdviceProposal) WorkAdviceAvailability {
-	genEnabled := true
-	appEnabled := true
-	if ctrl != nil {
-		genEnabled = ctrl.GenerationEnabled
-		appEnabled = ctrl.ApplyEnabled
-	}
-
-	var reasonCodes []string
-	genAllowed := (st == "active") && genEnabled
-	if !genAllowed {
-		if st != "active" {
-			reasonCodes = append(reasonCodes, "FEATURE_DISABLED")
-		} else {
-			reasonCodes = append(reasonCodes, "GENERATION_DISABLED")
-		}
-	}
-	appAllowed := (st == "active") && appEnabled
-	if !appAllowed && st == "active" && !appEnabled {
-		reasonCodes = append(reasonCodes, "APPLY_DISABLED")
-	}
-	rejectAllowed := (prop != nil && (prop.Status == "pending" || prop.Status == "partially_applied"))
-	if reasonCodes == nil {
-		reasonCodes = make([]string, 0)
-	}
-
-	return WorkAdviceAvailability{
-		GenerationAllowed: genAllowed,
-		ApplyAllowed:      appAllowed,
-		PolicyEditAllowed: true,
-		RejectAllowed:     rejectAllowed,
-		ReasonCodes:       reasonCodes,
-	}
-}
-
 func buildReviewedJob(ctx context.Context, store *core.Store, job *core.WorkAdviceJob) *ReviewedJob {
 	jobCopy := *job
 	jobCopy.InputSnapshot = nil
@@ -623,16 +588,18 @@ func buildAdviceReviewEnvelope(
 		ObservedAt:    nowRFC,
 	}
 
-	st, _ := store.GetWorkFeatureStatus(ctx, "work-advice/1")
-	ctrl, _ := store.GetAdviceControl(ctx)
-	genEnabled := true
-	appEnabled := true
-	if ctrl != nil {
-		genEnabled = ctrl.GenerationEnabled
-		appEnabled = ctrl.ApplyEnabled
+	st, err := store.GetWorkFeatureStatus(ctx, "work-advice/1")
+	if err != nil {
+		return nil, err
 	}
-
-	availability := computeAvailability(st, ctrl, prop)
+	ctrl, err := store.GetAdviceControl(ctx)
+	if err != nil {
+		return nil, err
+	}
+	availability := WorkAdviceAvailability{
+		RejectAllowed: prop != nil && (prop.Status == "pending" || prop.Status == "partially_applied"),
+		ReasonCodes:   []string{"FEATURE_RETIRED"},
+	}
 	jobReview := buildReviewedJob(ctx, store, job)
 	manifest := buildReviewedManifest(ctx, store, job, nowRFC)
 	input := buildReviewedInput(job, now)
@@ -647,8 +614,8 @@ func buildAdviceReviewEnvelope(
 		Context:           itemContext,
 		Availability:      availability,
 		FeatureStatus:     st,
-		GenerationEnabled: genEnabled,
-		ApplyEnabled:      appEnabled,
+		GenerationEnabled: ctrl.GenerationEnabled,
+		ApplyEnabled:      ctrl.ApplyEnabled,
 		Proposal:          prop,
 		Job:               jobReview,
 		Manifest:          manifest,

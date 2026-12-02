@@ -16,28 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func testWorkAdviceStore(t *testing.T, repo string) *core.Store {
-	t.Helper()
-	dsn := os.Getenv("CAIRN_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("PostgreSQL integration test: run make test-integration")
-	}
-	channel := core.Channel{
-		Principal: "operator:test",
-		Operator:  true,
-		Repo:      repo,
-	}
-	s, err := core.Open(context.Background(), dsn, channel)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	if err = s.Migrate(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
-
 func setupAdviceCLIWorkProjectAndItem(t *testing.T, s *core.Store, ctx context.Context, slug string) (uuid.UUID, uuid.UUID) {
 	t.Helper()
 	ws := uuid.New()
@@ -92,7 +70,7 @@ func enableWorkAdviceFeatureCLI(t *testing.T, s *core.Store, ctx context.Context
 
 func TestWorkAdviceCLI_BasicWorkflow(t *testing.T) {
 	repo := "repo-advice-cli-" + uuid.NewString()[:8]
-	s := testWorkAdviceStore(t, repo)
+	s := testLegacyWorkStore(t, repo)
 	ctx := context.Background()
 	enableWorkAdviceFeatureCLI(t, s, ctx)
 
@@ -108,17 +86,12 @@ func TestWorkAdviceCLI_BasicWorkflow(t *testing.T) {
 		t.Errorf("unexpected help: %v", res)
 	}
 
-	// 2. Profile register
-	res, err = workAdviceCommand(ctx, s, []string{
-		"profile", "register",
-		"--profile", "cli-test-prof",
-		"--executable", "/usr/bin/codex",
-		"--binary-sha256", "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
-		"--codex-home", "/tmp/codex-home",
-		"--model", "o3-mini",
-	})
-	if err != nil {
-		t.Fatalf("profile register failed: %v", err)
+	if err := s.RegisterAdviceProfile(ctx, &advice.Profile{
+		Name: "cli-test-prof", Route: advice.RouteCodexSubscription,
+		ExecutablePath: "/usr/bin/codex", CodexHome: "/tmp/codex-home", Model: "o3-mini",
+		BinarySHA256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	// 3. Profile list
@@ -138,14 +111,8 @@ func TestWorkAdviceCLI_BasicWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("policy get failed: %v", err)
 	}
-	res, err = workAdviceCommand(ctx, s, []string{
-		"policy", "set",
-		"--project", slug,
-		"--fields", "identifier,title,state",
-		"--collection", repo,
-	})
-	if err != nil {
-		t.Fatalf("policy set failed: %v", err)
+	if err := s.SetWorkAdvicePolicy(ctx, bindingID, []string{"identifier", "title", "state"}); err != nil {
+		t.Fatal(err)
 	}
 
 	// Seed completed proposal to test list/show/apply/reject/undo CLI
@@ -202,18 +169,31 @@ func TestWorkAdviceCLI_BasicWorkflow(t *testing.T) {
 		t.Fatalf("show failed: %v", err)
 	}
 
-	// 8. Apply advice
 	applyReqUUID := uuid.New()
-	res, err = workAdviceCommand(ctx, s, []string{
-		"apply",
-		"--proposal", propUUID.String(),
-		"--version", "1",
-		"--action", actUUID.String(),
-		"--request-id", applyReqUUID.String(),
-		"--collection", repo,
-	})
+	if _, err := s.ApplyAdviceProposal(ctx, &core.WorkAdviceApplicationReceipt{
+		RequestUUID: applyReqUUID, ProposalUUID: propUUID,
+	}, 1, []uuid.UUID{actUUID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetWorkFeatureStatus(ctx, core.SetWorkFeatureStatusRequest{
+		FeatureName: "work-advice/1", Status: "disabled",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetWorkFeatureStatus(ctx, core.SetWorkFeatureStatusRequest{
+		FeatureName: "work-advice/1", Status: "retired",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.WithCompatibilityPolicy(core.DefaultCompatibilityPolicy())
+	retained, err := workAdviceCommand(ctx, s, []string{"show", "--request-id", job.RequestUUID.String()})
 	if err != nil {
-		t.Fatalf("apply failed: %v", err)
+		t.Fatalf("read retired advice: %v", err)
+	}
+	review, ok := retained.(*WorkAdviceShowEnvelope)
+	if !ok || review.FeatureStatus != "retired" || review.Proposal == nil || review.Proposal.ProposalUUID != propUUID ||
+		review.Availability.GenerationAllowed || review.Availability.ApplyAllowed || review.Availability.PolicyEditAllowed {
+		t.Fatalf("retired advice had incorrect proposal or availability: %+v", retained)
 	}
 
 	// 9. Undo advice
@@ -233,49 +213,12 @@ func TestWorkAdviceCLI_BasicWorkflow(t *testing.T) {
 	}
 }
 
-func TestWorkAdviceControl_FlagPreservation(t *testing.T) {
-	repo := "repo-advice-ctrl-" + uuid.NewString()[:8]
-	s := testWorkAdviceStore(t, repo)
-	ctx := context.Background()
-	enableWorkAdviceFeatureCLI(t, s, ctx)
-
-	// Set both to false directly
-	_, err := s.SetAdviceControl(ctx, false, false)
-	if err != nil {
-		t.Fatal(err)
+func TestWorkAdviceCLI_RetiredWritersUnavailable(t *testing.T) {
+	for _, args := range [][]string{{"generate"}, {"apply"}, {"control", "set"}, {"policy", "set"}, {"profile", "register"}} {
+		if _, err := workAdviceCommand(context.Background(), nil, args); core.Code(err) != "INVALID_REQUEST" {
+			t.Errorf("%v: got %v, want INVALID_REQUEST", args, err)
+		}
 	}
-
-	// 1. CLI: Set only generation to true
-	out, err := run(ctx, []string{"work", "advice", "control", "set", "--generation=true"}, strings.NewReader(""))
-	if err != nil {
-		t.Fatalf("work advice control set --generation failed: %v", err)
-	}
-	res, ok := out.(map[string]any)
-	if !ok {
-		t.Fatalf("expected map[string]any output, got %T", out)
-	}
-	if res["generation_enabled"] != true {
-		t.Fatalf("expected generation_enabled=true, got %v", res["generation_enabled"])
-	}
-	if res["apply_enabled"] != false {
-		t.Fatalf("expected apply_enabled to remain false, got %v", res["apply_enabled"])
-	}
-
-	// Verify store state directly
-	ctrl, err := s.GetAdviceControl(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ctrl.GenerationEnabled || ctrl.ApplyEnabled {
-		t.Fatalf("expected generation=true and apply=false, got gen=%v apply=%v", ctrl.GenerationEnabled, ctrl.ApplyEnabled)
-	}
-
-	// 2. CLI: Neither flag provided should fail
-	_, err = run(ctx, []string{"work", "advice", "control", "set"}, strings.NewReader(""))
-	if err == nil {
-		t.Fatalf("expected failure when neither flag is supplied")
-	}
-
 }
 
 type showMockAdviceProvider struct {
@@ -313,7 +256,7 @@ func readWorkAdviceShow(t *testing.T, ctx context.Context, store *core.Store, pr
 
 func TestWorkAdviceShow_EnvelopeCapturedBeforeAndStaleCurrentness(t *testing.T) {
 	repo := "repo-advice-show-" + uuid.NewString()[:8]
-	s := testWorkAdviceStore(t, repo)
+	s := testLegacyWorkStore(t, repo)
 	ctx := context.Background()
 
 	for _, f := range []string{"work-view/1", "work-artifacts/1", "work-advice/1"} {
@@ -482,7 +425,7 @@ func TestWorkAdviceShow_EnvelopeCapturedBeforeAndStaleCurrentness(t *testing.T) 
 
 func TestWorkAdviceShow_UnavailableBeforeAndErrorPropagation(t *testing.T) {
 	repo := "repo-advice-show-unavail-" + uuid.NewString()[:8]
-	s := testWorkAdviceStore(t, repo)
+	s := testLegacyWorkStore(t, repo)
 	ctx := context.Background()
 
 	for _, f := range []string{"work-view/1", "work-artifacts/1", "work-advice/1"} {
@@ -523,7 +466,7 @@ func TestWorkAdviceShow_UnavailableBeforeAndErrorPropagation(t *testing.T) {
 		t.Fatalf("GenerateWorkAdvice failed: %v", err)
 	}
 
-	pool, err := pgxpool.New(ctx, os.Getenv("CAIRN_TEST_DATABASE_URL"))
+	pool, err := pgxpool.New(ctx, os.Getenv(legacyWorkTestDSN))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +498,7 @@ func TestWorkAdviceShow_UnavailableBeforeAndErrorPropagation(t *testing.T) {
 		t.Fatalf("expected nil after when before is unavailable, got: %v", show.Actions[0].Review.After)
 	}
 
-	wrongRepoStore := testWorkAdviceStore(t, "wrong-repo-"+uuid.NewString()[:8])
+	wrongRepoStore := testLegacyWorkStore(t, "wrong-repo-"+uuid.NewString()[:8])
 	if _, err := workAdviceCommand(ctx, wrongRepoStore, []string{"show", "--proposal", prop.ProposalUUID.String()}); err == nil {
 		t.Fatal("expected advice show to fail in the wrong collection")
 	}

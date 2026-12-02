@@ -12,7 +12,7 @@ import (
 
 func manualCitedBlockerReview(t *testing.T, ctx context.Context, sentinel string) (*adviceReviewCase, Record, WorkAnnotation, func()) {
 	t.Helper()
-	f := newAdviceReviewCase(t, ctx, restoreTestStore(t), sentinel)
+	f := newAdviceReviewCase(t, ctx, legacyWorkRestoreTestStore(t), sentinel)
 	sourceB, checkControl := newCapturedReviewControl(t, ctx, f)
 	blocker, err := f.store.AddBlockerAnnotation(ctx, AddBlockerAnnotationRequest{RequestID: uuid.NewString(),
 		Collection: f.collection, ProjectSlug: f.project.LocalSlug, ItemUUID: f.item, Body: sentinel,

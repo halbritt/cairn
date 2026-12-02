@@ -27,10 +27,10 @@ Subcommands:
   work progress edit --project SLUG --item ITEM_UUID_OR_IDENT --annotation-id UUID --text TEXT --expected-revision N [--request-id UUID] [--collection REPO]
   work blocker add --project SLUG --item ITEM_UUID_OR_IDENT --text TEXT [--request-id UUID] [--collection REPO]
   work blocker resolve --project SLUG --item ITEM_UUID_OR_IDENT --annotation-id UUID --expected-revision N [--request-id UUID] [--collection REPO]
-  work artifact (register|show|link|unlink|list|impact|purge) [FLAGS] [--collection REPO]
+  work artifact (show|unlink|list|impact|purge) [FLAGS] [--collection REPO]
   work metadata purge --project SLUG --pattern PATTERN [--field FIELD] [--exclude] [--request-id UUID] [--collection REPO]
   work metadata exclude --project SLUG --field FIELD --pattern PATTERN [--request-id UUID] [--collection REPO]
-  work advice (generate|list|show|apply|reject|undo|profile|policy|control|reconcile|sweep) [FLAGS] [--collection REPO]
+  work advice (list|show|reject|undo|profile|policy|control|reconcile|sweep) [FLAGS] [--collection REPO]
   work features (status|enable|disable|retire) [--feature NAME] [--request-id UUID] [--collection REPO]
 
 Features: work-view/1, work-artifacts/1, coordination-waits/1, next-turn-notices/1, work-advice/1

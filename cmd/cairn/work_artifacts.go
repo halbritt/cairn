@@ -8,12 +8,10 @@ import (
 	"github.com/halbritt/cairn/core"
 )
 
-const workArtifactHelp = `cairn work artifact: maintain external deliverable revisions and item links
+const workArtifactHelp = `cairn work artifact: inspect and maintain historical deliverable revisions and item links
 
 Subcommands:
-  work artifact register --kind (git|report|ci|cairn_result) [KIND_FLAGS] [--request-id UUID] [--collection REPO]
   work artifact show (--artifact UUID | --revision UUID) [--collection REPO]
-  work artifact link --project SLUG --item ITEM --revision UUID --role (input|output|evidence) [--rationale TEXT] [--request-id UUID] [--collection REPO]
   work artifact unlink --project SLUG --item ITEM --link-id UUID --expected-revision N [--request-id UUID] [--collection REPO]
   work artifact list --project SLUG --item ITEM [--role ROLE] [--include-removed] [--collection REPO]
   work artifact impact --revision UUID [--limit N] [--cursor CURSOR] [--collection REPO]

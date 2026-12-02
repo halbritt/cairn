@@ -1,7 +1,8 @@
 # Operate work coordination
 
-Cairn combines a read-only Plane projection with selected local
-progress, blockers, exact deliverable links, and agent coordination observations.
+Cairn combines a read-only Plane projection with local progress, blockers and
+selected coordination associations. Operators can also inspect retained artifact
+and advice history.
 Plane remains the owner of issue state and assignment. A reply, a satisfied wait,
 a handled notice, and an accepted task result remain separate facts.
 
@@ -30,13 +31,12 @@ Inspect admission and outstanding obligations with:
 cairn work features status
 ```
 
-The feature names are `work-view/1`, `work-artifacts/1`,
-`coordination-waits/1`, `next-turn-notices/1` and `work-advice/1`. Enable a selected feature with
-`cairn work features enable --feature NAME --request-id UUID`. Use a new UUID
-for new intent, and preserve the exact UUID and arguments after an uncertain
-response. `disable` stops new admission while preserving the feature's maintenance
-path. `retire` checks outstanding required state and is irreversible for that
-feature version.
+Current work admission features are `work-view/1`, `coordination-waits/1`
+and `next-turn-notices/1`. Use `cairn work features enable --feature NAME
+--request-id UUID` for an available feature. `disable` stops admission while
+retaining maintenance. Use a new request UUID for a new intent and reuse the
+same UUID and arguments after an uncertain response. `retire` checks outstanding
+obligations and is irreversible for that feature version.
 
 ## Bind and inspect Plane work
 
@@ -62,41 +62,18 @@ coordination context. A matching task label, project name or process presence
 does not create an association. Progress and blockers are local annotations;
 their revisions and history do not change Plane's issue state.
 
-## Register exact deliverables
+## Read historical deliverables
 
-Register a revision, then link it to an item with role `input`, `output` or
-`evidence`. Registration alone creates no work-item relationship.
-
-| Kind | Required identity | Meaning |
-| --- | --- | --- |
-| `git` | Repository locator, object format and full commit object ID | Exact commit; branch is only a display hint. |
-| `report` | HTTPS locator and revision label | A locator can remain mutable; preserve the declared provenance and optional digest. |
-| `ci` | Provider, repository, run ID and attempt | An observed run/attempt; its status is not task acceptance. |
-| `cairn_result` | Exact record UUID and positive version | Reads remain subject to current source scope and visibility. |
-
-For example, with a selected report URL:
-
-```sh
-cairn work artifact register --kind report \
-  --url https://reports.example.com/review --revision review-1 \
-  --display-name 'Selected review' --collection COLLECTION \
-  --request-id REGISTER_REQUEST_UUID
-cairn work artifact link --project example --item ITEM_UUID \
-  --revision REVISION_UUID --role evidence --collection COLLECTION \
-  --request-id LINK_REQUEST_UUID
-cairn work artifact impact --revision REVISION_UUID --collection COLLECTION
-```
-
-Use the returned revision UUID in the link command. Cairn does not fetch a report,
-clone a repository, execute an artifact or infer that its claims are verified.
-The artifact commands show revisions, links, retained history and reverse
-impact. Pagination performs a new visibility check for each page.
-
-Unlink removes the relationship at its expected revision and preserves its
-history. It remains a maintenance operation after admission is disabled or its
-source has been forgotten; unavailable rationale is not returned. Purge removes
-selected local artifact payload and fences resurrection. Neither operation
-deletes the external deliverable.
+Existing artifact revisions, removed links and their history retain their
+original collection and visibility checks. Use `cairn work artifact show` for
+an exact artifact or revision, `cairn work artifact list --include-removed`
+for project links, and `cairn work artifact impact` for reverse impact.
+`unlink` remains available for guarded settlement before retirement.
+`purge` remains an explicit privacy operation that removes selected retained
+payloads and fences resurrection. A retired writer can replay an exact prior
+register or link request with the original request ID, subject to the original
+authorization, current visibility and purge checks. New registration and
+link requests return `FEATURE_RETIRED`.
 
 ## Wait for an exact coordination fact
 
@@ -227,135 +204,50 @@ the same connection and sender/session flags as publication when calling
 `notice-flush`. Expiry is a recorded outcome, not an acknowledgement. Disabling
 quiet admission does not turn the remaining queue into a wake request.
 
-## Review model suggestions
+## Inspect historical advice
 
-Advice proposes local progress, blocker changes and exact artifact links. It does
-not update Plane or send a message. An operator must review and accept selected
-actions before their effects exist. Each application has its own receipt and
-guarded Undo; rejecting the remaining suggestions preserves earlier applications.
+`cairn work advice list` shows retained item proposals. `cairn work advice
+show --request-id GENERATION_REQUEST_UUID` and `show --proposal PROPOSAL_UUID`
+inspect retained input, actions and application receipts, subject to source
+visibility and expiry. `profile list`, `profile show`, `policy get` and
+`control status` inspect the original configuration.
 
-Register an immutable subscription profile that identifies the protected native
-executable, its digest, the source and patch identities, the existing subscription
-home and one model. Inspect the profile before using it. Profile registration is
-not authentication, and the adapter must still verify the native package and
-subscription route at invocation. An authentication or quota refusal ends that
-request. It does not select another account, provider or API key.
-
-Select the project fields that may be sent, then save that explicit field policy.
-Select exact source versions and candidate artifact revisions for each request.
-Work projection access alone does not authorize model input. An empty source or artifact
-selection stays empty. The review shows the retained input, its source identities,
-profile, model and currentness alongside the proposed before/after effects.
-Model text does not grant authority or establish that a claim is true.
-
-Use the [native advice package](../native-work-advice.md) build receipt for the
-executable, upstream commit and patch digests below. `CODEX_HOME_PATH` identifies
-the existing subscription login; `FULL_MODEL` is the selected full model name.
-
-```sh
-cairn work advice profile register --profile example-advice \
-  --executable /path/to/advice-package/codex --binary-sha256 BINARY_SHA256 \
-  --expected-upstream-commit UPSTREAM_COMMIT \
-  --expected-patch-sha256 PATCH_SHA256 \
-  --codex-home CODEX_HOME_PATH --model FULL_MODEL
-cairn work advice profile show --profile example-advice
-cairn work advice policy set --project example --collection COLLECTION \
-  --fields identifier,title,state,blockers,artifacts,sources
-cairn work advice policy get --project example --collection COLLECTION
-cairn work advice generate --project example --item ITEM_UUID \
-  --collection COLLECTION --profile example-advice --timeout 90 \
-  --candidate-revision REVISION_UUID --source SOURCE_UUID:SOURCE_VERSION \
-  --request-id GENERATION_REQUEST_UUID
-cairn work advice show --request-id GENERATION_REQUEST_UUID \
-  --collection COLLECTION
-```
-
-The field list is an example of an explicit policy, not a required minimum. Save
-only fields approved for this project. Omit the candidate or source flags when
-those inputs are not selected; repeat either flag for each additional exact
-selection. The deadline is bounded to 10–180 seconds.
-
-Generate performs one bounded invocation and retains its request identity.
-After a timeout or lost response, inspect that same request before retrying.
-Do not create another request merely because the first result is unknown.
-An explicit new request is a new invocation. A cleanup-unconfirmed job keeps its
-capacity reserved until the recorded process group is proved absent.
-
-Apply selects an explicit action subset at the displayed review version. Cairn
-rechecks the source, policy, project, restore generation and relevant target
-revisions. A later manual edit can make the proposal stale. Undo targets one exact
-application and compensates only while its recorded output revisions still match;
-it does not overwrite later operator changes.
-
-Read the proposal UUID, current review version and action UUIDs from `show`.
-Use a separate request UUID for each new application. For example:
-
-```sh
-cairn work advice apply --proposal PROPOSAL_UUID --version REVIEW_VERSION \
-  --action ACTION_UUID --request-id APPLICATION_REQUEST_UUID \
-  --collection COLLECTION
-cairn work advice show --proposal PROPOSAL_UUID --collection COLLECTION
-cairn work advice undo --request-id APPLICATION_REQUEST_UUID \
-  --collection COLLECTION
-cairn work advice reject --proposal PROPOSAL_UUID --version REVIEW_VERSION \
-  --collection COLLECTION
-```
-
-Repeat `--action` to accept more than one selected action. Omitting it applies all
-pending actions, so use explicit action UUIDs for a subset. Undo also accepts the
-returned receipt UUID with `--receipt`. Re-read the proposal before rejecting
-remaining actions because an earlier application changes its review version.
-
-Generation and application have separate controls. Disabling either preserves
-retained review and the supported rejection, Undo, cleanup and purge operations.
-Before retiring advice, stop generation and application, settle pending proposals,
-reconcile actual processes and inspect the remaining required state. Keep the
-compatible readers and maintenance path available.
-
-```sh
-cairn work advice control status
-cairn work advice control set --generation=false --apply=false
-cairn work advice reconcile
-cairn work advice sweep
-cairn work features status
-```
-
-Run these maintenance commands manually. Reconcile preserves healthy jobs within
-their deadline and checks retained process identities before settling abandoned
-or expired execution. An unresolved result
-write stays uncertain even after its process has exited. Reconcile also runs
-retention maintenance. Sweep performs retention maintenance without
-launching a provider. Both commands remain available after generation is disabled.
-
-Input payload retention is bounded to 24 hours; unreviewed proposals expire after
-one hour. Proposal and action text is removed after seven days. After 30 days,
-terminal jobs without applications and their proposal details are removed;
-applied proposals retain the identities needed for compensation and later source
-deletion. Unresolved process identities remain fenced. Accepted annotations
-follow normal annotation retention.
-Forget takes priority over these timers and removes known copied text, including
-applied annotation/history and artifact-link rationale copies, while retaining minimal operation identities
-needed for idempotency and guarded compensation.
+`undo` can compensate a recorded application while its output revisions still
+match. `reject`, `reconcile` and `sweep` remain available for historical
+settlement and retention. The native model adapter, generation, application
+and configuration writes have been removed.
 
 ## Disable, settle and retire
 
-Settle dependencies before removing feature support. Keep compatible readers,
-maintenance commands and additive schema after retirement.
+On a supported pre-retirement binary, identify the intended store and verify
+that `work-view/1` remains active for its existing project bindings. Stop new
+advice generation and application and disable `work-advice/1`. Disable
+`work-artifacts/1` to stop registration and linking. Settle any in-flight jobs,
+pending proposals and active artifact links through their guarded maintenance
+commands. Confirm `pending_count` is zero and `unsafe_downgrade_reason` is
+absent for each feature. Do this again after an older restore that revives
+active or unsettled feature state.
 
-| Feature | Stop new work | Settle retained work |
-| --- | --- | --- |
-| Work projection (`work-view/1`) | Disable new projection admission/writes. | Disable active project bindings with `work project disable`; retain inspectable history and purge maintenance. |
-| Artifacts | Disable registration and new links. | Unlink active relationships at exact revisions; preserve history and purge fences. Dependent advice must also be settled before artifact retirement. |
-| Waits | Disable creation. | Complete or explicitly cancel accepted waits, drain their original notification outbox and reconcile actual delivery. |
-| Quiet notices | Disable new admission. | Inspect queued notices, explicitly flush or expire them, and reconcile exact materialized native holds. |
-| Advice | Disable generation and application separately. | Inspect retained requests, reject pending actions and reconcile processes; preserve guarded Undo, purge and retention maintenance. |
+Retire advice first. Confirm its state before retiring artifacts:
 
-Check `pending_count` and `unsafe_downgrade_reason` after each step. A count is
-outstanding required state, not necessarily the number of work items. Retirement
-must refuse while accepted obligations remain. A compatible binary that omits a
-feature may operate only after its admission is disabled and its required state
-is settled; a binary whose schema ceiling is older still refuses. Reverting code
-without preserving these readers is not a rollback procedure.
+```sh
+cairn work features status --feature work-advice/1
+cairn work features retire --feature work-advice/1 --request-id ADVICE_RETIRE_UUID
+cairn work features status --feature work-advice/1
+cairn work features status --feature work-artifacts/1
+cairn work features retire --feature work-artifacts/1 --request-id ARTIFACTS_RETIRE_UUID
+cairn work features status --feature work-artifacts/1
+cairn work features status --feature work-view/1
+```
+
+The current binary opens historical databases only when removed features are
+disabled or retired and their obligations are settled. It retains the schema,
+migration checksum validation, historical reads and maintenance. A binary
+whose schema ceiling is too old will still refuse the database.
+
+For a future wait or quiet-notice transition, stop admission and settle the
+original waits, outbox notices and native holds before retirement. For a work
+projection transition, disable the project bindings before retirement.
 
 For restore, apply the latest recovery witness before reopening reads. Restore
 generation changes fence old work cursors, waits, launch observations and native
@@ -365,16 +257,13 @@ replacement requests, registrations or conversations to bypass an uncertain
 outcome. A UI reload after a restore fence is not proof that the physical restore
 and deletion reapplication were completed.
 
-Validate a selected candidate with the physical restore fixture:
+Run the physical artifact history and purge restore fixture with disposable
+PostgreSQL:
 
 ```sh
-python3 -B scripts/check_work_coordination_restore.py /path/to/cairn \
-  --native-manifest /path/to/native-package/manifest.json \
-  --report-directory /path/to/new-private-report-directory
+mise run test:integration -- check_work_artifact_restore
 ```
 
-The fixture creates its own disposable PostgreSQL cluster and uses a local
-scripted model endpoint. It restores an older backup containing waits and a real
-native notice hold, reapplies a later source deletion, and verifies both old
-admission refusal and fresh work in the resumed conversation. The report records
-the selected executable, native package, fixture inputs and cleanup outcome.
+It builds the pinned pre-retirement writer to create historical data. The
+candidate retires the settled features, reapplies a purge after restoring an
+older backup, and verifies historical reads and refusal of new admission.
