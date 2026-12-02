@@ -388,3 +388,83 @@ func TestEmptySessionInboxReadinessWireRemainsEmpty(t *testing.T) {
 		t.Fatalf("empty readiness changed: %s %v", wire, err)
 	}
 }
+
+func TestSessionInboxClaimIsolatesCrossReceiverDelivery(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	sender, workerA, source, dest := f.sender, f.receiver, f.source, f.dest
+	workerB := testStore(t, Channel{Principal: "agent:native-worker-b-" + uuid.NewString(), Repo: workerA.channel.Repo})
+	a := f.register(nativeAgent{Binding: "worker-a", Native: "worker-a"})
+	b := f.registerRequest(RegisterAgentRequest{
+		RequestID: uuid.NewString(), Binding: "worker-b", NativeSessionID: "worker-b",
+		Metadata: existingSessionMetadata("codex", "idle"),
+	}, workerB, dest)
+	refA, refB := sessionRef(a), sessionRef(b)
+	event, err := sender.PublishEvent(ctx, PublishEventRequest{
+		RequestID: uuid.NewString(), Kind: "request",
+		Ref:         RecordVersionRef{source.RecordID, source.Version},
+		Destination: EventDestination{Type: "agent", Name: b.Inbox},
+	}, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := sender.AgentEventStatus(ctx, EventStatusRequest{EventID: event.EventID}, dest)
+	if err != nil || len(status.Deliveries) != 1 {
+		t.Fatalf("status: %+v %v", status, err)
+	}
+	deliveryB := status.Deliveries[0].DeliveryID
+	_, err = workerA.SessionInboxReady(ctx, refB, dest)
+	requireCode(t, err, "NOT_FOUND")
+	wrong, err := workerA.ClaimSessionInbox(ctx, SessionInboxClaim{
+		RequestID: uuid.NewString(), Session: refA, DeliveryID: deliveryB,
+		NativeTurnID: "wrong-receiver-turn", TurnExclusive: true,
+	}, dest)
+	if err != nil || wrong.Attempt != nil {
+		t.Fatalf("worker A claimed worker B delivery: %+v %v", wrong, err)
+	}
+	untouched, err := sender.AgentEventStatus(ctx, EventStatusRequest{EventID: event.EventID}, dest)
+	if err != nil || len(untouched.Deliveries) != 1 || untouched.Deliveries[0].State != "pending" || untouched.Deliveries[0].Attempts != 0 {
+		t.Fatalf("cross-receiver attempt mutated target delivery: %+v %v", untouched, err)
+	}
+	claimed, err := workerB.ClaimSessionInbox(ctx, SessionInboxClaim{
+		RequestID: uuid.NewString(), Session: refB, DeliveryID: deliveryB,
+		NativeTurnID: "worker-b-turn", TurnExclusive: true,
+	}, dest)
+	if err != nil || claimed.Attempt == nil || claimed.Attempt.Delivery.DeliveryID != deliveryB {
+		t.Fatalf("worker B claim after refusal: %+v %v", claimed, err)
+	}
+}
+
+func TestSessionInboxClaimReplaysAcrossFreshStoreView(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	sender, receiver, source, dest := f.sender, f.receiver, f.source, f.dest
+	a := f.register(nativeAgent{Binding: "boundary-replay", Native: "boundary-replay"})
+	ref := sessionRef(a)
+	event, err := sender.PublishEvent(ctx, PublishEventRequest{
+		RequestID: uuid.NewString(), Kind: "notice", Action: "review",
+		Ref:         RecordVersionRef{source.RecordID, source.Version},
+		Destination: EventDestination{Type: "agent", Name: a.Inbox},
+	}, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, err := receiver.SessionInboxReady(ctx, ref, dest)
+	if err != nil || ready.EventID != event.EventID {
+		t.Fatalf("readiness: %+v %v", ready, err)
+	}
+	claim := SessionInboxClaim{
+		RequestID: uuid.NewString(), Session: ref, DeliveryID: ready.DeliveryID,
+		NativeTurnID: "boundary-turn", TurnExclusive: true,
+	}
+	first, err := receiver.ClaimSessionInbox(ctx, claim, dest)
+	if err != nil || first.Attempt == nil {
+		t.Fatalf("first claim: %+v %v", first, err)
+	}
+	freshView := testStore(t, receiver.channel)
+	replayed, err := freshView.ClaimSessionInbox(ctx, claim, dest)
+	if err != nil || replayed.Attempt == nil || replayed.Attempt.ID != first.Attempt.ID ||
+		replayed.Attempt.Delivery.LeaseID != first.Attempt.Delivery.LeaseID {
+		t.Fatalf("fresh view replay: first=%+v replayed=%+v err=%v", first, replayed, err)
+	}
+}

@@ -224,3 +224,75 @@ func TestAuthenticatedChannelOwnsIdentityAndScope(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalAPIIndexOpenConflictFailsClosed(t *testing.T) {
+	dsn := os.Getenv("CAIRN_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("run make test-integration")
+	}
+	ctx := context.Background()
+	admin, err := core.Open(ctx, dsn, core.Channel{Principal: "operator:tests", Operator: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	if err = admin.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	grant, err := admin.Bootstrap(ctx, core.BootstrapRequest{RequestID: "82bf5bce-dc6c-4d03-a49f-1677bdcc9a32", Reason: "Install synthetic test operator root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := uuid.NewString()
+	bodies := []string{"Conflicting mandatory threshold 24h.", "Conflicting mandatory threshold 48h."}
+	for _, body := range bodies {
+		if _, err = admin.Issue(ctx, core.IssueRequest{
+			RequestID: uuid.NewString(),
+			Draft: core.Draft{
+				Kind: "instruction", Body: body, Sensitivity: "shareable", ClaimType: "self",
+				Scope: core.Scope{Repo: repo, TaskID: "*", RunID: "*"},
+			},
+			GrantID: grant.ID, Mandatory: true, Category: "workflow",
+			PolicyKey: "test-evacuation-threshold", Reason: "Issue mandatory conflict pair",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	token := "synthetic-conflict-agent-token"
+	digest := sha256.Sum256([]byte(token))
+	server, err := New(ctx, dsn, []Identity{{
+		TokenSHA256: hex.EncodeToString(digest[:]), Principal: "agent:conflict-reader",
+		Repo: repo, Role: "agent", Destination: "hosted",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	payload, err := json.Marshal(core.CompileRequest{
+		RequestID: uuid.NewString(), Scope: core.Scope{Repo: repo, TaskID: "t", RunID: "r"},
+		Query: "evacuation threshold", Purpose: "context", AvailableTokens: 32000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "/v1/index", bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	server.ServeHTTP(w, req)
+	var envelope struct {
+		OK     bool            `json:"ok"`
+		Status string          `json:"status"`
+		Data   json.RawMessage `json:"data"`
+	}
+	if err = json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 422 || envelope.OK || envelope.Status != "OPEN_CONFLICT" || (len(envelope.Data) > 0 && string(envelope.Data) != "null") {
+		t.Fatalf("expected fail-closed OPEN_CONFLICT without data: code=%d body=%s", w.Code, w.Body.String())
+	}
+	for _, body := range bodies {
+		if bytes.Contains(w.Body.Bytes(), []byte(body)) {
+			t.Fatalf("OPEN_CONFLICT response leaked conflicting instruction body: %s", w.Body.String())
+		}
+	}
+}

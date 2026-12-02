@@ -343,17 +343,6 @@ disposable scripts/check_work_projection_restore.py --report-directory "$test_ro
 disposable scripts/check_work_artifact_restore.py --report-directory "$test_root/work-artifact-restore"
 disposable scripts/check_scoped_coordination_recipe.py --report-directory "$test_root/scoped-coordination-recipe"
 disposable scripts/check_multi_machine.py "$test_root/multi-machine-home"
-if [[ -f scripts/token_efficiency_panel_controller.py && -f scripts/check_token_efficiency_panel_controller.py ]]; then
-    panel_workflows=()
-    while IFS= read -r panel_workflow; do
-        [[ -n "$panel_workflow" ]] && panel_workflows+=("$panel_workflow")
-    done < <(python3 -B scripts/token_efficiency_panel_controller.py --list-workflows)
-    for panel_workflow in "${panel_workflows[@]}"; do
-        disposable scripts/check_token_efficiency_panel_controller.py "$panel_workflow"
-    done
-fi
-disposable scripts/check_panel_process_crash_child.py
-disposable scripts/check_panel_stale_journal.py
 disposable scripts/check_native_notice_batch.py
 # The pinned installed Claude client is an explicit host qualification fixture.
 if [[ -n "${CAIRN_TEST_ONLY:-}" ]]; then
@@ -365,14 +354,7 @@ if [[ -n "${CAIRN_TEST_ONLY:-}" ]]; then
 fi
 disposable scripts/check_notice_watcher_eligibility.py
 disposable scripts/check_bound_compact_notice.py
-disposable scripts/check_panel_source_forgotten.py
-disposable scripts/check_panel_required_conflict_group.py
-disposable scripts/check_panel_semantic_unavailable.py
-disposable scripts/check_panel_memory_lifecycle.py
-disposable scripts/check_panel_relay_uncertain_response.py
-disposable scripts/check_panel_completion_reply_lost.py
 disposable scripts/check_inbox_resume_disposable.py
-disposable scripts/check_panel_compaction_settlement.py
 shared scripts/check_agent_events.py "$test_root/cairn" "$test_root/event-home"
 shared scripts/check_delivery_health.py "$test_root/cairn" "$test_root/delivery-health-home"
 shared scripts/check_native_cancel.py "$test_root/cairn" "$test_root/native-cancel-home"

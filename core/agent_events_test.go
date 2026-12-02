@@ -305,6 +305,12 @@ func TestAgentEventsPublishRetryExactVersionAndAtomicCompletion(t *testing.T) {
 	if err != nil || *retry.Result != *completed.Result {
 		t.Fatalf("lost reply: %+v %v", retry, err)
 	}
+	changed := complete
+	changedDraft := result
+	changedDraft.Body = result.Body + "\n"
+	changed.Draft = &changedDraft
+	_, err = b.CompleteEvent(ctx, changed, dest)
+	requireCode(t, err, "IDEMPOTENCY_CONFLICT")
 	complete.RequestID = uuid.NewString()
 	_, err = b.CompleteEvent(ctx, complete, dest)
 	requireCode(t, err, "STALE_LEASE")

@@ -264,9 +264,8 @@ declaring it retired:
 
 ## Limits of this runbook
 
-This rollout does not change the token-efficiency experiment direction in
-[decision 0017](../decisions/0017-token-efficiency-experiments.md) or
-[CAIRN-807](../roadmap.md#larger-agent-teams-within-the-context-limit-cairn-807), which stay in force. Durable
+This rollout does not change
+[CAIRN-807](../roadmap.md#larger-agent-teams-within-the-context-limit-cairn-807), which stays in force (see also [decision 0026](../decisions/0026-token-efficiency-panel-removed.md)). Durable
 acceptance is not a wake promise. For sessions that wait a long time on a retained
 wake, see Plane issue CAIRN-275 instead of renudging sessions. Bounded fanout limits delivery work per event; it does
 not bound total workflow cost or prevent loops. No latency, cost or efficiency

@@ -851,24 +851,9 @@ def check(binary, root, repo, api_call):
                 codex_root = os.environ.get("CAIRN_CODEX_ROOT")
                 if codex_entry and codex_root:
                     from check_codex_full_inbox_native import check as check_codex_full_inbox_native
-                    from preflight_token_efficiency_panel import manifest as panel_manifest, read_fixture
-                    from token_efficiency_single_workflow import (
-                        fixture_manifest as single_workflow_manifest,
-                        provider_free_fixture_refusal,
-                    )
                     route_config = dict(json.loads(config.read_text()),
                         cairn=str(candidate_root / "bin/cairn"),
                         socket=str(root / "api.sock"), token_file=str(root / "carol.token"))
-                    fixture_data, fixture_hash = read_fixture()
-                    controller_path = root / "native-single-notice-controller.json"
-                    with controller_path.open("x", encoding="utf-8") as stream:
-                        json.dump(panel_manifest(fixture_data, fixture_hash), stream,
-                                  ensure_ascii=False)
-                        stream.write("\n")
-                    controller_path.chmod(0o600)
-                    workflow_manifest = single_workflow_manifest(
-                        Path(__file__).resolve().parents[1] / "trials/token-efficiency/FIXTURE.json",
-                        controller_path, case="single_notice", arm="baseline")
                     complete_fixture = check_codex_full_inbox_native(
                         binary=os.environ["CAIRN_CODEX_BINARY"],
                         root=root / "native-full-inbox-codex",
@@ -876,12 +861,7 @@ def check(binary, root, repo, api_call):
                         candidate_root=candidate_root, sandbox_auth_file=None,
                         turn_timeout=120, codex_entry=codex_entry, codex_root=codex_root,
                         api_role="carol")
-                    complete_refusal = provider_free_fixture_refusal(
-                        workflow_manifest, complete_fixture)
-                    assert complete_refusal["state"] == "refused"
-                    assert complete_refusal["join_eligible"] is False
-                    print("Single-notice native fixture bound to workflow gate and refused for live usage:",
-                          json.dumps(complete_refusal, sort_keys=True))
+                    assert complete_fixture["result"] == "PASS" and complete_fixture["provider_call"] is False
                     stall_fixture = check_codex_full_inbox_native(
                         binary=os.environ["CAIRN_CODEX_BINARY"],
                         root=root / "native-full-inbox-codex-stall",
@@ -889,11 +869,7 @@ def check(binary, root, repo, api_call):
                         candidate_root=candidate_root, sandbox_auth_file=None,
                         turn_timeout=2, codex_entry=codex_entry, codex_root=codex_root,
                         mode="stall", api_role="carol")
-                    stall_refusal = provider_free_fixture_refusal(workflow_manifest, stall_fixture)
-                    assert stall_refusal["state"] == "refused"
-                    assert stall_refusal["join_eligible"] is False
-                    print("Single-notice stalled fixture bound to workflow gate and left unscored:",
-                          json.dumps(stall_refusal, sort_keys=True))
+                    assert stall_fixture["result"] == "PASS" and stall_fixture["runtime_timeout_proven"] is True
             if (not os.environ.get("CAIRN_COMPACT_STAGE") and
                     os.environ.get("CAIRN_CODEX_ENTRY") and os.environ.get("CAIRN_CODEX_ROOT")):
                 from check_codex_full_inbox_native import check as check_codex_full_inbox_native

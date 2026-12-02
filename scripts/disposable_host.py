@@ -87,7 +87,7 @@ def decode_json(text):
 
 
 def fixture_label(script=None):
-    """A fixture's label from its script name: check_panel_stale_journal.py -> panel_stale_journal."""
+    """A fixture's label from its script name: check_inbox_resume_disposable.py -> inbox_resume_disposable."""
     stem = Path(sys.argv[0] if script is None else script).stem
     for prefix in ("check_", "check-"):
         if stem.startswith(prefix):

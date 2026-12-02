@@ -67,8 +67,8 @@ never supply an operational database. Keep CLI and child processes on
 The Go CLI suite's independent guard and manual-probe requirements are described
 in [testing](developer/testing.md#keep-cli-and-fixture-defaults-isolated).
 
-Fixtures that drive several services (`check_multi_machine.py`,
-`check_panel_relay_uncertain_response.py`) use `ProvidedCluster.from_environment()`
-and `checked` from `scripts/disposable_host.py` while keeping their own
-multi-service helpers; `check_protocol_skew.py` drives its own multi-binary
-HTTPS setup against a provisioned database.
+Fixtures that drive several services (`check_multi_machine.py`)
+use `ProvidedCluster.from_environment()` and `checked` from
+`scripts/disposable_host.py` while keeping their own multi-service helpers;
+`check_protocol_skew.py` drives its own multi-binary HTTPS setup against a
+provisioned database.

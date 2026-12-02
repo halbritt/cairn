@@ -35,7 +35,7 @@ from codex_loopback_fixture import (
 
 MODEL = "gpt-6-luna"
 REPORT_SCHEMA = "cairn.codex-full-inbox-native-fixture/1"
-FIXTURE = Path(__file__).resolve().parents[1] / "trials/token-efficiency/FIXTURE.json"
+SINGLE_TASK = "Process the single routine build notice for Cairn and record its exact disposition."
 SOURCE_BODY = "Build 81 completed; artifact checksum is 7b1a."
 BATCH_BODIES = (
     "Batch notice 1: record alpha is ready.",
@@ -54,14 +54,7 @@ def _fixture_task_and_notice(scenario="single"):
         return ("Process the first three already-waiting routine notices in this turn. "
                 "Read each exact source, explicitly settle each as handled, and stop at the batch limit.",
                 BATCH_BODIES)
-    data = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    row = next(item for item in data["cases"] if item.get("id") == "single_notice")
-    assert row["actor_task"] == "Process the single routine build notice for Cairn and record its exact disposition."
-    events = row["setup"]["events"]
-    assert len(events) == 1 and events[0]["id"] == "notice_a" and events[0]["kind"] == "notice"
-    assert events[0]["body"] == SOURCE_BODY
-    # Deliberately return only actor-visible inputs. Never read acceptance_check.
-    return row["actor_task"], events[0]["body"]
+    return SINGLE_TASK, SOURCE_BODY
 
 
 def _diagnostic_path_roles(binary, config, candidate_root, codex_entry, codex_root, root):
@@ -79,7 +72,6 @@ def _diagnostic_path_roles(binary, config, candidate_root, codex_entry, codex_ro
         "token_file": token_file,
         "identity_file": (Path(token_file).parent / "identities.json"
                           if isinstance(token_file, (str, os.PathLike)) else None),
-        "fixture_source": FIXTURE,
         "coordination_source": Path(__file__).resolve().parents[1] / "integrations/lifecycle/coordination.py",
         "hook_metadata_wrapper": Path(__file__).with_name("record_codex_hook_metadata.py"),
         "actor_workspace": root / "workspace",

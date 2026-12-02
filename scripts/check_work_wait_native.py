@@ -460,9 +460,6 @@ def load_native_runner(source_root, staged_root):
             target = staged_root / path.relative_to(source_root)
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             shutil.copy2(path, target)
-    fixture = staged_root / "trials/token-efficiency/FIXTURE.json"
-    fixture.parent.mkdir(parents=True, mode=0o700)
-    shutil.copyfile(source_root / "trials/token-efficiency/FIXTURE.json", fixture)
     scripts = staged_root / "scripts"
     path = scripts / "check_codex_full_inbox_native.py"
     shutil.copyfile(Path(__file__).with_name("check_codex_full_inbox_native.py"), path)
@@ -522,7 +519,6 @@ def source_digest(source_root):
              Path(__file__).resolve(),
              own_root / "scripts/check_codex_full_inbox_native.py",
              own_root / "scripts/disposable_host.py",
-             source_root / "trials/token-efficiency/FIXTURE.json",
              source_root / "go.mod", source_root / "go.sum"}
     for directory in ("core", "cmd", "internal", "localapi"):
         for pattern in ("*.go", "*.sql"):
