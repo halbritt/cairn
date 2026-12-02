@@ -146,16 +146,17 @@ result; it does not clip source content. It has no accepted task-outcome or
 subscription-cost claim yet.
 
 `--tool-profile compact/2` is the default MCP tool-description profile and
-shortens all ten MCP tool descriptions while keeping compact/1's search/pull
-descriptions. `--tool-profile compact/1` shortens only `cairn_search` and
-`cairn_pull` descriptions, and `--tool-profile full` restores the verbose
-descriptions. Tool names, availability, annotations, handlers and all
-non-description schema fields are unchanged; only description strings differ.
-Unlisted future tools keep their full description until explicitly reviewed for
-`compact/2`. `cairn_client_info` reports the active `facade.tool_profile`.
-Configuration generators pass the selected profile to their MCP command; this
-flag does not change OpenCode's native tool profile (see
-`CAIRN_OPENCODE_TOOL_PROFILE`).
+shortens descriptions and argument-schema descriptions across all memory and
+messaging tools under strict `tools/list` serialized byte ceilings, while
+keeping compact/1's search/pull descriptions. `--tool-profile compact/1`
+shortens only `cairn_search` and `cairn_pull` descriptions, and `--tool-profile
+full` restores the verbose descriptions. Tool names, availability, annotations,
+handlers and all non-description schema fields are unchanged; only description
+strings differ. Unlisted future tools keep their full description until
+explicitly reviewed for `compact/2`. `cairn_client_info` reports the active
+`facade.tool_profile`. Configuration generators pass the selected profile to
+their MCP command; this flag does not change OpenCode's native tool profile
+(see `CAIRN_OPENCODE_TOOL_PROFILE`).
 
 Smaller declarations do not by themselves establish lower provider costs or
 better task outcomes.

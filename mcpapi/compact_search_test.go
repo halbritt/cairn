@@ -143,20 +143,29 @@ func TestCompactSearchPreservesAbsentAndDistinctMemoryDiagnostics(t *testing.T) 
 }
 
 func TestCompactSearchViewIsExplicitInClientInfo(t *testing.T) {
-	server, err := NewServer(nil, Config{Scope: core.Scope{Repo: "repo", TaskID: "task", RunID: "run"}, AvailableTokens: 32000, SearchView: "compact/1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := connect(t, context.Background(), server).CallTool(context.Background(), &mcp.CallToolParams{Name: "cairn_client_info", Arguments: map[string]any{}})
-	if err != nil || result.IsError {
-		t.Fatalf("client info: %+v %v", result, err)
-	}
-	var info clientInfoResult
-	if err = json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &info); err != nil {
-		t.Fatal(err)
-	}
-	if info.Facade.SearchView != "compact/1" || info.API.SearchView != "" {
-		t.Fatalf("presentation declaration: %+v", info)
+	for _, tc := range []struct {
+		config string
+		want   string
+	}{
+		{"", "compact/1"},
+		{"compact/1", "compact/1"},
+		{"full", "full"},
+	} {
+		server, err := NewServer(nil, Config{Scope: core.Scope{Repo: "repo", TaskID: "task", RunID: "run"}, AvailableTokens: 32000, SearchView: tc.config})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := connect(t, context.Background(), server).CallTool(context.Background(), &mcp.CallToolParams{Name: "cairn_client_info", Arguments: map[string]any{}})
+		if err != nil || result.IsError {
+			t.Fatalf("client info (%q): %+v %v", tc.config, result, err)
+		}
+		var info clientInfoResult
+		if err = json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &info); err != nil {
+			t.Fatal(err)
+		}
+		if info.Facade.SearchView != tc.want || info.API.SearchView != "" {
+			t.Fatalf("presentation declaration for %q: %+v", tc.config, info)
+		}
 	}
 }
 
@@ -195,6 +204,76 @@ func TestOptInReadOnlySearchReturnsCompactView(t *testing.T) {
 		got.Index[0].PullArguments.Handle != backend.index.Handles[0].Handle || got.Omitted["OPTIONAL_BUDGET"] != 0 {
 		t.Fatalf("live compact view: %+v", got)
 	}
+}
+
+func TestSearchViewDefaultsToCompactAndMeasuresWireSavingsAgainstFull(t *testing.T) {
+	r1, r2 := "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
+	idx := core.IndexResult{
+		Package: core.Package{
+			ReceiptID: "11111111-1111-4111-8111-111111111111",
+			Seal:      "blake3:" + strings.Repeat("0", 64),
+			Semantic: core.SemanticPackage{
+				Schema:      "cairn.semantic/19",
+				Status:      "READY",
+				Scope:       core.Scope{Repo: "/home/halbritt/git/cairn", TaskID: "measure", RunID: "wire"},
+				Destination: core.Destination{Name: "hosted"},
+				Query:       "sha256:" + strings.Repeat("a", 64),
+				Ranking:     "lexical-bm25/2",
+				Tokenizer:   "utf8-byte-upper-bound/1",
+				Selected:    []core.Selection{},
+				Index: []core.IndexEntry{
+					{RecordID: r1, Version: 3, Class: "A", Kind: "decision", Summary: "MCP defaults to compact/2 tool profile and compact/1 search view.", BodySHA256: strings.Repeat("a", 64), SummarySpan: &core.ByteSpanRequest{Offset: 0, Length: 65}},
+					{RecordID: r2, Version: 1, Class: "A", Kind: "lesson", Summary: "cd1 validates act-vs-envelope action and supports --plain fallback.", BodySHA256: strings.Repeat("b", 64), SummarySpan: &core.ByteSpanRequest{Offset: 12, Length: 67}},
+				},
+				Omitted: map[string]int{"OPTIONAL_BUDGET": 12, "NO_LEXICAL_MATCH": 420},
+			},
+		},
+		Handles: []core.IndexHandle{
+			{RecordID: r1, Version: 3, Handle: "44444444-4444-4444-8444-444444444444"},
+			{RecordID: r2, Version: 1, Handle: "55555555-5555-4555-8555-555555555555"},
+		},
+		CreditsRemaining: 4, BytesRemaining: 12000,
+	}
+	runSearch := func(view string) (string, int, int) {
+		t.Helper()
+		server, err := NewReadOnlyServer(compactSearchBackend{index: idx}, Config{
+			Scope: idx.Package.Semantic.Scope, AvailableTokens: 16000, SearchView: view,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := connect(t, context.Background(), server).CallTool(context.Background(), &mcp.CallToolParams{
+			Name: "cairn_search", Arguments: map[string]any{"query": "compact", "request_id": "66666666-6666-4666-8666-666666666666"},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("search (%q): %+v %v", view, res, err)
+		}
+		wire, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := res.Content[0].(*mcp.TextContent).Text
+		var header struct {
+			Schema string `json:"schema"`
+		}
+		if err := json.Unmarshal([]byte(text), &header); err != nil {
+			t.Fatal(err)
+		}
+		return header.Schema, len(wire), len(text)
+	}
+	fullSchema, fullWire, fullText := runSearch("full")
+	defSchema, defWire, defText := runSearch("")
+	compactSchema, compactWire, compactText := runSearch("compact/1")
+	if fullSchema != "cairn.mcp-search/1" || defSchema != "cairn.mcp-search-compact/1" || compactSchema != "cairn.mcp-search-compact/1" {
+		t.Fatalf("unexpected schemas: full=%s default=%s compact=%s", fullSchema, defSchema, compactSchema)
+	}
+	if defWire != compactWire || defText != compactText {
+		t.Fatalf("omitted SearchView diverged from compact/1: def=%d/%d compact=%d/%d", defWire, defText, compactWire, compactText)
+	}
+	if compactWire >= fullWire || compactText >= fullText {
+		t.Fatalf("compact/1 search did not shrink wire bytes: compact=%d/%d full=%d/%d", compactWire, compactText, fullWire, fullText)
+	}
+	t.Logf("representative cairn_search bytes: full=%d (text=%d) compact/1=%d (text=%d)", fullWire, fullText, compactWire, compactText)
 }
 
 func TestCompactSearchBudgetsFinalEscapedMCPEnvelope(t *testing.T) {

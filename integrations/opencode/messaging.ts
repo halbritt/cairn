@@ -216,8 +216,30 @@ async function resolveDestination(config: Settings, context: ToolContext, to: st
 }
 
 const sessionOverrideFields = {
-  agent_id: z.string().optional().describe("Your registered agent UUID. Only when automatic session lookup fails."),
-  execution_id: z.string().optional().describe("Your current execution UUID. Required with agent_id."),
+  agent_id: z.string().optional().describe(profiledDescription("Your registered agent UUID. Only when automatic session lookup fails.", "Your agent UUID (only if auto lookup fails).")),
+  execution_id: z.string().optional().describe(profiledDescription("Your current execution UUID. Required with agent_id.", "Your execution UUID (required with agent_id).")),
+}
+
+function renderCD1Plain(config: Settings, context: ToolContext, body: string, kind: string, action?: string): Promise<string> {
+  const firstLine = body.split("\n").map(l => l.trim()).find(Boolean) ?? ""
+  const headTok = firstLine.split(/\s+/, 1)[0] ?? ""
+  if (!firstLine.startsWith("proto:") && !/^cd[0-9]+$/.test(headTok)) {
+    return Promise.resolve(body)
+  }
+  const cmd = ["cd1", "render", "--envelope-kind", kind, ...(action ? ["--envelope-action", action] : [])]
+  return new Promise((resolve, reject) => {
+    const child = execFile(config.executable, cmd, { encoding: "utf8", timeout: 15000, maxBuffer: 1024 * 1024, signal: context.abort }, (error, stdout, stderr) => {
+      let parsed: { ok?: unknown, message?: unknown, data?: { rendered_text?: unknown } } | undefined
+      try { parsed = JSON.parse(stdout) } catch { parsed = undefined }
+      if (!error && parsed?.ok === true && typeof parsed.data?.rendered_text === "string") {
+        resolve(parsed.data.rendered_text)
+        return
+      }
+      const msg = typeof parsed?.message === "string" && parsed.message.trim() !== "" ? parsed.message : (stderr.trim() || "failed to render cd1 body")
+      reject(new Error(`INVALID_REQUEST: ${msg}`))
+    })
+    child.stdin?.end(body)
+  })
 }
 
 export const agents = validatedTool({
@@ -279,22 +301,22 @@ export const send = validatedTool({
     "Send a durable notice, request or response from your session inbox to an agent or topic. Saves body as a note and publishes that version. Sending does not prove handling. Retry with the same request_id and identical arguments.",
   ),
   args: {
-    request_id: z.string().describe("A UUID chosen before sending; reuse it with identical arguments to retry."),
-    to: z.string().describe("Recipient: a display name such as agent-1350, an agent UUID, an inbox principal agent/NAME, or topic/NAME."),
-    body: z.string().optional().describe("Message text, saved as a note and then published. Name the project, requested outcome and constraints. Never secrets or raw sessions. Supply body or source, not both."),
-    source: z.object({ record_id: z.string(), version: z.number().int() }).strict().optional().describe("An existing note version to publish instead of new text."),
+    request_id: z.string().describe(profiledDescription("A UUID chosen before sending; reuse it with identical arguments to retry.", "Retry UUID; reuse with identical args.")),
+    to: z.string().describe(profiledDescription("Recipient: a display name such as agent-1350, an agent UUID, an inbox principal agent/NAME, or topic/NAME.", "agent-N, agent UUID, agent/NAME, role/CAMPAIGN/ROLE, or topic/NAME.")),
+    body: z.string().optional().describe(profiledDescription("Message text, saved as a note and then published. Name the project, requested outcome and constraints. Never secrets or raw sessions. Supply body or source, not both.", "Message text (no secrets/sessions). Supply body or source.")),
+    source: z.object({ record_id: z.string(), version: z.number().int() }).strict().optional().describe(profiledDescription("An existing note version to publish instead of new text.", "Existing note version ref to publish instead of body.")),
     kind: z.string().optional().describe("notice (default), request or response."),
-    shareable: z.boolean().optional().describe("Whether hosted agents may read the saved body. Defaults to true; false keeps it local, where hosted recipients cannot read it."),
-    causation_id: z.string().optional().describe("Event UUID this message answers or follows."),
-    correlation_id: z.string().optional().describe("Interaction UUID shared by related events."),
-    urgency: z.string().optional().describe("Notice wake policy: routine or urgent. Notices only."),
-    summary: z.string().optional().describe("Short single-line header summarizing what changed or what is requested (1-280 UTF-8 bytes, separate from body; required when body exceeds 280 bytes)."),
-    blocker: z.boolean().optional().describe("Mark this message as a blocker so filtered coordinator subscriptions and priority queues surface it immediately."),
-    action: z.string().optional().describe("Required for notices: none, review or decide. Notices only."),
-    supersedes: z.string().optional().describe("Sender-scoped topic key (1-128 ASCII letters, digits or _.:/-) that supersedes older pending notices from you. Notices only."),
-    expect_next_by: z.string().optional().describe("Optional RFC3339 timestamp when the next update is expected. Notices only."),
-    expect_by: z.string().optional().describe("Optional RFC3339 advisory deadline when completion or response is expected. Requests only."),
-    plain: z.boolean().optional().describe("Force plain prose mode (off-switch for cd1 compact bodies)."),
+    shareable: z.boolean().optional().describe(profiledDescription("Whether hosted agents may read the saved body. Defaults to true; false keeps it local, where hosted recipients cannot read it.", "Allow hosted recipients (default true).")),
+    causation_id: z.string().optional().describe(profiledDescription("Event UUID this message answers or follows.", "Event UUID answered or followed.")),
+    correlation_id: z.string().optional().describe(profiledDescription("Interaction UUID shared by related events.", "Shared interaction UUID.")),
+    urgency: z.string().optional().describe(profiledDescription("Notice wake policy: routine or urgent. Notices only.", "Notice wake policy: routine or urgent.")),
+    summary: z.string().optional().describe(profiledDescription("Short single-line header summarizing what changed or what is requested (1-280 UTF-8 bytes, separate from body; required when body exceeds 280 bytes).", "Single-line header (1-280B; required if body >280B).")),
+    blocker: z.boolean().optional().describe(profiledDescription("Mark this message as a blocker so filtered coordinator subscriptions and priority queues surface it immediately.", "Mark as blocker (incompatible with action=none).")),
+    action: z.string().optional().describe(profiledDescription("Required for notices: none, review or decide. Notices only.", "Required for notices: none, review, or decide.")),
+    supersedes: z.string().optional().describe(profiledDescription("Sender-scoped topic key (1-128 ASCII letters, digits or _.:/-) that supersedes older pending notices from you. Notices only.", "Sender-scoped topic key superseded (notices only).")),
+    expect_next_by: z.string().optional().describe(profiledDescription("Optional RFC3339 timestamp when the next update is expected. Notices only.", "Optional RFC3339 next-update time (notices only).")),
+    expect_by: z.string().optional().describe(profiledDescription("Optional RFC3339 advisory deadline when completion or response is expected. Requests only.", "Optional RFC3339 advisory deadline (requests only).")),
+    plain: z.boolean().optional().describe(profiledDescription("Force plain prose mode (off-switch for cd1 compact bodies).", "Render cd1 body to prose before sending.")),
     ...sessionOverrideFields,
   },
   async execute(args, context) {
@@ -394,6 +416,17 @@ export const send = validatedTool({
       }
     }
     const config = await settings("send", context)
+    let sendBody = args.body
+    if (sendBody !== undefined && (args.plain || process.env.CAIRN_CD1_PLAIN === "1")) {
+      sendBody = await renderCD1Plain(config, context, sendBody, kind, args.action)
+      const renderedLen = Buffer.byteLength(sendBody, "utf8")
+      if (renderedLen > 65536) {
+        throw new Error("INVALID_REQUEST: rendered prose exceeds 65536-byte body limit")
+      }
+      if (renderedLen > 280 && (!args.summary || args.summary === "")) {
+        throw new Error("INVALID_REQUEST: summary (1-280 single-line UTF-8 bytes) is required when body exceeds 280 bytes; state what changed in summary and keep uncompressed details in body")
+      }
+    }
     const { ref } = await selfSession(config, context, args.agent_id, args.execution_id)
     const { destination, recipient } = await resolveDestination(config, context, args.to)
     let source: RecordRef
@@ -405,9 +438,9 @@ export const send = validatedTool({
       const sensitivity = args.shareable === false ? "local" : "shareable"
       const created = await call(config, context, ["create"], {
         request_id: derivedRequestID(args.request_id, "cairn_send/source"),
-        draft: { body: args.body, kind: "note", claim_type: "self", sensitivity, scope: { repo: config.repo, task_id: "coordination/" + args.request_id, run_id: "*" } },
+        draft: { body: sendBody, kind: "note", claim_type: "self", sensitivity, scope: { repo: config.repo, task_id: "coordination/" + args.request_id, run_id: "*" } },
       }, ref) as { record_id?: string, version?: number, body?: string }
-      if (!isUUID(created.record_id) || typeof created.version !== "number" || created.version < 1 || created.body !== args.body) {
+      if (!isUUID(created.record_id) || typeof created.version !== "number" || created.version < 1 || created.body !== sendBody) {
         throw new Error("SCHEMA_MISMATCH: create returned a source different from the selected message")
       }
       source = { record_id: created.record_id, version: created.version }
@@ -587,25 +620,33 @@ export const complete = validatedTool({
     request_id: z.string().describe("A UUID chosen before completing; reuse it with identical arguments to retry."),
     delivery_id: z.string().describe("Delivery UUID from cairn_inbox."),
     lease_id: z.string().describe("Current lease UUID from cairn_inbox."),
-    summary: z.string().optional().describe("Optional 1-280 single-line UTF-8 byte summary for the reply header."),
-    body: z.string().describe("Concise selected result: what was done, evidence, and what remains. Never secrets or raw sessions."),
-    shareable: z.boolean().optional().describe("Whether hosted agents may read the result. Defaults to true."),
-    reply: z.boolean().optional().describe("Publish the result to the requester as a response. Defaults to true for requests; other kinds never reply."),
+    summary: z.string().optional().describe(profiledDescription("Optional 1-280 single-line UTF-8 byte summary for the reply header.", "Optional 1-280B single-line reply header summary.")),
+    body: z.string().describe(profiledDescription("Concise selected result: what was done, evidence, and what remains. Never secrets or raw sessions.", "Selected result: done, evidence, remaining (no secrets/sessions).")),
+    shareable: z.boolean().optional().describe(profiledDescription("Whether hosted agents may read the result. Defaults to true.", "Allow hosted recipients (default true).")),
+    reply: z.boolean().optional().describe(profiledDescription("Publish the result to the requester as a response. Defaults to true for requests; other kinds never reply.", "Publish response to requester (default true for requests).")),
+    plain: z.boolean().optional().describe(profiledDescription("Force plain prose mode (off-switch for cd1 compact bodies).", "Render cd1 body to prose before saving/replying.")),
     ...sessionOverrideFields,
   },
   async execute(args, context) {
     if (!isUUID(args.request_id)) throw new Error("INVALID_REQUEST: request_id must be a UUID")
-    const length = Buffer.byteLength(args.body, "utf8")
-    if (length < 1 || length > 65536 || args.body.trim() === "" || /[\uD800-\uDFFF]/u.test(args.body)) {
+    let bodyText = args.body
+    const length = Buffer.byteLength(bodyText, "utf8")
+    if (length < 1 || length > 65536 || bodyText.trim() === "" || /[\uD800-\uDFFF]/u.test(bodyText)) {
       throw new Error("INVALID_REQUEST: body requires 1-65536 bytes of nonblank UTF-8 text")
     }
     validateEventSummary(args.summary)
     const config = await settings("complete", context)
+    if (args.plain || process.env.CAIRN_CD1_PLAIN === "1") {
+      bodyText = await renderCD1Plain(config, context, bodyText, "response")
+      if (Buffer.byteLength(bodyText, "utf8") > 65536) {
+        throw new Error("INVALID_REQUEST: rendered prose exceeds 65536-byte body limit")
+      }
+    }
     const { ref } = await selfSession(config, context, args.agent_id, args.execution_id)
     const sensitivity = args.shareable === false ? "local" : "shareable"
     const delivery = await call(config, context, ["event-complete"], {
       request_id: args.request_id, delivery_id: args.delivery_id, lease_id: args.lease_id, disposition: "handled",
-      draft: { body: args.body, kind: "note", claim_type: "self", sensitivity, scope: { repo: config.repo, task_id: "*", run_id: "*" } },
+      draft: { body: bodyText, kind: "note", claim_type: "self", sensitivity, scope: { repo: config.repo, task_id: "*", run_id: "*" } },
     }, ref) as DeliveryRecord
     const result: Record<string, unknown> = { delivery: viewDelivery(delivery) }
     if (delivery.event.kind === "request" && (args.reply === undefined || args.reply)) {

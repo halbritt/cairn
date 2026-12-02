@@ -74,6 +74,27 @@ func TestOpenCodeConfigRejectsIncompleteInvocation(t *testing.T) {
 	if err := writeOpenCodeConfig(configFailureWriter{want}, base, "/cairn"); !errors.Is(err, want) {
 		t.Fatalf("output failure lost: %v", err)
 	}
+	var fullOut bytes.Buffer
+	if err := writeOpenCodeConfig(&fullOut, append(append([]string{}, base...), "--search-view", "full", "--tool-profile", "full"), "/cairn"); err != nil {
+		t.Fatal(err)
+	}
+	var fullCfg openCodeMemoryConfig
+	if err := json.Unmarshal(fullOut.Bytes(), &fullCfg); err != nil {
+		t.Fatal(err)
+	}
+	cmd := fullCfg.MCP["cairn"].Command
+	hasSearchFull, hasProfileFull := false, false
+	for i := 0; i+1 < len(cmd); i++ {
+		if cmd[i] == "--search-view" && cmd[i+1] == "full" {
+			hasSearchFull = true
+		}
+		if cmd[i] == "--tool-profile" && cmd[i+1] == "full" {
+			hasProfileFull = true
+		}
+	}
+	if !hasSearchFull || !hasProfileFull {
+		t.Fatalf("explicit full override lost from opencode-config: %+v", cmd)
+	}
 }
 
 type configFailureWriter struct{ err error }

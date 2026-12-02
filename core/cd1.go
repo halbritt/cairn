@@ -71,7 +71,7 @@ var (
 	}
 	cd1CFields = map[string]bool{
 		"proto": true, "kind": true, "proj": true, "task": true, "status": true,
-		"re": true, "from": true, "to": true, "auth": true,
+		"re": true, "from": true, "to": true, "ttl": true, "auth": true,
 		"ref": true, "base": true, "rw": true, "ro": true, "deny": true,
 		"act": true, "req": true, "if": true, "dep": true, "stop": true,
 		"obs": true, "hyp": true, "rec": true, "dec": true, "dis": true, "claim": true,
@@ -613,7 +613,7 @@ func cd1CheckCommonInvariants(parsed *CD1ParsedMessage, opts CD1ValidateOptions,
 		isActNone = opts.EnvelopeAction == "none"
 	}
 	if isActNone {
-		if parsed.Kind == "req" || parsed.Kind == "handoff" {
+		if kindCanon == "request" || kindCanon == "handoff" {
 			*errors = append(*errors, fmt.Sprintf("ACT_NONE_CONFLICT: act=none / action=none cannot combine with kind %q", parsed.Kind))
 		}
 		if parsed.Status == "blocked" {
@@ -769,9 +769,12 @@ func cd1ValidateC(nonempty []cd1Line, rawText string, opts CD1ValidateOptions) C
 			continue
 		}
 		switch key {
-		case "proto", "kind", "proj", "task", "status", "re", "from", "to", "act":
+		case "proto", "kind", "proj", "task", "status", "re", "from", "to", "act", "ttl":
 			if _, dup := hdr[key]; dup {
 				errors = append(errors, fmt.Sprintf("line %d: duplicate header key %q", ln.no, key))
+			}
+			if key == "act" && !cd1ValidActions[val] {
+				errors = append(errors, fmt.Sprintf("line %d: invalid act=%q", ln.no, val))
 			}
 			hdr[key] = val
 		case "ref":
@@ -794,7 +797,7 @@ func cd1ValidateC(nonempty []cd1Line, rawText string, opts CD1ValidateOptions) C
 		errors = append(errors, fmt.Sprintf("INVALID_STATUS: %q", status))
 	}
 	hdrMeta := map[string]string{}
-	for _, k := range []string{"re", "from", "to", "act"} {
+	for _, k := range []string{"re", "from", "to", "act", "ttl"} {
 		if v, ok := hdr[k]; ok {
 			hdrMeta[k] = v
 		}

@@ -162,11 +162,11 @@ func TestCompactV1LeavesOtherToolDeclarationsUnchanged(t *testing.T) {
 	}
 }
 
-func allDeclarations(t *testing.T, profile string) map[string]mcp.Tool {
+func listToolsSerialized(t *testing.T, profile string, messaging bool) (map[string]mcp.Tool, int) {
 	t.Helper()
 	server, err := NewServer(nil, Config{
 		Scope:           core.Scope{Repo: "repo", TaskID: "task", RunID: "run"},
-		AvailableTokens: 32000, ToolProfile: profile,
+		AvailableTokens: 32000, ToolProfile: profile, Messaging: messaging,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -175,11 +175,98 @@ func allDeclarations(t *testing.T, profile string) map[string]mcp.Tool {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wire, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
 	result := make(map[string]mcp.Tool, len(listed.Tools))
 	for _, tool := range listed.Tools {
 		result[tool.Name] = *tool
 	}
-	return result
+	return result, len(wire)
+}
+
+func allDeclarations(t *testing.T, profile string) map[string]mcp.Tool {
+	t.Helper()
+	tools, _ := listToolsSerialized(t, profile, false)
+	return tools
+}
+
+func TestCompactToolsListSerializedByteCeilingAndArgSchemaContract(t *testing.T) {
+	schemaCompacted := map[string]bool{
+		"cairn_search":       true,
+		"cairn_prepare_note": true,
+		"cairn_remember":     true,
+		"cairn_edit":         true,
+		"cairn_history":      true,
+		"cairn_assessments":  true,
+		"cairn_agents":       true,
+		"cairn_send":         true,
+		"cairn_inbox":        true,
+		"cairn_ack":          true,
+		"cairn_complete":     true,
+		"cairn_renew":        true,
+		"cairn_event_status": true,
+	}
+	for _, tc := range []struct {
+		name      string
+		messaging bool
+		wantCount int
+		ceiling   int
+	}{
+		{name: "memory-10", messaging: false, wantCount: 10, ceiling: compactMemoryToolsListMaxBytes},
+		{name: "all-17", messaging: true, wantCount: 17, ceiling: compactAllToolsListMaxBytes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			full, fullWire := listToolsSerialized(t, "full", tc.messaging)
+			v1, v1Wire := listToolsSerialized(t, "compact/1", tc.messaging)
+			v2, v2Wire := listToolsSerialized(t, "compact/2", tc.messaging)
+			def, defWire := listToolsSerialized(t, "", tc.messaging)
+			if len(full) != tc.wantCount || len(v1) != tc.wantCount || len(v2) != tc.wantCount || len(def) != tc.wantCount {
+				t.Fatalf("unexpected tool counts: full=%d v1=%d v2=%d def=%d want=%d", len(full), len(v1), len(v2), len(def), tc.wantCount)
+			}
+			if !reflect.DeepEqual(def, v2) || defWire != v2Wire {
+				t.Fatalf("omitted ToolProfile did not default to compact/2: def=%d v2=%d", defWire, v2Wire)
+			}
+			if !(v2Wire < v1Wire && v1Wire < fullWire) {
+				t.Fatalf("expected compact/2 < compact/1 < full serialized tools/list bytes, got v2=%d v1=%d full=%d", v2Wire, v1Wire, fullWire)
+			}
+			if v2Wire > tc.ceiling {
+				t.Fatalf("%s compact/2 tools/list serialized bytes %d exceeds strict ceiling %d", tc.name, v2Wire, tc.ceiling)
+			}
+			t.Logf("%s tools/list serialized bytes: full=%d compact/1=%d compact/2=%d (ceiling=%d)", tc.name, fullWire, v1Wire, v2Wire, tc.ceiling)
+			for name, previous := range full {
+				current, ok := v2[name]
+				if !ok {
+					t.Fatalf("compact/2 hid %s", name)
+				}
+				if !reflect.DeepEqual(previous.Annotations, current.Annotations) {
+					t.Fatalf("%s changed annotations", name)
+				}
+				oldJSON, err := json.Marshal(previous.InputSchema)
+				if err != nil {
+					t.Fatal(err)
+				}
+				newJSON, err := json.Marshal(current.InputSchema)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var oldSchema, newSchema any
+				if err := json.Unmarshal(oldJSON, &oldSchema); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(newJSON, &newSchema); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(withoutDescriptions(oldSchema), withoutDescriptions(newSchema)) {
+					t.Fatalf("%s changed validation schema in compact/2", name)
+				}
+				if schemaCompacted[name] && len(newJSON) >= len(oldJSON) {
+					t.Fatalf("%s arg schema did not shrink in compact/2: full=%d compact/2=%d", name, len(oldJSON), len(newJSON))
+				}
+			}
+		})
+	}
 }
 
 func TestCompactToolProfileRejectsUnknownVersion(t *testing.T) {

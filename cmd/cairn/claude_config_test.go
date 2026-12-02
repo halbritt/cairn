@@ -10,7 +10,7 @@ import (
 )
 
 func TestClaudeConfigPreservesLaunchArguments(t *testing.T) {
-	args := []string{"--socket", "socket with space", "--token-file", "token\"file", "--repo", "repo", "--task", "repair", "--run", "attempt", "--tokens", "64000", "--revision", "0123456789012345678901234567890123456789", "--task-class", "repair", "--binding", "native", "--capability", "declared", "--workspace-sha256", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "--tool-profile", "compact/2"}
+	args := []string{"--socket", "socket with space", "--token-file", "token\"file", "--repo", "repo", "--task", "repair", "--run", "attempt", "--tokens", "64000", "--revision", "0123456789012345678901234567890123456789", "--task-class", "repair", "--binding", "native", "--capability", "declared", "--workspace-sha256", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 	args = append(args, "--task-phase", "validation")
 	var out bytes.Buffer
 	if err := writeClaudeConfig(&out, args, "bin/cairn"); err != nil {

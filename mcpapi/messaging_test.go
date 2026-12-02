@@ -302,8 +302,29 @@ func TestMessagingToolsAreOptIn(t *testing.T) {
 		if short == nil || len(short.Description) == 0 || len(short.Description) >= len(tool.Description) {
 			t.Fatalf("%s compact description did not shrink", name)
 		}
-		if !reflect.DeepEqual(short.InputSchema, tool.InputSchema) || !reflect.DeepEqual(short.Annotations, tool.Annotations) {
-			t.Fatalf("%s compact profile changed its contract", name)
+		if !reflect.DeepEqual(short.Annotations, tool.Annotations) {
+			t.Fatalf("%s compact profile changed annotations", name)
+		}
+		fullSchemaJSON, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shortSchemaJSON, err := json.Marshal(short.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fullSchema, shortSchema any
+		if err := json.Unmarshal(fullSchemaJSON, &fullSchema); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(shortSchemaJSON, &shortSchema); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(withoutDescriptions(fullSchema), withoutDescriptions(shortSchema)) {
+			t.Fatalf("%s compact profile changed its validation contract", name)
+		}
+		if len(shortSchemaJSON) >= len(fullSchemaJSON) {
+			t.Fatalf("%s compact input schema did not shrink: full=%d compact=%d", name, len(fullSchemaJSON), len(shortSchemaJSON))
 		}
 	}
 	sort.Strings(added)

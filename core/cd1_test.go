@@ -105,4 +105,33 @@ func TestCD1ParentContextAndEnvelopeCrossCheck(t *testing.T) {
 	if proto, ok := DetectCompactProtocol("Plain prose message."); ok || proto != "" {
 		t.Fatalf("expected plain prose not detected as compact protocol, got %q %v", proto, ok)
 	}
+
+	// cairn-c/1 parity: ttl header accepted, act:none + kind:request rejected, invalid act rejected.
+	c1Valid := strings.Join([]string{
+		"proto: cairn-c/1",
+		"kind: request",
+		"proj: cairn",
+		"task: CAIRN-822",
+		"status: pending",
+		"act: work",
+		"ttl: 30m",
+		"auth: root@2026-12-02",
+		"req: verify ttl parity",
+	}, "\n")
+	if res := ValidateCD1Message(c1Valid, CD1ValidateOptions{}); !res.Valid || res.Parsed.HeaderMeta["ttl"] != "30m" {
+		t.Fatalf("expected valid cairn-c/1 with ttl, got valid=%v errors=%v", res.Valid, res.Errors)
+	}
+	c1ActNoneReq := strings.Join([]string{
+		"proto: cairn-c/1",
+		"kind: request",
+		"proj: cairn",
+		"task: CAIRN-822",
+		"status: pending",
+		"act: none",
+		"auth: root@2026-12-02",
+		"obs: conflicting request",
+	}, "\n")
+	if res := ValidateCD1Message(c1ActNoneReq, CD1ValidateOptions{}); res.Valid || !strings.Contains(strings.Join(res.Errors, ";"), "ACT_NONE_CONFLICT") {
+		t.Fatalf("expected ACT_NONE_CONFLICT for cairn-c/1 kind:request act:none, got valid=%v errors=%v", res.Valid, res.Errors)
+	}
 }

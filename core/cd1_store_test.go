@@ -100,10 +100,36 @@ func TestCD1PublicationEnvelopeCrossCheckAndAutoSettleSafety(t *testing.T) {
 		t.Fatalf("expected UNBOUND_HANDLE without causation/correlation, got %v", err)
 	}
 	// With causation_id linking to l0Ev, L1 resolves e1 and publishes cleanly.
-	if _, err := sender.PublishEvent(ctx, PublishEventRequest{
+	l1Ev, err := sender.PublishEvent(ctx, PublishEventRequest{
 		RequestID: uuid.NewString(), Kind: "notice", Action: "review", Ref: l1Ref, Destination: to,
 		CausationID: l0Ev.EventID,
-	}, f.dest); err != nil {
+	}, f.dest)
+	if err != nil {
 		t.Fatalf("L1 publish with CausationID failed: %v", err)
+	}
+
+	// 7. Multi-hop causation chain (E1 -> E2 -> E3) resolves ancestor ref from E1 without correlation_id.
+	l2Ref := saveNote("cd1 resp " + f.repo + " T6 verified re=e1\nchk integration pass")
+	if _, err := sender.PublishEvent(ctx, PublishEventRequest{
+		RequestID: uuid.NewString(), Kind: "response", Ref: l2Ref, Destination: to,
+		CausationID: l1Ev.EventID,
+	}, f.dest); err != nil {
+		t.Fatalf("multi-hop L1 publish with CausationID failed: %v", err)
+	}
+
+	// 8. 4-token envelope-derived parent header contributes ref handles to child L1 deltas.
+	fourTokParent := saveNote("cd1 " + f.repo + " T8 active\nref r1=8d4b2c0f-5e3a-4b9d-8f2c-1a3b4c5d6e7f\nobs started")
+	fourTokEv, err := sender.PublishEvent(ctx, PublishEventRequest{
+		RequestID: uuid.NewString(), Kind: "notice", Action: "review", Ref: fourTokParent, Destination: to,
+	}, f.dest)
+	if err != nil {
+		t.Fatalf("4-token parent publish failed: %v", err)
+	}
+	fourTokChild := saveNote("cd1 " + f.repo + " T8 verified re=r1\nchk unit pass")
+	if _, err := sender.PublishEvent(ctx, PublishEventRequest{
+		RequestID: uuid.NewString(), Kind: "notice", Action: "review", Ref: fourTokChild, Destination: to,
+		CausationID: fourTokEv.EventID,
+	}, f.dest); err != nil {
+		t.Fatalf("child L1 referencing 4-token parent handle failed: %v", err)
 	}
 }

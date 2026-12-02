@@ -462,27 +462,43 @@ func (s *Store) loadCD1ParentContextTx(ctx context.Context, tx pgx.Tx, req Publi
 	if threadID == "" {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `SELECT v.body FROM cairn.agent_event e
+	rows, err := tx.Query(ctx, `WITH RECURSIVE causal(event_id, causation_id, depth) AS (
+			SELECT e.event_id, e.causation_id, 0
+			FROM cairn.agent_event e
+			WHERE e.repo = $1 AND NULLIF($3, '') IS NOT NULL AND e.event_id = NULLIF($3, '')::uuid
+			UNION ALL
+			SELECT p.event_id, p.causation_id, c.depth + 1
+			FROM causal c
+			JOIN cairn.agent_event p ON p.event_id = c.causation_id
+			WHERE p.repo = $1 AND c.depth < 31
+		)
+		SELECT DISTINCT ON (e.position) e.kind, COALESCE(e.notice_action, ''), v.body
+		FROM cairn.agent_event e
 		JOIN cairn.memory_record m ON m.record_id = e.record_id
 		JOIN cairn.record_version v ON v.record_id = e.record_id AND v.version = e.version
 		WHERE e.repo = $1
 		  AND m.lifecycle = 'active' AND v.payload_deleted_by IS NULL
 		  AND (e.sensitivity = 'shareable' OR $4) AND (m.sensitivity = 'shareable' OR $4)
 		  AND ((NULLIF($2, '') IS NOT NULL AND (e.correlation_id = NULLIF($2, '')::uuid OR e.event_id = NULLIF($2, '')::uuid))
-		       OR (NULLIF($3, '') IS NOT NULL AND e.event_id = NULLIF($3, '')::uuid))
+		       OR e.event_id IN (SELECT event_id FROM causal))
 		ORDER BY e.position ASC LIMIT 32`, req.Repo, req.CorrelationID, req.CausationID, dest.AllowLocal)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var bodies []string
+	type parentMessage struct {
+		kind   string
+		action string
+		body   string
+	}
+	var messages []parentMessage
 	for rows.Next() {
-		var b string
-		if scanErr := rows.Scan(&b); scanErr != nil {
+		var pm parentMessage
+		if scanErr := rows.Scan(&pm.kind, &pm.action, &pm.body); scanErr != nil {
 			return nil, scanErr
 		}
-		if proto, ok := DetectCompactProtocol(b); ok && (proto == CD1Proto || proto == CairnC1Proto) {
-			bodies = append(bodies, b)
+		if proto, ok := DetectCompactProtocol(pm.body); ok && (proto == CD1Proto || proto == CairnC1Proto) {
+			messages = append(messages, pm)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -491,10 +507,15 @@ func (s *Store) loadCD1ParentContextTx(ctx context.Context, tx pgx.Tx, req Publi
 	parentCtx := &CD1ParentContext{
 		ThreadID:      threadID,
 		Refs:          map[string]string{},
-		SourceVersion: max(1, len(bodies)),
+		SourceVersion: max(1, len(messages)),
 	}
-	for _, b := range bodies {
-		res := ValidateCD1Message(b, CD1ValidateOptions{ParentContext: parentCtx, ThreadID: threadID})
+	for _, pm := range messages {
+		res := ValidateCD1Message(pm.body, CD1ValidateOptions{
+			ParentContext:  parentCtx,
+			ThreadID:       threadID,
+			EnvelopeKind:   pm.kind,
+			EnvelopeAction: pm.action,
+		})
 		if !res.Valid || res.Parsed == nil {
 			continue
 		}
