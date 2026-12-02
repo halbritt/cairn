@@ -32,7 +32,9 @@ Reasons:
 - Three ideas kept from the roadmap: single-wake routing, single-holder
   custody with a lease, and a byte budget for model-visible injection.
 
-The [swarm view design](../plans/swarm-view-design.md) holds the detail.
+[Swarm view](../swarm-view.md) holds the implemented specification, and
+[decision 0025](0025-swarm-view-factory-and-host-reads.md)
+records the follow-on design decisions from 2026-11-27 to 2026-11-30.
 
 ## Boundary
 

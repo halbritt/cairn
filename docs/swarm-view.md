@@ -4,7 +4,10 @@ Plant opens at `/` with a census of online sessions in the collection.
 Choose a Line for assignments and messages, or a Station for one agent's
 queue, context and available actions. Needs you lists work the owner can
 advance. Capacity shows context room, and Shift activity shows what happened
-during the selected period. See the [factory design](plans/swarm-factory-ui.md).
+during the selected period. See
+[decision 0022](decisions/0022-kernel-boundary-and-swarm-view.md) and
+[decision 0025](decisions/0025-swarm-view-factory-and-host-reads.md) for the
+design decisions and boundary rules.
 
 Cairn stores and delivers; it does not act. The view reads state the store
 already holds and the Herdr panes of this host. It does not start, stop or
@@ -30,6 +33,7 @@ in and removes it from the address bar.
 | `--port PORT` | Loopback port. Default 8087; `0` picks a free port. |
 | `--token-file PATH` | Login token file. Default `swarm-view.token` in the Cairn state directory. |
 | `--bindings DIR` | Coordination bindings directory for the Herdr read. Default `coordination/bindings` in the Cairn state directory. |
+| `--board-url TEMPLATE` | Address of a board question card, with `{id}` in its path. Optional. |
 | `--plane-url TEMPLATE` | Address of a tracker item, with `{id}` for the identifier. Optional. |
 | `--prompt-lines=false` | Do not read the clients' prompt histories for [what a session was asked](#what-a-session-was-asked). Default: read them. |
 | `--usage-url URL` | Loopback address of the host's quota observations. Optional; see [Quota and tokens](#quota-and-tokens). |
@@ -202,6 +206,21 @@ The Line snapshot and stream use `GET /api/swarm/line?id=ID` and
 `GET /api/swarm/line/stream?id=ID`. The ID comes from the Plant census.
 Tabs on the same line share a read-only store snapshot and host observations.
 
+- **Campaign event attribution and cursor:** `agent_event.position` is
+  commit-ordered under the `agent-events:<repo>` transaction advisory lock. An
+  event belongs to a campaign's flow when its publisher or one of its delivery
+  consumers is a campaign member (active or inactive) or `routing_info` names
+  the campaign, created after the campaign started; the ledger journal link is
+  an annotation rather than a filter. Reconnects resume from the last event
+  position within the same collection, campaign, and restore generation; a
+  membership change triggers a resync marker so the browser reloads the window
+  (`SwarmFlowEventWindow = 300`).
+- **Line message read and lead send:** `GET /api/swarm/line/message` reads one
+  visible envelope's body (up to 16 KiB) in the line's scope. On a campaign
+  line with an online lead, `POST /api/swarm/line/action/send` sends a request
+  or notice to the campaign's role address (`role/<campaign>/root` or lead)
+  after re-checking the lead's online execution under the commit gate.
+
 ### Agents
 
 Open `/agents` for the directory of online agents. Each entry names the
@@ -263,13 +282,23 @@ which stays current until none of them is. The routes are
 the record.
 
 Every online agent can receive a request or notice from its Station, in a
-campaign or not (owner decision 3 of `docs/plans/swarm-factory-ui.md`). Each
+campaign or not ([decision 0025](decisions/0025-swarm-view-factory-and-host-reads.md)). Each
 notice sent from Station gets its own replacement key. **Replace my earlier
 notice** selects a pending notice you sent directly to this agent; it never
 replaces a notice to another agent or one from another sender. Cancellation
 requires a preview of the exact delivery or an owned wait. A changed delivery
-preview requires a new confirmation. Writes require a fresh stream for that
-Station in the same signed-in browser session.
+preview requires a new confirmation.
+
+**Action freshness and projection guards:** State-changing writes and previews
+require an active stream for the matching scope and cursor (`window/revision`),
+a healthy live store observation at most 10 seconds old, and a stream heartbeat
+within 30 seconds. Agent-targeting writes (`send`, `replace`, `cancel`,
+`reply`) also require a valid Plant census; reading a single message and
+acknowledging an operator inbox delivery require only a healthy live store read.
+Snapshot and stream routes enforce per-route field lists: raw message bodies
+are read only on demand (up to 16 KiB) via the scoped message endpoints,
+private Council sessions are excluded at read, and fields containing
+credential- or secret-shaped values are omitted whole as `withheld` (`Text withheld` / `Task withheld`) rather than masked in place.
 
 For an agent in no campaign, the store scopes each write to that one session.
 Under the collection lock it checks that the session is still online at the
@@ -382,7 +411,8 @@ leaves out ledger text and the owner's writes.
 
 ### Checking the screens on a disposable store
 
-`scripts/check_swarm_plant.py` builds its own PostgreSQL database. Supply the
+`scripts/check_swarm_plant.py` builds its own PostgreSQL database and seeds
+its 100-agent fixture from `tests/fixtures/swarm_ui/data.js`. Supply the
 observed counts of direct, digest and failed delivery-attempt associations
 from the same collection, with failed deliveries counted only in the third
 group. For example, this runs the browser checks with the development sample.
@@ -757,19 +787,18 @@ store's refusal code.
 | --- | --- |
 | `GET /api/auth/session` | `{"authenticated": bool, "csrf_token": "...", "collection": "...", "plane_url": "..."}`. The last three only when signed in. |
 | `POST /api/auth/login` | Body `{"token": "..."}`. Sets the session cookie. |
-| `POST /api/auth/logout` | Ends the session. |
+| `POST /api/auth/logout` | Ends the session and drains in-flight session commits. |
 | `GET /api/swarm/plant` | Shared census and latest store and pane observations. |
 | `GET /api/swarm/plant/heartbeat?stream=KEY` | Acknowledges the Plant stream for the signed-in browser session. |
 | `GET /api/swarm/stream` | Plant event stream. |
-| `GET /api/swarm/needs`, `/line`, `/station`, `/agents`, `/capacity`, `/shift` (all under `/api/swarm`) | Snapshot for the selected screen. Append `/stream` to subscribe. Line and Station take an `id`. Shift takes the selected period and type. |
+| `GET /api/swarm/line`, `/station`, `/needs`, `/agents`, `/capacity`, `/shift` (all under `/api/swarm`) | Snapshot for the selected screen. Append `/stream` to subscribe. Line and Station take `id`. Shift takes `hours` and `type`. |
+| `GET /api/swarm/line/message`, `POST /api/swarm/line/action/send` | Scoped Line message body read and lead-targeted send. |
+| `GET /api/swarm/station/message`, `GET /api/swarm/station/action/{cancel-preview,cancel-request-preview}`, `POST /api/swarm/station/action/{send,replace,cancel-delivery,cancel-wait,reply,cancel-request}` | Scoped Station message body read, previews, and operator actions (including stopped-session request cancellation). |
+| `GET /api/swarm/needs/{detail,message,cancel-preview}`, `POST /api/swarm/needs/{acknowledge,reply,cancel}` | Needs you row detail, scoped operator message read, cancel preview, and inbox/wait actions. |
 
-Line and Station read individual message bodies on demand. Needs you owns
-inbox acknowledgement. Station checks the selected agent before allowing a
-send, replacement or cancellation
-(`POST /api/swarm/station/action/{send,replace,cancel-delivery,cancel-wait}`).
-A reply (`action/reply`) is checked against the request instead: it must be
-an open request from this agent in your inbox. Writes use the signed-in session's CSRF
-token and the current scope. Signing out ends the session and its streams.
+Reads and writes check the signed-in session, origin/CSRF rules, and stream scope
+before opening or committing a store call; signing out or session eviction
+closes active streams and cancels pending commits.
 
 ## Run it as a user unit
 

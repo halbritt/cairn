@@ -16,8 +16,8 @@ The client guides use `CAIRN_SOCKET`, `CAIRN_TOKEN_FILE`, and
 
 | Client | Setup |
 | --- | --- |
-| Codex | [Generate a TOML entry](codex.md) with native thread labels or explicit task/run labels. |
-| Claude Code | [Generate a JSON configuration](claude-code.md) for a task. |
+| Codex | [Generate a TOML entry](codex.md) with native thread labels or explicit task/run labels, or install the [native Windows plugin](codex.md#native-windows-plugin). |
+| Claude Code | [Generate a JSON configuration](claude-code.md) for a task, or install the [native Windows plugin](claude-code.md#install-the-native-windows-plugin). |
 | OpenCode | [Install the native tools or configure MCP](opencode.md). The native adapter can use OpenCode's session ID for retrieval labels. |
 | Agy | [Register the stdio server](agy-hermes.md#agy) with explicit labels. |
 | Hermes | [Use explicit tools or install the lifecycle provider](agy-hermes.md#hermes). |

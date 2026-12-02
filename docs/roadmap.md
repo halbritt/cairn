@@ -17,20 +17,19 @@ source does today.
 
 The limit on swarm size is agent context, so this work comes first. Compact
 inbox delivery, digests and auto-settle are on by default across Codex, Claude,
-Agy, OpenCode and Hermes (CAIRN-808, CAIRN-811), and recall no longer
-re-injects records already in context (CAIRN-809). Tool output entering agent
-context is bounded on the host (PROXIMAL-15). Open:
+Agy, OpenCode and Hermes (CAIRN-808, CAIRN-811), recall no longer re-injects
+records already in context (CAIRN-809), fan-out scoping and mandatory notice
+`action` values are in place (CAIRN-813, CAIRN-814), lifecycle backoff and
+default capture/skip telemetry landed with migration 095 (CAIRN-815, CAIRN-816),
+isolated `agy --print` sessions skip enrollment (CAIRN-818), and opt-in rollouts
+were swept (CAIRN-817). Tool output entering agent context is bounded on the
+host (PROXIMAL-15). Open consolidation work:
 
-- The remaining batch and overflow gaps (CAIRN-812).
-- Less coordination fan-out, and an action on every notice (CAIRN-813,
-  CAIRN-814).
-- No wakes for retired recipients and no interruption of a peer in the middle
-  of a task (CAIRN-815).
-- Capture observations and delivery accounting per session (CAIRN-816). The
-  swarm view's context column depends on this.
-- Compact views for MCP and hooks (CAIRN-810).
-- Every remaining opt-in capability is switched on or removed (CAIRN-817), per
-  [decision 0021](decisions/0021-activation-is-part-of-done.md).
+- Remaining batch and overflow gaps, retired recipients, mid-turn
+  interruptions, and per-session accounting (CAIRN-812 to CAIRN-817).
+- Compact views and schemas for MCP and hooks (CAIRN-810).
+- Compact communication contract (`cd1`): validation, references, examples, and
+  default adoption (CAIRN-819 to CAIRN-822).
 
 ### Hybrid runtime (CAIRN-301)
 
@@ -43,37 +42,38 @@ runtime (R-08, CAIRN-785). The
 and the [release contract](plans/hybrid-runtime-contracts/release.md#work-items-and-release-gates)
 holds the criteria.
 
-## Next: the swarm view (CAIRN-826)
+## Swarm view (CAIRN-826)
 
-One live page per swarm over state that Cairn already holds. It answers four
-questions: who is in the swarm and what each agent is doing; who is talking to
-whom and what is pending; what needs the owner; which agents are running out
-of context room. The owner starts a swarm exactly as today, and no agent's
-prompt grows because the view exists. The
-[design](plans/swarm-view-design.md) was approved on 2026-11-25.
+One live control-room view per collection over state that Cairn already holds,
+hosted at `cairn swarm serve` ([Swarm view](swarm-view.md);
+[decision 0022](decisions/0022-kernel-boundary-and-swarm-view.md),
+[decision 0025](decisions/0025-swarm-view-factory-and-host-reads.md)). No
+agent's prompt grows because the view exists.
+
+Delivered (V1–V6, V10):
+
+- **V1–V6, V10 (CAIRN-828 to CAIRN-833, CAIRN-837):** Campaign descriptions and
+  role labels (migration 096); Plant, Line, Agents directory, Station (including
+  stopped-session records and non-campaign actions), Needs you (with causal
+  replies), Capacity (context room from host transcripts/Agy stores plus
+  optional loopback quota/token readers), and Shift activity (transition journal
+  097 and `git-land` notices 098); Tailscale Serve tailnet door and prompt-line
+  reader; activation as `cairn-swarm.service` and removal of the Work View
+  browser server and `web/workview/`.
+
+Remaining open under CAIRN-826:
 
 | Step | Work item | Result |
 | --- | --- | --- |
-| V1 | CAIRN-828 | A swarm is recorded as a campaign from the owner's description. |
-| V2 | CAIRN-829 | Roster: read API, live stream and a page that shows who is in a swarm. |
-| V3 | CAIRN-830 | Message flow and pending work; waits activated on the live store. |
-| V4 | CAIRN-831 | What needs the owner, at the top of the page. |
-| V5 | CAIRN-832 | Context room for each agent. Needs CAIRN-816. |
-| V6 | CAIRN-833 | Operator actions, limited to verbs Cairn already has. |
 | V7 | CAIRN-834 | Single-wake routing: an unaddressed post wakes one agent. |
 | V8 | CAIRN-835 | Single-holder custody with a lease on campaign ledger items. |
 | V9 | CAIRN-836 | A byte budget and a record for every model-visible injection. |
-| V10 | CAIRN-837 | Activate the swarm view, retire its predecessor, verify on a real swarm. |
-| V11 | CAIRN-840 | Decide the fate of the remaining work features. |
-
-The prerequisites (CAIRN-808, CAIRN-809 and PROXIMAL-15) have landed, so V1
-can start.
+| V11 | CAIRN-840 | Retire unused work features (`work-advice/1`, artifacts) while preserving `work-view` and historical reads/restore. |
 
 ## Later
 
-- Compact communication contract (cd1): repair validation, references and
-  examples, then adopt it by default (CAIRN-819 to CAIRN-822).
-- Isolated Agy print-mode sessions without accidental enrollment (CAIRN-818).
+- Isolated Agy print-mode sessions without accidental enrollment (CAIRN-818 landed)
+  and remaining CLI onboarding ergonomics.
 - A fast full test run (CAIRN-804) and the `/proc/locks` race (CAIRN-788).
 - A single read of outstanding commitments for a replacement lead. This is the
   strongest candidate from the swarm view reviews; it has no work item yet.

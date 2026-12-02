@@ -29,6 +29,11 @@ and [governed policy](governed-policy.md).
 [MCP](mcp/overview.md) exposes ordinary memory tools to compatible clients.
 Codex, Claude Code, OpenCode, Agy, and Hermes have documented integration routes;
 follow the guide for your client, since configuration and lifecycle support vary.
+For native Windows clients, the repository also includes the
+[Claude Code](mcp/claude-code.md#install-the-native-windows-plugin) (`plugins/cairn-windows/`)
+and [Codex](mcp/codex.md#native-windows-plugin) (`plugins/cairn-codex-windows/`)
+plugins, which run `cairn mcp` over a forced-command Windows OpenSSH alias
+(`cairn-mcp`) while keeping tokens on the Cairn host.
 
 [Lifecycle integrations](lifecycle-bundles.md) support selective recall, capture,
 and continuity around session boundaries. An installed bundle must be upgraded
@@ -82,8 +87,17 @@ infer task acceptance from presence or message handling. Artifact registration,
 link history and reverse impact remain subject to current scope and source
 visibility.
 
-The [swarm view](swarm-view.md) shows live campaign membership, messages, waits,
-owner attention and context state.
+The [swarm view](swarm-view.md) (`cairn swarm serve`) serves the live Plant,
+Line, Agents, Station, Needs you, Capacity, and Shift activity screens over
+loopback or an optional Tailscale Serve tailnet door. It reads stored
+coordination state alongside read-only host observations (Herdr panes, local
+harness transcripts and Antigravity conversation stores for context fill,
+client prompt-history files for newest prompt lines, and optional loopback
+quota and token services). `cairn swarm serve` enforces schema floor `098`
+(`CheckCompatibilityFloor(ctx, 98)` for the ledger transition journal `097` and
+`git-land` landing notices `098`). It does not start, stop, focus, or compact
+sessions, and replaces the retired Work View browser page and
+`web/workview/` UI (`CAIRN-837`).
 
 Durable waits support the request-response and response-group-closure predicates,
 with a terminal notification outbox. Quiet notices can wait for a verified owner
@@ -102,7 +116,12 @@ controls, and retained requests remain inspectable after admission is disabled.
 See the [operator workflow](operator/work-coordination.md#review-model-suggestions).
 
 Versioned feature controls distinguish admission, retained maintenance and
-retirement. Use the [operator runbook](operator/work-coordination.md) for the
+retirement, separately from per-command schema floors. `cairn swarm serve`
+requires schema floor `098`, event admission `enforce` mode requires schema
+floor `084` plus closure reconciliation, and `cairn work` commands require
+schema floor `075` alongside the `cairn.work_feature` gates (`work-view/1`,
+`work-artifacts/1`, `coordination-waits/1`, `next-turn-notices/1`,
+`work-advice/1`). Use the [operator runbook](operator/work-coordination.md) for the
 combined migration boundary and settlement requirements before changing binary
 support. A physical restore also requires the normal recovery witness and
 admission procedure.

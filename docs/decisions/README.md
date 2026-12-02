@@ -21,6 +21,7 @@ receipt. Number 0001 was never used.
 | [0022 — Cairn is a kernel; a swarm view, not a swarm workspace](0022-kernel-boundary-and-swarm-view.md) | 2026-11-25 |
 | [0023 — The repository holds current contracts and decisions, not run records](0023-repository-holds-current-contracts.md) | 2026-11-25 |
 | [0024 — The paired task-evaluation harness is removed](0024-evaluation-harness-removed.md) | 2026-11-25 |
+| [0025 — Swarm View factory screens, host reads, and owner actions](0025-swarm-view-factory-and-host-reads.md) | 2026-11-30 |
 
 ## Feature design
 

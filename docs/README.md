@@ -29,7 +29,8 @@ or the [quickstart](quickstart.md) to try it with a local PostgreSQL store.
 ## Connect your client
 
 Start with [MCP setup](mcp/overview.md), then choose
-[Codex](mcp/codex.md), [Claude Code](mcp/claude-code.md),
+[Codex](mcp/codex.md) (including the [native Windows plugin](mcp/codex.md#native-windows-plugin)),
+[Claude Code](mcp/claude-code.md) (including the [native Windows plugin](mcp/claude-code.md#install-the-native-windows-plugin)),
 [OpenCode](mcp/opencode.md), or [Agy and Hermes](mcp/agy-hermes.md).
 The feature references below cover automatic recall, capture, and inbox delivery
 where a client supports them.
@@ -58,10 +59,11 @@ Lifecycle staging and native fixture references:
 [native Claude hook fixture](developer/native-claude-hook-fixture.md), and
 [native Codex hook fixture](developer/native-codex-hook-fixture.md).
 
-Designs include the [swarm view](plans/swarm-view-design.md) and the
+Current designs include the
 [hybrid runtime consolidation](plans/hybrid-runtime-consolidation.md) with its
-[organization and implementation plan](plans/hybrid-runtime-implementation.md).
-See [plans](plans/README.md).
+[organization and implementation plan](plans/hybrid-runtime-implementation.md);
+see [plans](plans/README.md). The delivered Swarm View contract lives in
+[Swarm View](swarm-view.md).
 
 ## Reference
 

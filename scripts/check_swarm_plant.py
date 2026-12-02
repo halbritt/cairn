@@ -77,7 +77,7 @@ class Seed:
                     "node",
                     "-e",
                     """global.window={};
-            require("./docs/plans/swarm-factory-ui-prototype/data.js");
+            require("./tests/fixtures/swarm_ui/data.js");
             console.log(JSON.stringify(window.SFU.build("hundred")))""",
                 ],
                 cwd=ROOT,
@@ -1978,7 +1978,7 @@ def inspect_details(seed, page, url, census, frames):
         assert "cairn " not in page.locator("body").inner_text()
 
     privacy()
-    for asset in (ROOT / "docs/plans/swarm-factory-ui-prototype").iterdir():
+    for asset in (ROOT / "tests/fixtures/swarm_ui").iterdir():
         if asset.is_file():
             contents = asset.read_bytes()
             assert not any(marker.encode() in contents for marker in denied), asset.name
