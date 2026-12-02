@@ -14,7 +14,7 @@
         "-o", "IdentitiesOnly=yes",
         "-o", "ClearAllForwardings=yes",
         "cairn-mcp",
-        "exit 1"
+        "false"
       ]
     }
   }
