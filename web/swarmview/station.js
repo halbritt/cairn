@@ -141,8 +141,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
   }
   window.addEventListener("pagehide", clear);
   function ready() {
-    // The record of a session that left the census is live for its one
-    // action, the cancel of a pending request.
+    // A fresh record enables reading a visible message or cancelling a pending request.
     const live = Boolean(
       (line
         ? current && !current.invalid

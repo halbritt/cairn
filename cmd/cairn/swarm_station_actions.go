@@ -126,8 +126,8 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 	release()
 	// A Station in no campaign acts on its one session (owner decision 3);
 	// the store checks that scope again under the collection lock. The
-	// record of a session that left the census opens only the cancel of one
-	// pending request, and a live Station uses its own cancellation.
+	// record of a session that left the census permits reading a visible
+	// message and cancelling a pending request addressed to that session.
 	i := sc.identity
 	target := q.Get("target")
 	if !read && sc.record != (op == "cancel-request" || op == "cancel-request-preview") {

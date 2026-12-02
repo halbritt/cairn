@@ -22,8 +22,8 @@ type stationScope struct {
 	identity             core.StationIdentity
 	deliveries, messages map[string]bool
 	replies              map[string]bool
-	// record is the scope of a session that left the census: only the
-	// cancel of one of its pending requests is open (owner-cancel-request).
+	// A record scopes reads to visible inbox messages and cancellations to
+	// pending requests addressed to the session that left the census.
 	record   bool
 	requests map[string]string // delivery ID to its recipient principal
 
@@ -221,9 +221,8 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 					}
 				}
 			}
-			// Summaries only; it opens no body. The one action is to cancel a
-			// pending request (owner-cancel-request), so only those carry
-			// their delivery ID.
+			// The snapshot carries summaries. Message IDs select a body on demand,
+			// and delivery IDs select pending requests for cancellation.
 			// Labels for a preview: the senders of this inbox and every agent
 			// the plant read names, so the other recipients of a request are
 			// named too.
