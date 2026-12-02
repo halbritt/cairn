@@ -379,7 +379,9 @@ func (v plantObservation) tick(now time.Time) plantTick {
 	windows := v.windows
 	t := plantTick{Windows: &windows, ServerTime: now, Store: v.store, PaneStatus: v.paneStatus}
 	if v.quota.Status != "" && v.tokens.Status != "" {
-		quota, tokens := v.quota, v.tokens
+		// The page shows the time of a read to the minute. Sent so, the state
+		// of a reader changes on the wire once a minute at most.
+		quota, tokens := v.quota.toMinute(), v.tokens.toMinute()
 		t.Quota, t.Tokens = &quota, &tokens
 	}
 	if v.store == "live" || v.retainDate && !v.db.IsZero() {

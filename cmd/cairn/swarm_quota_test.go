@@ -750,6 +750,15 @@ func TestQuotaChangeIsSentToCapacityOnly(t *testing.T) {
 			}
 		}
 	}
+	// A tick carries the state of both readers when it changes, and the
+	// time of a read to the minute.
+	var states plantTick
+	_, body := host.do(http.MethodGet, "/api/swarm/capacity", nil, nil)
+	if err := json.Unmarshal(body, &struct {
+		Tick *plantTick `json:"tick"`
+	}{&states}); err != nil || states.Quota == nil || states.Quota.Status != "live" || states.Quota.Read == nil || states.Quota.Read.Second() != 0 || states.Quota.Read.Nanosecond() != 0 || states.Tokens == nil || states.Tokens.Status != hostNotSetUp {
+		t.Fatalf("tick = %+v, %v", states, err)
+	}
 	// The age of the reading moves; the measure of Plant does not.
 	since, asked := give(answer(time.Now(), "50"))
 	if n := snapshots(capacity, since, asked); n != 1 {

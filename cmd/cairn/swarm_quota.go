@@ -61,6 +61,14 @@ type hostSource struct {
 	Failed *time.Time `json:"failed,omitempty"`
 }
 
+func (h hostSource) toMinute() hostSource {
+	if h.Read != nil {
+		read := h.Read.Truncate(time.Minute)
+		h.Read = &read
+	}
+	return h
+}
+
 type usageWindow struct {
 	duration time.Duration // zero: the service does not name the window
 	left     float64
