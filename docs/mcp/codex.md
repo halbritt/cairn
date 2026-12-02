@@ -4,6 +4,21 @@ If Cairn is already installed in your Codex session,
 [verify the connection](overview.md#verify-the-connection). To set it up,
 generate an MCP entry and add it to your Codex configuration.
 
+## Native Windows plugin
+
+The [Cairn for Windows plugin](../../plugins/cairn-codex-windows/README.md) adds the Cairn memory tools and the `cairn-windows:memory` skill to Codex. It uses the Windows OpenSSH alias `cairn-mcp` and a dedicated key. The SSH host runs the forced `cairn mcp` command and holds the Cairn token. If you already have the alias for Claude Code, use it here too. For a new connection, follow the [Windows key and alias setup](claude-code.md#install-the-native-windows-plugin). Choose task and run labels appropriate for the key. If multiple clients share it, use neutral labels and omit the optional client harness flag.
+
+In Windows PowerShell:
+
+```powershell
+codex plugin marketplace add halbritt/cairn
+codex plugin add cairn-windows@cairn
+```
+
+You can also supply the path to a local checkout or unpacked marketplace that contains both `.agents/plugins/marketplace.json` and `plugins/cairn-codex-windows`. If you previously configured `[mcp_servers.cairn]` manually, save its settings and run `codex mcp remove cairn` after installing the plugin. A manual entry with the same server name can take precedence.
+
+Open a fresh native Codex thread and ask it to use Cairn to find and read a known shareable note. To uninstall the plugin, run `codex plugin remove cairn-windows@cairn`. The marketplace and SSH alias can be reused.
+
 ## Generate the entry
 
 Use the [connection variables](overview.md#choose-your-client) for your
