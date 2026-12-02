@@ -307,9 +307,11 @@ def check(binary, directory):
     disposable_root = cluster.root
     # The fixture starts its own central server and relays; it owns only the
     # database here and publishes it to its helpers through the environment.
-    test_dsn = cluster.create_database("cairn_multi_machine")
+    use_template = cluster.uses_migrated_template()
+    test_dsn = cluster.create_database("cairn_multi_machine", migrated=use_template)
     os.environ["CAIRN_TEST_DATABASE_URL"] = os.environ["CAIRN_DATABASE_URL"] = test_dsn
-    disposable_host.checked([binary, "migrate"], "migrate", env=dict(os.environ), timeout=300)
+    if not use_template:
+        disposable_host.checked([binary, "migrate"], "migrate", env=dict(os.environ), timeout=300)
     root = Path(directory)
     root.mkdir(mode=0o700)
     a_dir, b_dir = root / "host-a", root / "host-b"

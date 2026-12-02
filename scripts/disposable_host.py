@@ -23,6 +23,7 @@ an owned cluster is created fresh, and a provided database must be the test
 database named twice by the environment.
 """
 
+import fcntl
 import hashlib
 import json
 import os
@@ -290,9 +291,42 @@ class ProvidedCluster:
     def dsn(self, database):
         return f"host={self.socket} dbname={database} sslmode=disable"
 
-    def create_database(self, database):
+    def template_database(self):
+        """Return the runner's migrated template DB name when present and owner-only."""
+        if self.owned:
+            return None
+        marker = self.root / "template_db"
+        if not marker.exists() and not marker.is_symlink():
+            return None
+        info = marker.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o600,
+                "owner-only template marker required")
+        name = marker.read_text(encoding="utf-8").strip()
+        require(re.fullmatch(r"[a-z][a-z0-9_]{0,62}", name or ""),
+                "disposable template database name must be a lowercase identifier")
+        return name
+
+    def uses_migrated_template(self):
+        return self.template_database() is not None
+
+    def create_database(self, database, *, migrated=False):
         require(re.fullmatch(r"[a-z][a-z0-9_]{0,62}", database or ""),
                 "disposable database name must be a lowercase identifier")
+        template = self.template_database() if migrated else None
+        if template is not None:
+            lock_path = self.root / "template.lock"
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                checked([self.pg_bin / "createdb", "-h", self.socket, "-T", template, database],
+                        "createdb " + database, timeout=30)
+            finally:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
+            return self.dsn(database)
         checked([self.pg_bin / "createdb", "-h", self.socket, database],
                 "createdb " + database, timeout=30)
         return self.dsn(database)
@@ -589,6 +623,7 @@ class DisposableHost:
         host.log = log
         host.timeout = timeout
         host.server = None
+        use_template = False
         if isinstance(source, ProvidedDatabase):
             require(database is None, "a provided database already has a name")
             require(binary is not None, "Cairn binary required")
@@ -598,7 +633,8 @@ class DisposableHost:
         else:
             host.binary = Path(binary).resolve() if source.owned else source.binary(binary)
             host.database = database or "cairn_" + host.label
-            host.dsn = source.create_database(host.database)
+            use_template = (not source.owned) and source.uses_migrated_template()
+            host.dsn = source.create_database(host.database, migrated=use_template)
             host.pg_bin = source.pg_bin
         require(home is not None or host.root is not None, "home required")
         host.home = Path(home) if home else host.root / (host.label.replace("_", "-") + "-home")
@@ -614,7 +650,7 @@ class DisposableHost:
             host.env.update({key: str(value) for key, value in env.items()})
         host.socket = Path(socket_path) if socket_path else host.home / "api.sock"
         try:
-            if not isinstance(source, ProvidedDatabase):
+            if not isinstance(source, ProvidedDatabase) and not use_template:
                 checked([host.binary, "migrate"], "migrate", env=host.env, timeout=300)
             if principals is None:
                 def principals(role, prefix=host.label.replace("_", "-")):

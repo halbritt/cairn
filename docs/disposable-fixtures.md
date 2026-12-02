@@ -41,12 +41,19 @@ module's interface is the fixture's test surface.
 
 ## Runner
 
-`scripts/test-postgres.sh` provisions one cluster, runs the Go package suites,
-builds the binary, then runs each fixture. A `disposable` fixture receives the
-root and the binary and owns its database; a `shared` fixture uses `cairn_test`
-through the exported DSN. The panel controller lists its workflows
-(`token_efficiency_panel_controller.py --list-workflows`) and names each
-database (`database_name`), so the runner holds no second registry.
+`scripts/test-postgres.sh` caches an initialized PGDATA directory under
+`CAIRN_PGDATA_CACHE_DIR` (default `${XDG_CACHE_HOME:-$HOME/.cache}/cairn/pgdata-cache`;
+set `CAIRN_PGDATA_CACHE=0` to run `initdb` directly), copies it into a fresh
+owner-only `/tmp/cairn-postgres.*` root with a short Unix socket path, builds
+the candidate `cairn` binary once, and migrates one `cairn_template` database.
+DB-free Go packages run together in one race-enabled batch; DB-consuming Go
+packages and Python fixtures each receive an isolated database cloned from
+`cairn_template` (except cross-version upgrade/restore probes that require an
+empty database) and execute in parallel bounded by `CAIRN_TEST_JOBS` (default
+up to 4). `DisposableHost.start` detects the runner's owner-only `template_db`
+marker and clones `cairn_template` under `template.lock` rather than rerunning
+migrations from scratch; explicit `cluster.create_database(name)` calls default
+to an empty database for `pg_restore` targets.
 `CAIRN_TEST_ONLY='<glob> ...'` matches script stems without `.py` and runs only
 the matching fixtures, skipping Go suites while a fixture is being developed.
 For example, use `CAIRN_TEST_ONLY='check_inbox_resume_disposable' make test-integration`.

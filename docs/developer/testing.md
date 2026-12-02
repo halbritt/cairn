@@ -78,11 +78,14 @@ for the supported caller boundary.
 make test-integration
 ```
 
-The target runs `scripts/test-postgres.sh`, starts a private PostgreSQL cluster,
-and assigns separate databases to Go packages. Go integration tests run with the
-race detector. The script stops the cluster on exit; failed runs retain artifacts
-and print their location for diagnosis. See [disposable fixtures](../disposable-fixtures.md)
-for the fixture contract.
+The target runs `scripts/test-postgres.sh`, starts a private PostgreSQL cluster
+from a cached PGDATA copy on a short `/tmp` socket path, migrates one
+`cairn_template` database, batches DB-free Go packages under `-race`, and runs
+isolated DB-consuming Go packages and Python fixtures on cloned databases
+bounded by `CAIRN_TEST_JOBS` (set `CAIRN_PGDATA_CACHE=0` to disable PGDATA
+caching). The script stops background jobs and the cluster on exit; failed runs
+retain artifacts and per-job logs and print their location for diagnosis. See
+[disposable fixtures](../disposable-fixtures.md) for the fixture contract.
 
 For one Go package and test regex, reuse that same disposable cluster runner:
 
