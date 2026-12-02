@@ -378,7 +378,7 @@ func validOpenCodeTurnID(v *value.Value) bool {
 	return true
 }
 
-func (c *CLI) inboxContext(ctx context.Context, config, state *value.Value, statePath string, observation, wakeBinding *value.Value, joined bool) (*value.Value, error) {
+func (c *CLI) inboxContext(ctx context.Context, config, state *value.Value, statePath string, observation, wakeBinding *value.Value, joined, turnStart bool) (*value.Value, error) {
 	var err error
 	config, err = c.claudeSessionConfig(config, state.Get("agent").Get("native_session_id"), state.Get("process"))
 	if err != nil {
@@ -440,7 +440,10 @@ func (c *CLI) inboxContext(ctx context.Context, config, state *value.Value, stat
 		return nil, err
 	}
 	if !value.Truth(state.Get("inbox_attempt")) {
-		if value.SameText(config.Get("harness"), "codex") && joined {
+		if (value.SameText(config.Get("harness"), "codex") || value.SameText(config.Get("harness"), "claude")) && joined {
+			return value.Text(""), nil
+		}
+		if value.SameText(config.Get("harness"), "agy") && value.SameText(observation.Get("event"), "PreInvocation") && !turnStart {
 			return value.Text(""), nil
 		}
 		freshBoundWake := (value.SameText(config.Get("harness"), "claude") || value.SameText(config.Get("harness"), "codex")) && value.Truth(wakeBinding) && value.SameText(observation.Get("event"), "UserPromptSubmit") && nativeEqual(wakeBinding.Get("native_turn_id"), observation.Get("native_turn_id"))

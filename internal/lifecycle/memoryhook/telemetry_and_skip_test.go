@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/halbritt/cairn/core"
+	"github.com/halbritt/cairn/internal/lifecycle/memoryclient"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 )
 
@@ -135,5 +136,40 @@ func TestSkipEmptyRecallDefaultAndOptOut(t *testing.T) {
 	cfgOptOut.Set("skip_empty_recall", value.Boolean(false))
 	if _, skip := skipEmptyRecall(cfgOptOut, event, nil, false); skip {
 		t.Fatal("skip_empty_recall=false should opt out of skipping")
+	}
+}
+
+func TestInboxTelemetryEmitsAttemptAndDeliveryIDWithoutTrace(t *testing.T) {
+	attemptID := "11111111-1111-4111-8111-111111111111"
+	deliveryID := "22222222-2222-4222-8222-222222222222"
+	in := InboxInvocation{
+		Memory: value.Mapping(
+			value.Field("repo", value.Text("cairn")),
+			value.Field("harness", value.Text("claude")),
+			value.Field("inbox_recall_trace", value.Boolean(false)),
+		),
+		Event: value.Mapping(
+			value.Field("hook_event_name", value.Text("UserPromptSubmit")),
+			value.Field("session_id", value.Text("native-1")),
+		),
+		Started: time.Now(),
+	}
+	id := inboxIdentity{
+		value: value.Mapping(
+			value.Field("attempt_id", value.Text(attemptID)),
+			value.Field("delivery_id", value.Text(deliveryID)),
+		),
+	}
+	tel := newInboxTelemetry(in, id)
+	out := InboxResult{Message: "visible inbox recall payload"}
+	tel.finish(&out, &memoryclient.Client{}, true)
+	if out.MeterReport == nil {
+		t.Fatal("expected MeterReport to be populated")
+	}
+	if !value.SameText(out.MeterReport.Get("attempt_id"), attemptID) || !value.SameText(out.MeterReport.Get("delivery_id"), deliveryID) {
+		t.Fatalf("expected attempt_id=%s and delivery_id=%s without trace, got %v", attemptID, deliveryID, out.MeterReport)
+	}
+	if got, want := out.MeterReport.Get("injected_bytes").Integer, "28"; got != want {
+		t.Fatalf("expected injected_bytes=%s, got %s", want, got)
 	}
 }

@@ -842,18 +842,31 @@ func (s *Store) AdvanceOrganicNotice(ctx context.Context, req SessionOrganicNoti
 		if err != nil {
 			return empty, err
 		}
-		if decision != "admitted" {
-			return SessionInboxAdvanceResult{Remainder: "batch_ended"}, nil
-		}
-		endBatch := func(reason string) (SessionInboxAdvanceResult, error) {
-			if _, err = finishAttempt(ctx, tx, current.ID, "delivery_completed", attemptClose{}); err != nil {
-				return empty, err
+		finishBatch := func(reason string, closeCurrent bool) (SessionInboxAdvanceResult, error) {
+			if closeCurrent {
+				if _, err = finishAttempt(ctx, tx, current.ID, "delivery_completed", attemptClose{}); err != nil {
+					return empty, err
+				}
+				_, err := tx.Exec(ctx, `UPDATE cairn.agent_organic_notice_turn_root SET decision='exhausted' WHERE root_id=$1`, req.RootID)
+				if err != nil {
+					return empty, err
+				}
 			}
-			_, err := tx.Exec(ctx, `UPDATE cairn.agent_organic_notice_turn_root SET decision='exhausted' WHERE root_id=$1`, req.RootID)
+			overflowCount, overflowRefs, err := loadDigestOverflowTx(ctx, tx, s.channel.Repo, "agent/"+req.Session.AgentID, dest.AllowLocal)
 			if err != nil {
 				return empty, err
 			}
-			return SessionInboxAdvanceResult{Remainder: reason}, nil
+			return SessionInboxAdvanceResult{
+				Remainder:     reason,
+				OverflowCount: overflowCount,
+				OverflowRefs:  overflowRefs,
+			}, nil
+		}
+		if decision != "admitted" {
+			return finishBatch("batch_ended", false)
+		}
+		endBatch := func(reason string) (SessionInboxAdvanceResult, error) {
+			return finishBatch(reason, true)
 		}
 
 		if admittedCount >= admittedLimit || admittedCount >= 3 {

@@ -538,10 +538,11 @@ func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation
 		}
 		return value.Mapping(), nil
 	}
+	hadAgent := value.Truth(state.Get("agent")) && !value.Truth(state.Get("retired")) && sameProc
 	if err := c.ensureHookAgentSession(ctx, ns, config, observation, process, wakeVal, sameProc); err != nil {
 		return nil, err
 	}
-	return c.handleHookPostSession(ctx, ns, config, event, observation, wakeVal, hookConfigPath, bridgeDeadline, reports)
+	return c.handleHookPostSession(ctx, ns, config, event, observation, wakeVal, hookConfigPath, bridgeDeadline, reports, !hadAgent)
 }
 
 func (c *CLI) ensureHookAgentSession(ctx context.Context, ns *NativeSession, config, observation, process, wakeVal *value.Value, sameProc bool) error {
@@ -687,7 +688,7 @@ func stateBannerEpoch(state *value.Value) int64 {
 	return 0
 }
 
-func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, config, event, observation, wakeVal *value.Value, hookConfigPath string, bridgeDeadline float64, reports *[]InboxRecallReport) (*value.Value, error) {
+func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, config, event, observation, wakeVal *value.Value, hookConfigPath string, bridgeDeadline float64, reports *[]InboxRecallReport, justRegistered bool) (*value.Value, error) {
 	state := ns.Record
 	if value.SameText(observation.Get("event"), "ToolStart") || value.SameText(observation.Get("event"), "ToolEnd") {
 		return c.opencodeToolEvent(ctx, config, state, ns.Path, observation, event)
@@ -750,10 +751,10 @@ func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, conf
 	if value.SameText(observation.Get("phase"), "interrupted") {
 		return value.Mapping(), nil
 	}
-	return c.handleHookInboxAndOutput(ctx, ns, config, event, observation, wakeVal, hookConfigPath, bridgeDeadline, reports, wasIdle)
+	return c.handleHookInboxAndOutput(ctx, ns, config, event, observation, wakeVal, hookConfigPath, bridgeDeadline, reports, wasIdle, wasIdle || justRegistered)
 }
 
-func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, config, event, observation, wakeVal *value.Value, _ string, bridgeDeadline float64, reports *[]InboxRecallReport, wasIdle bool) (*value.Value, error) {
+func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, config, event, observation, wakeVal *value.Value, _ string, bridgeDeadline float64, reports *[]InboxRecallReport, wasIdle, turnStart bool) (*value.Value, error) {
 	state := ns.Record
 	joined := false
 	if value.SameText(config.Get("harness"), "claude") {
@@ -805,7 +806,7 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 			}
 		}
 	}
-	inboxVal, err := c.inboxContext(ctx, config, state, ns.Path, observation, binding, joined)
+	inboxVal, err := c.inboxContext(ctx, config, state, ns.Path, observation, binding, joined, turnStart)
 	if err != nil {
 		return nil, err
 	}
@@ -849,6 +850,7 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 			if value.SameText(config.Get("harness"), "agy") {
 				dec = "continue"
 			}
+			c.queueDeliveryObservationReport(reports, ctx, config, state, state.Get("inbox_attempt"), nativeText(observation.Get("event")), "", "", inbox)
 			return nativeMap("decision", dec, "reason", inbox), nil
 		}
 		return value.Mapping(), nil
@@ -1031,12 +1033,19 @@ func (c *CLI) formatHookTurnOutput(ctx context.Context, ns *NativeSession, confi
 			message = inbox
 		}
 	}
+	visibleInbox := inbox
 	if value.Truth(config.Get("inbox_recall_binding")) && inboxRecallWakeValue(event) {
 		var err error
 		message, err = c.invokeInboxRecallBridge(ctx, ns, config, event, observation, message, bridgeDeadline, reports)
 		if err != nil {
 			return nil, err
 		}
+		if inbox != "" {
+			visibleInbox = message
+		}
+	}
+	if inbox != "" {
+		c.queueDeliveryObservationReport(reports, ctx, config, state, state.Get("inbox_attempt"), nativeText(observation.Get("event")), "", "", visibleInbox)
 	}
 	if emitBanner {
 		state.Set("identity_banner", bannerSpec)

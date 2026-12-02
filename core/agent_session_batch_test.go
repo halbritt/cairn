@@ -247,6 +247,36 @@ func TestNativeNoticeBatchCrashAfterFirstHandoffRetainsOtherItems(t *testing.T) 
 	}
 }
 
+func TestNativeNoticeBatchReportsOverflow(t *testing.T) {
+	ctx := context.Background()
+	sender, receiver, view, agent, source, dest := batchFixture(t)
+	ref := AgentSessionRef{AgentID: agent.AgentID, ExecutionID: agent.ExecutionID}
+	first := publishBatchEvent(t, sender, agent, source, dest, "notice")
+	second := publishBatchEvent(t, sender, agent, source, dest, "notice")
+	third := publishBatchEvent(t, sender, agent, source, dest, "notice")
+	fourth := publishBatchEvent(t, sender, agent, source, dest, "notice")
+
+	claim, err := receiver.ClaimSessionInbox(ctx, SessionInboxClaim{RequestID: uuid.NewString(), Session: ref, NativeTurnID: "batch-native-turn", DeliveryID: deliveryForEvent(t, sender, first, dest)}, dest)
+	if err != nil || claim.Attempt == nil {
+		t.Fatalf("claim: %+v %v", claim, err)
+	}
+	settleBatchItem(t, view, claim.Attempt, dest, "handled")
+	step2, err := receiver.AdvanceSessionInbox(ctx, SessionInboxAdvance{RequestID: uuid.NewString(), Session: ref, AttemptID: claim.Attempt.ID, Version: 1}, dest)
+	if err != nil || step2.Attempt == nil || step2.Attempt.Delivery.Event.EventID != second.EventID {
+		t.Fatalf("step2: %+v %v", step2, err)
+	}
+	settleBatchItem(t, view, step2.Attempt, dest, "handled")
+	step3, err := receiver.AdvanceSessionInbox(ctx, SessionInboxAdvance{RequestID: uuid.NewString(), Session: ref, AttemptID: step2.Attempt.ID, Version: 1}, dest)
+	if err != nil || step3.Attempt == nil || step3.Attempt.Delivery.Event.EventID != third.EventID {
+		t.Fatalf("step3: %+v %v", step3, err)
+	}
+	settleBatchItem(t, view, step3.Attempt, dest, "handled")
+	stopped, err := receiver.AdvanceSessionInbox(ctx, SessionInboxAdvance{RequestID: uuid.NewString(), Session: ref, AttemptID: step3.Attempt.ID, Version: 1}, dest)
+	if err != nil || stopped.Attempt != nil || stopped.Remainder != "batch_limit" || stopped.OverflowCount != 1 || len(stopped.OverflowRefs) != 1 || stopped.OverflowRefs[0].EventID != fourth.EventID {
+		t.Fatalf("expected batch_limit overflow ref for fourth notice, got %+v %v", stopped, err)
+	}
+}
+
 func deliveryForEvent(t *testing.T, sender *Store, event AgentEvent, dest Destination) string {
 	t.Helper()
 	status, err := sender.AgentEventStatus(context.Background(), EventStatusRequest{EventID: event.EventID}, dest)

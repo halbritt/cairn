@@ -106,9 +106,13 @@ On binding installation `--notice-batch` suppresses the default digest (or pass
 preceding migrations. A new native session must load the changed hooks; if inbox
 recall is enabled, use the manifest repinning procedure above.
 
-After explicitly settling a compact **notice**, run `cairn-inbox advance HANDLE`.
-The helper returns the next notice's compact context, or a reason that the
-batch ended. Read and settle each returned notice with its own handle. The
+returned by `cairn-inbox advance HANDLE`. The helper returns the next notice's
+compact context, or a remainder reason that the batch ended (`batch_limit`,
+`priority_waiting`, `empty`, or `batch_ended`). When the batch ends with
+waiting eligible items remaining in the inbox, `session-inbox-advance` and
+`cairn.compact-inbox-batch/1` return `overflow_count` and bounded
+`overflow_refs` (plus `overflow_summary`) up to 16 entries so the caller sees
+what stays queued. Read and settle each returned notice with its own handle. The
 store permits at most three items in one native turn. It only takes notices
 published before the first attempt and eligible when the command runs. Any
 waiting request or explicitly urgent notice ends the batch so the next turn
@@ -118,6 +122,12 @@ store requires a confirmed `handled`, `ignored`, or `failed` result for the
 current item and retains its identity, lease, and outcome separately from
 every later item. A remainder ends that turn's batch; later arrivals cannot
 reopen it.
+
+Delivery byte accounting (`delivery-observation`) is enabled by default for
+every visible hook and `CompactAdvance` inbox payload across Claude, Codex, Agy,
+OpenCode, and Hermes (measuring exact `utf8_bytes` with `utf8_byte_len`). Set
+`"delivery_observations": false` in the coordination binding config or
+`CAIRN_DELIVERY_OBSERVATIONS=0` to disable reporting.
 
 If the exact source is unavailable, the batch cue retains that item's handle.
 Retry `read`, or explicitly settle it as `failed --code source_unavailable`

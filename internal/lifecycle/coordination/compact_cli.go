@@ -728,7 +728,17 @@ func (c *CLI) advanceCompact(ctx context.Context, config *value.Value, path stri
 		if err != nil {
 			return 0, err
 		}
-		return 0, c.output(out, nativeMap("schema", "cairn.compact-inbox-batch/1", "ok", true, "next", nil, "remainder", remainder), false)
+		outBody := nativeMap("schema", "cairn.compact-inbox-batch/1", "ok", true, "next", nil, "remainder", remainder)
+		if count, lines, _ := extractInboxOverflow(result, "overflow_count", "overflow_refs"); count > 0 {
+			outBody.Set("overflow_count", result.Get("overflow_count"))
+			if refs := result.Get("overflow_refs"); refs != nil && refs.Kind == value.Array {
+				outBody.Set("overflow_refs", refs)
+			}
+			if len(lines) > 0 {
+				outBody.Set("overflow_summary", value.Text(strings.Join(lines, "\n")))
+			}
+		}
+		return 0, c.output(out, outBody, false)
 	}
 	var text *value.Value
 	obs := nativeMap("event", "PostToolUse", "phase", "active", "native_turn_id", attempt.Get("native_turn_id"))
@@ -749,5 +759,7 @@ func (c *CLI) advanceCompact(ctx context.Context, config *value.Value, path stri
 	if err != nil {
 		return 0, err
 	}
+	_ = lock.Close()
+	c.queueDeliveryObservationReport(nil, ctx, config, state, next, "CompactAdvance", "", "compact_advance", nativeText(text))
 	return 0, c.output(out, nativeMap("schema", "cairn.compact-inbox-batch/1", "ok", true, "next", text, "batch_index", index, "batch_limit", 3), false)
 }

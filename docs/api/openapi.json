@@ -14516,6 +14516,20 @@
               }
             ]
           },
+          "overflow_count": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "overflow_refs": {
+            "items": {
+              "$ref": "#/components/schemas/core.SessionDigestOverflowRef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "remainder": {
             "type": "string"
           }

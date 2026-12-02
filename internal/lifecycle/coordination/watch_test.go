@@ -126,6 +126,66 @@ func TestWatchOnceRegisterHeartbeatRetireAndQ10(t *testing.T) {
 	}
 }
 
+func TestWatchRetiresStaleSessionAndSuppressesWake(t *testing.T) {
+	root := t.TempDir()
+	procRoot := procFixtureRoot(t)
+	cli, _, _ := newTestWatchCLI(t, root, procRoot)
+	liveRef := writeProcessFixture(t, procRoot, processFixture{pid: 2150, parent: 1, start: 510, state: "S", comm: "claude", exe: "/usr/bin/claude", argv: []string{"claude"}})
+	stateDir := filepath.Join(root, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := nativeMap("binding", "claude-two", "harness", "claude", "repo", "/repo", "cairn", "/bin/true", "state_dir", stateDir, "socket", filepath.Join(root, "api.sock"), "token_file", filepath.Join(root, "token"), "native_delivery", true, "idle_wakeup", "/bin/true")
+	agentID := "aaaaaaaa-1111-4111-8111-111111111111"
+	execID := "bbbbbbbb-1111-4111-8111-111111111111"
+	agentVal := nativeMap("agent_id", agentID, "execution_id", execID, "native_session_id", "11111111-1111-4111-8111-111111111111", "display_name", "agent-99", "metadata", nativeMap("state", "idle", "delivery_mode", "existing-session", "workspace", root))
+	sPath := filepath.Join(stateDir, "stale.json")
+	writePrivateFile(t, sPath, encodeFixtureJSON(t, nativeMap(
+		"native_session_id", "11111111-1111-4111-8111-111111111111",
+		"workspace", root,
+		"process", nativeMap("pid", liveRef.PID, "start", int64(liveRef.Start), "boot", liveRef.Boot),
+		"agent", agentVal,
+		"idle_wake", nativeMap("delivery_id", "cccccccc-1111-4111-8111-111111111111", "session", nativeMap("agent_id", agentID, "execution_id", execID)),
+	)), 0o600)
+
+	var ops []string
+	cli.Host.Call = func(_ context.Context, _ *value.Value, op string, _ *value.Value, _ NativeCallOptions) (*value.Value, error) {
+		ops = append(ops, op)
+		switch op {
+		case "agent-heartbeat":
+			return nil, &CoordinationError{Code: "STALE_SESSION", Message: "session has left"}
+		case "agent-directory":
+			stopped := nativeClone(agentVal)
+			stopped.Set("stopped", value.Boolean(true))
+			return nativeMap("agents", nativeList(stopped)), nil
+		default:
+			t.Fatalf("retired session must not invoke %s", op)
+			return nil, nil
+		}
+	}
+
+	var errOut bytes.Buffer
+	if err := cli.WatchOnce(context.Background(), cfg, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if errOut.Len() != 0 || len(ops) != 2 || ops[0] != "agent-heartbeat" || ops[1] != "agent-directory" {
+		t.Fatalf("unexpected stale retire behavior: ops=%v errOut=%q", ops, errOut.String())
+	}
+	after, err := cli.read(sPath, SiteSessionRead)
+	if err != nil || !value.Truth(after.Get("retired")) || !value.Truth(after.Get("ending")) || after.Get("idle_wake") != nil {
+		t.Fatalf("expected retired=true, ending=true, idle_wake cleared; got %v (err=%v)", after, err)
+	}
+
+	// Subsequent watch cycle skips the retired state completely with zero RPCs.
+	ops = nil
+	if err := cli.WatchOnce(context.Background(), cfg, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(ops) != 0 || errOut.Len() != 0 {
+		t.Fatalf("expected zero ops/errors on subsequent watch of retired session, got ops=%v errOut=%q", ops, errOut.String())
+	}
+}
+
 func TestWatchCodexErrorWake(t *testing.T) {
 	if cls, name := codexErrorClass(value.Text("server_overloaded")); cls != "transient" || name != "server_overloaded" {
 		t.Fatalf("unexpected codexErrorClass: %s, %s", cls, name)

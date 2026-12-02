@@ -260,8 +260,15 @@ func formatCompactDigestItemRef(ordStr, sender string, refVal *value.Value, deli
 }
 
 func extractDigestOverflow(attempt *value.Value) (int, []string, []string) {
+	return extractInboxOverflow(attempt, "digest_overflow_count", "digest_overflow_refs")
+}
+
+func extractInboxOverflow(src *value.Value, countKey, refsKey string) (int, []string, []string) {
+	if src == nil || src.Kind != value.Object {
+		return 0, nil, nil
+	}
 	count := 0
-	if oc := attempt.Get("digest_overflow_count"); oc != nil && oc.Kind == value.Int {
+	if oc := src.Get(countKey); oc != nil && oc.Kind == value.Int {
 		if n, err := strconv.Atoi(oc.Integer); err == nil && n > 0 {
 			count = n
 		}
@@ -270,7 +277,7 @@ func extractDigestOverflow(attempt *value.Value) (int, []string, []string) {
 		return 0, nil, nil
 	}
 	var lines, compact []string
-	if refsVal := attempt.Get("digest_overflow_refs"); refsVal != nil && refsVal.Kind == value.Array {
+	if refsVal := src.Get(refsKey); refsVal != nil && refsVal.Kind == value.Array {
 		for _, r := range refsVal.Items {
 			if r == nil || r.Kind != value.Object {
 				continue

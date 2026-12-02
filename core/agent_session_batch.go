@@ -20,8 +20,10 @@ type SessionInboxAdvance struct {
 }
 
 type SessionInboxAdvanceResult struct {
-	Attempt   *SessionInboxAttempt `json:"attempt"`
-	Remainder string               `json:"remainder,omitempty"`
+	Attempt       *SessionInboxAttempt       `json:"attempt"`
+	Remainder     string                     `json:"remainder,omitempty"`
+	OverflowCount int                        `json:"overflow_count,omitempty"`
+	OverflowRefs  []SessionDigestOverflowRef `json:"overflow_refs,omitempty"`
 }
 
 func (s *Store) AdvanceSessionInbox(ctx context.Context, req SessionInboxAdvance, dest Destination) (SessionInboxAdvanceResult, error) {
@@ -68,12 +70,28 @@ func (s *Store) AdvanceSessionInbox(ctx context.Context, req SessionInboxAdvance
 			if current.Delivery.State != "handled" && current.Delivery.State != "ignored" && current.Delivery.State != "failed" {
 				return empty, failure("DELIVERY_ACTIVE", "settle this notice explicitly before advancing")
 			}
+			finishBatch := func(reason string, closeCurrent bool) (SessionInboxAdvanceResult, error) {
+				if closeCurrent {
+					if _, err := tx.Exec(ctx, `UPDATE cairn.agent_session_attempt SET batch_closed=true WHERE attempt_id=$1`, current.ID); err != nil {
+						return empty, err
+					}
+				}
+				overflowCount, overflowRefs, err := loadDigestOverflowTx(ctx, tx, a.Repo, a.Inbox, dest.AllowLocal)
+				if err != nil {
+					return empty, err
+				}
+				return SessionInboxAdvanceResult{
+					Remainder:     reason,
+					OverflowCount: overflowCount,
+					OverflowRefs:  overflowRefs,
+				}, nil
+			}
 			var closed bool
 			if err = tx.QueryRow(ctx, `SELECT batch_closed FROM cairn.agent_session_attempt WHERE attempt_id=$1`, current.ID).Scan(&closed); err != nil {
 				return empty, err
 			}
 			if closed {
-				return SessionInboxAdvanceResult{Remainder: "batch_ended"}, nil
+				return finishBatch("batch_ended", false)
 			}
 			root, index := current.BatchRoot, current.BatchIndex
 			if root == "" {
@@ -87,10 +105,7 @@ func (s *Store) AdvanceSessionInbox(ctx context.Context, req SessionInboxAdvance
 				}
 			}
 			endBatch := func(reason string) (SessionInboxAdvanceResult, error) {
-				if _, err := tx.Exec(ctx, `UPDATE cairn.agent_session_attempt SET batch_closed=true WHERE attempt_id=$1`, current.ID); err != nil {
-					return empty, err
-				}
-				return SessionInboxAdvanceResult{Remainder: reason}, nil
+				return finishBatch(reason, true)
 			}
 			if index >= 3 {
 				return endBatch("batch_limit")

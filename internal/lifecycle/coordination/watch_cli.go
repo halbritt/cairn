@@ -399,11 +399,12 @@ func (c *CLI) watchSessionLocked(ctx context.Context, config *value.Value, path 
 				}
 				state.Set("agent", agent)
 			} else {
-				if err := c.watchAgySubagentRetirement(ctx, ns); err != nil {
+				reconciledReplaced, err := c.watchAgySubagentRetirement(ctx, ns)
+				if err != nil {
 					return nil, nil, err
 				}
 				if !value.Truth(state.Get("retired")) {
-					prepared, cancelPrepared, err = c.watchLiveAgentSession(ctx, config, state, path, errOut)
+					prepared, cancelPrepared, err = c.watchLiveAgentSession(ctx, config, state, path, errOut, reconciledReplaced)
 					if err != nil {
 						return nil, nil, err
 					}
@@ -421,32 +422,33 @@ func (c *CLI) watchSessionLocked(ctx context.Context, config *value.Value, path 
 	return prepared, cancelPrepared, c.writeState(path, state)
 }
 
-func (c *CLI) watchAgySubagentRetirement(ctx context.Context, ns *NativeSession) error {
+func (c *CLI) watchAgySubagentRetirement(ctx context.Context, ns *NativeSession) (bool, error) {
 	if !value.SameText(ns.Config.Get("harness"), "agy") {
-		return nil
+		return false, nil
 	}
 	state := ns.Record
 	finished, err := c.agySubagentFinished(ns.Config, state, ns.Path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	evidence := state.Get(agySubagentLeavePending)
 	if finished == nil && evidence == nil {
-		return nil
+		return false, nil
 	}
 	ref, err := c.sessionRef(state.Get("agent"))
 	if err != nil {
-		return err
+		return false, err
 	}
 	var stopped bool
+	checkedDirectory := false
 	if finished != nil {
 		if ns.Host.Journal == nil {
-			return &value.ProfileUnavailable{}
+			return false, &value.ProfileUnavailable{}
 		}
 		// A missing index can still have journals on disk.
 		flushed, err := ns.Host.Journal.Flush(ctx, ns.Config, state, FlushAll)
 		if err != nil || !flushed {
-			return err
+			return false, err
 		}
 		parent := finished.Get("parent")
 		nativePop(finished, "parent")
@@ -456,7 +458,7 @@ func (c *CLI) watchAgySubagentRetirement(ctx context.Context, ns *NativeSession)
 		// The evidence also lets the next scan reconcile a lost API response.
 		state.Set(agySubagentLeavePending, evidence)
 		if err := ns.Save(); err != nil {
-			return err
+			return false, err
 		}
 		ref.Set("if_inbox_empty", value.Boolean(true))
 		left, err := c.call(ctx, ns.Config, "agent-leave", ref, NativeCallOptions{Timeout: 4 * time.Second})
@@ -464,22 +466,23 @@ func (c *CLI) watchAgySubagentRetirement(ctx context.Context, ns *NativeSession)
 		case nativeContains(RetiredSessionCodes, nativeCode(err)):
 			stopped = true
 		case err != nil:
-			return err
+			return false, err
 		case left.Get("stopped") == nil || left.Get("stopped").Kind != value.Bool:
-			return nativeRefusal("API_UNAVAILABLE", "Cairn did not confirm the guarded session leave")
+			return false, nativeRefusal("API_UNAVAILABLE", "Cairn did not confirm the guarded session leave")
 		default:
 			stopped = left.Get("stopped").Boolean
 		}
 	} else {
+		checkedDirectory = true
 		// A previous leave may have committed before the registry changed. Check
 		// that execution without initiating a new leave on stale evidence.
 		page, err := c.call(ctx, ns.Config, "agent-directory", nativeMap("repo", ns.Config.Get("repo"), "agent_id", ref.Get("agent_id"), "include_offline", true), NativeCallOptions{})
 		if err != nil {
-			return err
+			return false, err
 		}
 		agents := page.Get("agents")
 		if agents == nil || agents.Kind != value.Array {
-			return nativeRefusal("API_UNAVAILABLE", "Cairn did not return a session directory page")
+			return false, nativeRefusal("API_UNAVAILABLE", "Cairn did not return a session directory page")
 		}
 		if len(agents.Items) == 1 {
 			agent := agents.Items[0]
@@ -495,10 +498,10 @@ func (c *CLI) watchAgySubagentRetirement(ctx context.Context, ns *NativeSession)
 		state.Set("retired", value.Boolean(true))
 	}
 	nativePop(state, agySubagentLeavePending)
-	return nil
+	return checkedDirectory && !stopped, nil
 }
 
-func (c *CLI) watchLiveAgentSession(ctx context.Context, config, state *value.Value, path string, errOut io.Writer) (*value.Value, *value.Value, error) {
+func (c *CLI) watchLiveAgentSession(ctx context.Context, config, state *value.Value, path string, errOut io.Writer, skipStaleRetire bool) (*value.Value, *value.Value, error) {
 	agent, err := nativeRequired(state, "agent")
 	if err != nil {
 		return nil, nil, err
@@ -509,6 +512,15 @@ func (c *CLI) watchLiveAgentSession(ctx context.Context, config, state *value.Va
 	}
 	hb, err := c.call(ctx, config, "agent-heartbeat", sref, NativeCallOptions{})
 	if err != nil {
+		if !skipStaleRetire && nativeContains(RetiredSessionCodes, nativeCode(err)) {
+			retired, rErr := c.retireStaleWatchSession(ctx, config, state, sref, err)
+			if rErr != nil {
+				return nil, nil, rErr
+			}
+			if retired {
+				return nil, nil, nil
+			}
+		}
 		return nil, nil, err
 	}
 	state.Set("agent", hb)
@@ -528,6 +540,39 @@ func (c *CLI) watchLiveAgentSession(ctx context.Context, config, state *value.Va
 		return nil, nil, err
 	}
 	return prepared, cancelPrepared, nil
+}
+
+func (c *CLI) retireStaleWatchSession(ctx context.Context, config, state, sref *value.Value, hbErr error) (bool, error) {
+	retireLocal := func(reason string) {
+		nativePop(state, AttemptKeys...)
+		nativePop(state, "inbox_reconcile_backoff", "idle_wake", "codex_idle_wake", agySubagentLeavePending)
+		state.Set("ending", value.Boolean(true))
+		state.Set("ending_reason", value.Text(reason))
+		state.Set("retired", value.Boolean(true))
+	}
+	if nativeCode(hbErr) == "NOT_FOUND" {
+		retireLocal("not_found")
+		return true, nil
+	}
+	page, err := c.call(ctx, config, "agent-directory", nativeMap("repo", config.Get("repo"), "agent_id", sref.Get("agent_id"), "include_offline", true), NativeCallOptions{})
+	if err != nil {
+		if nativeCode(err) == "NOT_FOUND" {
+			retireLocal("not_found")
+			return true, nil
+		}
+		return false, err
+	}
+	agents := page.Get("agents")
+	if agents == nil || agents.Kind != value.Array || len(agents.Items) == 0 {
+		retireLocal("not_found")
+		return true, nil
+	}
+	current := agents.Items[0]
+	if current == nil || current.Kind != value.Object || value.Truth(current.Get("stopped")) || !nativeEqual(current.Get("execution_id"), sref.Get("execution_id")) || nativeCode(hbErr) == "STALE_SESSION" {
+		retireLocal("stale_session")
+		return true, nil
+	}
+	return false, nil
 }
 
 func opencodeCancelPending(config, state *value.Value) (bool, error) {

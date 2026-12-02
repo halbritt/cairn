@@ -18,12 +18,27 @@ type inboxTelemetry struct {
 	in                    InboxInvocation
 	started, phaseStarted time.Time
 	current               string
+	attemptID, deliveryID string
 	data                  *value.Value
 	durations             map[string]time.Duration
 }
 
 func newInboxTelemetry(in InboxInvocation, id inboxIdentity) *inboxTelemetry {
-	t := &inboxTelemetry{in: in, started: time.Now(), phaseStarted: time.Now(), current: "required", durations: map[string]time.Duration{"search": 0, "pull": 0}}
+	t := &inboxTelemetry{
+		in:           in,
+		started:      time.Now(),
+		phaseStarted: time.Now(),
+		current:      "required",
+		attemptID:    text(id.value.Get("attempt_id")),
+		deliveryID:   text(id.value.Get("delivery_id")),
+		durations:    map[string]time.Duration{"search": 0, "pull": 0},
+	}
+	if !inboxUUID(value.Text(t.attemptID)) {
+		t.attemptID = ""
+	}
+	if !inboxUUID(value.Text(t.deliveryID)) {
+		t.deliveryID = ""
+	}
 	if sameBool(in.Memory.Get("inbox_recall_trace"), true) {
 		identity := value.Mapping()
 		for _, key := range []string{"event_id", "delivery_id", "attempt_id"} {
@@ -311,11 +326,11 @@ func (t *inboxTelemetry) finishMeter(out *InboxResult, client *memoryclient.Clie
 	if sid := strings.TrimSpace(text(t.in.Event.Get("session_id"))); sid != "" && len(sid) <= 256 && validText(value.Text(sid)) {
 		body.Set("native_session_id", value.Text(sid))
 	}
-	if aid := text(t.data.Get("attempt_id")); inboxUUID(value.Text(aid)) {
-		body.Set("attempt_id", value.Text(aid))
+	if t.attemptID != "" {
+		body.Set("attempt_id", value.Text(t.attemptID))
 	}
-	if did := text(t.data.Get("delivery_id")); inboxUUID(value.Text(did)) {
-		body.Set("delivery_id", value.Text(did))
+	if t.deliveryID != "" {
+		body.Set("delivery_id", value.Text(t.deliveryID))
 	}
 	if len(accounting.SearchReceipts) > 0 {
 		receipts := array()

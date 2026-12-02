@@ -78,3 +78,68 @@ func TestCompactReadBoundsLargeOutputAndHonorsOptOut(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactAdvanceSurfacesOverflowWhenBatchStops(t *testing.T) {
+	f := stage2Compact(t)
+	f.c.Host.Call = func(_ context.Context, _ *value.Value, op string, _ *value.Value, _ NativeCallOptions) (*value.Value, error) {
+		if op != "session-inbox-advance" {
+			t.Fatalf("unexpected op %s", op)
+		}
+		return nativeMap(
+			"attempt", nil,
+			"remainder", "batch_limit",
+			"overflow_count", 2,
+			"overflow_refs", &value.Value{
+				Kind: value.Array,
+				Items: []*value.Value{
+					nativeMap("delivery_id", "aaaaaaaa-1111-4111-8111-111111111111", "event_id", "bbbbbbbb-1111-4111-8111-111111111111", "sender", "agent/peer-1", "topic_key", "topic-a", "record_id", "cccccccc-1111-4111-8111-111111111111", "version", 2, "kind", "notice"),
+					nativeMap("delivery_id", "aaaaaaaa-2222-4222-8222-222222222222", "event_id", "bbbbbbbb-2222-4222-8222-222222222222", "sender", "agent/peer-2", "topic_key", "topic-b", "kind", "request"),
+				},
+			},
+		), nil
+	}
+	code, result, stderr := stage2CLIResult(t, f.c, "inbox", "compact", "advance", "abcdef0123456789")
+	if code != 0 || stderr != "" || !exactTrue(result.Get("ok")) || !value.SameText(result.Get("remainder"), "batch_limit") {
+		t.Fatalf("unexpected advance result: code=%d stderr=%q res=%v", code, stderr, result)
+	}
+	if got := result.Get("overflow_count"); got == nil || got.Integer != "2" {
+		t.Fatalf("expected overflow_count=2, got %v", result)
+	}
+	if refs := result.Get("overflow_refs"); refs == nil || refs.Kind != value.Array || len(refs.Items) != 2 {
+		t.Fatalf("expected 2 overflow_refs, got %v", result)
+	}
+	if summary := nativeText(result.Get("overflow_summary")); !strings.Contains(summary, "agent/peer-1") || !strings.Contains(summary, "topic=topic-a") || !strings.Contains(summary, "agent/peer-2") {
+		t.Fatalf("expected overflow_summary to list remaining senders, got %q", summary)
+	}
+}
+
+func TestCompactAdvanceEmitsDeliveryObservation(t *testing.T) {
+	f := stage2Compact(t)
+	req := nativeMap("request_id", stage2Execution, "session", f.state.Get("inbox_attempt").Get("session"), "native_turn_id", stage2Turn)
+	nextAttempt := nativeClone(f.state.Get("inbox_attempt"))
+	nextAttempt.Set("attempt_id", value.Text(stage2Execution))
+	nextAttempt.Set("batch_root", value.Text(stage2Attempt))
+	nextAttempt.Set("batch_index", value.IntegerText("2"))
+	nextAttempt.Set("batch_limit", value.IntegerText("3"))
+	f.c.Host.Call = func(_ context.Context, _ *value.Value, op string, _ *value.Value, _ NativeCallOptions) (*value.Value, error) {
+		if op != "session-inbox-advance" {
+			t.Fatalf("unexpected op %s", op)
+		}
+		_ = req
+		return nativeMap("attempt", nextAttempt, "remainder", "none"), nil
+	}
+	renderedText := "visible compact advance notice payload"
+	f.c.NextContext = func(_ context.Context, _ *value.Value, _ *value.Value, _ string, _ *value.Value) (*value.Value, error) {
+		return value.Text(renderedText), nil
+	}
+	// Verify request builder directly (plus socket delivery coverage in hook_test.go).
+	built, ok := f.c.buildDeliveryObservationRequest(f.config, f.state, nextAttempt, "CompactAdvance", "", "compact_advance", renderedText)
+	if !ok {
+		t.Fatal("expected buildDeliveryObservationRequest to succeed")
+	}
+	if built.HookEvent != "CompactAdvance" || built.Disposition != "compact" || built.ExpansionReason != "compact_advance" ||
+		built.AttemptID != stage2Execution || built.InjectedBytes == nil || int(*built.InjectedBytes) != len(renderedText) ||
+		built.InjectedUnit != "utf8_bytes" || built.InjectedTokenizer != "utf8_byte_len" {
+		t.Fatalf("unexpected delivery observation request: %+v", built)
+	}
+}

@@ -1065,6 +1065,78 @@ func TestHookAgyStopBusyAndIdleFormatting(t *testing.T) {
 	if len(idle) != 0 || !value.SameText(currentAgent.Get("metadata").Get("state"), "idle") {
 		t.Fatalf("expected empty idle Stop, got %v state=%v", idle, currentAgent.Get("metadata").Get("state"))
 	}
+
+	// 5. Turn start PreInvocation when idle does not deliver pending=0, then step-2 mid-turn PreInvocation must NOT claim pending=1.
+	startStep := runHook("PreInvocation", fmt.Sprintf(`{"conversationId":%q,"workspacePaths":[%q],"modelName":"m"}`, nativeID, root))
+	_ = startStep
+	pendingDeliveries = 1
+	claimsBeforeMidTurn := claimCalls
+	midStep := runHook("PreInvocation", fmt.Sprintf(`{"conversationId":%q,"workspacePaths":[%q],"modelName":"m"}`, nativeID, root))
+	if claimCalls != claimsBeforeMidTurn || pendingDeliveries != 1 {
+		t.Fatalf("mid-turn PreInvocation claimed pending delivery: claimCalls=%d before=%d pending=%d out=%v", claimCalls, claimsBeforeMidTurn, pendingDeliveries, midStep)
+	}
+}
+
+func TestHookSuppressesClaudeJoinedMidTurnAdmission(t *testing.T) {
+	root := t.TempDir()
+	cli, _ := newTestHookCLI(t, root)
+	stateDir := filepath.Join(root, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(root, "claude.json")
+	cfgData := `{"binding":"claude-one","harness":"claude","repo":"/repo","state_dir":"` + stateDir + `","cairn":"/bin/true","socket":"/tmp/s.sock","token_file":"/tmp/t.tok","native_delivery":true}`
+	if err := os.WriteFile(cfgPath, []byte(cfgData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cli.Host.OwnerProcess = func(_, _ *value.Value) (*value.Value, error) {
+		return nativeMap("pid", 4322, "start", 9876, "state", "S", "parent", 1, "boot", "boot-1"), nil
+	}
+	agentID := "11111111-1111-4111-8111-111111111111"
+	execID := "22222222-2222-4222-8222-222222222222"
+	nativeID := "33333333-3333-4333-8333-333333333333"
+	currentAgent := nativeMap(
+		"agent_id", agentID, "execution_id", execID, "display_name", "agent-1",
+		"inbox", "agent/"+agentID, "native_session_id", nativeID, "context_revision", nativeInt64(1),
+		"metadata", nativeMap("harness", "claude", "project", filepath.Base(root), "workspace", root, "delivery_mode", "existing-session", "state", "busy"),
+	)
+	var claimCalls int
+	cli.Host.Call = func(_ context.Context, _ *value.Value, op string, body *value.Value, _ NativeCallOptions) (*value.Value, error) {
+		switch op {
+		case "agent-heartbeat":
+			return currentAgent, nil
+		case "agent-context":
+			return currentAgent, nil
+		case "session-inbox-claim":
+			claimCalls++
+			return nativeMap("attempt", nil), nil
+		case "session-inbox-pending":
+			return nativeMap("requests", 1, "notices", 0, "responses", 0, "latest_position", 1, "truncated", false), nil
+		default:
+			t.Fatalf("unexpected call op: %s", op)
+			return nil, nil
+		}
+	}
+	sp, err := cli.Host.Locate(nativeMap("state_dir", stateDir, "binding", "claude-one"), nativeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Host.Persist(sp, nativeMap(
+		"schema", NativeSessionSchema,
+		"process", nativeMap("pid", 4322, "start", 9876, "boot", "boot-1"),
+		"workspace", root,
+		"agent", currentAgent,
+		"active_prompt", nativeMap("id", "claude-channel:p-active"),
+		"seen_prompts", stringArray("claude-channel:p-active"),
+	)); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	ev := fmt.Sprintf(`{"hook_event_name":"UserPromptSubmit","session_id":%q,"cwd":%q,"prompt_id":"p-active","prompt":"continue"}`, nativeID, root)
+	code, err := cli.RunCLI(context.Background(), []string{"hook", "--config", cfgPath}, strings.NewReader(ev), &out, &errOut)
+	if err != nil || code != 0 || claimCalls != 0 {
+		t.Fatalf("expected joined Claude UserPromptSubmit to skip admission, got code=%d err=%v claimCalls=%d stderr=%q", code, err, claimCalls, errOut.String())
+	}
 }
 
 func TestStopHookWaitsForHeldSessionLockAndUnblocksIdleWake(t *testing.T) {

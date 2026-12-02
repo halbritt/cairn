@@ -19,14 +19,14 @@ The limit on swarm size is agent context, so this work comes first. Compact
 inbox delivery, digests and auto-settle are on by default across Codex, Claude,
 Agy, OpenCode and Hermes (CAIRN-808, CAIRN-811), recall no longer re-injects
 records already in context (CAIRN-809), fan-out scoping and mandatory notice
-`action` values are in place (CAIRN-813, CAIRN-814), lifecycle backoff and
-default capture/skip telemetry landed with migration 095 (CAIRN-815, CAIRN-816),
+`action` values are in place (CAIRN-813, CAIRN-814), batch/digest overflow
+reporting, stale-session retirement, mid-turn admission guards, and default-on
+per-session delivery accounting landed (CAIRN-812, CAIRN-815, CAIRN-816),
 isolated `agy --print` sessions skip enrollment (CAIRN-818), and opt-in rollouts
-were swept (CAIRN-817). Tool output entering agent context is bounded on the
-host (PROXIMAL-15). Open consolidation work:
+were swept (CAIRN-817) per [decision 0021](decisions/0021-activation-is-part-of-done.md).
+Tool output entering agent context is bounded on the host (PROXIMAL-15). Open
+consolidation work:
 
-- Remaining batch and overflow gaps, retired recipients, mid-turn
-  interruptions, and per-session accounting (CAIRN-812 to CAIRN-817).
 - Compact views and schemas for MCP and hooks (CAIRN-810).
 - Compact communication contract (`cd1`): validation, references, examples, and
   default adoption (CAIRN-819 to CAIRN-822).
