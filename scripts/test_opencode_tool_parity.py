@@ -96,6 +96,55 @@ def built_cairn():
     return _BUILT_CAIRN["binary"]
 
 
+def seed_opencode_plugin_deps(*targets):
+    """Reuse host-installed @opencode-ai/plugin deps in isolated test dirs.
+
+    OpenCode runs an in-process Arborist install of @opencode-ai/plugin into
+    both $XDG_CONFIG_HOME/opencode and $PWD/.opencode whenever either lacks
+    node_modules or a matching package-lock.json. Seeding from the host's
+    already-installed config keeps test state disposable while avoiding cold
+    network npm installs that exceed fixture timeouts under load.
+    """
+    candidates = []
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg:
+        candidates.append(Path(xdg) / "opencode")
+    candidates.append(Path.home() / ".config/opencode")
+    source = None
+    for cand in candidates:
+        nm = cand / "node_modules"
+        pkg = cand / "package.json"
+        lock = cand / "package-lock.json"
+        if not (nm / "@opencode-ai/plugin").is_dir() or not pkg.is_file() or not lock.is_file():
+            continue
+        try:
+            pkg_data = json.loads(pkg.read_text(encoding="utf-8"))
+            lock_data = json.loads(lock.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        needed = {"@opencode-ai/plugin"}
+        for field in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+            needed.update((pkg_data.get(field) or {}).keys())
+        root_lock = (lock_data.get("packages") or {}).get("") or {}
+        locked = set()
+        for field in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+            locked.update((root_lock.get(field) or {}).keys())
+        if needed <= locked:
+            source = cand
+            break
+    if source is None:
+        return False
+    for target in targets:
+        target = Path(target)
+        target.mkdir(parents=True, exist_ok=True)
+        dest_nm = target / "node_modules"
+        if not dest_nm.exists() and not dest_nm.is_symlink():
+            os.symlink(source / "node_modules", dest_nm)
+        shutil.copy2(source / "package.json", target / "package.json")
+        shutil.copy2(source / "package-lock.json", target / "package-lock.json")
+    return True
+
+
 def _go_sources(directory):
     return {path.name: path.read_text(encoding="utf-8")
             for path in sorted(directory.glob("*.go")) if not path.name.endswith("_test.go")}
@@ -354,6 +403,7 @@ class OpenCodeToolBehaviorTests(unittest.TestCase):
             directory = work / folder
             directory.mkdir()
             env[key] = str(directory)
+        seed_opencode_plugin_deps(work / "config/opencode", work / ".opencode")
         env.update(OPENCODE_CONFIG=str(config_path), OPENCODE_DISABLE_AUTOUPDATE="true",
                    OPENCODE_DISABLE_MODELS_FETCH="true", OPENCODE_DISABLE_DEFAULT_PLUGINS="true")
 

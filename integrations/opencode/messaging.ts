@@ -236,7 +236,7 @@ function renderCD1Plain(config: Settings, context: ToolContext, body: string, ki
         return
       }
       const msg = typeof parsed?.message === "string" && parsed.message.trim() !== "" ? parsed.message : (stderr.trim() || "failed to render cd1 body")
-      reject(new Error(`INVALID_REQUEST: ${msg}`))
+      reject(new Error(msg.startsWith("INVALID_REQUEST:") ? msg : `INVALID_REQUEST: ${msg}`))
     })
     child.stdin?.end(body)
   })
@@ -640,6 +640,12 @@ export const complete = validatedTool({
       bodyText = await renderCD1Plain(config, context, bodyText, "response")
       if (Buffer.byteLength(bodyText, "utf8") > 65536) {
         throw new Error("INVALID_REQUEST: rendered prose exceeds 65536-byte body limit")
+      }
+    } else if (process.env.CAIRN_ALLOW_UNVALIDATED_CD1 !== "1") {
+      const firstLine = bodyText.split("\n").map(l => l.trim()).find(Boolean) ?? ""
+      const headTok = firstLine.split(/\s+/, 1)[0] ?? ""
+      if (/^cd[0-9]+$/.test(headTok) && headTok !== "cd1") {
+        throw new Error(`INVALID_REQUEST: unsupported cd1 protocol version ${headTok}; emit expand or use plain prose`)
       }
     }
     const { ref } = await selfSession(config, context, args.agent_id, args.execution_id)

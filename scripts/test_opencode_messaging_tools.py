@@ -8,7 +8,7 @@ import tempfile
 import unittest
 import uuid
 
-from test_opencode_tool_parity import built_cairn
+from test_opencode_tool_parity import built_cairn, seed_opencode_plugin_deps
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -26,13 +26,21 @@ def uuidv5_sha1(namespace_uuid: str, purpose: str) -> str:
 
 
 FAKE_CAIRN_CLI = r'''#!/usr/bin/python3
-import json, pathlib, sys, uuid
+import json, pathlib, subprocess, sys, uuid
 
 log_path = pathlib.Path(sys.argv[0]).with_name("calls.jsonl")
 state_path = pathlib.Path(sys.argv[0]).with_name("state.json")
 state = json.loads(state_path.read_text())
 
 argv = sys.argv[1:]
+if argv and argv[0] == "cd1":
+    raw_in = sys.stdin.read()
+    proc = subprocess.run([state["real_cairn"], *argv], input=raw_in, capture_output=True, text=True, timeout=15)
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"op": "cd1", "argv": argv[1:], "stdin": raw_in, "returncode": proc.returncode}) + "\n")
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    sys.exit(proc.returncode)
 assert argv and argv[0] == "agent", argv
 idx = 1
 agent_id = ""
@@ -200,6 +208,7 @@ class OpenCodeMessagingToolsTests(unittest.TestCase):
         request_event = "99999999-9999-4999-8999-999999999999"
 
         base_state = {
+            "real_cairn": str(self.cairn_bin),
             "register_first_session": True,
             "peer_agent": peer_agent,
             "source_record": source_record,
@@ -230,7 +239,9 @@ class OpenCodeMessagingToolsTests(unittest.TestCase):
         state_path.write_text(json.dumps(base_state), encoding="utf-8")
 
         send_req = str(uuid.uuid4())
+        send_plain_req = str(uuid.uuid4())
         comp_req = str(uuid.uuid4())
+        comp_plain_req = str(uuid.uuid4())
         ack_req = str(uuid.uuid4())
         scripted_calls = [
             ("unknown-self", "cairn_agents", {"agent": "self"}),
@@ -243,11 +254,16 @@ class OpenCodeMessagingToolsTests(unittest.TestCase):
             ("cd1-unknown-version", "cairn_send", {"request_id": str(uuid.uuid4()), "to": "agent-9", "action": "review", "body": "cd2 cairn T1 open\nobs ok"}),
             ("long-no-summary", "cairn_send", {"request_id": str(uuid.uuid4()), "to": "agent-9", "action": "review", "body": "x" * 281}),
             ("long-with-summary", "cairn_send", {"request_id": str(uuid.uuid4()), "to": "agent-9", "action": "review", "summary": "Long OpenCode report", "body": "x" * 281}),
+            ("send-plain-mismatch", "cairn_send", {"request_id": str(uuid.uuid4()), "to": "agent-9", "action": "none", "plain": True, "body": "cd1 cairn T1 active act=work\nobs mismatch"}),
+            ("send-plain-long-no-summary", "cairn_send", {"request_id": str(uuid.uuid4()), "to": "agent-9", "action": "review", "plain": True, "body": "cd1 cairn T1 active act=review\nobs " + ("a" * 160)}),
+            ("send-plain-cd1", "cairn_send", {"request_id": send_plain_req, "to": "agent-9", "action": "review", "plain": True, "body": "cd1 cairn T1 active act=review\nobs verified-adapter"}),
             ("valid-send", "cairn_send", {"request_id": send_req, "to": "agent-9", "action": "review", "body": "Synthetic notice.", "urgency": "urgent"}),
             ("inbox-peek", "cairn_inbox", {"peek": True}),
             ("inbox-claim", "cairn_inbox", {"lease_seconds": 600}),
             ("renew-lease", "cairn_renew", {"delivery_id": delivery_id, "lease_id": lease_id, "lease_seconds": 900}),
             ("complete-req", "cairn_complete", {"request_id": comp_req, "delivery_id": delivery_id, "lease_id": lease_id, "body": "Done."}),
+            ("complete-cd2-refused", "cairn_complete", {"request_id": str(uuid.uuid4()), "delivery_id": delivery_id, "lease_id": lease_id, "body": "cd2 cairn T1 done\nobs nope"}),
+            ("complete-plain-cd1", "cairn_complete", {"request_id": comp_plain_req, "delivery_id": delivery_id, "lease_id": lease_id, "plain": True, "summary": "Plain prose completion", "body": "cd1 cairn T1 done act=none\nobs all-tests-pass"}),
             ("ack-notice", "cairn_ack", {"request_id": ack_req, "delivery_id": delivery_id, "lease_id": lease_id}),
             ("inspect-ev", "cairn_event_status", {"event_id": "cairn:" + request_event}),
         ]
@@ -308,6 +324,7 @@ class OpenCodeMessagingToolsTests(unittest.TestCase):
             d = work / folder
             d.mkdir()
             env[key] = str(d)
+        seed_opencode_plugin_deps(work / "config/opencode", work / ".opencode")
         env.update(
             OPENCODE_CONFIG=str(config_path),
             OPENCODE_DISABLE_AUTOUPDATE="true",
@@ -342,6 +359,12 @@ class OpenCodeMessagingToolsTests(unittest.TestCase):
         self.assertIn("unsupported cd1 protocol version cd2", str(tool_outputs["cd1-unknown-version"]))
         self.assertIn("is required when body exceeds 280 bytes", str(tool_outputs["long-no-summary"]))
         self.assertEqual(json.loads(tool_outputs["long-with-summary"])["summary"], "Long OpenCode report")
+        self.assertIn("ENVELOPE_ACTION_MISMATCH", str(tool_outputs["send-plain-mismatch"]))
+        self.assertIn("is required when body exceeds 280 bytes", str(tool_outputs["send-plain-long-no-summary"]))
+        sent_plain = json.loads(tool_outputs["send-plain-cd1"])
+        self.assertEqual(sent_plain["request_id"], send_plain_req)
+        self.assertEqual(sent_plain["from"], "agent/" + self_agent)
+        self.assertEqual(sent_plain["kind"], "notice")
 
         me = json.loads(tool_outputs["self-lookup"])
         self.assertEqual(me["agents"][0]["agent_id"], self_agent)
@@ -357,18 +380,57 @@ class OpenCodeMessagingToolsTests(unittest.TestCase):
         done = json.loads(tool_outputs["complete-req"])
         self.assertTrue(done.get("reply_event_id"))
         self.assertIsNone(done.get("reply_pending"))
+        self.assertIn("unsupported cd1 protocol version cd2", str(tool_outputs["complete-cd2-refused"]))
+        done_plain = json.loads(tool_outputs["complete-plain-cd1"])
+        self.assertTrue(done_plain.get("reply_event_id"))
+        self.assertIsNone(done_plain.get("reply_pending"))
         self.assertEqual(json.loads(tool_outputs["ack-notice"])["state"], "completed")
         self.assertEqual(json.loads(tool_outputs["inspect-ev"])["deliveries"][0]["consumer"], "agent/" + peer_agent)
 
         cli_calls = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        cd1_calls = [c for c in cli_calls if c["op"] == "cd1"]
+        self.assertTrue(any(
+            c["argv"] == ["render", "--envelope-kind", "notice", "--envelope-action", "review"] and c["returncode"] == 0
+            for c in cd1_calls
+        ), cd1_calls)
+        self.assertTrue(any(
+            c["argv"] == ["render", "--envelope-kind", "response"] and c["returncode"] == 0
+            for c in cd1_calls
+        ), cd1_calls)
+        plain_send_creates = [
+            c for c in cli_calls
+            if c["op"] == "create" and c["body"]["request_id"] == uuidv5_sha1(send_plain_req, "cairn_send/source")
+        ]
+        self.assertEqual(len(plain_send_creates), 1)
+        plain_send_body = plain_send_creates[0]["body"]["draft"]["body"]
+        self.assertFalse(plain_send_body.startswith("cd1 "), plain_send_body)
+        self.assertIn("[NOTICE] | Project: cairn | Task: T1 | Status: active | action=review", plain_send_body)
+        self.assertIn("- Observation: verified-adapter", plain_send_body)
+        plain_send_publishes = [c for c in cli_calls if c["op"] == "event-publish" and c["body"]["request_id"] == send_plain_req]
+        self.assertEqual(len(plain_send_publishes), 1)
+        self.assertEqual(plain_send_publishes[0]["body"]["action"], "review")
+
+        plain_completes = [
+            c for c in cli_calls
+            if c["op"] == "event-complete" and c["body"]["request_id"] == comp_plain_req
+        ]
+        self.assertEqual(len(plain_completes), 1)
+        plain_complete_body = plain_completes[0]["body"]["draft"]["body"]
+        self.assertFalse(plain_complete_body.startswith("cd1 "), plain_complete_body)
+        self.assertIn("[RESPONSE] | Project: cairn | Task: T1 | Status: done | act=none", plain_complete_body)
+        self.assertIn("- Observation: all-tests-pass", plain_complete_body)
+
         send_creates = [c for c in cli_calls if c["op"] == "create" and c["body"]["draft"]["body"] == "Synthetic notice."]
         self.assertEqual(len(send_creates), 1)
         self.assertEqual(send_creates[0]["agent_id"], self_agent)
         self.assertEqual(send_creates[0]["execution_id"], self_exec)
         self.assertEqual(send_creates[0]["body"]["request_id"], uuidv5_sha1(send_req, "cairn_send/source"))
         reply_publishes = [c for c in cli_calls if c["op"] == "event-publish" and c["body"]["kind"] == "response"]
-        self.assertEqual(len(reply_publishes), 1)
-        self.assertEqual(reply_publishes[0]["body"]["request_id"], uuidv5_sha1(comp_req, "cairn_complete/response"))
+        self.assertEqual(len(reply_publishes), 2)
+        self.assertEqual(
+            [c["body"]["request_id"] for c in reply_publishes],
+            [uuidv5_sha1(comp_req, "cairn_complete/response"), uuidv5_sha1(comp_plain_req, "cairn_complete/response")],
+        )
 
 
 

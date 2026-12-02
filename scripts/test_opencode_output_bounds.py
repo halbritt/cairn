@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import uuid
 
-from test_opencode_tool_parity import built_cairn
+from test_opencode_tool_parity import built_cairn, seed_opencode_plugin_deps
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -186,6 +186,7 @@ class OpenCodeOutputBoundsTests(unittest.TestCase):
             d = work / folder
             d.mkdir(exist_ok=True)
             env[key] = str(d)
+        seed_opencode_plugin_deps(work / "config/opencode", work / ".opencode")
         env.update(
             OPENCODE_CONFIG=str(config_path),
             OPENCODE_DISABLE_AUTOUPDATE="true",
