@@ -5,6 +5,43 @@ If Cairn is already installed in your Claude Code session,
 the [connection variables](overview.md#choose-your-client) for your installation
 and choose labels for the task.
 
+## Install the native Windows plugin
+
+On Windows, the [Cairn plugin](../../plugins/cairn-windows/README.md) starts Windows OpenSSH over stdio. The SSH host runs Cairn and holds its token. The plugin adds the memory tools and the `/cairn-windows:memory` skill to Claude Code.
+
+The plugin expects an SSH alias named `cairn-mcp`. Use a dedicated key. If one is already provisioned, reuse it. For a new connection:
+
+1. In Windows PowerShell, create the key with `ssh-keygen -t ed25519 -f "$env:USERPROFILE\.ssh\cairn_mcp"`. Add the following stanza to `%USERPROFILE%\.ssh\config`, replacing the hostname and login with your Cairn host and its account.
+
+   ```sshconfig
+   Host cairn-mcp
+       HostName cairn-host.example.net
+       User cairn-user
+       IdentityFile ~/.ssh/cairn_mcp
+       IdentitiesOnly yes
+   ```
+
+2. On the SSH host, add the public key from `cairn_mcp.pub` to that account's `~/.ssh/authorized_keys` with a forced command. Replace the paths, collection, and public key in this single-line template. The profile controls which records the plugin can access. The task and run labels group reads across sessions using the key.
+
+   ```text
+   restrict,command="/absolute/path/to/cairn mcp --socket /absolute/path/to/api.sock --token-file /absolute/path/to/hosted-agent.token --repo /canonical/collection --task windows --run claude --client-harness claude" ssh-ed25519 PUBLIC_KEY windows-cairn
+   ```
+
+3. From the Windows account running Claude Code, run `ssh.exe -T cairn-mcp false`. Compare the offered ED25519 fingerprint with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the SSH host. After authentication the server waits for input. Press Ctrl+C. If the key has a passphrase, load it into the Windows SSH agent before starting Claude.
+
+4. From PowerShell, install from the Cairn marketplace:
+
+   ```powershell
+   claude plugin marketplace add halbritt/cairn
+   claude plugin install cairn-windows@cairn --scope user
+   ```
+
+   For a local installation, replace `halbritt/cairn` with the path to a checkout or unpacked marketplace that contains both `.claude-plugin/marketplace.json` and `plugins/cairn-windows`. Keep that directory for subsequent updates.
+
+Start a fresh native Claude Code session. In `/mcp`, check that `plugin:cairn-windows:cairn` is connected. Ask `/cairn-windows:memory` to find and read a known shareable note. If a previous setup also registered `cairn` manually, verify the plugin first, then remove that older entry using `claude mcp remove cairn --scope user` if it was user-scoped.
+
+Disable the plugin with `claude plugin disable cairn-windows@cairn --scope user`. To revoke new SSH connections with this key, remove its forced-command line from the SSH host's `authorized_keys`.
+
 ## Generate and load the configuration
 
 Run these commands from the project where you want to use Cairn.
