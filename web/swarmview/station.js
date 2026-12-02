@@ -383,7 +383,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
   function showPreview(own, p) {
     form.replaceChildren();
     form.append(
-      heading("Cancel one delivery"),
+      heading(own.op === "cancel-request" ? "Cancel this request" : "Cancel one delivery"),
       paragraph("Recipient: " + p.recipient + " · " + p.state),
       paragraph("Delivery " + p.target),
       paragraph("Other deliveries: " + (rows(p.siblings).join(", ") || "none")),
@@ -631,7 +631,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
         if (open.length)
           inbox.append(
             paragraph(
-              "A delivery leaves this list when the session returns and takes it, when you cancel a request here, or when the owner ends it outside this page. The recovery for stopped inboxes ends every open delivery of the session together, not one of them (docs/event-recovery.md).",
+              "A delivery leaves this list when the session returns and takes it, when you cancel a request here, or when it is ended another way outside this page. The recovery for stopped inboxes ends every open delivery of the session together, not one of them (docs/event-recovery.md).",
             ),
           );
         section(inbox, "Holds", rows(d.held), "Nothing held.", entry);
@@ -655,6 +655,12 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
         el("station-links").append(
           link({ url: "/agents", name: "Agent directory" }),
         );
+      // A record drawn again keeps the focus on the same control.
+      if (focus)
+        Array.from(screen.querySelectorAll("[data-row]"))
+          .find((b) => b.dataset.row === focus)
+          ?.focus({ preventScroll: true });
+      ready();
       return;
     }
     if (

@@ -128,9 +128,11 @@ func TestStoppedStationRecord(t *testing.T) {
 	var last core.StationFacts
 	raw, scope, err := s.stationSnapshot(t.Context(), "agent-5", v, &last)
 	// The record's one action is the cancel of a pending request: its scope
-	// names those deliveries and their recipient, and nothing else.
+	// names those deliveries and their recipient, and nothing else. Ended
+	// requests stay in scope, without their ID on the page, so a retry of a
+	// cancel reads back its outcome (review S1).
 	if err != nil || scope == nil || !scope.record || asked != "agent-5" || len(scope.deliveries)+len(scope.messages)+len(scope.replies) != 0 ||
-		!reflect.DeepEqual(scope.requests, map[string]string{"d-request": "agent/gone", "d-fanout": "agent/gone"}) {
+		!reflect.DeepEqual(scope.requests, map[string]string{"d-request": "agent/gone", "d-fanout": "agent/gone", "d-ended": "agent/gone", "d-cancelled": "agent/gone"}) {
 		t.Fatal("record", scope, asked, err)
 	}
 	var got struct {

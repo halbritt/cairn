@@ -15,13 +15,27 @@ import (
 func TestSwarmRequestCancelStoppedRecipient(t *testing.T) {
 	f := newSwarmFixture(t, "cancel")
 	ctx := context.Background()
-	stopped, _ := f.session("stopped-solo")
+	stopped, stoppedView := f.session("stopped-solo")
 	_, waiterView := f.session("waiter")
 	holder, holderView := f.session("holder")
 	request := swarmFlowRequest(f, waiterView, stopped.Inbox, "Please answer", uuid.NewString(), nil)
 	notice := f.notice(waiterView, stopped.Inbox)
 	elsewhere := swarmFlowRequest(f, waiterView, holder.Inbox, "Held elsewhere", uuid.NewString(), nil)
 	toOwner := swarmFlowRequest(f, waiterView, f.op.channel.Principal, "For the owner", uuid.NewString(), nil)
+	// One request to two inboxes through a topic: cancelling the stopped
+	// recipient's delivery must leave the other recipient's (review gap).
+	for _, view := range []*Store{stoppedView, holderView} {
+		if _, err := view.SetSubscription(ctx, SubscriptionRequest{RequestID: uuid.NewString(), Repo: f.repo, Topic: "fan", Active: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fanReq := f.noticeRequest("")
+	fanReq.Destination = EventDestination{"topic", "fan"}
+	fanReq.Kind, fanReq.Action, fanReq.Summary = "request", "", "Fan-out"
+	fan, err := waiterView.PublishEvent(ctx, fanReq, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.exec("UPDATE cairn.agent_session SET stopped=true WHERE agent_id=$1", stopped.AgentID)
 	delivery := func(event AgentEvent) string {
 		t.Helper()
@@ -109,6 +123,34 @@ func TestSwarmRequestCancelStoppedRecipient(t *testing.T) {
 		t.Fatal("ended delivery", r, err)
 	}
 
+	// The fan-out: only the stopped recipient's delivery is cancelled.
+	fanStatus, err := waiterView.AgentEventStatus(ctx, EventStatusRequest{EventID: fan.EventID}, f.dest)
+	if err != nil || len(fanStatus.Deliveries) != 2 {
+		t.Fatal("fan-out deliveries", fanStatus, err)
+	}
+	var fanStopped, fanOther string
+	for _, d := range fanStatus.Deliveries {
+		if d.Consumer == stopped.Inbox {
+			fanStopped = d.DeliveryID
+		} else {
+			fanOther = d.DeliveryID
+		}
+	}
+	fanPreview, err := f.op.GetSwarmRequestCancelPreview(ctx, f.repo, fanStopped, stopped.Inbox)
+	if err != nil || len(fanPreview.Siblings) != 1 || fanPreview.Siblings[0].DeliveryID != fanOther {
+		t.Fatalf("fan-out preview %+v %v", fanPreview, err)
+	}
+	fanBefore := states()
+	if r, err := f.op.CancelSwarmRequest(ctx, SwarmRequestCancelRequest{SwarmActionRequest: SwarmActionRequest{Repo: f.repo, RequestID: uuid.NewString()},
+		DeliveryID: fanStopped, Reason: "The owner no longer needs this", PreviewToken: fanPreview.PreviewToken, Consumer: stopped.Inbox}); err != nil || r.Outcome != "cancelled" {
+		t.Fatal("fan-out cancel", r, err)
+	}
+	for id, state := range states() {
+		if id != fanStopped && fanBefore[id] != state {
+			t.Fatal("fan-out cancel changed another delivery", id, fanBefore[id], state)
+		}
+	}
+
 	// A delivery under a live manual lease is unavailable with its reason.
 	if claimed := nextFixture(t, holderView, f.dest); claimed.Event.EventID != elsewhere.EventID {
 		t.Fatal("claim", claimed.Event.EventID)
@@ -119,8 +161,8 @@ func TestSwarmRequestCancelStoppedRecipient(t *testing.T) {
 	}
 	leased := SwarmRequestCancelRequest{SwarmActionRequest: SwarmActionRequest{Repo: f.repo, RequestID: uuid.NewString()},
 		DeliveryID: delivery(elsewhere), Reason: "The owner no longer needs this", PreviewToken: held.PreviewToken}
-	if _, err := f.op.CancelSwarmRequest(ctx, leased); err == nil {
-		t.Fatal("cancelled a leased delivery")
+	if _, err := f.op.CancelSwarmRequest(ctx, leased); Code(err) != "UNSUPPORTED_CONTROL" {
+		t.Fatal("cancelled a leased delivery", err)
 	}
 	if states()[delivery(elsewhere)] != "leased:" {
 		t.Fatal("leased delivery changed")

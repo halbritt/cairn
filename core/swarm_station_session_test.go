@@ -351,6 +351,21 @@ func TestSwarmReplyClosedRequests(t *testing.T) {
 	}
 }
 
+// "Requests to you" holds the oldest ten open requests of an agent and
+// counts all of them.
+func TestSwarmStationToOwnerTotal(t *testing.T) {
+	f := newSwarmFixture(t, "to-owner")
+	ctx := context.Background()
+	a, view := f.session("many")
+	for n := 0; n < 12; n++ {
+		swarmFlowRequest(f, view, f.op.channel.Principal, "Ask", uuid.NewString(), nil)
+	}
+	facts, err := f.op.ReadSwarmStation(ctx, f.repo, StationIdentity{ID: a.AgentID, Execution: a.ExecutionID, Generation: a.DatabaseGeneration, Label: a.DisplayName})
+	if err != nil || len(facts.ToOwner) != 10 || facts.ToOwnerTotal != 12 {
+		t.Fatal(len(facts.ToOwner), facts.ToOwnerTotal, err)
+	}
+}
+
 // The session scope refuses a stopped or expired session and a generation
 // that is not the store's current one.
 func TestSwarmStationSessionPresence(t *testing.T) {
@@ -369,7 +384,7 @@ func TestSwarmStationSessionPresence(t *testing.T) {
 		i := StationIdentity{ID: a.AgentID, Execution: a.ExecutionID, Generation: a.DatabaseGeneration, Label: a.DisplayName}
 		change(a, &i)
 		send := SwarmSendRequest{SwarmActionRequest: SwarmActionRequest{Repo: f.repo, RequestID: uuid.NewString()}, To: a.Inbox, Kind: "notice", Action: "none", Summary: "Hello", Body: "Hello", Supersedes: "station/" + name}
-		if _, err := f.op.SendSwarmEvent(WithStationAction(ctx, i), send); Code(err) != "AUTHORITY_DENIED" {
+		if _, err := f.op.SendSwarmEvent(WithStationAction(ctx, i), send); Code(err) != "AUTHORITY_DENIED" || !strings.Contains(err.Error(), "stopped, restarted or joined a campaign") {
 			t.Fatal(name, err)
 		}
 	}

@@ -22,7 +22,8 @@ browser. It includes a sign-in token, so keep the address private.
   `/agent/agent-N` with the full display name, for example `/agent/agent-42`.
   A search for that ID in **Agents** leads to the same address. For an
   offline or stopped session the address shows its record: the last reported
-  identity, the last-seen age and a read-only inbox.
+  identity, the last-seen age and its inbox, where a pending request can be
+  cancelled.
 - **You know its agent UUID or need to look up a project across campaigns.**
   Use the read-only directory commands below. The Station path uses the
   entry's `display_name`.

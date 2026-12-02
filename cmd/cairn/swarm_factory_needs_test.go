@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"reflect"
@@ -204,6 +207,72 @@ func TestSwarmFactoryStoppedOpenRequests(t *testing.T) {
 	}
 	if groups != 1 {
 		t.Fatal("no group row of the two stopped inboxes")
+	}
+}
+
+// The Needs you request cancel reaches the store only for a delivery that
+// the row's detail lists, or one that this session previewed in this window;
+// so a retry after the commit reads back the outcome (review S1).
+func TestSwarmNeedsCancelRoute(t *testing.T) {
+	now := time.Now()
+	s := &swarmServer{now: func() time.Time { return now }, collection: "repo"}
+	s.plant.window, s.plant.generation = "w", 1
+	detail := &needDetail{Row: needRow{Kind: "Stopped"}, Open: []needOpen{{consumer: "agent/a", To: "agent-1", ID: "d-1"}}}
+	attention := factoryNeeds{details: map[string]*needDetail{"stopped:a": detail}}
+	s.plant.current = plantObservation{window: "w", db: now, store: "live", attention: &attention, facts: &core.PlantFacts{}}
+	s.plant.leases = map[string]plantLease{
+		"stream": {session: "session", scope: "needs", window: "w", seen: now, started: now.Add(-time.Second)},
+		"other":  {session: "other", scope: "needs", window: "w", seen: now, started: now.Add(-time.Second)},
+	}
+	s.plant.cancel, s.plant.refresh = func() {}, make(chan struct{}, 1)
+	// One subscriber stays for the whole test, so no stop timer starts.
+	s.plantSubscribe()
+	var calls []string
+	s.previewRequestCancel = func(_ context.Context, _, delivery, consumer string) (core.SwarmCancelPreview, error) {
+		calls = append(calls, "preview "+delivery+" "+consumer)
+		return core.SwarmCancelPreview{PreviewToken: "t", Cancellable: true, Delivery: core.SwarmDelivery{DeliveryID: delivery, Consumer: consumer, Display: "pending"}}, nil
+	}
+	s.cancelRequest = func(_ context.Context, req core.SwarmRequestCancelRequest) (core.SwarmCancelDeliveryResult, error) {
+		calls = append(calls, "cancel "+req.DeliveryID+" "+req.Consumer+" "+req.RequestID)
+		return core.SwarmCancelDeliveryResult{Outcome: "cancelled"}, nil
+	}
+	preview := func(session, stream, key, delivery string) int {
+		q := url.Values{"key": {key}, "delivery": {delivery}, "stream": {stream}, "window": {"w"}}
+		w := httptest.NewRecorder()
+		s.factoryNeedHTTP(w, httptest.NewRequest("GET", "/api/swarm/needs/cancel-preview?"+q.Encode(), nil), session)
+		return w.Code
+	}
+	cancel := func(session, stream, key, delivery string) (int, string) {
+		body, _ := json.Marshal(map[string]string{"key": key, "delivery": delivery, "request_id": "r-1", "stream": stream, "window": "w", "reason": "Not needed now", "preview_token": "t"})
+		w := httptest.NewRecorder()
+		s.factoryNeedHTTP(w, httptest.NewRequest("POST", "/api/swarm/needs/cancel", bytes.NewReader(body)), session)
+		return w.Code, w.Body.String()
+	}
+	// Not listed, another row, or no fresh stream: the store is not asked.
+	if preview("session", "stream", "stopped:a", "d-2") != 404 || preview("session", "stream", "stopped:b", "d-1") != 404 || preview("session", "missing", "stopped:a", "d-1") != 409 {
+		t.Fatal("unlisted preview reached the store", calls)
+	}
+	if code, _ := cancel("session", "stream", "stopped:a", "d-2"); code != 404 || len(calls) != 0 {
+		t.Fatal("unlisted cancel", code, calls)
+	}
+	if preview("session", "stream", "stopped:a", "d-1") != 200 {
+		t.Fatal("listed preview")
+	}
+	if code, body := cancel("session", "stream", "stopped:a", "d-1"); code != 200 || !strings.Contains(body, "cancelled") {
+		t.Fatal("cancel", code, body)
+	}
+	// The commit removed the request from the row; a retry still reaches
+	// the store with the same recipient and request ID.
+	detail.Open = nil
+	if code, _ := cancel("session", "stream", "stopped:a", "d-1"); code != 200 {
+		t.Fatal("retry after the commit", code)
+	}
+	if code, _ := cancel("other", "other", "stopped:a", "d-1"); code != 404 {
+		t.Fatal("another session used the grant", code)
+	}
+	want := []string{"preview d-1 agent/a", "cancel d-1 agent/a r-1", "cancel d-1 agent/a r-1"}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatal(calls)
 	}
 }
 

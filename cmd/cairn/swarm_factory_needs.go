@@ -98,6 +98,8 @@ type needDetail struct {
 	Open []needOpen `json:"open_requests,omitempty"`
 }
 
+type needCancelGrant struct{ window, key, consumer, to string }
+
 type needOpen struct {
 	consumer string
 	To       string    `json:"to"`
@@ -671,6 +673,24 @@ func (s *swarmServer) factoryNeedCancel(w http.ResponseWriter, r *http.Request, 
 			}
 		}
 	}
+	// A request that this session previewed in this window stays reachable
+	// after it ended, so a retry reads back the committed outcome.
+	grantKey := session + "/" + req.Delivery
+	s.cancelMu.Lock()
+	if open != nil {
+		if s.cancelGrants == nil {
+			s.cancelGrants = map[string]needCancelGrant{}
+		}
+		for k, g := range s.cancelGrants {
+			if g.window != req.Window {
+				delete(s.cancelGrants, k)
+			}
+		}
+		s.cancelGrants[grantKey] = needCancelGrant{req.Window, req.Key, open.consumer, open.To}
+	} else if g, ok := s.cancelGrants[grantKey]; ok && g.window == req.Window && g.key == req.Key {
+		open = &needOpen{consumer: g.consumer, To: g.to, ID: req.Delivery}
+	}
+	s.cancelMu.Unlock()
 	if open == nil || v.facts == nil {
 		http.NotFound(w, r)
 		return
@@ -679,7 +699,7 @@ func (s *swarmServer) factoryNeedCancel(w http.ResponseWriter, r *http.Request, 
 		return cancelPreviewView(p, open.To, v.facts.Attention.Labels)
 	}
 	if preview {
-		p, err := s.store.GetSwarmRequestCancelPreview(r.Context(), s.collection, req.Delivery, open.consumer)
+		p, err := s.previewRequestCancel(r.Context(), s.collection, req.Delivery, open.consumer)
 		if err != nil {
 			writeNeedError(w, err)
 			return
@@ -687,7 +707,7 @@ func (s *swarmServer) factoryNeedCancel(w http.ResponseWriter, r *http.Request, 
 		writeSwarmJSON(w, 200, view(p))
 		return
 	}
-	result, err := s.store.CancelSwarmRequest(r.Context(), core.SwarmRequestCancelRequest{
+	result, err := s.cancelRequest(r.Context(), core.SwarmRequestCancelRequest{
 		SwarmActionRequest: core.SwarmActionRequest{Repo: s.collection, RequestID: req.RequestID},
 		DeliveryID:         req.Delivery, Reason: req.Reason, PreviewToken: req.Token, Consumer: open.consumer,
 	})

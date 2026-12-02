@@ -1191,12 +1191,11 @@ a[data-agent] {
 .need-reply input,
 .need-reply textarea {
   width: 100%;
-  min-height: 32px;
 }
 .need-reply textarea {
   min-height: 6em;
 }
+/* Buttons keep the page's target sizes: 44 px high on a phone. */
 .need-reply button {
   justify-self: start;
-  min-height: 32px;
 }

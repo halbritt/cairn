@@ -39,7 +39,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
     ++selectionVersion;
     detailController?.abort();
     clearBody();
-    selected = detail = retry = undefined;
+    selected = detail = retry = noticeKey = undefined;
     closeReply();
     if (dialog.open) dialog.close();
     desktop.append(panel);
@@ -315,6 +315,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
         );
         const b = button("Cancel this request", () => openCancel(o));
         b.dataset.cancel = o.id;
+        // writeDetail restores the focus by id after a fresh detail.
+        b.id = "cancel-" + o.id;
         b.disabled = !!o.reason;
         li.append(b);
         if (o.reason) li.append(" ", node("span", "", o.reason));
@@ -400,8 +402,10 @@ function factoryAttention({ el, node, set, age, time, state }) {
         writeDetail(d, !changed);
       }
     } catch (e) {
-      if (e.name !== "AbortError" && version === selectionVersion)
+      if (e.name !== "AbortError" && version === selectionVersion) {
+        noticeKey = undefined;
         set(el("detail-notice"), "Detail not readable.");
+      }
     }
   }
   async function openMessage() {
@@ -510,10 +514,17 @@ function factoryAttention({ el, node, set, age, time, state }) {
   // stays in the inbox until it is acknowledged, in order (AC-94). The form
   // lives beside the actions, so a fresh detail keeps the draft.
   let replyKey, replyRetry, noticeKey;
+  // An outcome stays until another row is selected or a new action starts.
   function notify(text) {
     noticeKey = selected;
     set(el("detail-notice"), text);
   }
+  function clearNotice() {
+    noticeKey = undefined;
+    set(el("detail-notice"), "");
+  }
+  // A refusal the server answered in words; anything else gets fixed text.
+  class Refusal extends Error {}
   function closeReply() {
     el("need-reply")?.remove();
     el("need-cancel")?.remove();
@@ -524,6 +535,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
   let cancelRetry;
   async function openCancel(o) {
     closeReply();
+    clearNotice();
     replyKey = selected;
     const key = selected,
       epoch = state();
@@ -542,10 +554,11 @@ function factoryAttention({ el, node, set, age, time, state }) {
       }
       const p = await res.json().catch(() => ({}));
       if (key !== selected || form !== el("need-cancel")) return;
-      if (!res.ok) throw Error(p.error || "This request is unavailable.");
+      if (!res.ok) throw new Refusal(p.error || "This request is unavailable.");
       showCancel(form, o, p);
     } catch (e) {
-      if (form === el("need-cancel")) set(status, e.message);
+      if (form === el("need-cancel"))
+        set(status, e instanceof Refusal ? e.message : "The preview could not be read. Try again.");
     }
   }
   function showCancel(form, o, p, message) {
@@ -633,11 +646,12 @@ function factoryAttention({ el, node, set, age, time, state }) {
         showCancel(form, o, d.preview, d.error);
         return;
       }
-      if (!res.ok) throw Error(d.error || "Cancellation refused.");
+      if (!res.ok) throw new Refusal(d.error || "Cancellation refused.");
       cancelRetry = undefined;
       closeReply();
       detailCache.delete(key);
       await loadDetail();
+      if (key !== selected) return;
       notify(
         {
           cancelled: "Cancelled.",
@@ -647,13 +661,15 @@ function factoryAttention({ el, node, set, age, time, state }) {
       );
       el("detail-title").focus({ preventScroll: true });
     } catch (e) {
-      if (key === selected) set(status, e.message || "Cancellation unconfirmed. Confirm again to check it.");
+      if (key === selected)
+        set(status, e instanceof Refusal ? e.message : "Cancellation unconfirmed. Confirm again to check it.");
     } finally {
       send.disabled = false;
     }
   }
   function openReply() {
     closeReply();
+    clearNotice();
     replyKey = selected;
     const form = node("form", "need-reply");
     form.id = "need-reply";
@@ -742,6 +758,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
         closeReply();
         detailCache.delete(key);
         await loadDetail();
+        if (key !== selected) return;
         notify("Replied. The delivery stays in your inbox until you acknowledge it.");
         el("detail-title").focus({ preventScroll: true });
         return;

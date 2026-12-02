@@ -248,7 +248,10 @@ preview give a fresh preview to confirm; a delivery that a lease or a turn
 holds is unavailable with that reason; an ended one reads "already ended".
 Notices and the rest of the inbox are not touched: the stopped-inbox
 recovery that ends every open delivery is a different operation. The
-cancelled request then reads "cancelled by the owner". The routes are
+cancelled request then reads "cancelled by the owner". When it was the only
+thing an online agent waited on, the inbox's row moves to Standing rows;
+while two or more stopped inboxes are waited on they share one group row,
+which stays current until none of them is. The routes are
 `GET /api/swarm/needs/cancel-preview` and `POST /api/swarm/needs/cancel`
 (row key, delivery, stream and window), and
 `/api/swarm/station/action/cancel-request-preview` and `cancel-request` on

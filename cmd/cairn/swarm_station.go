@@ -223,8 +223,19 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 			// Summaries only; it opens no body. The one action is to cancel a
 			// pending request (owner-cancel-request), so only those carry
 			// their delivery ID.
+			// Labels for a preview: the senders of this inbox and every agent
+			// the plant read names, so the other recipients of a request are
+			// named too.
+			labels := maps.Clone(v.facts.Attention.Labels)
+			if labels == nil {
+				labels = map[string]string{}
+			}
+			for _, a := range v.facts.Sessions {
+				labels["agent/"+a.ID] = a.Label
+			}
+			maps.Copy(labels, history.Labels)
 			record := &stationScope{identity: core.StationIdentity{ID: history.Session.ID, Label: label, Generation: v.facts.Generation},
-				record: true, requests: map[string]string{}, labels: history.Labels}
+				record: true, requests: map[string]string{}, labels: labels}
 			targets := func(rows []core.StationDelivery) []stationTarget {
 				list := []stationTarget{}
 				for _, d := range rows {
@@ -239,8 +250,16 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 						}
 					}
 					t := stationTarget{Kind: d.Kind, From: from, State: d.State, Text: s.lineSummary(d.Summary), At: &d.Since}
+					if d.State == "leased" || d.State == "held by a turn" {
+						t.At = d.HoldSince
+					}
 					if d.State == "ended" {
 						t.Final = stationEnding(d.Final, history.Codes[d.ID])
+						// An ended request stays in scope, without its ID, so
+						// a retry of its cancel reads back the outcome.
+						if d.Kind == "request" {
+							record.requests[d.ID] = "agent/" + history.Session.ID
+						}
 					} else {
 						t.Waiting = waiting[d.ID]
 						sort.Strings(t.Waiting)

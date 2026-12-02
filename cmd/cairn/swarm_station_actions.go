@@ -140,7 +140,7 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 			http.NotFound(w, r)
 			return
 		}
-		p, err := s.store.GetSwarmRequestCancelPreview(r.Context(), s.collection, target, consumer)
+		p, err := s.previewRequestCancel(r.Context(), s.collection, target, consumer)
 		if err != nil {
 			writeNeedError(w, err)
 			return
@@ -271,7 +271,7 @@ func (s *swarmServer) stationHTTPAction(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		var result core.SwarmCancelDeliveryResult
-		result, err = s.store.CancelSwarmRequest(ctx, core.SwarmRequestCancelRequest{SwarmActionRequest: base, DeliveryID: req.Target, Reason: req.Reason, PreviewToken: req.Token, Consumer: consumer})
+		result, err = s.cancelRequest(ctx, core.SwarmRequestCancelRequest{SwarmActionRequest: base, DeliveryID: req.Target, Reason: req.Reason, PreviewToken: req.Token, Consumer: consumer})
 		outcome = result.Outcome
 		var conflict *core.SwarmPreviewConflict
 		if errors.As(err, &conflict) {

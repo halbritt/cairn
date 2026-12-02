@@ -1222,6 +1222,15 @@ def inspect_request_cancel(seed, page, url):
     form = page.locator("#need-cancel")
     form.get_by_text("Delivery " + target, exact=True).wait_for()
     assert ("Cancel this request to " + label) in form.inner_text()
+    # On a phone the detail is a dialog and each control is 44 px high.
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_function("() => document.getElementById('need-sheet').open")
+    heights = form.locator("button").evaluate_all("bs => bs.map(b => b.getBoundingClientRect().height)")
+    assert heights and min(heights) >= 44, heights
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=str(seed.directory / "needs-cancel-form-390.png"))
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.wait_for_function("() => !document.getElementById('need-sheet').open")
     keyboard_fill(page, "Reason", "The owner no longer needs this", form="#need-cancel")
     keyboard_press(form.get_by_role("button", name="Confirm cancellation"))
     page.locator("#detail-notice").get_by_text("Cancelled.", exact=True).wait_for()

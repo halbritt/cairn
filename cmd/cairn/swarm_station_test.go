@@ -70,6 +70,17 @@ func TestStationRequiresFreshScopedSnapshot(t *testing.T) {
 			t.Fatal("record", op, code)
 		}
 	}
+	// A request in the record's scope, also one that already ended, reaches
+	// the store with its recipient, so a retry reads back the outcome.
+	var asked []string
+	s.cancelRequest = func(_ context.Context, req core.SwarmRequestCancelRequest) (core.SwarmCancelDeliveryResult, error) {
+		asked = append(asked, req.DeliveryID+" "+req.Consumer)
+		return core.SwarmCancelDeliveryResult{Outcome: "already_terminal"}, nil
+	}
+	scope.requests = map[string]string{"d-1": "agent/a"}
+	if code := post("cancel-request"); code != 200 || len(asked) != 1 || asked[0] != "d-1 agent/a" {
+		t.Fatal("record cancel", code, asked)
+	}
 	scope.record, scope.requests = false, nil
 	s.plant.current.projection.Invalid = "invalid"
 	if _, unlock, ok := s.lockStation("login", "agent-1", "key", "win/3", true); !ok {

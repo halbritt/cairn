@@ -405,10 +405,18 @@ func (c *swarmSessionCommits) drain() {
 // swarmReads is the read side of the view. The store implements it; a test
 // can script it.
 type swarmServer struct {
-	stationUsers     atomic.Int32
-	readShift        func(context.Context, string, int, string) (core.ShiftFacts, time.Time, int64, error)
-	readStation      func(context.Context, string, core.StationIdentity) (core.StationFacts, error)
-	readHistory      func(context.Context, string, string) (core.HistoricalStation, error)
+	stationUsers atomic.Int32
+	readShift    func(context.Context, string, int, string) (core.ShiftFacts, time.Time, int64, error)
+	readStation  func(context.Context, string, core.StationIdentity) (core.StationFacts, error)
+	readHistory  func(context.Context, string, string) (core.HistoricalStation, error)
+	// The request cancel of owner-cancel-request, through the store.
+	previewRequestCancel func(context.Context, string, string, string) (core.SwarmCancelPreview, error)
+	cancelRequest        func(context.Context, core.SwarmRequestCancelRequest) (core.SwarmCancelDeliveryResult, error)
+	// cancelGrants keeps, for a signed-in session and its stream window, the
+	// requests it previewed or cancelled on Needs you, so a retry after the
+	// commit reaches the store and reads back the outcome.
+	cancelMu         sync.Mutex
+	cancelGrants     map[string]needCancelGrant
 	plantTokenLength int
 	plant            plantHub
 	linesMu          sync.Mutex
@@ -437,7 +445,7 @@ type swarmServer struct {
 
 func newSwarmServer(store *core.Store, collection string, port int, token string, panes swarmPaneReader) *swarmServer {
 	return &swarmServer{
-		readShift: store.ReadSwarmShift, readStation: store.ReadSwarmStation, readHistory: store.HistoricalStation, readLine: store.ReadSwarmLine, plantTokenLength: len(token), store: store, collection: collection, port: port, tokenHash: sha256.Sum256([]byte(token)),
+		readShift: store.ReadSwarmShift, readStation: store.ReadSwarmStation, readHistory: store.HistoricalStation, previewRequestCancel: store.GetSwarmRequestCancelPreview, cancelRequest: store.CancelSwarmRequest, readLine: store.ReadSwarmLine, plantTokenLength: len(token), store: store, collection: collection, port: port, tokenHash: sha256.Sum256([]byte(token)),
 		panes:   newSwarmPaneLoop(panes, 5*time.Second, 15*time.Second),
 		windows: newSwarmWindowLoop(swarmNoWindowReader, 15*time.Second, 60*time.Second),
 		prompts: newSwarmPromptLoop(swarmNoPromptReader, 15*time.Second, 60*time.Second),
