@@ -26,6 +26,9 @@ type shiftRow struct {
 type factoryShift struct {
 	Totals map[string]int `json:"totals"`
 	Rows   []shiftRow     `json:"rows"`
+	// Since names the first dated record of completed, decided and landed.
+	// A type that is absent has no source yet: the page says "not available".
+	Since map[string]time.Time `json:"since"`
 }
 
 func shiftSelection(q url.Values) (int, string) {
@@ -38,7 +41,10 @@ func shiftSelection(q url.Values) (int, string) {
 func shiftScope(hours int, kind string) string { return fmt.Sprintf("shift:%d:%s", hours, kind) }
 
 func (s *swarmServer) projectShift(f core.ShiftFacts, preview bool) factoryShift {
-	out := factoryShift{Totals: f.Totals, Rows: []shiftRow{}}
+	out := factoryShift{Totals: f.Totals, Rows: []shiftRow{}, Since: map[string]time.Time{}}
+	for kind, at := range f.Since {
+		out.Since[kind] = at
+	}
 	for _, e := range f.Entries {
 		hash := sha256.Sum256([]byte(e.Kind + "/" + e.ID))
 		r := shiftRow{Key: fmt.Sprintf("%s:%x", e.Kind, hash[:12]), Kind: e.Kind, At: e.At, Agent: e.Agent}
@@ -50,7 +56,9 @@ func (s *swarmServer) projectShift(f core.ShiftFacts, preview bool) factoryShift
 		if r.Line == "" && (e.Campaign != "" || e.Project != "") {
 			r.Line = "Text withheld"
 		}
-		if !preview || e.Kind != "write" {
+		// Plant's preview names what happened without the owner's own writes
+		// or ledger text; the Shift screen carries the summary.
+		if !preview || (e.Kind != "write" && e.Kind != "completed" && e.Kind != "decided") {
 			r.Summary = s.lineSummary(e.Summary)
 			for _, issue := range core.SwarmPlaneIssues(r.Summary) {
 				href := ""

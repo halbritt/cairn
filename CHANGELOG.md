@@ -9,6 +9,21 @@ installation with `cairn version`; use
 See [build identity](docs/build-identity.md) for unstamped builds and MCP
 processes.
 
+## 2026-12-02
+
+- Shift activity counts **completed** and **decided** from a new transition
+  journal of the campaign ledger: the store writes one record for each change
+  of a ledger item's status (migration 097). Each total and the end of the
+  list say "not available before" the journal's first record.
+- **Landed** counts what `git-land` pushed to trunk. After each push that
+  succeeded it records one landing notice with the project, commit, first
+  line and session (migration 098, operation `landing-notice`, profile
+  `git-land` only). A notice wakes nobody and is never recalled. Until the
+  profile is provisioned git-land sends nothing and Shift says "landed: not
+  available".
+- Plant's shift figure adds completed, decided and landed once each has a
+  source and names each type that is not available.
+
 ## 2026-12-01
 
 - The swarm view has an agent directory at `/agents`: every online agent

@@ -598,7 +598,33 @@ def inspect_shift(seed, context, url):
         page.locator("#shift-rows li").first.wait_for()
         get = lambda hours, kind="": page.request.get(url + f"/api/swarm/shift?hours={hours}&type={kind}").json()["shift"]
         assert page.request.get(url+"/api/swarm/shift?hours=1").status == 400
-        assert page.request.get(url+"/api/swarm/shift?type=landed").status == 400
+        assert page.request.get(url+"/api/swarm/shift?type=merged").status == 400
+        # CAIRN-915: the seeded ledger wrote the first journal records, so
+        # completed and decided count from that cutover and say so. CAIRN-918:
+        # before the landing tool's first notice, landed has no source.
+        assert "landed" not in get(8)["since"] and set(get(8)["since"]) == {"completed", "decided"}
+        page.locator("#shift-total-landed:text-is('Not available · no landing notice yet')").wait_for()
+        assert re.fullmatch(r"\d[\d,]* since .+", page.locator("#shift-total-completed").inner_text())
+        before = page.locator("#shift-before").inner_text()
+        assert "Completed and decided: not available before" in before and "Landed: not available." in before
+        # Two notices of the landing tool (one names a session), one older,
+        # and one row from another principal, which is not counted.
+        seed.sql("""INSERT INTO cairn.landing_notice(repo,project,commit_sha,subject,harness,native_session_id,publisher,request_id,landed_at)
+            SELECT 'fixture:plant','cairn',md5(i::text)||left(md5(i::text),8),'Land slice '||i||' CAIRN-918',
+              CASE WHEN i=1 THEN 'codex' END,CASE WHEN i=1 THEN a.key END,
+              CASE WHEN i=4 THEN 'agent/other' ELSE 'agent/git-land' END,gen_random_uuid(),
+              now()-CASE WHEN i=3 THEN interval '2 days' WHEN i=1 THEN interval '0' ELSE interval '1 minute' END
+            FROM generate_series(1,4) i CROSS JOIN (SELECT key FROM fixture_station WHERE harness='codex' LIMIT 1) a;""")
+        deadline = time.monotonic() + 30
+        while get(8)["totals"].get("landed") != 2:
+            assert time.monotonic() < deadline, get(8)["totals"]
+            time.sleep(0.5)
+        # A fresh load shows them (a 500-row Shift snapshot is not re-sent at once).
+        page.goto(url + "/shift")
+        page.locator("#shift-total-landed:text-matches('^2')").wait_for()
+        landed = get(8, "landed")["rows"]
+        assert len(landed) == 2 and all(re.fullmatch(r"cairn@[0-9a-f]{8} · Land slice [12] CAIRN-918", r["summary"]) for r in landed), landed
+        assert any(r.get("agent") for r in landed) and all(r["issues"][0]["name"] == "CAIRN-918" for r in landed)
         previous = 0
         for hours in (8,24,168):
             data = get(hours)
@@ -610,16 +636,25 @@ def inspect_shift(seed, context, url):
                 (SELECT count(*) FROM cairn.campaign_coordinator_handoff WHERE repo='fixture:plant' AND created_at BETWEEN {period}),
                 (SELECT count(*) FROM cairn.agent_event e JOIN cairn.record_version v USING(record_id,version)
                 WHERE e.publisher='fixture-plant' AND e.repo='fixture:plant' AND e.kind IN ('request','notice')
-                AND v.task_id LIKE 'coordination/swarm/%' AND e.created_at BETWEEN {period})""")
-            assert [counts[k] for k in ("reply","started","handoff","write")] == list(map(int,expected.split("|"))), (counts, expected)
+                AND v.task_id LIKE 'coordination/swarm/%' AND e.created_at BETWEEN {period}),
+                (SELECT count(*) FROM cairn.campaign_ledger_transition WHERE repo='fixture:plant' AND kind='assignment'
+                AND new_status='completed' AND changed_at BETWEEN {period}),
+                (SELECT count(*) FROM cairn.campaign_ledger_transition WHERE repo='fixture:plant' AND kind='decision'
+                AND new_status='settled' AND changed_at BETWEEN {period}),
+                (SELECT count(*) FROM cairn.landing_notice WHERE repo='fixture:plant' AND publisher='agent/git-land'
+                AND landed_at BETWEEN {period})""")
+            kinds = ("reply","started","handoff","write","completed","decided","landed")
+            assert [counts.get(k, 0) for k in kinds] == list(map(int,expected.split("|"))), (counts, expected)
+            assert counts["completed"] == 496 and counts["decided"] == 1 and counts["landed"] == (3 if hours == 168 else 2)
             assert counts["stopped"] == 2 and counts["compaction"] == 1
             assert counts["reply"] > previous
             previous = counts["reply"]
             keys = [e["key"] for e in data["rows"]]
             assert len(set(keys)) == len(keys) == 500 < sum(counts.values())
             assert keys == [e["key"] for e in get(hours)["rows"]]
-            assert set(counts) == {"reply","write","started","handoff","compaction","stopped"}
-            assert "PRIVATE-" not in json.dumps(data)
+            assert set(counts) == {"reply","write","started","handoff","compaction","stopped","completed","decided","landed"}
+            # A ledger item's one-line summary may be on Shift (section 6).
+            assert "PRIVATE-" not in json.dumps(data).replace("PRIVATE-LEDGER", "")
             assert len(get(hours,"handoff")["rows"]) == 1
         page.locator("html[data-store-ready=true]").wait_for()
         assert re.search(r"\d{1,2}:\d{2}",page.locator("#shift-rows time").first.inner_text())
@@ -638,7 +673,10 @@ def inspect_shift(seed, context, url):
         assert page.locator("#shift-rows strong").all_text_contents() == ["Reply"]*500
         assert page.locator('#shift-rows a[href="https://tracker.example.invalid/issues/CAIRN-914"]').count() > 0
         page.goto(url)
-        page.locator("#plant-shift-counts:text-matches('replies')").wait_for()
+        page.locator("#plant-shift-gaps:text-matches('2 landed')").wait_for()
+        dated = page.locator("#plant-shift-gaps").inner_text()
+        assert re.fullmatch(r"496 completed · 1 decided since [^·]+ · 2 landed", dated), dated
+        assert "PRIVATE-" not in page.request.get(url + "/api/swarm/plant").text()
         page.set_viewport_size({"width":1280,"height":800})
         assert page.locator("#shift-recent li").count() == 3 and page.locator("#shift-preview").is_visible()
         page.set_viewport_size({"width":390,"height":844})

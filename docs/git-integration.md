@@ -129,6 +129,43 @@ The lock serializes cooperating git-land callers. It cannot prevent an unrelated
 process that ignores the lock from editing files. The checks before and after
 comparison detect observed changes; they are not a filesystem transaction.
 
+## Landing notices
+
+After a push to trunk that succeeded, git-land tells Cairn what landed (owner
+decision 2 of the swarm factory UI, CAIRN-918). It runs
+`cairn agent --token-file $CAIRN_HOME/event-profiles/git-land.token landing-notice`
+with the project (the name of the primary checkout's directory), the full
+commit name that trunk now holds, the commit's first line, and the harness and
+native session of the agent that ran it (`CLAUDE_CODE_SESSION_ID` or
+`CODEX_THREAD_ID`), when one is set. The swarm view's Shift activity counts
+these notices as **landed**; nothing else makes a landing.
+
+- Only the `git-land` profile (principal `agent/git-land`) may record a
+  notice. A reply that says "landed" stays a reply.
+- A notice is not an agent event. It has no delivery, wakes nobody and has no
+  memory record, so no recall or prompt holds it.
+- The project and the commit are its identity. A repeated push of the same
+  commit records nothing new; git-land reports `already recorded`.
+- `--no-push`, a push without an origin, or a push that git refuses sends no
+  notice.
+- git-land sends it after it releases the integration lock, retries once with
+  the same request, and waits at most 15 seconds for each try. A failure prints
+  `git-land: landing notice not recorded: REASON` and never fails the landing:
+  the push already happened. The JSON result reports `landing_notice`.
+- Without the profile, git-land sends nothing (`skipped: no git-land profile`).
+
+To turn landing notices on for this host, provision the profile and restart
+the API so that it loads it:
+
+```sh
+python3 scripts/provision-event-profiles.py --repo "$HOME/git/cairn" git-land
+systemctl --user restart cairn-api.service
+```
+
+To turn them off, move `event-profiles/git-land.token` aside: git-land then
+sends nothing. Recorded notices stay; they are removed only with
+`cairn.landing_notice` (see migration 098 for the reverse).
+
 ## Verification
 
 ```sh

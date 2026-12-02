@@ -85,16 +85,14 @@
           <h2 id="shift-period">Shift period</h2>
           <dl id="shift-totals"></dl>
           <p>
-            Completed: not available. Decided: not available. Both need a dated
-            ledger change. Landed: not available until the owner enables
-            verified landing notices.
-          </p>
-          <p>
-            Stops and compactions cover reporting harnesses only. Owner actions
-            cover writes.
+            Completed and decided are dated by the ledger's change journal;
+            landed by the landing tool's notice after a push. Stops and
+            compactions cover reporting harnesses only. Owner actions cover
+            writes.
           </p>
           <h2>Activity <small id="shift-shown"></small></h2>
           <ol id="shift-rows"></ol>
+          <p id="shift-before"></p>
         </section>
         <section id="capacity-screen" hidden>
           <h2>Context at risk</h2>
@@ -186,8 +184,8 @@
           <a id="plant-shift" href="/shift"
             ><strong>Shift activity</strong>
             <span id="plant-shift-period"></span> ·
-            <span id="plant-shift-counts"></span><br />Completed, decided and
-            landed: not available</a
+            <span id="plant-shift-counts"></span> ·
+            <span id="plant-shift-gaps"></span></a
           >
         </section>
         <section class="plant-only" id="plant-attention" hidden>
@@ -222,7 +220,7 @@
           </h2>
           <ol id="shift-recent"></ol>
           <p id="preview-empty"></p>
-          <p>Completed, decided and landed: not available.</p>
+          <p id="preview-gaps"></p>
         </section>
         <section id="station-screen" hidden>
           <p id="station-line"></p>

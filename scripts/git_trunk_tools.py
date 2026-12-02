@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 
 WORKTREE_GC_GRACE_SECONDS = 2 * 60 * 60
 
@@ -306,6 +307,59 @@ def _delete_landed_branch(repo: Path, branch: str) -> None:
         print(f"git-land: could not delete branch {branch}: {deleted.stderr.strip()}", file=sys.stderr)
 
 
+LANDING_PROFILE = "git-land"
+LANDING_PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+LANDING_SESSIONS = (("CLAUDE_CODE_SESSION_ID", "claude"), ("CODEX_THREAD_ID", "codex"))
+
+
+def _landing_notice(repo: Path, primary: Path, head: str) -> str:
+    """Tell Cairn that trunk now holds ``head`` (owner decision 2, CAIRN-918).
+
+    Called only after a push that succeeded. The notice wakes nobody and is no
+    memory record; it is what the swarm view's Shift activity counts as
+    landed. It is sent only when the git-land profile is provisioned, and it
+    never fails the landing: the push already happened.
+    """
+    home = Path(os.environ.get("CAIRN_HOME") or Path.home() / ".local/share/cairn")
+    token = home / "event-profiles" / f"{LANDING_PROFILE}.token"
+    if not token.is_file():
+        return "skipped: no git-land profile"
+    cairn = shutil.which("cairn")
+    if cairn is None:
+        return "skipped: cairn not found"
+    project = primary.name
+    if not LANDING_PROJECT.fullmatch(project):
+        return "skipped: repository name is not a project name"
+    subject = _run_git(repo, "log", "-1", "--format=%s", head, check=False, timeout=10).stdout.strip()
+    subject = "".join(c if c >= " " and c != "\x7f" else " " for c in subject)
+    subject = subject.encode()[:512].decode(errors="ignore")
+    request: dict[str, str] = {"request_id": str(uuid.uuid4()), "project": project, "commit": head, "subject": subject}
+    for variable, harness in LANDING_SESSIONS:
+        native = os.environ.get(variable, "")
+        if native and len(native) <= 256 and not any(c <= " " or c == "\x7f" for c in native):
+            request.update(harness=harness, native_session_id=native)
+            break
+    body = json.dumps(request)
+    reason = ""
+    # One retry with the same request ID covers an uncertain transport error;
+    # a repeated push of the same commit is answered from the first notice.
+    for _ in range(2):
+        try:
+            sent = subprocess.run([cairn, "agent", "--token-file", str(token), "landing-notice"], input=body,
+                                  capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            reason = type(exc).__name__
+            continue
+        if sent.returncode == 0:
+            try:
+                recorded = json.loads(sent.stdout).get("recorded")
+            except (ValueError, AttributeError):
+                return "recorded"
+            return "recorded" if recorded is not False else "already recorded"
+        reason = (sent.stderr.strip().splitlines() or [f"exit {sent.returncode}"])[-1][:200]
+    return f"not recorded: {reason}"
+
+
 def git_land(
     cwd: Path | str,
     *,
@@ -422,12 +476,21 @@ def git_land(
             if orig_branch:
                 _delete_landed_branch(root, orig_branch)
 
+    # After the lock: a slow Cairn must not hold up the next landing. The
+    # worktree may be gone, so the primary checkout reads the commit.
+    landing_notice = "skipped: not pushed"
+    if pushed:
+        landing_notice = _landing_notice(primary, primary, landed_head)
+        if landing_notice.startswith("not recorded"):
+            print(f"git-land: landing notice {landing_notice}", file=sys.stderr)
+
     return {
         "ok": True,
         "primary": str(primary),
         "trunk": trunk,
         "head": landed_head,
         "pushed": pushed,
+        "landing_notice": landing_notice,
         "worktree_removed": worktree_removed,
         "evidence": assessments,
         "trunk_status": trunk_update["status"],

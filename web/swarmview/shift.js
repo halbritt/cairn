@@ -6,6 +6,9 @@ function factoryShiftPage({ el, node, set }) {
   const hours =
     full && [8, 24, 168].includes(requestedHours) ? requestedHours : 8;
   const labels = {
+    completed: "Completed",
+    decided: "Decided",
+    landed: "Landed",
     reply: "Replies",
     started: "Started",
     handoff: "Handoffs",
@@ -16,6 +19,9 @@ function factoryShiftPage({ el, node, set }) {
   const kind =
     full && Object.hasOwn(labels, query.get("type")) ? query.get("type") : "";
   const entryLabels = {
+    completed: "Completed",
+    decided: "Decided",
+    landed: "Landed",
     reply: "Reply",
     started: "Started",
     handoff: "Handoff",
@@ -44,9 +50,100 @@ function factoryShiftPage({ el, node, set }) {
       minute: "2-digit",
       hour12: false,
     });
+  // Completed and decided are dated by the ledger's transition journal, landed
+  // by the landing tool's notices. Each counts only from its first record
+  // (data.since); before it, and without it, the type is "not available",
+  // never 0.
+  const dated = {
+    completed: "no journal record yet",
+    decided: "no journal record yet",
+    landed: "no landing notice yet",
+  };
+  let latest = null,
+    start = NaN;
+  function since(type) {
+    const at = Date.parse(latest?.since?.[type]);
+    return Number.isFinite(at) ? at : NaN;
+  }
+  // The total of one dated type, or why it has none.
+  function datedTotal(type, totals) {
+    const from = since(type);
+    if (!Number.isFinite(from)) return "Not available · " + dated[type];
+    const n = (totals[type] || 0).toLocaleString();
+    return Number.isFinite(start) && from > start
+      ? n + " since " + date(from, true)
+      : n;
+  }
+  const names = (types) =>
+    types.length > 1
+      ? types.slice(0, -1).join(", ") + " and " + types.at(-1)
+      : types[0];
+  // The rest of Plant's figure: the dated types, each with its count from
+  // its cutover, or "not available".
+  function datedFigure() {
+    const totals = latest.totals || {};
+    const groups = new Map();
+    for (const type of Object.keys(dated)) {
+      const from = since(type);
+      const key = !Number.isFinite(from)
+        ? "none"
+        : Number.isFinite(start) && from <= start
+          ? "all"
+          : String(from);
+      groups.set(key, [...(groups.get(key) || []), type]);
+    }
+    return [...groups]
+      .map(([key, types]) => {
+        if (key === "none") return names(types) + ": not available";
+        const counts = types
+          .map((t) => (totals[t] || 0).toLocaleString() + " " + t)
+          .join(" · ");
+        const from = Number(key);
+        const today =
+          new Date(from).toDateString() === new Date().toDateString();
+        return key === "all"
+          ? counts
+          : counts + " since " + date(from, !today);
+      })
+      .join(" · ");
+  }
+  // One line that names every dated type with a gap in this period.
+  function gaps() {
+    const groups = new Map();
+    for (const type of Object.keys(dated)) {
+      const from = since(type);
+      if (Number.isFinite(from) && Number.isFinite(start) && from <= start)
+        continue;
+      const words = Number.isFinite(from)
+        ? "not available before " + date(from, true)
+        : "not available";
+      groups.set(words, [...(groups.get(words) || []), labels[type]]);
+    }
+    return [...groups]
+      .map(([words, types]) => {
+        const list = names(types);
+        return list[0] + list.slice(1).toLowerCase() + ": " + words;
+      })
+      .join(". ");
+  }
+  function showGaps() {
+    if (!latest) return;
+    const words = gaps();
+    if (full) {
+      set(el("shift-before"), words ? words + "." : "");
+      const totals = latest.totals || {};
+      for (const type of Object.keys(dated)) {
+        const dd = el("shift-total-" + type);
+        if (dd) set(dd, datedTotal(type, totals));
+      }
+      return;
+    }
+    set(el("plant-shift-gaps"), datedFigure());
+    set(el("preview-gaps"), words ? words + "." : "");
+  }
   function period(end) {
     if (!Number.isFinite(end)) return;
-    const start = end - hours * 3600000;
+    start = end - hours * 3600000;
     const withDate =
       hours > 8 ||
       new Date(end).toDateString() !== new Date(start).toDateString();
@@ -58,6 +155,7 @@ function factoryShiftPage({ el, node, set }) {
       date(end, withDate);
     set(el(full ? "shift-period" : "plant-shift-period"), words);
     if (!full) set(el("preview-period"), words);
+    showGaps();
   }
   function entry(r) {
     const li = node("li", "shift-entry");
@@ -97,6 +195,7 @@ function factoryShiftPage({ el, node, set }) {
   }
   function render(data) {
     if (!data) return;
+    latest = data;
     const totals = data.totals || {};
     if (!full) {
       set(
@@ -106,6 +205,7 @@ function factoryShiftPage({ el, node, set }) {
           (totals.started || 0) +
           " started",
       );
+      showGaps();
       rows(el("shift-recent"), data.rows || []);
       set(
         el("preview-empty"),
@@ -118,16 +218,17 @@ function factoryShiftPage({ el, node, set }) {
     counts.replaceChildren();
     for (const [type, label] of Object.entries(labels)) {
       const hook = type === "stopped" || type === "compaction";
-      counts.append(
-        node("dt", "", label),
-        node(
-          "dd",
-          "",
-          hook && !totals[type]
+      const dd = node(
+        "dd",
+        "",
+        Object.hasOwn(dated, type)
+          ? datedTotal(type, totals)
+          : hook && !totals[type]
             ? "Not available · no reported hook"
             : (totals[type] || 0) + (hook ? " reported" : ""),
-        ),
       );
+      dd.id = "shift-total-" + type;
+      counts.append(node("dt", "", label), dd);
     }
     const total = kind
       ? totals[kind] || 0
@@ -137,6 +238,7 @@ function factoryShiftPage({ el, node, set }) {
       data.rows.length + " of " + total.toLocaleString() + " shown",
     );
     rows(el("shift-rows"), data.rows);
+    showGaps();
   }
   return { full, hours, kind, period, render };
 }

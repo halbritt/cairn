@@ -901,14 +901,14 @@ and cannot date a change that happened twice.
 | Type | Timestamped source | Identity of the entry | Today |
 | --- | --- | --- | --- |
 | Reply | An `agent_event` of kind response; the time of the event. | The event. | Available. |
-| Completed | A record of the transition journal: item, old status, new status, time. The journal does not exist today (proposed, see below). | The item and that record. | Not available. From the cutover of the transition journal. |
-| Decided | The same journal, for a decision that became settled. | The item and that record. | Not available. From the cutover of the transition journal. |
+| Completed | A record of the transition journal: item, old status, new status, time (built in CAIRN-915, see below). | The item and that record. | From the cutover of the transition journal. |
+| Decided | The same journal, for a decision that became settled. | The item and that record. | From the cutover of the transition journal. |
 | Started | `agent_session.started_at`. | The session. | Available. |
 | Handoff | The coordinator handoff record; its `created_at`. | The handoff. | Available. |
 | Action of the owner | The event that the action published. | The event. | Available for "Write". Not available for acknowledge and cancel. |
 | Stopped | A record that is written once for each stop and has its own time: a capture row of the session with the hook `SessionEnd`. The session row itself is not such a record: a later start writes over it. | The session, its execution and that time. | Available where the harness reports the hook. Else not available. A session that only lost its heartbeat gets no entry. |
 | Compaction | A capture row of the session with the hook `PreCompact`: one row for each compaction, with its own time. | The session and that time. | Available where the harness reports the hook. A counter, or one stored time that a later compaction can change, dates nothing: not available. |
-| Landed | N6: the notice of the landing tool, published after the push was checked. | The project and the commit hash. | Not available. From the day of owner decision 2 and the first notice of the trusted producer. |
+| Landed | N6: the notice of the landing tool, published after the push was checked. | The project and the commit hash. | From the first notice of the trusted producer (built in CAIRN-918). |
 
 - **The transition journal (proposed).** Today nothing in the store dates a
   change of a ledger status. The proposed journal writes one record for each
@@ -919,10 +919,17 @@ and cannot date a change that happened twice.
   is not built, the page says "completed: not available" and "decided: not
   available", in the totals, in the figure on Plant and at the end of the list
   ("before DATE: not available"). It never fills the gap from `updated_at` or
-  from a linked event.
+  from a linked event. **Built (CAIRN-915):** `cairn.campaign_ledger_transition`
+  (migration 097), written by a trigger on the ledger, so every write path
+  records its changes; records are append-only.
 - **Dependencies.** Completed and decided depend on the transition journal
   ([slice 6b](#8-slices)). Landed depends on owner decision 2 and N6 (slice
   9). Replies, starts and handoffs depend on nothing new.
+- **Landing notices (built, CAIRN-918).** `cairn.landing_notice` (migration
+  098) holds one row for each project and commit. Only the profile `git-land`
+  (`agent/git-land`) may write it, through the operation `landing-notice`.
+  It is not an agent event: no delivery, no memory record. See
+  [landing notices](../git-integration.md#landing-notices).
 - **Four things, four sources.** A turn that ended is a state of a pane, not
   an entry. A decision and a completion are records of the journal. A landing
   is a notice that the landing tool sent after it checked the push. None is

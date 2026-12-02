@@ -244,6 +244,10 @@ var agentJSONHelp = map[string]agentJSONHelpSpec{
 		Detail:  "Report one selected-capture invocation under a session SHA-256 reference.\nThe snapshot SHA-256 and provider usage are optional; unknown metrics stay null.\nMethod /2 may report admission_candidate=transport_only as a shadow observation;\nit does not skip selection or authenticate the wake text. This is hook testimony,\nindependent of the capture marker or task acceptance. No dialogue, note body,\nmodel output or credentials are accepted.\n",
 		Example: `{"request_id":"NEW_UUID","repo":"REPOSITORY","harness":"claude","hook_event":"PreCompact","method":"cairn-lifecycle/capture-meter/2","session_sha256":"SESSION_SHA256","snapshot_sha256":"SNAPSHOT_SHA256","outcome":"saved","selector_outcome":"completed","duration_ms":1800,"input_tokens":2100,"output_tokens":40}`,
 	},
+	"landing-notice": {
+		Detail:  "Record that a push to trunk succeeded: the project (repository name), the full\ncommit name trunk now holds, its first line, and the harness and native session\nthat ran the landing tool when known. Only the landing tool's own profile\n(git-land) may call it. The notice is no event: it makes no delivery, wakes\nnobody and has no memory record. A repeated push of the same commit returns\nthe first notice with recorded=false.\n",
+		Example: `{"request_id":"NEW_UUID","project":"cairn","commit":"FULL_40_HEX_COMMIT","subject":"First line of the commit","harness":"claude","native_session_id":"NATIVE_SESSION_ID"}`,
+	},
 	"capture-observations": {
 		Detail:  "Read retained capture invocation history with a local profile.\nRows are ordered by store sequence and may be filtered by session_sha256.\nAn absent row or null metric is unknown, not zero. This is separate from\nthe latest capture marker in the hook's session state.\n",
 		Example: `{"repo":"REPOSITORY","limit":100,"offset":0}`,

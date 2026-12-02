@@ -311,6 +311,7 @@ var serverOperations = []OperationSpec{
 	bindStore(OperationSpec{Name: "usage-coverage", SourceFile: "server.go", RemoteAllowed: true, RetryClass: "request-id"}, (*core.Store).RecordUsageCoverage),
 	bindStore(OperationSpec{Name: "recall-observation", SourceFile: "server.go", RemoteAllowed: true, RetryClass: "request-id"}, (*core.Store).RecordRecallObservation),
 	bindStore(OperationSpec{Name: "capture-observation", SourceFile: "server.go", RemoteAllowed: true, RetryClass: "request-id"}, (*core.Store).RecordCaptureObservation),
+	bindStore(OperationSpec{Name: "landing-notice", SourceFile: "server.go", RemoteAllowed: false, RetryClass: "request-id"}, (*core.Store).RecordLandingNotice),
 	bindStore(OperationSpec{Name: "delivery-observation", SourceFile: "server.go", RemoteAllowed: true, RetryClass: "request-id"}, (*core.Store).RecordDeliveryObservation),
 	bindStore(OperationSpec{Name: "capture-observations", SourceFile: "server.go", RequiresLocalDestination: true, LocalDestinationMessage: "capture observation history requires a local profile", RemoteAllowed: false, RetryClass: "read"}, (*core.Store).CaptureObservations),
 	bindStore(OperationSpec{Name: "evidence-impact", SourceFile: "server.go", RequiresLocalDestination: true, LocalDestinationMessage: "evidence impact inspection requires a local profile", RemoteAllowed: false, RetryClass: "read"}, (*core.Store).InspectEvidenceImpact),

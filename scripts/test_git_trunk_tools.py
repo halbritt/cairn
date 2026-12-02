@@ -60,6 +60,12 @@ class GitTrunkToolsTests(unittest.TestCase):
         self.repo = self.root / "repo"
         self.wt_base = self.root / "worktrees"
         self.state_dir = self.root / "hook-state"
+        # No test may reach the host's Cairn: landing notices look for the
+        # git-land profile under this empty home.
+        self.cairn_home = self.root / "cairn-home"
+        environment = patch.dict(os.environ, {"CAIRN_HOME": str(self.cairn_home)})
+        environment.start()
+        self.addCleanup(environment.stop)
 
         subprocess.run(["git", "init", "--bare", "-b", "main", str(self.origin)], check=True, capture_output=True)
         subprocess.run(["git", "clone", str(self.origin), str(self.repo)], check=True, capture_output=True)
@@ -773,6 +779,95 @@ class GitTrunkToolsTests(unittest.TestCase):
         self.assertEqual(_git(self.repo, "rev-parse", "origin/main"), final)
         self.assertTrue(result["pushed"])
         self.assertFalse(wt.exists())
+
+    def _fake_cairn(self, *replies: tuple[int, str]) -> Path:
+        """Provision a git-land profile and a cairn that logs each call."""
+        profiles = self.cairn_home / "event-profiles"
+        profiles.mkdir(parents=True)
+        (profiles / "git-land.token").write_text("fixture-token\n")
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        calls = self.root / "cairn-calls.jsonl"
+        script = bin_dir / "cairn"
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import json,sys\nfrom pathlib import Path\n"
+            f"calls = Path({str(calls)!r})\n"
+            "n = len(calls.read_text().splitlines()) if calls.exists() else 0\n"
+            "with calls.open('a') as f: f.write(json.dumps({'argv': sys.argv[1:], 'stdin': sys.stdin.read()}) + '\\n')\n"
+            f"replies = {list(replies)!r}\n"
+            "code, out = replies[min(n, len(replies) - 1)]\n"
+            "print(out) if code == 0 else print(out, file=sys.stderr)\n"
+            "sys.exit(code)\n"
+        )
+        script.chmod(0o755)
+        return calls
+
+    def _calls(self, calls: Path) -> list[dict[str, object]]:
+        if not calls.exists():
+            return []
+        return [json.loads(line) for line in calls.read_text().splitlines()]
+
+    def test_landing_notice_names_project_commit_subject_and_session(self) -> None:
+        calls = self._fake_cairn((0, '{"recorded": true}'))
+        wt = self._landing_worktree("notice", {"n.txt": "n\n"})
+        env = {"PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"],
+               "CLAUDE_CODE_SESSION_ID": "0b3c-session", "CODEX_THREAD_ID": ""}
+        with patch.dict(os.environ, env):
+            result = git_land(wt)
+        self.assertTrue(result["pushed"])
+        self.assertEqual(result["landing_notice"], "recorded")
+        [call] = self._calls(calls)
+        token = str(self.cairn_home / "event-profiles/git-land.token")
+        self.assertEqual(call["argv"], ["agent", "--token-file", token, "landing-notice"])
+        sent = json.loads(call["stdin"])
+        self.assertEqual(sent.pop("commit"), self._origin_trunk())
+        self.assertRegex(sent.pop("request_id"), r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-")
+        self.assertEqual(sent, {"project": "repo", "subject": "notice: landed work",
+                                "harness": "claude", "native_session_id": "0b3c-session"})
+
+    def test_landing_notice_is_sent_only_after_a_push_that_succeeded(self) -> None:
+        calls = self._fake_cairn((0, '{"recorded": true}'))
+        path = {"PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"]}
+        wt = self._landing_worktree("unpushed", {"u.txt": "u\n"})
+        with patch.dict(os.environ, path):
+            result = git_land(wt, no_push=True)
+        self.assertFalse(result["pushed"])
+        self.assertEqual(result["landing_notice"], "skipped: not pushed")
+        # A push that git refuses ends git-land before any notice.
+        _git(self.repo, "checkout", "main")
+        hook = self.origin / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        wt = self._landing_worktree("refused", {"r.txt": "r\n"})
+        with patch.dict(os.environ, path), self.assertRaises(subprocess.CalledProcessError):
+            git_land(wt)
+        self.assertEqual(self._calls(calls), [])
+
+    def test_landing_notice_failure_keeps_the_landing_and_retries_once(self) -> None:
+        calls = self._fake_cairn((1, "cairn: API unavailable"))
+        wt = self._landing_worktree("offline", {"o.txt": "o\n"})
+        err = io.StringIO()
+        with patch.dict(os.environ, {"PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"],
+                                     "CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": "thread-7"}), \
+                contextlib.redirect_stderr(err):
+            result = git_land(wt)
+        self.assertTrue(result["pushed"] and result["worktree_removed"])
+        self.assertEqual(result["landing_notice"], "not recorded: cairn: API unavailable")
+        self.assertIn("landing notice not recorded", err.getvalue())
+        first, second = self._calls(calls)
+        self.assertEqual(first["stdin"], second["stdin"])
+        self.assertEqual(json.loads(first["stdin"])["harness"], "codex")
+
+    def test_landing_notice_repeat_and_missing_profile(self) -> None:
+        with patch.dict(os.environ, {"PATH": str(self.root / "absent") + os.pathsep + os.environ["PATH"]}):
+            result = git_land(self._landing_worktree("no-profile", {"p.txt": "p\n"}))
+        self.assertEqual(result["landing_notice"], "skipped: no git-land profile")
+        calls = self._fake_cairn((0, '{"recorded": false}'))
+        with patch.dict(os.environ, {"PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"]}):
+            result = git_land(self._landing_worktree("again", {"a.txt": "a\n"}))
+        self.assertEqual(result["landing_notice"], "already recorded")
+        self.assertEqual(len(self._calls(calls)), 1)
 
     def test_unavailable_or_invalid_comparator_is_unknown(self) -> None:
         with patch.dict(os.environ, {"PATH": str(self.root / "absent")}):

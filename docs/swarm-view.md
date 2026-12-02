@@ -349,9 +349,25 @@ its Station. The page does not read subscription quota yet and says so.
 
 Open `/shift` for the last eight hours, 24 hours or seven days. Filter the
 activity by type. Replies, starts, handoffs and owner writes have dated
-sources. Stops and compactions cover reporting harnesses. Completed and
-decided need dated ledger changes, and landed needs verified landing notices.
-Plant links to the full list from its recent activity.
+sources. Stops and compactions cover reporting harnesses.
+
+- **Completed** and **decided** come from the ledger's transition journal:
+  one record for each change of a ledger item's status, written by the store
+  itself (migration 097). An assignment that becomes `completed` is one
+  completed entry; a decision that becomes `settled` is one decided entry.
+  An edit that keeps the status writes nothing; a second real change is a
+  second entry. The first record of the journal is the cutover. Before it the
+  totals and the end of the list say "not available before" that time, and
+  without any record "not available"; never 0.
+- **Landed** comes only from the landing notices of `git-land` (see
+  [landing notices](git-integration.md#landing-notices)): the project and
+  short commit name (`cairn@39a53e6f`) and its first line, and the agent when its session is
+  known. Before the first notice it reads "not available".
+
+Plant links to the full list from its recent activity. Its figure counts
+replies and starts, and completed, decided and landed once each has a source;
+its line below names each type that is not available. The preview on Plant
+leaves out ledger text and the owner's writes.
 
 ### Checking the screens on a disposable store
 

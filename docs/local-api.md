@@ -301,7 +301,8 @@ Core memory and observation operations include `create`, `edit`, `revise`, `appe
 `replace`, `set-sections`, `cite`, `delete`, ordinary `supersede`, `compile`,
 `recompile`, `explain-page`, `index`, `expand`, `expand-evidence`, `get`, `history`,
 `evidence`, `usage`, `usage-coverage`, `capture-observation`,
-`delivery-observation`, `refusal-stats`; local-profile-only `conflicts`, `conflict`,
+`delivery-observation`, `refusal-stats`; `landing-notice` for the `git-land`
+profile only ([landing notices](git-integration.md#landing-notices)); local-profile-only `conflicts`, `conflict`,
 `preview-retract`, `supersession`, `capture-observations`, `evidence-impact`,
 `check-evidence`, `refusal`, `use-report`, `telemetry-report`, and `run-report`;
 local-host-only `run-status`, `assess-run`, `assessments`, `assessments-page`; and
