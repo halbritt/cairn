@@ -49,6 +49,9 @@ type plantObservation struct {
 	window     string
 	revision   uint64
 	changed    bool
+	// capacityChanged and directoryChanged say that this observation holds
+	// new data for that one screen.
+	capacityChanged, directoryChanged bool
 }
 type plantLease struct {
 	revision      uint64
@@ -160,7 +163,7 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 		v.tokens = tokens.Source
 		tokens.Source.Read = nil
 		_, v.quota = hostSourceOf(s.usage, now, usageReason)
-		v.changed = false
+		v.changed, v.capacityChanged, v.directoryChanged = false, false, false
 		var factsChanged bool
 		if err != nil {
 			v.store = "not readable"
@@ -213,9 +216,9 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 			room.Quota, room.Tokens = &quota, &tokens
 			capacity, _ := json.Marshal(room)
 			directory, _ := json.Marshal(s.agentDirectory(lastFacts, projection, pane, now))
-			directoryChanged := !bytes.Equal(directory, v.directory)
+			v.directoryChanged = !bytes.Equal(directory, v.directory)
 			v.directory = directory
-			capacityChanged := !bytes.Equal(capacity, v.capacity)
+			v.capacityChanged = !bytes.Equal(capacity, v.capacity)
 			v.capacity = capacity
 			for _, l := range projection.Lines {
 				if attention.currentLines[l.ID] {
@@ -233,7 +236,10 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 			detailsChanged := v.attention == nil || !reflect.DeepEqual(v.attention.details, attention.details)
 			v.attention = &attention
 			data, _ := json.Marshal(projection)
-			if directoryChanged || capacityChanged || detailsChanged || !bytes.Equal(needs, v.needs) || !bytes.Equal(data, v.census) || (v.store == "live" && h.current.store != "live") {
+			// Quota, tokens and context room change far more often than the
+			// census. They do not make a revision: a page of Plant, of a line
+			// or of Needs you is sent again only when its own data changed.
+			if detailsChanged || !bytes.Equal(needs, v.needs) || !bytes.Equal(data, v.census) || (v.store == "live" && h.current.store != "live") {
 				v.needs = needs
 				h.record(&v, data, s.now())
 			}
@@ -250,11 +256,25 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 	}
 }
 
+// nudgePlant asks for one projection now, so that the first reading of a
+// host reader does not wait for the next turn of the store read.
+func (s *swarmServer) nudgePlant() {
+	h := &s.plant
+	h.mu.Lock()
+	refresh := h.refresh
+	h.mu.Unlock()
+	select {
+	case refresh <- struct{}{}:
+	default:
+	}
+}
+
 // hostReaders starts or stops the readers of quota and tokens with the first
 // and the last page. A reader that is not set up reads nothing.
 func (s *swarmServer) hostReaders(open bool) {
 	if s.usage != nil {
 		if open {
+			s.usage.onFirstRead(s.nudgePlant)
 			s.usage.acquire()
 		} else {
 			s.usage.release()
@@ -262,6 +282,7 @@ func (s *swarmServer) hostReaders(open bool) {
 	}
 	if s.tokens != nil {
 		if open {
+			s.tokens.onFirstRead(s.nudgePlant)
 			s.tokens.acquire()
 		} else {
 			s.tokens.release()
@@ -524,6 +545,7 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 	var traffic plantTraffic
 	windowChanges := r.URL.Query().Get("windows") == "changes"
 	var sentWindows *windowSource
+	var sentQuota, sentTokens *hostSource
 	for {
 		select {
 		case <-ctx.Done():
@@ -561,6 +583,13 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 					sentWindows = t.Windows
 				}
 			}
+			// The state of the quota and token readers goes out with its
+			// first reading and with every change, as the windows source does.
+			if reflect.DeepEqual(sentQuota, t.Quota) && reflect.DeepEqual(sentTokens, t.Tokens) {
+				t.Quota, t.Tokens = nil, nil
+			} else {
+				sentQuota, sentTokens = t.Quota, t.Tokens
+			}
 			if first && cursorText != "" {
 				replay, valid := history.replay(window, cursor, v.revision)
 				if !valid {
@@ -583,8 +612,11 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 				data = v.needs
 			}
 			freshSnapshot := (scope == "needs" || strings.HasPrefix(scope, "station:") || strings.HasPrefix(scope, "line:")) && v.store == "live" && !v.db.Before(started) && grantedWindow != v.window
-			if len(data) > 0 && (v.changed || first || freshSnapshot || traffic.omitted > 0) {
-				if !traffic.allow(now, len(data)+64, v.changed, first) {
+			// A change of Capacity or of the directory alone is sent to its
+			// own screen. It is no revision of Plant.
+			changed := v.changed || scope == "capacity" && v.capacityChanged || scope == "agents" && v.directoryChanged
+			if len(data) > 0 && (changed || first || freshSnapshot || traffic.omitted > 0) {
+				if !traffic.allow(now, len(data)+64, changed, first) {
 					t.Partial = true
 					t.Omitted = traffic.omitted
 				} else {

@@ -45,6 +45,10 @@ type swarmLoop[T any] struct {
 	// left. idle, when set, is called then too.
 	forgets bool
 	idle    func()
+	// started is when the loop last began to read. firstRead, when set, is
+	// called after the first read of each start, with no lock held.
+	started   time.Time
+	firstRead func()
 
 	mu          sync.Mutex
 	wallUsers   int
@@ -85,6 +89,7 @@ func (l *swarmLoop[T]) startLocked() {
 	if l.cancel == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		l.cancel = cancel
+		l.started = time.Now()
 		go l.run(ctx)
 	}
 }
@@ -112,6 +117,7 @@ func (l *swarmLoop[T]) stopIfIdleLocked() {
 }
 
 func (l *swarmLoop[T]) run(ctx context.Context) {
+	first := true
 	for ctx.Err() == nil {
 		readCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		observation := l.read(readCtx)
@@ -124,8 +130,13 @@ func (l *swarmLoop[T]) run(ctx context.Context) {
 			return
 		}
 		l.keepLocked(&observation)
+		told := l.firstRead
 		l.mu.Unlock()
 		cancel()
+		if first && told != nil {
+			told()
+		}
+		first = false
 		completed := time.Now()
 		for {
 			l.mu.Lock()
@@ -149,6 +160,12 @@ func (l *swarmLoop[T]) run(ctx context.Context) {
 			break
 		}
 	}
+}
+
+func (l *swarmLoop[T]) onFirstRead(told func()) {
+	l.mu.Lock()
+	l.firstRead = told
+	l.mu.Unlock()
 }
 
 // keepLocked makes one observation the latest. A good one is also the last

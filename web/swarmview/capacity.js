@@ -24,7 +24,7 @@ function factoryCapacityPage({ el, node, set, age, time, until }) {
       p
         ? // With a failed reader every agent is not known: the count adds nothing.
           p.last_good
-          ? " · Current risk not known"
+          ? " · risk not known"
           : " · " + p.risk + " at risk · " + p.unknown + " not known"
         : "",
     );
@@ -263,7 +263,7 @@ function factoryCapacityPage({ el, node, set, age, time, until }) {
         " ago",
       );
       if (live && least.low) parts.push(" · low: under 15% left");
-    }
+    } else if (live && least.low) parts.push(", low");
     if (!live) parts.push(" · " + sourceState(src));
     target.replaceChildren(...parts);
   }
@@ -368,23 +368,25 @@ function factoryCapacityPage({ el, node, set, age, time, until }) {
   function quotaRows(c) {
     const q = c.quota,
       box = el("quota-rows");
+    // A row is known by where its name comes from and by the name.
     const open = new Set(
       [...box.querySelectorAll("details[open]")].map(
-        (d) => d.closest("li").dataset.name,
+        (d) => d.closest("li").dataset.row,
       ),
     );
     const focus = document.activeElement?.closest("#quota-rows li");
     const focused = focus && {
-      name: focus.dataset.name,
+      name: focus.dataset.row,
       href: document.activeElement.getAttribute("href"),
       summary: document.activeElement.tagName === "SUMMARY",
     };
     const src = q.source;
     quotaSource = src;
+    quotaReadings = q.rows.some((r) => r.at);
     readers();
     const rows = q.rows.map((r) => {
       const li = node("li", "quota-row");
-      li.dataset.name = r.name;
+      li.dataset.row = (r.unmapped ? "account " : "subscription ") + r.name;
       const head = node("div", "quota-head");
       head.append(node("strong", "", r.name));
       if (r.harness) head.append(" · " + r.harness);
@@ -412,7 +414,7 @@ function factoryCapacityPage({ el, node, set, age, time, until }) {
       return li;
     });
     const unknown = node("li", "quota-row");
-    unknown.dataset.name = "";
+    unknown.dataset.row = "not known";
     const head = node("div", "quota-head");
     head.append(
       node("strong", "", "Subscription not known"),
@@ -430,8 +432,8 @@ function factoryCapacityPage({ el, node, set, age, time, until }) {
     box.replaceChildren(...rows, unknown);
     for (const li of box.children) {
       const d = li.querySelector("details");
-      if (d && open.has(li.dataset.name)) d.open = true;
-      if (focused && focused.name === li.dataset.name) {
+      if (d && open.has(li.dataset.row)) d.open = true;
+      if (focused && focused.name === li.dataset.row) {
         const target = focused.summary
           ? li.querySelector("summary")
           : [...li.querySelectorAll("a")].find(
@@ -453,10 +455,11 @@ function factoryCapacityPage({ el, node, set, age, time, until }) {
             " agents online.",
     );
   }
+  // Each step begins where the step below it would round up to 1000.
   const millions = (n) =>
-    n >= 1e9
+    n >= 999.95e6
       ? (n / 1e9).toFixed(2) + " billion"
-      : n >= 1e6
+      : n >= 999500
         ? (n / 1e6).toFixed(1) + " million"
         : n >= 1e4
           ? Math.round(n / 1e3) + " thousand"
@@ -517,7 +520,7 @@ function factoryCapacityPage({ el, node, set, age, time, until }) {
     if (page && link.getAttribute("href") !== page) link.href = page;
   }
   // The time of a read comes with each tick, not with the snapshot.
-  let quotaSource, quotaRead;
+  let quotaSource, quotaRead, quotaReadings;
   function readers(tick) {
     if (tick) quotaRead = tick.read;
     if (!quotaSource) return;
@@ -528,7 +531,9 @@ function factoryCapacityPage({ el, node, set, age, time, until }) {
           ? "Read " + clock(quotaRead) + "."
           : ""
         : sourceWords("Quota", quotaSource) +
-            ". Each row shows its last good reading with its age. No row is marked as low.",
+            (quotaReadings
+              ? ". Each row shows its last good reading with its age. No row is marked as low."
+              : "."),
     );
   }
   function hostParts(c) {

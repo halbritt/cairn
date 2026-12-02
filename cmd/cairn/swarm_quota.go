@@ -36,6 +36,8 @@ const (
 	// The token service sends every day that it keeps, with its hours.
 	tokenLimit = 128 << 20
 	quotaLow   = 15
+	// The clock of a service on this host may run a little ahead of a read.
+	tokenClockSlack = time.Minute
 )
 
 // The closed list of reasons of section 4. An error that fits none has no
@@ -133,6 +135,11 @@ func hostSourceOf[T any](l *swarmLoop[T], now time.Time, reason func(*T) string)
 		}
 	}
 	if l.failedSince.IsZero() {
+		// A loop reads only while a page is open. After a pause its first
+		// read is awaited: an old reading from before the pause is no fault.
+		if l.observed(l.latest).Before(l.started) && now.Sub(l.started) <= l.staleAfter {
+			return nil, hostSource{Status: "waiting"}
+		}
 		// No read failed: the loop gave nothing new within its deadline.
 		source.Status, source.Reason = "old", hostTooOld
 		since := l.observed(l.latest).Add(l.staleAfter)
@@ -154,9 +161,16 @@ func validSwarmHostTarget(raw string) bool {
 	if err != nil || u.Scheme != "http" || u.User != nil || u.Opaque != "" || u.Fragment != "" || strings.ContainsAny(raw, "#\\ ") {
 		return false
 	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	} else if strings.HasSuffix(u.Host, ":") {
+		return false
+	}
 	host := u.Hostname()
 	ip := net.ParseIP(host)
-	return host == "localhost" || ip != nil && ip.IsLoopback()
+	return strings.EqualFold(host, "localhost") || ip != nil && ip.IsLoopback()
 }
 
 // validSwarmUsagePage admits the address of a usage page of the host, by the
@@ -174,6 +188,17 @@ func validSwarmUsagePage(raw string) bool {
 }
 
 var errHostTooLarge = errors.New("answer too large")
+
+// hostAnswerEnds refuses an answer that goes on after its one JSON value.
+func hostAnswerEnds(dec *json.Decoder) error {
+	if _, err := dec.Token(); err != io.EOF {
+		if err != nil {
+			return err
+		}
+		return errors.New("answer not valid")
+	}
+	return nil
+}
 
 type hostLimitReader struct {
 	r    io.Reader
@@ -289,7 +314,11 @@ func parseSwarmUsage(r io.Reader) (swarmUsageObservation, error) {
 			} `json:"windows"`
 		} `json:"accounts"`
 	}
-	if err := json.NewDecoder(r).Decode(&answer); err != nil {
+	dec := json.NewDecoder(r)
+	if err := dec.Decode(&answer); err != nil {
+		return out, err
+	}
+	if err := hostAnswerEnds(dec); err != nil {
 		return out, err
 	}
 	if answer.Schema != usageSchema || answer.Accounts == nil || answer.StaleAfter == nil || *answer.StaleAfter < 1 || *answer.StaleAfter > 86400 || len(*answer.Accounts) > 64 {
@@ -315,7 +344,12 @@ func parseSwarmUsage(r io.Reader) (swarmUsageObservation, error) {
 				window.duration = time.Duration(seconds) * time.Second
 			}
 			if w.Resets != nil {
-				window.resets, _ = time.Parse(time.RFC3339Nano, *w.Resets)
+				// A reset time that cannot be read leaves open whether the
+				// window has ended, so its value is not a valid reading.
+				var err error
+				if window.resets, err = time.Parse(time.RFC3339Nano, *w.Resets); err != nil && window.value == "" {
+					window.value = "invalid"
+				}
 			}
 			if kind := usageKinds[w.Applicability.Kind]; w.Applicability.State == "known" && kind != "" && len(w.Applicability.IDs) > 0 && len(w.Applicability.IDs) <= 4 {
 				known := true
@@ -397,6 +431,9 @@ func parseSwarmTokens(r io.Reader) (swarmTokenObservation, error) {
 	if _, err := dec.Token(); err != nil {
 		return out, err
 	}
+	if err := hostAnswerEnds(dec); err != nil {
+		return out, err
+	}
 	at, err := time.Parse(time.RFC3339Nano, generated)
 	if err != nil || schema != tokenSchema || !seen || zone != "Etc/UTC" && zone != "UTC" {
 		return out, invalid
@@ -446,10 +483,15 @@ func newSwarmTokenReader(target string) func(context.Context) swarmTokenObservat
 			out, err = parseSwarmTokens(r)
 			return err
 		})
-		if reason != "" {
-			return swarmTokenObservation{ObservedAt: time.Now(), failed: true, reason: reason}
+		now := time.Now()
+		if reason == "" && out.generated.After(now.Add(tokenClockSlack)) {
+			// A count dated after this moment has no age that can be shown.
+			reason = hostInvalid
 		}
-		out.ObservedAt = time.Now()
+		if reason != "" {
+			return swarmTokenObservation{ObservedAt: now, failed: true, reason: reason}
+		}
+		out.ObservedAt = now
 		return out
 	}
 }
@@ -494,16 +536,25 @@ func parseSwarmSubscriptions(data []byte) (*swarmSubscriptions, error) {
 	}
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&file); err != nil || file.Schema != "cairn.swarm-subscriptions/1" || len(file.Subscriptions) > 64 {
+	if err := dec.Decode(&file); err != nil || hostAnswerEnds(dec) != nil || file.Schema != "cairn.swarm-subscriptions/1" || file.Subscriptions == nil || len(file.Subscriptions) > 64 {
 		return nil, invalid("SUBSCRIPTION_MAP_REFUSED")
 	}
 	out := &swarmSubscriptions{list: file.Subscriptions, binding: map[string]int{}}
-	names, accounts := map[string]bool{}, map[string]bool{}
+	// A name is shown beside account names that the map does not know, so no
+	// name may read as another name, as an account or as the last row.
+	names, accounts := map[string]bool{"subscription not known": true}, map[string]bool{}
+	for _, s := range file.Subscriptions {
+		accounts[strings.ToLower(s.Account)] = true
+	}
+	if len(accounts) != len(file.Subscriptions) {
+		return nil, invalid("SUBSCRIPTION_MAP_REFUSED")
+	}
 	for i, s := range file.Subscriptions {
-		if !subscriptionName.MatchString(s.Name) || !usageAccountName.MatchString(s.Account) || s.Harness != "" && !usageAccountName.MatchString(s.Harness) || names[s.Name] || accounts[s.Account] || len(s.Bindings) > 64 {
+		name := strings.ToLower(s.Name)
+		if !subscriptionName.MatchString(s.Name) || strings.HasSuffix(s.Name, " ") || !usageAccountName.MatchString(s.Account) || s.Harness != "" && !usageAccountName.MatchString(s.Harness) || names[name] || accounts[name] && name != strings.ToLower(s.Account) || len(s.Bindings) > 64 {
 			return nil, invalid("SUBSCRIPTION_MAP_REFUSED")
 		}
-		names[s.Name], accounts[s.Account] = true, true
+		names[name] = true
 		for _, b := range s.Bindings {
 			if _, twice := out.binding[b]; twice || b == "" || len(b) > 128 {
 				return nil, invalid("SUBSCRIPTION_MAP_REFUSED")
@@ -630,11 +681,19 @@ func (s *swarmServer) factoryQuota(c *plantCensus, bindings map[string]string, n
 	good, source := hostSourceOf(s.usage, now, usageReason)
 	out := factoryQuota{quotaPreview: quotaPreview{Source: source}, Rows: []quotaRow{}, Unknown: []string{}, Page: s.quotaPage}
 	live := source.Status == "live"
+	// Without an observation a row has no reading to word; with one, a row
+	// that the service does not send says so.
+	missing := "unread"
+	if good != nil {
+		missing = "none"
+	}
 	rows := map[string]int{} // account to row
+	var accounts []string    // row to account
 	if s.subscriptions != nil {
 		for _, sub := range s.subscriptions.list {
 			rows[sub.Account] = len(out.Rows)
-			out.Rows = append(out.Rows, quotaRow{Name: sub.Name, Harness: sub.Harness, Agents: []string{}, Reading: "none"})
+			accounts = append(accounts, sub.Account)
+			out.Rows = append(out.Rows, quotaRow{Name: sub.Name, Harness: sub.Harness, Agents: []string{}, Reading: missing})
 		}
 	}
 	if c.Invalid != "" || c.Total == nil {
@@ -664,10 +723,13 @@ func (s *swarmServer) factoryQuota(c *plantCensus, bindings map[string]string, n
 	for _, id := range good.order {
 		if _, mapped := rows[id]; !mapped {
 			rows[id] = len(out.Rows)
+			accounts = append(accounts, id)
 			out.Rows = append(out.Rows, quotaRow{Name: id, Unmapped: true, Agents: []string{}, Reading: "none"})
 		}
 	}
-	for id, i := range rows {
+	// In the order of the rows, so that equal readings rank the same way on
+	// every projection.
+	for i, id := range accounts {
 		account, sent := good.accounts[id]
 		if !sent || !account.available {
 			continue
@@ -676,10 +738,16 @@ func (s *swarmServer) factoryQuota(c *plantCensus, bindings map[string]string, n
 		at := account.observed
 		row.At = &at
 		// Whether a reading is too old comes from the provider's own values.
-		age := now.Sub(account.observed)
-		current := live && account.fresh && age >= 0 && age <= good.staleAfter
+		// For a reader that is not live the question is asked for the moment
+		// of its last good read.
+		asked := now
+		if !live {
+			asked = good.ObservedAt
+		}
+		age := asked.Sub(account.observed)
+		current := account.fresh && age >= 0 && age <= good.staleAfter
 		row.Reading = "old"
-		if current {
+		if current && live {
 			row.Reading = "fresh"
 		}
 		for _, w := range account.windows {
@@ -696,15 +764,20 @@ func (s *swarmServer) factoryQuota(c *plantCensus, bindings map[string]string, n
 			left := int(w.left)
 			used := 100 - left
 			view.Used, view.Left = &used, &left
+			ranked := false
 			switch {
 			case w.pending || !w.resets.IsZero() && !w.resets.After(now):
 				// The window has reset since this reading.
 				view.State = "historic"
-			case !current || w.stale:
+			case !current || w.stale || !live:
 				view.State = "old"
+				// With a failed reader the measure is the last good one: a
+				// reading that was current when it was last read.
+				ranked = !live && current && !w.stale
 			default:
 				view.State = "fresh"
 				view.Low = w.left < quotaLow
+				ranked = true
 				if view.Window != "" && view.Resets != nil {
 					if elapsed := now.Sub(w.resets.Add(-w.duration)); elapsed >= 0 {
 						passed := min(100, int(elapsed*100/w.duration))
@@ -713,11 +786,8 @@ func (s *swarmServer) factoryQuota(c *plantCensus, bindings map[string]string, n
 				}
 			}
 			row.Windows = append(row.Windows, view)
-			// With a failed reader the measure is the last good one.
-			if view.State == "fresh" || !live && view.State == "old" && account.fresh && !w.stale {
-				if out.Least == nil || w.left < out.Least.exact || w.left == out.Least.exact && row.Name < out.Least.Name {
-					out.Least = &quotaLeast{Name: row.Name, Window: view.Window, Used: used, Left: left, Low: view.Low, At: row.At, exact: w.left}
-				}
+			if ranked && (out.Least == nil || w.left < out.Least.exact) {
+				out.Least = &quotaLeast{Name: row.Name, Window: view.Window, Used: used, Left: left, Low: view.Low, At: row.At, exact: w.left}
 			}
 		}
 	}

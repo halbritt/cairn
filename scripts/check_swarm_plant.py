@@ -807,7 +807,8 @@ def inspect_capacity(seed, plant, url):
                 box = frame.locator(selector).bounding_box()
                 assert box and box["y"] >= 0 and box["y"] + box["height"] < height - (45 if width == 390 else 0), (width,selector,box)
             # AC-102: each frame names what it measures, and no percent stands alone.
-            assert "Quota of Codex B, weekly window: 88% used" in plant.locator("#plant-capacity").inner_text()
+            # A low window is said in words, not by its colour alone.
+            assert "Quota of Codex B, weekly window: 88% used, low" in plant.locator("#plant-capacity").inner_text()
             for frame, selector in [(plant,"#plant-capacity"), (page,"#capacity-quota")]:
                 text = frame.locator(selector).inner_text()
                 assert re.findall(r"\d+%", text) and not re.search(r"\d+%(?! (used|left))", text), text
@@ -996,6 +997,7 @@ def inspect_quota(seed, plant, url):
             for label, words in [(rows["Claude A"]["agents"][0], "Subscription: Claude A"), (quota["unknown"][0], "Subscription: not known")]:
                 station.goto(url + "/agent/" + label)
                 station.locator("#station-agent").get_by_text(words, exact=True).wait_for(timeout=20000)
+                assert not re.search(r"\bcosts?\b|[$€£]\s?\d", station.locator("body").inner_text(), re.I)
         finally:
             station.close()
 

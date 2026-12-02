@@ -8,8 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/halbritt/cairn/core"
 )
 
 // quotaAnswer builds an answer of the usage service from invented accounts.
@@ -179,7 +182,7 @@ func TestQuotaRowsWordEachWindowByTheProvidersValues(t *testing.T) {
 		t.Fatalf("historic = %+v", historic)
 	}
 	// AC-82, AC-86: the measure is the valid fresh window with the least left.
-	if q.Least == nil || q.Least.Name != "Team B" || q.Least.Used != 88 || q.Least.Window != "weekly window" || !q.Least.Low || !q.Least.At.Equal(now.Add(-4*time.Minute)) || q.plantPreview().Least.At != nil || q.plantPreview().Source.Read != nil || q.Least.At == nil {
+	if q.Least == nil || q.Least.Name != "Team B" || q.Least.Used != 88 || q.Least.Window != "weekly window" || !q.Least.Low || q.Least.At == nil || !q.Least.At.Equal(now.Add(-4*time.Minute)) || q.plantPreview().Least.At != nil || q.plantPreview().Source.Read != nil {
 		t.Fatalf("least = %+v", q.Least)
 	}
 	body, _ := json.Marshal(q)
@@ -216,7 +219,8 @@ func TestQuotaRowsWordEachWindowByTheProvidersValues(t *testing.T) {
 	}
 	// An invalid census counts nobody and keeps the readings.
 	bad := plantCensus{Invalid: "Census not valid"}
-	if got := s.factoryQuota(&bad, bindings, now); !got.Invalid || len(got.Unknown) != 0 || len(got.Rows) != 3 {
+	got := s.factoryQuota(&bad, bindings, now)
+	if !got.Invalid || len(got.Unknown) != 0 || len(got.Rows) != 3 || len(got.Rows[1].Agents) != 0 || got.Rows[1].Reading != "old" || *got.Rows[1].Windows[0].Left != 5 {
 		t.Fatalf("invalid census = %+v", got)
 	}
 }
@@ -281,7 +285,8 @@ func TestQuotaReaderFailsAndReturnsAlone(t *testing.T) {
 	}
 	// A reader that never had a good read has nothing to show.
 	empty, _, _ := quotaServer(t, now, "")
-	if q := empty.factoryQuota(census, bindings, now); q.Source.Status != "waiting" || q.Least != nil || len(q.Rows) != 3 {
+	// Before a first reading a row says nothing about the service.
+	if q := empty.factoryQuota(census, bindings, now); q.Source.Status != "waiting" || q.Least != nil || len(q.Rows) != 3 || q.Rows[0].Reading != "unread" {
 		t.Fatalf("before the first read = %+v", q)
 	}
 	failUsage(empty, now, hostInvalid)
@@ -290,7 +295,7 @@ func TestQuotaReaderFailsAndReturnsAlone(t *testing.T) {
 	}
 	// No target in the configuration: the source says so and reads nothing.
 	unset := &swarmServer{}
-	if q := unset.factoryQuota(census, bindings, now); q.Source.Status != hostNotSetUp || len(q.Unknown) != 6 {
+	if q := unset.factoryQuota(census, bindings, now); q.Source.Status != hostNotSetUp || len(q.Unknown) != 6 || len(q.Rows) != 0 {
 		t.Fatalf("not set up = %+v", q)
 	}
 	if tk := unset.factoryTokens(now); tk.Source.Status != hostNotSetUp || tk.Total != nil {
@@ -402,9 +407,11 @@ func TestUsageAnswerIsRefusedWhole(t *testing.T) {
 // Each failure of a read becomes one reason of the closed list. No text of
 // the service or of the error reaches the observation.
 func TestHostReadMapsEachFailureToAFixedReason(t *testing.T) {
-	var mode string
+	// A handler of an earlier case can still run when the next case starts.
+	var mode atomic.Value
+	mode.Store("")
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch mode {
+		switch mode.Load() {
 		case "refused":
 			http.Error(w, "PRIVATE-ERROR-TEXT", http.StatusForbidden)
 		case "redirect":
@@ -428,7 +435,7 @@ func TestHostReadMapsEachFailureToAFixedReason(t *testing.T) {
 		return json.NewDecoder(r).Decode(&v)
 	}
 	for _, c := range []struct{ mode, want string }{{"", ""}, {"refused", hostRefused}, {"redirect", hostRefused}, {"slow", hostTimedOut}, {"large", hostTooLarge}, {"invalid", hostInvalid}} {
-		mode = c.mode
+		mode.Store(c.mode)
 		if got := readSwarmHost(context.Background(), service.URL, 1024, 300*time.Millisecond, parse); got != c.want {
 			t.Errorf("%s = %q, want %q", c.mode, got, c.want)
 		}
@@ -474,6 +481,11 @@ func TestHostTargetsAndUsagePagesAreChecked(t *testing.T) {
 		"http://127.0.0.1:8796/api/machine/quotas/v1": true,
 		"http://localhost:3002/api/daily-burn":        true,
 		"http://[::1]:3002/api/daily-burn?days=2":     true,
+		"http://LOCALHOST:3002/api/daily-burn":        true,
+		"http://127.0.0.1:99999/":                     false,
+		"http://127.0.0.1:/":                          false,
+		"http://127.0.0.1.example.invalid/":           false,
+		"http://localhost.example.invalid/":           false,
 		"https://127.0.0.1:8796/":                     false,
 		"http://user:secret@127.0.0.1:8796/":          false,
 		"http://192.168.1.92:8796/":                   false,
@@ -510,8 +522,9 @@ func TestSubscriptionMapIsCheckedAtStart(t *testing.T) {
 	file := func(entries ...string) []byte {
 		return []byte(`{"schema":"cairn.swarm-subscriptions/1","subscriptions":[` + strings.Join(entries, ",") + `]}`)
 	}
-	subs, err := parseSwarmSubscriptions(file(entry("Team A", "acct-a", `"one","two"`), entry("Team B (shared)", "acct-b", "")))
-	if err != nil || len(subs.list) != 2 || subs.binding["two"] != 0 {
+	// A subscription may carry the name of its own account.
+	subs, err := parseSwarmSubscriptions(file(entry("Team A", "acct-a", `"one","two"`), entry("Team B (shared)", "acct-b", ""), entry("acct-c", "acct-c", "")))
+	if err != nil || len(subs.list) != 3 || subs.binding["two"] != 0 {
 		t.Fatalf("map = %+v, %v", subs, err)
 	}
 	s := &swarmServer{subscriptions: subs}
@@ -519,14 +532,21 @@ func TestSubscriptionMapIsCheckedAtStart(t *testing.T) {
 		t.Fatal("subscription of a binding")
 	}
 	for name, data := range map[string][]byte{
-		"a binding twice":   file(entry("Team A", "acct-a", `"one"`), entry("Team B", "acct-b", `"one"`)),
-		"a name twice":      file(entry("Team A", "acct-a", ""), entry("Team A", "acct-b", "")),
-		"an account twice":  file(entry("Team A", "acct-a", ""), entry("Team B", "acct-a", "")),
-		"a name with marks": file(entry("<b>Team</b>", "acct-a", "")),
-		"an empty binding":  file(entry("Team A", "acct-a", `""`)),
-		"another schema":    []byte(`{"schema":"cairn.swarm-subscriptions/2","subscriptions":[]}`),
-		"an unknown field":  []byte(`{"schema":"cairn.swarm-subscriptions/1","subscriptions":[],"token":"PRIVATE"}`),
-		"not JSON":          []byte("Team A = acct-a"),
+		"a binding twice":                   file(entry("Team A", "acct-a", `"one"`), entry("Team B", "acct-b", `"one"`)),
+		"a name twice":                      file(entry("Team A", "acct-a", ""), entry("Team A", "acct-b", "")),
+		"an account twice":                  file(entry("Team A", "acct-a", ""), entry("Team B", "acct-a", "")),
+		"a name with marks":                 file(entry("<b>Team</b>", "acct-a", "")),
+		"an empty binding":                  file(entry("Team A", "acct-a", `""`)),
+		"names that differ by case only":    file(entry("Team A", "acct-a", ""), entry("team a", "acct-b", "")),
+		"a name that ends with a space":     file(entry("Team A ", "acct-a", "")),
+		"the name of the last row":          file(entry("Subscription not known", "acct-a", "")),
+		"a name that is another's account":  file(entry("acct-b", "acct-a", ""), entry("Team B", "acct-b", "")),
+		"accounts that differ by case only": file(entry("Team A", "acct-a", ""), entry("Team B", "ACCT-A", "")),
+		"no list of subscriptions":          []byte(`{"schema":"cairn.swarm-subscriptions/1"}`),
+		"text after the value":              append(file(entry("Team A", "acct-a", "")), []byte(` {"more":1}`)...),
+		"another schema":                    []byte(`{"schema":"cairn.swarm-subscriptions/2","subscriptions":[]}`),
+		"an unknown field":                  []byte(`{"schema":"cairn.swarm-subscriptions/1","subscriptions":[],"token":"PRIVATE"}`),
+		"not JSON":                          []byte("Team A = acct-a"),
 	} {
 		if got, err := parseSwarmSubscriptions(data); err == nil {
 			t.Errorf("%s was accepted: %+v", name, got)
@@ -542,5 +562,223 @@ func TestQuotaWindowNames(t *testing.T) {
 		if got := quotaWindowName(d); got != want {
 			t.Errorf("%v = %q, want %q", d, got, want)
 		}
+	}
+}
+
+// A reader that is not live gives the last good measure. A reading that was
+// already too old to rank at its last good read does not become the measure.
+func TestFailedQuotaReaderRanksOnlyWhatWasCurrent(t *testing.T) {
+	now := time.Date(2026, 11, 29, 14, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	// stale_after_seconds is the provider's own value: here 300, not 600.
+	answer := strings.Replace(quotaAnswer(now.Add(-6*time.Minute),
+		quotaAccount("acct-a", "fresh", quotaWindow(604800, "9", now.Add(day), "")),
+		quotaAccount("acct-b", "stale", quotaWindow(604800, "3", now.Add(day), "")),
+		quotaAccount("acct-c", "fresh", quotaWindow(604800, "2", now.Add(day), `,"freshness":"stale"`), quotaWindow(604800, "1", now.Add(day), `,"reset_state":"pending_observation"`))),
+		`"stale_after_seconds":600`, `"stale_after_seconds":300`, 1)
+	s, census, bindings := quotaServer(t, now, answer)
+	live := s.factoryQuota(census, bindings, now)
+	if live.Source.Status != "live" || live.Least != nil || quotaRowNamed(t, live, "Team A").Reading != "old" {
+		t.Fatalf("six minutes old with a stale rule of five: %+v, least %+v", live.Rows[0], live.Least)
+	}
+	// The service waits for a reading after a reset: historic, whatever the time.
+	if w := quotaRowNamed(t, live, "Team C").Windows[1]; w.State != "historic" {
+		t.Fatalf("pending observation = %+v", w)
+	}
+	failUsage(s, now.Add(time.Minute), hostUnreached)
+	failUsage(s, now.Add(2*time.Minute), hostUnreached)
+	failed := s.factoryQuota(census, bindings, now.Add(3*time.Minute))
+	if failed.Source.Status != "not readable" || failed.Least != nil {
+		t.Fatalf("a failed reader promoted an old reading: %+v", failed.Least)
+	}
+	// A reading that was current at the last good read is the last good measure,
+	// and the provider's stale word still keeps a reading out.
+	fresh := strings.Replace(quotaAnswer(now.Add(4*time.Minute),
+		quotaAccount("acct-a", "fresh", quotaWindow(604800, "9", now.Add(day), "")),
+		quotaAccount("acct-b", "stale", quotaWindow(604800, "3", now.Add(day), "")),
+		quotaAccount("acct-c", "fresh", quotaWindow(604800, "2", now.Add(day), `,"freshness":"stale"`))),
+		`"stale_after_seconds":600`, `"stale_after_seconds":300`, 1)
+	feedUsage(t, s, now.Add(5*time.Minute), fresh)
+	failUsage(s, now.Add(6*time.Minute), hostUnreached)
+	failUsage(s, now.Add(7*time.Minute), hostUnreached)
+	again := s.factoryQuota(census, bindings, now.Add(30*time.Minute))
+	if again.Source.Status != "not readable" || again.Least == nil || again.Least.Name != "Team A" || again.Least.Left != 9 || again.Least.Low {
+		t.Fatalf("last good measure = %+v", again.Least)
+	}
+	// A reading dated after the read is not current.
+	feedUsage(t, s, now, quotaAnswer(now.Add(time.Hour), quotaAccount("acct-a", "fresh", quotaWindow(604800, "9", now.Add(day), ""))))
+	if future := s.factoryQuota(census, bindings, now); future.Least != nil || future.Rows[0].Reading != "old" {
+		t.Fatalf("a reading from the future = %+v", future.Rows[0])
+	}
+}
+
+// A loop reads only while a page is open. After a pause the old reading is
+// awaited anew, not shown as a fault; a loop that then gives nothing is old.
+func TestHostSourceAfterAPauseAndWithoutARead(t *testing.T) {
+	now := time.Now()
+	s, census, bindings := quotaServer(t, now.Add(-time.Hour), quotaAnswer(now.Add(-time.Hour), quotaAccount("acct-a", "fresh", quotaWindow(604800, "50", now.Add(time.Hour), ""))))
+	s.usage.started = now
+	if q := s.factoryQuota(census, bindings, now.Add(time.Second)); q.Source.Status != "waiting" || q.Source.Failed != nil || q.Least != nil || q.Rows[0].Reading != "unread" {
+		t.Fatalf("after a pause = %+v", q.Source)
+	}
+	// The loop has run past its deadline and gave no read: old, with the time.
+	late := now.Add(usageDeadline + time.Second)
+	q := s.factoryQuota(census, bindings, late)
+	if q.Source.Status != "old" || q.Source.Reason != hostTooOld || q.Source.Failed == nil || q.Rows[0].Windows[0].State != "old" {
+		t.Fatalf("no read within the deadline = %+v", q.Source)
+	}
+	// The first read of a start is announced once, with no lock held.
+	told := 0
+	loop := newSwarmUsageLoop(func(context.Context) swarmUsageObservation {
+		return swarmUsageObservation{failed: true, reason: hostUnreached}
+	}, time.Hour, time.Hour)
+	loop.onFirstRead(func() { loop.mu.Lock(); told++; loop.mu.Unlock() })
+	loop.acquire()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		loop.mu.Lock()
+		done := told
+		loop.mu.Unlock()
+		if done == 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	loop.release()
+	if told != 1 {
+		t.Fatalf("first read announced %d times", told)
+	}
+}
+
+func TestUsageAnswerDetails(t *testing.T) {
+	now := time.Now()
+	window := quotaWindow(604800, "5", now.Add(time.Hour), "")
+	// A reset time that cannot be read leaves the window not valid.
+	o, err := parseSwarmUsage(strings.NewReader(quotaAnswer(now, quotaAccount("acct-a", "fresh", strings.Replace(window, `"resets_at":"`, `"resets_at":"yesterday `, 1)))))
+	if err != nil || o.accounts["acct-a"].windows[0].value != "invalid" {
+		t.Fatalf("unreadable reset = %+v, %v", o.accounts["acct-a"].windows, err)
+	}
+	// An account whose time of observation cannot be read has no reading.
+	o, err = parseSwarmUsage(strings.NewReader(strings.Replace(quotaAnswer(now, quotaAccount("acct-a", "fresh", window)), `"observed_at":"`, `"observed_at":"at `, 1)))
+	if err != nil || o.accounts["acct-a"].available || o.accounts["acct-a"].fresh {
+		t.Fatalf("unreadable observation time = %+v, %v", o.accounts["acct-a"], err)
+	}
+	many := make([]string, 33)
+	for i := range many {
+		many[i] = window
+	}
+	for name, answer := range map[string]string{
+		"more than 32 windows": quotaAnswer(now, quotaAccount("acct-a", "fresh", many...)),
+		"text after the value": quotaAnswer(now, quotaAccount("acct-a", "fresh", window)) + ` {"more":1}`,
+	} {
+		if got, err := parseSwarmUsage(strings.NewReader(answer)); err == nil {
+			t.Errorf("%s was accepted: %+v", name, got)
+		}
+	}
+	at := time.Date(2026, 11, 29, 22, 26, 0, 0, time.UTC)
+	if got, err := parseSwarmTokens(strings.NewReader(tokenAnswer(at, "UTC", tokenDayRow("2026-11-29", 1, "")) + "[]")); err == nil {
+		t.Errorf("token text after the value was accepted: %+v", got)
+	}
+	// A count dated after this moment is refused by the reader.
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		future := time.Now().UTC().Add(time.Hour)
+		_, _ = io.WriteString(w, tokenAnswer(future, "UTC", tokenDayRow(future.Format("2006-01-02"), 1, "")))
+	}))
+	defer service.Close()
+	if o := newSwarmTokenReader(service.URL)(context.Background()); !o.failed || o.reason != hostInvalid {
+		t.Errorf("a count from the future = %+v", o)
+	}
+}
+
+// A change of quota alone is sent to Capacity. It makes no revision of Plant.
+func TestQuotaChangeIsSentToCapacityOnly(t *testing.T) {
+	host := newSwarmTestServer(t, nil, "fixture", swarmNoPanes)
+	var model atomic.Pointer[string]
+	one, two := "model-one", "model-two"
+	model.Store(&one)
+	host.server.plant.read = func(context.Context, string) (core.PlantFacts, error) {
+		return core.PlantFacts{ObservedAt: time.Now(), Generation: 1, Total: 1, Sessions: []core.PlantSession{{ID: "worker", Execution: "run", Label: "agent-1", Project: "orchard", Online: true, Binding: "bind-a", Model: *model.Load()}}}, nil
+	}
+	answer := func(observed time.Time, left string) swarmUsageObservation {
+		o, err := parseSwarmUsage(strings.NewReader(quotaAnswer(observed, quotaAccount("acct-a", "fresh", quotaWindow("null", left, time.Time{}, "")))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	var next atomic.Pointer[swarmUsageObservation]
+	first := answer(time.Now().Add(-time.Minute), "50")
+	next.Store(&first)
+	host.server.usage = newSwarmUsageLoop(func(context.Context) swarmUsageObservation { o := *next.Load(); o.ObservedAt = time.Now(); return o }, 20*time.Millisecond, time.Minute)
+	host.login()
+	plant := host.testStreamPath("/api/swarm/stream", "", nil)
+	defer plant.close()
+	capacity := host.testStreamPath("/api/swarm/capacity/stream", "", nil)
+	defer capacity.close()
+	plant.until(t, "tick")
+	capacity.until(t, "tick")
+	// give makes one reading the newest, lets the loop read it and asks for a
+	// projection. It returns the moments around that.
+	give := func(o swarmUsageObservation) (since, asked time.Time) {
+		since = time.Now()
+		next.Store(&o)
+		time.Sleep(80 * time.Millisecond)
+		asked = time.Now()
+		host.server.nudgePlant()
+		return
+	}
+	// snapshots counts what one screen was sent for the projections from
+	// since, up to the first tick after the asked projection.
+	snapshots := func(c *swarmStreamConn, since, asked time.Time) (n int) {
+		t.Helper()
+		for {
+			ev, before := c.until(t, "tick")
+			var tick plantTick
+			if err := json.Unmarshal([]byte(ev.Data), &tick); err != nil {
+				t.Fatal(err)
+			}
+			if tick.ServerTime.Before(since) {
+				continue
+			}
+			for _, e := range before {
+				if e.Event == "snapshot" {
+					n++
+				}
+			}
+			if !tick.ServerTime.Before(asked) {
+				return n
+			}
+		}
+	}
+	// The age of the reading moves; the measure of Plant does not.
+	since, asked := give(answer(time.Now(), "50"))
+	if n := snapshots(capacity, since, asked); n != 1 {
+		t.Fatalf("Capacity got %d snapshots for a new reading", n)
+	}
+	if n := snapshots(plant, since, asked); n != 0 {
+		t.Fatalf("Plant got %d snapshots for a reading that it does not show", n)
+	}
+	// The measure itself changes: Plant is sent again.
+	since, asked = give(answer(time.Now(), "40"))
+	if n := snapshots(plant, since, asked); n != 1 {
+		t.Fatalf("Plant got %d snapshots for a new measure", n)
+	}
+	if n := snapshots(capacity, since, asked); n != 1 {
+		t.Fatalf("Capacity got %d snapshots for a new measure", n)
+	}
+	// The same holds for the directory: a change that only it shows goes to
+	// it alone.
+	agents := host.testStreamPath("/api/swarm/agents/stream", "", nil)
+	defer agents.close()
+	agents.until(t, "tick")
+	since = time.Now()
+	model.Store(&two)
+	asked = time.Now()
+	host.server.nudgePlant()
+	if n := snapshots(agents, since, asked); n != 1 {
+		t.Fatalf("Agents got %d snapshots for a new model", n)
+	}
+	if n := snapshots(plant, since, asked); n != 0 {
+		t.Fatalf("Plant got %d snapshots for a change of the directory", n)
 	}
 }
