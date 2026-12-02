@@ -117,6 +117,9 @@
   el("window-source").hidden = el("window-age").hidden =
     attention.full || shift.full;
   el("pane-source").hidden = el("pane-age").hidden = shift.full;
+  // Shift activity has no host reader, so it lists none of them.
+  for (const id of ["quota-source", "quota-age", "token-source", "token-age"])
+    el(id).hidden = shift.full;
   let windows = {},
     quota,
     tokens;

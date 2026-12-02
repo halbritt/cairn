@@ -179,6 +179,7 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 			}
 			current.retainDate = true
 			current.windows = v.windows
+			current.quota, current.tokens = v.quota, v.tokens
 			current.panes = v.panes
 			current.paneStatus = v.paneStatus
 			h.publish(current)

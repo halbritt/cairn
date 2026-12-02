@@ -20,7 +20,8 @@ type directoryAgent struct {
 	Pane    string `json:"pane"`
 	State   string `json:"state"`
 	// Subscription is the name from the server's map, or empty when the
-	// binding of the session has no entry there.
+	// binding of the session has no entry there. Only the Station of an
+	// online agent sends it.
 	Subscription string `json:"subscription,omitempty"`
 }
 
@@ -61,7 +62,7 @@ func (s *swarmServer) directoryProject(project string) string {
 }
 
 func (s *swarmServer) directoryIdentity(a core.PlantSession, panes swarmPaneView, now time.Time, local string) directoryAgent {
-	row := directoryAgent{Label: a.Label, Project: s.directoryProject(a.Project), Harness: s.lineSummary(a.Harness), Model: s.lineSummary(a.Model), Host: s.lineSummary(directoryHost(a.Owner, local)), Subscription: s.subscriptionOf(a.Binding)}
+	row := directoryAgent{Label: a.Label, Project: s.directoryProject(a.Project), Harness: s.lineSummary(a.Harness), Model: s.lineSummary(a.Model), Host: s.lineSummary(directoryHost(a.Owner, local))}
 	if plantPaneStatus(panes, now) == "live" {
 		row.Pane = s.lineSummary(panes.Panes[a.ID].paneID)
 	}

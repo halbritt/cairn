@@ -365,6 +365,7 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 	panes := s.paneView(now)
 	local, _ := os.Hostname()
 	out.Identity = s.directoryIdentity(identity, panes, now, local)
+	out.Identity.Subscription = s.subscriptionOf(identity.Binding)
 	family, observed := panes.family[i.ID+"/"+i.Execution]
 	livePanes := plantPaneStatus(panes, now) == "live"
 	agy := f.Harness == "agy" || f.Harness == "antigravity"
