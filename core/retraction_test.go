@@ -145,7 +145,14 @@ func TestConcurrentCompileAndRetraction(t *testing.T) {
 
 func TestConcurrentOverlappingExpandsAndDependentRetraction(t *testing.T) {
 	ctx := context.Background()
-	s, root := testOperator(t)
+	// Exercise the four writers against the two records this test owns.
+	// Earlier tests can otherwise leave a large, unrelated retrieval corpus.
+	_, openStore := reviewDatabase(t)
+	s := openStore(Channel{Principal: "operator:tests", Operator: true})
+	root, err := s.Bootstrap(ctx, BootstrapRequest{uuid.NewString(), "Install synthetic test operator root"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	repo := uuid.NewString()
 	parentDraft := projectNote(repo)
 	parentDraft.Body = "parent exposure barrier fixture_error note"
