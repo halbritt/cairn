@@ -84,6 +84,23 @@ Three independent addresses avoid a circular hash:
 - `manifests/<sha256>/manifest.json` contains
   `cairn.semantic-worker-manifest/1`. Its address hashes its canonical content,
   excluding its own address. Later observations produce a new manifest path.
+- `configs/<sha256>/semantic-rust-{rank,stream,embed}.json` contains immutable
+  `RustWorkerConfig` objects bound to the staged payload.
+
+Passing `--qualify` runs isolated Rule C qualification across the frozen
+19 ranking cases, stream cache restore, 15 positive embedding cases, and typed
+refusal cases inside the network-isolated disposable-HOME sandbox, then
+publishes a new `manifests/<sha256>/manifest.json` with observed `derivations`
+and `qualification.state = "qualified-rule-c"`.
+
+Passing `--activate` writes owner-only `<destination>/active-embed.json` and
+`<destination>/active-selection.json` after verifying that any existing semantic
+index (`--protect-model-sha256`, `<destination>/active-selection.json`, or
+`--check-api-socket`) matches the candidate `embed` `model_sha256` unless
+`--allow-reindex` is supplied. `cairn serve` automatically loads
+`<CAIRN_HOME>/semantic-rust/active-embed.json` when present unless
+`--no-semantic-rust` or an explicit `--semantic-*` flag is given. Passing
+`--deactivate` (with optional `--restore-previous`) reverses activation.
 
 Addresses use compact sorted-key JSON without a final newline. Stored
 `payload.json` and `manifest.json` append a newline, so their whole-file hashes

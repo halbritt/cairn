@@ -257,6 +257,43 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(json.JSONDecodeError):
             package.cargo_messages('{malformed claimed JSON}\n')
 
+    def test_stage_renders_rust_worker_configs_and_protects_active_index(self):
+        qspec = importlib.util.spec_from_file_location('semantic_qualify', Path(__file__).with_name('semantic_qualify.py'))
+        qualify = importlib.util.module_from_spec(qspec)
+        sys.path.insert(0, str(Path(__file__).parent))
+        try:
+            qspec.loader.exec_module(qualify)
+        finally:
+            sys.path.pop(0)
+        staged = self.stage()
+        self.assertEqual(set(staged['configs']), {'rank', 'stream', 'embed'})
+        embed_cfg = package.read_json(staged['configs']['embed']['path'])
+        self.assertEqual(embed_cfg['mode'], 'embed')
+        self.assertEqual(embed_cfg['executable'], str(Path(staged['payload']) / 'bin/cairn-semantic-embed'))
+        with self.assertRaisesRegex(package.PackageError, 'unqualified'):
+            qualify.activate_staged(package, self.destination, staged)
+        manifest = package.read_json(staged['manifest'])
+        manifest['derivations'] = {
+            'rank': {'state': 'observed', 'identity': 'a' * 64, 'algorithm': 'bge-max-chunk/1'},
+            'embed': {'state': 'observed', 'identity': 'b' * 64, 'algorithm': 'bge-original-passages/1', 'dimensions': 384},
+        }
+        manifest['configs'] = staged['configs']
+        manifest['qualification']['state'] = 'qualified-rule-c'
+        with package.stage_root(self.destination) as root:
+            addr = package.digest(package.canonical(manifest))
+            mroot = package.publish_tree(root / 'manifests', addr, {'manifest.json': package.canonical(manifest) + b'\n'})
+        qualified = dict(staged, manifest=str(mroot / 'manifest.json'),
+                         sha256=package.digest(package.canonical(manifest) + b'\n'), qualification='qualified-rule-c')
+        with self.assertRaisesRegex(package.PackageError, 'existing index model_sha256'):
+            qualify.activate_staged(package, self.destination, qualified, protect_model_sha256='c' * 64)
+        activated = qualify.activate_staged(package, self.destination, qualified, protect_model_sha256='b' * 64)
+        active_path = Path(activated['active_embed'])
+        self.assertEqual(active_path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(package.read_json(active_path), embed_cfg)
+        deactivated = qualify.deactivate_staged(package, self.destination)
+        self.assertTrue(deactivated['deactivated'])
+        self.assertFalse(active_path.exists())
+
 
 class TraceEffectsTests(unittest.TestCase):
     def test_store_names_in_output_are_not_store_writes(self):

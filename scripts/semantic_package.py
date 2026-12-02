@@ -7,6 +7,7 @@ import argparse
 from contextlib import contextmanager
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -270,11 +271,25 @@ def stage_root(root):
         raise PackageError('staging lock symlink')
     with lock.open('a+b') as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
-        for name in ('payloads', 'launchers', 'manifests'):
+        for name in ('payloads', 'launchers', 'manifests', 'configs'):
             directory = root / name
             absolute(directory)
             directory.mkdir(mode=0o700, exist_ok=True)
         yield root
+
+
+def rust_worker_config(payload, mode):
+    binary = 'cairn-semantic-embed' if mode == 'embed' else 'cairn-semantic-rank'
+    return {
+        'mode': mode,
+        'executable': str(payload / 'bin' / binary),
+        'model_dir': str(payload / 'model'),
+        'ort_runtime': str(payload / 'native/ort'),
+        'openblas': str(payload / 'native/openblas'),
+        'gfortran': str(payload / 'native/gfortran'),
+        'quadmath': str(payload / 'native/quadmath'),
+        'source_root': str(payload / 'source'),
+    }
 
 
 def worker_environment():
@@ -381,6 +396,12 @@ def stage(root, source, build_root, model, libraries, provenance, abi=None):
         launch_files = {mode: launcher(payload, files, mode, checked_abi) for mode in MODES}
         launch_address = digest(canonical({mode: digest(data) for mode, data in launch_files.items()}))
         launch_root = publish_tree(destination / 'launchers', launch_address, launch_files, MODES)
+        config_files = {'semantic-rust-' + mode + '.json': canonical(rust_worker_config(payload, mode)) + b'\n'
+                        for mode in MODES}
+        config_address = digest(canonical({name: digest(data) for name, data in config_files.items()}))
+        config_root = publish_tree(destination / 'configs', config_address, config_files)
+        configs = {mode: {'path': str(config_root / ('semantic-rust-' + mode + '.json')),
+                          'sha256': digest(config_files['semantic-rust-' + mode + '.json'])} for mode in MODES}
         manifest = {
             'schema': SCHEMA, 'payload': {'address': address, 'path': str(payload), **payload_data},
             'source_identity': {'scheme': 'sha256-canonical-source-member-records/1',
@@ -405,7 +426,23 @@ def stage(root, source, build_root, model, libraries, provenance, abi=None):
         manifest_root = publish_tree(destination / 'manifests', manifest_address,
                                      {'manifest.json': canonical(manifest) + b'\n'})
         return {'manifest': str(manifest_root / 'manifest.json'), 'sha256': digest(canonical(manifest) + b'\n'),
-                'payload': str(payload), 'launchers': manifest['launchers'], 'qualification': 'incomplete'}
+                'payload': str(payload), 'launchers': manifest['launchers'], 'configs': configs,
+                'qualification': 'incomplete'}
+
+
+def _load_qualify():
+    scripts_dir = str(Path(__file__).resolve().parent)
+    added = scripts_dir not in sys.path
+    if added:
+        sys.path.insert(0, scripts_dir)
+    try:
+        spec = importlib.util.spec_from_file_location('semantic_qualify', Path(scripts_dir) / 'semantic_qualify.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        if added and sys.path and sys.path[0] == scripts_dir:
+            sys.path.pop(0)
 
 
 def main():
@@ -416,23 +453,50 @@ def main():
     build_parser.add_argument('--output', required=True)
     stage_parser = commands.add_parser('stage')
     stage_parser.add_argument('--destination', required=True)
-    stage_parser.add_argument('--source-root', required=True)
-    stage_parser.add_argument('--build', required=True)
-    stage_parser.add_argument('--model-dir', required=True)
+    stage_parser.add_argument('--source-root')
+    stage_parser.add_argument('--build')
+    stage_parser.add_argument('--model-dir')
     for role in LIBRARIES:
-        stage_parser.add_argument('--' + role, required=True)
-    stage_parser.add_argument('--provenance', required=True)
+        stage_parser.add_argument('--' + role)
+    stage_parser.add_argument('--provenance')
     stage_parser.add_argument('--abi-prerequisites')
+    stage_parser.add_argument('--qualify', action='store_true', help='run isolated Rule C qualification and publish observed manifest')
+    stage_parser.add_argument('--activate', action='store_true', help='write active-embed.json after index-protection checks')
+    stage_parser.add_argument('--deactivate', action='store_true', help='remove active-embed.json (or restore previous with --restore-previous)')
+    stage_parser.add_argument('--restore-previous', action='store_true', help='restore previous active-embed.json on --deactivate')
+    stage_parser.add_argument('--protect-model-sha256', help='expected existing semantic index model_sha256 to protect')
+    stage_parser.add_argument('--check-api-socket', help='optional live Cairn API socket to check existing semantic index')
+    stage_parser.add_argument('--cairn', help='cairn CLI path for --check-api-socket')
+    stage_parser.add_argument('--token-file', help='agent token file for --check-api-socket')
+    stage_parser.add_argument('--repo', help='repository collection for --check-api-socket')
+    stage_parser.add_argument('--allow-reindex', action='store_true', help='authorize activating a different embed model_sha256')
+    stage_parser.add_argument('--scratch-root', help='optional scratch parent directory for isolated qualification')
     args = parser.parse_args()
     try:
         if args.operation == 'build':
             receipt = build(args.source_root, args.output)
             result = {'build_receipt': str(Path(args.output) / 'build.json'), 'binaries': receipt['binaries'],
                       'unobserved': receipt['unobserved']}
+        elif args.deactivate:
+            result = _load_qualify().deactivate_staged(sys.modules[__name__], args.destination,
+                                                       restore_previous=args.restore_previous)
         else:
+            missing = [flag for flag in ('source_root', 'build', 'model_dir', 'provenance', *LIBRARIES)
+                       if not getattr(args, flag)]
+            if missing:
+                parser.error('stage requires: ' + ', '.join('--' + m.replace('_', '-') for m in missing))
             result = stage(args.destination, args.source_root, args.build, args.model_dir,
                            {role: getattr(args, role) for role in LIBRARIES}, read_json(args.provenance),
                            read_json(args.abi_prerequisites) if args.abi_prerequisites else None)
+            if args.qualify:
+                result = _load_qualify().qualify_staged(sys.modules[__name__], args.destination, result,
+                                                        scratch_root=args.scratch_root)
+            if args.activate:
+                result = _load_qualify().activate_staged(
+                    sys.modules[__name__], args.destination, result,
+                    protect_model_sha256=args.protect_model_sha256,
+                    check_api_socket=args.check_api_socket, cairn_bin=args.cairn,
+                    token_file=args.token_file, repo=args.repo, allow_reindex=args.allow_reindex)
         print(json.dumps(result, sort_keys=True))
     except (PackageError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, 'semantic package refused: ' + str(error) + '\n')

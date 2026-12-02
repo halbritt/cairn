@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage the offline Rust semantic package. Does not change running services.
+# Stage, qualify under Rule C, and optionally activate the offline Rust semantic package.
 # The Python CPU worker (FastEmbed venv, semantic_rank.py, embedding_worker.py)
 # is retired; there is no Python install path.
 set -euo pipefail

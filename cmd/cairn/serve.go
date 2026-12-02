@@ -34,7 +34,8 @@ func serveLocal(ctx context.Context, dsn string, args []string) error {
 	semanticCommand := f.String("semantic-command", "", "optional absolute local CPU scoring executable")
 	semanticStreamCommand := f.String("semantic-stream-command", "", "optional absolute reusable local CPU scoring executable")
 	embeddingCommand := f.String("embedding-command", "", "optional absolute local embedding executable for persistent passage retrieval")
-	rustConfigPath := f.String("semantic-rust-config", "", "optional absolute Rust worker configuration file; disabled when absent")
+	rustConfigPath := f.String("semantic-rust-config", "", "optional absolute Rust worker configuration file; overrides active-embed.json")
+	noSemanticRust := f.Bool("no-semantic-rust", false, "disable automatic selection of <data-dir>/semantic-rust/active-embed.json")
 	semanticIdle := f.Duration("semantic-idle-timeout", 30*time.Second, "positive idle lifetime for the reusable semantic worker")
 	if err = f.Parse(args); err != nil {
 		return invalid(err.Error())
@@ -51,13 +52,12 @@ func serveLocal(ctx context.Context, dsn string, args []string) error {
 	if semanticModes > 1 {
 		return invalid("choose one semantic command mode")
 	}
-	var rustConfig *semantic.RustWorkerConfig
-	if *rustConfigPath != "" {
-		selected, err := semantic.ReadRustWorkerConfig(*rustConfigPath)
-		if err != nil {
-			return invalid(err.Error())
-		}
-		rustConfig = &selected
+	if *noSemanticRust && *rustConfigPath != "" {
+		return invalid("cannot combine --no-semantic-rust with --semantic-rust-config")
+	}
+	rustConfig, err := resolveServeRustConfig(directory, *rustConfigPath, semanticModes == 0 && !*noSemanticRust)
+	if err != nil {
+		return err
 	}
 	idleConfigured := false
 	machineConfigured := false
@@ -178,4 +178,34 @@ func serveLocal(ctx context.Context, dsn string, args []string) error {
 		endpoints = append(endpoints, apiEndpoint{listener: remote, handler: handler.RemoteHandler()})
 	}
 	return serveAPIs(ctx, endpoints)
+}
+
+func resolveServeRustConfig(directory, explicitPath string, allowDefault bool) (*semantic.RustWorkerConfig, error) {
+	if explicitPath != "" {
+		selected, err := semantic.ReadRustWorkerConfig(explicitPath)
+		if err != nil {
+			return nil, invalid(err.Error())
+		}
+		return &selected, nil
+	}
+	if !allowDefault {
+		return nil, nil
+	}
+	activePath := filepath.Join(directory, "semantic-rust", "active-embed.json")
+	info, err := os.Lstat(activePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || stat.Uid != uint32(os.Geteuid()) {
+		return nil, invalid("active Rust semantic configuration must be a regular owner-only file owned by the current user")
+	}
+	selected, err := semantic.ReadRustWorkerConfig(activePath)
+	if err != nil {
+		return nil, invalid(err.Error())
+	}
+	return &selected, nil
 }
