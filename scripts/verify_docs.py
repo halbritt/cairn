@@ -270,7 +270,7 @@ def discover_cli_schema(repo_root):
     """
     cmd_dir = os.path.join(repo_root, "cmd", "cairn")
     commands = set([
-        "version", "help", "mcp", "opencode-config", "codex-config", "claude-config",
+        "version", "help", "profile", "store", "mcp", "opencode-config", "codex-config", "claude-config",
         "claude-channel", "opencode-install", "exec-bounded", "serve", "schedule-serve", "run",
         "capture-evidence", "checkpoint", "recovery-export", "recovery-inspect",
         "recovery-reapply", "adopt-context", "agents", "machine", "relay", "wake",
@@ -309,6 +309,9 @@ def discover_cli_schema(repo_root):
     ])
 
     subcommands = {
+        "help": {"memory", "coordination", "setup", "operator"},
+        "profile": {"create"},
+        "store": {"init", "status", "stop"},
         "agents": {"register", "context", "heartbeat", "leave", "list", "resolve"},
         "machine": {"provision", "rotate", "revoke", "list", "enroll", "unenroll", "status"},
         "wake": {"check", "serve", "worker"},
@@ -420,6 +423,14 @@ COMMAND_CONTRACTS = {
 }
 
 SUBCOMMAND_CONTRACTS = {
+    ("profile", "create"): {
+        "required_flags": {"name", "repo"},
+        "min_args": 0,
+        "max_args": 0,
+        "stdin_policy": "forbidden",
+    },
+    **{("store", action): {"min_args": 0, "max_args": 0, "stdin_policy": "forbidden"}
+       for action in ("init", "status", "stop")},
     ("agent", "complete"): {
         "required_flags": {"request-id", "lease", "stdin"},
         "min_args": 1,

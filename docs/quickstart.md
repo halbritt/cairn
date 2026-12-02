@@ -13,14 +13,12 @@ retrieve a sample note. Use this same store to test writes from your client.
 
 ## Start a disposable local store
 
-Use Linux with Go 1.25 or newer, PostgreSQL server and client tools with
-`pgvector` installed for the selected major version, Python 3, Bash, Make,
-and `flock`. Run as your regular Unix user. The repository's lifecycle tests
-use PostgreSQL 17. See [deployment](operator/deployment.md#choose-a-postgresql-setup)
-for PostgreSQL setup and the `CAIRN_PG_BIN` override.
+Use Linux with Go 1.25 or newer, Make, and PostgreSQL 16 or newer with
+`pgvector` installed for the selected server version. Run as your regular Unix
+user. See [deployment](operator/deployment.md#choose-a-postgresql-setup) for
+PostgreSQL setup and the `CAIRN_PG_BIN` override.
 
-From a directory where you want a source checkout, run the following in a shell.
-Keep this terminal open for cleanup.
+From a directory where you want a source checkout, run:
 
 ```sh
 git clone https://github.com/halbritt/cairn.git
@@ -31,51 +29,27 @@ mkdir -p "$HOME/.cache"
 export CAIRN_HOME
 CAIRN_HOME="$(mktemp -d "$HOME/.cache/cairn-quickstart.XXXXXXXX")"
 unset CAIRN_DATABASE_URL
-export CAIRN_SOCKET="$CAIRN_HOME/api.sock"
-export CAIRN_TOKEN_FILE="$CAIRN_HOME/agent.token"
-export CAIRN_COLLECTION="$PWD"
-bash scripts/local-store.sh start
-printf 'Cairn state directory: %s\n' "$CAIRN_HOME"
+cairn store init
 ```
 
-The script starts a dedicated PostgreSQL cluster under the new state directory
-and applies Cairn's migrations. PostgreSQL listens on its own private Unix
-socket. The API socket in `CAIRN_SOCKET` is created when you start
-`cairn serve` in the next step.
+The command starts a dedicated PostgreSQL cluster under the new state directory
+and applies Cairn's migrations. PostgreSQL accepts connections through its
+private Unix socket.
 
 ## Create an agent profile
 
-In the same terminal, generate a token file and its API identity for this
-disposable store. The hosted destination lets a hosted-model client retrieve
-the shareable sample note.
+The sample profile uses a hosted destination, which can retrieve the shareable
+note below. The token stays in its owner-only file.
 
 ```sh
-python3 - <<'PYPROFILE'
-import hashlib, json, os, pathlib, secrets
-
-root = pathlib.Path(os.environ["CAIRN_HOME"])
-token = secrets.token_urlsafe(32)
-identity = {
-    "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
-    "principal": "agent:example",
-    "repo": os.environ["CAIRN_COLLECTION"],
-    "role": "agent",
-    "destination": "hosted",
-}
-files = {
-    "agent.token": token + "\n",
-    "identities.json": json.dumps([identity]) + "\n",
-}
-for name, body in files.items():
-    fd = os.open(root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as stream:
-        stream.write(body)
-PYPROFILE
+cairn profile create --name example --repo "$PWD" --destination hosted
+printf 'Cairn state directory: %s\n' "$CAIRN_HOME"
 cairn serve
 ```
 
-Leave the API running in this terminal. The token stays in its file. For
-persistent services and profiles, see [configuration](operator/configuration.md).
+Leave the API running in this terminal. It reads the identity file and creates
+`CAIRN_HOME/api.sock`. For persistent services and profiles, see
+[configuration](operator/configuration.md).
 
 ## Save and find a note
 
@@ -85,11 +59,7 @@ printed in the first terminal. Replace the example path below.
 ```sh
 export PATH="$PWD/bin:$PATH"
 export CAIRN_HOME="/absolute/path/to/cairn-quickstart.XXXXXXXX"
-export CAIRN_SOCKET="$CAIRN_HOME/api.sock"
-export CAIRN_TOKEN_FILE="$CAIRN_HOME/agent.token"
-export CAIRN_COLLECTION="$PWD"
-
-cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" version
+cairn agent --profile example version
 ```
 
 A successful response has `ok: true` and reports the API build in `data.server`.
@@ -100,12 +70,12 @@ A successful response has `ok: true` and reports the API build in `data.server`.
 Run the following write and search against the disposable store.
 
 ```sh
-cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" remember \
-  --repo "$CAIRN_COLLECTION" --kind procedure --shareable \
+cairn agent --profile example remember \
+  --repo "$PWD" --kind procedure --shareable \
   'Cairn quickstart sample: run database tests against disposable clusters.'
 
-cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" search \
-  --repo "$CAIRN_COLLECTION" --task quickstart --run first-try \
+cairn agent --profile example search \
+  --repo "$PWD" --task quickstart --run first-try \
   'Cairn quickstart sample'
 ```
 
@@ -121,12 +91,12 @@ before trying another write. See [saving and correcting notes](guides/memory-cap
 
 ## Connect a client or stop the store
 
-For an end-to-end client check, use these connection paths with your
-[client guide](mcp/overview.md#choose-your-client), then
-[verify a read and write](mcp/overview.md#verify-the-connection). To find
-running agent sessions, see [Swarm navigation](guides/swarm-navigation.md).
+To connect a client, use `$CAIRN_HOME/api.sock`,
+`$CAIRN_HOME/event-profiles/example.token`, and the checkout path you used for
+`--repo`. Follow your [client guide](mcp/overview.md#choose-your-client) and
+[verify a read and write](mcp/overview.md#verify-the-connection).
 
 When finished, close any client session you connected to the sample store.
-Press Ctrl-C in the API terminal, then run `bash scripts/local-store.sh stop`
-in that same terminal. You can remove the printed state directory after the
-cluster stops to discard the sample database and its token.
+Press Ctrl-C in the API terminal, then run `cairn store stop` in that terminal.
+You can remove the printed state directory after the cluster stops to discard
+the sample database and its token.

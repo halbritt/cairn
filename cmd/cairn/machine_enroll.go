@@ -512,18 +512,22 @@ func privateDataDirectory() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err = os.MkdirAll(directory, 0700); err != nil {
-		return "", installationError(directory, err)
+	return directory, makePrivateDirectory(directory)
+}
+
+func makePrivateDirectory(directory string) error {
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return installationError(directory, err)
 	}
 	info, err := os.Lstat(directory)
 	if err != nil {
-		return "", installationError(directory, err)
+		return installationError(directory, err)
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || !info.IsDir() || stat.Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0077 != 0 {
-		return "", invalid(directory + " must be a real directory owned by the current user and owner-only (chmod 700)")
+		return invalid(directory + " must be a real directory owned by the current user and owner-only (chmod 700)")
 	}
-	return directory, nil
+	return nil
 }
 
 func socketAnswers(path string) bool {

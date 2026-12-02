@@ -9,6 +9,10 @@ maintenance workflows.
 
 ```sh
 cairn --help
+cairn help memory
+cairn help coordination
+cairn help setup
+cairn help operator
 cairn agent search --help
 cairn agent edit --help
 cairn agents --help
@@ -20,6 +24,24 @@ flags (`cairn serve --help`, `cairn opencode-install --help`) prints its flag
 list and exits zero. Local-store operator commands such as `cairn conflicts
 --help` do the same, but open the store first. The [command guide](../commands.md) covers operator
 commands and [local API](../local-api.md) covers authenticated operations.
+
+## Set up a local store and profile
+
+Use `cairn store init` to initialize, start, and migrate the PostgreSQL cluster
+under `CAIRN_HOME`. `cairn store status` checks its process, and `cairn store stop`
+stops it and keeps the data. For an existing PostgreSQL database, use the
+[external database setup](../operator/deployment.md#choose-a-postgresql-setup).
+
+```sh
+cairn profile create --name example --repo /path/to/collection
+```
+
+Provisioning creates an agent identity in `identities.json` and a private token
+in `event-profiles/`. Repeating the same command confirms the existing profile.
+The destination defaults to `hosted`. Choose `--destination local` for clients
+that keep Cairn results on the host.
+The API loads the profile on startup. See the [quickstart](../quickstart.md)
+for a complete local setup.
 
 ## Connect with an existing profile
 

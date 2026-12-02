@@ -13,7 +13,7 @@ import (
 // Ordinary command results retain their JSON response envelope.
 type commandHelp string
 
-const agentHelp = `Usage: cairn agent [--token-file FILE] [--socket PATH] OPERATION
+const agentHelp = `Usage: cairn agent [--profile NAME | --token-file FILE] [--socket PATH] OPERATION
 
 Connection flags precede OPERATION. Normal calls use the authenticated Unix API.
 Help needs no credentials, connection, home directory or stdin.

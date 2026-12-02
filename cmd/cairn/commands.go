@@ -15,91 +15,6 @@ import (
 	"github.com/halbritt/cairn/internal/buildinfo"
 )
 
-const help = `Cairn: local memory for agents
-
-Everyday commands:
-  agents --help (live session identity, presence and directory)
-  machine --help (join another host to this Cairn: provision, enroll, rotate, revoke)
-  relay --upstream https://HOST[:PORT] [--socket PATH] (joining host's socket to the central API; use --help)
-  wake --help (automatic request workers)
-  publish --help | inbox --help (durable agent notifications)
-  notice-flush --help (publisher rollback of a deferred routine notice)
-  watch --help (read-only inbox arrivals with a saved cursor)
-  response-group | response-groups (owned reply collections; use --help)
-  wait --help (durable coordination waits: create, get, list, cancel; use --help)
-  status --help (bounded workstream status board that wakes no one: set, get, history, authorize)
-  team --help (campaign descriptions, member role labels, and reporting hierarchy)
-  ledger --help (hosted campaign ledger & operation idempotency without private journal files)
-  cd1 --help (validate or render cd1 compact symbolic messages; structural validation only)
-  work --help (work features and coordination; use --help)
-  subscribe | unsubscribe | subscriptions | events | event-status | event-stats
-  event-pressure | event-fanout | event-admission-preview (observe event load; use --help)
-  closures | close-replies (reply and wait-notice reservations; use --help)
-  ack | complete | retry | renew (leased event handling; use --help)
-  agent --help | agent OPERATION --help (ordinary JSON request examples)
-  version | agent [--token-file FILE] [--socket PATH] version
-  clients [--profile NAME | --token-file FILE] [--socket PATH] [--limit N] (observed client declarations for your own principal; use --help)
-  opencode-install (--project DIRECTORY | --config-dir DIRECTORY) --socket PATH --token-file FILE --repo REPO [--tokens N] [--max-tokens N] [--output-max-bytes N] [--task TASK] [--run RUN] [--messaging] [--recent-files] [--replace] [--revision REV] [--workspace-sha256 SHA] [--task-class CLASS] [--task-phase PHASE] [--binding BIND] [--capability CAP]
-  opencode-config --socket PATH --token-file FILE --repo REPO --task TASK --run RUN [--memory-only] [--llamacpp-url URL] [--llamacpp-model MODEL] [--llamacpp-structured] [--allow-thinking] [--search-view compact/1|full] [--tool-profile compact/1|compact/2|full] [--client-harness LABEL]
-  codex-config --socket PATH --token-file FILE --repo REPO (--codex-thread | --task TASK --run RUN) [--required] [--search-view compact/1|full] [--tool-profile compact/1|compact/2|full] [--client-harness LABEL]
-  claude-config --socket PATH --token-file FILE --repo REPO --task TASK --run RUN [--tokens N] [--search-view compact/1|full] [--tool-profile compact/1|compact/2|full] [--client-harness LABEL]
-  mcp --socket PATH --token-file FILE --repo REPO (--task TASK --run RUN | --codex-thread) [--tokens N] [--output-max-bytes N] [--search-view compact/1|full] [--tool-profile compact/1|compact/2|full] [--client-harness LABEL]
-  exec-bounded [--output-max-bytes N] [--full-output] -- COMMAND [ARGS...]
-  claude-channel --directory ABS_PRIVATE_DIR (local MCP stdio channel bridge for one Claude process)
-  agent [--token-file FILE] [--socket PATH] OPERATION < request.json
-  agent [--token-file FILE] [--socket PATH] evidence --file PATH --source LABEL [--repo REPO] [--shareable] [--request-id UUID]
-  capture-evidence --file PATH --source LABEL [--repo REPO] [--shareable] [--request-id UUID]
-  agent [--token-file FILE] [--socket PATH] search --task TASK --run RUN [--repo REPO] [--kind KIND ...] (QUERY | --browse)
-  agent [--token-file FILE] [--socket PATH] start --task TASK --run RUN --query QUERY --prompt TASK --pull-tool NAME --search-tool NAME -- COMMAND ARGS...
-  agent [--token-file FILE] [--socket PATH] pull [--request-id UUID] RECEIPT_UUID HANDLE_UUID
-  agent [--token-file FILE] [--socket PATH] pull-evidence [--request-id UUID] RECEIPT_UUID HANDLE_UUID EVIDENCE_UUID EXPECTED_SHA256
-  agent [--token-file OBSERVER_TOKEN] [--socket PATH] run RUN_FLAGS -- COMMAND ARGS...
-  agent [--token-file FILE] [--socket PATH] remember [--repo REPO] [--kind KIND] [--shareable] [--pins JSON] [--task TASK] [--run RUN] [--request-id UUID] TEXT
-  agent [--token-file FILE] [--socket PATH] remember [FLAGS] --stdin < note.txt
-  remember [--repo PATH] [--kind KIND] [--shareable] [--pins JSON] [--task TASK] [--run RUN] [--request-id UUID] TEXT
-  remember [FLAGS] --stdin < note.txt
-  search [--repo PATH] [--purpose context] [--destination local] [--kind KIND ...] QUERY
-  run [--repo PATH] [--kind KIND ...] [--prompt TEXT] [--carrier stdin|argv] [--destination local|hosted] -- COMMAND ARGS...
-  preview-delete RECORD_UUID | deletion-status DELETION_UUID | purge-deletion DELETION_UUID
-  adopt-context RECEIPT_UUID RUN_DIRECTORY (bring one historical run's context.txt under managed forgetting)
-  assessments-page [--after-version VERSION] [--limit N] RECEIPT_UUID | assessments RECEIPT_UUID
-  evidence-checks-page [--after GENERATION] [--limit N] EVIDENCE_UUID | evidence-checks EVIDENCE_UUID
-  conflicts [--record UUID] [--include-resolved] [--limit N] [--offset N] REPO | conflict UUID
-  proposal-group [--limit N] [--offset N] REPO GROUP_DIGEST | proposal PROPOSAL_UUID | evidence EVIDENCE_UUID | refusal REFUSAL_UUID
-  list [--limit N] [--offset N] REPO | get UUID | use-report [--record UUID] [--task TASK] [--run RUN] [--limit N] [--offset N] [--days N] REPO | telemetry-report [--harness H] [--session SID] [--days N] REPO | run-report [--policy-rev REVISION_UUID|local-loop/1] [--task TASK] [--run RUN] [--limit N] [--offset N] REPO | report REPO | docket REPO | impact [--offset N] UUID | evidence-impact [--record-offset N] [--use-offset N] EVIDENCE_UUID | replay RECEIPT_UUID | explain RECEIPT_UUID | preview-retract RECORD_UUID
-  work project (add|list|show|disable) | work refresh | work list | work show | work associate | work unassociate | work progress | work blocker | work artifact | work advice | work metadata | work features
-  swarm serve --collection REPO [--port PORT] [--token-file PATH] [--tailnet-socket PATH --tailnet-origin URL --tailnet-login LOGIN --tailnet-clients PATH] | swarm url [--port PORT] (the swarm view page; see docs/swarm-view.md)
-
-JSON commands (read one request from stdin):
-  event-admission-policy event-admission-configure event-pressure-collection event-fanout-collection event-admission-preview-collection event-admission-refusals (local operator; see docs/event-admission.md)
-  event-closures-collection event-closure-close event-closure-reconcile (local operator; see docs/closure-reservations.md)
-  work-cancel request-control-sweep (local operator; see docs/request-controls.md)
-  coordination-review event-reissue native-hold-release stopped-inbox-expire (local operator recovery; see docs/event-recovery.md)
-  delivery-alerts (local operator; owner alerts for starved online sessions; see docs/delivery-health.md)
-  session-successor-authorize session-successor-revoke (local operator takeover; see docs/successor-event-continuity.md)
-  event-schedule schedule-list schedule-cancel schedule-tick checkpoint-overdue-sweep schedule-serve (local operator; see docs/event-scheduling.md)
-  create edit revise append replace set-sections cite delete history compile index expand expand-evidence bootstrap grant revoke-grant capture-evidence check-evidence
-  promote demote issue correct supersede retract forget dispute resolve usage assess-run recompile generate-proposals review-proposal proposal-history worker-pool-configure candidate-retention candidate-reclaim
-  supersession RECORD_UUID
-  authorize-scope | scope-authorization RECORD_UUID
-  policy-revise | policy REPO | policy-revision REVISION_UUID
-  instruction-policy RECORD_UUID
-  runs [--policy-rev REVISION_UUID|local-loop/1] [--limit N] [--offset N] REPO
-  grants (no input)
-  run-status RECEIPT_UUID (owner-only process observation; never launch permission)
-  recover-run RECEIPT_UUID (retry a runner-owned pending outcome)
-
-Administration: recovery-export FILE | recovery-inspect FILE...
-  recovery-export --directory DIR | recovery-inspect --directory DIR
-  recovery-reapply --request-id UUID --expected-sha256 DIGEST --reason TEXT FILE
-  begin-restore | restore-status | rebuild-restore | verify-restore | resume-restore
-  migrate | fence-restore < request.json | invalidate-handles < request.json | semantic-requeue < request.json | checkpoint [--header] < request.json | verify-checkpoint < expectation.json | serve [--identities FILE] [--socket PATH] [--machine-id ID] [--listen ADDR (--tls-cert FILE --tls-key FILE | --tls-terminated-proxy)] [--semantic-command PATH | --semantic-stream-command PATH | --embedding-command PATH | --semantic-rust-config FILE | --no-semantic-rust] [--semantic-idle-timeout DURATION]
-Default store: ~/.local/share/cairn/socket, database cairn.
-Override with CAIRN_DATABASE_URL. Initialize with scripts/local-store.sh start.
-CLI is trusted operator administration. Agents use a host-established core Channel.
-run forwards process output; its final receipt envelope is on stderr.
-replay is historical inspection, not a current delivery authorization.`
-
 func invalid(message string) error { return &core.Error{Code: "INVALID_REQUEST", Message: message} }
 func dataDirectory() (string, error) {
 	if configured := os.Getenv("CAIRN_HOME"); configured != "" {
@@ -149,11 +64,17 @@ func dispatch(ctx context.Context, args []string, input io.Reader) (any, error) 
 		}
 		return buildinfo.Read(), nil
 	}
-	if len(args) == 1 && (args[0] == "help" || args[0] == "--help") {
-		return commandHelp(help), nil
+	if len(args) > 0 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
+		return groupedHelp(args[1:])
 	}
 	if len(args) == 0 {
 		return nil, invalid("expected a command; use --help")
+	}
+	if args[0] == "profile" {
+		return profileCommand(args[1:])
+	}
+	if args[0] == "store" {
+		return managedStoreCommand(ctx, args[1:])
 	}
 	if args[0] == "lifecycle" {
 		return nil, invalid("unknown command; use --help")

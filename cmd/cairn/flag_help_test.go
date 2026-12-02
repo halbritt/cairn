@@ -107,25 +107,25 @@ func TestStoreCommandFlagHelpRendersUsage(t *testing.T) {
 	}
 }
 
-// Every flag serve defines is named in the top-level synopsis.
+// Every flag serve defines is named in the setup synopsis.
 func TestServeSynopsisNamesEveryServeFlag(t *testing.T) {
 	offlineCommandEnvironment(t)
 	result, err := run(context.Background(), []string{"serve", "--help"}, unreadHelpInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var synopsis string
-	for _, line := range strings.Split(help, "\n") {
-		if strings.Contains(line, "| serve [") {
-			synopsis = line[strings.Index(line, "| serve ["):]
-		}
+	setup, err := run(context.Background(), []string{"help", "setup"}, unreadHelpInput{})
+	if err != nil {
+		t.Fatal(err)
 	}
+	_, tail, _ := strings.Cut(string(setup.(commandHelp)), "  serve [")
+	synopsis, _, _ := strings.Cut(tail, "\n  version")
 	names := regexp.MustCompile(`(?m)^  -([a-z0-9-]+)`).FindAllStringSubmatch(string(result.(commandHelp)), -1)
 	if synopsis == "" || len(names) < 10 {
 		t.Fatalf("no serve synopsis or flag list: %q %v", synopsis, names)
 	}
 	for _, name := range names {
-		if !regexp.MustCompile(`--` + regexp.QuoteMeta(name[1]) + `[ \]|)]`).MatchString(synopsis) {
+		if !regexp.MustCompile(`--` + regexp.QuoteMeta(name[1]) + `[\s\]|)]`).MatchString(synopsis) {
 			t.Errorf("serve synopsis omits --%s: %s", name[1], synopsis)
 		}
 	}

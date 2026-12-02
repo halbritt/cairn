@@ -280,6 +280,7 @@ func buildAgentSubcommandCatalog() map[string]agentSubcommandSpec {
 func agentRequest(ctx context.Context, args []string, input io.Reader) (any, error) {
 	f := flags("agent")
 	tokenFile := f.String("token-file", "", "owner-only API token file")
+	profile := f.String("profile", "", "local profile name instead of --token-file")
 	socket := f.String("socket", "", "Cairn Unix socket")
 	agentID := f.String("agent-id", "", "registered session UUID")
 	executionID := f.String("execution-id", "", "current session execution UUID")
@@ -319,15 +320,23 @@ func agentRequest(ctx context.Context, args []string, input io.Reader) (any, err
 	if provided["token-file"] && tokenPath == "" {
 		return nil, invalid("empty agent token file path")
 	}
-	if !provided["socket"] || !provided["token-file"] {
+	if provided["profile"] {
+		if *profile == "" {
+			return nil, invalid("empty agent profile name")
+		}
+		if tokenPath, err = agentProfileToken(*profile, tokenPath); err != nil {
+			return nil, err
+		}
+	}
+	if socketPath == "" || tokenPath == "" {
 		directory, err := dataDirectory()
 		if err != nil {
 			return nil, err
 		}
-		if !provided["socket"] {
+		if socketPath == "" {
 			socketPath = filepath.Join(directory, "api.sock")
 		}
-		if !provided["token-file"] {
+		if tokenPath == "" {
 			tokenPath = filepath.Join(directory, defaultAgentToken(enrolled))
 		}
 	}
@@ -443,11 +452,13 @@ func callAgentJSONOperationWithSession(ctx context.Context, client *localapi.Cli
 	return result, nil
 }
 
+var agentProfileName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+
 func agentProfileToken(profile, token string) (string, error) {
 	if profile == "" {
 		return token, nil
 	}
-	if token != "" || !regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`).MatchString(profile) {
+	if token != "" || !agentProfileName.MatchString(profile) {
 		return "", invalid("--profile must name a provisioned profile and cannot combine with --token-file")
 	}
 	directory, err := dataDirectory()

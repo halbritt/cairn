@@ -19,6 +19,7 @@ func TestAgentConnectionDefaults(t *testing.T) {
 	for _, scenario := range []string{
 		"explicit_without_home", "explicit_with_unusable_defaults", "home_defaults", "cairn_home_defaults",
 		"only_token_explicit", "only_socket_explicit", "empty_token", "empty_socket",
+		"named_profile", "profile_and_token", "empty_profile", "unsafe_profile",
 		"invalid_flag_without_home", "missing_default_without_home", "bad_explicit_token",
 	} {
 		t.Run(scenario, func(t *testing.T) {
@@ -65,6 +66,22 @@ func TestAgentConnectionDefaults(t *testing.T) {
 			case "only_socket_explicit":
 				t.Setenv("CAIRN_HOME", defaults)
 				args = []string{"--socket", explicitSocket}
+			case "named_profile":
+				t.Setenv("CAIRN_HOME", defaults)
+				directory := filepath.Join(defaults, "event-profiles")
+				if err := os.Mkdir(directory, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(directory, "example.token"), []byte("explicit-connection-token"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				args, listenAt = []string{"--profile", "example"}, defaultSocket
+			case "profile_and_token":
+				args, wantCode = append(args, "--profile", "example"), "INVALID_REQUEST"
+			case "empty_profile":
+				args, wantCode = []string{"--profile="}, "INVALID_REQUEST"
+			case "unsafe_profile":
+				args, wantCode = []string{"--profile", "../agent"}, "INVALID_REQUEST"
 			case "empty_token":
 				t.Setenv("CAIRN_HOME", defaults)
 				args, wantCode = []string{"--token-file=", "--socket", explicitSocket}, "INVALID_REQUEST"

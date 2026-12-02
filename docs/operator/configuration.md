@@ -10,7 +10,7 @@ profile. A profile binds the caller's identity, collection, and destination.
 | --- | --- |
 | `CAIRN_HOME` | State and default connection directory; defaults to `~/.local/share/cairn`. |
 | `CAIRN_DATABASE_URL` | Overrides the database connection for commands that open the store. Without it, Cairn uses the private socket under `CAIRN_HOME/socket`, database `cairn`, and the current Unix username. |
-| `CAIRN_PG_BIN` | PostgreSQL binary directory for `scripts/local-store.sh`; defaults to `pg_config --bindir`. |
+| `CAIRN_PG_BIN` | Override the PostgreSQL binary directory used by `cairn store` and `scripts/local-store.sh`. A new managed cluster selects an installed server with pgvector by default. |
 | `CAIRN_BINARY` | Cairn executable for the local-store script; defaults to the checkout's `bin/cairn`. |
 
 `cairn serve` defaults to `CAIRN_HOME/identities.json` and
@@ -24,9 +24,11 @@ contain several projects; keep project context in each note.
 
 ## Provision identities
 
-The [quickstart](../quickstart.md#create-an-agent-profile) creates one token and
-identity file without putting token bytes into shell history. The identity file
-is a JSON array; each entry contains:
+Use `cairn profile create` to bootstrap the identity file or add an agent
+credential, as shown in the [quickstart](../quickstart.md#create-an-agent-profile).
+The command stores the token in `event-profiles/NAME.token` and records only its
+digest in `identities.json`. For manual configuration, the identity file is a
+JSON array. Each entry contains the following fields.
 
 | Field | Meaning |
 | --- | --- |

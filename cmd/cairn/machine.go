@@ -384,19 +384,22 @@ var identityLockWait = 10 * time.Second
 // lockIdentities shares scripts/provision-event-profiles.py's advisory lock,
 // waiting a bounded time for another provisioning run.
 func lockIdentities(directory string) (func(), error) {
-	path := filepath.Join(directory, ".identities.lock")
+	return lockOwnedPath(filepath.Join(directory, ".identities.lock"), "identity", identityLockWait)
+}
+
+func lockOwnedPath(path, label string, wait time.Duration) (func(), error) {
 	// O_NONBLOCK keeps a FIFO at this path from blocking the open.
 	fd, err := syscall.Open(path, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0600)
 	if err != nil {
-		return nil, installationError("identity lock", err)
+		return nil, installationError(label+" lock", err)
 	}
 	file := os.NewFile(uintptr(fd), path)
 	var stat syscall.Stat_t
 	if err = syscall.Fstat(fd, &stat); err != nil || stat.Mode&syscall.S_IFMT != syscall.S_IFREG || stat.Uid != uint32(os.Geteuid()) {
 		file.Close()
-		return nil, invalid("identity lock must be a regular file owned by the current user")
+		return nil, invalid(label + " lock must be a regular file owned by the current user")
 	}
-	deadline := time.Now().Add(identityLockWait)
+	deadline := time.Now().Add(wait)
 	for {
 		err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -404,7 +407,7 @@ func lockIdentities(directory string) (func(), error) {
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
 			file.Close()
-			return nil, &core.Error{Code: "INSTALL_FAILED", Message: "another identity change holds " + path + "; retry when it finishes"}
+			return nil, &core.Error{Code: "INSTALL_FAILED", Message: "another " + label + " change holds " + path + "; retry when it finishes"}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -463,6 +466,14 @@ func decodeOne(body []byte, target any) error {
 }
 
 func readIdentities(path string) ([]identityEntry, error) {
+	entries, err := loadIdentityEntries(path)
+	if err != nil {
+		return nil, err
+	}
+	return entries, validateIdentities(entries)
+}
+
+func loadIdentityEntries(path string) ([]identityEntry, error) {
 	body, err := readOwnedFile(path, "identity configuration", true, 128*1024) // cairn serve's bound
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -471,7 +482,7 @@ func readIdentities(path string) ([]identityEntry, error) {
 		return nil, err
 	}
 	var raws []json.RawMessage
-	if err = json.Unmarshal(body, &raws); err != nil {
+	if err = json.Unmarshal(body, &raws); err != nil || raws == nil {
 		return nil, invalid("identity configuration is not one JSON array")
 	}
 	entries := make([]identityEntry, 0, len(raws))
@@ -482,7 +493,7 @@ func readIdentities(path string) ([]identityEntry, error) {
 		}
 		entries = append(entries, identityEntry{raw, value})
 	}
-	return entries, validateIdentities(entries)
+	return entries, nil
 }
 
 // validateIdentities adds operator-facing explanations to the API's own
@@ -541,18 +552,23 @@ func writeIdentities(path string, entries []identityEntry, operation, machine st
 	if err = writeNewPrivateFile(backup, previous); err != nil {
 		return "", installationError("identity backup", err)
 	}
+	body, err := marshalIdentityEntries(entries)
+	if err != nil {
+		return "", err
+	}
+	if err = installFile(path, body); err != nil {
+		return "", installationError("identity configuration", err)
+	}
+	return backup, nil
+}
+
+func marshalIdentityEntries(entries []identityEntry) ([]byte, error) {
 	raws := make([]json.RawMessage, len(entries))
 	for i, entry := range entries {
 		raws[i] = entry.raw
 	}
 	body, err := json.MarshalIndent(raws, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	if err = installFile(path, append(body, '\n')); err != nil {
-		return "", installationError("identity configuration", err)
-	}
-	return backup, nil
+	return append(body, '\n'), err
 }
 
 // writeNewPrivateFile never replaces an existing path.
