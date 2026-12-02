@@ -72,8 +72,7 @@ Remaining open under CAIRN-826:
 
 ## Later
 
-- Isolated Agy print-mode sessions without accidental enrollment (CAIRN-818 landed)
-  and remaining CLI onboarding ergonomics.
+- Remaining CLI onboarding ergonomics.
 - A fast full test run (CAIRN-804) and the `/proc/locks` race (CAIRN-788).
 - A single read of outstanding commitments for a replacement lead. This is the
   strongest candidate from the swarm view reviews; it has no work item yet.

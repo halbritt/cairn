@@ -19,8 +19,7 @@ import (
 
 // What a session was asked. A session that reports no task text still has a
 // prompt: the owner typed one, or another agent sent one. The owner allowed
-// the page to show its first line (docs/plans/swarm-view-design.md, decision
-// 5, 2026-11-29).
+// the page to show its first line (docs/swarm-view.md, decision 0025).
 //
 // Claude Code, Codex and Antigravity each keep a history file of the prompts
 // typed into them, one JSON record per line, with the client's own session

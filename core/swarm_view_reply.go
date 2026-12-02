@@ -11,7 +11,7 @@ import (
 )
 
 // SwarmReplyRequest answers one request that was delivered to the operator
-// (CAIRN-867, owner decision 3 of docs/plans/swarm-factory-ui.md). The reply is
+// (CAIRN-867, docs/decisions/0025-swarm-view-factory-and-host-reads.md). The reply is
 // one response that names the request as its cause and shares its
 // correlation, so a waiting sender resumes and a response group counts it.
 // It does not settle the operator's delivery: that stays in the inbox until it

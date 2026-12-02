@@ -19,7 +19,7 @@ import (
 )
 
 // The swarm view is the operator's read-mostly page over one campaign
-// (docs/plans/swarm-view-design.md, decision 0022). Everything in this file
+// (docs/swarm-view.md, decision 0022). Everything in this file
 // reads stored state in one read-only REPEATABLE READ transaction. It adds no
 // writer and takes no row or advisory lock.
 //
