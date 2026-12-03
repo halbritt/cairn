@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import uuid
@@ -55,6 +56,19 @@ def check_subscription(claude):
         raise ValueError("Claude did not report a signed-in first-party subscription")
 
 
+def editor_settings(cairn, args):
+    command = [cairn, "agent", "--socket", os.path.abspath(args.socket),
+               "--token-file", os.path.abspath(args.token_file),
+               "claude-documentarian-stop-failure", "--repo", args.repo,
+               "--campaign", args.campaign]
+    if args.coordination_state_root:
+        command.extend(["--coordination-state-root", os.path.abspath(args.coordination_state_root)])
+    return {"hooks": {"StopFailure": [{
+        "matcher": "authentication_failed|oauth_org_not_allowed|verification_required|account_on_hold|billing_error|rate_limit",
+        "hooks": [{"type": "command", "command": shlex.join(command), "timeout": 8}],
+    }]}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--campaign", required=True, help="Cairn campaign name")
@@ -102,6 +116,7 @@ def main():
             "--append-system-prompt", f"{role}\nAssigned campaign is {args.campaign}.",
             "--dangerously-load-development-channels=server:cairn-events",
             "--mcp-config", mcp_config,
+            "--settings", json.dumps(editor_settings(cairn, args)),
         ])
     except (OSError, ValueError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")

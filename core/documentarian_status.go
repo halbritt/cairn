@@ -121,7 +121,9 @@ func (s *Store) GetDocumentarianStatus(ctx context.Context, req DocumentarianSta
 	FROM deliveries WHERE state='failed' OR (state='ignored' AND code IN ('admission_expired','task_deadline','notice_expired'))
 	UNION ALL SELECT 'provider_'|| (w.provider_failure->>'kind'), w.provider_failure_at,1 FROM deliveries d JOIN cairn.agent_wake_attempt w USING(delivery_id)
 	WHERE w.provider_failure->>'kind' IN ('quota','rate_limit','billing')
-	) failures WHERE at IS NOT NULL ORDER BY at DESC,priority DESC LIMIT 1`, repo, "role/"+req.Campaign+"/documentarian", dest.AllowLocal).Scan(&latest.Code, &latest.At)
+	UNION ALL SELECT 'provider_'||f.kind,f.observed_at,2 FROM cairn.documentarian_provider_failure f
+	WHERE f.repo=$1 AND f.campaign=$4 AND (f.sensitivity='shareable' OR $3)
+	) failures WHERE at IS NOT NULL ORDER BY at DESC,priority DESC LIMIT 1`, repo, "role/"+req.Campaign+"/documentarian", dest.AllowLocal, req.Campaign).Scan(&latest.Code, &latest.At)
 	if err == nil {
 		result.LatestFailure = &latest
 	} else if !errors.Is(err, pgx.ErrNoRows) {

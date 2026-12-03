@@ -96,6 +96,13 @@ func buildAgentSubcommandCatalog() map[string]agentSubcommandSpec {
 	}
 	overrides := []agentSubcommandSpec{
 		{
+			Name: "claude-documentarian-stop-failure", Operation: "documentarian-provider-failure", AcceptsArgs: true,
+			Help: func() (commandHelp, error) {
+				return commandHelp("cairn agent claude-documentarian-stop-failure --repo COLLECTION --campaign CAMPAIGN [--coordination-state-root DIR]\nRecords a classified native Claude StopFailure for the bound documentarian execution.\n"), nil
+			},
+			Dispatch: claudeDocumentarianStopFailure,
+		},
+		{
 			Name:      "version",
 			Operation: "version",
 			Dispatch: func(ctx context.Context, client *localapi.Client, _ *core.AgentSessionRef, _, _ string, _ []string, _ io.Reader) (any, error) {

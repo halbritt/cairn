@@ -92,3 +92,8 @@ notice settlement to establish that the wake completed end to end. If Claude
 asks to open a raw inbox context file during a sync, check whether compact
 inbox is effective for this execution and whether the notice supplied a
 compact command before changing permissions.
+
+## Report a provider failure
+
+
+The launcher attaches Claude's native `StopFailure` hook to this editor process. After enrollment, a terminal subscription failure appears under `latest_failure` in campaign status. The callback verifies the host process, native conversation, and bound Cairn execution. It sends a classification and leaves pending editorial work in place. Claude labels both short-term throttling and subscription exhaustion as `rate_limit`. A matching native assistant error with the structured `usage_limit_reached` marker identifies `provider_quota`. Other rate-limit reports appear as `provider_rate_limit`. Authentication and billing failures appear as `provider_authentication` and `provider_billing`.

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -79,7 +80,17 @@ class DocumentarianLauncherTests(unittest.TestCase):
         self.assertEqual(argv[6:8], [
             "--dangerously-load-development-channels=server:cairn-events", "--mcp-config",
         ])
-        self.assertEqual(len(argv), 9)
+        self.assertEqual(len(argv), 11)
+        self.assertEqual(argv[9], "--settings")
+        hooks = json.loads(argv[10])["hooks"]
+        self.assertEqual(list(hooks), ["StopFailure"])
+        handler, = hooks["StopFailure"][0]["hooks"]
+        self.assertEqual(shlex.split(handler["command"]), [
+            str(self.cairn), "agent", "--socket", str(self.socket), "--token-file", str(self.token_file),
+            "claude-documentarian-stop-failure", "--repo", self.collection, "--campaign", "testing-1",
+            "--coordination-state-root", str(self.state_root),
+        ])
+        self.assertEqual(handler["type"], "command")
         servers = json.loads(argv[8])["mcpServers"]
         name, = servers
         self.assertRegex(name, r"^cairn-doc-[0-9a-f]{12}$")

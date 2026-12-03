@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/halbritt/cairn/core"
+	"github.com/halbritt/cairn/localapi"
 )
 
 const (
@@ -159,6 +160,21 @@ func (t messagingTools) selfByHostProcess(ctx context.Context) (core.AgentSessio
 	default:
 		return core.AgentSessionRef{}, nil, messagingError("IDENTITY_AMBIGUOUS", "several online sessions share this host process; pass agent_id and execution_id from your Cairn session context")
 	}
+}
+
+// ResolveClaudeHookSession binds a native callback to the same live host
+// process and execution used for the messaging facade. A hook session ID
+// alone cannot select another process registered under the profile.
+func ResolveClaudeHookSession(ctx context.Context, client *localapi.Client, stateRoot, repo, native string) (core.AgentSessionRef, error) {
+	t := messagingTools{client: client, config: Config{CoordinationStateRoot: stateRoot}}
+	ref, agent, err := t.selfByHostProcess(ctx)
+	if err != nil {
+		return core.AgentSessionRef{}, err
+	}
+	if agent.NativeSessionID != native || agent.Repo != repo || agent.Metadata.Harness != "claude" || agent.Metadata.DeliveryMode != "existing-session" {
+		return core.AgentSessionRef{}, messagingError("IDENTITY_UNKNOWN", "Claude callback does not match the registered host execution")
+	}
+	return ref, nil
 }
 
 func matchCoordinationSession(root string, bindings []string, agent core.AgentInstance, ancestorDepth map[HostProcess]int) (int, bool) {
