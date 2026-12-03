@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -37,7 +38,41 @@ func TestDocumentarianPulseCoalescesAndRecovers(t *testing.T) {
 	// Make the first entry five minutes old but keep the most recent changes
 	// young. Continuous traffic should publish at the cap in one notice.
 	f.exec(`UPDATE cairn.documentarian_change SET created_at=now()-interval '301 seconds' WHERE repo=$1 AND campaign=$2`, f.repo, f.campaign)
-	f.exec(`INSERT INTO cairn.documentarian_change(repo,campaign,kind,source_key,summary) SELECT $1,$2,'ledger','burst-'||i,'Completed fixture assignment' FROM generate_series(1,50) i`, f.repo, f.campaign)
+	// Drive the real member and ledger APIs: every worker owns and completes a
+	// different assignment. A planned assignment itself should not wake the editor.
+	const burstSize = 50
+	workers := make([]*Store, burstSize)
+	assignments := make([]SetCampaignLedgerItemRequest, burstSize)
+	for i := range workers {
+		key := fmt.Sprintf("burst-%02d", i)
+		member, worker := f.member(key)
+		req := SetCampaignLedgerItemRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign, Kind: "assignment", ItemKey: key, Owner: member.Inbox, Status: "planned", Summary: key}
+		if _, err := f.rootView.SetCampaignLedgerItem(ctx, req, f.dest); err != nil {
+			t.Fatal(err)
+		}
+		req.RequestID = uuid.NewString()
+		req.Status = "completed"
+		req.ExpectedRevision = 1
+		workers[i], assignments[i] = worker, req
+	}
+	start := make(chan struct{})
+	resultsByWorker := make(chan error, burstSize)
+	for i, worker := range workers {
+		go func() {
+			<-start
+			_, err := worker.SetCampaignLedgerItem(ctx, assignments[i], f.dest)
+			resultsByWorker <- err
+		}()
+	}
+	close(start)
+	for range workers {
+		if err := <-resultsByWorker; err != nil {
+			t.Errorf("worker completion: %v", err)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
 	reqs := [2]DocumentarianPulseRequest{next(), next()}
 	var results [2]DocumentarianPulseResult
 	var errs [2]error
