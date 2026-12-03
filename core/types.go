@@ -172,6 +172,10 @@ type Record struct {
 	Witness          string    `json:"witness"`
 	WrittenAt        time.Time `json:"written_at"`
 	AttributionState string    `json:"attribution_state"`
+	// Documentarian is set when the write was saved as a proposal for a
+	// campaign documentarian. The record is then the proposal itself (create)
+	// or the unchanged target (edit).
+	Documentarian *DocumentarianRouting `json:"documentarian,omitempty"`
 }
 type SpawnRequest struct {
 	RequestID  string `json:"request_id"`

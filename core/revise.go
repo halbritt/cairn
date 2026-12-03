@@ -27,50 +27,80 @@ type Revision struct {
 }
 
 func (s *Store) Revise(ctx context.Context, req ReviseRequest) (Revision, error) {
-	return s.revise(ctx, req, false)
+	routed, err := s.revise(ctx, req, false, s.writeDestination())
+	return routed.Revision, err
 }
 
 func (s *Store) Append(ctx context.Context, req AppendRequest) (Revision, error) {
-	return s.revise(ctx, ReviseRequest(req), true)
+	routed, err := s.revise(ctx, ReviseRequest(req), true, s.writeDestination())
+	return routed.Revision, err
 }
 
-func (s *Store) revise(ctx context.Context, req ReviseRequest, appendBody bool) (Revision, error) {
+// The Routed forms serve the API. Their reply says when a worker's edit was
+// saved as a proposal for a campaign documentarian instead of being applied.
+func (s *Store) ReviseRouted(ctx context.Context, req ReviseRequest, dest Destination) (RoutedRevision, error) {
+	if err := validEventDestination(dest); err != nil {
+		return RoutedRevision{}, err
+	}
+	return s.revise(ctx, req, false, dest)
+}
+
+func (s *Store) AppendRouted(ctx context.Context, req AppendRequest, dest Destination) (RoutedRevision, error) {
+	if err := validEventDestination(dest); err != nil {
+		return RoutedRevision{}, err
+	}
+	return s.revise(ctx, ReviseRequest(req), true, dest)
+}
+
+func (s *Store) revise(ctx context.Context, req ReviseRequest, appendBody bool, dest Destination) (RoutedRevision, error) {
 	if err := validID(req.RecordID); err != nil {
-		return Revision{}, err
+		return RoutedRevision{}, err
 	}
 	if req.ExpectedVersion < 1 || strings.TrimSpace(req.Repo) == "" || req.Repo == "*" || len(req.Repo) > 256 || strings.TrimSpace(req.Body) == "" || len(req.Body) > 65536 {
-		return Revision{}, failure("INVALID_REQUEST", "revision requires a repository, positive expected_version and 1-65536 body bytes")
+		return RoutedRevision{}, failure("INVALID_REQUEST", "revision requires a repository, positive expected_version and 1-65536 body bytes")
 	}
 	if err := s.checkRepo(req.Repo); err != nil {
-		return Revision{}, err
+		return RoutedRevision{}, err
 	}
 	operation := "revise"
 	if appendBody {
 		operation = "append"
 	}
-	return privileged(ctx, s, operation, req.RequestID, req, func(tx pgx.Tx) (Revision, error) {
+	return privileged(ctx, s, operation, req.RequestID, req, func(tx pgx.Tx) (RoutedRevision, error) {
 		old, err := readRecord(ctx, tx, req.RecordID)
 		if err != nil {
-			return Revision{}, err
+			return RoutedRevision{}, err
 		}
 		if old.Scope.Repo != req.Repo {
-			return Revision{}, failure("AUTHORITY_DENIED", "record is outside the requested repository")
+			return RoutedRevision{}, failure("AUTHORITY_DENIED", "record is outside the requested repository")
 		}
 		draft := old.Draft
 		draft.Body, draft.Sensitivity = req.Body, old.Sensitivity
 		if appendBody {
 			draft.Body = old.Body + req.Body
 			if len(draft.Body) > 65536 {
-				return Revision{}, failure("INVALID_REQUEST", "appended body exceeds 65536 bytes")
+				return RoutedRevision{}, failure("INVALID_REQUEST", "appended body exceeds 65536 bytes")
 			}
 		}
 		// editVersion takes the existing attempt/record locks and checks the CAS.
 		// A concurrent metadata edit makes this serializable transaction retry or
 		// refuse; it cannot be silently overwritten with the earlier snapshot.
-		record, err := s.editVersion(ctx, tx, EditRequest{req.RequestID, req.RecordID, req.ExpectedVersion, draft})
+		routing, err := s.routeEditTx(ctx, tx, req.RequestID, operation, old, req.ExpectedVersion, draft.Body, dest, func() string {
+			if appendBody {
+				return "Text to append:\n\n" + req.Body
+			}
+			return "New body:\n\n" + req.Body
+		})
 		if err != nil {
-			return Revision{}, err
+			return RoutedRevision{}, err
 		}
-		return Revision{record.RecordID, record.Version}, nil
+		if routing != nil {
+			return RoutedRevision{Revision{old.RecordID, old.Version}, routing}, nil
+		}
+		record, err := s.editVersion(ctx, tx, EditRequest{RequestID: req.RequestID, RecordID: req.RecordID, ExpectedVersion: req.ExpectedVersion, Draft: draft})
+		if err != nil {
+			return RoutedRevision{}, err
+		}
+		return RoutedRevision{Revision: Revision{record.RecordID, record.Version}}, nil
 	})
 }

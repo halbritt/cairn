@@ -57,6 +57,10 @@ type Options struct {
 	// or callback loss never changes the operation; RPCObservationComplete
 	// distinguishes that loss from a measured zero.
 	ObserveRPC func(string, time.Time, json.RawMessage, json.RawMessage, error)
+	// Writer names the conversation's registered session on capture writes, so
+	// a campaign with a documentarian receives a worker's durable notes as
+	// proposals. Nil keeps the base profile's ordinary writes.
+	Writer *core.MemoryWriter
 }
 
 type SearchOptions struct {
@@ -79,7 +83,9 @@ type Accounting struct {
 
 // Client is serial, like the Source Memory object. It never closes the SDK.
 type Client struct {
-	api              *localapi.Client
+	api *localapi.Client
+	// writes carries the writer on capture mutations only; reads stay on api.
+	writes           *localapi.Client
 	scope            core.Scope
 	context          core.ContextPins
 	commandPrefix    []string
@@ -100,6 +106,10 @@ func New(api *localapi.Client, options Options) (*Client, error) {
 			PullCalls: map[string]int{}, ReceiptCredits: map[string]int{}, SearchReceipts: []string{}}}
 	if options.Context != nil {
 		c.context = *options.Context
+	}
+	c.writes = c.api
+	if options.Writer != nil {
+		c.writes = c.api.ForWriter(*options.Writer)
 	}
 	return c, nil
 }

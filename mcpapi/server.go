@@ -2,6 +2,7 @@
 package mcpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,11 @@ type Config struct {
 	Messaging             bool
 	NativeSessionID       string
 	CoordinationStateRoot string
+	// WriterNativeSessionID names the host conversation for ordinary memory
+	// writes when the session inbox tools are off. It attributes a write to the
+	// conversation's registered session, if any, for campaign routing; it gives
+	// no inbox access.
+	WriterNativeSessionID string
 	HostAncestors         func() ([]HostProcess, error)
 }
 
@@ -187,6 +193,23 @@ type recordWriteResult struct {
 	RecordID  string `json:"record_id"`
 	Version   int    `json:"version"`
 	RequestID string `json:"request_id"`
+	// Documentarian and Notice are set when the write was saved as a proposal
+	// for a campaign documentarian instead of entering repository recall.
+	Documentarian *core.DocumentarianRouting `json:"documentarian,omitempty"`
+	Notice        string                     `json:"notice,omitempty"`
+}
+
+func writeResult(recordID string, version int, requestID string, routing *core.DocumentarianRouting) recordWriteResult {
+	result := recordWriteResult{RecordID: recordID, Version: version, RequestID: requestID, Documentarian: routing}
+	if routing == nil {
+		return result
+	}
+	if routing.Target == nil {
+		result.Notice = "Saved as a proposal for the documentarian of campaign " + routing.Campaign + ". record_id names the proposal. It enters repository recall only if the documentarian accepts it."
+	} else {
+		result.Notice = "The record is unchanged. The edit was saved as a proposal for the documentarian of campaign " + routing.Campaign + " against the version you read; documentarian.proposal names it."
+	}
+	return result
 }
 
 type searchEntry = indexview.Entry
@@ -480,13 +503,36 @@ func (t memoryTools) remember(ctx context.Context, request *mcp.CallToolRequest,
 		sensitivity = "shareable"
 	}
 	var result core.Record
-	err := t.client.Call(ctx, "create", core.CreateRequest{RequestID: args.RequestID, Draft: core.Draft{Entities: args.Entities, Kind: args.Kind, Body: args.Body, Scope: scope, Pins: args.Pins, Sensitivity: sensitivity, ClaimType: "self"}}, &result)
+	err := t.writerClient(ctx, request).Call(ctx, "create", core.CreateRequest{RequestID: args.RequestID, Draft: core.Draft{Entities: args.Entities, Kind: args.Kind, Body: args.Body, Scope: scope, Pins: args.Pins, Sensitivity: sensitivity, ClaimType: "self"}}, &result)
 	// Capture returns only its identifier and retry key; do not echo a large or
 	// local-only body into the harness after the write has already committed.
-	return toolResult(recordWriteResult{result.RecordID, result.Version, args.RequestID}, err, t.config.AvailableTokens)
+	return toolResult(writeResult(result.RecordID, result.Version, args.RequestID, result.Documentarian), err, t.config.AvailableTokens)
 }
 
-func (t memoryTools) edit(ctx context.Context, _ *mcp.CallToolRequest, args editArgs) (*mcp.CallToolResult, any, error) {
+// writerClient attributes an ordinary memory write to this conversation's
+// registered session, when the host declared one, so that a campaign with a
+// documentarian can route a worker's durable guidance. A conversation with no
+// declared session keeps the base profile and its ordinary write path.
+func (t memoryTools) writerClient(ctx context.Context, request *mcp.CallToolRequest) *localapi.Client {
+	if t.config.CodexThread {
+		thread, _ := request.Params.Meta["threadId"].(string)
+		if thread == "" || thread == "*" || len(thread) > 240 || strings.ContainsFunc(thread, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+			return t.client
+		}
+		return t.client.ForWriter(core.MemoryWriter{NativeSessionID: thread})
+	}
+	if native := cmp.Or(t.config.NativeSessionID, t.config.WriterNativeSessionID); native != "" {
+		return t.client.ForWriter(core.MemoryWriter{NativeSessionID: native})
+	}
+	if t.config.Messaging && t.config.CoordinationStateRoot != "" {
+		if ref, _, err := (messagingTools{client: t.client, config: t.config}).selfByHostProcess(ctx); err == nil {
+			return t.client.ForWriter(core.MemoryWriter{AgentID: ref.AgentID, ExecutionID: ref.ExecutionID})
+		}
+	}
+	return t.client
+}
+
+func (t memoryTools) edit(ctx context.Context, request *mcp.CallToolRequest, args editArgs) (*mcp.CallToolResult, any, error) {
 	choices := 0
 	for _, supplied := range []bool{args.Body != nil, args.Append != nil, args.Replace != nil, args.SetSections != nil, args.Draft != nil, args.EvidenceCitations != nil} {
 		if supplied {
@@ -496,44 +542,44 @@ func (t memoryTools) edit(ctx context.Context, _ *mcp.CallToolRequest, args edit
 	if choices != 1 {
 		return toolResult(nil, &core.Error{Code: "INVALID_REQUEST", Message: "supply exactly one of body, append, replace, set_sections, draft or evidence_citations"}, t.config.AvailableTokens)
 	}
+	// Every edit path names the conversation's session, so a campaign with a
+	// documentarian applies one rule to all of them.
+	client := t.writerClient(ctx, request)
+	var result core.RoutedRevision
 	if args.EvidenceCitations != nil {
-		var result core.Revision
-		err := t.client.Call(ctx, "cite", core.CiteRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Repo: t.config.Scope.Repo, EvidenceCitations: *args.EvidenceCitations}, &result)
-		return t.editResult(result.RecordID, result.Version, args.RequestID, err)
+		err := client.Call(ctx, "cite", core.CiteRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Repo: t.config.Scope.Repo, EvidenceCitations: *args.EvidenceCitations}, &result)
+		return t.editResult(result, args.RequestID, err)
 	}
 	if args.SetSections != nil {
-		var result core.Revision
-		err := t.client.Call(ctx, "set-sections", core.SetSectionsRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Repo: t.config.Scope.Repo, Sections: *args.SetSections}, &result)
-		return t.editResult(result.RecordID, result.Version, args.RequestID, err)
+		err := client.Call(ctx, "set-sections", core.SetSectionsRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Repo: t.config.Scope.Repo, Sections: *args.SetSections}, &result)
+		return t.editResult(result, args.RequestID, err)
 	}
 	if args.Replace != nil {
-		var result core.Revision
-		err := t.client.Call(ctx, "replace", core.ReplaceRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Repo: t.config.Scope.Repo, OldText: args.Replace.OldText, NewText: args.Replace.NewText}, &result)
-		return t.editResult(result.RecordID, result.Version, args.RequestID, err)
+		err := client.Call(ctx, "replace", core.ReplaceRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Repo: t.config.Scope.Repo, OldText: args.Replace.OldText, NewText: args.Replace.NewText}, &result)
+		return t.editResult(result, args.RequestID, err)
 	}
 	if args.Append != nil {
-		var result core.Revision
-		err := t.client.Call(ctx, "append", core.AppendRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Repo: t.config.Scope.Repo, Body: *args.Append}, &result)
-		return t.editResult(result.RecordID, result.Version, args.RequestID, err)
+		err := client.Call(ctx, "append", core.AppendRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Repo: t.config.Scope.Repo, Body: *args.Append}, &result)
+		return t.editResult(result, args.RequestID, err)
 	}
 	if args.Body != nil {
-		var result core.Revision
-		err := t.client.Call(ctx, "revise", core.ReviseRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Repo: t.config.Scope.Repo, Body: *args.Body}, &result)
-		return t.editResult(result.RecordID, result.Version, args.RequestID, err)
+		err := client.Call(ctx, "revise", core.ReviseRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Repo: t.config.Scope.Repo, Body: *args.Body}, &result)
+		return t.editResult(result, args.RequestID, err)
 	}
 	if args.Draft.Scope.Repo != t.config.Scope.Repo {
 		return toolResult(nil, &core.Error{Code: "AUTHORITY_DENIED", Message: "edit draft must use the configured repository"}, t.config.AvailableTokens)
 	}
-	var result core.Record
-	err := t.client.Call(ctx, "edit", core.EditRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Draft: *args.Draft}, &result)
-	return t.editResult(result.RecordID, result.Version, args.RequestID, err)
+	var record core.Record
+	err := client.Call(ctx, "edit", core.EditRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Draft: *args.Draft}, &record)
+	return t.editResult(core.RoutedRevision{Revision: core.Revision{RecordID: record.RecordID, Version: record.Version}, Documentarian: record.Documentarian}, args.RequestID, err)
 }
 
-func (t memoryTools) editResult(recordID string, version int, requestID string, err error) (*mcp.CallToolResult, any, error) {
-	if err == nil {
-		t.pullDedup.invalidate(recordID)
+func (t memoryTools) editResult(result core.RoutedRevision, requestID string, err error) (*mcp.CallToolResult, any, error) {
+	// A routed edit leaves the record and its delivered text unchanged.
+	if err == nil && result.Documentarian == nil {
+		t.pullDedup.invalidate(result.RecordID)
 	}
-	return toolResult(recordWriteResult{recordID, version, requestID}, err, t.config.AvailableTokens)
+	return toolResult(writeResult(result.RecordID, result.Version, requestID, result.Documentarian), err, t.config.AvailableTokens)
 }
 
 func presentSearch(result core.IndexResult, requestID string) (searchResult, error) {

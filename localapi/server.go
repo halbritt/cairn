@@ -200,6 +200,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request, remoteOnly bo
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	r = r.WithContext(ctx)
+	base := c.store
 	ref := core.AgentSessionRef{AgentID: r.Header.Get("Cairn-Agent-ID"), ExecutionID: r.Header.Get("Cairn-Execution-ID")}
 	if len(r.Header.Values("Cairn-Agent-ID")) > 0 || len(r.Header.Values("Cairn-Execution-ID")) > 0 {
 		if strings.HasPrefix(r.URL.Path, "/v1/agent-") {
@@ -208,6 +209,23 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request, remoteOnly bo
 			return
 		}
 		store, err := c.store.ForAgentSession(ref, c.destination)
+		if err != nil {
+			noteKnownOpRefusal(core.Code(err), 400)
+			writeError(w, 400, core.Code(err), err.Error())
+			return
+		}
+		c.store = store
+	}
+	if values := r.Header.Values(WriterHeader); len(values) > 0 {
+		// A bound session is already the writer; the two are never combined.
+		writer, err := decodeWriter(values[0])
+		if err == nil && (len(values) != 1 || c.store != base) {
+			err = &core.Error{Code: "INVALID_REQUEST", Message: "send one " + WriterHeader + " header and no session headers"}
+		}
+		var store *core.Store
+		if err == nil {
+			store, err = c.store.ForWriter(writer)
+		}
 		if err != nil {
 			noteKnownOpRefusal(core.Code(err), 400)
 			writeError(w, 400, core.Code(err), err.Error())
@@ -245,13 +263,16 @@ var serverOperations = []OperationSpec{
 	bindOperation(OperationSpec{Name: "refusal-stats", SourceFile: "server.go", RemoteAllowed: true, RetryClass: "read"}, func(_ context.Context, s *Server, _ *http.Request, c client, req RefusalStatsRequest) (RefusalStatsResponse, error) {
 		return s.RefusalStats(c.principal, c.machineID, req)
 	}),
-	bindStore(OperationSpec{Name: "create", SourceFile: "server.go", RemoteAllowed: true, RequestBodyLimit: 512 * 1024, RetryClass: "request-id"}, (*core.Store).Create),
-	bindStore(OperationSpec{Name: "edit", SourceFile: "server.go", RemoteAllowed: true, RequestBodyLimit: 512 * 1024, RetryClass: "request-id"}, (*core.Store).Edit),
-	bindStore(OperationSpec{Name: "revise", SourceFile: "server.go", RemoteAllowed: true, RequestBodyLimit: 512 * 1024, RetryClass: "request-id"}, (*core.Store).Revise),
-	bindStore(OperationSpec{Name: "append", SourceFile: "server.go", RemoteAllowed: true, RequestBodyLimit: 512 * 1024, RetryClass: "request-id"}, (*core.Store).Append),
-	bindDestination(OperationSpec{Name: "replace", SourceFile: "server.go", RemoteAllowed: true, RequestBodyLimit: 1024 * 1024, RetryClass: "request-id"}, (*core.Store).ReplaceForDestination),
-	bindDestination(OperationSpec{Name: "set-sections", SourceFile: "server.go", RemoteAllowed: true, RequestBodyLimit: 1024 * 1024, RetryClass: "request-id"}, (*core.Store).SetSectionsForDestination),
-	bindStore(OperationSpec{Name: "cite", SourceFile: "server.go", RemoteAllowed: true, RetryClass: "request-id"}, (*core.Store).Cite),
+	bindDestination(OperationSpec{Name: "create", SourceFile: "server.go", RemoteAllowed: true, RequestBodyLimit: 512 * 1024, RetryClass: "request-id"}, (*core.Store).CreateForDestination),
+	bindDestination(OperationSpec{Name: "edit", SourceFile: "server.go", RemoteAllowed: true, RequestBodyLimit: 512 * 1024, RetryClass: "request-id"}, (*core.Store).EditForDestination),
+	bindDestination(OperationSpec{Name: "revise", SourceFile: "server.go", RemoteAllowed: true, RequestBodyLimit: 512 * 1024, RetryClass: "request-id"}, (*core.Store).ReviseRouted),
+	bindDestination(OperationSpec{Name: "append", SourceFile: "server.go", RemoteAllowed: true, RequestBodyLimit: 512 * 1024, RetryClass: "request-id"}, (*core.Store).AppendRouted),
+	bindDestination(OperationSpec{Name: "replace", SourceFile: "server.go", RemoteAllowed: true, RequestBodyLimit: 1024 * 1024, RetryClass: "request-id"}, (*core.Store).ReplaceRouted),
+	bindDestination(OperationSpec{Name: "set-sections", SourceFile: "server.go", RemoteAllowed: true, RequestBodyLimit: 1024 * 1024, RetryClass: "request-id"}, (*core.Store).SetSectionsRouted),
+	bindDestination(OperationSpec{Name: "cite", SourceFile: "server.go", RemoteAllowed: true, RetryClass: "request-id"}, (*core.Store).CiteRouted),
+	// The lifecycle write for a workstream checkpoint. Campaign curation never
+	// applies to it; see core.SaveWorkstreamCheckpoint.
+	bindDestination(OperationSpec{Name: "workstream-checkpoint", SourceFile: "server.go", RemoteAllowed: true, RequestBodyLimit: 512 * 1024, RetryClass: "request-id"}, (*core.Store).SaveWorkstreamCheckpoint),
 	bindStore(OperationSpec{Name: "delete", SourceFile: "server.go", RemoteAllowed: true, RetryClass: "request-id"}, (*core.Store).Delete),
 	bindOperation(OperationSpec{Name: "supersede", SourceFile: "server.go", RemoteAllowed: true, RetryClass: "request-id"}, func(ctx context.Context, _ *Server, _ *http.Request, c client, req core.SupersedeRequest) (core.Supersession, error) {
 		if req.GrantID != "" {

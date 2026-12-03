@@ -284,6 +284,7 @@ func agentRequest(ctx context.Context, args []string, input io.Reader) (any, err
 	socket := f.String("socket", "", "Cairn Unix socket")
 	agentID := f.String("agent-id", "", "registered session UUID")
 	executionID := f.String("execution-id", "", "current session execution UUID")
+	writerSession := f.String("writer-session", "", "native conversation ID whose registered session ordinary memory writes are attributed to (campaign routing; not with --agent-id)")
 	if err := f.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return commandHelp(agentHelp), nil
@@ -304,6 +305,9 @@ func agentRequest(ctx context.Context, args []string, input io.Reader) (any, err
 		if err := session.Validate(); err != nil {
 			return nil, err
 		}
+	}
+	if provided["writer-session"] && (session != nil || *writerSession == "") {
+		return nil, invalid("--writer-session requires a native conversation ID and no session flags")
 	}
 	socketPath := *socket
 	tokenPath := *tokenFile
@@ -359,6 +363,8 @@ func agentRequest(ctx context.Context, args []string, input io.Reader) (any, err
 	client = client.WithDiagnostics(cliDiagnostics())
 	if session != nil {
 		client = client.ForAgentSession(*session)
+	} else if provided["writer-session"] {
+		client = client.ForWriter(core.MemoryWriter{NativeSessionID: *writerSession})
 	}
 	if sub.Dispatch != nil {
 		return sub.Dispatch(ctx, client, session, socketPath, tokenPath, f.Args()[1:], input)

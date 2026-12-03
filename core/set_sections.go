@@ -22,66 +22,89 @@ type SetSectionsRequest struct {
 }
 
 func (s *Store) SetSections(ctx context.Context, req SetSectionsRequest) (Revision, error) {
-	return s.setSections(ctx, req, Destination{Name: "local", AllowLocal: true})
+	routed, err := s.setSections(ctx, req, Destination{Name: "local", AllowLocal: true})
+	return routed.Revision, err
 }
 
 func (s *Store) SetSectionsForDestination(ctx context.Context, req SetSectionsRequest, dest Destination) (Revision, error) {
+	routed, err := s.SetSectionsRouted(ctx, req, dest)
+	return routed.Revision, err
+}
+
+func (s *Store) SetSectionsRouted(ctx context.Context, req SetSectionsRequest, dest Destination) (RoutedRevision, error) {
 	if err := validEventDestination(dest); err != nil {
-		return Revision{}, err
+		return RoutedRevision{}, err
 	}
 	return s.setSections(ctx, req, dest)
 }
 
-func (s *Store) setSections(ctx context.Context, req SetSectionsRequest, dest Destination) (Revision, error) {
+func (s *Store) setSections(ctx context.Context, req SetSectionsRequest, dest Destination) (RoutedRevision, error) {
 	if err := validID(req.RecordID); err != nil {
-		return Revision{}, err
+		return RoutedRevision{}, err
 	}
 	if req.ExpectedVersion < 1 || strings.TrimSpace(req.Repo) == "" || req.Repo == "*" || len(req.Repo) > 256 || len(req.Sections) == 0 || len(req.Sections) > 16 {
-		return Revision{}, failure("INVALID_REQUEST", "set-sections requires a repository, positive expected_version and 1-16 section updates")
+		return RoutedRevision{}, failure("INVALID_REQUEST", "set-sections requires a repository, positive expected_version and 1-16 section updates")
 	}
 	for name, body := range req.Sections {
 		if name == "" || len(name) > 128 || !utf8.ValidString(name) || strings.TrimSpace(name) != name || strings.HasPrefix(name, "#") || strings.ContainsFunc(name, unicode.IsControl) {
-			return Revision{}, failure("INVALID_REQUEST", "section name requires 1-128 valid UTF-8 bytes without leading '#', surrounding whitespace or control characters")
+			return RoutedRevision{}, failure("INVALID_REQUEST", "section name requires 1-128 valid UTF-8 bytes without leading '#', surrounding whitespace or control characters")
 		}
 		if strings.TrimSpace(body) == "" || len(body) > 65536 || !utf8.ValidString(body) {
-			return Revision{}, failure("INVALID_REQUEST", "section body requires 1-65536 nonblank UTF-8 bytes")
+			return RoutedRevision{}, failure("INVALID_REQUEST", "section body requires 1-65536 nonblank UTF-8 bytes")
 		}
 		if hasUnclosedFence(body) {
-			return Revision{}, failure("INVALID_REQUEST", "section body leaves a Markdown code fence open")
+			return RoutedRevision{}, failure("INVALID_REQUEST", "section body leaves a Markdown code fence open")
 		}
 	}
 	if err := s.checkRepo(req.Repo); err != nil {
-		return Revision{}, err
+		return RoutedRevision{}, err
 	}
-	return privileged(ctx, s, "set-sections", req.RequestID, req, func(tx pgx.Tx) (Revision, error) {
+	return privileged(ctx, s, "set-sections", req.RequestID, req, func(tx pgx.Tx) (RoutedRevision, error) {
 		old, err := readRecord(ctx, tx, req.RecordID)
 		if err != nil {
-			return Revision{}, err
+			return RoutedRevision{}, err
 		}
 		if old.Scope.Repo != req.Repo {
-			return Revision{}, failure("AUTHORITY_DENIED", "record is outside the requested repository")
+			return RoutedRevision{}, failure("AUTHORITY_DENIED", "record is outside the requested repository")
 		}
 		if old.Version != req.ExpectedVersion {
-			return Revision{}, failure("VERSION_CONFLICT", "record changed; read the current version and reconcile the section updates")
+			return RoutedRevision{}, failure("VERSION_CONFLICT", "record changed; read the current version and reconcile the section updates")
 		}
 		if old.Class != "A" || old.Lifecycle != "active" {
-			return Revision{}, failure("AUTHORITY_DENIED", "ordinary edit requires an active A record; use an audited transition")
+			return RoutedRevision{}, failure("AUTHORITY_DENIED", "ordinary edit requires an active A record; use an audited transition")
 		}
 		merged, err := spliceSections(old.Body, req.Sections)
 		if err != nil {
-			return Revision{}, err
+			return RoutedRevision{}, err
 		}
 		if strings.TrimSpace(merged) == "" || len(merged) > 65536 {
-			return Revision{}, failure("INVALID_REQUEST", "section updates must leave a nonblank body of at most 65536 bytes")
+			return RoutedRevision{}, failure("INVALID_REQUEST", "section updates must leave a nonblank body of at most 65536 bytes")
 		}
 		draft := old.Draft
 		draft.Body = merged
 		draft.Sensitivity = old.Sensitivity
-		record, err := s.editVersion(ctx, tx, EditRequest{req.RequestID, req.RecordID, req.ExpectedVersion, draft})
+		routing, err := s.routeEditTx(ctx, tx, req.RequestID, "set-sections", old, req.ExpectedVersion, draft.Body, dest, func() string {
+			names := slices.Sorted(maps.Keys(req.Sections))
+			var description strings.Builder
+			for i, name := range names {
+				if i > 0 {
+					description.WriteString("\n\n")
+				}
+				description.WriteString("Section " + name + ":\n\n" + req.Sections[name])
+			}
+			return description.String()
+		})
 		if err != nil {
-			return Revision{}, err
+			return RoutedRevision{}, err
 		}
-		return Revision{record.RecordID, record.Version}, nil
+		if routing != nil {
+			return RoutedRevision{Revision{old.RecordID, old.Version}, routing}, nil
+		}
+		record, err := s.editVersion(ctx, tx, EditRequest{RequestID: req.RequestID, RecordID: req.RecordID, ExpectedVersion: req.ExpectedVersion, Draft: draft})
+		if err != nil {
+			return RoutedRevision{}, err
+		}
+		return RoutedRevision{Revision: Revision{record.RecordID, record.Version}}, nil
 	}, func(tx pgx.Tx) error {
 		if dest.AllowLocal {
 			return nil

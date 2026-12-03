@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -18,27 +19,49 @@ type CiteRequest struct {
 }
 
 func (s *Store) Cite(ctx context.Context, req CiteRequest) (Revision, error) {
+	routed, err := s.cite(ctx, req, s.writeDestination())
+	return routed.Revision, err
+}
+
+func (s *Store) CiteRouted(ctx context.Context, req CiteRequest, dest Destination) (RoutedRevision, error) {
+	if err := validEventDestination(dest); err != nil {
+		return RoutedRevision{}, err
+	}
+	return s.cite(ctx, req, dest)
+}
+
+func (s *Store) cite(ctx context.Context, req CiteRequest, dest Destination) (RoutedRevision, error) {
 	if err := validID(req.RecordID); err != nil {
-		return Revision{}, err
+		return RoutedRevision{}, err
 	}
 	if req.ExpectedVersion < 1 || strings.TrimSpace(req.Repo) == "" || req.Repo == "*" || len(req.Repo) > 256 || req.EvidenceCitations == nil || len(req.EvidenceCitations) > 32 {
-		return Revision{}, failure("INVALID_REQUEST", "citation update requires a repository, positive expected_version and explicit list of at most 32 citations")
+		return RoutedRevision{}, failure("INVALID_REQUEST", "citation update requires a repository, positive expected_version and explicit list of at most 32 citations")
 	}
 	if err := s.checkRepo(req.Repo); err != nil {
-		return Revision{}, err
+		return RoutedRevision{}, err
 	}
-	return privileged(ctx, s, "cite", req.RequestID, req, func(tx pgx.Tx) (Revision, error) {
+	return privileged(ctx, s, "cite", req.RequestID, req, func(tx pgx.Tx) (RoutedRevision, error) {
 		old, err := readRecord(ctx, tx, req.RecordID)
 		if err != nil {
-			return Revision{}, err
+			return RoutedRevision{}, err
 		}
 		if old.Scope.Repo != req.Repo {
-			return Revision{}, failure("AUTHORITY_DENIED", "record is outside the requested repository")
+			return RoutedRevision{}, failure("AUTHORITY_DENIED", "record is outside the requested repository")
 		}
-		r, err := s.editVersionWithCitations(ctx, tx, EditRequest{req.RequestID, req.RecordID, req.ExpectedVersion, old.Draft}, &req.EvidenceCitations)
+		routing, err := s.routeEditTx(ctx, tx, req.RequestID, "cite", old, req.ExpectedVersion, old.Body, dest, func() string {
+			citations, _ := json.Marshal(req.EvidenceCitations)
+			return "Evidence citations: " + string(citations)
+		})
 		if err != nil {
-			return Revision{}, err
+			return RoutedRevision{}, err
 		}
-		return Revision{r.RecordID, r.Version}, nil
+		if routing != nil {
+			return RoutedRevision{Revision{old.RecordID, old.Version}, routing}, nil
+		}
+		r, err := s.editVersionWithCitations(ctx, tx, EditRequest{RequestID: req.RequestID, RecordID: req.RecordID, ExpectedVersion: req.ExpectedVersion, Draft: old.Draft}, &req.EvidenceCitations)
+		if err != nil {
+			return RoutedRevision{}, err
+		}
+		return RoutedRevision{Revision: Revision{r.RecordID, r.Version}}, nil
 	})
 }

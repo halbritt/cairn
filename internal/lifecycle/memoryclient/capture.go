@@ -75,6 +75,9 @@ type captureWrite struct {
 	kind     string
 	previous *CaptureRecord
 	noop     bool
+	// workstream marks the checkpoint of the recoverable workstream. It uses
+	// the lifecycle checkpoint operation, which campaign curation never routes.
+	workstream bool
 }
 
 // CommitCaptureSelection validates the complete selection before mutating any
@@ -260,7 +263,7 @@ func (c *Client) captureWorkstream(ctx context.Context, input CaptureInput, sele
 		return captureWrite{}, captureRefusal("memory selection returned an invalid workstream topic")
 	}
 	title := "Handoff: " + captureClip(strings.ReplaceAll(input.ProjectBase, "\"", "")) + " / " + captureStrip(topic)
-	write := captureWrite{kind: "note", body: title + "\n\n"}
+	write := captureWrite{kind: "note", body: title + "\n\n", workstream: true}
 	if selection.state == "complete" {
 		write.body += "Status: complete\n"
 	}
@@ -325,7 +328,22 @@ func (c *Client) commitCaptureWrite(ctx context.Context, write captureWrite) (st
 	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	var raw json.RawMessage
-	if err := c.api.Call(callCtx, operation, request, &raw); err != nil {
+	err := errCheckpointUnsupported
+	// A conversation that names no session keeps the ordinary write unchanged.
+	if write.workstream && c.writes != c.api {
+		checkpoint := core.WorkstreamCheckpointRequest{RequestID: identity, Repo: c.scope.Repo, Body: write.body, Sensitivity: "shareable"}
+		if write.previous != nil {
+			checkpoint.Previous = &core.RecordVersionRef{RecordID: write.previous.RecordID, Version: write.previous.Version}
+		}
+		if err = c.writes.Call(callCtx, "workstream-checkpoint", checkpoint, &raw); checkpointUnsupported(err) {
+			err = errCheckpointUnsupported
+		}
+	}
+	// A server that predates the checkpoint operation keeps the ordinary write.
+	if err == errCheckpointUnsupported {
+		err = c.writes.Call(callCtx, operation, request, &raw)
+	}
+	if err != nil {
 		return "", &captureError{class: ErrCaptureWrite, message: ErrCaptureWrite.Error(), cause: err}
 	}
 	reply, object := captureObject(raw)
@@ -337,6 +355,13 @@ func (c *Client) commitCaptureWrite(ctx context.Context, write captureWrite) (st
 		return "", &captureError{class: ErrCaptureWrite, message: errCaptureRecord.Error(), cause: errCaptureRecord}
 	}
 	return recordID, nil
+}
+
+var errCheckpointUnsupported = errors.New("workstream checkpoint operation unavailable")
+
+func checkpointUnsupported(err error) bool {
+	var service *core.Error
+	return errors.As(err, &service) && service.Code == "NOT_FOUND" && service.Message == "unknown endpoint"
 }
 
 func captureObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {

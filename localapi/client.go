@@ -32,6 +32,8 @@ type Client struct {
 	// diagnostics is the encoded transport-only declaration, fixed when the view
 	// is made: one identity per client construction, never re-read per request.
 	diagnostics string
+	// writer is the encoded WriterHeader value; see ForWriter.
+	writer string
 }
 
 // WithDiagnostics returns a view of the client that declares itself to the API
@@ -135,6 +137,8 @@ func (c *Client) Call(ctx context.Context, operation string, request, response a
 	if c.session != nil {
 		req.Header.Set("Cairn-Agent-ID", c.session.AgentID)
 		req.Header.Set("Cairn-Execution-ID", c.session.ExecutionID)
+	} else if c.writer != "" {
+		req.Header.Set(WriterHeader, c.writer)
 	}
 	result, err := c.http.Do(req)
 	if err != nil {

@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/internal/indexview"
@@ -45,7 +47,14 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 		scope.RunID = text(v)
 	}
 	pins := contextPins(config.Get("context"))
-	client, err := memoryclient.New(api, memoryclient.Options{Scope: scope, Context: &pins, CommandPrefix: []string{text(config.Get("cairn")), "agent", "--socket", socket, "--token-file", token}, Diagnostics: diagnostics})
+	// Capture names the conversation, so a campaign documentarian receives a
+	// worker's durable notes as proposals. An unregistered conversation writes
+	// as before.
+	var writer *core.MemoryWriter
+	if session != "" && len(session) <= 256 && utf8.ValidString(session) && !strings.ContainsFunc(session, unicode.IsControl) {
+		writer = &core.MemoryWriter{NativeSessionID: session}
+	}
+	client, err := memoryclient.New(api, memoryclient.Options{Scope: scope, Context: &pins, CommandPrefix: []string{text(config.Get("cairn")), "agent", "--socket", socket, "--token-file", token}, Diagnostics: diagnostics, Writer: writer})
 	if err != nil {
 		return nil, classify(err)
 	}

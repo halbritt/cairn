@@ -20,58 +20,76 @@ type ReplaceRequest struct {
 }
 
 func (s *Store) Replace(ctx context.Context, req ReplaceRequest) (Revision, error) {
-	return s.replace(ctx, req, Destination{Name: "local", AllowLocal: true})
+	routed, err := s.replace(ctx, req, Destination{Name: "local", AllowLocal: true})
+	return routed.Revision, err
 }
 
 func (s *Store) ReplaceForDestination(ctx context.Context, req ReplaceRequest, dest Destination) (Revision, error) {
+	routed, err := s.ReplaceRouted(ctx, req, dest)
+	return routed.Revision, err
+}
+
+func (s *Store) ReplaceRouted(ctx context.Context, req ReplaceRequest, dest Destination) (RoutedRevision, error) {
 	if err := validEventDestination(dest); err != nil {
-		return Revision{}, err
+		return RoutedRevision{}, err
 	}
 	return s.replace(ctx, req, dest)
 }
 
-func (s *Store) replace(ctx context.Context, req ReplaceRequest, dest Destination) (Revision, error) {
+func (s *Store) replace(ctx context.Context, req ReplaceRequest, dest Destination) (RoutedRevision, error) {
 	if err := validID(req.RecordID); err != nil {
-		return Revision{}, err
+		return RoutedRevision{}, err
 	}
 	if req.ExpectedVersion < 1 || strings.TrimSpace(req.Repo) == "" || req.Repo == "*" || len(req.Repo) > 256 || len(req.OldText) == 0 || len(req.OldText) > 65536 || req.NewText == nil || len(*req.NewText) > 65536 || !utf8.ValidString(req.OldText) || !utf8.ValidString(*req.NewText) {
-		return Revision{}, failure("INVALID_REQUEST", "replace requires a repository, positive expected_version, 1-65536 old_text bytes and explicit new_text of at most 65536 bytes; text must be valid UTF-8")
+		return RoutedRevision{}, failure("INVALID_REQUEST", "replace requires a repository, positive expected_version, 1-65536 old_text bytes and explicit new_text of at most 65536 bytes; text must be valid UTF-8")
 	}
 	if err := s.checkRepo(req.Repo); err != nil {
-		return Revision{}, err
+		return RoutedRevision{}, err
 	}
-	return privileged(ctx, s, "replace", req.RequestID, req, func(tx pgx.Tx) (Revision, error) {
+	return privileged(ctx, s, "replace", req.RequestID, req, func(tx pgx.Tx) (RoutedRevision, error) {
 		old, err := readRecord(ctx, tx, req.RecordID)
 		if err != nil {
-			return Revision{}, err
+			return RoutedRevision{}, err
 		}
 		if old.Scope.Repo != req.Repo {
-			return Revision{}, failure("AUTHORITY_DENIED", "record is outside the requested repository")
+			return RoutedRevision{}, failure("AUTHORITY_DENIED", "record is outside the requested repository")
 		}
 		if old.Version != req.ExpectedVersion {
-			return Revision{}, failure("VERSION_CONFLICT", "record changed; read the current version and reconcile the replacement")
+			return RoutedRevision{}, failure("VERSION_CONFLICT", "record changed; read the current version and reconcile the replacement")
 		}
 		if old.Class != "A" || old.Lifecycle != "active" {
-			return Revision{}, failure("AUTHORITY_DENIED", "ordinary edit requires an active A record; use an audited transition")
+			return RoutedRevision{}, failure("AUTHORITY_DENIED", "ordinary edit requires an active A record; use an audited transition")
 		}
 		start := strings.Index(old.Body, req.OldText)
 		// Search from the next byte so overlapping matches are ambiguous too.
 		if start < 0 || strings.Contains(old.Body[start+1:], req.OldText) {
-			return Revision{}, failure("INVALID_REQUEST", "old_text must match exactly one passage; read the current note and supply enough surrounding text to identify it")
+			return RoutedRevision{}, failure("INVALID_REQUEST", "old_text must match exactly one passage; read the current note and supply enough surrounding text to identify it")
 		}
 		draft := old.Draft
 		draft.Body = old.Body[:start] + *req.NewText + old.Body[start+len(req.OldText):]
 		draft.Sensitivity = old.Sensitivity
 		if strings.TrimSpace(draft.Body) == "" || len(draft.Body) > 65536 {
-			return Revision{}, failure("INVALID_REQUEST", "replacement must leave a nonblank body of at most 65536 bytes")
+			return RoutedRevision{}, failure("INVALID_REQUEST", "replacement must leave a nonblank body of at most 65536 bytes")
 		}
 		// The ordinary edit locks and rechecks CAS inside this serializable
 		// transaction, preserving metadata and citations if the edit commits.
-		record, err := s.editVersion(ctx, tx, EditRequest{req.RequestID, req.RecordID, req.ExpectedVersion, draft})
+		routing, err := s.routeEditTx(ctx, tx, req.RequestID, "replace", old, req.ExpectedVersion, draft.Body, dest, func() string {
+			if *req.NewText == "" {
+				return "Remove this passage:\n\n" + req.OldText
+			}
+			return "Replace this passage:\n\n" + req.OldText + "\n\nwith:\n\n" + *req.NewText
+		})
 		if err != nil {
-			return Revision{}, err
+			return RoutedRevision{}, err
 		}
-		return Revision{record.RecordID, record.Version}, nil
+		if routing != nil {
+			return RoutedRevision{Revision{old.RecordID, old.Version}, routing}, nil
+		}
+		record, err := s.editVersion(ctx, tx, EditRequest{RequestID: req.RequestID, RecordID: req.RecordID, ExpectedVersion: req.ExpectedVersion, Draft: draft})
+		if err != nil {
+			return RoutedRevision{}, err
+		}
+		return RoutedRevision{Revision: Revision{record.RecordID, record.Version}}, nil
 	}, func(tx pgx.Tx) error {
 		if dest.AllowLocal {
 			return nil

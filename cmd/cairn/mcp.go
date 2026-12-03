@@ -10,6 +10,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"os"
 	"path/filepath"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 type mcpOptions struct {
@@ -115,6 +118,13 @@ func serveMCP(ctx context.Context, args []string) error {
 		o.config.NativeSessionID = os.Getenv("CLAUDE_CODE_SESSION_ID")
 		if o.config.NativeSessionID == "" && o.config.CoordinationStateRoot == "" {
 			o.config.CoordinationStateRoot = defaultCoordinationStateRoot()
+		}
+	}
+	// Ordinary memory writes name the same conversation whether or not the
+	// inbox tools are on, so campaign routing covers every managed facade.
+	if !o.config.CodexThread && o.config.NativeSessionID == "" {
+		if native := os.Getenv("CLAUDE_CODE_SESSION_ID"); len(native) <= 256 && utf8.ValidString(native) && !strings.ContainsFunc(native, unicode.IsControl) {
+			o.config.WriterNativeSessionID = native
 		}
 	}
 	client, err := localapi.NewClient(o.socket, o.token)

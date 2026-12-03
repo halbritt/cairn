@@ -27,7 +27,10 @@ type Store struct {
 	semanticRanker    SemanticRanker
 	semanticRetriever SemanticRetriever
 	session           *agentSessionChannel
-	compatibility     CompatibilityPolicy
+	// writer attributes ordinary memory writes of a base profile to one of its
+	// registered sessions; see ForWriter.
+	writer        *MemoryWriter
+	compatibility CompatibilityPolicy
 }
 
 func defaultMaxMigrationVersion() int {
@@ -495,11 +498,39 @@ func lock(ctx context.Context, tx pgx.Tx, key string) error {
 }
 
 func (s *Store) Create(ctx context.Context, req CreateRequest) (Record, error) {
+	return s.create(ctx, req, s.writeDestination())
+}
+
+// CreateForDestination is the API form of Create. The destination bounds the
+// campaign a routed proposal may enter; it does not change an ordinary create.
+func (s *Store) CreateForDestination(ctx context.Context, req CreateRequest, dest Destination) (Record, error) {
+	if err := validEventDestination(dest); err != nil {
+		return Record{}, err
+	}
+	return s.create(ctx, req, dest)
+}
+
+// writeDestination serves in-process callers, which have no API destination.
+func (s *Store) writeDestination() Destination {
+	if s.session != nil {
+		return s.session.Destination
+	}
+	return Destination{Name: "local", AllowLocal: true}
+}
+
+func (s *Store) create(ctx context.Context, req CreateRequest, dest Destination) (Record, error) {
 	req, err := s.normalizeCreateRequest(req)
 	if err != nil {
 		return Record{}, err
 	}
 	return mutate(ctx, s, "create", req.RequestID, req, func(tx pgx.Tx) (Record, error) {
+		// A worker's durable guidance in an enrolled campaign becomes a proposal.
+		if routed, err := s.routeCreateTx(ctx, tx, req, dest); err != nil || routed != nil {
+			if err != nil {
+				return Record{}, err
+			}
+			return *routed, nil
+		}
 		return createRecordTx(ctx, tx, req.Draft)
 	})
 }
@@ -534,6 +565,17 @@ func createRecordTx(ctx context.Context, tx pgx.Tx, draft Draft) (Record, error)
 }
 
 func (s *Store) Edit(ctx context.Context, req EditRequest) (Record, error) {
+	return s.edit(ctx, req, s.writeDestination())
+}
+
+func (s *Store) EditForDestination(ctx context.Context, req EditRequest, dest Destination) (Record, error) {
+	if err := validEventDestination(dest); err != nil {
+		return Record{}, err
+	}
+	return s.edit(ctx, req, dest)
+}
+
+func (s *Store) edit(ctx context.Context, req EditRequest, dest Destination) (Record, error) {
 	if err := validID(req.RecordID); err != nil {
 		return Record{}, err
 	}
@@ -544,6 +586,24 @@ func (s *Store) Edit(ctx context.Context, req EditRequest) (Record, error) {
 		return Record{}, failure("INVALID_REQUEST", "expected_version must be positive")
 	}
 	return privileged(ctx, s, "edit", req.RequestID, req, func(tx pgx.Tx) (Record, error) {
+		old, err := readRecord(ctx, tx, req.RecordID)
+		if err != nil {
+			return Record{}, err
+		}
+		routing, err := s.routeEditTx(ctx, tx, req.RequestID, "edit", old, req.ExpectedVersion, req.Draft.Body, dest, func() string {
+			description := "New body:\n\n" + req.Draft.Body
+			if extra := draftMetadata(req.Draft); extra != "" {
+				description += "\n\nDraft metadata: " + extra
+			}
+			return description
+		})
+		if err != nil {
+			return Record{}, err
+		}
+		if routing != nil {
+			old.Documentarian = routing
+			return old, nil
+		}
 		return s.editVersion(ctx, tx, req)
 	})
 }
