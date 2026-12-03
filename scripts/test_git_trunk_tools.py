@@ -49,12 +49,12 @@ def _status(cwd: Path) -> list[str]:
     return res.stdout.splitlines()
 
 
-def _reply(recorded: bool) -> str:
+def _reply(recorded: bool, **data) -> str:
     """The cairn CLI's success envelope for landing-notice."""
     return json.dumps({"schema": "cairn.response/1", "ok": True, "status": "OK",
                        "protocol": {"min": 1, "current": 2},
                        "data": {"project": "repo", "commit": "0" * 40,
-                                "landed_at": "2026-12-02T01:00:00Z", "recorded": recorded}})
+                                "landed_at": "2026-12-02T01:00:00Z", "recorded": recorded, **data}})
 
 
 class GitTrunkToolsTests(unittest.TestCase):
@@ -817,14 +817,14 @@ class GitTrunkToolsTests(unittest.TestCase):
         return [json.loads(line) for line in calls.read_text().splitlines()]
 
     def test_landing_notice_names_project_commit_subject_and_session(self) -> None:
-        calls = self._fake_cairn((0, _reply(True)))
+        calls = self._fake_cairn((0, _reply(True, attribution="attributed")))
         wt = self._landing_worktree("notice", {"n.txt": "n\n"})
         env = {"PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"],
                "CLAUDE_CODE_SESSION_ID": "0b3c-session", "CODEX_THREAD_ID": ""}
         with patch.dict(os.environ, env):
             result = git_land(wt, campaign="review")
         self.assertTrue(result["pushed"])
-        self.assertEqual(result["landing_notice"], "recorded")
+        self.assertEqual(result["landing_notice"], "recorded for campaign review")
         [call] = self._calls(calls)
         token = str(self.cairn_home / "event-profiles/git-land.token")
         self.assertEqual(call["argv"], ["agent", "--token-file", token, "landing-notice"])

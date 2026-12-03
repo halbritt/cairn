@@ -360,11 +360,19 @@ def _landing_notice(repo: Path, primary: Path, head: str, campaign: str | None =
                 recorded = reply["data"]["recorded"] if reply.get("ok") is True else None
             except (ValueError, TypeError, KeyError, AttributeError):
                 recorded = None
-            if recorded is True:
-                return "recorded"
-            if recorded is False:
-                return "already recorded"
-            return "unknown: unreadable reply"
+            if type(recorded) is not bool:
+                return "unknown: unreadable reply"
+            outcome = "recorded" if recorded else "already recorded"
+            if campaign is None:
+                return outcome
+            attribution = reply["data"].get("attribution")
+            if attribution == "attributed":
+                return f"{outcome} for campaign {campaign}"
+            if attribution == "other_campaign":
+                return f"{outcome}; attributed to another campaign"
+            if attribution == "unattributed":
+                return f"{outcome}; campaign attribution unavailable"
+            return f"{outcome}; campaign attribution unknown"
         reason = (sent.stderr.strip().splitlines() or [f"exit {sent.returncode}"])[-1][:200]
     return f"not recorded: {reason}"
 
