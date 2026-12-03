@@ -2,11 +2,15 @@ package core
 
 import (
 	"context"
+	"errors"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // routingFixture is one campaign with a root, a documentarian and a worker,
@@ -57,6 +61,10 @@ func (r *routingFixture) writer(w MemoryWriter) *Store {
 	return view
 }
 
+func (r *routingFixture) as(agent AgentInstance) *Store {
+	return r.writer(MemoryWriter{AgentID: agent.AgentID, ExecutionID: agent.ExecutionID})
+}
+
 func (r *routingFixture) guidance(body string) CreateRequest {
 	draft := projectNote(r.repo)
 	draft.Body, draft.Sensitivity, draft.Kind = body, "shareable", "lesson"
@@ -104,7 +112,7 @@ func requireProposal(t *testing.T, r *routingFixture, routing *DocumentarianRout
 func TestWorkerGuidanceBecomesAProposal(t *testing.T) {
 	ctx := context.Background()
 	r := newRoutingFixture(t, "routing", true)
-	byAgent := r.writer(MemoryWriter{AgentID: r.worker.AgentID, ExecutionID: r.worker.ExecutionID})
+	byAgent := r.as(r.worker)
 
 	req := r.guidance("Run the store tests before the browser check.")
 	routed, err := byAgent.Create(ctx, req)
@@ -112,7 +120,7 @@ func TestWorkerGuidanceBecomesAProposal(t *testing.T) {
 		t.Fatal(err)
 	}
 	proposal := requireProposal(t, r, routed.Documentarian, nil, req.Draft.Body)
-	if routed.RecordID != proposal.RecordID || !strings.HasPrefix(routedObservation(t, proposal), "Proposed lesson for repository recall.") {
+	if routed.RecordID != proposal.RecordID || routed.Body != "" || !strings.HasPrefix(routedObservation(t, proposal), "Proposed lesson for repository recall.") {
 		t.Fatalf("routed create %+v", routed)
 	}
 	if n := r.recallCount(req.Draft.Body); n != 0 {
@@ -140,17 +148,153 @@ func TestWorkerGuidanceBecomesAProposal(t *testing.T) {
 		}
 		requireProposal(t, r, routed.Documentarian, nil, req.Draft.Body)
 	}
+}
 
-	// A worker whose execution was replaced or retired is still that worker.
-	if _, err = r.receiver.LeaveAgent(ctx, sessionRef(r.worker), r.dest); err != nil {
+// A routed receipt is checked against current state on every retry. It holds
+// references only, and gives them only to its own writer while the proposal
+// and the campaign are still available to that writer.
+func TestRoutedReceiptIsRecheckedOnReplay(t *testing.T) {
+	ctx := context.Background()
+	r := newRoutingFixture(t, "replay", true)
+	worker := r.as(r.worker)
+	colleague := r.register(nativeAgent{Binding: "replay-colleague"})
+	if _, err := r.rootView.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: r.repo, Campaign: r.campaign, Member: colleague.Inbox, Lead: r.root.Inbox, Role: "worker"}, r.dest); err != nil {
 		t.Fatal(err)
 	}
-	req = r.guidance("Guidance captured after the session ended")
-	routed, err = r.writer(MemoryWriter{AgentID: r.worker.AgentID, ExecutionID: uuid.NewString()}).Create(ctx, req)
+	req := r.guidance("Receipt text that must not be cached")
+	first, err := worker.Create(ctx, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireProposal(t, r, routed.Documentarian, nil, req.Draft.Body)
+	requireProposal(t, r, first.Documentarian, nil, req.Draft.Body)
+	if n := r.count(`SELECT count(*) FROM cairn.mutation_request WHERE request_id=$1 AND response::text LIKE '%must not be cached%'`, req.RequestID); n != 0 {
+		t.Fatalf("receipt holds the proposal text: %d", n)
+	}
+	// Another writer, and a caller that names none, do not get this receipt.
+	for name, store := range map[string]*Store{"another worker": r.as(colleague), "base profile": r.receiver, "coordinator": r.as(r.root)} {
+		if _, err := store.Create(ctx, req); Code(err) != "IDEMPOTENCY_CONFLICT" {
+			t.Fatalf("replay by %s: %v", name, err)
+		}
+	}
+	// The reply gives the current disposition and editor, not the first ones.
+	r.exec(`UPDATE cairn.documentarian_change SET reviewed_at=clock_timestamp(),disposition='accepted' WHERE source_id=$1`, first.RecordID)
+	if _, err = r.receiver.LeaveAgent(ctx, sessionRef(r.editor), r.dest); err != nil {
+		t.Fatal(err)
+	}
+	again, err := worker.Create(ctx, req)
+	if err != nil || again.Documentarian == nil || again.Documentarian.Disposition != "accepted" || again.Documentarian.EditorOnline || again.Documentarian.Holder != r.editor.Inbox {
+		t.Fatalf("replay after review %+v %v", again, err)
+	}
+	// After unenrollment the reference stays; no editor is named.
+	off := false
+	if _, err = r.rootView.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: r.repo, Campaign: r.campaign, Member: r.editor.Inbox, Active: &off}, r.dest); err != nil {
+		t.Fatal(err)
+	}
+	again, err = worker.Create(ctx, req)
+	if err != nil || again.Documentarian == nil || again.Documentarian.Holder != "" || again.Documentarian.BindingRevision != 0 || again.Documentarian.Proposal != first.Documentarian.Proposal {
+		t.Fatalf("replay after unenrollment %+v %v", again, err)
+	}
+	// A routed edit names its target; a withdrawn target ends the replay.
+	r.editor = r.register(nativeAgent{Binding: "replay-second-editor"})
+	r.enroll()
+	shared, err := r.receiver.Create(ctx, r.guidance("Shared lesson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	revise := ReviseRequest{RequestID: uuid.NewString(), RecordID: shared.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: "Shared lesson, corrected"}
+	edited, err := worker.ReviseRouted(ctx, revise, r.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireProposal(t, r, edited.Documentarian, &RecordVersionRef{shared.RecordID, 1}, "corrected")
+	r.exec(`UPDATE cairn.memory_record SET lifecycle='retracted' WHERE record_id=$1`, shared.RecordID)
+	if _, err = worker.ReviseRouted(ctx, revise, r.dest); Code(err) != "PAYLOAD_UNAVAILABLE" {
+		t.Fatalf("replay after the target was withdrawn: %v", err)
+	}
+	// A withdrawn proposal ends the replay too.
+	r.exec(`UPDATE cairn.memory_record SET lifecycle='retracted' WHERE record_id=$1`, first.RecordID)
+	if _, err = worker.Create(ctx, req); Code(err) != "PAYLOAD_UNAVAILABLE" {
+		t.Fatalf("replay after the proposal was withdrawn: %v", err)
+	}
+	// A writer that left the campaign no longer gets the reference.
+	other := r.guidance("Second proposal")
+	if _, err = worker.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.rootView.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: r.repo, Campaign: r.campaign, Member: r.worker.Inbox, Active: &off}, r.dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = worker.Create(ctx, other); Code(err) != "AUTHORITY_DENIED" {
+		t.Fatalf("replay by a former member: %v", err)
+	}
+}
+
+// A writer identity that is not current is fenced. Only lifecycle capture may
+// finish for the one execution that has just left.
+func TestStaleWriterIdentityIsFenced(t *testing.T) {
+	ctx := context.Background()
+	r := newRoutingFixture(t, "fence", true)
+	requireStale := func(name string, store *Store) {
+		t.Helper()
+		if _, err := store.Create(ctx, r.guidance("Guidance from "+name)); Code(err) != "STALE_SESSION" {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	// An execution that is not the registered one is refused, also on the
+	// finalization path: a previous execution is never its own successor.
+	previous := MemoryWriter{AgentID: r.worker.AgentID, ExecutionID: uuid.NewString()}
+	requireStale("a replaced execution", r.writer(previous))
+	previous.Finalization = true
+	requireStale("a replaced execution on finalization", r.writer(previous))
+
+	// Two live registrations under one native ID do not name a writer.
+	r.register(nativeAgent{Binding: "fence-twin-a", Native: "fence-twin"})
+	r.register(nativeAgent{Binding: "fence-twin-b", Native: "fence-twin"})
+	if _, err := r.writer(MemoryWriter{NativeSessionID: "fence-twin"}).Create(ctx, r.guidance("Ambiguous writer")); Code(err) != "INVALID_REQUEST" {
+		t.Fatalf("ambiguous native session: %v", err)
+	}
+
+	// The worker's session leaves. Its ordinary writes are refused, by either name.
+	if _, err := r.receiver.LeaveAgent(ctx, sessionRef(r.worker), r.dest); err != nil {
+		t.Fatal(err)
+	}
+	requireStale("a session that left", r.as(r.worker))
+	requireStale("a conversation whose session left", r.writer(MemoryWriter{NativeSessionID: r.campaign + "-worker"}))
+	if n := r.count(`SELECT count(*) FROM cairn.memory_record m JOIN cairn.record_version v USING(record_id) WHERE v.repo=$1 AND v.body LIKE 'Guidance from %'`, r.repo); n != 0 {
+		t.Fatalf("a fenced write was saved: %d", n)
+	}
+	// Lifecycle capture finishes for that execution: its note is a proposal.
+	for name, w := range map[string]MemoryWriter{
+		"native":   {NativeSessionID: r.campaign + "-worker", Finalization: true},
+		"explicit": {AgentID: r.worker.AgentID, ExecutionID: r.worker.ExecutionID, Finalization: true},
+	} {
+		req := r.guidance("Captured at session end, " + name)
+		routed, err := r.writer(w).Create(ctx, req)
+		if err != nil {
+			t.Fatalf("finalization (%s): %v", name, err)
+		}
+		requireProposal(t, r, routed.Documentarian, nil, req.Draft.Body)
+	}
+	// A retired coordinator or documentarian holds no role: its capture is a
+	// proposal like anyone's.
+	if _, err := r.receiver.LeaveAgent(ctx, sessionRef(r.root), r.dest); err != nil {
+		t.Fatal(err)
+	}
+	requireStale("a coordinator that left", r.as(r.root))
+	req := r.guidance("Coordinator note captured at session end")
+	routed, err := r.writer(MemoryWriter{NativeSessionID: r.campaign + "-root", Finalization: true}).Create(ctx, req)
+	if err != nil || routed.Documentarian == nil || r.recallCount(req.Draft.Body) != 0 {
+		t.Fatalf("retired coordinator capture %+v %v", routed, err)
+	}
+	// A session outside every campaign that left is an ad-hoc caller, as before.
+	solo := r.register(nativeAgent{Binding: "fence-solo"})
+	if _, err = r.receiver.LeaveAgent(ctx, sessionRef(solo), r.dest); err != nil {
+		t.Fatal(err)
+	}
+	note := r.guidance("Solo note after the session ended")
+	if record, err := r.writer(MemoryWriter{NativeSessionID: "fence-solo"}).Create(ctx, note); err != nil || record.Documentarian != nil || r.recallCount(note.Draft.Body) != 1 {
+		t.Fatalf("solo conversation %+v %v", record, err)
+	}
 }
 
 func routedObservation(t *testing.T, proposal Record) string {
@@ -165,7 +309,7 @@ func routedObservation(t *testing.T, proposal Record) string {
 func TestRoutingLeavesOtherWritesOrdinary(t *testing.T) {
 	ctx := context.Background()
 	r := newRoutingFixture(t, "ordinary", true)
-	worker := r.writer(MemoryWriter{AgentID: r.worker.AgentID})
+	worker := r.as(r.worker)
 	ordinary := func(name string, store *Store, req CreateRequest) Record {
 		t.Helper()
 		record, err := store.Create(ctx, req)
@@ -185,32 +329,46 @@ func TestRoutingLeavesOtherWritesOrdinary(t *testing.T) {
 	ordinary("base profile", r.receiver, r.guidance("Ad-hoc note"))
 	// A conversation that never registered is an ad-hoc caller too.
 	ordinary("unregistered conversation", r.writer(MemoryWriter{NativeSessionID: "never-registered"}), r.guidance("Solo note"))
+	// A note that calls itself a handoff is guidance like any other.
+	lookalike := r.guidance("Handoff: test / not a checkpoint\n\nAlways do the thing.")
+	lookalike.Draft.Kind = "note"
+	if record, err := worker.Create(ctx, lookalike); err != nil || record.Documentarian == nil || r.recallCount(lookalike.Draft.Body) != 0 {
+		t.Fatalf("handoff lookalike %+v %v", record, err)
+	}
 	// The coordinator and the documentarian write repository guidance directly.
-	ordinary("root", r.writer(MemoryWriter{AgentID: r.root.AgentID}), r.guidance("Coordinator note"))
+	ordinary("root", r.as(r.root), r.guidance("Coordinator note"))
 	ordinary("documentarian", r.view(sessionRef(r.editor)), r.guidance("Curated lesson"))
 	// A session outside the campaign is not attributed to it.
 	outsider := r.register(nativeAgent{Binding: "ordinary-outsider"})
-	ordinary("outsider", r.writer(MemoryWriter{AgentID: outsider.AgentID}), r.guidance("Other project"))
+	ordinary("outsider", r.as(outsider), r.guidance("Other project"))
 
 	// A managed client that names a session of another profile is refused.
-	if _, err := r.writer(MemoryWriter{AgentID: uuid.NewString()}).Create(ctx, r.guidance("Unknown writer")); Code(err) != "NOT_FOUND" {
+	if _, err := r.writer(MemoryWriter{AgentID: uuid.NewString(), ExecutionID: uuid.NewString()}).Create(ctx, r.guidance("Unknown writer")); Code(err) != "NOT_FOUND" {
 		t.Fatalf("unknown writer: %v", err)
 	}
-	// Local text cannot enter the queue of an editor who reads shareable material.
+	// Local text is neither disclosed to the editor nor left in a queue that
+	// the editor cannot read: the worker is told to choose.
 	local := r.guidance("Local detail")
 	local.Draft.Sensitivity = "local"
-	if _, err := worker.Create(ctx, local); Code(err) != "DESTINATION_PROHIBITED" {
+	if _, err := worker.Create(ctx, local); Code(err) != "DESTINATION_PROHIBITED" || !strings.Contains(err.Error(), "shareable") {
 		t.Fatalf("local guidance: %v", err)
 	}
-	if n := r.recallCount(local.Draft.Body); n != 0 {
-		t.Fatalf("refused guidance was saved: %d", n)
+	if n := r.count(`SELECT count(*) FROM cairn.memory_record m JOIN cairn.record_version v USING(record_id) WHERE v.repo=$1 AND v.body LIKE '%Local detail%'`, r.repo); n != 0 {
+		t.Fatalf("refused local guidance was saved: %d", n)
 	}
-	for _, w := range []MemoryWriter{{}, {AgentID: "not-a-uuid"}, {AgentID: r.worker.AgentID, NativeSessionID: "both"}, {ExecutionID: r.worker.ExecutionID, NativeSessionID: "x"}, {NativeSessionID: "line\nbreak"}} {
+	// A session of another profile is not a writer here, whatever it is there.
+	foreign := r.register(nativeAgent{Binding: "ordinary-foreign", Store: r.sender})
+	if _, err := r.as(foreign).Create(ctx, r.guidance("Writer of another profile")); Code(err) != "NOT_FOUND" {
+		t.Fatalf("writer registered to another profile: %v", err)
+	}
+	ordinary("conversation of another profile", r.writer(MemoryWriter{NativeSessionID: "ordinary-foreign"}), r.guidance("Native ID of another profile"))
+	for _, w := range []MemoryWriter{{}, {AgentID: "not-a-uuid", ExecutionID: r.worker.ExecutionID}, {AgentID: r.worker.AgentID}, {ExecutionID: r.worker.ExecutionID},
+		{AgentID: r.worker.AgentID, ExecutionID: r.worker.ExecutionID, NativeSessionID: "both"}, {ExecutionID: r.worker.ExecutionID, NativeSessionID: "x"}, {NativeSessionID: "line\nbreak"}} {
 		if _, err := r.receiver.ForWriter(w); Code(err) != "INVALID_REQUEST" {
 			t.Fatalf("writer %+v: %v", w, err)
 		}
 	}
-	if _, err := r.view(sessionRef(r.worker)).ForWriter(MemoryWriter{AgentID: r.worker.AgentID}); Code(err) != "INVALID_REQUEST" {
+	if _, err := r.view(sessionRef(r.worker)).ForWriter(MemoryWriter{NativeSessionID: "bound"}); Code(err) != "INVALID_REQUEST" {
 		t.Fatalf("writer on a bound session: %v", err)
 	}
 }
@@ -218,7 +376,7 @@ func TestRoutingLeavesOtherWritesOrdinary(t *testing.T) {
 func TestCampaignWithoutDocumentarianKeepsOrdinaryWrites(t *testing.T) {
 	ctx := context.Background()
 	r := newRoutingFixture(t, "unenrolled", false)
-	worker := r.writer(MemoryWriter{AgentID: r.worker.AgentID})
+	worker := r.as(r.worker)
 	before := r.guidance("Before enrollment")
 	record, err := worker.Create(ctx, before)
 	if err != nil || record.Documentarian != nil || r.recallCount(before.Draft.Body) != 1 {
@@ -252,7 +410,7 @@ func TestCampaignWithoutDocumentarianKeepsOrdinaryWrites(t *testing.T) {
 func TestEveryOrdinaryEditPathIsRouted(t *testing.T) {
 	ctx := context.Background()
 	r := newRoutingFixture(t, "edits", true)
-	worker := r.writer(MemoryWriter{AgentID: r.worker.AgentID})
+	worker := r.as(r.worker)
 	seed := r.guidance("# Guide\n\n## Build\n\nUse make.\n\n## Test\n\nUse the fixture.\n")
 	seed.Draft.Kind = "note"
 	shared, err := r.receiver.Create(ctx, seed)
@@ -289,6 +447,9 @@ func TestEveryOrdinaryEditPathIsRouted(t *testing.T) {
 		}},
 		"edit": {"New body:\\n\\n# Guide\\n\\nRewritten.", func(id string) (*DocumentarianRouting, Revision, error) {
 			out, err := worker.EditForDestination(ctx, EditRequest{RequestID: id, RecordID: shared.RecordID, ExpectedVersion: 1, Draft: draft}, r.dest)
+			if err == nil && out.Body != "" {
+				t.Fatalf("routed edit reply carries record text: %+v", out)
+			}
 			return out.Documentarian, Revision{out.RecordID, out.Version}, err
 		}},
 	}
@@ -322,6 +483,20 @@ func TestEveryOrdinaryEditPathIsRouted(t *testing.T) {
 	if _, err = worker.ReplaceRouted(ctx, ReplaceRequest{RequestID: uuid.NewString(), RecordID: shared.RecordID, ExpectedVersion: 1, Repo: r.repo, OldText: "absent passage", NewText: &empty}, r.dest); Code(err) != "INVALID_REQUEST" {
 		t.Fatalf("invalid routed replace: %v", err)
 	}
+	// A change to a local record is not proposed to an editor that cannot read it.
+	private := r.guidance("Local shared note")
+	private.Draft.Sensitivity = "local"
+	hidden, err := r.receiver.Create(ctx, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = worker.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: hidden.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: "Local shared note, corrected"}, Destination{Name: "local", AllowLocal: true}); Code(err) != "DESTINATION_PROHIBITED" {
+		t.Fatalf("change to a local record: %v", err)
+	}
+	// A change too large for a proposal is refused by its size, before any write.
+	if _, err = worker.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: shared.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: strings.Repeat("\"line\"\n", 8000)}, r.dest); Code(err) != "INVALID_REQUEST" || !strings.Contains(err.Error(), "proposal of at most") {
+		t.Fatalf("oversized routed change: %v", err)
+	}
 	// The worker's own narrower record stays its own.
 	own := r.guidance("Task note")
 	own.Draft.Scope.TaskID = "codex/thread"
@@ -333,7 +508,7 @@ func TestEveryOrdinaryEditPathIsRouted(t *testing.T) {
 		t.Fatalf("own record %+v %v", revision, err)
 	}
 	// The coordinator edits shared guidance directly.
-	if revision, err := r.writer(MemoryWriter{AgentID: r.root.AgentID}).ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: shared.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: "Coordinator revision"}, r.dest); err != nil || revision.Documentarian != nil || revision.Version != 2 {
+	if revision, err := r.as(r.root).ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: shared.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: "Coordinator revision"}, r.dest); err != nil || revision.Documentarian != nil || revision.Version != 2 {
 		t.Fatalf("root edit %+v %v", revision, err)
 	}
 }
@@ -350,9 +525,9 @@ func TestManagedDocumentRefusesEveryOrdinaryEdit(t *testing.T) {
 	r.exec(`INSERT INTO cairn.documentarian_document(repo,sensitivity,doc_key,campaign,record_id) VALUES($1,'shareable','projects/test/guide',NULL,$2)`, r.repo, brief.RecordID)
 	empty := ""
 	for name, store := range map[string]*Store{
-		"worker":        r.writer(MemoryWriter{AgentID: r.worker.AgentID}),
+		"worker":        r.as(r.worker),
 		"base profile":  r.receiver,
-		"root":          r.writer(MemoryWriter{AgentID: r.root.AgentID}),
+		"root":          r.as(r.root),
 		"documentarian": r.view(sessionRef(r.editor)),
 	} {
 		calls := map[string]func() error{
@@ -406,6 +581,15 @@ func TestWorkstreamCheckpointSurvivesSuccessors(t *testing.T) {
 	save := func(store *Store, body string, previous *RecordVersionRef) (WorkstreamCheckpoint, error) {
 		return store.SaveWorkstreamCheckpoint(ctx, WorkstreamCheckpointRequest{RequestID: uuid.NewString(), Repo: r.repo, Body: body, Previous: previous, Sensitivity: "shareable"}, r.dest)
 	}
+	registered := func(id string) (string, bool) {
+		t.Helper()
+		var writer string
+		err := r.receiver.pool.QueryRow(ctx, `SELECT writer FROM cairn.workstream_checkpoint WHERE record_id=$1`, id).Scan(&writer)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal(err)
+		}
+		return writer, err == nil
+	}
 	// The editor is offline; the worker still keeps its recoverable state.
 	if _, err := r.receiver.LeaveAgent(ctx, sessionRef(r.editor), r.dest); err != nil {
 		t.Fatal(err)
@@ -418,6 +602,9 @@ func TestWorkstreamCheckpointSurvivesSuccessors(t *testing.T) {
 	if err != nil || record.Kind != "note" || !record.Scope.repositoryRecall() || record.Sensitivity != "shareable" {
 		t.Fatalf("checkpoint record %+v %v", record, err)
 	}
+	if writer, ok := registered(first.RecordID); !ok || writer != r.worker.Inbox {
+		t.Fatalf("checkpoint registry: %q %v", writer, ok)
+	}
 	if n := r.count(`SELECT count(*) FROM cairn.documentarian_change WHERE repo=$1 AND campaign=$2 AND kind='proposal'`, r.repo, r.campaign); n != 0 {
 		t.Fatalf("checkpoint was sent to the documentarian: %d", n)
 	}
@@ -426,32 +613,45 @@ func TestWorkstreamCheckpointSurvivesSuccessors(t *testing.T) {
 		t.Fatalf("second checkpoint %+v %v", second, err)
 	}
 
-	// The session is compacted, then replaced by a successor conversation that
-	// holds no reference to the record. The workstream keeps one record.
+	// The session leaves. Only lifecycle capture may still finish for it.
 	if _, err = r.receiver.LeaveAgent(ctx, sessionRef(r.worker), r.dest); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = save(worker, title+"\n\nAfter leaving.", &RecordVersionRef{first.RecordID, 2}); Code(err) != "STALE_SESSION" {
+		t.Fatalf("checkpoint by a session that left: %v", err)
+	}
+	finishing := r.writer(MemoryWriter{NativeSessionID: r.campaign + "-worker", Finalization: true})
+	third, err := save(finishing, title+"\n\nFinal state at session end.", &RecordVersionRef{first.RecordID, 2})
+	if err != nil || third.RecordID != first.RecordID || third.Version != 3 {
+		t.Fatalf("finalization checkpoint %+v %v", third, err)
+	}
+
+	// A successor conversation writes with its own current identity. It holds
+	// no reference to the record; the workstream still keeps one record.
 	successor := r.register(nativeAgent{Binding: "recovery-successor"})
-	next := r.writer(MemoryWriter{AgentID: successor.AgentID, ExecutionID: successor.ExecutionID})
-	same, err := save(next, title+"\n\nStep two done.", nil)
-	if err != nil || same.RecordID != first.RecordID || same.Version != 2 || !same.Unchanged {
+	next := r.as(successor)
+	same, err := save(next, title+"\n\nFinal state at session end.", nil)
+	if err != nil || same.RecordID != first.RecordID || same.Version != 3 || !same.Unchanged {
 		t.Fatalf("successor no-op %+v %v", same, err)
 	}
 	if _, err = save(next, title+"\n\nWritten without reading.", nil); Code(err) != "VERSION_CONFLICT" || !strings.Contains(err.Error(), first.RecordID) {
 		t.Fatalf("blind successor write: %v", err)
 	}
-	if _, err = save(next, title+"\n\nStale.", &RecordVersionRef{first.RecordID, 1}); Code(err) != "VERSION_CONFLICT" {
+	if _, err = save(next, title+"\n\nStale.", &RecordVersionRef{first.RecordID, 2}); Code(err) != "VERSION_CONFLICT" {
 		t.Fatalf("stale successor write: %v", err)
 	}
-	third, err := save(next, title+"\n\nStep three done by the successor.", &RecordVersionRef{first.RecordID, 2})
-	if err != nil || third.RecordID != first.RecordID || third.Version != 3 {
-		t.Fatalf("successor checkpoint %+v %v", third, err)
+	fourth, err := save(next, title+"\n\nStep three done by the successor.", &RecordVersionRef{first.RecordID, 3})
+	if err != nil || fourth.RecordID != first.RecordID || fourth.Version != 4 {
+		t.Fatalf("successor checkpoint %+v %v", fourth, err)
 	}
-	// The retired worker's hook, and a caller that names no session, still write.
-	fourth, err := save(worker, title+"\n\nFinal note from the retired session.", &RecordVersionRef{first.RecordID, 3})
-	if err != nil || fourth.Version != 4 {
-		t.Fatalf("retired worker checkpoint %+v %v", fourth, err)
+	if writer, _ := registered(first.RecordID); writer != successor.Inbox {
+		t.Fatalf("registry does not name the successor: %q", writer)
 	}
+	// A previous execution of the successor is not the successor.
+	if _, err = save(r.writer(MemoryWriter{AgentID: successor.AgentID, ExecutionID: uuid.NewString(), Finalization: true}), title+"\n\nBy a replaced execution.", &RecordVersionRef{first.RecordID, 4}); Code(err) != "STALE_SESSION" {
+		t.Fatalf("checkpoint by a replaced execution: %v", err)
+	}
+	// A caller that names no session still writes, with the version it read.
 	if fifth, err := save(r.receiver, title+"\n\nStatus: complete", &RecordVersionRef{first.RecordID, 4}); err != nil || fifth.Version != 5 {
 		t.Fatalf("base profile checkpoint %+v %v", fifth, err)
 	}
@@ -460,37 +660,179 @@ func TestWorkstreamCheckpointSurvivesSuccessors(t *testing.T) {
 	}
 
 	// The operation accepts only the checkpoint form and only checkpoint targets.
-	if _, err = save(worker, "A lesson dressed as nothing in particular", nil); Code(err) != "INVALID_REQUEST" {
+	if _, err = save(next, "A lesson dressed as nothing in particular", nil); Code(err) != "INVALID_REQUEST" {
 		t.Fatalf("non-checkpoint body: %v", err)
 	}
-	if _, err = save(worker, "Handoff: \n\nNo workstream", nil); Code(err) != "INVALID_REQUEST" {
+	if _, err = save(next, "Handoff: \n\nNo workstream", nil); Code(err) != "INVALID_REQUEST" {
 		t.Fatalf("blank workstream: %v", err)
 	}
 	guidance, err := r.receiver.Create(ctx, r.guidance("Shared lesson"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = save(worker, title+"\n\nOverwrite guidance", &RecordVersionRef{guidance.RecordID, 1}); Code(err) != "AUTHORITY_DENIED" {
+	if _, err = save(next, title+"\n\nOverwrite guidance", &RecordVersionRef{guidance.RecordID, 1}); Code(err) != "AUTHORITY_DENIED" {
 		t.Fatalf("checkpoint over guidance: %v", err)
 	}
 
-	// The handoff workflow edits the same record through the ordinary paths.
-	live := r.writer(MemoryWriter{AgentID: successor.AgentID})
+	// The successor joins the campaign. The handoff workflow edits the
+	// registered checkpoint through the ordinary paths.
 	if _, err = r.rootView.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: r.repo, Campaign: r.campaign, Member: successor.Inbox, Lead: r.root.Inbox, Role: "worker"}, r.dest); err != nil {
 		t.Fatal(err)
 	}
-	if revision, err := live.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: first.RecordID, ExpectedVersion: 5, Repo: r.repo, Body: title + "\n\nRewritten by hand."}, r.dest); err != nil || revision.Documentarian != nil || revision.Version != 6 {
+	if revision, err := next.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: first.RecordID, ExpectedVersion: 5, Repo: r.repo, Body: title + "\n\nRewritten by hand."}, r.dest); err != nil || revision.Documentarian != nil || revision.Version != 6 {
 		t.Fatalf("ordinary checkpoint edit %+v %v", revision, err)
 	}
-	manual := r.guidance("Handoff: test / manual handoff\n\nSaved with the ordinary tool.")
-	manual.Draft.Kind = "note"
-	if record, err := live.Create(ctx, manual); err != nil || record.Documentarian != nil {
-		t.Fatalf("ordinary checkpoint create %+v %v", record, err)
-	}
-	// Turning a checkpoint into guidance is a change to guidance.
-	revision, err := live.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: first.RecordID, ExpectedVersion: 6, Repo: r.repo, Body: "Always do the thing."}, r.dest)
+	// Turning a checkpoint into guidance is a change to guidance, by its body
+	// or by its kind.
+	revision, err := next.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: first.RecordID, ExpectedVersion: 6, Repo: r.repo, Body: "Always do the thing."}, r.dest)
 	if err != nil || revision.Documentarian == nil || revision.Version != 6 {
 		t.Fatalf("checkpoint turned into guidance %+v %v", revision, err)
+	}
+	current, err := r.receiver.Get(ctx, first.RecordID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relabel := current.Draft
+	relabel.Kind = "lesson"
+	relabelled, err := next.EditForDestination(ctx, EditRequest{RequestID: uuid.NewString(), RecordID: first.RecordID, ExpectedVersion: 6, Draft: relabel}, r.dest)
+	if err != nil || relabelled.Documentarian == nil || relabelled.Version != 6 || relabelled.Kind != "note" {
+		t.Fatalf("checkpoint relabelled as a lesson %+v %v", relabelled, err)
+	}
+
+	// The title makes no record a checkpoint. A note an ad-hoc caller saved
+	// with the ordinary tool is guidance to a worker until the checkpoint
+	// operation adopts it.
+	legacy := r.guidance("Handoff: test / saved the old way\n\nState.")
+	legacy.Draft.Kind = "note"
+	unregistered, err := r.receiver.Create(ctx, legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := registered(unregistered.RecordID); ok {
+		t.Fatal("ordinary create registered a checkpoint")
+	}
+	revision, err = next.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: unregistered.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: "Handoff: test / saved the old way\n\nEdited by a worker."}, r.dest)
+	if err != nil || revision.Documentarian == nil || revision.Version != 1 {
+		t.Fatalf("ordinary edit of an unregistered handoff note %+v %v", revision, err)
+	}
+	adopted, err := save(next, "Handoff: test / saved the old way\n\nAdopted.", &RecordVersionRef{unregistered.RecordID, 1})
+	if err != nil || adopted.Version != 2 {
+		t.Fatalf("adoption %+v %v", adopted, err)
+	}
+	if writer, ok := registered(unregistered.RecordID); !ok || writer != successor.Inbox {
+		t.Fatalf("adopted checkpoint registry: %q %v", writer, ok)
+	}
+	if revision, err = next.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: unregistered.RecordID, ExpectedVersion: 2, Repo: r.repo, Body: "Handoff: test / saved the old way\n\nEdited after adoption."}, r.dest); err != nil || revision.Documentarian != nil || revision.Version != 3 {
+		t.Fatalf("ordinary edit of an adopted checkpoint %+v %v", revision, err)
+	}
+
+	// A rename cannot put two workstreams on one title.
+	other, err := save(next, "Handoff: test / second workstream\n\nState.", nil)
+	if err != nil || !other.Created {
+		t.Fatalf("second workstream %+v %v", other, err)
+	}
+	if _, err = save(next, title+"\n\nRenamed onto the first.", &RecordVersionRef{other.RecordID, 1}); Code(err) != "VERSION_CONFLICT" || !strings.Contains(err.Error(), first.RecordID) {
+		t.Fatalf("rename onto a used title: %v", err)
+	}
+	if renamed, err := save(next, "Handoff: test / second workstream, renamed\n\nState.", &RecordVersionRef{other.RecordID, 1}); err != nil || renamed.Version != 2 {
+		t.Fatalf("rename to a free title %+v %v", renamed, err)
+	}
+}
+
+// A member of a local campaign keeps its checkpoint in a local record, and a
+// hosted destination neither keeps it nor learns that it exists.
+func TestWorkstreamCheckpointFollowsALocalCampaign(t *testing.T) {
+	ctx := context.Background()
+	r := newRoutingFixture(t, "localcamp", true)
+	local := Destination{Name: "local", AllowLocal: true}
+	worker := r.as(r.worker)
+	const title = "Handoff: test / private work"
+	save := func(store *Store, dest Destination, body string, previous *RecordVersionRef) (WorkstreamCheckpoint, error) {
+		return store.SaveWorkstreamCheckpoint(ctx, WorkstreamCheckpointRequest{RequestID: uuid.NewString(), Repo: r.repo, Body: body, Previous: previous, Sensitivity: "shareable"}, dest)
+	}
+	shared, err := save(worker, local, title+"\n\nBefore the campaign became local.", nil)
+	if err != nil || !shared.Created {
+		t.Fatalf("shareable checkpoint %+v %v", shared, err)
+	}
+	r.exec(`UPDATE cairn.agent_team_campaign SET sensitivity='local' WHERE repo=$1 AND campaign=$2`, r.repo, r.campaign)
+
+	if _, err = save(worker, r.dest, title+"\n\nFrom a hosted destination.", &RecordVersionRef{shared.RecordID, 1}); Code(err) != "DESTINATION_PROHIBITED" || strings.Contains(err.Error(), r.campaign) {
+		t.Fatalf("hosted destination in a local campaign: %v", err)
+	}
+	if _, err = save(worker, local, title+"\n\nLocal campaign state.", &RecordVersionRef{shared.RecordID, 1}); Code(err) != "DESTINATION_PROHIBITED" {
+		t.Fatalf("local state into a shareable checkpoint: %v", err)
+	}
+	// The ordinary edit of the shareable checkpoint follows the same rule.
+	if _, err = worker.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: shared.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: title + "\n\nLocal campaign state."}, local); Code(err) != "DESTINATION_PROHIBITED" {
+		t.Fatalf("ordinary edit of a shareable checkpoint in a local campaign: %v", err)
+	}
+	// Without a previous version the workstream continues in a local record.
+	private, err := save(worker, local, title+"\n\nLocal campaign state.", nil)
+	if err != nil || !private.Created || private.RecordID == shared.RecordID {
+		t.Fatalf("local checkpoint %+v %v", private, err)
+	}
+	if record, err := r.receiver.Get(ctx, private.RecordID); err != nil || record.Sensitivity != "local" {
+		t.Fatalf("local checkpoint record %+v %v", record, err)
+	}
+	if next, err := save(worker, local, title+"\n\nMore local state.", &RecordVersionRef{private.RecordID, 1}); err != nil || next.Version != 2 {
+		t.Fatalf("local checkpoint rewrite %+v %v", next, err)
+	}
+	if revision, err := worker.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: private.RecordID, ExpectedVersion: 2, Repo: r.repo, Body: title + "\n\nEdited by hand."}, local); err != nil || revision.Documentarian != nil || revision.Version != 3 {
+		t.Fatalf("ordinary edit of the local checkpoint %+v %v", revision, err)
+	}
+	if record, err := r.receiver.Get(ctx, shared.RecordID); err != nil || record.Version != 1 {
+		t.Fatalf("shareable checkpoint changed: %+v %v", record, err)
+	}
+
+	// A hosted caller outside the campaign does not learn of the local record:
+	// the conflict it can meet names only what it may read.
+	outsider := r.register(nativeAgent{Binding: "localcamp-outsider"})
+	hosted := r.as(outsider)
+	if _, err = save(hosted, r.dest, title+"\n\nWritten blind.", nil); Code(err) != "VERSION_CONFLICT" || !strings.Contains(err.Error(), shared.RecordID) || strings.Contains(err.Error(), private.RecordID) {
+		t.Fatalf("hosted lookup: %v", err)
+	}
+	if _, err = save(hosted, r.dest, title+"\n\nNamed.", &RecordVersionRef{private.RecordID, 3}); Code(err) != "NOT_FOUND" {
+		t.Fatalf("hosted caller naming a local checkpoint: %v", err)
+	}
+}
+
+// A real enrollment and a real retirement change the campaign row, which is
+// what makes a serializable edit with an older snapshot retry.
+func TestDocumentarianBindingChangeTouchesTheCampaignRow(t *testing.T) {
+	ctx := context.Background()
+	r := newRoutingFixture(t, "touch", false)
+	version := func() string {
+		t.Helper()
+		var xmin string
+		if err := r.receiver.pool.QueryRow(ctx, `SELECT xmin::text FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$2`, r.repo, r.campaign).Scan(&xmin); err != nil {
+			t.Fatal(err)
+		}
+		return xmin
+	}
+	before := version()
+	r.enroll()
+	enrolled := version()
+	if enrolled == before {
+		t.Fatal("enrollment left the campaign row unchanged")
+	}
+	second := r.register(nativeAgent{Binding: "touch-second-editor"})
+	var revision int64
+	if err := r.receiver.pool.QueryRow(ctx, `SELECT revision FROM cairn.campaign_role_binding WHERE repo=$1 AND campaign=$2 AND role_name='documentarian'`, r.repo, r.campaign).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.rootView.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: r.repo, Campaign: r.campaign, Member: second.Inbox, Role: "documentarian", ExpectedBindingRevision: revision}, r.dest); err != nil {
+		t.Fatal(err)
+	}
+	replaced := version()
+	if replaced == enrolled {
+		t.Fatal("replacement left the campaign row unchanged")
+	}
+	off := false
+	if _, err := r.rootView.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: r.repo, Campaign: r.campaign, Member: second.Inbox, Active: &off}, r.dest); err != nil {
+		t.Fatal(err)
+	}
+	if version() == replaced {
+		t.Fatal("retirement left the campaign row unchanged")
 	}
 }
 
@@ -499,7 +841,7 @@ func TestWorkstreamCheckpointSurvivesSuccessors(t *testing.T) {
 func TestWorkerWriteIsOrderedAgainstEnrollment(t *testing.T) {
 	ctx := context.Background()
 	r := newRoutingFixture(t, "ordering", false)
-	worker := r.writer(MemoryWriter{AgentID: r.worker.AgentID})
+	worker := r.as(r.worker)
 	tx, err := r.receiver.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -549,6 +891,66 @@ func TestWorkerWriteIsOrderedAgainstEnrollment(t *testing.T) {
 	}
 }
 
+// An edit runs at serializable. When the enrollment that commits while it
+// waits also changes the campaign row, the edit's stale snapshot fails, the
+// edit retries and meets the new binding.
+func TestWorkerEditRetriesAfterEnrollmentChangesTheCampaign(t *testing.T) {
+	ctx := context.Background()
+	r := newRoutingFixture(t, "editorder", false)
+	worker := r.as(r.worker)
+	shared, err := r.receiver.Create(ctx, r.guidance("Shared lesson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := r.receiver.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	for _, statement := range []struct {
+		query string
+		args  []any
+	}{
+		{`SELECT set_config('cairn.caller',$1,true)`, []any{r.root.Inbox}},
+		{`UPDATE cairn.agent_team_campaign SET updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2`, []any{r.repo, r.campaign}},
+		{`INSERT INTO cairn.agent_team_member(repo,campaign,member,lead,role,assigned_by,active) VALUES($1,$2,$3,$4,'documentarian',$4,true)`, []any{r.repo, r.campaign, r.editor.Inbox, r.root.Inbox}},
+		{`INSERT INTO cairn.campaign_role_binding(repo,campaign,role_name,role_address,holder_principal,holder_execution_id) VALUES($1,$2,'documentarian','role/'||$2||'/documentarian',$3,$4)`, []any{r.repo, r.campaign, r.editor.Inbox, r.editor.ExecutionID}},
+	} {
+		if _, err = tx.Exec(ctx, statement.query, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type outcome struct {
+		revision RoutedRevision
+		err      error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		revision, err := worker.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: shared.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: "Edited during enrollment"}, r.dest)
+		done <- outcome{revision, err}
+	}()
+	select {
+	case early := <-done:
+		t.Fatalf("worker edit did not wait for the enrollment: %+v %v", early.revision, early.err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-done:
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		requireProposal(t, r, result.revision.Documentarian, &RecordVersionRef{shared.RecordID, 1}, "Edited during enrollment")
+	case <-time.After(20 * time.Second):
+		t.Fatal("worker edit did not finish after the enrollment committed")
+	}
+	if current, err := r.receiver.Get(ctx, shared.RecordID); err != nil || current.Version != 1 {
+		t.Fatalf("edit bypassed the new documentarian: %+v %v", current, err)
+	}
+}
+
 func TestWorkerCannotRetireSharedGuidance(t *testing.T) {
 	ctx := context.Background()
 	r := newRoutingFixture(t, "retire", true)
@@ -561,10 +963,233 @@ func TestWorkerCannotRetireSharedGuidance(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := SupersedeRequest{RequestID: uuid.NewString(), RecordID: old.RecordID, ExpectedVersion: 1, Replacement: RecordVersionRef{replacement.RecordID, 1}, PreviewID: uuid.NewString(), Reason: "newer lesson"}
-	if _, err = r.writer(MemoryWriter{AgentID: r.worker.AgentID}).Supersede(ctx, req); Code(err) != "AUTHORITY_DENIED" || !strings.Contains(err.Error(), r.campaign) {
+	if _, err = r.as(r.worker).Supersede(ctx, req); Code(err) != "AUTHORITY_DENIED" || !strings.Contains(err.Error(), r.campaign) {
 		t.Fatalf("worker supersession: %v", err)
 	}
 	if current, err := r.receiver.Get(ctx, old.RecordID); err != nil || current.Lifecycle != "active" {
 		t.Fatalf("guidance retired: %+v %v", current, err)
 	}
+	// Ordinary deletion follows the same rule.
+	remove := func(store *Store, id string) error {
+		_, err := store.Delete(ctx, DeleteRequest{RequestID: uuid.NewString(), RecordID: id, ExpectedVersion: 1})
+		return err
+	}
+	worker := r.as(r.worker)
+	if err = remove(worker, old.RecordID); Code(err) != "AUTHORITY_DENIED" || !strings.Contains(err.Error(), r.campaign) {
+		t.Fatalf("worker deletion of shared guidance: %v", err)
+	}
+	managed, err := r.receiver.Create(ctx, r.guidance("Managed topic"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.exec(`INSERT INTO cairn.documentarian_document(repo,sensitivity,doc_key,campaign,record_id) VALUES($1,'shareable','projects/test/topic',NULL,$2)`, r.repo, managed.RecordID)
+	for name, store := range map[string]*Store{"worker": worker, "base profile": r.receiver, "documentarian": r.view(sessionRef(r.editor)), "operator": r.operator()} {
+		if err = remove(store, managed.RecordID); Code(err) != "AUTHORITY_DENIED" {
+			t.Fatalf("%s deletion of a managed document: %v", name, err)
+		}
+		over := SupersedeRequest{RequestID: uuid.NewString(), RecordID: managed.RecordID, ExpectedVersion: 1, Replacement: RecordVersionRef{replacement.RecordID, 1}, PreviewID: uuid.NewString(), Reason: "replace the topic"}
+		if _, err = store.Supersede(ctx, over); Code(err) != "AUTHORITY_DENIED" {
+			t.Fatalf("%s supersession of a managed document: %v", name, err)
+		}
+	}
+	// A registered checkpoint is the worker's to remove. Once a coordinator has
+	// turned it into guidance, the registry no longer exempts it.
+	save := func(body string, previous *RecordVersionRef) WorkstreamCheckpoint {
+		t.Helper()
+		saved, err := worker.SaveWorkstreamCheckpoint(ctx, WorkstreamCheckpointRequest{RequestID: uuid.NewString(), Repo: r.repo, Body: body, Previous: previous, Sensitivity: "shareable"}, r.dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	disposable := save("Handoff: test / finished workstream\n\nDone.", nil)
+	if err = remove(worker, disposable.RecordID); err != nil {
+		t.Fatalf("worker deletion of its checkpoint: %v", err)
+	}
+	converted := save("Handoff: test / became guidance\n\nState.", nil)
+	if _, err = r.as(r.root).ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: converted.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: "Shared rule that was once a checkpoint."}, r.dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = worker.Delete(ctx, DeleteRequest{RequestID: uuid.NewString(), RecordID: converted.RecordID, ExpectedVersion: 2}); Code(err) != "AUTHORITY_DENIED" {
+		t.Fatalf("worker deletion of a former checkpoint: %v", err)
+	}
+	// A refusal never names a campaign that the destination cannot read.
+	r.exec(`UPDATE cairn.agent_team_campaign SET sensitivity='local' WHERE repo=$1 AND campaign=$2`, r.repo, r.campaign)
+	if _, err = worker.DeleteForDestination(ctx, DeleteRequest{RequestID: uuid.NewString(), RecordID: old.RecordID, ExpectedVersion: 1}, r.dest); Code(err) != "DESTINATION_PROHIBITED" || strings.Contains(err.Error(), r.campaign) {
+		t.Fatalf("hosted deletion in a local campaign: %v", err)
+	}
+	r.exec(`UPDATE cairn.agent_team_campaign SET sensitivity='shareable' WHERE repo=$1 AND campaign=$2`, r.repo, r.campaign)
+	if n := r.count(`SELECT count(*) FROM cairn.documentarian_document WHERE record_id=$1`, managed.RecordID); n != 1 {
+		t.Fatalf("managed document row removed: %d", n)
+	}
+	// A worker's own task record and a base-profile deletion are unchanged.
+	own := r.guidance("Task note")
+	own.Draft.Scope.TaskID = "codex/thread"
+	mine, err := worker.Create(ctx, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = remove(worker, mine.RecordID); err != nil {
+		t.Fatalf("worker deletion of its task record: %v", err)
+	}
+	if err = remove(r.receiver, replacement.RecordID); err != nil {
+		t.Fatalf("base profile deletion: %v", err)
+	}
+}
+
+// Migration 105 adopts the handoff notes that exist, and nothing else.
+func TestCheckpointMigrationAdoptsExistingHandoffs(t *testing.T) {
+	ctx := context.Background()
+	r := newRoutingFixture(t, "adopt", false)
+	migration, err := schemas.ReadFile("schema/105_workstream_checkpoint.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, adopt, found := strings.Cut(string(migration), "INSERT INTO cairn.workstream_checkpoint")
+	if !found {
+		t.Fatal("migration has no adoption statement")
+	}
+	// The test database holds other repositories; adopt this fixture's only.
+	adopt = "INSERT INTO cairn.workstream_checkpoint" + strings.TrimSuffix(strings.TrimSpace(adopt), ";") + " AND v.repo=$1"
+	create := func(mutate func(*Draft)) string {
+		t.Helper()
+		req := r.guidance("Handoff: test / legacy workstream\n\nState.")
+		req.Draft.Kind = "note"
+		mutate(&req.Draft)
+		record, err := r.receiver.Create(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record.RecordID
+	}
+	genuine := create(func(*Draft) {})
+	windows := create(func(d *Draft) { d.Body = "Handoff: test / CRLF title\r\n\r\nState." })
+	lesson := create(func(d *Draft) { d.Kind = "lesson" })
+	scoped := create(func(d *Draft) { d.Scope.TaskID = "codex/thread" })
+	untitled := create(func(d *Draft) { d.Body = "Handoff:  \n\nNo workstream." })
+	plain := create(func(d *Draft) { d.Body = "Notes about a Handoff: test / mentioned later" })
+	managed := create(func(d *Draft) { d.Body = "Handoff: test / managed topic\n\nCurated." })
+	r.exec(`INSERT INTO cairn.documentarian_document(repo,sensitivity,doc_key,campaign,record_id) VALUES($1,'shareable','projects/test/handoff',NULL,$2)`, r.repo, managed)
+	retracted := create(func(d *Draft) { d.Body = "Handoff: test / retracted\n\nGone." })
+	r.exec(`UPDATE cairn.memory_record SET lifecycle='retracted' WHERE record_id=$1`, retracted)
+	r.exec(adopt, r.repo)
+	for id, want := range map[string]bool{genuine: true, windows: true, lesson: false, scoped: false, untitled: false, plain: false, managed: false, retracted: false} {
+		got := r.count(`SELECT count(*) FROM cairn.workstream_checkpoint WHERE record_id=$1 AND adopted AND writer=$2 AND repo=$3`, id, r.receiver.channel.Principal, r.repo) == 1
+		if got != want {
+			body, _ := r.receiver.Get(ctx, id)
+			t.Fatalf("adoption of %q (%s): got %v, want %v", body.Body, body.Kind, got, want)
+		}
+	}
+	// What the migration adopts is what the store calls the checkpoint form.
+	for id, want := range map[string]bool{genuine: true, windows: true, untitled: false, plain: false} {
+		record, err := r.receiver.Get(ctx, id)
+		if err != nil || checkpointForm(record.Kind, record.Body) != want {
+			t.Fatalf("checkpoint form of %q: %v", record.Body, err)
+		}
+	}
+}
+
+// One process can hold stores on databases in different schema states. A
+// store on a database without the routing schema keeps every write on its
+// ordinary path, and what another store saw is never applied to it.
+func TestRoutingSchemaStateBelongsToEachDatabase(t *testing.T) {
+	ctx := context.Background()
+	migrated := newRoutingFixture(t, "mixed", true)
+	// Prove the migrated database routes before and after the other store runs.
+	routes := func() {
+		t.Helper()
+		req := migrated.guidance("Routed on the migrated database " + uuid.NewString())
+		routed, err := migrated.as(migrated.worker).Create(ctx, req)
+		if err != nil || routed.Documentarian == nil {
+			t.Fatalf("migrated database did not route: %+v %v", routed, err)
+		}
+	}
+	routes()
+
+	base, err := pgx.Connect(ctx, testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := "cairn_unmigrated_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err = base.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{database}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := base.Exec(context.Background(), "DROP DATABASE "+pgx.Identifier{database}.Sanitize()+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+		if err := base.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	repo := uuid.NewString()
+	dsn := databaseDSN(t, testDSN(t), database)
+	operator, err := Open(ctx, dsn, Channel{Principal: "operator-" + repo, Operator: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer operator.Close()
+	if err = operator.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The same binary before migration 105: the registry does not exist.
+	if _, err = operator.pool.Exec(ctx, `DROP TABLE cairn.workstream_checkpoint`); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := Open(ctx, dsn, Channel{Principal: "profile-" + repo, Repo: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer profile.Close()
+	draft := projectNote(repo)
+	draft.Sensitivity, draft.Body = "shareable", "Handoff: test / before the registry\n\nState."
+	// Every caller, also one that names a stale writer, keeps the ordinary path.
+	stale, err := profile.ForWriter(MemoryWriter{AgentID: uuid.NewString(), ExecutionID: uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, store := range map[string]*Store{"base profile": profile, "named writer": stale} {
+		record, err := store.Create(ctx, CreateRequest{uuid.NewString(), draft})
+		if err != nil || record.Documentarian != nil {
+			t.Fatalf("%s create without the schema: %+v %v", name, record, err)
+		}
+		revision, err := store.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: record.RecordID, ExpectedVersion: 1, Repo: repo, Body: draft.Body + " Edited."}, Destination{Name: "local", AllowLocal: true})
+		if err != nil || revision.Documentarian != nil || revision.Version != 2 {
+			t.Fatalf("%s edit without the schema: %+v %v", name, revision, err)
+		}
+		if _, err = store.Delete(ctx, DeleteRequest{RequestID: uuid.NewString(), RecordID: record.RecordID, ExpectedVersion: 2}); err != nil {
+			t.Fatalf("%s delete without the schema: %v", name, err)
+		}
+	}
+	// The typed operation says what is missing; it is not taken for an old server.
+	if _, err = profile.SaveWorkstreamCheckpoint(ctx, WorkstreamCheckpointRequest{RequestID: uuid.NewString(), Repo: repo, Body: draft.Body, Sensitivity: "shareable"}, Destination{Name: "local", AllowLocal: true}); Code(err) != "SCHEMA_MISMATCH" {
+		t.Fatalf("checkpoint without the schema: %v", err)
+	}
+	routes()
+}
+
+func testDSN(t *testing.T) string {
+	t.Helper()
+	dsn := os.Getenv("CAIRN_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("PostgreSQL integration test: run make test-integration")
+	}
+	return dsn
+}
+
+// databaseDSN names another database of the same disposable cluster.
+func databaseDSN(t *testing.T, dsn, database string) string {
+	t.Helper()
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.Path, u.RawPath = "/"+database, ""
+		query := u.Query()
+		query.Del("dbname")
+		u.RawQuery = query.Encode()
+		return u.String()
+	}
+	return dsn + " dbname=" + database
 }

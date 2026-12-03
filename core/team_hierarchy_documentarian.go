@@ -89,7 +89,10 @@ func (s *Store) bindDocumentarianTx(ctx context.Context, tx pgx.Tx, req SetTeamM
         ON CONFLICT(repo,campaign,role_name) DO UPDATE SET holder_principal=excluded.holder_principal,holder_execution_id=excluded.holder_execution_id,
         binding_active=true, revision=cairn.campaign_role_binding.revision+1,updated_at=clock_timestamp()`,
 		req.Repo, req.Campaign, "role/"+req.Campaign+"/documentarian", req.Member, exec)
-	return previous, err
+	if err != nil {
+		return "", err
+	}
+	return previous, touchDocumentarianCampaignTx(ctx, tx, req.Repo, req.Campaign)
 }
 
 func (s *Store) retireDocumentarianTx(ctx context.Context, tx pgx.Tx, repo, campaign, root string, expected int64) error {
@@ -110,8 +113,20 @@ func (s *Store) retireDocumentarianTx(ctx context.Context, tx pgx.Tx, repo, camp
         WHERE repo=$1 AND campaign=$2 AND member=$3 AND role='documentarian'`, repo, campaign, old.Holder); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE cairn.campaign_role_binding SET binding_active=false,revision=revision+1,updated_at=clock_timestamp()
-        WHERE repo=$1 AND campaign=$2 AND role_name='documentarian'`, repo, campaign)
+	if _, err = tx.Exec(ctx, `UPDATE cairn.campaign_role_binding SET binding_active=false,revision=revision+1,updated_at=clock_timestamp()
+        WHERE repo=$1 AND campaign=$2 AND role_name='documentarian'`, repo, campaign); err != nil {
+		return err
+	}
+	return touchDocumentarianCampaignTx(ctx, tx, repo, campaign)
+}
+
+// A change of the documentarian binding also changes the campaign row. An
+// ordinary memory edit runs at serializable and takes that row FOR SHARE: when
+// its snapshot predates this change it fails with a serialization error and
+// retries against the new binding. Without this update a first enrollment
+// inserts a binding row that such a snapshot cannot see.
+func touchDocumentarianCampaignTx(ctx context.Context, tx pgx.Tx, repo, campaign string) error {
+	_, err := tx.Exec(ctx, `UPDATE cairn.agent_team_campaign SET updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2`, repo, campaign)
 	return err
 }
 

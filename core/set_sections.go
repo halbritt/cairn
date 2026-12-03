@@ -59,7 +59,7 @@ func (s *Store) setSections(ctx context.Context, req SetSectionsRequest, dest De
 	if err := s.checkRepo(req.Repo); err != nil {
 		return RoutedRevision{}, err
 	}
-	return privileged(ctx, s, "set-sections", req.RequestID, req, func(tx pgx.Tx) (RoutedRevision, error) {
+	revision, err := privileged(ctx, s, "set-sections", req.RequestID, req, func(tx pgx.Tx) (RoutedRevision, error) {
 		old, err := readRecord(ctx, tx, req.RecordID)
 		if err != nil {
 			return RoutedRevision{}, err
@@ -83,7 +83,7 @@ func (s *Store) setSections(ctx context.Context, req SetSectionsRequest, dest De
 		draft := old.Draft
 		draft.Body = merged
 		draft.Sensitivity = old.Sensitivity
-		routing, err := s.routeEditTx(ctx, tx, req.RequestID, "set-sections", old, req.ExpectedVersion, draft.Body, dest, func() string {
+		routing, err := s.routeEditTx(ctx, tx, req.RequestID, "set-sections", old, req.ExpectedVersion, old.Kind, draft.Body, dest, func() string {
 			names := slices.Sorted(maps.Keys(req.Sections))
 			var description strings.Builder
 			for i, name := range names {
@@ -116,6 +116,7 @@ func (s *Store) setSections(ctx context.Context, req SetSectionsRequest, dest De
 		}
 		return err
 	})
+	return s.confirmRevision(ctx, req.Repo, revision, err, dest)
 }
 
 type markdownHeading struct {

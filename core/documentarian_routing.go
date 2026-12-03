@@ -18,13 +18,20 @@ import (
 // It travels beside the request (ForWriter), so request bodies and their
 // idempotency digests are unchanged.
 //
-// The execution is not required to be current: a worker's guidance is routed
-// by its agent principal, which survives compaction, replacement and
-// retirement of the execution.
+// Name the agent with its execution, or the native conversation alone. The
+// store resolves the name inside the write transaction, within the profile,
+// the collection of the write and the destination, and fences an identity
+// that is not current.
+//
+// Finalization is set only by lifecycle capture, which can run after its
+// session has left. It admits that one just-retired execution to the
+// workstream checkpoint and to proposals. It never admits an execution that
+// was replaced, and it carries no campaign authority.
 type MemoryWriter struct {
 	AgentID         string `json:"agent_id,omitempty"`
 	ExecutionID     string `json:"execution_id,omitempty"`
 	NativeSessionID string `json:"native_session_id,omitempty"`
+	Finalization    bool   `json:"finalization,omitempty"`
 }
 
 // ForWriter returns a view of a base profile whose ordinary memory writes are
@@ -43,29 +50,32 @@ func (s *Store) ForWriter(w MemoryWriter) (*Store, error) {
 }
 
 func (w *MemoryWriter) validate() error {
-	if w.AgentID != "" {
-		if validID(w.AgentID) != nil || w.NativeSessionID != "" || (w.ExecutionID != "" && validID(w.ExecutionID) != nil) {
-			return failure("INVALID_REQUEST", "writer requires an agent UUID with an optional execution UUID, or a native session ID alone")
+	invalid := failure("INVALID_REQUEST", "writer requires an agent UUID with its execution UUID, or a native session ID alone")
+	if w.AgentID != "" || w.ExecutionID != "" {
+		if validID(w.AgentID) != nil || validID(w.ExecutionID) != nil || w.NativeSessionID != "" {
+			return invalid
 		}
 		return nil
 	}
-	if w.ExecutionID != "" || w.NativeSessionID == "" || len(w.NativeSessionID) > 256 || !utf8.ValidString(w.NativeSessionID) ||
+	if w.NativeSessionID == "" || len(w.NativeSessionID) > 256 || !utf8.ValidString(w.NativeSessionID) ||
 		strings.ContainsFunc(w.NativeSessionID, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-		return failure("INVALID_REQUEST", "writer requires an agent UUID with an optional execution UUID, or a native session ID alone")
+		return invalid
 	}
 	return nil
 }
 
 // DocumentarianRouting reports that an ordinary write by a worker of an
 // enrolled campaign was saved as an attributed proposal for that campaign's
-// documentarian. The target record, when one was named, is unchanged.
+// documentarian. The target record, when one was named, is unchanged. The
+// disposition and the editor fields are read when the reply is made, also on
+// a retry, so they are current and not a copy from the first attempt.
 type DocumentarianRouting struct {
 	Campaign        string            `json:"campaign"`
 	Disposition     string            `json:"disposition"`
 	Proposal        RecordVersionRef  `json:"proposal"`
 	Target          *RecordVersionRef `json:"target,omitempty"`
-	Holder          string            `json:"holder"`
-	BindingRevision int64             `json:"binding_revision"`
+	Holder          string            `json:"holder,omitempty"`
+	BindingRevision int64             `json:"binding_revision,omitempty"`
 	EditorOnline    bool              `json:"editor_online"`
 }
 
@@ -84,8 +94,9 @@ type RoutedRevision struct {
 // one-line heading.
 const routedProposalLimit = 60000
 
-// A workstream checkpoint is a repository-wide note whose title line starts
-// with this prefix. Lifecycle capture and the handoff workflow both write it.
+// The title line of a workstream checkpoint starts with this prefix. The
+// prefix alone makes no record a checkpoint: a checkpoint is a record that
+// the checkpoint operation saved or adopted (cairn.workstream_checkpoint).
 const checkpointPrefix = "Handoff: "
 
 func (s Scope) repositoryRecall() bool { return s.TaskID == "*" && s.RunID == "*" }
@@ -99,9 +110,143 @@ func checkpointTitle(body string) (string, bool) {
 	return title, true
 }
 
-func workstreamCheckpoint(kind, body string) bool {
+func checkpointForm(kind, body string) bool {
 	_, ok := checkpointTitle(body)
 	return kind == "note" && ok
+}
+
+// WorkstreamCheckpointForm reports whether a note has the form that the
+// checkpoint operation accepts. A client uses it to choose that operation; the
+// form alone makes no record a checkpoint.
+func WorkstreamCheckpointForm(kind, body string) bool { return checkpointForm(kind, body) }
+
+// documentarianSchemaTx reports whether this database has the campaign
+// routing schema. Migrations apply in order, so the last table stands for all
+// of them. The release migrates before it serves; a store that is read before
+// that keeps every write on its ordinary path. The answer belongs to this
+// transaction's database and is never remembered: one process can hold stores
+// on databases in different states.
+func documentarianSchemaTx(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var present bool
+	err := tx.QueryRow(ctx, `SELECT to_regclass('cairn.workstream_checkpoint') IS NOT NULL`).Scan(&present)
+	return present, err
+}
+
+// resolvedWriter is the session a write is attributed to. An empty principal
+// is an ad-hoc caller. retired marks the just-retired execution that only the
+// finalization path admits.
+type resolvedWriter struct {
+	principal string
+	ref       AgentSessionRef
+	retired   bool
+}
+
+const enrolledMemberSQL = `SELECT EXISTS(SELECT FROM cairn.agent_team_member m JOIN cairn.agent_team_campaign c USING(repo,campaign)
+ JOIN cairn.campaign_role_binding b ON (b.repo,b.campaign)=(c.repo,c.campaign) AND b.role_name='documentarian' AND b.binding_active
+ WHERE m.repo=$1 AND m.member=ANY($2) AND m.active AND c.active)`
+
+// resolveWriterTx resolves and fences the writer of a write to repo.
+//
+// An agent named with its execution must be registered to this profile in this
+// collection and visible to the destination; a replaced execution, one that
+// predates a restore, or one that has left is STALE_SESSION. A native session
+// ID must name one live registration. When it names only registrations that
+// have ended, the conversation is an ad-hoc caller unless one of them works in
+// a campaign with a documentarian: that identity is fenced too, so leaving a
+// session is no way around the editor.
+//
+// With Finalization, the one registration that has just left is admitted as
+// retired.
+//
+// The session rows are read FOR SHARE, as a bound session's row is, so a
+// leave or a re-registration is ordered against this write.
+func (s *Store) resolveWriterTx(ctx context.Context, tx pgx.Tx, repo string, dest Destination) (resolvedWriter, error) {
+	var none resolvedWriter
+	w := s.writer
+	if s.session != nil {
+		// begin() checked this bound session in this transaction.
+		return resolvedWriter{principal: s.channel.Principal, ref: s.session.Ref}, nil
+	}
+	if w == nil || s.channel.Operator || s.channel.Instrumented {
+		return none, nil
+	}
+	generation, err := retrievalGeneration(ctx, tx)
+	if err != nil {
+		return none, err
+	}
+	stale := failure("STALE_SESSION", "writer session was replaced, predates a restore or has left; resume registration")
+	if w.AgentID != "" {
+		var execution string
+		var stopped bool
+		var registered int64
+		err := tx.QueryRow(ctx, `SELECT execution_id::text,stopped,database_generation FROM cairn.agent_session
+ WHERE agent_id=$1 AND owner=$2 AND repo=$3 AND (visibility='hosted' OR $4) FOR SHARE`, w.AgentID, s.channel.Principal, repo, dest.AllowLocal).Scan(&execution, &stopped, &registered)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return none, failure("NOT_FOUND", "writer session is not registered to this profile in this collection")
+		}
+		if err != nil {
+			return none, err
+		}
+		if execution != w.ExecutionID || registered != generation || (stopped && !w.Finalization) {
+			return none, stale
+		}
+		return resolvedWriter{principal: "agent/" + w.AgentID, ref: AgentSessionRef{AgentID: w.AgentID, ExecutionID: execution}, retired: stopped}, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT agent_id::text,execution_id::text,NOT stopped AND database_generation=$5,stopped AND database_generation=$5
+ FROM cairn.agent_session WHERE native_session_id=$1 AND owner=$2 AND repo=$3 AND (visibility='hosted' OR $4)
+ ORDER BY stopped,last_seen DESC,agent_id FOR SHARE`, w.NativeSessionID, s.channel.Principal, repo, dest.AllowLocal, generation)
+	if err != nil {
+		return none, err
+	}
+	type registration struct {
+		ref           AgentSessionRef
+		live, retired bool
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (registration, error) {
+		var r registration
+		err := row.Scan(&r.ref.AgentID, &r.ref.ExecutionID, &r.live, &r.retired)
+		return r, err
+	})
+	if err != nil {
+		return none, err
+	}
+	var live, ended []registration
+	for _, r := range found {
+		if r.live {
+			live = append(live, r)
+		} else {
+			ended = append(ended, r)
+		}
+	}
+	if len(live) > 1 {
+		return none, failure("INVALID_REQUEST", "native session ID names several live sessions of this profile; name the agent and its execution")
+	}
+	if len(live) == 1 {
+		return resolvedWriter{principal: "agent/" + live[0].ref.AgentID, ref: live[0].ref}, nil
+	}
+	if len(ended) == 0 {
+		// The conversation never registered here.
+		return none, nil
+	}
+	if w.Finalization && len(ended) == 1 && ended[0].retired {
+		return resolvedWriter{principal: "agent/" + ended[0].ref.AgentID, ref: ended[0].ref, retired: true}, nil
+	}
+	present, err := documentarianSchemaTx(ctx, tx)
+	if err != nil || !present {
+		return none, err
+	}
+	principals := make([]string, len(ended))
+	for i, r := range ended {
+		principals[i] = "agent/" + r.ref.AgentID
+	}
+	var enrolled bool
+	if err = tx.QueryRow(ctx, enrolledMemberSQL, repo, principals).Scan(&enrolled); err != nil {
+		return none, err
+	}
+	if enrolled {
+		return none, stale
+	}
+	return none, nil
 }
 
 type documentarianRoute struct {
@@ -110,57 +255,30 @@ type documentarianRoute struct {
 	principal string
 }
 
-// writerPrincipalTx resolves the agent principal a write is attributed to. An
-// empty principal means an ad-hoc caller, whose writes keep their ordinary path.
-func (s *Store) writerPrincipalTx(ctx context.Context, tx pgx.Tx) (string, AgentSessionRef, error) {
-	w := s.writer
-	if s.session != nil {
-		// begin() already checked this bound session in this transaction.
-		if w != nil && w.AgentID != "" && w.AgentID != s.session.Ref.AgentID {
-			return "", AgentSessionRef{}, failure("INVALID_REQUEST", "writer differs from the bound session")
-		}
-		return s.channel.Principal, s.session.Ref, nil
-	}
-	if w == nil || s.channel.Operator || s.channel.Instrumented {
-		return "", AgentSessionRef{}, nil
-	}
-	var ref AgentSessionRef
-	if w.AgentID != "" {
-		err := tx.QueryRow(ctx, `SELECT agent_id::text,execution_id::text FROM cairn.agent_session WHERE agent_id=$1 AND owner=$2`, w.AgentID, s.channel.Principal).Scan(&ref.AgentID, &ref.ExecutionID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", ref, failure("NOT_FOUND", "writer session is not registered to this profile")
-		}
-		return "agent/" + ref.AgentID, ref, err
-	}
-	// A conversation that never registered a session is an ad-hoc caller. A
-	// resumed conversation keeps its native ID; prefer its live registration.
-	err := tx.QueryRow(ctx, `SELECT agent_id::text,execution_id::text FROM cairn.agent_session WHERE native_session_id=$1 AND owner=$2
- ORDER BY stopped,last_seen DESC,agent_id LIMIT 1`, w.NativeSessionID, s.channel.Principal).Scan(&ref.AgentID, &ref.ExecutionID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ref, nil
-	}
-	if err != nil {
-		return "", ref, err
-	}
-	return "agent/" + ref.AgentID, ref, nil
-}
-
 // documentarianRouteTx reports the enrolled campaign whose documentarian
 // receives this writer's durable guidance. It returns nil for an ad-hoc caller,
-// a session outside every enrolled campaign, the campaign root and the
-// documentarian itself.
+// a session outside every enrolled campaign, and the current campaign root
+// and documentarian. A retired identity holds no campaign role.
 //
-// Enrollment, replacement and retirement hold the campaign row FOR UPDATE.
-// The share lock taken here orders this write against them: the binding read
-// below is the one in force when this transaction commits.
+// Enrollment, replacement and retirement hold the campaign row FOR UPDATE and
+// the share lock taken here waits for them. A create runs at read committed:
+// after the wait it reads the binding in force, so it never bypasses an
+// enrollment that committed first. An edit runs at serializable: replacement
+// and retirement update the binding row, so a stale snapshot fails here with
+// a serialization error and the edit retries. A first enrollment that commits
+// after the edit's snapshot is seen only when it also updates the campaign
+// row; otherwise that edit stands as one made before the enrollment.
 func (s *Store) documentarianRouteTx(ctx context.Context, tx pgx.Tx, repo string, dest Destination) (*documentarianRoute, error) {
-	principal, ref, err := s.writerPrincipalTx(ctx, tx)
-	if err != nil || principal == "" {
+	if present, err := documentarianSchemaTx(ctx, tx); err != nil || !present {
+		return nil, err
+	}
+	writer, err := s.resolveWriterTx(ctx, tx, repo, dest)
+	if err != nil || writer.principal == "" {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `SELECT c.campaign FROM cairn.agent_team_campaign c WHERE c.repo=$1 AND c.active
  AND EXISTS(SELECT FROM cairn.agent_team_member m WHERE (m.repo,m.campaign)=(c.repo,c.campaign) AND m.member=$2 AND m.active)
- ORDER BY c.campaign FOR SHARE OF c`, repo, principal)
+ ORDER BY c.campaign FOR SHARE OF c`, repo, writer.principal)
 	if err != nil {
 		return nil, err
 	}
@@ -174,14 +292,14 @@ func (s *Store) documentarianRouteTx(ctx context.Context, tx pgx.Tx, repo string
 		var enrolled bool
 		err = tx.QueryRow(ctx, `SELECT m.role,EXISTS(SELECT FROM cairn.campaign_role_binding b WHERE (b.repo,b.campaign)=(m.repo,m.campaign) AND b.role_name='documentarian' AND b.binding_active)
  FROM cairn.agent_team_member m JOIN cairn.agent_team_campaign c USING(repo,campaign)
- WHERE m.repo=$1 AND m.campaign=$2 AND m.member=$3 AND m.active AND c.active`, repo, campaign, principal).Scan(&role, &enrolled)
+ WHERE m.repo=$1 AND m.campaign=$2 AND m.member=$3 AND m.active AND c.active`, repo, campaign, writer.principal).Scan(&role, &enrolled)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		if enrolled && role != "root" && role != "documentarian" {
+		if enrolled && (writer.retired || role != "root" && role != "documentarian") {
 			routed = append(routed, campaign)
 		}
 	}
@@ -191,14 +309,11 @@ func (s *Store) documentarianRouteTx(ctx context.Context, tx pgx.Tx, repo string
 	if len(routed) > 1 {
 		return nil, failure("INVALID_REQUEST", "session works in several campaigns with a documentarian ("+strings.Join(routed, ", ")+"); submit this guidance as a proposal that names one campaign")
 	}
-	view := *s
-	if s.session == nil {
-		view.session = &agentSessionChannel{Ref: ref, Profile: s.channel.Principal, Destination: dest}
-		view.channel = Channel{Principal: principal, Repo: s.channel.Repo, SourceOpeningBinding: s.channel.SourceOpeningBinding}
-	}
+	view := s.writerView(writer, dest)
 	access, err := view.editorialAccessTx(ctx, tx, repo, routed[0], dest)
 	if Code(err) == "NOT_FOUND" {
-		return nil, failure("DESTINATION_PROHIBITED", "campaign "+routed[0]+" is local; this destination cannot submit guidance to its documentarian")
+		// The campaign is local and hidden from this destination; do not name it.
+		return nil, failure("DESTINATION_PROHIBITED", "this session works in a campaign that this destination cannot read; it cannot save repository-wide guidance here")
 	}
 	if err != nil {
 		return nil, err
@@ -206,15 +321,38 @@ func (s *Store) documentarianRouteTx(ctx context.Context, tx pgx.Tx, repo string
 	if !access.active || access.holder == "" || !access.member {
 		return nil, nil
 	}
-	return &documentarianRoute{view: &view, access: access, principal: principal}, nil
+	return &documentarianRoute{view: view, access: access, principal: writer.principal}, nil
+}
+
+// writerView is the store as the campaign code sees the resolved writer.
+func (s *Store) writerView(writer resolvedWriter, dest Destination) *Store {
+	view := *s
+	if s.session == nil {
+		view.session = &agentSessionChannel{Ref: writer.ref, Profile: s.channel.Principal, Destination: dest}
+		view.channel = Channel{Principal: writer.principal, Repo: s.channel.Repo, SourceOpeningBinding: s.channel.SourceOpeningBinding}
+	}
+	return &view
 }
 
 // proposeTx saves the routed change as the worker's proposal in the caller's
 // transaction, so the write, its receipt and the editor's pending entry commit
 // together and a retry returns the same reference.
-func (s *Store) proposeTx(ctx context.Context, tx pgx.Tx, route *documentarianRoute, requestID, observation string, target *RecordVersionRef, dest Destination) (*DocumentarianRouting, error) {
+//
+// A proposal takes the sensitivity of its campaign, and its documentarian
+// reads material of that sensitivity. Local text therefore never enters the
+// queue of a shareable campaign: it would be disclosed, or it would wait for
+// an editor that cannot read it. The worker is told to choose.
+func (s *Store) proposeTx(ctx context.Context, tx pgx.Tx, route *documentarianRoute, requestID, observation string, target *RecordVersionRef, local bool, dest Destination) (*DocumentarianRouting, error) {
 	a := route.access
-	if len(observation) > routedProposalLimit {
+	if local && a.sensitivity != "local" {
+		return nil, failure("DESTINATION_PROHIBITED", "campaign "+a.campaign+" sends repository-wide guidance to its documentarian, who reads shareable material, and this text is local; save it as shareable to propose it, or keep it at task scope")
+	}
+	// The store wraps the observation in JSON; the stored body has its own bound.
+	encoded, err := json.Marshal(observation)
+	if err != nil {
+		return nil, err
+	}
+	if len(observation) > routedProposalLimit || len(encoded) > 65536-512 {
 		return nil, failure("INVALID_REQUEST", fmt.Sprintf("campaign %s sends this change to its documentarian as a proposal of at most %d bytes; shorten the change", a.campaign, routedProposalLimit))
 	}
 	// Attribute the proposal to the worker, not to the shared profile.
@@ -236,38 +374,143 @@ func (s *Store) proposeTx(ctx context.Context, tx pgx.Tx, route *documentarianRo
 		Target: target, Holder: a.holder, BindingRevision: a.revision, EditorOnline: a.online}, nil
 }
 
+// confirmRouting checks a routed reply against current state before it leaves
+// the store, on the first attempt and on every retry of the request. A cached
+// receipt therefore gives nothing to a caller that is no longer allowed it:
+// the caller must be the writer of the proposal and still a member of a
+// campaign it can read, and the proposal and its target must still be
+// available to its destination. The disposition and the editor fields are the
+// current ones. The receipt itself holds references only, never record text.
+// The proposal is the writer's own; its target must be readable at the
+// writer's destination.
+func (s *Store) confirmRouting(ctx context.Context, repo string, routing *DocumentarianRouting, dest Destination) error {
+	if routing == nil {
+		return nil
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.Background())
+	writer, err := s.resolveWriterTx(ctx, tx, repo, dest)
+	if err != nil {
+		return err
+	}
+	withdrawn := failure("PAYLOAD_UNAVAILABLE", "the proposal or its target is no longer available to this caller; the request remains committed")
+	var author string
+	var available bool
+	// The reply names the writer's own proposal and carries none of its text,
+	// so a writer that saved a local proposal from a hosted destination still
+	// gets its reference. A withdrawn proposal is not named.
+	err = tx.QueryRow(ctx, `SELECT v.observed_writer,m.lifecycle='active' AND v.payload_deleted_by IS NULL
+ FROM cairn.memory_record m JOIN cairn.record_version v USING(record_id) WHERE m.record_id=$1 AND v.version=$2 AND v.repo=$3`,
+		routing.Proposal.RecordID, routing.Proposal.Version, repo).Scan(&author, &available)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return withdrawn
+	}
+	if err != nil {
+		return err
+	}
+	if writer.principal == "" || author != writer.principal {
+		return failure("IDEMPOTENCY_CONFLICT", "request UUID already used by another writer")
+	}
+	if !available {
+		return withdrawn
+	}
+	if routing.Target != nil {
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM cairn.memory_record m JOIN cairn.record_version v USING(record_id)
+ WHERE m.record_id=$1 AND v.version=$2 AND v.repo=$3 AND m.lifecycle='active' AND v.payload_deleted_by IS NULL AND (m.sensitivity='shareable' OR $4))`,
+			routing.Target.RecordID, routing.Target.Version, repo, dest.AllowLocal).Scan(&available)
+		if err != nil {
+			return err
+		}
+		if !available {
+			return withdrawn
+		}
+	}
+	var member bool
+	var disposition *string
+	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM cairn.agent_team_member m WHERE (m.repo,m.campaign)=(c.repo,c.campaign) AND m.member=$3 AND m.active),
+ (SELECT COALESCE(e.disposition,CASE WHEN e.reviewed_at IS NULL THEN 'pending' ELSE 'reviewed' END) FROM cairn.documentarian_change e
+  WHERE (e.repo,e.campaign)=(c.repo,c.campaign) AND e.kind='proposal' AND e.source_id=$4)
+ FROM cairn.agent_team_campaign c WHERE c.repo=$1 AND c.campaign=$2 AND (c.sensitivity='shareable' OR $5)`,
+		repo, routing.Campaign, writer.principal, routing.Proposal.RecordID, dest.AllowLocal).Scan(&member, &disposition)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !member {
+		return failure("AUTHORITY_DENIED", "the writer is no longer a member of a campaign that this destination can read; the request remains committed")
+	}
+	if err != nil {
+		return err
+	}
+	routing.Disposition = DocumentarianPending
+	if disposition != nil {
+		routing.Disposition = *disposition
+	}
+	routing.Holder, routing.BindingRevision, routing.EditorOnline = "", 0, false
+	err = tx.QueryRow(ctx, `SELECT b.holder_principal,b.revision,EXISTS(SELECT FROM cairn.agent_session x JOIN cairn.retrieval_generation g ON g.singleton AND g.generation=x.database_generation
+  WHERE 'agent/'||x.agent_id::text=b.holder_principal AND x.execution_id=b.holder_execution_id AND NOT x.stopped AND x.expires_at>clock_timestamp())
+ FROM cairn.campaign_role_binding b WHERE b.repo=$1 AND b.campaign=$2 AND b.role_name='documentarian' AND b.binding_active`,
+		repo, routing.Campaign).Scan(&routing.Holder, &routing.BindingRevision, &routing.EditorOnline)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) confirmRecord(ctx context.Context, record Record, err error, dest Destination) (Record, error) {
+	if err == nil {
+		err = s.confirmRouting(ctx, record.Scope.Repo, record.Documentarian, dest)
+	}
+	if err != nil {
+		return Record{}, err
+	}
+	return record, nil
+}
+
+func (s *Store) confirmRevision(ctx context.Context, repo string, revision RoutedRevision, err error, dest Destination) (RoutedRevision, error) {
+	if err == nil {
+		err = s.confirmRouting(ctx, repo, revision.Documentarian, dest)
+	}
+	if err != nil {
+		return RoutedRevision{}, err
+	}
+	return revision, nil
+}
+
 func managedDocumentTx(ctx context.Context, tx pgx.Tx, recordID string) (bool, error) {
 	var managed bool
+	if present, err := documentarianSchemaTx(ctx, tx); err != nil || !present {
+		return false, err
+	}
 	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM cairn.documentarian_document WHERE record_id=$1)`, recordID).Scan(&managed)
 	return managed, err
 }
 
+// registeredCheckpointTx reports whether the checkpoint operation saved or
+// adopted this record. The caller has established that the schema is present.
+func registeredCheckpointTx(ctx context.Context, tx pgx.Tx, recordID string) (bool, error) {
+	var registered bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM cairn.workstream_checkpoint WHERE record_id=$1)`, recordID).Scan(&registered)
+	return registered, err
+}
+
 // routeCreateTx turns a worker's new repository-wide record into a proposal.
-// It returns nil when the create keeps its ordinary path.
+// It returns nil when the create keeps its ordinary path. The text of the
+// record decides nothing: a note that calls itself a handoff is guidance here,
+// and a workstream checkpoint is saved through the checkpoint operation.
 func (s *Store) routeCreateTx(ctx context.Context, tx pgx.Tx, req CreateRequest, dest Destination) (*Record, error) {
 	draft := req.Draft
 	if !draft.Scope.repositoryRecall() {
 		return nil, nil
 	}
-	if workstreamCheckpoint(draft.Kind, draft.Body) {
-		required, err := s.checkpointSensitivityTx(ctx, tx, draft.Scope.Repo, draft.Sensitivity, dest, false)
-		if err == nil && required != draft.Sensitivity {
-			err = failure("DESTINATION_PROHIBITED", "this session works in a local campaign; save its workstream checkpoint as local")
-		}
-		return nil, err
-	}
 	route, err := s.documentarianRouteTx(ctx, tx, draft.Scope.Repo, dest)
 	if err != nil || route == nil {
 		return nil, err
-	}
-	if draft.Sensitivity == "local" && route.access.sensitivity != "local" {
-		return nil, failure("DESTINATION_PROHIBITED", "campaign "+route.access.campaign+" sends repository-wide guidance to its documentarian, who reads shareable material; save this note as shareable to propose it, or keep it at task scope")
 	}
 	observation := "Proposed " + draft.Kind + " for repository recall.\n\n" + draft.Body
 	if extra := draftMetadata(draft); extra != "" {
 		observation += "\n\nDraft metadata: " + extra
 	}
-	routing, err := s.proposeTx(ctx, tx, route, req.RequestID, observation, nil, dest)
+	routing, err := s.proposeTx(ctx, tx, route, req.RequestID, observation, nil, draft.Sensitivity == "local", dest)
 	if err != nil {
 		return nil, err
 	}
@@ -275,6 +518,9 @@ func (s *Store) routeCreateTx(ctx context.Context, tx pgx.Tx, req CreateRequest,
 	if err != nil {
 		return nil, err
 	}
+	// The reply and its receipt name the proposal. They carry no text: a
+	// reader takes the body from the record, under the checks of a read.
+	record.Body, record.Entities, record.Relations, record.Pins = "", nil, nil, nil
 	record.Documentarian = routing
 	return &record, nil
 }
@@ -304,9 +550,14 @@ func draftMetadata(d Draft) string {
 // editor and runs only when the edit is routed.
 //
 // A managed document changes only through the documentarian's editorial
-// update, for every caller. A worker's edit of other repository-wide guidance
-// becomes a proposal against the exact version the worker read.
-func (s *Store) routeEditTx(ctx context.Context, tx pgx.Tx, requestID, operation string, old Record, expected int, newBody string, dest Destination, describe func() string) (*DocumentarianRouting, error) {
+// update, for every caller. A registered workstream checkpoint that stays in
+// the checkpoint form is not curated. A worker's edit of any other
+// repository-wide record becomes a proposal against the exact version read.
+func (s *Store) routeEditTx(ctx context.Context, tx pgx.Tx, requestID, operation string, old Record, expected int, newKind, newBody string, dest Destination, describe func() string) (*DocumentarianRouting, error) {
+	present, err := documentarianSchemaTx(ctx, tx)
+	if err != nil || !present {
+		return nil, err
+	}
 	managed, err := managedDocumentTx(ctx, tx, old.RecordID)
 	if err != nil {
 		return nil, err
@@ -320,9 +571,14 @@ func (s *Store) routeEditTx(ctx context.Context, tx pgx.Tx, requestID, operation
 	if managed {
 		return nil, failure("AUTHORITY_DENIED", managedDocumentRefusal)
 	}
-	if workstreamCheckpoint(old.Kind, old.Body) && workstreamCheckpoint(old.Kind, newBody) {
-		_, err = s.checkpointSensitivityTx(ctx, tx, old.Scope.Repo, old.Sensitivity, dest, true)
-		return nil, err
+	if checkpointForm(old.Kind, old.Body) && checkpointForm(newKind, newBody) {
+		registered, err := registeredCheckpointTx(ctx, tx, old.RecordID)
+		if err != nil {
+			return nil, err
+		}
+		if registered {
+			return nil, s.checkpointSensitivityTx(ctx, tx, old.Scope.Repo, old.Sensitivity, dest)
+		}
 	}
 	route, err := s.documentarianRouteTx(ctx, tx, old.Scope.Repo, dest)
 	if err != nil || route == nil {
@@ -334,19 +590,21 @@ func (s *Store) routeEditTx(ctx context.Context, tx pgx.Tx, requestID, operation
 	if old.Class != "A" || old.Lifecycle != "active" {
 		return nil, failure("AUTHORITY_DENIED", "ordinary edit requires an active A record; use an audited transition")
 	}
-	if old.Sensitivity == "local" && route.access.sensitivity != "local" {
-		return nil, failure("DESTINATION_PROHIBITED", "campaign "+route.access.campaign+" sends changes to repository-wide guidance to its documentarian, who reads shareable material; this record is local")
-	}
 	target := &RecordVersionRef{old.RecordID, old.Version}
 	observation := "Proposed " + operation + " of record " + old.RecordID + " version " + fmt.Sprint(old.Version) + ".\n\n" + describe()
-	return s.proposeTx(ctx, tx, route, requestID, observation, target, dest)
+	return s.proposeTx(ctx, tx, route, requestID, observation, target, old.Sensitivity == "local", dest)
 }
 
 const managedDocumentRefusal = "record is a managed campaign document; its documentarian changes it through an editorial update. Submit a proposal that names this version as its target"
 
-// refuseRoutedTransitionTx keeps record-replacing transitions from retiring
-// shared guidance around the documentarian.
+// refuseRoutedTransitionTx keeps supersession and ordinary deletion from
+// retiring shared guidance around the documentarian. The audited forgetting
+// workflow keeps its own authority.
 func (s *Store) refuseRoutedTransitionTx(ctx context.Context, tx pgx.Tx, old Record, dest Destination) error {
+	present, err := documentarianSchemaTx(ctx, tx)
+	if err != nil || !present {
+		return err
+	}
 	managed, err := managedDocumentTx(ctx, tx, old.RecordID)
 	if err != nil {
 		return err
@@ -354,8 +612,13 @@ func (s *Store) refuseRoutedTransitionTx(ctx context.Context, tx pgx.Tx, old Rec
 	if managed {
 		return failure("AUTHORITY_DENIED", managedDocumentRefusal)
 	}
-	if !old.Scope.repositoryRecall() || workstreamCheckpoint(old.Kind, old.Body) {
+	if !old.Scope.repositoryRecall() {
 		return nil
+	}
+	if checkpointForm(old.Kind, old.Body) {
+		if registered, err := registeredCheckpointTx(ctx, tx, old.RecordID); err != nil || registered {
+			return err
+		}
 	}
 	route, err := s.documentarianRouteTx(ctx, tx, old.Scope.Repo, dest)
 	if err != nil || route == nil {
@@ -364,39 +627,74 @@ func (s *Store) refuseRoutedTransitionTx(ctx context.Context, tx pgx.Tx, old Rec
 	return failure("AUTHORITY_DENIED", "campaign "+route.access.campaign+" sends changes to repository-wide guidance to its documentarian; submit a proposal that names this record")
 }
 
-// checkpointSensitivityTx applies the sensitivity of the writer's enrolled
-// campaign to a workstream checkpoint. It returns the sensitivity a new
-// checkpoint must take. An existing shareable checkpoint cannot take material
-// from a local campaign.
-func (s *Store) checkpointSensitivityTx(ctx context.Context, tx pgx.Tx, repo string, sensitivity string, dest Destination, existing bool) (string, error) {
-	principal, _, err := s.writerPrincipalTx(ctx, tx)
-	if err != nil || principal == "" {
-		return sensitivity, err
+// localCampaignTx reports whether the writer works in a local campaign with a
+// documentarian. Such a writer keeps its workstream checkpoint local, and a
+// destination that cannot read local material cannot keep it at all.
+func (s *Store) localCampaignTx(ctx context.Context, tx pgx.Tx, repo string, writer resolvedWriter, dest Destination) (bool, error) {
+	if writer.principal == "" {
+		return false, nil
 	}
-	var campaign string
-	err = tx.QueryRow(ctx, `SELECT c.campaign FROM cairn.agent_team_campaign c JOIN cairn.agent_team_member m USING(repo,campaign)
+	if present, err := documentarianSchemaTx(ctx, tx); err != nil || !present {
+		return false, err
+	}
+	var local bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM cairn.agent_team_campaign c JOIN cairn.agent_team_member m USING(repo,campaign)
  WHERE c.repo=$1 AND m.member=$2 AND m.active AND c.active AND c.sensitivity='local'
- AND EXISTS(SELECT FROM cairn.campaign_role_binding b WHERE (b.repo,b.campaign)=(c.repo,c.campaign) AND b.role_name='documentarian' AND b.binding_active)
- ORDER BY c.campaign LIMIT 1`, repo, principal).Scan(&campaign)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && sensitivity == "local" {
-		return sensitivity, nil
-	}
-	if err != nil {
-		return sensitivity, err
+ AND EXISTS(SELECT FROM cairn.campaign_role_binding b WHERE (b.repo,b.campaign)=(c.repo,c.campaign) AND b.role_name='documentarian' AND b.binding_active))`, repo, writer.principal).Scan(&local)
+	if err != nil || !local {
+		return false, err
 	}
 	if !dest.AllowLocal {
-		return sensitivity, failure("DESTINATION_PROHIBITED", "campaign "+campaign+" is local; this destination cannot keep its workstream checkpoint")
+		return true, failure("DESTINATION_PROHIBITED", "this session works in a local campaign; this destination cannot keep its workstream checkpoint")
 	}
-	if existing {
-		return sensitivity, failure("DESTINATION_PROHIBITED", "campaign "+campaign+" is local and this checkpoint is shareable; start a local checkpoint for the workstream")
-	}
-	return "local", nil
+	return true, nil
 }
 
-// WorkstreamCheckpointRequest saves a workstream checkpoint: the recoverable state of
-// one workstream, titled "Handoff: <project> / <workstream>" on its first line.
-// Previous names the version the writer read. Without it the store resolves
-// the workstream by its exact title, so a successor never forks the record.
+// checkpointSensitivityTx checks an ordinary edit of a registered workstream
+// checkpoint against the writer's local campaign.
+func (s *Store) checkpointSensitivityTx(ctx context.Context, tx pgx.Tx, repo, sensitivity string, dest Destination) error {
+	writer, err := s.resolveWriterTx(ctx, tx, repo, dest)
+	if err != nil {
+		return err
+	}
+	local, err := s.localCampaignTx(ctx, tx, repo, writer, dest)
+	if err == nil && local && sensitivity != "local" {
+		err = failure("DESTINATION_PROHIBITED", "this session works in a local campaign; keep its workstream checkpoint in a local record")
+	}
+	return err
+}
+
+type checkpointMatch struct {
+	id, body, sensitivity string
+	version               int
+}
+
+// findCheckpointTx returns the newest registered checkpoint with this exact
+// title that the destination may know about. localOnly restricts the search
+// to local records. exclude names a record that does not count.
+func findCheckpointTx(ctx context.Context, tx pgx.Tx, repo, title string, allowLocal, localOnly bool, exclude string) (*checkpointMatch, error) {
+	var found checkpointMatch
+	err := tx.QueryRow(ctx, `SELECT m.record_id::text,m.current_version,v.body,m.sensitivity FROM cairn.workstream_checkpoint w
+ JOIN cairn.memory_record m USING(record_id)
+ JOIN cairn.record_version v ON v.record_id=m.record_id AND v.version=m.current_version
+ WHERE w.repo=$1 AND v.repo=$1 AND v.task_id='*' AND v.run_id='*' AND v.kind='note' AND m.class='A' AND m.lifecycle='active'
+ AND v.payload_deleted_by IS NULL AND (v.body=$2 OR starts_with(v.body,$2||chr(10)) OR starts_with(v.body,$2||chr(13)))
+ AND (m.sensitivity='shareable' OR $3) AND (m.sensitivity='local' OR NOT $4) AND m.record_id::text<>$5
+ ORDER BY v.written_at DESC,m.record_id LIMIT 1`, repo, title, allowLocal, localOnly, exclude).Scan(&found.id, &found.version, &found.body, &found.sensitivity)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &found, nil
+}
+
+// WorkstreamCheckpointRequest saves a workstream checkpoint: the recoverable
+// state of one workstream, titled "Handoff: <project> / <workstream>" on its
+// first line. Previous names the version the writer read. Without it the store
+// resolves the workstream by its exact title, so a successor never forks the
+// record.
 type WorkstreamCheckpointRequest struct {
 	RequestID   string            `json:"request_id"`
 	Repo        string            `json:"repo"`
@@ -411,11 +709,16 @@ type WorkstreamCheckpoint struct {
 	Unchanged bool `json:"unchanged,omitempty"`
 }
 
-// SaveWorkstreamCheckpoint is the lifecycle write for workstream checkpoints. It is not
-// curated: a worker of an enrolled campaign keeps its recoverable state while
-// the documentarian is offline, and after its session is compacted, replaced
-// or retired. It accepts only the checkpoint form and never creates a second
-// active checkpoint with the same title.
+// SaveWorkstreamCheckpoint is the typed write for workstream checkpoints. A
+// record is a checkpoint because this operation saved or adopted it, and the
+// registry names the identity that did. It is not curated: a campaign worker
+// keeps its recoverable state while the documentarian is offline.
+//
+// The writer is a current session, an ad-hoc caller, or (for lifecycle
+// capture) the one execution that has just left. A successor names its own
+// current identity and the version it read. The operation accepts only the
+// checkpoint form, never targets a managed document or other guidance, and
+// never puts a second registered checkpoint on a title.
 func (s *Store) SaveWorkstreamCheckpoint(ctx context.Context, req WorkstreamCheckpointRequest, dest Destination) (WorkstreamCheckpoint, error) {
 	var empty WorkstreamCheckpoint
 	if err := validEventDestination(dest); err != nil {
@@ -440,47 +743,48 @@ func (s *Store) SaveWorkstreamCheckpoint(ctx context.Context, req WorkstreamChec
 	// one workstream, and the second must see the first one's committed record.
 	// The version check under the record lock guards the rewrite.
 	return mutate(ctx, s, "workstream-checkpoint", req.RequestID, req, func(tx pgx.Tx) (WorkstreamCheckpoint, error) {
+		if present, err := documentarianSchemaTx(ctx, tx); err != nil || !present {
+			if err == nil {
+				err = failure("SCHEMA_MISMATCH", "workstream checkpoints need the current schema; apply migrations")
+			}
+			return empty, err
+		}
 		if err := lock(ctx, tx, "checkpoint:"+req.Repo+":"+title); err != nil {
 			return empty, err
 		}
+		writer, err := s.resolveWriterTx(ctx, tx, req.Repo, dest)
+		if err != nil {
+			return empty, err
+		}
+		identity := writer.principal
+		if identity == "" {
+			identity = s.channel.Principal
+		}
+		local, err := s.localCampaignTx(ctx, tx, req.Repo, writer, dest)
+		if err != nil {
+			return empty, err
+		}
 		if req.Previous == nil {
-			rows, err := tx.Query(ctx, `SELECT m.record_id::text,m.current_version,v.body,m.sensitivity FROM cairn.memory_record m
- JOIN cairn.record_version v ON v.record_id=m.record_id AND v.version=m.current_version
- WHERE v.repo=$1 AND v.task_id='*' AND v.run_id='*' AND v.kind='note' AND m.class='A' AND m.lifecycle='active'
- AND v.payload_deleted_by IS NULL AND (v.body=$2 OR starts_with(v.body,$2||chr(10)) OR starts_with(v.body,$2||chr(13)))
- ORDER BY m.record_id LIMIT 2`, req.Repo, title)
+			// A member of a local campaign continues only a local checkpoint. A
+			// destination that cannot read local material never learns of one.
+			match, err := findCheckpointTx(ctx, tx, req.Repo, title, dest.AllowLocal, local, "")
 			if err != nil {
 				return empty, err
 			}
-			type match struct {
-				id, body, sensitivity string
-				version               int
-			}
-			matches, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (match, error) {
-				var found match
-				err := row.Scan(&found.id, &found.version, &found.body, &found.sensitivity)
-				return found, err
-			})
-			if err != nil {
-				return empty, err
-			}
-			if len(matches) > 0 {
-				// A local checkpoint is not disclosed to a hosted destination, but
-				// its title is taken: a second record would fork the workstream.
-				if len(matches) > 1 || (matches[0].sensitivity == "local" && !dest.AllowLocal) {
-					return empty, failure("VERSION_CONFLICT", "workstream already has a checkpoint this request cannot resolve; name the version read as previous")
+			if match != nil {
+				if match.body != req.Body {
+					return empty, failure("VERSION_CONFLICT", fmt.Sprintf("workstream already has checkpoint %s version %d; read it and name it as previous", match.id, match.version))
 				}
-				if matches[0].body != req.Body {
-					return empty, failure("VERSION_CONFLICT", fmt.Sprintf("workstream already has checkpoint %s version %d; read it and name it as previous", matches[0].id, matches[0].version))
-				}
-				return WorkstreamCheckpoint{Revision: Revision{matches[0].id, matches[0].version}, Unchanged: true}, nil
+				return WorkstreamCheckpoint{Revision: Revision{match.id, match.version}, Unchanged: true}, nil
 			}
-			draft.Sensitivity, err = s.checkpointSensitivityTx(ctx, tx, req.Repo, req.Sensitivity, dest, false)
-			if err != nil {
-				return empty, err
+			if local {
+				draft.Sensitivity = "local"
 			}
 			record, err := createRecordTx(ctx, tx, draft)
 			if err != nil {
+				return empty, err
+			}
+			if _, err = tx.Exec(ctx, `INSERT INTO cairn.workstream_checkpoint(record_id,repo,writer) VALUES($1,$2,$3)`, record.RecordID, req.Repo, identity); err != nil {
 				return empty, err
 			}
 			return WorkstreamCheckpoint{Revision: Revision{record.RecordID, record.Version}, Created: true}, nil
@@ -496,21 +800,37 @@ func (s *Store) SaveWorkstreamCheckpoint(ctx context.Context, req WorkstreamChec
 		if err != nil {
 			return empty, err
 		}
-		if managed || !old.Scope.repositoryRecall() || !workstreamCheckpoint(old.Kind, old.Body) {
+		// A handoff note that predates the registry, or that an ad-hoc caller
+		// saved with the ordinary tool, is adopted here. A campaign worker
+		// cannot make one: its ordinary create is a proposal.
+		if managed || !old.Scope.repositoryRecall() || !checkpointForm(old.Kind, old.Body) || old.Class != "A" || old.Lifecycle != "active" {
 			return empty, failure("AUTHORITY_DENIED", "previous record is not a workstream checkpoint")
 		}
-		if old.Version == req.Previous.Version && old.Body == req.Body {
-			return WorkstreamCheckpoint{Revision: Revision{old.RecordID, old.Version}, Unchanged: true}, nil
+		if local && old.Sensitivity != "local" {
+			return empty, failure("DESTINATION_PROHIBITED", "this session works in a local campaign and this checkpoint is shareable; save the workstream without a previous version to continue it in a local record")
 		}
-		if _, err = s.checkpointSensitivityTx(ctx, tx, req.Repo, old.Sensitivity, dest, true); err != nil {
-			return empty, err
+		// A rename must not put two checkpoints on one title.
+		if previousTitle, _ := checkpointTitle(old.Body); previousTitle != title {
+			other, err := findCheckpointTx(ctx, tx, req.Repo, title, dest.AllowLocal, false, old.RecordID)
+			if err != nil {
+				return empty, err
+			}
+			if other != nil {
+				return empty, failure("VERSION_CONFLICT", fmt.Sprintf("another workstream already has this title: checkpoint %s version %d", other.id, other.version))
+			}
 		}
-		next := old.Draft
-		next.Body, next.Sensitivity = req.Body, old.Sensitivity
-		record, err := s.editVersion(ctx, tx, EditRequest{RequestID: req.RequestID, RecordID: old.RecordID, ExpectedVersion: req.Previous.Version, Draft: next})
-		if err != nil {
-			return empty, err
+		result := WorkstreamCheckpoint{Revision: Revision{old.RecordID, old.Version}, Unchanged: true}
+		if old.Version != req.Previous.Version || old.Body != req.Body {
+			next := old.Draft
+			next.Body, next.Sensitivity = req.Body, old.Sensitivity
+			record, err := s.editVersion(ctx, tx, EditRequest{RequestID: req.RequestID, RecordID: old.RecordID, ExpectedVersion: req.Previous.Version, Draft: next})
+			if err != nil {
+				return empty, err
+			}
+			result = WorkstreamCheckpoint{Revision: Revision{record.RecordID, record.Version}}
 		}
-		return WorkstreamCheckpoint{Revision: Revision{record.RecordID, record.Version}}, nil
+		_, err = tx.Exec(ctx, `INSERT INTO cairn.workstream_checkpoint(record_id,repo,writer,adopted) VALUES($1,$2,$3,true)
+ ON CONFLICT(record_id) DO UPDATE SET writer=excluded.writer,saved_at=clock_timestamp()`, old.RecordID, req.Repo, identity)
+		return result, err
 	})
 }

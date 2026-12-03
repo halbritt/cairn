@@ -9,6 +9,30 @@ installation with `cairn version`; use
 See [build identity](docs/build-identity.md) for unstamped builds and MCP
 processes.
 
+## 2026-12-03
+
+- In a campaign with a documentarian, an ordinary memory write by a worker or
+  lead that would enter repository recall is saved as a proposal for that
+  editor. The reply of `create`, `edit`, `revise`, `append`, `replace`,
+  `set-sections` and `cite` then carries a `documentarian` object with the
+  proposal reference and its current disposition; an edited record is
+  unchanged. A worker's `supersede` and `delete` of shared guidance are
+  refused. A managed campaign document refuses every ordinary edit. A
+  campaign without a documentarian, a caller that names no session, the
+  campaign root and the documentarian write as before.
+- Managed clients name the session they write for: the MCP memory tools, the
+  lifecycle capture hook, `cairn agent --writer-session`, and the new
+  `Cairn-Writer` request header. The store fences a writer that is not
+  current with `STALE_SESSION`. Lifecycle capture alone may finish for the
+  execution that has just left.
+- Workstream checkpoints are typed. The new `workstream-checkpoint` operation
+  saves `Handoff:` notes and registers them (migration 105 adopts the notes
+  that exist). It is not curated, and it never makes a second record for one
+  workstream: without a named previous version it resolves the workstream by
+  its exact title. A title alone makes no record a checkpoint. The `version`
+  operation declares the operation in `write_capabilities`. See
+  [memory writes in a campaign with a documentarian](docs/memory-write-routing.md).
+
 ## 2026-12-02
 
 - Shift activity counts **completed** and **decided** from a new transition

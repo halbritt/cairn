@@ -40,7 +40,7 @@ func (s *Store) cite(ctx context.Context, req CiteRequest, dest Destination) (Ro
 	if err := s.checkRepo(req.Repo); err != nil {
 		return RoutedRevision{}, err
 	}
-	return privileged(ctx, s, "cite", req.RequestID, req, func(tx pgx.Tx) (RoutedRevision, error) {
+	revision, err := privileged(ctx, s, "cite", req.RequestID, req, func(tx pgx.Tx) (RoutedRevision, error) {
 		old, err := readRecord(ctx, tx, req.RecordID)
 		if err != nil {
 			return RoutedRevision{}, err
@@ -48,7 +48,7 @@ func (s *Store) cite(ctx context.Context, req CiteRequest, dest Destination) (Ro
 		if old.Scope.Repo != req.Repo {
 			return RoutedRevision{}, failure("AUTHORITY_DENIED", "record is outside the requested repository")
 		}
-		routing, err := s.routeEditTx(ctx, tx, req.RequestID, "cite", old, req.ExpectedVersion, old.Body, dest, func() string {
+		routing, err := s.routeEditTx(ctx, tx, req.RequestID, "cite", old, req.ExpectedVersion, old.Kind, old.Body, dest, func() string {
 			citations, _ := json.Marshal(req.EvidenceCitations)
 			return "Evidence citations: " + string(citations)
 		})
@@ -64,4 +64,5 @@ func (s *Store) cite(ctx context.Context, req CiteRequest, dest Destination) (Ro
 		}
 		return RoutedRevision{Revision: Revision{r.RecordID, r.Version}}, nil
 	})
+	return s.confirmRevision(ctx, req.Repo, revision, err, dest)
 }

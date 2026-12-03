@@ -85,7 +85,9 @@ type Accounting struct {
 type Client struct {
 	api *localapi.Client
 	// writes carries the writer on capture mutations only; reads stay on api.
-	writes           *localapi.Client
+	writes *localapi.Client
+	// checkpoint caches the server's declaration of the checkpoint operation.
+	checkpoint       *bool
 	scope            core.Scope
 	context          core.ContextPins
 	commandPrefix    []string

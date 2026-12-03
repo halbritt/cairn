@@ -21,6 +21,11 @@ negotiate the [protocol and capabilities](../api-compatibility.md).
 authenticated profile. They must be supplied together; they do not replace the
 bearer token or confer another session's authority.
 
+`Cairn-Writer` names the registered session that a managed client writes
+ordinary memory for. It is transport metadata for
+[campaign write routing](../memory-write-routing.md), not a credential, and it
+is never sent with the session headers.
+
 ## Responses and failures
 
 Responses use the `cairn.response/1` envelope. A successful response has

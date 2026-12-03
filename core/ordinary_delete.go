@@ -20,6 +20,19 @@ type DeletedRecord struct {
 }
 
 func (s *Store) Delete(ctx context.Context, req DeleteRequest) (DeletedRecord, error) {
+	return s.delete(ctx, req, s.writeDestination())
+}
+
+// DeleteForDestination is the API form of Delete. The destination bounds what
+// a campaign refusal may name; it does not change an ordinary deletion.
+func (s *Store) DeleteForDestination(ctx context.Context, req DeleteRequest, dest Destination) (DeletedRecord, error) {
+	if err := validEventDestination(dest); err != nil {
+		return DeletedRecord{}, err
+	}
+	return s.delete(ctx, req, dest)
+}
+
+func (s *Store) delete(ctx context.Context, req DeleteRequest, dest Destination) (DeletedRecord, error) {
 	if err := validID(req.RecordID); err != nil {
 		return DeletedRecord{}, err
 	}
@@ -33,6 +46,11 @@ func (s *Store) Delete(ctx context.Context, req DeleteRequest) (DeletedRecord, e
 			return DeletedRecord{}, err
 		}
 		if err = s.checkRepo(current.Scope.Repo); err != nil {
+			return DeletedRecord{}, err
+		}
+		// A managed document and, for a campaign worker, shared guidance are
+		// not removed around the documentarian.
+		if err = s.refuseRoutedTransitionTx(ctx, tx, current, dest); err != nil {
 			return DeletedRecord{}, err
 		}
 		scope = current.Scope

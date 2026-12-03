@@ -89,9 +89,17 @@ func (c *Client) CommitCaptureSelection(ctx context.Context, input CaptureInput)
 		return CaptureResult{}, err
 	}
 	result := CaptureResult{Saved: []string{}}
+	var refused error
 	for _, write := range writes {
 		identity, err := c.commitCaptureWrite(ctx, write)
 		if err != nil {
+			// A campaign refuses a note it will not take to its documentarian.
+			// That is the answer for that note; the recoverable workstream
+			// that follows is still saved, and the refusal is still reported.
+			if refused == nil && !write.workstream && captureCode(err) == "DESTINATION_PROHIBITED" {
+				refused = err
+				continue
+			}
 			return result, err
 		}
 		if write.kind == "note" {
@@ -102,7 +110,15 @@ func (c *Client) CommitCaptureSelection(ctx context.Context, input CaptureInput)
 			result.Saved = append(result.Saved, identity)
 		}
 	}
-	return result, nil
+	return result, refused
+}
+
+func captureCode(err error) string {
+	var service *core.Error
+	if errors.As(err, &service) {
+		return service.Code
+	}
+	return ""
 }
 
 func (c *Client) capturePlan(ctx context.Context, input CaptureInput) ([]captureWrite, error) {
@@ -328,19 +344,24 @@ func (c *Client) commitCaptureWrite(ctx context.Context, write captureWrite) (st
 	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	var raw json.RawMessage
-	err := errCheckpointUnsupported
-	// A conversation that names no session keeps the ordinary write unchanged.
+	// The workstream of a named conversation is saved through the checkpoint
+	// operation, on the server's own declaration that it serves one. A server
+	// without the declaration, and a conversation that names no session, keep
+	// the ordinary write.
+	typed := false
+	var err error
 	if write.workstream && c.writes != c.api {
+		typed, err = c.servesCheckpoint(callCtx)
+	}
+	switch {
+	case err != nil:
+	case typed:
 		checkpoint := core.WorkstreamCheckpointRequest{RequestID: identity, Repo: c.scope.Repo, Body: write.body, Sensitivity: "shareable"}
 		if write.previous != nil {
 			checkpoint.Previous = &core.RecordVersionRef{RecordID: write.previous.RecordID, Version: write.previous.Version}
 		}
-		if err = c.writes.Call(callCtx, "workstream-checkpoint", checkpoint, &raw); checkpointUnsupported(err) {
-			err = errCheckpointUnsupported
-		}
-	}
-	// A server that predates the checkpoint operation keeps the ordinary write.
-	if err == errCheckpointUnsupported {
+		err = c.writes.Call(callCtx, "workstream-checkpoint", checkpoint, &raw)
+	default:
 		err = c.writes.Call(callCtx, operation, request, &raw)
 	}
 	if err != nil {
@@ -354,14 +375,27 @@ func (c *Client) commitCaptureWrite(ctx context.Context, write captureWrite) (st
 	if !valid || recordID == "" {
 		return "", &captureError{class: ErrCaptureWrite, message: errCaptureRecord.Error(), cause: errCaptureRecord}
 	}
+	// A workstream is recoverable state. A reply that says it went to a
+	// documentarian's queue is not a saved checkpoint.
+	if _, routed := reply["documentarian"]; routed && write.workstream {
+		return "", &captureError{class: ErrCaptureWrite, message: ErrCaptureWrite.Error(), cause: errCheckpointRouted}
+	}
 	return recordID, nil
 }
 
-var errCheckpointUnsupported = errors.New("workstream checkpoint operation unavailable")
+var errCheckpointRouted = errors.New("workstream checkpoint was routed for review, not saved")
 
-func checkpointUnsupported(err error) bool {
-	var service *core.Error
-	return errors.As(err, &service) && service.Code == "NOT_FOUND" && service.Message == "unknown endpoint"
+// servesCheckpoint reads the server's declaration once per client. A failed
+// read is an error of this write: it never selects the ordinary write.
+func (c *Client) servesCheckpoint(ctx context.Context) (bool, error) {
+	if c.checkpoint == nil {
+		served, err := c.api.ServesWorkstreamCheckpoint(ctx)
+		if err != nil {
+			return false, err
+		}
+		c.checkpoint = &served
+	}
+	return *c.checkpoint, nil
 }
 
 func captureObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {

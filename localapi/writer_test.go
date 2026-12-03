@@ -53,8 +53,12 @@ func TestWriterHeaderRoutesWorkerGuidance(t *testing.T) {
 	}
 	if routed.Documentarian == nil || routed.Documentarian.Campaign != campaign || routed.Documentarian.Disposition != core.DocumentarianPending ||
 		routed.Documentarian.Holder != editor.Inbox || routed.Documentarian.Proposal.RecordID != routed.RecordID || routed.Kind != "observation" ||
-		routed.ObservedWriter != worker.Inbox || routed.Scope.TaskID != "campaign/"+campaign {
+		routed.ObservedWriter != worker.Inbox || routed.Scope.TaskID != "campaign/"+campaign || routed.Body != "" {
 		t.Fatalf("routed create: %+v", routed)
+	}
+	// The server declares what a client may rely on.
+	if served, err := client.ServesWorkstreamCheckpoint(ctx); err != nil || !served {
+		t.Fatalf("write capabilities: %v %v", served, err)
 	}
 	var replay core.Record
 	if err := asWorker.Call(ctx, "create", req, &replay); err != nil || replay.RecordID != routed.RecordID {
@@ -96,7 +100,7 @@ func TestWriterHeaderRoutesWorkerGuidance(t *testing.T) {
 	}
 
 	// A writer the profile did not register, or a malformed one, is refused.
-	if err = client.ForWriter(core.MemoryWriter{AgentID: uuid.NewString()}).Call(ctx, "create", guidance("Unknown writer"), new(json.RawMessage)); core.Code(err) != "NOT_FOUND" {
+	if err = client.ForWriter(core.MemoryWriter{AgentID: uuid.NewString(), ExecutionID: uuid.NewString()}).Call(ctx, "create", guidance("Unknown writer"), new(json.RawMessage)); core.Code(err) != "NOT_FOUND" {
 		t.Fatalf("unknown writer: %v", err)
 	}
 	err = client.ForWriter(core.MemoryWriter{AgentID: worker.AgentID, NativeSessionID: "both"}).Call(ctx, "create", guidance("Malformed writer"), new(json.RawMessage))

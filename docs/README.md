@@ -102,6 +102,7 @@ The feature references below cover behavior, configuration, and failure paths.
 - [Instruction category limits](instruction-limits.md)
 - [Evidence refresh and inspection](evidence-refresh.md)
 - [Precise supporting citations](evidence-citations.md)
+- [Memory writes in a campaign with a documentarian](memory-write-routing.md)
 - [Inspect evidence impact](evidence-impact.md)
 - [Replace an obsolete record](supersession.md)
 - [Versioned relations and B demotion](relations-and-demotion.md)

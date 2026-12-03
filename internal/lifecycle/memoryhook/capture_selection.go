@@ -49,10 +49,11 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 	pins := contextPins(config.Get("context"))
 	// Capture names the conversation, so a campaign documentarian receives a
 	// worker's durable notes as proposals. An unregistered conversation writes
-	// as before.
+	// as before. Capture can run after its session has left: it is the one
+	// client that marks its writes as the finalization of that execution.
 	var writer *core.MemoryWriter
 	if session != "" && len(session) <= 256 && utf8.ValidString(session) && !strings.ContainsFunc(session, unicode.IsControl) {
-		writer = &core.MemoryWriter{NativeSessionID: session}
+		writer = &core.MemoryWriter{NativeSessionID: session, Finalization: true}
 	}
 	client, err := memoryclient.New(api, memoryclient.Options{Scope: scope, Context: &pins, CommandPrefix: []string{text(config.Get("cairn")), "agent", "--socket", socket, "--token-file", token}, Diagnostics: diagnostics, Writer: writer})
 	if err != nil {

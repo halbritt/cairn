@@ -65,7 +65,7 @@
         }
       },
       "Writer": {
-        "description": "Session a managed client writes ordinary memory for: unpadded base64url of one JSON object with agent_id and optional execution_id, or native_session_id alone. Selects a session registered to the authenticated profile; not a credential. In a campaign with a documentarian, repository-wide guidance written for a worker session is saved as a proposal and the reply carries a documentarian object. An agent_id not registered to the profile: 404 NOT_FOUND on the write. A native_session_id with no registration keeps the ordinary write. Never sent with session headers. Malformed or duplicate: 400 INVALID_REQUEST. Excluded from request identity.",
+        "description": "Session a managed client writes ordinary memory for: unpadded base64url of one JSON object with agent_id and execution_id, or native_session_id alone; lifecycle capture adds finalization. Selects a session registered to the authenticated profile in the collection of the write; not a credential. In a campaign with a documentarian, repository-wide guidance written for a worker session is saved as a proposal and the reply carries a documentarian object. An agent_id not registered to the profile: 404 NOT_FOUND on the write. A replaced or ended execution, or an ended conversation of a campaign member: 409 STALE_SESSION. A native_session_id with no registration keeps the ordinary write; one that names several live sessions is 400 INVALID_REQUEST. Never sent with session headers. Malformed or duplicate: 400 INVALID_REQUEST. Excluded from request identity; a routed receipt is given only to its own writer.",
         "in": "header",
         "name": "Cairn-Writer",
         "required": false,
@@ -6179,11 +6179,9 @@
           }
         },
         "required": [
-          "binding_revision",
           "campaign",
           "disposition",
           "editor_online",
-          "holder",
           "proposal"
         ],
         "type": "object",
@@ -21640,6 +21638,16 @@
           },
           "vcs_time": {
             "type": "string"
+          },
+          "write_capabilities": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/localapi.WriteCapabilities"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -21649,6 +21657,26 @@
         ],
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/localapi.VersionResponse"
+      },
+      "localapi.WriteCapabilities": {
+        "properties": {
+          "schema": {
+            "type": "string"
+          },
+          "workstream_checkpoint": {
+            "type": "boolean"
+          },
+          "writer": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "schema",
+          "workstream_checkpoint",
+          "writer"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/localapi.WriteCapabilities"
       },
       "localapi.recordRequest": {
         "properties": {

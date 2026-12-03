@@ -30,6 +30,18 @@ type Supersession struct {
 }
 
 func (s *Store) Supersede(ctx context.Context, req SupersedeRequest) (Supersession, error) {
+	return s.supersede(ctx, req, s.writeDestination())
+}
+
+// SupersedeForDestination is the API form of Supersede; see DeleteForDestination.
+func (s *Store) SupersedeForDestination(ctx context.Context, req SupersedeRequest, dest Destination) (Supersession, error) {
+	if err := validEventDestination(dest); err != nil {
+		return Supersession{}, err
+	}
+	return s.supersede(ctx, req, dest)
+}
+
+func (s *Store) supersede(ctx context.Context, req SupersedeRequest, dest Destination) (Supersession, error) {
 	if err := validID(req.RecordID); err != nil {
 		return Supersession{}, err
 	}
@@ -52,7 +64,7 @@ func (s *Store) Supersede(ctx context.Context, req SupersedeRequest) (Supersessi
 		if err = s.checkRepo(scope.Repo); err != nil {
 			return Supersession{}, err
 		}
-		if err = s.refuseRoutedTransitionTx(ctx, tx, old, s.writeDestination()); err != nil {
+		if err = s.refuseRoutedTransitionTx(ctx, tx, old, dest); err != nil {
 			return Supersession{}, err
 		}
 		replacement, err := readRecord(ctx, tx, req.Replacement.RecordID)

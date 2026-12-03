@@ -253,7 +253,8 @@ func (s *Server) serveOperation(w http.ResponseWriter, r *http.Request, c client
 var serverOperations = []OperationSpec{
 	bindOperation(OperationSpec{Name: "version", SourceFile: "server.go", RemoteAllowed: true, RemoteObserverAllowed: true, RetryClass: "read"}, func(_ context.Context, _ *Server, _ *http.Request, c client, _ struct{}) (VersionResponse, error) {
 		return VersionResponse{QueryInputCapabilities: &QueryInputCapabilities{Schema: QueryInputCapabilitiesSchema, IndexedSemanticQueryV1: c.indexedSemanticQuery}, PreviewCapabilities: &PreviewCapabilities{Schema: PreviewCapabilitiesSchema, EntitiesOmitted: true}, VersionInfo: VersionInfo{Info: buildinfo.Read(), Protocol: &Protocol}, RetrievalCapabilities: CurrentRetrievalCapabilities(), InspectionCapabilities: CurrentInspectionCapabilities(),
-			SourceOpeningCapabilities: &SourceOpeningCapabilities{Schema: SourceOpeningCapabilitiesSchema, ReaderGuard: true, ReceiptBinding: c.sourceOpening}}, nil
+			SourceOpeningCapabilities: &SourceOpeningCapabilities{Schema: SourceOpeningCapabilitiesSchema, ReaderGuard: true, ReceiptBinding: c.sourceOpening},
+			WriteCapabilities:         CurrentWriteCapabilities()}, nil
 	}),
 	// A principal-scoped read of this process's volatile observations. The
 	// caller's own principal and machine come from its authenticated profile.
@@ -273,12 +274,12 @@ var serverOperations = []OperationSpec{
 	// The lifecycle write for a workstream checkpoint. Campaign curation never
 	// applies to it; see core.SaveWorkstreamCheckpoint.
 	bindDestination(OperationSpec{Name: "workstream-checkpoint", SourceFile: "server.go", RemoteAllowed: true, RequestBodyLimit: 512 * 1024, RetryClass: "request-id"}, (*core.Store).SaveWorkstreamCheckpoint),
-	bindStore(OperationSpec{Name: "delete", SourceFile: "server.go", RemoteAllowed: true, RetryClass: "request-id"}, (*core.Store).Delete),
+	bindDestination(OperationSpec{Name: "delete", SourceFile: "server.go", RemoteAllowed: true, RetryClass: "request-id"}, (*core.Store).DeleteForDestination),
 	bindOperation(OperationSpec{Name: "supersede", SourceFile: "server.go", RemoteAllowed: true, RetryClass: "request-id"}, func(ctx context.Context, _ *Server, _ *http.Request, c client, req core.SupersedeRequest) (core.Supersession, error) {
 		if req.GrantID != "" {
 			return core.Supersession{}, &core.Error{Code: "AUTHORITY_DENIED", Message: "authority mutations require the operator CLI"}
 		}
-		return c.store.Supersede(ctx, req)
+		return c.store.SupersedeForDestination(ctx, req, c.destination)
 	}),
 	bindOperation(OperationSpec{Name: "preview-retract", SourceFile: "server.go", RequiresLocalDestination: true, LocalDestinationMessage: "impact inspection requires a local profile", RemoteAllowed: false, RetryClass: "read"}, func(ctx context.Context, _ *Server, _ *http.Request, c client, req recordRequest) (core.RetractionPreview, error) {
 		return c.store.PreviewRetraction(ctx, req.RecordID)

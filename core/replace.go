@@ -46,7 +46,7 @@ func (s *Store) replace(ctx context.Context, req ReplaceRequest, dest Destinatio
 	if err := s.checkRepo(req.Repo); err != nil {
 		return RoutedRevision{}, err
 	}
-	return privileged(ctx, s, "replace", req.RequestID, req, func(tx pgx.Tx) (RoutedRevision, error) {
+	revision, err := privileged(ctx, s, "replace", req.RequestID, req, func(tx pgx.Tx) (RoutedRevision, error) {
 		old, err := readRecord(ctx, tx, req.RecordID)
 		if err != nil {
 			return RoutedRevision{}, err
@@ -73,7 +73,7 @@ func (s *Store) replace(ctx context.Context, req ReplaceRequest, dest Destinatio
 		}
 		// The ordinary edit locks and rechecks CAS inside this serializable
 		// transaction, preserving metadata and citations if the edit commits.
-		routing, err := s.routeEditTx(ctx, tx, req.RequestID, "replace", old, req.ExpectedVersion, draft.Body, dest, func() string {
+		routing, err := s.routeEditTx(ctx, tx, req.RequestID, "replace", old, req.ExpectedVersion, old.Kind, draft.Body, dest, func() string {
 			if *req.NewText == "" {
 				return "Remove this passage:\n\n" + req.OldText
 			}
@@ -101,4 +101,5 @@ func (s *Store) replace(ctx context.Context, req ReplaceRequest, dest Destinatio
 		}
 		return err
 	})
+	return s.confirmRevision(ctx, req.Repo, revision, err, dest)
 }

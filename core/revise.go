@@ -66,7 +66,7 @@ func (s *Store) revise(ctx context.Context, req ReviseRequest, appendBody bool, 
 	if appendBody {
 		operation = "append"
 	}
-	return privileged(ctx, s, operation, req.RequestID, req, func(tx pgx.Tx) (RoutedRevision, error) {
+	revision, err := privileged(ctx, s, operation, req.RequestID, req, func(tx pgx.Tx) (RoutedRevision, error) {
 		old, err := readRecord(ctx, tx, req.RecordID)
 		if err != nil {
 			return RoutedRevision{}, err
@@ -85,7 +85,7 @@ func (s *Store) revise(ctx context.Context, req ReviseRequest, appendBody bool, 
 		// editVersion takes the existing attempt/record locks and checks the CAS.
 		// A concurrent metadata edit makes this serializable transaction retry or
 		// refuse; it cannot be silently overwritten with the earlier snapshot.
-		routing, err := s.routeEditTx(ctx, tx, req.RequestID, operation, old, req.ExpectedVersion, draft.Body, dest, func() string {
+		routing, err := s.routeEditTx(ctx, tx, req.RequestID, operation, old, req.ExpectedVersion, old.Kind, draft.Body, dest, func() string {
 			if appendBody {
 				return "Text to append:\n\n" + req.Body
 			}
@@ -103,4 +103,5 @@ func (s *Store) revise(ctx context.Context, req ReviseRequest, appendBody bool, 
 		}
 		return RoutedRevision{Revision: Revision{record.RecordID, record.Version}}, nil
 	})
+	return s.confirmRevision(ctx, req.Repo, revision, err, dest)
 }

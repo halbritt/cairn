@@ -502,8 +502,30 @@ func (t memoryTools) remember(ctx context.Context, request *mcp.CallToolRequest,
 	if args.Shareable {
 		sensitivity = "shareable"
 	}
+	client := t.writerClient(ctx, request)
+	// A handoff is a workstream checkpoint, and a named conversation saves it
+	// through the checkpoint operation: that operation, not the title, is what
+	// keeps it out of campaign curation. A server that does not declare the
+	// operation and a conversation that names no session keep the ordinary create.
+	if client != t.client && scope.TaskID == "*" && scope.RunID == "*" && len(args.Entities) == 0 && args.Pins == nil && core.WorkstreamCheckpointForm(args.Kind, args.Body) {
+		served, err := t.client.ServesWorkstreamCheckpoint(ctx)
+		if err != nil {
+			return toolResult(nil, err, t.config.AvailableTokens)
+		}
+		if served {
+			var checkpoint core.WorkstreamCheckpoint
+			err = client.Call(ctx, "workstream-checkpoint", core.WorkstreamCheckpointRequest{RequestID: args.RequestID, Repo: scope.Repo, Body: args.Body, Sensitivity: sensitivity}, &checkpoint)
+			var conflict *core.Error
+			if errors.As(err, &conflict) && conflict.Code == "VERSION_CONFLICT" {
+				// This tool names no previous version. The workstream exists:
+				// its checkpoint is changed, not saved a second time.
+				err = &core.Error{Code: conflict.Code, Message: conflict.Message + ". Pull that record and change it with cairn_edit"}
+			}
+			return toolResult(writeResult(checkpoint.RecordID, checkpoint.Version, args.RequestID, nil), err, t.config.AvailableTokens)
+		}
+	}
 	var result core.Record
-	err := t.writerClient(ctx, request).Call(ctx, "create", core.CreateRequest{RequestID: args.RequestID, Draft: core.Draft{Entities: args.Entities, Kind: args.Kind, Body: args.Body, Scope: scope, Pins: args.Pins, Sensitivity: sensitivity, ClaimType: "self"}}, &result)
+	err := client.Call(ctx, "create", core.CreateRequest{RequestID: args.RequestID, Draft: core.Draft{Entities: args.Entities, Kind: args.Kind, Body: args.Body, Scope: scope, Pins: args.Pins, Sensitivity: sensitivity, ClaimType: "self"}}, &result)
 	// Capture returns only its identifier and retry key; do not echo a large or
 	// local-only body into the harness after the write has already committed.
 	return toolResult(writeResult(result.RecordID, result.Version, args.RequestID, result.Documentarian), err, t.config.AvailableTokens)
@@ -515,6 +537,9 @@ func (t memoryTools) remember(ctx context.Context, request *mcp.CallToolRequest,
 // declared session keeps the base profile and its ordinary write path.
 func (t memoryTools) writerClient(ctx context.Context, request *mcp.CallToolRequest) *localapi.Client {
 	if t.config.CodexThread {
+		if request == nil || request.Params == nil {
+			return t.client
+		}
 		thread, _ := request.Params.Meta["threadId"].(string)
 		if thread == "" || thread == "*" || len(thread) > 240 || strings.ContainsFunc(thread, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
 			return t.client
@@ -525,8 +550,14 @@ func (t memoryTools) writerClient(ctx context.Context, request *mcp.CallToolRequ
 		return t.client.ForWriter(core.MemoryWriter{NativeSessionID: native})
 	}
 	if t.config.Messaging && t.config.CoordinationStateRoot != "" {
-		if ref, _, err := (messagingTools{client: t.client, config: t.config}).selfByHostProcess(ctx); err == nil {
+		host := messagingTools{client: t.client, config: t.config}
+		if ref, _, err := host.selfByHostProcess(ctx); err == nil {
 			return t.client.ForWriter(core.MemoryWriter{AgentID: ref.AgentID, ExecutionID: ref.ExecutionID})
+		}
+		// No online session: still name the conversation, so the store fences
+		// an ended campaign identity instead of taking it for an ad-hoc caller.
+		if native := host.hostConversation(); native != "" && len(native) <= 256 && !strings.ContainsFunc(native, unicode.IsControl) {
+			return t.client.ForWriter(core.MemoryWriter{NativeSessionID: native})
 		}
 	}
 	return t.client

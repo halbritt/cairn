@@ -159,11 +159,20 @@ func TestMemoryWritesNameTheConversation(t *testing.T) {
 	if saved, refusal = named("cairn_remember", remember("Handoff: test / mcp writer\n\nNext: run the gates."), nil); refusal != "" || saved.Documentarian != nil {
 		t.Fatalf("handoff remember: %+v %s", saved, refusal)
 	}
-	// A local note cannot enter the queue of an editor who reads shareable material.
+	// The default local note is not sent to an editor that reads shareable
+	// material; the tool says how to choose.
 	local := remember("Local detail.")
 	delete(local, "shareable")
 	if _, refusal = named("cairn_remember", local, nil); !strings.Contains(refusal, "DESTINATION_PROHIBITED") || !strings.Contains(refusal, "shareable") {
 		t.Fatalf("local remember: %s", refusal)
+	}
+	// The same workstream is changed, not saved twice: the tool points to cairn_edit.
+	if _, refusal = named("cairn_remember", remember("Handoff: test / mcp writer\n\nSaved again with other text."), nil); !strings.Contains(refusal, "VERSION_CONFLICT") || !strings.Contains(refusal, "cairn_edit") {
+		t.Fatalf("second save of one workstream: %s", refusal)
+	}
+	// A note that only starts like a handoff is an ordinary note: for a worker, a proposal.
+	if saved, refusal = named("cairn_remember", remember("Handoff:   \n\nNo workstream is named."), nil); refusal != "" || saved.Documentarian == nil {
+		t.Fatalf("handoff lookalike: %+v %s", saved, refusal)
 	}
 
 	// Codex names the conversation per tool call.
@@ -184,5 +193,53 @@ func TestMemoryWritesNameTheConversation(t *testing.T) {
 		if record, err := op.Get(ctx, saved.RecordID); err != nil || record.Kind != "note" || !strings.HasPrefix(record.Body, "Ordinary note") {
 			t.Fatalf("%s record: %+v %v", name, record, err)
 		}
+	}
+}
+
+// A facade that finds no online session still names its conversation from the
+// coordination state, so the store decides what an ended identity may do.
+func TestHostConversationNeedsNoOnlineSession(t *testing.T) {
+	root := t.TempDir()
+	process := HostProcess{PID: 4242, Start: 99, Boot: "boot-1"}
+	write := func(binding, file, native string, proc HostProcess, retired bool) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, binding), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		state := map[string]any{"schema": "cairn.native-session/1", "retired": retired,
+			"process": map[string]any{"pid": proc.PID, "start": proc.Start, "boot": proc.Boot},
+			"agent":   map[string]any{"agent_id": uuid.NewString(), "execution_id": uuid.NewString(), "native_session_id": native}}
+		raw, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(root, binding, file), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tools := func(ancestors ...HostProcess) messagingTools {
+		return messagingTools{config: Config{CoordinationStateRoot: root, HostAncestors: func() ([]HostProcess, error) { return ancestors, nil }}}
+	}
+	write("agy", "a.json", "conversation-a", process, true)
+	write("agy", "other.json", "conversation-other", HostProcess{PID: 7, Start: 1, Boot: "boot-1"}, false)
+	if got := tools(HostProcess{PID: 5000, Start: 3, Boot: "boot-1"}, process).hostConversation(); got != "conversation-a" {
+		t.Fatalf("conversation of a retired state: %q", got)
+	}
+	if got := tools(HostProcess{PID: 1, Start: 1, Boot: "boot-1"}).hostConversation(); got != "" {
+		t.Fatalf("no matching process: %q", got)
+	}
+	if got := tools(HostProcess{PID: 4242, Start: 99, Boot: "boot-2"}).hostConversation(); got != "" {
+		t.Fatalf("process of another boot: %q", got)
+	}
+	// Two conversations at the nearest process name neither.
+	write("hermes", "b.json", "conversation-b", process, false)
+	if got := tools(process).hostConversation(); got != "" {
+		t.Fatalf("ambiguous conversation: %q", got)
+	}
+	// A nearer process wins over a farther one.
+	near := HostProcess{PID: 4300, Start: 5, Boot: "boot-1"}
+	write("hermes", "c.json", "conversation-c", near, false)
+	if got := tools(near, process).hostConversation(); got != "conversation-c" {
+		t.Fatalf("nearest conversation: %q", got)
 	}
 }

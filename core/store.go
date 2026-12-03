@@ -533,7 +533,8 @@ func (s *Store) CreateForDestination(ctx context.Context, req CreateRequest, des
 
 // writeDestination serves in-process callers, which have no API destination.
 func (s *Store) writeDestination() Destination {
-	if s.session != nil {
+	// Request validation runs before any store state is used.
+	if s != nil && s.session != nil {
 		return s.session.Destination
 	}
 	return Destination{Name: "local", AllowLocal: true}
@@ -544,7 +545,7 @@ func (s *Store) create(ctx context.Context, req CreateRequest, dest Destination)
 	if err != nil {
 		return Record{}, err
 	}
-	return mutate(ctx, s, "create", req.RequestID, req, func(tx pgx.Tx) (Record, error) {
+	record, err := mutate(ctx, s, "create", req.RequestID, req, func(tx pgx.Tx) (Record, error) {
 		// A worker's durable guidance in an enrolled campaign becomes a proposal.
 		if routed, err := s.routeCreateTx(ctx, tx, req, dest); err != nil || routed != nil {
 			if err != nil {
@@ -554,6 +555,7 @@ func (s *Store) create(ctx context.Context, req CreateRequest, dest Destination)
 		}
 		return createRecordTx(ctx, tx, req.Draft)
 	})
+	return s.confirmRecord(ctx, record, err, dest)
 }
 
 func (s *Store) normalizeCreateRequest(req CreateRequest) (CreateRequest, error) {
@@ -606,12 +608,12 @@ func (s *Store) edit(ctx context.Context, req EditRequest, dest Destination) (Re
 	if req.ExpectedVersion < 1 {
 		return Record{}, failure("INVALID_REQUEST", "expected_version must be positive")
 	}
-	return privileged(ctx, s, "edit", req.RequestID, req, func(tx pgx.Tx) (Record, error) {
+	record, err := privileged(ctx, s, "edit", req.RequestID, req, func(tx pgx.Tx) (Record, error) {
 		old, err := readRecord(ctx, tx, req.RecordID)
 		if err != nil {
 			return Record{}, err
 		}
-		routing, err := s.routeEditTx(ctx, tx, req.RequestID, "edit", old, req.ExpectedVersion, req.Draft.Body, dest, func() string {
+		routing, err := s.routeEditTx(ctx, tx, req.RequestID, "edit", old, req.ExpectedVersion, req.Draft.Kind, req.Draft.Body, dest, func() string {
 			description := "New body:\n\n" + req.Draft.Body
 			if extra := draftMetadata(req.Draft); extra != "" {
 				description += "\n\nDraft metadata: " + extra
@@ -622,11 +624,14 @@ func (s *Store) edit(ctx context.Context, req EditRequest, dest Destination) (Re
 			return Record{}, err
 		}
 		if routing != nil {
+			// The reply names the unchanged target; it carries no record text.
+			old.Body, old.Entities, old.Relations, old.Pins = "", nil, nil, nil
 			old.Documentarian = routing
 			return old, nil
 		}
 		return s.editVersion(ctx, tx, req)
 	})
+	return s.confirmRecord(ctx, record, err, dest)
 }
 
 func (s *Store) editVersion(ctx context.Context, tx pgx.Tx, req EditRequest) (Record, error) {
