@@ -119,6 +119,8 @@ write. It is not a credential.
 | --- | --- |
 | MCP `cairn_remember` and `cairn_edit` | The host conversation: `--native-session`, the `CLAUDE_CODE_SESSION_ID` of the process, or the Codex thread of the tool call. A facade that finds its session by host process is described below. |
 | `cairn agent` | `--agent-id` with `--execution-id` (a bound session), or `--writer-session NATIVE_ID`. |
+| OpenCode native memory tools | The adapter passes the tool call’s session ID to the Cairn CLI with `--writer-session`. |
+| Hermes explicit memory tools | Hermes invokes the ordinary MCP facade. A process-bound messaging facade resolves the registered host conversation as described below. |
 | Lifecycle capture | The session ID of the hook event, marked as finalization. |
 | API | The `Cairn-Writer` header, or the session headers. |
 
@@ -258,16 +260,15 @@ local material does not learn that a local checkpoint exists.
 
 - The checkpoint operation accepts any text below the title. Text that a
   worker saves as a checkpoint is not reviewed.
-- A completion result keeps the scope that its caller supplied. This page
-  does not cover the recall eligibility of completion results.
+- An enrolled worker’s completion retains explicit scope labels in exact history.
+  The editor receives the result as evidence and ordinary repository recall
+  omits its body. See the [campaign documentarian guide](guides/campaign-documentarian.md).
 - The audited transitions and the forgetting workflow keep their own
   authority.
 - A routed edit of a record with applicability pins is refused whole with
   `PAYLOAD_UNAVAILABLE`: the proposal store does not take evidence that needs
   narrower applicability. The coordinator or the documentarian corrects such
   a record.
-- The OpenCode and Hermes adapters call `cairn agent` without
-  `--writer-session`. Until they pass it, their memory writes name no writer.
 - A write that names no writer is not routed.
 - A member of a local campaign cannot continue a shareable checkpoint that
   existed before. It starts a local record for the workstream.
