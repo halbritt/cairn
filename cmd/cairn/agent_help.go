@@ -26,6 +26,8 @@ Everyday operations:
   status       Read or update the bounded workstream status board (--help)
   team         Record campaign descriptions, member role labels, and reporting chains (--help)
   ledger       Read or update the hosted campaign ledger and journaled operations (--help)
+  documentarian-status, documentarian-propose   Inspect the brief or contribute evidence
+  documentarian-claim, documentarian-apply      Review and commit a campaign edit batch
   remember     Save a selected note using text, --stdin or a JSON draft
   send         Journal selected assignment source and explicit publication (--help)
   search       Find relevant notes using a query or --browse
@@ -354,6 +356,8 @@ func derivedAgentJSONHelp(spec localapi.OperationSpec) commandHelp {
 	remote := "denied"
 	if spec.RemoteAllowed {
 		remote = "allowed"
+	} else if spec.RemoteSessionAllowed {
+		remote = "allowed with the registered --agent-id and --execution-id"
 	}
 	fmt.Fprintf(&b, "Encoded request limit: %d KiB. Remote machine profiles: %s.\n", localapi.RequestBodyLimit(spec.Name)/1024, remote)
 	if spec.RequiresLocalDestination {

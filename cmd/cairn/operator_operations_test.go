@@ -115,6 +115,10 @@ func TestEveryCatalogOperationHasOfflineHelp(t *testing.T) {
 			}
 		}
 	}
+	editorHelp := string(derivedAgentJSONHelp(mustOperation(t, "documentarian-apply")))
+	if !strings.Contains(editorHelp, "allowed with the registered --agent-id and --execution-id") {
+		t.Fatalf("documentarian help omitted remote session requirement: %s", editorHelp)
+	}
 	text := string(derivedAgentJSONHelp(mustOperation(t, "create")))
 	for _, want := range []string{"request_id", "draft", "Encoded request limit: 512 KiB", "request-id"} {
 		if !strings.Contains(text, want) {
