@@ -5422,6 +5422,35 @@
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.DiscoveryRanking"
       },
+      "core.DocumentarianBinding": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "holder_execution_id": {
+            "type": "string"
+          },
+          "holder_principal": {
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "role_address": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "active",
+          "holder_principal",
+          "revision",
+          "role_address"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.DocumentarianBinding"
+      },
       "core.Draft": {
         "properties": {
           "attempt_id": {
@@ -16579,6 +16608,11 @@
           "campaign": {
             "type": "string"
           },
+          "expected_binding_revision": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
           "lead": {
             "type": "string"
           },
@@ -16621,6 +16655,14 @@
           "campaign": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "expected_binding_revision": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -17463,6 +17505,16 @@
           },
           "description": {
             "type": "string"
+          },
+          "documentarian": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.DocumentarianBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "max_coordinator_age_seconds": {
             "maximum": 9223372036854775807,
@@ -38796,6 +38848,14 @@
                       "campaign": {
                         "type": [
                           "string",
+                          "null"
+                        ]
+                      },
+                      "expected_binding_revision": {
+                        "maximum": 9223372036854775807,
+                        "minimum": -9223372036854775808,
+                        "type": [
+                          "integer",
                           "null"
                         ]
                       },

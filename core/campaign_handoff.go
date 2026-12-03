@@ -99,7 +99,7 @@ func resolveCampaignRoleDestinationTx(ctx context.Context, tx pgx.Tx, repo, even
 	if isRole {
 		var campaign, holder, policy, campSens string
 		var active bool
-		err = tx.QueryRow(ctx, `SELECT c.campaign, b.holder_principal, c.out_of_chain_policy, c.sensitivity, c.active FROM cairn.campaign_role_binding b JOIN cairn.agent_team_campaign c USING(repo, campaign) WHERE b.repo=$1 AND b.role_address=$2 AND (c.sensitivity='shareable' OR $3)`,
+		err = tx.QueryRow(ctx, `SELECT c.campaign, b.holder_principal, c.out_of_chain_policy, c.sensitivity, c.active FROM cairn.campaign_role_binding b JOIN cairn.agent_team_campaign c USING(repo, campaign) WHERE b.repo=$1 AND b.role_address=$2 AND b.binding_active AND (c.sensitivity='shareable' OR $3)`,
 			repo, roleAddr, allowLocal).Scan(&campaign, &holder, &policy, &campSens, &active)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !active) {
 			return origDest, nil, failure("NOT_FOUND", "campaign role address not found or inactive")
@@ -728,6 +728,9 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 	toAgent, toVis, toBinding, err := s.resolveOrCreateSuccessorTx(ctx, tx, req, camp, predPtr, callerSession, generation, dest)
 	if err != nil {
 		return empty, err
+	}
+	if camp.Documentarian != nil && camp.Documentarian.Active && camp.Documentarian.Holder == toAgent.Inbox {
+		return empty, failure("VERSION_CONFLICT", "reassign or unenroll the documentarian before making that session coordinator")
 	}
 	if toAgent.Inbox == oldPrincipal {
 		return empty, failure("INVALID_REQUEST", "successor session must be distinct from predecessor coordinator")

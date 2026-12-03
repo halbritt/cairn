@@ -99,6 +99,9 @@ func TestTeamCLIAndFilteredSubscribeAndReroutedSend(t *testing.T) {
 	if _, err := run(ctx, []string{"team", "set-campaign", "--socket", sock, "--token-file", tok, "--repo", "repo", "--campaign", "alpha", "--no-coordinator-limits"}, strings.NewReader("")); err != nil || lastBody["max_coordinator_age_seconds"] != float64(0) || lastBody["max_coordinator_compactions"] != float64(0) {
 		t.Fatalf("expected --no-coordinator-limits to send 0 thresholds: body=%+v err=%v", lastBody, err)
 	}
+	if _, err := run(ctx, []string{"team", "set-member", "--socket", sock, "--token-file", tok, "--repo", "repo", "--campaign", "alpha", "--member", "agent/w1", "--role", "documentarian", "--expected-binding-revision", "3"}, strings.NewReader("")); err != nil || lastPath != "/v1/team-member-set" || lastBody["role"] != "documentarian" || lastBody["expected_binding_revision"] != float64(3) {
+		t.Fatalf("documentarian binding request: path=%s body=%+v err=%v", lastPath, lastBody, err)
+	}
 	// subscribe with --actions defaults include_blockers=true unless --blockers=false; --all-events clears filter.
 	if _, err := run(ctx, []string{"subscribe", "--socket", sock, "--token-file", tok, "--repo", "repo", "--request-id", uuid.NewString(), "--topic", "team.alpha", "--actions", "decide"}, strings.NewReader("")); err != nil {
 		t.Fatalf("subscribe with --actions failed: %v", err)

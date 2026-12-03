@@ -17,3 +17,6 @@ ALTER TABLE cairn.campaign_role_binding
     ADD CONSTRAINT documentarian_execution_required CHECK (
         (role_name='documentarian') = (holder_execution_id IS NOT NULL)
     );
+
+CREATE INDEX documentarian_active_holder ON cairn.campaign_role_binding(repo,holder_principal)
+    WHERE role_name='documentarian' AND binding_active;

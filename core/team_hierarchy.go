@@ -73,20 +73,21 @@ type TeamMember struct {
 }
 
 type TeamCampaign struct {
-	Repo                      string       `json:"repo"`
-	Campaign                  string       `json:"campaign"`
-	Description               string       `json:"description,omitempty"`
-	RoleAddress               string       `json:"role_address"`
-	RootAgent                 string       `json:"root_agent"`
-	OutOfChainPolicy          string       `json:"out_of_chain_policy"`
-	Sensitivity               string       `json:"sensitivity"`
-	MaxCoordinatorAgeSeconds  *int         `json:"max_coordinator_age_seconds,omitempty"`
-	MaxCoordinatorCompactions *int         `json:"max_coordinator_compactions,omitempty"`
-	Active                    bool         `json:"active"`
-	Revision                  int64        `json:"revision"`
-	CreatedAt                 time.Time    `json:"created_at"`
-	UpdatedAt                 time.Time    `json:"updated_at"`
-	Members                   []TeamMember `json:"members,omitempty"`
+	Repo                      string                `json:"repo"`
+	Campaign                  string                `json:"campaign"`
+	Description               string                `json:"description,omitempty"`
+	RoleAddress               string                `json:"role_address"`
+	RootAgent                 string                `json:"root_agent"`
+	OutOfChainPolicy          string                `json:"out_of_chain_policy"`
+	Sensitivity               string                `json:"sensitivity"`
+	MaxCoordinatorAgeSeconds  *int                  `json:"max_coordinator_age_seconds,omitempty"`
+	MaxCoordinatorCompactions *int                  `json:"max_coordinator_compactions,omitempty"`
+	Active                    bool                  `json:"active"`
+	Revision                  int64                 `json:"revision"`
+	CreatedAt                 time.Time             `json:"created_at"`
+	UpdatedAt                 time.Time             `json:"updated_at"`
+	Documentarian             *DocumentarianBinding `json:"documentarian,omitempty"`
+	Members                   []TeamMember          `json:"members,omitempty"`
 }
 
 type SetTeamCampaignRequest struct {
@@ -104,14 +105,15 @@ type SetTeamCampaignRequest struct {
 }
 
 type SetTeamMemberRequest struct {
-	RequestID string  `json:"request_id"`
-	Repo      string  `json:"repo,omitempty"`
-	Campaign  string  `json:"campaign"`
-	Member    string  `json:"member"`
-	Lead      string  `json:"lead,omitempty"`
-	Role      string  `json:"role,omitempty"`
-	RoleLabel *string `json:"role_label,omitempty"`
-	Active    *bool   `json:"active,omitempty"`
+	ExpectedBindingRevision int64   `json:"expected_binding_revision,omitempty"`
+	RequestID               string  `json:"request_id"`
+	Repo                    string  `json:"repo,omitempty"`
+	Campaign                string  `json:"campaign"`
+	Member                  string  `json:"member"`
+	Lead                    string  `json:"lead,omitempty"`
+	Role                    string  `json:"role,omitempty"`
+	RoleLabel               *string `json:"role_label,omitempty"`
+	Active                  *bool   `json:"active,omitempty"`
 }
 
 type GetTeamCampaignRequest struct {
@@ -346,6 +348,9 @@ func readTeamCampaignTx(ctx context.Context, tx pgx.Tx, repo, campaign string, a
 	}
 	members, _, err := loadCampaignMembersTx(ctx, tx, repo, campaign, false)
 	c.Members = members
+	if err == nil {
+		c.Documentarian, err = readDocumentarianBindingTx(ctx, tx, repo, campaign, allowLocal)
+	}
 	return c, err
 }
 
@@ -580,6 +585,23 @@ func (s *Store) SetTeamCampaign(ctx context.Context, req SetTeamCampaignRequest,
 				}
 			}
 		}
+		if !active && curActive {
+			if err = s.retireDocumentarianTx(ctx, tx, req.Repo, req.Campaign, curRoot, 0); err != nil {
+				return empty, err
+			}
+		}
+		if active && sens == "local" && curSens != sens {
+			var incompatible bool
+			if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cairn.campaign_role_binding b LEFT JOIN cairn.agent_session a
+                ON a.repo=b.repo AND 'agent/'||a.agent_id::text=b.holder_principal AND a.execution_id=b.holder_execution_id
+                WHERE b.repo=$1 AND b.campaign=$2 AND b.role_name='documentarian' AND b.binding_active
+                AND a.visibility IS DISTINCT FROM 'local')`, req.Repo, req.Campaign).Scan(&incompatible); err != nil {
+				return empty, err
+			}
+			if incompatible {
+				return empty, failure("DESTINATION_PROHIBITED", "unenroll the hosted documentarian before making the campaign local")
+			}
+		}
 		if _, err = tx.Exec(ctx, `UPDATE cairn.agent_team_campaign SET out_of_chain_policy=$3, sensitivity=$4, max_coordinator_age_seconds=$5, max_coordinator_compactions=$6, active=$7, description=NULLIF($8,''), revision=revision+1, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2`, req.Repo, req.Campaign, policy, sens, maxAge, maxComp, active, description); err != nil {
 			return empty, err
 		}
@@ -612,8 +634,11 @@ func (s *Store) SetTeamMember(ctx context.Context, req SetTeamMemberRequest, des
 	if req.Lead != "" && (!validTeamPrincipal(req.Lead) || req.Lead == req.Member) {
 		return empty, failure("INVALID_REQUEST", "lead must be a valid agent principal distinct from member")
 	}
-	if req.Role != "" && req.Role != "lead" && req.Role != "worker" {
-		return empty, failure("INVALID_REQUEST", "role must be lead or worker")
+	if req.ExpectedBindingRevision < 0 {
+		return empty, failure("INVALID_REQUEST", "expected_binding_revision must be nonnegative")
+	}
+	if req.Role != "" && req.Role != "lead" && req.Role != "worker" && req.Role != "documentarian" {
+		return empty, failure("INVALID_REQUEST", "role must be lead, worker or documentarian")
 	}
 	if req.RoleLabel != nil && (len(*req.RoleLabel) > MaxTeamRoleLabelBytes || !utf8.ValidString(*req.RoleLabel) ||
 		strings.ContainsFunc(*req.RoleLabel, func(r rune) bool {
@@ -661,7 +686,7 @@ func (s *Store) SetTeamMember(ctx context.Context, req SetTeamMemberRequest, des
 		}
 		caller := s.channel.Principal
 		if req.Member == campRoot {
-			if req.RoleLabel == nil || req.Role != "" || req.Lead != "" || req.Active != nil {
+			if req.RoleLabel == nil || req.Role != "" || req.Lead != "" || req.Active != nil || req.ExpectedBindingRevision != 0 {
 				return empty, failure("INVALID_REQUEST", "only role_label can be changed on the campaign root_agent")
 			}
 			if !s.channel.Operator && caller != campRoot {
@@ -705,10 +730,23 @@ func (s *Store) SetTeamMember(ctx context.Context, req SetTeamMemberRequest, des
 			}
 		}
 		lead := req.Lead
+		if lead == "" && role == "documentarian" {
+			lead = campRoot
+		}
 		if lead == "" && existedRow {
 			lead = prevLead
 		}
 		authorized := s.channel.Operator || caller == campRoot
+		if role == "documentarian" || prevRole == "documentarian" {
+			if !authorized {
+				return empty, failure("AUTHORITY_DENIED", "only the campaign root or operator can manage a documentarian")
+			}
+			if active && role == "documentarian" && lead != campRoot {
+				return empty, failure("INVALID_REQUEST", "documentarian must report directly to campaign root")
+			}
+		} else if req.ExpectedBindingRevision != 0 {
+			return empty, failure("INVALID_REQUEST", "expected_binding_revision applies to documentarian changes")
+		}
 		if !authorized {
 			if !existedRow && active && caller == req.Member && role == "worker" {
 				if leadNode, ok := nodes[lead]; ok && (leadNode.role == "root" || leadNode.role == "lead") {
@@ -737,6 +775,21 @@ func (s *Store) SetTeamMember(ctx context.Context, req SetTeamMemberRequest, des
 				break
 			}
 		}
+		if role == "documentarian" && active {
+			previous, err := s.bindDocumentarianTx(ctx, tx, req, campSens, dest, caller)
+			if err != nil {
+				return empty, err
+			}
+			if previous != req.Member {
+				delete(nodes, previous)
+			}
+		} else if prevRole == "documentarian" && existedActive {
+			if err = s.retireDocumentarianTx(ctx, tx, req.Repo, req.Campaign, campRoot, req.ExpectedBindingRevision); err != nil {
+				return empty, err
+			}
+		} else if req.ExpectedBindingRevision != 0 {
+			return empty, failure("VERSION_CONFLICT", "member does not hold an active documentarian binding")
+		}
 		if !active {
 			if hasActiveChildren {
 				return empty, failure("INVALID_REQUEST", "member still has active subordinates; reassign or deactivate them first")
@@ -747,7 +800,7 @@ func (s *Store) SetTeamMember(ctx context.Context, req SetTeamMemberRequest, des
 			return scanTeamMember(tx.QueryRow(ctx, `UPDATE cairn.agent_team_member SET active=false, assigned_by=$4, role_label=NULLIF($5,''), updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND member=$3 RETURNING `+teamMemberColumns,
 				req.Repo, req.Campaign, req.Member, caller, roleLabel))
 		}
-		if role == "worker" && hasActiveChildren {
+		if role != "lead" && hasActiveChildren {
 			return empty, failure("INVALID_REQUEST", "member with active subordinates must have role lead")
 		}
 		if lead == "" {
@@ -834,6 +887,10 @@ func (s *Store) ListTeamCampaigns(ctx context.Context, req ListTeamCampaignsRequ
 			return out, mErr
 		}
 		out.Campaigns[i].Members = members
+		out.Campaigns[i].Documentarian, err = readDocumentarianBindingTx(ctx, tx, repo, out.Campaigns[i].Campaign, dest.AllowLocal)
+		if err != nil {
+			return out, err
+		}
 	}
 	return out, nil
 }
