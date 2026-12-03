@@ -11,6 +11,15 @@ processes.
 
 ## 2026-12-03
 
+- Campaign coordinators can enroll a subscription-backed documentarian with
+  `team set-member --role documentarian`. The editor maintains a sourced,
+  versioned brief and reusable topic notes. Plant and Line show the brief
+  beside current ledger state. Worker wakes and coordinator handoffs carry
+  that context through compaction and editor replacement. Direct requests
+  reach the holder at `role/<campaign>/documentarian`.
+- The release spans migrations 099–106 and the CLI, API, Swarm View, native
+  tools and lifecycle bindings. Use the [campaign documentarian guide](docs/guides/campaign-documentarian.md)
+  to enroll, inspect backlog and failures, replace the holder, and turn it off.
 - In a campaign with a documentarian, an ordinary memory write by a worker or
   lead that would enter repository recall is saved as a proposal for that
   editor. The reply of `create`, `edit`, `revise`, `append`, `replace`,
