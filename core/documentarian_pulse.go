@@ -107,7 +107,10 @@ func (s *Store) PulseDocumentarian(ctx context.Context, req DocumentarianPulseRe
 		}
 		notice := PublishEventRequest{
 			Repo: repo, Kind: "notice", Action: "review", Summary: "Review pending campaign changes", Supersedes: "documentarian/sync/" + req.Campaign,
-			Destination: EventDestination{Type: "agent", Name: "role/" + req.Campaign + "/documentarian"}, Ref: *source,
+			// The editorial window has already coalesced these changes. Deliver
+			// this due review ahead of a second, generic FYI digest window.
+			NoticePolicy: &NoticeWakePolicyRequest{Version: 1, Urgency: "urgent"},
+			Destination:  EventDestination{Type: "agent", Name: "role/" + req.Campaign + "/documentarian"}, Ref: *source,
 		}
 		// Daemon routing is limited to this fixed, role-addressed notice.
 		// Normal editorial publication keeps its causal-reply authorization.

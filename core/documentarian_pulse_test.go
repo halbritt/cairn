@@ -155,3 +155,33 @@ func TestDocumentarianPulseCoalescesAndRecovers(t *testing.T) {
 		t.Fatalf("empty tick wrote receipt %d %v", receipts, err)
 	}
 }
+
+func TestDocumentarianDuePulseBypassesSecondCompactDigestWindow(t *testing.T) {
+	ctx := context.Background()
+	f := newSwarmFixture(t, "compact-editor")
+	holder, editor := f.session("compact-holder")
+	_, err := f.rootView.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign, Member: holder.Inbox, Role: "documentarian"}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the editorial backlog has aged; a newly published sync notice must
+	// be ready on the installed compact binding's first native watch tick.
+	f.exec("UPDATE cairn.documentarian_change SET created_at=now()-interval '91 seconds' WHERE repo=$1 AND campaign=$2", f.repo, f.campaign)
+	pulse, err := editor.PulseDocumentarian(ctx, DocumentarianPulseRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign}, f.dest)
+	if err != nil || pulse.State != "published" {
+		t.Fatalf("due editorial pulse: %+v %v", pulse, err)
+	}
+	session := sessionRef(holder)
+	ready, err := f.receiver.SessionInboxDigestReady(ctx, SessionInboxDigestReadyRequest{Session: session, DigestWindowSeconds: 300}, f.dest)
+	if err != nil || ready.DeliveryID == "" {
+		t.Fatalf("due pulse held behind the compact digest: %+v %v", ready, err)
+	}
+	result, err := f.receiver.ClaimSessionInbox(ctx, SessionInboxClaim{RequestID: uuid.NewString(), Session: session, DeliveryID: ready.DeliveryID, NativeTurnID: "compact-sync", DigestWindowSeconds: 300}, f.dest)
+	if err != nil || result.Attempt == nil {
+		t.Fatalf("compact claim: %+v %v", result, err)
+	}
+	event := result.Attempt.Delivery.Event
+	if result.Attempt.AdmissionKind == "digest" || event.EventID != pulse.EventID || event.Kind != "notice" || event.Action != "review" || event.Destination.Name != holder.Inbox {
+		t.Fatalf("compact sync delivered with wrong target or semantics: %+v", result.Attempt)
+	}
+}
