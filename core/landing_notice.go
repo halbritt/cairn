@@ -81,9 +81,8 @@ func (r LandingNoticeRequest) validate() error {
 	return nil
 }
 
-// RecordLandingNotice stores one landing notice. It publishes no event, makes
-// no delivery and writes no memory record, so the notice wakes nobody and no
-// recall can return it.
+// RecordLandingNotice stores one project landing. A verified campaign association
+// adds a digest entry for the enrolled editor in the same transaction.
 func (s *Store) RecordLandingNotice(ctx context.Context, req LandingNoticeRequest) (LandingNotice, error) {
 	if req.Repo == "" {
 		req.Repo = s.channel.Repo
@@ -99,6 +98,14 @@ func (s *Store) RecordLandingNotice(ctx context.Context, req LandingNoticeReques
 	}
 	return mutate(ctx, s, "landing-notice", req.RequestID, req, func(tx pgx.Tx) (LandingNotice, error) {
 		out := LandingNotice{Project: req.Project, Commit: req.Commit}
+		if req.Campaign != "" {
+			// Enrollment seeds existing landings under the collection lock. Order
+			// this insert against that snapshot and membership changes so the
+			// landing appears once whichever transaction commits first.
+			if err := lock(ctx, tx, "agent-events:"+req.Repo); err != nil {
+				return out, err
+			}
+		}
 		err := tx.QueryRow(ctx, `INSERT INTO cairn.landing_notice(repo,project,commit_sha,subject,harness,native_session_id,publisher,request_id)
 			VALUES($1,$2,$3,$4,NULLIF($5,''),NULLIF($6,''),$7,$8)
 			ON CONFLICT (repo,project,commit_sha) DO NOTHING RETURNING landed_at`,

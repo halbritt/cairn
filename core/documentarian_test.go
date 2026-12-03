@@ -194,8 +194,41 @@ func TestDocumentarianLandingAttribution(t *testing.T) {
 	base.Campaign = campaign
 	base.Commit = strings.Repeat("4", 40)
 	check(base, true, "unattributed")
+
+	// One of the matching workers leaves while a new landing is being recorded.
+	// Attribution must see the committed change to membership.
+	membership, err := rv.begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer membership.Rollback(ctx)
+	key := "agent-events:" + f.repo
+	if err := lock(ctx, membership, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := membership.Exec(ctx, `UPDATE cairn.agent_team_member SET active=false WHERE repo=$1 AND campaign=$2 AND member=$3`, f.repo, campaign, second.Inbox); err != nil {
+		t.Fatal(err)
+	}
+	concurrent := base
+	concurrent.Commit = strings.Repeat("5", 40)
+	concurrent.RequestID = uuid.NewString()
+	settled := make(chan struct{})
+	var result LandingNotice
+	var landingErr error
+	go func() {
+		defer close(settled)
+		result, landingErr = producer.RecordLandingNotice(ctx, concurrent)
+	}()
+	waitForAdvisoryLockPIDs(t, ctx, rv, key, 1, settled)
+	if err := membership.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-settled
+	if landingErr != nil || result.Attribution != "attributed" || !result.Recorded {
+		t.Fatalf("concurrent membership and landing: %+v %v", result, landingErr)
+	}
 	delta, err := f.view(sessionRef(member)).ClaimDocumentarianDelta(ctx, DocumentarianClaimRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign}, f.dest)
-	if err != nil || len(delta.Entries) != 2 || delta.Entries[1].Kind != "landing" || delta.Entries[1].Key != "test/"+strings.Repeat("2", 40) {
+	if err != nil || len(delta.Entries) != 3 || delta.Entries[1].Kind != "landing" || delta.Entries[1].Key != "test/"+strings.Repeat("2", 40) || delta.Entries[2].Key != "test/"+concurrent.Commit {
 		t.Fatalf("landing delta %+v %v", delta, err)
 	}
 }
