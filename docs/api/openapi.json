@@ -609,6 +609,12 @@
           "display_name": {
             "type": "string"
           },
+          "documentarian_campaign": {
+            "type": "string"
+          },
+          "documentarian_editor": {
+            "type": "boolean"
+          },
           "execution_id": {
             "type": "string"
           },
