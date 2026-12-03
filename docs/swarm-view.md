@@ -45,6 +45,12 @@ in and removes it from the address bar.
 | `--tailnet-origin URL` | The page's `https` address on the tailnet, with no path. |
 | `--tailnet-login LOGIN` | The one tailnet login that may open the page at that address. |
 | `--tailnet-clients PATH` | File that lists the tailnet addresses of the devices that may open it. |
+| `--public-socket PATH` | Unix socket of the [public address](#public-address). Optional; needs `--public-origin`. |
+| `--public-origin URL` | The page's public `https` address, with no port and no path. |
+| `--public-token-file PATH` | Sign-in token file of the public address. Default `swarm-public.token` in the Cairn state directory. |
+| `--access-team URL` | Optional Cloudflare Access in front of the public address: the team address, `https://TEAM.cloudflareaccess.com`. Needs the two flags below. |
+| `--access-aud TAG` | The Application Audience (AUD) tag of the Access application. |
+| `--access-email EMAIL` | The one email address that Access must state. |
 
 The server opens the store with the local operator channel, as other operator
 commands do. It needs schema version 98 or later: Shift activity reads the
@@ -54,8 +60,8 @@ ledger's transition journal (097) and the landing notices (098).
 
 - The listener is loopback only. A request whose `Host` is not
   `127.0.0.1:PORT` or `localhost:PORT` is refused, and so is an `Origin` other
-  than the page's own. The optional [tailnet address](#tailnet-address) is a
-  second door with its own rules.
+  than the page's own. The optional [tailnet address](#tailnet-address) and
+  [public address](#public-address) are further doors with their own rules.
 - A browser signs in by presenting the token from the token file. The server
   creates a missing token file with mode 0600 and refuses a file that another
   user can read. The token is compared in constant time.
@@ -70,9 +76,10 @@ ledger's transition journal (097) and the landing notices (098).
 
 ### Tailnet address
 
-Exposure beyond loopback is an owner decision. One form is provided: an
-address on the owner's tailnet behind Tailscale Serve, by the owner's decision
-of 2026-11-28. The server itself still listens on no network address. It
+Exposure beyond loopback is an owner decision. Two forms are provided. This
+one is an address on the owner's tailnet behind Tailscale Serve, by the
+owner's decision of 2026-11-28; the other is the
+[public address](#public-address). The server itself still listens on no network address. It
 opens a second door, a Unix socket, and Tailscale Serve proxies to it.
 
 ```sh
@@ -140,6 +147,49 @@ devices only. The loopback door and its token do not change.
 
 To turn the tailnet address off, run `sudo tailscale serve --https=8087 off`
 and remove the four flags.
+
+### Public address
+
+A second form of exposure, also by the owner's decision (2026-12-02): a
+public host name behind a Cloudflare Tunnel.
+
+```sh
+cairn swarm serve --collection REPO \
+  --public-socket "$XDG_RUNTIME_DIR/cairn-swarm/public.sock" \
+  --public-origin https://swarm.example.org
+cairn swarm url --public-origin https://swarm.example.org   # the sign-in link
+```
+
+cloudflared proxies the host name to the socket (`service:
+unix:/run/user/UID/cairn-swarm/public.sock`).
+
+- A browser signs in with the token of `--public-token-file`, which the
+  server creates with mode 0600 on first start. The loopback token is never
+  accepted there, nor the public token at the loopback door, and the server
+  refuses to start when both files hold the same token. There is no sign-in
+  without the token. A refused token answers after one second.
+- The sign-in link carries the token in the URL fragment, which the browser
+  never sends; the page removes it from the address bar. To revoke every
+  device, delete the token file and restart the service; then make a new link.
+- The request must be addressed to the `--public-origin` host, and a request
+  with an `Origin` must come from that origin; a GET or HEAD may state none.
+- The socket follows the rules of the tailnet socket: an owner-only directory,
+  mode 0600, one server. cloudflared runs as root and reaches it.
+- The session cookie is `__Host-cairn_swarm_PORT_public`, Secure, and is good
+  only at this door. The page offers the same reads and actions as at the
+  other doors.
+
+With `--access-team`, `--access-aud` and `--access-email`, Cloudflare Access
+guards the host name as well, and the door also verifies the Access token on
+every request (`Cf-Access-Jwt-Assertion`): RS256 signature against the keys
+that the team publishes at `/cdn-cgi/access/certs`, the issuer, the audience,
+type `app`, the expiry, and the email (ASCII only, compared without case). A
+missing, extra or failed token answers 403; the header alone is never
+trusted. The published keys are cached for an hour and not used after 24
+hours without a successful read; an unknown key reads them again at most once
+a minute, or after five seconds when the last read failed. The page token is
+still needed to sign in. An open stream is checked again with each heartbeat,
+within 30 seconds.
 
 ## Plant
 

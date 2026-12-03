@@ -34,10 +34,13 @@ import (
 // uses session cookies and checks CSRF tokens. A sign-in token read from an
 // owner-only file serves multiple browser sessions.
 //
-// The server has at most two doors. The loopback listener is always there.
+// The server has at most three doors. The loopback listener is always there.
 // The tailnet door is optional: a Unix socket that Tailscale Serve proxies
 // to, for the one tailnet login and the devices that the owner names. The
-// server never listens on a network address.
+// public door is optional too: a Unix socket that cloudflared proxies a
+// public host name to, where a browser signs in with a token of its own,
+// optionally behind Cloudflare Access (swarm_access.go). The server never
+// listens on a network address other than loopback.
 
 const (
 	swarmDefaultPort     = 8087
@@ -58,10 +61,19 @@ type swarmBrowserSession struct {
 	// commits makes "an action of this session may commit" and "this
 	// session has ended" exclude each other.
 	commits *swarmSessionCommits
-	// tailnet names the door that issued the session. A session is good
-	// only at its own door.
-	tailnet bool
+	// door names the door that issued the session. A session is good only
+	// at its own door.
+	door swarmDoor
 }
+
+// swarmDoor names the door a request arrived at.
+type swarmDoor uint8
+
+const (
+	swarmDoorLoopback swarmDoor = iota
+	swarmDoorTailnet
+	swarmDoorPublic
+)
 
 // swarmTailnet is the optional tailnet door (docs/swarm-view.md, "Tailnet
 // address"). Only this user and root can connect to its socket. That is why
@@ -96,13 +108,24 @@ type swarmDoorKey struct{}
 
 // swarmTailnetConn marks every connection of the tailnet socket.
 func swarmTailnetConn(ctx context.Context, _ net.Conn) context.Context {
-	return context.WithValue(ctx, swarmDoorKey{}, true)
+	return context.WithValue(ctx, swarmDoorKey{}, swarmDoorTailnet)
+}
+
+// swarmPublicConn marks every connection of the public socket.
+func swarmPublicConn(ctx context.Context, _ net.Conn) context.Context {
+	return context.WithValue(ctx, swarmDoorKey{}, swarmDoorPublic)
+}
+
+// swarmDoorOf names the door a request arrived at. A connection that no
+// socket server marked is the loopback listener's.
+func swarmDoorOf(r *http.Request) swarmDoor {
+	door, _ := r.Context().Value(swarmDoorKey{}).(swarmDoor)
+	return door
 }
 
 // swarmViaTailnet reports whether a request arrived at the tailnet door.
 func swarmViaTailnet(r *http.Request) bool {
-	via, _ := r.Context().Value(swarmDoorKey{}).(bool)
-	return via
+	return swarmDoorOf(r) == swarmDoorTailnet
 }
 
 // parseSwarmTailnet checks the tailnet address and the login of the serve
@@ -254,17 +277,22 @@ func (l *swarmSocketListener) Close() error {
 // beside the socket is held for as long as the listener is open: a second
 // server is refused, and a socket found without a lock holder is stale.
 func listenSwarmSocket(path string) (net.Listener, error) {
+	return listenSwarmSocketFor("--tailnet-socket", path)
+}
+
+// listenSwarmSocketFor creates the socket of one door; flag names it in errors.
+func listenSwarmSocketFor(flag, path string) (net.Listener, error) {
 	if !filepath.IsAbs(path) {
-		return nil, invalid("--tailnet-socket must be an absolute path")
+		return nil, invalid(flag + " must be an absolute path")
 	}
 	directory := filepath.Dir(path)
 	info, err := os.Lstat(directory)
 	if err != nil {
-		return nil, invalid("the directory of --tailnet-socket cannot be read: " + directory)
+		return nil, invalid("the directory of " + flag + " cannot be read: " + directory)
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 || !ok || int(stat.Uid) != os.Geteuid() {
-		return nil, invalid("the directory of --tailnet-socket must be owned by this user with mode 0700: " + directory)
+		return nil, invalid("the directory of " + flag + " must be owned by this user with mode 0700: " + directory)
 	}
 	lock, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
@@ -272,12 +300,12 @@ func listenSwarmSocket(path string) (net.Listener, error) {
 	}
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = lock.Close()
-		return nil, invalid("another server holds the tailnet socket: " + path)
+		return nil, invalid("another server holds the socket of " + flag + ": " + path)
 	}
 	if existing, lErr := os.Lstat(path); lErr == nil {
 		if existing.Mode()&os.ModeSocket == 0 {
 			_ = lock.Close()
-			return nil, invalid("--tailnet-socket names a file that is not a socket: " + path)
+			return nil, invalid(flag + " names a file that is not a socket: " + path)
 		}
 		// A socket that an earlier run left behind: no server holds the lock.
 		if err = os.Remove(path); err != nil {
@@ -339,6 +367,13 @@ func swarmDoorServers(ctx context.Context, handler http.Handler, tailnet bool) (
 		socket = &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 5 * time.Minute, BaseContext: base, ConnContext: swarmTailnetConn}
 	}
 	return loopback, socket
+}
+
+// swarmPublicServer builds the HTTP server of the public socket. It marks
+// its connections, so the handler applies the public rules to them.
+func swarmPublicServer(ctx context.Context, handler http.Handler) *http.Server {
+	base := func(net.Listener) context.Context { return ctx }
+	return &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 5 * time.Minute, BaseContext: base, ConnContext: swarmPublicConn}
 }
 
 // errSwarmSessionEnded refuses a commit for a session that has ended.
@@ -432,9 +467,13 @@ type swarmServer struct {
 	boardURL string
 	// tailnet is the optional tailnet door, or nil.
 	tailnet *swarmTailnet
-	panes   *swarmLoop[swarmPaneObservation]
-	windows *swarmLoop[swarmWindowObservation]
-	prompts *swarmLoop[swarmPromptObservation]
+	public  *swarmPublic
+	// publicTokenHash is the sign-in token of the public door. The loopback
+	// token is never accepted there, nor this one at the other doors.
+	publicTokenHash [sha256.Size]byte
+	panes           *swarmLoop[swarmPaneObservation]
+	windows         *swarmLoop[swarmWindowObservation]
+	prompts         *swarmLoop[swarmPromptObservation]
 	// usage and tokens read the two usage services of the host, or are nil
 	// when the configuration names no target. subscriptions is the map from
 	// a binding to a subscription, or nil.
@@ -539,6 +578,20 @@ func readOrCreateSwarmToken(path string) (string, error) {
 	return token, nil
 }
 
+const swarmPublicTokenFileName = "swarm-public.token"
+
+// swarmPublicTokenPath is the sign-in token file of the public door.
+func swarmPublicTokenPath(configured string) (string, error) {
+	if configured != "" {
+		return filepath.Abs(configured)
+	}
+	directory, err := dataDirectory()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(directory, swarmPublicTokenFileName), nil
+}
+
 func swarmTokenPath(configured string) (string, error) {
 	if configured != "" {
 		return filepath.Abs(configured)
@@ -550,21 +603,25 @@ func swarmTokenPath(configured string) (string, error) {
 	return filepath.Join(directory, swarmTokenFileName), nil
 }
 
-func (s *swarmServer) cookieName(tailnet bool) string {
+func (s *swarmServer) cookieName(door swarmDoor) string {
 	// Cookies on loopback are shared across ports, so the name carries the port.
 	name := "cairn_swarm_" + strconv.Itoa(s.port)
-	if tailnet {
+	switch door {
+	case swarmDoorTailnet:
 		// The tailnet host name is shared by other services too. The prefix
 		// makes a browser accept the cookie only from https on this host.
 		return "__Host-" + name
+	case swarmDoorPublic:
+		return "__Host-" + name + "_public"
 	}
 	return name
 }
 
 // sessionCookie writes the session cookie of one door, or clears it with a
-// negative age. The tailnet page is always https, so its cookie is Secure.
-func (s *swarmServer) sessionCookie(tailnet bool, value string, maxAge int) *http.Cookie {
-	return &http.Cookie{Name: s.cookieName(tailnet), Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, Secure: tailnet, SameSite: http.SameSiteStrictMode}
+// negative age. The tailnet and public pages are always https, so their
+// cookies are Secure.
+func (s *swarmServer) sessionCookie(door swarmDoor, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{Name: s.cookieName(door), Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, Secure: door != swarmDoorLoopback, SameSite: http.SameSiteStrictMode}
 }
 
 func swarmRandomHex(n int) (string, error) {
@@ -577,11 +634,11 @@ func swarmRandomHex(n int) (string, error) {
 
 // issueSession starts a session at the loopback door.
 func (s *swarmServer) issueSession() (string, string, error) {
-	return s.issueDoorSession(false)
+	return s.issueDoorSession(swarmDoorLoopback)
 }
 
 // issueDoorSession starts a session that is good at one door only.
-func (s *swarmServer) issueDoorSession(tailnet bool) (string, string, error) {
+func (s *swarmServer) issueDoorSession(door swarmDoor) (string, string, error) {
 	id, err := swarmRandomHex(24)
 	if err != nil {
 		return "", "", err
@@ -594,14 +651,14 @@ func (s *swarmServer) issueDoorSession(tailnet bool) (string, string, error) {
 	var ended []*swarmSessionCommits
 	s.mu.Lock()
 	// The limit is counted for each door. A sign-in at one door never pushes
-	// out a session of the other: the tailnet door signs in without a token.
+	// out a session of another: the tailnet door signs in without a token.
 	oldest, oldestAt, count := "", time.Time{}, 0
 	for key, session := range s.sessions {
 		if !session.expires.After(now) {
 			ended = append(ended, s.endSessionLocked(key))
 			continue
 		}
-		if session.tailnet != tailnet {
+		if session.door != door {
 			continue
 		}
 		count++
@@ -612,7 +669,7 @@ func (s *swarmServer) issueDoorSession(tailnet bool) (string, string, error) {
 	if count >= swarmSessionLimit {
 		ended = append(ended, s.endSessionLocked(oldest))
 	}
-	s.sessions[id] = swarmBrowserSession{csrf: csrf, expires: now.Add(swarmSessionLifetime), revoked: make(chan struct{}), commits: newSwarmSessionCommits(), tailnet: tailnet}
+	s.sessions[id] = swarmBrowserSession{csrf: csrf, expires: now.Add(swarmSessionLifetime), revoked: make(chan struct{}), commits: newSwarmSessionCommits(), door: door}
 	s.mu.Unlock()
 	// A session this sign-in pushed out has ended once this returns.
 	for _, commits := range ended {
@@ -696,16 +753,16 @@ func (s *swarmServer) sessionContext(parent context.Context, session swarmBrowse
 }
 
 func (s *swarmServer) session(r *http.Request) (string, swarmBrowserSession, bool) {
-	tailnet := swarmViaTailnet(r)
-	cookie, err := r.Cookie(s.cookieName(tailnet))
+	door := swarmDoorOf(r)
+	cookie, err := r.Cookie(s.cookieName(door))
 	if err != nil || cookie.Value == "" {
 		return "", swarmBrowserSession{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	session, ok := s.sessions[cookie.Value]
-	if ok && session.tailnet != tailnet {
-		// The session of the other door: not accepted here, and left as it is.
+	if ok && session.door != door {
+		// The session of another door: not accepted here, and left as it is.
 		return "", swarmBrowserSession{}, false
 	}
 	if !ok || !session.expires.After(s.now()) {
@@ -850,15 +907,23 @@ var swarmAssets = map[string][2]string{
 }
 
 func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	tailnet := swarmViaTailnet(r)
-	if tailnet {
+	door := swarmDoorOf(r)
+	switch door {
+	case swarmDoorTailnet:
 		if !s.checkTailnetRequest(r) {
 			http.Error(w, "Forbidden: the tailnet address serves its own page to the configured login only", http.StatusForbidden)
 			return
 		}
-	} else if !s.checkHostOrigin(r) {
-		http.Error(w, "Forbidden: loopback access only", http.StatusForbidden)
-		return
+	case swarmDoorPublic:
+		if !s.checkPublicRequest(r) {
+			http.Error(w, "Forbidden: the public address serves its own page only", http.StatusForbidden)
+			return
+		}
+	default:
+		if !s.checkHostOrigin(r) {
+			http.Error(w, "Forbidden: loopback access only", http.StatusForbidden)
+			return
+		}
 	}
 	header := w.Header()
 	header.Set("X-Content-Type-Options", "nosniff")
@@ -925,18 +990,19 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, session, ok := s.session(r); ok {
 			writeSwarmJSON(w, http.StatusOK, map[string]any{"authenticated": true, "csrf_token": session.csrf, "collection": s.collection, "plane_url": s.planeURL})
-		} else if tailnet && r.Header.Get("Sec-Fetch-Site") == "same-origin" {
+		} else if door == swarmDoorTailnet && r.Header.Get("Sec-Fetch-Site") == "same-origin" {
 			// The tailnet door has already admitted the login and the device
 			// that tailscaled stated, so the page is signed in without the
 			// token. Only this page starts a session this way: the browser
 			// must say that the request is its own. Any other client of a
-			// listed device gets no session here and can sign in with the token.
-			id, csrf, err := s.issueDoorSession(true)
+			// listed device gets no session here and can sign in with the
+			// token. The public door never signs in without its token.
+			id, csrf, err := s.issueDoorSession(door)
 			if err != nil {
 				swarmRefuse(w, http.StatusInternalServerError, "INTERNAL", "could not create a session")
 				return
 			}
-			http.SetCookie(w, s.sessionCookie(true, id, 0))
+			http.SetCookie(w, s.sessionCookie(door, id, 0))
 			writeSwarmJSON(w, http.StatusOK, map[string]any{"authenticated": true, "csrf_token": csrf, "collection": s.collection, "plane_url": s.planeURL})
 		} else {
 			writeSwarmJSON(w, http.StatusOK, map[string]any{"authenticated": false})
@@ -999,7 +1065,7 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.signOut(id, session)
-		http.SetCookie(plain, s.sessionCookie(tailnet, "", -1))
+		http.SetCookie(plain, s.sessionCookie(door, "", -1))
 		writeSwarmJSON(plain, http.StatusOK, map[string]any{"ok": true})
 	case r.URL.Path == "/api/swarm/plant/heartbeat":
 		s.plantHeartbeat(w, r, id)
@@ -1047,17 +1113,28 @@ func (s *swarmServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// Both sides are hashed first, so the comparison takes the same time
 	// whatever the presented length.
 	presented := sha256.Sum256([]byte(strings.TrimSpace(body.Token)))
-	if subtle.ConstantTimeCompare(presented[:], s.tokenHash[:]) != 1 {
+	door := swarmDoorOf(r)
+	want := s.tokenHash
+	if door == swarmDoorPublic {
+		want = s.publicTokenHash
+	}
+	if subtle.ConstantTimeCompare(presented[:], want[:]) != 1 {
+		if door == swarmDoorPublic {
+			// The public address is reachable by anyone: slow down guessing.
+			select {
+			case <-time.After(time.Second):
+			case <-r.Context().Done():
+			}
+		}
 		swarmRefuse(w, http.StatusUnauthorized, "UNAUTHENTICATED", "token not accepted")
 		return
 	}
-	tailnet := swarmViaTailnet(r)
-	id, csrf, err := s.issueDoorSession(tailnet)
+	id, csrf, err := s.issueDoorSession(door)
 	if err != nil {
 		swarmRefuse(w, http.StatusInternalServerError, "INTERNAL", "could not create a session")
 		return
 	}
-	http.SetCookie(w, s.sessionCookie(tailnet, id, 0))
+	http.SetCookie(w, s.sessionCookie(door, id, 0))
 	writeSwarmJSON(w, http.StatusOK, map[string]any{"ok": true, "csrf_token": csrf})
 }
 
@@ -1087,6 +1164,12 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 	tailnetOrigin := fs.String("tailnet-origin", "", "https address of the page on the tailnet")
 	tailnetLogin := fs.String("tailnet-login", "", "the tailnet login that may open the page on the tailnet address")
 	tailnetClients := fs.String("tailnet-clients", "", "file that lists the tailnet addresses of the devices that may open the page there")
+	publicSocket := fs.String("public-socket", "", "Unix socket for cloudflared to proxy a public host name to (with --public-origin)")
+	publicOrigin := fs.String("public-origin", "", "https address of the page on its public host name")
+	publicTokenFile := fs.String("public-token-file", "", "owner-only sign-in token file of the public address (default: swarm-public.token in the Cairn state directory)")
+	accessTeam := fs.String("access-team", "", "optional Cloudflare Access team address of the public address, https://TEAM.cloudflareaccess.com (with --access-aud and --access-email)")
+	accessAudience := fs.String("access-aud", "", "Application Audience (AUD) tag of the Access application")
+	accessEmail := fs.String("access-email", "", "the one email address that may open the page on the public address")
 	promptLines := fs.Bool("prompt-lines", true, "show the first line of the newest prompt typed into each session, read from the clients' own prompt history files")
 	usageURL := fs.String("usage-url", "", "loopback address of the host's quota observations (agent-usage-quota-observations/1)")
 	tokensURL := fs.String("tokens-url", "", "loopback address of the host's token counts (token-dashboard.daily-burn.v1)")
@@ -1097,7 +1180,7 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 		return nil, err
 	}
 	if fs.NArg() != 0 || strings.TrimSpace(*collection) == "" || *port < 0 || *port > 65535 {
-		return nil, invalid("usage: cairn swarm serve --collection REPO [--port PORT] [--token-file PATH] [--bindings DIR] [--plane-url TEMPLATE] [--prompt-lines=false] [--usage-url URL] [--tokens-url URL] [--subscriptions PATH] [--usage-page-url URL] [--tokens-page-url URL] [--tailnet-socket PATH --tailnet-origin URL --tailnet-login LOGIN --tailnet-clients PATH]")
+		return nil, invalid("usage: cairn swarm serve --collection REPO [--port PORT] [--token-file PATH] [--bindings DIR] [--plane-url TEMPLATE] [--prompt-lines=false] [--usage-url URL] [--tokens-url URL] [--subscriptions PATH] [--usage-page-url URL] [--tokens-page-url URL] [--tailnet-socket PATH --tailnet-origin URL --tailnet-login LOGIN --tailnet-clients PATH] [--public-socket PATH --public-origin URL [--public-token-file PATH] [--access-team URL --access-aud TAG --access-email EMAIL]]")
 	}
 	var tailnet *swarmTailnet
 	if *tailnetSocket != "" || *tailnetOrigin != "" || *tailnetLogin != "" || *tailnetClients != "" {
@@ -1119,6 +1202,30 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 			return nil, invalid("--tailnet-clients lists " + address.String() + ", an address of this host: every local user and container would be admitted")
 		}
 		tailnet = door
+	}
+	var public *swarmPublic
+	if *publicSocket != "" || *publicOrigin != "" || *publicTokenFile != "" {
+		if *publicSocket == "" || *publicOrigin == "" {
+			return nil, invalid("the public address needs --public-socket and --public-origin together")
+		}
+		door, pErr := parseSwarmPublic(*publicOrigin)
+		if pErr != nil {
+			return nil, pErr
+		}
+		if *tailnetSocket != "" && filepath.Clean(*tailnetSocket) == filepath.Clean(*publicSocket) {
+			return nil, invalid("--public-socket must differ from --tailnet-socket")
+		}
+		public = door
+	}
+	if *accessTeam != "" || *accessAudience != "" || *accessEmail != "" {
+		if public == nil || *accessTeam == "" || *accessAudience == "" || *accessEmail == "" {
+			return nil, invalid("Cloudflare Access needs --access-team, --access-aud and --access-email together, with the public address")
+		}
+		access, aErr := parseSwarmAccess(*accessTeam, *accessAudience, *accessEmail)
+		if aErr != nil {
+			return nil, aErr
+		}
+		public.access = access
 	}
 	if !validSwarmTrackerTemplate(*boardURL) {
 		return nil, invalid("BOARD_DESTINATION_REFUSED")
@@ -1176,11 +1283,41 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 			return nil, err
 		}
 	}
+	var publicToken string
+	if public != nil {
+		publicPath, pErr := swarmPublicTokenPath(*publicTokenFile)
+		if pErr != nil {
+			_ = listener.Close()
+			return nil, pErr
+		}
+		if publicToken, pErr = readOrCreateSwarmToken(publicPath); pErr != nil {
+			_ = listener.Close()
+			return nil, pErr
+		}
+		if publicToken == token {
+			_ = listener.Close()
+			return nil, invalid("the public token file must hold a token other than the loopback token")
+		}
+	}
+	var accessListener net.Listener
+	if public != nil {
+		if accessListener, err = listenSwarmSocketFor("--public-socket", *publicSocket); err != nil {
+			_ = listener.Close()
+			if tailnetListener != nil {
+				_ = tailnetListener.Close()
+			}
+			return nil, err
+		}
+	}
 	server := newSwarmServer(store, *collection, bound, token, nil)
 	server.panes.read = newHerdrPaneReader(directory, "/proc", server.stationUsers.Load)
 	server.planeURL = *planeURL
 	server.boardURL = *boardURL
 	server.tailnet = tailnet
+	server.public = public
+	if public != nil {
+		server.publicTokenHash = sha256.Sum256([]byte(publicToken))
+	}
 	// The true window fill comes from the harness transcripts of this host.
 	server.windows = newSwarmWindowLoop(newTranscriptWindowReader(directory, "/proc"), 15*time.Second, 60*time.Second)
 	server.prompts = swarmPromptLoopFor(*promptLines, directory)
@@ -1194,12 +1331,22 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 	fmt.Fprintf(os.Stderr, "cairn swarm view: http://127.0.0.1:%d/ (collection %s; token file %s)\n", bound, *collection, path)
 	httpServer, tailnetServer := swarmDoorServers(ctx, server, tailnetListener != nil)
 	servers := []*http.Server{httpServer}
-	failed := make(chan error, 2)
+	failed := make(chan error, 3)
 	go func() { failed <- httpServer.Serve(listener) }()
 	if tailnetServer != nil {
 		servers = append(servers, tailnetServer)
 		fmt.Fprintf(os.Stderr, "cairn swarm view: tailnet address %s/ (socket %s; %d client addresses)\n", tailnet.origin, *tailnetSocket, len(tailnet.clients))
 		go func() { failed <- tailnetServer.Serve(tailnetListener) }()
+	}
+	if accessListener != nil {
+		publicServer := swarmPublicServer(ctx, server)
+		servers = append(servers, publicServer)
+		guard := "page token only"
+		if public.access != nil {
+			guard = "page token and Cloudflare Access team " + public.access.team + " for " + public.access.email
+		}
+		fmt.Fprintf(os.Stderr, "cairn swarm view: public address %s/ (socket %s; %s)\n", public.origin, *publicSocket, guard)
+		go func() { failed <- publicServer.Serve(accessListener) }()
 	}
 	stop := func() {
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1230,11 +1377,28 @@ func runSwarmURL(args []string) (any, error) {
 	fs := flags("swarm url")
 	port := fs.Int("port", swarmDefaultPort, "loopback port")
 	tokenFile := fs.String("token-file", "", "owner-only token file (default: the Cairn state directory)")
+	publicOrigin := fs.String("public-origin", "", "print the public address with its own token instead")
+	publicTokenFile := fs.String("public-token-file", "", "sign-in token file of the public address (default: the Cairn state directory)")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
 	if fs.NArg() != 0 || *port < 1 || *port > 65535 {
-		return nil, invalid("usage: cairn swarm url [--port PORT] [--token-file PATH]")
+		return nil, invalid("usage: cairn swarm url [--port PORT] [--token-file PATH] [--public-origin URL [--public-token-file PATH]]")
+	}
+	if *publicOrigin != "" {
+		door, err := parseSwarmPublic(*publicOrigin)
+		if err != nil {
+			return nil, err
+		}
+		path, err := swarmPublicTokenPath(*publicTokenFile)
+		if err != nil {
+			return nil, err
+		}
+		token, err := readOrCreateSwarmToken(path)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"url": door.origin + "/#token=" + token, "token_file": path}, nil
 	}
 	path, err := swarmTokenPath(*tokenFile)
 	if err != nil {

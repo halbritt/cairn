@@ -770,7 +770,7 @@ func TestSwarmSessionLimitIsCountedForEachDoor(t *testing.T) {
 	}
 	var firstTailnet string
 	for i := 0; i < swarmSessionLimit+5; i++ {
-		id, _, iErr := server.issueDoorSession(true)
+		id, _, iErr := server.issueDoorSession(swarmDoorTailnet)
 		if iErr != nil {
 			t.Fatal(iErr)
 		}
@@ -787,7 +787,7 @@ func TestSwarmSessionLimitIsCountedForEachDoor(t *testing.T) {
 	if n := swarmSessionCount(server); n != swarmSessionLimit+1 {
 		t.Fatalf("%d sessions, want the tailnet limit and one loopback session", n)
 	}
-	lastTailnet, _, err := server.issueDoorSession(true)
+	lastTailnet, _, err := server.issueDoorSession(swarmDoorTailnet)
 	if err != nil {
 		t.Fatal(err)
 	}
