@@ -17,5 +17,5 @@ var agentLedgerOperations = []OperationSpec{
 	bindDestination(OperationSpec{Name: "documentarian-propose", SourceFile: "campaign_ledger.go", RemoteSessionAllowed: true, RetryClass: "request-id"}, (*core.Store).SubmitDocumentarianProposal),
 	bindDestination(OperationSpec{Name: "documentarian-claim", SourceFile: "campaign_ledger.go", RemoteSessionAllowed: true, RetryClass: "request-id"}, (*core.Store).ClaimDocumentarianDelta),
 	bindDestination(OperationSpec{Name: "documentarian-apply", SourceFile: "campaign_ledger.go", RemoteSessionAllowed: true, RetryClass: "request-id"}, (*core.Store).ApplyDocumentarianBatch),
-	bindDestination(OperationSpec{Name: "documentarian-pulse", SourceFile: "campaign_ledger.go", RemoteSessionAllowed: true, RetryClass: "idempotent"}, (*core.Store).PulseDocumentarian),
+	bindDestination(OperationSpec{Name: "documentarian-pulse", SourceFile: "campaign_ledger.go", RemoteSessionAllowed: true, RetryClass: "request-id"}, (*core.Store).PulseDocumentarian),
 }
