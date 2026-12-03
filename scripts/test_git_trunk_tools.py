@@ -822,7 +822,7 @@ class GitTrunkToolsTests(unittest.TestCase):
         env = {"PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"],
                "CLAUDE_CODE_SESSION_ID": "0b3c-session", "CODEX_THREAD_ID": ""}
         with patch.dict(os.environ, env):
-            result = git_land(wt)
+            result = git_land(wt, campaign="review")
         self.assertTrue(result["pushed"])
         self.assertEqual(result["landing_notice"], "recorded")
         [call] = self._calls(calls)
@@ -831,7 +831,7 @@ class GitTrunkToolsTests(unittest.TestCase):
         sent = json.loads(call["stdin"])
         self.assertEqual(sent.pop("commit"), self._origin_trunk())
         self.assertRegex(sent.pop("request_id"), r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-")
-        self.assertEqual(sent, {"project": "repo", "subject": "notice: landed work",
+        self.assertEqual(sent, {"project": "repo", "campaign": "review", "subject": "notice: landed work",
                                 "harness": "claude", "native_session_id": "0b3c-session"})
 
     def test_landing_notice_is_sent_only_after_a_push_that_succeeded(self) -> None:

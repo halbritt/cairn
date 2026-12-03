@@ -608,7 +608,7 @@ func TestCompleteRepliesToRequester(t *testing.T) {
 	complete, reply := calls[1], calls[2]
 	draft := complete.Body["draft"].(map[string]any)
 	if complete.AgentID != selfAgent || complete.Body["request_id"] != request || complete.Body["disposition"] != "handled" || draft["body"] != "Synthetic result." || draft["sensitivity"] != "shareable" ||
-		!reflect.DeepEqual(draft["scope"], map[string]any{"repo": "repo", "task_id": "*", "run_id": "*"}) {
+		!reflect.DeepEqual(draft["scope"], map[string]any{"repo": "repo", "task_id": "coordination-result/" + deliveryID, "run_id": "*"}) {
 		t.Fatalf("completion: %+v", complete)
 	}
 	replyRequest := reply.Body["request_id"].(string)

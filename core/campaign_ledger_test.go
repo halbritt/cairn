@@ -262,6 +262,10 @@ func TestCampaignLedgerIdempotentRetryPublishSendCompleteAckAndCrashStates(t *te
 	if err != nil || comp1.ReplyEvent == nil {
 		t.Fatalf("CampaignComplete initial failed: %+v %v", comp1, err)
 	}
+	history, err := rootView.History(ctx, RecordHistoryRequest{Repo: f.repo, RecordID: comp1.Result.RecordID, Version: comp1.Result.Version}, f.dest)
+	if err != nil || len(history.Versions) != 1 || history.Versions[0].Scope.TaskID != "coordination-result/"+compReq.DeliveryID {
+		t.Fatalf("coordination result history: %+v %v", history, err)
+	}
 	compReplay := compReq
 	compReplay.LeaseID = ""
 	comp2, err := workerView.CampaignComplete(ctx, compReplay, f.dest)

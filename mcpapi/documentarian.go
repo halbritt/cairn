@@ -10,7 +10,9 @@ import (
 )
 
 type documentarianStatusArgs struct {
-	Campaign string `json:"campaign,omitempty"`
+	Topic    string  `json:"topic,omitempty"`
+	Evidence []int64 `json:"evidence,omitempty"`
+	Campaign string  `json:"campaign,omitempty"`
 }
 type documentarianClaimArgs struct {
 	RequestID string `json:"request_id"`
@@ -46,7 +48,7 @@ func (t messagingTools) documentarianCall(ctx context.Context, request *mcp.Call
 func addDocumentarianTools(server *mcp.Server, t messagingTools) {
 	repo := t.config.Scope.Repo
 	mcp.AddTool(server, &mcp.Tool{Name: "cairn_documentarian_status", Description: "Read the campaign editor, versioned brief, and pending work. Omit campaign for your active membership.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, a documentarianStatusArgs) (*mcp.CallToolResult, any, error) {
-		return t.documentarianCall(ctx, req, "documentarian-status", core.DocumentarianStatusRequest{Repo: repo, Campaign: a.Campaign})
+		return t.documentarianCall(ctx, req, "documentarian-status", core.DocumentarianStatusRequest{Repo: repo, Campaign: a.Campaign, Topic: a.Topic, Evidence: a.Evidence})
 	})
 	mcp.AddTool(server, &mcp.Tool{Name: "cairn_documentarian_propose", Description: "Save an attributed campaign observation for editorial review. Supply a request UUID. Optional source and target references pin exact record versions."}, func(ctx context.Context, req *mcp.CallToolRequest, a documentarianProposalArgs) (*mcp.CallToolResult, any, error) {
 		return t.documentarianCall(ctx, req, "documentarian-propose", core.DocumentarianProposalRequest{Repo: repo, Campaign: a.Campaign, RequestID: a.RequestID, Body: a.Body, Topic: a.Topic, Source: a.Source, Target: a.Target})
