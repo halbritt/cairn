@@ -799,11 +799,12 @@ func (s *Store) CampaignComplete(ctx context.Context, req CampaignCompleteReques
 		lease = req.LeaseID
 	}
 	deliv, err := s.CompleteEvent(ctx, CompleteEventRequest{
-		RequestID:   j.actionRequestID,
-		DeliveryID:  req.DeliveryID,
-		LeaseID:     lease,
-		Disposition: "handled",
-		Draft:       &draft,
+		RequestID:          j.actionRequestID,
+		DeliveryID:         req.DeliveryID,
+		LeaseID:            lease,
+		Disposition:        "handled",
+		DefaultResultScope: true,
+		Draft:              &draft,
 	}, dest)
 	if err != nil {
 		return empty, err
