@@ -60,7 +60,7 @@ Retry an uncertain mutation with identical arguments and the same request UUID.
 
 Put flags before positional arguments. Source references accept UUID or cairn:UUID.
 Read the exact source with agent history using the returned ref.record_id and ref.version.
-complete defaults task/run to "*"; explicit flags select result search labels, not access grants.
+complete defaults to task coordination-result/DELIVERY_UUID and run "*"; explicit flags select result search labels.
 complete creates one ordinary result and records handling atomically. Other external
 effects need their own idempotency. ack reports handling, not verified task success.
 An empty inbox returns delivery:null. Expired leases refuse with STALE_LEASE.
@@ -200,7 +200,9 @@ func eventCommand(ctx context.Context, command string, args []string, input io.R
 		allowed += "repo request-id reason "
 	}
 	var unsupported string
+	provided := map[string]bool{}
 	f.Visit(func(option *flag.Flag) {
+		provided[option.Name] = true
 		if !strings.Contains(allowed, " "+option.Name+" ") {
 			unsupported = option.Name
 		}
@@ -311,8 +313,6 @@ func eventCommand(ctx context.Context, command string, args []string, input io.R
 		} else if *workspace != "" || *harness != "" || *model != "" || len(capabilities) > 0 {
 			return nil, invalid("pool selectors require --pool")
 		}
-		provided := map[string]bool{}
-		f.Visit(func(value *flag.Flag) { provided[value.Name] = true })
 		var parsedAdmission, parsedDeadline, parsedExpectBy *time.Time
 		if provided["admission-expires-at"] {
 			if strings.TrimSpace(*admissionExpiresAt) == "" {
@@ -617,6 +617,9 @@ func eventCommand(ctx context.Context, command string, args []string, input io.R
 			resultKind := *kind
 			if resultKind == "" {
 				resultKind = "note"
+			}
+			if !provided["task"] && !provided["run"] {
+				*task = core.CoordinationResultTask(complete.DeliveryID)
 			}
 			complete.Draft = &core.Draft{Body: string(body), Kind: resultKind, ClaimType: "self", Sensitivity: sensitivity, Scope: core.Scope{Repo: *repo, TaskID: *task, RunID: *runID}}
 		}

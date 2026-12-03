@@ -767,7 +767,7 @@ func (s *Store) CampaignComplete(ctx context.Context, req CampaignCompleteReques
 		Kind:        srcKind,
 		ClaimType:   "self",
 		Sensitivity: sens,
-		Scope:       Scope{Repo: repo, TaskID: "*", RunID: "*"},
+		Scope:       Scope{Repo: repo, TaskID: CoordinationResultTask(req.DeliveryID), RunID: "*"},
 	}
 	if err := draft.validate(); err != nil {
 		return empty, err

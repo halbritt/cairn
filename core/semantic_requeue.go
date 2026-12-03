@@ -40,7 +40,7 @@ func (s *Store) RequeueSemantic(ctx context.Context, req RequeueSemanticRequest)
 		var result SemanticRequeue
 		err := tx.QueryRow(ctx, `WITH eligible AS MATERIALIZED (
  SELECT m.record_id FROM cairn.memory_record m JOIN cairn.record_version v ON v.record_id=m.record_id AND v.version=m.current_version
- WHERE m.lifecycle='active' AND v.payload_deleted_by IS NULL
+ WHERE m.lifecycle='active' AND v.payload_deleted_by IS NULL AND cairn.semantic_task_eligible(v.task_id)
 ), queued AS (
  INSERT INTO cairn.semantic_job(record_id) SELECT record_id FROM eligible ON CONFLICT(record_id) DO NOTHING RETURNING 1
 )

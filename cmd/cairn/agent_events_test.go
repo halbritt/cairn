@@ -45,7 +45,7 @@ func TestCompleteResultScopeRequestEnvelope(t *testing.T) {
 			flags     []string
 			task, run string
 		}{
-			{"legacy", nil, "*", "*"},
+			{"delivery-scope", nil, "coordination-result/" + deliveryID, "*"},
 			{"explicit-wildcards", []string{"--task", "*", "--run", "*"}, "*", "*"},
 			{"task", []string{"--task", "task 日本語"}, "task 日本語", "*"},
 			{"task-run", []string{"--task", "task-1", "--run", "run-2"}, "task-1", "run-2"},
