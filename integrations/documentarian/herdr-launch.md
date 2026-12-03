@@ -93,6 +93,13 @@ asks to open a raw inbox context file during a sync, check whether compact
 inbox is effective for this execution and whether the notice supplied a
 compact command before changing permissions.
 
+Send a direct question to the role as well. The compact hook supplies a
+session-checked `cairn-inbox inspect HANDLE` command. The editor runs
+the inspector's `compact_read_text` and sends the result with the issued
+`finish_reply` command. If the handle table is full, the hook supplies the
+exact history command and its pinned JSON input. Verify that the original
+request is handled and that its sender receives the causal response.
+
 ## Report a provider failure
 
 

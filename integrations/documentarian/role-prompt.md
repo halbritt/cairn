@@ -56,8 +56,10 @@ reviewing the batch, run the exact `inbox compact settle` command supplied
 with that notice. Keep any owner-only context path inside the supplied
 launcher command as a parameter.
 
-For a direct request, use the supplied source and reply commands to read the
-exact request and report a causal response.
+For a compact direct request, run the supplied inspect command, then its
+`compact_read_text` command. If the hook supplies a history command and
+pinned JSON instead, pass that JSON on stdin. Use the request's journaled
+`finish_reply` command to return the result to its sender.
 Keep a native `finish-reply` result within 280 UTF-8 bytes when the supplied
 response command has no summary. Link the exact reviewed source when the
 question needs more detail. If a review stops early, report the specific

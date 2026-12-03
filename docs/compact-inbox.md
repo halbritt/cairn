@@ -57,11 +57,16 @@ The hook reads the selected historical version through the existing hosted
 profile, checks its identity, full body length and SHA-256, and includes the
 whole source when it fits 4,096 UTF-8 bytes and the overall hook budget. A
 source exceeding those bounds is truncated on a clean line, word, or UTF-8 rune
-boundary with an explicit truncation marker and pull handle (`cairn-inbox read HANDLE`, which
-also supports `read` and `inspect` on headered `request` deliveries).
+boundary with an explicit truncation marker and a `cairn-inbox read HANDLE` command.
 The agent runs `cairn-inbox read HANDLE` when it needs the complete source. Reading does
 not acknowledge delivery. The owner-only full context and original journaled
 commands remain available with `cairn-inbox inspect HANDLE`.
+
+A compact request supplies its session-checked inspector even when the sender
+omits a summary. Run the inspector's `compact_read_text` to read the source
+and use the issued `finish_reply` command for the causal response. When the
+handle table is full, the request supplies the exact history command and its
+versioned input directly.
 
 After processing, the agent explicitly runs one of:
 
