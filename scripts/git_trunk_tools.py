@@ -312,7 +312,7 @@ LANDING_PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 LANDING_SESSIONS = (("CLAUDE_CODE_SESSION_ID", "claude"), ("CODEX_THREAD_ID", "codex"))
 
 
-def _landing_notice(repo: Path, primary: Path, head: str) -> str:
+def _landing_notice(repo: Path, primary: Path, head: str, campaign: str | None = None) -> str:
     """Tell Cairn that trunk now holds ``head`` (owner decision 2, CAIRN-918).
 
     Called only after a push that succeeded. The notice wakes nobody and is no
@@ -339,6 +339,8 @@ def _landing_notice(repo: Path, primary: Path, head: str) -> str:
         if native and len(native) <= 256 and not any(c <= " " or c == "\x7f" for c in native):
             request.update(harness=harness, native_session_id=native)
             break
+    if campaign:
+        request["campaign"] = campaign
     body = json.dumps(request)
     reason = ""
     # One retry with the same request ID covers an uncertain transport error;
@@ -375,10 +377,13 @@ def git_land(
     no_push: bool = False,
     lock_timeout: int = 300,
     evidence_paths: tuple[str, ...] = (),
+    campaign: str | None = None,
 ) -> dict[str, object]:
     root = find_git_root(cwd)
     if root is None:
         raise RuntimeError(f"{cwd} is not inside a git repository")
+    if campaign is not None and not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", campaign):
+        raise ValueError("campaign must be 1..64 ASCII letters, digits, or _.-")
     evidence = [(root / Path(path).expanduser()).resolve() for path in evidence_paths]
     assessments: list[dict[str, object]] = []
     status_out = _run_git(root, "status", "--porcelain", "--untracked-files=all", check=True, timeout=10).stdout
@@ -487,7 +492,7 @@ def git_land(
     # worktree may be gone, so the primary checkout reads the commit.
     landing_notice = "skipped: not pushed"
     if pushed:
-        landing_notice = _landing_notice(primary, primary, landed_head)
+        landing_notice = _landing_notice(primary, primary, landed_head, campaign)
         if landing_notice.startswith(("not recorded", "unknown")):
             print(f"git-land: landing notice {landing_notice}", file=sys.stderr)
 
@@ -770,6 +775,7 @@ def main(argv: list[str] | None = None) -> int:
     p_land = sub.add_parser("land", help="Rebase onto origin/main, run optional check, push to origin/main, and clean up worktree")
     p_land.add_argument("--cwd", default=".")
     p_land.add_argument("--check", dest="check_cmd", default=None)
+    p_land.add_argument("--campaign", help="Attribute the landing to this Cairn campaign using the landing session membership")
     p_land.add_argument("--keep-worktree", action="store_true")
     p_land.add_argument("--no-push", action="store_true")
     p_land.add_argument("--timeout", type=int, default=300)
@@ -791,6 +797,7 @@ def main(argv: list[str] | None = None) -> int:
         res = git_land(
             args.cwd,
             check_cmd=args.check_cmd,
+            campaign=args.campaign,
             keep_worktree=args.keep_worktree,
             no_push=args.no_push,
             lock_timeout=args.timeout,
