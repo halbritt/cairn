@@ -38,6 +38,25 @@ func TestSwarmLineTaskSources(t *testing.T) {
 		}
 	}
 }
+func TestTypedPromptVisibleInWorksOn(t *testing.T) {
+	const doorToken = "fixture-door-value" // intentionally below the generic token-shape threshold
+	s := newSwarmServer(nil, "", 1, doorToken, swarmNoPanes)
+	for _, tc := range []struct{ raw, want string }{
+		{"give me a report on Cairn development", "give me a report on Cairn development"},
+		{"Run cairn ticket list --password example", "Run cairn ticket list --password [hidden]"},
+		{"Inspect https://u:p@example.test/items", "Inspect https://[hidden]@example.test/items"},
+		{"Inspect " + doorToken + " twice " + doorToken, "Inspect [hidden] twice [hidden]"},
+		{"```board-card", "Text withheld"},
+	} {
+		line, _ := swarmPromptFirstLine(tc.raw)
+		prompt := swarmPrompt{swarmPromptLine: swarmPromptLine{Text: line}, Kind: swarmPromptTyped}
+		got, source := s.lineTask("", "", prompt, "", "", "")
+		if got != tc.want || source != "First line of your prompt" {
+			t.Errorf("got %q (%s), want %q", got, source, tc.want)
+		}
+	}
+}
+
 func TestSwarmLineProjection(t *testing.T) {
 	s := newSwarmServer(nil, "", 1, "", swarmNoPanes)
 	now := time.Now()

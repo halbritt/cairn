@@ -703,6 +703,9 @@ not clear it.
 Line and Station can show the first eligible prompt line as the source of
 **Works on**. A session started by another agent's message identifies that
 source. The owner enabled this use of the first line on 2026-11-29.
+Line and Station display the readable portion of a typed prompt, including
+ordinary Cairn commands. If a credential is masked, its position is shown
+as `[hidden]` alongside the surrounding text.
 
 Claude Code, Codex and Antigravity each keep a history file of the prompts
 that were typed into them, one JSON record per line, with the client's own

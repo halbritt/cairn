@@ -171,6 +171,30 @@ func (s *swarmServer) lineSummary(v string) string {
 	return text
 }
 
+// The history reader has already selected, cleaned, masked and bounded this
+// line. Mask the operator credential and URL userinfo without discarding the
+// surrounding prompt, including any [hidden] markers left by the reader.
+func (s *swarmServer) typedPromptText(text string) string {
+	if strings.Contains(text, "```board-card") {
+		return "Text withheld"
+	}
+	var out strings.Builder
+	for {
+		i := s.plantTokenIndex(text)
+		if i < 0 {
+			out.WriteString(text)
+			break
+		}
+		out.WriteString(text[:i])
+		out.WriteString(swarmPromptHidden)
+		text = text[i+s.plantTokenLength:]
+	}
+	return needCredentialURL.ReplaceAllStringFunc(out.String(), func(prefix string) string {
+		scheme, _, _ := strings.Cut(prefix, "://")
+		return scheme + "://" + swarmPromptHidden + "@"
+	})
+}
+
 func (s *swarmServer) lineTask(assignment, task string, p swarmPrompt, held, sent, reason string) (string, string) {
 	if assignment != "" {
 		return s.lineSummary(assignment), "Campaign assignment"
@@ -181,7 +205,7 @@ func (s *swarmServer) lineTask(assignment, task string, p swarmPrompt, held, sen
 	if p.Text != "" {
 		switch p.Kind {
 		case swarmPromptTyped:
-			return s.lineSummary(p.Text), "First line of your prompt"
+			return s.typedPromptText(p.Text), "First line of your prompt"
 		case swarmPromptAgentMessage:
 			return s.lineSummary(p.Text), "Started by an agent message"
 		}

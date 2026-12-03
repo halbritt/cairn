@@ -80,16 +80,19 @@ func (s *swarmServer) plantLineName(kind, name string) (string, string) {
 	return kind + ":" + name, name
 }
 func (s *swarmServer) plantNameHasToken(name string) bool {
+	return s.plantTokenIndex(name) >= 0
+}
+
+func (s *swarmServer) plantTokenIndex(text string) int {
 	n := s.plantTokenLength
-	if n == 0 {
-		return false
-	}
-	for i := 0; i+n <= len(name); i++ {
-		if sha256.Sum256([]byte(name[i:i+n])) == s.tokenHash {
-			return true
+	if n > 0 {
+		for i := 0; i+n <= len(text); i++ {
+			if sha256.Sum256([]byte(text[i:i+n])) == s.tokenHash {
+				return i
+			}
 		}
 	}
-	return false
+	return -1
 }
 
 func plantPaneStatus(p swarmPaneView, now time.Time) string {
