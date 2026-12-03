@@ -1,8 +1,7 @@
 """Hermes boundary regressions that run without Hermes installed.
 
-Installed-object checks are check_r03_hermes_installed.py and
-check_r03_hermes_store.py. They start no agent conversation; no remaining
-check runs real Hermes agent, CLI or gateway turns through this adapter.
+Disposable installed-layout and store-integration checks live in
+test_lifecycle_integrations.py and scripts/test-postgres.sh.
 """
 import importlib.util
 import json

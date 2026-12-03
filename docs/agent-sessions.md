@@ -155,12 +155,11 @@ Agy 1.5.6 and its executable hash. Account hooks at
 group in both runs `PreInvocation` twice, then `Stop` twice, and delivers the
 context text to the local provider twice. Identical commands are not
 deduplicated. For a given Cairn hook, the installer must select one active layer
-and detect a conflicting copy in the other layer before writing configuration.
-Installer conflict detection and the full transition remain
-[R-06 qualification requirements](plans/hybrid-runtime-contracts/release.md#required-install-and-transition-behavior).
-The current installer does not implement this check: for Agy hook configuration,
-it reads and writes only the given `--settings` file and does not inspect the
-other layer.
+and detect a conflicting copy in the other layer before writing configuration;
+use [`stage_lifecycle_hooks.py publish-agy`](operator/lifecycle-staging.md#checked-agy-accountproject-publication)
+for cross-layer conflict-checked publication.
+`install-agent-coordination.py` itself reads and writes only the given
+`--settings` file and does not inspect the other layer.
 
 With `--idle-wakeup`, installation also covers the selected account home with
 Herdr's own native integration: it checks `herdr integration status` and runs

@@ -47,7 +47,7 @@ For installation, this means that the same Cairn hook in both layers runs and
 delivers context twice. The installer must select one active layer for a given
 Cairn hook and detect a conflicting copy in the other before writing. See
 [native presence installation](../agent-sessions.md#native-presence-adapters),
-the [R-06 install requirements](../plans/hybrid-runtime-contracts/release.md#required-install-and-transition-behavior),
+[checked Agy account/project publication](../operator/lifecycle-staging.md#checked-agy-accountproject-publication),
 and [checked Agy layer crash recovery](agy-layer-recovery.md).
 Lower-level `stage_lifecycle_hooks.py stage` / `publish-settings` targets only a
 single `--settings` file, whereas `stage_lifecycle_hooks.py publish-agy`

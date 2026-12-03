@@ -129,24 +129,20 @@ The plan has exactly these fields:
 A plan that adds `"receipt_schema": "cairn.lifecycle-compatibility/2"`
 stages a Go-only generation and omits `sources`, `aliases` and `python`. It
 stages no snapshot, interpreter anchor, retained launcher or
-`retained-argv.json`. The receipt has only the `/2` fields (see
-[Go-only receipt](../plans/hybrid-runtime-contracts/release.md#go-only-receipt-2-cairn-785)).
-`selection.json` keeps one checked Go vector per
+`retained-argv.json`. The `/2` receipt has exactly six fields: `schema`,
+`source_revision`, `binary`, `binding`, `memory_config`, and
+`coordination_configs`; no Python member or snapshot directory is read or
+required. `selection.json` keeps one checked Go vector per
 role/timeout label (the image, the role and the eight flags) and an empty
 `launchers` map; `inspect` checks both.
 
 Hook staging derives each row's checked Go launcher from those vectors. It
-refuses any row that would need the retained Python caller, for example any
-bound OpenCode memory row, with "a Go-only generation cannot select the
-retained Python caller". Rows carry `retained_launcher: []`.
+refuses any row that would need a Python caller, for example any bound OpenCode
+memory row, with `"a Go-only generation cannot select the retained Python caller"`.
+Rows carry `retained_launcher: []`.
 
-`test_r04_host_wiring` runs the memory
-and coordination hooks of such a generation for OpenCode, Codex and Claude
-after removing the installer package and every snapshot.
-
-`publish-settings` publishes and reverses `/2` hook rows; the same test
-checks this for Claude in a disposable account. The presence watcher's native
-hook census accepts `/2` rows: the anchor is the checked Go vector, and
+`publish-settings` publishes and reverses `/2` hook rows. The presence watcher's
+native hook census accepts `/2` rows: the anchor is the checked Go vector, and
 `retained_launcher` is empty
 ([census test](../../internal/lifecycle/coordination/shared_unit_census_goonly_test.go)).
 
@@ -248,12 +244,8 @@ R-06/R-07's supported drain, refresh and whole-unit verification. R-02's
 disposable process fixtures prove file selection and actual installed consumers,
 not those live transition claims.
 
-Run the installed process tests through the campaign wrapper, and run
-`python3 -I -B scripts/check_r02_offline_install.py` for the standalone-package
-check. That host orchestration entrypoint builds inside the existing wrapper,
-then starts a second wrapper namespace with only the package bound at `/work`.
-The second namespace contains no checkout or production home. It installs and
-invokes the selected real frontend again after removing the producer inputs.
+Run the installed process checks inside `scripts/test_hybrid_runtime_operations.py`
+so production homes, sockets, network and host processes remain isolated.
 
 ## Checked Agy account/project publication
 
@@ -321,8 +313,9 @@ A checked publisher makes its own recovery record durable before its final
 paired-layer check. Another publisher's in-progress record blocks its rename;
 retained completed records are distinguished by actual old/new file
 correspondence. Unknown records refuse. This uses the existing record format,
-not a new lock. The [bounded concurrency and interruption tests](../verification/r06-agy-concurrency.md#commit-and-durable-intent-ordering)
-remain separate from independent acceptance, native Agy refresh and full R-06.
+not a new lock. Bounded concurrency and crash-interruption coverage lives in
+`scripts/test_r06_agy_layers.py` and `scripts/test_r06_agy_layer_recovery.py`,
+separate from native Agy refresh and whole-unit host cutover.
 Legacy Python writers, power loss and opaque-command attribution remain explicit
 limits. R-07 must exclude legacy installer activity and retain final D6
 readback refusal for duplicate dispatch or unknown unit users.
@@ -585,17 +578,37 @@ The direct Go entry refuses a bound `/2` wake with exit 2
 claim. A session reached only by those wakes receives no wake deliveries until
 its selection is repinned to `/3` and it uses the receipt-checked `/3` entry.
 Ordinary turn boundaries such as Stop and SessionStart continue to deliver.
-Keep this distinction in the later authorized HC-05 cutover and readback; staged
+Keep this distinction during host cutover and readback; staged
 row generation does not repin or change a live session.
 
-`test_r04_host_wiring.py` runs the staged OpenCode plugins and shell argv in
-disposable homes against the checked R-02 path and retained Source, including
-reverse bytes, excluded cells and changed-input refusal.
-`test_r04_bound_wiring.py` compares the six supported bound rows with retained
-Source using the actual staged commands, synthetic authenticated Unix API and
-local selector. The capture rows perform selected-record writes and state commits;
-the offline package check repeats them after producer-package removal without a
-checkout. These fixtures make no real provider call or native-client trust change.
+## Whole-unit cutover and previous-generation rollback
+
+Host lifecycle rollout operates on complete cohorts (`go-rollout-<revision>`),
+publishing `cairn.lifecycle-compatibility/2` generations and checked Go hook
+launchers across every member sharing a binding or watcher directory:
+
+1. Build and stage immutable `cairn-lifecycle`, `cairn-stage-lifecycle`, and
+   `cairn-codex-launch` images alongside per-cohort compatibility generations
+   and `watcher-bindings` copies without mutating live settings.
+2. Atomically switch helper pointers only after staging verifies `bin`,
+   `memory_config`, and `coordination_configs` hashes across all cohorts,
+   preserving prior content-addressed executables and prior `go-rollout-*`
+   directories in place for resident sessions.
+3. Publish hook settings through `stage_lifecycle_hooks.py publish-settings`
+   (or `publish-agy` for paired Agy layers), retaining each emitted
+   `publish-result.json` (`before`/`after` pins) for exact `reverse-settings`
+   rollback, trust updated Codex hooks via `codex app-server`, and restart
+   `cairn-presence.service` against the new `watcher-bindings` directory.
+4. Distinguish fresh sessions from already-resident processes: clients that
+   snapshot hooks at startup (Codex, Claude Code) continue running their
+   preserved prior generation until restart or resume, while per-invocation
+   hook readers (Agy) refresh on the next turn.
+5. Roll back by running `stage_lifecycle_hooks.py reverse-settings` with the
+   retained `publish-result.json` records to restore the previous Go
+   generation's exact settings bytes, re-trusting the previous Codex hook
+   selection, restoring helper pointers, and restarting `cairn-presence.service`
+   against the previous `watcher-bindings` directory. No offline Python
+   restoration closure is maintained.
 
 ### Disposable native OpenCode check
 

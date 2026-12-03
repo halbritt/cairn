@@ -59,9 +59,8 @@ Lifecycle staging and native fixture references:
 [native Claude hook fixture](developer/native-claude-hook-fixture.md), and
 [native Codex hook fixture](developer/native-codex-hook-fixture.md).
 
-Current designs include the
-[hybrid runtime consolidation](plans/hybrid-runtime-consolidation.md) with its
-[organization and implementation plan](plans/hybrid-runtime-implementation.md);
+Open acceptance and burn-in criteria for the hybrid runtime cutover live in
+[hybrid runtime release gates](plans/hybrid-runtime-contracts/release.md);
 see [plans](plans/README.md). The delivered Swarm View contract lives in
 [Swarm View](swarm-view.md).
 
@@ -131,7 +130,6 @@ The feature references below cover behavior, configuration, and failure paths.
 - [Currentness and historical recompilation](currentness-and-replay.md)
 - [Fresh memory at launch](launch-freshness.md)
 - [Inspect an owned run receipt](run-status.md)
-- [Session-targeted recall dispatch](recall-dispatch.md)
 
 ### Coordination and delivery
 

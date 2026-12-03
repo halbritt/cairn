@@ -346,14 +346,6 @@ disposable scripts/check_work_artifact_restore.py --report-directory "$test_root
 disposable scripts/check_scoped_coordination_recipe.py --report-directory "$test_root/scoped-coordination-recipe"
 disposable scripts/check_multi_machine.py "$test_root/multi-machine-home"
 disposable scripts/check_native_notice_batch.py
-# The pinned installed Claude client is an explicit host qualification fixture.
-if [[ -n "${CAIRN_TEST_ONLY:-}" ]]; then
-    native_args=()
-    if [[ -n "${CAIRN_NATIVE_SLICE1_REPORT_DIR:-}" ]]; then
-        native_args+=(--report-directory "$CAIRN_NATIVE_SLICE1_REPORT_DIR")
-    fi
-    disposable scripts/check_native_slice1.py "${native_args[@]}"
-fi
 disposable scripts/check_notice_watcher_eligibility.py
 disposable scripts/check_bound_compact_notice.py
 disposable scripts/check_inbox_resume_disposable.py

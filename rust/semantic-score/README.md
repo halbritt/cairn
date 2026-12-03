@@ -23,8 +23,8 @@ finite-input or refusal policy.
 
 ## Provenance and boundaries
 
-The arithmetic sequence comes from step 4 of
-[`semantic/4`](../../docs/plans/hybrid-runtime-contracts/semantic.md#strict-score-arithmetic-and-indexed-parity),
+The arithmetic sequence comes from step 4 of `semantic/4`
+(`docs/plans/hybrid-runtime-contracts/semantic.md`),
 Git blob `a44b916cf7e48ed579c95f7b4d60fd1914788874`, lines 144-180, and the
 accumulator/max/clamp/round sequence in
 `semantic_rank.py`,

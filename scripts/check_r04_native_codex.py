@@ -22,9 +22,7 @@ import uuid
 from check_r04_native_opencode import digest, native_api_fixture, successful_execs, wait_for
 from codex_app_server_session import CodexAppServerSession, StdioWire
 from codex_loopback_fixture import LoopbackResponsesServer, message_item, write_loopback_config_toml
-from test_f04_activation import encoded, overwrite_fixture
-from test_r02_compatibility_install import InstalledTools
-from test_r04_host_wiring import R04HostWiringTests, pin
+from r04_fixture_support import InstalledTools, R04HostWiringTests, encoded, overwrite_fixture, pin
 
 
 MODEL = 'r04-local-fixture'

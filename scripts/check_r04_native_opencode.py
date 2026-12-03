@@ -27,9 +27,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from test_f04_activation import encoded, overwrite_fixture
-from test_r02_compatibility_install import InstalledTools
-from test_r04_host_wiring import R04HostWiringTests, pin
+from r04_fixture_support import InstalledTools, R04HostWiringTests, encoded, overwrite_fixture, pin
 
 
 def digest(path):

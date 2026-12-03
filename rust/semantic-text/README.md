@@ -14,8 +14,7 @@ This package has no caller wiring, executable, tokenizer or model backend.
 
 ## Provenance
 
-- The accepted requirement is in
-  [`semantic.md:510-516`](../../docs/plans/hybrid-runtime-contracts/semantic.md),
+- The accepted requirement is in `docs/plans/hybrid-runtime-contracts/semantic.md:510-516`,
   Git blob `a44b916cf7e48ed579c95f7b4d60fd1914788874`.
 - The unit fixture copies the existing `PYTHON_WHITESPACE_CODEPOINTS` list in
   [`semantic_fixture_cases.py:10-12`](../../scripts/semantic_fixture_cases.py),

@@ -173,8 +173,8 @@ and math lock entries, NOT a Cargo-produced or resolved lock. It has119 packages
 111 unchanged registry packages and eight local packages. Same registry IDs,
 checksums and dependency edges match byte-derived accepted records. No registry
 version, dependency acquisition or feature request changes. B2 validated
-the combined lock/feature graph before the selected component run, as recorded
-in the [campaign inventory](../../docs/plans/hybrid-runtime-campaign-status.md).
+the combined lock/feature graph before the selected component run; see the
+[offline Rust semantic package guide](../../docs/semantic-package.md).
 
 The projected active graph reuses the selected ORT graph (98 contexts,
 22 scripts, nine host proc macros), adding target math/backend contexts and

@@ -1,7 +1,8 @@
 # 0020 — Go lifecycle runtime and a Rust semantic worker
 
-Status: accepted, 2026-11-06 (commit `0ef7fce7`). Implementation is in progress
-under CAIRN-301.
+Status: accepted, 2026-11-06 (commit `0ef7fce7`); Go lifecycle and Rust
+semantic worker cutover landed (`3740b723`, `42b45658`, `2046de3a`), with open
+burn-in and release gates tracked under CAIRN-301.
 
 ## Question
 
@@ -27,8 +28,9 @@ Two binaries plus the adapters a host requires in-process.
 
 ## Where the detail is
 
-The [consolidation plan](../plans/hybrid-runtime-consolidation.md) holds the
-architecture, and the [implementation plan](../plans/hybrid-runtime-implementation.md)
-and [campaign status](../plans/hybrid-runtime-campaign-status.md) hold the
-sequence and remaining work. Staging, qualification, production cutover and
-retirement are separate release gates.
+[Architecture](../developer/architecture.md),
+[stage lifecycle selections](../operator/lifecycle-staging.md), and
+[offline Rust semantic package](../semantic-package.md) hold the maintained
+component and operator contracts. Open burn-in, semantic full-rebuild, and
+observation-window gates remain in
+[hybrid runtime release gates](../plans/hybrid-runtime-contracts/release.md).

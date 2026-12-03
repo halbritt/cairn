@@ -7,13 +7,15 @@ facade/delegate, multiple complete closures, and one declared shared Codex
 cohort. Original binding, profile, argv and evidence files remain byte-for-byte
 inputs. The generation-local retained format remains supported separately.
 
-The maintained producer is
-[`stage_lifecycle_compatibility.py`](../../scripts/stage_lifecycle_compatibility.py).
-The independent Go checks are shared by the bootstrap association reader and
+The Go validation rules are shared by the bootstrap association reader and
 the native retained hook reader in
 [`retained_package.go`](../../internal/lifecycle/coordination/retained_package.go).
-These interfaces inspect selection data without executing the selected Python
-source or interpreter. Passing them does not establish native refresh, runtime
+The earlier Python `stage-retained` producer was retired with the Python
+lifecycle closure in `2046de3a`; active host generations use Go-only
+`cairn.lifecycle-compatibility/2` staging via
+[`stage_lifecycle_compatibility.py`](../../scripts/stage_lifecycle_compatibility.py).
+These Go readers inspect historical selection data without executing Python
+source or an interpreter. Passing them does not establish native refresh, runtime
 adoption, reverse custody, authenticated drain, or permission to operate a host.
 
 ## Selection and publication

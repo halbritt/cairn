@@ -1,111 +1,60 @@
-# Installed lifecycle bundles
+# Installed lifecycle generations
 
-A lifecycle installation carries the complete implementation needed by its
-memory, coordination, and inbox recall entry points, including the shared
-hook admission module that decides whether any of them runs and the native
-session module that owns the session record's attempt transitions. The shared bundle
-module owns the file inventory, staging, validation, and dependency loading. Installers
-and current native fixtures use that inventory instead of maintaining separate
-lists of helper files.
+A lifecycle installation stages immutable, hash-pinned `cairn-lifecycle`
+binaries, configuration copies, binding manifests, compatibility receipts, and
+content-addressed shell launchers under a private owner-only release root (such
+as `~/.local/share/cairn/go-rollout-<revision>`). Staged hooks execute their
+pinned Go image directly (`cairn.lifecycle-compatibility/2` and
+`cairn.inbox-recall-binding/3`) and never load code from a source checkout, a
+worktree, or `PATH`. The earlier 17-file Python `integrations/lifecycle/`
+bundle runtime was retired in `2046de3a`; Go validators retain `/1` receipt and
+`/2` binding recognition only for historical inspection and refusal checks.
 
-Installers write `lifecycle-bundle.json` after the complete file set. The staged
-loader is marked as installed and requires that manifest; the source loader can
-read adjacent development files. Only the loader receives that installation
-marker, so staging does not change the memory engine's source digest.
-
-Adding a runtime member changes the required inventory. Current staging and
-validation tools require the current complete set. An older installed bundle
-continues to use its own unchanged loader until an explicit complete upgrade;
-new validators do not add missing members to an older selected bundle.
-
-New entry points load their adjacent implementation. They do not search a source
-checkout, a former worktree, or another installation, and they do not silently
-substitute a retained ledger implementation. A missing or changed required file
-is an explicit installation failure. For example, `pinned lifecycle bundle
-changed` means the staged bytes no longer match their pins. Keep the affected
-binding disabled and restage a complete selected release before validating and
-activating it again.
+See [stage lifecycle selections](operator/lifecycle-staging.md) for the exact
+`cairn-stage-lifecycle`, `stage_lifecycle_compatibility.py`, and
+`stage_lifecycle_hooks.py` commands.
 
 ## Identity and binding
 
-The bundle's identity covers its complete file set. It is separate from the
-[caller-origin implementation ID](client-observations.md), which continues to
-identify the memory engine's own source bytes. The caller-origin wire shape is
-unchanged.
+Generation identity covers the complete staged manifest (`manifest.json`),
+`receipt.json`, `selection.json`, configuration snapshots, and pinned binary. It
+is separate from the [caller-origin implementation ID](client-observations.md),
+which identifies the running `cairn-lifecycle` binary image (`/proc/self/exe`
+SHA-256) on outbound local API calls.
 
-Current Go-checked staged bound inbox profiles use `cairn.inbox-recall-binding/3`,
-while legacy Python bundle parity retains `cairn.inbox-recall-binding/2`; both
-require the complete bundle. An older reader must reject an unsupported
-contract instead of accepting a partial set of pins. Validation retains the bytes used for execution, including imported
-helpers; a later file replacement must not silently select different code.
-Modules loaded for one bundle must not come from another bundle's process-wide
-import cache.
+Bound inbox-recall profiles use `cairn.inbox-recall-binding/3`, pinning `binary`
+(`{path, sha256}`), `memory_config`, and `1..8` ordered `coordination_configs`.
+Unbound profiles stage `cairn.lifecycle-compatibility/2` receipts with
+`enabled: false` and `profile_mode: "unbound"`. Missing, tampered, symlinked, or
+mode-widened members fail closed before state locks or API calls run.
 
 ## Shared Go mechanisms
 
-The Go CLI's `LockedStateFile` wrapper uses
-[`internal/statefile`](../internal/statefile/file.go) while retaining each
-caller's validation, checkpoint and publication-on-error policy. The Claude
-bridge uses [`internal/procpeer`](../internal/procpeer/process.go) for process
-measurement and its existing bounded server framing. Go measurement equality
-retains a measurable zombie; Python lifecycle consumers keep their own Z/X
-refusal policy.
+The Go CLI and lifecycle packages share:
 
-Go wake clients use [`procpeer.ConnectClient`](../internal/procpeer/client.go)
-to check the connected Unix peer's credentials and process identity before
-payload. Process-owned mode requires the exact peer PID/start/boot, with an
-optional explicit UID check. Same-user mode checks the selected UID and the
-recorded target identity and returns the actual peer identity, whose PID can
-differ from the target. Protocol, wake custody and refusal classification stay
-with the consuming wake library. Client timing and bounds remain separate from
-the bridge server's 8192-byte request payload and two-second deadlines.
+- [`internal/statefile`](../internal/statefile/file.go) for `flock(LOCK_EX)`,
+  mode-`0600` atomic temp-file renames, and parent-directory `fsync`.
+- [`internal/procpeer`](../internal/procpeer/process.go) and
+  [`procpeer.ConnectClient`](../internal/procpeer/client.go) for `/proc/<pid>/stat`
+  process-start measurement, `boot_id` verification, and `SO_PEERCRED` Unix
+  socket peer checks before wake or bridge payloads are exchanged.
+- [`internal/lifecycle/binding`](../internal/lifecycle/binding/binary_linux.go)
+  for `/3` binary digest, safe-ancestry, and device/inode verification.
 
-These packages do not select an installed bundle or change its executor.
-Installed `/2` pins continue to authenticate their selected Python bytes.
 See the [capability map](reference/lifecycle-slices.md) and
 [primitive test boundaries](developer/testing.md#shared-go-lifecycle-primitives).
 
-The internal `/3` [binary validator](../internal/lifecycle/binding/binary_linux.go)
-compares the pinned executable and running image, including digests, safe staging
-policy and device/inode identity. Identical copies at another inode refuse; a
-safe hard-link alias of the same image can pass. The writable ancestor exception
-covers descriptor-walked, root-owned sticky `/tmp` and `/var/tmp` above a private
-mode-0700 snapshot directory, independently of `TMPDIR`. Production placement
-must be canonical and persistent. The primitive does not check `/` as an ancestor
-or reject noncanonical spellings; the [test guide](developer/testing.md#shared-go-lifecycle-primitives)
-labels those gaps. This helper neither extends `/2` trust to Go nor activates a
-lifecycle consumer.
-
 ## Upgrade and rollback
 
-Existing installed copies keep their existing behavior until explicitly
-upgraded. A bundle upgrade preserves credentials, state locations, and account
-and collection bindings.
+Existing staged generations keep their behavior until a new generation is staged
+and published. Upgrading the ordinary `cairn` CLI does not mutate staged
+`go-rollout-*` hook selections.
 
-Keep the existing drain and restart procedure. Ordinary capture invocations must
-finish before switching engines. For bound inbox recall, stage a complete pinned
-set with activation disabled, validate it, and use the existing activation
-procedure. Previously enabled callbacks and attempts must settle before their
-pinned files are restored. Restart long-lived hosts and watchers as their
-integration instructions require. This does not provide mixed-version fencing
-or uninterrupted rolling upgrades.
-
-An installer refuses to replace code used by an enabled inbox binding. Disable
-the binding and settle its existing work before reinstalling, then regenerate
-pins and validate the complete set before enabling it again. Custom state paths
-and existing configuration fields survive the explicit reinstall.
-
-Retain prior bundles for an explicit rollback. Automatic pruning is outside this
-change. Legacy `/2` bundles retain their original
-source pins; they are not silently refreshed with current helper files. Live
-production bindings run Go `cairn-lifecycle` staged bundles (`go-rollout-*` via
-`cairn-stage-lifecycle`), while `/2` Python bundle contracts remain for parity
-checks.
-
-## Verification
-
-Installed-entry tests must exercise staged files with the source checkout
-unavailable. Loading an installer's source-side engine does not establish that
-the installed entry point can import its dependencies. Check missing and changed
-helpers, bundle isolation, and execution of validated bytes alongside the existing
-caller-origin, activation, and grant-accounting tests.
+To roll out a new lifecycle build, stage a new generation, verify its cohort
+pins, publish hook settings via `stage_lifecycle_hooks.py publish-settings`
+while retaining prior immutable generations on disk for already-running client
+processes, and restart `cairn-presence.service` against the new watcher
+bindings. Roll back by running `stage_lifecycle_hooks.py reverse-settings` with
+the retained publication receipt to restore the previous Go generation's exact
+hook settings and watcher selection; see
+[whole-unit cutover and rollback](operator/lifecycle-staging.md#whole-unit-cutover-and-previous-generation-rollback).

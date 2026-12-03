@@ -70,7 +70,7 @@ account. It then links to authenticated agent setup.
 | Find an agent and inspect its inbox | [Swarm navigation](docs/guides/swarm-navigation.md) |
 | Run a shared service | [Deployment](docs/operator/deployment.md) |
 | Understand or extend Cairn | [Architecture](docs/developer/architecture.md) and [contributing](docs/developer/contributing.md) |
-| Inspect the hybrid runtime campaign | [Code inventory and remaining work](docs/plans/hybrid-runtime-campaign-status.md) |
+| Check open direction and runtime burn-in gates | [Roadmap](docs/roadmap.md) and [hybrid runtime release gates](docs/plans/hybrid-runtime-contracts/release.md) |
 
 Use the [documentation index](docs/README.md) for reference material and advanced
 features. The [glossary](GLOSSARY.md) explains terms used in the API and design.

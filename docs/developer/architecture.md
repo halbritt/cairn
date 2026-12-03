@@ -64,12 +64,12 @@ explicit `--semantic-*` flag when supplied, or auto-discovers an owner-only
 `<CAIRN_HOME>/semantic-rust/active-embed.json` unless `--no-semantic-rust` is
 set. The Go supervisor's presence does not mean inference runs in Go.
 
-The [hybrid runtime plan](../plans/hybrid-runtime-consolidation.md) specifies
-moving lifecycle policy to Go and inference to a separate Rust worker. Read its
-[implementation dependencies](../plans/hybrid-runtime-implementation.md) and
-[release contract](../plans/hybrid-runtime-contracts/release.md) as transition
-requirements. Source inspection, staging and documentation checks do not qualify
-the complete watcher, its bindings and shared-state users for cutover.
+[Decision 0020](../decisions/0020-hybrid-runtime.md) records the consolidation
+onto Go lifecycle binaries and the isolated Rust semantic worker. See
+[stage lifecycle selections](../operator/lifecycle-staging.md) for host cohort
+staging and rollback, and the [hybrid runtime release gates](../plans/hybrid-runtime-contracts/release.md)
+for the open burn-in and signoff criteria. Source inspection, staging and
+documentation checks do not by themselves certify post-cutover host burn-in.
 
 ## Preserve the boundaries
 

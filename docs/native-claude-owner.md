@@ -144,18 +144,12 @@ commands remain in place. The later whole-unit/Go-watcher exchange remains held.
 ## Validation
 
 ```sh
-mise run test:native-slice1 -- /absolute/fresh-report-directory
+go test -race ./internal/lifecycle/native ./cmd/cairn-stage-lifecycle
 ```
 
-This explicit host fixture requires the installed pinned Claude image and
-`strace`, preserves normal host tools/authentication, and creates its own
-PostgreSQL database, API, identities, bindings, application account and clients.
-It verifies real native `/2` → Go `/3` → exact inverse → fresh Python `/2`,
-effective hooks, causal executable/receipt traces, mandatory-memory accounting,
-refusals, and interrupted API recovery. Separate synthetic callback cases verify
-both durable `/2`–`/3` directions with positive grants, leases, journals, issued
-reply retries and retained watcher recovery; those cases do not qualify native
-authority or usefulness. No model prompt or live adoption is exercised.
-
-The pinned native fixture is selected explicitly and is separate from ordinary
-`mise run test:integration`, which remains required for Store changes.
+The Go package tests verify controller command framing, descriptor-pinned
+executable validation, quiescence readback, publication/inverse recovery, and
+process-tree cleanup using disposable state. Live Claude Code cohort publication
+and rollback use `stage_lifecycle_hooks.py publish-settings` and
+`reverse-settings` over Go-only `/2` generations; see
+[stage lifecycle selections](operator/lifecycle-staging.md).

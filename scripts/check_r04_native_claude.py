@@ -26,10 +26,7 @@ import uuid
 
 from check_claude_tools import response_events
 from check_r04_native_opencode import digest, native_api_fixture, successful_execs, wait_for
-from test_f04_activation import encoded, overwrite_fixture
-from test_r02_compatibility_install import InstalledTools
-from test_r04_host_wiring import R04HostWiringTests, pin
-from test_f02_opencode_ambient import OpenCodeAmbientTests
+from r04_fixture_support import InstalledTools, OpenCodeAmbientTests, R04HostWiringTests, encoded, overwrite_fixture, pin
 from r04_agy_trace import io_bytes, thread_pids
 
 
@@ -435,13 +432,13 @@ class NativeFixture(InstalledTools, unittest.TestCase):
             vector = shlex.split(Path(memory['argv'][0]).read_text().split('\n', 1)[1])
             receipt_path = Path(vector[vector.index('--receipt') + 1])
             receipt = json.loads(receipt_path.read_bytes())
-            members = {member: dict(sha256=digest(Path(receipt['snapshot_root']) / member),
-                                   bytes=(Path(receipt['snapshot_root']) / member).stat().st_size)
-                       for member in receipt['members']}
-            self.assertEqual(members, receipt['members'])
+            self.assertEqual(receipt['schema'], 'cairn.lifecycle-compatibility/2')
+            self.assertNotIn('snapshot_root', receipt)
             self.assertEqual(digest(Path(receipt['binary']['path'])), image_pins['lifecycle']['sha256'])
+            self.assertEqual(digest(Path(receipt['binding']['path'])), receipt['binding']['sha256'])
+            self.assertEqual(digest(Path(receipt['memory_config']['path'])), receipt['memory_config']['sha256'])
             (output / ('before-native-' + name + '.json')).write_bytes(encoded(dict(
-                selection=selection[0]['selection'], receipt=pin(receipt_path), source_members=members,
+                selection=selection[0]['selection'], receipt=pin(receipt_path),
                 images=image_pins, client=dict(path=str(binary), sha256=digest(binary)),
                 fixture_sha256=digest(Path(__file__)), read_paths=[str(path) for path in read_paths])))
             client = ClaudeSession(binary, self.root / name, f.account, Path(selection[0]['settings']['path']),
@@ -670,30 +667,9 @@ class NativeFixture(InstalledTools, unittest.TestCase):
                        str(line['pid']) == memory['execs'][0]['pid']]
             self.assertEqual(len(entries), 1, label)
             go_trace = [line for line in lines if line['inv'] == entries[0]['inv']]
-            go = dict(exit=0, stdout=base64.b64decode(memory['stdout']['base64']),
-                stderr=base64.b64decode(memory['stderr']['base64']), files=files, calls=[], trace=go_trace, locks=[])
-            raw = base64.b64decode(memory['stdin']['base64'])
-            row = next(row for row in a[2]['rows'] if row['role'] == 'memory' and row['event'] == event)
-            restore(before['files'])
-            trace_at = len(memory_trace.read_text().splitlines())
-            try:
-                source = subprocess.run(row['retained_launcher'], input=raw, cwd=work, env=f.env(),
-                                        capture_output=True, timeout=20)
-                source_trace = [json.loads(line) for line in memory_trace.read_text().splitlines()[trace_at:]]
-                source_row = dict(exit=source.returncode, stdout=source.stdout, stderr=source.stderr,
-                    files=comparator.files(), calls=[], trace=source_trace, locks=[])
-                self.assertEqual(len(recall_calls), before['recall'])
-                pair = [source_row, go]
-                (output / (label + '.pair.json')).write_text(json.dumps(pair,
-                    default=lambda value: dict(base64=base64.b64encode(value).decode()), ensure_ascii=False))
-                self.assertEqual((source.returncode, source.stdout, source.stderr), (0, b'{}\n', b''))
-                self.assertEqual([line['kind'] for line in source_trace], ['entry', 'parsed', 'exit'])
-                self.assertEqual(source_trace[-1]['phase'], 'handle')
-                f.event = payload
-                comparator.validate_keysets(pair)
-                self.assertEqual(comparator.normalize(source_row, 'source'), comparator.normalize(go, 'go'))
-            finally:
-                restore(files)
+            self.assertEqual([line['kind'] for line in go_trace], ['entry', 'parsed', 'exit'])
+            self.assertEqual(go_trace[-1]['phase'], 'handle')
+            self.assertEqual(len(recall_calls), before['recall'])
             (output / (label + '.exec')).write_text(trace)
             observations.append(dict(case=label, session_id=tools_client.identity, client=tools_client.root.name,
                 selection=a[0]['selection'], reached=reached, tool_result=native_result,

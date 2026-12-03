@@ -13,8 +13,8 @@ exposes them through the shared `host:exec` runner (`mise tasks ls`, `mise run c
 | Any Go change | `make check` and relevant package tests |
 | Store or database behavior | `make test-integration` and `make check` |
 | Backup, restore, or lifecycle recovery | `make test-lifecycle` plus affected integration tests |
-| Python lifecycle hooks | Relevant Python tests and affected native integration fixtures |
-| Inactive hybrid runtime operations | `make test-hybrid-runtime-operations` |
+| Lifecycle hooks, coordination, or staging | `go test -race ./internal/lifecycle/... ./cmd/cairn-lifecycle ./cmd/cairn-stage-lifecycle` plus `make test-python` |
+| Isolated sandboxed checks | `make test-isolated` (`scripts/test_hybrid_runtime_operations.py`) |
 | OpenCode adapter | Node checks and affected integration fixtures |
 | Documentation | `python3 scripts/verify_docs.py` plus manual source/example review |
 
@@ -25,50 +25,15 @@ separate documentation checker.
 `make test` runs Go first, then runs the Python unittest files six at a
 time. To run just the Python suite, use `make test-python`. For a serial
 run, set `PYTHON_TEST_JOBS=1` on either command. Each file runs in its
-own interpreter and prints its result and elapsed time. The retained-hook
-census runs after the other files because its live process check has a
-15-second deadline.
+own interpreter and prints its result and elapsed time.
 
-### Lifecycle publication and deadline fixtures
+### Lifecycle and memory process fixtures
 
-The F-04 state/failure tests and `test_r02_installed_contracts` exercise actual
-Go activation, with the latter using the installed R-02 file producer. Their
-Linux syscall-fault cases need `strace`, `libseccomp.so.2` and kernel seccomp user
-notification support. `scripts/fixture_publication_fault.py` selects actual regular
-`.cairn-state-*` file descriptors and parent-directory syncs in the fixture's
-exact ledger directory. Renames select their exact destination in `strace`.
-Fault ordinals span Go threads; scheduler eventfds and diagnostic writes continue. Missing support fails the
-fixture rather than replacing the fault with a simulated result.
-
-The retained-cue test compares the absolute deadline observed by Go with the
-retained phase's deadline, then controls that phase's clock to check the actual
-pending-lookup timeout against an eighth-second remainder. The fixture repins its
-test-only observer through its selected source producer. The public parent's
-timer and subprocess clocks stay real; separate parent-timer cases cover the
-full trusted hook budgets. This avoids requiring process startup within the
-last 400 milliseconds of a two-second deadline on a loaded host.
-
-### Checked memory process fixtures
-
-For the checked ordinary memory provider path, run the installed Source/Go
-process comparison with synthetic Unix API and selector processes:
-
-```sh
-mise run test:unit -- test_f02_ordinary_provider -v
-mise run test:unit -- test_f02_opencode_ambient test_f02_claude_ambient test_f02_hermes_ambient -v
-```
-
-The provider fixture compares stdout, stderr, exit, state, API requests, caller
-attribution and selector argv/input. It validates private cwd, child environment
-and direct-child exit. It normalizes measured durations and their pipe-readiness
-insertion order while retaining their observed membership. Every internal pull
-must have a unique UUID of the correct version; delivered entries additionally
-expose the original intent needed to check exact UUIDv5 derivation. Private
-rejected candidates do not expose that original UUIDv4 in hook output.
-The fixture never substitutes Source handler logic or invokes a real provider.
-The retained `/3` Codex frontend delegates bound `agent_tools` recall to its
-pinned Go image; those rows are controls with that actual origin. No-binding
-Codex comparisons execute the independent Python Source body.
+Go package tests under `internal/lifecycle/{admission,binding,coordination,install,journal,memoryclient,memoryhook,memoryhost,native,transcript,wake}`
+and `cmd/{cairn-lifecycle,cairn-stage-lifecycle}` verify hook admission,
+receipt-checked execution, memory recall/capture, journal settlement, wake
+transports, and crash/interruption boundaries against local Unix-socket and
+file fixtures without invoking real model providers.
 See the [capability map](../reference/lifecycle-slices.md#checked-memory-callers-and-selectors)
 for the supported caller boundary.
 
@@ -94,13 +59,6 @@ mise run test:store -- ./core '^TestSessionQuiescence'
 ```
 
 This focused command does not replace the full integration check for store changes.
-
-For the explicit installed-Claude control-only qualification, use
-`mise run test:native-slice1 -- /absolute/fresh-report-directory`. It uses the
-same disposable API/PostgreSQL fixture. Set `CAIRN_CLAUDE_BINARY` to the pinned
-Claude 2.1.326 executable, or put that version of `claude` on `PATH`. No model
-prompt or installed settings change is made. See the
-[fresh native owner contract](../native-claude-owner.md).
 
 To work on a particular Python integration fixture:
 
@@ -207,25 +165,19 @@ uses the verified Unix client functions in `procpeer`.
 | `internal/statefile/file_test.go` and `crash_test.go` | State publication, propagated I/O errors and owned-child crashes at existing write boundaries; these do not simulate power loss. |
 | `internal/procpeer/frame_test.go` | The retained bridge's 8192-byte request payload bound and two-second server deadlines. |
 | `internal/procpeer/client_test.go` | Client credential/identity checks before payload, caller-selected timing, line bounds and a cumulative connection read budget, using Go-only private fixtures. |
-| `internal/procpeer/process_test.go` | Measurement identity and the separate Go/Python zombie policies; the zombie comparison invokes the retained Python helper. |
+| `internal/procpeer/process_test.go` | Measurement identity and zombie refusal policies across `/proc` fixtures. |
 | `internal/claudechannel/claudechannel_test.go` | Retained bridge protocol, publication, ownership and refusal behavior. |
 | `internal/lifecycle/binding/binary_linux_test.go` | Staged image ownership, safe paths, digest/inode identity, deleted/replaced images and descriptor metadata changes. |
-| `scripts/test_foundation_f01_dispatch.py` | Retained Python client against the real Claude bridge and checked-image fixtures. |
 
-Select the tests for the affected consumer explicitly when a Go-only check is
-required. Client tests have the `TestClient` prefix; the zombie comparison is a
-separate test with a Python dependency. Socket fixtures use private temporary
+Select the tests for the affected consumer explicitly when a focused Go check is
+required. Socket fixtures use private temporary
 paths; process-control fixtures act only on children they created. These checks
 cover source behavior. Installed lifecycle selection and runtime qualification
 remain separate.
 
-F-01 process and image fixtures require Go and Python and act only on their own staged files and child processes. They establish source behavior when executed; they do not qualify an installed lifecycle selection. Campaign tests run under `scripts/test_hybrid_runtime_operations.py` (`make test-hybrid-runtime-operations` or `make test-isolated`) to hide production homes, sockets, network and host processes. Build and vet results alone are not parity acceptance.
+Sandboxed native-client checks run under `scripts/test_hybrid_runtime_operations.py` (`make test-isolated`) to hide production homes, sockets, network and host processes. Build and vet results alone are not runtime acceptance.
 
-The retained real-registry assertion uses a fresh private build supplied
-through its test's `build_cairn` helper. The retained
-`scripts/test_claude_channel.py` assertions stay unchanged; the wrapper neither
-uses nor clears the UID-shared temporary binary cache. Other retained Claude
-client cases use Python fake peers. Frame cases include an independent literal
+Frame cases in `internal/procpeer` and `internal/claudechannel` include an independent literal
 8192-byte success, valid-JSON 8193-byte refusal and an oversized open sender
 without a newline; the latter must refuse by byte bound before the deadline.
 

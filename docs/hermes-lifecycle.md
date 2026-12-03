@@ -92,25 +92,14 @@ calling the conversation API. This does not qualify gateway refresh, existing
 live sessions, whole watcher activation or operational rollback. Release owns
 those separate qualification steps.
 
-The focused command checks use intercepted process calls and an owned real
-interruption fixture. The installed probe
-uses the real R-02 producer, selected Go processes, a local API fixture and an
-explicit existing Hermes interpreter/source. It fails when required native
-imports are unavailable. Run it through `mise run host:exec`, retaining its
-fresh `--output` directory, source/image pins, streams and API/state evidence.
-Its external selector is scripted; it starts no model conversation or messaging
-transport. `scripts/check_r03_hermes_installed.py --help` lists the required
-paths. `scripts/check_r03_hermes_store.py` adds an owned PostgreSQL/API case using
-frozen executables: real SDK retrieval and capture, stored note/observation
-effects, fixture-dialogue exclusion and observed service shutdown. Its required
-paths are explicit and its selector remains scripted. Use the installed probe's
-`--positive` mode to qualify admitted tool and provider-fallback rows; the default
-mode exercises baseline refusal controls. The Store probe's `--recall-mode ambient
---semantic-fallback --positive-tools` case seeds five optional notes to require
-both real preview and body selection, then checks authenticated selected capture,
-deduplication, privacy, tool state and service cleanup. A refusal control never
-counts as a successful supported operation. These disposable proofs do not
-authorize selecting the route for a live profile or qualify gateway activation.
+The focused command and adapter checks run in `scripts/test_hermes_lifecycle.py`,
+`scripts/test_hermes_coordination.py`, `scripts/test_r03_hermes_commands.py`, and
+`scripts/test_r03_hermes_installer.py` using real Go `cairn-lifecycle` and
+`cairn-stage-lifecycle` staging with disposable local API and scripted selector
+fixtures. `scripts/check_hermes_coordination.py` exercises live disposable
+PostgreSQL/API coordination when `CAIRN_HERMES_PYTHON` and `CAIRN_HERMES_ROOT`
+are supplied. These disposable checks do not measure downstream selection
+quality or qualify live Slack gateway restarts.
 
 ## Conversation controls
 
@@ -204,16 +193,18 @@ request-format checks before recall is claimed for them.
 
 ## Verification
 
-Run focused boundary regressions in `scripts/test_hermes_lifecycle.py` without Hermes:
+Run focused Hermes lifecycle and coordination regressions without Hermes:
 
 ```sh
-python3 -B -m unittest discover -s scripts -p 'test_*lifecycle.py'
+python3 -B scripts/test_hermes_lifecycle.py
+python3 -B scripts/test_hermes_coordination.py
+python3 -B scripts/test_r03_hermes_commands.py
+python3 -B scripts/test_r03_hermes_installer.py
 ```
 
-For installed-object and PostgreSQL/API verification against scripted model
-endpoints, run `scripts/check_r03_hermes_installed.py` and
-`scripts/check_r03_hermes_store.py` as described under
-[Receipt-selected memory staging](#receipt-selected-memory-staging). Passing
+For installed Hermes coordination against a disposable PostgreSQL/API cluster,
+set `CAIRN_HERMES_PYTHON` and `CAIRN_HERMES_ROOT` when running
+`scripts/check_agent_events.py` (`scripts/check_hermes_coordination.py`). Passing
 these mechanics does not measure long-term selection quality or task benefit.
 
 Hermes enables bounded semantic discovery alongside lexical discovery. A weak

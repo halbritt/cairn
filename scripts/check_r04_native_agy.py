@@ -23,9 +23,7 @@ import uuid
 
 from check_r04_native_opencode import digest, native_api_fixture, successful_execs, wait_for
 from r04_agy_trace import calls, directory_refusal, exec_lines, exits, file_read, hook_writes, io_bytes, joined_pids, loopback_connections, metadata_refusal, opened_paths, thread_pids, walked_path
-from test_f04_activation import encoded, overwrite_fixture
-from test_r02_compatibility_install import InstalledFixture, InstalledTools
-from test_r04_host_wiring import R04HostWiringTests, pin
+from r04_fixture_support import InstalledFixture, InstalledTools, R04HostWiringTests, encoded, overwrite_fixture, pin
 
 
 MODEL = 'Gemini 3.8 Flash (Low)'

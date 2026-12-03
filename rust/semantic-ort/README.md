@@ -59,8 +59,8 @@ provenance. The runtime must report exactly `1.29.0` and supply API 29.
 
 This mechanism still requires Release's supported-host qualification: executable
 memfd/seal and procfs availability, dynamic dependencies and their actual maps,
-ABI/CPU dispatch, and the external mapped-library observation required by
-[semantic/4](../../docs/plans/hybrid-runtime-contracts/semantic.md).
+ABI/CPU dispatch, and the external mapped-library observation required by the
+[offline Rust semantic package guide](../../docs/semantic-package.md).
 A sealed payload does not bind every dependent library. The reference executes
 a different static ORT inside its Python extension; same version is not raw-bit
 equivalence. There is no alternate/default/system runtime fallback.

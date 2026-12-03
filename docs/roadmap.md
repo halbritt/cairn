@@ -33,14 +33,17 @@ consolidation work:
 
 ### Hybrid runtime (CAIRN-301)
 
-Go takes over the lifecycle logic that Python held, and a Rust worker serves
-semantic inference ([decision 0020](decisions/0020-hybrid-runtime.md)). Source
-for both is published. The remaining gates are qualification of each complete
-watcher unit, the production transition (R-07) and retirement of the Python
-runtime (R-08, CAIRN-785). The
-[campaign status](plans/hybrid-runtime-campaign-status.md) lists what is open,
-and the [release contract](plans/hybrid-runtime-contracts/release.md#work-items-and-release-gates)
-holds the criteria.
+Go now runs host lifecycle hooks, presence supervision, and launcher staging
+(`cmd/cairn-lifecycle`, `cmd/cairn-stage-lifecycle`, `cmd/cairn-codex-launch`),
+the legacy Python `integrations/lifecycle/` runtime is retired from source
+(`2046de3a`, CAIRN-785), and the isolated Rust semantic worker serves embedding
+and ranking inference ([decision 0020](decisions/0020-hybrid-runtime.md);
+`proximal` cut over under R-07). Remaining open gates before closing CAIRN-301
+are the 24-hour continuous post-cutover observation window across active
+harness lanes, a full post-cutover `cairn semantic-requeue` rebuild, natural
+refresh of pre-cutover resident Codex/Claude processes, and final cross-host
+signoff (`R-08`, `R-09`, `HC-05`, `HC-06`) in the
+[hybrid runtime release gates](plans/hybrid-runtime-contracts/release.md#work-items-and-release-gates).
 
 ## Swarm view (CAIRN-826)
 

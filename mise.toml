@@ -57,16 +57,6 @@ run = '''sh -eu -c '
 exec mise run host:exec -- --timeout 15m --weight 2 -- bash scripts/test-postgres.sh --go "$@"
 ' sh'''
 
-[tasks."test:native-slice1"]
-description = "Qualify the pinned installed Claude control-only owner against disposable API/PG; optional fresh report directory"
-run = '''sh -eu -c '
-if [ "$#" -gt 1 ]; then
-  echo "usage: mise run test:native-slice1 -- [ABSOLUTE_FRESH_REPORT_DIRECTORY]" >&2
-  exit 2
-fi
-exec mise run host:exec -- --timeout 15m --weight 2 -- env CAIRN_TEST_ONLY=check_native_slice1 "CAIRN_NATIVE_SLICE1_REPORT_DIR=${1:-}" make test-integration
-' sh'''
-
 [tasks."test:lifecycle"]
 description = "Run backup, restore, and local lifecycle recovery checks (make test-lifecycle)"
 run = "mise run host:exec -- --timeout 20m --weight 2 -- make test-lifecycle"

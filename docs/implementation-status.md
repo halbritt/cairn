@@ -35,18 +35,24 @@ and [Codex](mcp/codex.md#native-windows-plugin) (`plugins/cairn-codex-windows/`)
 plugins, which run `cairn mcp` over a forced-command Windows OpenSSH alias
 (`cairn-mcp`) while keeping tokens on the Cairn host.
 
-[Lifecycle integrations](lifecycle-bundles.md) support selective recall, capture,
-and continuity around session boundaries. An installed bundle must be upgraded
-explicitly. A client that can call memory tools does not thereby have automatic
-recall, inbox delivery, or every lifecycle hook enabled.
+[Installed lifecycle generations](lifecycle-bundles.md) support selective
+recall, capture, and continuity around session boundaries. An installed
+generation must be staged and published explicitly
+([stage lifecycle selections](operator/lifecycle-staging.md)). A client that can
+call memory tools does not thereby have automatic recall, inbox delivery, or
+every lifecycle hook enabled.
 
-Host lifecycle execution follows the installation's pinned selection.
-[Lifecycle bundles](lifecycle-bundles.md) document the staged Go
-`cairn-lifecycle` entry points and retained Python compatibility bundles.
-Check the installed binding and active hooks when diagnosing lifecycle
-behavior. For semantic discovery, the API supervises a separately configured
-worker. See the [runtime and semantic worker
-architecture](developer/architecture.md#host-runtime-and-semantic-workers).
+Host lifecycle execution follows the installation's pinned Go selection
+(`cairn.lifecycle-compatibility/2` and `cairn.inbox-recall-binding/3` running
+`cairn-lifecycle`; the earlier Python lifecycle bundle is retired from source,
+with `/1`–`/2` schema recognition kept only for historical inspection). Check
+the installed binding, active hook settings, and whether a long-lived client
+process has refreshed since the last publication when diagnosing lifecycle
+behavior. For semantic discovery, `cairn serve` supervises the staged Rust
+worker (`<CAIRN_HOME>/semantic-rust/active-embed.json` by default unless
+overridden or `--no-semantic-rust` is set; see
+[offline Rust semantic package](semantic-package.md) and the
+[runtime and semantic worker architecture](developer/architecture.md#host-runtime-and-semantic-workers)).
 
 ## Coordination
 
@@ -132,8 +138,9 @@ interface. [CLI](reference/cli.md), [API](reference/api-rest.md), and
 [MCP](reference/mcp-tools.md) references identify their respective access paths.
 
 The [lifecycle capability map](reference/lifecycle-slices.md) lists shared Go
-lifecycle mechanisms (`statefile`, `procpeer`, `binding`, `memoryhost`, and
-`memoryhook`) and checked memory caller boundaries. A shared helper is not
+lifecycle mechanisms (`statefile`, `procpeer`, `binding`, `memoryhost`,
+`memoryhook`, `journal`, `transcript`, `wake`, and `coordination`) and checked
+memory caller boundaries. A shared helper is not
 proof that an integration activates or invokes it on every launch or tool call;
 check the caller obligations and installed runtime selection before relying on
 it as an enforcement boundary.

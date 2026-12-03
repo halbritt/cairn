@@ -27,7 +27,8 @@ the removed files is `fe5743f8`; read them with `git show fe5743f8:<path>`.
 
 ## Exceptions that remain
 
-A dated record stays while tracked code reads it or an open campaign cites it.
-The remaining files under `docs/verification/` are the CAIRN-301 release
-evidence and a few reports that guides or open plans cite. Remove them when
-that work closes.
+A dated record stays only while tracked code reads it or an open campaign cites
+it; see [dated records](../verification/README.md). Superseded CAIRN-301 slice
+and transition drafts were removed when the Python lifecycle runtime was
+retired in `2046de3a`; open burn-in evidence lives in the hosted Cairn campaign
+ledger and Plane.
