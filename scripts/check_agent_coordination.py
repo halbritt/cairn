@@ -105,6 +105,12 @@ def check(binary, root, repo, api_call):
             assert result['code'] != 0 and output['status'] == status, result
         return output
 
+    def assert_compact_request(process, session, boundary, context):
+        handle = context['compact_handle']
+        prompt = boundary['hookSpecificOutput']['additionalContext']
+        assert f'inspect {handle}' in prompt and 'compact_read_text' in prompt, prompt
+        assert compact(process, session, 'read', handle)['source'] == context['source']
+
     def watch():
         subprocess.run([str(script), "coordination", "watch", "--config-dir", str(configs), "--once"],
                        capture_output=True, text=True, timeout=15, check=True)
@@ -417,9 +423,9 @@ def check(binary, root, repo, api_call):
             assert not any(json.loads(p.read_text())['event_id']==idle_event['event_id']
                            for p in (state/'inbox').glob('*.json')), 'watcher delivered native context'
         injected = hook(second, idle_native)
-        assert 'structured inbox context' in injected['hookSpecificOutput']['additionalContext']
         idle_context = next(json.loads(p.read_text()) for p in (state/'inbox').glob('*.json')
                             if json.loads(p.read_text())['event_id']==idle_event['event_id'])
+        assert_compact_request(second, 'native-idle-host', injected, idle_context)
         assert idle_context['agent_id']==idle_agent['agent_id'] and idle_context['execution_id']==idle_agent['execution_id']
         assert idle_context['delivery_id']==idle_status['delivery_id'] and idle_context['source']==idle_event['ref']
         idle_status = api_call('alice','event-status',idle_event['event_id'])['deliveries'][0]
@@ -441,7 +447,7 @@ def check(binary, root, repo, api_call):
         queued_agent = next(a for a in api_call('bob','agents','list')['agents'] if a['native_session_id']=='native-queue-owner')
         queued_message = api_call('alice','publish','--request-id',str(uuid.uuid4()),'--to',queued_agent['inbox'],
             '--kind','request','--version',str(source['version']),source['record_id'])
-        assert 'structured inbox context' not in hook(queued_owner, queued_event).get('hookSpecificOutput', {}).get('additionalContext', '')
+        assert 'Cairn has a request' not in hook(queued_owner, queued_event).get('hookSpecificOutput', {}).get('additionalContext', '')
         queued_delivery = api_call('alice','event-status',queued_message['event_id'])['deliveries'][0]
         assert queued_delivery['state']=='pending' and queued_delivery['attempts']==0
         queued_path = coordination_config.state_path(installed_config, queued_event['session_id'])
@@ -504,7 +510,9 @@ def check(binary, root, repo, api_call):
         uncertain = api_call('alice', 'publish', '--request-id', str(uuid.uuid4()), '--to', crash_agent['inbox'],
             '--kind', 'request', '--version', str(source['version']), source['record_id'])
         injected = hook(crashed, dict(event, session_id='native-crashed-delivery'))
-        assert 'structured inbox context' in injected['hookSpecificOutput']['additionalContext']
+        crash_context = next(json.loads(p.read_text()) for p in (state/'inbox').glob('*.json')
+                             if json.loads(p.read_text())['event_id'] == uncertain['event_id'])
+        assert_compact_request(crashed, 'native-crashed-delivery', injected, crash_context)
         watch()  # Renews both presence and the delivery while its owner lives.
         assert api_call('alice', 'event-status', uncertain['event_id'])['deliveries'][0]['state'] == 'leased'
         crashed.terminate()
@@ -512,7 +520,7 @@ def check(binary, root, repo, api_call):
         watch()
         assert api_call('alice', 'event-status', uncertain['event_id'])['deliveries'][0]['state'] == 'failed'
         resumed_context = hook(second, dict(event, session_id='native-crashed-delivery'))
-        assert 'structured inbox context' not in resumed_context.get('hookSpecificOutput', {}).get('additionalContext', ''), 'uncertain native work replayed on resume'
+        assert 'Cairn has a request' not in resumed_context.get('hookSpecificOutput', {}).get('additionalContext', ''), 'uncertain native work replayed on resume'
         current_crash_agent = entry(crash_agent['agent_id'])[0]
         assert current_crash_agent['execution_id'] != crash_agent['execution_id']
         notice = api_call('alice', 'publish', '--request-id', str(uuid.uuid4()), '--to', crash_agent['inbox'],
