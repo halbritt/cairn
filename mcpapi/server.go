@@ -35,6 +35,7 @@ type Config struct {
 	// the tool-call thread is used instead. When NativeSessionID is empty,
 	// CoordinationStateRoot optionally resolves a unique live session bound to
 	// the closest ancestor host process (such as Agy or Hermes).
+	Documentarian         bool
 	Messaging             bool
 	NativeSessionID       string
 	CoordinationStateRoot string
@@ -55,6 +56,9 @@ func (c Config) Validate() error {
 	}
 	if c.SearchView != "" && c.SearchView != "compact/1" && c.SearchView != "full" {
 		return fmt.Errorf("MCP search view must be compact/1, full, or omitted")
+	}
+	if c.Documentarian && !c.Messaging {
+		return fmt.Errorf("--documentarian requires --messaging for session-bound calls")
 	}
 	if c.NativeSessionID != "" && (!c.Messaging || c.CodexThread) {
 		return fmt.Errorf("a native session ID requires --messaging and cannot be combined with --codex-thread")
@@ -283,6 +287,9 @@ func NewServer(client *localapi.Client, config Config) (*mcp.Server, error) {
 		if err := addMessagingTools(server, messagingTools{client: client, config: config}); err != nil {
 			return nil, err
 		}
+	}
+	if config.Documentarian {
+		addDocumentarianTools(server, messagingTools{client: client, config: config})
 	}
 	return server, nil
 }
