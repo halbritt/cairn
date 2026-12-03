@@ -36,6 +36,10 @@ MCP_ONLY_TOOLS = {
     # Reports the running MCP facade build, its profile and API capabilities. The
     # adapter has no facade process: OpenCode loads the installed tool file itself.
     "cairn_client_info",
+    # Editorial commands are registered only on the optional MCP editor facade.
+    # The OpenCode adapter contributes observations through its ordinary writes.
+    "cairn_documentarian_status", "cairn_documentarian_propose",
+    "cairn_documentarian_claim", "cairn_documentarian_apply",
 }
 # Adapter tools with no MCP counterpart.
 ADAPTER_ONLY_TOOLS = set()
