@@ -1113,20 +1113,20 @@ func (c *CLI) formatHookTurnOutput(ctx context.Context, ns *NativeSession, confi
 		}
 	}
 	toolCapture := value.SameText(config.Get("harness"), "opencode") && value.SameText(observation.Get("event"), "TurnStart") && value.Truth(config.Get("opencode_cancel_enabled")) && value.Truth(state.Get("inbox_attempt").Get("turn_exclusive")) && nativeEqual(state.Get("inbox_attempt").Get("native_turn_id"), observation.Get("native_turn_id"))
-	openCodeMember := value.SameText(config.Get("harness"), "opencode") && value.Truth(agent.Get("documentarian_campaign"))
-	if message == "" && !toolCapture && !openCodeMember {
+	adapterMember := (value.SameText(config.Get("harness"), "opencode") || value.SameText(config.Get("harness"), "hermes")) && value.Truth(agent.Get("documentarian_campaign"))
+	if message == "" && !toolCapture && !adapterMember {
 		return value.Mapping(), nil
 	}
 	if value.SameText(config.Get("harness"), "agy") {
 		return nativeMap("injectSteps", nativeList(nativeMap("ephemeralMessage", message))), nil
 	}
 	output := nativeMap("hookSpecificOutput", nativeMap("hookEventName", observation.Get("event"), "additionalContext", message))
-	if toolCapture || openCodeMember {
+	if toolCapture || adapterMember {
 		admission := nativeMap()
 		if toolCapture {
 			admission.Set("tool_capture", value.Boolean(true))
 		}
-		if openCodeMember {
+		if adapterMember {
 			admission.Set("documentarian_member", value.Boolean(true))
 		}
 		if delivered {

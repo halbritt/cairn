@@ -46,17 +46,19 @@ class HermesProviderObservation(unittest.TestCase):
 
             def run(*_, **kwargs):
                 sent.append(json.loads(kwargs['input']))
-                return types.SimpleNamespace(returncode=0, stdout='{}')
+                return types.SimpleNamespace(returncode=0, stdout=json.dumps({'cairn': {'documentarian_member': True}}))
 
             with patch.object(plugin.subprocess, 'run', side_effect=run), patch.dict(os.environ, CAIRN_WAKE_CONTEXT='wake.json'):
                 try:
+                    callbacks['pre_llm_call'](session_id='owner', turn_id='owner:turn', platform='cli')
+                    self.assertNotIn('source', sent[-1])
                     callbacks['pre_llm_call'](session_id='owner', turn_id='owner:turn', platform='cli',
                                               conversation_history=[{'_compressed_summary': True, 'content': 'PRIVATE'}])
                     self.assertEqual(sent[-1]['source'], 'compact')
                     self.assertEqual(len(sent[-1]['compaction_marker']), 64)
                     callbacks['pre_llm_call'](session_id='child', parent_session_id='owner')
                     callbacks['api_request_error'](session_id='child', status_code=429, reason='rate_limit')
-                    self.assertEqual(len(sent), 1)
+                    self.assertEqual(len(sent), 2)
                     callbacks['api_request_error'](session_id='owner', status_code=429, reason='rate_limit',
                                                    error={'message': 'PRIVATE'}, request={'body': 'PRIVATE'})
                     self.assertEqual(sent[-1]['provider_failure'],
