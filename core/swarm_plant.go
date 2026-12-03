@@ -31,8 +31,11 @@ type PlantQueue struct {
 	Oldest time.Time
 }
 type PlantMembership struct {
-	Name, Member string
-	Gate         bool
+	Name, Member                            string
+	Gate                                    bool
+	Headline                                string
+	BriefAsOf                               *time.Time
+	ActiveAssignments, CompletedAssignments int
 }
 
 const plantOnline = "NOT stopped AND expires_at > $2 AND database_generation = $3"
@@ -109,10 +112,16 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 		a := &out.Sessions[i]
 		index["agent/"+a.ID] = a
 	}
-	rows, err = tx.Query(ctx, `WITH gates AS (SELECT DISTINCT campaign FROM cairn.campaign_ledger_item WHERE repo=$1 AND ((kind IN ('decision','blocker') AND status IN ('open','escalated')) OR (kind='hold' AND status='active')))
-	SELECT c.campaign,coalesce(m.member,''),g.campaign IS NOT NULL
+	rows, err = tx.Query(ctx, `WITH ledger AS (
+	SELECT campaign, bool_or((kind IN ('decision','blocker') AND status IN ('open','escalated')) OR (kind='hold' AND status='active')) AS gated,
+	count(*) FILTER (WHERE kind='assignment' AND status IN ('planned','dispatched','in_progress','review')) AS active,
+	count(*) FILTER (WHERE kind='assignment' AND status='completed') AS completed
+	FROM cairn.campaign_ledger_item WHERE repo=$1 GROUP BY campaign)
+	SELECT c.campaign,coalesce(m.member,''),coalesce(l.gated,false),coalesce(b.headline,''),b.as_of,coalesce(l.active,0),coalesce(l.completed,0)
 	FROM cairn.agent_team_campaign c LEFT JOIN cairn.agent_team_member m ON m.repo=c.repo AND m.campaign=c.campaign AND m.active
-	LEFT JOIN gates g ON g.campaign=c.campaign WHERE c.repo=$1 AND c.active ORDER BY c.created_at DESC,c.campaign COLLATE "C",m.member`, repo)
+	LEFT JOIN ledger l ON l.campaign=c.campaign
+	LEFT JOIN cairn.documentarian_current_brief b ON b.repo=c.repo AND b.campaign=c.campaign AND (b.sensitivity='shareable' OR $2)
+	WHERE c.repo=$1 AND c.active AND (c.sensitivity='shareable' OR $2) ORDER BY c.created_at DESC,c.campaign COLLATE "C",m.member`, repo, swarmOperatorDestination.AllowLocal)
 	if err != nil {
 		return out, err
 	}

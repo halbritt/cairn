@@ -13,6 +13,8 @@ import (
 type LineFacts struct {
 	Root, Purpose, RootRole string
 	Created                 *time.Time
+	Brief                   *DocumentarianBrief
+	Landings                []LineLanding
 	Members                 []LineMember
 	Ledger                  []CampaignLedgerItem
 	Messages                []LineMessage
@@ -24,6 +26,10 @@ type LineFacts struct {
 	Waits                   []LineWait
 	Holds                   []LineHold
 	Labels                  map[string]string
+}
+type LineLanding struct {
+	Project, Commit, Subject string
+	At                       time.Time
 }
 type LineMember struct {
 	Principal, Execution, Label, Role, Task, Sent string
@@ -79,7 +85,22 @@ func (s *Store) ReadSwarmLine(ctx context.Context, repo, kind, name string, gene
 	}
 	var principals []string
 	if kind == "campaign" {
-		err = tx.QueryRow(ctx, "SELECT root_agent,coalesce(description,''),created_at,coalesce((SELECT role_address FROM cairn.campaign_role_binding b WHERE b.repo=c.repo AND b.campaign=c.campaign AND b.role_name='root' AND b.holder_principal=c.root_agent),''),"+swarmCampaignPrincipals+" FROM cairn.agent_team_campaign c WHERE repo=$1 AND campaign=$2 AND active", repo, name).Scan(&f.Root, &f.Purpose, &f.Created, &f.RootRole, &principals)
+		err = tx.QueryRow(ctx, "SELECT root_agent,coalesce(description,''),created_at,coalesce((SELECT role_address FROM cairn.campaign_role_binding b WHERE b.repo=c.repo AND b.campaign=c.campaign AND b.role_name='root' AND b.holder_principal=c.root_agent),''),"+swarmCampaignPrincipals+" FROM cairn.agent_team_campaign c WHERE repo=$1 AND campaign=$2 AND active AND (sensitivity='shareable' OR $3)", repo, name, swarmOperatorDestination.AllowLocal).Scan(&f.Root, &f.Purpose, &f.Created, &f.RootRole, &principals)
+		if err != nil {
+			return f, err
+		}
+		f.Brief, err = readDocumentarianBriefTx(ctx, tx, repo, name, swarmOperatorDestination.AllowLocal)
+		if err != nil {
+			return f, err
+		}
+		landings, err := tx.Query(ctx, `SELECT n.project,n.commit_sha,n.subject,n.landed_at
+			FROM cairn.documentarian_landing a JOIN cairn.landing_notice n USING(repo,project,commit_sha)
+			WHERE a.repo=$1 AND a.campaign=$2 AND n.publisher=$3
+			ORDER BY n.landed_at DESC,n.project,n.commit_sha LIMIT 5`, repo, name, LandingProducer)
+		if err != nil {
+			return f, err
+		}
+		f.Landings, err = pgx.CollectRows(landings, pgx.RowToStructByPos[LineLanding])
 		if err != nil {
 			return f, err
 		}
@@ -170,6 +191,12 @@ func (s *Store) ReadSwarmLine(ctx context.Context, repo, kind, name string, gene
 		return f, err
 	}
 	subjects := map[string]bool{f.Root: true}
+	if f.Brief != nil {
+		subjects[f.Brief.Writer] = true
+	}
+	for _, i := range f.Ledger {
+		subjects[i.Owner] = true
+	}
 	for _, m := range f.Messages {
 		subjects[m.Sender] = true
 		subjects[m.Recipient] = true

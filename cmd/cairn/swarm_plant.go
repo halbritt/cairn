@@ -12,7 +12,7 @@ import (
 )
 
 // The Plant wire projection contains no raw session IDs, task, prompt, pane
-// title, service errors or message envelopes. Line names are the only free text.
+// title, service errors or message envelopes. Line names and editorial headlines are projected through their display filters.
 type plantAgent struct {
 	id    string // raw identity, used only to validate assignment before serialization
 	Label string `json:"label"`
@@ -23,21 +23,25 @@ type plantOther struct {
 	CountedIn string `json:"counted_in"`
 }
 type plantLine struct {
-	Context  *capacityReading `json:"context,omitempty"`
-	raw      string
-	ID       string       `json:"id"`
-	Name     string       `json:"name,omitempty"`
-	Kind     string       `json:"kind"`
-	Withheld bool         `json:"withheld,omitempty"`
-	Agents   []plantAgent `json:"agents"`
-	Also     []plantOther `json:"also,omitempty"`
-	Offline  int          `json:"offline"`
-	Queue    int          `json:"queue"`
-	Oldest   *time.Time   `json:"oldest,omitempty"`
-	Idle     bool         `json:"idle"`
-	problem  bool
-	working  int
-	gate     bool
+	Context              *capacityReading `json:"context,omitempty"`
+	raw                  string
+	ID                   string       `json:"id"`
+	Name                 string       `json:"name,omitempty"`
+	Kind                 string       `json:"kind"`
+	Withheld             bool         `json:"withheld,omitempty"`
+	Agents               []plantAgent `json:"agents"`
+	Also                 []plantOther `json:"also,omitempty"`
+	Offline              int          `json:"offline"`
+	Queue                int          `json:"queue"`
+	Oldest               *time.Time   `json:"oldest,omitempty"`
+	Headline             string       `json:"headline,omitempty"`
+	BriefAsOf            *time.Time   `json:"brief_as_of,omitempty"`
+	ActiveAssignments    int          `json:"active_assignments,omitempty"`
+	CompletedAssignments int          `json:"completed_assignments,omitempty"`
+	Idle                 bool         `json:"idle"`
+	problem              bool
+	working              int
+	gate                 bool
 }
 
 func (l *plantLine) addQueue(q core.PlantQueue) {
@@ -131,6 +135,8 @@ func (s *swarmServer) plantCensus(f core.PlantFacts, p swarmPaneView, now time.T
 	for _, m := range f.Campaigns {
 		l := lineFor("campaign", m.Name)
 		l.gate = m.Gate
+		l.Headline, l.BriefAsOf = s.lineText(m.Headline), m.BriefAsOf
+		l.ActiveAssignments, l.CompletedAssignments = m.ActiveAssignments, m.CompletedAssignments
 		if m.Member != "" {
 			memberships[m.Member] = append(memberships[m.Member], l)
 			l.addQueue(f.Queues[m.Member])

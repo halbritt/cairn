@@ -202,10 +202,17 @@ func computeCoordinatorHandoffStatusTx(ctx context.Context, tx pgx.Tx, camp Team
 }
 
 func DeriveCampaignHandoffMarkdown(camp TeamCampaign, fromPrincipal, toPrincipal, reason, note string, status CoordinatorHandoffStatus, items []CampaignLedgerItem) string {
+	return deriveCampaignHandoff(camp, fromPrincipal, toPrincipal, reason, note, status, items, nil)
+}
+
+func deriveCampaignHandoff(camp TeamCampaign, fromPrincipal, toPrincipal, reason, note string, status CoordinatorHandoffStatus, items []CampaignLedgerItem, brief *DocumentarianBrief) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Handoff: campaign %s (%s)\n\n", camp.Campaign, campaignRootRoleAddress(camp.Campaign))
 	fmt.Fprintf(&b, "## Role Transfer\n- Campaign: `%s` (role inbox `%s`)\n- Predecessor: `%s` (age=%ds, compactions=%d)\n- Successor: `%s`\n- Reason: %s\n",
 		camp.Campaign, campaignRootRoleAddress(camp.Campaign), fromPrincipal, status.AgeSeconds, status.CompactionCount, toPrincipal, reason)
+	if brief != nil {
+		fmt.Fprintf(&b, "\n## Campaign brief\nRecord `%s`, version %d.\n", brief.RecordID, brief.Version)
+	}
 	fmt.Fprintf(&b, "\n## Ledger Summary\n%s\n", DeriveCampaignAgentSummary(camp, toPrincipal, items))
 	for _, section := range []struct {
 		title string
@@ -771,9 +778,13 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 	if err != nil {
 		return empty, err
 	}
+	brief, err := readDocumentarianBriefTx(ctx, tx, req.Repo, req.Campaign, dest.AllowLocal && camp.Sensitivity == "local")
+	if err != nil {
+		return empty, err
+	}
 	hRecID := uuid.NewString()
 	hDraft := Draft{
-		Body:        DeriveCampaignHandoffMarkdown(updatedCamp, oldPrincipal, toAgent.Inbox, reason, req.Note, status, updatedItems),
+		Body:        deriveCampaignHandoff(updatedCamp, oldPrincipal, toAgent.Inbox, reason, req.Note, status, updatedItems, brief),
 		Kind:        "note",
 		ClaimType:   "self",
 		Sensitivity: camp.Sensitivity,

@@ -187,3 +187,39 @@ func TestSwarmLineRejectsWrongScopeAndTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestDocumentarianLineRetainsLiveHoldBesideDatedBrief(t *testing.T) {
+	s := newSwarmServer(nil, "", 1, swarmTestToken, swarmNoPanes)
+	s.planeURL = "https://tracker.example.invalid/{id}"
+	old := time.Date(2026, 1, 1, 4, 0, 0, 0, time.UTC)
+	now := old.Add(time.Hour)
+	l := plantLine{Kind: "campaign", ID: "campaign:one", raw: "one"}
+	v := plantObservation{facts: &core.PlantFacts{}, projection: &plantCensus{}, attention: &factoryNeeds{}}
+	f := core.LineFacts{
+		Brief: &core.DocumentarianBrief{Revision: core.Revision{RecordID: "3e256136-580e-4661-8b58-5074b3f1833e", Version: 7}, Writer: "agent/editor", AsOf: old, Headline: "Cutover staged", Body: "First line\n" + swarmTestToken},
+		Ledger: []core.CampaignLedgerItem{
+			{Kind: "hold", ItemKey: "freeze", Owner: "agent/worker", Status: "active", Summary: "New hold", CreatedAt: now},
+			{Kind: "assignment", Owner: "agent/worker", Status: "review", ItemKey: "CAIRN-123", Summary: "Review migration"},
+		},
+		Members:  []core.LineMember{{Principal: "agent/worker", Label: "agent-5"}},
+		Labels:   map[string]string{"agent/editor": "agent-4", "agent/worker": "agent-5"},
+		Landings: []core.LineLanding{{Project: "engine", Commit: strings.Repeat("a", 40), Subject: "Landed fixture", At: old}},
+	}
+	out := s.projectLine(&l, v, f, swarmWindowView{}, swarmPromptView{}, now)
+	if b := out.Brief; b == nil || b.Version != 7 || b.RecordID != f.Brief.RecordID || b.Author != "agent-4" || !b.AsOf.Equal(old) || b.Headline != "Cutover staged" || b.Body != "Text withheld" {
+		t.Fatalf("brief revision, author, or field withholding lost: %+v", b)
+	}
+	if len(out.Gates) != 1 || out.Gates[0].Assignee != "agent-5" || !out.Gates[0].Since.Equal(now) {
+		t.Fatalf("live hold missing from stale brief projection: %+v", out.Gates)
+	}
+	if len(out.Work) != 1 || out.Work[0].Assignee != "agent-5" || out.Work[0].Status != "review" || len(out.Work[0].Issues) != 1 || out.Work[0].Issues[0].URL != "https://tracker.example.invalid/CAIRN-123" {
+		t.Fatalf("offline assignment: %+v", out.Work)
+	}
+	if len(out.Landings) != 1 || out.Landings[0].Commit != f.Landings[0].Commit {
+		t.Fatalf("landing reference: %+v", out.Landings)
+	}
+	census := s.plantCensus(core.PlantFacts{Campaigns: []core.PlantMembership{{Name: "one", Headline: "staged " + swarmTestToken, BriefAsOf: &old, ActiveAssignments: 2, CompletedAssignments: 1}}}, swarmPaneView{}, now)
+	if p := census.Lines[0]; p.Headline != "Text withheld" || p.BriefAsOf == nil || !p.BriefAsOf.Equal(old) || p.ActiveAssignments != 2 || p.CompletedAssignments != 1 {
+		t.Fatalf("plant headline leaked or lost progress: %+v", p)
+	}
+}

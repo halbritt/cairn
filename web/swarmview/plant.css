@@ -571,6 +571,23 @@ button:disabled {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.line-progress, .brief-headline {
+  display: block;
+}
+.line-progress {
+  color: var(--mute);
+}
+.brief-body {
+  white-space: pre-wrap;
+}
+#line-brief:not(:empty) {
+  border-left: 2px solid var(--rule);
+  padding-left: 0.8rem;
+  margin: 0.7rem 0;
+}
+#line-assignments:not(:empty), #line-landings:not(:empty) {
+  margin: 0.8rem 0;
+}
 #line-screen h3 {
   margin: 0.8rem 0 0.2rem;
 }

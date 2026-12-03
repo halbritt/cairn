@@ -11,27 +11,51 @@ import (
 )
 
 type factoryLine struct {
-	Name            string         `json:"name"`
-	Kind            string         `json:"kind"`
-	Purpose         string         `json:"purpose,omitempty"`
-	Root            string         `json:"root,omitempty"`
-	Created         *time.Time     `json:"created,omitempty"`
-	Also            []plantOther   `json:"also,omitempty"`
-	Assignments     map[string]int `json:"assignments,omitempty"`
-	Gates           []lineGate     `json:"gates,omitempty"`
-	Agents          []lineAgent    `json:"agents"`
-	Offline         []lineOffline  `json:"offline,omitempty"`
-	LeadUnavailable string         `json:"lead_unavailable,omitempty"`
-	Messages        []lineEnvelope `json:"messages,omitempty"`
-	Requests        []lineRequest  `json:"requests,omitempty"`
+	Name            string           `json:"name"`
+	Kind            string           `json:"kind"`
+	Purpose         string           `json:"purpose,omitempty"`
+	Root            string           `json:"root,omitempty"`
+	Created         *time.Time       `json:"created,omitempty"`
+	Also            []plantOther     `json:"also,omitempty"`
+	Assignments     map[string]int   `json:"assignments,omitempty"`
+	Brief           *lineBrief       `json:"brief,omitempty"`
+	Work            []lineAssignment `json:"work,omitempty"`
+	Landings        []lineLanding    `json:"landings,omitempty"`
+	Gates           []lineGate       `json:"gates,omitempty"`
+	Agents          []lineAgent      `json:"agents"`
+	Offline         []lineOffline    `json:"offline,omitempty"`
+	LeadUnavailable string           `json:"lead_unavailable,omitempty"`
+	Messages        []lineEnvelope   `json:"messages,omitempty"`
+	Requests        []lineRequest    `json:"requests,omitempty"`
+}
+type lineBrief struct {
+	RecordID string    `json:"record_id"`
+	Version  int       `json:"version"`
+	Headline string    `json:"headline"`
+	Body     string    `json:"body"`
+	AsOf     time.Time `json:"as_of"`
+	Author   string    `json:"author"`
+}
+type lineAssignment struct {
+	Summary  string        `json:"summary"`
+	Assignee string        `json:"assignee"`
+	Status   string        `json:"status"`
+	Issues   []stationLink `json:"issues,omitempty"`
+}
+type lineLanding struct {
+	Project string    `json:"project"`
+	Commit  string    `json:"commit"`
+	Subject string    `json:"subject"`
+	At      time.Time `json:"at"`
 }
 type lineGate struct {
-	Kind  string     `json:"kind"`
-	Title string     `json:"title"`
-	Key   string     `json:"key,omitempty"`
-	Owner bool       `json:"owner,omitempty"`
-	Since time.Time  `json:"since"`
-	Due   *time.Time `json:"due,omitempty"`
+	Assignee string     `json:"assignee,omitempty"`
+	Kind     string     `json:"kind"`
+	Title    string     `json:"title"`
+	Key      string     `json:"key,omitempty"`
+	Owner    bool       `json:"owner,omitempty"`
+	Since    time.Time  `json:"since"`
+	Due      *time.Time `json:"due,omitempty"`
 	// OwnerDecision: an open ledger decision that the owner owns.
 	OwnerDecision bool `json:"owner_decision,omitempty"`
 }
@@ -91,6 +115,7 @@ type lineRequest struct {
 	Other      map[string]int `json:"other,omitempty"`
 }
 
+var lineCommit = regexp.MustCompile(`^([a-f0-9]{40}|[a-f0-9]{64})$`)
 var withheldLineName = regexp.MustCompile(`^~[a-f0-9]{24}$`)
 
 func (s *swarmServer) validLineID(id string) bool {
@@ -203,6 +228,15 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 		}
 		return s.lineText(p)
 	}
+	if b := f.Brief; b != nil {
+		out.Brief = &lineBrief{RecordID: b.RecordID, Version: b.Version, Headline: s.lineText(b.Headline), Body: s.lineText(b.Body), AsOf: b.AsOf, Author: label(b.Writer)}
+	}
+	for _, land := range f.Landings {
+		if !lineCommit.MatchString(land.Commit) || s.plantNameHasToken(land.Commit) {
+			continue
+		}
+		out.Landings = append(out.Landings, lineLanding{s.lineText(land.Project), land.Commit, s.lineSummary(land.Subject), land.At})
+	}
 	if f.Root != "" {
 		out.Root = label(f.Root)
 	}
@@ -227,6 +261,8 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 	for _, i := range f.Ledger {
 		if i.Kind == "assignment" {
 			out.Assignments[i.Status]++
+			summary := s.lineSummary(i.Summary)
+			out.Work = append(out.Work, lineAssignment{Summary: summary, Assignee: label(i.Owner), Status: i.Status, Issues: s.stationTrackers(s.lineText(i.ItemKey), summary)})
 			if i.Status != "completed" && i.Status != "cancelled" && tasks[i.Owner] == "" {
 				tasks[i.Owner] = i.Summary
 			}
@@ -236,7 +272,7 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 		if i.Status == "escalated" {
 			kind = "escalation"
 		}
-		gate := lineGate{Kind: kind, Title: s.lineSummary(i.Summary), Since: i.CreatedAt, Due: i.DueAt}
+		gate := lineGate{Assignee: label(i.Owner), Kind: kind, Title: s.lineSummary(i.Summary), Since: i.CreatedAt, Due: i.DueAt}
 		key := s.needKey(kind, l.raw+"/"+i.Kind+"/"+i.ItemKey)
 		if d := v.attention.details[key]; d != nil {
 			gate.Key = key

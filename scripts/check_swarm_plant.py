@@ -482,6 +482,10 @@ def inspect_browser(seed, url, pw, details=True):
                 "queue",
                 "oldest",
                 "idle",
+                "headline",
+                "brief_as_of",
+                "active_assignments",
+                "completed_assignments",
             }
             assert all(set(agent) == {"label", "state"} for agent in line["agents"])
             assert all(

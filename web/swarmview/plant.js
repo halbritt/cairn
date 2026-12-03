@@ -323,6 +323,21 @@
             parts.join(", ")
         : "No agent online",
     );
+    if (l.kind === "campaign" && (l.headline || l.active_assignments || l.completed_assignments)) {
+      const count = l.active_assignments || 0;
+      const progress = node("small", "line-progress",
+        count + " active assignment" + (count === 1 ? "" : "s") + " · " + (l.completed_assignments || 0) + " completed");
+      summary.append(progress);
+      if (l.headline) {
+        const headline = node("span", "brief-headline", l.headline);
+        if (l.brief_as_of) {
+          const stamp = node("time", "", age(Date.parse(l.brief_as_of)));
+          stamp.dateTime = l.brief_as_of;
+          headline.append(" · ", stamp, " ago");
+        }
+        summary.append(headline);
+      }
+    }
     if (l.offline)
       summary.append(node("span", "offline", " · +" + l.offline + " offline"));
     if (l.context) {

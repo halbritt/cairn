@@ -22,6 +22,7 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
   const since = (stamp) => {
     const t = node("time", null, age(Date.parse(stamp)));
     t.dateTime = stamp;
+    t.title = new Date(stamp).toLocaleString();
     return t;
   };
   const date = (stamp) =>
@@ -85,7 +86,7 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
   if (line.created) meta.append(" · ", since(line.created), " old");
   header.append(meta);
   if (line.purpose) {
-    const d = fold("purpose", line.purpose.split(/\r?\n/)[0]);
+    const d = fold("purpose", campaign && line.brief ? "Campaign charter" : line.purpose.split(/\r?\n/)[0]);
     d.className = "line-purpose";
     d.append(node("p", null, line.purpose));
     header.append(d);
@@ -125,6 +126,23 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
         "Cairn has no campaign assignments, gates or roles for these agents.",
       ),
     );
+  const brief = replace("line-brief");
+  if (line.brief) {
+    const b = line.brief;
+    const attribution = node("p", "line-meta");
+    attribution.append(
+      b.author, " · revised ", since(b.as_of), " ago · version " + b.version,
+    );
+    const source = fold("brief-source", "Record reference");
+    source.append(node("code", null, b.record_id + " · version " + b.version));
+    brief.append(
+      node("h3", null, "Campaign brief"),
+      node("strong", null, b.headline),
+      attribution,
+      node("p", "brief-body", b.body),
+      source,
+    );
+  }
   const gates = replace("line-gates"),
     all = line.gates || [];
   if (campaign) {
@@ -137,6 +155,7 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
         g.kind +
         " · " +
         g.title +
+        (g.assignee ? " · " + g.assignee : "") +
         (g.owner_decision ? " · waiting on decision from owner" : "");
       p.append(
         g.key ? link("/needs?row=" + encodeURIComponent(g.key), text) : text,
@@ -160,6 +179,29 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
       for (const g of more) d.append(gate(g));
       gates.append(d);
     } else if (!all.length) gates.append(node("p", null, "No open gates"));
+  }
+  const assignments = replace("line-assignments");
+  if (line.work?.length) {
+    const rows = fold("work", "Assignments (" + line.work.length + ")");
+    const list = node("ul");
+    for (const w of line.work) {
+      const entry = item(list, w.summary, " · ", w.status.replaceAll("_", " "), " · ", w.assignee);
+      for (const issue of w.issues || [])
+        entry.append(" · ", issue.url ? link(issue.url, issue.name) : issue.name);
+    }
+    rows.append(list);
+    assignments.append(rows);
+  }
+  const landings = replace("line-landings");
+  if (line.landings?.length) {
+    landings.append(node("h3", null, "Recent campaign landings"));
+    const list = node("ul");
+    for (const l of line.landings) {
+      const sha = node("code", null, l.commit.slice(0, 12));
+      sha.title = l.commit;
+      item(list, l.project, " ", sha, " · ", l.subject, " · ", since(l.at), " ago");
+    }
+    landings.append(list);
   }
   const working = agents.find(
       (a) => a.state === "working" || a.state === "busy",

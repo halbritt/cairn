@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"github.com/google/uuid"
+	"strings"
 	"testing"
 	"time"
 )
@@ -153,5 +154,66 @@ func TestSwarmLineRepliesAndMembership(t *testing.T) {
 	f.exec("UPDATE cairn.agent_session SET stopped=true WHERE agent_id=$1", f.root.AgentID)
 	if err := lead(f.root.ExecutionID); Code(err) != "VERSION_CONFLICT" {
 		t.Fatal("accepted an offline lead", err)
+	}
+}
+
+func TestSwarmCampaignEditorialVisibilityAndLandingScope(t *testing.T) {
+	ctx := context.Background()
+	f := newSwarmFixture(t, "doc-line")
+	member, editor := f.session("line-editor")
+	if _, err := f.rootView.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign, Member: member.Inbox, Lead: f.root.Inbox, Role: "documentarian"}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := editor.ClaimDocumentarianDelta(ctx, DocumentarianClaimRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign}, f.dest)
+	if err != nil || len(claim.Entries) == 0 {
+		t.Fatalf("enrollment snapshot: %+v %v", claim, err)
+	}
+	edit, err := editor.ApplyDocumentarianBatch(ctx, DocumentarianApplyRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign, Token: claim.Token, Brief: &DocumentarianBriefEdit{Headline: "Final validation underway", Body: "Restore needs an independent check.", Evidence: []int64{claim.Entries[0].ID}}}, f.dest)
+	if err != nil || edit.Brief == nil {
+		t.Fatalf("editorial update: %+v %v", edit, err)
+	}
+	_, err = f.rootView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign, Kind: "hold", ItemKey: "store-freeze", Owner: f.root.Inbox, Status: "active", Summary: "Pause for reviewer"}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sha := range []string{strings.Repeat("a", 40), strings.Repeat("b", 40)} {
+		f.exec(`INSERT INTO cairn.landing_notice(repo,project,commit_sha,subject,publisher,request_id)
+			VALUES ($1,'fixture',$2,'Land fixture',$3,$4)`, f.repo, sha, LandingProducer, uuid.NewString())
+	}
+	f.exec(`INSERT INTO cairn.documentarian_landing(repo,campaign,project,commit_sha) VALUES($1,$2,'fixture',$3)`, f.repo, f.campaign, strings.Repeat("a", 40))
+	plant, err := f.op.ReadSwarmPlant(ctx, f.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plant.Campaigns) != 2 {
+		t.Fatalf("expected coordinator and editor memberships, got %d", len(plant.Campaigns))
+	}
+	for _, m := range plant.Campaigns {
+		if m.Name != f.campaign || (m.Headline != "Final validation underway" || m.BriefAsOf == nil || !m.Gate) {
+			t.Fatalf("plant lost brief or newer hold: %+v", m)
+		}
+	}
+	line, err := f.op.ReadSwarmLine(ctx, f.repo, "campaign", f.campaign, plant.Generation)
+	if err != nil || line.Brief == nil || line.Brief.RecordID != edit.Brief.RecordID || line.Brief.Version != edit.Brief.Version || len(line.Ledger) != 1 || line.Ledger[0].ItemKey != "store-freeze" || len(line.Landings) != 1 || line.Landings[0].Commit != strings.Repeat("a", 40) {
+		t.Fatalf("line brief, live gate and attributed landing: %+v %v", line, err)
+	}
+	next, nextView := f.session("line-successor")
+	nextSession := sessionRef(next)
+	handoff, err := f.rootView.HandoffCampaignCoordinator(ctx, HandoffCampaignCoordinatorRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign, Successor: &nextSession, Shareable: true}, f.dest)
+	if err != nil || handoff.Handoff == nil {
+		t.Fatalf("coordinator handoff: %+v %v", handoff, err)
+	}
+	note, err := nextView.History(ctx, RecordHistoryRequest{Repo: f.repo, RecordID: handoff.Handoff.RecordID, Version: handoff.Handoff.Version}, f.dest)
+	if err != nil || len(note.Versions) != 1 || note.Versions[0].Body == nil {
+		t.Fatalf("successor handoff read: %+v %v", note, err)
+	}
+	if body := *note.Versions[0].Body; !strings.Contains(body, line.Brief.RecordID) || !strings.Contains(body, "version 1") || !strings.Contains(body, "store-freeze") {
+		t.Fatalf("successor lost brief pin or live hold: %s", body)
+	}
+	// Copying the text would make a later withdrawal ineffective. Pin the
+	// exact revision even when the ledger is long enough to truncate.
+	body := deriveCampaignHandoff(TeamCampaign{Campaign: f.campaign}, "a", "b", "", "", CoordinatorHandoffStatus{}, []CampaignLedgerItem{{Kind: "assignment", ItemKey: "large", Status: "review", Summary: strings.Repeat("x", 61000)}}, line.Brief)
+	if !strings.Contains(body, line.Brief.RecordID) || !strings.Contains(body, "version 1") || strings.Contains(body, line.Brief.Body) || !strings.Contains(body, "(truncated)") {
+		t.Fatalf("unexpected handoff brief reference (body size %d)", len(body))
 	}
 }
