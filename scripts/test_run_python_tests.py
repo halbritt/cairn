@@ -11,7 +11,7 @@ import unittest
 
 
 RUNNER = Path(__file__).with_name("run_python_tests.py")
-TAIL = "test_r06_retained_hook_census"
+TAIL = "test_serial_worker"
 # Publish readiness from the child after it has installed its signal handler.
 CHILD = """import os, signal, sys
 from pathlib import Path
@@ -46,7 +46,11 @@ class RunnerCancellationTests(unittest.TestCase):
             if in_tail:
                 (scripts / "test_before.py").write_text(MARKER)
 
-            proc = subprocess.Popen([sys.executable, "-B", str(runner), "--jobs", "2"],
+            # Exercise cancellation in both phases even when production has no serial tests.
+            launch = ("import run_python_tests as runner\n"
+                      f"runner.SERIAL.add('{TAIL}.py')\n"
+                      "raise SystemExit(runner.main())")
+            proc = subprocess.Popen([sys.executable, "-B", "-c", launch, "--jobs", "2"], cwd=scripts,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
             finished = False
             try:
