@@ -19,9 +19,8 @@ Resolve that configuration in the selected account before proceeding. Stop
 and report subscription authentication or quota failures.
 
 The Bash example expects `HERDR_WORKSPACE_ID`, an absolute `WORKSPACE` for
-the campaign, `SUBSCRIPTION_CONFIG_DIR` for the account's existing Claude
-configuration, and a unique `EDITOR_NAME` such as `docs-editor`. Use `jq` to
-read the tab and pane IDs that Herdr returns.
+the campaign, and `SUBSCRIPTION_CONFIG_DIR` for the account's existing Claude
+configuration. Use `jq` to read the pane ID that Herdr returns.
 
 ```bash
 editor_tab=$(herdr tab create --workspace "$HERDR_WORKSPACE_ID" \
@@ -31,27 +30,33 @@ editor_pane=$(jq -er '.result.root_pane.pane_id' <<< "$editor_tab")
 herdr pane process-info --pane "$editor_pane"
 ```
 
-With the new pane at its shell prompt, run the persistent interactive launch.
-If the selected wrapper already passes the channel option, include it once.
-Keep the existing permitted tool and sandbox settings for the chosen account.
+Run the helper in the new pane at its shell prompt. Set `CAIRN_CHECKOUT`
+to an absolute path to the matching release checkout, `CAMPAIGN` to the
+campaign name, and `CAIRN_SOCKET`, `EDITOR_TOKEN_FILE` and `COLLECTION` to
+the provisioned API socket, editor profile token path and collection.
 
 ```bash
-herdr agent start "$EDITOR_NAME" --kind claude --pane "$editor_pane" \
-  --timeout 30000 -- --model claude-sonnet-4-6 \
-  --dangerously-load-development-channels=server:cairn-events
+"$CAIRN_CHECKOUT/integrations/documentarian/launch-editor.py" \
+  --campaign "$CAMPAIGN" --socket "$CAIRN_SOCKET" \
+  --token-file "$EDITOR_TOKEN_FILE" --repo "$COLLECTION"
 ```
 
-For a differently named installed channel server, use that server's name in
-the same launcher flag. Keep the `=` form so a following positional argument
-cannot become part of the channel list. If Claude requests channel approval,
-check the configured server in the pane before continuing.
+The helper uses the existing Claude and Cairn executables on `PATH`. Use
+`--claude` or `--cairn` to select an already installed executable if needed.
+Use `--coordination-state-root` if the facade needs your custom installed
+state directory. Keep `CLAUDE_CONFIG_DIR` and the existing settings in the
+launch shell. The helper checks subscription authentication, starts
+Sonnet 4.6 at medium effort with the editor prompt, and passes a uniquely
+named Cairn facade through the process's MCP configuration. The existing
+`cairn-events` registration still supplies the native channel. If Claude
+requests channel approval, check the configured server in the pane.
 
 ## Verify the same execution
 
 Give the new conversation a short bootstrap message. Ask it to identify the
 agent and execution UUIDs supplied by its Cairn hook, apply the local session
-label if your installation uses one, and end its bootstrap turn. Give it the
-[role prompt](role-prompt.md) before it begins editorial work.
+label if your installation uses one, and end its bootstrap turn. The helper
+already supplies the [role prompt](role-prompt.md).
 
 Use [session discovery](../../docs/guides/session-coordination.md#find-the-recipient)
 to confirm the current agent UUID, execution, harness and model. From the
