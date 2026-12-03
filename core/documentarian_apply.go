@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/jackc/pgx/v5"
 	"regexp"
 	"slices"
@@ -60,7 +61,7 @@ func (s *Store) ApplyDocumentarianBatch(ctx context.Context, req DocumentarianAp
 		}
 		return nil
 	}
-	return mutate(ctx, s, "documentarian-apply", req.RequestID, req, func(tx pgx.Tx) (DocumentarianApplyResult, error) {
+	return mutateWithReplayGuard(ctx, s, "documentarian-apply", req.RequestID, req, s.editorialReplayGuard(ctx, "documentarian-apply", req.RequestID, dest), func(tx pgx.Tx) (DocumentarianApplyResult, error) {
 		if req.Token != "" {
 			if _, err := documentarianBatchTx(ctx, tx, a, req.Token); err != nil {
 				return out, err
@@ -141,6 +142,18 @@ func (s *Store) upsertEditorialDocument(ctx context.Context, tx pgx.Tx, a editor
 			return empty, failure("INVALID_REQUEST", "invalid section edit")
 		}
 	}
+	if e.Hydrate != nil {
+		for _, labels := range [][]string{e.Hydrate.Projects, e.Hydrate.Roles, e.Hydrate.Harnesses} {
+			if len(labels) > 8 {
+				return empty, failure("BUDGET_REFUSED", "wake selector exceeds eight labels per field")
+			}
+			for _, label := range labels {
+				if !validEditorialBody(label, 160) || strings.ContainsFunc(label, unicode.IsControl) {
+					return empty, failure("INVALID_REQUEST", "invalid wake selector label")
+				}
+			}
+		}
+	}
 	var eligible int
 	err := tx.QueryRow(ctx, `SELECT count(*) FROM cairn.documentarian_change e WHERE e.repo=$1 AND e.campaign=$2 AND e.id=ANY($3)
  AND NOT EXISTS(SELECT FROM (VALUES(e.source_id,e.source_version),(e.result_id,e.result_version)) ref(id,version)
@@ -209,6 +222,12 @@ func (s *Store) upsertEditorialDocument(ctx context.Context, tx pgx.Tx, a editor
 	if err = draft.validate(); err != nil {
 		return empty, err
 	}
+	if exists && e.Hydrate == nil {
+		err = tx.QueryRow(ctx, `SELECT hydrate FROM cairn.documentarian_revision WHERE record_id=$1 AND version=$2`, id, old.Version).Scan(&e.Hydrate)
+		if err != nil {
+			return empty, fmt.Errorf("read prior wake selector: %w", err)
+		}
+	}
 	var rec Record
 	if exists {
 		if _, err = tx.Exec(ctx, `SELECT set_config('cairn.editor_record',$1,true)`, id); err != nil {
@@ -231,6 +250,50 @@ func (s *Store) upsertEditorialDocument(ctx context.Context, tx pgx.Tx, a editor
 			return empty, err
 		}
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO cairn.documentarian_revision(record_id,version,evidence) VALUES($1,$2,$3)`, rec.RecordID, rec.Version, e.Evidence)
+	_, err = tx.Exec(ctx, `INSERT INTO cairn.documentarian_support(record_id,version,source_id,source_version)
+ SELECT $1,$2,ref.id,ref.version FROM cairn.documentarian_change e CROSS JOIN LATERAL
+ (VALUES(e.source_id,e.source_version),(e.result_id,e.result_version)) ref(id,version)
+ WHERE e.id=ANY($3) AND ref.id IS NOT NULL ON CONFLICT DO NOTHING`, rec.RecordID, rec.Version, e.Evidence)
+	if err != nil {
+		return empty, err
+	}
+	if err = validateEditorialSupport(ctx, tx, rec); err != nil {
+		return empty, err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO cairn.documentarian_revision(record_id,version,evidence,hydrate) VALUES($1,$2,$3,$4)`, rec.RecordID, rec.Version, e.Evidence, e.Hydrate)
 	return Revision{rec.RecordID, rec.Version}, err
+}
+
+func validateEditorialSupport(ctx context.Context, tx pgx.Tx, r Record) error {
+	var unavailable bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM cairn.documentarian_unavailable_revision WHERE record_id=$1 AND version=$2)`, r.RecordID, r.Version).Scan(&unavailable)
+	if err != nil {
+		return err
+	}
+	if unavailable {
+		return failure("PAYLOAD_UNAVAILABLE", "an editorial source is unavailable or requires narrower applicability")
+	}
+	return nil
+}
+
+// A retained mutation receipt can outlive a source withdrawal. Re-authorize
+// every returned revision before handing its identity back to the caller.
+func (s *Store) editorialReplayGuard(ctx context.Context, operation, id string, dest Destination) func(pgx.Tx) error {
+	return func(tx pgx.Tx) error {
+		var visible bool
+		err := tx.QueryRow(ctx, `SELECT NOT EXISTS(
+	SELECT FROM cairn.mutation_request mr CROSS JOIN LATERAL jsonb_path_query(mr.response,'strict $.** ? (exists(@.record_id) && exists(@.version))') j
+	WHERE mr.caller=$1 AND mr.operation=$2 AND mr.request_id=$3 AND NOT EXISTS(
+	SELECT FROM cairn.memory_record m JOIN cairn.record_version v USING(record_id)
+	WHERE m.record_id=(j->>'record_id')::uuid AND v.version=(j->>'version')::integer AND m.lifecycle='active' AND (m.sensitivity='shareable' OR $4)
+	AND v.payload_deleted_by IS NULL AND NOT EXISTS(SELECT FROM cairn.documentarian_unavailable_revision u WHERE (u.record_id,u.version)=(v.record_id,v.version))
+	))`, s.channel.Principal, operation, id, dest.AllowLocal).Scan(&visible)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			return failure("PAYLOAD_UNAVAILABLE", "editorial receipt's document or source is unavailable")
+		}
+		return nil
+	}
 }

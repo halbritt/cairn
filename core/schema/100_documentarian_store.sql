@@ -13,6 +13,8 @@ CREATE TABLE cairn.documentarian_batch (
     applied_at timestamptz,
     FOREIGN KEY (repo,campaign) REFERENCES cairn.agent_team_campaign ON DELETE CASCADE
 );
+CREATE INDEX documentarian_role_events ON cairn.agent_event(repo,(routing_info->>'role_address'))
+    WHERE routing_info->>'role_address' IS NOT NULL;
 CREATE INDEX documentarian_batch_campaign ON cairn.documentarian_batch(repo,campaign,expires_at) WHERE applied_at IS NULL;
 
 CREATE TABLE cairn.documentarian_change (
@@ -53,30 +55,46 @@ CREATE TABLE cairn.documentarian_document (
     FOREIGN KEY (repo,campaign) REFERENCES cairn.agent_team_campaign ON DELETE CASCADE
 );
 CREATE TABLE cairn.documentarian_revision (
-    record_id uuid NOT NULL, version integer NOT NULL, evidence bigint[] NOT NULL,
+    record_id uuid NOT NULL, version integer NOT NULL, evidence bigint[] NOT NULL, hydrate jsonb,
     PRIMARY KEY (record_id,version),
     FOREIGN KEY (record_id,version) REFERENCES cairn.record_version ON DELETE CASCADE
 );
 
--- Apply visibility again at delivery time. Old exact versions may have lost
--- their payload, and ordinary records may have been retracted or forgotten.
+-- Exact dependencies for both authored observations and document revisions.
+-- Keep incoming identities after ordinary source deletion so descendants can
+-- still be withheld. A source may itself be an editorial synthesis.
+CREATE TABLE cairn.documentarian_support (
+    record_id uuid NOT NULL,version integer NOT NULL,source_id uuid NOT NULL,source_version integer NOT NULL,
+    PRIMARY KEY (record_id,version,source_id,source_version),
+    FOREIGN KEY (record_id,version) REFERENCES cairn.record_version ON DELETE CASCADE
+);
+CREATE INDEX documentarian_source_dependents ON cairn.documentarian_support(source_id,source_version);
+CREATE VIEW cairn.documentarian_unavailable_revision AS
+WITH RECURSIVE unavailable(record_id,version) AS (
+    SELECT d.record_id,d.version FROM cairn.documentarian_support d
+    JOIN cairn.memory_record authored ON authored.record_id=d.record_id
+    LEFT JOIN cairn.memory_record m ON m.record_id=d.source_id
+    LEFT JOIN cairn.record_version v ON (v.record_id,v.version)=(d.source_id,d.source_version)
+    WHERE v.record_id IS NULL OR m.lifecycle<>'active' OR v.payload_deleted_by IS NOT NULL
+      OR (m.sensitivity='local' AND authored.sensitivity='shareable')
+      OR EXISTS(SELECT FROM cairn.deletion_dependency dep WHERE (dep.record_id,dep.version)=(d.source_id,d.source_version))
+      OR EXISTS(SELECT FROM cairn.record_applicability p WHERE (p.record_id,p.version)=(d.source_id,d.source_version))
+    UNION
+    SELECT d.record_id,d.version FROM cairn.documentarian_support d JOIN unavailable u
+      ON (u.record_id,u.version)=(d.source_id,d.source_version)
+)
+SELECT record_id,version FROM unavailable;
+
 CREATE VIEW cairn.documentarian_visible_document AS
 SELECT d.repo,d.campaign,d.doc_key,d.sensitivity,d.record_id,m.current_version AS version,
-       v.body,v.observed_writer AS writer,v.written_at AS as_of,r.evidence
+       v.body,v.observed_writer AS writer,v.written_at AS as_of,r.evidence,r.hydrate
 FROM cairn.documentarian_document d
 JOIN cairn.memory_record m USING(record_id)
 JOIN cairn.record_version v ON (v.record_id,v.version)=(d.record_id,m.current_version)
 JOIN cairn.documentarian_revision r ON (r.record_id,r.version)=(v.record_id,v.version)
 WHERE m.class='A' AND m.lifecycle='active' AND m.sensitivity=d.sensitivity
-  AND v.payload_deleted_by IS NULL
-  AND NOT EXISTS (SELECT FROM cairn.documentarian_change e
-      CROSS JOIN LATERAL (VALUES (e.source_id,e.source_version),(e.result_id,e.result_version)) AS ref(id,ver)
-      WHERE e.id=ANY(r.evidence) AND ref.id IS NOT NULL AND NOT EXISTS (
-         SELECT FROM cairn.memory_record sm JOIN cairn.record_version sv USING(record_id)
-         WHERE sm.record_id=ref.id AND sv.version=ref.ver AND sv.repo=d.repo
-         AND sm.lifecycle='active' AND (sm.sensitivity='shareable' OR d.sensitivity='local')
-         AND sv.payload_deleted_by IS NULL
-      )
+  AND v.payload_deleted_by IS NULL AND NOT EXISTS(
+     SELECT FROM cairn.documentarian_unavailable_revision u WHERE (u.record_id,u.version)=(v.record_id,v.version)
   );
 CREATE VIEW cairn.documentarian_current_brief AS
 SELECT d.repo,d.campaign,d.sensitivity,d.record_id,d.version,split_part(d.body,chr(10),1) AS headline,
@@ -102,17 +120,18 @@ FOR EACH ROW EXECUTE FUNCTION cairn.guard_documentarian_edit();
 
 CREATE FUNCTION cairn.capture_documentarian_ledger() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF NEW.kind='assignment' AND NEW.new_status NOT IN ('completed','cancelled') THEN RETURN NULL; END IF;
+    IF NEW.kind='assignment' AND NEW.status NOT IN ('completed','cancelled') THEN RETURN NULL; END IF;
+    IF TG_OP='UPDATE' AND (OLD.status,OLD.source_record_id,OLD.source_version,OLD.result_record_id,OLD.result_version)
+       IS NOT DISTINCT FROM (NEW.status,NEW.source_record_id,NEW.source_version,NEW.result_record_id,NEW.result_version) THEN RETURN NULL; END IF;
     IF EXISTS(SELECT FROM cairn.campaign_role_binding WHERE repo=NEW.repo AND campaign=NEW.campaign AND role_name='documentarian' AND binding_active) THEN
         INSERT INTO cairn.documentarian_change(repo,campaign,kind,source_key,summary,source_id,source_version,result_id,result_version)
-        SELECT NEW.repo,NEW.campaign,'ledger',NEW.kind || '/' || NEW.item_key || '@' || NEW.revision,
-               NEW.new_status || ' ' || NEW.summary,i.source_record_id,i.source_version,i.result_record_id,i.result_version
-        FROM cairn.campaign_ledger_item i WHERE (i.repo,i.campaign,i.kind,i.item_key)=(NEW.repo,NEW.campaign,NEW.kind,NEW.item_key)
+        VALUES(NEW.repo,NEW.campaign,'ledger',NEW.kind || '/' || NEW.item_key || '@' || NEW.revision,
+               NEW.status || ' ' || NEW.summary,NEW.source_record_id,NEW.source_version,NEW.result_record_id,NEW.result_version)
         ON CONFLICT DO NOTHING;
     END IF;
     RETURN NULL;
 END $$;
-CREATE TRIGGER documentarian_capture_ledger AFTER INSERT ON cairn.campaign_ledger_transition
+CREATE TRIGGER documentarian_capture_ledger AFTER INSERT OR UPDATE OF status,source_record_id,source_version,result_record_id,result_version ON cairn.campaign_ledger_item
 FOR EACH ROW EXECUTE FUNCTION cairn.capture_documentarian_ledger();
 
 CREATE FUNCTION cairn.seed_documentarian() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -124,6 +143,14 @@ BEGIN
     SELECT repo,campaign,'ledger',kind || '/' || item_key || '@' || revision,status || ' ' || summary,
            source_record_id,source_version,result_record_id,result_version
     FROM cairn.campaign_ledger_item WHERE (repo,campaign)=(NEW.repo,NEW.campaign) ON CONFLICT DO NOTHING;
+    INSERT INTO cairn.documentarian_change(repo,campaign,kind,source_key,summary)
+    SELECT l.repo,l.campaign,'landing',l.project || '/' || l.commit_sha,n.subject FROM cairn.documentarian_landing l
+    JOIN cairn.landing_notice n USING(repo,project,commit_sha)
+    WHERE (l.repo,l.campaign)=(NEW.repo,NEW.campaign) ORDER BY n.landed_at DESC,l.commit_sha LIMIT 5 ON CONFLICT DO NOTHING;
+    INSERT INTO cairn.documentarian_change(repo,campaign,kind,source_key,summary,source_id,source_version)
+    SELECT repo,campaign,'handoff',handoff_id::text,'Coordinator handoff',handoff_record_id,handoff_version
+    FROM cairn.campaign_coordinator_handoff WHERE (repo,campaign)=(NEW.repo,NEW.campaign)
+    ORDER BY created_at DESC,handoff_id LIMIT 1 ON CONFLICT DO NOTHING;
     RETURN NULL;
 END $$;
 CREATE TRIGGER documentarian_seed AFTER INSERT OR UPDATE OF revision ON cairn.campaign_role_binding

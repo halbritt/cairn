@@ -25,7 +25,7 @@ func (s *Store) SubmitDocumentarianProposal(ctx context.Context, req Documentari
 		}
 		return nil
 	}
-	return mutate(ctx, s, "documentarian-propose", req.RequestID, req, func(tx pgx.Tx) (Revision, error) {
+	return mutateWithReplayGuard(ctx, s, "documentarian-propose", req.RequestID, req, s.editorialReplayGuard(ctx, "documentarian-propose", req.RequestID, dest), func(tx pgx.Tx) (Revision, error) {
 		a, err := s.editorialAccessTx(ctx, tx, repo, req.Campaign, dest)
 		if err != nil {
 			return empty, err
@@ -65,13 +65,23 @@ func (s *Store) createDocumentarianProposalTx(ctx context.Context, tx pgx.Tx, a 
 	if err != nil {
 		return empty, err
 	}
+	for _, ref := range []*RecordVersionRef{req.Source, req.Target} {
+		if ref != nil {
+			if _, err = tx.Exec(ctx, `INSERT INTO cairn.documentarian_support(record_id,version,source_id,source_version) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, r.RecordID, r.Version, ref.RecordID, ref.Version); err != nil {
+				return empty, err
+			}
+		}
+	}
+	if err = validateEditorialSupport(ctx, tx, r); err != nil {
+		return empty, err
+	}
 	_, err = tx.Exec(ctx, `INSERT INTO cairn.documentarian_change(repo,campaign,kind,source_key,summary,source_id,source_version) VALUES ($1,$2,'proposal',$3,'Worker evidence or proposed correction',$4,$5)`, a.repo, a.campaign, r.RecordID, r.RecordID, r.Version)
 	return Revision{r.RecordID, r.Version}, err
 }
 
 // Return headers only after checking the current record lifecycle. Receipts
 // for claims contain only a random token, never a cached source body.
-const documentarianChangesSQL = `SELECT e.id,e.kind,e.source_key,
+const documentarianChangesSQL = `SELECT e.id,e.kind,CASE WHEN available THEN e.source_key ELSE '' END,coalesce(e.disposition,''),
  CASE WHEN available THEN e.summary ELSE 'Referenced evidence unavailable' END,
  CASE WHEN available THEN e.source_id::text END,CASE WHEN available THEN e.source_version END,
  CASE WHEN available THEN e.result_id::text END,CASE WHEN available THEN e.result_version END
@@ -79,14 +89,14 @@ const documentarianChangesSQL = `SELECT e.id,e.kind,e.source_key,
  CROSS JOIN LATERAL (SELECT NOT EXISTS(SELECT FROM (VALUES(e.source_id,e.source_version),(e.result_id,e.result_version)) ref(id,version)
  WHERE ref.id IS NOT NULL AND NOT EXISTS (SELECT FROM cairn.memory_record m JOIN cairn.record_version v USING(record_id)
  WHERE m.record_id=ref.id AND v.version=ref.version AND m.lifecycle='active' AND v.payload_deleted_by IS NULL
- AND v.repo=e.repo AND (m.sensitivity='shareable' OR $3))) AS available) visibility
+ AND v.repo=e.repo AND (m.sensitivity='shareable' OR $3) AND NOT EXISTS(SELECT FROM cairn.documentarian_unavailable_revision u WHERE (u.record_id,u.version)=(v.record_id,v.version)))) AS available) visibility
  WHERE e.repo=$1 AND e.campaign=$2 `
 
 func scanEditorialChange(row pgx.CollectableRow) (DocumentarianChange, error) {
 	var e DocumentarianChange
 	var sourceID, resultID *string
 	var sourceVersion, resultVersion *int
-	err := row.Scan(&e.ID, &e.Kind, &e.Key, &e.Summary, &sourceID, &sourceVersion, &resultID, &resultVersion)
+	err := row.Scan(&e.ID, &e.Kind, &e.Key, &e.Disposition, &e.Summary, &sourceID, &sourceVersion, &resultID, &resultVersion)
 	if err != nil {
 		return e, err
 	}

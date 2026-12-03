@@ -26,7 +26,13 @@ type DocumentarianStatusRequest struct {
 	Campaign string  `json:"campaign"`
 }
 
+type DocumentarianFailure struct {
+	Code string    `json:"code"`
+	At   time.Time `json:"at"`
+}
 type DocumentarianStatus struct {
+	LatestFailure *DocumentarianFailure `json:"latest_failure,omitempty"`
+
 	Evidence          []DocumentarianChange `json:"evidence,omitempty"`
 	Norms             []DocumentarianTopic  `json:"norms,omitempty"`
 	Topic             *DocumentarianTopic   `json:"topic,omitempty"`
@@ -59,12 +65,13 @@ type DocumentarianClaimRequest struct {
 	Campaign  string `json:"campaign"`
 }
 type DocumentarianChange struct {
-	ID      int64             `json:"id"`
-	Kind    string            `json:"kind"`
-	Key     string            `json:"key"`
-	Summary string            `json:"summary"`
-	Source  *RecordVersionRef `json:"source,omitempty"`
-	Result  *RecordVersionRef `json:"result,omitempty"`
+	Disposition string            `json:"disposition,omitempty"`
+	ID          int64             `json:"id"`
+	Kind        string            `json:"kind"`
+	Key         string            `json:"key"`
+	Summary     string            `json:"summary"`
+	Source      *RecordVersionRef `json:"source,omitempty"`
+	Result      *RecordVersionRef `json:"result,omitempty"`
 }
 
 type DocumentarianDelta struct {
@@ -80,7 +87,17 @@ type DocumentarianBriefEdit struct {
 	Evidence        []int64 `json:"evidence"`
 }
 
+// A selector is only a relevance filter. Visibility and campaign membership
+// are checked independently for every delivery.
+type DocumentarianSelector struct {
+	Projects  []string `json:"projects,omitempty"`
+	Roles     []string `json:"roles,omitempty"`
+	Harnesses []string `json:"harnesses,omitempty"`
+	Disabled  bool     `json:"disabled,omitempty"`
+}
 type DocumentarianTopicEdit struct {
+	Hydrate *DocumentarianSelector `json:"hydrate,omitempty"`
+
 	Key             string            `json:"key"`
 	ExpectedVersion int               `json:"expected_version"`
 	Body            string            `json:"body,omitempty"`

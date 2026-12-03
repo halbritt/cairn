@@ -32,7 +32,7 @@ func TestDocumentarianStore(t *testing.T) {
 	if err != nil || status.Pending != 1 || status.Holder != editor.Inbox || !status.Online {
 		t.Fatalf("enrolled: %+v %v", status, err)
 	}
-	propose := DocumentarianProposalRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, Body: "Firsthand observation"}
+	propose := DocumentarianProposalRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, Body: "Firsthand observation", Source: &RecordVersionRef{f.source.RecordID, f.source.Version}}
 	proposal, err := member.SubmitDocumentarianProposal(ctx, propose, f.dest)
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +60,7 @@ func TestDocumentarianStore(t *testing.T) {
 	}
 	propID := delta.Entries[1].ID
 	apply := DocumentarianApplyRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, Token: delta.Token, Brief: &DocumentarianBriefEdit{Headline: "Decision recorded", Body: "Rationale", Evidence: []int64{propID}}, Topics: []DocumentarianTopicEdit{{Key: "campaigns/editorial/worker-norm", Body: "Keep evidence", Evidence: []int64{propID}}}}
+	apply.Topics = append(apply.Topics, DocumentarianTopicEdit{Key: "projects/test/editor-guidance", Body: "Editor guidance", Evidence: []int64{propID}, Hydrate: &DocumentarianSelector{Roles: []string{"documentarian"}, Harnesses: []string{"codex"}}})
 	if _, err = ed.ApplyDocumentarianBatch(ctx, apply, f.dest); Code(err) != "INVALID_REQUEST" {
 		t.Fatalf("missing proposal disposition: %v", err)
 	}
@@ -80,6 +81,13 @@ func TestDocumentarianStore(t *testing.T) {
 	if err != nil || status.Pending != 0 || status.LastReviewed == nil || status.Brief == nil || status.Brief.Body != "Rationale" || status.Brief.Headline != "Decision recorded" || len(status.Norms) != 1 || len(status.Evidence) != 1 {
 		t.Fatalf("published %+v %v", status, err)
 	}
+	if status.Evidence[0].Disposition != "accepted" || status.Norms[0].Key != "campaigns/editorial/worker-norm" {
+		t.Fatalf("worker norm/disposition: %+v", status)
+	}
+	edStatus, err := ed.GetDocumentarianStatus(ctx, DocumentarianStatusRequest{}, f.dest)
+	if err != nil || len(edStatus.Norms) != 2 {
+		t.Fatalf("editor norms %+v %v", edStatus, err)
+	}
 	_, err = member.Revise(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: done.Brief.RecordID, ExpectedVersion: 1, Repo: f.repo, Body: "unauthorized"})
 	if err == nil {
 		t.Fatal("ordinary edit of managed brief succeeded")
@@ -97,7 +105,42 @@ func TestDocumentarianStore(t *testing.T) {
 	if _, err = ed.ApplyDocumentarianBatch(ctx, apply, f.dest); Code(err) != "STALE_LEASE" {
 		t.Fatalf("replaced binding replay %v", err)
 	}
-	f.exec(`UPDATE cairn.memory_record SET lifecycle='retracted' WHERE record_id=$1`, proposal.RecordID)
+	search := CompileRequest{RequestID: uuid.NewString(), Scope: Scope{Repo: f.repo, TaskID: "campaign/" + campaign, RunID: "run"}, Purpose: "context", Query: "Correction", AvailableTokens: 64000}
+	index, err := member.Index(ctx, search, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var handle string
+	for _, entry := range index.Handles {
+		if entry.RecordID == done.Brief.RecordID {
+			handle = entry.Handle
+		}
+	}
+	if handle == "" {
+		t.Fatalf("brief absent before source retraction: %+v", index.Handles)
+	}
+	f.exec(`UPDATE cairn.memory_record SET lifecycle='retracted' WHERE record_id=$1`, f.source.RecordID)
+	for _, ref := range []Revision{proposal, *done.Brief, *r.Brief} {
+		if _, err = member.History(ctx, RecordHistoryRequest{RecordID: ref.RecordID, Version: ref.Version}, f.dest); Code(err) != "PAYLOAD_UNAVAILABLE" {
+			t.Fatalf("historical evidence bypass for %+v: %v", ref, err)
+		}
+	}
+	if _, err = member.SubmitDocumentarianProposal(ctx, propose, f.dest); Code(err) != "PAYLOAD_UNAVAILABLE" {
+		t.Fatalf("revoked proposal receipt replay: %v", err)
+	}
+	if _, err = member.Expand(ctx, ExpandRequest{RequestID: uuid.NewString(), ReceiptID: index.Package.ReceiptID, Handle: handle}, f.dest); Code(err) != "PAYLOAD_UNAVAILABLE" {
+		t.Fatalf("receipt revalidation: %v", err)
+	}
+	search.RequestID = uuid.NewString()
+	fresh, err := member.Index(ctx, search, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range fresh.Handles {
+		if entry.RecordID == done.Brief.RecordID {
+			t.Fatal("unavailable brief exposed by ordinary search")
+		}
+	}
 	status, err = member.GetDocumentarianStatus(ctx, DocumentarianStatusRequest{Evidence: []int64{propID}}, f.dest)
 	if err != nil || status.Brief != nil || len(status.Norms) != 0 || len(status.Evidence) != 1 || status.Evidence[0].Source != nil || !strings.Contains(status.Evidence[0].Summary, "unavailable") {
 		t.Fatalf("after retraction %+v %v", status, err)

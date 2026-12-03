@@ -97,11 +97,14 @@ func (s *Store) History(ctx context.Context, req RecordHistoryRequest, dest Dest
 		return RecordHistory{}, failure("PAYLOAD_UNAVAILABLE", "record was forgotten")
 	}
 	rows, err := tx.Query(ctx, `SELECT version,version_class,kind,repo,task_id,run_id,observed_writer,witness,written_at,
- payload_deleted_by IS NULL,
- CASE WHEN payload_deleted_by IS NULL THEN encode(sha256(convert_to(body,'UTF8')),'hex') ELSE '' END,
- CASE WHEN payload_deleted_by IS NULL THEN octet_length(body) ELSE 0 END,
- CASE WHEN $2>0 AND payload_deleted_by IS NULL THEN body ELSE NULL END
- FROM cairn.record_version WHERE record_id=$1 AND ($2=0 OR version=$2) AND ($3=0 OR version<$3)
+ available,
+ CASE WHEN available THEN encode(sha256(convert_to(body,'UTF8')),'hex') ELSE '' END,
+ CASE WHEN available THEN octet_length(body) ELSE 0 END,
+ CASE WHEN $2>0 AND available THEN body ELSE NULL END
+ FROM cairn.record_version v
+ CROSS JOIN LATERAL (SELECT v.payload_deleted_by IS NULL AND NOT EXISTS(
+ SELECT FROM cairn.documentarian_unavailable_revision u WHERE (u.record_id,u.version)=(v.record_id,v.version)
+ ) AS available) access WHERE record_id=$1 AND ($2=0 OR version=$2) AND ($3=0 OR version<$3)
  ORDER BY version DESC LIMIT $4`, id, req.Version, req.BeforeVersion, limit+1)
 	if err != nil {
 		return RecordHistory{}, err
@@ -117,7 +120,7 @@ func (s *Store) History(ctx context.Context, req RecordHistoryRequest, dest Dest
 			return RecordHistory{}, failure("AUTHORITY_DENIED", "historical version is outside the current repository")
 		}
 		if req.Version > 0 && !v.PayloadAvailable {
-			return RecordHistory{}, failure("PAYLOAD_UNAVAILABLE", "historical version payload was excluded by deletion")
+			return RecordHistory{}, failure("PAYLOAD_UNAVAILABLE", "historical version payload or supporting evidence is unavailable")
 		}
 		if len(result.Versions) == limit {
 			result.More = true

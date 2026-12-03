@@ -112,6 +112,21 @@ func (s *Store) GetDocumentarianStatus(ctx context.Context, req DocumentarianSta
 	if err != nil {
 		return result, err
 	}
+	var latest DocumentarianFailure
+	err = tx.QueryRow(ctx, `WITH deliveries AS (
+	SELECT d.delivery_id,d.state,d.code,d.completed_at FROM cairn.agent_event e JOIN cairn.agent_delivery d USING(event_id)
+	WHERE e.repo=$1 AND e.routing_info->>'role_address'=$2 AND (e.sensitivity='shareable' OR $3))
+	SELECT code,at FROM (
+	SELECT CASE WHEN code IN ('source_unavailable','unsupported_kind','processing_failed','admission_expired','task_deadline','notice_expired') THEN code ELSE 'delivery_failed' END AS code,completed_at AS at,0 AS priority
+	FROM deliveries WHERE state='failed' OR (state='ignored' AND code IN ('admission_expired','task_deadline','notice_expired'))
+	UNION ALL SELECT 'provider_'|| (w.provider_failure->>'kind'), w.provider_failure_at,1 FROM deliveries d JOIN cairn.agent_wake_attempt w USING(delivery_id)
+	WHERE w.provider_failure->>'kind' IN ('quota','rate_limit','billing')
+	) failures WHERE at IS NOT NULL ORDER BY at DESC,priority DESC LIMIT 1`, repo, "role/"+req.Campaign+"/documentarian", dest.AllowLocal).Scan(&latest.Code, &latest.At)
+	if err == nil {
+		result.LatestFailure = &latest
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return result, err
+	}
 	if len(req.Evidence) > 32 {
 		return result, failure("INVALID_REQUEST", "at most 32 exact evidence requests")
 	}
@@ -138,11 +153,19 @@ func (s *Store) GetDocumentarianStatus(ctx context.Context, req DocumentarianSta
 			return result, err
 		}
 	}
-	if result.Active {
+	if result.Active && s.session != nil {
 		// Cumulative bytes are enforced on formatted delivery by the lifecycle
 		// adapter. Do not hide a short norm behind a much larger one.
-		rows, err := tx.Query(ctx, `SELECT record_id::text,version,doc_key,body,evidence FROM cairn.documentarian_visible_document
- WHERE repo=$1 AND campaign=$2 AND doc_key<>$3 AND sensitivity=$4 AND octet_length(body)<=3000 ORDER BY as_of DESC,doc_key LIMIT 8`, repo, req.Campaign, prefix+"brief", a.sensitivity)
+		rows, err := tx.Query(ctx, `SELECT d.record_id::text,d.version,d.doc_key,d.body,d.evidence FROM cairn.documentarian_visible_document d
+ JOIN cairn.agent_team_member m ON m.repo=d.repo AND m.campaign=$2 AND m.member=$5 AND m.active
+ JOIN cairn.agent_session x ON 'agent/'||x.agent_id::text=m.member AND x.execution_id=$6 AND x.repo=d.repo
+ WHERE d.repo=$1 AND d.doc_key<>$3 AND d.sensitivity=$4 AND octet_length(d.body)<=3000
+ AND (d.campaign=$2 OR (d.campaign IS NULL AND d.hydrate IS NOT NULL AND split_part(d.doc_key,'/',2)=x.metadata->>'project'))
+ AND NOT coalesce((d.hydrate->>'disabled')::boolean,false)
+ AND (d.hydrate->'projects' IS NULL OR (d.hydrate->'projects') ? (x.metadata->>'project'))
+ AND (d.hydrate->'roles' IS NULL OR (d.hydrate->'roles') ? m.role OR (d.hydrate->'roles') ? coalesce(m.role_label,''))
+ AND (d.hydrate->'harnesses' IS NULL OR (d.hydrate->'harnesses') ? (x.metadata->>'harness'))
+ ORDER BY d.as_of DESC,d.doc_key LIMIT 8`, repo, req.Campaign, prefix+"brief", a.sensitivity, s.channel.Principal, s.session.Ref.ExecutionID)
 		if err != nil {
 			return result, err
 		}

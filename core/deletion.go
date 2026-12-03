@@ -199,7 +199,9 @@ func excludeDeletionPayloads(ctx context.Context, tx pgx.Tx, id, recordID string
 
 func receiptPayloadAvailable(ctx context.Context, tx pgx.Tx, id string) error {
 	var excluded bool
-	if err := tx.QueryRow(ctx, `SELECT payload_deleted_by IS NOT NULL FROM cairn.retrieval_receipt WHERE receipt_id=$1`, id).Scan(&excluded); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT payload_deleted_by IS NOT NULL OR EXISTS(
+ SELECT FROM cairn.record_use used JOIN cairn.documentarian_unavailable_revision unavailable USING(record_id,version)
+ WHERE used.receipt_id=$1) FROM cairn.retrieval_receipt WHERE receipt_id=$1`, id).Scan(&excluded); err != nil {
 		return err
 	}
 	if excluded {
