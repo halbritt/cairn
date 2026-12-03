@@ -1268,6 +1268,18 @@ def inspect_line(seed, context, url):
           CASE WHEN v.status='in_progress' THEN e.version END,
           e.event_id,f.delivery
         FROM cairn.agent_team_campaign c CROSS JOIN (VALUES
+          ('ticket/test-plan','planned','Write a recovery test',
+           '{"schema":"cairn.campaign-ticket/1","acceptance":"Test covers reconnection."}'),
+          ('ticket/trace','dispatched','Trace the missed wake',
+           '{"schema":"cairn.campaign-ticket/1","acceptance":"Locate the delivery."}'),
+          ('ticket/inspect','review','Review the command output',
+           '{"schema":"cairn.campaign-ticket/1","acceptance":"Check the captured output."}'),
+          ('ticket/past-1','completed','Repair the script',
+           '{"schema":"cairn.campaign-ticket/1","acceptance":"Run the script.","disposition":"done","resolution":"Passed."}'),
+          ('ticket/past-2','cancelled','Transfer the test',
+           '{"schema":"cairn.campaign-ticket/1","acceptance":"Add coverage.","disposition":"transferred","resolution":"Next campaign."}'),
+          ('ticket/past-3','cancelled','Promote the investigation',
+           '{"schema":"cairn.campaign-ticket/1","acceptance":"Find the cause.","disposition":"promoted","resolution":"Release backlog."}'),
           ('ticket/check-cursor','in_progress','Check cursor recovery',
            '{"schema":"cairn.campaign-ticket/1","acceptance":"A reconnect restores the latest cursor."}'),
           ('ticket/index-sweep','cancelled','Sweep older indexes',
@@ -1286,17 +1298,22 @@ def inspect_line(seed, context, url):
         assert page.locator("#line-messages").get_attribute("tabindex") == "0"
         assert "PRIVATE-BOARD" not in page.locator("#line-screen").inner_text()
         tickets = page.locator("#line-tickets")
-        active = tickets.locator("summary", has_text="check-cursor")
+        for stage, count in [("planned", 1), ("dispatched", 1), ("in_progress", 1), ("review", 1), ("closed", 4)]:
+            lane = tickets.locator(f'[data-stage="{stage}"]')
+            assert lane.locator(".ticket-count").inner_text() == str(count)
+        active = tickets.locator('[data-stage="in_progress"] summary', has_text="check-cursor")
+        assert "Next · " in active.inner_text()
         active.click()
         card = tickets.locator("details.line-ticket[open]").first
-        assert "Next owner" in card.inner_text()
+        assert "Next · " in card.inner_text()
         assert "A reconnect restores the latest cursor." in card.inner_text()
         assert card.locator('dt:text-is("Result evidence") + dd').inner_text() == "Unavailable"
         assert card.locator("dd code").count() == 3
         closed = tickets.locator("summary", has_text="index-sweep")
-        assert not closed.is_visible()
-        history = tickets.get_by_text("Ticket history (1)", exact=True)
+        history = tickets.get_by_text("Earlier closed (1)", exact=True)
+        assert not tickets.locator('[data-fold="ticket-history"] details summary').is_visible()
         history.click()
+        assert tickets.locator('[data-fold="ticket-history"] details summary').is_visible()
         closed.click()
         assert "dropped" in closed.inner_text()
         assert tickets.get_by_text("The old indexes were retired.", exact=True).is_visible()
@@ -1304,7 +1321,16 @@ def inspect_line(seed, context, url):
         for width in (1280, 390):
             page.set_viewport_size({"width": width, "height": 900})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert card.locator("dd").first.bounding_box()["width"] >= card.bounding_box()["width"] * 0.75
+            first, second = [lane.bounding_box() for lane in tickets.locator(".ticket-lane").all()[:2]]
+            assert (first["y"] == second["y"]) == (width == 1280)
             tickets.screenshot(path=str(seed.directory / f"line-tickets-{width}.png"))
+        seed.sql("""UPDATE cairn.campaign_ledger_item SET status='review',revision=revision+1
+            WHERE repo='fixture:plant' AND campaign='search-rework' AND item_key='ticket/check-cursor'""")
+        page.reload()
+        tickets.locator('[data-stage="review"] [data-fold="ticket/check-cursor"]').wait_for()
+        assert tickets.locator('[data-stage="in_progress"] .ticket-count').inner_text() == "0"
+        assert tickets.locator('[data-stage="review"] .ticket-count').inner_text() == "2"
         page.set_viewport_size({"width": 390, "height": 844})
         page.reload()
         page.locator("#line-agents > li").first.wait_for()
@@ -1355,7 +1381,8 @@ def inspect_line(seed, context, url):
     finally:
         page.close()
         seed.sql("""DELETE FROM cairn.campaign_ledger_item WHERE campaign='search-rework'
-            AND item_key IN ('ticket/check-cursor','ticket/index-sweep')""")
+            AND item_key IN ('ticket/check-cursor','ticket/index-sweep','ticket/test-plan','ticket/trace',
+                             'ticket/inspect','ticket/past-1','ticket/past-2','ticket/past-3')""")
         (seed.directory / "mode").write_text("")
         seed.sql("""UPDATE cairn.agent_session SET metadata=jsonb_set(metadata,'{project}','"orchard"')
             WHERE repo='fixture:plant' AND metadata->>'project'='line-layout'""")

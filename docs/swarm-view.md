@@ -240,11 +240,13 @@ Campaign lines show the ledger's assignment counts and open gates. An owner
 gate links to its row in **Needs you**. Expand the offline count for roles and
 last-seen times. Project lines group online sessions outside active campaigns.
 
-**Campaign tickets** shows active tickets by their short campaign key. Expand
-a ticket for its next owner, acceptance criteria, resolution when recorded, and
-available source record, result record, event and delivery references. These
-references identify the ledger links. Delivery acknowledgement requires its own
-observation. **Ticket history** holds terminal outcomes and their last owners.
+The campaign Line's **Campaign tickets** board groups cards by ledger status:
+Planned, Dispatched, In progress, Review, and Closed. A dispatched ticket has
+been sent; its holder may still need to start the work. Each card shows its
+key, outcome and next owner. Expand it for acceptance criteria and available
+evidence and delivery references. Closed cards show the last owner and final
+disposition. The three most recently updated closed cards are visible first.
+**Earlier closed** opens the rest. The lanes stack on phones.
 
 **Works on** shows the agent's open assignment in this campaign, reported task,
 first eligible prompt line, held request summary or last sent message summary,

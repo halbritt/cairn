@@ -183,27 +183,26 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
     } else if (!all.length) gates.append(node("p", null, "No open gates"));
   }
   const tickets = replace("line-tickets");
-  const activeTickets = line.tickets || [],
-    ticketHistory = line.ticket_history || [];
-  if (activeTickets.length || ticketHistory.length) {
+  if (campaign) {
     tickets.append(node("h3", null, "Campaign tickets"));
-    const addTickets = (parent, entries, terminal) => {
-      const list = node("ul");
-      for (const t of entries) {
-        const status = (t.disposition || t.status).replaceAll("_", " ");
-        const title = t.key + " · " + t.summary + " · " + status;
-        const card = fold("ticket/" + (t.fold_id || t.key), title);
+    const activeTickets = line.tickets || [], closedTickets = line.ticket_history || [];
+    if (activeTickets.length || closedTickets.length) {
+      const board = node("div", "ticket-board");
+      const cardFor = (t, closed) => {
+        const card = fold("ticket/" + (t.fold_id || t.key), "");
         card.className = "line-ticket";
+        const summary = card.firstElementChild;
+        summary.append(node("span", "ticket-key", t.key),
+          node("strong", "ticket-title", t.summary),
+          node("span", "ticket-holder", (closed ? "Last owner · " : "Next · ") + t.owner));
+        if (closed) summary.append(node("span", "ticket-disposition", t.disposition || t.status));
         const fields = node("dl");
         const field = (label, value, reference = false) => {
           const content = node("dd");
-          content.append(
-            value && reference ? node("code", null, value) : value || "Unavailable",
-          );
+          content.append(value && reference ? node("code", null, value) : value || "Unavailable");
           fields.append(node("dt", null, label), content);
         };
         const record = (r) => (r ? r.record_id + " · version " + r.version : "");
-        field(terminal ? "Last owner" : "Next owner", t.owner);
         field("Acceptance", t.acceptance);
         if (t.resolution) field("Resolution", t.resolution);
         field("Source evidence", record(t.source), true);
@@ -211,18 +210,36 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
         field("Event reference", t.event, true);
         field("Delivery reference", t.delivery, true);
         card.append(fields);
-        item(list, card);
+        return card;
+      };
+      for (const [status, title] of [["planned", "Planned"], ["dispatched", "Dispatched"],
+        ["in_progress", "In progress"], ["review", "Review"], ["closed", "Closed"]]) {
+        const closed = status === "closed";
+        const entries = closed ? closedTickets : activeTickets.filter((t) => t.status === status);
+        const lane = node("section", "ticket-lane");
+        lane.dataset.stage = status;
+        const heading = node("h4", null, title);
+        heading.append(node("span", "ticket-count", String(entries.length)));
+        lane.append(heading);
+        if (entries.length) {
+          const list = node("ul");
+          lane.append(list);
+          let destination = list;
+          for (const [index, t] of entries.entries()) {
+            if (closed && index === 3) {
+              const history = fold("ticket-history", "Earlier closed (" + (entries.length - index) + ")");
+              destination = node("ul");
+              history.append(destination);
+              lane.append(history);
+            }
+            item(destination, cardFor(t, closed));
+          }
+        }
+        board.append(lane);
       }
-      parent.append(list);
-    };
-    if (activeTickets.length) addTickets(tickets, activeTickets, false);
-    if (ticketHistory.length) {
-      const history = fold(
-        "ticket-history",
-        "Ticket history (" + ticketHistory.length + ")",
-      );
-      addTickets(history, ticketHistory, true);
-      tickets.append(history);
+      tickets.append(board);
+    } else {
+      tickets.append(node("p", "line-meta", "No campaign tickets yet."));
     }
   }
   const assignments = replace("line-assignments");
