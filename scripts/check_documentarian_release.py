@@ -2,6 +2,7 @@
 """Upgrade a live schema-098 fixture and exercise campaign editing over the shipped transports."""
 
 from contextlib import contextmanager
+from hashlib import sha256
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -333,7 +334,12 @@ def check():
             host.stop_server()
             host.binary = candidate
             host.operator("migrate")
-            require(int(host.sql(schema)) >= 102, "candidate failed to migrate schema 098")
+            migrations = sorted((ROOT / "core" / "schema").glob("*.sql"))
+            expected = {str(int(sql.name.split("_", 1)[0])): sha256(sql.read_bytes()).hexdigest()
+                        for sql in migrations}
+            registered = json.loads(host.sql(
+                "SELECT json_object_agg(version, encode(digest, 'hex')) FROM public.cairn_migration"))
+            require(registered == expected, "upgraded schema differs from the candidate migration manifest")
             host.start_server()
             replayed = fixture.agent("worker", "complete", "Selected schema-098 result",
                                      args=old_completion_flags)["result"]
