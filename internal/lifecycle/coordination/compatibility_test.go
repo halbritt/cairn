@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -547,6 +549,19 @@ func TestCompatibilityCompactAndAdvance(t *testing.T) {
 	stage2WriteValue(t, f.profile, statePath, state)
 
 	// Advance uses RenderActiveAttemptContext when NextContext == nil and Compatibility != nil.
+	sockPath := nativeText(f.config.Get("socket"))
+	_ = os.Remove(sockPath)
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	meterSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"schema":"cairn.response/1","ok":true,"status":"OK","data":{"observation_id":"obs-compat"}}`))
+	})}
+	go func() { _ = meterSrv.Serve(ln) }()
+	defer meterSrv.Close()
 	f.compat.RandomBytes = func(n int) ([]byte, error) { return bytes.Repeat([]byte{0xcd}, n), nil }
 	code, advRes, stderr := stage2CLIResult(t, c, "inbox", "compact", "advance", "abababababababab")
 	if code != 0 || stderr != "" || !strings.Contains(nativeText(advRes.Get("next")), f.launcher+" inbox compact settle cdcdcdcdcdcdcdcd handled") {

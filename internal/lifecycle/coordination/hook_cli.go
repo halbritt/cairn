@@ -103,7 +103,7 @@ func (c *CLI) HookCommand(ctx context.Context, a cliArgs, input io.Reader, out, 
 		}
 		return 1, err
 	}
-	result, err := c.handleHookResolved(ctx, effConfig, event, a.get("--event"), hookConfigPath)
+	result, err := c.handleHookResolved(ctx, effConfig, event, a.get("--event"), hookConfigPath, errOut)
 	if err != nil {
 		return 1, err
 	}
@@ -180,10 +180,10 @@ func (c *CLI) HandleHook(ctx context.Context, config, event *value.Value, eventN
 		}
 		return nil, err
 	}
-	return c.handleHookResolved(ctx, effConfig, event, eventName, hookConfigPath)
+	return c.handleHookResolved(ctx, effConfig, event, eventName, hookConfigPath, nil)
 }
 
-func (c *CLI) handleHookResolved(ctx context.Context, config, event *value.Value, eventName, hookConfigPath string) (*value.Value, error) {
+func (c *CLI) handleHookResolved(ctx context.Context, config, event *value.Value, eventName, hookConfigPath string, errOut io.Writer) (*value.Value, error) {
 	var reports []InboxRecallReport
 	defer func() {
 		for _, fn := range reports {
@@ -192,7 +192,7 @@ func (c *CLI) handleHookResolved(ctx context.Context, config, event *value.Value
 			}
 		}
 	}()
-	res, err := c.handleHookInner(ctx, config, event, eventName, hookConfigPath, &reports)
+	res, err := c.handleHookInner(ctx, config, event, eventName, hookConfigPath, &reports, errOut)
 	if err != nil {
 		if isNativePromptRefused(err) {
 			return nil, err
@@ -216,7 +216,7 @@ func (c *CLI) monotonicSeconds() float64 {
 	return float64(c.clock().UnixNano()) / 1e9
 }
 
-func (c *CLI) handleHookInner(ctx context.Context, config, event *value.Value, eventName, hookConfigPath string, reports *[]InboxRecallReport) (*value.Value, error) {
+func (c *CLI) handleHookInner(ctx context.Context, config, event *value.Value, eventName, hookConfigPath string, reports *[]InboxRecallReport, errOut io.Writer) (*value.Value, error) {
 	bridgeDeadline := c.monotonicSeconds() + 12
 	if c.Compatibility != nil {
 		bridgeDeadline = c.Compatibility.CapDeadline(bridgeDeadline)
@@ -280,7 +280,7 @@ func (c *CLI) handleHookInner(ctx context.Context, config, event *value.Value, e
 	if value.SameText(observation.Get("phase"), "provider") {
 		return value.Mapping(), c.observeProvider(config, wakeVal, event)
 	}
-	return c.handleHookWithLock(ctx, config, event, observation, process, wakeVal, hookConfigPath, bridgeDeadline, reports)
+	return c.handleHookWithLock(ctx, config, event, observation, process, wakeVal, hookConfigPath, bridgeDeadline, reports, errOut)
 }
 
 func (c *CLI) admissionEnvironment() map[string][]rune {
@@ -478,7 +478,7 @@ func (c *CLI) processAlive(proc *value.Value) (bool, error) {
 	return NewProcessHooks(c.ProcRoot).Alive(proc)
 }
 
-func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation, process, wakeVal *value.Value, hookConfigPath string, bridgeDeadline float64, reports *[]InboxRecallReport) (*value.Value, error) {
+func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation, process, wakeVal *value.Value, hookConfigPath string, bridgeDeadline float64, reports *[]InboxRecallReport, errOut io.Writer) (*value.Value, error) {
 	lockWait := DefaultHookSessionLockWait
 	switch nativeText(observation.Get("phase")) {
 	case "idle", "leave":
@@ -542,7 +542,7 @@ func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation
 	if err := c.ensureHookAgentSession(ctx, ns, config, observation, process, wakeVal, sameProc); err != nil {
 		return nil, err
 	}
-	return c.handleHookPostSession(ctx, ns, config, event, observation, wakeVal, hookConfigPath, bridgeDeadline, reports, !hadAgent)
+	return c.handleHookPostSession(ctx, ns, config, event, observation, wakeVal, hookConfigPath, bridgeDeadline, reports, !hadAgent, errOut)
 }
 
 func (c *CLI) ensureHookAgentSession(ctx context.Context, ns *NativeSession, config, observation, process, wakeVal *value.Value, sameProc bool) error {
@@ -690,7 +690,7 @@ func stateBannerEpoch(state *value.Value) int64 {
 	return 0
 }
 
-func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, config, event, observation, wakeVal *value.Value, hookConfigPath string, bridgeDeadline float64, reports *[]InboxRecallReport, justRegistered bool) (*value.Value, error) {
+func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, config, event, observation, wakeVal *value.Value, hookConfigPath string, bridgeDeadline float64, reports *[]InboxRecallReport, justRegistered bool, errOut io.Writer) (*value.Value, error) {
 	state := ns.Record
 	if value.SameText(observation.Get("event"), "ToolStart") || value.SameText(observation.Get("event"), "ToolEnd") {
 		return c.opencodeToolEvent(ctx, config, state, ns.Path, observation, event)
@@ -753,10 +753,10 @@ func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, conf
 	if value.SameText(observation.Get("phase"), "interrupted") {
 		return value.Mapping(), nil
 	}
-	return c.handleHookInboxAndOutput(ctx, ns, config, event, observation, wakeVal, hookConfigPath, bridgeDeadline, reports, wasIdle, wasIdle || justRegistered)
+	return c.handleHookInboxAndOutput(ctx, ns, config, event, observation, wakeVal, hookConfigPath, bridgeDeadline, reports, wasIdle, wasIdle || justRegistered, errOut)
 }
 
-func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, config, event, observation, wakeVal *value.Value, _ string, bridgeDeadline float64, reports *[]InboxRecallReport, wasIdle, turnStart bool) (*value.Value, error) {
+func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, config, event, observation, wakeVal *value.Value, _ string, bridgeDeadline float64, reports *[]InboxRecallReport, wasIdle, turnStart bool, errOut io.Writer) (*value.Value, error) {
 	state := ns.Record
 	joined := false
 	if value.SameText(config.Get("harness"), "claude") {
@@ -852,7 +852,7 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 			if value.SameText(config.Get("harness"), "agy") {
 				dec = "continue"
 			}
-			c.queueDeliveryObservationReport(reports, ctx, config, state, state.Get("inbox_attempt"), nativeText(observation.Get("event")), "", "", inbox)
+			c.queueDeliveryObservationReport(reports, ctx, config, state, state.Get("inbox_attempt"), nativeText(observation.Get("event")), "", "", inbox, errOut)
 			return nativeMap("decision", dec, "reason", inbox), nil
 		}
 		return value.Mapping(), nil
@@ -860,7 +860,7 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 	if value.SameText(observation.Get("event"), "Stop") {
 		return value.Mapping(), nil
 	}
-	return c.formatHookTurnOutput(ctx, ns, config, event, observation, wakeVal, inbox, bridgeDeadline, reports)
+	return c.formatHookTurnOutput(ctx, ns, config, event, observation, wakeVal, inbox, bridgeDeadline, reports, errOut)
 }
 
 func (c *CLI) recordCampaignCoordinatorCompaction(ctx context.Context, ns *NativeSession, config, observation *value.Value) error {
@@ -991,7 +991,7 @@ func (c *CLI) recordCampaignCoordinatorCompaction(ctx context.Context, ns *Nativ
 	return nil
 }
 
-func (c *CLI) formatHookTurnOutput(ctx context.Context, ns *NativeSession, config, event, observation, wakeVal *value.Value, inbox string, bridgeDeadline float64, reports *[]InboxRecallReport) (*value.Value, error) {
+func (c *CLI) formatHookTurnOutput(ctx context.Context, ns *NativeSession, config, event, observation, wakeVal *value.Value, inbox string, bridgeDeadline float64, reports *[]InboxRecallReport, errOut io.Writer) (*value.Value, error) {
 	state := ns.Record
 	agent := state.Get("agent")
 	bannerSpec := nativeMap(
@@ -1047,7 +1047,7 @@ func (c *CLI) formatHookTurnOutput(ctx context.Context, ns *NativeSession, confi
 		}
 	}
 	if inbox != "" {
-		c.queueDeliveryObservationReport(reports, ctx, config, state, state.Get("inbox_attempt"), nativeText(observation.Get("event")), "", "", visibleInbox)
+		c.queueDeliveryObservationReport(reports, ctx, config, state, state.Get("inbox_attempt"), nativeText(observation.Get("event")), "", "", visibleInbox, errOut)
 	}
 	if emitBanner {
 		state.Set("identity_banner", bannerSpec)

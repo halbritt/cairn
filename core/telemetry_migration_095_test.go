@@ -228,3 +228,78 @@ func TestStoppedSessionReceivesZeroDeliveriesAtNextEventAndNextOrganicTurn(t *te
 		requireCode(t, err, "STALE_SESSION")
 	}
 }
+
+func TestDeliveryObservationPreservesFingerprintAndReplaySemantics(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	s, repo := f.receiver, f.repo
+	reqID := uuid.NewString()
+	attemptID := uuid.NewString()
+	deliveryID := uuid.NewString()
+
+	base := DeliveryObservationRequest{
+		RequestID:         reqID,
+		Repo:              repo,
+		Harness:           "agy",
+		HookEvent:         "PreInvocation",
+		AttemptID:         attemptID,
+		DeliveryID:        deliveryID,
+		NativeSessionID:   "agy-replay-1",
+		Disposition:       "compact",
+		InjectedBytes:     i64(420),
+		InjectedUnit:      "utf8_bytes",
+		InjectedTokenizer: "utf8_byte_len",
+	}
+	first, err := s.RecordDeliveryObservation(ctx, base)
+	if err != nil {
+		t.Fatalf("first RecordDeliveryObservation: %v", err)
+	}
+	replay, err := s.RecordDeliveryObservation(ctx, base)
+	if err != nil {
+		t.Fatalf("exact replay RecordDeliveryObservation: %v", err)
+	}
+	if replay.ID != first.ID {
+		t.Fatalf("expected idempotent replay observation_id %s, got %s", first.ID, replay.ID)
+	}
+
+	// Changing ClientGeneratedAt or InjectedBytes with the same RequestID must preserve IDEMPOTENCY_CONFLICT.
+	driftedClock := base
+	ts := time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)
+	driftedClock.ClientGeneratedAt = &ts
+	if _, err := s.RecordDeliveryObservation(ctx, driftedClock); err == nil {
+		t.Fatal("expected drifted ClientGeneratedAt on same RequestID to trigger IDEMPOTENCY_CONFLICT")
+	} else {
+		requireCode(t, err, "IDEMPOTENCY_CONFLICT")
+	}
+	driftedBytes := base
+	driftedBytes.InjectedBytes = i64(512)
+	if _, err := s.RecordDeliveryObservation(ctx, driftedBytes); err == nil {
+		t.Fatal("expected altered InjectedBytes on same RequestID to trigger IDEMPOTENCY_CONFLICT")
+	} else {
+		requireCode(t, err, "IDEMPOTENCY_CONFLICT")
+	}
+
+	distinct := base
+	distinct.RequestID = uuid.NewString()
+	distinct.HookEvent = "CompactAdvance"
+	distinct.DeliveryID = uuid.NewString()
+	distinct.ExpansionReason = "compact_advance"
+	if _, err := s.RecordDeliveryObservation(ctx, distinct); err != nil {
+		t.Fatalf("distinct RecordDeliveryObservation: %v", err)
+	}
+
+	var count int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*)::int FROM cairn.delivery_observation WHERE repo=$1`, repo).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("expected 2 accepted delivery_observation rows after exact replay + distinct delivery, got %d", count)
+	}
+	report, err := s.TelemetryReport(ctx, TelemetryReportRequest{Repo: repo, Harness: "agy", RollupDays: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.DeliveryCounters) != 1 || report.DeliveryCounters[0].Observations != 2 || report.DeliveryCounters[0].Compact != 2 {
+		t.Fatalf("unexpected telemetry counters: %+v", report.DeliveryCounters)
+	}
+}

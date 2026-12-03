@@ -523,7 +523,7 @@ func (c *CLI) CompactCommand(ctx context.Context, argv []string, out, errOut io.
 		return 0, nativeRefusal("INVALID_REQUEST", "--item applies only to notice digests")
 	}
 	if op == "advance" {
-		return c.advanceCompact(ctx, config, statePath, nativeID, native, attempt, event, out)
+		return c.advanceCompact(ctx, config, statePath, nativeID, native, attempt, event, out, errOut)
 	}
 	renewed, err := c.Host.Call(ctx, config, "event-renew", nativeMap("delivery_id", delivery.Get("delivery_id"), "lease_id", delivery.Get("lease_id"), "lease_seconds", 90), NativeCallOptions{Session: attempt.Get("session")})
 	if err != nil {
@@ -638,7 +638,7 @@ func (c *CLI) CompactCommand(ctx context.Context, argv []string, out, errOut io.
 	return 0, c.output(out, nativeMap("schema", "cairn.compact-inbox/1", "ok", true, "status", data.Get("state"), "attempts", data.Get("attempts"), "handle", handle), false)
 }
 
-func (c *CLI) advanceCompact(ctx context.Context, config *value.Value, path string, nativeID, native, attempt, event *value.Value, out io.Writer) (int, error) {
+func (c *CLI) advanceCompact(ctx context.Context, config *value.Value, path string, nativeID, native, attempt, event *value.Value, out, errOut io.Writer) (int, error) {
 	_, batchEnabled, optErr := c.effectiveSessionInboxOptions(config, nativeID)
 	if optErr != nil {
 		return 0, optErr
@@ -760,6 +760,6 @@ func (c *CLI) advanceCompact(ctx context.Context, config *value.Value, path stri
 		return 0, err
 	}
 	_ = lock.Close()
-	c.queueDeliveryObservationReport(nil, ctx, config, state, next, "CompactAdvance", "", "compact_advance", nativeText(text))
+	c.queueDeliveryObservationReport(nil, ctx, config, state, next, "CompactAdvance", "", "compact_advance", nativeText(text), errOut)
 	return 0, c.output(out, nativeMap("schema", "cairn.compact-inbox-batch/1", "ok", true, "next", text, "batch_index", index, "batch_limit", 3), false)
 }
