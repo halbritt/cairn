@@ -59,7 +59,7 @@ Lifecycle staging and native fixture references:
 [native Claude hook fixture](developer/native-claude-hook-fixture.md), and
 [native Codex hook fixture](developer/native-codex-hook-fixture.md).
 
-Open acceptance and burn-in criteria for the hybrid runtime cutover live in
+Open verification and acceptance criteria for the hybrid runtime cutover live in
 [hybrid runtime release gates](plans/hybrid-runtime-contracts/release.md);
 see [plans](plans/README.md). The delivered Swarm View contract lives in
 [Swarm View](swarm-view.md).

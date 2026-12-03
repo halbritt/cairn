@@ -25,7 +25,6 @@ DEFAULT_CAIRN301_AREAS = [
     {"area": "Documentation", "stream": "documentation"},
     {"area": "Integration / testing", "stream": "integration"},
     {"area": "All-host deployment", "stream": "deployment"},
-    {"area": "24-hour burn-in", "stream": "burn-in"},
     {"area": "Retirement / final checks", "stream": "retirement"},
 ]
 

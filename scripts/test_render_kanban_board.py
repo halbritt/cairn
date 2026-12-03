@@ -80,7 +80,7 @@ class RenderKanbanBoardTests(unittest.TestCase):
             self.assertIn("| Foundation | active | 73865776 Go process/framing helpers | CAIRN-304 Remaining F01 qualification; Next checkpoint: 2026-11-08T19:30:00Z |", out)
             self.assertIn("| Semantic | blocked | ead41ab9 Model-free path | CAIRN-309 Rust ORT session fixture |", out)
             self.assertIn("| Documentation | done | Audit and inventories pushed | None |", out)
-            self.assertIn("| 24-hour burn-in | unstarted | Not started | Outstanding |", out)
+            self.assertNotIn("24-hour burn-in", out)
             self.assertIn("### Blockers\n- **semantic**: Waiting on GPU slot lease", out)
             self.assertIn("### Decisions needed\n- **release**: Approve helper patch rollout order", out)
             # Deterministic: identical second invocation produces identical bytes.

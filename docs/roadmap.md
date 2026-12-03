@@ -40,8 +40,8 @@ the legacy Python `integrations/lifecycle/` runtime is retired from source
 (`2046de3a`, CAIRN-785), and the isolated Rust semantic worker serves embedding
 and ranking inference ([decision 0020](decisions/0020-hybrid-runtime.md);
 `proximal` cut over under R-07). Remaining open gates before closing CAIRN-301
-are the 24-hour continuous post-cutover observation window across active
-harness lanes, a full post-cutover `cairn semantic-requeue` rebuild, natural
+are live behavior and recovery checks across active harness lanes, a full
+post-cutover `cairn semantic-requeue` rebuild, natural
 refresh of pre-cutover resident Codex/Claude processes, and final cross-host
 signoff (`R-08`, `R-09`, `HC-05`, `HC-06`) in the
 [hybrid runtime release gates](plans/hybrid-runtime-contracts/release.md#work-items-and-release-gates).

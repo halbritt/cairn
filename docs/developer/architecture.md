@@ -68,8 +68,8 @@ set. The Go supervisor's presence does not mean inference runs in Go.
 onto Go lifecycle binaries and the isolated Rust semantic worker. See
 [stage lifecycle selections](../operator/lifecycle-staging.md) for host cohort
 staging and rollback, and the [hybrid runtime release gates](../plans/hybrid-runtime-contracts/release.md)
-for the open burn-in and signoff criteria. Source inspection, staging and
-documentation checks do not by themselves certify post-cutover host burn-in.
+for the open verification and signoff criteria. Post-cutover verification
+requires observed behavior and recovery on the installed runtime.
 
 ## Preserve the boundaries
 

@@ -12,7 +12,7 @@ semantic worker (`rust/semantic-backend/`, `scripts/semantic_package.py`,
 - [Offline Rust semantic package](../../semantic-package.md) and [persistent semantic retrieval](../../persistent-semantic-retrieval.md)
 
 The remaining open contract in this directory is
-[release.md](release.md), which holds the post-cutover observation-window,
-semantic full-rebuild, per-harness behavior/recovery, multi-host scope,
+[release.md](release.md), which holds the post-cutover semantic full-rebuild,
+per-harness behavior and recovery, multi-host scope,
 maximum-document disposition, and final signoff gates (`R-08`, `R-09`, `HC-05`,
 `HC-06`) that must be verified before closing `CAIRN-301`.

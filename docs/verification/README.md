@@ -15,5 +15,5 @@ and [operator docs](../operator/lifecycle-staging.md):
 
 Earlier dated CAIRN-301 characterization and pre-cutover drafts remain in Git
 history (`git show 2046de3a:docs/verification/<name>`). Active post-cutover
-burn-in evidence is tracked in the hosted Cairn campaign ledger and Plane rather
+verification evidence is tracked in the hosted Cairn campaign ledger and Plane rather
 than committed markdown logs.

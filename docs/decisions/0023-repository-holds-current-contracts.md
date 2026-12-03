@@ -30,5 +30,5 @@ the removed files is `fe5743f8`; read them with `git show fe5743f8:<path>`.
 A dated record stays only while tracked code reads it or an open campaign cites
 it; see [dated records](../verification/README.md). Superseded CAIRN-301 slice
 and transition drafts were removed when the Python lifecycle runtime was
-retired in `2046de3a`; open burn-in evidence lives in the hosted Cairn campaign
+retired in `2046de3a`; post-cutover verification evidence lives in the hosted Cairn campaign
 ledger and Plane.
