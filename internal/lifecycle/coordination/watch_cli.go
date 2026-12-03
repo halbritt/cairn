@@ -524,6 +524,7 @@ func (c *CLI) watchLiveAgentSession(ctx context.Context, config, state *value.Va
 		return nil, nil, err
 	}
 	state.Set("agent", hb)
+	c.documentarianPulse(ctx, config, hb, sref, errOut)
 	cancelPrepared, err := c.watchInbox(ctx, config, state, path)
 	if err != nil {
 		return nil, nil, err

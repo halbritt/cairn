@@ -434,6 +434,13 @@ func (c *CompatibilityContext) InboxRecallOutput(
 	if err != nil {
 		return "", err
 	}
+	if len(raw) > 1024*1024 && observation.Get("documentarian_context") != nil {
+		payload.Set("observation", observation.Without("documentarian_context"))
+		raw, err = formatValueJSON(payload, false, true, false)
+		if err != nil {
+			return "", err
+		}
+	}
 	if len(raw) > 1024*1024 {
 		return "", &value.Error{Class: "ValueError", Message: "inbox recall input exceeds limit"}
 	}

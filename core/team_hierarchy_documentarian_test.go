@@ -195,3 +195,44 @@ func TestTeamDocumentarianLocalVisibilityAndPersonalLeaseIsolation(t *testing.T)
 	_, err = f.operator().SetTeamMember(ctx, edit, local)
 	requireCode(t, err, "AGENT_BUSY")
 }
+
+func TestTeamDocumentarianLifecycleHints(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	op := f.operator()
+	root := f.register(nativeAgent{Binding: "root"})
+	editor := f.register(nativeAgent{Binding: "editor"})
+	solo := f.register(nativeAgent{Binding: "solo"})
+	rv := f.view(sessionRef(root))
+	check := func(session AgentInstance, dest Destination, campaign string, editor bool) {
+		t.Helper()
+		a, err := f.receiver.HeartbeatAgent(ctx, sessionRef(session), dest)
+		if err != nil || a.DocumentarianCampaign != campaign || a.DocumentarianEditor != editor {
+			t.Fatalf("heartbeat hint for %s: campaign=%q editor=%v err=%v", session.Inbox, a.DocumentarianCampaign, a.DocumentarianEditor, err)
+		}
+	}
+	if _, err := rv.SetTeamCampaign(ctx, SetTeamCampaignRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "docs"}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	check(root, f.dest, "", false)
+	if _, err := rv.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "docs", Member: editor.Inbox, Role: "documentarian"}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	check(root, f.dest, "docs", false)
+	check(editor, f.dest, "docs", true)
+	check(solo, f.dest, "", false)
+	local := Destination{Name: "local", AllowLocal: true}
+	localEditor := f.register(nativeAgent{Binding: "private", Dest: &local})
+	if _, err := op.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "docs", Member: localEditor.Inbox, Role: "documentarian", ExpectedBindingRevision: 1}, local); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := op.SetTeamCampaign(ctx, SetTeamCampaignRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "docs", Sensitivity: "local"}, local); err != nil {
+		t.Fatal(err)
+	}
+	check(root, f.dest, "", false)
+	check(localEditor, local, "docs", true)
+	renewed := f.register(nativeAgent{Binding: "private", Dest: &local})
+	if renewed.DocumentarianCampaign != "docs" || renewed.DocumentarianEditor {
+		t.Fatalf("replacement execution inherited editor pulse authority: %+v", renewed)
+	}
+}

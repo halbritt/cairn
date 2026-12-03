@@ -1,5 +1,6 @@
 """Native Hermes session presence and draft-preserving queue bridge."""
 import atexit
+import hashlib
 import json
 import logging
 import os
@@ -69,7 +70,7 @@ def register(ctx):
             raise ValueError('Invalid Cairn presence response')
         return context
 
-    def before(session_id='', turn_id='', task_id='', model='', parent_session_id='', platform='', user_message='', **_):
+    def before(session_id='', turn_id='', task_id='', model='', parent_session_id='', platform='', user_message='', conversation_history=None, **_):
         if not session_id or parent_session_id or platform in ('cron', 'subagent', 'flush', 'auxiliary'):
             return
         cli = getattr(getattr(ctx, '_manager', None), '_cli_ref', None)
@@ -99,7 +100,16 @@ def register(ctx):
                         except Exception:
                             pass
             try:
-                context = invoke(session_id, 'TurnStart', task_id, model, turn_id=effective_turn, prompt=user_message)
+                extra = {}
+                # Hermes marks synthetic compaction summaries in its selected
+                # pre_llm_call history. Send only the epoch fingerprint.
+                for message in reversed(conversation_history or []):
+                    if isinstance(message, dict) and message.get('_compressed_summary'):
+                        summary = message.get('content')
+                        if isinstance(summary, str):
+                            extra = dict(source='compact', compaction_marker=hashlib.sha256(summary.encode('utf-8')).hexdigest())
+                        break
+                context = invoke(session_id, 'TurnStart', task_id, model, turn_id=effective_turn, prompt=user_message, **extra)
                 with lock:
                     cur = sessions.get(session_id)
                     if cur is not None and cur.get('turn_id') == effective_turn and cur.get('busy'):

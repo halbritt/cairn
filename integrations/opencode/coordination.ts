@@ -71,7 +71,8 @@ const plugin: Plugin = async ({ directory, client }) => {
       }
     }
   }
-  const sessions = new Map<string, { turn: string; context: string }>()
+  const sessions = new Map<string, { turn: string; context: string; editorialBytes: number; editorialMember: boolean; partID: string }>()
+  const compactions = new Map<string, string>()
   const admissions = new Map<string, Admission>()
   // Sessions whose current turn is an admitted exclusive Cairn request. Owner
   // turns are never marked or captured. capture is set only when the host's
@@ -99,7 +100,7 @@ const plugin: Plugin = async ({ directory, client }) => {
     }
     return new Promise((resolve, reject) => {
       const child = execFile(argv[0], argv.slice(1),
-        { encoding: "utf8", timeout, maxBuffer: 32768 }, (error, stdout) => {
+        { encoding: "utf8", timeout, maxBuffer: event === "TurnStart" ? 32768 + 6 * 3000 + 256 : 32768 }, (error, stdout) => {
           if (error) return reject(new Error("Cairn session presence unavailable"))
           try { resolve(JSON.parse(stdout)) } catch { reject(new Error("Invalid Cairn presence response")) }
         })
@@ -491,17 +492,36 @@ const plugin: Plugin = async ({ directory, client }) => {
           const accepted = matched ? await matched.settled : false
           if (accepted && matched)
             exclusive.set(info.sessionID, { requestID: matched.requestID, turn: info.id, capture: false })
-          const result = await invoke(info.sessionID, "TurnStart", model, info.id, accepted ? matched : undefined)
+          const epoch = compactions.get(info.sessionID)
+          const result = await invoke(info.sessionID, "TurnStart", model, info.id, accepted ? matched : undefined,
+            epoch ? { source: "compact", compaction_marker: epoch } : {})
+          if (epoch === compactions.get(info.sessionID)) compactions.delete(info.sessionID)
           if (accepted && admissions.get(info.sessionID) === matched) admissions.delete(info.sessionID)
           if (accepted && matched && result?.cairn?.tool_capture === true)
             exclusive.set(info.sessionID, { requestID: matched.requestID, turn: info.id, capture: true })
           else exclusive.delete(info.sessionID) // Ordinary wake: no exclusive capture contract.
-          state = { turn: info.id, context: result.hookSpecificOutput?.additionalContext ?? "" }
+          state = { turn: info.id, context: result.hookSpecificOutput?.additionalContext ?? "",
+            editorialBytes: result.cairn?.documentarian_bytes ?? 0, editorialMember: result.cairn?.documentarian_member === true,
+            partID: "prt_" + randomUUID().replaceAll("-", "") }
           sessions.set(info.sessionID, state)
+        } else {
+          const epoch = compactions.get(info.sessionID)
+          if (epoch && state.editorialMember) {
+            const refreshed = await invoke(info.sessionID, "TurnStart", "", info.id, undefined,
+              { source: "compact", compaction_marker: epoch, documentarian_refresh: "1" })
+            const editorial = refreshed.hookSpecificOutput?.additionalContext ?? ""
+            const previous = Buffer.from(state.context, "utf8")
+            const base = previous.subarray(0, previous.length - state.editorialBytes).toString("utf8")
+            state.context = base + editorial
+            state.editorialBytes = Buffer.byteLength(editorial)
+            if (compactions.get(info.sessionID) === epoch) compactions.delete(info.sessionID)
+            const priorPart = state.partID
+            owner.parts = owner.parts.filter(p => p.id !== priorPart)
+          }
         }
         if (state.context && !owner.parts.some(p => p.type === "text" && p.text === state.context))
           owner.parts.push({ type: "text", text: state.context, synthetic: true,
-            id: "prt_" + randomUUID().replaceAll("-", ""), sessionID: info.sessionID, messageID: info.id } as Part)
+            id: state.partID, sessionID: info.sessionID, messageID: info.id } as Part)
       })
     },
     // Descendants inherit these, including setsid and double-fork escapees,
@@ -553,6 +573,8 @@ const plugin: Plugin = async ({ directory, client }) => {
       }
     },
     event: async ({ event }) => {
+      if (event.type === "session.compacted" && sessions.has(event.properties.sessionID) && !closing)
+        compactions.set(event.properties.sessionID, randomUUID())
       if (event.type === "session.idle" && sessions.has(event.properties.sessionID) && !closing)
         await enqueue(event.properties.sessionID, async () => {
           const session = sessions.get(event.properties.sessionID)
@@ -562,6 +584,7 @@ const plugin: Plugin = async ({ directory, client }) => {
         })
       if (event.type === "session.deleted" && sessions.has(event.properties.info.id)) {
         const id = event.properties.info.id
+        compactions.delete(id)
         await enqueue(id, async () => { await invoke(id, "SessionEnd", "", sessions.get(id)?.turn); sessions.delete(id); admissions.delete(id); exclusive.delete(id) })
       }
     },
@@ -572,6 +595,7 @@ const plugin: Plugin = async ({ directory, client }) => {
       await Promise.all([...jobs.values()])
       await Promise.all([...sessions.keys()].map(id => enqueue(id, async () => { await invoke(id, "SessionEnd", "", sessions.get(id)?.turn) })))
       sessions.clear()
+      compactions.clear()
       admissions.clear()
       exclusive.clear()
     },

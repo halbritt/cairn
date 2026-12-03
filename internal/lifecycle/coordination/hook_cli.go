@@ -690,6 +690,17 @@ func stateBannerEpoch(state *value.Value) int64 {
 	return 0
 }
 
+func advanceCompactionEpoch(state, event *value.Value) {
+	marker := nativeText(event.Get("compaction_marker"))
+	if len(marker) > 64 {
+		marker = ""
+	}
+	if marker == "" || !value.SameText(state.Get("compaction_marker"), marker) {
+		state.Set("banner_epoch", nativeInt64(stateBannerEpoch(state)+1))
+		state.Set("compaction_marker", value.Text(marker))
+	}
+}
+
 func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, config, event, observation, wakeVal *value.Value, hookConfigPath string, bridgeDeadline float64, reports *[]InboxRecallReport, justRegistered bool, errOut io.Writer) (*value.Value, error) {
 	state := ns.Record
 	if value.SameText(observation.Get("event"), "ToolStart") || value.SameText(observation.Get("event"), "ToolEnd") {
@@ -698,6 +709,21 @@ func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, conf
 	current := state.Get("agent")
 	if current == nil || current.Kind != value.Object {
 		return nil, &journal.NonObjectError{Field: "agent"}
+	}
+	// A compacted OpenCode tool turn can keep the same user message ID. Its
+	// second transform refreshes only editorial context, without claiming or
+	// modifying the already-admitted inbox turn.
+	if value.SameText(config.Get("harness"), "opencode") && value.SameText(observation.Get("event"), "TurnStart") &&
+		value.SameText(event.Get("source"), "compact") && value.SameText(event.Get("documentarian_refresh"), "1") {
+		advanceCompactionEpoch(state, event)
+		pack := c.documentarianWakePack(ctx, config, state, errOut)
+		if pack.text != "" {
+			state.Set("documentarian_seen", pack.seen)
+		}
+		if err := ns.Save(); err != nil {
+			return nil, err
+		}
+		return nativeMap("hookSpecificOutput", nativeMap("hookEventName", "TurnStart", "additionalContext", pack.text)), nil
 	}
 	metadata, err := cloneObjectOrEmpty(current.Get("metadata"), "metadata")
 	if err != nil {
@@ -736,8 +762,12 @@ func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, conf
 		state.Set("agent", updated)
 	}
 	state.Set("workspace", observation.Get("workspace"))
-	if isCompactionEpochReset(observation, event) {
-		state.Set("banner_epoch", value.IntegerText(strconv.FormatInt(stateBannerEpoch(state)+1, 10)))
+	if value.SameText(config.Get("harness"), "agy") && value.SameText(observation.Get("event"), "PreInvocation") &&
+		c.agyDocumentarianCheckpoint(config, state, event) {
+		observation.Set("documentarian_checkpoint", value.Boolean(true))
+	}
+	if isCompactionEpochReset(observation, event) || value.Truth(observation.Get("documentarian_checkpoint")) {
+		advanceCompactionEpoch(state, event)
 	}
 	if err := ns.Save(); err != nil {
 		return nil, err
@@ -845,6 +875,11 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 				return nil, err
 			}
 			state.Set("agent", updated)
+			pack := c.documentarianWakePack(ctx, config, state, errOut)
+			if pack.text != "" {
+				inbox += pack.text
+				state.Set("documentarian_seen", pack.seen)
+			}
 			if err := ns.Save(); err != nil {
 				return nil, err
 			}
@@ -860,7 +895,14 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 	if value.SameText(observation.Get("event"), "Stop") {
 		return value.Mapping(), nil
 	}
-	return c.formatHookTurnOutput(ctx, ns, config, event, observation, wakeVal, inbox, bridgeDeadline, reports, errOut)
+	var pack documentarianPack
+	hookEvent := nativeText(observation.Get("event"))
+	eligible := nativeContains([]string{"SessionStart", "UserPromptSubmit", "TurnStart"}, hookEvent) ||
+		hookEvent == "PreInvocation" && (turnStart || isCompactionEpochReset(observation, event) || value.Truth(observation.Get("documentarian_checkpoint")))
+	if eligible {
+		pack = c.documentarianWakePack(ctx, config, state, errOut)
+	}
+	return c.formatHookTurnOutput(ctx, ns, config, event, observation, wakeVal, inbox, bridgeDeadline, reports, errOut, pack)
 }
 
 func (c *CLI) recordCampaignCoordinatorCompaction(ctx context.Context, ns *NativeSession, config, observation *value.Value) error {
@@ -991,7 +1033,7 @@ func (c *CLI) recordCampaignCoordinatorCompaction(ctx context.Context, ns *Nativ
 	return nil
 }
 
-func (c *CLI) formatHookTurnOutput(ctx context.Context, ns *NativeSession, config, event, observation, wakeVal *value.Value, inbox string, bridgeDeadline float64, reports *[]InboxRecallReport, errOut io.Writer) (*value.Value, error) {
+func (c *CLI) formatHookTurnOutput(ctx context.Context, ns *NativeSession, config, event, observation, wakeVal *value.Value, inbox string, bridgeDeadline float64, reports *[]InboxRecallReport, errOut io.Writer, pack documentarianPack) (*value.Value, error) {
 	state := ns.Record
 	agent := state.Get("agent")
 	bannerSpec := nativeMap(
@@ -1037,6 +1079,10 @@ func (c *CLI) formatHookTurnOutput(ctx context.Context, ns *NativeSession, confi
 	}
 	visibleInbox := inbox
 	if value.Truth(config.Get("inbox_recall_binding")) && inboxRecallWakeValue(event) {
+		if pack.text != "" {
+			observation = nativeClone(observation)
+			observation.Set("documentarian_context", value.Text(pack.text))
+		}
 		var err error
 		message, err = c.invokeInboxRecallBridge(ctx, ns, config, event, observation, message, bridgeDeadline, reports)
 		if err != nil {
@@ -1045,26 +1091,48 @@ func (c *CLI) formatHookTurnOutput(ctx context.Context, ns *NativeSession, confi
 		if inbox != "" {
 			visibleInbox = message
 		}
+	} else {
+		message += pack.text
+	}
+	delivered := pack.text != "" && strings.Contains(message, pack.text)
+	if delivered {
+		state.Set("documentarian_seen", pack.seen)
+		if inbox == "" {
+			c.queueDeliveryObservationReport(reports, ctx, config, state, nil, nativeText(observation.Get("event")), "compact", "documentarian", pack.text, errOut)
+		}
 	}
 	if inbox != "" {
 		c.queueDeliveryObservationReport(reports, ctx, config, state, state.Get("inbox_attempt"), nativeText(observation.Get("event")), "", "", visibleInbox, errOut)
 	}
 	if emitBanner {
 		state.Set("identity_banner", bannerSpec)
+	}
+	if emitBanner || delivered {
 		if err := ns.Save(); err != nil {
 			return nil, err
 		}
 	}
 	toolCapture := value.SameText(config.Get("harness"), "opencode") && value.SameText(observation.Get("event"), "TurnStart") && value.Truth(config.Get("opencode_cancel_enabled")) && value.Truth(state.Get("inbox_attempt").Get("turn_exclusive")) && nativeEqual(state.Get("inbox_attempt").Get("native_turn_id"), observation.Get("native_turn_id"))
-	if message == "" && !toolCapture {
+	openCodeMember := value.SameText(config.Get("harness"), "opencode") && value.Truth(agent.Get("documentarian_campaign"))
+	if message == "" && !toolCapture && !openCodeMember {
 		return value.Mapping(), nil
 	}
 	if value.SameText(config.Get("harness"), "agy") {
 		return nativeMap("injectSteps", nativeList(nativeMap("ephemeralMessage", message))), nil
 	}
 	output := nativeMap("hookSpecificOutput", nativeMap("hookEventName", observation.Get("event"), "additionalContext", message))
-	if toolCapture {
-		output.Set("cairn", nativeMap("tool_capture", true))
+	if toolCapture || openCodeMember {
+		admission := nativeMap()
+		if toolCapture {
+			admission.Set("tool_capture", value.Boolean(true))
+		}
+		if openCodeMember {
+			admission.Set("documentarian_member", value.Boolean(true))
+		}
+		if delivered {
+			admission.Set("documentarian_bytes", nativeInt64(int64(len(pack.text))))
+		}
+		output.Set("cairn", admission)
 	}
 	return output, nil
 }

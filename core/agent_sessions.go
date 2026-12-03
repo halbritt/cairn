@@ -26,25 +26,27 @@ type AgentMetadata struct {
 }
 
 type AgentInstance struct {
-	ProfileOwner       string        `json:"-"`
-	MachineID          string        `json:"machine_id,omitempty"`
-	AgentID            string        `json:"agent_id"`
-	Ordinal            int64         `json:"ordinal"`
-	DisplayName        string        `json:"display_name"`
-	NativeSessionID    string        `json:"native_session_id"`
-	MetadataSource     string        `json:"metadata_source"`
-	Inbox              string        `json:"inbox"`
-	Repo               string        `json:"repo"`
-	ExecutionID        string        `json:"execution_id"`
-	DatabaseGeneration int64         `json:"database_generation"`
-	ContextRevision    int64         `json:"context_revision"`
-	Metadata           AgentMetadata `json:"metadata"`
-	StartedAt          time.Time     `json:"started_at"`
-	CompactionCount    int           `json:"compaction_count"`
-	LastSeen           time.Time     `json:"last_seen"`
-	ExpiresAt          time.Time     `json:"expires_at"`
-	Stopped            bool          `json:"stopped"`
-	Online             bool          `json:"online"`
+	DocumentarianCampaign string        `json:"documentarian_campaign,omitempty"`
+	DocumentarianEditor   bool          `json:"documentarian_editor,omitempty"`
+	ProfileOwner          string        `json:"-"`
+	MachineID             string        `json:"machine_id,omitempty"`
+	AgentID               string        `json:"agent_id"`
+	Ordinal               int64         `json:"ordinal"`
+	DisplayName           string        `json:"display_name"`
+	NativeSessionID       string        `json:"native_session_id"`
+	MetadataSource        string        `json:"metadata_source"`
+	Inbox                 string        `json:"inbox"`
+	Repo                  string        `json:"repo"`
+	ExecutionID           string        `json:"execution_id"`
+	DatabaseGeneration    int64         `json:"database_generation"`
+	ContextRevision       int64         `json:"context_revision"`
+	Metadata              AgentMetadata `json:"metadata"`
+	StartedAt             time.Time     `json:"started_at"`
+	CompactionCount       int           `json:"compaction_count"`
+	LastSeen              time.Time     `json:"last_seen"`
+	ExpiresAt             time.Time     `json:"expires_at"`
+	Stopped               bool          `json:"stopped"`
+	Online                bool          `json:"online"`
 }
 
 type RegisterAgentRequest struct {
@@ -198,7 +200,7 @@ func (s *Store) RegisterAgent(ctx context.Context, req RegisterAgentRequest, des
 		}
 		return err
 	}
-	return mutate(ctx, s, "agent-register", req.RequestID, struct {
+	instance, err := mutate(ctx, s, "agent-register", req.RequestID, struct {
 		Request     RegisterAgentRequest
 		Destination Destination
 	}{req, dest}, func(tx pgx.Tx) (AgentInstance, error) {
@@ -262,6 +264,7 @@ func (s *Store) RegisterAgent(ctx context.Context, req RegisterAgentRequest, des
 		}
 		return instance, nil
 	}, guard)
+	return s.withDocumentarianHint(ctx, instance, dest, err)
 }
 
 func currentAgentSession(ctx context.Context, tx pgx.Tx, ref AgentSessionRef, owner, repo string, update bool, dest Destination) (AgentInstance, error) {
@@ -312,7 +315,7 @@ func (s *Store) UpdateAgent(ctx context.Context, req UpdateAgentRequest, dest De
 		}
 		return activeAgent(current)
 	}
-	return mutate(ctx, s, "agent-context", req.RequestID, struct {
+	instance, err := mutate(ctx, s, "agent-context", req.RequestID, struct {
 		Request     UpdateAgentRequest
 		Destination Destination
 	}{req, dest}, func(tx pgx.Tx) (AgentInstance, error) {
@@ -321,10 +324,37 @@ func (s *Store) UpdateAgent(ctx context.Context, req UpdateAgentRequest, dest De
 		}
 		return scanAgentSession(tx.QueryRow(ctx, `UPDATE cairn.agent_session SET metadata=$2,compaction_count=compaction_count+CASE WHEN $3 THEN 1 ELSE 0 END,first_compacted_at=COALESCE(first_compacted_at,CASE WHEN $3 THEN clock_timestamp() ELSE NULL END),context_revision=context_revision+1,last_seen=clock_timestamp(),expires_at=clock_timestamp()+interval '90 seconds' WHERE agent_id=$1 RETURNING `+agentSessionColumns, req.Session.AgentID, req.Metadata, req.Compacted))
 	}, guard)
+	return s.withDocumentarianHint(ctx, instance, dest, err)
 }
 
 func (s *Store) HeartbeatAgent(ctx context.Context, ref AgentSessionRef, dest Destination) (AgentInstance, error) {
-	return s.agentPresence(ctx, ref, false, false, dest)
+	instance, err := s.agentPresence(ctx, ref, false, false, dest)
+	return s.withDocumentarianHint(ctx, instance, dest, err)
+}
+
+// The hint only selects sessions for optional lifecycle calls. Those operations
+// verify the current execution, membership and destination again at the store.
+func (s *Store) withDocumentarianHint(ctx context.Context, a AgentInstance, dest Destination, presenceErr error) (AgentInstance, error) {
+	if presenceErr != nil || a.Stopped {
+		return a, presenceErr
+	}
+	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	var campaign string
+	var editor bool
+	err := s.pool.QueryRow(ctx, `SELECT m.campaign, b.holder_principal=m.member AND b.holder_execution_id=a.execution_id
+		FROM cairn.agent_team_member m
+		JOIN cairn.agent_team_campaign c USING(repo,campaign)
+		JOIN cairn.campaign_role_binding b USING(repo,campaign)
+		JOIN cairn.agent_session a ON a.agent_id=$3 AND a.execution_id=$4 AND a.repo=m.repo
+		WHERE m.repo=$1 AND m.member=$2 AND m.active AND c.active AND (c.sensitivity='shareable' OR $5)
+		  AND b.role_name='documentarian' AND b.binding_active AND NOT a.stopped
+		  AND a.database_generation=(SELECT generation FROM cairn.retrieval_generation WHERE singleton)`,
+		a.Repo, a.Inbox, a.AgentID, a.ExecutionID, dest.AllowLocal).Scan(&campaign, &editor)
+	if err == nil {
+		a.DocumentarianCampaign, a.DocumentarianEditor = campaign, editor
+	}
+	return a, nil
 }
 
 func (s *Store) LeaveAgent(ctx context.Context, ref AgentSessionRef, dest Destination) (AgentInstance, error) {

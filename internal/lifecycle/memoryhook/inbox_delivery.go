@@ -547,6 +547,20 @@ func (d *inboxDelivery) deliver(directory string) error {
 		}
 	}
 	d.phase("final_render", "final_persistence")
+	// Add optional editorial material only after selecting whole required memory
+	// and inbox context. Charge escaped hook bytes and preserve any delegated
+	// exact-read allowance already described in the body.
+	if editorial := text(in.Observation.Get("documentarian_context")); editorial != "" && len(editorial) <= 3000 {
+		candidate := body + editorial
+		check := candidate
+		allowance := number(status.Get("native_allowance_bytes"))
+		if !value.SameText(status.Get("outcome"), "delegated") {
+			check, allowance = withAllowanceForLabel(candidate, label)
+		}
+		if cost(check)+allowance <= budget {
+			body = candidate
+		}
+	}
 	if !value.SameText(status.Get("outcome"), "delegated") {
 		var allowance int
 		body, allowance = withAllowanceForLabel(body, label)
