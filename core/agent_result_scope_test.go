@@ -111,3 +111,51 @@ func TestAgentCompletionResultScopeSearchHistoryAndRetry(t *testing.T) {
 		t.Fatalf("retry rewrote scope: %+v %v", stored, err)
 	}
 }
+
+func TestDocumentarianWorkerExplicitCompletionScope(t *testing.T) {
+	ctx := context.Background()
+	f := newSwarmFixture(t, "worker-results")
+	holder, editor := f.session("result-editor")
+	worker, view := f.member("result-worker")
+	_, err := f.rootView.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign, Member: holder.Inbox, Lead: f.root.Inbox, Role: "documentarian"}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.notice(f.rootView, worker.Inbox)
+	delivery := nextFixture(t, view, f.dest)
+	draft := projectNote(f.repo)
+	draft.Body = "editorialresultevidence fixture"
+	draft.Sensitivity = "shareable"
+	req := CompleteEventRequest{RequestID: uuid.NewString(), DeliveryID: delivery.DeliveryID, LeaseID: delivery.LeaseID, Disposition: "handled", Draft: &draft}
+	completed, err := view.CompleteEvent(ctx, req, f.dest)
+	if err != nil || completed.Result == nil {
+		t.Fatalf("completion: %+v %v", completed, err)
+	}
+	ref := *completed.Result
+	replayed, err := view.CompleteEvent(ctx, req, f.dest)
+	if err != nil || replayed.Result == nil || *replayed.Result != ref {
+		t.Fatalf("completion retry: %+v %v", replayed, err)
+	}
+	delta, err := editor.ClaimDocumentarianDelta(ctx, DocumentarianClaimRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign}, f.dest)
+	if err != nil || len(delta.Entries) != 2 || delta.Entries[1].Kind != "completion" || delta.Entries[1].Result == nil || *delta.Entries[1].Result != ref {
+		t.Fatalf("editor delta: %+v %v", delta, err)
+	}
+	history, err := view.History(ctx, RecordHistoryRequest{RecordID: ref.RecordID, Version: ref.Version}, f.dest)
+	if err != nil || len(history.Versions) != 1 || history.Versions[0].Scope != draft.Scope || history.Versions[0].Body == nil || *history.Versions[0].Body != draft.Body {
+		t.Fatalf("explicit scope and body: %+v %v", history, err)
+	}
+	index, err := view.Index(ctx, CompileRequest{RequestID: uuid.NewString(), Scope: Scope{f.repo, "another-task", "another-run"}, Query: "editorialresultevidence", Purpose: "context", AvailableTokens: 64000}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range index.Package.Semantic.Index {
+		if entry.RecordID == ref.RecordID {
+			t.Fatal("campaign completion entered ordinary repository recall")
+		}
+	}
+	var indexed bool
+	if err := f.op.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM cairn.semantic_current_source WHERE record_id=$1)
+		OR EXISTS(SELECT FROM cairn.semantic_job WHERE record_id=$1)`, ref.RecordID).Scan(&indexed); err != nil || indexed {
+		t.Fatalf("campaign result in background semantic work: %v %v", indexed, err)
+	}
+}

@@ -63,7 +63,11 @@ recoverable checkpoints. In an enrolled campaign, a managed, campaign-attributed
 durable guidance write produces a curation proposal. Keep its returned
 reference and disposition. The editor can review it after an outage.
 An ordinary result remains accessible through its exact references on the
-event and ledger. Campaign selection follows the verified session and
+event and ledger. If a worker explicitly chooses repository-wide task and run
+labels for a completion, exact history retains those labels. The editor receives
+a completion entry and can turn its evidence into a reusable topic. Ordinary
+repository recall omits the worker's result body.
+Campaign selection follows the verified session and
 campaign context. A free-text role label does not select editing authority.
 
 Use `documentarian-propose` to send an explicit observation. Set

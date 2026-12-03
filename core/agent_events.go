@@ -1307,6 +1307,22 @@ func (s *Store) completeEventTx(ctx context.Context, tx pgx.Tx, req CompleteEven
 		if err != nil {
 			return d, err
 		}
+		if req.Draft.Scope.repositoryRecall() {
+			// An explicit scope is part of the historical result. In an enrolled
+			// campaign, broad worker results enter the editor's evidence queue.
+			route, err := s.documentarianRouteTx(ctx, tx, d.Event.Repo, dest)
+			if err != nil {
+				return d, err
+			}
+			if route != nil {
+				if _, err := tx.Exec(ctx, `INSERT INTO cairn.documentarian_change
+					(repo,campaign,kind,source_key,summary,result_id,result_version)
+					VALUES ($1,$2,'completion',$3,'Worker completed a delivery',$4,$5)`,
+					d.Event.Repo, route.access.campaign, d.DeliveryID, r.RecordID, r.Version); err != nil {
+					return d, err
+				}
+			}
+		}
 		resultID = &r.RecordID
 		resultVersion = &r.Version
 	}
