@@ -691,7 +691,7 @@ func (t messagingTools) complete(ctx context.Context, request *mcp.CallToolReque
 	client := t.client.ForAgentSession(ref)
 	repo := t.config.Scope.Repo
 	var delivery core.AgentDelivery
-	err = client.Call(ctx, "event-complete", core.CompleteEventRequest{RequestID: args.RequestID, DeliveryID: args.DeliveryID, LeaseID: args.LeaseID, Disposition: "handled", Draft: &core.Draft{Body: args.Body, Kind: "note", ClaimType: "self", Sensitivity: sensitivity, Scope: core.Scope{Repo: repo, TaskID: core.CoordinationResultTask(args.DeliveryID), RunID: "*"}}}, &delivery)
+	err = client.Call(ctx, "event-complete", core.CompleteEventRequest{RequestID: args.RequestID, DeliveryID: args.DeliveryID, LeaseID: args.LeaseID, Disposition: "handled", DefaultResultScope: true, Draft: &core.Draft{Body: args.Body, Kind: "note", ClaimType: "self", Sensitivity: sensitivity, Scope: core.Scope{Repo: repo, TaskID: core.CoordinationResultTask(args.DeliveryID), RunID: "*"}}}, &delivery)
 	if err != nil {
 		return toolResult(nil, err, 0)
 	}

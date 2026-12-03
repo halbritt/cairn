@@ -146,12 +146,13 @@ type EventLeaseRequest struct {
 	LeaseSeconds int    `json:"lease_seconds,omitempty"`
 }
 type CompleteEventRequest struct {
-	RequestID   string `json:"request_id"`
-	DeliveryID  string `json:"delivery_id"`
-	LeaseID     string `json:"lease_id"`
-	Disposition string `json:"disposition"`
-	Code        string `json:"code,omitempty"`
-	Draft       *Draft `json:"draft,omitempty"`
+	RequestID          string `json:"request_id"`
+	DeliveryID         string `json:"delivery_id"`
+	LeaseID            string `json:"lease_id"`
+	Disposition        string `json:"disposition"`
+	Code               string `json:"code,omitempty"`
+	Draft              *Draft `json:"draft,omitempty"`
+	DefaultResultScope bool   `json:"default_result_scope,omitempty"`
 }
 type EventStatusRequest struct {
 	EventID string `json:"event_id"`
@@ -1250,9 +1251,29 @@ func (s *Store) CompleteEvent(ctx context.Context, req CompleteEventRequest, des
 			return AgentDelivery{}, failure("INVALID_REQUEST", "invalid result sensitivity")
 		}
 	}
-	return mutate(ctx, s, "event-complete", req.RequestID, req, func(tx pgx.Tx) (AgentDelivery, error) {
+	usedDefault := req.DefaultResultScope
+	if usedDefault && (req.Draft == nil || req.Draft.Scope.TaskID != CoordinationResultTask(req.DeliveryID) || req.Draft.Scope.RunID != "*") {
+		return AgentDelivery{}, failure("INVALID_REQUEST", "default result scope must name this delivery and wildcard run")
+	}
+	req.DefaultResultScope = false
+	authorize := func(tx pgx.Tx) error {
+		_, err := s.ownedDelivery(ctx, tx, req.DeliveryID, dest)
+		return err
+	}
+	done, err := mutate(ctx, s, "event-complete", req.RequestID, req, func(tx pgx.Tx) (AgentDelivery, error) {
 		return s.completeEventTx(ctx, tx, req, dest)
-	}, func(tx pgx.Tx) error { _, err := s.ownedDelivery(ctx, tx, req.DeliveryID, dest); return err })
+	}, authorize)
+	if !usedDefault || Code(err) != "IDEMPOTENCY_CONFLICT" {
+		return done, err
+	}
+	// Before delivery-scoped defaults, clients sent "*" for both scope labels.
+	// Replay only an existing receipt whose full legacy request still matches.
+	legacy := *req.Draft
+	legacy.Scope.TaskID = "*"
+	req.Draft = &legacy
+	return mutate(ctx, s, "event-complete", req.RequestID, req, func(pgx.Tx) (AgentDelivery, error) {
+		return AgentDelivery{}, err
+	}, authorize)
 }
 
 func (s *Store) completeEventTx(ctx context.Context, tx pgx.Tx, req CompleteEventRequest, dest Destination) (AgentDelivery, error) {

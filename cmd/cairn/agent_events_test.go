@@ -71,7 +71,7 @@ func TestCompleteResultScopeRequestEnvelope(t *testing.T) {
 				args = append(args, "--request-id", requestID, "--lease", leaseID, "--repo", "fixture:results", "--shareable", "--kind", "lesson", "--stdin")
 				args = append(args, tc.flags...)
 				args = append(args, deliveryID)
-				want := core.CompleteEventRequest{RequestID: requestID, DeliveryID: deliveryID, LeaseID: leaseID, Disposition: "handled", Draft: &core.Draft{Body: body, Kind: "lesson", ClaimType: "self", Sensitivity: "shareable", Scope: core.Scope{Repo: "fixture:results", TaskID: tc.task, RunID: tc.run}}}
+				want := core.CompleteEventRequest{DefaultResultScope: len(tc.flags) == 0, RequestID: requestID, DeliveryID: deliveryID, LeaseID: leaseID, Disposition: "handled", Draft: &core.Draft{Body: body, Kind: "lesson", ClaimType: "self", Sensitivity: "shareable", Scope: core.Scope{Repo: "fixture:results", TaskID: tc.task, RunID: tc.run}}}
 				expected, err := json.Marshal(want)
 				if err != nil {
 					t.Fatal(err)

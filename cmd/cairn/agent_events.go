@@ -619,6 +619,7 @@ func eventCommand(ctx context.Context, command string, args []string, input io.R
 				resultKind = "note"
 			}
 			if !provided["task"] && !provided["run"] {
+				complete.DefaultResultScope = true
 				*task = core.CoordinationResultTask(complete.DeliveryID)
 			}
 			complete.Draft = &core.Draft{Body: string(body), Kind: resultKind, ClaimType: "self", Sensitivity: sensitivity, Scope: core.Scope{Repo: *repo, TaskID: *task, RunID: *runID}}

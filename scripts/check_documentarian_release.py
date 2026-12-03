@@ -95,15 +95,15 @@ def seed_prior(f):
                                      "destination": {"type": "agent", "name": f.inbox("worker")}})
     delivery = f.next("worker")
     require(delivery["event"]["event_id"] == event["event_id"], "wrong schema-098 request")
-    result = f.agent("worker", "complete", "Selected schema-098 result",
-                     args=["--request-id", uid(), "--lease", delivery["lease_id"], "--repo", f.repo,
-                           "--shareable", "--stdin", delivery["delivery_id"]])["result"]
+    flags = ["--request-id", uid(), "--lease", delivery["lease_id"], "--repo", f.repo,
+             "--shareable", "--stdin", delivery["delivery_id"]]
+    result = f.agent("worker", "complete", "Selected schema-098 result", args=flags)["result"]
     old_versions = [f.agent("worker", "history", ref(r)) for r in (checkpoint, result)]
     for history, expected in zip(old_versions, (body, "Selected schema-098 result")):
         version = history["versions"][0]
         require(version["body"] == expected and version["scope"] == SCOPE,
                 "schema-098 checkpoint or completion was not repository-scoped")
-    return old_versions
+    return old_versions, flags
 
 
 def team(f, op, *args):
@@ -329,12 +329,16 @@ def check():
             require(int(host.sql(schema)) == 98, "prior binary did not install schema 098")
             host.start_server()
             fixture = Recipe(host, {})
-            old_versions = seed_prior(fixture)
+            old_versions, old_completion_flags = seed_prior(fixture)
             host.stop_server()
             host.binary = candidate
             host.operator("migrate")
-            require(int(host.sql(schema)) >= 101, "candidate failed to migrate schema 098")
+            require(int(host.sql(schema)) >= 102, "candidate failed to migrate schema 098")
             host.start_server()
+            replayed = fixture.agent("worker", "complete", "Selected schema-098 result",
+                                     args=old_completion_flags)["result"]
+            require(replayed == {"record_id": old_versions[1]["record_id"], "version": 1},
+                    "upgraded CLI failed to replay the old wildcard result")
             resumed = enroll_and_resume(fixture, old_versions)
             brief, pulse = review_first_batch(fixture)
             transfer_and_unenroll(fixture, brief, pulse, old_versions[0], resumed)

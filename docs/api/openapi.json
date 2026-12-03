@@ -4155,6 +4155,9 @@
           "code": {
             "type": "string"
           },
+          "default_result_scope": {
+            "type": "boolean"
+          },
           "delivery_id": {
             "type": "string"
           },
@@ -4193,6 +4196,12 @@
           "code": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "default_result_scope": {
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -10007,6 +10016,9 @@
       },
       "core.LandingNotice": {
         "properties": {
+          "attribution": {
+            "type": "string"
+          },
           "commit": {
             "type": "string"
           },
@@ -27308,6 +27320,12 @@
                       "code": {
                         "type": [
                           "string",
+                          "null"
+                        ]
+                      },
+                      "default_result_scope": {
+                        "type": [
+                          "boolean",
                           "null"
                         ]
                       },

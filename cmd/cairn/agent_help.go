@@ -245,7 +245,7 @@ var agentJSONHelp = map[string]agentJSONHelpSpec{
 		Example: `{"request_id":"NEW_UUID","repo":"REPOSITORY","harness":"claude","hook_event":"PreCompact","method":"cairn-lifecycle/capture-meter/2","session_sha256":"SESSION_SHA256","snapshot_sha256":"SNAPSHOT_SHA256","outcome":"saved","selector_outcome":"completed","duration_ms":1800,"input_tokens":2100,"output_tokens":40}`,
 	},
 	"landing-notice": {
-		Detail:  "Record that a push to trunk succeeded: the project (repository name), the full\ncommit name trunk now holds, its first line, and the harness and native session\nthat ran the landing tool when known. Only the landing tool's own profile\n(git-land) may call it. The notice is no event: it makes no delivery, wakes\nnobody and has no memory record. A repeated push of the same commit returns\nthe first notice with recorded=false.\n",
+		Detail:  "Record a successful trunk push through the git-land profile. Include the project, full commit ID, subject, and available harness and native session. An optional campaign selects the documentarian digest when the session is a verified member. Inspect attribution in the result. A repeat returns the first notice with recorded=false.\n",
 		Example: `{"request_id":"NEW_UUID","project":"cairn","commit":"FULL_40_HEX_COMMIT","subject":"First line of the commit","harness":"claude","native_session_id":"NATIVE_SESSION_ID"}`,
 	},
 	"capture-observations": {
