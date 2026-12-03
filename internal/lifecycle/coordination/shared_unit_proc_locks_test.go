@@ -328,6 +328,83 @@ func TestProcLockDrainAcceptsExactBoundOnlyAfterEOF(t *testing.T) {
 	}
 }
 
+func TestProcLockMultiChunkClearAndSkippedOwner(t *testing.T) {
+	disableProcLocksRetrySleep(t)
+	unrelated := strings.Repeat("1: FLOCK ADVISORY WRITE 123 00:af:789 0 EOF\n", 20)
+	selected := "2: FLOCK ADVISORY WRITE 123 00:c0:456 0 EOF\n"
+
+	t.Run("clear-requires-multi-chunk-confirmations", func(t *testing.T) {
+		tables := slices.Repeat([]string{unrelated}, procLocksMultiChunkConfirmations)
+		f := &procLocksFixture{t: t, tables: tables}
+		r := &watchDrainRead{locks: map[string]string{"0:c0:456": "/selected.lock"}}
+		if err := r.lockOwnersFrom(f.open); err != nil {
+			t.Fatalf("multi-chunk clear table refused: %v", err)
+		}
+		if f.opened != procLocksMultiChunkConfirmations || f.closed != f.opened || f.eof != f.opened {
+			t.Fatalf("multi-chunk clear did not require %d observations: %+v", procLocksMultiChunkConfirmations, f)
+		}
+	})
+
+	t.Run("five-skips-then-owner-refuses", func(t *testing.T) {
+		// Five consecutive skips of a held lock on a multi-chunk table must not falsely clear.
+		tables := append(slices.Repeat([]string{unrelated}, 5), unrelated+selected, unrelated, unrelated, unrelated)
+		f := &procLocksFixture{t: t, tables: tables}
+		r := &watchDrainRead{locks: map[string]string{"0:c0:456": "/selected.lock"}}
+		if err := r.lockOwnersFrom(f.open); err == nil || !strings.Contains(err.Error(), "owner or waiter") {
+			t.Fatalf("multi-chunk skipped owner became false clear: %v", err)
+		}
+		if f.opened != len(tables) || f.closed != f.opened || f.eof != f.opened {
+			t.Fatalf("incomplete observations: %+v", f)
+		}
+	})
+}
+
+func TestProcLockMultiChunkBootstrapUnderHeavyTears(t *testing.T) {
+	disableProcLocksRetrySleep(t)
+	unrelated := strings.Repeat("1: FLOCK ADVISORY WRITE 123 00:af:789 0 EOF\n", 20)
+
+	for _, name := range []string{"heavy-torn-converges", "waiter-once-refuses", "all-duplicates-refuses", "unstable-refuses"} {
+		t.Run(name, func(t *testing.T) {
+			r, lease, own := procLocksOwnedFixture(t)
+			shifted := strings.Fields(own)
+			shifted[0] = "999:"
+			renumbered := strings.Join(shifted, " ") + "\n"
+			dup := unrelated + own + renumbered
+			clean := unrelated + own
+			waiter := unrelated + own + strings.Replace(own, " FLOCK", " -> FLOCK", 1)
+
+			var tables []string
+			reason := ""
+			switch name {
+			case "heavy-torn-converges":
+				// 20 torn skips/dups exceed the single-chunk attempt bound (16) before reaching multi-chunk confirmations.
+				for i := 0; i < 10; i++ {
+					tables = append(tables, unrelated, dup)
+				}
+				tables = append(tables, slices.Repeat([]string{clean}, procLocksMultiChunkConfirmations)...)
+			case "waiter-once-refuses":
+				tables = append([]string{unrelated, waiter}, slices.Repeat([]string{clean}, procLocksConfirmations)...)
+				reason = "another owner/waiter"
+			case "all-duplicates-refuses":
+				tables = slices.Repeat([]string{dup}, procLocksMultiChunkAttempts)
+				reason = "duplicates"
+			case "unstable-refuses":
+				tables = slices.Repeat([]string{dup}, procLocksMultiChunkAttempts)
+				tables[0] = clean
+				reason = "unstable"
+			}
+			f := &procLocksFixture{t: t, tables: tables}
+			err := bootstrapLockOwnersFrom(r, lease, f.open)
+			if (reason == "" && err != nil) || (reason != "" && (err == nil || !strings.Contains(err.Error(), reason))) {
+				t.Fatalf("multi-chunk bootstrap %s: %v", name, err)
+			}
+			if f.opened != len(tables) || f.closed != f.opened || f.eof != f.opened {
+				t.Fatalf("incomplete observations: %+v", f)
+			}
+		})
+	}
+}
+
 func TestProcLockRealKernelUnderHostFlockChurn(t *testing.T) {
 	dir := t.TempDir()
 	owned, err := TryAcquireIntentLock(dir, "owned")

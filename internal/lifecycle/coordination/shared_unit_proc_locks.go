@@ -13,15 +13,21 @@ import (
 )
 
 const (
-	procLocksReadSize      = 64 * 1024
-	procLocksMaxBytes      = 4 * 1024 * 1024
-	procLocksConfirmations = 3
-	procLocksAttempts      = 16
-	procLocksRetryDelay    = 1 * time.Millisecond
+	procLocksReadSize                = 64 * 1024
+	procLocksMaxBytes                = 4 * 1024 * 1024
+	procLocksConfirmations           = 3
+	procLocksMultiChunkConfirmations = 12
+	procLocksAttempts                = 16
+	procLocksMultiChunkAttempts      = 96
+	procLocksRetryDelay              = 200 * time.Microsecond
 )
 
 // Tests may replace the brief pause between multi-chunk or retry rereads.
 var procLocksRetrySleep = time.Sleep
+
+func procLocksRetryPause(attempt int) time.Duration {
+	return time.Duration(1+attempt%5) * procLocksRetryDelay
+}
 
 type procLocksOpen func() (io.ReadCloser, error)
 
@@ -70,23 +76,38 @@ func (r *watchDrainRead) lockInodes() (map[uint64]bool, error) {
 
 // A short seq_file read is not EOF. Never certify a bounded prefix as a table.
 func readCompleteProcLocks(open procLocksOpen) (raw []byte, chunks int, err error) {
+	return readCompleteProcLocksInto(open, nil)
+}
+
+func readCompleteProcLocksInto(open procLocksOpen, buf []byte) (raw []byte, chunks int, err error) {
 	file, err := open()
 	if err != nil {
 		return nil, 0, err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
-	buffer := make([]byte, procLocksReadSize)
+	if cap(buf) < procLocksReadSize {
+		buf = make([]byte, 0, 2*procLocksReadSize)
+	} else {
+		buf = buf[:0]
+	}
 	for {
-		n, readErr := file.Read(buffer)
-		if n > procLocksMaxBytes-len(raw) {
+		if cap(buf)-len(buf) < procLocksReadSize {
+			nextCap := max(cap(buf)*2, len(buf)+procLocksReadSize)
+			nextCap = min(nextCap, procLocksMaxBytes+procLocksReadSize)
+			next := make([]byte, len(buf), nextCap)
+			copy(next, buf)
+			buf = next
+		}
+		n, readErr := file.Read(buf[len(buf):cap(buf)])
+		if n > procLocksMaxBytes-len(buf) {
 			return nil, chunks, errors.New("kernel lock table exceeds observation bound")
 		}
 		if n > 0 {
 			chunks++
-			raw = append(raw, buffer[:n]...)
+			buf = buf[:len(buf)+n]
 		}
 		if readErr == io.EOF {
-			return raw, chunks, nil
+			return buf, chunks, nil
 		}
 		if readErr != nil {
 			return nil, chunks, readErr
@@ -221,13 +242,24 @@ func procLockUnion(seen map[procLockRow]bool) []procLockRow {
 // read; duplicates refuse only when every observation shows them. Because a
 // torn read can skip an existing lock row but never fabricates a lock on an
 // unlocked inode, all selected rows observed across attempts are retained in a
-// conservative union and clear/stable convergence requires procLocksConfirmations
-// consecutive clean observations. When requiredOwn is non-nil (the caller holds
-// an exclusive flock), a clean read that observes no row on requiredOwn.inode
-// is treated as a possible torn skip and retried within the attempt bound
-// rather than settling early.
+// conservative union. Single-chunk observations require procLocksConfirmations
+// consecutive clean observations; multi-chunk tables require
+// procLocksMultiChunkConfirmations clean observations before certifying clear
+// or only-owned state (and expand the attempt bound to
+// procLocksMultiChunkAttempts) because concurrent host flock churn can skip or
+// duplicate rows across 4 KiB seq_file boundaries. When requiredOwn is non-nil
+// (the caller holds an exclusive flock), a clean read that observes no row on
+// requiredOwn.inode is treated as a possible torn skip and retried within the
+// attempt bound rather than settling early.
 func stableProcLocks(open procLocksOpen, inodes map[uint64]bool) ([]procLockRow, error) {
 	return stableProcLocksWithOwn(open, inodes, nil)
+}
+
+func procLocksNeedMultiChunkConfirmations(seen map[procLockRow]bool, requiredOwn *procLockRow) bool {
+	if requiredOwn == nil {
+		return len(seen) == 0
+	}
+	return len(seen) == 0 || (len(seen) == 1 && seen[*requiredOwn])
 }
 
 func stableProcLocksWithOwn(open procLocksOpen, inodes map[uint64]bool, requiredOwn *procLockRow) ([]procLockRow, error) {
@@ -236,15 +268,23 @@ func stableProcLocksWithOwn(open procLocksOpen, inodes map[uint64]bool, required
 	cleanStreak, cleanCount, duplicates, missingOwn := 0, 0, 0, 0
 	sawOwn := false
 	lastMultiChunk := false
-	for attempt := 0; attempt < procLocksAttempts; attempt++ {
+	anyMultiChunk := false
+	maxAttempts := procLocksAttempts
+	buf := make([]byte, 0, 2*procLocksReadSize)
+	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 && (lastMultiChunk || cleanStreak == 0) {
-			procLocksRetrySleep(procLocksRetryDelay)
+			procLocksRetrySleep(procLocksRetryPause(attempt))
 		}
-		raw, chunks, err := readCompleteProcLocks(open)
+		raw, chunks, err := readCompleteProcLocksInto(open, buf)
 		if err != nil {
 			return nil, err
 		}
+		buf = raw
 		lastMultiChunk = chunks > 1
+		if lastMultiChunk {
+			anyMultiChunk = true
+			maxAttempts = procLocksMultiChunkAttempts
+		}
 		rows, duplicate, err := selectedProcLocks(raw, inodes)
 		if err != nil {
 			return nil, err
@@ -281,11 +321,15 @@ func stableProcLocksWithOwn(open procLocksOpen, inodes map[uint64]bool, required
 		} else {
 			previous, cleanStreak = rows, 1
 		}
-		if cleanStreak >= procLocksConfirmations {
+		needed := procLocksConfirmations
+		if anyMultiChunk && procLocksNeedMultiChunkConfirmations(seen, requiredOwn) {
+			needed = procLocksMultiChunkConfirmations
+		}
+		if cleanStreak >= needed {
 			return procLockUnion(seen), nil
 		}
 	}
-	if duplicates == procLocksAttempts {
+	if duplicates == maxAttempts {
 		return nil, errProcLocksDuplicate
 	}
 	if requiredOwn != nil && cleanCount > 0 && missingOwn == cleanCount && !sawOwn {
