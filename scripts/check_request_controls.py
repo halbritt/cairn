@@ -77,7 +77,7 @@ Path(context['event_id']+'.started').write_text(json.dumps(dict(child=child.pid,
 time.sleep(300)
 ''')
     config = dict(name='control-probe', principal='control-probe/agent', repo=repo,
-                  socket=str(root / 'api.sock'), agent_token=str(root / 'agent.token'),
+                  socket=str(host.socket), agent_token=str(root / 'agent.token'),
                   observer_token=str(root / 'observer.token'), directory=str(root),
                   state_directory=str(root / 'artifacts'), timeout_seconds=60,
                   command=['/usr/bin/python3', str(worker)], worker=dict(name='control-probe',
@@ -111,7 +111,7 @@ time.sleep(300)
         assert delivery['state'] == 'failed' and delivery['code'] == code, delivery
 
     try:
-        wait_for(lambda: (root / 'api.sock').exists())
+        wait_for(lambda: host.socket.exists())
         operator('worker-pool-configure', dict(request_id=str(uuid.uuid4()), repo=repo, name='controls',
                  enabled=True, max_pending=20, max_pending_per_publisher=10))
         expired = publish(admission_expires_at=(datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat())

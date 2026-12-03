@@ -18,9 +18,9 @@ Cluster and database adapters behind the one seam:
   fixtures and ``scripts/test-local-lifecycle.sh``).
 
 Every refusal is a ``HostRefusal``. Fixtures never touch an existing production
-store: a provided root must be an owner-only ``/tmp/cairn-postgres.*`` cluster,
-an owned cluster is created fresh, and a provided database must be the test
-database named twice by the environment.
+store: a provided root must be an owner-only ``cairn-postgres.*`` cluster with
+verified private data and socket directories, an owned cluster is created fresh,
+and a provided database must be the test database named twice by the environment.
 """
 
 import fcntl
@@ -42,6 +42,9 @@ import uuid
 
 ROOT_PARENT = Path("/tmp")
 ROOT_PREFIX = "cairn-postgres."
+SOCKET_ROOT_PARENT = Path("/tmp")
+SOCKET_ROOT_PREFIX = "cairn-sock."
+MAX_SOCKET_PATH_BYTES = 96
 RESPONSE_SCHEMA = "cairn.response/1"
 STDOUT_LIMIT = 1_000_000
 STDERR_LIMIT = 100_000
@@ -229,18 +232,88 @@ class OutputCapture:
 
 # ------------------------------------------------------------------- clusters
 
+def verified_socket_root(root=None, environ=None):
+    """Return this run's owner-only short socket directory under /tmp, or None."""
+    environ = os.environ if environ is None else environ
+    candidate = None
+    if root is not None:
+        marker = Path(root) / "socket_root"
+        if marker.exists() or marker.is_symlink():
+            info = marker.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                    and stat.S_IMODE(info.st_mode) == 0o600,
+                    "owner-only socket root marker required")
+            text = marker.read_text(encoding="utf-8").strip()
+            require(text, "owner-only socket root marker required")
+            candidate = Path(text)
+    if candidate is None and environ.get("CAIRN_DISPOSABLE_SOCKET_ROOT"):
+        candidate = Path(environ["CAIRN_DISPOSABLE_SOCKET_ROOT"])
+    if candidate is None:
+        return None
+    require(candidate.is_absolute() and candidate.parent == SOCKET_ROOT_PARENT
+            and candidate.name.startswith(SOCKET_ROOT_PREFIX)
+            and candidate.is_dir() and not candidate.is_symlink()
+            and candidate.stat().st_uid == os.getuid()
+            and stat.S_IMODE(candidate.stat().st_mode) == 0o700,
+            "fresh private socket root required")
+    return candidate
+
+
+def cluster_socket_dir(root, environ=None):
+    """Resolve and verify a provided cluster's PostgreSQL socket directory."""
+    root = Path(root)
+    marker = root / "socket_root"
+    if marker.exists() or marker.is_symlink():
+        sock_root = verified_socket_root(root=root, environ=environ)
+        pg_sock = sock_root / "pg"
+        private_dir(pg_sock)
+        return pg_sock
+    pg_sock = root / "socket"
+    private_dir(pg_sock)
+    return pg_sock
+
+
+def short_socket_path(preferred_path, *, root=None, label=None, environ=None):
+    """Return a short private Unix socket path when preferred_path is too long or has whitespace."""
+    preferred = Path(preferred_path)
+    text = str(preferred)
+    if len(os.fsencode(preferred)) <= MAX_SOCKET_PATH_BYTES and not any(ch.isspace() for ch in text):
+        return preferred
+    sock_root = verified_socket_root(root=root, environ=environ)
+    if sock_root is None:
+        return preferred
+    api_dir = sock_root / "api"
+    if api_dir.exists() or api_dir.is_symlink():
+        private_dir(api_dir)
+    else:
+        api_dir.mkdir(mode=0o700)
+    tag = re.sub(r"[^a-z0-9]+", "-", (label or preferred.stem).lower()).strip("-")[:16] or "api"
+    digest = hashlib.sha256(os.fsencode(preferred)).hexdigest()[:10]
+    return api_dir / f"{tag}-{digest}.sock"
+
+
+def libpq_quote(value):
+    """Quote a libpq keyword/value DSN field when it contains whitespace, quotes or backslashes."""
+    text = str(value)
+    if not text or any(ch.isspace() or ch in "'\\" for ch in text):
+        escaped = text.replace("\\", "\\\\").replace("'", "\\'")
+        return f"'{escaped}'"
+    return text
+
+
 def disposable_root(environ=None):
     """The integration runner's cluster root, refused unless fresh, private and ours."""
     environ = os.environ if environ is None else environ
     value = environ.get("CAIRN_DISPOSABLE_TEST_ROOT")
     require(value, "CAIRN_DISPOSABLE_TEST_ROOT required: run through scripts/test-postgres.sh")
     root = Path(value)
-    require(root.parent == ROOT_PARENT and root.name.startswith(ROOT_PREFIX)
+    require(root.is_absolute() and root.name.startswith(ROOT_PREFIX)
             and root.is_dir() and not root.is_symlink()
             and root.stat().st_uid == os.getuid() and stat.S_IMODE(root.stat().st_mode) == 0o700
-            and (root / "data" / "PG_VERSION").is_file()
-            and (root / "socket").is_dir() and not (root / "socket").is_symlink(),
+            and (root / "data").is_dir() and not (root / "data").is_symlink()
+            and (root / "data" / "PG_VERSION").is_file(),
             "fresh private PostgreSQL cluster required")
+    cluster_socket_dir(root, environ)
     return root
 
 
@@ -271,14 +344,20 @@ class ProvidedCluster:
 
     owned = False
 
-    def __init__(self, root, pg_bin=None):
+    def __init__(self, root, pg_bin=None, *, socket_dir=None):
         self.root = Path(root)
-        self.socket = self.root / "socket"
+        if socket_dir is not None:
+            self.socket = Path(socket_dir)
+        elif not self.owned and ((self.root / "socket_root").exists() or (self.root / "socket_root").is_symlink()):
+            self.socket = cluster_socket_dir(self.root)
+        else:
+            self.socket = self.root / "socket"
         self.pg_bin = Path(pg_bin) if pg_bin else pg_bindir()
 
     @classmethod
     def from_environment(cls, environ=None):
-        return cls(disposable_root(environ))
+        root = disposable_root(environ)
+        return cls(root, socket_dir=cluster_socket_dir(root, environ))
 
     def binary(self, candidate=None):
         """The disposable Cairn binary built beside the cluster; a candidate must be that file."""
@@ -301,7 +380,7 @@ class ProvidedCluster:
         return binary
 
     def dsn(self, database):
-        return f"host={self.socket} dbname={database} sslmode=disable"
+        return f"host={libpq_quote(self.socket)} dbname={database} sslmode=disable"
 
     def template_database(self):
         """Return the runner's migrated template DB name when present and owner-only."""
@@ -660,7 +739,10 @@ class DisposableHost:
             host.env["CAIRN_INBOX_ROOT"] = str(host.home)
         if env:
             host.env.update({key: str(value) for key, value in env.items()})
-        host.socket = Path(socket_path) if socket_path else host.home / "api.sock"
+        if socket_path is not None:
+            host.socket = Path(socket_path)
+        else:
+            host.socket = short_socket_path(host.home / "api.sock", root=host.root, label=host.label)
         try:
             if not isinstance(source, ProvidedDatabase) and not use_template:
                 checked([host.binary, "migrate"], "migrate", env=host.env, timeout=300)

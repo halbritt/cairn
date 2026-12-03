@@ -6,11 +6,13 @@ import subprocess
 import time
 import uuid
 
+import disposable_host
+
 
 def check(binary, worker, root, environment, agent, repo):
     output = root / "idle-restart"
     output.mkdir(mode=0o700)
-    socket = output / "api.sock"
+    socket = disposable_host.short_socket_path(output / "api.sock", label="semantic-idle")
     project = Path(__file__).resolve().parents[1]
     with (output / "api.log").open("wb") as log:
         api = subprocess.Popen([binary, "serve", "--socket", str(socket),

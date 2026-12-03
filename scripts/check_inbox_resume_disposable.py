@@ -204,7 +204,7 @@ def check(binary):
                 "completion did not commit before compact/resume")
         lost_reply_argv = [*context["commands"]["respond"], "--version",
                            str(result_ref["version"]), result_ref["record_id"]]
-        hidden_socket = home / "api.sock.unavailable"
+        hidden_socket = host.socket.with_name("api.sock.unavail")
         os.rename(socket, hidden_socket)
         try:
             failed_reply = subprocess.run([*context["finish_reply"]], input=result_body,

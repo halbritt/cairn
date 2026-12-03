@@ -26,7 +26,8 @@ def require(value, message):
 
 
 def call(binary, home, env, role, operation, body, expected="OK", session=None):
-    command = [binary, "agent", "--socket", home / "api.sock", "--token-file", home / f"{role}.token"]
+    socket_path = disposable_host.short_socket_path(home / "api.sock", label="notice_watcher_eligibility")
+    command = [binary, "agent", "--socket", socket_path, "--token-file", home / f"{role}.token"]
     if session:
         command += ["--agent-id", session["agent_id"], "--execution-id", session["execution_id"]]
     result = disposable_host.run_envelope([*command, operation], body, env=env, expected=expected,
@@ -88,7 +89,7 @@ def check(binary, real_clock_pilot=False):
         state_dir = root / "state" / "worker"
         bindings.mkdir(parents=True, mode=0o700)
         state_dir.mkdir(parents=True, mode=0o700)
-        config = {"cairn": str(binary), "socket": str(home / "api.sock"),
+        config = {"cairn": str(binary), "socket": str(host.socket),
                   "token_file": str(home / "worker.token"), "state_dir": str(state_dir),
                   "binding": "worker", "harness": "codex", "repo": repo,
                   "native_delivery": True, "idle_wakeup": "/bin/false"}

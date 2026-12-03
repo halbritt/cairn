@@ -81,8 +81,9 @@ def check(binary):
         coord = dict(common, state_dir=str(coord_state), binding='bound-compact-probe',
                      native_delivery=True, compact_inbox_version=1,
                      model='synthetic/probe', process_names=['python3'])
+        hook_budget = 3500
         mem = dict(common, state_dir=str(memory_state), recall_mode='agent_tools',
-                   context_bytes=3000, claude=str(selector))
+                   context_bytes=hook_budget, claude=str(selector))
         staged = coordination_config.stage_bound_go_lifecycle(
             cluster.stager_binary(), cluster.lifecycle_binary(), home / 'lifecycle-stage', mem, coord)
         coord_config = staged['coord_config']
@@ -125,8 +126,8 @@ def check(binary):
         worker = matched[0]
         require(sql(f"SELECT owner FROM cairn.agent_session WHERE agent_id='{worker['agent_id']}'")
                 == principals['worker'], 'Store worker owner differs')
-        source_body = 'Exact bound compact notice source. ' * 105
-        require(3000 < len(source_body.encode()) < 4096, 'source does not straddle hook budget')
+        source_body = 'Exact bound compact notice source. ' * 110
+        require(hook_budget < len(source_body.encode()) < 4096, 'source does not straddle hook budget')
         source = profile('sender', 'create', dict(request_id=str(uuid.uuid4()),
             draft=dict(kind='note', body=source_body, scope=scope,
                        claim_type='self', sensitivity='shareable')))
@@ -162,7 +163,7 @@ def check(binary):
                 and f'read {handle}' in text
                 and f'settle {handle}' in text,
                 'bound hook lost required context or failed scoped source fallback')
-        require(len(json.dumps(output, ensure_ascii=False, separators=(',', ':')).encode()) <= 3000,
+        require(len(json.dumps(output, ensure_ascii=False, separators=(',', ':')).encode()) <= hook_budget,
                 'bound hook exceeded configured byte budget')
         read = compact('read', handle)
         require(read['body'] == source_body and read['source'] == ref,

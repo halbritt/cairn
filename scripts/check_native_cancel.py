@@ -81,7 +81,7 @@ def check(binary, root):
         cancelled = operator('work-cancel', dict(request_id=str(uuid.uuid4()), repo=repo,
             delivery_id=delivery, reason='Real-API native cancellation probe'))
         assert cancelled['native']['state'] == 'cancel_pending', cancelled
-        completion = subprocess.run([binary, 'complete', '--socket', str(root / 'api.sock'),
+        completion = subprocess.run([binary, 'complete', '--socket', str(host.socket),
             '--token-file', str(root / 'agent.token'), '--agent-id', session['agent_id'],
             '--execution-id', session['execution_id'], '--request-id', str(uuid.uuid4()),
             '--lease', attempt['delivery']['lease_id'], '--stdin', delivery],

@@ -108,6 +108,81 @@ class DisposableHostTemplateTests(unittest.TestCase):
         self.assertEqual(checked.call_count, 2)
         self.assertEqual(checked.call_args_list[1].args[1], "migrate")
 
+    def test_non_tmp_root_with_private_short_socket_root_and_whitespace(self):
+        base = tempfile.TemporaryDirectory(prefix="cairn-ws31 long path with spaces ")
+        self.addCleanup(base.cleanup)
+        long_parent = Path(base.name) / ("segment with spaces " * 4).strip()
+        long_parent.mkdir(parents=True, mode=0o700)
+        run_root = long_parent / "cairn-postgres.abc12345"
+        run_root.mkdir(mode=0o700)
+        (run_root / "data").mkdir(mode=0o700)
+        (run_root / "data" / "PG_VERSION").write_text("19\n", encoding="utf-8")
+        (run_root / "cairn").write_text("", encoding="utf-8")
+
+        sock_tmp = tempfile.TemporaryDirectory(prefix="cairn-sock.", dir="/tmp")
+        self.addCleanup(sock_tmp.cleanup)
+        sock_root = Path(sock_tmp.name)
+        os.chmod(sock_root, 0o700)
+        (sock_root / "pg").mkdir(mode=0o700)
+        (sock_root / "api").mkdir(mode=0o700)
+        disposable_host.write_private(run_root / "socket_root", f"{sock_root}\n")
+
+        env = {"CAIRN_DISPOSABLE_TEST_ROOT": str(run_root)}
+        cluster = disposable_host.ProvidedCluster.from_environment(env)
+        self.assertEqual(cluster.root, run_root)
+        self.assertEqual(cluster.socket, sock_root / "pg")
+        self.assertEqual(cluster.dsn("cairn_test"), f"host={sock_root / 'pg'} dbname=cairn_test sslmode=disable")
+
+        with mock.patch.object(disposable_host, "checked"):
+            host = disposable_host.DisposableHost.start(
+                cluster, repo="fixture:long", binary=run_root / "cairn",
+                database="cairn_long", label="long_fixture", roles=(), serve=False,
+            )
+            host.close()
+        self.assertEqual(host.socket.parent, sock_root / "api")
+        self.assertLess(len(os.fsencode(host.socket)), 96)
+        self.assertNotIn(" ", str(host.socket))
+        # Deterministic for the same preferred socket path, distinct for another.
+        again = disposable_host.short_socket_path(host.home / "api.sock", root=run_root, label="long_fixture")
+        other = disposable_host.short_socket_path(host.home / "proxy.sock", root=run_root, label="proxy")
+        self.assertEqual(again, host.socket)
+        self.assertNotEqual(other, host.socket)
+
+    def test_socket_root_marker_refuses_bad_mode_symlink_or_non_tmp_target(self):
+        base = tempfile.TemporaryDirectory(prefix="cairn-ws31-bad-")
+        self.addCleanup(base.cleanup)
+        run_root = Path(base.name) / "cairn-postgres.bad12345"
+        run_root.mkdir(mode=0o700)
+        (run_root / "data").mkdir(mode=0o700)
+        (run_root / "data" / "PG_VERSION").write_text("19\n", encoding="utf-8")
+
+        non_tmp_sock = Path(base.name) / "cairn-sock.nottmp"
+        non_tmp_sock.mkdir(mode=0o700)
+        (non_tmp_sock / "pg").mkdir(mode=0o700)
+        marker = run_root / "socket_root"
+        disposable_host.write_private(marker, f"{non_tmp_sock}\n")
+        with self.assertRaises(disposable_host.HostRefusal):
+            disposable_host.disposable_root({"CAIRN_DISPOSABLE_TEST_ROOT": str(run_root)})
+
+        sock_tmp = tempfile.TemporaryDirectory(prefix="cairn-sock.", dir="/tmp")
+        self.addCleanup(sock_tmp.cleanup)
+        sock_root = Path(sock_tmp.name)
+        os.chmod(sock_root, 0o700)
+        (sock_root / "pg").mkdir(mode=0o700)
+        marker.write_text(f"{sock_root}\n", encoding="utf-8")
+        os.chmod(marker, 0o644)
+        with self.assertRaises(disposable_host.HostRefusal):
+            disposable_host.disposable_root({"CAIRN_DISPOSABLE_TEST_ROOT": str(run_root)})
+
+        marker.unlink()
+        marker.symlink_to(sock_root)
+        with self.assertRaises(disposable_host.HostRefusal):
+            disposable_host.disposable_root({"CAIRN_DISPOSABLE_TEST_ROOT": str(run_root)})
+
+    def test_libpq_quote_handles_spaces_and_quotes(self):
+        self.assertEqual(disposable_host.libpq_quote("/tmp/sock"), "/tmp/sock")
+        self.assertEqual(disposable_host.libpq_quote("/tmp/a b'c"), "'/tmp/a b\\'c'")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,9 +10,11 @@ module's interface is the fixture's test surface.
 
 - `ProvidedCluster.from_environment()` selects the cluster that
   `scripts/test-postgres.sh` provisioned (`CAIRN_DISPOSABLE_TEST_ROOT`): an
-  owner-only `/tmp/cairn-postgres.*` directory with an initialised data
-  directory and a socket directory. Anything else is refused. `cluster.binary()`
-  is the binary built beside it.
+  owner-only `cairn-postgres.*` directory with an initialised data directory
+  and a verified private socket directory (either `socket/` directly when short
+  and whitespace-free, or an owner-only `/tmp/cairn-sock.*` root recorded in
+  `socket_root`). Anything else is refused. `cluster.binary()` is the binary
+  built beside it.
 - `OwnedCluster.start(root)` initialises and starts a cluster for a fixture that
   runs outside the runner. `stop()` reports whether the server was observed
   stopped; `remove()` deletes the directory only then.
@@ -41,11 +43,17 @@ module's interface is the fixture's test surface.
 
 ## Runner
 
-`scripts/test-postgres.sh` caches an initialized PGDATA directory under
+`scripts/test-postgres.sh` places its active disposable run root (PGDATA,
+candidate binaries, artifacts, and per-job logs) on the selected filesystem in
+precedence order: `CAIRN_TEST_TMPDIR`, `$XDG_CACHE_HOME/cairn/test-runs`, or
+`$HOME/.cache/cairn/test-runs`. It caches an initialized PGDATA directory under
 `CAIRN_PGDATA_CACHE_DIR` (default `${XDG_CACHE_HOME:-$HOME/.cache}/cairn/pgdata-cache`;
-set `CAIRN_PGDATA_CACHE=0` to run `initdb` directly), copies it into a fresh
-owner-only `/tmp/cairn-postgres.*` root with a short Unix socket path, builds
-the candidate `cairn` binary once, and migrates one `cairn_template` database.
+set `CAIRN_PGDATA_CACHE=0` to run `initdb` directly), copies it into the
+owner-only `cairn-postgres.*` run root, and allocates a private owner-only
+`/tmp/cairn-sock.*` socket root whenever the run root is long or contains
+whitespace so PostgreSQL and fixture-owned Unix sockets stay within `sun_path`
+limits (cleaned up strictly for this run). It builds the candidate `cairn`
+binaries once, and migrates one `cairn_template` database.
 DB-free Go packages run together in one race-enabled batch; DB-consuming Go
 packages and Python fixtures each receive an isolated database cloned from
 `cairn_template` (except cross-version upgrade/restore probes that require an

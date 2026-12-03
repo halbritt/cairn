@@ -202,19 +202,25 @@ def restore_database(snapshot):
                    check=True, capture_output=True, text=True, timeout=30)
 
 
+def api_socket(directory):
+    return disposable_host.short_socket_path(Path(directory) / "api.sock", label=Path(directory).name)
+
+
 def start_server(binary, root, env, port, cert, key):
+    sock = api_socket(root)
     return start_service([binary, "serve", "--identities", str(root / "identities.json"),
-                          "--socket", str(root / "api.sock"), "--machine-id", "central",
+                          "--socket", str(sock), "--machine-id", "central",
                           "--listen", "127.0.0.1:" + str(port), "--tls-cert", str(cert),
-                          "--tls-key", str(key)], root / "api.sock", env, "central API")
+                          "--tls-key", str(key)], sock, env, "central API")
 
 
 def start_relay(binary, directory, port, cert):
     env = client_env()
     env.update(CAIRN_HOME=str(directory), SSL_CERT_FILE=str(cert))
+    sock = api_socket(directory)
     return start_service([binary, "relay", "--upstream", "https://127.0.0.1:" + str(port),
-                          "--socket", str(directory / "api.sock")],
-                         directory / "api.sock", env, "host relay")
+                          "--socket", str(sock)],
+                         sock, env, "host relay")
 
 
 class FaultHandler(BaseHTTPRequestHandler):
@@ -348,18 +354,18 @@ def check(binary, directory):
         if faults is not None:
             faults.close()
         raise
-    a = Host(binary, a_dir, a_dir / "api.sock", a_token)
-    b = Host(binary, b_dir, b_dir / "api.sock", b_token)
-    observer = Host(binary, a_dir, a_dir / "api.sock", observer_token, "observer.token")
-    central = Host(binary, root, root / "api.sock", central_token, "central.token")
+    a = Host(binary, a_dir, api_socket(a_dir), a_token)
+    b = Host(binary, b_dir, api_socket(b_dir), b_token)
+    observer = Host(binary, a_dir, api_socket(a_dir), observer_token, "observer.token")
+    central = Host(binary, root, api_socket(root), central_token, "central.token")
     # Remote identities are hosted-only; a local identity supplies an actual
     # private pull receipt for the cross-machine refusal checks.
-    private_reader = Host(binary, a_dir, root / "api.sock", private_token, "private.token")
+    private_reader = Host(binary, a_dir, api_socket(root), private_token, "private.token")
     try:
         a.call("version")
         b.call("version")
         central.call("version")
-        Host(binary, a_dir, a_dir / "api.sock", central_token, "central-remote.token").call(
+        Host(binary, a_dir, api_socket(a_dir), central_token, "central-remote.token").call(
             "version", expected="AUTHORITY_DENIED")
         a.call("register-context", body="{}", expected="AUTHORITY_DENIED")
         observer.call("register-context", body="{}", expected="AUTHORITY_DENIED")
@@ -481,7 +487,7 @@ def check(binary, directory):
 
         # A host crash leaves the Unix socket pathname behind. The replacement
         # must reclaim it and restore access under the same registered session.
-        kill_service(b_relay, b_dir / "api.sock")
+        kill_service(b_relay, api_socket(b_dir))
         b_relay = start_relay(binary, b_dir, faults.port, cert)
         assert b.event("event-status", send["event_id"],
                        session=b_session)["deliveries"][0]["result"] == done["result"]

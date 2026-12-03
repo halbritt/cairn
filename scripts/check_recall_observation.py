@@ -163,7 +163,7 @@ def check(binary, root):
               hook_event='UserPromptSubmit', method='probe/1', status='completed'), expected='INVALID_REQUEST')
         assert len(report('--limit', '200', repo)['recall_rollups']['rows']) == before
         # A failure with nothing observed is unknown: a hook that cannot reach the API records nothing, not zeros.
-        config = dict(cairn=binary, socket=str(root / 'absent.sock'), token_file=str(root / 'agent.token'), repo=repo,
+        config = dict(cairn=binary, socket=str(host.socket.with_name('absent.sock')), token_file=str(root / 'agent.token'), repo=repo,
                       harness='claude', state_dir=str(root / 'state-unreachable'), context_bytes=9500)
         try:
             run_memory_cli(config, dict(hook_event_name='UserPromptSubmit', cwd=str(work), session_id=SESSIONS['claude'],

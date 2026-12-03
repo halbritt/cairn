@@ -112,8 +112,8 @@ def check(binary, directory):
     selector.write_text(SELECTOR)
     selector.chmod(0o700)
     fault_state = {"fail_create": False, "fail_report": False}
-    proxy_sock = root / "proxy.sock"
-    proxy_server = _start_fault_proxy(proxy_sock, root / "api.sock", fault_state)
+    proxy_sock = disposable_host.short_socket_path(root / "proxy.sock", label="capture-proxy")
+    proxy_server = _start_fault_proxy(proxy_sock, host.socket, fault_state)
     calls = root / "selector-calls"
     work = root / "work"
     (work / ".git").mkdir(parents=True)

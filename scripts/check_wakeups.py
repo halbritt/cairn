@@ -50,7 +50,7 @@ def check(binary, root, opencode=None, hermes=None, bindings=None):
     supervisor = None
     units = set()
     report = []
-    config = dict(name="probe", principal="wake-probe/agent", repo=repo, socket=str(root / "api.sock"),
+    config = dict(name="probe", principal="wake-probe/agent", repo=repo, socket=str(host.socket),
                   agent_token=str(root / "agent.token"), observer_token=str(root / "observer.token"),
                   directory=str(root), state_directory=str(root / "artifacts"), timeout_seconds=60)
     config_path = root / "wake.json"
@@ -124,7 +124,7 @@ if wake.get("response_group"):
 ''')
     command = ["/usr/bin/python3", str(worker)]
     try:
-        wait_for(lambda: (root / "api.sock").exists())
+        wait_for(lambda: host.socket.exists())
         notice = publish("reply must not launch", "response")
         event = publish("COMPLETE-FIXTURE")
         start(command)
@@ -168,7 +168,7 @@ if wake.get("response_group"):
         assert supervisor.returncode != 0
         supervisor = None
         host.start_server()
-        wait_for(lambda: (root / "api.sock").exists())
+        wait_for(lambda: host.socket.exists())
         start(command)
         wait_for(lambda: status(event)["state"] == "failed")
         report.append("API outage cancels worker on control/renewal failure; restart reconciles hold")

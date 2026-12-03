@@ -26,8 +26,9 @@ def require(value, message):
 
 
 def call(binary, home, env, role, operation, body):
+    socket_path = disposable_host.short_socket_path(home / "api.sock", label="native_notice_batch")
     return disposable_host.run_envelope(
-        [binary, "agent", "--socket", home / "api.sock", "--token-file", home / f"{role}.token",
+        [binary, "agent", "--socket", socket_path, "--token-file", home / f"{role}.token",
          operation], body, env=env, timeout=15, label=operation)
 
 
@@ -163,7 +164,7 @@ def check(binary, diagnostic_output=None):
         state_dir.mkdir(parents=True, mode=0o700)
         binding_dir = root / "bindings"
         binding_dir.mkdir(mode=0o700)
-        config = {"cairn": str(binary), "socket": str(home / "api.sock"),
+        config = {"cairn": str(binary), "socket": str(host.socket),
                   "token_file": str(home / "worker.token"),
                   "state_dir": str(state_dir), "binding": "worker", "harness": "codex",
                   "repo": repo, "native_delivery": True, "process_names": ["python3"],

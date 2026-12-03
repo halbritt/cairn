@@ -26,6 +26,8 @@ import http.client
 import time
 import uuid
 
+import disposable_host
+
 LEGACY_REVISION = "b46a0e1"
 
 
@@ -144,17 +146,23 @@ def check(current, directory):
                                            destination="hosted", remote=True, machine_id="skew-host")]))
     identities.chmod(0o600)
     cert, key = certificate(root)
-    host = Host(root / "host", token)
+    host_dir = root / "host"
+    if len(os.fsencode(host_dir / "api.sock")) > disposable_host.MAX_SOCKET_PATH_BYTES or any(ch.isspace() for ch in str(host_dir)):
+        sock_root = disposable_host.verified_socket_root()
+        if sock_root is not None:
+            host_dir = sock_root / "skew-host"
+    host = Host(host_dir, token)
     port = unused_port()
     server = relay = None
 
     def start_server(binary):
         env = dict(os.environ, CAIRN_HOME=str(root))
-        process = subprocess.Popen([binary, "serve", "--identities", str(identities), "--socket", str(root / "api.sock"),
+        server_socket = disposable_host.short_socket_path(root / "api.sock", label="protocol-skew-api")
+        process = subprocess.Popen([binary, "serve", "--identities", str(identities), "--socket", str(server_socket),
                                     "--machine-id", "central", "--listen", "127.0.0.1:" + str(port),
                                     "--tls-cert", str(cert), "--tls-key", str(key)],
                                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        wait_socket(process, root / "api.sock", "server")
+        wait_socket(process, server_socket, "server")
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             try:

@@ -10,6 +10,8 @@ import time
 import uuid
 from pathlib import Path
 
+import disposable_host
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--binary", required=True, type=Path)
 parser.add_argument("--worker", required=True, type=Path)
@@ -118,11 +120,14 @@ stream_pids = set()
 assert args.worker.is_file()
 
 
+api_socket = disposable_host.short_socket_path(store / "api.sock", label="semantic-api")
+
+
 def agent(label, *args, payload=None, socket=None):
     return cli(
         "agent",
         "--socket",
-        str(socket or store / "api.sock"),
+        str(socket or api_socket),
         "--token-file",
         str(store / (label + ".token")),
         *args,
@@ -132,14 +137,14 @@ def agent(label, *args, payload=None, socket=None):
 
 with (root / "api.log").open("wb") as log:
     api = subprocess.Popen(
-        [binary, "serve", "--semantic-stream-command" if args.stream else "--semantic-command", str(args.worker.resolve())],
+        [binary, "serve", "--socket", str(api_socket), "--semantic-stream-command" if args.stream else "--semantic-command", str(args.worker.resolve())],
         env=env,
         stdout=log,
         stderr=log,
     )
     try:
         deadline = time.monotonic() + 10
-        while not (store / "api.sock").exists():
+        while not api_socket.exists():
             if api.poll() is not None or time.monotonic() > deadline:
                 raise RuntimeError("API startup failed")
             time.sleep(0.02)
@@ -227,7 +232,9 @@ with (root / "api.log").open("wb") as log:
         expanded = agent("long", "expand", payload=long["index"][0]["pull_arguments"])
         assert expanded["selection"]["record"]["body"] == longbody
         if args.stream and args.baseline_worker:
-            baseline_socket = store / "baseline.sock"
+            baseline_socket = disposable_host.short_socket_path(
+                store / "baseline.sock", label="semantic-baseline"
+            )
             baseline_api = subprocess.Popen(
                 [binary, "serve", "--socket", str(baseline_socket),
                  "--semantic-command", str(args.baseline_worker.resolve())],
@@ -303,9 +310,9 @@ with (root / "api.log").open("wb") as log:
         api.wait(timeout=10)
         if args.stream:
             assert all(not Path(f"/proc/{pid}").exists() for pid in stream_pids), "shutdown left worker alive"
-        api = subprocess.Popen([binary, "serve"], env=env, stdout=log, stderr=log)
+        api = subprocess.Popen([binary, "serve", "--socket", str(api_socket)], env=env, stdout=log, stderr=log)
         deadline = time.monotonic() + 10
-        while not (store / "api.sock").exists():
+        while not api_socket.exists():
             if api.poll() is not None or time.monotonic() > deadline:
                 raise RuntimeError("Fallback API startup failed")
             time.sleep(0.02)

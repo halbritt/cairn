@@ -56,7 +56,7 @@ def check(binary, root, opencode=None, hermes=None, codex=None, agy=None, claude
         name="probe-worker",
         principal="pool-probe/agent",
         repo=repo,
-        socket=str(root / "api.sock"),
+        socket=str(host.socket),
         agent_token=str(root / "agent.token"),
         observer_token=str(root / "observer.token"),
         directory=str(root),
@@ -152,7 +152,7 @@ subprocess.run(wake["completion"],input="Selected worker pool fixture result",te
     command = ["/usr/bin/python3", str(worker)]
 
     try:
-        wait_for(lambda: (root / "api.sock").exists())
+        wait_for(lambda: host.socket.exists())
 
         # 1. Operator pool configuration
         configured = configure_pool(pool_name, enabled=True, max_pending=20, max_pending_per_publisher=10, expected_rev=0)
