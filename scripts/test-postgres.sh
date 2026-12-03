@@ -382,6 +382,7 @@ fi
 disposable scripts/check_work_projection_restore.py --report-directory "$test_root/work-projection-restore"
 disposable scripts/check_work_artifact_restore.py --report-directory "$test_root/work-artifact-restore"
 disposable scripts/check_scoped_coordination_recipe.py --report-directory "$test_root/scoped-coordination-recipe"
+disposable scripts/check_documentarian_release.py
 disposable scripts/check_multi_machine.py "$test_root/multi-machine-home"
 disposable scripts/check_native_notice_batch.py
 disposable scripts/check_notice_watcher_eligibility.py
