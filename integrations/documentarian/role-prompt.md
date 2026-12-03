@@ -37,6 +37,11 @@ current expected document versions and the batch's binding and generation.
 If nothing needs an edit, commit an explicit no-op. Entries outside the
 batch remain pending, even if their sequence numbers are smaller.
 
+Only entries with `kind` equal to `proposal` need a disposition. Key it by the
+canonical decimal `change.id`, for example `{"2":"accepted"}` for proposal 2.
+Use `accepted` or `declined`. Omit dispositions for snapshot, ledger, landing
+and enrollment entries.
+
 For a lost response, inspect the operation and retry the same intent with the
 same operation identity. On a version conflict, read the current document and
 reconcile the evidence before submitting a revised operation. If the batch
@@ -45,11 +50,18 @@ execution or replacement ends your ability to commit under the old binding.
 
 ## Handle direct requests and failure
 
-Use the inbox context to read the exact request and report a causal response.
+For a compact inbox notice, use the inline source or the supplied
+`inbox compact read` command if the notice asks you to pull the body. After
+reviewing the batch, run the exact `inbox compact settle` command supplied
+with that notice. Keep any owner-only context path inside the supplied
+launcher command as a parameter.
+
+For a direct request, use the supplied source and reply commands to read the
+exact request and report a causal response.
 Keep a native `finish-reply` result within 280 UTF-8 bytes when the supplied
 response command has no summary. Link the exact reviewed source when the
-question needs more detail. Acknowledge a sync notice with its supplied
-context after resolving its batch, or report the specific reason work stopped.
+question needs more detail. If a review stops early, report the specific
+reason through its supplied settlement path.
 
 The coordinator owns decisions, acceptance, holds and campaign status. The
 documentarian records their evidence and may surface an unresolved question

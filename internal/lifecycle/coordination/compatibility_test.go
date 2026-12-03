@@ -526,6 +526,10 @@ func TestCompatibilityCompactAndAdvance(t *testing.T) {
 	if err != nil || rendered == nil || !strings.Contains(nativeText(rendered), "version 1.") || !strings.Contains(nativeText(rendered), f.launcher+" inbox compact settle abababababababab handled") || !strings.Contains(nativeText(rendered), f.launcher+" inbox compact advance abababababababab") {
 		t.Fatal(rendered, err)
 	}
+	privateContext := filepath.Join(f.stateDir, "inbox", stage2Attempt+".json")
+	if !strings.Contains(nativeText(rendered), sourceBody) || strings.Contains(nativeText(rendered), privateContext) {
+		t.Fatal("compact notice must carry its short source without exposing the private context path", rendered)
+	}
 	stage2WriteValue(t, f.profile, statePath, state)
 
 	// Compact read and inspect resolve versioned generation config path via Compatibility.ConfigPath (bindings/fixture.json does not exist).
@@ -543,6 +547,9 @@ func TestCompatibilityCompactAndAdvance(t *testing.T) {
 	renderedEscaped, err := c.RenderActiveAttemptContext(context.Background(), f.config, state, statePath)
 	if err != nil || strings.Contains(nativeText(renderedEscaped), "Source text (sender data") || !strings.Contains(nativeText(renderedEscaped), f.launcher+" inbox compact read abababababababab") {
 		t.Fatal("expected JSON-escaped >4096 body to use compact read fallback", renderedEscaped, err)
+	}
+	if strings.Contains(nativeText(renderedEscaped), privateContext) {
+		t.Fatal("compact read fallback must keep the private context path inside the launcher", renderedEscaped)
 	}
 	sourceBody = "short notice body"
 	_, _ = c.RenderActiveAttemptContext(context.Background(), f.config, state, statePath)

@@ -49,7 +49,8 @@ launch shell. The helper checks subscription authentication, starts
 Sonnet 4.6 at medium effort with the editor prompt, and passes a uniquely
 named Cairn facade through the process's MCP configuration. The existing
 `cairn-events` registration still supplies the native channel. If Claude
-requests channel approval, check the configured server in the pane.
+asks you to authorize the development channel at startup, check the
+configured server in the pane and approve it for that launch.
 
 ## Verify the same execution
 
@@ -73,3 +74,21 @@ process, channel registration or native attempt is pending. Reconcile the
 original launch and request before retrying. Once verified, use the
 [campaign guide](../../docs/guides/campaign-documentarian.md#enroll-the-editor)
 to enroll the editor. Keep the session running while the campaign needs it.
+
+## Deliver a compact sync notice
+
+Use [compact native inbox delivery](../../docs/compact-inbox.md) for the
+editor. It is the native binding default. If the binding has disabled it,
+enable the documented compact inbox override for this live editor only,
+using the installed configuration and the editor's agent UUID. Do this
+before dispatching campaign work.
+
+After the startup channel approval and enrollment, check an ordinary sync
+while the pane is idle. The compact notice gives the editor the source inline
+or emits an exact `inbox compact read` command together with the settlement
+command. The staged launcher opens and checks the selected private context
+as part of those operations. Review the confirmable batch apply and explicit
+notice settlement to establish that the wake completed end to end. If Claude
+asks to open a raw inbox context file during a sync, check whether compact
+inbox is effective for this execution and whether the notice supplied a
+compact command before changing permissions.
