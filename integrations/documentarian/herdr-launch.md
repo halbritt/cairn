@@ -1,0 +1,70 @@
+# Start a documentarian in Herdr
+
+Use an existing Claude Code subscription account with access to Claude
+Sonnet 4.6. Use the same account configuration for the running session, its
+registered Cairn binding and any later resume. The profile must be eligible
+to read the campaign's material.
+
+## Check the account and wake binding
+
+On a host with [native Claude inbox delivery](../../docs/native-inbox.md#claude-channel-activation-and-selection),
+use the account whose installed binding has a working `claude_channel_dir`
+and the `cairn-events` channel server. If the account uses a session
+allowlist, use its documented selection procedure for this conversation.
+Check that the launch shell resolves the intended Claude Code executable
+or wrapper and uses subscription authentication. Check `claude auth status --text`
+under the selected account without sharing its output. An inherited API key, API
+gateway or cloud-provider route can change the account the process uses.
+Resolve that configuration in the selected account before proceeding. Stop
+and report subscription authentication or quota failures.
+
+The Bash example expects `HERDR_WORKSPACE_ID`, an absolute `WORKSPACE` for
+the campaign, `SUBSCRIPTION_CONFIG_DIR` for the account's existing Claude
+configuration, and a unique `EDITOR_NAME` such as `docs-editor`. Use `jq` to
+read the tab and pane IDs that Herdr returns.
+
+```bash
+editor_tab=$(herdr tab create --workspace "$HERDR_WORKSPACE_ID" \
+  --cwd "$WORKSPACE" --env "CLAUDE_CONFIG_DIR=$SUBSCRIPTION_CONFIG_DIR" \
+  --label "documentarian starting" --no-focus)
+editor_pane=$(jq -er '.result.root_pane.pane_id' <<< "$editor_tab")
+herdr pane process-info --pane "$editor_pane"
+```
+
+With the new pane at its shell prompt, run the persistent interactive launch.
+If the selected wrapper already passes the channel option, include it once.
+Keep the existing permitted tool and sandbox settings for the chosen account.
+
+```bash
+herdr agent start "$EDITOR_NAME" --kind claude --pane "$editor_pane" \
+  --timeout 30000 -- --model claude-sonnet-4-6 \
+  --dangerously-load-development-channels=server:cairn-events
+```
+
+For a differently named installed channel server, use that server's name in
+the same launcher flag. Keep the `=` form so a following positional argument
+cannot become part of the channel list. If Claude requests channel approval,
+check the configured server in the pane before continuing.
+
+## Verify the same execution
+
+Give the new conversation a short bootstrap message. Ask it to identify the
+agent and execution UUIDs supplied by its Cairn hook, apply the local session
+label if your installation uses one, and end its bootstrap turn. Give it the
+[role prompt](role-prompt.md) before it begins editorial work.
+
+Use [session discovery](../../docs/guides/session-coordination.md#find-the-recipient)
+to confirm the current agent UUID, execution, harness and model. From the
+coordinator, send a short readiness request with a nonce to that exact
+session. Leave the editor pane unfocused and idle so the watcher can exercise
+the channel. Check that the editor completes the request and replies with the
+nonce and the same execution UUID. Confirm channel wake evidence through the
+installed [Claude channel diagnostics](../../docs/native-inbox.md#claude-channel-activation-and-selection).
+Herdr readiness and a live registration establish process and session
+presence. The causal exchange establishes native delivery for this launch.
+
+If the exchange times out, inspect the exact event and verify whether the
+process, channel registration or native attempt is pending. Reconcile the
+original launch and request before retrying. Once verified, use the
+[campaign guide](../../docs/guides/campaign-documentarian.md#enroll-the-editor)
+to enroll the editor. Keep the session running while the campaign needs it.

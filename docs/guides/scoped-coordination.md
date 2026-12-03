@@ -206,6 +206,9 @@ withdraw the request.
 
 ## Team hierarchy routing and filtered topic subscriptions
 
+For a durable campaign brief and evidence review, see
+[run a campaign documentarian](campaign-documentarian.md).
+
 Use a campaign when assignments and decisions need to survive across sessions.
 The coordinator records the agreed purpose in `OWNER_DESCRIPTION`. Set the
 display labels from that description and enroll the sessions in the reporting
