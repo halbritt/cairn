@@ -67,11 +67,16 @@ async function settings(name: string, context: ToolContext) {
   return config
 }
 
-function searchScope(config: Settings, context: ToolContext) {
+function nativeSessionID(context: ToolContext) {
   const session = context.sessionID
   if (!session || session === "*" || Buffer.byteLength(session) > 240 || /[\s\p{Cc}]/u.test(session)) {
     throw new Error("Cairn requires a valid native OpenCode session ID")
   }
+  return session
+}
+
+function searchScope(config: Settings, context: ToolContext) {
+  const session = nativeSessionID(context)
   return { repo: config.repo, task_id: config.task_id ?? "opencode/" + session, run_id: config.run_id ?? session }
 }
 
@@ -231,8 +236,10 @@ function buildExcerptText(raw: string, maxBytes: number, fullPath: string): { ex
 
 type SessionRef = { agent_id: string, execution_id: string }
 
-function call(config: Settings, context: ToolContext, args: string[], input?: unknown, session?: SessionRef): Promise<unknown> {
-  const command = ["agent", ...(session ? ["--agent-id", session.agent_id, "--execution-id", session.execution_id] : []),
+function call(config: Settings, context: ToolContext, args: string[], input?: unknown, session?: SessionRef | "writer"): Promise<unknown> {
+  const identity = session === "writer" ? ["--writer-session", nativeSessionID(context)]
+    : session ? ["--agent-id", session.agent_id, "--execution-id", session.execution_id] : []
+  const command = ["agent", ...identity,
     "--socket", config.socket, "--token-file", config.token_file, ...args]
   // Process arguments replace lone UTF-16 surrogates before Cairn can inspect them.
   if ([config.executable, ...command].some(value => /[\uD800-\uDFFF]/u.test(value))) {
@@ -332,7 +339,19 @@ const searchView = z.object({
   schema: z.literal("cairn.agent-search/1"),
   index: z.array(z.object({ pull_arguments: z.object(pullArgs), pull_command: z.string().optional() }).passthrough()),
 }).passthrough()
-const writeResult = z.object({ record_id: z.string().uuid(), version: z.number().int().positive() })
+const revisionRef = z.object({ record_id: z.string().uuid(), version: z.number().int().positive() })
+const writeResult = revisionRef.extend({
+  documentarian: z.object({
+    campaign: z.string().min(1), disposition: z.string().min(1), proposal: revisionRef,
+    target: revisionRef.optional(), holder: z.string().optional(),
+    binding_revision: z.number().int().positive().optional(), editor_online: z.boolean(),
+  }).optional(),
+})
+
+async function writeMemory(config: Settings, context: ToolContext, operation: string, request: { request_id: string } & Record<string, unknown>) {
+  const result = await call(config, context, [operation], request, "writer")
+  return render({ ...writeResult.parse(result), request_id: request.request_id }, config)
+}
 
 const preparationGuidance = "No note saved. These are possible predecessors, not verified replacements. Pull complete current bodies with pull_arguments and compare subject, scope, pins and evidence. Same active A note: use cairn_edit with its expected_version and a new request_id, preserving unrelated content. Distinct knowledge: use cairn_remember. Separate obsolete record: formal supersession requires protected preview and authorized local/operator access; do not borrow another profile. B/C changes need their authority path. Empty or budget-limited results do not prove no predecessor exists. Search failure is not clearance to save."
 
@@ -556,7 +575,7 @@ export const pull_evidence = validatedTool({
 })
 
 export const remember = validatedTool({
-  description: profiledDescription("Save explicitly selected knowledge as ordinary A testimony. Scope defaults to repository-wide; explicitly choose task or run for narrower applicability. Include source and verification context; never raw sessions or secrets. Reuse the request UUID for retries. shareable permits hosted delivery; local is the default.", "Save selected knowledge as ordinary testimony. Include source and verification context; never save raw sessions or secrets. Local is the default."),
+  description: profiledDescription("Save explicitly selected knowledge as ordinary A testimony. Scope defaults to repository-wide; explicitly choose task or run for narrower applicability. Include source and verification context; never raw sessions or secrets. Reuse the request UUID for retries. shareable permits hosted delivery; local is the default. A documentarian receipt identifies a campaign proposal and its review status.", "Save selected knowledge as ordinary testimony. Include source and verification context; never save raw sessions or secrets. Local is the default. A documentarian receipt tracks the proposal."),
   args: { scope: z.enum(["repository", "task", "run"]).optional().describe(profiledDescription("Repository applies across tasks/runs. Task uses the host search task across runs; run uses its task and run. Labels come from settings or the native session. Choose explicitly; ordinary edits cannot change scope.", "repository (default), task, or run; edits cannot change scope.")), entities, request_id: z.string().uuid(), body: z.string().min(1), kind: z.string().optional().describe("Defaults to note"), shareable: z.boolean().optional(),
     pins: z.object({
       ...contextFields,
@@ -568,16 +587,15 @@ export const remember = validatedTool({
     const scope = args.scope === "task" || args.scope === "run"
       ? searchScope(config, context) : { repo: config.repo, task_id: "*", run_id: "*" }
     if (args.scope === "task") scope.run_id = "*"
-    const result = await call(config, context, ["create"], { request_id: args.request_id, draft: {
+    return writeMemory(config, context, "create", { request_id: args.request_id, draft: {
       kind: args.kind ?? "note", body: args.body, scope,
       sensitivity: args.shareable ? "shareable" : "local", claim_type: "self", pins: args.pins, entities: args.entities,
     } })
-    return render({ ...writeResult.parse(result), request_id: args.request_id }, config)
   },
 })
 
 export const edit = validatedTool({
-  description: profiledDescription("Revise a pulled active A note. Supply exactly one of body (text only), append (verbatim suffix including separating whitespace; combined body maximum 65536 bytes), replace ({old_text, new_text}: old_text must match one unique exact passage; all other text is preserved; empty new_text removes the passage if the note remains nonblank), set_sections (update or append 1-16 named Markdown '## Heading' sections; all other text and metadata are preserved), draft (complete replacement), or evidence_citations (replace source references; [] clears them). Text edits preserve citations; earlier versions retain their sources. Citations require captured source IDs and full-source digests and remain testimony, not qualification. Supply its ID, expected version, and a new request UUID. Preserve scope, sensitivity, pins, entities, relations and attribution except deliberately changed associations. Reuse exact arguments for retries; VERSION_CONFLICT needs fresh search/pull and reconciliation. Returns identifiers without echoing the body.", "Revise a pulled active A note with exactly one of body, append, replace, set_sections, draft or evidence_citations. Preserve unrelated content and reuse exact request arguments for retries; reconcile version conflicts."),
+  description: profiledDescription("Revise a pulled active A note. Supply exactly one of body (text only), append (verbatim suffix including separating whitespace; combined body maximum 65536 bytes), replace ({old_text, new_text}: old_text must match one unique exact passage; all other text is preserved; empty new_text removes the passage if the note remains nonblank), set_sections (update or append 1-16 named Markdown '## Heading' sections; all other text and metadata are preserved), draft (complete replacement), or evidence_citations (replace source references; [] clears them). Text edits preserve citations; earlier versions retain their sources. Citations require captured source IDs and full-source digests and remain testimony, not qualification. Supply its ID, expected version, and a new request UUID. Preserve scope, sensitivity, pins, entities, relations and attribution except deliberately changed associations. Reuse exact arguments for retries; VERSION_CONFLICT needs fresh search/pull and reconciliation. Returns identifiers without echoing the body. A documentarian receipt tracks a proposed change to the target.", "Revise a pulled active A note with exactly one of body, append, replace, set_sections, draft or evidence_citations. Preserve unrelated content and reuse exact request arguments for retries; reconcile version conflicts. A documentarian receipt tracks the proposed edit."),
   args: { request_id: z.string().uuid(), record_id: z.string().uuid(), expected_version: z.number().int().positive(), body: z.string().min(1).optional(), append: z.string().min(1).optional(), replace: z.object({ old_text: z.string().min(1), new_text: z.string() }).strict().optional(),
     set_sections: z.record(z.string().min(1).max(128), z.string().min(1).max(65536)).optional().describe(profiledDescription("Update or append 1-16 named Markdown '## Heading' sections, as {heading: content}, while preserving all other text and metadata. Exclusive with other edit modes.", "Update/append 1-16 Markdown '## Heading' sections; keeps metadata. Exclusive.")),
     draft: z.record(z.string(), z.unknown()).optional(),
@@ -591,29 +609,23 @@ export const edit = validatedTool({
     if (sectionCount < 1 || sectionCount > 16) throw new Error("INVALID_REQUEST: set_sections requires 1-16 section updates")
     const config = await settings("edit", context)
     if (args.evidence_citations !== undefined) {
-      const result = await call(config, context, ["cite"], { request_id: args.request_id, record_id: args.record_id, expected_version: args.expected_version, repo: config.repo, evidence_citations: args.evidence_citations })
-      return render({ ...writeResult.parse(result), request_id: args.request_id }, config)
+      return writeMemory(config, context, "cite", { request_id: args.request_id, record_id: args.record_id, expected_version: args.expected_version, repo: config.repo, evidence_citations: args.evidence_citations })
     }
     if (args.set_sections !== undefined) {
-      const result = await call(config, context, ["set-sections"], { request_id: args.request_id, record_id: args.record_id, expected_version: args.expected_version, repo: config.repo, sections: args.set_sections })
-      return render({ ...writeResult.parse(result), request_id: args.request_id }, config)
+      return writeMemory(config, context, "set-sections", { request_id: args.request_id, record_id: args.record_id, expected_version: args.expected_version, repo: config.repo, sections: args.set_sections })
     }
     if (args.replace !== undefined) {
-      const result = await call(config, context, ["replace"], { request_id: args.request_id, record_id: args.record_id, expected_version: args.expected_version, repo: config.repo, ...args.replace })
-      return render({ ...writeResult.parse(result), request_id: args.request_id }, config)
+      return writeMemory(config, context, "replace", { request_id: args.request_id, record_id: args.record_id, expected_version: args.expected_version, repo: config.repo, ...args.replace })
     }
     if (args.append !== undefined) {
-      const result = await call(config, context, ["append"], { request_id: args.request_id, record_id: args.record_id, expected_version: args.expected_version, repo: config.repo, body: args.append })
-      return render({ ...writeResult.parse(result), request_id: args.request_id }, config)
+      return writeMemory(config, context, "append", { request_id: args.request_id, record_id: args.record_id, expected_version: args.expected_version, repo: config.repo, body: args.append })
     }
     if (args.body !== undefined) {
-      const result = await call(config, context, ["revise"], { request_id: args.request_id, record_id: args.record_id, expected_version: args.expected_version, repo: config.repo, body: args.body })
-      return render({ ...writeResult.parse(result), request_id: args.request_id }, config)
+      return writeMemory(config, context, "revise", { request_id: args.request_id, record_id: args.record_id, expected_version: args.expected_version, repo: config.repo, body: args.body })
     }
     if ((args.draft?.scope as { repo?: unknown } | undefined)?.repo !== config.repo) {
       throw new Error("AUTHORITY_DENIED: edit draft must use the configured repository")
     }
-    const result = await call(config, context, ["edit"], args)
-    return render({ ...writeResult.parse(result), request_id: args.request_id }, config)
+    return writeMemory(config, context, "edit", args)
   },
 })

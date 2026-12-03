@@ -142,6 +142,10 @@ def check(binary, root, environment, opencode, claim, support):
         return json.loads(output)
 
     check_search_budget(invoke, settings_path, settings, root)
+    modules = next(p for p in (settings_path.parent / 'node_modules', Path(env['XDG_CONFIG_HOME']) / 'opencode/node_modules')
+                   if (p / '@opencode-ai/plugin/package.json').is_file())
+    subprocess.run(['node', Path(__file__).with_name('check_opencode_memory_writes.mjs'), binary, modules],
+                   env=env, check=True, timeout=60)
     check_retrieval_presentation(invoke, settings_path, settings, root)
     check_retrieval_store(invoke, binary, environment, settings_path, settings)
     check_scope(binary, environment, invoke, settings_path, settings, root / 'opencode-scope.json')

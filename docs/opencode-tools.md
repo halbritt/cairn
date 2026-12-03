@@ -45,6 +45,11 @@ filesystem transaction: after an I/O failure, rerun the same command to finish.
 Successful output lists both paths, content hashes and written/unchanged states.
 An `INSTALL_FAILED` response identifies a filesystem failure and exits 7.
 
+For an existing install, preserve the options in its connection file, including
+`--messaging` when `messaging` is true. That option embeds the messaging tools
+alongside the memory tools in the same `tools/cairn.ts` file. Hook staging updates
+the lifecycle plugins separately. Use the upgraded CLI to refresh its adapter.
+
 The installer does not edit `opencode.json`/`opencode.jsonc` or tool permissions, add
 credentials, edit Git exclusions, or start a harness. Keep the connection file
 out of Git and start a fresh OpenCode session to load the installed tools. Upgrade
@@ -295,6 +300,14 @@ the [optional local semantic backend](semantic-discovery.md). Inspect
 Similarity does not prove the note answers the question. Pull and verify the
 source. Semantic search cannot accompany browsing, and ordinary queries remain
 lexical.
+
+`cairn_remember` and all `cairn_edit` modes pass the native OpenCode session
+ID to the configured CLI as `--writer-session`. Cairn resolves that ID using
+the authenticated profile. An unregistered conversation uses ordinary notes.
+When a campaign routes a worker's write to its editor, the reply includes
+`documentarian.proposal` and `documentarian.disposition`. For a proposed edit,
+`documentarian.target` identifies the version awaiting review. Retry with the
+same request UUID and arguments to read its current disposition.
 
 Capture saves selected knowledge as ordinary A testimony. Optional `scope` is
 `repository` (default), `task`, or `run`, with the same [applicability choices](mcp.md#choose-capture-scope)
