@@ -123,7 +123,7 @@ func (s *Store) RebuildRestore(ctx context.Context, req RebuildRestoreRequest) (
  SELECT deletion_id,record_id FROM jsonb_to_recordset($1) s(deletion_id uuid,record_id uuid)
 ), dependents(deletion_id,source_id,record_id,version) AS (
  SELECT s.deletion_id,s.record_id,v.record_id,v.version FROM source s JOIN cairn.record_version v ON v.record_id=s.record_id
- UNION SELECT d.deletion_id,d.source_id,r.from_id,r.from_version FROM cairn.record_relation r JOIN dependents d ON r.to_id=d.record_id AND r.to_version=d.version
+ UNION SELECT d.deletion_id,d.source_id,r.from_id,r.from_version FROM cairn.record_dependency_edge r JOIN dependents d ON r.to_id=d.record_id AND r.to_version=d.version
 ), inserted AS (
  INSERT INTO cairn.deletion_dependency(record_id,version,deletion_id)
  SELECT record_id,version,deletion_id FROM dependents WHERE record_id<>source_id

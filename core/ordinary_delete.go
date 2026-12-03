@@ -43,7 +43,7 @@ func (s *Store) Delete(ctx context.Context, req DeleteRequest) (DeletedRecord, e
 		if conflict {
 			return DeletedRecord{}, failure("OPEN_CONFLICT", "resolve the open conflict before deleting its record")
 		}
-		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cairn.record_version WHERE record_id=$1 AND version_class<>'A') OR EXISTS(SELECT 1 FROM cairn.memory_record WHERE record_id=$1 AND recovered_attempt_id IS NOT NULL)`, req.RecordID).Scan(&protected); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cairn.record_version WHERE record_id=$1 AND version_class<>'A') OR EXISTS(SELECT 1 FROM cairn.memory_record WHERE record_id=$1 AND recovered_attempt_id IS NOT NULL) OR EXISTS(SELECT FROM cairn.documentarian_document WHERE record_id=$1)`, req.RecordID).Scan(&protected); err != nil {
 			return DeletedRecord{}, err
 		}
 		if current.Class != "A" || current.Lifecycle != "active" || protected {

@@ -59,9 +59,9 @@ func OpenIndex(ctx context.Context, dsn string, model Embedder) (*Index, error) 
 	// The durable source set is the rebuild authority; opening after a model
 	// change or restored snapshot schedules missing current derivations.
 	_, err = pool.Exec(ctx, `INSERT INTO cairn.semantic_job(record_id)
- SELECT m.record_id FROM cairn.memory_record m JOIN cairn.record_version v ON v.record_id=m.record_id AND v.version=m.current_version
- LEFT JOIN cairn.semantic_document d ON d.record_id=m.record_id AND d.version=v.version AND d.model_sha256=$1
- WHERE m.lifecycle='active' AND v.payload_deleted_by IS NULL AND d.record_id IS NULL
+ SELECT v.record_id FROM cairn.semantic_current_source v
+ LEFT JOIN cairn.semantic_document d ON d.record_id=v.record_id AND d.version=v.version AND d.model_sha256=$1
+ WHERE d.record_id IS NULL
  ON CONFLICT(record_id) DO NOTHING`, identity.ModelSHA256)
 	if err != nil {
 		pool.Close()
@@ -91,7 +91,7 @@ func (i *Index) Step(ctx context.Context) (bool, error) {
 	}
 	var version int
 	var body string
-	err = i.pool.QueryRow(ctx, `SELECT v.version,v.body FROM cairn.memory_record m JOIN cairn.record_version v ON v.record_id=m.record_id AND v.version=m.current_version WHERE m.record_id=$1 AND m.lifecycle='active' AND v.payload_deleted_by IS NULL`, id).Scan(&version, &body)
+	err = i.pool.QueryRow(ctx, `SELECT version,body FROM cairn.semantic_current_source WHERE record_id=$1`, id).Scan(&version, &body)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_, err = i.pool.Exec(ctx, `DELETE FROM cairn.semantic_job WHERE record_id=$1 AND lease_id=$2`, id, lease)
 		return true, err
@@ -142,7 +142,7 @@ func (i *Index) Step(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	var currentBody string
-	err = tx.QueryRow(ctx, `SELECT body FROM cairn.record_version WHERE record_id=$1 AND version=$2 AND payload_deleted_by IS NULL`, id, version).Scan(&currentBody)
+	err = tx.QueryRow(ctx, `SELECT body FROM cairn.semantic_current_source WHERE record_id=$1 AND version=$2`, id, version).Scan(&currentBody)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, nil
 	}
@@ -236,8 +236,7 @@ func (i *Index) Search(ctx context.Context, req core.SemanticRankRequest) (core.
 	rows, err := i.pool.Query(ctx, `WITH eligible AS MATERIALIZED (
  SELECT d.* FROM jsonb_to_recordset($1::jsonb) AS n(record_id uuid,version integer,body_sha256 text)
  JOIN cairn.semantic_document d ON d.record_id=n.record_id AND d.version=n.version AND d.body_sha256=n.body_sha256 AND d.model_sha256=$2
- JOIN cairn.memory_record m ON m.record_id=d.record_id AND m.current_version=d.version AND m.lifecycle='active'
- JOIN cairn.record_version v ON v.record_id=d.record_id AND v.version=d.version AND v.payload_deleted_by IS NULL
+ JOIN cairn.semantic_current_source v ON (v.record_id,v.version)=(d.record_id,d.version)
  ), best AS (
  SELECT DISTINCT ON(e.record_id) e.record_id,e.version,e.body_sha256,p.byte_offset,p.byte_length,(p.embedding <=> $3::public.vector) AS distance
  FROM eligible e JOIN cairn.semantic_passage p USING(record_id)

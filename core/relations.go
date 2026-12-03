@@ -165,10 +165,7 @@ func (s *Store) Demote(ctx context.Context, req DemoteRequest) (Record, error) {
 // The starting set includes every retained version, preserving citations to a
 // consumed B version after later corrections. Traversal is version-qualified.
 func dependentVersions(ctx context.Context, tx pgx.Tx, id string) ([]RecordVersionRef, error) {
-	rows, err := tx.Query(ctx, `WITH RECURSIVE dependents(record_id,version) AS (
- SELECT record_id,version FROM cairn.record_version WHERE record_id=$1
- UNION SELECT r.from_id,r.from_version FROM cairn.record_relation r JOIN dependents d ON r.to_id=d.record_id AND r.to_version=d.version
- ) SELECT record_id::text,version FROM dependents LIMIT 1001`, id)
+	rows, err := tx.Query(ctx, dependentClosureSQL+`SELECT record_id::text,version FROM dependents LIMIT 1001`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +190,7 @@ func dependentVersions(ctx context.Context, tx pgx.Tx, id string) ([]RecordVersi
 // It takes the source record ID as $1.
 const dependentClosureSQL = `WITH RECURSIVE dependents(record_id,version) AS (
  SELECT record_id,version FROM cairn.record_version WHERE record_id=$1::uuid
- UNION SELECT r.from_id,r.from_version FROM cairn.record_relation r JOIN dependents d ON r.to_id=d.record_id AND r.to_version=d.version
+ UNION SELECT r.from_id,r.from_version FROM cairn.record_dependency_edge r JOIN dependents d ON r.to_id=d.record_id AND r.to_version=d.version
  ) `
 
 type RecordVersionRef struct {

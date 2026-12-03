@@ -198,9 +198,19 @@ func excludeDeletionPayloads(ctx context.Context, tx pgx.Tx, id, recordID string
 }
 
 func receiptPayloadAvailable(ctx context.Context, tx pgx.Tx, id string) error {
+	return checkReceiptPayload(ctx, tx, id, false)
+}
+
+// Historic replay preserves the frozen package for a closed campaign. A
+// withdrawn source excludes package content in both historical and live reads.
+func checkReceiptPayload(ctx context.Context, tx pgx.Tx, id string, historical bool) error {
+	unavailable := "cairn.documentarian_recall_excluded"
+	if historical {
+		unavailable = "cairn.documentarian_unavailable_revision"
+	}
 	var excluded bool
 	if err := tx.QueryRow(ctx, `SELECT payload_deleted_by IS NOT NULL OR EXISTS(
- SELECT FROM cairn.record_use used JOIN cairn.documentarian_unavailable_revision unavailable USING(record_id,version)
+ SELECT FROM cairn.record_use used JOIN `+unavailable+` unavailable USING(record_id,version)
  WHERE used.receipt_id=$1) FROM cairn.retrieval_receipt WHERE receipt_id=$1`, id).Scan(&excluded); err != nil {
 		return err
 	}

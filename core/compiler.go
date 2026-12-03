@@ -400,7 +400,7 @@ func (s *Store) collectCandidates(ctx context.Context, tx pgx.Tx, req CompileReq
 		p.OptionalLimit = min(req.AvailableTokens*policy.Rules.OptionalPercent/100, policy.Rules.OptionalMaxTokens)
 	}
 	rows, err := tx.Query(ctx, `SELECT m.record_id::text FROM cairn.memory_record m JOIN cairn.record_version v ON v.record_id=m.record_id AND v.version=m.current_version
- WHERE v.repo=$1 AND v.task_id IN ('*',$2) AND v.run_id IN ('*',$3) AND m.lifecycle='active' AND NOT EXISTS(SELECT FROM cairn.documentarian_unavailable_revision unavailable WHERE (unavailable.record_id,unavailable.version)=(v.record_id,v.version)) ORDER BY m.record_id LIMIT 10001`, req.Scope.Repo, req.Scope.TaskID, req.Scope.RunID)
+ WHERE v.repo=$1 AND v.task_id IN ('*',$2) AND v.run_id IN ('*',$3) AND m.lifecycle='active' AND NOT EXISTS(SELECT FROM cairn.documentarian_recall_excluded unavailable WHERE (unavailable.record_id,unavailable.version)=(v.record_id,v.version)) ORDER BY m.record_id LIMIT 10001`, req.Scope.Repo, req.Scope.TaskID, req.Scope.RunID)
 	if err != nil {
 		return p, nil, err
 	}

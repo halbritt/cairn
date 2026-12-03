@@ -29,7 +29,7 @@ func (s *Store) List(ctx context.Context, req ListRequest) (RecordPage, error) {
 		return RecordPage{}, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `SELECT m.record_id::text FROM cairn.memory_record m JOIN cairn.record_version v ON v.record_id=m.record_id AND v.version=m.current_version WHERE v.repo=$1 AND m.lifecycle<>'tombstoned' ORDER BY m.created_at DESC,m.record_id LIMIT $2 OFFSET $3`, req.Repo, req.Limit+1, req.Offset)
+	rows, err := tx.Query(ctx, `SELECT m.record_id::text FROM cairn.memory_record m JOIN cairn.record_version v ON v.record_id=m.record_id AND v.version=m.current_version WHERE v.repo=$1 AND m.lifecycle<>'tombstoned' AND NOT EXISTS(SELECT FROM cairn.documentarian_unavailable_revision u WHERE (u.record_id,u.version)=(v.record_id,v.version)) ORDER BY m.created_at DESC,m.record_id LIMIT $2 OFFSET $3`, req.Repo, req.Limit+1, req.Offset)
 	if err != nil {
 		return RecordPage{}, err
 	}
@@ -59,7 +59,7 @@ func (s *Store) Replay(ctx context.Context, receiptID string) (Package, error) {
 	if err = s.receiptAccess(ctx, tx, receiptID); err != nil {
 		return Package{}, err
 	}
-	if err = receiptPayloadAvailable(ctx, tx, receiptID); err != nil {
+	if err = checkReceiptPayload(ctx, tx, receiptID, true); err != nil {
 		return Package{}, err
 	}
 	p, err := readPackage(ctx, tx, receiptID)

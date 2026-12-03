@@ -750,5 +750,8 @@ func (s *Store) Get(ctx context.Context, id string) (Record, error) {
 	if record.Lifecycle == "tombstoned" {
 		return Record{}, failure("PAYLOAD_UNAVAILABLE", "record was forgotten; operator deletion-status retains its effects")
 	}
+	if err = validateEditorialSupport(ctx, tx, record); err != nil {
+		return Record{}, err
+	}
 	return record, tx.Commit(ctx)
 }

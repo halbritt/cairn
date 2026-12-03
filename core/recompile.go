@@ -141,7 +141,7 @@ func (s *Store) recompileTx(ctx context.Context, tx pgx.Tx, req RecompileRequest
 	if err = s.receiptAccess(ctx, tx, req.ReceiptID); err != nil {
 		return Package{}, err
 	}
-	if err = receiptPayloadAvailable(ctx, tx, req.ReceiptID); err != nil {
+	if err = checkReceiptPayload(ctx, tx, req.ReceiptID, true); err != nil {
 		return Package{}, err
 	}
 	if err = candidateDetailAvailable(ctx, tx, req.ReceiptID); err != nil {
