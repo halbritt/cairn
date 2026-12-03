@@ -984,7 +984,7 @@ func TestWorkerCannotRetireSharedGuidance(t *testing.T) {
 	}
 	r.exec(`INSERT INTO cairn.documentarian_document(repo,sensitivity,doc_key,campaign,record_id) VALUES($1,'shareable','projects/test/topic',NULL,$2)`, r.repo, managed.RecordID)
 	for name, store := range map[string]*Store{"worker": worker, "base profile": r.receiver, "documentarian": r.view(sessionRef(r.editor)), "operator": r.operator()} {
-		if err = remove(store, managed.RecordID); Code(err) != "AUTHORITY_DENIED" {
+		if err = remove(store, managed.RecordID); Code(err) != "FORGET_REQUIRED" {
 			t.Fatalf("%s deletion of a managed document: %v", name, err)
 		}
 		over := SupersedeRequest{RequestID: uuid.NewString(), RecordID: managed.RecordID, ExpectedVersion: 1, Replacement: RecordVersionRef{replacement.RecordID, 1}, PreviewID: uuid.NewString(), Reason: "replace the topic"}

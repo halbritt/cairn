@@ -599,8 +599,9 @@ const managedDocumentRefusal = "record is a managed campaign document; its docum
 
 // refuseRoutedTransitionTx keeps supersession and ordinary deletion from
 // retiring shared guidance around the documentarian. The audited forgetting
-// workflow keeps its own authority.
-func (s *Store) refuseRoutedTransitionTx(ctx context.Context, tx pgx.Tx, old Record, dest Destination) error {
+// workflow keeps its own authority. Ordinary deletion has its own answer for
+// a managed document (FORGET_REQUIRED), so only supersession refuses it here.
+func (s *Store) refuseRoutedTransitionTx(ctx context.Context, tx pgx.Tx, old Record, refuseManaged bool, dest Destination) error {
 	present, err := documentarianSchemaTx(ctx, tx)
 	if err != nil || !present {
 		return err
@@ -610,7 +611,10 @@ func (s *Store) refuseRoutedTransitionTx(ctx context.Context, tx pgx.Tx, old Rec
 		return err
 	}
 	if managed {
-		return failure("AUTHORITY_DENIED", managedDocumentRefusal)
+		if refuseManaged {
+			return failure("AUTHORITY_DENIED", managedDocumentRefusal)
+		}
+		return nil
 	}
 	if !old.Scope.repositoryRecall() {
 		return nil

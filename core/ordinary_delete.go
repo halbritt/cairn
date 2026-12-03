@@ -48,9 +48,9 @@ func (s *Store) delete(ctx context.Context, req DeleteRequest, dest Destination)
 		if err = s.checkRepo(current.Scope.Repo); err != nil {
 			return DeletedRecord{}, err
 		}
-		// A managed document and, for a campaign worker, shared guidance are
-		// not removed around the documentarian.
-		if err = s.refuseRoutedTransitionTx(ctx, tx, current, dest); err != nil {
+		// A campaign worker does not remove shared guidance around the
+		// documentarian. A managed document is refused below for every caller.
+		if err = s.refuseRoutedTransitionTx(ctx, tx, current, false, dest); err != nil {
 			return DeletedRecord{}, err
 		}
 		scope = current.Scope

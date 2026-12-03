@@ -88,9 +88,9 @@ The request stays committed in each case.
 ## Managed documents
 
 The campaign brief and the documentarian's topic notes are managed documents.
-Every ordinary edit path, `supersede` and `delete` refuse a managed document
-with `AUTHORITY_DENIED`, for every caller. The documentarian changes it
-through its editorial update. A worker submits a proposal that names the
+Every ordinary edit path and `supersede` refuse a managed document with
+`AUTHORITY_DENIED`, for every caller. Ordinary `delete` refuses it with
+`FORGET_REQUIRED`. The documentarian changes it through its editorial update. A worker submits a proposal that names the
 version it read as the target.
 
 ## Sensitivity

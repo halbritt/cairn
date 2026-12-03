@@ -64,7 +64,7 @@ func (s *Store) supersede(ctx context.Context, req SupersedeRequest, dest Destin
 		if err = s.checkRepo(scope.Repo); err != nil {
 			return Supersession{}, err
 		}
-		if err = s.refuseRoutedTransitionTx(ctx, tx, old, dest); err != nil {
+		if err = s.refuseRoutedTransitionTx(ctx, tx, old, true, dest); err != nil {
 			return Supersession{}, err
 		}
 		replacement, err := readRecord(ctx, tx, req.Replacement.RecordID)
