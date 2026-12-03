@@ -296,7 +296,7 @@ def discover_cli_schema(repo_root):
         "supersession", "authorize-scope", "scope-authorization", "policy-revise",
         "policy", "policy-revision", "instruction-policy", "runs", "grants",
         "run-status", "recover-run", "set-sections", "cite", "worker-pool-configure",
-        "candidate-retention", "candidate-reclaim", "work", "swarm", "wait", "status", "team", "ledger",
+        "candidate-retention", "candidate-reclaim", "work", "swarm", "wait", "status", "team", "ledger", "ticket",
         "status-set", "status-authorize", "status-get", "status-history",
         "team-campaign-set", "team-member-set", "team-campaign-get", "team-campaign-list",
         "ledger-item-set", "ledger-get", "ledger-sync-context", "ledger-publish", "ledger-send", "ledger-complete", "ledger-ack",
@@ -318,12 +318,13 @@ def discover_cli_schema(repo_root):
         "agent": {"search", "pull", "pull-evidence", "remember", "start", "run", "clients", "refusal-stats",
                   "version", "evidence", "send", "publish", "inbox", "ack", "complete",
                   "retry", "renew", "subscribe", "unsubscribe", "subscriptions", "events",
-                  "event-status", "event-stats", "wake-attempts", "wait", "status", "team", "ledger"},
+                  "event-status", "event-stats", "wake-attempts", "wait", "status", "team", "ledger", "ticket"},
         "work": {"project", "refresh", "list", "show", "associate", "unassociate", "progress", "blocker", "metadata", "artifact", "advice", "features"},
         "swarm": {"serve", "url"},
         "wait": {"create", "get", "list", "cancel"},
         "status": {"set", "get", "history", "authorize"},
         "team": {"set-campaign", "set-member", "get", "list"},
+        "ticket": {"open", "list", "handoff", "close"},
         "ledger": {"get", "set", "sync-context", "publish", "send", "complete", "ack", "handoff-check", "compact", "handoff"},
     }
 
@@ -423,6 +424,18 @@ COMMAND_CONTRACTS = {
 }
 
 SUBCOMMAND_CONTRACTS = {
+    **{("ticket", action): {
+        "required_flags": required | {"campaign"},
+        "min_args": 0,
+        "max_args": 0,
+        "stdin_policy": "forbidden",
+    } for action, required in {
+        "open": {"id", "summary", "acceptance", "owner"},
+        "list": set(),
+        "handoff": {"id", "owner", "expected-revision"},
+        "close": {"id", "expected-revision", "disposition", "resolution"},
+    }.items()},
+
     ("profile", "create"): {
         "required_flags": {"name", "repo"},
         "min_args": 0,

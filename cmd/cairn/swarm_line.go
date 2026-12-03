@@ -20,6 +20,8 @@ type factoryLine struct {
 	Assignments     map[string]int   `json:"assignments,omitempty"`
 	Brief           *lineBrief       `json:"brief,omitempty"`
 	Work            []lineAssignment `json:"work,omitempty"`
+	Tickets         []lineTicket     `json:"tickets,omitempty"`
+	TicketHistory   []lineTicket     `json:"ticket_history,omitempty"`
 	Landings        []lineLanding    `json:"landings,omitempty"`
 	Gates           []lineGate       `json:"gates,omitempty"`
 	Agents          []lineAgent      `json:"agents"`
@@ -41,6 +43,20 @@ type lineAssignment struct {
 	Assignee string        `json:"assignee"`
 	Status   string        `json:"status"`
 	Issues   []stationLink `json:"issues,omitempty"`
+}
+type lineTicket struct {
+	Key         string                 `json:"key"`
+	FoldID      string                 `json:"fold_id,omitempty"`
+	Summary     string                 `json:"summary"`
+	Owner       string                 `json:"owner"`
+	Status      string                 `json:"status"`
+	Acceptance  string                 `json:"acceptance,omitempty"`
+	Disposition string                 `json:"disposition,omitempty"`
+	Resolution  string                 `json:"resolution,omitempty"`
+	Source      *core.RecordVersionRef `json:"source,omitempty"`
+	Result      *core.RecordVersionRef `json:"result,omitempty"`
+	Event       string                 `json:"event,omitempty"`
+	Delivery    string                 `json:"delivery,omitempty"`
 }
 type lineLanding struct {
 	Project string    `json:"project"`
@@ -260,10 +276,29 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 	tasks := map[string]string{}
 	for _, i := range f.Ledger {
 		if i.Kind == "assignment" {
-			out.Assignments[i.Status]++
+			terminal := i.Status == "completed" || i.Status == "cancelled"
 			summary := s.lineSummary(i.Summary)
-			out.Work = append(out.Work, lineAssignment{Summary: summary, Assignee: label(i.Owner), Status: i.Status, Issues: s.stationTrackers(s.lineText(i.ItemKey), summary)})
-			if i.Status != "completed" && i.Status != "cancelled" && tasks[i.Owner] == "" {
+			if detail, ok := i.TicketDetail(); ok {
+				key := strings.TrimPrefix(i.ItemKey, "ticket/")
+				ticket := lineTicket{
+					Key: s.lineText(key), Summary: summary,
+					Owner: label(i.Owner), Status: i.Status, Acceptance: s.lineText(detail.Acceptance),
+					Disposition: s.lineText(detail.Disposition), Resolution: s.lineText(detail.Resolution),
+					Source: i.Source, Result: i.Result, Event: i.EventID, Delivery: i.DeliveryID,
+				}
+				if ticket.Key == "Text withheld" {
+					ticket.FoldID, _ = s.plantLineName("ticket", key)
+				}
+				if terminal {
+					out.TicketHistory = append(out.TicketHistory, ticket)
+				} else {
+					out.Tickets = append(out.Tickets, ticket)
+				}
+			} else {
+				out.Assignments[i.Status]++
+				out.Work = append(out.Work, lineAssignment{Summary: summary, Assignee: label(i.Owner), Status: i.Status, Issues: s.stationTrackers(s.lineText(i.ItemKey), summary)})
+			}
+			if !terminal && tasks[i.Owner] == "" {
 				tasks[i.Owner] = i.Summary
 			}
 			continue

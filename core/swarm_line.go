@@ -104,15 +104,7 @@ func (s *Store) ReadSwarmLine(ctx context.Context, repo, kind, name string, gene
 		if err != nil {
 			return f, err
 		}
-		rows, err := tx.Query(ctx, `SELECT kind,item_key,owner,status,summary,due_at,created_at FROM cairn.campaign_ledger_item WHERE repo=$1 AND campaign=$2 AND (kind='assignment' OR status IN ('open','escalated','active')) ORDER BY updated_at DESC,item_key`, repo, name)
-		if err != nil {
-			return f, err
-		}
-		f.Ledger, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (CampaignLedgerItem, error) {
-			var v CampaignLedgerItem
-			err := r.Scan(&v.Kind, &v.ItemKey, &v.Owner, &v.Status, &v.Summary, &v.DueAt, &v.CreatedAt)
-			return v, err
-		})
+		f.Ledger, err = readSwarmLineLedger(ctx, tx, repo, name)
 		if err != nil {
 			return f, err
 		}
@@ -228,6 +220,48 @@ func (s *Store) ReadSwarmLine(ctx context.Context, repo, kind, name string, gene
 		f.Labels[p] = label
 	}
 	return f, rows.Err()
+}
+
+func readSwarmLineLedger(ctx context.Context, tx pgx.Tx, repo, campaign string) ([]CampaignLedgerItem, error) {
+	// Only ticket candidates need detail and references. The linked objects are
+	// checked in the same snapshot, with the same destination as the Line.
+	rows, err := tx.Query(ctx, `
+		SELECT i.kind,i.item_key,i.owner,i.status,i.summary,i.due_at,i.created_at,
+			CASE WHEN ticket.candidate THEN i.detail ELSE '' END,
+			sm.record_id::text,sv.version,rm.record_id::text,rv.version,
+			coalesce(ev.event_id::text,''),coalesce(CASE WHEN de.event_id IS NOT NULL THEN dl.delivery_id::text END,'')
+		FROM cairn.campaign_ledger_item i
+		CROSS JOIN LATERAL (SELECT i.kind='assignment' AND i.item_key LIKE 'ticket/%' AS candidate) ticket
+		LEFT JOIN cairn.record_version sv ON ticket.candidate AND sv.repo=i.repo AND sv.record_id=i.source_record_id
+			AND sv.version=i.source_version AND sv.payload_deleted_by IS NULL
+		LEFT JOIN cairn.memory_record sm ON sm.record_id=sv.record_id AND sm.lifecycle='active' AND (sm.sensitivity='shareable' OR $3)
+		LEFT JOIN cairn.record_version rv ON ticket.candidate AND rv.repo=i.repo AND rv.record_id=i.result_record_id
+			AND rv.version=i.result_version AND rv.payload_deleted_by IS NULL
+		LEFT JOIN cairn.memory_record rm ON rm.record_id=rv.record_id AND rm.lifecycle='active' AND (rm.sensitivity='shareable' OR $3)
+		LEFT JOIN cairn.agent_event ev ON ticket.candidate AND ev.event_id=i.event_id AND ev.repo=i.repo
+			AND (ev.sensitivity='shareable' OR $3) AND NOT (ev.destination_type='topic' AND ev.destination_name='agent-board')
+		LEFT JOIN cairn.agent_delivery dl ON ticket.candidate AND dl.delivery_id=i.delivery_id
+		LEFT JOIN cairn.agent_event de ON de.event_id=dl.event_id AND de.repo=i.repo
+			AND (de.sensitivity='shareable' OR $3) AND NOT (de.destination_type='topic' AND de.destination_name='agent-board')
+		WHERE i.repo=$1 AND i.campaign=$2 AND (i.kind='assignment' OR i.status IN ('open','escalated','active'))
+		ORDER BY i.updated_at DESC,i.item_key`, repo, campaign, swarmOperatorDestination.AllowLocal)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (CampaignLedgerItem, error) {
+		var item CampaignLedgerItem
+		var srcID, resultID *string
+		var srcVersion, resultVersion *int
+		err := r.Scan(&item.Kind, &item.ItemKey, &item.Owner, &item.Status, &item.Summary, &item.DueAt, &item.CreatedAt,
+			&item.Detail, &srcID, &srcVersion, &resultID, &resultVersion, &item.EventID, &item.DeliveryID)
+		if srcID != nil && srcVersion != nil {
+			item.Source = &RecordVersionRef{RecordID: *srcID, Version: *srcVersion}
+		}
+		if resultID != nil && resultVersion != nil {
+			item.Result = &RecordVersionRef{RecordID: *resultID, Version: *resultVersion}
+		}
+		return item, err
+	})
 }
 
 func readLinePairs(ctx context.Context, tx pgx.Tx, repo string, members []string, now time.Time, f *LineFacts) error {

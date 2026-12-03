@@ -577,6 +577,9 @@ func (s *Store) SetTeamCampaign(ctx context.Context, req SetTeamCampaignRequest,
 			}
 		}
 		if !active && curActive {
+			if err = checkCampaignTicketClosure(ctx, tx, req.Repo, req.Campaign); err != nil {
+				return empty, err
+			}
 			if err = s.retireDocumentarianTx(ctx, tx, req.Repo, req.Campaign, curRoot, 0); err != nil {
 				return empty, err
 			}

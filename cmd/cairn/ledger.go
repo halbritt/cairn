@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/halbritt/cairn/core"
-	"github.com/halbritt/cairn/internal/jsontext"
 	"github.com/halbritt/cairn/localapi"
 )
 
@@ -99,15 +97,7 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 		return nil, invalid("unknown ledger subcommand; expected get, set, sync-context, publish, send, complete, ack, handoff-check, compact, or handoff")
 	}
 	f := flags("ledger " + subcommand)
-	token := f.String("token-file", "", "API token file")
-	profile := f.String("profile", "", "provisioned event profile name")
-	socket := f.String("socket", "", "API socket")
-	operatorMode := f.Bool("operator", false, "run directly against the local operator database")
-	repo := f.String("repo", "", "collection repository, defaults to profile")
-	collection := f.String("collection", "", "alias for --repo")
-	sessionFlag := f.String("session", "", "registered AGENT_UUID:EXECUTION_UUID")
-	agentID := f.String("agent-id", "", "registered agent UUID")
-	executionID := f.String("execution-id", "", "registered execution UUID")
+	connection := registerLedgerConnectionFlags(f)
 
 	campaign := f.String("campaign", "", "campaign name")
 	kind := f.String("kind", "", "ledger item kind or event kind")
@@ -176,63 +166,16 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 	var disallowed string
 	f.Visit(func(fl *flag.Flag) {
 		provided[fl.Name] = true
-		switch fl.Name {
-		case "token-file", "profile", "socket", "operator", "repo", "collection", "session", "agent-id", "execution-id":
-		default:
-			if !allowedSub[fl.Name] && disallowed == "" {
-				disallowed = fl.Name
-			}
+		if !isLedgerConnectionFlag(fl.Name) && !allowedSub[fl.Name] && disallowed == "" {
+			disallowed = fl.Name
 		}
 	})
 	if disallowed != "" {
 		return nil, invalid(fmt.Sprintf("--%s is not valid for ledger %s", disallowed, subcommand))
 	}
-	if provided["repo"] && provided["collection"] && *repo != *collection {
-		return nil, invalid("conflicting --repo and --collection values")
-	}
-	scopeRepo := *repo
-	if scopeRepo == "" {
-		scopeRepo = *collection
-	}
-	if client != nil && (provided["token-file"] || provided["profile"] || provided["socket"] || provided["operator"]) {
-		return nil, invalid("agent connection flags must precede ledger")
-	}
-	if provided["token-file"] && *token == "" {
-		return nil, invalid("empty token file path")
-	}
-	if provided["socket"] && *socket == "" {
-		return nil, invalid("empty socket path")
-	}
-	if *operatorMode && (provided["token-file"] || provided["profile"] || provided["socket"] || provided["session"] || provided["agent-id"] || provided["execution-id"] || callerSession != nil) {
-		return nil, invalid("--operator cannot combine with API connection or session flags")
-	}
-	if *profile != "" {
-		var err error
-		*token, err = agentProfileToken(*profile, *token)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if provided["session"] && (provided["agent-id"] || provided["execution-id"]) {
-		return nil, invalid("cannot combine --session with --agent-id or --execution-id")
-	}
-	if *sessionFlag != "" {
-		parts := strings.SplitN(*sessionFlag, ":", 2)
-		if len(parts) != 2 {
-			return nil, invalid("--session must be AGENT_UUID:EXECUTION_UUID")
-		}
-		*agentID, *executionID = parts[0], parts[1]
-	}
-	sessionRef := callerSession
-	if provided["session"] || provided["agent-id"] || provided["execution-id"] {
-		ref := core.AgentSessionRef{AgentID: *agentID, ExecutionID: *executionID}
-		if err := ref.Validate(); err != nil {
-			return nil, err
-		}
-		if callerSession != nil && ref != *callerSession {
-			return nil, invalid("conflicting agent session flags")
-		}
-		sessionRef = &ref
+	scopeRepo, callOp, err := connection.operation(ctx, "ledger", provided, client, callerSession)
+	if err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(*campaign) == "" {
 		return nil, invalid("--campaign is required")
@@ -243,40 +186,7 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 	} else if uuid.Validate(reqID) != nil {
 		return nil, invalid("--request-id must be a UUID")
 	}
-	callOp := func(opName string, payload any) (any, error) {
-		if err := jsontext.CheckValue(payload); err != nil {
-			return nil, invalid(err.Error())
-		}
-		encoded, mErr := json.Marshal(payload)
-		if mErr != nil {
-			return nil, mErr
-		}
-		if *operatorMode {
-			return run(ctx, []string{opName}, strings.NewReader(string(encoded)))
-		}
-		if client == nil {
-			connArgs := []string{}
-			if *token != "" {
-				connArgs = append(connArgs, "--token-file", *token)
-			}
-			if *socket != "" {
-				connArgs = append(connArgs, "--socket", *socket)
-			}
-			if sessionRef != nil {
-				connArgs = append(connArgs, "--agent-id", sessionRef.AgentID, "--execution-id", sessionRef.ExecutionID)
-			}
-			return agentRequest(ctx, append(connArgs, opName), strings.NewReader(string(encoded)))
-		}
-		c := client
-		if sessionRef != nil {
-			c = c.ForAgentSession(*sessionRef)
-		}
-		var out json.RawMessage
-		if err := c.Call(ctx, opName, payload, &out); err != nil {
-			return nil, err
-		}
-		return out, nil
-	}
+
 	return dispatchLedgerSubcommand(subcommand, f, input, callOp, provided, scopeRepo, *campaign, reqID,
 		*kind, *itemKeyFlag, *status, *summary, *owner, *detail, *sourceID, *sourceVer, *resultID, *resultVer,
 		*eventID, *deliveryIDFlag, *dueStr, *expectedRevision, *opLimit,

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -241,6 +242,49 @@ func TestTeamAndLedgerMetadataThroughHostedProfile(t *testing.T) {
 		return item.ItemKey == "menu-check" && item.Owner == worker.Inbox
 	}) {
 		t.Fatalf("ledger snapshot lacks the worker's assignment: %+v", snapshot.Assignments)
+	}
+
+	const criteria = "Verify the Spanish and Japanese menus"
+	var opened, handedBack, closed core.CampaignLedgerItem
+	call(&opened, "", campaignArgs("ticket", "open", "--campaign", campaign, "--id", "verify-menus",
+		"--summary", "Verify the localized café rollout", "--acceptance", criteria, "--owner", worker.Inbox)...)
+	if detail, ok := opened.TicketDetail(); !ok || detail.Acceptance != criteria || opened.Owner != worker.Inbox || opened.Status != "planned" || opened.Revision != 1 {
+		t.Fatalf("opened ticket = %+v, detail = %+v", opened, detail)
+	}
+	workerTicketArgs := func(action string, flags ...string) []string {
+		return append([]string{"agent", "--socket", socket, "--profile", profile,
+			"--agent-id", worker.AgentID, "--execution-id", worker.ExecutionID, "ticket", action,
+			"--campaign", campaign, "--id", "verify-menus"}, flags...)
+	}
+	call(&handedBack, "", workerTicketArgs("handoff", "--owner", root.Inbox,
+		"--expected-revision", strconv.FormatInt(opened.Revision, 10))...)
+	if detail, ok := handedBack.TicketDetail(); !ok || detail.Acceptance != criteria || handedBack.Owner != root.Inbox || handedBack.UpdatedBy != worker.Inbox || handedBack.Revision != 2 {
+		t.Fatalf("ticket handback = %+v, detail = %+v", handedBack, detail)
+	}
+
+	var pending, history campaignTicketList
+	call(&pending, "", campaignArgs("ticket", "list", "--campaign", campaign)...)
+	if len(pending.Tickets) != 1 || pending.Tickets[0].ID != "verify-menus" || pending.Tickets[0].Detail.Acceptance != criteria || pending.Tickets[0].Revision != handedBack.Revision {
+		t.Fatalf("coordinator review list = %+v", pending.Tickets)
+	}
+	const result = "Both locales passed the menu smoke test"
+	closeRevision := strconv.FormatInt(pending.Tickets[0].Revision, 10)
+	_, err = run(ctx, workerTicketArgs("close", "--expected-revision", closeRevision, "--disposition", "done", "--resolution", result), strings.NewReader(""))
+	if core.Code(err) != "AUTHORITY_DENIED" {
+		t.Fatalf("former owner closed handed-back ticket: %v", err)
+	}
+	call(&closed, "", campaignArgs("ticket", "close", "--campaign", campaign, "--id", "verify-menus",
+		"--expected-revision", closeRevision, "--disposition", "done", "--resolution", result)...)
+	if closed.Status != "completed" || closed.Revision != 3 || closed.UpdatedBy != root.Inbox {
+		t.Fatalf("closed ticket = %+v", closed)
+	}
+	call(&pending, "", campaignArgs("ticket", "list", "--campaign", campaign)...)
+	call(&history, "", campaignArgs("ticket", "list", "--campaign", campaign, "--all")...)
+	if len(pending.Tickets) != 0 || len(history.Tickets) != 1 {
+		t.Fatalf("ticket lists after close: pending = %+v, history = %+v", pending.Tickets, history.Tickets)
+	}
+	if ticket := history.Tickets[0]; ticket.ID != "verify-menus" || ticket.Detail.Acceptance != criteria || ticket.Detail.Disposition != "done" || ticket.Detail.Resolution != result || ticket.Revision != 3 {
+		t.Fatalf("closed ticket history = %+v", ticket)
 	}
 
 	var updated core.TeamCampaign

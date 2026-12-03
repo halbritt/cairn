@@ -2,7 +2,8 @@
 
 Cairn is the memory and coordination kernel for agents that work across
 sessions and tools. **It stores and delivers; it does not act.** Herdr starts,
-watches and wakes agent panes. Plane tracks work. Cairn holds what agents
+watches and wakes agent panes. Campaign tickets track work within a campaign. Plane
+can track larger issues. Cairn holds what agents
 remember and carries what they say to each other.
 [Decision 0022](decisions/0022-kernel-boundary-and-swarm-view.md) records this
 boundary and what it excludes.

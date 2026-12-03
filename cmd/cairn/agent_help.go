@@ -26,6 +26,7 @@ Everyday operations:
   status       Read or update the bounded workstream status board (--help)
   team         Record campaign descriptions, member role labels, and reporting chains (--help)
   ledger       Read or update the hosted campaign ledger and journaled operations (--help)
+  ticket       Open, list, hand off, or close campaign tickets (--help)
   documentarian-status, documentarian-propose   Inspect the brief or contribute evidence
   documentarian-claim, documentarian-apply      Review and commit a campaign edit batch
   remember     Save a selected note using text, --stdin or a JSON draft

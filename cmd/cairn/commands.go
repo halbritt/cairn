@@ -109,6 +109,9 @@ func dispatch(ctx context.Context, args []string, input io.Reader) (any, error) 
 	if args[0] == "ledger" {
 		return ledgerCommand(ctx, args[1:], input, nil, nil)
 	}
+	if args[0] == "ticket" {
+		return ticketCommand(ctx, args[1:], nil, nil)
+	}
 	if args[0] == "cd1" {
 		return cd1Command(args[1:], input)
 	}

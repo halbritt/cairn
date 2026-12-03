@@ -160,6 +160,61 @@ session-bound tools are `cairn_documentarian_status`,
 `cairn_documentarian_apply`. They follow the same role, scope and
 destination checks as the CLI.
 
+## Publish a rollup to an existing issue
+
+Campaign tickets can contribute to a rollup when the operator identifies an
+existing tracker issue, approves its audience and specifies what the editor may
+publish. The destination is optional. Keep ticket state and detailed evidence
+in Cairn. Publish concise milestones, blockers or decisions, and verification
+still due from a committed brief, citing only sources approved for the issue's
+audience. An internal tracker comment still has an audience outside Cairn.
+Give the editor these details in its campaign instructions or in a direct
+request. A standing campaign instruction can cover subsequent updates to
+the same issue and audience. Use the destination's existing client for publication.
+
+Use a dedicated editable comment for the rollup so the issue's existing
+description, state and discussion remain intact. For Plane, supply the named
+configuration instance, workspace slug, issue identifier (for example
+`PROJ-42`), and dedicated INTERNAL comment UUID. Check that the local Plane
+configuration and any environment overrides resolve to the approved host.
+Use the same provisioned Plane identity to create and maintain the comment.
+Assign the coordinator or editor to provision it once. With a description
+approved for the issue's audience, run:
+
+```sh
+plane -i "$PLANE_INSTANCE" -w "$PLANE_WORKSPACE" comment add "$ISSUE" \
+  --access INTERNAL --text "Campaign $CAMPAIGN rollup | brief version 0"
+```
+
+Record the returned `.data.id` in the publication instruction. If the create
+response is uncertain, list the issue's comments with `comment list "$ISSUE"
+--limit 0` on the same instance and workspace. Recover the UUID from the
+matching comment and its author. Resolve a missing or ambiguous match before
+issuing another create.
+
+After committing the review, prepare `rollup.txt` with the selected text.
+Start with a line like `Campaign sample-review rollup | brief version 4`,
+using the campaign and actual committed brief version. Read the dedicated
+comment before writing. Verify the ID, INTERNAL access, campaign marker and
+last published version. Only the current editor should update the comment.
+An identical version and text already counts as published. A newer current
+version, unexpected marker, or different text for the same version requires
+reconciliation with the coordinator. Finish or reconcile a pending
+publication before transferring the editor role. Plane comment updates have
+no conditional version check.
+
+```sh
+plane -i "$PLANE_INSTANCE" -w "$PLANE_WORKSPACE" comment get "$ISSUE" "$COMMENT_UUID"
+plane -i "$PLANE_INSTANCE" -w "$PLANE_WORKSPACE" comment update "$ISSUE" "$COMMENT_UUID" \
+  --text "$(cat rollup.txt)"
+```
+
+Confirm the returned ID and content. On a lost response, read the exact
+comment again. Retry the same version and text only if the old version is
+still present and the publication remains current. Report the destination,
+brief version and confirmed result or specific error to the coordinator.
+The Cairn review and tracker publication settle independently.
+
 ## Inspect progress and recover
 
 Use Plant for the headline and its age. Open the campaign Line for the dated

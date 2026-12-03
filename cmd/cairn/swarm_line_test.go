@@ -223,3 +223,48 @@ func TestDocumentarianLineRetainsLiveHoldBesideDatedBrief(t *testing.T) {
 		t.Fatalf("plant headline leaked or lost progress: %+v", p)
 	}
 }
+
+func TestSwarmLineCampaignTickets(t *testing.T) {
+	s := newSwarmServer(nil, "", 1, swarmTestToken, swarmNoPanes)
+	line := &plantLine{Name: "one", Kind: "campaign"}
+	v := plantObservation{
+		projection: &plantCensus{Lines: []*plantLine{line}},
+		facts:      &core.PlantFacts{},
+	}
+	ref := &core.RecordVersionRef{RecordID: "2ed74c08-2f42-11ef-a5a2-cf0ff982e53e", Version: 2}
+	const owner = "agent/owner"
+	f := core.LineFacts{
+		Labels: map[string]string{owner: "agent-2"},
+		Ledger: []core.CampaignLedgerItem{
+			{Kind: "assignment", ItemKey: "ticket/live", Owner: owner, Status: "review", Summary: "Verify restore", Detail: `{"schema":"cairn.campaign-ticket/1","acceptance":"Compare the restored keys.","private":"UNPROJECTED-DETAIL"}`, Source: ref, EventID: "linked-event", DeliveryID: "linked-pending-delivery"},
+			{Kind: "assignment", ItemKey: "ticket/old", Owner: owner, Status: "cancelled", Summary: "Archive examples", Detail: `{"schema":"cairn.campaign-ticket/1","disposition":"transferred","resolution":"Maintenance queue"}`},
+			{Kind: "assignment", ItemKey: "ticket/legacy", Status: "planned", Summary: "Ordinary assignment", Detail: "PRIVATE-LEGACY-DETAIL"},
+			{Kind: "assignment", ItemKey: "ticket/unsafe", Owner: owner, Status: "planned", Summary: "Check output", Detail: `{"schema":"cairn.campaign-ticket/1","acceptance":"Check next line\n` + swarmTestToken + `"}`},
+		},
+	}
+	out := s.projectLine(line, v, f, swarmWindowView{}, swarmPromptView{}, time.Now())
+	if len(out.Work) != 1 || out.Work[0].Summary != "Ordinary assignment" || len(out.Tickets) != 2 || len(out.TicketHistory) != 1 {
+		t.Fatalf("assignments, tickets and history: %+v", out)
+	}
+	active := out.Tickets[0]
+	if active.Key != "live" || active.Owner != "agent-2" || active.Status != "review" || active.Acceptance != "Compare the restored keys." ||
+		active.Source != ref || active.Result != nil || active.Event != "linked-event" || active.Delivery != "linked-pending-delivery" {
+		t.Fatalf("active ticket: %+v", active)
+	}
+	closed := out.TicketHistory[0]
+	if closed.Key != "old" || closed.Disposition != "transferred" || closed.Resolution != "Maintenance queue" || closed.Delivery != "" {
+		t.Fatalf("ticket history: %+v", closed)
+	}
+	if out.Tickets[1].Acceptance != "Text withheld" {
+		t.Fatal("unsafe acceptance was not withheld")
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{owner, "UNPROJECTED-DETAIL", "PRIVATE-LEGACY-DETAIL", swarmTestToken, "acknowledged"} {
+		if strings.Contains(string(data), raw) {
+			t.Fatalf("unexpected field or claim in line snapshot: %s", raw)
+		}
+	}
+}

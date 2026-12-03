@@ -56,6 +56,9 @@ overridden or `--no-semantic-rust` is set; see
 
 ## Coordination
 
+[Campaign tickets](guides/campaign-tickets.md) track short-lived outcomes,
+holders, acceptance and final dispositions independently of any issue tracker.
+
 The [event system](agent-event-fabric.md) stores requests, notices, and responses
 against exact source versions. [Session discovery](agent-sessions.md),
 [worker pools](worker-pools.md), [scheduling](event-scheduling.md), and

@@ -396,6 +396,10 @@ blockers and holds. The note describes the transfer, while the ledger includes
 changes made since then. Use the supplied native context to handle any
 transferred deliveries admitted by your integration.
 
+For short-lived work with an explicit holder and acceptance criteria, use
+[campaign tickets](campaign-tickets.md). Resolve open tickets before retiring
+members or closing the campaign.
+
 ## Close a campaign
 
 Check that the ledger reflects the final result for each assignment and that

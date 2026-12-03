@@ -585,6 +585,32 @@ button:disabled {
   padding-left: 0.8rem;
   margin: 0.7rem 0;
 }
+#line-tickets:not(:empty) {
+  margin: 0.8rem 0;
+}
+#line-tickets summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.line-ticket {
+  border-top: 1px solid var(--rule);
+  padding: 0.35rem 0;
+}
+.line-ticket dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.2rem 0.7rem;
+  margin: 0.4rem 0 0.2rem 0.7rem;
+}
+.line-ticket dt {
+  color: var(--mute);
+}
+.line-ticket dd {
+  margin: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 #line-assignments:not(:empty), #line-landings:not(:empty) {
   margin: 0.8rem 0;
 }

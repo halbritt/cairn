@@ -111,13 +111,15 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
     const counts = Object.entries(line.assignments || {}).map(
       ([k, n]) => n + " " + k.replaceAll("_", " "),
     );
-    header.append(
-      node(
-        "p",
-        "line-counts",
-        counts.length ? "Assignments: " + counts.join(", ") : "No assignments",
-      ),
-    );
+    const hasTickets = line.tickets?.length || line.ticket_history?.length;
+    if (counts.length || !hasTickets)
+      header.append(
+        node(
+          "p",
+          "line-counts",
+          counts.length ? "Assignments: " + counts.join(", ") : "No assignments",
+        ),
+      );
   } else
     header.append(
       node(
@@ -179,6 +181,49 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
       for (const g of more) d.append(gate(g));
       gates.append(d);
     } else if (!all.length) gates.append(node("p", null, "No open gates"));
+  }
+  const tickets = replace("line-tickets");
+  const activeTickets = line.tickets || [],
+    ticketHistory = line.ticket_history || [];
+  if (activeTickets.length || ticketHistory.length) {
+    tickets.append(node("h3", null, "Campaign tickets"));
+    const addTickets = (parent, entries, terminal) => {
+      const list = node("ul");
+      for (const t of entries) {
+        const status = (t.disposition || t.status).replaceAll("_", " ");
+        const title = t.key + " · " + t.summary + " · " + status;
+        const card = fold("ticket/" + (t.fold_id || t.key), title);
+        card.className = "line-ticket";
+        const fields = node("dl");
+        const field = (label, value, reference = false) => {
+          const content = node("dd");
+          content.append(
+            value && reference ? node("code", null, value) : value || "Unavailable",
+          );
+          fields.append(node("dt", null, label), content);
+        };
+        const record = (r) => (r ? r.record_id + " · version " + r.version : "");
+        field(terminal ? "Last owner" : "Next owner", t.owner);
+        field("Acceptance", t.acceptance);
+        if (t.resolution) field("Resolution", t.resolution);
+        field("Source evidence", record(t.source), true);
+        field("Result evidence", record(t.result), true);
+        field("Event reference", t.event, true);
+        field("Delivery reference", t.delivery, true);
+        card.append(fields);
+        item(list, card);
+      }
+      parent.append(list);
+    };
+    if (activeTickets.length) addTickets(tickets, activeTickets, false);
+    if (ticketHistory.length) {
+      const history = fold(
+        "ticket-history",
+        "Ticket history (" + ticketHistory.length + ")",
+      );
+      addTickets(history, ticketHistory, true);
+      tickets.append(history);
+    }
   }
   const assignments = replace("line-assignments");
   if (line.work?.length) {

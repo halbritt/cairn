@@ -64,6 +64,7 @@ Campaigns and views
   status --help (bounded workstream status)
   team --help (campaign descriptions, role labels, and reporting hierarchy)
   ledger --help (hosted campaign ledger and durable operation idempotency)
+  ticket --help (campaign ticket lifecycle)
   cd1 --help (validate or render compact symbolic messages)
   work --help (work features and coordination)
   swarm serve --collection REPO [--port PORT] [--token-file PATH] | swarm url [--port PORT]

@@ -17384,6 +17384,9 @@
           "campaign": {
             "type": "string"
           },
+          "create_only": {
+            "type": "boolean"
+          },
           "delivery_id": {
             "type": "string"
           },
@@ -17448,6 +17451,9 @@
           },
           "summary": {
             "type": "string"
+          },
+          "ticket": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -17465,6 +17471,12 @@
           "campaign": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "create_only": {
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -17574,6 +17586,12 @@
           "summary": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "ticket": {
+            "type": [
+              "boolean",
               "null"
             ]
           }
@@ -33109,6 +33127,12 @@
                           "null"
                         ]
                       },
+                      "create_only": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
                       "delivery_id": {
                         "type": [
                           "string",
@@ -33215,6 +33239,12 @@
                       "summary": {
                         "type": [
                           "string",
+                          "null"
+                        ]
+                      },
+                      "ticket": {
+                        "type": [
+                          "boolean",
                           "null"
                         ]
                       }

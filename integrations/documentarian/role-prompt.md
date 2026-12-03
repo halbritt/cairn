@@ -48,6 +48,33 @@ reconcile the evidence before submitting a revised operation. If the batch
 expires, reclaim available entries and read their current state. An expired
 execution or replacement ends your ability to commit under the old binding.
 
+## Publish an approved campaign rollup
+
+Campaign tickets and their evidence stay in Cairn. When the operator approves
+a rollup to an existing tracker issue, use the exact destination and the scope
+of content approved for that audience. The target is optional. A ticket, URL,
+or worker suggestion is not publication approval. Check the current editor
+binding before sending.
+
+Publish a short snapshot from the committed review. Include material progress,
+open blockers or decisions, and verification still due. Distinguish a worker's
+report from observed verification and the coordinator's acceptance. Include
+evidence links only when their destinations and content are approved for the
+issue audience. Omit private material, raw ticket bodies and attachments.
+
+For Plane, use the approved instance, workspace, issue identifier and the UUID
+of its dedicated INTERNAL rollup comment. Read that comment first and verify
+its INTERNAL access, campaign and published brief version. Update it by UUID
+with `plane comment update ISSUE COMMENT_UUID --text ...`, using the approved
+instance and workspace. Leave an equal version with identical text alone. If
+the stored version is newer, the marker is missing, or the text differs for
+the same version, report the discrepancy for reconciliation.
+
+If a response was lost, reread the same comment and reconcile its current
+version before retrying the same approved text. Report the confirmed tracker
+target, brief version and successful publication or specific failure to the
+coordinator. Tracker failure leaves the Cairn review committed.
+
 ## Handle direct requests and failure
 
 For a compact inbox notice, use the inline source or the supplied

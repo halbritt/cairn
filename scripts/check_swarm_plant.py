@@ -1261,6 +1261,21 @@ def check_readiness(context, url, census):
 
 
 def inspect_line(seed, context, url):
+    seed.sql("""INSERT INTO cairn.campaign_ledger_item
+        (repo,campaign,kind,item_key,owner,status,summary,detail,updated_by,source_record_id,source_version,event_id,delivery_id)
+        SELECT c.repo,c.campaign,'assignment',v.key,'agent/'||owner.id,v.status,v.summary,v.detail,'fixture',
+          CASE WHEN v.status='in_progress' THEN e.record_id END,
+          CASE WHEN v.status='in_progress' THEN e.version END,
+          e.event_id,f.delivery
+        FROM cairn.agent_team_campaign c CROSS JOIN (VALUES
+          ('ticket/check-cursor','in_progress','Check cursor recovery',
+           '{"schema":"cairn.campaign-ticket/1","acceptance":"A reconnect restores the latest cursor."}'),
+          ('ticket/index-sweep','cancelled','Sweep older indexes',
+           '{"schema":"cairn.campaign-ticket/1","acceptance":"List unused indexes.","disposition":"dropped","resolution":"The old indexes were retired."}')
+        ) v(key,status,summary,detail)
+        CROSS JOIN LATERAL (SELECT id FROM fixture_station WHERE campaigns ? c.campaign AND state='idle' ORDER BY key LIMIT 1) owner
+        CROSS JOIN fixture_del f JOIN cairn.agent_event e ON f.event=e.event_id
+        WHERE c.campaign='search-rework' AND f.i=CASE WHEN v.status='in_progress' THEN 10 ELSE 2001 END""")
     page = context.new_page()
     try:
         page.goto(url + "/?campaign=search-rework")
@@ -1270,6 +1285,26 @@ def inspect_line(seed, context, url):
         assert page.locator("#line-gates a[href^='/needs?row=']").count() > 0
         assert page.locator("#line-messages").get_attribute("tabindex") == "0"
         assert "PRIVATE-BOARD" not in page.locator("#line-screen").inner_text()
+        tickets = page.locator("#line-tickets")
+        active = tickets.locator("summary", has_text="check-cursor")
+        active.click()
+        card = tickets.locator("details.line-ticket[open]").first
+        assert "Next owner" in card.inner_text()
+        assert "A reconnect restores the latest cursor." in card.inner_text()
+        assert card.locator('dt:text-is("Result evidence") + dd').inner_text() == "Unavailable"
+        assert card.locator("dd code").count() == 3
+        closed = tickets.locator("summary", has_text="index-sweep")
+        assert not closed.is_visible()
+        history = tickets.get_by_text("Ticket history (1)", exact=True)
+        history.click()
+        closed.click()
+        assert "dropped" in closed.inner_text()
+        assert tickets.get_by_text("The old indexes were retired.", exact=True).is_visible()
+        assert tickets.locator('[data-fold="ticket/index-sweep"] dd code').count() == 0
+        for width in (1280, 390):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            tickets.screenshot(path=str(seed.directory / f"line-tickets-{width}.png"))
         page.set_viewport_size({"width": 390, "height": 844})
         page.reload()
         page.locator("#line-agents > li").first.wait_for()
@@ -1319,6 +1354,8 @@ def inspect_line(seed, context, url):
                 fresh.close()
     finally:
         page.close()
+        seed.sql("""DELETE FROM cairn.campaign_ledger_item WHERE campaign='search-rework'
+            AND item_key IN ('ticket/check-cursor','ticket/index-sweep')""")
         (seed.directory / "mode").write_text("")
         seed.sql("""UPDATE cairn.agent_session SET metadata=jsonb_set(metadata,'{project}','"orchard"')
             WHERE repo='fixture:plant' AND metadata->>'project'='line-layout'""")

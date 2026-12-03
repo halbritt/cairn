@@ -397,7 +397,7 @@ func (s *Store) finalizeJournalAndLink(ctx context.Context, repo, campaign, opKe
 			}
 			req.Summary = fallbackSummary
 		}
-		if _, err = s.upsertCampaignLedgerItemTx(ctx, tx, req, dest); err != nil {
+		if _, err = s.upsertCampaignLedgerItemTx(ctx, tx, req, dest, true); err != nil {
 			return err
 		}
 	}

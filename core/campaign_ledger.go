@@ -42,6 +42,8 @@ type CampaignLedgerItem struct {
 }
 
 type SetCampaignLedgerItemRequest struct {
+	Ticket           bool              `json:"ticket,omitempty"`
+	CreateOnly       bool              `json:"create_only,omitempty"`
 	RequestID        string            `json:"request_id"`
 	Repo             string            `json:"repo,omitempty"`
 	Campaign         string            `json:"campaign"`
@@ -430,11 +432,11 @@ func (s *Store) SetCampaignLedgerItem(ctx context.Context, req SetCampaignLedger
 		return nil
 	}
 	return mutate(ctx, s.eventTransaction(req.Repo), "ledger-item-set", req.RequestID, input, func(tx pgx.Tx) (CampaignLedgerItem, error) {
-		return s.upsertCampaignLedgerItemTx(ctx, tx, req, dest)
+		return s.upsertCampaignLedgerItemTx(ctx, tx, req, dest, false)
 	}, guard)
 }
 
-func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req SetCampaignLedgerItemRequest, dest Destination) (CampaignLedgerItem, error) {
+func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req SetCampaignLedgerItemRequest, dest Destination, journal bool) (CampaignLedgerItem, error) {
 	var empty CampaignLedgerItem
 	camp, err := readTeamCampaignTx(ctx, tx, req.Repo, req.Campaign, dest.AllowLocal, true)
 	if err != nil {
@@ -454,6 +456,9 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 	existed := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return empty, err
+	}
+	if existed && req.CreateOnly {
+		return empty, failure("VERSION_CONFLICT", "campaign item key already exists")
 	}
 	if !existed {
 		if req.ExpectedRevision > 0 {
@@ -548,6 +553,9 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 			case "worker":
 				if req.Kind == "assignment" {
 					authorized = existed && existing.Owner == caller && owner == caller
+					if req.Ticket {
+						authorized = (owner == caller && (!existed || existing.Owner == caller)) || (existed && existing.Owner == caller && owner == callerNode.lead)
+					}
 				} else if req.Kind == "blocker" || req.Kind == "hold" {
 					authorized = (!existed || existing.Owner == caller) && owner == caller
 				}
@@ -559,6 +567,11 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 	}
 	if _, enrolled := nodes[owner]; !enrolled && owner != camp.RootAgent {
 		return empty, failure("INVALID_REQUEST", "ledger item owner must be an active member of this campaign")
+	}
+
+	status, detail, err = applyCampaignTicket(req, existing, existed, journal, status, detail)
+	if err != nil {
+		return empty, err
 	}
 
 	if err = checkLedgerRefSensitivityTx(ctx, tx, req.Repo, camp.Sensitivity, dest.AllowLocal, src, "source"); err != nil {
