@@ -672,6 +672,12 @@ func TestCompatibilityReminderCueAndDeadline(t *testing.T) {
 	if err != nil || !strings.Contains(nativeText(rendered), "Request finish/reply command: "+f.launcher+" inbox --context ") {
 		t.Fatal(rendered, err)
 	}
+	// A direct request without a sender header still obtains an inspector.
+	// Only the issued launcher needs to open the private context file.
+	if !strings.Contains(nativeText(rendered), f.launcher+" inbox compact inspect ") ||
+		!strings.Contains(nativeText(rendered), "compact_read_text") || strings.Contains(nativeText(rendered), "Read the structured inbox context at ") {
+		t.Fatalf("compact direct request did not supply its checked reader: %s", nativeText(rendered))
+	}
 
 	ns := &NativeSession{Config: f.config, Path: statePath, Record: state, Host: host}
 	rem, err := ns.UnacknowledgedTurnEndReminder(context.Background(), nativeMap("native_turn_id", stage2Turn))

@@ -1477,11 +1477,11 @@ func TestConsolidatedWakeWrapperMatchesCompatibilityAndPlain(t *testing.T) {
 	native := nativeMap("finish_reply", nativeList(value.Text("cairn-inbox"), value.Text("finish-reply")), "acknowledgement", nativeList(value.Text("cairn-inbox"), value.Text("ack")))
 	for _, kind := range []string{"request", "notice", "response"} {
 		ev := nativeMap("kind", value.Text(kind), "from", value.Text("agent/sender"))
-		plain, err := cli.renderStandardAttemptContext(cfg, "/state/inbox/a1.json", native, ev)
+		plain, err := cli.renderStandardAttemptContext(cfg, "/state/inbox/a1.json", native, ev, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		compat, err := compatCLI.renderStandardAttemptContext(cfg, "/state/inbox/a1.json", native, ev)
+		compat, err := compatCLI.renderStandardAttemptContext(cfg, "/state/inbox/a1.json", native, ev, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1790,5 +1790,23 @@ esac
 				}
 			}
 		})
+	}
+}
+
+func TestCompactRequestAtHandleCapacityStillCarriesIssuedReadAndReply(t *testing.T) {
+	c := &CLI{}
+	native := nativeMap("read", stringArray("cairn", "agent", "history"), "read_input", nativeMap("record_id", stage2Turn, "version", 3), "finish_reply", stringArray("fixture-inbox", "finish-reply"))
+	text, err := c.renderStandardAttemptContext(nativeMap(), "/private/attempt.json", native, nativeMap("kind", "request", "from", "agent/sender"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := nativeText(text)
+	for _, want := range []string{"cairn agent history", stage2Turn, `"version":3`, "fixture-inbox finish-reply", "owner authority"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "/private/attempt.json") {
+		t.Fatalf("full handle table prompted an unscoped read: %s", got)
 	}
 }
