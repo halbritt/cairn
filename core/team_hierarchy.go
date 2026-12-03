@@ -431,9 +431,6 @@ func (s *Store) SetTeamCampaign(ctx context.Context, req SetTeamCampaignRequest,
 		AllowLocal  bool   `json:"allow_local"`
 	}{req, dest.Name, dest.AllowLocal}
 	guard := func(tx pgx.Tx) error {
-		if err := lock(ctx, tx, "agent-events:"+req.Repo); err != nil {
-			return err
-		}
 		var curRoot, curSens string
 		err := tx.QueryRow(ctx, `SELECT root_agent, sensitivity FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$2`, req.Repo, req.Campaign).Scan(&curRoot, &curSens)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -450,13 +447,7 @@ func (s *Store) SetTeamCampaign(ctx context.Context, req SetTeamCampaignRequest,
 		}
 		return nil
 	}
-	return mutate(ctx, s, "team-campaign-set", req.RequestID, input, func(tx pgx.Tx) (TeamCampaign, error) {
-		if _, err := retrievalGeneration(ctx, tx); err != nil {
-			return empty, err
-		}
-		if err := lock(ctx, tx, "agent-events:"+req.Repo); err != nil {
-			return empty, err
-		}
+	return mutate(ctx, s.eventTransaction(req.Repo), "team-campaign-set", req.RequestID, input, func(tx pgx.Tx) (TeamCampaign, error) {
 		caller := s.channel.Principal
 		var curRoot, curPolicy, curSens, description string
 		var curMaxAge, curMaxComp *int
@@ -652,9 +643,6 @@ func (s *Store) SetTeamMember(ctx context.Context, req SetTeamMemberRequest, des
 		AllowLocal  bool   `json:"allow_local"`
 	}{req, dest.Name, dest.AllowLocal}
 	guard := func(tx pgx.Tx) error {
-		if err := lock(ctx, tx, "agent-events:"+req.Repo); err != nil {
-			return err
-		}
 		var curSens string
 		err := tx.QueryRow(ctx, `SELECT sensitivity FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$2`, req.Repo, req.Campaign).Scan(&curSens)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -668,13 +656,7 @@ func (s *Store) SetTeamMember(ctx context.Context, req SetTeamMemberRequest, des
 		}
 		return nil
 	}
-	return mutate(ctx, s, "team-member-set", req.RequestID, input, func(tx pgx.Tx) (TeamMember, error) {
-		if _, err := retrievalGeneration(ctx, tx); err != nil {
-			return empty, err
-		}
-		if err := lock(ctx, tx, "agent-events:"+req.Repo); err != nil {
-			return empty, err
-		}
+	return mutate(ctx, s.eventTransaction(req.Repo), "team-member-set", req.RequestID, input, func(tx pgx.Tx) (TeamMember, error) {
 		var campRoot, campSens string
 		var campActive bool
 		err := tx.QueryRow(ctx, `SELECT root_agent, sensitivity, active FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$2 FOR UPDATE`, req.Repo, req.Campaign).Scan(&campRoot, &campSens, &campActive)

@@ -286,12 +286,6 @@ func (s *Store) RecordCoordinatorCompaction(ctx context.Context, req RecordCoord
 		AllowLocal  bool   `json:"allow_local"`
 	}{req, dest.Name, dest.AllowLocal}
 	guard := func(tx pgx.Tx) error {
-		if _, err := retrievalGeneration(ctx, tx); err != nil {
-			return err
-		}
-		if err := lock(ctx, tx, "agent-events:"+req.Repo); err != nil {
-			return err
-		}
 		var curSens string
 		err := tx.QueryRow(ctx, `SELECT sensitivity FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$2`, req.Repo, req.Campaign).Scan(&curSens)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -305,13 +299,7 @@ func (s *Store) RecordCoordinatorCompaction(ctx context.Context, req RecordCoord
 		}
 		return nil
 	}
-	return mutate(ctx, s, "ledger-compaction", req.RequestID, input, func(tx pgx.Tx) (CoordinatorHandoffStatus, error) {
-		if _, err := retrievalGeneration(ctx, tx); err != nil {
-			return empty, err
-		}
-		if err := lock(ctx, tx, "agent-events:"+req.Repo); err != nil {
-			return empty, err
-		}
+	return mutate(ctx, s.eventTransaction(req.Repo), "ledger-compaction", req.RequestID, input, func(tx pgx.Tx) (CoordinatorHandoffStatus, error) {
 		camp, err := readTeamCampaignTx(ctx, tx, req.Repo, req.Campaign, dest.AllowLocal, false)
 		if err != nil {
 			return empty, err

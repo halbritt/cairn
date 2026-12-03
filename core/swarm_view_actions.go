@@ -798,7 +798,7 @@ func (s *Store) SendSwarmEvent(ctx context.Context, req SwarmSendRequest) (Swarm
 		Replacement string `json:"replacement_event,omitempty"`
 		Collection  string `json:"collection"`
 	}{req, req.StationReplacement, req.Repo}
-	event, err := mutate(ctx, s, "event-publish", req.RequestID, intent, func(tx pgx.Tx) (AgentEvent, error) {
+	event, err := mutate(ctx, s.eventTransaction(req.Repo), "event-publish", req.RequestID, intent, func(tx pgx.Tx) (AgentEvent, error) {
 		if req.Kind != "notice" && req.Kind != "request" {
 			return AgentEvent{}, failure("INVALID_REQUEST", "kind must be request or notice")
 		}

@@ -27,6 +27,7 @@ type Store struct {
 	semanticRanker    SemanticRanker
 	semanticRetriever SemanticRetriever
 	session           *agentSessionChannel
+	eventLockRepo     string
 	// writer attributes ordinary memory writes of a base profile to one of its
 	// registered sessions; see ForWriter.
 	writer        *MemoryWriter
@@ -307,6 +308,16 @@ func (s *Store) checkWorkSchemaFloorTx(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// eventTransaction marks a transaction which will use the repository's event
+// lock. Acquire it before verifying the bound session: ledger and handoff
+// writers hold the event lock while updating other members' session summaries.
+// The returned view borrows the pool and retains the original session fence.
+func (s *Store) eventTransaction(repo string) *Store {
+	view := *s
+	view.eventLockRepo = repo
+	return &view
+}
+
 func (s *Store) begin(ctx context.Context) (pgx.Tx, error) {
 	return s.beginLevel(ctx, pgx.ReadCommitted)
 }
@@ -330,6 +341,16 @@ func (s *Store) beginLevel(ctx context.Context, level pgx.TxIsoLevel) (pgx.Tx, e
 	}
 	if s.channel.Role != RoleInstaller {
 		if err = s.checkCompatibilityTx(ctx, tx); err != nil {
+			tx.Rollback(context.Background())
+			return nil, err
+		}
+	}
+	if s.eventLockRepo != "" {
+		// Restore fencing precedes the event lock throughout the event store.
+		if _, err = retrievalGeneration(ctx, tx); err == nil {
+			err = lock(ctx, tx, "agent-events:"+s.eventLockRepo)
+		}
+		if err != nil {
 			tx.Rollback(context.Background())
 			return nil, err
 		}

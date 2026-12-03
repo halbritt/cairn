@@ -416,9 +416,6 @@ func (s *Store) SetCampaignLedgerItem(ctx context.Context, req SetCampaignLedger
 		AllowLocal  bool   `json:"allow_local"`
 	}{req, dest.Name, dest.AllowLocal}
 	guard := func(tx pgx.Tx) error {
-		if err := lock(ctx, tx, "agent-events:"+req.Repo); err != nil {
-			return err
-		}
 		var curSens string
 		err := tx.QueryRow(ctx, `SELECT sensitivity FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$2`, req.Repo, req.Campaign).Scan(&curSens)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -432,13 +429,7 @@ func (s *Store) SetCampaignLedgerItem(ctx context.Context, req SetCampaignLedger
 		}
 		return nil
 	}
-	return mutate(ctx, s, "ledger-item-set", req.RequestID, input, func(tx pgx.Tx) (CampaignLedgerItem, error) {
-		if _, err := retrievalGeneration(ctx, tx); err != nil {
-			return empty, err
-		}
-		if err := lock(ctx, tx, "agent-events:"+req.Repo); err != nil {
-			return empty, err
-		}
+	return mutate(ctx, s.eventTransaction(req.Repo), "ledger-item-set", req.RequestID, input, func(tx pgx.Tx) (CampaignLedgerItem, error) {
 		return s.upsertCampaignLedgerItemTx(ctx, tx, req, dest)
 	}, guard)
 }
@@ -764,9 +755,6 @@ func (s *Store) SyncCampaignContext(ctx context.Context, req SyncCampaignContext
 		AllowLocal  bool   `json:"allow_local"`
 	}{req, dest.Name, dest.AllowLocal}
 	guard := func(tx pgx.Tx) error {
-		if err := lock(ctx, tx, "agent-events:"+req.Repo); err != nil {
-			return err
-		}
 		var curSens string
 		err := tx.QueryRow(ctx, `SELECT sensitivity FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$2`, req.Repo, req.Campaign).Scan(&curSens)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -780,13 +768,7 @@ func (s *Store) SyncCampaignContext(ctx context.Context, req SyncCampaignContext
 		}
 		return nil
 	}
-	return mutate(ctx, s, "ledger-sync-context", req.RequestID, input, func(tx pgx.Tx) (SyncCampaignContextResult, error) {
-		if _, err := retrievalGeneration(ctx, tx); err != nil {
-			return empty, err
-		}
-		if err := lock(ctx, tx, "agent-events:"+req.Repo); err != nil {
-			return empty, err
-		}
+	return mutate(ctx, s.eventTransaction(req.Repo), "ledger-sync-context", req.RequestID, input, func(tx pgx.Tx) (SyncCampaignContextResult, error) {
 		camp, err := readTeamCampaignTx(ctx, tx, req.Repo, req.Campaign, dest.AllowLocal, true)
 		if err != nil {
 			return empty, err

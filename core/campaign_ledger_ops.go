@@ -202,17 +202,11 @@ func checkActiveMember(camp TeamCampaign, caller string, isOperator bool) error 
 func (s *Store) reserveOrLoadJournal(ctx context.Context, repo, campaign, opKey, opName, opSens, intentHash, leaseID, itemKey, itemKind, itemStatus, defaultOwner string, dest Destination, requireLeaseOnNew, needSourceReq, needReplyReq bool) (journalRecord, TeamCampaign, error) {
 	var out journalRecord
 	var camp TeamCampaign
-	tx, err := s.begin(ctx)
+	tx, err := s.eventTransaction(repo).begin(ctx)
 	if err != nil {
 		return out, camp, err
 	}
 	defer tx.Rollback(context.Background())
-	if _, err = retrievalGeneration(ctx, tx); err != nil {
-		return out, camp, err
-	}
-	if err = lock(ctx, tx, "agent-events:"+repo); err != nil {
-		return out, camp, err
-	}
 	if err = lock(ctx, tx, "campaign-op:"+repo+":"+campaign+":"+s.channel.Principal+":"+opKey); err != nil {
 		return out, camp, err
 	}
@@ -316,7 +310,9 @@ func (s *Store) reserveOrLoadJournal(ctx context.Context, repo, campaign, opKey,
 }
 
 func (s *Store) commitJournalStep(ctx context.Context, repo, campaign, opKey, state string, src *RecordVersionRef, deliveryID, eventID, replyEventID string) error {
-	tx, err := s.begin(ctx)
+	// A concurrent finalizer holds this journal key while synchronizing session
+	// summaries. Enter through the same repository gate before locking either.
+	tx, err := s.eventTransaction(repo).begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -356,17 +352,11 @@ func trimmedFallbackSummary(explicitSummary, body string) string {
 }
 
 func (s *Store) finalizeJournalAndLink(ctx context.Context, repo, campaign, opKey, opSens, itemKey, itemKind, explicitStatus, implicitStatus, defaultOwner string, dest Destination, src *RecordVersionRef, eventID, deliveryID, replyEventID string, res *RecordVersionRef, fallbackSummary string) error {
-	tx, err := s.begin(ctx)
+	tx, err := s.eventTransaction(repo).begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(context.Background())
-	if _, err = retrievalGeneration(ctx, tx); err != nil {
-		return err
-	}
-	if err = lock(ctx, tx, "agent-events:"+repo); err != nil {
-		return err
-	}
 	if err = lock(ctx, tx, "campaign-op:"+repo+":"+campaign+":"+s.channel.Principal+":"+opKey); err != nil {
 		return err
 	}

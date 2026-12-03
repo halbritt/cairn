@@ -689,13 +689,7 @@ func (s *Store) CloseReplyObligations(ctx context.Context, req CloseReplyObligat
 		}
 		return list, nil
 	}
-	return mutate(ctx, s, "closure-close-replies", req.RequestID, req, func(tx pgx.Tx) (CloseReplyObligationsResult, error) {
-		if _, err := retrievalGeneration(ctx, tx); err != nil {
-			return zero, err
-		}
-		if err := lock(ctx, tx, "agent-events:"+repo); err != nil {
-			return zero, err
-		}
+	return mutate(ctx, s.eventTransaction(repo), "closure-close-replies", req.RequestID, req, func(tx pgx.Tx) (CloseReplyObligationsResult, error) {
 		list, err := visibleOwned(tx, true)
 		if err != nil {
 			return zero, err

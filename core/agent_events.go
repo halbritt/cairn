@@ -846,7 +846,7 @@ func (s *Store) PublishEvent(ctx context.Context, req PublishEventRequest, dest 
 	if req, err = s.normalizePublication(req, dest); err != nil {
 		return AgentEvent{}, err
 	}
-	out, err := mutate(ctx, s, "event-publish", req.RequestID, req, func(tx pgx.Tx) (AgentEvent, error) {
+	out, err := mutate(ctx, s.eventTransaction(req.Repo), "event-publish", req.RequestID, req, func(tx pgx.Tx) (AgentEvent, error) {
 		return s.publishEventTx(ctx, tx, req, dest, "")
 	}, func(tx pgx.Tx) error {
 		// Cached publication responses must not bypass a profile's current destination.
@@ -888,10 +888,7 @@ func (s *Store) SetSubscription(ctx context.Context, req SubscriptionRequest) (A
 		return AgentSubscription{}, failure("INVALID_REQUEST", "subscription filter requires active=true")
 	}
 	req.Filter = normFilter
-	return mutate(ctx, s, "event-subscribe", req.RequestID, req, func(tx pgx.Tx) (AgentSubscription, error) {
-		if err := lock(ctx, tx, "agent-events:"+req.Repo); err != nil {
-			return AgentSubscription{}, err
-		}
+	return mutate(ctx, s.eventTransaction(req.Repo), "event-subscribe", req.RequestID, req, func(tx pgx.Tx) (AgentSubscription, error) {
 		var old bool
 		var oldFilter *SubscriptionFilter
 		err := tx.QueryRow(ctx, `SELECT active, filter FROM cairn.agent_subscription WHERE repo=$1 AND consumer=$2 AND topic=$3`, req.Repo, s.channel.Principal, req.Topic).Scan(&old, &oldFilter)

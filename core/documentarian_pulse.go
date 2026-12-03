@@ -82,7 +82,7 @@ func (s *Store) PulseDocumentarian(ctx context.Context, req DocumentarianPulseRe
 		return empty, err
 	}
 
-	return mutate(ctx, s, documentarianPulseOperation, req.RequestID, req, func(tx pgx.Tx) (DocumentarianPulseResult, error) {
+	return mutate(ctx, s.eventTransaction(repo), documentarianPulseOperation, req.RequestID, req, func(tx pgx.Tx) (DocumentarianPulseResult, error) {
 		// Share the campaign claim lock so the check cannot race a new
 		// editor batch. Distinct watchdogs serialize only this campaign.
 		if err := lock(ctx, tx, "editorial-claim:"+repo+":"+req.Campaign); err != nil {

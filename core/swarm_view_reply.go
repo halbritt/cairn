@@ -63,9 +63,6 @@ func (s *Store) ReplySwarmRequest(ctx context.Context, req SwarmReplyRequest) (S
 		return out, failure("INVALID_REQUEST", "a reply needs a summary and a message")
 	}
 	guard := func(tx pgx.Tx) error {
-		if err := lock(ctx, tx, "agent-events:"+req.Repo); err != nil {
-			return err
-		}
 		if req.Generation == 0 {
 			return nil
 		}
@@ -87,7 +84,7 @@ func (s *Store) ReplySwarmRequest(ctx context.Context, req SwarmReplyRequest) (S
 		Body       string `json:"body"`
 		Sender     string `json:"sender,omitempty"`
 	}{req.Repo, req.DeliveryID, req.Summary, req.Body, req.Sender}
-	event, err := mutate(ctx, s, "event-publish", req.RequestID, intent, func(tx pgx.Tx) (AgentEvent, error) {
+	event, err := mutate(ctx, s.eventTransaction(req.Repo), "event-publish", req.RequestID, intent, func(tx pgx.Tx) (AgentEvent, error) {
 		var eventID, publisher, correlation, sensitivity, kind string
 		var closed, replied bool
 		err := tx.QueryRow(ctx, `SELECT e.event_id::text,e.publisher,coalesce(e.correlation_id::text,''),e.sensitivity,e.kind,

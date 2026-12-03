@@ -275,17 +275,13 @@ func (s *Store) CreateWait(ctx context.Context, req CreateWaitRequest, dest Dest
 		_, err := s.resolveWaiterIdentity(ctx, tx, req.Session, repo, dest)
 		return err
 	}
-	out, err := mutate(ctx, s, "wait-create", req.RequestID, req, func(tx pgx.Tx) (AgentWait, error) {
+	out, err := mutate(ctx, s.eventTransaction(repo), "wait-create", req.RequestID, req, func(tx pgx.Tx) (AgentWait, error) {
 		if err := s.checkCoordinationWaitsEnabled(ctx, tx); err != nil {
 			return AgentWait{}, err
 		}
 
 		gen, err := retrievalGeneration(ctx, tx)
 		if err != nil {
-			return AgentWait{}, err
-		}
-
-		if err = lock(ctx, tx, "agent-events:"+repo); err != nil {
 			return AgentWait{}, err
 		}
 
@@ -826,7 +822,7 @@ func (s *Store) cancelWait(ctx context.Context, req CancelWaitRequest, dest Dest
 	req.Collection = repo
 
 	intent, replay, guards := scope.mutation(req)
-	return mutateWithReplayGuard(ctx, s, "wait-cancel", req.RequestID, intent, replay, func(tx pgx.Tx) (AgentWait, error) {
+	return mutateWithReplayGuard(ctx, s.eventTransaction(repo), "wait-cancel", req.RequestID, intent, replay, func(tx pgx.Tx) (AgentWait, error) {
 		callerAgentUUID, isOperator, err := s.authenticateWaitCaller(ctx, tx, req.Session, repo, dest)
 		if err != nil {
 			return AgentWait{}, err
@@ -834,9 +830,6 @@ func (s *Store) cancelWait(ctx context.Context, req CancelWaitRequest, dest Dest
 
 		gen, err := retrievalGeneration(ctx, tx)
 		if err != nil {
-			return AgentWait{}, err
-		}
-		if err = lock(ctx, tx, "agent-events:"+repo); err != nil {
 			return AgentWait{}, err
 		}
 
