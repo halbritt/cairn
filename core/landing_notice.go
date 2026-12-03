@@ -32,10 +32,11 @@ type LandingNoticeRequest struct {
 // LandingNotice reports the stored notice. Recorded is false when the project
 // and commit already had a notice: a repeated push adds nothing.
 type LandingNotice struct {
-	Project  string    `json:"project"`
-	Commit   string    `json:"commit"`
-	LandedAt time.Time `json:"landed_at"`
-	Recorded bool      `json:"recorded"`
+	Attribution string    `json:"attribution,omitempty"`
+	Project     string    `json:"project"`
+	Commit      string    `json:"commit"`
+	LandedAt    time.Time `json:"landed_at"`
+	Recorded    bool      `json:"recorded"`
 }
 
 var (
@@ -49,8 +50,8 @@ func (r LandingNoticeRequest) validate() error {
 	if err := validID(r.RequestID); err != nil {
 		return bad("request_id must be a UUID")
 	}
-	if r.Campaign != "" && (!workstreamNamePattern.MatchString(r.Campaign) || r.NativeSessionID == "") {
-		return bad("campaign attribution needs a campaign and a known native session")
+	if r.Campaign != "" && !workstreamNamePattern.MatchString(r.Campaign) {
+		return bad("invalid landing campaign")
 	}
 	if !landingProject.MatchString(r.Project) {
 		return bad("project must be a repository name")
@@ -105,15 +106,16 @@ func (s *Store) RecordLandingNotice(ctx context.Context, req LandingNoticeReques
 		if err == nil {
 			out.Recorded = true
 			if req.Campaign != "" {
-				err = attributeDocumentarianLandingTx(ctx, tx, req)
+				out.Attribution, err = attributeDocumentarianLandingTx(ctx, tx, req)
 			}
 			return out, err
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return out, err
 		}
-		err = tx.QueryRow(ctx, `SELECT landed_at FROM cairn.landing_notice WHERE repo=$1 AND project=$2 AND commit_sha=$3`,
-			req.Repo, req.Project, req.Commit).Scan(&out.LandedAt)
+		err = tx.QueryRow(ctx, `SELECT n.landed_at,CASE WHEN $4='' THEN '' WHEN l.campaign IS NULL THEN 'unattributed' WHEN l.campaign=$4 THEN 'attributed' ELSE 'other_campaign' END
+ FROM cairn.landing_notice n LEFT JOIN cairn.documentarian_landing l USING(repo,project,commit_sha)
+ WHERE n.repo=$1 AND n.project=$2 AND n.commit_sha=$3`, req.Repo, req.Project, req.Commit, req.Campaign).Scan(&out.LandedAt, &out.Attribution)
 		return out, err
 	})
 }

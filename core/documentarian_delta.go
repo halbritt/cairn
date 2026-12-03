@@ -221,23 +221,23 @@ func documentarianBatchTx(ctx context.Context, tx pgx.Tx, a editorialAccess, tok
 
 // Only the trusted landing producer calls this helper, inside the transaction
 // which first recorded the landing. Replays cannot retrospectively attribute it.
-func attributeDocumentarianLandingTx(ctx context.Context, tx pgx.Tx, req LandingNoticeRequest) error {
+func attributeDocumentarianLandingTx(ctx context.Context, tx pgx.Tx, req LandingNoticeRequest) (string, error) {
 	var count int
 	err := tx.QueryRow(ctx, `SELECT count(*) FROM cairn.agent_session x JOIN cairn.agent_team_member m ON m.repo=x.repo AND m.member='agent/'||x.agent_id::text
  JOIN cairn.agent_team_campaign c ON (c.repo,c.campaign)=(m.repo,m.campaign)
  JOIN cairn.retrieval_generation g ON g.singleton AND x.database_generation=g.generation
  WHERE m.campaign=$1 AND x.repo=$2 AND x.native_session_id=$3 AND x.metadata->>'harness'=$4 AND c.active AND m.active AND NOT x.stopped AND x.expires_at>clock_timestamp()`, req.Campaign, req.Repo, req.NativeSessionID, req.Harness).Scan(&count)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if count != 1 {
-		return failure("INVALID_REQUEST", "campaign landing attribution does not identify one active member")
+		return "unattributed", nil
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO cairn.documentarian_landing(repo,campaign,project,commit_sha) VALUES($1,$2,$3,$4)`, req.Repo, req.Campaign, req.Project, req.Commit)
 	if err != nil {
-		return err
+		return "", err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO cairn.documentarian_change(repo,campaign,kind,source_key,summary)
  SELECT $1,$2,'landing',$3,$4 WHERE EXISTS(SELECT FROM cairn.campaign_role_binding WHERE repo=$1 AND campaign=$2 AND role_name='documentarian' AND binding_active) ON CONFLICT DO NOTHING`, req.Repo, req.Campaign, req.Project+"/"+req.Commit, req.Subject)
-	return err
+	return "attributed", err
 }
