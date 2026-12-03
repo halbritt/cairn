@@ -3,7 +3,7 @@
 UPDATE cairn.restore_admission SET paused=paused WHERE singleton;
 
 ALTER TABLE cairn.agent_team_member
-    DROP CONSTRAINT agent_team_member_check,
+    DROP CONSTRAINT agent_team_member_check1,
     ADD CONSTRAINT agent_team_member_role_check CHECK (
         role IN ('root','lead','worker','documentarian') AND ((role='root') = (lead IS NULL))
     );
