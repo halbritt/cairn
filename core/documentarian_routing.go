@@ -571,13 +571,20 @@ func (s *Store) routeEditTx(ctx context.Context, tx pgx.Tx, requestID, operation
 	if managed {
 		return nil, failure("AUTHORITY_DENIED", managedDocumentRefusal)
 	}
-	if checkpointForm(old.Kind, old.Body) && checkpointForm(newKind, newBody) {
+	if checkpointForm(old.Kind, old.Body) {
 		registered, err := registeredCheckpointTx(ctx, tx, old.RecordID)
 		if err != nil {
 			return nil, err
 		}
 		if registered {
-			return nil, s.checkpointSensitivityTx(ctx, tx, old.Scope.Repo, old.Sensitivity, dest)
+			// No ordinary form reaches a checkpoint that the checkpoint
+			// operation would hide from this destination.
+			if old.Sensitivity == "local" && !dest.AllowLocal {
+				return nil, failure("NOT_FOUND", "record not found")
+			}
+			if checkpointForm(newKind, newBody) {
+				return nil, s.checkpointEditTx(ctx, tx, old, newBody, dest)
+			}
 		}
 	}
 	route, err := s.documentarianRouteTx(ctx, tx, old.Scope.Repo, dest)
@@ -652,6 +659,20 @@ func (s *Store) localCampaignTx(ctx context.Context, tx pgx.Tx, repo string, wri
 		return true, failure("DESTINATION_PROHIBITED", "this session works in a local campaign; this destination cannot keep its workstream checkpoint")
 	}
 	return true, nil
+}
+
+// checkpointEditTx admits an ordinary edit of a registered workstream
+// checkpoint that stays a checkpoint. Such an edit changes the body below the
+// title. The title names the workstream: only the checkpoint operation changes
+// it, under the title lock and its check that no other workstream has it. An
+// ordinary edit runs at serializable, where that check could miss a checkpoint
+// saved since its snapshot, so a rename is not offered here at all.
+func (s *Store) checkpointEditTx(ctx context.Context, tx pgx.Tx, old Record, newBody string, dest Destination) error {
+	before, _ := checkpointTitle(old.Body)
+	if after, _ := checkpointTitle(newBody); after != before {
+		return failure("AUTHORITY_DENIED", "the title of a workstream checkpoint names its workstream; rename it with the checkpoint operation, which checks that no other workstream has the title")
+	}
+	return s.checkpointSensitivityTx(ctx, tx, old.Scope.Repo, old.Sensitivity, dest)
 }
 
 // checkpointSensitivityTx checks an ordinary edit of a registered workstream
@@ -813,8 +834,13 @@ func (s *Store) SaveWorkstreamCheckpoint(ctx context.Context, req WorkstreamChec
 		if local && old.Sensitivity != "local" {
 			return empty, failure("DESTINATION_PROHIBITED", "this session works in a local campaign and this checkpoint is shareable; save the workstream without a previous version to continue it in a local record")
 		}
-		// A rename must not put two checkpoints on one title.
-		if previousTitle, _ := checkpointTitle(old.Body); previousTitle != title {
+		// A rename, and the adoption of a note that was not a checkpoint
+		// before, must not put two checkpoints on one title.
+		wasRegistered, err := registeredCheckpointTx(ctx, tx, old.RecordID)
+		if err != nil {
+			return empty, err
+		}
+		if previousTitle, _ := checkpointTitle(old.Body); previousTitle != title || !wasRegistered {
 			other, err := findCheckpointTx(ctx, tx, req.Repo, title, dest.AllowLocal, false, old.RecordID)
 			if err != nil {
 				return empty, err

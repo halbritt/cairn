@@ -502,7 +502,10 @@ func (t memoryTools) remember(ctx context.Context, request *mcp.CallToolRequest,
 	if args.Shareable {
 		sensitivity = "shareable"
 	}
-	client := t.writerClient(ctx, request)
+	client, err := t.writerClient(ctx, request)
+	if err != nil {
+		return toolResult(nil, err, t.config.AvailableTokens)
+	}
 	// A handoff is a workstream checkpoint, and a named conversation saves it
 	// through the checkpoint operation: that operation, not the title, is what
 	// keeps it out of campaign curation. A server that does not declare the
@@ -525,7 +528,7 @@ func (t memoryTools) remember(ctx context.Context, request *mcp.CallToolRequest,
 		}
 	}
 	var result core.Record
-	err := client.Call(ctx, "create", core.CreateRequest{RequestID: args.RequestID, Draft: core.Draft{Entities: args.Entities, Kind: args.Kind, Body: args.Body, Scope: scope, Pins: args.Pins, Sensitivity: sensitivity, ClaimType: "self"}}, &result)
+	err = client.Call(ctx, "create", core.CreateRequest{RequestID: args.RequestID, Draft: core.Draft{Entities: args.Entities, Kind: args.Kind, Body: args.Body, Scope: scope, Pins: args.Pins, Sensitivity: sensitivity, ClaimType: "self"}}, &result)
 	// Capture returns only its identifier and retry key; do not echo a large or
 	// local-only body into the harness after the write has already committed.
 	return toolResult(writeResult(result.RecordID, result.Version, args.RequestID, result.Documentarian), err, t.config.AvailableTokens)
@@ -533,34 +536,58 @@ func (t memoryTools) remember(ctx context.Context, request *mcp.CallToolRequest,
 
 // writerClient attributes an ordinary memory write to this conversation's
 // registered session, when the host declared one, so that a campaign with a
-// documentarian can route a worker's durable guidance. A conversation with no
-// declared session keeps the base profile and its ordinary write path.
-func (t memoryTools) writerClient(ctx context.Context, request *mcp.CallToolRequest) *localapi.Client {
+// documentarian can route a worker's durable guidance.
+//
+// It returns the base profile only for a confirmed ad-hoc caller: a facade
+// with no declared conversation and, where the facade finds its session by
+// host process, a completed read of the coordination state that names no
+// conversation for that process (or a state root that was never
+// provisioned). A managed facade whose identity cannot be established does
+// not write as the base profile: an ambiguous host, a failed session lookup,
+// and coordination state or process ancestry that cannot be read are errors
+// of the write.
+func (t memoryTools) writerClient(ctx context.Context, request *mcp.CallToolRequest) (*localapi.Client, error) {
 	if t.config.CodexThread {
+		// Codex names the conversation per tool call; a call without one is
+		// the ad-hoc caller it always was.
 		if request == nil || request.Params == nil {
-			return t.client
+			return t.client, nil
 		}
 		thread, _ := request.Params.Meta["threadId"].(string)
 		if thread == "" || thread == "*" || len(thread) > 240 || strings.ContainsFunc(thread, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-			return t.client
+			return t.client, nil
 		}
-		return t.client.ForWriter(core.MemoryWriter{NativeSessionID: thread})
+		return t.client.ForWriter(core.MemoryWriter{NativeSessionID: thread}), nil
 	}
 	if native := cmp.Or(t.config.NativeSessionID, t.config.WriterNativeSessionID); native != "" {
-		return t.client.ForWriter(core.MemoryWriter{NativeSessionID: native})
+		return t.client.ForWriter(core.MemoryWriter{NativeSessionID: native}), nil
 	}
-	if t.config.Messaging && t.config.CoordinationStateRoot != "" {
-		host := messagingTools{client: t.client, config: t.config}
-		if ref, _, err := host.selfByHostProcess(ctx); err == nil {
-			return t.client.ForWriter(core.MemoryWriter{AgentID: ref.AgentID, ExecutionID: ref.ExecutionID})
-		}
-		// No online session: still name the conversation, so the store fences
-		// an ended campaign identity instead of taking it for an ad-hoc caller.
-		if native := host.hostConversation(); native != "" && len(native) <= 256 && !strings.ContainsFunc(native, unicode.IsControl) {
-			return t.client.ForWriter(core.MemoryWriter{NativeSessionID: native})
-		}
+	if !t.config.Messaging || t.config.CoordinationStateRoot == "" {
+		return t.client, nil
 	}
-	return t.client
+	host := messagingTools{client: t.client, config: t.config}
+	ref, _, err := host.selfByHostProcess(ctx)
+	if err == nil {
+		return t.client.ForWriter(core.MemoryWriter{AgentID: ref.AgentID, ExecutionID: ref.ExecutionID}), nil
+	}
+	// Only "no unique online session" leaves a question that the coordination
+	// state can answer. Several online sessions on one host, and a lookup that
+	// failed, do not establish that this is an ad-hoc caller.
+	if core.Code(err) != "IDENTITY_UNKNOWN" {
+		return nil, err
+	}
+	native, err := host.hostConversation(ctx)
+	switch {
+	case err != nil:
+		return nil, err
+	case native == "":
+		return t.client, nil
+	case len(native) > 256 || strings.ContainsFunc(native, unicode.IsControl):
+		return nil, messagingError("IDENTITY_UNKNOWN", "the coordination state of this host process names no usable conversation; this memory write cannot name its writer")
+	}
+	// No online session: name the conversation, so the store fences an ended
+	// campaign identity instead of taking it for an ad-hoc caller.
+	return t.client.ForWriter(core.MemoryWriter{NativeSessionID: native}), nil
 }
 
 func (t memoryTools) edit(ctx context.Context, request *mcp.CallToolRequest, args editArgs) (*mcp.CallToolResult, any, error) {
@@ -575,7 +602,10 @@ func (t memoryTools) edit(ctx context.Context, request *mcp.CallToolRequest, arg
 	}
 	// Every edit path names the conversation's session, so a campaign with a
 	// documentarian applies one rule to all of them.
-	client := t.writerClient(ctx, request)
+	client, err := t.writerClient(ctx, request)
+	if err != nil {
+		return toolResult(nil, err, t.config.AvailableTokens)
+	}
 	var result core.RoutedRevision
 	if args.EvidenceCitations != nil {
 		err := client.Call(ctx, "cite", core.CiteRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Repo: t.config.Scope.Repo, EvidenceCitations: *args.EvidenceCitations}, &result)
@@ -601,7 +631,7 @@ func (t memoryTools) edit(ctx context.Context, request *mcp.CallToolRequest, arg
 		return toolResult(nil, &core.Error{Code: "AUTHORITY_DENIED", Message: "edit draft must use the configured repository"}, t.config.AvailableTokens)
 	}
 	var record core.Record
-	err := client.Call(ctx, "edit", core.EditRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Draft: *args.Draft}, &record)
+	err = client.Call(ctx, "edit", core.EditRequest{RequestID: args.RequestID, RecordID: args.RecordID, ExpectedVersion: args.ExpectedVersion, Draft: *args.Draft}, &record)
 	return t.editResult(core.RoutedRevision{Revision: core.Revision{RecordID: record.RecordID, Version: record.Version}, Documentarian: record.Documentarian}, args.RequestID, err)
 }
 

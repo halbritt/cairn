@@ -38,7 +38,8 @@ processes.
   saves `Handoff:` notes and registers them (migration 105 adopts the notes
   that exist). It is not curated, and it never makes a second record for one
   workstream: without a named previous version it resolves the workstream by
-  its exact title. A title alone makes no record a checkpoint. The `version`
+  its exact title. A title alone makes no record a checkpoint. An ordinary
+  edit changes the body of a registered checkpoint, never its title. The `version`
   operation declares the operation in `write_capabilities`. See
   [memory writes in a campaign with a documentarian](docs/memory-write-routing.md).
 

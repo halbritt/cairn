@@ -117,7 +117,7 @@ write. It is not a credential.
 
 | Client | How it names the writer |
 | --- | --- |
-| MCP `cairn_remember` and `cairn_edit` | The host conversation: `--native-session`, the `CLAUDE_CODE_SESSION_ID` of the process, or the Codex thread of the tool call. A facade that finds its session by host process names that session, or the conversation of its coordination state when no session is online. |
+| MCP `cairn_remember` and `cairn_edit` | The host conversation: `--native-session`, the `CLAUDE_CODE_SESSION_ID` of the process, or the Codex thread of the tool call. A facade that finds its session by host process is described below. |
 | `cairn agent` | `--agent-id` with `--execution-id` (a bound session), or `--writer-session NATIVE_ID`. |
 | Lifecycle capture | The session ID of the hook event, marked as finalization. |
 | API | The `Cairn-Writer` header, or the session headers. |
@@ -151,6 +151,26 @@ The store resolves and fences the writer in the write transaction:
 
 Thus a session cannot leave to avoid the editor, and a previous execution
 never acts for its successor.
+
+### A facade bound to its host process
+
+An MCP facade with the inbox tools and no declared conversation finds its
+session through the coordination state of its host process. For a memory
+write it names its writer as follows:
+
+| What the facade finds | Result |
+| --- | --- |
+| One online session for the host process | That session is the writer. |
+| Several online sessions for the host process | The write is refused with `IDENTITY_AMBIGUOUS`. |
+| The session lookup fails | The write is refused with the error of the lookup. |
+| No online session, and the state names one conversation at the nearest process | That conversation is the writer. The store then fences an ended campaign identity. |
+| No online session, and the state names several conversations at the nearest process | `IDENTITY_AMBIGUOUS` |
+| The state root, a binding, a session state or the process ancestry cannot be read, or the read takes more than 3 seconds | `IDENTITY_UNKNOWN` |
+| The state was read in full and names no conversation for the host process, or the state root was never provisioned | An ad-hoc caller: the ordinary write. |
+
+The read is bounded by time, not by the number of session states. A facade
+without the inbox tools, a declared conversation, the Codex thread of a tool
+call and `cairn agent` without session flags are not affected.
 
 ### Finalization
 
@@ -193,7 +213,8 @@ The `workstream-checkpoint` operation saves a checkpoint:
 - With `previous`, the store rewrites that version. The record must be a
   registered checkpoint, or a handoff note that the operation can adopt. A
   changed version is `VERSION_CONFLICT`. A rename onto a title that another
-  checkpoint has is `VERSION_CONFLICT`.
+  checkpoint has is `VERSION_CONFLICT`, and so is the adoption of a note
+  whose title another checkpoint has.
 - Without `previous`, the store looks for a registered checkpoint with the
   same title. If there is none, it creates and registers the record. If one
   exists with the same body, the reply names it with `unchanged`. If one
@@ -210,7 +231,7 @@ The clients use the operation as follows:
 | --- | --- |
 | Lifecycle capture | `workstream-checkpoint` for the workstream of a named conversation. |
 | MCP `cairn_remember` | `workstream-checkpoint` when a named conversation saves a repository-wide note that starts with `Handoff: `. |
-| MCP `cairn_edit` and the ordinary edit operations | An edit of a registered checkpoint is applied when the record is a checkpoint before and after. An edit that turns it into other text, or changes its kind, is a change to guidance and is routed. |
+| MCP `cairn_edit` and the ordinary edit operations | An edit of the body of a registered checkpoint is applied when the record is a checkpoint before and after and its title is unchanged. An edit that changes the title is refused with `AUTHORITY_DENIED`, for every caller: only the checkpoint operation renames a workstream. An edit that turns the checkpoint into other text, or changes its kind, is a change to guidance and is routed. A local checkpoint is `NOT_FOUND` to every ordinary edit from a destination that cannot read local material. |
 
 A client uses the operation only when the server declares it. The `version`
 operation returns `write_capabilities`, schema `cairn.write-capabilities/1`,
@@ -241,9 +262,10 @@ local material does not learn that a local checkpoint exists.
   does not cover the recall eligibility of completion results.
 - The audited transitions and the forgetting workflow keep their own
   authority.
-- An ordinary edit of a registered checkpoint can give it the title of
-  another checkpoint. The checkpoint operation then takes the newest one as
-  the workstream.
+- A routed edit of a record with applicability pins is refused whole with
+  `PAYLOAD_UNAVAILABLE`: the proposal store does not take evidence that needs
+  narrower applicability. The coordinator or the documentarian corrects such
+  a record.
 - The OpenCode and Hermes adapters call `cairn agent` without
   `--writer-session`. Until they pass it, their memory writes name no writer.
 - A write that names no writer is not routed.

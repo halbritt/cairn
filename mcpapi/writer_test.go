@@ -6,11 +6,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -220,26 +224,304 @@ func TestHostConversationNeedsNoOnlineSession(t *testing.T) {
 	tools := func(ancestors ...HostProcess) messagingTools {
 		return messagingTools{config: Config{CoordinationStateRoot: root, HostAncestors: func() ([]HostProcess, error) { return ancestors, nil }}}
 	}
+	conversation := func(want, wantCode string, ancestors ...HostProcess) {
+		t.Helper()
+		got, err := tools(ancestors...).hostConversation(context.Background())
+		if got != want || core.Code(err) != wantCode && !(wantCode == "" && err == nil) {
+			t.Fatalf("conversation %q err=%v, want %q code=%q", got, err, want, wantCode)
+		}
+	}
 	write("agy", "a.json", "conversation-a", process, true)
 	write("agy", "other.json", "conversation-other", HostProcess{PID: 7, Start: 1, Boot: "boot-1"}, false)
-	if got := tools(HostProcess{PID: 5000, Start: 3, Boot: "boot-1"}, process).hostConversation(); got != "conversation-a" {
-		t.Fatalf("conversation of a retired state: %q", got)
-	}
-	if got := tools(HostProcess{PID: 1, Start: 1, Boot: "boot-1"}).hostConversation(); got != "" {
-		t.Fatalf("no matching process: %q", got)
-	}
-	if got := tools(HostProcess{PID: 4242, Start: 99, Boot: "boot-2"}).hostConversation(); got != "" {
-		t.Fatalf("process of another boot: %q", got)
-	}
+	// A retired state still names its conversation.
+	conversation("conversation-a", "", HostProcess{PID: 5000, Start: 3, Boot: "boot-1"}, process)
+	// A completed scan with no state for this process, or for this boot: an ad-hoc caller.
+	conversation("", "", HostProcess{PID: 99, Start: 1, Boot: "boot-1"})
+	conversation("", "", HostProcess{PID: 4242, Start: 99, Boot: "boot-2"})
 	// Two conversations at the nearest process name neither.
 	write("hermes", "b.json", "conversation-b", process, false)
-	if got := tools(process).hostConversation(); got != "" {
-		t.Fatalf("ambiguous conversation: %q", got)
-	}
+	conversation("", "IDENTITY_AMBIGUOUS", process)
 	// A nearer process wins over a farther one.
 	near := HostProcess{PID: 4300, Start: 5, Boot: "boot-1"}
 	write("hermes", "c.json", "conversation-c", near, false)
-	if got := tools(near, process).hostConversation(); got != "conversation-c" {
-		t.Fatalf("nearest conversation: %q", got)
+	conversation("conversation-c", "", near, process)
+
+	// The scan is bounded by time, not by how many sessions the host has seen:
+	// far more state than any count limit still ends in an answer.
+	for i := 0; i < 6000; i++ {
+		write("claude", "s"+strconv.Itoa(i)+".json", "old-conversation-"+strconv.Itoa(i), HostProcess{PID: 100000 + i, Start: 1, Boot: "boot-1"}, true)
 	}
+	conversation("conversation-c", "", near, process)
+	conversation("", "", HostProcess{PID: 99, Start: 1, Boot: "boot-1"})
+	// Files that are not session states name nobody and stop nothing.
+	for name, raw := range map[string]string{"empty.json": "", "broken.json": "{", "other.json": `{"schema":"something-else/1"}`} {
+		if err := os.WriteFile(filepath.Join(root, "claude", name), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conversation("conversation-c", "", near, process)
+
+	// What cannot be read establishes nothing: each of these is an error, not
+	// an ad-hoc caller.
+	if _, err := (messagingTools{config: Config{CoordinationStateRoot: root, HostAncestors: func() ([]HostProcess, error) { return nil, errors.New("no /proc") }}}).hostConversation(context.Background()); core.Code(err) != "IDENTITY_UNKNOWN" {
+		t.Fatalf("unavailable ancestry: %v", err)
+	}
+	conversation("", "IDENTITY_UNKNOWN")
+	conversation("", "IDENTITY_UNKNOWN", HostProcess{PID: 1, Start: 1, Boot: "boot-1"})
+	if os.Geteuid() != 0 {
+		locked := filepath.Join(root, "claude", "locked.json")
+		write("claude", "locked.json", "conversation-locked", HostProcess{PID: 8, Start: 8, Boot: "boot-1"}, false)
+		if err := os.Chmod(locked, 0); err != nil {
+			t.Fatal(err)
+		}
+		conversation("", "IDENTITY_UNKNOWN", near)
+		if err := os.Remove(locked); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(root, "hermes"), 0); err != nil {
+			t.Fatal(err)
+		}
+		conversation("", "IDENTITY_UNKNOWN", near)
+		if err := os.Chmod(filepath.Join(root, "hermes"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "linked-state")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	for name, unusable := range map[string]string{"symlinked root": link, "file as root": filepath.Join(root, "agy", "a.json")} {
+		if _, err := (messagingTools{config: Config{CoordinationStateRoot: unusable, HostAncestors: func() ([]HostProcess, error) { return []HostProcess{near}, nil }}}).hostConversation(context.Background()); core.Code(err) != "IDENTITY_UNKNOWN" {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	// A cancelled or expired read fails explicitly.
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := tools(near).hostConversation(expired); core.Code(err) != "IDENTITY_UNKNOWN" || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("expired scan: %v", err)
+	}
+	// A state root that was never provisioned is a legitimate ad-hoc caller.
+	missing := messagingTools{config: Config{CoordinationStateRoot: filepath.Join(t.TempDir(), "never-provisioned"), HostAncestors: func() ([]HostProcess, error) { return nil, errors.New("not consulted") }}}
+	if got, err := missing.hostConversation(context.Background()); got != "" || err != nil {
+		t.Fatalf("never-provisioned root: %q %v", got, err)
+	}
+}
+
+// A managed facade names its writer or refuses the write. Only a confirmed
+// ad-hoc caller writes as the base profile.
+func TestMemoryWriteNamesItsWriterOrRefuses(t *testing.T) {
+	host := HostProcess{PID: 2001, Start: 500, Boot: "boot-1"}
+	type seenCall struct{ operation, writer string }
+	type harness struct {
+		agents    []core.AgentInstance
+		directory *core.Error
+		calls     []seenCall
+		call      func(name string, args, meta map[string]any) string
+	}
+	open := func(t *testing.T, config Config) *harness {
+		t.Helper()
+		h := &harness{}
+		var mu sync.Mutex
+		client := serveAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			var body map[string]any
+			if err = json.Unmarshal(raw, &body); err != nil {
+				t.Error(err)
+			}
+			operation := strings.TrimPrefix(r.URL.Path, "/v1/")
+			mu.Lock()
+			h.calls = append(h.calls, seenCall{operation, r.Header.Get(localapi.WriterHeader)})
+			mu.Unlock()
+			reply := func(data any) {
+				if err := json.NewEncoder(w).Encode(map[string]any{"schema": "cairn.response/1", "ok": true, "status": "OK", "data": data}); err != nil {
+					t.Error(err)
+				}
+			}
+			switch operation {
+			case "agent-directory":
+				if h.directory != nil {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					if err := json.NewEncoder(w).Encode(map[string]any{"schema": "cairn.response/1", "ok": false, "status": h.directory.Code, "message": h.directory.Message}); err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				reply(fixtureDirectory(h.agents, body))
+			case "create":
+				reply(core.Record{RecordID: sourceRecord, Version: 1})
+			case "revise":
+				reply(core.RoutedRevision{Revision: core.Revision{RecordID: sourceRecord, Version: 2}})
+			default:
+				t.Errorf("unexpected operation %s", operation)
+			}
+		}))
+		config.Scope.Repo, config.AvailableTokens = "repo", 32000
+		if !config.CodexThread {
+			config.Scope.TaskID, config.Scope.RunID = "task", "run"
+		}
+		server, err := NewServer(client, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := connect(t, context.Background(), server)
+		h.call = func(name string, args, meta map[string]any) string {
+			t.Helper()
+			params := &mcp.CallToolParams{Name: name, Arguments: args}
+			if meta != nil {
+				params.Meta = mcp.Meta(meta)
+			}
+			result, err := session.CallTool(context.Background(), params)
+			if err != nil || len(result.Content) != 1 {
+				t.Fatalf("%s: %+v %v", name, result, err)
+			}
+			if !result.IsError {
+				return ""
+			}
+			return result.Content[0].(*mcp.TextContent).Text
+		}
+		return h
+	}
+	remember := func() map[string]any {
+		return map[string]any{"request_id": uuid.NewString(), "body": "A repository-wide note.", "shareable": true}
+	}
+	revise := func() map[string]any {
+		return map[string]any{"request_id": uuid.NewString(), "record_id": sourceRecord, "expected_version": 1, "body": "Revised."}
+	}
+	// writes returns the writer header of each write the API received.
+	writes := func(h *harness) []string {
+		var seen []string
+		for _, call := range h.calls {
+			if call.operation == "create" || call.operation == "revise" {
+				seen = append(seen, call.writer)
+			}
+		}
+		return seen
+	}
+	managed := func(root string, ancestors ...HostProcess) Config {
+		return Config{Messaging: true, CoordinationStateRoot: root, HostAncestors: func() ([]HostProcess, error) { return ancestors, nil }}
+	}
+	requireWrites := func(t *testing.T, h *harness, want ...string) {
+		t.Helper()
+		if got := writes(h); !reflect.DeepEqual(got, want) {
+			t.Fatalf("writes carried %q, want %q", got, want)
+		}
+	}
+	requireRefused := func(t *testing.T, h *harness, code string) {
+		t.Helper()
+		for name, args := range map[string]map[string]any{"cairn_remember": remember(), "cairn_edit": revise()} {
+			if refusal := h.call(name, args, nil); !strings.Contains(refusal, code) {
+				t.Fatalf("%s: %q, want %s", name, refusal, code)
+			}
+		}
+		requireWrites(t, h)
+	}
+
+	t.Run("one online session on the host is the writer", func(t *testing.T) {
+		root := t.TempDir()
+		writeCoordinationState(t, root, "agy-one", "native-self", selfAgent, selfExecution, host, nil)
+		h := open(t, managed(root, host))
+		h.agents = []core.AgentInstance{fixtureAgent(7, selfAgent, selfExecution, "native-self", true, false)}
+		for name, args := range map[string]map[string]any{"cairn_remember": remember(), "cairn_edit": revise()} {
+			if refusal := h.call(name, args, nil); refusal != "" {
+				t.Fatalf("%s: %s", name, refusal)
+			}
+		}
+		named := localapi.EncodeWriter(core.MemoryWriter{AgentID: selfAgent, ExecutionID: selfExecution})
+		requireWrites(t, h, named, named)
+	})
+	t.Run("several online sessions on the host refuse the write", func(t *testing.T) {
+		root := t.TempDir()
+		writeCoordinationState(t, root, "agy-one", "native-self", selfAgent, selfExecution, host, nil)
+		writeCoordinationState(t, root, "agy-one", "native-peer", peerAgent, peerExecution, host, nil)
+		h := open(t, managed(root, host))
+		h.agents = []core.AgentInstance{fixtureAgent(7, selfAgent, selfExecution, "native-self", true, false), fixtureAgent(9, peerAgent, peerExecution, "native-peer", true, false)}
+		requireRefused(t, h, "IDENTITY_AMBIGUOUS")
+	})
+	t.Run("a failed session lookup refuses the write", func(t *testing.T) {
+		root := t.TempDir()
+		writeCoordinationState(t, root, "agy-one", "native-self", selfAgent, selfExecution, host, nil)
+		h := open(t, managed(root, host))
+		h.directory = &core.Error{Code: "STORE_UNAVAILABLE", Message: "store unavailable"}
+		requireRefused(t, h, "STORE_UNAVAILABLE")
+	})
+	t.Run("a host whose session is not online names its conversation", func(t *testing.T) {
+		root := t.TempDir()
+		writeCoordinationState(t, root, "agy-one", "native-self", selfAgent, selfExecution, host, nil)
+		h := open(t, managed(root, host))
+		h.agents = []core.AgentInstance{fixtureAgent(7, selfAgent, selfExecution, "native-self", false, true)}
+		if refusal := h.call("cairn_remember", remember(), nil); refusal != "" {
+			t.Fatal(refusal)
+		}
+		requireWrites(t, h, localapi.EncodeWriter(core.MemoryWriter{NativeSessionID: "native-self"}))
+	})
+	t.Run("several conversations on the host and none online refuse the write", func(t *testing.T) {
+		root := t.TempDir()
+		writeCoordinationState(t, root, "agy-one", "native-self", selfAgent, selfExecution, host, nil)
+		writeCoordinationState(t, root, "hermes-one", "native-peer", peerAgent, peerExecution, host, nil)
+		h := open(t, managed(root, host))
+		requireRefused(t, h, "IDENTITY_AMBIGUOUS")
+	})
+	t.Run("a host with no coordination state is an ad-hoc caller", func(t *testing.T) {
+		root := t.TempDir()
+		writeCoordinationState(t, root, "agy-one", "native-self", selfAgent, selfExecution, HostProcess{PID: 9, Start: 9, Boot: "boot-1"}, nil)
+		h := open(t, managed(root, host))
+		h.agents = []core.AgentInstance{fixtureAgent(7, selfAgent, selfExecution, "native-self", true, false)}
+		for name, args := range map[string]map[string]any{"cairn_remember": remember(), "cairn_edit": revise()} {
+			if refusal := h.call(name, args, nil); refusal != "" {
+				t.Fatalf("%s: %s", name, refusal)
+			}
+		}
+		requireWrites(t, h, "", "")
+	})
+	t.Run("unavailable process ancestry refuses the write", func(t *testing.T) {
+		root := t.TempDir()
+		writeCoordinationState(t, root, "agy-one", "native-self", selfAgent, selfExecution, host, nil)
+		h := open(t, Config{Messaging: true, CoordinationStateRoot: root, HostAncestors: func() ([]HostProcess, error) { return nil, errors.New("no /proc") }})
+		requireRefused(t, h, "IDENTITY_UNKNOWN")
+	})
+	t.Run("a state root that was never provisioned is an ad-hoc caller", func(t *testing.T) {
+		h := open(t, managed(filepath.Join(t.TempDir(), "never-provisioned"), host))
+		if refusal := h.call("cairn_remember", remember(), nil); refusal != "" {
+			t.Fatal(refusal)
+		}
+		requireWrites(t, h, "")
+	})
+	t.Run("a facade without the inbox tools keeps the base profile", func(t *testing.T) {
+		h := open(t, Config{})
+		if refusal := h.call("cairn_remember", remember(), nil); refusal != "" {
+			t.Fatal(refusal)
+		}
+		requireWrites(t, h, "")
+		if len(h.calls) != 1 {
+			t.Fatalf("base profile write made other calls: %+v", h.calls)
+		}
+	})
+	t.Run("a declared conversation is named without a lookup", func(t *testing.T) {
+		h := open(t, Config{Messaging: true, NativeSessionID: "declared-conversation"})
+		if refusal := h.call("cairn_remember", remember(), nil); refusal != "" {
+			t.Fatal(refusal)
+		}
+		requireWrites(t, h, localapi.EncodeWriter(core.MemoryWriter{NativeSessionID: "declared-conversation"}))
+		if len(h.calls) != 1 {
+			t.Fatalf("declared conversation made other calls: %+v", h.calls)
+		}
+	})
+	t.Run("Codex names the conversation per call", func(t *testing.T) {
+		h := open(t, Config{Messaging: true, CodexThread: true})
+		if refusal := h.call("cairn_remember", remember(), map[string]any{"threadId": "thread-1"}); refusal != "" {
+			t.Fatal(refusal)
+		}
+		if refusal := h.call("cairn_remember", remember(), map[string]any{"threadId": "thread-2"}); refusal != "" {
+			t.Fatal(refusal)
+		}
+		// A call without thread metadata is the ad-hoc caller it always was.
+		if refusal := h.call("cairn_remember", remember(), nil); refusal != "" {
+			t.Fatal(refusal)
+		}
+		requireWrites(t, h, localapi.EncodeWriter(core.MemoryWriter{NativeSessionID: "thread-1"}), localapi.EncodeWriter(core.MemoryWriter{NativeSessionID: "thread-2"}), "")
+	})
 }

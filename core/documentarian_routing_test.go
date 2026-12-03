@@ -1193,3 +1193,203 @@ func databaseDSN(t *testing.T, dsn, database string) string {
 	}
 	return dsn + " dbname=" + database
 }
+
+// The title of a registered checkpoint names its workstream. No ordinary edit
+// form changes it, for any caller: a rename goes through the checkpoint
+// operation, which holds the title lock and checks for another workstream.
+func TestOrdinaryEditCannotRenameACheckpoint(t *testing.T) {
+	ctx := context.Background()
+	r := newRoutingFixture(t, "rename", true)
+	worker := r.as(r.worker)
+	save := func(store *Store, body string, previous *RecordVersionRef) (WorkstreamCheckpoint, error) {
+		return store.SaveWorkstreamCheckpoint(ctx, WorkstreamCheckpointRequest{RequestID: uuid.NewString(), Repo: r.repo, Body: body, Previous: previous, Sensitivity: "shareable"}, r.dest)
+	}
+	const first, second = "Handoff: test / first", "Handoff: test / second"
+	a, err := save(worker, first, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := save(worker, second+"\n\nState of the second.", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := r.receiver.Get(ctx, b.RecordID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := record.Draft
+	alias.Body = first + "\n\nState of the second."
+	prefix := second + "\n\nState"
+	withPrefix := first + "\n\nState"
+	for name, store := range map[string]*Store{"worker": worker, "base profile": r.receiver, "coordinator": r.as(r.root)} {
+		forms := map[string]func() error{
+			"revise": func() error {
+				_, err := store.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: b.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: alias.Body}, r.dest)
+				return err
+			},
+			"replace": func() error {
+				_, err := store.ReplaceRouted(ctx, ReplaceRequest{RequestID: uuid.NewString(), RecordID: b.RecordID, ExpectedVersion: 1, Repo: r.repo, OldText: prefix, NewText: &withPrefix}, r.dest)
+				return err
+			},
+			"edit": func() error {
+				_, err := store.EditForDestination(ctx, EditRequest{RequestID: uuid.NewString(), RecordID: b.RecordID, ExpectedVersion: 1, Draft: alias}, r.dest)
+				return err
+			},
+			// A title with no body below it grows when text is appended.
+			"append": func() error {
+				_, err := store.AppendRouted(ctx, AppendRequest{RequestID: uuid.NewString(), RecordID: a.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: " and more"}, r.dest)
+				return err
+			},
+		}
+		for form, call := range forms {
+			if err := call(); Code(err) != "AUTHORITY_DENIED" || !strings.Contains(err.Error(), "checkpoint operation") {
+				t.Fatalf("%s %s that changes a checkpoint title: %v", name, form, err)
+			}
+		}
+	}
+	for id, want := range map[string]string{a.RecordID: first, b.RecordID: second + "\n\nState of the second."} {
+		if current, err := r.receiver.Get(ctx, id); err != nil || current.Version != 1 || current.Body != want {
+			t.Fatalf("checkpoint changed by a refused rename: %+v %v", current, err)
+		}
+	}
+	// The body below the title is still edited through every ordinary form.
+	version := 1
+	for form, call := range map[string]func(int) (RoutedRevision, error){
+		"revise": func(v int) (RoutedRevision, error) {
+			return worker.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: b.RecordID, ExpectedVersion: v, Repo: r.repo, Body: second + "\n\nRevised state."}, r.dest)
+		},
+		"append": func(v int) (RoutedRevision, error) {
+			return worker.AppendRouted(ctx, AppendRequest{RequestID: uuid.NewString(), RecordID: b.RecordID, ExpectedVersion: v, Repo: r.repo, Body: "\nAppended line."}, r.dest)
+		},
+		"set-sections": func(v int) (RoutedRevision, error) {
+			return worker.SetSectionsRouted(ctx, SetSectionsRequest{RequestID: uuid.NewString(), RecordID: b.RecordID, ExpectedVersion: v, Repo: r.repo, Sections: map[string]string{"Next": "Run the gates."}}, r.dest)
+		},
+	} {
+		revision, err := call(version)
+		if err != nil || revision.Documentarian != nil || revision.Version != version+1 {
+			t.Fatalf("%s of a checkpoint body: %+v %v", form, revision, err)
+		}
+		version = revision.Version
+	}
+	// The typed rename still works, and still refuses a title in use.
+	if _, err = save(worker, first+"\n\nRenamed onto the first.", &RecordVersionRef{b.RecordID, version}); Code(err) != "VERSION_CONFLICT" || !strings.Contains(err.Error(), a.RecordID) {
+		t.Fatalf("typed rename onto a used title: %v", err)
+	}
+	if renamed, err := save(worker, "Handoff: test / second, renamed\n\nState.", &RecordVersionRef{b.RecordID, version}); err != nil || renamed.Version != version+1 {
+		t.Fatalf("typed rename: %+v %v", renamed, err)
+	}
+	// Adopting a note that an ad-hoc caller titled like an existing workstream
+	// would alias it as well.
+	lookalike := r.guidance(first + "\n\nSaved with the ordinary tool.")
+	lookalike.Draft.Kind = "note"
+	note, err := r.receiver.Create(ctx, lookalike)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = save(r.receiver, first+"\n\nAdopt me.", &RecordVersionRef{note.RecordID, 1}); Code(err) != "VERSION_CONFLICT" || !strings.Contains(err.Error(), a.RecordID) {
+		t.Fatalf("adoption onto a used title: %v", err)
+	}
+	if n := r.count(`SELECT count(*) FROM cairn.workstream_checkpoint WHERE record_id=$1`, note.RecordID); n != 0 {
+		t.Fatalf("aliasing note was registered: %d", n)
+	}
+}
+
+// No ordinary edit form reaches a local checkpoint from a destination that
+// the checkpoint operation would hide it from.
+func TestOrdinaryEditCannotReachAHiddenCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	r := newRoutingFixture(t, "hidden", true)
+	local := Destination{Name: "local", AllowLocal: true}
+	const title = "Handoff: test / local workstream"
+	saved, err := r.receiver.SaveWorkstreamCheckpoint(ctx, WorkstreamCheckpointRequest{RequestID: uuid.NewString(), Repo: r.repo, Body: title + "\n\nLocal state.", Sensitivity: "local"}, local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := r.receiver.Get(ctx, saved.RecordID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := record.Draft
+	draft.Body = title + "\n\nDraft from a hosted destination."
+	empty := ""
+	for name, store := range map[string]*Store{"worker": r.as(r.worker), "base profile": r.receiver, "coordinator": r.as(r.root)} {
+		forms := map[string]func() error{
+			"revise": func() error {
+				_, err := store.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: saved.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: title + "\n\nFrom a hosted destination."}, r.dest)
+				return err
+			},
+			// Also an edit that would turn the checkpoint into other text.
+			"revise to guidance": func() error {
+				_, err := store.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: saved.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: "Overwritten."}, r.dest)
+				return err
+			},
+			"append": func() error {
+				_, err := store.AppendRouted(ctx, AppendRequest{RequestID: uuid.NewString(), RecordID: saved.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: "\nMore."}, r.dest)
+				return err
+			},
+			"replace": func() error {
+				_, err := store.ReplaceRouted(ctx, ReplaceRequest{RequestID: uuid.NewString(), RecordID: saved.RecordID, ExpectedVersion: 1, Repo: r.repo, OldText: "Local state.", NewText: &empty}, r.dest)
+				return err
+			},
+			"set-sections": func() error {
+				_, err := store.SetSectionsRouted(ctx, SetSectionsRequest{RequestID: uuid.NewString(), RecordID: saved.RecordID, ExpectedVersion: 1, Repo: r.repo, Sections: map[string]string{"Next": "Step."}}, r.dest)
+				return err
+			},
+			"cite": func() error {
+				_, err := store.CiteRouted(ctx, CiteRequest{RequestID: uuid.NewString(), RecordID: saved.RecordID, ExpectedVersion: 1, Repo: r.repo, EvidenceCitations: []EvidenceCitationRequest{}}, r.dest)
+				return err
+			},
+			"edit": func() error {
+				_, err := store.EditForDestination(ctx, EditRequest{RequestID: uuid.NewString(), RecordID: saved.RecordID, ExpectedVersion: 1, Draft: draft}, r.dest)
+				return err
+			},
+		}
+		for form, call := range forms {
+			if err := call(); Code(err) != "NOT_FOUND" {
+				t.Fatalf("%s %s of a local checkpoint from a hosted destination: %v", name, form, err)
+			}
+		}
+	}
+	if current, err := r.receiver.Get(ctx, saved.RecordID); err != nil || current.Version != 1 {
+		t.Fatalf("hidden checkpoint changed: %+v %v", current, err)
+	}
+	// A destination that reads local material edits it as before.
+	if revision, err := r.receiver.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: saved.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: title + "\n\nEdited locally."}, local); err != nil || revision.Version != 2 {
+		t.Fatalf("local edit of a local checkpoint: %+v %v", revision, err)
+	}
+}
+
+// A correction to pinned guidance keeps its applicability: the proposal store
+// refuses evidence that needs narrower applicability, and the routed edit is
+// refused whole. Nothing is relaxed to let it through, and nothing is written.
+func TestRoutedEditOfPinnedGuidanceIsRefusedWhole(t *testing.T) {
+	ctx := context.Background()
+	r := newRoutingFixture(t, "pinned", true)
+	pinned := r.guidance("Guidance that applies to one task phase")
+	pinned.Draft.Pins = &Applicability{TaskPhase: "review"}
+	record, err := r.receiver.Create(ctx, pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.as(r.worker).ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: record.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: "Corrected pinned guidance"}, r.dest)
+	if Code(err) != "PAYLOAD_UNAVAILABLE" || !strings.Contains(err.Error(), "applicability") {
+		t.Fatalf("routed edit of pinned guidance: %v", err)
+	}
+	current, err := r.receiver.Get(ctx, record.RecordID)
+	if err != nil || current.Version != 1 || current.Body != pinned.Draft.Body || current.Pins == nil || current.Pins.TaskPhase != "review" {
+		t.Fatalf("pinned guidance changed: %+v %v", current, err)
+	}
+	if n := r.count(`SELECT count(*) FROM cairn.documentarian_change WHERE repo=$1 AND campaign=$2 AND kind='proposal'`, r.repo, r.campaign); n != 0 {
+		t.Fatalf("refused correction left a pending entry: %d", n)
+	}
+	if n := r.count(`SELECT count(*) FROM cairn.record_version WHERE repo=$1 AND task_id=$2`, r.repo, "campaign/"+r.campaign); n != 0 {
+		t.Fatalf("refused correction left a proposal record: %d", n)
+	}
+	// The coordinator still corrects it directly, with its pins kept.
+	if revision, err := r.as(r.root).ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: record.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: "Corrected by the coordinator"}, r.dest); err != nil || revision.Version != 2 {
+		t.Fatalf("coordinator edit of pinned guidance: %+v %v", revision, err)
+	}
+	if current, err = r.receiver.Get(ctx, record.RecordID); err != nil || current.Pins == nil || current.Pins.TaskPhase != "review" {
+		t.Fatalf("pins after the coordinator edit: %+v %v", current, err)
+	}
+}
