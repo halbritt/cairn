@@ -19,6 +19,7 @@ const LandingProducer = "agent/git-land"
 // that succeeded: the project (the repository's name), the commit that trunk
 // now holds, its first line, and the session that ran the tool, when known.
 type LandingNoticeRequest struct {
+	Campaign        string `json:"campaign,omitempty"`
 	RequestID       string `json:"request_id"`
 	Repo            string `json:"repo,omitempty"`
 	Project         string `json:"project"`
@@ -47,6 +48,9 @@ func (r LandingNoticeRequest) validate() error {
 	bad := func(message string) error { return failure("INVALID_REQUEST", message) }
 	if err := validID(r.RequestID); err != nil {
 		return bad("request_id must be a UUID")
+	}
+	if r.Campaign != "" && (!workstreamNamePattern.MatchString(r.Campaign) || r.NativeSessionID == "") {
+		return bad("campaign attribution needs a campaign and a known native session")
 	}
 	if !landingProject.MatchString(r.Project) {
 		return bad("project must be a repository name")
@@ -100,7 +104,10 @@ func (s *Store) RecordLandingNotice(ctx context.Context, req LandingNoticeReques
 			req.Repo, req.Project, req.Commit, req.Subject, req.Harness, req.NativeSessionID, s.channel.Principal, req.RequestID).Scan(&out.LandedAt)
 		if err == nil {
 			out.Recorded = true
-			return out, nil
+			if req.Campaign != "" {
+				err = attributeDocumentarianLandingTx(ctx, tx, req)
+			}
+			return out, err
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return out, err
