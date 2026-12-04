@@ -739,6 +739,9 @@ def inspect_desk_transitions(browser, url):
         confirm.click()
         page.get_by_role("button", name="Check instruction receipt").wait_for()
         issue["revision"] = 3
+        page.locator("#close-detail").click()
+        opener.click()
+        page.get_by_role("button", name="Review unknown instruction receipt").click()
         page.get_by_role("button", name="Check instruction receipt").click()
         page.locator("#detail-notice").get_by_text("Instruction recorded", exact=False).wait_for()
         assert len(posts) == 2 and posts[0] == posts[1], posts

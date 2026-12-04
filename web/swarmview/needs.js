@@ -49,6 +49,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
       ? deskPrefix + JSON.stringify([scope.principal, scope.collection, scope.generation])
       : undefined;
     if (next !== preferenceKey) {
+      pendingReplies.clear();
+      invalidatePreview();
       preferenceKey = next;
       preferences = readPreferences();
       endedDeferrals.clear();
@@ -1025,12 +1027,14 @@ function factoryAttention({ el, node, set, age, time, state }) {
       info.append(ul);
     }
     if (d.row.kind === "Sent to you") {
-      if (d.reply) {
-        const reply = button(d.row.human_decision && d.row.agent ? "Reply to " + d.row.agent : "Reply", openReply);
+      const uncertain = pendingReplies.get(selected)?.uncertain;
+      if (d.reply || uncertain) {
+        const label = uncertain ? "Review unknown instruction receipt"
+          : d.row.human_decision && d.row.agent ? "Reply to " + d.row.agent : "Reply";
+        const reply = button(label, openReply);
         reply.id = "reply-request";
-        reply.disabled = !!d.reply.reason;
         actions.append(reply);
-        if (d.reply.reason) actions.append(node("span", "", d.reply.reason));
+        if (d.reply?.reason && !uncertain) actions.append(node("span", "", d.reply.reason));
       }
       const read = button("Read source request", openMessage);
       read.id = "read-message";
@@ -1200,9 +1204,10 @@ function factoryAttention({ el, node, set, age, time, state }) {
     for (const control of el("need-description").querySelectorAll("button[data-cancel]"))
       control.disabled = control.dataset.held === "true" || !state().ready;
     const reply = el("reply-request");
-    if (reply) reply.disabled = !!detail?.reply?.reason || !state().ready;
+    const uncertain = pendingReplies.get(selected)?.uncertain;
+    if (reply) reply.disabled = (!uncertain && !!detail?.reply?.reason) || !state().ready;
     const send = el("desk-confirm-reply");
-    if (send) send.disabled = !state().ready || (previewsInvalid && !replyRetry?.uncertain) ||
+    if (send) send.disabled = !state().ready || (previewsInvalid && !uncertain) ||
       send.dataset.sending === "true";
     const b = el("ack-delivery");
     if (!b) return;
@@ -1282,7 +1287,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
   // Reply (owner decision 3): one response to this request. The delivery
   // stays in the inbox until it is acknowledged, in order (AC-94). The form
   // lives beside the actions, so a fresh detail keeps the draft.
-  let replyKey, replyRetry, noticeKey;
+  let replyKey, noticeKey;
+  const pendingReplies = new Map();
   // An outcome stays until another row is selected or a new action starts.
   function notify(text) {
     noticeKey = selected;
@@ -1298,7 +1304,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
     if (!el("desk-confirm-reply")) return;
     previewsInvalid = true;
     const status = el("desk-reply-status");
-    if (status && !replyRetry?.uncertain)
+    if (status && !pendingReplies.get(selected)?.uncertain)
       set(status, "This preview needs a fresh review. Your draft is saved while this issue stays open.");
     ready();
   }
@@ -1487,6 +1493,41 @@ function factoryAttention({ el, node, set, age, time, state }) {
       summary.readOnly = body.readOnly = false;
       summary.focus();
     };
+    function showPreview(intent) {
+      previewsInvalid = false;
+      set(status, intent.uncertain ? "Receipt unknown. Check again using the same instruction." : "");
+      const send = button(intent.uncertain ? "Check instruction receipt" : "Send instruction to " + intent.recipient,
+        () => sendReply(form, intent, status, send, back));
+      send.id = "desk-confirm-reply";
+      const back = button("Edit draft", edit);
+      back.disabled = Boolean(intent.uncertain);
+      const heading = node("h4", "", "Review instruction");
+      heading.tabIndex = -1;
+      const words = node("pre", "desk-reply-text", intent.body);
+      const issue = intent.evidence;
+      previewPanel.replaceChildren(heading, facts([
+        ["Recipient", intent.recipient],
+        ["In reply to", title(intent.row)],
+        ["Objective", objectiveName(intent.row)],
+        ["Artifact", issue?.artifact],
+        ["Artifact revision", issue?.artifact_revision],
+        ["Operation", issue?.operation],
+        ["Effect", intent.row.consequence || "Send a scoped reply to the original request."],
+        ["Expected evidence", issue && conditions(issue)],
+        ["Verifier", issue?.verifier],
+        ["Decision cutoff", cutoff(intent.row.due_at)],
+        ["Summary", intent.summary],
+      ]), words, node("p", "desk-meta", issue
+        ? "Sending binds your reply to the operation and evidence requirements shown above."
+        : "Sending records the instruction. Delivery, execution and checks have separate states."), send, back);
+      previewPanel.hidden = false;
+      panel.classList.add("desk-reviewing");
+      review.hidden = true;
+      cancel.hidden = true;
+      summary.readOnly = body.readOnly = true;
+      heading.focus();
+      ready();
+    }
     form.onsubmit = async (event) => {
       event.preventDefault();
       if (review.hidden || selected !== replyKey) return;
@@ -1511,56 +1552,29 @@ function factoryAttention({ el, node, set, age, time, state }) {
           set(status, detail?.reply?.reason || detail?.evidenceError || "This reply is unavailable in the current read.");
           return;
         }
-        const issue = detail.evidence;
+        const evidence = detail.evidence;
         const intent = {
           key, summary: summary.value, body: body.value, premise: premise(detail),
-          issue: issue && { issue_id: issue.issue_id, revision: issue.revision },
+          recipient: detail.row.agent || "the original sender", row: detail.row, evidence,
+          issue: evidence && { issue_id: evidence.issue_id, revision: evidence.revision },
+          id: crypto.randomUUID(),
         };
-        if (replyRetry?.key === key && replyRetry.uncertain) {
-          set(status, "There is an instruction whose receipt is unknown. Check its receipt before editing.");
-          return;
-        }
-        replyRetry = { ...intent, id: crypto.randomUUID() };
-        previewsInvalid = false;
-        set(status, "");
-        const send = button("Send instruction to " + recipient, () => sendReply(form, intent, status, send, back));
-        send.id = "desk-confirm-reply";
-        const back = button("Edit draft", edit);
-        const heading = node("h4", "", "Review instruction");
-        heading.tabIndex = -1;
-        const words = node("pre", "desk-reply-text", intent.body);
-        previewPanel.replaceChildren(heading, facts([
-          ["Recipient", recipient],
-          ["In reply to", title(detail.row)],
-          ["Objective", objectiveName(detail.row)],
-          ["Artifact", issue?.artifact],
-          ["Artifact revision", issue?.artifact_revision],
-          ["Operation", issue?.operation],
-          ["Effect", detail.row.consequence || "Send a scoped reply to the original request."],
-          ["Expected evidence", issue && conditions(issue)],
-          ["Verifier", issue?.verifier],
-          ["Decision cutoff", cutoff(detail.row.due_at)],
-          ["Summary", intent.summary],
-        ]), words, node("p", "desk-meta", issue
-          ? "Sending binds your reply to the operation and evidence requirements shown above."
-          : "Sending records the instruction. Delivery, execution and checks have separate states."), send, back);
-        previewPanel.hidden = false;
-        panel.classList.add("desk-reviewing");
-        review.hidden = true;
-        cancel.hidden = true;
-        summary.readOnly = body.readOnly = true;
-        heading.focus();
-        ready();
+        showPreview(intent);
       } finally {
         review.disabled = false;
       }
     };
     el("need-actions").after(form);
-    summary.focus();
+    const pending = pendingReplies.get(selected);
+    if (pending?.uncertain) {
+      summary.value = pending.summary;
+      body.value = pending.body;
+      showPreview(pending);
+    } else summary.focus();
   }
   async function sendReply(form, intent, status, send, back) {
     const key = intent.key;
-    const retryState = replyRetry;
+    const retryState = intent;
     let scope = state();
     if (key !== selected || !scope.ready || (previewsInvalid && !retryState.uncertain)) return;
     send.dataset.sending = "true";
@@ -1592,6 +1606,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
         return;
       }
       retryState.uncertain = true;
+      pendingReplies.set(key, retryState);
       back.disabled = true;
       set(status, "Sending instruction…");
       const res = await fetch("/api/swarm/needs/reply", {
@@ -1612,7 +1627,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
       }
       if (key !== selected || !form.isConnected) return;
       if (res.ok) {
-        replyRetry = undefined;
+        pendingReplies.delete(key);
         closeReply();
         detailCache.delete(key);
         evidenceIndex = undefined;
@@ -1627,6 +1642,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
       if (res.status >= 500) throw Error();
       const refusal = await res.json().catch(() => ({}));
       retryState.uncertain = false;
+      pendingReplies.delete(key);
       back.disabled = false;
       if (res.status === 409) {
         invalidatePreview();
