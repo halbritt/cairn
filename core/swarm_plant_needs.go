@@ -21,6 +21,11 @@ type PlantNeed struct {
 	// OwnerDecision is set for an open ledger decision that the operator
 	// owns: a genuine decision of the owner. A decision of the root is not.
 	OwnerDecision bool
+	// DirectDecision is typed by the envelope or its exact source version.
+	// A board question is known open only when BoardID can be resolved.
+	DirectDecision bool
+	DecisionDetail string
+	DecisionDueAt  *time.Time
 	// On a "sent" request: the owner's reply, the closed test and the board
 	// route, read by the rule that ReplySwarmRequest applies, so the page
 	// offers Reply exactly when the store would take it.
@@ -52,6 +57,14 @@ type PlantAttention struct {
 	Waits        []PlantWait
 	Labels       map[string]string
 	Stopped      map[string]bool
+	Commitments  []PlantCommitment
+	// DecisionPartial means an eligible source could not be reconciled.
+	DecisionPartial bool
+}
+
+type PlantCommitment struct {
+	Campaign, Key, Owner, Summary, Event string
+	DueAt                                *time.Time
 }
 
 // Work from delivery membership. A handled request can still have no reply,
@@ -107,56 +120,59 @@ WHERE o.delivery IS NOT NULL OR s.event IS NOT NULL ORDER BY p.created,p.event,p
 const plantNeedRowsSQL = `
 SELECT CASE i.kind WHEN 'decision' THEN 'decision' ELSE 'escalation' END,
  i.campaign||'/'||i.kind||'/'||i.item_key,i.campaign,CASE WHEN i.owner=$2 THEN c.root_agent ELSE i.owner END,
- coalesce(i.event_id::text,''),'',i.summary,'',i.created_at,false,i.kind='decision' AND i.owner=$2,''
+ coalesce(i.event_id::text,''),'',i.summary,'',i.created_at,false,i.kind='decision' AND i.owner=$2,'',
+ CASE WHEN i.kind='decision' AND i.owner=$2 THEN i.detail ELSE '' END,
+ CASE WHEN i.kind='decision' AND i.owner=$2 THEN i.due_at END
 FROM cairn.campaign_ledger_item i JOIN cairn.agent_team_campaign c USING(repo,campaign)
-WHERE i.repo=$1 AND ((i.kind='decision' AND i.status='open' AND i.owner IN ($2,c.root_agent)) OR (i.kind='blocker' AND i.status='escalated'))
+WHERE i.repo=$1 AND (c.sensitivity='shareable' OR $5)
+AND ((i.kind='decision' AND i.status='open' AND i.owner IN ($2,c.root_agent)) OR (i.kind='blocker' AND i.status='escalated'))
 UNION ALL
-SELECT 'workstream',stream,'',owner,'','','','',updated_at,false,false,'' FROM cairn.workstream_status
+SELECT 'workstream',stream,'',owner,'','','','',updated_at,false,false,'','',NULL FROM cairn.workstream_status
 WHERE repo=$1 AND decision_needed<>'' AND state<>'done'
 UNION ALL
 SELECT 'sent',d.delivery_id::text,'',e.publisher,e.event_id::text,'','',e.kind,e.created_at,
- d.state='leased' AND d.lease_until>$3,false,''
+ d.state='leased' AND d.lease_until>$3,false,'','',NULL
 FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
 WHERE e.repo=$1 AND d.consumer=$2 AND d.state IN ('pending','leased')
 UNION ALL
-SELECT 'failed',d.delivery_id::text,'',d.consumer,e.event_id::text,d.code,'',e.kind,coalesce(d.completed_at,d.available_at),false,false,''
+SELECT 'failed',d.delivery_id::text,'',d.consumer,e.event_id::text,d.code,'',e.kind,coalesce(d.completed_at,d.available_at),false,false,'','',NULL
 FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
 LEFT JOIN cairn.agent_event_reissue rr ON rr.delivery_id=d.delivery_id
 WHERE e.repo=$1 AND d.state='failed' AND d.code NOT IN ('operator_cancelled','operator_released','consumer_retired') AND rr.delivery_id IS NULL
 UNION ALL
-SELECT 'timeout',w.wait_uuid::text,'',w.owner_principal,w.dependency_event_uuid::text,w.dependency_event_uuid::text,'','',w.resolved_at,false,false,''
+SELECT 'timeout',w.wait_uuid::text,'',w.owner_principal,w.dependency_event_uuid::text,w.dependency_event_uuid::text,'','',w.resolved_at,false,false,'','',NULL
 FROM cairn.agent_wait w WHERE w.collection=$1 AND w.generation=$4 AND w.state='timed_out'
 UNION ALL
 SELECT 'stopped',a.agent_id::text,'','agent/'||a.agent_id::text,e.event_id::text,'all','',e.kind,d.available_at,
  d.state='leased' AND d.lease_until>$3 OR EXISTS(SELECT 1 FROM cairn.agent_session_attempt t WHERE t.delivery_id=d.delivery_id AND t.finished_at IS NULL),
- false,d.delivery_id::text
+ false,d.delivery_id::text,'',NULL
 FROM cairn.agent_session a JOIN cairn.agent_delivery d ON d.consumer='agent/'||a.agent_id::text
 JOIN cairn.agent_event e ON e.event_id=d.event_id AND e.repo=a.repo
 WHERE a.repo=$1 AND a.stopped AND d.state IN ('pending','leased')
 UNION ALL
 SELECT 'handoff',c.campaign,c.campaign,c.root_agent,'','','','',
  least(CASE WHEN a.started_at+make_interval(secs=>c.max_coordinator_age_seconds)<=$3 THEN a.started_at+make_interval(secs=>c.max_coordinator_age_seconds) END,
- CASE WHEN a.compaction_count>=c.max_coordinator_compactions THEN coalesce(a.first_compacted_at,c.updated_at) END),false,false,''
+ CASE WHEN a.compaction_count>=c.max_coordinator_compactions THEN coalesce(a.first_compacted_at,c.updated_at) END),false,false,'','',NULL
 FROM cairn.agent_team_campaign c JOIN cairn.agent_session a ON a.repo=c.repo AND 'agent/'||a.agent_id::text=c.root_agent
 WHERE c.repo=$1 AND c.active AND (a.started_at+make_interval(secs=>c.max_coordinator_age_seconds)<=$3 OR a.compaction_count>=c.max_coordinator_compactions)
 `
 
 func readPlantAttention(ctx context.Context, tx pgx.Tx, repo, operator string, f *PlantFacts) error {
 	a := &f.Attention
-	rows, err := tx.Query(ctx, plantNeedRowsSQL, repo, operator, f.ObservedAt, f.Generation)
+	rows, err := tx.Query(ctx, plantNeedRowsSQL, repo, operator, f.ObservedAt, f.Generation, swarmOperatorDestination.AllowLocal)
 	if err != nil {
 		return err
 	}
 	items, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (PlantNeed, error) {
 		var n PlantNeed
-		err := r.Scan(&n.Kind, &n.ID, &n.Campaign, &n.Subject, &n.Event, &n.Cause, &n.Summary, &n.MessageKind, &n.Since, &n.Leased, &n.OwnerDecision, &n.Delivery)
+		err := r.Scan(&n.Kind, &n.ID, &n.Campaign, &n.Subject, &n.Event, &n.Cause, &n.Summary, &n.MessageKind, &n.Since, &n.Leased, &n.OwnerDecision, &n.Delivery, &n.DecisionDetail, &n.DecisionDueAt)
 		return n, err
 	})
 	if err != nil {
 		return err
 	}
 	a.Rows = append(a.Rows, items...)
-	if err = readPlantReplyState(ctx, tx, repo, f.ObservedAt, a.Rows); err != nil {
+	if err = readPlantReplyState(ctx, tx, repo, f.ObservedAt, a); err != nil {
 		return err
 	}
 	rows, err = tx.Query(ctx, nextEventCandidate, repo, operator, swarmOperatorDestination.AllowLocal)
@@ -193,6 +209,10 @@ func readPlantAttention(ctx context.Context, tx pgx.Tx, repo, operator string, f
 	}
 	for _, q := range questions {
 		a.Rows = append(a.Rows, PlantNeed{Kind: "question", ID: q.Refs.EventID, Event: q.Refs.EventID, Subject: q.Subject, Since: q.Since, BoardID: q.boardID})
+		a.DecisionPartial = a.DecisionPartial || q.boardID == ""
+	}
+	if err = readPlantCommitments(ctx, tx, repo, a); err != nil {
+		return err
 	}
 	rows, err = tx.Query(ctx, `SELECT owner_principal,dependency_event_uuid::text,wait_uuid::text FROM cairn.agent_wait w
 	JOIN cairn.agent_session a ON a.repo=w.collection AND a.agent_id=w.owner_agent_uuid AND a.execution_id=w.creation_execution_uuid
@@ -259,6 +279,9 @@ func readPlantAttention(ctx context.Context, tx pgx.Tx, repo, operator string, f
 	for _, w := range a.Waits {
 		addID(w.Owner)
 	}
+	for _, commitment := range a.Commitments {
+		addID(commitment.Owner)
+	}
 	slices.Sort(ids)
 	rows, err = tx.Query(ctx, `SELECT 'agent/'||agent_id::text,'agent-'||ordinal::text,stopped FROM cairn.agent_session WHERE repo=$1 AND agent_id=ANY($2::uuid[])`, repo, slices.Compact(ids))
 	if err != nil {
@@ -285,11 +308,11 @@ func readPlantAttention(ctx context.Context, tx pgx.Tx, repo, operator string, f
 // decides its Reply: whether the operator already replied, whether the
 // request has closed, and whether it is a board question. It covers every
 // route to the operator, also a topic, where no request pair exists.
-func readPlantReplyState(ctx context.Context, tx pgx.Tx, repo string, now time.Time, needs []PlantNeed) error {
+func readPlantReplyState(ctx context.Context, tx pgx.Tx, repo string, now time.Time, attention *PlantAttention) error {
 	index := map[string]int{}
 	var ids []string
-	for i, n := range needs {
-		if n.Kind == "sent" && n.MessageKind == "request" {
+	for i, n := range attention.Rows {
+		if n.Kind == "sent" && (n.MessageKind == "request" || n.MessageKind == "notice" || n.MessageKind == "decide") {
 			index[n.ID] = i
 			ids = append(ids, n.ID)
 		}
@@ -300,18 +323,52 @@ func readPlantReplyState(ctx context.Context, tx pgx.Tx, repo string, now time.T
 	rows, err := tx.Query(ctx, `SELECT d.delivery_id::text,
  (SELECT min(r.created_at) FROM cairn.agent_event r WHERE r.repo=e.repo AND r.causation_id=e.event_id AND r.publisher=d.consumer AND r.kind IN ('response','failure')),
  `+fmt.Sprintf(swarmRequestClosedSQL, "$3::timestamptz")+`,
- e.destination_type='topic' AND e.destination_name='agent-board'
- FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE e.repo=$1 AND d.delivery_id=ANY($2::uuid[])`, repo, ids, now)
+ e.destination_type='topic' AND e.destination_name='agent-board',
+ e.destination_type='agent' AND e.destination_name=d.consumer,
+ e.kind<>'request',
+ coalesce(v.kind,''), m.record_id IS NOT NULL AND (e.sensitivity='shareable' OR $4),
+ coalesce(e.summary,''), coalesce(e.notice_expires_at<=$3,false)
+ FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
+ LEFT JOIN cairn.record_version v ON v.record_id=e.record_id AND v.version=e.version AND v.repo=e.repo AND v.payload_deleted_by IS NULL
+ LEFT JOIN cairn.memory_record m ON m.record_id=v.record_id AND m.lifecycle='active' AND (m.sensitivity='shareable' OR $4)
+ WHERE e.repo=$1 AND d.delivery_id=ANY($2::uuid[])
+ AND (e.kind IN ('request','decide') OR e.kind='notice' AND e.notice_action='decide')`, repo, ids, now, swarmOperatorDestination.AllowLocal)
 	if err != nil {
 		return err
 	}
-	var id string
+	var id, sourceKind, summary string
 	var replied *time.Time
-	var closed, board bool
-	_, err = pgx.ForEachRow(rows, []any{&id, &replied, &closed, &board}, func() error {
-		n := &needs[index[id]]
-		n.Replied, n.Closed, n.Board = replied, closed, board
+	var closed, board, direct, explicit, readable, expired bool
+	_, err = pgx.ForEachRow(rows, []any{&id, &replied, &closed, &board, &direct, &explicit, &sourceKind, &readable, &summary, &expired}, func() error {
+		n := &attention.Rows[index[id]]
+		n.Replied, n.Closed, n.Board = replied, closed || expired, board
+		if !direct || n.Replied != nil || n.Closed {
+			return nil
+		}
+		if !readable {
+			attention.DecisionPartial = true
+			return nil
+		}
+		// The decision record kind is explicit producer metadata on the
+		// published version. An ordinary request may ask only for receipt.
+		n.DirectDecision = explicit || sourceKind == "decision"
+		if n.DirectDecision {
+			n.Summary = summary
+		}
 		return nil
 	})
+	return err
+}
+
+func readPlantCommitments(ctx context.Context, tx pgx.Tx, repo string, attention *PlantAttention) error {
+	rows, err := tx.Query(ctx, `SELECT i.campaign,i.item_key,i.owner,i.summary,coalesce(i.event_id::text,''),i.due_at
+ FROM cairn.campaign_ledger_item i JOIN cairn.agent_team_campaign c USING(repo,campaign)
+ WHERE i.repo=$1 AND c.active AND (c.sensitivity='shareable' OR $2)
+ AND i.kind='assignment' AND i.status IN ('planned','dispatched','in_progress','review')
+ ORDER BY i.due_at NULLS LAST,i.campaign COLLATE "C",i.item_key COLLATE "C"`, repo, swarmOperatorDestination.AllowLocal)
+	if err != nil {
+		return err
+	}
+	attention.Commitments, err = pgx.CollectRows(rows, pgx.RowToStructByPos[PlantCommitment])
 	return err
 }

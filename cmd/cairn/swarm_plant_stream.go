@@ -206,6 +206,10 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 			} else {
 				attention = *v.attention
 			}
+			if v.store != "live" {
+				attention.list.Decisions.Coverage = "partial"
+				attention.preview.Decisions.Coverage = "partial"
+			}
 			bindings := make(map[string]string, len(lastFacts.Sessions))
 			for _, a := range lastFacts.Sessions {
 				bindings[a.ID] = a.Binding
@@ -434,9 +438,11 @@ func (s *swarmServer) plantHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.URL.Path == "/api/swarm/needs" {
+			v.retainDate = true
 			writeSwarmJSON(w, status, map[string]any{"needs": v.needs, "tick": v.tick(s.now())})
 			return
 		}
+		v.retainDate = true
 		writeSwarmJSON(w, status, map[string]any{"census": v.census, "tick": v.tick(s.now())})
 	}
 }
@@ -576,7 +582,7 @@ func (s *swarmServer) plantStream(w http.ResponseWriter, r *http.Request, id str
 			if !ok {
 				return
 			}
-			if scope == "capacity" {
+			if scope == "capacity" || scope == "plant" || scope == "needs" {
 				v.retainDate = true
 			}
 			t := v.tick(s.now())

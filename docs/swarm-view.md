@@ -436,6 +436,38 @@ checks the restore generation, operator principal and expected inbox head.
 second reply to the same request, or a reply to a closed request, is refused
 with `VERSION_CONFLICT`.
 
+#### Decisions and commitments
+
+Plant's `census.needs.decisions` and Needs you's `needs.decisions` describe the
+same collection snapshot. An eligible row has `human_decision: true`. Open
+ledger decisions owned by the signed-in operator, open board questions with
+a resolvable card, and explicit decisions addressed directly to the
+operator's inbox qualify. A direct `request` can declare decision intent
+with an exact source record of kind `decision` (for example,
+`agent send --kind request --source-kind decision`). A direct `decide` event
+or notice with action `decide` also qualifies. Routine notices, generic
+requests, ended deliveries and requests with a recorded response stay in
+the existing inventory as applicable.
+
+`decisions.count` counts stable source rows across the whole snapshot,
+including standing rows and rows hidden in the browser. A board question
+counts by its board event even if the inbox also holds its delivery.
+Ledger item keys and direct delivery keys identify the other rows. Distinct
+sources stay separate until a source declares they represent the same
+choice. Plant previews three rows, while Needs you returns all eligible rows.
+The earliest declared ledger decision cutoff comes first, followed by
+undated decisions. Request reply checkpoints and board expiry describe
+their own mechanisms. A decision with no declared cutoff leaves `due_at` empty.
+
+`decisions.coverage` is `partial` when relevant source eligibility cannot
+be established or a cached snapshot follows a failed store read. In a
+successful partial read the count covers known eligible rows. After a
+failed store read the count and rows are last known. The snapshot's
+`decisions.read_at` dates its projection and the tick's `db_observed_at`
+tracks the latest successful store read. The same containers have
+`commitments` from up to six active campaign assignments, with dated items
+first. Assignment deadlines apply to the assigned work.
+
 ### Capacity
 
 Open `/capacity` for the agents at risk and the distribution of context use.

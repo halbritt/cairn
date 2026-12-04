@@ -6,17 +6,128 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/halbritt/cairn/core"
 )
+
+func TestDecisionDeskSnapshots(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	due := now.Add(time.Hour)
+	replied := now.Add(-time.Minute)
+	ask := core.PlantNeed{Kind: "sent", ID: "ask", Event: "archive-request", Subject: "agent/a", Since: now.Add(-48 * time.Hour),
+		MessageKind: "request", DirectDecision: true, Summary: "Publish candidate A?"}
+	facts := core.PlantFacts{ObservedAt: now, Generation: 1}
+	facts.Attention = core.PlantAttention{
+		Labels: map[string]string{"agent/a": "agent-1"},
+		Rows: []core.PlantNeed{
+			ask, ask,
+			{Kind: "question", ID: "board", BoardID: "board-card", Subject: "agent/a", Since: now},
+			{Kind: "decision", ID: "line/decision/export", Campaign: "line", Subject: "agent/a", Since: now,
+				OwnerDecision: true, DecisionDueAt: &due, DecisionDetail: "Reporting misses its cutoff."},
+			{Kind: "decision", ID: "line/decision/hold", Campaign: "line", Subject: "agent/a", Since: now,
+				OwnerDecision: true, DecisionDetail: "Do not render " + swarmTestToken},
+			{Kind: "decision", ID: "root-owned", Subject: "agent/a", Since: now},
+			{Kind: "sent", ID: "ordinary", Subject: "agent/a", MessageKind: "request", Since: now},
+			{Kind: "sent", ID: "answered", Subject: "agent/a", MessageKind: "request", Since: now, DirectDecision: true, Replied: &replied},
+		},
+		Commitments: []core.PlantCommitment{
+			{Campaign: "line", Key: "archive", Owner: "agent/a", Summary: "Archive release", Event: "archive-request", DueAt: &due},
+			{Campaign: "line", Key: "export", Owner: "agent/a", Summary: "Reporting export"},
+		},
+	}
+	host := newSwarmTestServer(t, nil, "decision-desk", swarmNoPanes)
+	var mode atomic.Int32
+	host.server.plant.read = func(context.Context, string) (core.PlantFacts, error) {
+		out := facts
+		switch mode.Load() {
+		case 1:
+			out.Attention.DecisionPartial = true
+			out.ObservedAt = now.Add(time.Minute)
+		case 2:
+			return core.PlantFacts{}, errors.New("fixture store disconnected")
+		}
+		return out, nil
+	}
+	host.login()
+	stream := host.testStreamPath("/api/swarm/needs/stream", "", nil)
+	defer stream.close()
+	snapshot := func() needList {
+		t.Helper()
+		event, _ := stream.until(t, "snapshot")
+		var list needList
+		if err := json.Unmarshal([]byte(event.Data), &list); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(event.Data, swarmTestToken) {
+			t.Fatal("a private decision field reached the stream")
+		}
+		return list
+	}
+	list := snapshot()
+	if d := list.Decisions; d.Coverage != "complete" || d.Count != 4 || len(d.Rows) != 4 || d.ReadAt == nil || !d.ReadAt.Equal(now) {
+		t.Fatalf("unexpected live decisions: %+v", d)
+	}
+	first, second := list.Decisions.Rows[0], list.Decisions.Rows[1]
+	if first.Key != "decision:line/decision/export" || first.Consequence != "Reporting misses its cutoff." || first.DueAt == nil || !first.DueAt.Equal(due) ||
+		second.Key != "sent:ask" || second.Objective != "Archive release" || second.WorkOwner != "agent-1" || second.DecisionOwner != "You" || second.DueAt != nil {
+		t.Fatalf("decision fields and cutoff order: %+v %+v", first, second)
+	}
+	if !slices.ContainsFunc(list.Standing, func(row needRow) bool { return row.Key == second.Key }) {
+		t.Fatal("old request lost the legacy standing path")
+	}
+	if len(list.Commitments) != 2 || list.Commitments[1].Objective != "Reporting export" {
+		t.Fatalf("independent commitment missing: %+v", list.Commitments)
+	}
+	resp, raw := host.do(http.MethodGet, "/api/swarm/plant", nil, nil)
+	var plant struct{ Census plantCensus }
+	if resp.StatusCode != 200 || json.Unmarshal(raw, &plant) != nil || plant.Census.Needs == nil ||
+		plant.Census.Needs.Decisions.Count != 4 || len(plant.Census.Needs.Decisions.Rows) != 3 {
+		t.Fatalf("plant preview suppressed overflow: %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = host.do(http.MethodGet, "/api/swarm/needs/detail?key=sent:ask", nil, nil)
+	var detail needDetail
+	if resp.StatusCode != 200 || json.Unmarshal(raw, &detail) != nil || !detail.Row.HumanDecision || detail.Reply == nil || detail.Reply.Reason != "" {
+		t.Fatalf("legacy detail did not preserve the reply: %d %s", resp.StatusCode, raw)
+	}
+
+	mode.Store(1)
+	host.server.nudgePlant()
+	if d := snapshot().Decisions; d.Coverage != "partial" || d.Count != 4 || d.ReadAt == nil || !d.ReadAt.Equal(now.Add(time.Minute)) {
+		t.Fatalf("incomplete source read presented as current total: %+v", d)
+	}
+	mode.Store(2)
+	host.server.nudgePlant()
+	for {
+		event, _ := stream.until(t, "tick")
+		var tick plantTick
+		if err := json.Unmarshal([]byte(event.Data), &tick); err != nil {
+			t.Fatal(err)
+		}
+		if tick.Store != "live" {
+			break
+		}
+	}
+	resp, raw = host.do(http.MethodGet, "/api/swarm/needs", nil, nil)
+	var needs struct {
+		Needs needList
+		Tick  plantTick
+	}
+	if resp.StatusCode != 503 || json.Unmarshal(raw, &needs) != nil || needs.Needs.Decisions.Coverage != "partial" || needs.Needs.Decisions.Count != 4 ||
+		needs.Tick.Observed == nil || !needs.Tick.Observed.Equal(now.Add(time.Minute)) {
+		t.Fatalf("disconnect discarded last known decisions: %d %s", resp.StatusCode, raw)
+	}
+}
 
 func TestSwarmFactoryNeedsOrderCoverageAndPrivacy(t *testing.T) {
 	now := time.Now().UTC()

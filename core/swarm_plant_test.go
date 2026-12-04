@@ -2,8 +2,11 @@ package core
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func TestSwarmPlantStore(t *testing.T) {
@@ -131,4 +134,95 @@ func TestSwarmPlantOwnerObservation(t *testing.T) {
 	check(true)
 	f.staleObservationReceipt(a.AgentID)
 	check(false)
+}
+
+func TestSwarmPlantDecisionSources(t *testing.T) {
+	f := newSwarmFixture(t, "decision-desk")
+	ctx := context.Background()
+	op := f.op.channel.Principal
+	worker, _ := f.member("executor")
+	due := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	draft := projectNote(f.repo)
+	draft.Kind, draft.Body, draft.Sensitivity = "decision", "May we publish candidate A?", "shareable"
+	source, err := f.rootView.Create(ctx, CreateRequest{uuid.NewString(), draft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish := func(kind, action, to string, ref RecordVersionRef) (AgentEvent, string) {
+		t.Helper()
+		event, err := f.rootView.PublishEvent(ctx, PublishEventRequest{
+			RequestID: uuid.NewString(), Kind: kind, Action: action, Ref: ref, Destination: EventDestination{"agent", to},
+			Summary: "May we publish candidate A?",
+		}, f.dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return event, swarmNeedsTestDelivery(f, event)
+	}
+	decisionRef := RecordVersionRef{source.RecordID, source.Version}
+	noteRef := RecordVersionRef{f.source.RecordID, f.source.Version}
+	ask, delivery := publish("request", "", op, decisionRef)
+	receipt, _ := publish("request", "", op, noteRef)
+	notice, _ := publish("notice", "review", op, decisionRef)
+	decisionNotice, _ := publish("notice", "decide", op, noteRef)
+	ordinaryWork, _ := publish("request", "", worker.Inbox, decisionRef)
+	board := swarmNeedsTestPublish(f, f.rootView, "request", "topic", "agent-board", swarmNeedsTestBoard, "")
+	if _, err := f.rootView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign, Kind: "assignment", ItemKey: "archive", Owner: worker.Inbox,
+		Summary: "Publish the archive", EventID: ask.EventID, DueAt: &due,
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	swarmNeedsTestLedger(f, "assignment", "done", worker.Inbox, "completed", 0)
+	swarmNeedsTestLedger(f, "decision", "release", f.root.Inbox, "open", 0)
+	const consequence = "Candidate A omits segment 17."
+	f.exec(`UPDATE cairn.campaign_ledger_item SET owner=$2,due_at=$3,detail=$4 WHERE repo=$1 AND kind='decision'`, f.repo, op, due, consequence)
+
+	read := func() (PlantAttention, map[string]PlantNeed) {
+		t.Helper()
+		facts, err := f.op.ReadSwarmPlant(ctx, f.repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events := map[string]PlantNeed{}
+		for _, row := range facts.Attention.Rows {
+			if row.Kind == "sent" || row.Kind == "question" {
+				events[row.Event] = row
+			}
+		}
+		return facts.Attention, events
+	}
+	attention, events := read()
+	if attention.DecisionPartial || !events[ask.EventID].DirectDecision || !events[decisionNotice.EventID].DirectDecision || events[board.EventID].BoardID == "" {
+		t.Fatalf("known decision sources missing: %+v", attention.Rows)
+	}
+	for _, event := range []AgentEvent{receipt, notice, ordinaryWork} {
+		if events[event.EventID].DirectDecision {
+			t.Fatalf("routine event promoted: %+v", event)
+		}
+	}
+	if len(attention.Commitments) != 1 || attention.Commitments[0].Event != ask.EventID || !attention.Commitments[0].DueAt.Equal(due) {
+		t.Fatalf("active commitments: %+v", attention.Commitments)
+	}
+	if !slices.ContainsFunc(attention.Rows, func(row PlantNeed) bool {
+		return row.OwnerDecision && row.DecisionDueAt != nil && row.DecisionDueAt.Equal(due) && row.DecisionDetail == consequence
+	}) {
+		t.Fatalf("ledger decision cutoff or consequence lost: %+v", attention.Rows)
+	}
+
+	if _, err := f.op.ReplySwarmRequest(ctx, SwarmReplyRequest{
+		SwarmActionRequest: SwarmActionRequest{Repo: f.repo, RequestID: uuid.NewString()},
+		DeliveryID:         delivery, Summary: "Hold candidate A", Body: "Wait until segment 17 is verified.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	attention, events = read()
+	if events[ask.EventID].Replied == nil || events[ask.EventID].DirectDecision || attention.DecisionPartial {
+		t.Fatalf("answered request lost its receipt state: %+v", events[ask.EventID])
+	}
+	f.exec(`UPDATE cairn.memory_record SET lifecycle='retracted' WHERE record_id=$1`, decisionNotice.Ref.RecordID)
+	attention, events = read()
+	if !attention.DecisionPartial || events[decisionNotice.EventID].DirectDecision || events[decisionNotice.EventID].Summary != "" {
+		t.Fatalf("withdrawn source looked readable or complete: %+v", events[decisionNotice.EventID])
+	}
 }

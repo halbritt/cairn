@@ -62,7 +62,13 @@ type needRow struct {
 	// stays until the delivery is acknowledged (AC-73, AC-94).
 	Replied *time.Time `json:"replied,omitempty"`
 	// OwnerDecision marks an open ledger decision that the owner owns.
-	OwnerDecision bool `json:"owner_decision,omitempty"`
+	OwnerDecision bool       `json:"owner_decision,omitempty"`
+	HumanDecision bool       `json:"human_decision"`
+	DecisionOwner string     `json:"decision_owner,omitempty"`
+	WorkOwner     string     `json:"work_owner,omitempty"`
+	Objective     string     `json:"objective,omitempty"`
+	Consequence   string     `json:"consequence,omitempty"`
+	DueAt         *time.Time `json:"due_at,omitempty"`
 }
 
 type needPair struct {
@@ -115,23 +121,42 @@ type needReply struct {
 	Reason string `json:"reason,omitempty"`
 }
 type needList struct {
-	Current  []needRow `json:"current"`
-	Standing []needRow `json:"standing"`
-	Gates    int       `json:"gates"`
-	Waiting  int       `json:"waiting"`
-	Panes    string    `json:"panes"`
+	Current     []needRow        `json:"current"`
+	Standing    []needRow        `json:"standing"`
+	Gates       int              `json:"gates"`
+	Waiting     int              `json:"waiting"`
+	Panes       string           `json:"panes"`
+	Decisions   decisionRead     `json:"decisions"`
+	Commitments []needCommitment `json:"commitments"`
 }
 type needPreview struct {
-	ListVersion string     `json:"list_version"`
-	Count       int        `json:"count"`
-	Gates       int        `json:"gates"`
-	Waiting     int        `json:"waiting"`
-	Standing    int        `json:"standing"`
-	Oldest      *time.Time `json:"oldest,omitempty"`
-	Rows        []needRow  `json:"rows"`
-	OtherGates  []string   `json:"other_gates,omitempty"`
-	Unanswered  int        `json:"unanswered"`
-	Pairs       []needPair `json:"pairs"`
+	ListVersion string           `json:"list_version"`
+	Count       int              `json:"count"`
+	Gates       int              `json:"gates"`
+	Waiting     int              `json:"waiting"`
+	Standing    int              `json:"standing"`
+	Oldest      *time.Time       `json:"oldest,omitempty"`
+	Rows        []needRow        `json:"rows"`
+	OtherGates  []string         `json:"other_gates,omitempty"`
+	Unanswered  int              `json:"unanswered"`
+	Pairs       []needPair       `json:"pairs"`
+	Decisions   decisionRead     `json:"decisions"`
+	Commitments []needCommitment `json:"commitments"`
+}
+
+type decisionRead struct {
+	Count    int        `json:"count"`
+	Coverage string     `json:"coverage"`
+	ReadAt   *time.Time `json:"read_at,omitempty"`
+	Rows     []needRow  `json:"rows"`
+}
+
+type needCommitment struct {
+	Key       string     `json:"key"`
+	Objective string     `json:"objective"`
+	WorkOwner string     `json:"work_owner"`
+	DueAt     *time.Time `json:"due_at,omitempty"`
+	URL       string     `json:"url,omitempty"`
 }
 type factoryNeeds struct {
 	currentLines map[string]bool
@@ -181,6 +206,74 @@ func needOrder(a, b needRow) int {
 	return strings.Compare(a.Key, b.Key)
 }
 
+func decisionOrder(a, b needRow) int {
+	switch {
+	case a.DueAt != nil && b.DueAt != nil:
+		if cmp := a.DueAt.Compare(*b.DueAt); cmp != 0 {
+			return cmp
+		}
+	case a.DueAt != nil:
+		return -1
+	case b.DueAt != nil:
+		return 1
+	}
+	if cmp := a.newest.Compare(b.newest); cmp != 0 {
+		return cmp
+	}
+	return strings.Compare(a.Key, b.Key)
+}
+
+func (s *swarmServer) decisionFields(r *needRow, n core.PlantNeed, work *core.PlantCommitment, label func(string) string) {
+	switch n.Kind {
+	case "decision":
+		r.HumanDecision = n.OwnerDecision
+	case "question":
+		r.HumanDecision = n.BoardID != ""
+	case "sent":
+		r.HumanDecision = n.DirectDecision && !n.Closed && n.Replied == nil
+	}
+	if !r.HumanDecision {
+		return
+	}
+	r.DecisionOwner = "You"
+	if n.Campaign != "" {
+		// The campaign is known scope. A linked assignment can name the
+		// actual objective later in this method.
+		r.Objective = s.decisionText(n.Campaign)
+	}
+	if n.Kind == "decision" {
+		// A deadline on an open decision belongs to that decision. A
+		// request checkpoint and board card expiry describe other things.
+		r.DueAt = n.DecisionDueAt
+		if detail := strings.TrimSpace(n.DecisionDetail); !strings.HasPrefix(detail, "{") && !strings.HasPrefix(detail, "[") {
+			r.Consequence = s.decisionText(detail)
+		}
+	}
+	if n.Kind == "sent" && n.Summary != "" {
+		if title := s.decisionText(n.Summary); title != "" {
+			r.Title = title
+		} else {
+			r.Withheld = true
+		}
+	}
+	if work != nil && n.Kind != "question" && (n.Campaign == "" || n.Campaign == work.Campaign) {
+		if objective := s.decisionText(work.Summary); objective != "" {
+			r.Objective = objective
+		}
+		if owner := label(work.Owner); owner != "Unknown agent" && s.decisionText(owner) == owner {
+			r.WorkOwner = owner
+		}
+	}
+}
+
+func (s *swarmServer) decisionText(value string) string {
+	text := s.lineSummary(value)
+	if text == "Text withheld" {
+		return ""
+	}
+	return text
+}
+
 func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPaneView, now time.Time) factoryNeeds {
 	out := factoryNeeds{currentLines: map[string]bool{}, list: needList{Panes: c.Panes}, details: map[string]*needDetail{}}
 	labels := f.Attention.Labels
@@ -190,6 +283,28 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 		}
 		return "Unknown agent"
 	}
+	out.list.Commitments = []needCommitment{}
+	workByEvent := map[string]*core.PlantCommitment{}
+	const commitmentLimit = 6
+	for i := range f.Attention.Commitments {
+		work := &f.Attention.Commitments[i]
+		if work.Event != "" {
+			if _, exists := workByEvent[work.Event]; exists {
+				workByEvent[work.Event] = nil
+			} else {
+				workByEvent[work.Event] = work
+			}
+		}
+		if len(out.list.Commitments) == commitmentLimit {
+			continue
+		}
+		lineID, _ := s.plantLineName("campaign", work.Campaign)
+		out.list.Commitments = append(out.list.Commitments, needCommitment{
+			Key: s.needKey("commitment", work.Campaign+"/"+work.Key), Objective: s.lineSummary(work.Summary),
+			WorkOwner: label(work.Owner), DueAt: work.DueAt, URL: "/line/" + url.PathEscape(lineID),
+		})
+	}
+	out.preview.Commitments = out.list.Commitments
 	online := map[string]bool{}
 	lineIDs := map[string]string{}
 	lines := map[string]string{}
@@ -357,6 +472,10 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 		case "failed":
 			r.Title = "Delivery to " + agent + " failed"
 		}
+		s.decisionFields(&r, n, workByEvent[n.Event], label)
+		if r.HumanDecision && n.Kind == "sent" && n.MessageKind == "request" {
+			r.Action = "Reply to " + agent
+		}
 		d := &needDetail{Row: r, Text: t.detail, waiting: map[string]string{}, Head: n.Head, Observations: otherReplies[n.Event]}
 		if r.OwnerDecision {
 			d.Text = agent + " is waiting on decision from owner."
@@ -413,6 +532,14 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 	}
 	groups := map[string][]needRow{}
 	waiters := map[string]bool{}
+	decisions := decisionRead{Rows: []needRow{}, Coverage: "complete"}
+	if f.Attention.DecisionPartial {
+		decisions.Coverage = "partial"
+	}
+	if !now.IsZero() {
+		at := now.UTC()
+		decisions.ReadAt = &at
+	}
 	for key, d := range out.details {
 		if headTitle != "" && d.Row.Kind == "Sent to you" && !d.Head {
 			d.Next = headKey
@@ -422,6 +549,12 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 		slices.Sort(incidents[key])
 		d.Row.AlertID = alertID(s.collection, key, incidents[key])
 		r := d.Row
+		// Count each source row once, before the legacy standing split and
+		// browse caps. Board deliveries qualify only on the question route.
+		// Distinct sources remain distinct until they declare a shared choice.
+		if r.HumanDecision {
+			decisions.Rows = append(decisions.Rows, r)
+		}
 		deadline := time.Time{}
 		if r.Since != nil {
 			deadline = r.Since.Add(24 * time.Hour)
@@ -528,6 +661,11 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 	out.preview.Gates = out.list.Gates
 	out.preview.Waiting = len(waiters)
 	out.preview.Standing = len(out.list.Standing)
+	slices.SortFunc(decisions.Rows, decisionOrder)
+	decisions.Count = len(decisions.Rows)
+	out.list.Decisions = decisions
+	decisions.Rows = decisions.Rows[:min(3, len(decisions.Rows))]
+	out.preview.Decisions = decisions
 	return out
 }
 
