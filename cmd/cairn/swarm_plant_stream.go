@@ -210,6 +210,17 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 				attention.list.Decisions.Coverage = "partial"
 				attention.preview.Decisions.Coverage = "partial"
 			}
+			if v.attention != nil {
+				previous := v.attention.list.Decisions
+				current := attention.list.Decisions
+				current.ReadAt = previous.ReadAt
+				// Tick reports every store read. A newer read of the same
+				// decisions does not produce a new Plant or Needs revision.
+				if reflect.DeepEqual(previous, current) {
+					attention.list.Decisions.ReadAt = previous.ReadAt
+					attention.preview.Decisions.ReadAt = previous.ReadAt
+				}
+			}
 			bindings := make(map[string]string, len(lastFacts.Sessions))
 			for _, a := range lastFacts.Sessions {
 				bindings[a.ID] = a.Binding
