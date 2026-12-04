@@ -198,17 +198,26 @@ class OpenCodeOutputBoundsTests(unittest.TestCase):
             run_env = dict(env)
             if extra_env:
                 run_env.update(extra_env)
-            proc = subprocess.run(
-                [self.opencode, "debug", "agent", "build", "--pure", "--tool", "cairn_" + name,
-                 "--params", json.dumps(args)],
-                cwd=work, env=run_env, capture_output=True, text=True, timeout=60,
-            )
+            # OpenCode debug can exit before its final pipe writes drain. Files
+            # retain the complete adapter output for the byte-bound assertions.
+            with (
+                tempfile.TemporaryFile(mode="w+", encoding="utf-8") as out,
+                tempfile.TemporaryFile(mode="w+", encoding="utf-8") as err,
+            ):
+                proc = subprocess.run(
+                    [self.opencode, "debug", "agent", "build", "--pure", "--tool", "cairn_" + name,
+                     "--params", json.dumps(args)],
+                    cwd=work, env=run_env, stdout=out, stderr=err, timeout=60,
+                )
+                out.seek(0)
+                err.seek(0)
+                stdout, stderr = out.read(), err.read()
             if expect_error is not None:
-                self.assertNotEqual(proc.returncode, 0, proc.stdout)
-                self.assertIn(expect_error, proc.stderr + proc.stdout)
-                return proc.stderr + proc.stdout
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            return json.loads(json.loads(proc.stdout)["result"]["output"])
+                self.assertNotEqual(proc.returncode, 0, stdout)
+                self.assertIn(expect_error, stderr + stdout)
+                return stderr + stdout
+            self.assertEqual(proc.returncode, 0, stderr)
+            return json.loads(json.loads(stdout)["result"]["output"])
 
         # 1. Bounded tools return excerpt + 0600 full_output_path under XDG_STATE_HOME.
         for name, args, snippet in [
