@@ -1666,6 +1666,19 @@ function factoryAttention({ el, node, set, age, time, state }) {
     closeDetail();
   }
   el("close-detail").onclick = dismiss;
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") return;
+    const controls = [...dialog.querySelectorAll(
+      "button:enabled, a[href], input:enabled, select:enabled, textarea:enabled, summary, [tabindex='0']",
+    )].filter(control => control.getClientRects().length);
+    const active = document.activeElement;
+    const first = controls[0];
+    const last = controls.at(-1);
+    if ((event.shiftKey && active === first) || (!event.shiftKey && active === last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  });
   dialog.addEventListener("cancel", (e) => {
     e.preventDefault();
     if (!el("desk-source-reader").hidden) closeSource();
