@@ -192,3 +192,20 @@ The second write uses a key derived from it, so a retry with identical
 arguments repeats neither. `cairn_inbox` is for draining an inbox when native
 delivery has stalled. When the host delivers `cairn.session-inbox/1` context it
 already owns that claim; use the arguments it supplies.
+
+### ChatGPT inbox events
+
+A dedicated connector can enable outbound MCP Events with both
+`--native-session ID` and `--messaging-events-dir /absolute/private/directory`
+in addition to `--messaging`. The directory must be accessible only to the
+owner. Run one MCP server per directory. It stores callback URLs, signing keys,
+subscription expirations and delivery positions. Keep its contents private.
+
+After enabling the setting, rescan the plugin in ChatGPT. Subscribe the Dot to
+`cairn.inbox.requested` with an exact `summary` filter. Cairn watches new pending
+direct requests for the connector and posts the event ID and kind to the verified
+HTTPS callback on an OpenAI or ChatGPT domain. The Dot uses its existing inbox
+tools to read and complete the request. Duplicate notifications carry the same
+event ID. The maximum subscription lifetime is 24 hours. ChatGPT can refresh
+it or unsubscribe. Remove the events directory argument and restart the connector
+to disable delivery. See [OpenAI MCP Events](https://developers.openai.com/plugins/build/mcp-events).

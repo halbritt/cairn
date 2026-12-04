@@ -37,6 +37,7 @@ func mcpFlags(f *flag.FlagSet) *mcpOptions {
 	f.StringVar(&o.config.SearchView, "search-view", "compact/1", "model-facing search presentation: compact/1 or full")
 	f.StringVar(&o.config.ToolProfile, "tool-profile", "compact/2", "model-facing tool descriptions: compact/1 (search/pull), compact/2 (all tools), or full")
 	f.BoolVar(&o.config.Documentarian, "documentarian", false, "expose campaign editorial tools on a session-bound messaging facade")
+	f.StringVar(&o.config.EventsDir, "messaging-events-dir", "", "enable signed MCP inbox events and persist subscriptions in this owner-only directory")
 	f.BoolVar(&o.config.Messaging, "messaging", false, "also expose session inbox tools (agents, send, inbox, ack, complete, renew, event status)")
 	f.StringVar(&o.config.NativeSessionID, "native-session", "", "native conversation ID registered for this session (requires --messaging; defaults to CLAUDE_CODE_SESSION_ID)")
 	f.StringVar(&o.config.CoordinationStateRoot, "coordination-state-root", "", "coordination state directory for host-process session lookup (requires --messaging)")
@@ -138,6 +139,9 @@ func serveMCP(ctx context.Context, args []string) error {
 	server, err := mcpapi.NewServer(declared, o.config)
 	if err != nil {
 		return err
+	}
+	if o.config.EventsDir != "" {
+		return mcpapi.RunMessagingEvents(ctx, server, &mcp.StdioTransport{}, declared, o.config)
 	}
 	return server.Run(ctx, &mcp.StdioTransport{})
 }

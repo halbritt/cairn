@@ -43,6 +43,9 @@ func (o *mcpOptions) command(executable string) ([]string, error) {
 	}
 	if o.config.Messaging {
 		command = append(command, "--messaging")
+		if o.config.EventsDir != "" {
+			command = append(command, "--messaging-events-dir", o.config.EventsDir)
+		}
 		if o.config.NativeSessionID != "" {
 			command = append(command, "--native-session", o.config.NativeSessionID)
 		}

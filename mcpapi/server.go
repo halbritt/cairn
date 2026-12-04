@@ -38,6 +38,7 @@ type Config struct {
 	// the closest ancestor host process (such as Agy or Hermes).
 	Documentarian         bool
 	Messaging             bool
+	EventsDir             string
 	NativeSessionID       string
 	CoordinationStateRoot string
 	// WriterNativeSessionID names the host conversation for ordinary memory
@@ -62,6 +63,9 @@ func (c Config) Validate() error {
 	}
 	if c.SearchView != "" && c.SearchView != "compact/1" && c.SearchView != "full" {
 		return fmt.Errorf("MCP search view must be compact/1, full, or omitted")
+	}
+	if c.EventsDir != "" && (!c.Messaging || c.NativeSessionID == "" || !filepath.IsAbs(c.EventsDir)) {
+		return fmt.Errorf("--messaging-events-dir requires an absolute path, --messaging and a fixed --native-session")
 	}
 	if c.Documentarian && !c.Messaging {
 		return fmt.Errorf("--documentarian requires --messaging for session-bound calls")
