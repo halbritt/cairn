@@ -381,9 +381,16 @@ them names any hidden gates. Open **Needs you** at `/needs` for the full
 list. A board question or an open owner decision stays at the top until
 its cause clears. A ledger decision that you own reads "waiting on decision
 from owner" on Plant, Needs you, Line and the Station of the agent waiting on
-it. A decision owned by a campaign root does not. Other rows move to **Standing rows** after 24 hours unless
+it. Decisions owned by a campaign root appear under **Standing rows** and link to the campaign. Failed deliveries, expired waits, missed checkpoints, and handoff reminders appear under **Standing rows**. A stalled or stopped inbox can enter the current list when it has a request the operator can cancel. A held request shows who holds it. Open the row to preview cancellation of one delivery. Other rows move to **Standing rows** after 24 hours unless
 an online agent waits on them. Work for a stopped agent moves there immediately
 when nobody waits. Every folded row still opens its detail.
+
+**Hide on this browser** removes the selected alert from this browser’s list,
+Plant preview and attention count. Under **Hidden on this browser**, open the
+row and choose **Restore alert** to bring it back. A different stalled delivery
+or a change in group membership appears again. Hiding affects display only.
+**Cancel this request** previews the effects of ending one delivery and asks
+for a reason before applying the cancellation.
 
 Each row counts distinct online sessions with evidence for that particular
 event. A registered wait must belong to the session's current execution.

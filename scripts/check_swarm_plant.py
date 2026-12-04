@@ -446,10 +446,11 @@ def inspect_browser(seed, url, pw, details=True):
         assert set(c["quota"].get("least", {})) <= {"name", "window", "used", "left", "low"} and "read" not in c["quota"]["source"]
         assert set(payload["tick"]["quota"]) <= {"status", "reason", "read", "failed"} >= set(payload["tick"]["tokens"])
         attention = c["needs"]
-        assert set(attention) <= {"count", "gates", "waiting", "standing", "oldest", "rows", "other_gates", "unanswered", "pairs"}
-        allowed_row = {"key", "kind", "group", "gate", "title", "line", "agent", "action", "url", "since", "waiting", "members", "withheld"}
+        assert set(attention) <= {"count", "gates", "waiting", "standing", "oldest", "rows", "other_gates", "unanswered", "pairs", "list_version"}
+        allowed_row = {"key", "alert_id", "kind", "group", "gate", "title", "line", "agent", "action", "url", "since", "waiting", "members", "withheld"}
         assert all(set(r) <= allowed_row for r in attention["rows"])
-        assert len(attention["rows"]) == 4 and all(r["gate"] for r in attention["rows"])
+        assert len(attention["rows"]) == 4 and attention["rows"][0]["kind"] == "Question"
+        assert attention["gates"] == 1  # Three other open decisions belong to the campaign root.
         assert attention["unanswered"] == 7 and len(attention["pairs"]) == 5
         assert all(set(p) == {"sender", "recipient", "since"} for p in attention["pairs"])
         expected = seed.sql("""SELECT 'agent-'||s.ordinal FROM fixture_del f
@@ -625,6 +626,7 @@ def inspect_browser(seed, url, pw, details=True):
             inspect_details(seed, page, url, c, frames)
             inspect_station(seed, ctx, url)
             inspect_shift(seed, ctx, url)
+            inspect_stalled_request(seed, page, url)
         assert not unexpected
     finally:
         browser.close()
@@ -1626,6 +1628,47 @@ def delivery_states(seed):
         "SELECT delivery_id||'|'||state||':'||coalesce(code,'') FROM cairn.agent_delivery").splitlines())
 
 
+def inspect_stalled_request(seed, page, url):
+    """A hidden alert survives navigation. Cancellation ends just its delivery."""
+    recipient, sender = seed.sql("""SELECT f.id FROM fixture_station f
+        WHERE f.state='idle' AND NOT EXISTS (SELECT 1 FROM cairn.agent_delivery d
+        WHERE d.consumer='agent/'||f.id) ORDER BY f.key LIMIT 2""").splitlines()
+    target = seed_request_to(seed, sender, recipient, "A pending fixture request")
+    seed.sql(f"UPDATE cairn.agent_delivery SET available_at=now()-interval '2 hours' WHERE delivery_id='{target}'")
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.goto(url + "/needs")
+    page.locator("html[data-store-ready=true]").wait_for()
+    label = seed.sql(f"SELECT 'agent-'||ordinal FROM cairn.agent_session WHERE agent_id='{recipient}'")
+    row = page.locator("#need-list li[data-kind=Stalled]").filter(has_text=label)
+    row.get_by_role("link", name="Review pending request").click()
+    cancel = page.locator(f'#need-description button[data-cancel="{target}"]')
+    cancel.wait_for()
+    page.get_by_role("button", name="Hide on this browser").click()
+    row.wait_for(state="detached")
+    assert delivery_states(seed)[target] == "pending:"
+    count = page.locator("header [data-needs-nav]").inner_text()
+    page.goto(url)
+    page.get_by_role("link", name=count, exact=True).first.wait_for()
+    page.goto(url + "/needs")
+    page.locator("#hidden-count").click()
+    page.locator("#hidden-rows li").filter(has_text=label).locator("a[data-need]").click()
+    page.get_by_role("button", name="Restore alert").click()
+    row.wait_for()
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.locator("html[data-store-ready=true]").wait_for()
+    with page.expect_response(lambda res: "/api/swarm/needs/cancel-preview?" in res.url) as result:
+        keyboard_press(cancel)
+    response = result.value
+    assert response.ok, (response.status, response.text())
+    form = page.locator("#need-cancel")
+    form.get_by_text("Delivery " + target, exact=True).wait_for()
+    page.screenshot(path=str(seed.directory / "stalled-request-phone.png"))
+    keyboard_fill(page, "Reason", "The fixture request is obsolete", form="#need-cancel")
+    keyboard_press(form.get_by_role("button", name="Confirm cancellation"))
+    page.locator("#detail-notice").get_by_text("Cancelled.", exact=True).wait_for()
+    assert delivery_states(seed)[target] == "failed:operator_cancelled"
+
+
 def inspect_request_cancel(seed, page, url):
     """Owner requirement owner-cancel-request, C1 to C8, on disposable stores.
     C4: a stopped recipient in no campaign holds one pending request that an
@@ -1809,10 +1852,10 @@ def inspect_factory_needs(seed, page, url, attention):
         page.wait_for_function("n=>document.querySelectorAll('#plant-need-rows .need-row').length===n", arg=count)
         assert visible.first.bounding_box()["y"] < 600
         for i in range(count):
-            assert visible.nth(i).locator(".need-handoff").inner_text().startswith(("Answer on the board", "Write your decision to agent-"))
+            assert visible.nth(i).locator(".need-handoff").inner_text() == attention["rows"][i]["action"]
         if count == 2:
             more = page.locator("#need-more").inner_text()
-            assert "2 more gates" in more and all(r["title"] in more for r in attention["rows"][2:])
+            assert "other current rows" in more and "more gates" not in more
         visible.first.locator("a").first.click()
         page.get_by_role("heading", name=attention["rows"][0]["title"], exact=True).wait_for()
         assert page.url.startswith(url + "/needs?row=")

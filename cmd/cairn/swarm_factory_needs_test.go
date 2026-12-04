@@ -27,6 +27,7 @@ func TestSwarmFactoryNeedsOrderCoverageAndPrivacy(t *testing.T) {
 	}
 	for i := 0; i < 4; i++ {
 		add("decision", fmt.Sprint(i), "", now.Add(-72*time.Hour))
+		f.Attention.Rows[len(f.Attention.Rows)-1].OwnerDecision = true
 	}
 	for i := 0; i < 12; i++ {
 		add("failed", fmt.Sprint(i), "f", now.Add(-time.Hour))
@@ -52,7 +53,7 @@ func TestSwarmFactoryNeedsOrderCoverageAndPrivacy(t *testing.T) {
 	p := swarmPaneView{}
 	c := s.plantCensus(f, p, now)
 	n := s.factoryNeeds(f, c, p, now)
-	if n.preview.Count != 8 || n.preview.Gates != 5 || n.preview.Waiting != 2 || len(n.list.Standing) != 2 || n.preview.Unanswered != 8 || len(n.preview.Pairs) != 5 {
+	if n.preview.Count != 6 || n.preview.Gates != 5 || n.preview.Waiting != 1 || len(n.list.Standing) != 4 || n.preview.Unanswered != 8 || len(n.preview.Pairs) != 5 {
 		t.Fatalf("preview %+v", n.preview)
 	}
 	for _, r := range n.preview.Rows {
@@ -89,7 +90,7 @@ func TestSwarmFactoryNeedsOrderCoverageAndPrivacy(t *testing.T) {
 	delete(f.Attention.Labels, "agent/b")
 	unknown := s.factoryNeeds(f, c, p, now)
 	group := unknown.details["group:failed/shared"]
-	if unknown.list.Waiting != 2 || group.Row.Waiting != 2 || len(group.Waiters) != 2 {
+	if unknown.list.Waiting != 1 || group.Row.Waiting != 2 || len(group.Waiters) != 2 {
 		t.Fatal("missing display labels collapsed independent waiters")
 	}
 	for i := range f.Attention.Pairs {
@@ -392,5 +393,40 @@ func TestSwarmMessageBodyCommitID(t *testing.T) {
 				t.Fatal("expected the whole body to be withheld")
 			}
 		})
+	}
+}
+
+func TestStalledRequestActionAndAlertIdentity(t *testing.T) {
+	now := time.Now()
+	f := core.PlantFacts{}
+	f.Attention.Labels = map[string]string{"agent/a": "agent-4"}
+	f.Attention.Rows = []core.PlantNeed{
+		{Kind: "stalled", ID: "session/execution/starved", Subject: "agent/a", Cause: "starved", Delivery: "delivery-1", Event: "event-1", MessageKind: "request", Since: now},
+	}
+	s := &swarmServer{}
+	read := func() factoryNeeds { return s.factoryNeeds(f, plantCensus{}, swarmPaneView{}, now) }
+	n := read()
+	if len(n.list.Current) != 1 {
+		t.Fatalf("pending request: %+v", n.list)
+	}
+	row := n.list.Current[0]
+	if row.AlertID == "" || read().list.Current[0].AlertID != row.AlertID || row.Action != "Review pending request" || row.URL != "" {
+		t.Fatal("unstable alert or missing inbox link", row)
+	}
+	if open := n.details[row.Key].Open; len(open) != 1 || open[0].ID != "delivery-1" || open[0].Reason != "" {
+		t.Fatal("missing exact cancellable delivery", open)
+	}
+	f.Attention.Rows[0].Delivery = "delivery-2"
+	if read().list.Current[0].AlertID == row.AlertID {
+		t.Fatal("new delivery inherited the old dismissal")
+	}
+	f.Attention.Rows[0].Leased = true
+	n = read()
+	if len(n.list.Current) != 0 || len(n.list.Standing) != 1 || n.details[row.Key].Open[0].Reason == "" {
+		t.Fatal("held request offered as current owner work", n.list)
+	}
+	f.Attention.Rows[0].MessageKind = "notice"
+	if open := read().details[row.Key].Open; len(open) != 0 {
+		t.Fatal("notice offered for request cancellation", open)
 	}
 }

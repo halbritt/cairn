@@ -16,6 +16,42 @@ function factoryAttention({ el, node, set, age, time, state }) {
     dialog = el("need-sheet"),
     desktop = el("detail-place");
   const rows = (value) => value || [];
+  const hidePrefix = "cairn.swarm.hidden-alert.";
+  function readHidden() {
+    try {
+      return new Set(Object.keys(localStorage)
+        .filter((key) => key.startsWith(hidePrefix))
+        .map((key) => key.slice(hidePrefix.length)));
+    } catch {
+      return new Set();
+    }
+  }
+  let hidden = readHidden(), previewVersion, previewList, previewRequest;
+  function redraw() {
+    if (full && list) renderList(list);
+    else if (preview) renderPlant(preview);
+  }
+  window.addEventListener("storage", (event) => {
+    if (event.key === null || event.key.startsWith(hidePrefix)) {
+      hidden = readHidden();
+      redraw();
+      if (full && detail) writeDetail(detail, false);
+    }
+  });
+  function toggleAlert(row, hide) {
+    try {
+      if (hide) localStorage.setItem(hidePrefix + row.alert_id, "1");
+      else localStorage.removeItem(hidePrefix + row.alert_id);
+    } catch {
+      notify("Could not save this browser preference.");
+      return;
+    }
+    hidden = readHidden();
+    redraw();
+    if (detail) writeDetail(detail, false);
+    notify(hide ? "Hidden on this browser. Agent work continues." : "Alert restored.");
+    el("toggle-alert")?.focus({preventScroll: true});
+  }
   const chosen = () => new URLSearchParams(location.search).get("row");
   const detailURL = (key) => "/needs?" + new URLSearchParams({ row: key });
   const since = (stamp) => (stamp ? age(Date.parse(stamp)) : "age unknown");
@@ -71,7 +107,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
     a.onclick = (e) => {
       if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
-      opener = a;
+      opener = e.currentTarget;
       history.pushState(null, "", detailURL(key));
       loadDetail(true);
     };
@@ -98,9 +134,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
       meta.append(part);
     });
     li.append(meta);
-    const action = row.url
-      ? link(row.action, row.url)
-      : node("span", "", row.action);
+    const action = link(row.action, row.url || detailURL(row.key));
+    if (!row.url) action.onclick = a.onclick;
     // The state of the row stands with its action, which is seen in full at
     // 1280 px and at 390 px; the meta column is cut or hidden.
     const status = row.owner_decision
@@ -118,6 +153,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
     }
     return li;
   }
+  const gateCount = n => n + (n === 1 ? " gate" : " gates");
   function navCount(n) {
     for (const a of document.querySelectorAll("[data-needs-nav]"))
       set(a, "Needs you (" + n + ")");
@@ -125,17 +161,45 @@ function factoryAttention({ el, node, set, age, time, state }) {
   function renderPlant(data) {
     preview = data;
     if (!data) return;
+    // Plant normally receives four preview rows. Fetch the full list only
+    // for a personalized view, once per change to the list.
+    if (hidden.size && previewVersion !== data.list_version && previewRequest !== data.list_version) {
+      const version = data.list_version;
+      previewRequest = version;
+      fetch("/api/swarm/needs").then(async (response) => {
+        if (!response.ok) throw Error();
+        const body = await response.json();
+        if (preview?.list_version !== version) return;
+        previewList = body.needs;
+        previewVersion = version;
+        renderPlant(preview);
+      }).catch(() => {
+        if (preview?.list_version === version)
+          set(el("empty-needs"), "Showing the full queue. Browser preferences could not be applied.");
+      }).finally(() => {
+        if (previewRequest === version) previewRequest = undefined;
+      });
+    }
+    let personalized = false;
+    if (hidden.size && previewList && previewVersion === data.list_version) {
+      const visible = rows(previewList.current).filter(r => !hidden.has(r.alert_id));
+      const standing = rows(previewList.standing).filter(r => !hidden.has(r.alert_id));
+      personalized = visible.length !== rows(previewList.current).length;
+      data = {...data, rows: visible.slice(0, 4), count: visible.length,
+        gates: visible.filter(r => r.gate).length, standing: standing.length,
+        oldest: visible.map(r => r.since).filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b))[0],
+        other_gates: visible.slice(4).filter(r => r.gate).map(r => r.title)};
+    }
     navCount(data.count);
     el("plant-attention").hidden = false;
     el("unanswered").hidden = false;
     set(
       el("need-figure"),
       data.count +
-        " need you · " +
-        data.gates +
-        " gates · " +
+        (data.count === 1 ? " needs you · " : " need you · ") +
+        gateCount(data.gates) + " · " +
         data.waiting +
-        " waiting",
+        (personalized ? " waiting across all rows" : " waiting"),
     );
     const oldest = el("need-oldest");
     oldest.replaceChildren();
@@ -185,17 +249,21 @@ function factoryAttention({ el, node, set, age, time, state }) {
     list = data;
     el("view").hidden = false;
     el("needs-screen").hidden = false;
-    const current = rows(data.current),
-      standing = rows(data.standing);
+    const current = rows(data.current).filter(r => !hidden.has(r.alert_id)),
+      standing = rows(data.standing).filter(r => !hidden.has(r.alert_id)),
+      dismissed = [...rows(data.current), ...rows(data.standing)].filter(r => hidden.has(r.alert_id));
+    el("hidden-alerts").hidden = !dismissed.length;
+    set(el("hidden-count"), "Hidden on this browser (" + dismissed.length + ")");
+    el("hidden-rows").replaceChildren(...dismissed.map(rowView));
     navCount(current.length);
     set(
       el("needs-title"),
       current.length +
-        " rows need you · " +
-        data.gates +
-        " gates · " +
+        (current.length === 1 ? " row needs you · " : " rows need you · ") +
+        gateCount(current.filter(r => r.gate).length) + " · " +
         data.waiting +
-        (data.waiting === 1 ? " agent waits" : " agents wait"),
+        (data.waiting === 1 ? " agent waits" : " agents wait") +
+        (current.length !== rows(data.current).length ? " across all rows" : ""),
     );
     set(
       el("needs-panes"),
@@ -305,7 +373,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
     }
     if (selected !== replyKey) closeReply();
     if (rows(d.open_requests).length) {
-      info.append(node("h3", "", "Open requests in this inbox"));
+      info.append(node("h3", "", d.row.members ? "Open requests in these inboxes" : "Open requests in this inbox"));
       const ul = node("ul", "need-open");
       for (const o of d.open_requests) {
         const li = node("li");
@@ -318,7 +386,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
         b.dataset.cancel = o.id;
         // writeDetail restores the focus by id after a fresh detail.
         b.id = "cancel-" + o.id;
-        b.disabled = !!o.reason;
+        b.dataset.held = o.reason ? "true" : "false";
+        b.disabled = !!o.reason || !state().ready;
         li.append(b);
         if (o.reason) li.append(" ", node("span", "", o.reason));
         ul.append(li);
@@ -346,10 +415,18 @@ function factoryAttention({ el, node, set, age, time, state }) {
         actions.append(next);
       }
       ready();
+    } else if (d.row.kind === "Stalled" && !d.row.url && /^agent-[0-9]+$/.test(d.row.agent)) {
+      actions.append(link("Inspect inbox", "/agent/" + d.row.agent + "#station-inbox"));
     } else {
       actions.append(
         d.row.url ? link(d.row.action, d.row.url) : node("p", "", d.row.action),
       );
+    }
+    if (list && [...rows(list.current), ...rows(list.standing)].some(r => r.alert_id === d.row.alert_id)) {
+      const hide = !hidden.has(d.row.alert_id);
+      const toggle = button(hide ? "Hide on this browser" : "Restore alert", () => toggleAlert(d.row, hide));
+      toggle.id = "toggle-alert";
+      actions.append(toggle);
     }
     if (!preserveBody) clearBody();
     if (focus) el(focus)?.focus({ preventScroll: true });
@@ -436,6 +513,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
     }
   }
   function ready() {
+    for (const control of el("need-description").querySelectorAll("button[data-cancel]"))
+      control.disabled = control.dataset.held === "true" || !state().ready;
     const b = el("ack-delivery");
     if (!b) return;
     b.disabled = !detail?.head || !state().ready;
@@ -531,7 +610,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
     el("need-cancel")?.remove();
     replyKey = undefined;
   }
-  // Cancel one pending request of a stopped inbox (owner-cancel-request):
+  // Cancel one pending request in a stalled or stopped inbox:
   // a preview of that one delivery, then the confirmation with a reason.
   let cancelRetry;
   async function openCancel(o) {

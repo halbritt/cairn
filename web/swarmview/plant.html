@@ -185,6 +185,7 @@
                 <summary id="standing-count"></summary>
                 <ul id="standing-rows"></ul>
               </details>
+              <details id="hidden-alerts" hidden><summary id="hidden-count"></summary><ul id="hidden-rows"></ul></details>
             </div>
             <div id="detail-place">
               <section id="need-detail" hidden>
@@ -205,8 +206,10 @@
           <small class="last-good"></small>
           <div id="bar" aria-hidden="true"></div>
           <div id="legend"></div>
-          <p id="helper"></p>
-          <p id="pane-note"></p>
+          <div class="census-notes">
+            <p id="helper"></p>
+            <p id="pane-note"></p>
+          </div>
           <div id="plant-capacity">
             <strong><a href="/capacity">Capacity</a></strong>
             <span id="capacity-peak"></span>

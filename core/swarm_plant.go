@@ -44,7 +44,7 @@ const plantOnline = "NOT stopped AND expires_at > $2 AND database_generation = $
 // with an attempt through both paths. UNION removes the duplicate association.
 const plantQueueSQL = `
 WITH ready AS MATERIALIZED (
- SELECT d.event_id,d.delivery_id,d.consumer,d.state,d.available_at,d.lease_until,d.attempts
+ SELECT d.event_id,d.delivery_id,d.consumer,d.state,d.available_at,d.lease_until,d.attempts,e.kind
  FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
  WHERE e.repo=$1 AND d.consumer=ANY($5::text[]) AND d.state IN ('pending','leased') AND d.available_at <= $2
 ), associations AS (
@@ -65,7 +65,7 @@ WITH ready AS MATERIALIZED (
  FROM cairn.agent_wake_attempt w JOIN ready USING(delivery_id) GROUP BY w.delivery_id
 )
 SELECT d.consumer,d.delivery_id::text,d.state,d.available_at,d.lease_until,
- COALESCE(n.held,false) OR COALESCE(w.held,false),n.created_at,n.tools,w.started,d.event_id::text,o.delivery_id::text,o.observed_at,
+ COALESCE(n.held,false) OR COALESCE(w.held,false),n.created_at,n.tools,w.started,d.event_id::text,d.kind,o.delivery_id::text,o.observed_at,
  CASE WHEN o.delivery_id IS NULL OR o.delivery_id=d.delivery_id THEN
  CASE WHEN d.attempts=0 OR least(o.received_at,o.observed_at)>greatest(n.progress,w.progress,d.lease_until) THEN o.condition END END
 FROM ready d LEFT JOIN native n USING(delivery_id) LEFT JOIN wake w USING(delivery_id)
@@ -155,7 +155,7 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 		var tools *int
 		var condition, observedDelivery *string
 		var observationTime *time.Time
-		if err := r.Scan(&d.Consumer, &d.DeliveryID, &d.State, &d.AvailableAt, &lease, &d.Held, &native, &tools, &wake, &d.Event.EventID, &observedDelivery, &observationTime, &condition); err != nil {
+		if err := r.Scan(&d.Consumer, &d.DeliveryID, &d.State, &d.AvailableAt, &lease, &d.Held, &native, &tools, &wake, &d.Event.EventID, &d.Event.Kind, &observedDelivery, &observationTime, &condition); err != nil {
 			return d, err
 		}
 		a := index[d.Consumer]
@@ -230,7 +230,8 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 		case "wake_attempt":
 			since = d.LatestWake.CreatedAt
 		}
-		out.Attention.Rows = append(out.Attention.Rows, PlantNeed{Kind: "stalled", ID: v.AgentID + "/" + v.ExecutionID + "/" + v.Condition, Cause: v.Condition, Subject: v.Recipient, Event: d.Event.EventID, Since: since})
+		out.Attention.Rows = append(out.Attention.Rows, PlantNeed{Kind: "stalled", ID: v.AgentID + "/" + v.ExecutionID + "/" + v.Condition, Cause: v.Condition, Subject: v.Recipient, Event: d.Event.EventID, Since: since,
+			Delivery: d.DeliveryID, MessageKind: d.Event.Kind, Leased: d.Diagnosis.Stage != "waiting"})
 		index[v.Recipient].Stalled = true
 	}
 	if err := readPlantAttention(ctx, tx, repo, s.channel.Principal, &out); err != nil {

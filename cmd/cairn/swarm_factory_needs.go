@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -44,6 +45,7 @@ type needRow struct {
 	stopped  bool
 	newest   time.Time
 	Key      string     `json:"key"`
+	AlertID  string     `json:"alert_id,omitempty"`
 	Kind     string     `json:"kind"`
 	Group    string     `json:"group"`
 	Gate     bool       `json:"gate,omitempty"`
@@ -120,15 +122,16 @@ type needList struct {
 	Panes    string    `json:"panes"`
 }
 type needPreview struct {
-	Count      int        `json:"count"`
-	Gates      int        `json:"gates"`
-	Waiting    int        `json:"waiting"`
-	Standing   int        `json:"standing"`
-	Oldest     *time.Time `json:"oldest,omitempty"`
-	Rows       []needRow  `json:"rows"`
-	OtherGates []string   `json:"other_gates,omitempty"`
-	Unanswered int        `json:"unanswered"`
-	Pairs      []needPair `json:"pairs"`
+	ListVersion string     `json:"list_version"`
+	Count       int        `json:"count"`
+	Gates       int        `json:"gates"`
+	Waiting     int        `json:"waiting"`
+	Standing    int        `json:"standing"`
+	Oldest      *time.Time `json:"oldest,omitempty"`
+	Rows        []needRow  `json:"rows"`
+	OtherGates  []string   `json:"other_gates,omitempty"`
+	Unanswered  int        `json:"unanswered"`
+	Pairs       []needPair `json:"pairs"`
 }
 type factoryNeeds struct {
 	currentLines map[string]bool
@@ -136,6 +139,12 @@ type factoryNeeds struct {
 	preview      needPreview
 	details      map[string]*needDetail
 	transition   time.Time
+}
+
+func alertID(collection, key string, evidence []string) string {
+	body, _ := json.Marshal([]any{collection, key, evidence})
+	sum := sha256.Sum256(body)
+	return fmt.Sprintf("%x", sum[:16])
 }
 
 func (s *swarmServer) needSafe(v string) bool {
@@ -236,10 +245,10 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 			}
 		}
 	}
-	// A pending request of a stopped inbox, by its own delivery ID. A lease
+	// A pending request behind a stalled or stopped inbox, by its delivery ID. A lease
 	// or a turn that holds it makes the control unavailable with the reason.
 	openRequest := func(d *needDetail, n core.PlantNeed) {
-		if n.Kind != "stopped" || n.MessageKind != "request" || n.Delivery == "" {
+		if (n.Kind != "stopped" && n.Kind != "stalled") || n.MessageKind != "request" || n.Delivery == "" {
 			return
 		}
 		o := needOpen{consumer: n.Subject, To: label(n.Subject), ID: n.Delivery, From: "Unknown agent", Since: n.Since}
@@ -252,6 +261,10 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 			o.Reason = "Held by " + label(n.Subject)
 		}
 		d.Open = append(d.Open, o)
+		if n.Kind == "stalled" && o.Reason == "" {
+			d.Row.Action = "Review pending request"
+			d.Row.URL = ""
+		}
 	}
 	otherReplies := map[string]map[string]int{}
 	for _, o := range f.Attention.Observations {
@@ -263,12 +276,17 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 	causes := map[string]string{}
 	rowLines := map[string]string{}
 	headTitle, headKey := "", ""
+	incidents := map[string][]string{}
 	for _, n := range rows {
 		t, ok := needKinds[n.Kind]
 		if !ok {
 			continue
 		}
 		key := s.needKey(n.Kind, n.ID)
+		// Include the delivery behind a session alert. A later delivery in the
+		// same session must reappear even if the owner hid its predecessor.
+		evidence, _ := json.Marshal([]any{n.Event, n.Delivery, n.Since, n.OwnerDecision, n.Head, n.Leased, n.Replied, n.Closed})
+		incidents[key] = append(incidents[key], string(evidence))
 		if d := out.details[key]; d != nil {
 			for a, why := range waitByEvent[n.Event] {
 				d.waiting[a] = why
@@ -297,9 +315,20 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 				r.URL = strings.Replace(s.boardURL, "{id}", url.PathEscape(n.BoardID), 1)
 			}
 		case "decision", "workstream":
+			if stationLabel.MatchString(agent) && online[n.Subject] {
+				r.URL = "/agent/" + agent + "#station-controls"
+			} else if lineID != "" {
+				r.URL = "/line/" + url.PathEscape(lineID)
+			}
 			r.Action = "Write your decision to " + agent
 			r.Title = "Decision for " + agent
 			r.OwnerDecision = n.OwnerDecision
+			if n.Kind == "decision" && !n.OwnerDecision {
+				r.Action = "View campaign decision"
+				if lineID != "" {
+					r.URL = "/line/" + url.PathEscape(lineID)
+				}
+			}
 			if n.Summary != "" {
 				if s.needSafe(n.Summary) && !plantUUID.MatchString(n.Summary) {
 					r.Title, _, _ = core.TruncateCleanUTF8(n.Summary, 280)
@@ -313,10 +342,17 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 				word = "Message"
 			}
 			r.Title = word + " from " + agent
-		case "stopped":
-			r.Title = "Work in the inbox of " + agent
+		case "stopped", "stalled":
+			if n.Kind == "stopped" {
+				r.Title = "Work in the inbox of " + agent
+			}
 			if stationLabel.MatchString(agent) {
 				r.URL = "/agent/" + agent + "#station-inbox"
+			}
+		case "turn", "escalation":
+			if stationLabel.MatchString(agent) && online[n.Subject] {
+				r.URL = "/agent/" + agent + "#station-controls"
+				r.Action = "Open session controls"
 			}
 		case "failed":
 			r.Title = "Delivery to " + agent + " failed"
@@ -324,6 +360,8 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 		d := &needDetail{Row: r, Text: t.detail, waiting: map[string]string{}, Head: n.Head, Observations: otherReplies[n.Event]}
 		if r.OwnerDecision {
 			d.Text = agent + " is waiting on decision from owner."
+		} else if n.Kind == "decision" {
+			d.Text = "The campaign lead owns this decision."
 		}
 		// A board question is answered on the board and offers no Reply.
 		if n.Kind == "sent" && n.MessageKind == "request" && !n.Board {
@@ -380,6 +418,9 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 			d.Next = headKey
 			d.Refusal += ". First acknowledge " + headTitle + "."
 		}
+		incidents[key] = append(incidents[key], d.Row.Title)
+		slices.Sort(incidents[key])
+		d.Row.AlertID = alertID(s.collection, key, incidents[key])
 		r := d.Row
 		deadline := time.Time{}
 		if r.Since != nil {
@@ -392,10 +433,8 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 		if !r.Gate && r.Waiting == 0 && deadline.After(now) && (out.transition.IsZero() || deadline.Before(out.transition)) {
 			out.transition = deadline
 		}
+
 		out.currentLines[rowLines[key]] = true
-		for a := range d.waiting {
-			waiters[a] = true
-		}
 		if cause := causes[key]; cause != "" {
 			groups[cause] = append(groups[cause], r)
 		} else {
@@ -415,6 +454,7 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 		r.Title = fmt.Sprintf("%d %s", len(members), phrase[r.Kind])
 		r.Agent = ""
 		r.Action = "Review group"
+		r.URL = ""
 		d := &needDetail{Text: "These rows have the same cause.", Members: members, waiting: map[string]string{}}
 		for _, m := range members {
 			if m.newest.After(r.newest) {
@@ -432,9 +472,31 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 			d.Open = append(d.Open, out.details[m.Key].Open...)
 		}
 		r.Waiting = len(d.waiting)
+		parts := make([]string, 0, len(members))
+		for _, member := range members {
+			parts = append(parts, member.AlertID)
+		}
+		slices.Sort(parts)
+		r.AlertID = alertID(s.collection, r.Key, parts)
 		d.Row = r
 		out.details[r.Key] = d
 		out.list.Current = append(out.list.Current, r)
+	}
+	// Keep grouped diagnostics available without counting them as owner work.
+	current := out.list.Current
+	out.list.Current = nil
+	for _, r := range current {
+		d := out.details[r.Key]
+		rootDecision := strings.HasPrefix(r.Key, "decision:") && !r.OwnerDecision
+		diagnostic := r.Group == "Look at" && !slices.ContainsFunc(d.Open, func(o needOpen) bool { return o.Reason == "" })
+		if rootDecision || diagnostic {
+			out.list.Standing = append(out.list.Standing, r)
+			continue
+		}
+		out.list.Current = append(out.list.Current, r)
+		for a := range d.waiting {
+			waiters[a] = true
+		}
 	}
 	slices.SortFunc(out.list.Current, needOrder)
 	slices.SortFunc(out.list.Standing, func(a, b needRow) int {
@@ -623,8 +685,8 @@ func (s *swarmServer) factoryNeedReply(w http.ResponseWriter, r *http.Request, s
 	writeNeedError(w, err)
 }
 
-// factoryNeedCancel previews and cancels one pending request of a stopped
-// inbox (owner requirement owner-cancel-request). The delivery must be one
+// factoryNeedCancel previews and cancels one pending request in a stopped
+// or stalled inbox (owner requirement owner-cancel-request). The delivery must be one
 // that the row's current detail lists; the store decides again.
 func (s *swarmServer) factoryNeedCancel(w http.ResponseWriter, r *http.Request, session string) {
 	preview := r.URL.Path == "/api/swarm/needs/cancel-preview"

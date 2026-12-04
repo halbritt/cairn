@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -233,6 +235,8 @@ func (s *swarmServer) observePlant(ctx context.Context, refresh <-chan struct{})
 			projection.Shift = &shift
 			projection.Needs = &attention.preview
 			needs, _ := json.Marshal(attention.list)
+			listHash := sha256.Sum256(needs)
+			attention.preview.ListVersion = fmt.Sprintf("%x", listHash[:12])
 			detailsChanged := v.attention == nil || !reflect.DeepEqual(v.attention.details, attention.details)
 			v.attention = &attention
 			data, _ := json.Marshal(projection)

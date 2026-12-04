@@ -26,8 +26,7 @@ type PlantNeed struct {
 	// offers Reply exactly when the store would take it.
 	Replied       *time.Time
 	Closed, Board bool
-	// Delivery is set on a "stopped" row: that open delivery of the stopped
-	// inbox, which the owner may cancel when it is a request.
+	// Delivery identifies the open delivery behind a stopped or stalled row.
 	Delivery string
 }
 

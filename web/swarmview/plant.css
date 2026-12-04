@@ -476,6 +476,10 @@ html {
   margin: 0;
 }
 @media (min-width: 651px) {
+  #plant-need-rows .need-row,
+  #plant-need-rows .need-row a {
+    min-height: 24px;
+  }
   #view > .plant-only {
     padding: 5px 0;
   }
@@ -1054,8 +1058,14 @@ details.quota-agents {
   section[aria-labelledby="census-heading"] > * {
     grid-column: 1;
   }
-  section[aria-labelledby="census-heading"] :is(#helper, #pane-note) {
+  section[aria-labelledby="census-heading"] > .census-notes {
     grid-column: 1/-1;
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    column-gap: 1rem;
+  }
+  .census-notes :is(#helper, #pane-note) {
     margin: 2px 0;
   }
   #plant-capacity {
