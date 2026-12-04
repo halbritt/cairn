@@ -175,31 +175,103 @@
           <ul id="line-requests"></ul>
         </section>
         <section id="needs-screen" hidden>
-          <h2 id="needs-title" tabindex="-1"></h2>
-          <small class="last-good"></small>
-          <p id="needs-panes"></p>
+          <div class="desk-hero" id="needs-hero">
+            <h2 id="needs-title" tabindex="-1">Reading current decisions</h2>
+            <p id="needs-coverage" class="desk-meta"></p>
+            <button class="desk-retry" type="button" hidden>Retry decision read</button>
+          </div>
           <div class="needs-columns">
             <div>
-              <ul id="need-list"></ul>
-              <details id="standing" class="standing">
-                <summary id="standing-count"></summary>
-                <ul id="standing-rows"></ul>
-              </details>
-              <details id="hidden-alerts" hidden><summary id="hidden-count"></summary><ul id="hidden-rows"></ul></details>
-            </div>
-            <div id="detail-place">
-              <section id="need-detail" hidden>
-                <button id="close-detail" type="button">Close</button>
-                <h2 id="detail-title" tabindex="-1">Row detail</h2>
-                <p id="detail-notice" role="status"></p>
-                <div id="need-description"></div>
-                <div id="need-actions"></div>
-                <pre id="message-body"></pre>
+              <section class="desk-block" id="decision-list" aria-labelledby="decision-list-heading" hidden>
+                <h3 id="decision-list-heading">Decisions</h3>
+                <form id="desk-filters">
+                  <label>Find a decision <input name="q" type="search" autocomplete="off" /></label>
+                  <label>Owner <select name="owner"><option value="">Any owner</option></select></label>
+                  <label>Objective <select name="objective"><option value="">Any objective</option></select></label>
+                  <label>Status <select name="status">
+                    <option value="">Ready for review</option>
+                    <option value="all">All unresolved</option>
+                    <option value="deferred">Deferred</option>
+                  </select></label>
+                  <label>Cutoff <select name="cutoff">
+                    <option value="">Any cutoff</option>
+                    <option value="known">Dated</option>
+                    <option value="unknown">Undated</option>
+                  </select></label>
+                  <button>Apply filters</button>
+                  <a id="desk-clear-filters" href="/needs">Clear filters</a>
+                </form>
+                <p id="desk-matches" class="desk-meta" role="status"></p>
+                <ul id="need-list"></ul>
+                <p id="desk-no-matches"></p>
               </section>
+              <details id="desk-deferred" class="desk-block" hidden>
+                <summary></summary>
+                <ul class="desk-rows"></ul>
+              </details>
+              <details id="desk-maintenance" class="desk-block">
+                <summary>Inbox and maintenance</summary>
+                <p id="needs-panes" class="desk-meta"></p>
+                <ul id="desk-maintenance-rows" class="desk-rows"></ul>
+                <details id="standing" class="standing">
+                  <summary id="standing-count"></summary>
+                  <ul id="standing-rows"></ul>
+                </details>
+                <details id="hidden-alerts" hidden><summary id="hidden-count"></summary><ul id="hidden-rows"></ul></details>
+              </details>
+            </div>
+            <div>
+              <div id="detail-place">
+                <section id="need-detail" hidden>
+                  <button id="close-detail" type="button">Close</button>
+                  <h2 id="detail-title" tabindex="-1">Row detail</h2>
+                  <p id="detail-notice" role="status"></p>
+                  <div id="desk-detail-update" hidden>
+                    <p id="desk-detail-update-text"></p>
+                    <button id="desk-apply-update" type="button">Read update</button>
+                  </div>
+                  <div id="need-description"></div>
+                  <div id="need-actions"></div>
+                  <section id="desk-source-reader" aria-labelledby="desk-source-heading" hidden>
+                    <h3 id="desk-source-heading" tabindex="-1">Source record</h3>
+                    <pre id="message-body"></pre>
+                    <button id="desk-close-source" type="button">Back to issue</button>
+                  </section>
+                </section>
+              </div>
+              <section id="needs-commitments" class="desk-block" aria-label="Commitments" hidden></section>
+              <section id="needs-return" class="desk-block desk-return" aria-label="Changes since review" hidden></section>
             </div>
           </div>
         </section>
         <dialog id="need-sheet" aria-labelledby="detail-title"></dialog>
+        <section class="plant-only" id="plant-attention" aria-labelledby="need-figure" hidden>
+          <div class="desk-hero" id="plant-desk-hero">
+            <h2 id="need-figure">Reading current decisions</h2>
+            <p id="empty-needs"></p>
+            <p id="plant-desk-coverage" class="desk-meta"></p>
+            <button class="desk-retry" type="button" hidden>Retry decision read</button>
+          </div>
+          <div class="desk-overview-columns" id="plant-desk-content" hidden>
+            <div>
+              <section class="desk-block" aria-labelledby="plant-queue-heading">
+                <h3 id="plant-queue-heading">Decision queue</h3>
+                <ul id="plant-need-rows"></ul>
+                <a href="/needs" id="need-more">Open decision queue</a>
+              </section>
+              <section id="plant-return" class="desk-block desk-return" aria-label="Changes since review" hidden></section>
+            </div>
+            <aside>
+              <section id="plant-commitments" class="desk-block" aria-label="Commitments" hidden></section>
+              <section class="desk-block" aria-labelledby="plant-maintenance-heading">
+                <h3 id="plant-maintenance-heading">Operations</h3>
+                <a href="/needs#desk-maintenance" id="plant-standing">Inbox and maintenance</a>
+                <a href="#unanswered">Unanswered requests</a>
+                <a href="#census-heading">Agent census and capacity</a>
+              </section>
+            </aside>
+          </div>
+        </section>
         <section class="plant-only" aria-labelledby="census-heading">
           <h2 id="census-heading">Agents by state</h2>
           <p id="total"></p>
@@ -222,17 +294,6 @@
             <span id="plant-shift-counts"></span> ·
             <span id="plant-shift-gaps"></span></a
           >
-        </section>
-        <section class="plant-only" id="plant-attention" hidden>
-          <h2>
-            <a href="/needs" id="need-figure">Needs you</a>
-            <small id="need-oldest"></small>
-          </h2>
-          <small class="last-good"></small>
-          <ul id="plant-need-rows"></ul>
-          <p id="empty-needs"></p>
-          <a href="/needs" id="need-more" hidden></a>
-          <a href="/needs#standing" id="plant-standing" hidden></a>
         </section>
         <section class="plant-only" aria-labelledby="lines-heading">
           <h2 id="lines-heading">Lines</h2>

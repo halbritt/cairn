@@ -69,7 +69,9 @@
     cursor = "",
     delay = 1000,
     epoch = 0;
-  let authenticated = false, source, streamLimited = false;
+  let authenticated = false, source, streamLimited = false, transportFailed = false;
+  const decisionDesk = location.pathname === "/" || location.pathname === "/needs";
+  if (decisionDesk) document.body.classList.add("decision-desk-page");
   function recentStoreRead() {
     const age = elapsed(db);
     return connected && store === "live" && age >= 0 && age <= 10000;
@@ -222,13 +224,19 @@
         ? "Not live " + time(db)
         : "Waiting for the first read";
     set(fresh, label);
+    if (decisionDesk && authenticated) {
+      const phase = !connected && transportFailed ? "disconnected"
+        : store !== "waiting" && store !== "live" ? "failed"
+        : live ? (partial ? "partial" : "live") : "reading";
+      attention.updateConnection({ phase, observedAt: Number.isFinite(db) ? db : undefined });
+    }
     attention.ready();
     if (detail) detail.ready();
     const view = el("view");
     view.dataset.stale = String(stale);
     if (live || waiting) {
       for (const value of view.querySelectorAll(
-        "time[datetime]:not(.shift-clock):not(.until)",
+        "time[datetime]:not(.shift-clock):not(.until):not(.desk-clock)",
       ))
         set(value, age(Date.parse(value.dateTime)));
     }
@@ -392,6 +400,7 @@
       document.activeElement?.closest("[data-line]")?.dataset.line;
     const previousY = window.scrollY;
     census = c;
+    if (decisionDesk) document.body.dataset.deskSnapshot = "true";
     if (directoryPage) {
       el("view").hidden = false;
       directory(c);
@@ -497,7 +506,9 @@
   }
   function connect() {
     if (!authenticated || document.hidden) return;
+    source?.close();
     const own = ++epoch;
+    if (decisionDesk) attention.showInitial();
     windows = {};
     quota = tokens = undefined;
     connected = false;
@@ -608,6 +619,7 @@
       receivedAtTick = performance.now();
       serverAtTick = Date.parse(t.server_time);
       connected = receivedCensus;
+      if (connected) transportFailed = false;
       store = t.store;
       if (t.store === "live" && !t.db_observed_at) store = "not readable";
       if (
@@ -648,6 +660,7 @@
       attention.clearBody();
       if (detail) detail.clearBody();
       connected = false;
+      transportFailed = true;
       freshness();
       setTimeout(
         async () => {
@@ -664,6 +677,13 @@
         delay * (1 + Math.random() / 5),
       );
       delay = Math.min(30000, delay * 2);
+    };
+  }
+  for (const button of document.querySelectorAll(".desk-retry")) {
+    button.onclick = () => {
+      transportFailed = false;
+      connect();
+      freshness();
     };
   }
   function suspend() {
@@ -708,7 +728,7 @@
     const token = new URLSearchParams(location.hash.slice(1)).get("token");
     if (
       location.hash &&
-      !["#standing", "#station-inbox", "#station-controls"].includes(
+      !["#standing", "#desk-maintenance", "#desk-deferred", "#unanswered", "#census-heading", "#station-inbox", "#station-controls"].includes(
         location.hash,
       )
     )

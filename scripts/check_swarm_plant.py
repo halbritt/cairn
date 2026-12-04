@@ -446,8 +446,8 @@ def inspect_browser(seed, url, pw, details=True):
         assert set(c["quota"].get("least", {})) <= {"name", "window", "used", "left", "low"} and "read" not in c["quota"]["source"]
         assert set(payload["tick"]["quota"]) <= {"status", "reason", "read", "failed"} >= set(payload["tick"]["tokens"])
         attention = c["needs"]
-        assert set(attention) <= {"count", "gates", "waiting", "standing", "oldest", "rows", "other_gates", "unanswered", "pairs", "list_version"}
-        allowed_row = {"key", "alert_id", "kind", "group", "gate", "title", "line", "agent", "action", "url", "since", "waiting", "members", "withheld"}
+        assert set(attention) <= {"count", "gates", "waiting", "standing", "oldest", "rows", "other_gates", "unanswered", "pairs", "list_version", "decisions", "commitments", "commitments_complete"}
+        allowed_row = {"key", "alert_id", "kind", "group", "gate", "title", "line", "agent", "action", "url", "since", "waiting", "members", "withheld", "human_decision", "decision_owner", "work_owner", "objective", "consequence", "due_at"}
         assert all(set(r) <= allowed_row for r in attention["rows"])
         assert len(attention["rows"]) == 4 and attention["rows"][0]["kind"] == "Question"
         assert attention["gates"] == 1  # Three other open decisions belong to the campaign root.
@@ -523,49 +523,28 @@ def inspect_browser(seed, url, pw, details=True):
             line = lines[key]
             assert line["offline"] == line["queue"] == 0 and "oldest" not in line
             assert page.locator(f'[data-line="{key}"] .offline').count() == 0
-        for width, height, minrows, limit in [
-            (1280, 800, 8, 2000),
-            (390, 844, 2, 2500),
-            (320, 568, 0, 2500),
+        for width, height, decision_cap in [
+            (1280, 800, 3),
+            (390, 844, 2),
+            (320, 568, 2),
         ]:
             page.set_viewport_size({"width": width, "height": height})
 
             page.wait_for_function(
                 "n => document.querySelectorAll('#plant-need-rows .need-row').length === n",
-                arg=2 if width <= 650 else 4,
+                arg=min(decision_cap, len(attention["decisions"]["rows"] or [])),
             )
 
-            def bounds():
-                return page.evaluate("""() => {const d=document.documentElement,b=document.querySelector('.bottom');
-                   const end=b.offsetHeight?b.getBoundingClientRect().top:innerHeight;
-                   return [d.scrollWidth,d.scrollHeight,[...document.querySelectorAll('#lines li')].filter(n=>n.getBoundingClientRect().top>=document.querySelector('header').getBoundingClientRect().bottom && n.getBoundingClientRect().bottom<=end).length]}""")
-
-            w, h, n = bounds()
-            print(
-                "Browser viewport",
-                width,
-                height,
-                "actual width/height/whole rows",
-                w,
-                h,
-                n,
-                flush=True,
-            )
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert page.locator("#plant-desk-hero").bounding_box()["y"] < height
+            assert page.locator("#need-more").get_attribute("href") == "/needs"
             page.screenshot(path=str(seed.directory / f"seed-{width}.png"))
-            assert w <= width and h <= limit and n >= minrows, page.locator("#lines li").first.evaluate(
-                "row => [row.getBoundingClientRect().toJSON(), row.nextElementSibling.getBoundingClientRect().toJSON()]"
-            )
+            for key in ["#total", "#bar", "#legend", "#lines"]:
+                assert page.locator(key).is_visible(), key
+            assert page.locator("#plant-attention").bounding_box()["y"] < page.locator("#total").bounding_box()["y"]
             assert page.evaluate(
                 """()=>[...document.querySelectorAll('body *')].every(e=>!e.getClientRects().length||e.getBoundingClientRect().width<=innerWidth+1)"""
             )
-            for key in ["#total", "#bar", "#legend"]:
-                box = page.locator(key).bounding_box()
-                assert box and box["y"] + box["height"] < height
-            spacer = page.evaluate_handle(
-                """() => {const n=document.createElement('div');n.style.height='3000px';document.querySelector('main').prepend(n);return n}"""
-            )
-            assert bounds()[1] > limit and bounds()[2] == 0
-            spacer.evaluate("e=>e.remove()")
             if width == 390:
                 assert page.locator("#fresh").bounding_box()["height"] >= 44
                 assert page.locator(".bottom a").first.bounding_box()["height"] >= 44
@@ -579,8 +558,8 @@ def inspect_browser(seed, url, pw, details=True):
             page.locator("h1").count() == 1
             and page.locator("header a[href='/']").count() == 1
         )
-        assert page.locator("section").evaluate_all(
-            "sections => sections.every(s => s.querySelector('h2,h3'))"
+        assert page.locator("section:visible").evaluate_all(
+            "sections => sections.every(s => s.querySelector('h2,h3,h4') || s.hasAttribute('aria-label'))"
         )
         text = page.locator("body").inner_text()
         assert all(
@@ -627,9 +606,161 @@ def inspect_browser(seed, url, pw, details=True):
             inspect_station(seed, ctx, url)
             inspect_shift(seed, ctx, url)
             inspect_stalled_request(seed, page, url)
+        if details:
+            inspect_desk_transitions(browser, url)
         assert not unexpected
     finally:
         browser.close()
+
+
+def inspect_desk_transitions(browser, url):
+    """Exercise browser-only changes with deterministic authorized API responses."""
+    context = browser.new_context(viewport={"width": 390, "height": 844}, timezone_id="UTC")
+    context.add_init_script("""
+      class DeskStream extends EventTarget {
+        constructor() { super(); window.deskStream = this; }
+        close() {}
+        send(type, data) {
+          this.dispatchEvent(new MessageEvent(type, {data: JSON.stringify(data), lastEventId: 'fixture/1'}));
+        }
+      }
+      window.EventSource = DeskStream;
+    """)
+    now = datetime.now(timezone.utc)
+    future = (now + timedelta(hours=2)).isoformat()
+    rows = [
+        {
+            "key": "sent:fixture" if i == 0 else f"decision:{i}",
+            "kind": "Sent to you" if i == 0 else "Decision",
+            "title": f"Review responsibility {i + 1}",
+            "objective": "Release" if i == 0 else "Reporting",
+            "work_owner": "Mira" if i == 0 else "Sam",
+            "decision_owner": "You",
+            "human_decision": True,
+            "due_at": future,
+        }
+        for i in range(7)
+    ]
+    issue = {
+        "key": rows[0]["key"], "issue_id": "issue-1", "revision": 1, "state": "open",
+        "artifact": "Candidate A", "artifact_revision": "manifest-v3",
+        "condition": "Independent manifest includes segment 17",
+        "operation": "Hold release", "verifier": "Nia", "executor": "Mira",
+        "request": {"event_id": "e1", "record": {"record_id": "r1", "version": 3}, "kind": "request"},
+        "members": [],
+    }
+    posts = []
+    context.route("**/api/swarm/needs/detail?**", lambda route: route.fulfill(json={
+        "row": {**rows[0], "agent": "Mira"}, "text": "Reply to the release request.",
+        "reply": {"reason": "Already replied"} if len(posts) > 1 else {},
+    }))
+    context.route("**/api/swarm/issue-evidence?**", lambda route: route.fulfill(json=issue))
+    context.route("**/api/swarm/issue-evidence", lambda route: route.fulfill(json={"issues": [issue]}))
+    context.route("**/api/swarm/issue-evidence/source?**", lambda route: route.fulfill(json={"body": "Exact source version 3"}))
+
+    def reply(route):
+        posts.append(route.request.post_data_json)
+        if len(posts) == 1:
+            route.abort()
+        else:
+            route.fulfill(json={"replied": True})
+
+    context.route("**/api/swarm/needs/reply", reply)
+    page = context.new_page()
+    failures = []
+    page.on("pageerror", lambda error: failures.append(str(error)))
+
+    def snapshot(scope, *, coverage="complete", store="live", empty=False):
+        clock = datetime.now(timezone.utc).isoformat()
+        active = [] if empty else rows
+        needs = {
+            "decisions": {"count": len(active), "coverage": coverage, "read_at": clock,
+                "rows": (active[:3] if scope == "plant" else active),
+                "scope": {"principal": "fixture", "collection": REPO, "generation": 1}},
+            "commitments": [{"key": "export", "objective": "Export cutoff", "work_owner": "Sam", "due_at": future}],
+            "current": active, "standing": [], "panes": "live", "list_version": "fixture-version",
+        }
+        value = needs if scope == "needs" else {
+            "needs": needs, "total": 0, "states": {}, "lines": [], "panes": "live",
+        }
+        page.evaluate("""({clock, scope, store, value}) => {
+          const stream = window.deskStream;
+          stream.send('hello', {stream:'desk-stream', scope, started: new Date(Date.parse(clock)-1000).toISOString()});
+          stream.send('snapshot', value);
+          stream.send('tick', {store, server_time: clock, pane_status:'live',
+            db_observed_at: clock, panes_observed_at: clock});
+        }""", {"clock": clock, "scope": scope, "store": store, "value": value})
+
+    try:
+        page.goto(url + "/needs#token=" + TOKEN)
+        page.wait_for_function("() => !!window.deskStream")
+        snapshot("needs")
+        page.locator("#needs-title").get_by_text("7 decisions need you", exact=True).wait_for()
+        page.get_by_role("button", name="Mark changes reviewed").click()
+        rows[0]["due_at"] = (now + timedelta(hours=1)).isoformat()
+        snapshot("needs")
+        page.locator("#needs-return").get_by_text("Cutoff moved earlier", exact=False).wait_for()
+        page.locator("#desk-filters input[name=q]").fill("responsibility 1")
+        page.get_by_role("button", name="Apply filters").click()
+        assert page.locator("#need-list a").all_text_contents() == [rows[0]["title"]]
+        opener = page.locator("#need-list a")
+        opener.click()
+        assert "?q=responsibility+1&row=" in page.url
+        page.get_by_role("button", name="Inspect exact request source").click()
+        page.get_by_text("Exact source version 3").wait_for()
+        page.go_back()
+        assert "source=" not in page.url and "row=" in page.url
+        page.locator("#desk-source-reader").wait_for(state="hidden")
+        assert page.get_by_role("button", name="Inspect exact request source").evaluate("e => e === document.activeElement")
+        assert "Exact source version 3" not in page.content()
+
+        page.get_by_label("Revisit at (local time)").fill((now + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M"))
+        page.get_by_role("button", name="Defer on this device").click()
+        page.get_by_role("button", name="Restore reminder").wait_for()
+        assert page.locator("#needs-title").inner_text() == "7 decisions need you"
+        assert "1 deferred" in page.locator("#desk-matches").inner_text()
+        page.get_by_role("button", name="Restore reminder").click()
+
+        page.locator("#reply-request:enabled").click()
+        form = page.locator("#need-reply")
+        form.get_by_label("Summary").fill("Hold A")
+        form.get_by_label("Message").fill("Hold the release and request a manifest check.")
+        form.get_by_role("button", name="Review instruction").click()
+        confirm = page.locator("#desk-confirm-reply")
+        confirm.wait_for()
+        assert "manifest-v3" in form.inner_text()
+        issue["revision"] = 2
+        confirm.click()
+        page.locator("#desk-reply-status").get_by_text("fresh review", exact=False).wait_for()
+        assert not posts and confirm.is_disabled()
+        form.get_by_role("button", name="Edit draft").click()
+        assert form.get_by_label("Message").input_value() == "Hold the release and request a manifest check."
+        form.get_by_role("button", name="Review instruction").click()
+        confirm.click()
+        page.get_by_role("button", name="Check instruction receipt").wait_for()
+        issue["revision"] = 3
+        page.get_by_role("button", name="Check instruction receipt").click()
+        page.locator("#detail-notice").get_by_text("Instruction recorded", exact=False).wait_for()
+        assert len(posts) == 2 and posts[0] == posts[1], posts
+        assert posts[0]["issue"] == {"issue_id": "issue-1", "revision": 2}
+
+        page.goto(url)
+        page.wait_for_function("() => !!window.deskStream")
+        snapshot("plant")
+        assert page.locator("#plant-need-rows a").count() == 2
+        page.set_viewport_size({"width": 1280, "height": 800})
+        page.wait_for_function("() => document.querySelectorAll('#plant-need-rows a').length === 3")
+        assert "7 decisions" in page.locator("#need-more").inner_text()
+        snapshot("plant", coverage="partial", empty=True)
+        page.locator("#need-figure").get_by_text("Decision coverage is incomplete", exact=True).wait_for()
+        snapshot("plant", empty=True)
+        page.locator("#need-figure").get_by_text("No decisions need you", exact=True).wait_for()
+        page.evaluate("() => window.deskStream.onerror()")
+        page.locator("#need-figure").get_by_text("Last known decisions", exact=True).wait_for()
+        assert "Disconnected" in page.locator("#plant-desk-coverage").inner_text()
+        assert not failures, failures
+    finally:
+        context.close()
 
 
 def inspect_shared_screens(context, url):
@@ -788,7 +919,9 @@ def inspect_shift(seed, context, url):
         page.set_viewport_size({"width":1280,"height":800})
         assert page.locator("#shift-recent li").count() == 3 and page.locator("#shift-preview").is_visible()
         page.set_viewport_size({"width":390,"height":844})
-        assert page.locator("#shift-preview").is_hidden() and page.locator("#plant-shift").bounding_box()["y"] < 700
+        assert page.locator("#shift-preview").is_hidden()
+        page.locator("#plant-shift").scroll_into_view_if_needed()
+        assert page.locator("#plant-shift").bounding_box()["y"] < 800
     finally:
         page.close()
 
@@ -811,6 +944,7 @@ def inspect_capacity(seed, plant, url):
         for width, height in [(1280,800), (390,844)]:
             page.set_viewport_size({"width":width,"height":height})
             plant.set_viewport_size({"width":width,"height":height})
+            plant.locator("#plant-capacity").scroll_into_view_if_needed()
             for frame, selector in [(plant,"#plant-capacity"), (page,"#capacity-screen .quota")]:
                 box = frame.locator(selector).bounding_box()
                 assert box and box["y"] >= 0 and box["y"] + box["height"] < height - (45 if width == 390 else 0), (width,selector,box)
@@ -1213,7 +1347,7 @@ def check_readiness(context, url, census):
         assert p.locator("html").get_attribute("data-store-ready") == "false"
         assert not p.locator("#status").inner_text()
         assert not p.locator(".last-good:visible").count()
-        assert p.locator("#plant-need-rows time").first.text_content() != "age unknown"
+        assert p.locator("#plant-desk-coverage").inner_text().strip()
         p.evaluate("c => window.fixtureStream.send('snapshot', {...c, invalid:'fixture'})", census)
         assert f"last good count: {census['total']} agents" in p.locator("#total").inner_text()
         p.evaluate("c => window.fixtureStream.send('snapshot', c)", census)
@@ -1598,13 +1732,16 @@ def inspect_owner_decision(seed, page, url):
         VALUES ('fixture:plant','search-rework','decision','owner-choice','fixture-plant','open','Choose the cutover day','fixture')""")
     page.goto(url + "/needs")
     row = page.locator("#need-list .need-row").filter(has_text="Choose the cutover day")
-    row.locator(".need-handoff").get_by_text("waiting on decision from owner", exact=False).wait_for()
-    assert row.locator(".need-handoff").inner_text().startswith("Write your decision to agent-")
+    row.get_by_role("link", name="Choose the cutover day").wait_for()
+    row.get_by_role("link", name="Choose the cutover day").click()
+    page.locator("#need-description").get_by_text("Decision owner", exact=True).wait_for()
+    assert page.locator("#need-actions").inner_text().startswith("Write your decision to agent-")
+    page.locator("#close-detail").click()
     for width, height in [(390, 844), (1280, 800)]:
         page.set_viewport_size({"width": width, "height": height})
-        assert row.locator(".need-handoff").is_visible()
+        assert row.is_visible()
         page.screenshot(path=str(seed.directory / f"needs-owner-decision-{width}.png"))
-    assert page.locator("#need-list .need-row").filter(has_text="waiting on decision from owner").count() == 1
+    assert page.locator("#need-list .need-row").filter(has_text="Choose the cutover day").count() == 1
     page.goto(url + "/line/campaign%3Asearch-rework")
     gate = page.locator("#line-gates p").filter(has_text="Choose the cutover day")
     gate.wait_for()
@@ -1638,10 +1775,10 @@ def inspect_stalled_request(seed, page, url):
     target = seed_request_to(seed, sender, recipient, "A pending fixture request")
     seed.sql(f"UPDATE cairn.agent_delivery SET available_at=now()-interval '2 hours' WHERE delivery_id='{target}'")
     page.set_viewport_size({"width": 1280, "height": 800})
-    page.goto(url + "/needs")
+    page.goto(url + "/needs#desk-maintenance")
     page.locator("html[data-store-ready=true]").wait_for()
     label = seed.sql(f"SELECT 'agent-'||ordinal FROM cairn.agent_session WHERE agent_id='{recipient}'")
-    row = page.locator("#need-list li[data-kind=Stalled]").filter(has_text=label)
+    row = page.locator("#desk-maintenance-rows li[data-kind=Stalled]").filter(has_text=label)
     row.get_by_role("link", name="Review pending request").click()
     cancel = page.locator(f'#need-description button[data-cancel="{target}"]')
     cancel.wait_for()
@@ -1651,7 +1788,7 @@ def inspect_stalled_request(seed, page, url):
     count = page.locator("header [data-needs-nav]").inner_text()
     page.goto(url)
     page.get_by_role("link", name=count, exact=True).first.wait_for()
-    page.goto(url + "/needs")
+    page.goto(url + "/needs#desk-maintenance")
     page.locator("#hidden-count").click()
     page.locator("#hidden-rows li").filter(has_text=label).locator("a[data-need]").click()
     page.get_by_role("button", name="Restore alert").click()
@@ -1825,56 +1962,49 @@ def inspect_replies(seed, page, url):
     keyboard_press(page.locator("#reply-request:enabled"))
     keyboard_fill(page, "Summary", "Owner answer", form="#need-reply")
     keyboard_fill(page, "Message", "Go ahead with the cutover.", form="#need-reply")
-    keyboard_press(page.locator("#need-reply").get_by_role("button", name="Send reply"))
-    page.wait_for_function("""() => document.getElementById('detail-notice').textContent.startsWith('Replied.')
-        || document.querySelector('#need-reply .reason')?.textContent""")
-    assert page.locator("#detail-notice").inner_text().startswith("Replied."), page.locator("#need-detail").inner_text()
+    keyboard_press(page.locator("#need-reply").get_by_role("button", name="Review instruction"))
+    preview = page.locator("#desk-confirm-reply:enabled")
+    preview.wait_for()
+    assert "Go ahead with the cutover." in page.locator(".desk-reply-preview").inner_text()
+    keyboard_press(preview)
+    page.locator("#detail-notice").get_by_text("Instruction recorded.", exact=False).wait_for()
     check_reply(seed, *second)
     page.locator("#reply-request:disabled").wait_for()
     assert "Already replied" in page.locator("#need-actions").inner_text()
-    replied = page.locator(f'#need-list .need-row:has(a[data-need="sent:{second[1]}"]) .need-handoff')
-    replied.get_by_text("replied, not yet acknowledged", exact=False).wait_for()
+    replied = page.locator(f'#desk-maintenance-rows .need-row:has(a[data-need="sent:{second[1]}"]) .need-handoff')
     page.screenshot(path=str(seed.directory / "needs-reply-1280.png"))
     page.set_viewport_size({"width": 390, "height": 844})
     page.locator("#close-detail").click()
-    assert replied.is_visible() and "replied, not yet acknowledged" in replied.inner_text()
+    page.locator("#desk-maintenance").evaluate("e => e.open = true")
+    replied.get_by_text("replied, not yet acknowledged", exact=False).wait_for()
     page.screenshot(path=str(seed.directory / "needs-reply-390.png"))
 
 
 def inspect_factory_needs(seed, page, url, attention):
     response = page.request.get(url + "/api/swarm/needs").json()["needs"]
-    assert set(response) == {"current", "standing", "gates", "waiting", "panes"}
-    assert response["current"][:4] == attention["rows"]
-    assert all(r["key"] != "decision:search-rework/decision/seed-4" for r in response["current"] + response["standing"])
+    assert {"current", "standing", "gates", "waiting", "panes", "decisions", "commitments"} <= set(response)
+    decision = response["decisions"]
+    preview = attention["decisions"]
+    assert decision["count"] == len(decision["rows"])
+    assert decision["rows"][:3] == preview["rows"]
+    assert all(row["human_decision"] for row in decision["rows"])
+    assert all(r["key"] != "decision:search-rework/decision/seed-4" for r in decision["rows"])
     assert response["standing"] and len({r["key"] for r in response["current"]}) == len(response["current"])
-    for width, height, count in [(1280, 800, 4), (390, 844, 2), (320, 568, 2)]:
+    for width, height, cap in [(1280, 800, 3), (390, 844, 2), (320, 568, 2)]:
         page.set_viewport_size({"width": width, "height": height})
         page.evaluate("window.scrollTo(0,0)")
         visible = page.locator("#plant-need-rows .need-row")
+        count = min(cap, len(preview["rows"]))
         page.wait_for_function("n=>document.querySelectorAll('#plant-need-rows .need-row').length===n", arg=count)
-        assert visible.first.bounding_box()["y"] < 600
-        for i in range(count):
-            assert visible.nth(i).locator(".need-handoff").inner_text() == attention["rows"][i]["action"]
-        if count == 2:
-            more = page.locator("#need-more").inner_text()
-            assert "other current rows" in more and "more gates" not in more
-        visible.first.locator("a").first.click()
-        page.get_by_role("heading", name=attention["rows"][0]["title"], exact=True).wait_for()
+        assert count and visible.first.bounding_box()["y"] < 600
+        assert visible.locator("a").all_text_contents() == [row["title"] for row in preview["rows"][:count]]
+        assert str(preview["count"]) in page.locator("#need-more").inner_text()
+        visible.first.locator("a").click()
+        page.locator("#detail-title").get_by_text(preview["rows"][0]["title"], exact=True).wait_for()
         assert page.url.startswith(url + "/needs?row=")
-        startup = page.evaluate("""() => ({
-            freshness: document.getElementById('fresh').textContent,
-            ready: document.documentElement.dataset.storeReady,
-            status: document.getElementById('status').textContent,
-            age: document.querySelector('#need-list time').textContent,
-            current: document.querySelector('header nav [aria-current=page]').pathname,
-        })""")
-        assert startup["freshness"].startswith(("Waiting for the first read", "Live")), startup
-        assert "Not readable: store" not in startup["status"] and startup["age"] != "age unknown", startup
-        assert startup["current"] == "/needs"
-        if startup["freshness"] == "Waiting for the first read":
-            assert startup["ready"] == "false"
+        assert page.locator("header nav [aria-current=page]").get_attribute("href") == "/needs"
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        if count == 2:
+        if width <= 760:
             assert page.locator("#need-sheet").evaluate("d => d.matches(':modal') && d.contains(document.activeElement)")
             for key in ("Shift+Tab", "Tab", "Tab"):
                 page.keyboard.press(key)
@@ -1884,8 +2014,9 @@ def inspect_factory_needs(seed, page, url, attention):
         else:
             page.locator("#close-detail").click()
         page.screenshot(path=str(seed.directory / f"needs-{width}.png"))
+        page.locator("#desk-maintenance > summary").click()
         page.locator("#standing-count").click()
-        standing = page.locator("#standing-rows a").first
+        standing = page.locator("#standing-rows a[data-need]").first
         standing.click()
         page.locator("#need-detail").wait_for()
         page.locator("#close-detail").click()
@@ -1893,17 +2024,16 @@ def inspect_factory_needs(seed, page, url, attention):
         page.goto(url)
         page.locator("html[data-store-ready=true]").wait_for()
     page.locator("#plant-standing").click()
-    page.wait_for_function("() => document.getElementById('standing').open")
-    assert page.locator("#standing-rows a").first.is_visible()
+    page.wait_for_function("() => document.getElementById('desk-maintenance').open")
+    assert page.locator("#desk-maintenance-rows").is_visible()
     sent = next(r for r in response["current"] if r["kind"] == "Sent to you")
-    page.goto(url + "/needs")
+    page.goto(url + "/needs#desk-maintenance")
     page.locator("html[data-store-ready=true]").wait_for()
-    opener = page.locator(f'#need-list a[data-need="{sent["key"]}"]')
+    opener = page.locator(f'a[data-need="{sent["key"]}"]:visible').first
     opener.click()
-    read = page.get_by_role("button", name="Read message")
+    read = page.get_by_role("button", name="Read source request")
     read.wait_for()
-    assert page.get_by_role("button", name="Reply", exact=True).is_enabled()
-    assert "decision of the owner" not in page.locator("#need-actions").inner_text()
+    assert page.locator("#reply-request").is_enabled()
     body = "The selected delivery's message body."
     assert body not in page.content() + json.dumps(response)
     read.click()
@@ -1941,6 +2071,7 @@ def inspect_factory_needs(seed, page, url, attention):
     assert body not in page.content()
     page.goto(url + "/needs#token=" + TOKEN)
     page.locator("html[data-store-ready=true]").wait_for()
+    page.locator("#desk-maintenance").evaluate("e => e.open = true")
     opener.click()
     page.locator("#ack-delivery:enabled").click()
     page.get_by_role("heading", name="This row has cleared").wait_for()

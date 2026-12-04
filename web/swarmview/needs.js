@@ -2,7 +2,7 @@
 
 function factoryAttention({ el, node, set, age, time, state }) {
   const full = location.pathname === "/needs";
-  const mobile = window.matchMedia("(max-width: 650px)");
+  const mobile = window.matchMedia("(max-width: 760px)");
   let list,
     preview,
     selected,
@@ -10,7 +10,10 @@ function factoryAttention({ el, node, set, age, time, state }) {
     selectionVersion = 0,
     opener,
     retry;
-  let detail, bodyController, detailController;
+  let detail, bodyController, detailController, pendingDetail, sourceOpener;
+  let evidenceIndex, indexRequest, plantList, plantListVersion, plantListRequest;
+  let evidenceCheckAt = 0;
+  let previewsInvalid = false;
   const detailCache = new Map();
   const panel = el("need-detail"),
     dialog = el("need-sheet"),
@@ -26,14 +29,49 @@ function factoryAttention({ el, node, set, age, time, state }) {
       return new Set();
     }
   }
-  let hidden = readHidden(), previewVersion, previewList, previewRequest;
+  let hidden = readHidden(), preferenceKey, preferences = {};
+  let connection = { phase: "reading" }, wakeAt;
+  const deskPrefix = "cairn.swarm.decision-desk.";
+  const endedDeferrals = new Map();
+  const filters = el("desk-filters");
+  const sections = new Set(["#desk-maintenance", "#standing", "#desk-deferred"]);
+
+  function readPreferences() {
+    try {
+      const saved = preferenceKey && JSON.parse(localStorage.getItem(preferenceKey));
+      return saved && typeof saved === "object" ? saved : {};
+    } catch {
+      return {};
+    }
+  }
+  function scopePreferences(scope) {
+    const next = scope?.principal && scope?.collection && scope?.generation != null
+      ? deskPrefix + JSON.stringify([scope.principal, scope.collection, scope.generation])
+      : undefined;
+    if (next !== preferenceKey) {
+      preferenceKey = next;
+      preferences = readPreferences();
+      endedDeferrals.clear();
+    }
+  }
+  function savePreferences(next) {
+    if (!preferenceKey) return false;
+    try {
+      localStorage.setItem(preferenceKey, JSON.stringify(next));
+      preferences = next;
+      return true;
+    } catch {
+      return false;
+    }
+  }
   function redraw() {
-    if (full && list) renderList(list);
+    if (full && list) renderList(list, { reloadDetail: false });
     else if (preview) renderPlant(preview);
   }
   window.addEventListener("storage", (event) => {
-    if (event.key === null || event.key.startsWith(hidePrefix)) {
+    if (event.key === null || event.key === preferenceKey || event.key.startsWith(hidePrefix)) {
       hidden = readHidden();
+      preferences = readPreferences();
       redraw();
       if (full && detail) writeDetail(detail, false);
     }
@@ -53,7 +91,14 @@ function factoryAttention({ el, node, set, age, time, state }) {
     el("toggle-alert")?.focus({preventScroll: true});
   }
   const chosen = () => new URLSearchParams(location.search).get("row");
-  const detailURL = (key) => "/needs?" + new URLSearchParams({ row: key });
+  function detailURL(key) {
+    const params = new URLSearchParams(full ? location.search : "");
+    params.delete("source");
+    if (key) params.set("row", key);
+    else params.delete("row");
+    const hash = full && sections.has(location.hash) ? location.hash : "";
+    return "/needs" + (params.size ? "?" + params : "") + hash;
+  }
   const since = (stamp) => (stamp ? age(Date.parse(stamp)) : "age unknown");
   function ageNode(stamp) {
     const value = node("time", "", since(stamp));
@@ -69,13 +114,17 @@ function factoryAttention({ el, node, set, age, time, state }) {
     ++bodyVersion;
     bodyController?.abort();
     bodyController = null;
+    sourceOpener = undefined;
     el("message-body").replaceChildren();
+    el("desk-source-reader").hidden = true;
+    panel.classList.remove("desk-reading-source");
   }
   function closeDetail(moveFocus = true) {
     ++selectionVersion;
     detailController?.abort();
     clearBody();
-    selected = detail = retry = noticeKey = undefined;
+    selected = detail = retry = noticeKey = pendingDetail = undefined;
+    el("desk-detail-update").hidden = true;
     closeReply();
     if (dialog.open) dialog.close();
     desktop.append(panel);
@@ -94,7 +143,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
     if (mobile.matches && !dialog.open) {
       dialog.append(panel);
       dialog.showModal();
-      el("close-detail").focus();
+      (panel.classList.contains("desk-reading-source") ? el("desk-source-heading") : el("close-detail")).focus();
     } else if (!mobile.matches && dialog.open) {
       dialog.close();
       desktop.append(panel);
@@ -153,80 +202,192 @@ function factoryAttention({ el, node, set, age, time, state }) {
     }
     return li;
   }
-  const gateCount = n => n + (n === 1 ? " gate" : " gates");
-  function navCount(n) {
+  const title = (row) => row.question || row.title;
+  const issueKey = (row) => row.issue_id || row.key;
+  const paintedRows = new WeakMap();
+  const due = (row) => Date.parse(row.due_at);
+  const objectiveName = (row) => row.objective || "Objective unknown";
+  const decisions = (data) => data.decisions ? rows(data.decisions.rows)
+    : rows(data.current || data.rows).filter(row => row.owner_decision === true);
+  const decisionCount = (data) => data.decisions?.count ?? decisions(data).length;
+  const utc = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
+  });
+  function cutoff(stamp) {
+    const ms = Date.parse(stamp);
+    if (!Number.isFinite(ms)) return node("span", "desk-cutoff", "No cutoff supplied");
+    const label = node("time", "desk-cutoff desk-clock", utc.format(ms) + " UTC");
+    label.dateTime = stamp;
+    return label;
+  }
+  function decisionRow(row) {
+    const li = node("li", "need-row desk-decision");
+    const a = link(title(row), detailURL(row.key));
+    selectLink(a, row.key);
+    const meta = node("span", "desk-meta", objectiveName(row) + " · " + (row.work_owner || "Work owner unknown"));
+    li.append(a, cutoff(row.due_at));
+    if (row.consequence) li.append(node("p", "desk-consequence", row.consequence));
+    li.append(meta);
+    return li;
+  }
+  function updateRows(id, items, render, fallback) {
+    const target = el(id);
+    const signature = JSON.stringify(items);
+    if (paintedRows.get(target) === signature) return;
+    paintedRows.set(target, signature);
+    const active = document.activeElement;
+    const key = target.contains(active) && active.dataset.need;
+    target.replaceChildren(...items.map(render));
+    if (key) {
+      const next = [...target.querySelectorAll("[data-need]")].find(a => a.dataset.need === key);
+      (next || fallback)?.focus({ preventScroll: true });
+    }
+  }
+  function deferralEnd(row, saved) {
+    if (saved.until <= Date.now()) return "The reminder is due.";
+    if (row.decision_owner !== saved.owner) return "The reminder ended because the decision owner changed.";
+    if (Number.isFinite(due(row)) && (saved.due == null || due(row) < saved.due))
+      return "The reminder ended because the cutoff moved earlier.";
+    const issue = rows(evidenceIndex?.issues).find(issue => issue.key === row.key);
+    if (issue?.state === "reopened" && issue.revision !== saved.failedCheck)
+      return "The reminder ended because a check reopened this issue.";
+  }
+  function deferral(row) {
+    const saved = preferences.deferred?.[issueKey(row)];
+    if (saved && !deferralEnd(row, saved)) return saved;
+  }
+  function reconcileDeferrals(items) {
+    const deferred = { ...preferences.deferred };
+    let changed = false;
+    for (const row of items) {
+      const key = issueKey(row);
+      const saved = deferred[key];
+      const reason = saved && deferralEnd(row, saved);
+      if (reason) {
+        changed = true;
+        endedDeferrals.set(key, reason);
+        delete deferred[key];
+      }
+    }
+    if (changed) savePreferences({ ...preferences, deferred });
+  }
+  function scheduleDeferrals(items) {
+    clearTimeout(wakeAt);
+    const next = Math.min(...items.map(row => deferral(row)?.until ?? Infinity));
+    if (Number.isFinite(next))
+      wakeAt = setTimeout(redraw, Math.max(0, next - Date.now()));
+  }
+  function formatCount(count) {
+    return count + (count === 1 ? " decision needs you" : " decisions need you");
+  }
+  function coverage(data) {
+    if (connection.phase !== "live") return connection.phase;
+    return data?.decisions?.coverage || "partial";
+  }
+  function updateDeskStatus() {
+    const data = full ? list : preview;
+    const phase = coverage(data);
+    const total = data && decisionCount(data);
+    const heading = el(full ? "needs-title" : "need-figure");
+    if (!heading || heading.closest("[hidden]")) return;
+    const hero = el(full ? "needs-hero" : "plant-desk-hero");
+    const projectionRead = Date.parse(data?.decisions?.read_at);
+    const stamp = connection.observedAt ?? (Number.isFinite(projectionRead) ? projectionRead : undefined);
+    const scoped = "Operator decisions in this collection";
+    const lastRead = stamp ? (phase === "complete" ? " · Read " : " · Last successful read ") + utc.format(stamp) + " UTC" : "";
+    const complete = phase === "complete";
+    const lastKnown = data && ["disconnected", "failed", "reading"].includes(phase);
+    const label = lastKnown ? "Last known decisions" : ({
+      reading: "Reading current decisions",
+      failed: "Decisions could not be read",
+      disconnected: "Decision desk disconnected",
+      partial: total ? "At least " + formatCount(total) : "Decision coverage is incomplete",
+      complete: total ? formatCount(total) : "No decisions need you",
+    })[phase] || "Decision coverage is incomplete";
+    set(heading, label);
+    hero.dataset.tone = complete ? (total ? "attention" : "quiet") : "uncertain";
+    const coverageNote = ({
+      partial: "Some decision sources are unavailable.",
+      failed: "The current decision read failed.",
+      disconnected: "Disconnected. Live actions require a fresh read.",
+      reading: "Waiting for a current read.",
+    })[phase] || "";
+    set(el(full ? "needs-coverage" : "plant-desk-coverage"),
+      [scoped + lastRead, coverageNote, lastKnown && total ? formatCount(total) + " as of that read." : ""].filter(Boolean).join(" "));
+    hero.querySelector(".desk-retry").hidden = !["disconnected", "failed", "partial"].includes(phase);
     for (const a of document.querySelectorAll("[data-needs-nav]"))
-      set(a, "Needs you (" + n + ")");
+      set(a, complete && total ? "Needs you (" + total + ")" : "Needs you");
+    if (!full && data) {
+      const total = decisionCount(data);
+      set(el("need-more"), total
+        ? "See all " + total + (complete ? "" : " known") + (total === 1 ? " decision" : " decisions")
+        : "Open decision queue");
+    }
+  }
+  function showInitial() {
+    el("view").hidden = false;
+    el(full ? "needs-screen" : "plant-attention").hidden = false;
+    updateDeskStatus();
+  }
+  function updateConnection(next) {
+    const previous = connection.phase;
+    connection = next;
+    if (previous !== next.phase && next.phase !== "live") {
+      invalidatePreview();
+      indexRequest?.abort();
+    }
+    updateDeskStatus();
+    if (next.phase === "live") refreshEvidenceIndex();
+    const data = full ? list : preview;
+    if (data && previous !== next.phase) {
+      if (full) renderList(data, { reloadDetail: false });
+      else renderPlant(data);
+    }
+  }
+  function renderCommitments(id, data) {
+    const panel = el(id);
+    const commitments = rows(data.commitments);
+    const heading = node("h3", "", "Commitments");
+    const items = node("ul", "desk-rows desk-commitments");
+    for (const commitment of commitments) {
+      const li = node("li");
+      const name = commitment.title || commitment.objective;
+      li.append(commitment.url ? link(name, commitment.url) : node("strong", "", name));
+      li.append(cutoff(commitment.due_at), node("p", "desk-meta",
+        [commitment.work_owner || "Work owner unknown", commitment.consequence].filter(Boolean).join(" · ")));
+      items.append(li);
+    }
+    const empty = Array.isArray(data.commitments) && connection.phase === "live"
+      ? "No commitments in this scope." : "Commitments are unavailable for this read.";
+    const signature = JSON.stringify([commitments, empty]);
+    if (paintedRows.get(panel) === signature) return;
+    paintedRows.set(panel, signature);
+    panel.replaceChildren(heading, commitments.length ? items : node("p", "desk-meta", empty));
+    panel.hidden = false;
   }
   function renderPlant(data) {
     preview = data;
     if (!data) return;
-    // Plant normally receives four preview rows. Fetch the full list only
-    // for a personalized view, once per change to the list.
-    if (hidden.size && previewVersion !== data.list_version && previewRequest !== data.list_version) {
-      const version = data.list_version;
-      previewRequest = version;
-      fetch("/api/swarm/needs").then(async (response) => {
-        if (!response.ok) throw Error();
-        const body = await response.json();
-        if (preview?.list_version !== version) return;
-        previewList = body.needs;
-        previewVersion = version;
-        renderPlant(preview);
-      }).catch(() => {
-        if (preview?.list_version === version)
-          set(el("empty-needs"), "Showing the full queue. Browser preferences could not be applied.");
-      }).finally(() => {
-        if (previewRequest === version) previewRequest = undefined;
-      });
-    }
-    let personalized = false;
-    if (hidden.size && previewList && previewVersion === data.list_version) {
-      const visible = rows(previewList.current).filter(r => !hidden.has(r.alert_id));
-      const standing = rows(previewList.standing).filter(r => !hidden.has(r.alert_id));
-      personalized = visible.length !== rows(previewList.current).length;
-      data = {...data, rows: visible.slice(0, 4), count: visible.length,
-        gates: visible.filter(r => r.gate).length, standing: standing.length,
-        oldest: visible.map(r => r.since).filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b))[0],
-        other_gates: visible.slice(4).filter(r => r.gate).map(r => r.title)};
-    }
-    navCount(data.count);
+    scopePreferences(data.decisions?.scope);
+    const all = decisions(plantListVersion === data.list_version && plantList ? plantList : data);
+    reconcileDeferrals(all);
+    const active = all.filter(row => !deferral(row));
+    const limit = mobile.matches ? 2 : 3;
+    const shown = active.slice(0, limit);
+    if (decisionCount(data) > all.length && (active.length < limit || preferences.review))
+      readPlantList(data.list_version);
+    scheduleDeferrals(all);
     el("plant-attention").hidden = false;
+    el("plant-desk-content").hidden = false;
     el("unanswered").hidden = false;
-    set(
-      el("need-figure"),
-      data.count +
-        (data.count === 1 ? " needs you · " : " need you · ") +
-        gateCount(data.gates) + " · " +
-        data.waiting +
-        (personalized ? " waiting across all rows" : " waiting"),
-    );
-    const oldest = el("need-oldest");
-    oldest.replaceChildren();
-    if (data.oldest) oldest.append("Oldest ", ageNode(data.oldest));
-    const limit = mobile.matches ? 2 : 4,
-      shown = rows(data.rows).slice(0, limit);
-    const names = rows(data.rows)
-      .slice(limit)
-      .filter((r) => r.gate)
-      .map((r) => r.title)
-      .concat(rows(data.other_gates));
-    const focusKey = document.activeElement?.dataset.need;
-    el("plant-need-rows").replaceChildren(...shown.map(rowView));
-    if (focusKey)
-      [...el("plant-need-rows").querySelectorAll("[data-need]")]
-        .find((a) => a.dataset.need === focusKey)?.focus({ preventScroll: true });
-    const more = data.count - shown.length - names.length;
-    const words = [];
-    if (names.length)
-      words.push(names.length + " more gates: " + names.join(", "));
-    if (more) words.push(more + " other current rows");
-    set(el("need-more"), words.join(" · "));
-    el("need-more").hidden = !words.length;
-    set(el("plant-standing"), data.standing + " standing rows");
-    el("plant-standing").hidden = !data.standing;
-    set(el("empty-needs"), shown.length ? "" : "Nothing needs you.");
-    set(el("pair-heading"), "Unanswered requests (" + data.unanswered + " total)");
+    updateDeskStatus();
+    set(el("empty-needs"), decisionCount(data) === 1 && shown.length === 1 ? title(shown[0]) : "");
+    updateRows("plant-need-rows", shown, decisionRow, el("need-more"));
+    set(el("plant-standing"), "Inbox and maintenance");
+    renderCommitments("plant-commitments", data);
+    refreshEvidenceIndex();
+    renderDigest("plant-return", data);
+    set(el("pair-heading"), "Unanswered requests (" + (data.unanswered || 0) + " total)");
     const pairRows = rows(data.pairs).map((p) => {
       const li = node("li");
       li.append(
@@ -241,66 +402,532 @@ function factoryAttention({ el, node, set, age, time, state }) {
     if (!pairRows.length)
       pairRows.push(node("li", "", data.unanswered
         ? "No online agent is waiting for a reply to its request."
-        : "No request is without a reply."));
+        : "No request is without a reply in the last read."));
     el("pair-order").hidden = !rows(data.pairs).length;
     el("pair-rows").replaceChildren(...pairRows);
   }
-  function renderList(data) {
+  function readFilters() {
+    return new URLSearchParams(location.search);
+  }
+  function filterOptions(name, items, selectedValue) {
+    const element = filters.elements.namedItem(name);
+    const values = [...new Set([...items, selectedValue].filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    const previous = [...element.options].slice(1).map(option => option.value);
+    if (JSON.stringify(previous) !== JSON.stringify(values))
+      element.replaceChildren(element.options[0], ...values.map(value => new Option(value, value)));
+    element.value = selectedValue || "";
+  }
+  const ownerText = (row) => row.work_owner || "Work owner unknown";
+  function filterDecisions(items) {
+    const query = readFilters();
+    const value = (name) => query.get(name) || "";
+    for (const key of ["q", "status", "cutoff"]) {
+      const input = filters.elements.namedItem(key);
+      if (input !== document.activeElement) input.value = value(key);
+    }
+    filterOptions("owner", items.map(ownerText), value("owner"));
+    filterOptions("objective", items.map(objectiveName), value("objective"));
+    const term = value("q").trim().toLocaleLowerCase();
+    return items.filter(row => {
+      const deferred = Boolean(deferral(row));
+      if (value("status") !== "all" && (value("status") === "deferred") !== deferred) return false;
+      if (value("owner") && ownerText(row) !== value("owner")) return false;
+      if (value("objective") && objectiveName(row) !== value("objective")) return false;
+      if (value("cutoff") && (value("cutoff") === "known") !== Number.isFinite(due(row))) return false;
+      return !term || [title(row), row.affected_object, row.decision_owner, ownerText(row), objectiveName(row)]
+        .filter(Boolean).some(field => field.toLocaleLowerCase().includes(term));
+    });
+  }
+  function applyFilterURL(params) {
+    const search = params.toString();
+    history.pushState(null, "", "/needs" + (search ? "?" + search : ""));
+    if (list) renderList(list);
+  }
+  filters.onsubmit = (event) => {
+    event.preventDefault();
+    const params = new URLSearchParams();
+    for (const [key, value] of new FormData(filters))
+      if (value.trim()) params.set(key, value.trim());
+    if (chosen()) params.set("row", chosen());
+    applyFilterURL(params);
+  };
+  el("desk-clear-filters").onclick = (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    applyFilterURL(new URLSearchParams(chosen() ? { row: chosen() } : {}));
+  };
+  function renderDeferred(items) {
+    const root = el("desk-deferred");
+    root.hidden = !items.length;
+    set(root.querySelector("summary"), "Deferred · " + items.length + " still unresolved");
+    const ul = root.querySelector("ul");
+    const signature = JSON.stringify(items.map(row => [row, deferral(row).until]));
+    if (paintedRows.get(ul) === signature) return;
+    paintedRows.set(ul, signature);
+    const active = ul.contains(document.activeElement) && document.activeElement.dataset.need;
+    ul.replaceChildren(...items.map(row => {
+      const li = decisionRow(row);
+      li.append(node("p", "desk-meta", "Revisit " + utc.format(deferral(row).until) + " UTC"));
+      return li;
+    }));
+    if (active) [...ul.querySelectorAll("[data-need]")].find(link => link.dataset.need === active)?.focus({ preventScroll: true });
+  }
+  function openSection() {
+    if (sections.has(location.hash)) {
+      const target = el(location.hash.slice(1));
+      target.open = true;
+      if (target.id === "standing") el("desk-maintenance").open = true;
+    }
+  }
+  function renderList(data, { reloadDetail = true } = {}) {
     list = data;
-    el("view").hidden = false;
-    el("needs-screen").hidden = false;
-    const current = rows(data.current).filter(r => !hidden.has(r.alert_id)),
-      standing = rows(data.standing).filter(r => !hidden.has(r.alert_id)),
-      dismissed = [...rows(data.current), ...rows(data.standing)].filter(r => hidden.has(r.alert_id));
+    scopePreferences(data.decisions?.scope);
+    const all = decisions(data);
+    reconcileDeferrals(all);
+    const deferred = all.filter(row => deferral(row));
+    const showing = filterDecisions(all);
+    scheduleDeferrals(all);
+    showInitial();
+    el("decision-list").hidden = false;
+    const known = coverage(data) !== "complete";
+    set(el("desk-matches"), showing.length + " shown · " + decisionCount(data) + (known ? " known" : "") + " unresolved" +
+      (deferred.length ? " · " + deferred.length + " deferred" : ""));
+    set(el("desk-no-matches"), showing.length ? "" : all.length
+      ? "No decisions match these filters."
+      : known ? "No decisions were available in this read." : "No decisions need you in this scope.");
+    updateRows("need-list", showing, decisionRow, el("needs-title"));
+    renderDeferred(deferred);
+    const human = new Set(all.map(row => row.key));
+    const maintenance = rows(data.current).filter(row => !human.has(row.key));
+    const standing = rows(data.standing).filter(row => !human.has(row.key));
+    const dismissed = [...maintenance, ...standing].filter(row => hidden.has(row.alert_id));
     el("hidden-alerts").hidden = !dismissed.length;
     set(el("hidden-count"), "Hidden on this browser (" + dismissed.length + ")");
-    el("hidden-rows").replaceChildren(...dismissed.map(rowView));
-    navCount(current.length);
-    set(
-      el("needs-title"),
-      current.length +
-        (current.length === 1 ? " row needs you · " : " rows need you · ") +
-        gateCount(current.filter(r => r.gate).length) + " · " +
-        data.waiting +
-        (data.waiting === 1 ? " agent waits" : " agents wait") +
-        (current.length !== rows(data.current).length ? " across all rows" : ""),
-    );
-    set(
-      el("needs-panes"),
-      data.panes !== "live"
-        ? "Pane state is unavailable. Your turn rows may be missing."
-        : "",
-    );
-    const items = [];
-    let group;
-    for (const row of current) {
-      if (group !== row.group) {
-        group = row.group;
-        const h = node("li", "need-section");
-        h.append(node("h3", "", group));
-        items.push(h);
-      }
-      items.push(rowView(row));
+    updateRows("hidden-rows", dismissed, rowView, el("needs-title"));
+    set(el("needs-panes"), data.panes !== "live"
+      ? "Pane state is unavailable. Your turn rows may be missing." : "");
+    updateRows("desk-maintenance-rows", maintenance.filter(row => !hidden.has(row.alert_id)), rowView, el("needs-title"));
+    const visibleStanding = standing.filter(row => !hidden.has(row.alert_id));
+    updateRows("standing-rows", visibleStanding, rowView, el("needs-title"));
+    el("standing").hidden = !visibleStanding.length;
+    set(el("standing-count"), visibleStanding.length + " standing rows");
+    set(el("desk-maintenance").querySelector("summary"), "Inbox and maintenance (" + maintenance.length + " current)");
+    openSection();
+    renderCommitments("needs-commitments", data);
+    refreshEvidenceIndex();
+    renderDigest("needs-return", data);
+    if (selected) {
+      opener = [...el("needs-screen").querySelectorAll("[data-need]")].find(a => a.dataset.need === selected && !a.closest("details:not([open])")) || opener;
     }
-    if (!items.length) items.push(node("li", "", "Nothing needs you."));
-    const focusKey = document.activeElement?.dataset.need;
-    el("need-list").replaceChildren(...items);
-    el("standing-rows").replaceChildren(...standing.map(rowView));
-    el("standing").hidden = !standing.length;
-    set(el("standing-count"), standing.length + " standing rows");
-    if (location.hash === "#standing") el("standing").open = true;
-    const target = [...el("needs-screen").querySelectorAll("[data-need]")].find(
-      (n) => n.dataset.need === (focusKey || selected),
-    );
-    if (target && focusKey) target.focus({ preventScroll: true });
-    if (target && selected) opener = target;
-    loadDetail();
+    if (reloadDetail) loadDetail();
+  }
+  async function readPlantList(version) {
+    if (!version || version === plantListVersion || version === plantListRequest || connection.phase !== "live") return;
+    plantListRequest = version;
+    try {
+      const response = await fetch("/api/swarm/needs");
+      if (!response.ok) return;
+      const snapshot = (await response.json()).needs;
+      if (preview?.list_version !== version || !snapshot?.decisions ||
+          JSON.stringify(preview.decisions?.scope) !== JSON.stringify(snapshot.decisions.scope) ||
+          JSON.stringify(preview.decisions?.rows?.map(row => row.key)) !==
+            JSON.stringify(decisions(snapshot).slice(0, 3).map(row => row.key)) ||
+          decisionCount(preview) !== decisionCount(snapshot)) return;
+      plantList = snapshot;
+      plantListVersion = version;
+      renderPlant(preview);
+    } catch {
+      // Preserve the current preview and the full queue link if the extra read fails.
+    } finally {
+      if (plantListRequest === version) plantListRequest = undefined;
+    }
+  }
+  function updateDigest() {
+    const data = full ? list : preview;
+    if (data) renderDigest(full ? "needs-return" : "plant-return", data);
+  }
+  async function refreshEvidenceIndex() {
+    const data = full ? list : preview;
+    if (indexRequest || connection.phase !== "live" || !data) return;
+    const now = Date.now();
+    if (now - evidenceCheckAt < 15_000) return;
+    evidenceCheckAt = now;
+    const request = new AbortController();
+    indexRequest = request;
+    try {
+      const response = await fetch("/api/swarm/issue-evidence", { signal: request.signal });
+      const value = response.ok ? await response.json() : null;
+      if (indexRequest !== request) return;
+      const prior = rows(evidenceIndex?.issues);
+      const received = rows(value?.issues);
+      evidenceIndex = { issues: value?.issues };
+      if (full && selected) {
+        const current = received.find(issue => issue.key === selected);
+        const previous = prior.find(issue => issue.key === selected);
+        if (JSON.stringify(current) !== JSON.stringify(previous)) loadDetail();
+      }
+      if (preferenceKey && preferences.deferred &&
+          received.some(issue => issue.state === "reopened" && prior.find(previous => previous.key === issue.key)?.revision !== issue.revision))
+        redraw();
+    } catch (error) {
+      if (error.name !== "AbortError") evidenceIndex = undefined;
+    } finally {
+      if (indexRequest === request) {
+        indexRequest = undefined;
+        updateDigest();
+      }
+    }
+  }
+  function observedDecisions(data) {
+    if (!full && plantListVersion === data.list_version && plantList) return decisions(plantList);
+    const items = decisions(data);
+    return items.length === decisionCount(data) ? items : undefined;
+  }
+  function reviewableSnapshot(data) {
+    const items = observedDecisions(data);
+    if (!items || !preferenceKey || coverage(data) !== "complete") return;
+    return {
+      at: connection.observedAt || Date.now(),
+      decisions: Object.fromEntries(items.map(row => [issueKey(row),
+        { owner: row.decision_owner, due: row.due_at, workOwner: row.work_owner }])),
+      evidence: Array.isArray(evidenceIndex?.issues) ? Object.fromEntries(
+        evidenceIndex.issues.map(issue => [issue.issue_id, { state: issue.state, revision: issue.revision }])) : undefined,
+    };
+  }
+  function materialChanges(data, checkpoint) {
+    const items = observedDecisions(data) || [];
+    const changes = new Map();
+    for (const row of items) {
+      const key = issueKey(row);
+      const previous = Object.hasOwn(checkpoint.decisions, key) && checkpoint.decisions[key];
+      const urgency = Number.isFinite(due(row)) &&
+        (!previous?.due || due(row) < Date.parse(previous.due));
+      const reason = !previous ? "Decision needs you"
+        : row.decision_owner !== previous.owner ? "Decision owner changed"
+        : urgency ? "Cutoff moved earlier"
+        : row.work_owner !== previous.workOwner ? "Work owner changed" : "";
+      if (reason) changes.set(row.key, { key: row.key, label: title(row), reason });
+    }
+    const evidenceStates = {
+      reopened: "Check failed · decision reopened",
+      verified: "Outcome verified",
+      executed: "Execution recorded",
+      instructed: "Instruction recorded",
+    };
+    if (checkpoint.evidence) {
+      for (const issue of rows(evidenceIndex?.issues)) {
+        const previous = checkpoint.evidence[issue.issue_id];
+        const reason = evidenceStates[issue.state];
+        if (!reason || (previous?.state === issue.state && issue.state !== "reopened") ||
+            previous?.revision === issue.revision) continue;
+        const existing = changes.get(issue.key);
+        changes.set(issue.key, { key: issue.key, label: existing?.label || "Open issue", reason });
+      }
+    }
+    return [...changes.values()];
+  }
+  function renderDigest(id, data) {
+    const panel = el(id);
+    const tag = node("h3", "", "Changes since review");
+    const old = preferences.review;
+    const snapshot = reviewableSnapshot(data);
+    const changes = old && snapshot ? materialChanges(data, old) : [];
+    const follow = rows(evidenceIndex?.issues).filter(issue => issue.state !== "open");
+    const noChanges = !preferenceKey ? "Review history is unavailable for this scope."
+      : !old ? "No review is saved for this scope on this device."
+      : !snapshot ? "The current read is incomplete. The interval since your review is unknown."
+      : changes.length ? changes.length + (changes.length === 1 ? " material change" : " material changes")
+      : "No material change in the comparable reads.";
+    const controls = [];
+    const changeList = node("ul", "desk-change-list");
+    const showAll = panel.dataset.all === "true";
+    for (const change of changes.slice(0, showAll ? changes.length : 3)) {
+      const item = node("li", "", change.reason + " · ");
+      const a = link(change.label, detailURL(change.key));
+      selectLink(a, change.key);
+      item.append(a);
+      changeList.append(item);
+    }
+    if (changes.length > 3) controls.push(button(showAll ? "Show fewer changes" : "See all changes", () => {
+      panel.dataset.all = String(!showAll);
+      renderDigest(id, data);
+      el(id).querySelector("button")?.focus();
+    }));
+    if (snapshot) controls.push(button("Mark changes reviewed", () => {
+      if (!savePreferences({ ...preferences, review: snapshot })) {
+        const status = panel.querySelector("[role=status]");
+        set(status, "Could not save this review on this device.");
+        return;
+      }
+      renderDigest(id, data);
+      const status = panel.querySelector("[role=status]");
+      status.tabIndex = -1;
+      status.focus();
+    }));
+    const status = node("p", "desk-meta", noChanges);
+    status.setAttribute("role", "status");
+    const signature = JSON.stringify([status.textContent, changes, follow, old?.at, snapshot?.decisions, snapshot?.evidence, showAll]);
+    if (panel.dataset.rendered === signature) return;
+    const focused = panel.contains(document.activeElement) ? document.activeElement.textContent : "";
+    const open = panel.querySelector("details")?.open;
+    panel.dataset.rendered = signature;
+    panel.hidden = false;
+    panel.replaceChildren(tag, status, changeList, ...controls);
+    if (old && snapshot) panel.append(node("p", "desk-meta",
+      "Compared with your review at " + utc.format(old.at) + " UTC. Events between reads may be missing."));
+    if (follow.length) {
+      const details = node("details");
+      details.open = Boolean(open);
+      details.append(node("summary", "", "Follow-through (" + follow.length + ")"));
+      const items = node("ul", "desk-change-list");
+      for (const issue of follow) {
+        const item = node("li");
+        const a = link({
+          instructed: "Instruction recorded", executed: "Execution recorded", reopened: "Decision reopened",
+          verified: "Outcome verified", unknown: "Outcome unknown",
+        }[issue.state] || "Inspect issue", detailURL(issue.key));
+        selectLink(a, issue.key);
+        item.append(a);
+        items.append(item);
+      }
+      details.append(items);
+      panel.append(details);
+    }
+    if (focused) [...panel.querySelectorAll("button, a, summary")].find(control => control.textContent === focused)?.focus({ preventScroll: true });
+  }
+  function renderDeferral(row, actions) {
+    if (!preferenceKey || !row.human_decision) return;
+    const saved = deferral(row);
+    const form = node("form", "desk-defer");
+    const status = node("p", "desk-meta");
+    status.setAttribute("role", "status");
+    const update = (until) => {
+      const deferred = { ...preferences.deferred };
+      if (until) deferred[issueKey(row)] = {
+        until, due: Number.isFinite(due(row)) ? due(row) : null,
+        owner: row.decision_owner, failedCheck: rows(evidenceIndex?.issues)
+          .find(issue => issue.key === row.key && issue.state === "reopened")?.revision,
+      };
+      else delete deferred[issueKey(row)];
+      if (!savePreferences({ ...preferences, deferred })) {
+        set(status, "Could not save a reminder. This decision stays in your current queue.");
+        return;
+      }
+      endedDeferrals.delete(issueKey(row));
+      redraw();
+      writeDetail(detail, false);
+      el("desk-deferral-control")?.focus({ preventScroll: true });
+      notify(until ? "Deferred on this device. The decision stays unresolved." : "Reminder restored.");
+    };
+    const ended = endedDeferrals.get(issueKey(row));
+    if (ended) form.append(node("p", "desk-meta", ended));
+    if (saved) {
+      const restore = button("Restore reminder", () => update());
+      restore.id = "desk-deferral-control";
+      form.append(node("p", "desk-meta", "Deferred until " + utc.format(saved.until) + " UTC"), restore);
+    } else {
+      const label = node("label", "", "Revisit at (local time)");
+      const input = node("input");
+      input.type = "datetime-local";
+      input.required = true;
+      if (Number.isFinite(due(row))) {
+        const limit = new Date(due(row) - 60_000);
+        input.max = new Date(limit.valueOf() - limit.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+      }
+      const submit = node("button", "", "Defer on this device");
+      submit.id = "desk-deferral-control";
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        const until = new Date(input.value).valueOf();
+        if (!Number.isFinite(until) || until <= Date.now() || until >= due(row)) {
+          set(status, "Choose a future reminder before the cutoff, when known.");
+          return;
+        }
+        update(until);
+      };
+      label.append(input);
+      form.append(label, submit);
+    }
+    form.append(status);
+    actions.append(form);
   }
   function button(text, fn) {
     const b = node("button", "", text);
     b.type = "button";
     b.onclick = fn;
     return b;
+  }
+  function facts(entries) {
+    const dl = node("dl", "desk-facts");
+    for (const [name, value] of entries) {
+      if (value === undefined || value === null || value === "") continue;
+      const item = node("div");
+      const fact = node("dd");
+      fact.append(value);
+      item.append(node("dt", "", name), fact);
+      dl.append(item);
+    }
+    return dl;
+  }
+  function reviewFacts(row) {
+    return facts([
+      ["Objective", objectiveName(row)],
+      ["Decision owner", row.decision_owner || "Decision owner unknown"],
+      ["Work owner", ownerText(row)],
+      ["Decision cutoff", cutoff(row.due_at)],
+      ["Consequence", row.consequence || "Consequence not recorded"],
+    ]);
+  }
+  async function readIssue(key, signal) {
+    const response = await fetch("/api/swarm/issue-evidence?" + new URLSearchParams({ key }), { signal });
+    if (response.status === 404) return null;
+    if (!response.ok) throw Error("Issue evidence could not be read.");
+    const value = await response.json();
+    // A projection read time is independent of whether the selected issue changed.
+    delete value.read_at;
+    return value;
+  }
+  function premise(d) {
+    const row = d?.row;
+    return JSON.stringify([row?.key, row?.title, row?.decision_owner, row?.work_owner, row?.objective,
+      row?.consequence, row?.due_at, d?.evidence?.issue_id, d?.evidence?.revision,
+      d?.evidence?.state, d?.evidenceError, d?.reply]);
+  }
+  function updateDetail(d, preserveBody, force) {
+    if (!force && detail && d && premise(detail) !== premise(d)) {
+      if (pendingDetail && premise(pendingDetail) === premise(d)) return;
+      pendingDetail = d;
+      invalidatePreview();
+      const current = detail.row;
+      const next = d.row;
+      const reason = current.due_at !== next.due_at ? "The cutoff changed."
+        : current.decision_owner !== next.decision_owner ? "The decision owner changed."
+        : d.evidence?.state === "reopened" ? "A failed check reopened the issue."
+        : "New information is available for this issue.";
+      set(el("desk-detail-update-text"), reason);
+      el("desk-detail-update").hidden = false;
+      return;
+    }
+    pendingDetail = undefined;
+    el("desk-detail-update").hidden = true;
+    writeDetail(d, preserveBody);
+  }
+  el("desk-apply-update").onclick = () => {
+    if (pendingDetail) updateDetail(pendingDetail, true, true);
+    el("detail-title").focus({ preventScroll: true });
+  };
+  function conditions(issue) {
+    return [issue.condition, ...rows(issue.additional_conditions)].filter(Boolean).join(" · ");
+  }
+  function renderEvidence(reply, issue, unavailable) {
+    if (!issue && !unavailable) return;
+    const section = node("section", "desk-evidence");
+    section.append(node("h3", "", "Evidence"));
+    if (unavailable) {
+      section.append(node("p", "desk-meta", unavailable));
+      reply.append(section);
+      return;
+    }
+    section.append(facts([
+      ["Artifact", issue.artifact], ["Artifact revision", issue.artifact_revision],
+      ["Conditions", conditions(issue)], ["Operation", issue.operation],
+      ["Executor", issue.executor], ["Verifier", issue.verifier],
+    ]));
+    const members = rows(issue.members);
+    if (issue.request?.event_id) section.append(button("Inspect exact request source", event => openMessage(event, issue.request)));
+    if (issue.coverage === "partial")
+      section.append(node("p", "desk-meta", "Some source evidence is unavailable."));
+    const comparison = node("div", "desk-comparison");
+    const latest = kind => members.filter(member => member.kind === kind && member.current)
+      .sort((a, b) => Date.parse(b.observed_at || b.recorded_at) - Date.parse(a.observed_at || a.recorded_at))[0];
+    const check = issue.conflict ? sourceByEvent(issue.conflict.check_event_id) : latest("check");
+    const claim = issue.conflict ? sourceByEvent(issue.conflict.claim_event_id) : latest("claim");
+    if (issue.conflict && check && claim)
+      section.append(node("p", "desk-meta", "The independent check and the agent claim disagree."));
+    for (const member of [check, claim].filter(Boolean))
+      comparison.append(evidenceSource(member, true));
+    if (comparison.childElementCount) section.append(comparison);
+
+    if (members.length) {
+      const all = node("details");
+      const list = node("ul", "desk-rows");
+      all.append(node("summary", "", members.length + (members.length === 1 ? " linked observation" : " linked observations")));
+      for (const member of members) {
+        const item = node("li");
+        item.append(evidenceSource(member));
+        list.append(item);
+      }
+      all.append(list);
+      section.append(all);
+    } else section.append(node("p", "desk-meta", "No observations available for this issue."));
+    reply.append(section);
+    renderFollowThrough(reply, issue);
+  }
+  function evidenceSource(member, compact = false) {
+    const card = node("article", "desk-evidence-source");
+    const labels = { request: "Request", claim: "Agent claim", check: "Check", instruction: "Instruction", execution: "Execution", receipt: "Receipt" };
+    const qualifications = {
+      observed: "Attributable observation",
+      retransmission: "Retransmission",
+      superseded: "Superseded",
+      observation: "Observation",
+      outside_scope: "Outside the verified scope",
+      uncertain_time: "Time ordering uncertain",
+      attributed_claim: "Attributed claim",
+      qualified_execution: "Qualified execution",
+      unqualified_execution: "Execution report lacks qualifying evidence",
+      qualified_check: "Qualified check",
+      unqualified_check: "Check lacks qualifying evidence",
+    };
+    card.append(node("h4", "", labels[member.kind] || "Observation"));
+    const reader = () => button("Read source", event => openMessage(event, member));
+    if (compact) {
+      card.append(node("p", "", member.result || "Result unavailable"));
+      const by = node("p", "desk-meta", (member.producer || "Producer unknown") + " · ");
+      const observed = member.observed_at || member.recorded_at;
+      by.append(observed ? cutoff(observed) : "Time unknown");
+      card.append(by);
+      if (member.event_id) card.append(reader());
+      return card;
+    }
+    card.append(facts([
+      ["Producer", member.producer || "Producer unknown"],
+      ["Observed", member.observed_at && cutoff(member.observed_at)],
+      ["Recorded", member.recorded_at !== member.observed_at && member.recorded_at ? cutoff(member.recorded_at) : null],
+      ["Artifact", member.artifact], ["Artifact revision", member.artifact_revision],
+      ["Condition", member.condition], ["Method", member.method],
+      ["Result", member.result], ["Qualification", qualifications[member.qualification]],
+      ["Source", member.record?.record_id && member.record.record_id + " v" + member.record.version],
+    ]));
+    if (member.event_id) card.append(reader());
+    return card;
+  }
+  function renderFollowThrough(target, issue) {
+    const section = node("section", "desk-evidence");
+    section.append(node("h3", "", "Instruction follow-through"));
+    const states = node("ol", "desk-trace");
+    const members = rows(issue.members);
+    const execution = members.find(member => member.kind === "execution" && member.qualification === "qualified_execution");
+    const check = members.find(member => member.kind === "check" && member.qualification === "qualified_check");
+    for (const [label, description] of [
+      ["Instruction", issue.instruction ? "Instruction recorded" : "Awaiting instruction"],
+      ["Delivery", issue.custody?.state ? "Delivery " + issue.custody.state : "Awaiting delivery evidence"],
+      ["Execution", execution || ["executed", "verified"].includes(issue.state)
+        ? "Execution recorded" : "Awaiting qualified execution evidence"],
+      ["Check", issue.state === "verified" ? "Outcome verified"
+        : issue.state === "reopened" ? "Check failed · decision reopened"
+        : check ? "Check recorded" : "Awaiting a qualifying check"],
+    ]) {
+      const item = node("li");
+      item.append(node("strong", "", label), node("span", "", description));
+      const source = { Instruction: issue.instruction, Execution: execution, Check: check }[label];
+      if (source?.event_id) item.append(button("Read " + label.toLowerCase() + " source", event => openMessage(event, source)));
+      if (label === "Delivery" && issue.custody?.delivery_id)
+        item.append(node("span", "desk-meta", [issue.custody.recipient, issue.custody.delivery_id].filter(Boolean).join(" · ")));
+      states.append(item);
+    }
+    section.append(states);
+    target.append(section);
   }
   function writeDetail(d, preserveBody) {
     if (
@@ -318,7 +945,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
     detail = d;
     // An outcome stays until the owner selects another row.
     if (selected !== noticeKey) set(el("detail-notice"), "");
-    set(el("detail-title"), d?.row.title || "This row has cleared");
+    set(el("detail-title"), d ? title(d.row) : "This row has cleared");
+    panel.classList.toggle("desk-issue", d?.row.human_decision === true || Boolean(d?.evidence));
     const info = el("need-description"),
       actions = el("need-actions");
     info.replaceChildren();
@@ -328,7 +956,9 @@ function factoryAttention({ el, node, set, age, time, state }) {
       closeReply();
       return;
     }
-    info.append(node("p", "", d.text));
+    if (d.text) info.append(node("p", "", d.text));
+    if (d.row.human_decision) info.append(reviewFacts(d.row));
+    renderEvidence(info, d.evidence, d.evidenceError);
     for (const waiter of rows(d.waiters))
       info.append(node("p", "", waiter.agent + " · " + waiter.reason));
     if (d.request_group) {
@@ -396,16 +1026,16 @@ function factoryAttention({ el, node, set, age, time, state }) {
     }
     if (d.row.kind === "Sent to you") {
       if (d.reply) {
-        const reply = button("Reply", openReply);
+        const reply = button(d.row.human_decision && d.row.agent ? "Reply to " + d.row.agent : "Reply", openReply);
         reply.id = "reply-request";
         reply.disabled = !!d.reply.reason;
         actions.append(reply);
         if (d.reply.reason) actions.append(node("span", "", d.reply.reason));
       }
-      const read = button("Read message", openMessage);
+      const read = button("Read source request", openMessage);
       read.id = "read-message";
       actions.append(read);
-      const ack = button("Acknowledge", acknowledge);
+      const ack = button("Acknowledge delivery", acknowledge);
       ack.id = "ack-delivery";
       actions.append(ack);
       actions.append(node("span", "reason", d.refusal || ""));
@@ -422,16 +1052,23 @@ function factoryAttention({ el, node, set, age, time, state }) {
         d.row.url ? link(d.row.action, d.row.url) : node("p", "", d.row.action),
       );
     }
-    if (list && [...rows(list.current), ...rows(list.standing)].some(r => r.alert_id === d.row.alert_id)) {
+    if (d.row.human_decision) renderDeferral(d.row, actions);
+    if (!d.row.human_decision && d.row.alert_id && list &&
+        [...rows(list.current), ...rows(list.standing)].some(r => r.alert_id === d.row.alert_id)) {
       const hide = !hidden.has(d.row.alert_id);
       const toggle = button(hide ? "Hide on this browser" : "Restore alert", () => toggleAlert(d.row, hide));
       toggle.id = "toggle-alert";
       actions.append(toggle);
     }
     if (!preserveBody) clearBody();
+    const ref = new URLSearchParams(location.search).get("source");
+    if (ref && el("desk-source-reader").hidden) {
+      const member = ref === "request" ? null : sourceByEvent(ref);
+      if (member || ref === "request") readSource(member);
+    }
     if (focus) el(focus)?.focus({ preventScroll: true });
   }
-  async function loadDetail(open = false) {
+  async function loadDetail(open = false, force = false) {
     const key = chosen();
     if (!key) {
       if (selected) closeDetail();
@@ -442,6 +1079,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
       closeDetail(false);
       selected = key;
       const cached = detailCache.get(key);
+      const candidate = rows(list?.current).find(row => row.key === key);
+      if (candidate && !candidate.human_decision && !candidate.owner_decision) el("desk-maintenance").open = true;
       if (cached) writeDetail(cached, false);
       else {
         set(el("detail-title"), "Reading row detail");
@@ -462,59 +1101,109 @@ function factoryAttention({ el, node, set, age, time, state }) {
     detailController?.abort();
     detailController = new AbortController();
     const version = ++selectionVersion;
+    const signal = detailController.signal;
     try {
-      const res = await fetch(
-        "/api/swarm/needs/detail?" + new URLSearchParams({ key }),
-        { signal: detailController.signal },
-      );
+      const [res, evidence] = await Promise.all([
+        fetch("/api/swarm/needs/detail?" + new URLSearchParams({ key }), { signal }),
+        key.startsWith("sent:") ? readIssue(key, signal)
+          .then(value => ({ value })).catch(error => ({ error })) : null,
+      ]);
       if (res.status === 401) {
         clearBody();
         location.reload();
         return;
       }
       if (!res.ok && res.status !== 404) throw Error();
-      const d = res.ok ? await res.json() : null;
+      const d = res.ok ? await res.json() : evidence?.value ? {
+        row: { key, title: "Issue follow-through", kind: "Issue" },
+      } : null;
       if (version === selectionVersion && selected === key) {
-        if (d) detailCache.set(key, d);
-        else detailCache.delete(key);
-        writeDetail(d, !changed);
+        if (d) {
+          d.evidence = evidence?.value;
+          d.evidenceError = evidence?.error?.message;
+          detailCache.set(key, d);
+        } else {
+          detailCache.delete(key);
+        }
+        updateDetail(d, !changed, changed || force);
       }
     } catch (e) {
       if (e.name !== "AbortError" && version === selectionVersion) {
         noticeKey = undefined;
-        set(el("detail-notice"), "Detail not readable.");
+        invalidatePreview();
+        set(el("detail-notice"), "Detail could not be read.");
+        if (!detail) set(el("detail-title"), "Issue unavailable");
       }
     }
   }
-  async function openMessage() {
+  function sourceByEvent(id) {
+    const issue = detail?.evidence;
+    return [issue?.request, issue?.instruction, ...rows(issue?.members)].find(member => member?.event_id === id);
+  }
+  function openMessage(event, member) {
+    const params = new URLSearchParams(location.search);
+    params.set("source", member?.event_id || "request");
+    history.pushState({ deskSource: true }, "", "/needs?" + params + location.hash);
+    readSource(member, event.currentTarget);
+  }
+  async function readSource(member, opener) {
     const key = selected;
     clearBody();
+    sourceOpener = opener;
+    const heading = el("desk-source-heading");
+    const reader = el("desk-source-reader");
+    const body = el("message-body");
+    const params = new URLSearchParams({ key });
+    const path = member ? "/api/swarm/issue-evidence/source" : "/api/swarm/needs/message";
+    if (member) params.set("event", member.event_id);
+    set(heading, member?.record?.record_id
+      ? "Source " + member.record.record_id + " v" + member.record.version : "Source request");
+    reader.hidden = false;
+    panel.classList.add("desk-reading-source");
+    set(body, "Reading source…");
+    heading.focus();
     bodyController = new AbortController();
-    const v = bodyVersion;
+    const version = bodyVersion;
     try {
-      const res = await fetch(
-        "/api/swarm/needs/message?" + new URLSearchParams({ key }),
-        { signal: bodyController.signal },
-      );
+      const res = await fetch(path + "?" + params, { signal: bodyController.signal });
+      if (version !== bodyVersion || key !== selected) return;
       if (res.status === 401) {
         clearBody();
         location.reload();
         return;
       }
-      if (!res.ok) throw Error();
+      if (!res.ok) {
+        set(body, [403, 404].includes(res.status) ? "Source unavailable in this scope." : "Source could not be read.");
+        return;
+      }
       const data = await res.json();
-      if (v !== bodyVersion || key !== selected) return;
-      const readBody = data.withheld
-        ? "Text withheld"
-        : data.body + (data.truncated ? "\nMessage cut at 16 KiB." : "");
-      set(el("message-body"), readBody);
-    } catch (e) {
-      if (v === bodyVersion) set(el("message-body"), "Message not readable.");
+      if (version !== bodyVersion || key !== selected) return;
+      set(body, data.withheld ? "Source text withheld." : (data.body || "") + (data.truncated ? "\nMessage cut at 16 KiB." : ""));
+    } catch {
+      if (version === bodyVersion) set(body, "Source could not be read.");
     }
   }
+  function returnFromSource() {
+    const target = sourceOpener?.isConnected ? sourceOpener : el("detail-title");
+    clearBody();
+    target.focus();
+  }
+  function closeSource() {
+    if (history.state?.deskSource) history.back();
+    else {
+      history.replaceState(null, "", detailURL(chosen()));
+      returnFromSource();
+    }
+  }
+  el("desk-close-source").onclick = closeSource;
   function ready() {
     for (const control of el("need-description").querySelectorAll("button[data-cancel]"))
       control.disabled = control.dataset.held === "true" || !state().ready;
+    const reply = el("reply-request");
+    if (reply) reply.disabled = !!detail?.reply?.reason || !state().ready;
+    const send = el("desk-confirm-reply");
+    if (send) send.disabled = !state().ready || (previewsInvalid && !replyRetry?.uncertain) ||
+      send.dataset.sending === "true";
     const b = el("ack-delivery");
     if (!b) return;
     b.disabled = !detail?.head || !state().ready;
@@ -565,8 +1254,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
         detailCache.delete(key);
         clearBody();
         retry = undefined;
-        writeDetail(null, false);
-        notify("Acknowledged.");
+        await loadDetail(false, true);
+        if (key === selected) notify("Delivery acknowledged.");
       } else if (res.status === 409) {
         const conflict = await res.json();
         if (key !== selected) return;
@@ -605,10 +1294,20 @@ function factoryAttention({ el, node, set, age, time, state }) {
   }
   // A refusal the server answered in words; anything else gets fixed text.
   class Refusal extends Error {}
+  function invalidatePreview() {
+    if (!el("desk-confirm-reply")) return;
+    previewsInvalid = true;
+    const status = el("desk-reply-status");
+    if (status && !replyRetry?.uncertain)
+      set(status, "This preview needs a fresh review. Your draft is saved while this issue stays open.");
+    ready();
+  }
   function closeReply() {
     el("need-reply")?.remove();
     el("need-cancel")?.remove();
     replyKey = undefined;
+    previewsInvalid = false;
+    panel.classList.remove("desk-reviewing");
   }
   // Cancel one pending request in a stalled or stopped inbox:
   // a preview of that one delivery, then the confirmation with a reason.
@@ -751,60 +1450,133 @@ function factoryAttention({ el, node, set, age, time, state }) {
     closeReply();
     clearNotice();
     replyKey = selected;
-    const form = node("form", "need-reply");
+    const form = node("form", "need-reply desk-reply");
     form.id = "need-reply";
-    const field = (label, tag) => {
+    function field(label, tag) {
       const wrap = node("label", "", label);
       const input = node(tag);
       input.required = true;
       wrap.append(input);
       form.append(wrap);
       return input;
-    };
-    form.append(
-      node("p", "", "Reply to " + (detail?.row.agent || "the sender") +
-        ". It names this request as its cause. The delivery stays in your inbox until you acknowledge it."),
-    );
+    }
+    const recipient = detail.row.agent || "the original sender";
+    form.append(node("h3", "", "Reply to " + recipient));
     const summary = field("Summary", "input");
     summary.maxLength = 280;
     const body = field("Message", "textarea");
-    const send = node("button", "", "Send reply");
-    send.type = "submit";
-    const cancel = button("Cancel", () => {
+    const review = node("button", "", "Review instruction");
+    review.type = "submit";
+    const cancel = button("Close draft", () => {
       closeReply();
-      el("reply-request")?.focus();
+      el("reply-request")?.focus({ preventScroll: true });
     });
-    const status = node("p", "reason");
+    const status = node("p", "desk-meta");
+    status.id = "desk-reply-status";
     status.setAttribute("role", "status");
-    form.append(send, cancel, status);
-    form.onsubmit = (e) => {
-      e.preventDefault();
-      sendReply(summary.value, body.value, status, send);
+    const previewPanel = node("section", "desk-reply-preview");
+    previewPanel.hidden = true;
+    form.append(review, cancel, status, previewPanel);
+    const edit = () => {
+      previewPanel.hidden = true;
+      panel.classList.remove("desk-reviewing");
+      previewPanel.replaceChildren();
+      previewsInvalid = false;
+      review.hidden = false;
+      cancel.hidden = false;
+      summary.readOnly = body.readOnly = false;
+      summary.focus();
+    };
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (review.hidden || selected !== replyKey) return;
+      if (!summary.value.trim() || !body.value.trim()) {
+        set(status, "Enter a summary and a message.");
+        return;
+      }
+      if (new TextEncoder().encode(summary.value).length > 280) {
+        set(status, "Shorten the summary to 280 UTF-8 bytes.");
+        return;
+      }
+      const key = selected;
+      if (!state().ready) {
+        set(status, "Waiting for a fresh store read.");
+        return;
+      }
+      review.disabled = true;
+      try {
+        await loadDetail(false, true);
+        if (!form.isConnected || selected !== key) return;
+        if (!detail?.reply || detail.reply.reason || detail.evidenceError || !state().ready) {
+          set(status, detail?.reply?.reason || detail?.evidenceError || "This reply is unavailable in the current read.");
+          return;
+        }
+        const issue = detail.evidence;
+        const intent = {
+          key, summary: summary.value, body: body.value, premise: premise(detail),
+          issue: issue && { issue_id: issue.issue_id, revision: issue.revision },
+        };
+        if (replyRetry?.key === key && replyRetry.uncertain) {
+          set(status, "There is an instruction whose receipt is unknown. Check its receipt before editing.");
+          return;
+        }
+        replyRetry = { ...intent, id: crypto.randomUUID() };
+        previewsInvalid = false;
+        set(status, "");
+        const send = button("Send instruction to " + recipient, () => sendReply(form, intent, status, send, back));
+        send.id = "desk-confirm-reply";
+        const back = button("Edit draft", edit);
+        const heading = node("h4", "", "Review instruction");
+        heading.tabIndex = -1;
+        const words = node("pre", "desk-reply-text", intent.body);
+        previewPanel.replaceChildren(heading, facts([
+          ["Recipient", recipient],
+          ["In reply to", title(detail.row)],
+          ["Objective", objectiveName(detail.row)],
+          ["Artifact", issue?.artifact],
+          ["Artifact revision", issue?.artifact_revision],
+          ["Operation", issue?.operation],
+          ["Effect", detail.row.consequence || "Send a scoped reply to the original request."],
+          ["Expected evidence", issue && conditions(issue)],
+          ["Verifier", issue?.verifier],
+          ["Decision cutoff", cutoff(detail.row.due_at)],
+          ["Summary", intent.summary],
+        ]), words, node("p", "desk-meta", issue
+          ? "Sending binds your reply to the operation and evidence requirements shown above."
+          : "Sending records the instruction. Delivery, execution and checks have separate states."), send, back);
+        previewPanel.hidden = false;
+        panel.classList.add("desk-reviewing");
+        review.hidden = true;
+        cancel.hidden = true;
+        summary.readOnly = body.readOnly = true;
+        heading.focus();
+        ready();
+      } finally {
+        review.disabled = false;
+      }
     };
     el("need-actions").after(form);
     summary.focus();
   }
-  async function sendReply(summary, body, status, send) {
-    const key = selected,
-      epoch = state();
-    if (!summary.trim() || !body.trim()) {
-      set(status, "Enter a summary and a message.");
-      return;
-    }
-    if (new TextEncoder().encode(summary).length > 280) {
-      set(status, "Shorten the summary to 280 UTF-8 bytes.");
-      return;
-    }
-    if (!epoch.ready) {
-      set(status, "Waiting for a fresh store read");
-      return;
-    }
-    // A retry of the same words reuses its ID and gets the first result.
-    const intent = JSON.stringify([key, summary, body]);
-    if (replyRetry?.intent !== intent)
-      replyRetry = { intent, id: crypto.randomUUID() };
-    send.disabled = true;
+  async function sendReply(form, intent, status, send, back) {
+    const key = intent.key;
+    const retryState = replyRetry;
+    let scope = state();
+    if (key !== selected || !scope.ready || (previewsInvalid && !retryState.uncertain)) return;
+    send.dataset.sending = "true";
+    set(status, retryState.uncertain ? "Checking instruction receipt…" : "Rechecking preview…");
+    ready();
     try {
+      if (!retryState.uncertain) {
+        await loadDetail();
+        scope = state();
+        if (key !== selected || !form.isConnected) return;
+        if (!scope.ready || previewsInvalid || !detail?.reply || detail.reply.reason ||
+            detail.evidenceError || intent.premise !== premise(detail)) {
+          invalidatePreview();
+          return;
+        }
+      }
       const session = await fetch("/api/auth/session");
       const auth = await session.json();
       if (!auth.authenticated) {
@@ -812,6 +1584,16 @@ function factoryAttention({ el, node, set, age, time, state }) {
         location.reload();
         return;
       }
+      const current = state();
+      if (key !== selected || !form.isConnected) return;
+      if (!current.ready || current.window !== scope.window || current.stream !== scope.stream ||
+          (previewsInvalid && !retryState.uncertain)) {
+        invalidatePreview();
+        return;
+      }
+      retryState.uncertain = true;
+      back.disabled = true;
+      set(status, "Sending instruction…");
       const res = await fetch("/api/swarm/needs/reply", {
         method: "POST",
         headers: {
@@ -819,12 +1601,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
           "X-CSRF-Token": auth.csrf_token,
         },
         body: JSON.stringify({
-          key,
-          request_id: replyRetry.id,
-          stream: epoch.stream,
-          window: epoch.window,
-          summary,
-          body,
+          key, request_id: retryState.id, stream: current.stream, window: current.window,
+          summary: intent.summary, body: intent.body, issue: intent.issue,
         }),
       });
       if (res.status === 401) {
@@ -832,59 +1610,73 @@ function factoryAttention({ el, node, set, age, time, state }) {
         location.reload();
         return;
       }
-      if (key !== selected) return;
+      if (key !== selected || !form.isConnected) return;
       if (res.ok) {
         replyRetry = undefined;
         closeReply();
         detailCache.delete(key);
-        await loadDetail();
+        evidenceIndex = undefined;
+        evidenceCheckAt = 0;
+        await loadDetail(false, true);
         if (key !== selected) return;
-        notify("Replied. The delivery stays in your inbox until you acknowledge it.");
+        refreshEvidenceIndex();
+        notify("Instruction recorded. The delivery stays in your inbox until you acknowledge it.");
         el("detail-title").focus({ preventScroll: true });
         return;
       }
+      if (res.status >= 500) throw Error();
       const refusal = await res.json().catch(() => ({}));
-      set(status, refusal.error || "Reply refused.");
+      retryState.uncertain = false;
+      back.disabled = false;
       if (res.status === 409) {
-        detailCache.delete(key);
+        invalidatePreview();
         await loadDetail();
       }
+      set(status, refusal.error || "Reply refused. Review the current request.");
     } catch {
-      if (key === selected)
-        set(status, "Reply unconfirmed. Send again to check it.");
+      if (key === selected && form.isConnected) {
+        set(status, retryState.uncertain
+          ? "Receipt unknown. Check again using the same instruction."
+          : "Could not reach the decision desk. Review again when it reconnects.");
+        if (retryState.uncertain) set(send, "Check instruction receipt");
+      }
     } finally {
-      send.disabled = false;
+      send.dataset.sending = "false";
+      ready();
     }
   }
   function dismiss() {
-    history.replaceState(null, "", "/needs");
+    history.replaceState(null, "", detailURL());
     closeDetail();
   }
   el("close-detail").onclick = dismiss;
-  dialog.addEventListener("keydown", (e) => {
-    if (e.key !== "Tab") return;
-    const targets = [...dialog.querySelectorAll("button:enabled,a[href]")];
-    const first = targets[0],
-      last = targets.at(-1);
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last?.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first?.focus();
-    }
-  });
   dialog.addEventListener("cancel", (e) => {
     e.preventDefault();
-    dismiss();
+    if (!el("desk-source-reader").hidden) closeSource();
+    else dismiss();
   });
   window.addEventListener("popstate", () => {
-    if (full && list) loadDetail();
+    if (!full || !list) return;
+    if (selected && chosen() === selected) {
+      const ref = new URLSearchParams(location.search).get("source");
+      if (ref) {
+        const member = ref === "request" ? null : sourceByEvent(ref);
+        if (member || ref === "request") readSource(member);
+      } else if (!el("desk-source-reader").hidden) returnFromSource();
+    }
+    renderList(list);
   });
+  panel.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !dialog.open && !el("desk-source-reader").hidden) {
+      event.preventDefault();
+      closeSource();
+    }
+  });
+  window.addEventListener("hashchange", openSection);
   window.addEventListener("pagehide", () => closeDetail(false));
   mobile.addEventListener("change", () => {
     placeDetail();
     if (preview) renderPlant(preview);
   });
-  return { full, renderPlant, renderList, ready, clearBody };
+  return { full, renderPlant, renderList, ready, clearBody, showInitial, updateConnection };
 }
