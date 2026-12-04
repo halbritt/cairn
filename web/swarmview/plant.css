@@ -1407,6 +1407,9 @@ a[data-agent] {
     --desk-focus: #92c8fb;
   }
 }
+.decision-desk-page :is(.mark, .band):is(.working, .busy, .idle, .finished) {
+  color: var(--ink);
+}
 .decision-desk-page > header {
   min-height: 62px;
   padding-inline: max(16px, calc((100vw - 1120px) / 2));

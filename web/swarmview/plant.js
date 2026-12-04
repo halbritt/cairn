@@ -3,6 +3,9 @@
   const el = (id) => document.getElementById(id);
   const words = ["needs you", "stalled", "working", "finished", "idle"];
   const kind = (state) => (state === "needs you" ? "needs" : state);
+  const countState = (state, count) => state === "needs you"
+    ? count + (count === 1 ? " agent awaiting input" : " agents awaiting input")
+    : count + " " + state;
   const time = (ms) =>
     Number.isFinite(ms)
       ? new Date(ms).toLocaleTimeString([], {
@@ -319,7 +322,7 @@
     const counts = new Map();
     for (const a of l.agents)
       counts.set(a.state, (counts.get(a.state) || 0) + 1);
-    const parts = [...counts].map(([state, n]) => n + " " + state);
+    const parts = [...counts].map(([state, n]) => countState(state, n));
     const summary = node(
       "span",
       "counts",
@@ -459,7 +462,7 @@
         el("bar").append(seg);
       }
       const key = node("span", "legend-item");
-      key.append(mark(w), node("span", "", n + " " + w));
+      key.append(mark(w), node("span", "", countState(w, n)));
       el("legend").append(key);
     }
     set(
@@ -480,7 +483,7 @@
       el("pane-note"),
       c.panes === "live"
         ? "Finished means the agent ended its turn."
-        : "Pane state unavailable. Busy and idle come from the session. Needs you and finished cannot be distinguished.",
+        : "Pane state unavailable. Busy and idle come from the session. Agents awaiting input or finished cannot be distinguished.",
     );
     const idle = c.lines.filter((l) => l.idle);
     const compact = idle.length >= 3;

@@ -459,6 +459,7 @@ def inspect_browser(seed, url, pw, details=True):
         assert [p["recipient"] for p in attention["pairs"]] == [*expected, "You"]
         assert [p["since"] for p in attention["pairs"]] == sorted(p["since"] for p in attention["pairs"])
         assert page.get_by_role("heading", name="Unanswered requests (7 total)").is_visible()
+        assert page.locator("#legend").get_by_text("4 agents awaiting input", exact=True).is_visible()
         # Focus that the owner moves off an agent link stays where it was put,
         # also when the page draws its rows again.
         link = page.locator("#view a[data-agent]").first
@@ -645,14 +646,16 @@ def inspect_desk_transitions(browser, url):
         "key": rows[0]["key"], "issue_id": "issue-1", "revision": 1, "state": "open",
         "artifact": "Candidate A", "artifact_revision": "manifest-v3",
         "condition": "Independent manifest includes segment 17",
+        "additional_conditions": ["The gap disclosure is visible"],
         "operation": "Hold release", "verifier": "Nia", "executor": "Mira",
+        "coverage": "complete",
         "request": {"event_id": "e1", "record": {"record_id": "r1", "version": 3}, "kind": "request"},
         "members": [],
     }
     posts = []
     context.route("**/api/swarm/needs/detail?**", lambda route: route.fulfill(json={
         "row": {**rows[0], "agent": "Mira"}, "text": "Reply to the release request.",
-        "reply": {"reason": "Already replied"} if len(posts) > 1 else {},
+        "reply": {"reason": "Already replied"} if len(posts) > 1 else {}, "head": True,
     }))
     context.route("**/api/swarm/issue-evidence?**", lambda route: route.fulfill(json=issue))
     context.route("**/api/swarm/issue-evidence", lambda route: route.fulfill(json={"issues": [issue]}))
@@ -681,7 +684,10 @@ def inspect_desk_transitions(browser, url):
             "current": active, "standing": [], "panes": "live", "list_version": "fixture-version",
         }
         value = needs if scope == "needs" else {
-            "needs": needs, "total": 0, "states": {}, "lines": [], "panes": "live",
+            "needs": needs, "total": 2, "states": {"needs you": 1, "working": 1}, "panes": "live",
+            "lines": [{"id": "project:fixture", "name": "Fixture", "agents": [
+                {"label": "agent-1", "state": "needs you"}, {"label": "agent-2", "state": "working"},
+            ]}],
         }
         page.evaluate("""({clock, scope, store, value}) => {
           const stream = window.deskStream;
@@ -721,6 +727,15 @@ def inspect_desk_transitions(browser, url):
         assert "1 deferred" in page.locator("#desk-matches").inner_text()
         page.get_by_role("button", name="Restore reminder").click()
 
+        issue.update(coverage="partial", revision=0, state="unknown")
+        snapshot("needs")
+        page.get_by_role("button", name="Read update").click()
+        page.locator("#need-actions").get_by_text("issue evidence is incomplete", exact=False).wait_for()
+        assert page.locator("#reply-request").is_disabled()
+        assert page.locator("#ack-delivery").is_enabled()
+        issue.update(coverage="complete", revision=1, state="open")
+        snapshot("needs")
+        page.get_by_role("button", name="Read update").click()
         page.locator("#reply-request:enabled").click()
         form = page.locator("#need-reply")
         form.get_by_label("Summary").fill("Hold A")
@@ -736,6 +751,8 @@ def inspect_desk_transitions(browser, url):
         form.get_by_role("button", name="Edit draft").click()
         assert form.get_by_label("Message").input_value() == "Hold the release and request a manifest check."
         form.get_by_role("button", name="Review instruction").click()
+        confirm.wait_for()
+        previewed_message = form.locator(".desk-reply-text").inner_text()
         confirm.click()
         page.get_by_role("button", name="Check instruction receipt").wait_for()
         issue["revision"] = 3
@@ -746,6 +763,19 @@ def inspect_desk_transitions(browser, url):
         page.locator("#detail-notice").get_by_text("Instruction recorded", exact=False).wait_for()
         assert len(posts) == 2 and posts[0] == posts[1], posts
         assert posts[0]["issue"] == {"issue_id": "issue-1", "revision": 2}
+        message = posts[0]["body"]
+        assert message == previewed_message
+        assert all(text in message for text in (
+            "Issue issue-1", "Candidate A · manifest-v3", "Operation Hold release",
+            "Independent manifest includes segment 17", "The gap disclosure is visible", "Verifier Nia",
+        )), message
+        issue.update(state="executed", members=[{
+            "event_id": "execution-7", "kind": "execution", "qualification": "qualified_execution",
+        }])
+        snapshot("needs")
+        page.get_by_role("button", name="Read update").click()
+        page.get_by_text("Prepare an investigation request", exact=True).click()
+        page.get_by_text("Please check the result of execution execution-7", exact=False).wait_for()
 
         page.goto(url)
         page.wait_for_function("() => !!window.deskStream")
@@ -754,6 +784,11 @@ def inspect_desk_transitions(browser, url):
         page.set_viewport_size({"width": 1280, "height": 800})
         page.wait_for_function("() => document.querySelectorAll('#plant-need-rows a').length === 3")
         assert "7 decisions" in page.locator("#need-more").inner_text()
+        assert page.locator("#legend").get_by_text("1 agent awaiting input", exact=True).is_visible()
+        assert page.locator("#legend .mark.working").evaluate(r"""mark => {
+          const channels = getComputedStyle(mark).color.match(/\d+/g);
+          return channels.length === 3 && channels.every(value => value === channels[0]);
+        }""")
         snapshot("plant", coverage="partial", empty=True)
         page.locator("#need-figure").get_by_text("Decision coverage is incomplete", exact=True).wait_for()
         snapshot("plant", empty=True)
@@ -2093,7 +2128,9 @@ def inspect_details(seed, page, url, census, frames):
         words = item.locator(".counts").inner_text()
         states = [a["state"] for a in line["agents"]]
         for state in set(states):
-            assert f"{states.count(state)} {state}" in words
+            count = states.count(state)
+            label = ("agent awaiting input" if count == 1 else "agents awaiting input") if state == "needs you" else state
+            assert f"{count} {label}" in words
         assert item.locator(".marks .mark").count() == len(states)
         if line.get("also"):
             assert item.locator("a").first.get_attribute("href").startswith("/line/")
@@ -2237,7 +2274,7 @@ def inspect_details(seed, page, url, census, frames):
         (agent_id,execution_id,database_generation,reporter,condition,scope,observed_at,received_at)
         SELECT agent_id,execution_id,database_generation,'fixture','owner_turn_required','session',now(),now()
         FROM cairn.agent_session WHERE native_session_id='agent-4103'""")
-    page.get_by_text("5 needs you", exact=True).wait_for()
+    page.get_by_text("5 agents awaiting input", exact=True).wait_for()
     # The two reader failures are injected independently. The store still changes while
     # panes are down, and a live socket still sends keep-alives during SQL failure.
     mode = seed.directory / "mode"

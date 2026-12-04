@@ -818,8 +818,18 @@ function factoryAttention({ el, node, set, age, time, state }) {
     if (pendingDetail) updateDetail(pendingDetail, true, true);
     el("detail-title").focus({ preventScroll: true });
   };
-  function conditions(issue) {
-    return [issue.condition, ...rows(issue.additional_conditions)].filter(Boolean).join(" · ");
+  function issueConditions(issue) {
+    return [issue.condition, ...rows(issue.additional_conditions)].filter(Boolean);
+  }
+  function issueDirection(issue) {
+    return [
+      "Issue " + issue.issue_id,
+      "Artifact " + issue.artifact + " · " + issue.artifact_revision,
+      "Operation " + issue.operation,
+      "Required conditions",
+      ...issueConditions(issue).map(condition => "- " + condition),
+      "Verifier " + issue.verifier,
+    ].join("\n");
   }
   function renderEvidence(reply, issue, unavailable) {
     if (!issue && !unavailable) return;
@@ -832,7 +842,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
     }
     section.append(facts([
       ["Artifact", issue.artifact], ["Artifact revision", issue.artifact_revision],
-      ["Conditions", conditions(issue)], ["Operation", issue.operation],
+      ["Conditions", issueConditions(issue).join(" · ")], ["Operation", issue.operation],
       ["Executor", issue.executor], ["Verifier", issue.verifier],
     ]));
     const members = rows(issue.members);
@@ -929,7 +939,33 @@ function factoryAttention({ el, node, set, age, time, state }) {
       states.append(item);
     }
     section.append(states);
+    if (execution?.event_id && issue.verifier && issue.coverage === "complete" && issue.state !== "verified")
+      section.append(investigationRequest(issue, execution));
     target.append(section);
+  }
+  function investigationRequest(issue, execution) {
+    const draft = node("details");
+    draft.append(node("summary", "", "Prepare an investigation request"));
+    const text = [
+      "Please check the result of execution " + execution.event_id + " against the required conditions and report the observation.",
+      issueDirection(issue),
+    ].join("\n\n");
+    const body = node("pre", "desk-reply-text", text);
+    const status = node("p", "desk-meta");
+    status.setAttribute("role", "status");
+    const copy = button("Copy request text", async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        set(status, "Request text copied.");
+      } catch {
+        set(status, "Select the request text to copy it.");
+      }
+    });
+    const direct = /^agent-[0-9]+$/.test(issue.verifier);
+    const target = link(direct ? "Open " + issue.verifier + "’s Station" : "Open agent directory",
+      direct ? "/agent/" + issue.verifier + "#station-controls" : "/agents");
+    draft.append(body, copy, " ", target, status);
+    return draft;
   }
   function writeDetail(d, preserveBody) {
     if (
@@ -1034,7 +1070,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
         const reply = button(label, openReply);
         reply.id = "reply-request";
         actions.append(reply);
-        if (d.reply?.reason && !uncertain) actions.append(node("span", "", d.reply.reason));
+        const reason = replyRefusal(d);
+        if (reason && !uncertain) actions.append(node("span", "", reason));
       }
       const read = button("Read source request", openMessage);
       read.id = "read-message";
@@ -1200,12 +1237,19 @@ function factoryAttention({ el, node, set, age, time, state }) {
     }
   }
   el("desk-close-source").onclick = closeSource;
+  function replyRefusal(d) {
+    if (d?.reply?.reason) return d.reply.reason;
+    if (d?.evidenceError) return d.evidenceError;
+    if (d?.evidence && (d.evidence.coverage === "partial" || !d.evidence.revision))
+      return "The issue evidence is incomplete. A scoped instruction needs the exact source revision.";
+    return "";
+  }
   function ready() {
     for (const control of el("need-description").querySelectorAll("button[data-cancel]"))
       control.disabled = control.dataset.held === "true" || !state().ready;
     const reply = el("reply-request");
     const uncertain = pendingReplies.get(selected)?.uncertain;
-    if (reply) reply.disabled = (!uncertain && !!detail?.reply?.reason) || !state().ready;
+    if (reply) reply.disabled = (!uncertain && !!replyRefusal(pendingDetail || detail)) || !state().ready;
     const send = el("desk-confirm-reply");
     if (send) send.disabled = !state().ready || (previewsInvalid && !uncertain) ||
       send.dataset.sending === "true";
@@ -1513,7 +1557,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
         ["Artifact revision", issue?.artifact_revision],
         ["Operation", issue?.operation],
         ["Effect", intent.row.consequence || "Send a scoped reply to the original request."],
-        ["Expected evidence", issue && conditions(issue)],
+        ["Expected evidence", issue && issueConditions(issue).join(" · ")],
         ["Verifier", issue?.verifier],
         ["Decision cutoff", cutoff(intent.row.due_at)],
         ["Summary", intent.summary],
@@ -1548,13 +1592,16 @@ function factoryAttention({ el, node, set, age, time, state }) {
       try {
         await loadDetail(false, true);
         if (!form.isConnected || selected !== key) return;
-        if (!detail?.reply || detail.reply.reason || detail.evidenceError || !state().ready) {
-          set(status, detail?.reply?.reason || detail?.evidenceError || "This reply is unavailable in the current read.");
+        const refusal = replyRefusal(detail);
+        if (!detail?.reply || refusal || !state().ready) {
+          set(status, refusal || "This reply is unavailable in the current read.");
           return;
         }
         const evidence = detail.evidence;
         const intent = {
-          key, summary: summary.value, body: body.value, premise: premise(detail),
+          key, summary: summary.value, draft: body.value,
+          body: evidence ? body.value + "\n\n" + issueDirection(evidence) : body.value,
+          premise: premise(detail),
           recipient: detail.row.agent || "the original sender", row: detail.row, evidence,
           issue: evidence && { issue_id: evidence.issue_id, revision: evidence.revision },
           id: crypto.randomUUID(),
@@ -1568,7 +1615,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
     const pending = pendingReplies.get(selected);
     if (pending?.uncertain) {
       summary.value = pending.summary;
-      body.value = pending.body;
+      body.value = pending.draft;
       showPreview(pending);
     } else summary.focus();
   }
@@ -1585,8 +1632,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
         await loadDetail();
         scope = state();
         if (key !== selected || !form.isConnected) return;
-        if (!scope.ready || previewsInvalid || !detail?.reply || detail.reply.reason ||
-            detail.evidenceError || intent.premise !== premise(detail)) {
+        if (!scope.ready || previewsInvalid || !detail?.reply || replyRefusal(detail) ||
+            intent.premise !== premise(detail)) {
           invalidatePreview();
           return;
         }
