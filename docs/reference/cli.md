@@ -13,17 +13,23 @@ cairn help memory
 cairn help coordination
 cairn help setup
 cairn help operator
+cairn help swarm-view
+cairn help backup-restore
+cairn swarm serve --help
+cairn checkpoint --help
 cairn agent search --help
 cairn agent edit --help
 cairn agents --help
 ```
 
-Operation help describes flags or the JSON request expected on stdin. Put flags
-before positional arguments. A command without a written help topic that parses
-flags (`cairn serve --help`, `cairn opencode-install --help`) prints its flag
-list and exits zero. Local-store operator commands such as `cairn conflicts
---help` do the same, but open the store first. The [command guide](../commands.md) covers operator
-commands and [local API](../local-api.md) covers authenticated operations.
+Use `cairn COMMAND --help` or `cairn help COMMAND` for an invocation,
+its options, or the JSON request accepted on stdin. Help works offline for
+authenticated agent commands and local operator commands, including
+`conflicts`, `swarm serve`, and the restore commands. Put flags before
+positional arguments.
+
+The [command guide](../commands.md) covers operator commands, and
+[local API](../local-api.md) covers authenticated operations.
 
 ## Set up a local store and profile
 

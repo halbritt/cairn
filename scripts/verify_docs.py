@@ -309,7 +309,7 @@ def discover_cli_schema(repo_root):
     ])
 
     subcommands = {
-        "help": {"memory", "coordination", "setup", "operator"},
+        "help": {"memory", "coordination", "setup", "operator", "swarm-view", "backup-restore"},
         "profile": {"create"},
         "store": {"init", "status", "stop"},
         "agents": {"register", "context", "heartbeat", "leave", "list", "resolve"},

@@ -28,6 +28,14 @@ func flags(name string) *flag.FlagSet {
 	return f
 }
 
+// generatedUUIDFlag keeps the runtime default while describing it without
+// printing a different UUID every time help is rendered.
+func generatedUUIDFlag(f *flag.FlagSet, name, usage string) *string {
+	value := f.String(name, uuid.NewString(), usage+" (defaults to a generated UUID)")
+	f.Lookup(name).DefValue = ""
+	return value
+}
+
 // usageRequested is the flag set whose Parse most recently asked for usage.
 var usageRequested atomic.Pointer[flag.FlagSet]
 
@@ -44,8 +52,12 @@ func flagHelpRequested(err error) bool {
 // flagSetHelp renders the options of a command that has no written help
 // topic. It reads no stdin and no credentials.
 func flagSetHelp(f *flag.FlagSet) commandHelp {
+	return flagSetUsage(f, f.Name()+" [flags]")
+}
+
+func flagSetUsage(f *flag.FlagSet, usage string) commandHelp {
 	var text strings.Builder
-	text.WriteString("Usage: cairn " + f.Name() + " [flags]\n")
+	text.WriteString("Usage: cairn " + usage + "\n")
 	previous := f.Output()
 	f.SetOutput(&text)
 	f.PrintDefaults()
@@ -97,7 +109,7 @@ func newRememberFlags() (*flag.FlagSet, *rememberOptions) {
 	options.share = f.Bool("shareable", false, "allow hosted delivery")
 	options.task = f.String("task", "*", "task scope")
 	options.run = f.String("run", "*", "run scope")
-	options.request = f.String("request-id", uuid.NewString(), "retry identity")
+	options.request = generatedUUIDFlag(f, "request-id", "retry identity")
 	options.pinsJSON = f.String("pins", "", "explicit applicability JSON object; omitted means unpinned")
 	return f, options
 }
@@ -157,7 +169,7 @@ func search(ctx context.Context, s *core.Store, args []string) (core.Package, er
 	binding := f.String("binding", "", "binding identity")
 	capability := f.String("capability", "", "capability identity")
 	task := f.String("task", "interactive", "task pin")
-	run := f.String("run", uuid.NewString(), "run pin")
+	run := generatedUUIDFlag(f, "run", "run pin")
 	if err := f.Parse(args); err != nil {
 		return core.Package{}, invalid(err.Error())
 	}
@@ -206,8 +218,8 @@ func runTask(ctx context.Context, s runner.Store, args []string) (runner.Result,
 	revision := f.String("revision", "", "declared repository revision")
 	workspace := f.String("workspace-sha256", "", "declared dirty-workspace digest")
 	task := f.String("task", "interactive", "task identity")
-	run := f.String("run", uuid.NewString(), "run identity")
-	request := f.String("request-id", uuid.NewString(), "compile and launch identity")
+	run := generatedUUIDFlag(f, "run", "run identity")
+	request := generatedUUIDFlag(f, "request-id", "compile and launch identity")
 	if err := f.Parse(args); err != nil {
 		return runner.Result{}, invalid(err.Error())
 	}

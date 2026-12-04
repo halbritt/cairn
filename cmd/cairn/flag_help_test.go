@@ -87,20 +87,24 @@ func TestFlagHelpRequiresThisRunsOwnUsageRequest(t *testing.T) {
 	}
 }
 
-// Store-backed commands parse their flags only after the store opens, so this
-// needs the integration database.
 func TestStoreCommandFlagHelpRendersUsage(t *testing.T) {
-	dsn := os.Getenv("CAIRN_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("run make test-integration")
-	}
-	t.Setenv("CAIRN_DATABASE_URL", dsn)
+	offlineCommandEnvironment(t)
 	for name, flagLine := range map[string]string{"conflicts": "-include-resolved", "list": "-offset", "use-report": "-days", "runs": "-policy-rev"} {
 		result, err := run(context.Background(), []string{name, "--help"}, unreadHelpInput{})
 		text, ok := result.(commandHelp)
 		if err != nil || !ok || !strings.Contains(string(text), flagLine) {
 			t.Fatalf("%s --help: %T %v, %v", name, result, result, err)
 		}
+	}
+}
+
+func TestStoreCommandsStillRejectUnknownFlags(t *testing.T) {
+	dsn := os.Getenv("CAIRN_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("run make test-integration")
+	}
+	t.Setenv("CAIRN_DATABASE_URL", dsn)
+	for _, name := range []string{"conflicts", "list", "use-report", "runs"} {
 		if _, err := run(context.Background(), []string{name, "--unknown-flag"}, unreadHelpInput{}); core.Code(err) != "INVALID_REQUEST" || flagHelpRequested(err) {
 			t.Fatalf("%s lost its parse refusal: %v", name, err)
 		}

@@ -58,17 +58,22 @@ func run(ctx context.Context, args []string, input io.Reader) (any, error) {
 }
 
 func dispatch(ctx context.Context, args []string, input io.Reader) (any, error) {
-	if len(args) > 0 && args[0] == "version" {
+	if len(args) > 0 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
+		return groupedHelp(ctx, args[1:])
+	}
+	if len(args) == 0 {
+		return nil, invalid("expected a command; use --help")
+	}
+	if len(args) > 1 && isHelpFlag(args[len(args)-1]) {
+		if topic, found, err := specificHelp(ctx, args[:len(args)-1]); found {
+			return topic, err
+		}
+	}
+	if args[0] == "version" {
 		if len(args) != 1 {
 			return nil, invalid("version takes no arguments")
 		}
 		return buildinfo.Read(), nil
-	}
-	if len(args) > 0 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
-		return groupedHelp(args[1:])
-	}
-	if len(args) == 0 {
-		return nil, invalid("expected a command; use --help")
 	}
 	if args[0] == "profile" {
 		return profileCommand(args[1:])
@@ -170,6 +175,10 @@ func dispatch(ctx context.Context, args []string, input io.Reader) (any, error) 
 		return nil, err
 	}
 	defer store.Close()
+	return dispatchStore(ctx, store, args, input)
+}
+
+func dispatchStore(ctx context.Context, store *core.Store, args []string, input io.Reader) (any, error) {
 	if args[0] == "work" {
 		return workCommand(ctx, store, args[1:], input)
 	}
@@ -183,8 +192,9 @@ func dispatch(ctx context.Context, args []string, input io.Reader) (any, error) 
 		return runTask(ctx, store, args[1:])
 	}
 	if !selfBoundedCommands[args[0]] {
-		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
+		ctx = bounded
 	}
 	switch args[0] {
 	case "capture-evidence":

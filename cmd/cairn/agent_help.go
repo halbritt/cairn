@@ -319,6 +319,9 @@ func pullOperationHelp(operation string) commandHelp {
 }
 
 func agentOperationHelp(operation string) (commandHelp, error) {
+	if topic := agentFamilyCommandHelp([]string{operation}); topic != "" {
+		return topic, nil
+	}
 	sub, ok := lookupAgentSubcommand(operation)
 	if !ok || sub.Help == nil {
 		return "", invalid("no agent JSON-operation help for this name; use agent --help")

@@ -13,7 +13,7 @@ func evidenceFileRequest(args []string) (core.EvidenceRequest, error) {
 	file := f.String("file", "", "selected regular file (1 MiB maximum)")
 	source := f.String("source", "", "retained source label (required; file path is not retained)")
 	repo := f.String("repo", defaultRepo(), "canonical repository identity")
-	request := f.String("request-id", uuid.NewString(), "stable UUID for an identical retry")
+	request := generatedUUIDFlag(f, "request-id", "stable UUID for an identical retry")
 	share := f.Bool("shareable", false, "allow hosted delivery of this selected source")
 	if err := f.Parse(args); err != nil {
 		return core.EvidenceRequest{}, invalid(err.Error())

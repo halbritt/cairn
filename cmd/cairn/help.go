@@ -1,5 +1,7 @@
 package main
 
+import "context"
+
 const help = `Cairn: local memory and coordination for agents
 
 Start here
@@ -13,10 +15,12 @@ Explore commands
   help memory                          Capture, search, and read memory
   help coordination                    Sessions, inboxes, and campaigns
   help setup                           Store, profiles, and client setup
+  help swarm-view                      Serve and open the Swarm View
+  help backup-restore                  Backup & Restore
   help operator                        Direct administration and JSON commands
   work show --project SLUG --item ITEM Inspect a work item
 
-Run cairn COMMAND --help for command options.
+Run cairn COMMAND --help or cairn help COMMAND for command options.
 `
 
 const memoryHelp = `Cairn memory commands
@@ -60,15 +64,13 @@ Sessions and inboxes
   event-pressure | event-fanout | event-admission-preview (observe event load; use --help)
   closures | close-replies (reply and wait-notice reservations; use --help)
 
-Campaigns and views
+Campaigns and work
   status --help (bounded workstream status)
   team --help (campaign descriptions, role labels, and reporting hierarchy)
   ledger --help (hosted campaign ledger and durable operation idempotency)
   ticket --help (campaign ticket lifecycle)
   cd1 --help (validate or render compact symbolic messages)
   work --help (work features and coordination)
-  swarm serve --collection REPO [--port PORT] [--token-file PATH] | swarm url [--port PORT]
-  swarm serve --help (tailnet and other view options)
   wake --help (automatic request workers)
 `
 
@@ -94,12 +96,7 @@ Set CAIRN_HOME for separate local state, or CAIRN_DATABASE_URL for an existing d
 
 const operatorHelp = `Cairn local operator commands
 
-Lifecycle and recovery
-  migrate | begin-restore | restore-status | rebuild-restore | verify-restore | resume-restore
-  recovery-export FILE | recovery-inspect FILE...
-  recovery-export --directory DIR | recovery-inspect --directory DIR
-  recovery-reapply --request-id UUID --expected-sha256 DIGEST --reason TEXT FILE
-  checkpoint [--header] < request.json | verify-checkpoint < expectation.json
+  migrate (apply schema migrations)
   preview-delete RECORD_UUID | deletion-status DELETION_UUID | purge-deletion DELETION_UUID
 
 JSON commands (read one request from stdin unless noted)
@@ -107,7 +104,7 @@ JSON commands (read one request from stdin unless noted)
   bootstrap grant revoke-grant capture-evidence check-evidence
   promote demote issue correct supersede retract forget dispute resolve usage assess-run recompile
   generate-proposals review-proposal proposal-history worker-pool-configure candidate-retention candidate-reclaim
-  authorize-scope | policy-revise | fence-restore | invalidate-handles | semantic-requeue
+  authorize-scope | policy-revise | invalidate-handles | semantic-requeue
   event-admission-policy event-admission-configure event-pressure-collection event-fanout-collection
   event-admission-preview-collection event-admission-refusals
   event-closures-collection event-closure-close event-closure-reconcile
@@ -132,7 +129,37 @@ the identity and destination configured for their credential. The run command
 forwards process output and writes its final receipt envelope to stderr.
 `
 
-func groupedHelp(args []string) (any, error) {
+const swarmViewHelp = `Swarm View
+
+  swarm serve --help     Serve the view and configure its addresses
+  swarm url --help       Print the address and sign-in token fragment
+
+See docs/swarm-view.md for setup and access controls.
+`
+
+const backupRestoreHelp = `Backup & Restore
+
+Back up a managed local store with bash scripts/local-store.sh backup.
+Keep the dump, checksum, and audit checkpoint catalog together.
+  checkpoint --help         Create a checkpoint for an external backup
+  verify-checkpoint --help  Verify a retained checkpoint expectation
+
+Restore into an isolated database before admitting consumers.
+  migrate --help            Apply the current schema
+  begin-restore --help       Establish the restore admission fence
+  fence-restore --help       Explicitly fence the restored store
+  restore-status --help      Inspect current restore state
+  recovery-export --help    Export recovery records to external storage
+  recovery-inspect --help   Inspect recovery records
+  recovery-reapply --help   Reapply known restrictions from recovery records
+  rebuild-restore --help    Rebuild restore projections
+  verify-restore --help     Verify external expectations and required state
+  resume-restore --help     Admit consumers after verification
+
+See docs/operator/maintenance.md and docs/restore-admission.md for the procedure.
+`
+
+func groupedHelp(ctx context.Context, args []string) (any, error) {
 	if len(args) == 0 {
 		return commandHelp(help), nil
 	}
@@ -146,7 +173,11 @@ func groupedHelp(args []string) (any, error) {
 			return commandHelp(setupHelp), nil
 		case "operator":
 			return commandHelp(operatorHelp), nil
+		case "swarm-view":
+			return commandHelp(swarmViewHelp), nil
+		case "backup-restore":
+			return commandHelp(backupRestoreHelp), nil
 		}
 	}
-	return nil, invalid("unknown help topic; use --help")
+	return commandPathHelp(ctx, args)
 }

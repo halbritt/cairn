@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
 
 	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/localapi"
@@ -30,6 +31,7 @@ type operatorOperation struct {
 	Catalog string
 	Limit   int64
 	NoInput bool
+	Request reflect.Type
 	Invoke  func(ctx context.Context, store *core.Store, raw json.RawMessage) (any, error)
 }
 
@@ -90,13 +92,13 @@ func sharedOperation(name, catalog string) operatorOperation {
 	if !ok || !spec.Invocable() {
 		panic("operator command " + name + " references a localapi operation that cannot run outside HTTP: " + catalog)
 	}
-	return operatorOperation{Name: name, Catalog: catalog, Invoke: func(ctx context.Context, store *core.Store, raw json.RawMessage) (any, error) {
+	return operatorOperation{Name: name, Catalog: catalog, Request: spec.RequestType, Invoke: func(ctx context.Context, store *core.Store, raw json.RawMessage) (any, error) {
 		return localapi.Invoke(ctx, spec, store, operatorDestination, raw)
 	}}
 }
 
 func decodedOperation[Q, R any](name string, limit int64, call func(context.Context, *core.Store, Q) (R, error)) operatorOperation {
-	return operatorOperation{Name: name, Limit: limit, Invoke: func(ctx context.Context, store *core.Store, raw json.RawMessage) (any, error) {
+	return operatorOperation{Name: name, Limit: limit, Request: reflect.TypeFor[Q](), Invoke: func(ctx context.Context, store *core.Store, raw json.RawMessage) (any, error) {
 		var req Q
 		if err := localapi.DecodeRequest(raw, &req); err != nil {
 			return nil, err
@@ -120,8 +122,8 @@ func noInputOperation(name string, call func(context.Context, *core.Store) (any,
 }
 
 // readerOperation keeps commands that decode their own extended request shape.
-func readerOperation(name string, call func(context.Context, *core.Store, io.Reader) (any, error)) operatorOperation {
-	return operatorOperation{Name: name, Invoke: func(ctx context.Context, store *core.Store, raw json.RawMessage) (any, error) {
+func readerOperation[Q any](name string, call func(context.Context, *core.Store, io.Reader) (any, error)) operatorOperation {
+	return operatorOperation{Name: name, Request: reflect.TypeFor[Q](), Invoke: func(ctx context.Context, store *core.Store, raw json.RawMessage) (any, error) {
 		return call(ctx, store, bytes.NewReader(raw))
 	}}
 }
@@ -212,8 +214,8 @@ func buildOperatorOperations() map[string]operatorOperation {
 		sharedOperation("event-closure-close", "event-close-replies"),
 		storeOperation("event-closure-reconcile", (*core.Store).ReconcileClosureReservations),
 		storeOperation("worker-pool-configure", (*core.Store).ConfigureWorkerPool),
-		readerOperation("coordination-review", coordinationReview),
-		readerOperation("delivery-alerts", deliveryAlerts),
+		readerOperation[coordinationReviewRequest]("coordination-review", coordinationReview),
+		readerOperation[deliveryAlertsRequest]("delivery-alerts", deliveryAlerts),
 		storeOperation("event-reissue", (*core.Store).ReissueEvent),
 		storeOperation("native-hold-release", (*core.Store).ReleaseNativeHold),
 		storeOperation("native-owner-launch-register", (*core.Store).RegisterNativeOwnerLaunch),

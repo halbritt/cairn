@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/internal/indexview"
 	"github.com/halbritt/cairn/localapi"
@@ -52,7 +51,7 @@ func newAgentSearchFlags() (*flag.FlagSet, *agentSearchOptions) {
 	f.Func("kind", "optional record kind; repeat for multiple labels (required instructions always apply)", func(value string) error { options.kinds = append(options.kinds, value); return nil })
 	options.task = f.String("task", "", "host task identity (required)")
 	options.run = f.String("run", "", "host run identity (required)")
-	options.request = f.String("request-id", uuid.NewString(), "index retry identity")
+	options.request = generatedUUIDFlag(f, "request-id", "index retry identity")
 	options.tokens = f.Int("tokens", 32000, "actual available input context in conservative UTF-8 bytes (not model capacity)")
 	options.memory = f.Int("memory-budget-bytes", 0, "optional smaller search and receipt memory allowance (256 through --tokens); --tokens remains available context for policy")
 	options.minPull = f.Int("min-pull-bytes", 0, "reserve 1..24000 charged expansion bytes within --memory-budget-bytes; not guaranteed body bytes or a successful pull")
@@ -155,7 +154,7 @@ type agentPullOptions struct {
 func newAgentPullFlags(operation string) (*flag.FlagSet, *agentPullOptions) {
 	options := &agentPullOptions{}
 	f := flags("agent " + operation)
-	options.request = f.String("request-id", uuid.NewString(), "pull retry identity")
+	options.request = generatedUUIDFlag(f, "request-id", "pull retry identity")
 	options.offset = f.Int("offset", 0, "source byte offset (requires --length)")
 	options.length = f.Int("length", 0, "maximum source bytes to return; clipped at EOF")
 	if operation == "pull" {

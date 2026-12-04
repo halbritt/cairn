@@ -90,7 +90,7 @@ func main() {
 		}
 		os.Exit(code)
 	}
-	if len(os.Args) > 1 && os.Args[1] == "claude-channel" {
+	if len(os.Args) > 1 && os.Args[1] == "claude-channel" && !(len(os.Args) == 3 && isHelpFlag(os.Args[2])) {
 		err := serveClaudeChannel(ctx, os.Args[2:])
 		if errors.Is(err, flag.ErrHelp) {
 			return

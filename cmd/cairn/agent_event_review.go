@@ -11,17 +11,19 @@ import (
 
 // Each section is a bounded observation. Reissue independently revalidates the
 // delivery and its holds in the mutation transaction.
+type coordinationReviewRequest struct {
+	core.EventReviewRequest
+	ClosedAfter int64                  `json:"closed_after,omitempty"`
+	ClosedLimit int                    `json:"closed_limit,omitempty"`
+	QueuedAfter int64                  `json:"queued_after,omitempty"`
+	QueuedLimit int                    `json:"queued_limit,omitempty"`
+	AgentsAfter int64                  `json:"agents_after,omitempty"`
+	AgentsLimit int                    `json:"agents_limit,omitempty"`
+	Attention   *core.AttentionOptions `json:"attention,omitempty"`
+}
+
 func coordinationReview(ctx context.Context, store *core.Store, input io.Reader) (any, error) {
-	var req struct {
-		core.EventReviewRequest
-		ClosedAfter int64                  `json:"closed_after,omitempty"`
-		ClosedLimit int                    `json:"closed_limit,omitempty"`
-		QueuedAfter int64                  `json:"queued_after,omitempty"`
-		QueuedLimit int                    `json:"queued_limit,omitempty"`
-		AgentsAfter int64                  `json:"agents_after,omitempty"`
-		AgentsLimit int                    `json:"agents_limit,omitempty"`
-		Attention   *core.AttentionOptions `json:"attention,omitempty"`
-	}
+	var req coordinationReviewRequest
 	if err := decode(input, &req); err != nil {
 		return nil, invalid(err.Error())
 	}
