@@ -182,6 +182,9 @@ func dispatchStore(ctx context.Context, store *core.Store, args []string, input 
 	if args[0] == "work" {
 		return workCommand(ctx, store, args[1:], input)
 	}
+	if args[0] == "swarm" && len(args) > 1 && (args[1] == "issue-bind" || args[1] == "issue-link" || args[1] == "issue-revision") {
+		return swarmIssueMutation(ctx, store, args[1:], input)
+	}
 	if args[0] == "swarm" {
 		return swarmCommand(ctx, store, args[1:])
 	}

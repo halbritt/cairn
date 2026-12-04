@@ -802,12 +802,13 @@ func (s *swarmServer) factoryNeedReply(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	var req struct {
-		Key       string `json:"key"`
-		RequestID string `json:"request_id"`
-		Stream    string `json:"stream"`
-		Window    string `json:"window"`
-		Summary   string `json:"summary"`
-		Body      string `json:"body"`
+		Key       string               `json:"key"`
+		RequestID string               `json:"request_id"`
+		Stream    string               `json:"stream"`
+		Window    string               `json:"window"`
+		Summary   string               `json:"summary"`
+		Body      string               `json:"body"`
+		Issue     *core.IssueSelection `json:"issue,omitempty"`
 	}
 	if !decodeSwarmBody(w, r, &req) {
 		return
@@ -822,7 +823,7 @@ func (s *swarmServer) factoryNeedReply(w http.ResponseWriter, r *http.Request, s
 		http.NotFound(w, r)
 		return
 	}
-	_, err := s.store.ReplySwarmRequest(r.Context(), core.SwarmReplyRequest{SwarmActionRequest: core.SwarmActionRequest{Repo: s.collection, RequestID: req.RequestID}, DeliveryID: id, Summary: req.Summary, Body: req.Body, Generation: gen})
+	_, err := s.store.ReplySwarmRequest(r.Context(), core.SwarmReplyRequest{SwarmActionRequest: core.SwarmActionRequest{Repo: s.collection, RequestID: req.RequestID}, DeliveryID: id, Summary: req.Summary, Body: req.Body, Generation: gen, Issue: req.Issue})
 	if err == nil {
 		s.plant.mu.Lock()
 		select {
@@ -834,6 +835,10 @@ func (s *swarmServer) factoryNeedReply(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	if writeReplyRefusal(w, err) {
+		return
+	}
+	if req.Issue != nil && core.Code(err) == "VERSION_CONFLICT" {
+		swarmRefuse(w, 409, "VERSION_CONFLICT", "The decision evidence changed. Read the current issue before confirming.")
 		return
 	}
 	writeNeedError(w, err)

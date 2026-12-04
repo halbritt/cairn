@@ -1067,6 +1067,8 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.signOut(id, session)
 		http.SetCookie(plain, s.sessionCookie(door, "", -1))
 		writeSwarmJSON(plain, http.StatusOK, map[string]any{"ok": true})
+	case r.URL.Path == "/api/swarm/issue-evidence", r.URL.Path == "/api/swarm/issue-evidence/source":
+		s.issueEvidenceHTTP(w, r)
 	case r.URL.Path == "/api/swarm/plant/heartbeat":
 		s.plantHeartbeat(w, r, id)
 	case strings.HasPrefix(r.URL.Path, "/api/swarm/line") && !s.validLineID(r.URL.Query().Get("id")):

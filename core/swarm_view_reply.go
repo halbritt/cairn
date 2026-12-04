@@ -25,7 +25,8 @@ type SwarmReplyRequest struct {
 	// replies only to requests of its own agent.
 	Sender string `json:"sender,omitempty"`
 	// Generation, when set, is the store generation the page observed.
-	Generation int64 `json:"-"`
+	Generation int64           `json:"-"`
+	Issue      *IssueSelection `json:"issue,omitempty"`
 }
 
 // SwarmReplyResult names the published response and the request it answers.
@@ -78,12 +79,13 @@ func (s *Store) ReplySwarmRequest(ctx context.Context, req SwarmReplyRequest) (S
 	// The intent leaves the campaign out: a reply does not use it, and a
 	// retry after a change of membership must read back the first result.
 	intent := struct {
-		Collection string `json:"collection"`
-		DeliveryID string `json:"delivery_id"`
-		Summary    string `json:"summary"`
-		Body       string `json:"body"`
-		Sender     string `json:"sender,omitempty"`
-	}{req.Repo, req.DeliveryID, req.Summary, req.Body, req.Sender}
+		Collection string          `json:"collection"`
+		DeliveryID string          `json:"delivery_id"`
+		Summary    string          `json:"summary"`
+		Body       string          `json:"body"`
+		Sender     string          `json:"sender,omitempty"`
+		Issue      *IssueSelection `json:"issue,omitempty"`
+	}{req.Repo, req.DeliveryID, req.Summary, req.Body, req.Sender, req.Issue}
 	event, err := mutate(ctx, s.eventTransaction(req.Repo), "event-publish", req.RequestID, intent, func(tx pgx.Tx) (AgentEvent, error) {
 		var eventID, publisher, correlation, sensitivity, kind string
 		var closed, replied bool
@@ -137,7 +139,11 @@ func (s *Store) ReplySwarmRequest(ctx context.Context, req SwarmReplyRequest) (S
 		if err != nil {
 			return AgentEvent{}, err
 		}
-		return s.publishEventInternalTx(ctx, tx, eventReq, swarmOperatorDestination, "", false, eventPublicationChecks{})
+		event, err := s.publishEventInternalTx(ctx, tx, eventReq, swarmOperatorDestination, "", false, eventPublicationChecks{})
+		if err != nil {
+			return AgentEvent{}, err
+		}
+		return event, s.bindIssueInstruction(ctx, tx, req, event.EventID)
 	}, guard)
 	if err != nil {
 		return out, s.retainEventAdmissionRefusal(ctx, req.Repo, err)

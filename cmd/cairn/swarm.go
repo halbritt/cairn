@@ -18,6 +18,8 @@ const swarmHelp = `cairn swarm: the swarm factory view (local operator)
       https address of the page there, the one tailnet login that may open
       it, and a file that lists the tailnet addresses of the devices it may
       be opened from. That address needs no token.
+  cairn swarm issue-bind | issue-link | issue-revision
+      Read one operator association from JSON on stdin. See docs/issue-evidence.md.
   cairn swarm url [--port PORT] [--token-file PATH]
       Print the page address with the token in the URL fragment.
 

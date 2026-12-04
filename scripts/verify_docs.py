@@ -320,7 +320,7 @@ def discover_cli_schema(repo_root):
                   "retry", "renew", "subscribe", "unsubscribe", "subscriptions", "events",
                   "event-status", "event-stats", "wake-attempts", "wait", "status", "team", "ledger", "ticket"},
         "work": {"project", "refresh", "list", "show", "associate", "unassociate", "progress", "blocker", "metadata", "artifact", "advice", "features"},
-        "swarm": {"serve", "url"},
+        "swarm": {"serve", "url", "issue-bind", "issue-link", "issue-revision"},
         "wait": {"create", "get", "list", "cancel"},
         "status": {"set", "get", "history", "authorize"},
         "team": {"set-campaign", "set-member", "get", "list"},
