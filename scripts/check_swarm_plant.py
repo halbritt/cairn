@@ -751,7 +751,9 @@ def inspect_shift(seed, context, url):
                 AND landed_at BETWEEN {period})""")
             kinds = ("reply","started","handoff","write","completed","decided","landed")
             assert [counts.get(k, 0) for k in kinds] == list(map(int,expected.split("|"))), (counts, expected)
-            assert counts["completed"] == 496 and counts["decided"] == 1 and counts["landed"] == (3 if hours == 168 else 2)
+            # The Line ticket fixture adds one completion to the original 496.
+            # Removing the ticket leaves its Shift journal entry intact.
+            assert counts["completed"] == 497 and counts["decided"] == 1 and counts["landed"] == (3 if hours == 168 else 2), counts
             assert counts["stopped"] == 2 and counts["compaction"] == 1
             assert counts["reply"] > previous
             previous = counts["reply"]
@@ -781,7 +783,7 @@ def inspect_shift(seed, context, url):
         page.goto(url)
         page.locator("#plant-shift-gaps:text-matches('2 landed')").wait_for()
         dated = page.locator("#plant-shift-gaps").inner_text()
-        assert re.fullmatch(r"496 completed · 1 decided since [^·]+ · 2 landed", dated), dated
+        assert re.fullmatch(r"497 completed · 1 decided since [^·]+ · 2 landed", dated), dated
         assert "PRIVATE-" not in page.request.get(url + "/api/swarm/plant").text()
         page.set_viewport_size({"width":1280,"height":800})
         assert page.locator("#shift-recent li").count() == 3 and page.locator("#shift-preview").is_visible()
