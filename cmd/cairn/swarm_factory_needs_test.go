@@ -27,7 +27,7 @@ func TestDecisionDeskSnapshots(t *testing.T) {
 	replied := now.Add(-time.Minute)
 	ask := core.PlantNeed{Kind: "sent", ID: "ask", Event: "archive-request", Subject: "agent/a", Since: now.Add(-48 * time.Hour),
 		MessageKind: "request", DirectDecision: true, Summary: "Publish candidate A?"}
-	facts := core.PlantFacts{ObservedAt: now, Generation: 1}
+	facts := core.PlantFacts{ObservedAt: now, Generation: 0, Operator: "private-fixture-owner"}
 	facts.Attention = core.PlantAttention{
 		Labels: map[string]string{"agent/a": "agent-1"},
 		Rows: []core.PlantNeed{
@@ -69,7 +69,7 @@ func TestDecisionDeskSnapshots(t *testing.T) {
 		if err := json.Unmarshal([]byte(event.Data), &list); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(event.Data, swarmTestToken) {
+		if strings.Contains(event.Data, swarmTestToken) || strings.Contains(event.Data, facts.Operator) {
 			t.Fatal("a private decision field reached the stream")
 		}
 		return list
@@ -77,6 +77,9 @@ func TestDecisionDeskSnapshots(t *testing.T) {
 	list := snapshot()
 	if d := list.Decisions; d.Coverage != "complete" || d.Count != 4 || len(d.Rows) != 4 || d.ReadAt == nil || !d.ReadAt.Equal(now) {
 		t.Fatalf("unexpected live decisions: %+v", d)
+	}
+	if scope := list.Decisions.Scope; scope == nil || scope.Generation != facts.Generation || scope.Principal == "" || scope.Collection == "" {
+		t.Fatalf("missing preference scope: %+v", scope)
 	}
 	first, second := list.Decisions.Rows[0], list.Decisions.Rows[1]
 	if first.Key != "decision:line/decision/export" || first.Consequence != "Reporting misses its cutoff." || first.DueAt == nil || !first.DueAt.Equal(due) ||
@@ -92,6 +95,7 @@ func TestDecisionDeskSnapshots(t *testing.T) {
 	resp, raw := host.do(http.MethodGet, "/api/swarm/plant", nil, nil)
 	var plant struct{ Census plantCensus }
 	if resp.StatusCode != 200 || json.Unmarshal(raw, &plant) != nil || plant.Census.Needs == nil ||
+		plant.Census.Needs.Decisions.Scope == nil || *plant.Census.Needs.Decisions.Scope != *list.Decisions.Scope ||
 		plant.Census.Needs.Decisions.Count != 4 || len(plant.Census.Needs.Decisions.Rows) != 3 {
 		t.Fatalf("plant preview suppressed overflow: %d %s", resp.StatusCode, raw)
 	}

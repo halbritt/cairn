@@ -12,6 +12,7 @@ type PlantFacts struct {
 	Shift      ShiftFacts
 	Attention  PlantAttention
 	Generation int64
+	Operator   string // store principal that read this operator snapshot
 	ObservedAt time.Time
 	Total      int
 	Sessions   []PlantSession
@@ -95,6 +96,7 @@ func (s *Store) ReadSwarmPlant(ctx context.Context, repo string) (PlantFacts, er
 		return out, err
 	}
 	out.Generation = generation
+	out.Operator = s.channel.Principal
 	rows, err := tx.Query(ctx, `SELECT agent_id::text,execution_id::text,'agent-'||ordinal::text,coalesce(metadata->>'project',''),coalesce(metadata->>'harness',''),coalesce(metadata->>'state',''),coalesce(nullif(metadata->>'observed_model',''),metadata->>'model',''),owner,binding FROM cairn.agent_session WHERE repo=$1 AND `+plantOnline+` ORDER BY ordinal`, repo, out.ObservedAt, generation)
 	if err != nil {
 		return out, err

@@ -468,6 +468,10 @@ tracks the latest successful store read. The same containers have
 `commitments` from up to six active campaign assignments, with dated items
 first. Assignment deadlines apply to the assigned work.
 
+Both snapshots carry the same `decisions.scope` for device-local deferrals and
+review history. Its `principal` and `collection` fields are opaque identifiers.
+Its `generation` is the store restore generation, including zero on a fresh store.
+
 ### Capacity
 
 Open `/capacity` for the agents at risk and the distribution of context use.

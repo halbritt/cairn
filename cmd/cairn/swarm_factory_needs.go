@@ -144,11 +144,20 @@ type needPreview struct {
 	Commitments []needCommitment `json:"commitments"`
 }
 
+// decisionScope namespaces device-local preferences without exposing the
+// collection path or the operator principal to browser storage.
+type decisionScope struct {
+	Principal  string `json:"principal"`
+	Collection string `json:"collection"`
+	Generation int64  `json:"generation"`
+}
+
 type decisionRead struct {
-	Count    int        `json:"count"`
-	Coverage string     `json:"coverage"`
-	ReadAt   *time.Time `json:"read_at,omitempty"`
-	Rows     []needRow  `json:"rows"`
+	Scope    *decisionScope `json:"scope,omitempty"`
+	Count    int            `json:"count"`
+	Coverage string         `json:"coverage"`
+	ReadAt   *time.Time     `json:"read_at,omitempty"`
+	Rows     []needRow      `json:"rows"`
 }
 
 type needCommitment struct {
@@ -533,6 +542,13 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 	groups := map[string][]needRow{}
 	waiters := map[string]bool{}
 	decisions := decisionRead{Rows: []needRow{}, Coverage: "complete"}
+	if f.Operator != "" && s.collection != "" {
+		decisions.Scope = &decisionScope{
+			Principal:  alertID(s.collection, "desk-principal", []string{f.Operator}),
+			Collection: alertID(s.collection, "desk-collection", nil),
+			Generation: f.Generation,
+		}
+	}
 	if f.Attention.DecisionPartial {
 		decisions.Coverage = "partial"
 	}
