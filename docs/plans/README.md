@@ -9,3 +9,4 @@ hosted Cairn campaign ledger hold the active items.
 | Plan | Work | State |
 | --- | --- | --- |
 | [Hybrid runtime release gates](hybrid-runtime-contracts/release.md) ([index](hybrid-runtime-contracts/README.md)) | CAIRN-301 | Post-cutover verification and final signoff open |
+| [Operator attention and the decision desk](operator-attention/README.md) | Swarm View operator redesign | Design ready for implementation planning |
