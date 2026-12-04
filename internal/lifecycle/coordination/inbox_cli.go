@@ -333,7 +333,12 @@ func (c *CLI) InboxHandoff(config, session, delivery *value.Value, attemptID str
 	if err != nil {
 		return "", nil, err
 	}
+	repo, err := nativeRequired(config, "repo")
+	if err != nil {
+		return "", nil, err
+	}
 	completeItems := append([]*value.Value{cairn, value.Text("complete")}, leased...)
+	completeItems = append(completeItems, value.Text("--repo"), repo)
 	for _, s := range scope {
 		completeItems = append(completeItems, value.Text(s))
 	}
@@ -357,7 +362,14 @@ func (c *CLI) InboxHandoff(config, session, delivery *value.Value, attemptID str
 		if e != nil {
 			return "", nil, e
 		}
-		respond := &value.Value{Kind: value.Array, Items: append(append([]*value.Value{cairn, value.Text("publish")}, common.Items...), value.Text("--request-id"), responseID, value.Text("--to"), sender, value.Text("--kind"), value.Text("response"), value.Text("--causation-id"), eventID)}
+		// Keep result text in its versioned record. The fixed header also
+		// covers multi-line results over the event summary limit.
+		args := append([]*value.Value{cairn, value.Text("publish")}, common.Items...)
+		args = append(args, value.Text("--repo"), repo,
+			value.Text("--summary"), value.Text("The recipient recorded a result for this request."),
+			value.Text("--request-id"), responseID, value.Text("--to"), sender,
+			value.Text("--kind"), value.Text("response"), value.Text("--causation-id"), eventID)
+		respond := &value.Value{Kind: value.Array, Items: args}
 		if value.Truth(event.Get("correlation_id")) {
 			respond.Items = append(respond.Items, value.Text("--correlation-id"), event.Get("correlation_id"))
 		}

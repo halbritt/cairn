@@ -283,7 +283,12 @@ for that reservation is exempt from fresh-work capacity under an enforced
 [admission policy](event-admission.md). A closed reservation or elapsed deadline
 makes the reply ordinary work; the supplied argv does not bypass those checks.
 For a response/notice, `acknowledgement` records handling without creating another
-request. Completion request UUIDs remain stable after an uncertain response.
+request. New contexts bind both completion and reply to the configured collection with
+`--repo`. Replies carry a fixed single-line summary that the recipient recorded
+a result. The complete result text stays in the referenced version, including
+when it exceeds 280 UTF-8 bytes. Existing contexts and journals retain the
+arguments issued for their attempts.
+Completion request UUIDs remain stable after an uncertain response.
 Handling is a report; neither zero exit nor acknowledgment proves task success.
 
 The context's `completion`, `acknowledgement`, and (for a request) `response`

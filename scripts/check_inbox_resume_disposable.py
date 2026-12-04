@@ -160,6 +160,10 @@ def check(binary):
         contexts = [context for context in contexts if context.get("event_id") == event["event_id"]]
         require(len(contexts) == 1, "native context missing")
         context = contexts[0]
+        for operation in ("complete", "respond"):
+            argv = context["commands"][operation]
+            require("--repo" in argv and argv[argv.index("--repo") + 1] == repo,
+                    f"{operation} did not bind the configured collection")
         attempt_id = context["attempt_id"]
         delivery_id = context["delivery_id"]
         leased = profile("sender", "event-inspect", dict(event_id=event["event_id"]))["deliveries"]
@@ -193,8 +197,10 @@ def check(binary):
 
         # Commit the result, then lose the reply transport before publication.
         # The partial journal must survive the compact/resume callbacks below.
-        result_body = "Synthetic resolved fixture result."
-        completion = subprocess.run(context["completion"], input=result_body, text=True,
+        result_body = "Synthetic resolved fixture result.\n" + "界" * 100
+        # Run the issued commands from a directory outside any checkout.
+        command_cwd = home
+        completion = subprocess.run(context["completion"], input=result_body, text=True, cwd=command_cwd,
                                     capture_output=True, env=env, timeout=30)
         require(completion.returncode == 0,
                 f"completion before compaction failed: {completion.stdout} {completion.stderr}")
@@ -207,7 +213,7 @@ def check(binary):
         hidden_socket = host.socket.with_name("api.sock.unavail")
         os.rename(socket, hidden_socket)
         try:
-            failed_reply = subprocess.run([*context["finish_reply"]], input=result_body,
+            failed_reply = subprocess.run([*context["finish_reply"]], input=result_body, cwd=command_cwd,
                 text=True, capture_output=True, env=env, timeout=30)
             failure = json.loads(failed_reply.stdout)
             require(failed_reply.returncode != 0
@@ -273,11 +279,11 @@ def check(binary):
         require(pending_after_resume["completion"] == pending["completion"]
                 and pending_after_resume["response"] == pending["response"],
                 "resume changed the committed result or pending reply intent")
-        first = subprocess.run(context["finish_reply"], input=result_body, text=True,
+        first = subprocess.run(context["finish_reply"], input=result_body, text=True, cwd=command_cwd,
                                capture_output=True, env=env, timeout=30)
         require(first.returncode == 0, f"finish_reply failed: {first.stdout} {first.stderr}")
         finished = json.loads(first.stdout)["data"]
-        second = subprocess.run(context["finish_reply"], input=result_body, text=True,
+        second = subprocess.run(context["finish_reply"], input=result_body, text=True, cwd=command_cwd,
                                 capture_output=True, env=env, timeout=30)
         require(second.returncode == 0 and json.loads(second.stdout)["data"] == finished,
                 "same finish/reply intent did not replay")
@@ -300,6 +306,8 @@ def check(binary):
         response = profile("worker", "event-inspect", dict(event_id=response_id), session=worker)
         require(response["event"]["ref"] == result_ref
                 and response["event"]["causation_id"] == event["event_id"]
+                and response["event"].get("summary")
+                and response["event"]["repo"] == repo
                 and len(response["deliveries"]) == 1,
                 "reply did not retain exact result and request causation")
         require(sql("SELECT count(*) FROM cairn.agent_session_attempt") == "1"
