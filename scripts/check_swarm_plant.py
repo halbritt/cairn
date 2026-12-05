@@ -655,7 +655,7 @@ def inspect_desk_transitions(browser, url):
     posts = []
     context.route("**/api/swarm/needs/detail?**", lambda route: route.fulfill(json={
         "row": {**rows[0], "agent": "Mira"}, "text": "Reply to the release request.",
-        "reply": {"reason": "Already replied"} if len(posts) > 1 else {}, "head": True,
+        "reply": {"reason": "Already replied"} if issue["state"] == "executed" else {}, "head": True,
     }))
     context.route("**/api/swarm/issue-evidence?**", lambda route: route.fulfill(json=issue))
     context.route("**/api/swarm/issue-evidence", lambda route: route.fulfill(json={"issues": [issue]}))
@@ -762,6 +762,8 @@ def inspect_desk_transitions(browser, url):
         page.get_by_role("button", name="Review unknown instruction receipt").click()
         page.get_by_role("button", name="Check instruction receipt").click()
         page.locator("#detail-notice").get_by_text("Instruction recorded", exact=False).wait_for()
+        page.locator("#need-actions").get_by_text("Already replied", exact=False).wait_for()
+        assert page.locator("#reply-request").is_disabled()
         assert len(posts) == 2 and posts[0] == posts[1], posts
         assert posts[0]["issue"] == {"issue_id": "issue-1", "revision": 2}
         message = posts[0]["body"]
@@ -2020,7 +2022,7 @@ def inspect_replies(seed, page, url):
     page.locator("#detail-notice").get_by_text("Instruction recorded.", exact=False).wait_for()
     check_reply(seed, *second)
     page.locator("#reply-request:disabled").wait_for()
-    assert "Already replied" in page.locator("#need-actions").inner_text()
+    page.locator("#need-actions").get_by_text("Already replied", exact=False).wait_for()
     replied = page.locator(f'#desk-maintenance-rows .need-row:has(a[data-need="sent:{second[1]}"]) .need-handoff')
     page.screenshot(path=str(seed.directory / "needs-reply-1280.png"))
     page.set_viewport_size({"width": 390, "height": 844})

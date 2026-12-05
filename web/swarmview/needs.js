@@ -50,6 +50,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
       : undefined;
     if (next !== preferenceKey) {
       pendingReplies.clear();
+      recordedReplies.clear();
       invalidatePreview();
       preferenceKey = next;
       preferences = readPreferences();
@@ -1240,6 +1241,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
   el("desk-close-source").onclick = closeSource;
   function replyRefusal(d) {
     if (d?.reply?.reason) return d.reply.reason;
+    if (recordedReplies.has(d?.row.key)) return "Already replied. The delivery stays in the inbox until you acknowledge it.";
     if (d?.evidenceError) return d.evidenceError;
     if (d?.evidence && (d.evidence.coverage === "partial" || !d.evidence.revision))
       return "The issue evidence is incomplete. A scoped instruction needs the exact source revision.";
@@ -1334,6 +1336,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
   // lives beside the actions, so a fresh detail keeps the draft.
   let replyKey, noticeKey;
   const pendingReplies = new Map();
+  const recordedReplies = new Set();
   // An outcome stays until another row is selected or a new action starts.
   function notify(text) {
     noticeKey = selected;
@@ -1676,8 +1679,10 @@ function factoryAttention({ el, node, set, age, time, state }) {
       if (key !== selected || !form.isConnected) return;
       if (res.ok) {
         pendingReplies.delete(key);
+        recordedReplies.add(key);
         closeReply();
         detailCache.delete(key);
+        if (detail) writeDetail(detail, false);
         evidenceIndex = undefined;
         evidenceCheckAt = 0;
         await loadDetail(false, true);
