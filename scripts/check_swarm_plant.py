@@ -782,6 +782,10 @@ def inspect_desk_transitions(browser, url):
         page.wait_for_function("() => !!window.deskStream")
         snapshot("plant")
         assert page.locator("#plant-need-rows a").count() == 2
+        skip = page.get_by_role("link", name="Skip to main content")
+        skip.focus()
+        skip.press("Enter")
+        assert page.locator("#main").evaluate("e => e === document.activeElement")
         pair = page.locator("#pair-rows a")
         pair.focus()
         assert pair.evaluate("""e => {

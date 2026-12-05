@@ -15,6 +15,7 @@
   </head>
   <body>
     <header>
+      <a class="desk-skip" href="#main">Skip to main content</a>
       <nav aria-label="Primary">
         <a href="/" aria-current="page">Plant</a
         ><a href="/needs" data-needs-nav>Needs you</a
@@ -41,7 +42,7 @@
         <button type="button" id="sign-out">Sign out</button>
       </section>
     </header>
-    <main>
+    <main id="main" tabindex="-1">
       <h1>Plant</h1>
       <p id="status" role="status"></p>
       <form id="login" hidden>
@@ -247,7 +248,7 @@
         <dialog id="need-sheet" aria-labelledby="detail-title"></dialog>
         <section class="plant-only" id="plant-attention" aria-labelledby="need-figure" hidden>
           <div class="desk-hero" id="plant-desk-hero">
-            <h2 id="need-figure">Reading current decisions</h2>
+            <h2 id="need-figure" aria-live="polite">Reading current decisions</h2>
             <p id="empty-needs"></p>
             <p id="plant-desk-coverage" class="desk-meta"></p>
             <button class="desk-retry" type="button" hidden>Retry decision read</button>

@@ -1413,6 +1413,21 @@ a[data-agent] {
 html:has(.decision-desk-page) {
   scroll-padding-top: 72px;
 }
+.desk-skip {
+  display: none;
+}
+.decision-desk-page .desk-skip {
+  position: absolute;
+  inset: 8px auto auto 12px;
+  z-index: 1;
+  display: inline-flex;
+  background: var(--desk-paper);
+  color: var(--desk-ink);
+  padding: 4px 10px;
+}
+.decision-desk-page .desk-skip:not(:focus) {
+  clip-path: inset(50%);
+}
 .decision-desk-page > header {
   min-height: 62px;
   padding-inline: max(16px, calc((100vw - 1120px) / 2));
