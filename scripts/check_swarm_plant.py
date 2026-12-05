@@ -682,6 +682,7 @@ def inspect_desk_transitions(browser, url):
                 "scope": {"principal": "fixture", "collection": REPO, "generation": 1}},
             "commitments": [{"key": "export", "objective": "Export cutoff", "work_owner": "Sam", "due_at": future}],
             "current": active, "standing": [], "panes": "live", "list_version": "fixture-version",
+            "unanswered": 1, "pairs": [{"sender": "agent-7", "recipient": "You", "since": clock}],
         }
         value = needs if scope == "needs" else {
             "needs": needs, "total": 2, "states": {"needs you": 1, "working": 1}, "panes": "live",
@@ -781,6 +782,12 @@ def inspect_desk_transitions(browser, url):
         page.wait_for_function("() => !!window.deskStream")
         snapshot("plant")
         assert page.locator("#plant-need-rows a").count() == 2
+        pair = page.locator("#pair-rows a")
+        pair.focus()
+        assert pair.evaluate("""e => {
+          const b = e.getBoundingClientRect();
+          return e.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+        }""")
         page.set_viewport_size({"width": 1280, "height": 800})
         page.wait_for_function("() => document.querySelectorAll('#plant-need-rows a').length === 3")
         assert "7 decisions" in page.locator("#need-more").inner_text()
@@ -796,6 +803,7 @@ def inspect_desk_transitions(browser, url):
         page.evaluate("() => window.deskStream.onerror()")
         page.locator("#need-figure").get_by_text("Last known decisions", exact=True).wait_for()
         assert "Disconnected" in page.locator("#plant-desk-coverage").inner_text()
+        assert page.locator("#plant-commitments h3").inner_text() == "Last known commitments"
         assert not failures, failures
     finally:
         context.close()

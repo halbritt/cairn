@@ -1410,6 +1410,9 @@ a[data-agent] {
 .decision-desk-page :is(.mark, .band):is(.working, .busy, .idle, .finished) {
   color: var(--ink);
 }
+html:has(.decision-desk-page) {
+  scroll-padding-top: 72px;
+}
 .decision-desk-page > header {
   min-height: 62px;
   padding-inline: max(16px, calc((100vw - 1120px) / 2));
@@ -1716,7 +1719,7 @@ a[data-agent] {
 }
 @media (max-width: 760px) {
   .decision-desk-page main {
-    padding: 16px;
+    padding: 16px 16px 72px;
   }
   .desk-overview-columns,
   .decision-desk-page .needs-columns {

@@ -349,7 +349,8 @@ function factoryAttention({ el, node, set, age, time, state }) {
   function renderCommitments(id, data) {
     const panel = el(id);
     const commitments = rows(data.commitments);
-    const heading = node("h3", "", "Commitments");
+    const lastKnown = commitments.length > 0 && connection.phase !== "live";
+    const heading = node("h3", "", lastKnown ? "Last known commitments" : "Commitments");
     const items = node("ul", "desk-rows desk-commitments");
     for (const commitment of commitments) {
       const li = node("li");
@@ -361,7 +362,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
     }
     const empty = Array.isArray(data.commitments) && connection.phase === "live"
       ? "No commitments in this scope." : "Commitments are unavailable for this read.";
-    const signature = JSON.stringify([commitments, empty]);
+    const signature = JSON.stringify([commitments, empty, lastKnown]);
     if (paintedRows.get(panel) === signature) return;
     paintedRows.set(panel, signature);
     panel.replaceChildren(heading, commitments.length ? items : node("p", "desk-meta", empty));
