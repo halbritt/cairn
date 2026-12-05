@@ -772,11 +772,11 @@ function factoryAttention({ el, node, set, age, time, state }) {
     }
     return dl;
   }
-  function reviewFacts(row) {
+  function reviewFacts(row, issue) {
     return facts([
-      ["Objective", objectiveName(row)],
+      ["Objective", issue?.objective || objectiveName(row)],
       ["Decision owner", row.decision_owner || "Decision owner unknown"],
-      ["Work owner", ownerText(row)],
+      ["Work owner", row.work_owner || issue?.executor || ownerText(row)],
       ["Decision cutoff", cutoff(row.due_at)],
       ["Consequence", row.consequence || "Consequence not recorded"],
     ]);
@@ -996,7 +996,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
       return;
     }
     if (d.text) info.append(node("p", "", d.text));
-    if (d.row.human_decision) info.append(reviewFacts(d.row));
+    if (d.row.human_decision) info.append(reviewFacts(d.row, d.evidence));
     renderEvidence(info, d.evidence, d.evidenceError);
     for (const waiter of rows(d.waiters))
       info.append(node("p", "", waiter.agent + " · " + waiter.reason));
@@ -1553,7 +1553,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
       previewPanel.replaceChildren(heading, facts([
         ["Recipient", intent.recipient],
         ["In reply to", title(intent.row)],
-        ["Objective", objectiveName(intent.row)],
+        ["Objective", issue?.objective || objectiveName(intent.row)],
         ["Artifact", issue?.artifact],
         ["Artifact revision", issue?.artifact_revision],
         ["Operation", issue?.operation],
