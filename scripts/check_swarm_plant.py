@@ -2308,11 +2308,16 @@ def inspect_details(seed, page, url, census, frames):
     first = len(frames)
     page.wait_for_timeout(11000)
     assert any(kind == "alive" for kind, data in frames[first:])
-    assert all(
-        "db_observed_at" not in json.loads(data)
-        for kind, data in frames[first:]
-        if kind == "tick"
-    )
+    failed_ticks = [
+        tick for kind, data in frames[first:]
+        if kind == "tick" and (tick := json.loads(data))["store"] != "live"
+    ]
+    assert failed_ticks, frames[first:]
+    # A failed read retains the time of the last successful observation.
+    observed = {tick["db_observed_at"] for tick in failed_ticks}
+    assert len(observed) == 1
+    last_read = datetime.fromisoformat(observed.pop())
+    assert all(last_read < datetime.fromisoformat(tick["server_time"]) for tick in failed_ticks)
     assert page.locator("html").get_attribute("data-store-ready") == "false"
     privacy()
     mode.write_text("panes")
