@@ -31,7 +31,8 @@ or the [quickstart](quickstart.md) to try it with a local PostgreSQL store.
 Start with [MCP setup](mcp/overview.md), then choose
 [Codex](mcp/codex.md) (including the [native Windows plugin](mcp/codex.md#native-windows-plugin)),
 [Claude Code](mcp/claude-code.md) (including the [native Windows plugin](mcp/claude-code.md#install-the-native-windows-plugin)),
-[OpenCode](mcp/opencode.md), or [Agy and Hermes](mcp/agy-hermes.md).
+[OpenCode](mcp/opencode.md), [Agy and Hermes](mcp/agy-hermes.md), or
+[Muse](mcp/muse.md).
 The feature references below cover automatic recall, capture, and inbox delivery
 where a client supports them.
 

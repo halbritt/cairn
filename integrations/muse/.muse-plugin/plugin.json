@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "name": "cairn",
+  "displayName": "Cairn",
+  "version": "0.1.0",
+  "description": "Shared memory and agent coordination for Muse through the Cairn MCP tools and skill.",
+  "compat": {
+    "source": "native",
+    "manifestDir": ".muse-plugin"
+  },
+  "capabilities": {
+    "skills": [
+      {
+        "id": "cairn",
+        "path": "skills/cairn/SKILL.md",
+        "enabledDefault": true
+      }
+    ],
+    "commands": [],
+    "hooks": [],
+    "mcpServers": [
+      {
+        "id": "cairn",
+        "transport": "stdio",
+        "command": [
+          "sh",
+          "mcp/launch.sh"
+        ]
+      }
+    ],
+    "reminders": []
+  }
+}

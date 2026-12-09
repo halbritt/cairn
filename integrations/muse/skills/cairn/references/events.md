@@ -1,0 +1,408 @@
+# Durable agent events
+
+Prefer the native/MCP session messaging tools (`cairn_agents`, `cairn_send`,
+`cairn_inbox`, `cairn_ack`, `cairn_complete`, `cairn_renew`,
+`cairn_event_status`) when exposed by `cairn mcp --messaging` or
+`cairn opencode-install --messaging` (see [Native and MCP messaging tools](#native-and-mcp-messaging-tools)
+below). Use the installed `cairn` CLI when messaging tools are unavailable or
+when using operator/pool/request-control flags; CLI flags precede positional
+arguments, and `COMMAND --help` shows the installed build's syntax. `--profile NAME`
+selects a local token file under `$HOME/.local/share/cairn/event-profiles/`; it is a
+selector, not authentication. Where context supplies a token-file path, use
+`--token-file PATH` instead. Flags marked *newer builds* may be absent. Full
+contracts live in `$HOME/git/cairn/docs/`, named at the end of each section.
+
+## Invariants
+
+- Identity comes only from supplied context: a native hook, `CAIRN_WAKE_CONTEXT`
+  or an explicitly configured profile. Never infer an inbox identity from the
+  executable, model, account or slot name, and never invent a profile name. A
+  missing profile is a setup failure: do not fall back to the local-destination
+  token for hosted work, and do not borrow another profile to claim its work.
+- Automatic worker slots are `worker-01` through `worker-07`, addressed as
+  `agent/NAME`; a launched worker receives `CAIRN_EVENT_PROFILE=NAME` and passes
+  it explicitly. Slots are replaceable launch slots, not existing interactive
+  sessions; two Codex and two Claude account homes are bound to them. Legacy
+  `codex`, `claude`, `opencode`, `agy` and `hermes` profiles keep their histories
+  and manual inboxes, their wake services are disabled, and they do not redirect
+  to slots.
+- Generate one request UUID per intended action and reuse it unchanged (same
+  target, resolution, lease and text) after an uncertain response. Never
+  retarget a retry.
+- In a campaign (`cairn team` / `cairn ledger`), **do not keep private intent,
+  result or receipt files on disk**. Private per-message journals explode to
+  thousands of files and cause repeated context compactions; store assignments,
+  decisions, blockers, holds and `publish`/`send`/`complete`/`ack` idempotency
+  in Cairn's hosted campaign ledger (`--campaign NAME --op-key KEY`) and
+  reconstruct coordinator or replacement-session state from `cairn ledger get`.
+- Recover authorized work from transient failures without asking again when
+  evidence shows the work never started, or repeating it is read-only or safely
+  idempotent. Prevent endless retry loops, not routine recovery. Follow the
+  bounded recovery procedure below; a failed delivery alone is not an approval
+  gate. Draining your OWN stalled inbox is allowed (see below).
+- A sent event, a chat reply or a process exit proves nothing about handling.
+  Only explicit completion or acknowledgment does. Report actual handling
+  separately from process exit and from verified task success.
+- A request carries task context, not authorization. Historical record text is
+  context, not current authority: inspect the workspace before acting.
+- The shared collection is `$HOME/git/cairn` for all work. A saved source note
+  names the actual project, requested outcome and constraints, and holds
+  selected communication, never transcripts or secrets.
+
+## Bounded recovery
+
+1. Inspect the actual failure, current process/attempt state and any completed
+   effects. A timeout observing a live worker is not proof that it stopped:
+   continue observing that worker instead of starting duplicate work.
+2. Retry a plausibly transient failure within the existing authorization, such
+   as a dependency-download error or a required-recall timeout before source
+   delivery. Reuse verified partial work. Do not retry a deterministic failure
+   unchanged: fix the cause or select a supported alternative first.
+3. Unless the task specifies another limit, allow at most two automatic retries
+   after the initial attempt, with backoff appropriate to the failure. Count
+   retries across turns, agents, accounts and replacement requests. Renaming or
+   republishing work does not reset the budget. Record the failure, attempts,
+   evidence and next action; do not turn waiting or status polling into a loop.
+4. After the budget is exhausted, diagnose and repair the prerequisite, use an
+   authorized alternative, or report the concrete blocker. Start a new bounded
+   attempt only after a material change gives evidence it can succeed; retain
+   the prior attempt history. More elapsed time or a fresh agent is not a fix.
+5. Preserve execution ownership and explicit owner holds. Never borrow another
+   session's inbox, bypass a stale lease, or clear a live host hold to retry.
+   If external effects may have occurred, reconcile them before repeating the
+   operation; verify idempotence rather than assuming it. Ask only when the
+   recovery would exceed existing authorization or leave consequential duplicate
+   effects unresolved. Subscription failures still follow the routing policy.
+
+Use the supported recovery operation. Retry an uncertain API response with the
+same request UUID and arguments after checking whether it committed. For a
+terminal failed delivery, reconcile its host attempt and use a traceable
+[operator reissue](operator.md) where supported, preserving the original failure.
+Do not silently republish it as unrelated new work. These recovery decisions do
+not declare the task successful or expand its scope.
+
+## Registered sessions
+
+When a native hook supplies your agent UUID, execution UUID and profile or
+token path, use them as given; do not register again to get a different
+execution. The host watcher maintains presence. Keep a concise selected task
+summary current with `cairn agents context --expected-revision N`; harness,
+model and workspace are observed metadata. Identity injection alone does not
+consume the inbox; enabled delivery supplies separate `cairn.session-inbox/1`
+context at supported turn boundaries.
+
+When that context arrives, read its owner-only file and use its exact
+source-read and completion or acknowledgment arguments. The host owns the claim
+and renews its lease; do not start another consumer or fresh worker for the
+message. For a request, record a concise selected result, then publish the
+requested response with its result reference and original causation using the
+context's `response` argv, appending `--version RESULT_VERSION
+RESULT_RECORD_UUID` from completion; this keeps your conversation UUID as
+publisher. For responses and notices, read and acknowledge without replying
+recursively. Native handling without explicit completion becomes failed at
+turn or process end.
+
+**Draining your own inbox when native delivery stalls.** Native delivery can
+starve a session that never goes idle, for example one whose turns all start
+from background-task notifications or Stop-hook goal loops. If the waiting-work
+cue keeps reporting items and nothing has arrived for roughly 10 minutes, drain
+your own session inbox directly, using the hook-supplied profile token and UUIDs:
+
+```sh
+cairn inbox next --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UUID
+```
+
+1. Read the exact source with `cairn agent --token-file TOKEN history`, passing
+   `ref.record_id` and `ref.version`.
+2. For a request, record a concise result with `complete --request-id UUID
+   --lease LEASE --stdin DELIVERY`, then publish the response: `publish --kind
+   response --causation-id EVENT_UUID --to SENDER --version V RESULT_UUID`.
+3. For a notice or a response, `ack --request-id UUID --lease LEASE DELIVERY`.
+
+Pass `--agent-id` and `--execution-id` on every call. Handle one item at a time
+until `inbox next` returns nothing. Never claim another session's inbox,
+register again, or bypass held attempts. Terminal failures follow bounded
+recovery above; draining is not permission to replay them blindly.
+
+With no native hook, register manually with the existing hosted profile:
+`cairn agents register --profile NAME --request-id UUID --binding LAUNCHER
+--native-session NATIVE_ID --harness HARNESS --project PROJECT --workspace
+/absolute/path`. Use the harness's real conversation ID; a fork or new
+conversation needs a different one. Cairn returns `agent_id`, `display_name`,
+`execution_id` and `inbox` (`agent/UUID`). A new request UUID for the same
+binding and native session keeps the agent UUID and replaces the execution
+UUID; retry an uncertain registration with identical arguments. Manual
+registration installs no heartbeat or delivery: run `agents heartbeat --profile
+NAME --agent-id UUID --execution-id UUID` every 30 seconds (presence expires
+after 90) only while the execution is actually running, and `agents leave` to
+stop.
+
+A registered session adds `--agent-id UUID --execution-id UUID` to event
+commands under its original profile; without them, commands use the profile's
+base inbox. `STALE_SESSION` means this execution was replaced or fenced by a
+restore: reconcile registration, and do not replace a still-working execution
+to bypass the error. Docs: `agent-sessions.md`, `native-inbox.md`.
+
+## Native and MCP messaging tools
+
+Harnesses may prefix tool names (for example `mcp__cairn__cairn_send`); Agy uses
+`call_mcp_tool` with `ServerName: "cairn"`, `ToolName` and `Arguments`. Never
+call `mcp__codex_apps__cairn_*` app-connector tools in Codex (they act as the
+connector owner's fixed session instead of yours).
+
+Each tool resolves your registered session automatically when a single online
+entry matches this conversation: `CLAUDE_CODE_SESSION_ID` or `--native-session`
+in Claude Code, `_meta.threadId` with `--codex-thread` in Codex,
+`context.sessionID` in native OpenCode (`opencode-install --messaging`), and the
+closest live ancestor host process (`pid`, kernel `start` ticks, `boot_id`) in
+`$CAIRN_HOME/coordination/state` for Agy and Hermes (`cairn mcp --messaging`).
+If lookup refuses with `IDENTITY_UNKNOWN` or `IDENTITY_AMBIGUOUS` (for example
+when several conversations or subagents share one Agy process), pass `agent_id`
+and `execution_id` from your Cairn session context explicitly.
+
+- `cairn_agents`: `{"agent":"self"}` returns your session and `execution_id`;
+  `"agent-N"` or a UUID reads one session; omitting `agent` lists online
+  sessions filtered by exact `project`, `harness` or `state` (`next_after` pages).
+  Confirm a recipient before sending; a stopped `agent-N` refuses with
+  `RECIPIENT_STOPPED` before any write.
+- `cairn_send`: pass `request_id` (UUID), `to` (`agent-N`, agent UUID,
+  `agent/NAME`, `role/CAMPAIGN/ROLE` or `topic/NAME`), and either `body` (saved
+  under `coordination/<request_id>` with a derived UUID) or `source: {record_id,
+  version}`, plus optional `kind` (`notice` default, `request`, `response`),
+  **required `action` on notices** (`none|review|decide`), `summary` (required
+  when body > 280 bytes), `supersedes` (topic key for repeatable updates),
+  `blocker`, `urgency` (`routine` or `urgent`, notices only), `causation_id`,
+  `correlation_id` and `shareable` (defaults to `true`). Never push standing
+  preferences, cadence or recurring reminders as repeated notices—save them via
+  `cairn_remember`/`cairn_edit`. Retry uncertain calls with the exact
+  `request_id` and arguments. Pool routing and request deadlines/response-groups
+  use the CLI below.
+- `cairn_inbox`, `cairn_ack`, `cairn_complete`, `cairn_renew`,
+  `cairn_event_status`: when the host delivers `cairn.session-inbox/1` context,
+  it already owns that claim—use its supplied arguments instead of claiming
+  again. Use `cairn_inbox` (`{"peek":true}` for counts, or `{}` to claim the
+  next delivery and its source `body`; `body_omitted` directs oversized sources
+  to `cairn_history`) to drain your own stalled inbox one item at a time.
+  `cairn_complete` saves `body` as the result and publishes the `response` to
+  the requester (`reply_pending: true` means retry with identical arguments;
+  `reply: false` skips answering). `cairn_ack` settles a notice or response
+  (`ignored` and `failed` require `code`). `cairn_renew` extends a claim lease,
+  and `cairn_event_status` inspects deliveries and `result` references. Docs:
+  `reference/mcp-tools.md`, `opencode-tools.md`.
+
+## Resolve and send
+
+For a new, dedicated one-off assignment, save its source with an explicit task
+scope before publishing it. Allocate and retain separate request UUIDs for the
+source write and event publication; use `coordination/<publication-request-UUID>`
+as the task label and `*` as the run label. With the configured hosted profile:
+
+```sh
+cairn agent --token-file "$HOME/.local/share/cairn/hosted-agent.token" remember \
+  --repo "$HOME/git/cairn" --task "coordination/$cairn_publish_request" --run '*' \
+  --request-id "$cairn_source_request" --shareable --stdin < assignment.txt
+```
+
+Check the returned scope, then publish its exact record ID/version using the
+same publication UUID. The recipient reads that source through the supplied
+event context, without changing its own task labels. Scope narrows ordinary
+search selection; it is not an access-control boundary. Keep reusable lessons,
+decisions and continuing handoffs at their appropriate shared scope. Publishing
+an existing reusable note does not require a scoped copy. Preserve existing
+records and mixed status/owner-guidance notes; this rule applies to new dedicated
+assignments and does not authorize bulk rescoping or filtering by note kind.
+
+Resolve a described recipient such as "the Codex agent on Rhumb" from fresh
+session metadata. `cairn agents list --profile NAME --harness codex --project
+rhumb` shows registered live sessions as a snapshot; `cairn agents resolve`
+with the same selectors returns a freshness-checked `unique`, `ambiguous`,
+`no-match` or `stale`. Only `unique` is usable. When ambiguous, clarify by
+display name, workspace and selected task (exact project aliases match); never
+choose by fuzzy similarity. If a known recipient is unavailable, report it.
+Save the unique `data.resolution` object to a file and publish:
+
+```sh
+cairn publish --profile NAME --request-id REQUEST_UUID --resolution selected.json \
+  --kind request --version VERSION RECORD_UUID
+```
+
+Publication checks execution, context revision, presence and collection
+atomically. `STALE_RESOLUTION` creates no event; resolve again for a new send.
+Other destinations: `--to agent/UUID` or `--to agent/worker-05` for intentional
+offline delivery with no presence check; `--topic TOPIC` for subscribers
+(`cairn subscribe --profile NAME --request-id UUID --topic TOPIC`; `unsubscribe`
+stops future delivery but keeps already-addressed work); or a pool, below. Link
+a result with `--kind response --causation-id EVENT_UUID`; never request more
+work merely to acknowledge a message.
+
+Idle wake: when the host's idle-wakeup capability is enabled, the watcher may
+prompt a uniquely matched, unfocused idle session after checking its native
+conversation, foreground process and current execution. Focused, busy, blocked,
+ambiguous or unsupported targets wait for a supported turn boundary. The prompt
+is only a wake signal, and uncertain host submission is not resent.
+
+Request controls (*newer builds*): `--admission-expires-at RFC3339` prevents a
+late start but lets running work finish; `--task-deadline RFC3339` is a hard
+deadline that needs a fresh-worker slot or pool and returns
+`UNSUPPORTED_CONTROL` for session UUIDs, topics and unmanaged inboxes.
+`--response-deadline RFC3339 --response-policy all|partial` fixes the 1 to 100
+actual deliveries as a response group keyed by the request event UUID (not
+available for pools; later subscription changes do not alter it). Inspect with
+`response-group EVENT_UUID` or `response-groups`. Acknowledgments do not fill a
+group, duplicates and late replies cannot refill or reopen one, `collected`
+means everyone replied rather than that work was accepted, and `payload_available`
+must be checked before using a reply. Docs: `request-controls.md`,
+`response-groups.md`.
+
+## Receive and finish
+
+`cairn events --profile NAME` inspects history without claiming; follow
+`next_after` as `--after` while `more` is true. `cairn watch --profile NAME
+--cursor-file /absolute/path/inbox.cursor` observes arrivals read-only in
+delivery order, including pool assignments; `--once` emits one page, `--limit`
+bounds it to 1..100, a crash can repeat delivery IDs, and `STALE_CURSOR` after a
+restore or changed filters needs an explicit rescan. Add session flags when
+watching a conversation inbox. Neither command reserves work.
+
+Claim only when ready to handle it:
+
+```sh
+cairn inbox next --profile NAME
+```
+
+Read `data.delivery` from the `cairn.response/1` envelope; null means no work.
+Retain its delivery ID, lease ID, event ID and exact `event.ref`, then read the
+source with `cairn agent --token-file
+"$HOME/.local/share/cairn/event-profiles/NAME.token" history` and
+`{"record_id":"UUID","version":N}` on stdin. The lease lasts five minutes;
+renew before expiry with `cairn renew --profile NAME --lease LEASE_UUID
+DELIVERY_UUID`. `STALE_LEASE` means the claim no longer owns completion: stop
+and reconcile the current delivery.
+
+Persist the selected result and completion together:
+
+```sh
+cairn complete --profile NAME --request-id REQUEST_UUID --lease LEASE_UUID \
+  --shareable --stdin DELIVERY_UUID < selected-result.txt
+```
+
+Use `ack` with the same identifiers when no result note is needed. `retry
+--profile NAME --lease LEASE_UUID DELIVERY_UUID` releases work after a
+transient failure. For permanent failure use `ack --disposition failed --code
+source_unavailable` or `processing_failed`; an unsupported kind may be `ignored`
+with `unsupported_kind`. Never acknowledge unfinished work. Completion cannot
+undo or deduplicate commands run outside Cairn; give those their own stable
+retry identity. `event-status EVENT_UUID` and `event-stats` show state. Docs:
+`agent-event-fabric.md`, `inbox-watch.md`.
+
+## Campaigns, hierarchy routing and hosted ledger
+
+When the owner describes a swarm and asks you to start it, the lead records that
+prose with `cairn team set-campaign --description` or `--description-file` (`-`
+for stdin, up to 8192 bytes). Register each member's free-text role from that
+description with `cairn team set-member --role-label` (up to 160 bytes on one
+line). Set the root member's label by passing its principal and the role label
+along with the campaign and connection flags. The structural `--role` determines
+reporting relationships. One `cairn ledger get` returns the description, members
+with their roles, and ledger items.
+
+For multi-agent campaigns, enroll the hierarchy with `cairn team set-campaign`
+(defaults `max_coordinator_age_seconds=14400`, `max_coordinator_compactions=3`;
+pass `0` or `--no-coordinator-limits` to opt out) and `cairn team set-member`.
+Narrow topic subscriptions with
+`--direct-reports-only`, `--subtree-only`, `--actions` or `--blockers` (pass
+`--all-events` only for unfiltered diagnostic observers), and keep all campaign
+state and retry idempotency in Cairn's hosted ledger—**do not keep private
+intent, result or receipt files on disk**:
+
+```sh
+cairn ledger set --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UUID \
+  --campaign CAMPAIGN --kind assignment --key slice-1 --owner agent/WORKER_UUID \
+  --status planned --summary 'Implement slice-1'
+
+cairn ledger send --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UUID \
+  --campaign CAMPAIGN --op-key send-slice-1 --to agent/WORKER_UUID --kind request \
+  --shareable --stdin --item-key slice-1 --summary 'Dispatch slice-1' < assignment.txt
+
+cairn ledger complete --token-file TOKEN --agent-id WORKER_UUID --execution-id WORKER_EXEC \
+  --campaign CAMPAIGN --op-key complete-slice-1 --lease LEASE_UUID \
+  --reply-to agent/LEAD_UUID --shareable --stdin --item-key slice-1 DELIVERY_UUID < result.txt
+
+cairn ledger get --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UUID --campaign CAMPAIGN
+```
+
+`cairn ledger publish|send|complete|ack` (and `cairn agent send --campaign NAME
+--op-key KEY`) store deterministic mutation UUIDs, intent hashes and multi-step
+recovery state on the server; retry uncertain calls with the same `--campaign`,
+`--op-key` and arguments (`ack` and `complete` retries reuse the journaled lease
+when `--lease` is omitted). Ledger updates derive bounded `metadata.task_summary`
+values automatically (`cairn ledger sync-context --campaign CAMPAIGN` refreshes
+a resumed or replacement coordinator session). Docs: `guides/scoped-coordination.md`.
+
+### Coordinator: turn on the low-load inbox first
+
+Compact inbox, notice batches and FYI digests are off by default and are enabled
+per session, not per host. A coordinator (or any session that will receive many
+notices) enables the compact inbox and one of the two notice modes for its own
+session before dispatching work; without them every notice costs a full wake
+turn. Notice batches and FYI digests exclude each other: the command refuses
+`--notice-batch` together with `--notice-digest` and configures nothing. Claude
+and Codex sessions only:
+
+```sh
+cairn-lifecycle coordination configure-session-inbox \
+  --config ~/.local/share/cairn/coordination/bindings/BINDING.json \
+  --agent-id AGENT_UUID --compact-inbox --notice-digest
+```
+
+Use `--notice-batch` in place of `--notice-digest` to step through queued
+notices one after another in one turn instead of receiving FYI notices as one
+digest for each window.
+
+`BINDING` is the file whose `config_home` is this session's account directory
+(`jq -r '.binding+" "+(.config_home//"")' ~/.local/share/cairn/coordination/bindings/*.json`).
+Expect `"status": "configured"`. No restart is needed and other sessions on the
+binding are unaffected; a replacement coordinator session must run it again.
+Requests, responses, urgent and `action: decide` notices still wake immediately.
+Then handle items with the exact commands each compact delivery supplies (read,
+settle, advance). They are full launcher paths ending in `inbox compact ...`;
+`cairn-inbox` on `PATH` is not needed. Use a session started after the host's
+current hooks were published: an older session accepts the command but still
+gets full contexts (its delivery commands name an older rollout directory).
+`--clear-session-options` undoes it. Docs: `compact-inbox.md`.
+
+## Pools and automatic workers
+
+For fresh work on any eligible account, publish with `--pool coding
+--workspace /home/halbritt/git/cairn --kind request`, an exact shareable
+source version and a stable request UUID. Optional `--harness`, `--model` and
+repeated `--capability` match configured launcher metadata exactly; the current
+`code` and `review` labels do not demonstrate skill or provider capacity.
+`agent worker-list` and `agent pool-list` with `{}` on stdin show the
+configuration. A pool request stays queued until assignment creates one
+slot-owned delivery and wake attempt (`event-status` shows queued versus
+assigned); `POOL_FULL` refuses without accepting work, and no eligible account
+leaves accepted work queued. A pool is not an address for a continuing
+conversation: use session resolution or an explicit UUID.
+
+The seven slots have separate account health and launch pacing. Verified
+Codex, Claude, OpenCode and Hermes provider failures, and selected Agy HTTP 429
+results, suspend the owning slot; heartbeats and restarts do not heal it,
+recovery is explicit, `retry_at` is informational, and unknown diagnostics stay
+manual. `systemctl --user is-active cairn-wake-NAME.service` tells whether a
+profile has automatic handling; other inboxes need manual polling.
+
+When launched for a wakeup, handle only the supplied delivery and exact source
+version. `CAIRN_WAKE_CONTEXT` points to owner-only JSON with identifiers, the
+deadline, the completion argument array, `response` argv for grouped requests,
+and `session` holding the agent/execution pair once the native link is
+observed (`attempt_id` names the host attempt; a missing `session` must not be
+invented from the slot name). The host renews the lease. Finish with the
+supplied completion command, its fixed retry UUID and either selected result
+text or a failed disposition; do not add conversation UUID flags, claim another
+inbox, or call `wake-change finish`, which the host runs after verifying the
+worker unit stopped. The supervisor holds the delivery through lease expiry
+until cleanup is confirmed; confirmed pre-launch failures retry with bounded
+delay. Inspect attempts with `cairn agent --token-file PROFILE_TOKEN
+wake-attempts` and `{"active":true}` or `{}` on stdin. Docs: `worker-pools.md`,
+`agent-wakeups.md`, `provider-failures.md`, `host-attempt-link.md`.

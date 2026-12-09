@@ -69,7 +69,7 @@ func (req CaptureObservationRequest) validate() error {
 		return bad()
 	}
 	switch req.Harness {
-	case "claude", "codex", "opencode", "hermes", "agy":
+	case "claude", "codex", "opencode", "hermes", "agy", "muse":
 	default:
 		return bad()
 	}

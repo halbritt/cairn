@@ -225,7 +225,7 @@ func TestHarnessConfigForwardsOnlyAnExplicitClientHarness(t *testing.T) {
 		return o
 	}
 	base := []string{"--socket", "/s", "--token-file", "/t", "--repo", "/r", "--task", "t", "--run", "r"}
-	for _, harness := range []string{"codex", "claude", "opencode", "hermes", "agy", "other"} {
+	for _, harness := range []string{"codex", "claude", "opencode", "hermes", "agy", "muse", "other"} {
 		command, err := parse(append(base[:len(base):len(base)], "--client-harness", harness)).command("/cairn")
 		if err != nil {
 			t.Fatal(err)

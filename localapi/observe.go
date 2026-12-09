@@ -64,7 +64,7 @@ const (
 )
 
 var diagnosticSurfaces = map[string]bool{"cli": true, "mcp": true, "python-hook": true, "other": true, "unknown": true}
-var diagnosticHarnesses = map[string]bool{"codex": true, "claude": true, "opencode": true, "hermes": true, "agy": true, "other": true, "unknown": true}
+var diagnosticHarnesses = map[string]bool{"codex": true, "claude": true, "opencode": true, "hermes": true, "agy": true, "muse": true, "other": true, "unknown": true}
 
 // originComponents is the fixed list of caller components allowed to report an
 // origin identity. Extending it needs a producer that actually executes in that

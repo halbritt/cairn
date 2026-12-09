@@ -9,6 +9,20 @@ installation with `cairn version`; use
 See [build identity](docs/build-identity.md) for unstamped builds and MCP
 processes.
 
+## 2026-12-09
+
+- Muse is now a named client harness. `cairn mcp --client-harness muse`
+  reports `muse` in client observations instead of `other` or `unknown`,
+  recall, capture, and delivery observations accept the
+  label, and telemetry reports can filter on it. Migration 108 widens the
+  observation harness checks, so the API database must be at schema version
+  108 or later before clients use the new label.
+- Muse sessions can install the native Cairn plugin from
+  [integrations/muse](integrations/muse/README.md). The plugin bundles the
+  shared-memory skill and the Cairn MCP tools, with per-session labels and
+  the `muse` harness label. See [Use Cairn in Muse](docs/mcp/muse.md) to
+  install it, verify the connection, and turn it off.
+
 ## 2026-12-03
 
 - Campaign coordinators can enroll a subscription-backed documentarian with

@@ -44,7 +44,7 @@ benefit score or a completed recurrence evaluation. Exposures never increase ran
 Each lifecycle recall hook measures its own invocation and reports it as
 `recall-observation`. `use-report` shows the latest report of each receipt as
 that row's `recall`, and `recall_rollups` summarizes every report in the
-repository by UTC day and harness (`claude`, `codex`, `opencode`, `hermes`, `agy`) for the
+repository by UTC day and harness (`claude`, `codex`, `opencode`, `hermes`, `agy`, `muse`) for the
 last `rollup_days` days, independent of the page and filters. An invocation that
 produced two receipts (lexical and semantic search) appears on both rows with
 `receipts: 2` and counts once in a rollup; an invocation that failed before any

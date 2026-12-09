@@ -140,7 +140,7 @@ func (req RecallObservationRequest) validate() error {
 		return invalid("recall observation requires a bounded repository")
 	}
 	switch req.Harness {
-	case "claude", "codex", "opencode", "hermes", "agy":
+	case "claude", "codex", "opencode", "hermes", "agy", "muse":
 	default:
 		return invalid("unknown recall harness")
 	}

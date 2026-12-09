@@ -72,6 +72,7 @@ REQUIRED_DOC_SUITES = {
         "docs/mcp/codex.md",
         "docs/mcp/opencode.md",
         "docs/mcp/agy-hermes.md",
+        "docs/mcp/muse.md",
     ],
     "reference": [
         "docs/reference/cli.md",

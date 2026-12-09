@@ -88,7 +88,7 @@ func (s *Store) TelemetryReport(ctx context.Context, req TelemetryReportRequest)
 	}
 	if req.Harness != "" {
 		switch req.Harness {
-		case "claude", "codex", "opencode", "hermes", "agy":
+		case "claude", "codex", "opencode", "hermes", "agy", "muse":
 		default:
 			return TelemetryReport{}, failure("INVALID_REQUEST", "unknown harness")
 		}

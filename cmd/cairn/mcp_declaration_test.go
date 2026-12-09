@@ -17,7 +17,7 @@ func TestMCPClientHarnessIsAnExplicitReportedLabelNeverInferred(t *testing.T) {
 		return o, o.validate(f.NArg())
 	}
 	base := []string{"--socket", "/s", "--token-file", "/t", "--repo", "/r", "--task", "t", "--run", "r"}
-	for _, harness := range []string{"codex", "claude", "opencode", "hermes", "agy", "other"} {
+	for _, harness := range []string{"codex", "claude", "opencode", "hermes", "agy", "muse", "other"} {
 		o, err := parse(append(base, "--client-harness", harness)...)
 		if err != nil {
 			t.Fatalf("%s: %v", harness, err)

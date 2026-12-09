@@ -30,6 +30,7 @@ Then configure each client with that profile, socket, and collection:
 | Claude Code | [MCP configuration](mcp/claude-code.md) |
 | OpenCode | [Native tools and MCP](mcp/opencode.md) |
 | Agy and Hermes | [MCP configuration](mcp/agy-hermes.md) |
+| Muse | [Native plugin and MCP](mcp/muse.md) |
 
 Choose user-level installation to make tools available across projects. An
 explicit project configuration can override user settings. Restart the client

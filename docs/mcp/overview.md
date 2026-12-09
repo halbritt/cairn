@@ -21,6 +21,7 @@ The client guides use `CAIRN_SOCKET`, `CAIRN_TOKEN_FILE`, and
 | OpenCode | [Install the native tools or configure MCP](opencode.md). The native adapter can use OpenCode's session ID for retrieval labels. |
 | Agy | [Register the stdio server](agy-hermes.md#agy) with explicit labels. |
 | Hermes | [Use explicit tools or install the lifecycle provider](agy-hermes.md#hermes). |
+| Muse | [Install the native plugin](muse.md) for the skill and MCP tools, or register the stdio server directly. |
 
 Other stdio MCP clients can use this shell command as a launch template.
 

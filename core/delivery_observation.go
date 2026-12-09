@@ -35,7 +35,7 @@ func (req DeliveryObservationRequest) validate() error {
 		return invalid("delivery observation requires a bounded repository")
 	}
 	switch req.Harness {
-	case "claude", "codex", "opencode", "hermes", "agy":
+	case "claude", "codex", "opencode", "hermes", "agy", "muse":
 	default:
 		return invalid("unknown delivery harness")
 	}
@@ -103,7 +103,7 @@ func (s *Store) RecordDeliveryObservation(ctx context.Context, req DeliveryObser
 
 func recordStoreDeliveryTelemetry(ctx context.Context, tx pgx.Tx, repo, harness, nativeSessionID, attemptID, deliveryID, hookEvent, disposition string, supersededCount int, expansionReason string) error {
 	switch harness {
-	case "claude", "codex", "opencode", "hermes", "agy":
+	case "claude", "codex", "opencode", "hermes", "agy", "muse":
 	default:
 		return nil
 	}

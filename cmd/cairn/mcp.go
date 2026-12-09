@@ -47,7 +47,7 @@ func mcpFlags(f *flag.FlagSet) *mcpOptions {
 	f.StringVar(&o.pins.TaskPhase, "task-phase", "", "declared task phase (exact label)")
 	f.StringVar(&o.pins.BindingID, "binding", "", "binding identity")
 	f.StringVar(&o.pins.CapabilityID, "capability", "", "capability identity")
-	f.StringVar(&o.harness, "client-harness", "", "optional harness label reported in client observations (codex, claude, opencode, hermes, agy, other); reported, never verified or inferred")
+	f.StringVar(&o.harness, "client-harness", "", "optional harness label reported in client observations (codex, claude, opencode, hermes, agy, muse, other); reported, never verified or inferred")
 	return o
 }
 
@@ -65,8 +65,8 @@ func (o *mcpOptions) validate(positional int) error {
 		}
 		o.config.CoordinationStateRoot = absolute
 	}
-	if o.harness != "" && !map[string]bool{"codex": true, "claude": true, "opencode": true, "hermes": true, "agy": true, "other": true}[o.harness] {
-		return invalid("--client-harness must be one of codex, claude, opencode, hermes, agy, other")
+	if o.harness != "" && !map[string]bool{"codex": true, "claude": true, "opencode": true, "hermes": true, "agy": true, "muse": true, "other": true}[o.harness] {
+		return invalid("--client-harness must be one of codex, claude, opencode, hermes, agy, muse, other")
 	}
 	// The host conversation is declared by the launcher, never inferred from
 	// the model or account. Codex declares it per tool call instead.
