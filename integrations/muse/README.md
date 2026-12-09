@@ -25,9 +25,13 @@ Install, verify, and removal steps live in
 
 ```sh
 muse plugins install "$PWD/integrations/muse" --scope user
+muse plugins approve plugin:cairn:mcp_server:cairn
 muse plugins disable cairn   # off switch
 muse plugins remove cairn    # uninstall
 ```
+
+Sessions also need a trusted workspace before Muse starts the plugin's
+MCP server.
 
 This plugin does not stage lifecycle hooks. Automatic recall at session
 start, native inbox wakeups, and swarm launches of Muse workers still need

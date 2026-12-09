@@ -21,12 +21,14 @@ muse plugins inspect cairn
 
 `--scope user` makes the skill and tools available in every Muse session
 on this host. Omit it to keep the plugin in the current project instead.
-If `muse plugins inspect cairn` shows a capability waiting for approval,
-approve it by its shown ID:
+The MCP server starts as `review_needed`, so approve it before first use:
 
 ```sh
-muse plugins approve cairn
+muse plugins approve plugin:cairn:mcp_server:cairn
 ```
+
+`muse plugins inspect cairn` then shows it as `trusted_enabled`. A plugin
+update that changes the MCP server definition needs this approval again.
 
 The plugin launches its MCP server through `integrations/muse/mcp/launch.sh`.
 That script runs `cairn mcp` with a fresh session task and run label and
@@ -48,7 +50,10 @@ in doubt.
 ## Check a fresh session
 
 Start a new Muse session after installation, because a running session
-does not gain new plugin tools. Then use the
+does not gain new plugin tools. The session also needs a trusted workspace,
+because Muse does not start plugin MCP servers in an untrusted one. For a
+headless check that means `muse exec --trust-workspace` in the project.
+Then use the
 [read and write checks](overview.md#verify-the-connection): call
 `cairn_client_info`, look for `api.state: available`, and run `cairn_search`
 for a note you already know this profile can see. The skill appears in the
