@@ -276,7 +276,7 @@ def discover_cli_schema(repo_root):
         "capture-evidence", "checkpoint", "recovery-export", "recovery-inspect",
         "recovery-reapply", "adopt-context", "agents", "machine", "relay", "wake",
         "watch", "agent", "clients", "remember", "search", "list", "get",
-        "use-report", "run-report", "report", "docket", "impact", "evidence-impact",
+        "use-report", "run-report", "resource-export", "report", "docket", "impact", "evidence-impact",
         "replay", "explain", "preview-retract", "preview-delete", "deletion-status",
         "purge-deletion", "assessments-page", "evidence-checks-page", "conflicts",
         "conflict", "proposal-group", "proposal", "refusal", "evidence",

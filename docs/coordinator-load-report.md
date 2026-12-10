@@ -1,5 +1,10 @@
 # Report coordinator load and bookkeeping share
 
+For per-campaign cost per accepted assignment across workers, coordinators,
+and selectors, use the run resource report in
+[run-resource-report.md](run-resource-report.md). This page covers the
+coordinator-only report.
+
 Use `scripts/coordinator_load_report.py` to measure how much of a coordinator
 session's provider usage is spent on inbox wakeups and bookkeeping versus
 decisions, verification, and worker dispatch.

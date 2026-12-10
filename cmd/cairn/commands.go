@@ -8,6 +8,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/halbritt/cairn/artifacts"
@@ -373,6 +374,38 @@ func dispatchStore(ctx context.Context, store *core.Store, args []string, input 
 			return nil, invalid("run-report requires one repository")
 		}
 		return store.RunReport(ctx, core.RunReportRequest{Repo: f.Arg(0), PolicyRevision: *policy, TaskID: *task, RunID: *run, Limit: *limit, Offset: *offset})
+	case "resource-export":
+		f := flags("resource-export")
+		campaign := f.String("campaign", "", "team campaign name")
+		sinceText := f.String("since", "", "window start RFC3339 (inclusive)")
+		untilText := f.String("until", "", "window cutoff RFC3339 (exclusive)")
+		maxRows := f.Int("max-rows", 0, "total exported row bound (default 2000, max 10000)")
+		receiptCSV := f.String("receipts", "", "comma-separated explicitly selected run receipt UUIDs")
+		if err := f.Parse(args[1:]); err != nil {
+			return nil, invalid(err.Error())
+		}
+		if f.NArg() != 1 || *campaign == "" {
+			return nil, invalid("resource-export requires --campaign NAME and one repository")
+		}
+		req := core.ResourceEvidenceRequest{Repo: f.Arg(0), Campaign: *campaign, MaxRows: *maxRows}
+		if *sinceText != "" {
+			value, err := time.Parse(time.RFC3339, *sinceText)
+			if err != nil {
+				return nil, invalid("--since must be RFC3339")
+			}
+			req.Since = &value
+		}
+		if *untilText != "" {
+			value, err := time.Parse(time.RFC3339, *untilText)
+			if err != nil {
+				return nil, invalid("--until must be RFC3339")
+			}
+			req.Until = &value
+		}
+		if *receiptCSV != "" {
+			req.ReceiptIDs = strings.Split(*receiptCSV, ",")
+		}
+		return store.ResourceEvidence(ctx, req)
 	case "run-status":
 		if len(args) != 2 {
 			return nil, invalid("run-status requires a receipt UUID")

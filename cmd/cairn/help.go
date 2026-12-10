@@ -122,6 +122,7 @@ Runs and inspection
   agent run --help | agent start --help
   run-status RECEIPT_UUID | recover-run RECEIPT_UUID | adopt-context RECEIPT_UUID RUN_DIRECTORY
   use-report --help | telemetry-report --help | run-report --help | runs --help
+  resource-export --help (payload-free retained evidence for run-resource reports)
   exec-bounded [--output-max-bytes N] [--full-output] -- COMMAND [ARGS...]
 
 Local store commands use the trusted operator channel. Agent API commands use

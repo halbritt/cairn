@@ -162,6 +162,7 @@ var storeFlagSynopsis = map[string]string{
 	"use-report":           "[flags] REPO",
 	"telemetry-report":     "[flags] REPO",
 	"run-report":           "[flags] REPO",
+	"resource-export":      "--campaign NAME [flags] REPO",
 	"runs":                 "[flags] REPO",
 	"assessments-page":     "[flags] RECEIPT_UUID",
 	"evidence-checks-page": "[flags] EVIDENCE_UUID",

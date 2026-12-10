@@ -399,6 +399,7 @@ else
     echo 'Wakeup process probe requires a systemd user manager; store wake tests still ran.' >&2
 fi
 shared scripts/check_use_report.py "$test_root/cairn"
+shared scripts/check_run_resource_report.py "$test_root/cairn"
 shared scripts/check_recall_observation.py "$test_root/cairn" "$test_root/recall-observation-home"
 shared scripts/check-capture.py "$test_root/cairn" "$test_root/capture-home"
 shared scripts/check_capture_observation.py "$test_root/cairn" "$test_root/capture-observation-home"

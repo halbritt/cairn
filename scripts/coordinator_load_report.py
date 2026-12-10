@@ -295,6 +295,7 @@ def parse_codex_transcript(path, since, until):
                 "write": _nonneg_int(usage.get("cache_write_input_tokens")),
                 "output": _nonneg_int(usage.get("output_tokens")),
                 "reasoning": _nonneg_int(usage.get("reasoning_output_tokens")),
+                "model": payload.get("model") if isinstance(payload.get("model"), str) else None,
             })
         elif rtype == "event_msg" and payload.get("type") == "task_complete":
             target_id = tid or current
@@ -413,6 +414,7 @@ def parse_claude_transcript(path, since, until):
                     "write": _nonneg_int(usage.get("cache_creation_input_tokens")),
                     "output": _nonneg_int(usage.get("output_tokens")),
                     "reasoning": _nonneg_int(details_dict.get("thinking_tokens")),
+                    "model": msg.get("model") if isinstance(msg.get("model"), str) else None,
                 }
             content_blocks = msg.get("content")
             for block in content_blocks if isinstance(content_blocks, list) else []:
