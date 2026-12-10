@@ -58,11 +58,13 @@ if [ "${CAIRN_MESSAGING:-1}" != "0" ]; then
       agent_id=$(printf '%s' "$registered" | sed -n 's/.*"agent_id":"\([^"]*\)".*/\1/p' | head -n 1)
       execution_id=$(printf '%s' "$registered" | sed -n 's/.*"execution_id":"\([^"]*\)".*/\1/p' | head -n 1)
       if [ -n "$agent_id" ] && [ -n "$execution_id" ]; then
-        # Detach the heartbeat into its own session so a harness teardown
-        # that kills the server's process group cannot kill it before it
-        # notices the death and leaves. The server is this script's own
-        # PID once exec replaces the shell.
-        CAIRN_HB_BIN="$cairn_bin" CAIRN_HB_SOCKET="$socket" \
+        # Daemonize the heartbeat (own session, reparented to init) so a
+        # harness teardown that kills the server's process tree cannot
+        # kill it before it notices the death and leaves. The server is
+        # this script's own PID once exec replaces the shell. If the
+        # heartbeat still dies with the harness, Cairn presence expires
+        # the session on its own within about 90 seconds.
+        (CAIRN_HB_BIN="$cairn_bin" CAIRN_HB_SOCKET="$socket" \
         CAIRN_HB_TOKEN="$token_file" CAIRN_HB_AGENT="$agent_id" \
         CAIRN_HB_EXECUTION="$execution_id" CAIRN_HB_SERVER="$$" \
         setsid sh -c '
@@ -77,7 +79,7 @@ if [ "${CAIRN_MESSAGING:-1}" != "0" ]; then
             --socket "$CAIRN_HB_SOCKET" --token-file "$CAIRN_HB_TOKEN" \
             --agent-id "$CAIRN_HB_AGENT" --execution-id "$CAIRN_HB_EXECUTION" \
             >/dev/null 2>&1 || :
-        ' </dev/null >/dev/null 2>&1 &
+        ' </dev/null >/dev/null 2>&1 &)
       else
         printf '%s\n' "cairn-muse: session registration failed; messaging identity unavailable" >&2
       fi
