@@ -33,15 +33,18 @@ type AgentEvent struct {
 	EventID            string             `json:"event_id"`
 	Position           int64              `json:"position"`
 	Repo               string             `json:"repo"`
-	From               string             `json:"from"`
-	CreatedAt          time.Time          `json:"created_at"`
-	Kind               string             `json:"kind"`
-	Ref                RecordVersionRef   `json:"ref"`
-	Destination        EventDestination   `json:"destination"`
-	CausationID        string             `json:"causation_id,omitempty"`
-	CorrelationID      string             `json:"correlation_id,omitempty"`
-	Resolution         *AgentResolution   `json:"resolution,omitempty"`
-	Pool               *PoolRequirements  `json:"pool,omitempty"`
+	// Campaign is the campaign identity bound at publish (CAIRN-1056);
+	// empty for non-campaign events and unbound legacy events.
+	Campaign      string            `json:"campaign,omitempty"`
+	From          string            `json:"from"`
+	CreatedAt     time.Time         `json:"created_at"`
+	Kind          string            `json:"kind"`
+	Ref           RecordVersionRef  `json:"ref"`
+	Destination   EventDestination  `json:"destination"`
+	CausationID   string            `json:"causation_id,omitempty"`
+	CorrelationID string            `json:"correlation_id,omitempty"`
+	Resolution    *AgentResolution  `json:"resolution,omitempty"`
+	Pool          *PoolRequirements `json:"pool,omitempty"`
 }
 type EventDestination struct {
 	Type string `json:"type"`
@@ -76,13 +79,16 @@ type PublishEventRequest struct {
 	TaskDeadline       *time.Time               `json:"task_deadline,omitempty"`
 	RequestID          string                   `json:"request_id"`
 	Repo               string                   `json:"repo,omitempty"`
-	Kind               string                   `json:"kind"`
-	Ref                RecordVersionRef         `json:"ref"`
-	Destination        EventDestination         `json:"destination"`
-	CausationID        string                   `json:"causation_id,omitempty"`
-	CorrelationID      string                   `json:"correlation_id,omitempty"`
-	Resolution         *AgentResolution         `json:"resolution,omitempty"`
-	Pool               *PoolRequirements        `json:"pool,omitempty"`
+	// Campaign optionally binds the event to a campaign the authenticated
+	// publisher belongs to; validated against store membership at publish.
+	Campaign      string            `json:"campaign,omitempty"`
+	Kind          string            `json:"kind"`
+	Ref           RecordVersionRef  `json:"ref"`
+	Destination   EventDestination  `json:"destination"`
+	CausationID   string            `json:"causation_id,omitempty"`
+	CorrelationID string            `json:"correlation_id,omitempty"`
+	Resolution    *AgentResolution  `json:"resolution,omitempty"`
+	Pool          *PoolRequirements `json:"pool,omitempty"`
 }
 type EventQuery struct {
 	Repo  string `json:"repo,omitempty"`
@@ -133,6 +139,9 @@ type AgentDelivery struct {
 	// the same unreleased hold, execution and database generation.
 	Late  bool       `json:"late,omitempty"`
 	Event AgentEvent `json:"event"`
+	// CampaignContext is the active constraint set of the event's bound
+	// campaign, hydrated at delivery-output boundaries (CAIRN-1056).
+	CampaignContext *CampaignConstraintContext `json:"campaign_context,omitempty"`
 	// Diagnosis is added only by event-status for request events and by
 	// operator review. Other delivery responses omit it.
 	Diagnosis *DeliveryDiagnosis `json:"diagnosis,omitempty"`
@@ -225,7 +234,7 @@ func leaseSeconds(seconds int) (int, error) {
 	return seconds, nil
 }
 
-const eventColumns = `e.event_id::text,e.position,e.repo,e.publisher,e.created_at,e.kind,e.record_id::text,e.version,e.destination_type,e.destination_name,COALESCE(e.causation_id::text,''),COALESCE(e.correlation_id::text,''),e.resolved_session,e.pool_requirements,e.admission_expires_at,e.task_deadline,(SELECT jsonb_build_object('deadline',g.deadline,'partial_policy',g.partial_policy) FROM cairn.agent_response_group g WHERE g.event_id=e.event_id),e.notice_policy,(SELECT jsonb_build_object('event_id',f.event_id,'request_id',f.request_id,'flushed_at',f.flushed_at,'flushed_by',f.flushed_by,'released',f.released,'already_ready',f.already_ready,'leased',f.leased,'terminal',f.terminal) FROM cairn.agent_notice_flush f WHERE f.event_id=e.event_id),COALESCE(e.notice_delivery,''),e.notice_expires_at,COALESCE(e.notice_action,''),COALESCE(e.notice_supersedes,''),e.notice_expect_next_by,e.request_expect_by,COALESCE(e.summary,''),e.blocker,e.routing_info`
+const eventColumns = `e.event_id::text,e.position,e.repo,e.publisher,e.created_at,e.kind,e.record_id::text,e.version,e.destination_type,e.destination_name,COALESCE(e.causation_id::text,''),COALESCE(e.correlation_id::text,''),e.resolved_session,e.pool_requirements,e.admission_expires_at,e.task_deadline,(SELECT jsonb_build_object('deadline',g.deadline,'partial_policy',g.partial_policy) FROM cairn.agent_response_group g WHERE g.event_id=e.event_id),e.notice_policy,(SELECT jsonb_build_object('event_id',f.event_id,'request_id',f.request_id,'flushed_at',f.flushed_at,'flushed_by',f.flushed_by,'released',f.released,'already_ready',f.already_ready,'leased',f.leased,'terminal',f.terminal) FROM cairn.agent_notice_flush f WHERE f.event_id=e.event_id),COALESCE(e.notice_delivery,''),e.notice_expires_at,COALESCE(e.notice_action,''),COALESCE(e.notice_supersedes,''),e.notice_expect_next_by,e.request_expect_by,COALESCE(e.summary,''),e.blocker,e.routing_info,COALESCE(e.campaign,'')`
 const eventVisible = `(e.sensitivity='shareable' OR $3) AND (e.publisher=$2 OR EXISTS(SELECT 1 FROM cairn.agent_delivery v WHERE v.event_id=e.event_id AND v.consumer=$2) OR EXISTS(SELECT 1 FROM cairn.agent_organic_notice q WHERE q.event_id=e.event_id AND q.recipient_inbox=$2))`
 
 func redactEventRouting(e *AgentEvent, allowLocal bool) {
@@ -245,7 +254,7 @@ func scanEvent(row pgx.Row) (AgentEvent, error) {
 	return e, err
 }
 func eventScanFields(e *AgentEvent) []any {
-	return []any{&e.EventID, &e.Position, &e.Repo, &e.From, &e.CreatedAt, &e.Kind, &e.Ref.RecordID, &e.Ref.Version, &e.Destination.Type, &e.Destination.Name, &e.CausationID, &e.CorrelationID, &e.Resolution, &e.Pool, &e.AdmissionExpiresAt, &e.TaskDeadline, &e.ResponseGroup, &e.NoticePolicy, &e.NoticeFlush, &e.NoticeDelivery, &e.NoticeExpiresAt, &e.Action, &e.Supersedes, &e.ExpectNextBy, &e.ExpectBy, &e.Summary, &e.Blocker, &e.Routing}
+	return []any{&e.EventID, &e.Position, &e.Repo, &e.From, &e.CreatedAt, &e.Kind, &e.Ref.RecordID, &e.Ref.Version, &e.Destination.Type, &e.Destination.Name, &e.CausationID, &e.CorrelationID, &e.Resolution, &e.Pool, &e.AdmissionExpiresAt, &e.TaskDeadline, &e.ResponseGroup, &e.NoticePolicy, &e.NoticeFlush, &e.NoticeDelivery, &e.NoticeExpiresAt, &e.Action, &e.Supersedes, &e.ExpectNextBy, &e.ExpectBy, &e.Summary, &e.Blocker, &e.Routing, &e.Campaign}
 }
 func (s *Store) readEventRaw(ctx context.Context, tx pgx.Tx, id string, dest Destination) (AgentEvent, error) {
 	e, err := scanEvent(tx.QueryRow(ctx, `SELECT `+eventColumns+` FROM cairn.agent_event e WHERE e.event_id=$1 AND `+eventVisible, id, s.channel.Principal, dest.AllowLocal))
@@ -271,8 +280,25 @@ func (s *Store) readEvent(ctx context.Context, tx pgx.Tx, id string, dest Destin
 	e, err := s.readEventRaw(ctx, tx, id, dest)
 	if err == nil {
 		redactEventRouting(&e, dest.AllowLocal)
+		err = s.redactEventCampaignTx(ctx, tx, &e, dest)
 	}
 	return e, err
+}
+
+// redactEventCampaignTx hides a local campaign's identity from destinations
+// that cannot see local data. Hydration keys off the same field, and for
+// such destinations the constraint context is withheld anyway.
+func (s *Store) redactEventCampaignTx(ctx context.Context, tx pgx.Tx, e *AgentEvent, dest Destination) error {
+	if e.Campaign == "" || dest.AllowLocal {
+		return nil
+	}
+	var sens string
+	err := tx.QueryRow(ctx, `SELECT sensitivity FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$2`, e.Repo, e.Campaign).Scan(&sens)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && sens == "local") {
+		e.Campaign = ""
+		return nil
+	}
+	return err
 }
 
 func allowOptionalNoticeAction() bool {
@@ -381,6 +407,9 @@ func (s *Store) normalizePublication(req PublishEventRequest, dest Destination) 
 		if req.Resolution.Repo != req.Repo || req.Destination.Type != "agent" || req.Destination.Name != "agent/"+req.Resolution.AgentID {
 			return req, failure("INVALID_REQUEST", "resolution must match the publication collection and recipient")
 		}
+	}
+	if req.Campaign != "" && !workstreamNamePattern.MatchString(req.Campaign) {
+		return req, failure("INVALID_REQUEST", "campaign must be 1..64 ASCII letters, digits or _.-")
 	}
 	return req, nil
 }
@@ -591,6 +620,30 @@ func (s *Store) publishEventInternalTx(ctx context.Context, tx pgx.Tx, req Publi
 	if err != nil {
 		return AgentEvent{}, err
 	}
+	if req.Campaign != "" {
+		// The binding comes from authenticated store membership, never
+		// from message prose or recipient identity. A shareable event
+		// cannot bind a local campaign.
+		var campActive, member bool
+		err := tx.QueryRow(ctx, `SELECT c.active, ($3 OR c.root_agent=$4 OR EXISTS(SELECT 1 FROM cairn.agent_team_member m WHERE m.repo=c.repo AND m.campaign=c.campaign AND m.member=$4 AND m.active)) FROM cairn.agent_team_campaign c WHERE c.repo=$1 AND c.campaign=$2 AND (c.sensitivity='shareable' OR $5)`,
+			req.Repo, req.Campaign, s.channel.Operator, s.channel.Principal, dest.AllowLocal).Scan(&campActive, &member)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return AgentEvent{}, failure("NOT_FOUND", "team campaign not found")
+		}
+		if err != nil {
+			return AgentEvent{}, err
+		}
+		if !member {
+			return AgentEvent{}, failure("AUTHORITY_DENIED", "publisher is not an active member of the named campaign")
+		}
+		if !campActive {
+			return AgentEvent{}, failure("INVALID_REQUEST", "cannot bind an event to an inactive campaign")
+		}
+		// A shareable event may bind a local campaign (existing campaign
+		// sends do), but the binding is redacted on reads whose
+		// destination cannot see local data, and local constraints are
+		// never attached to it (see campaignConstraintContextTx).
+	}
 	if req.Destination.Type == "pool" {
 		if err := s.admitPool(ctx, tx, req, sensitivity); err != nil {
 			return AgentEvent{}, err
@@ -676,7 +729,7 @@ func (s *Store) publishEventInternalTx(ctx context.Context, tx pgx.Tx, req Publi
 			delay = policy.DeferSeconds
 		}
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO cairn.agent_event(event_id,repo,kind,record_id,version,sensitivity,destination_type,destination_name,causation_id,correlation_id,resolved_session,pool_requirements,admission_expires_at,task_deadline,notice_policy,notice_delivery,notice_expires_at,notice_action,notice_supersedes,notice_expect_next_by,request_expect_by,summary,blocker,routing_info,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,'')::uuid,NULLIF($10,'')::uuid,$11,$12,$13,$14,$15,NULLIF($16,''),$17,NULLIF($18,''),NULLIF($19,''),$20,$21,NULLIF($22,''),$23,$24,clock_timestamp())`, id, req.Repo, req.Kind, req.Ref.RecordID, req.Ref.Version, sensitivity, req.Destination.Type, req.Destination.Name, req.CausationID, req.CorrelationID, req.Resolution, req.Pool, req.AdmissionExpiresAt, req.TaskDeadline, policy, req.NoticeDelivery, req.NoticeExpiresAt, req.Action, req.Supersedes, req.ExpectNextBy, req.ExpectBy, req.Summary, req.Blocker, routing)
+	_, err = tx.Exec(ctx, `INSERT INTO cairn.agent_event(event_id,repo,kind,record_id,version,sensitivity,destination_type,destination_name,causation_id,correlation_id,resolved_session,pool_requirements,admission_expires_at,task_deadline,notice_policy,notice_delivery,notice_expires_at,notice_action,notice_supersedes,notice_expect_next_by,request_expect_by,summary,blocker,routing_info,campaign,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,'')::uuid,NULLIF($10,'')::uuid,$11,$12,$13,$14,$15,NULLIF($16,''),$17,NULLIF($18,''),NULLIF($19,''),$20,$21,NULLIF($22,''),$23,$24,NULLIF($25,''),clock_timestamp())`, id, req.Repo, req.Kind, req.Ref.RecordID, req.Ref.Version, sensitivity, req.Destination.Type, req.Destination.Name, req.CausationID, req.CorrelationID, req.Resolution, req.Pool, req.AdmissionExpiresAt, req.TaskDeadline, policy, req.NoticeDelivery, req.NoticeExpiresAt, req.Action, req.Supersedes, req.ExpectNextBy, req.ExpectBy, req.Summary, req.Blocker, routing, req.Campaign)
 	if err != nil {
 		return AgentEvent{}, err
 	}
@@ -869,6 +922,15 @@ func (s *Store) PublishEvent(ctx context.Context, req PublishEventRequest, dest 
 		return out, s.retainEventAdmissionRefusal(ctx, req.Repo, err)
 	}
 	redactEventRouting(&out, dest.AllowLocal)
+	// A cached publication response must not bypass campaign redaction for
+	// the current destination either.
+	if out.Campaign != "" && !dest.AllowLocal {
+		var sens string
+		qErr := s.pool.QueryRow(ctx, `SELECT sensitivity FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$2`, out.Repo, out.Campaign).Scan(&sens)
+		if qErr != nil || sens == "local" {
+			out.Campaign = ""
+		}
+	}
 	return out, nil
 }
 
@@ -996,7 +1058,16 @@ func (s *Store) Events(ctx context.Context, req EventQuery, dest Destination) (E
 		out.Events = append(out.Events, e)
 		out.NextAfter = e.Position
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	rows.Close()
+	for i := range out.Events {
+		if err := s.redactEventCampaignTx(ctx, tx, &out.Events[i], dest); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 const deliveryControl = `CASE WHEN d.control_at IS NULL THEN NULL ELSE jsonb_build_object('at',d.control_at,'by',d.control_by,'code',d.code) END`
@@ -1120,6 +1191,9 @@ func (s *Store) nextEventTx(ctx context.Context, tx pgx.Tx, repo string, dest De
 	if err != nil {
 		return out, err
 	}
+	if err := s.hydrateCampaignContextTx(ctx, tx, &d, dest); err != nil {
+		return out, err
+	}
 	out.Delivery = &d
 	return out, nil
 }
@@ -1218,6 +1292,13 @@ func (s *Store) ChangeEventLease(ctx context.Context, req EventLeaseRequest, ren
 	d, err = s.ownedDelivery(ctx, tx, d.DeliveryID, dest)
 	if err != nil {
 		return d, err
+	}
+	if renew {
+		// Renewal is the refresh point immediately before prompt
+		// construction: a correction committed since claim rides here.
+		if err := s.hydrateCampaignContextTx(ctx, tx, &d, dest); err != nil {
+			return d, err
+		}
 	}
 	return d, tx.Commit(ctx)
 }

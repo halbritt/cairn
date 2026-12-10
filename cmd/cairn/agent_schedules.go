@@ -19,6 +19,7 @@ type ScheduleServeOnceResult struct {
 	CoalescedOverdue             int    `json:"coalesced_overdue,omitempty"`
 	UnrecordedRefusalDiagnostics int    `json:"unrecorded_refusal_diagnostics,omitempty"`
 	DiagnosticWarning            string `json:"diagnostic_warning,omitempty"`
+	ExpiredConstraints           int    `json:"expired_constraints,omitempty"`
 }
 
 func serveSchedules(ctx context.Context, store *core.Store, args []string, log io.Writer) (any, error) {
@@ -53,6 +54,17 @@ func serveSchedules(ctx context.Context, store *core.Store, args []string, log i
 				return nil, nil
 			}
 			return nil, err
+		}
+		expiredConstraints, err := store.SweepCampaignConstraintExpiries(tickCtx, core.CampaignConstraintExpirySweepRequest{Repo: *repo})
+		if err != nil {
+			cancel()
+			if ctx.Err() != nil {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if expiredConstraints.ExpiredCount > 0 {
+			fmt.Fprintf(log, "campaign constraints expired=%d\n", expiredConstraints.ExpiredCount)
 		}
 		result, err := store.TickSchedules(tickCtx, core.ScheduleTickRequest{Repo: *repo, Limit: 100})
 		if err != nil {
@@ -110,6 +122,7 @@ func serveSchedules(ctx context.Context, store *core.Store, args []string, log i
 				CoalescedOverdue:             overdueRes.CoalescedItems,
 				UnrecordedRefusalDiagnostics: unrecordedDiag,
 				DiagnosticWarning:            diagWarn,
+				ExpiredConstraints:           expiredConstraints.ExpiredCount,
 			}, nil
 		}
 		for _, item := range result.Occurrences {

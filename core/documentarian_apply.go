@@ -185,7 +185,13 @@ func (s *Store) upsertEditorialDocument(ctx context.Context, tx pgx.Tx, a editor
 		}
 	}
 	if e.ExpectedVersion != old.Version {
-		return empty, failure("VERSION_CONFLICT", "topic changed; retrieve the current version and reconcile")
+		// The caller is the authorized editor for this campaign and
+		// sensitivity, so the current bounded topic rides the conflict.
+		conflict := &Error{Code: "VERSION_CONFLICT", Message: "topic changed; retrieve the current version and reconcile"}
+		if exists {
+			conflict.Conflict = &VersionConflictDetail{TopicKey: e.Key, Record: &RecordVersionRef{RecordID: old.RecordID, Version: old.Version}, Body: old.Body}
+		}
+		return empty, conflict
 	}
 	task := "*"
 	var campaign *string

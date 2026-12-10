@@ -352,6 +352,28 @@ Deliverables view.
   KEY`) persist operation idempotency on the server (`cairn.campaign_operation_journal`).
   Retry any uncertain call with the same `--campaign`, `--op-key`, and arguments; changed
   intent under the same `op_key` refuses with `IDEMPOTENCY_CONFLICT`.
+- Campaign constraints (migration 113) are a fifth ledger kind, `constraint`: corrections
+  from the campaign lead that ride every dispatch. Only the authenticated campaign root
+  (or the operator) writes them (`cairn ledger set --kind constraint`); workers propose
+  through ordinary messages. A constraint carries `--replaces` prose naming the rejected
+  approach, an optional `--expires` time (cleared with `--clear-expires`), and exact
+  supersession via `--supersedes-key/--supersedes-revision`, which atomically supersedes
+  the predecessor. Terminal states (`superseded`, `expired`, `closed`) require a
+  `--close-reason` and cannot be reopened; updates to an existing constraint require
+  `--expected-revision`, and a `VERSION_CONFLICT` answer carries the current item inline
+  (only to an authorized writer) so the correction can be rebased in one step. Every
+  mutation is kept in `cairn.campaign_constraint_revision` and read back with
+  `cairn ledger history --campaign NAME --key KEY` (operation `ledger-item-history`).
+  Campaign publish/send binds the campaign to the event at publish time; each
+  campaign-bound delivery then carries a `campaign_context` object with the active
+  constraints rendered whole under a hard 2,048-byte cap (omitted entries are counted,
+  never cut). Expiry is effective at read time even if the scheduler is stopped; the
+  scheduler sweep only persists it. A shareable event never carries local constraints,
+  and a local campaign's identity is redacted for hosted readers. Set
+  `CAIRN_CAMPAIGN_CONSTRAINTS=off` on the API service to stop attachment in an
+  emergency: deliveries then carry an explicit disabled marker, while storage and
+  history remain available. Constraint text is campaign guidance; it does not expand
+  owner authorization.
 
 ## Coordinator role inbox and ledger-driven session handoff
 

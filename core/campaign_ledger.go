@@ -36,10 +36,18 @@ type CampaignLedgerItem struct {
 	Result     *RecordVersionRef `json:"result,omitempty"`
 	ResultRole string            `json:"result_role"`
 	DueAt      *time.Time        `json:"due_at,omitempty"`
-	Revision   int64             `json:"revision"`
-	UpdatedBy  string            `json:"updated_by"`
-	CreatedAt  time.Time         `json:"created_at"`
-	UpdatedAt  time.Time         `json:"updated_at"`
+	// Constraint-only fields (kind == "constraint"); empty for other kinds.
+	ExpiresAt   *time.Time               `json:"expires_at,omitempty"`
+	CloseReason string                   `json:"close_reason,omitempty"`
+	Replaces    string                   `json:"replaces,omitempty"`
+	Supersedes  *ConstraintSupersedesRef `json:"supersedes,omitempty"`
+	// EffectiveStatus is the read-time status for constraints: a stored
+	// active constraint past its expiry reads "expired" before the sweep.
+	EffectiveStatus string    `json:"effective_status,omitempty"`
+	Revision        int64     `json:"revision"`
+	UpdatedBy       string    `json:"updated_by"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 	// CompletedAt is populated only by the Swarm Line read, from the 097
 	// transition journal; never from updated_at.
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
@@ -50,24 +58,31 @@ func validResultRole(role string) bool {
 }
 
 type SetCampaignLedgerItemRequest struct {
-	Ticket           bool              `json:"ticket,omitempty"`
-	CreateOnly       bool              `json:"create_only,omitempty"`
-	RequestID        string            `json:"request_id"`
-	Repo             string            `json:"repo,omitempty"`
-	Campaign         string            `json:"campaign"`
-	Kind             string            `json:"kind"`
-	ItemKey          string            `json:"item_key"`
-	Owner            string            `json:"owner,omitempty"`
-	Status           string            `json:"status,omitempty"`
-	Summary          string            `json:"summary,omitempty"`
-	Detail           *string           `json:"detail,omitempty"`
-	Source           *RecordVersionRef `json:"source,omitempty"`
-	EventID          string            `json:"event_id,omitempty"`
-	DeliveryID       string            `json:"delivery_id,omitempty"`
-	Result           *RecordVersionRef `json:"result,omitempty"`
-	ResultRole       string            `json:"result_role,omitempty"`
-	DueAt            *time.Time        `json:"due_at,omitempty"`
-	ExpectedRevision int64             `json:"expected_revision,omitempty"`
+	Ticket     bool              `json:"ticket,omitempty"`
+	CreateOnly bool              `json:"create_only,omitempty"`
+	RequestID  string            `json:"request_id"`
+	Repo       string            `json:"repo,omitempty"`
+	Campaign   string            `json:"campaign"`
+	Kind       string            `json:"kind"`
+	ItemKey    string            `json:"item_key"`
+	Owner      string            `json:"owner,omitempty"`
+	Status     string            `json:"status,omitempty"`
+	Summary    string            `json:"summary,omitempty"`
+	Detail     *string           `json:"detail,omitempty"`
+	Source     *RecordVersionRef `json:"source,omitempty"`
+	EventID    string            `json:"event_id,omitempty"`
+	DeliveryID string            `json:"delivery_id,omitempty"`
+	Result     *RecordVersionRef `json:"result,omitempty"`
+	ResultRole string            `json:"result_role,omitempty"`
+	DueAt      *time.Time        `json:"due_at,omitempty"`
+	// Constraint-only request fields. ExpiresAt sets expiry; ClearExpiresAt
+	// removes it (an omitted ExpiresAt alone keeps the stored value).
+	ExpiresAt        *time.Time               `json:"expires_at,omitempty"`
+	ClearExpiresAt   bool                     `json:"clear_expires_at,omitempty"`
+	CloseReason      *string                  `json:"close_reason,omitempty"`
+	Replaces         *string                  `json:"replaces,omitempty"`
+	Supersedes       *ConstraintSupersedesRef `json:"supersedes,omitempty"`
+	ExpectedRevision int64                    `json:"expected_revision,omitempty"`
 }
 
 type CampaignOperationEntry struct {
@@ -94,6 +109,7 @@ type CampaignLedgerCounts struct {
 	OpenDecisions        int `json:"open_decisions"`
 	OpenBlockers         int `json:"open_blockers"`
 	ActiveHolds          int `json:"active_holds"`
+	ActiveConstraints    int `json:"active_constraints"`
 }
 
 type CampaignLedgerSnapshot struct {
@@ -105,6 +121,7 @@ type CampaignLedgerSnapshot struct {
 	Decisions             []CampaignLedgerItem     `json:"decisions"`
 	Blockers              []CampaignLedgerItem     `json:"blockers"`
 	Holds                 []CampaignLedgerItem     `json:"holds"`
+	Constraints           []CampaignLedgerItem     `json:"constraints"`
 	Operations            []CampaignOperationEntry `json:"operations"`
 }
 
@@ -143,6 +160,8 @@ func validLedgerKindAndStatus(kind, status string) bool {
 		return status == "open" || status == "escalated" || status == "resolved"
 	case "hold":
 		return status == "active" || status == "released"
+	case "constraint":
+		return status == "active" || status == "superseded" || status == "expired" || status == "closed"
 	default:
 		return false
 	}
@@ -158,6 +177,8 @@ func isActiveLedgerItem(item CampaignLedgerItem) bool {
 		return item.Status == "open" || item.Status == "escalated"
 	case "hold":
 		return item.Status == "active"
+	case "constraint":
+		return constraintEffectiveStatus(item, time.Now()) == "active"
 	default:
 		return false
 	}
@@ -185,6 +206,10 @@ func computeLedgerCounts(items []CampaignLedgerItem) CampaignLedgerCounts {
 			if it.Status == "active" {
 				c.ActiveHolds++
 			}
+		case "constraint":
+			if isActiveLedgerItem(it) {
+				c.ActiveConstraints++
+			}
 		}
 	}
 	return c
@@ -207,7 +232,7 @@ func DeriveCampaignAgentSummary(camp TeamCampaign, principal string, items []Cam
 	}
 
 	var highlights []string
-	for _, wantKind := range []string{"blocker", "decision", "hold", "assignment"} {
+	for _, wantKind := range []string{"constraint", "blocker", "decision", "hold", "assignment"} {
 		for _, it := range items {
 			if it.Kind != wantKind || !relevant(it) {
 				continue
@@ -232,16 +257,18 @@ func DeriveCampaignAgentSummary(camp TeamCampaign, principal string, items []Cam
 	return prefix + "..."
 }
 
-const campaignLedgerItemColumns = `repo, campaign, kind, item_key, owner, status, summary, detail, source_record_id::text, source_version, COALESCE(event_id::text, ''), COALESCE(delivery_id::text, ''), result_record_id::text, result_version, due_at, revision, updated_by, created_at, updated_at, result_role`
+const campaignLedgerItemColumns = `repo, campaign, kind, item_key, owner, status, summary, detail, source_record_id::text, source_version, COALESCE(event_id::text, ''), COALESCE(delivery_id::text, ''), result_record_id::text, result_version, due_at, revision, updated_by, created_at, updated_at, result_role, expires_at, close_reason, replaces, supersedes_key, supersedes_revision`
 
 func scanCampaignLedgerItem(row pgx.Row) (CampaignLedgerItem, error) {
 	var it CampaignLedgerItem
-	var srcID, resID *string
+	var srcID, resID, supKey *string
 	var srcVer, resVer *int
+	var supRev *int64
 	err := row.Scan(
 		&it.Repo, &it.Campaign, &it.Kind, &it.ItemKey, &it.Owner, &it.Status, &it.Summary, &it.Detail,
 		&srcID, &srcVer, &it.EventID, &it.DeliveryID, &resID, &resVer, &it.DueAt,
 		&it.Revision, &it.UpdatedBy, &it.CreatedAt, &it.UpdatedAt, &it.ResultRole,
+		&it.ExpiresAt, &it.CloseReason, &it.Replaces, &supKey, &supRev,
 	)
 	if srcID != nil && srcVer != nil {
 		it.Source = &RecordVersionRef{RecordID: *srcID, Version: *srcVer}
@@ -249,6 +276,10 @@ func scanCampaignLedgerItem(row pgx.Row) (CampaignLedgerItem, error) {
 	if resID != nil && resVer != nil {
 		it.Result = &RecordVersionRef{RecordID: *resID, Version: *resVer}
 	}
+	if supKey != nil && supRev != nil {
+		it.Supersedes = &ConstraintSupersedesRef{ItemKey: *supKey, Revision: *supRev}
+	}
+	applyConstraintEffectiveStatus(&it, time.Now())
 	return it, err
 }
 
@@ -256,7 +287,12 @@ func validAnyLedgerStatus(status string) bool {
 	return validLedgerKindAndStatus("assignment", status) ||
 		validLedgerKindAndStatus("decision", status) ||
 		validLedgerKindAndStatus("blocker", status) ||
-		validLedgerKindAndStatus("hold", status)
+		validLedgerKindAndStatus("hold", status) ||
+		validLedgerKindAndStatus("constraint", status)
+}
+
+func validLedgerKind(kind string) bool {
+	return kind == "assignment" || kind == "decision" || kind == "blocker" || kind == "hold" || kind == "constraint"
 }
 
 func loadCampaignLedgerItemsTx(ctx context.Context, tx pgx.Tx, repo, campaign string, allowLocal bool) ([]CampaignLedgerItem, error) {
@@ -267,7 +303,7 @@ func loadCampaignLedgerItemsTx(ctx context.Context, tx pgx.Tx, repo, campaign st
 		COALESCE(CASE WHEN de.event_id IS NOT NULL AND (de.sensitivity='shareable' OR $3) THEN i.delivery_id::text END, ''),
 		CASE WHEN rm.record_id IS NOT NULL AND rm.lifecycle='active' AND rv.payload_deleted_by IS NULL AND (rm.sensitivity='shareable' OR $3) THEN i.result_record_id::text END,
 		CASE WHEN rm.record_id IS NOT NULL AND rm.lifecycle='active' AND rv.payload_deleted_by IS NULL AND (rm.sensitivity='shareable' OR $3) THEN i.result_version END,
-		i.due_at, i.revision, i.updated_by, i.created_at, i.updated_at, i.result_role
+		i.due_at, i.revision, i.updated_by, i.created_at, i.updated_at, i.result_role, i.expires_at, i.close_reason, i.replaces, i.supersedes_key, i.supersedes_revision
 		FROM cairn.campaign_ledger_item i
 		LEFT JOIN cairn.memory_record sm ON sm.record_id = i.source_record_id
 		LEFT JOIN cairn.record_version sv ON sv.record_id = i.source_record_id AND sv.version = i.source_version
@@ -360,8 +396,8 @@ func (s *Store) SetCampaignLedgerItem(ctx context.Context, req SetCampaignLedger
 	if !workstreamNamePattern.MatchString(req.Campaign) {
 		return empty, failure("INVALID_REQUEST", "campaign must be 1..64 ASCII letters, digits or _.-")
 	}
-	if req.Kind != "assignment" && req.Kind != "decision" && req.Kind != "blocker" && req.Kind != "hold" {
-		return empty, failure("INVALID_REQUEST", "kind must be assignment, decision, blocker or hold")
+	if !validLedgerKind(req.Kind) {
+		return empty, failure("INVALID_REQUEST", "kind must be assignment, decision, blocker, hold or constraint")
 	}
 	if !noticeSupersedesKey.MatchString(req.ItemKey) {
 		return empty, failure("INVALID_REQUEST", "item_key must be 1..128 ASCII letters, digits or _.:/-")
@@ -397,6 +433,48 @@ func (s *Store) SetCampaignLedgerItem(ctx context.Context, req SetCampaignLedger
 	}
 	if req.ExpectedRevision < 0 {
 		return empty, failure("INVALID_REQUEST", "expected_revision must be nonnegative")
+	}
+	if req.Kind == "constraint" {
+		if req.Ticket {
+			return empty, failure("INVALID_REQUEST", "ticket mode does not apply to constraints")
+		}
+		if req.DueAt != nil {
+			return empty, failure("INVALID_REQUEST", "constraints use expires_at, not due_at")
+		}
+		if req.ExpiresAt != nil && req.ClearExpiresAt {
+			return empty, failure("INVALID_REQUEST", "expires_at and clear_expires_at conflict")
+		}
+		if req.ExpiresAt != nil && (req.ExpiresAt.IsZero() || req.ExpiresAt.Year() < 1 || req.ExpiresAt.Year() > 9999) {
+			return empty, failure("INVALID_REQUEST", "expires_at must be a valid timestamp")
+		}
+		for _, f := range []struct {
+			v     *string
+			label string
+			max   int
+		}{{req.CloseReason, "close_reason", MaxCampaignCloseReasonBytes}, {req.Replaces, "replaces", MaxCampaignConstraintProse}} {
+			if f.v == nil {
+				continue
+			}
+			if !utf8.ValidString(*f.v) || strings.ContainsRune(*f.v, 0) {
+				return empty, failure("INVALID_REQUEST", "invalid UTF-8 text in "+f.label)
+			}
+			if len(*f.v) > f.max {
+				return empty, failure("BUDGET_REFUSED", f.label+" exceeds its byte limit")
+			}
+		}
+		if req.CloseReason != nil && strings.ContainsAny(*req.CloseReason, "\r\n") {
+			return empty, failure("INVALID_REQUEST", "close_reason must be single-line")
+		}
+		if req.Supersedes != nil {
+			if !noticeSupersedesKey.MatchString(req.Supersedes.ItemKey) || req.Supersedes.Revision < 1 {
+				return empty, failure("INVALID_REQUEST", "supersedes requires an item_key and positive revision")
+			}
+			if req.Supersedes.ItemKey == req.ItemKey {
+				return empty, failure("INVALID_REQUEST", "a constraint cannot supersede itself")
+			}
+		}
+	} else if req.ExpiresAt != nil || req.ClearExpiresAt || req.CloseReason != nil || req.Replaces != nil || req.Supersedes != nil {
+		return empty, failure("INVALID_REQUEST", "expires_at, close_reason, replaces and supersedes apply only to constraints")
 	}
 	input := struct {
 		SetCampaignLedgerItemRequest
@@ -438,13 +516,47 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 		}
 	}
 	caller := s.channel.Principal
+	if req.Kind == "constraint" && journal {
+		return empty, failure("INVALID_REQUEST", "constraints cannot be written through journal linking; use ledger-item-set")
+	}
+	// Constraint authorization runs before every CAS outcome below, so a
+	// conflict payload can never reach an unauthorized writer. Only the
+	// authenticated campaign root or the operator override writes
+	// constraints; no delegated mandate is inferred from any role string.
+	if req.Kind == "constraint" && !(s.channel.Operator || caller == camp.RootAgent) {
+		return empty, failure("AUTHORITY_DENIED", "only the campaign root or operator can write campaign constraints")
+	}
 	existing, err := scanCampaignLedgerItem(tx.QueryRow(ctx, `SELECT `+campaignLedgerItemColumns+` FROM cairn.campaign_ledger_item WHERE repo=$1 AND campaign=$2 AND kind=$3 AND item_key=$4 FOR UPDATE`, req.Repo, req.Campaign, req.Kind, req.ItemKey))
 	existed := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return empty, err
 	}
+	conflictWith := func(item CampaignLedgerItem, msg string) error {
+		e := &Error{Code: "VERSION_CONFLICT", Message: msg}
+		if req.Kind != "constraint" {
+			return e
+		}
+		if items, lErr := loadCampaignLedgerItemsTx(ctx, tx, req.Repo, req.Campaign, dest.AllowLocal); lErr == nil {
+			for _, it := range items {
+				if it.Kind == item.Kind && it.ItemKey == item.ItemKey {
+					cp := it
+					e.Conflict = &VersionConflictDetail{LedgerItem: &cp}
+					break
+				}
+			}
+		}
+		return e
+	}
+	if existed && req.Kind == "constraint" {
+		if isTerminalConstraintStatus(constraintEffectiveStatus(existing, time.Now())) {
+			return empty, failure("INVALID_REQUEST", "a terminal constraint cannot be modified; create a new correction")
+		}
+		if !req.CreateOnly && req.ExpectedRevision == 0 {
+			return empty, failure("INVALID_REQUEST", "expected_revision is required to update an existing constraint")
+		}
+	}
 	if existed && req.CreateOnly {
-		return empty, failure("VERSION_CONFLICT", "campaign item key already exists")
+		return empty, conflictWith(existing, "campaign item key already exists")
 	}
 	if !existed {
 		if req.ExpectedRevision > 0 {
@@ -458,7 +570,7 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 			return empty, failure("BUDGET_REFUSED", "campaign ledger exceeds maximum item limit (512)")
 		}
 	} else if req.ExpectedRevision > 0 && req.ExpectedRevision != existing.Revision {
-		return empty, failure("VERSION_CONFLICT", "campaign ledger item revision changed")
+		return empty, conflictWith(existing, "campaign ledger item revision changed")
 	}
 
 	owner := req.Owner
@@ -484,7 +596,7 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 				status = "planned"
 			case "decision", "blocker":
 				status = "open"
-			case "hold":
+			case "hold", "constraint":
 				status = "active"
 			}
 		}
@@ -543,6 +655,67 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 		}
 		if res == nil {
 			return empty, failure("INVALID_REQUEST", "a deliverable requires a result")
+		}
+	}
+
+	// Constraint fields: omitted pointers keep the stored value; expiry is
+	// cleared only by the explicit ClearExpiresAt flag.
+	expiresAt := existing.ExpiresAt
+	if req.ClearExpiresAt {
+		expiresAt = nil
+	}
+	if req.ExpiresAt != nil {
+		expiresAt = req.ExpiresAt
+	}
+	closeReason := existing.CloseReason
+	if req.CloseReason != nil {
+		closeReason = *req.CloseReason
+	}
+	replacesProse := existing.Replaces
+	if req.Replaces != nil {
+		replacesProse = *req.Replaces
+	}
+	supersedes := existing.Supersedes
+	if req.Supersedes != nil {
+		supersedes = req.Supersedes
+	}
+	var supersedeKey string
+	if req.Kind == "constraint" {
+		if status == "active" && strings.TrimSpace(closeReason) != "" {
+			return empty, failure("INVALID_REQUEST", "an active constraint cannot carry a close_reason")
+		}
+		if isTerminalConstraintStatus(status) && strings.TrimSpace(closeReason) == "" {
+			if status == "expired" {
+				closeReason = "expired"
+			} else {
+				return empty, failure("INVALID_REQUEST", "a terminal constraint requires a close_reason")
+			}
+		}
+		if req.Supersedes != nil {
+			pred, pErr := scanCampaignLedgerItem(tx.QueryRow(ctx, `SELECT `+campaignLedgerItemColumns+` FROM cairn.campaign_ledger_item WHERE repo=$1 AND campaign=$2 AND kind='constraint' AND item_key=$3 FOR UPDATE`, req.Repo, req.Campaign, req.Supersedes.ItemKey))
+			if errors.Is(pErr, pgx.ErrNoRows) {
+				return empty, failure("NOT_FOUND", "superseded constraint not found in this campaign")
+			}
+			if pErr != nil {
+				return empty, pErr
+			}
+			if pred.Revision != req.Supersedes.Revision {
+				return empty, conflictWith(pred, "superseded constraint revision changed")
+			}
+			if constraintEffectiveStatus(pred, time.Now()) != "active" {
+				return empty, failure("INVALID_REQUEST", "superseded constraint is not active")
+			}
+			for cur, hops := pred, 0; cur.Supersedes != nil; hops++ {
+				if cur.Supersedes.ItemKey == req.ItemKey || hops >= MaxCampaignLedgerItems {
+					return empty, failure("INVALID_REQUEST", "cyclic constraint supersession")
+				}
+				next, nErr := scanCampaignLedgerItem(tx.QueryRow(ctx, `SELECT `+campaignLedgerItemColumns+` FROM cairn.campaign_ledger_item WHERE repo=$1 AND campaign=$2 AND kind='constraint' AND item_key=$3`, req.Repo, req.Campaign, cur.Supersedes.ItemKey))
+				if nErr != nil {
+					break
+				}
+				cur = next
+			}
+			supersedeKey = pred.ItemKey
 		}
 	}
 
@@ -622,16 +795,34 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 	if res != nil {
 		resID, resVer = &res.RecordID, &res.Version
 	}
+	var supKeyPtr *string
+	var supRevPtr *int64
+	if supersedes != nil {
+		supKeyPtr, supRevPtr = &supersedes.ItemKey, &supersedes.Revision
+	}
 	var out CampaignLedgerItem
 	if !existed {
-		out, err = scanCampaignLedgerItem(tx.QueryRow(ctx, `INSERT INTO cairn.campaign_ledger_item(repo, campaign, kind, item_key, owner, status, summary, detail, source_record_id, source_version, event_id, delivery_id, result_record_id, result_version, due_at, revision, updated_by, result_role) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid,$10,NULLIF($11,'')::uuid,NULLIF($12,'')::uuid,$13::uuid,$14,$15,1,$16,$17) RETURNING `+campaignLedgerItemColumns,
-			req.Repo, req.Campaign, req.Kind, req.ItemKey, owner, status, summary, detail, srcID, srcVer, eventID, deliveryID, resID, resVer, dueAt, caller, resultRole))
+		out, err = scanCampaignLedgerItem(tx.QueryRow(ctx, `INSERT INTO cairn.campaign_ledger_item(repo, campaign, kind, item_key, owner, status, summary, detail, source_record_id, source_version, event_id, delivery_id, result_record_id, result_version, due_at, revision, updated_by, result_role, expires_at, close_reason, replaces, supersedes_key, supersedes_revision) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid,$10,NULLIF($11,'')::uuid,NULLIF($12,'')::uuid,$13::uuid,$14,$15,1,$16,$17,$18,$19,$20,$21,$22) RETURNING `+campaignLedgerItemColumns,
+			req.Repo, req.Campaign, req.Kind, req.ItemKey, owner, status, summary, detail, srcID, srcVer, eventID, deliveryID, resID, resVer, dueAt, caller, resultRole, expiresAt, closeReason, replacesProse, supKeyPtr, supRevPtr))
 	} else {
-		out, err = scanCampaignLedgerItem(tx.QueryRow(ctx, `UPDATE cairn.campaign_ledger_item SET owner=$5, status=$6, summary=$7, detail=$8, source_record_id=$9::uuid, source_version=$10, event_id=NULLIF($11,'')::uuid, delivery_id=NULLIF($12,'')::uuid, result_record_id=$13::uuid, result_version=$14, due_at=$15, revision=revision+1, updated_by=$16, result_role=$17, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND kind=$3 AND item_key=$4 RETURNING `+campaignLedgerItemColumns,
-			req.Repo, req.Campaign, req.Kind, req.ItemKey, owner, status, summary, detail, srcID, srcVer, eventID, deliveryID, resID, resVer, dueAt, caller, resultRole))
+		out, err = scanCampaignLedgerItem(tx.QueryRow(ctx, `UPDATE cairn.campaign_ledger_item SET owner=$5, status=$6, summary=$7, detail=$8, source_record_id=$9::uuid, source_version=$10, event_id=NULLIF($11,'')::uuid, delivery_id=NULLIF($12,'')::uuid, result_record_id=$13::uuid, result_version=$14, due_at=$15, revision=revision+1, updated_by=$16, result_role=$17, expires_at=$18, close_reason=$19, replaces=$20, supersedes_key=$21, supersedes_revision=$22, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND kind=$3 AND item_key=$4 RETURNING `+campaignLedgerItemColumns,
+			req.Repo, req.Campaign, req.Kind, req.ItemKey, owner, status, summary, detail, srcID, srcVer, eventID, deliveryID, resID, resVer, dueAt, caller, resultRole, expiresAt, closeReason, replacesProse, supKeyPtr, supRevPtr))
 	}
 	if err != nil {
 		return empty, err
+	}
+	if supersedeKey != "" {
+		predItem, pErr := scanCampaignLedgerItem(tx.QueryRow(ctx, `UPDATE cairn.campaign_ledger_item SET status='superseded', close_reason=$5, revision=revision+1, updated_by=$6, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND kind='constraint' AND item_key=$3 AND revision=$4 RETURNING `+campaignLedgerItemColumns,
+			req.Repo, req.Campaign, supersedeKey, req.Supersedes.Revision, "superseded by "+req.ItemKey, caller))
+		if errors.Is(pErr, pgx.ErrNoRows) {
+			return empty, failure("VERSION_CONFLICT", "superseded constraint revision changed")
+		}
+		if pErr != nil {
+			return empty, pErr
+		}
+		if err = s.absorbOwnCampaignLedgerWriteTx(ctx, tx, predItem, true); err != nil {
+			return empty, err
+		}
 	}
 	allItems, err := loadCampaignLedgerItemsTx(ctx, tx, req.Repo, req.Campaign, dest.AllowLocal)
 	if err != nil {
@@ -653,6 +844,7 @@ func (s *Store) GetCampaignLedger(ctx context.Context, req GetCampaignLedgerRequ
 		Decisions:   []CampaignLedgerItem{},
 		Blockers:    []CampaignLedgerItem{},
 		Holds:       []CampaignLedgerItem{},
+		Constraints: []CampaignLedgerItem{},
 		Operations:  []CampaignOperationEntry{},
 	}
 	if err := validEventDestination(dest); err != nil {
@@ -665,8 +857,8 @@ func (s *Store) GetCampaignLedger(ctx context.Context, req GetCampaignLedgerRequ
 	if !workstreamNamePattern.MatchString(req.Campaign) {
 		return out, failure("INVALID_REQUEST", "campaign must be 1..64 ASCII letters, digits or _.-")
 	}
-	if req.Kind != "" && req.Kind != "assignment" && req.Kind != "decision" && req.Kind != "blocker" && req.Kind != "hold" {
-		return out, failure("INVALID_REQUEST", "kind must be assignment, decision, blocker or hold")
+	if req.Kind != "" && !validLedgerKind(req.Kind) {
+		return out, failure("INVALID_REQUEST", "kind must be assignment, decision, blocker, hold or constraint")
 	}
 	if req.Status != "" {
 		if (req.Kind != "" && !validLedgerKindAndStatus(req.Kind, req.Status)) || (req.Kind == "" && !validAnyLedgerStatus(req.Status)) {
@@ -703,7 +895,13 @@ func (s *Store) GetCampaignLedger(ctx context.Context, req GetCampaignLedgerRequ
 		if req.Kind != "" && it.Kind != req.Kind {
 			continue
 		}
-		if req.Status != "" && it.Status != req.Status {
+		// Constraint status filters use the read-time effective status, so
+		// an unswept expiry matches "expired" and never "active".
+		itemStatus := it.Status
+		if it.Kind == "constraint" && it.EffectiveStatus != "" {
+			itemStatus = it.EffectiveStatus
+		}
+		if req.Status != "" && itemStatus != req.Status {
 			continue
 		}
 		if req.Owner != "" && it.Owner != req.Owner {
@@ -721,6 +919,8 @@ func (s *Store) GetCampaignLedger(ctx context.Context, req GetCampaignLedgerRequ
 			out.Blockers = append(out.Blockers, it)
 		case "hold":
 			out.Holds = append(out.Holds, it)
+		case "constraint":
+			out.Constraints = append(out.Constraints, it)
 		}
 	}
 	caller := s.channel.Principal

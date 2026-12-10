@@ -14,6 +14,7 @@ import (
 	"github.com/halbritt/cairn/artifacts"
 	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/internal/buildinfo"
+	"github.com/halbritt/cairn/localapi"
 )
 
 func invalid(message string) error { return &core.Error{Code: "INVALID_REQUEST", Message: message} }
@@ -162,6 +163,11 @@ func dispatch(ctx context.Context, args []string, input io.Reader) (any, error) 
 	if args[0] == "run" || args[0] == "recover-run" || args[0] == "purge-deletion" || args[0] == "adopt-context" {
 		channel.Instrumented = true
 	}
+	constraintsOff, constraintsErr := localapi.ParseCampaignConstraints(os.Getenv(localapi.CampaignConstraintsEnv))
+	if constraintsErr != nil {
+		return nil, constraintsErr
+	}
+	channel.CampaignConstraintsOff = constraintsOff
 	dsn, err := databaseURL()
 	if err != nil {
 		return nil, err

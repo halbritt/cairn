@@ -22,7 +22,28 @@ const SourceOpeningBindingEnv = "CAIRN_SOURCE_OPENING_BINDING"
 type Option func(*serverOptions)
 
 type serverOptions struct {
-	sourceOpening map[string]bool
+	sourceOpening          map[string]bool
+	campaignConstraintsOff bool
+}
+
+// CampaignConstraintsEnv is the emergency switch for campaign constraint
+// attachment (CAIRN-1056): unset or "on" attaches, "off" withholds
+// attachment with an explicit disabled marker. Read once at serve start.
+const CampaignConstraintsEnv = "CAIRN_CAMPAIGN_CONSTRAINTS"
+
+func ParseCampaignConstraints(value string) (off bool, err error) {
+	switch value {
+	case "", "on":
+		return false, nil
+	case "off":
+		return true, nil
+	default:
+		return false, &core.Error{Code: "INVALID_REQUEST", Message: CampaignConstraintsEnv + " must be unset, on, or off"}
+	}
+}
+
+func WithCampaignConstraintsOff(off bool) Option {
+	return func(o *serverOptions) { o.campaignConstraintsOff = off }
 }
 
 // WithSourceOpeningBinding enables receipt binding for exactly these configured

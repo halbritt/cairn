@@ -710,6 +710,15 @@ func toolResult(value any, err error, room int) (*mcp.CallToolResult, any, error
 			if failure.RefusalID != "" {
 				message += "; refusal_id=" + failure.RefusalID
 			}
+			if failure.Code == "VERSION_CONFLICT" && failure.Conflict != nil {
+				if raw, mErr := json.Marshal(failure.Conflict); mErr == nil && len(raw) <= 8192 {
+					message += "; current=" + string(raw)
+				} else if failure.Conflict.Record != nil {
+					message += fmt.Sprintf("; current record %s version %d", failure.Conflict.Record.RecordID, failure.Conflict.Record.Version)
+				} else if failure.Conflict.LedgerItem != nil {
+					message += fmt.Sprintf("; current %s:%s revision %d", failure.Conflict.LedgerItem.Kind, failure.Conflict.LedgerItem.ItemKey, failure.Conflict.LedgerItem.Revision)
+				}
+			}
 			return nil, nil, errors.New(message)
 		}
 		return nil, nil, errors.New("Cairn operation failed; inspect the local API connection and service")

@@ -24,7 +24,11 @@ has a fixed deadline. systemd owns the whole worker cgroup and removes surviving
 children when the unit stops. Supervisors use an exclusive host lock.
 
 The worker receives the exact event source version and explicit completion
-instructions. `CAIRN_WAKE_CONTEXT` names a mode-0600 JSON file with schema
+instructions. For a campaign-bound request, the supervisor renews the delivery
+immediately before building the prompt and includes the campaign's active
+constraints (see the campaign ledger guide) in both the prompt and the wake
+context's `campaign_context`, so a correction committed after the claim still
+rides that dispatch; if the refresh fails, the worker is not launched. `CAIRN_WAKE_CONTEXT` names a mode-0600 JSON file with schema
 `cairn.wake-context/1`: execution/attempt UUID, binding, inbox, collection,
 workspace, source, event/delivery/lease UUIDs, deadline and an exact completion
 argument array. The file contains credential paths, never credential values.

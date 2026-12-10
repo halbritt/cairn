@@ -217,7 +217,7 @@ func deriveCampaignHandoff(camp TeamCampaign, fromPrincipal, toPrincipal, reason
 	for _, section := range []struct {
 		title string
 		kind  string
-	}{{"Active Assignments", "assignment"}, {"Open Decisions", "decision"}, {"Open Blockers", "blocker"}, {"Active Holds", "hold"}} {
+	}{{"Active Constraints", "constraint"}, {"Active Assignments", "assignment"}, {"Open Decisions", "decision"}, {"Open Blockers", "blocker"}, {"Active Holds", "hold"}} {
 		var lines []string
 		for _, it := range items {
 			if it.Kind == section.kind && isActiveLedgerItem(it) {

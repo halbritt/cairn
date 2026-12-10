@@ -322,6 +322,9 @@ func (s *Store) readSessionInboxAttempt(ctx context.Context, tx pgx.Tx, id strin
 	view := *s
 	view.channel.Principal = "agent/" + ref.AgentID
 	out.Delivery, err = view.ownedDelivery(ctx, tx, deliveryID, dest)
+	if err == nil {
+		err = view.hydrateCampaignContextTx(ctx, tx, &out.Delivery, dest)
+	}
 	out.Delivery.LeaseID = leaseID
 	if err != nil || out.AdmissionKind != "digest" {
 		return out, err

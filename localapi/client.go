@@ -157,6 +157,7 @@ func (c *Client) Call(ctx context.Context, operation string, request, response a
 		Schema    string                      `json:"schema"`
 		RefusalID string                      `json:"refusal_id"`
 		Admission *core.EventAdmissionRefusal `json:"admission"`
+		Conflict  *core.VersionConflictDetail `json:"conflict"`
 		OK        bool                        `json:"ok"`
 		Status    string                      `json:"status"`
 		Message   string                      `json:"message"`
@@ -179,6 +180,9 @@ func (c *Client) Call(ctx context.Context, operation string, request, response a
 		refused := &core.Error{Code: envelope.Status, Message: envelope.Message, RefusalID: envelope.RefusalID}
 		if refusal.CarriesAdmissionDetails(envelope.Status) {
 			refused.Admission = envelope.Admission
+		}
+		if envelope.Status == "VERSION_CONFLICT" {
+			refused.Conflict = envelope.Conflict
 		}
 		return refused
 	}

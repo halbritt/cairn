@@ -331,6 +331,16 @@
               "null"
             ]
           },
+          "campaign_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.CampaignConstraintContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "code": {
             "type": "string"
           },
@@ -580,6 +590,9 @@
           },
           "blocker": {
             "type": "boolean"
+          },
+          "campaign": {
+            "type": "string"
           },
           "causation_id": {
             "type": "string"
@@ -2067,6 +2080,216 @@
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.CampaignCompleteResult"
       },
+      "core.CampaignConstraintContext": {
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "campaign": {
+            "type": "string"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/core.CampaignConstraintRef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "omitted": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "as_of",
+          "campaign",
+          "items",
+          "schema",
+          "text"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.CampaignConstraintContext"
+      },
+      "core.CampaignConstraintHistory": {
+        "properties": {
+          "campaign": {
+            "type": "string"
+          },
+          "item_key": {
+            "type": "string"
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "next_before_revision": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/core.CampaignConstraintRevision"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "schema": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "campaign",
+          "item_key",
+          "more",
+          "repo",
+          "revisions",
+          "schema"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.CampaignConstraintHistory"
+      },
+      "core.CampaignConstraintRef": {
+        "properties": {
+          "item_key": {
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecordVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "item_key",
+          "revision"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.CampaignConstraintRef"
+      },
+      "core.CampaignConstraintRevision": {
+        "properties": {
+          "campaign": {
+            "type": "string"
+          },
+          "changed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "close_reason": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "item_key": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "replaces": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecordVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecordVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "supersedes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.ConstraintSupersedesRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "campaign",
+          "changed_at",
+          "item_key",
+          "owner",
+          "repo",
+          "revision",
+          "status",
+          "summary",
+          "updated_by"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.CampaignConstraintRevision"
+      },
       "core.CampaignDeltaAckItem": {
         "properties": {
           "item_key": {
@@ -2123,6 +2346,11 @@
             "minimum": -9223372036854775808,
             "type": "integer"
           },
+          "active_constraints": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
           "active_holds": {
             "maximum": 9223372036854775807,
             "minimum": -9223372036854775808,
@@ -2146,6 +2374,7 @@
         },
         "required": [
           "active_assignments",
+          "active_constraints",
           "active_holds",
           "completed_assignments",
           "open_blockers",
@@ -2292,6 +2521,9 @@
           "campaign": {
             "type": "string"
           },
+          "close_reason": {
+            "type": "string"
+          },
           "completed_at": {
             "format": "date-time",
             "type": [
@@ -2316,8 +2548,18 @@
               "null"
             ]
           },
+          "effective_status": {
+            "type": "string"
+          },
           "event_id": {
             "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "item_key": {
             "type": "string"
@@ -2326,6 +2568,9 @@
             "type": "string"
           },
           "owner": {
+            "type": "string"
+          },
+          "replaces": {
             "type": "string"
           },
           "repo": {
@@ -2364,6 +2609,16 @@
           },
           "summary": {
             "type": "string"
+          },
+          "supersedes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.ConstraintSupersedesRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "updated_at": {
             "format": "date-time",
@@ -2413,6 +2668,15 @@
           "campaign": {
             "$ref": "#/components/schemas/core.TeamCampaign"
           },
+          "constraints": {
+            "items": {
+              "$ref": "#/components/schemas/core.CampaignLedgerItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "counts": {
             "$ref": "#/components/schemas/core.CampaignLedgerCounts"
           },
@@ -2454,6 +2718,7 @@
           "assignments",
           "blockers",
           "campaign",
+          "constraints",
           "counts",
           "decisions",
           "derived_context_summary",
@@ -4939,6 +5204,45 @@
         },
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.ConflictsRequest"
+      },
+      "core.ConstraintSupersedesRef": {
+        "properties": {
+          "item_key": {
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "item_key",
+          "revision"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.ConstraintSupersedesRef"
+      },
+      "core.ConstraintSupersedesRef.accepted": {
+        "additionalProperties": false,
+        "properties": {
+          "item_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.ConstraintSupersedesRef"
       },
       "core.ContextPins": {
         "properties": {
@@ -9436,6 +9740,76 @@
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.FailureMatch"
       },
+      "core.GetCampaignConstraintHistoryRequest": {
+        "properties": {
+          "before_revision": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "campaign": {
+            "type": "string"
+          },
+          "item_key": {
+            "type": "string"
+          },
+          "limit": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "repo": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "campaign",
+          "item_key"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.GetCampaignConstraintHistoryRequest"
+      },
+      "core.GetCampaignConstraintHistoryRequest.accepted": {
+        "additionalProperties": false,
+        "properties": {
+          "before_revision": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "campaign": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "item_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.GetCampaignConstraintHistoryRequest"
+      },
       "core.GetCampaignLedgerRequest": {
         "properties": {
           "campaign": {
@@ -12188,6 +12562,9 @@
           "blocker": {
             "type": "boolean"
           },
+          "campaign": {
+            "type": "string"
+          },
           "causation_id": {
             "type": "string"
           },
@@ -12315,6 +12692,12 @@
           "blocker": {
             "type": [
               "boolean",
+              "null"
+            ]
+          },
+          "campaign": {
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -18059,6 +18442,15 @@
           "campaign": {
             "type": "string"
           },
+          "clear_expires_at": {
+            "type": "boolean"
+          },
+          "close_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "create_only": {
             "type": "boolean"
           },
@@ -18086,6 +18478,13 @@
             "minimum": -9223372036854775808,
             "type": "integer"
           },
+          "expires_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "item_key": {
             "type": "string"
           },
@@ -18094,6 +18493,12 @@
           },
           "owner": {
             "type": "string"
+          },
+          "replaces": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "repo": {
             "type": "string"
@@ -18130,6 +18535,16 @@
           "summary": {
             "type": "string"
           },
+          "supersedes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.ConstraintSupersedesRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "ticket": {
             "type": "boolean"
           }
@@ -18147,6 +18562,18 @@
         "additionalProperties": false,
         "properties": {
           "campaign": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "clear_expires_at": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "close_reason": {
             "type": [
               "string",
               "null"
@@ -18191,6 +18618,13 @@
               "null"
             ]
           },
+          "expires_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "item_key": {
             "type": [
               "string",
@@ -18204,6 +18638,12 @@
             ]
           },
           "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replaces": {
             "type": [
               "string",
               "null"
@@ -18271,6 +18711,23 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "supersedes": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/core.ConstraintSupersedesRef.accepted"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "ticket": {
@@ -20485,6 +20942,38 @@
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.UseRow"
       },
+      "core.VersionConflictDetail": {
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "ledger_item": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.CampaignLedgerItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "record": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecordVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "topic_key": {
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.VersionConflictDetail"
+      },
       "core.WaitListResult": {
         "properties": {
           "total": {
@@ -22540,6 +23029,16 @@
               }
             ]
           },
+          "conflict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.VersionConflictDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "data": {},
           "message": {
             "type": "string"
@@ -22684,6 +23183,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -22892,6 +23401,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.AgentDirectoryPage"
                     },
@@ -23024,6 +23543,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -23168,6 +23697,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -23334,6 +23873,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -23542,6 +24091,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.ResolveAgentResult"
                     },
@@ -23697,6 +24256,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -23897,6 +24466,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.Assessment"
                     },
@@ -24016,6 +24595,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -24171,6 +24760,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -24369,6 +24968,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -24680,6 +25289,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.Observation"
                     },
@@ -24834,6 +25453,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.CaptureObservations"
                     },
@@ -24964,6 +25593,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -25139,6 +25778,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.RoutedRevision"
                     },
@@ -25260,6 +25909,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -25401,6 +26060,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -25718,6 +26387,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.Package"
                     },
@@ -25839,6 +26518,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -26011,6 +26700,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.ConflictPage"
                     },
@@ -26148,6 +26847,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -26294,6 +27003,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -26462,6 +27181,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -26681,6 +27410,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.Observation"
                     },
@@ -26879,6 +27618,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.DocumentarianApplyResult"
                     },
@@ -27017,6 +27766,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -27213,6 +27972,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.Revision"
                     },
@@ -27363,6 +28132,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.DocumentarianFailure"
                     },
@@ -27501,6 +28280,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -27665,6 +28454,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.DocumentarianStatus"
                     },
@@ -27818,6 +28617,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -27990,6 +28799,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.EventAdmissionPreview"
                     },
@@ -28150,6 +28969,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.CloseReplyObligationsResult"
                     },
@@ -28302,6 +29131,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -28487,6 +29326,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.AgentDelivery"
                     },
@@ -28635,6 +29484,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.EventFanoutPage"
                     },
@@ -28777,6 +29636,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -28937,6 +29806,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.ResponseGroupPage"
                     },
@@ -29077,6 +29956,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -29243,6 +30132,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.EventPage"
                     },
@@ -29403,6 +30302,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.EventStats"
                     },
@@ -29547,6 +30456,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.NextEventResult"
                     },
@@ -29679,6 +30598,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -29843,6 +30772,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.NoticePendingResult"
                     },
@@ -29989,6 +30928,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.EventPressure"
                     },
@@ -30103,6 +31052,12 @@
                         "maximum": 9999,
                         "minimum": 1,
                         "type": "integer"
+                      },
+                      "campaign": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
                       },
                       "causation_id": {
                         "type": [
@@ -30298,6 +31253,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.AgentEvent"
                     },
@@ -30444,6 +31409,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.AgentDelivery"
                     },
@@ -30584,6 +31559,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -30761,6 +31746,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.AgentSubscription"
                     },
@@ -30921,6 +31916,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.EventSubscriptionPage"
                     },
@@ -31073,6 +32078,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -31241,6 +32256,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.Evidence"
                     },
@@ -31383,6 +32408,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -31565,6 +32600,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.Expansion"
                     },
@@ -31738,6 +32783,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.EvidenceExpansion"
                     },
@@ -31892,6 +32947,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.ExplanationPage"
                     },
@@ -32018,6 +33083,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -32170,6 +33245,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -32347,6 +33432,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -32664,6 +33759,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.IndexResult"
                     },
@@ -32975,6 +34080,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.IndexRefsResult"
                     },
@@ -33143,6 +34258,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -33333,6 +34458,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.AgentDelivery"
                     },
@@ -33471,6 +34606,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -33693,6 +34838,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.CampaignCompleteResult"
                     },
@@ -33858,6 +35013,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -34049,6 +35214,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.AckCampaignLedgerDeltaResult"
                     },
@@ -34213,6 +35388,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -34421,6 +35606,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.CoordinatorHandoffResult"
                     },
@@ -34559,6 +35754,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.CoordinatorHandoffStatus"
                     },
@@ -34621,6 +35826,176 @@
         "x-cairn-source": "campaign_ledger.go"
       }
     },
+    "/v1/ledger-item-history": {
+      "post": {
+        "operationId": "ledger-item-history",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentID"
+          },
+          {
+            "$ref": "#/components/parameters/ExecutionID"
+          },
+          {
+            "$ref": "#/components/parameters/Protocol"
+          },
+          {
+            "$ref": "#/components/parameters/RelayProtocol"
+          },
+          {
+            "$ref": "#/components/parameters/ClientDiagnostics"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "before_revision": {
+                        "maximum": 9223372036854775807,
+                        "minimum": -9223372036854775808,
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "cairn_protocol": {
+                        "description": "Reserved client minimum protocol guard; requires canonical decimal integer syntax, verified and removed before decoding. Older servers refuse it as an unknown field.",
+                        "maximum": 9999,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "campaign": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "item_key": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "limit": {
+                        "maximum": 9223372036854775807,
+                        "minimum": -9223372036854775808,
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "repo": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": "object",
+                    "x-go-type": "github.com/halbritt/cairn/core.GetCampaignConstraintHistoryRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "description": "Exactly one JSON value. Accepted input: unknown fields are refused; absent and null fields decode as zero values; keys match case-insensitively (encoding/json). Send the canonical shape.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "admission": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/core.CampaignConstraintHistory"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "const": true
+                    },
+                    "protocol": {
+                      "$ref": "#/components/schemas/localapi.ProtocolRange"
+                    },
+                    "refusal_id": {
+                      "type": "string"
+                    },
+                    "schema": {
+                      "const": "cairn.response/1"
+                    },
+                    "status": {
+                      "const": "OK"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "ok",
+                    "protocol",
+                    "schema",
+                    "status"
+                  ],
+                  "type": "object",
+                  "x-go-type": "github.com/halbritt/cairn/localapi.response"
+                }
+              }
+            },
+            "description": "Success envelope"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-cairn-canonical-request": {
+          "$ref": "#/components/schemas/core.GetCampaignConstraintHistoryRequest"
+        },
+        "x-cairn-go-types": {
+          "request": "github.com/halbritt/cairn/core.GetCampaignConstraintHistoryRequest",
+          "response": "github.com/halbritt/cairn/core.CampaignConstraintHistory"
+        },
+        "x-cairn-local-roles": [
+          "agent",
+          "observer"
+        ],
+        "x-cairn-remote": "allowed",
+        "x-cairn-remote-roles": [
+          "agent"
+        ],
+        "x-cairn-request-limit-bytes": 131072,
+        "x-cairn-requires-local-destination": false,
+        "x-cairn-retry": "read",
+        "x-cairn-session-headers": "optional",
+        "x-cairn-source": "campaign_ledger.go"
+      }
+    },
     "/v1/ledger-item-set": {
       "post": {
         "operationId": "ledger-item-set",
@@ -34656,6 +36031,18 @@
                         "type": "integer"
                       },
                       "campaign": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "clear_expires_at": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "close_reason": {
                         "type": [
                           "string",
                           "null"
@@ -34700,6 +36087,13 @@
                           "null"
                         ]
                       },
+                      "expires_at": {
+                        "format": "date-time",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
                       "item_key": {
                         "type": [
                           "string",
@@ -34713,6 +36107,12 @@
                         ]
                       },
                       "owner": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "replaces": {
                         "type": [
                           "string",
                           "null"
@@ -34782,6 +36182,23 @@
                           "null"
                         ]
                       },
+                      "supersedes": {
+                        "anyOf": [
+                          {
+                            "anyOf": [
+                              {
+                                "$ref": "#/components/schemas/core.ConstraintSupersedesRef.accepted"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
                       "ticket": {
                         "type": [
                           "boolean",
@@ -34812,6 +36229,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -34984,6 +36411,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -35180,6 +36617,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.CampaignSendResult"
                     },
@@ -35335,6 +36782,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -35497,6 +36954,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.RunRetrieval"
                     },
@@ -35621,6 +37088,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -35805,6 +37282,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.Observation"
                     },
@@ -35935,6 +37422,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.WorkerPoolList"
                     },
@@ -36059,6 +37556,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -36400,6 +37907,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.Observation"
                     },
@@ -36560,6 +38077,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "properties": {
                         "historical": {
@@ -36693,6 +38220,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -36837,6 +38374,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -36999,6 +38546,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -37170,6 +38727,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.RoutedRevision"
                     },
@@ -37331,6 +38898,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.RoutedRevision"
                     },
@@ -37469,6 +39046,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.IndexResult"
                     },
@@ -37599,6 +39186,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -37769,6 +39366,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.RunReport"
                     },
@@ -37888,6 +39495,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -38072,6 +39689,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.SessionDeliveryObservationResult"
                     },
@@ -38234,6 +39861,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.SessionInboxAdvanceResult"
                     },
@@ -38370,6 +40007,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -38562,6 +40209,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.SessionInboxResult"
                     },
@@ -38694,6 +40351,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -38856,6 +40523,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.SessionInboxDigestReady"
                     },
@@ -39000,6 +40677,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -39170,6 +40857,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.SessionInboxDigestSettleResult"
                     },
@@ -39302,6 +40999,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -39450,6 +41157,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.SessionInboxPoll"
                     },
@@ -39582,6 +41299,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -39742,6 +41469,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.SessionInboxAttempt"
                     },
@@ -39878,6 +41615,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -40040,6 +41787,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -40226,6 +41983,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.SessionOrganicNoticeResult"
                     },
@@ -40360,6 +42127,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -40522,6 +42299,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -40714,6 +42501,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.SessionInboxAttempt"
                     },
@@ -40879,6 +42676,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.RoutedRevision"
                     },
@@ -41021,6 +42828,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.SourceInventoryResult"
                     },
@@ -41157,6 +42974,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -41327,6 +43154,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.SourceInventoryResult"
                     },
@@ -41481,6 +43318,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -41647,6 +43494,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.WorkstreamStatus"
                     },
@@ -41805,6 +43662,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.WorkstreamBoard"
                     },
@@ -41953,6 +43820,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -42166,6 +44043,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.WorkstreamStatus"
                     },
@@ -42343,6 +44230,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.Supersession"
                     },
@@ -42469,6 +44366,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -42635,6 +44542,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.TaskState"
                     },
@@ -42765,6 +44682,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -42917,6 +44844,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -43121,6 +45058,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.TeamCampaign"
                     },
@@ -43303,6 +45250,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.TeamMember"
                     },
@@ -43455,6 +45412,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.TelemetryReport"
                     },
@@ -43597,6 +45564,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -43765,6 +45742,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.Observation"
                     },
@@ -43909,6 +45896,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -44089,6 +46086,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.UseReport"
                     },
@@ -44202,6 +46209,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -44371,6 +46388,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -44549,6 +46576,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.AgentWait"
                     },
@@ -44702,6 +46739,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -44889,6 +46936,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.WaitListResult"
                     },
@@ -45039,6 +47096,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -45239,6 +47306,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.WakeAttempt"
                     },
@@ -45381,6 +47458,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.WakeResult"
                     },
@@ -45505,6 +47592,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -45680,6 +47777,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.WorkerSlot"
                     },
@@ -45816,6 +47923,16 @@
                         }
                       ]
                     },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "data": {
                       "$ref": "#/components/schemas/core.WorkerSlot"
                     },
@@ -45940,6 +48057,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -46086,6 +48213,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"
@@ -46254,6 +48391,16 @@
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
                         },
                         {
                           "type": "null"

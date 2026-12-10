@@ -21,6 +21,7 @@ import (
 type response struct {
 	RefusalID string                      `json:"refusal_id,omitempty"`
 	Admission *core.EventAdmissionRefusal `json:"admission,omitempty"`
+	Conflict  *core.VersionConflictDetail `json:"conflict,omitempty"`
 	Schema    string                      `json:"schema"`
 	OK        bool                        `json:"ok"`
 	Status    string                      `json:"status"`
@@ -41,6 +42,9 @@ func commandEnvelope(data any, err error) (response, int) {
 		envelope.RefusalID = refusalError.RefusalID
 		if refusal.CarriesAdmissionDetails(envelope.Status) {
 			envelope.Admission = refusalError.Admission
+		}
+		if envelope.Status == "VERSION_CONFLICT" {
+			envelope.Conflict = refusalError.Conflict
 		}
 	}
 	envelope.Message = err.Error()

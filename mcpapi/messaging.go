@@ -230,6 +230,7 @@ type sendArgs struct {
 	ExpectNextBy  string                 `json:"expect_next_by,omitempty" jsonschema:"Optional RFC3339 time when the next update is expected. Notices only."`
 	ExpectBy      string                 `json:"expect_by,omitempty" jsonschema:"Optional RFC3339 advisory deadline when completion or response is expected. Requests only."`
 	Plain         bool                   `json:"plain,omitempty" jsonschema:"Force prose mode: render any cd1 body to prose before sending."`
+	Campaign      string                 `json:"campaign,omitempty" jsonschema:"Optional campaign to bind this event to, so the campaign's active constraints ride the delivery. You must be an active member or the campaign root."`
 	AgentID       string                 `json:"agent_id,omitempty" jsonschema:"Your registered agent UUID. Only when automatic session lookup fails."`
 	ExecutionID   string                 `json:"execution_id,omitempty" jsonschema:"Your current execution UUID. Required with agent_id."`
 }
@@ -407,7 +408,7 @@ func (t messagingTools) send(ctx context.Context, request *mcp.CallToolRequest, 
 		}
 		source = core.RecordVersionRef{RecordID: record.RecordID, Version: record.Version}
 	}
-	publish := core.PublishEventRequest{Summary: args.Summary, Blocker: args.Blocker, Action: args.Action, Supersedes: args.Supersedes, ExpectNextBy: expectNextBy, ExpectBy: expectBy, RequestID: args.RequestID, Repo: repo, Kind: args.Kind, Ref: source, Destination: destination, CausationID: args.CausationID, CorrelationID: args.CorrelationID, NoticePolicy: policy}
+	publish := core.PublishEventRequest{Summary: args.Summary, Blocker: args.Blocker, Action: args.Action, Supersedes: args.Supersedes, ExpectNextBy: expectNextBy, ExpectBy: expectBy, RequestID: args.RequestID, Repo: repo, Campaign: args.Campaign, Kind: args.Kind, Ref: source, Destination: destination, CausationID: args.CausationID, CorrelationID: args.CorrelationID, NoticePolicy: policy}
 	var event core.AgentEvent
 	if err := client.Call(ctx, "event-publish", publish, &event); err != nil {
 		return toolResult(nil, err, 0)
@@ -453,10 +454,13 @@ type deliveryView struct {
 	Source        core.RecordVersionRef  `json:"source"`
 	Result        *core.RecordVersionRef `json:"result,omitempty"`
 	Code          string                 `json:"code,omitempty"`
+	Campaign      string                 `json:"campaign,omitempty"`
+	// CampaignContext is the bound campaign's active constraint set.
+	CampaignContext *core.CampaignConstraintContext `json:"campaign_context,omitempty"`
 }
 
 func viewDelivery(d core.AgentDelivery) deliveryView {
-	return deliveryView{DeliveryID: d.DeliveryID, LeaseID: d.LeaseID, LeaseUntil: d.LeaseUntil, State: d.State, Attempts: d.Attempts, EventID: d.Event.EventID, Kind: d.Event.Kind, Summary: d.Event.Summary, Blocker: d.Event.Blocker, Action: d.Event.Action, Supersedes: d.Event.Supersedes, ExpectNextBy: d.Event.ExpectNextBy, ExpectBy: d.Event.ExpectBy, Header: d.Event.Header(), Routing: d.Event.Routing, SupersededBy: d.SupersededBy, From: d.Event.From, CreatedAt: d.Event.CreatedAt, CausationID: d.Event.CausationID, CorrelationID: d.Event.CorrelationID, Source: d.Event.Ref, Result: d.Result, Code: d.Code}
+	return deliveryView{DeliveryID: d.DeliveryID, LeaseID: d.LeaseID, LeaseUntil: d.LeaseUntil, State: d.State, Attempts: d.Attempts, EventID: d.Event.EventID, Kind: d.Event.Kind, Summary: d.Event.Summary, Blocker: d.Event.Blocker, Action: d.Event.Action, Supersedes: d.Event.Supersedes, ExpectNextBy: d.Event.ExpectNextBy, ExpectBy: d.Event.ExpectBy, Header: d.Event.Header(), Routing: d.Event.Routing, SupersededBy: d.SupersededBy, From: d.Event.From, CreatedAt: d.Event.CreatedAt, CausationID: d.Event.CausationID, CorrelationID: d.Event.CorrelationID, Source: d.Event.Ref, Result: d.Result, Code: d.Code, Campaign: d.Event.Campaign, CampaignContext: d.CampaignContext}
 }
 
 type historyPullArgs struct {

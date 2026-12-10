@@ -162,6 +162,7 @@ func buildOperatorOperations() map[string]operatorOperation {
 		sharedOperation("team-campaign-list", "team-campaign-list"),
 		sharedOperation("ledger-item-set", "ledger-item-set"),
 		sharedOperation("ledger-get", "ledger-get"),
+		sharedOperation("ledger-item-history", "ledger-item-history"),
 		sharedOperation("ledger-sync-context", "ledger-sync-context"),
 		sharedOperation("ledger-publish", "ledger-publish"),
 		sharedOperation("ledger-send", "ledger-send"),

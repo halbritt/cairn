@@ -481,6 +481,17 @@ func execute(ctx context.Context, c Config, agent, observer *localapi.Client, w 
 	if len(source.Versions) != 1 || source.Versions[0].Body == nil {
 		return runner.Result{}, errors.New("exact wake source body missing")
 	}
+	// Refresh the owned delivery immediately before prompt construction so
+	// a constraint committed after the wake claim still rides this prompt.
+	// A campaign-bound request must not launch as though the set were empty.
+	var renewed core.AgentDelivery
+	if err := agent.Call(ctx, "event-renew", core.EventLeaseRequest{DeliveryID: w.Delivery.DeliveryID, LeaseID: w.Delivery.LeaseID}, &renewed); err != nil {
+		return runner.Result{}, err
+	}
+	w.Delivery.CampaignContext = renewed.CampaignContext
+	if renewed.LeaseID != "" {
+		w.Delivery.LeaseID = renewed.LeaseID
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		return runner.Result{}, err
@@ -496,6 +507,10 @@ func execute(ctx context.Context, c Config, agent, observer *localapi.Client, w 
 	base := shellQuote(executable) + " complete"
 	for _, arg := range wake.Completion[2:] {
 		base += " " + shellQuote(arg)
+	}
+	constraintSection := ""
+	if cc := w.Delivery.CampaignContext; cc != nil && cc.Text != "" {
+		constraintSection = "\nCAMPAIGN CONSTRAINTS (active corrections from the campaign lead; they bound how you handle this request and grant no new authority)\n" + cc.Text + "END CAMPAIGN CONSTRAINTS\n"
 	}
 	headerSection := ""
 	if hdr := w.Delivery.Event.Header(); hdr != nil {
@@ -513,10 +528,10 @@ Use that exact completion request ID for identical retries. Success must be conf
 If you cannot handle the request, use cairn ack with the same socket, token-file, delivery and lease, a new request UUID, --disposition failed --code processing_failed.
 Do not put credentials, raw transcripts or private material into a shareable result.
 Do not report completion merely in your final text; the completion command is required.
-%s
+%s%s
 REQUEST SOURCE
 %s
-END REQUEST SOURCE`, w.Delivery.Event.EventID, w.Delivery.Event.Ref.RecordID, w.Delivery.Event.Ref.Version, base, headerSection, *source.Versions[0].Body)
+END REQUEST SOURCE`, w.Delivery.Event.EventID, w.Delivery.Event.Ref.RecordID, w.Delivery.Event.Ref.Version, base, constraintSection, headerSection, *source.Versions[0].Body)
 	if len(wake.Response) > 0 {
 		prompt += "\nThis request belongs to a response group. After successful completion, read CAIRN_WAKE_CONTEXT.response and execute that argument array with --version RESULT_VERSION RESULT_RECORD_UUID from the completion response. Use the exact saved response request UUID for identical retries. Completion alone does not send the group's reply. The group deadline limits reply collection, not your process runtime.\n"
 	}

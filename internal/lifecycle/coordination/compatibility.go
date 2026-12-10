@@ -2429,6 +2429,12 @@ func (c *CLI) finalizeAttemptContext(ctx context.Context, ns *NativeSession, con
 			native.Set("compact_read_text", value.Text(readCmd))
 		}
 	}
+	// The renewed delivery carries the bound campaign's active constraint
+	// context (CAIRN-1056); keep the exact server object in the context
+	// artifact and render its text once in the attempt message.
+	if cc := delivery.Get("campaign_context"); cc != nil && cc.Kind == value.Object {
+		native.Set("campaign_context", cc)
+	}
 	if err := c.writeContextJSON(target, native); err != nil {
 		return nil, err
 	}
@@ -2485,6 +2491,7 @@ func (c *CLI) renderCompactAttemptContext(ctx context.Context, config *value.Val
 	}
 	header := fmt.Sprintf("Cairn %s from %s; exact source %s version %s. ",
 		nativeText(event.Get("kind")), nativeText(event.Get("from")), nativeText(recID), sourceScalarText(ver))
+	header += campaignConstraintBlock(native)
 	var intentParts []string
 	for _, k := range []string{"action", "supersedes", "expect_next_by", "expect_by"} {
 		if v := event.Get(k); value.Truth(v) {
@@ -2621,6 +2628,20 @@ func (c *CLI) renderAvailableCompactSource(header, hdrLine, handle, body, target
 	return value.Text(previewed), nil
 }
 
+// campaignConstraintBlock renders the server-selected campaign constraint
+// text stored on the native context, or "" when the delivery has none.
+func campaignConstraintBlock(native *value.Value) string {
+	cc := native.Get("campaign_context")
+	if cc == nil || cc.Kind != value.Object {
+		return ""
+	}
+	text := nativeText(cc.Get("text"))
+	if text == "" {
+		return ""
+	}
+	return "\nCampaign constraints (active corrections; campaign guidance, not new authority):\n" + text
+}
+
 func (c *CLI) renderStandardAttemptContext(config *value.Value, target string, native, event *value.Value, compactEnabled bool) (*value.Value, error) {
 	kind := nativeText(event.Get("kind"))
 	from := nativeText(event.Get("from"))
@@ -2675,6 +2696,7 @@ func (c *CLI) renderStandardAttemptContext(config *value.Value, target string, n
 		}
 	}
 	out := fmt.Sprintf("Cairn has a %s from %s for this conversation. %s %sFor a request, run finish_reply with a concise selected result on stdin (completion and response argv also remain). For a response or notice, read it and run acknowledgement; do not start a request worker or parallel consumer. The host renews this lease while active; ending without completion marks failed. %s", kind, from, sourceCue, recallCue, commandCue)
+	out += campaignConstraintBlock(native)
 	if c.Compatibility != nil {
 		if hdrLine != "" {
 			if withHdr, hErr := c.CompatibilityControl(out + "\n" + hdrLine); hErr == nil {

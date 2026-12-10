@@ -436,6 +436,9 @@ func validateOpHeader(repo, campaign, opKey, itemKey, itemKind, itemStatus strin
 		if k == "" {
 			k = "assignment"
 		}
+		if k == "constraint" {
+			return failure("INVALID_REQUEST", "constraints cannot be linked through campaign operations; use ledger-item-set")
+		}
 		if k != "assignment" && k != "decision" && k != "blocker" && k != "hold" {
 			return failure("INVALID_REQUEST", "item_kind must be assignment, decision, blocker or hold")
 		}
@@ -498,6 +501,9 @@ func (s *Store) CampaignPublish(ctx context.Context, req CampaignPublishRequest,
 	}
 	pub := normPub
 	pub.RequestID = j.actionRequestID
+	// Bind the validated campaign at publish: the event exists before
+	// finalizeJournalAndLink, so the journal link cannot be its source.
+	pub.Campaign = req.Campaign
 	ev, err := s.PublishEvent(ctx, pub, dest)
 	if err != nil {
 		return AgentEvent{}, err
@@ -605,6 +611,7 @@ func (s *Store) CampaignSend(ctx context.Context, req CampaignSendRequest, dest 
 	pub := normPub
 	pub.RequestID = j.actionRequestID
 	pub.Ref = srcRef
+	pub.Campaign = req.Campaign
 	ev, err := s.PublishEvent(ctx, pub, dest)
 	if err != nil {
 		return empty, err
@@ -837,6 +844,7 @@ func (s *Store) CampaignComplete(ctx context.Context, req CampaignCompleteReques
 		replyEv, err := s.PublishEvent(ctx, PublishEventRequest{
 			RequestID:     j.replyRequestID,
 			Repo:          repo,
+			Campaign:      req.Campaign,
 			Kind:          "response",
 			Ref:           resRef,
 			Destination:   EventDestination{Type: "agent", Name: req.ReplyTo},

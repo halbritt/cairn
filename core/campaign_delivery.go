@@ -87,6 +87,11 @@ func campaignRoleRelevance(camp TeamCampaign, principal string) (role, lead stri
 		}
 	}
 	relevant = func(it CampaignLedgerItem) bool {
+		// Constraints are campaign-wide corrections: every member sees
+		// them regardless of the item owner (the campaign root).
+		if it.Kind == "constraint" {
+			return true
+		}
 		if role == "root" || role == "observer" {
 			return true
 		}
@@ -160,6 +165,10 @@ func campaignDeltaTier(it CampaignLedgerItem) int {
 		return 4
 	}
 	switch it.Kind {
+	case "constraint":
+		// Real constraints take the tier holds placeholdered before
+		// CAIRN-1056, ahead of assignments and behind blockers/decisions.
+		return 2
 	case "blocker":
 		return 0
 	case "decision":
@@ -374,7 +383,7 @@ func (s *Store) AckCampaignLedgerDelta(ctx context.Context, req AckCampaignLedge
 		return empty, failure("BUDGET_REFUSED", "too many ack items")
 	}
 	for _, it := range req.Items {
-		if it.Kind != "assignment" && it.Kind != "decision" && it.Kind != "blocker" && it.Kind != "hold" {
+		if !validLedgerKind(it.Kind) {
 			return empty, failure("INVALID_REQUEST", "invalid ack item kind")
 		}
 		if !noticeSupersedesKey.MatchString(it.ItemKey) || it.Revision < 1 {

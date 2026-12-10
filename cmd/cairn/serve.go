@@ -102,6 +102,10 @@ func serveLocal(ctx context.Context, dsn string, args []string) error {
 	if err != nil {
 		return err
 	}
+	constraintsOff, err := localapi.ParseCampaignConstraints(os.Getenv(localapi.CampaignConstraintsEnv))
+	if err != nil {
+		return err
+	}
 	var ranker core.SemanticRanker
 	if *semanticCommand != "" {
 		ranker, err = semantic.Command(*semanticCommand)
@@ -148,9 +152,9 @@ func serveLocal(ctx context.Context, dsn string, args []string) error {
 			return startErr
 		}
 		defer closeIndex()
-		handler, err = localapi.NewWithSemanticRetriever(ctx, dsn, identities, retrieve, localapi.WithSourceOpeningBinding(sourceOpening))
+		handler, err = localapi.NewWithSemanticRetriever(ctx, dsn, identities, retrieve, localapi.WithSourceOpeningBinding(sourceOpening), localapi.WithCampaignConstraintsOff(constraintsOff))
 	} else {
-		handler, err = localapi.NewWithSemanticRanker(ctx, dsn, identities, ranker, localapi.WithSourceOpeningBinding(sourceOpening))
+		handler, err = localapi.NewWithSemanticRanker(ctx, dsn, identities, ranker, localapi.WithSourceOpeningBinding(sourceOpening), localapi.WithCampaignConstraintsOff(constraintsOff))
 	}
 	if err != nil {
 		return err

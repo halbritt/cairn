@@ -23,6 +23,12 @@ idle lifetime is 30 seconds. A persistent embedding backend has a different life
 Configure `--semantic-rust-config` via a systemd drop-in under
 `cairn-api.service.d/` rather than hardcoding a machine-local config path in
 `deploy/cairn-api.service`; omit the flag to disable the Rust worker.
+Campaign constraint attachment is on by default. The emergency switch
+`CAIRN_CAMPAIGN_CONSTRAINTS=off` (read once at `cairn serve` start; any other
+value than unset/`on`/`off` refuses startup) stops attaching active campaign
+constraints to deliveries and substitutes an explicit disabled marker;
+constraint storage and history are unaffected. Unset it and restart the API to
+re-enable.
 For `CAIRN_SOURCE_OPENING_BINDING`, `cairn serve` leaves binding disabled when unset
 or `""`; enable verified host principals via a `cairn-api.service.d` drop-in (see
 [`deploy/cairn-api-source-opening.conf`](../../deploy/cairn-api-source-opening.conf)
@@ -41,8 +47,10 @@ reported state; unavailable scoring can produce a labelled lexical fallback.
 `cairn schedule-serve --repo COLLECTION` runs the operator's schedule and wait
 processor (`--once` runs a single pass and exits, and `--overdue-grace-seconds`
 sets the overdue grace period, defaulting to 60 seconds). Each bounded tick runs
-six steps in order: request-control expiry (`SweepRequestControls`), quiet-notice
-expiry (`SweepNoticeExpiries`), due one-shot schedule publication (`TickSchedules`,
+seven steps in order: request-control expiry (`SweepRequestControls`), quiet-notice
+expiry (`SweepNoticeExpiries`), campaign-constraint expiry persistence
+(`SweepCampaignConstraintExpiries`; read-time expiry already applies without it),
+due one-shot schedule publication (`TickSchedules`,
 up to 100 rows), wait deadline settlement (`SweepWaitTimeouts`), durable
 wait-notice publication (`DrainWaitOutbox`, up to 50 rows), and overdue
 checkpoint or `expect_by` notice sweep (`SweepOverdueDeadlines`, logging

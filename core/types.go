@@ -13,10 +13,24 @@ import (
 
 type Error struct {
 	Admission *EventAdmissionRefusal
+	// Conflict carries the bounded current payload of a VERSION_CONFLICT so
+	// an authorized writer can rebase in one step. It is populated only
+	// after write authorization and destination visibility checks.
+	Conflict  *VersionConflictDetail
 	RefusalID string
 	Code      string
 	Message   string
 	Cause     error
+}
+
+// VersionConflictDetail is the inline current payload of a version conflict.
+// Exactly one payload is set: a campaign ledger item (constraint writes) or a
+// documentarian topic's current record reference and body (campaign brief).
+type VersionConflictDetail struct {
+	LedgerItem *CampaignLedgerItem `json:"ledger_item,omitempty"`
+	TopicKey   string              `json:"topic_key,omitempty"`
+	Record     *RecordVersionRef   `json:"record,omitempty"`
+	Body       string              `json:"body,omitempty"`
 }
 
 func (e *Error) Error() string           { return e.Code + ": " + e.Message }
@@ -54,7 +68,11 @@ type Channel struct {
 	Operator             bool
 	Repo                 string
 	SourceOpeningBinding bool
-	Role                 string
+	// CampaignConstraintsOff is the trusted host's emergency switch for
+	// constraint attachment (CAIRN_CAMPAIGN_CONSTRAINTS=off). Storage and
+	// history stay available; deliveries carry an explicit disabled marker.
+	CampaignConstraintsOff bool
+	Role                   string
 }
 
 type CompatibilityPolicy struct {

@@ -71,6 +71,9 @@ func (s *Store) readWake(ctx context.Context, tx pgx.Tx, id string, dest Destina
 		w.Session = &AgentSessionRef{*agentID, *executionID}
 	}
 	w.Delivery, err = s.ownedDelivery(ctx, tx, delivery, dest)
+	if err == nil {
+		err = s.hydrateCampaignContextTx(ctx, tx, &w.Delivery, dest)
+	}
 	// The attempt's lease is retained for recovery even after completion/fencing.
 	w.Delivery.LeaseID = lease
 	return w, err

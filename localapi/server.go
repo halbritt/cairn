@@ -127,7 +127,7 @@ func newWithSemantic(ctx context.Context, dsn string, identities []Identity, ran
 	for _, identity := range identities {
 		digest, _ := hex.DecodeString(identity.TokenSHA256)
 		key := [32]byte(digest)
-		channel := core.Channel{Principal: identity.Principal, Repo: identity.Repo, Instrumented: identity.Role == "observer", SourceOpeningBinding: configured.sourceOpening[identity.Principal]}
+		channel := core.Channel{Principal: identity.Principal, Repo: identity.Repo, Instrumented: identity.Role == "observer", SourceOpeningBinding: configured.sourceOpening[identity.Principal], CampaignConstraintsOff: configured.campaignConstraintsOff}
 		var store *core.Store
 		var err error
 		if retrieve != nil {
@@ -416,11 +416,13 @@ type response struct {
 	// Admission carries only the refused dimension, policy revision and retry
 	// guidance of an admission or closure-capacity refusal; never recipient data.
 	Admission *core.EventAdmissionRefusal `json:"admission,omitempty"`
-	Schema    string                      `json:"schema"`
-	OK        bool                        `json:"ok"`
-	Status    string                      `json:"status"`
-	Data      any                         `json:"data,omitempty"`
-	Message   string                      `json:"message,omitempty"`
+	// Conflict carries the authorized current payload of a VERSION_CONFLICT.
+	Conflict *core.VersionConflictDetail `json:"conflict,omitempty"`
+	Schema   string                      `json:"schema"`
+	OK       bool                        `json:"ok"`
+	Status   string                      `json:"status"`
+	Data     any                         `json:"data,omitempty"`
+	Message  string                      `json:"message,omitempty"`
 	// Protocol is the replying party's supported range (server or relay). It
 	// is always present from this release; legacy clients ignore it, and its
 	// absence identifies a legacy peer.
@@ -504,6 +506,10 @@ func serveServerJSON[Q any, R any](s *Server, c client, w http.ResponseWriter, r
 			if refusal.CarriesAdmissionDetails(code) && failure.Admission != nil {
 				admission := *failure.Admission
 				refused.Admission = &admission
+			}
+			if code == "VERSION_CONFLICT" && failure.Conflict != nil {
+				conflict := *failure.Conflict
+				refused.Conflict = &conflict
 			}
 		}
 		noteRefusalCause(code, status, cause)

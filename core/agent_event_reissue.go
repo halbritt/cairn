@@ -148,7 +148,7 @@ func (s *Store) ReissueEvent(ctx context.Context, req ReissueEventRequest) (Agen
 		if currentSensitivity == "shareable" && routingInfo != nil && routingInfo.LocalOnly {
 			routingInfo = nil
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO cairn.agent_event(event_id,repo,publisher,kind,record_id,version,sensitivity,destination_type,destination_name,causation_id,correlation_id,resolved_session,pool_requirements,request_expect_by,summary,blocker,routing_info) VALUES($1,$2,$3,'request',$4,$5,$6,$7,$8,$9::uuid,$10::uuid,NULL,$11,$12,$13,$14,$15)`,
+		_, err = tx.Exec(ctx, `INSERT INTO cairn.agent_event(event_id,repo,publisher,kind,record_id,version,sensitivity,destination_type,destination_name,causation_id,correlation_id,resolved_session,pool_requirements,request_expect_by,summary,blocker,routing_info,campaign) VALUES($1,$2,$3,'request',$4,$5,$6,$7,$8,$9::uuid,$10::uuid,NULL,$11,$12,$13,$14,$15,(SELECT campaign FROM cairn.agent_event WHERE event_id=$9::uuid))`,
 			newEventID, req.Repo, s.channel.Principal, recordID, version, currentSensitivity, destType, destName, eventID, req.RequestID, poolReqs, requestExpectBy, summary, blocker, routingInfo,
 		)
 		if err != nil {

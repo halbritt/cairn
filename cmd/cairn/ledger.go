@@ -18,8 +18,9 @@ import (
 const ledgerHelp = `Cairn hosted campaign ledger (authenticated API or --operator; no private journal files)
 
 Subcommands:
-  cairn ledger get --campaign NAME [--kind assignment|decision|blocker|hold] [--status STATUS] [--owner PRINCIPAL] [--result-role deliverable|evidence] [--op-limit N]
-  cairn ledger set --campaign NAME --kind assignment|decision|blocker|hold --key KEY [--status STATUS] [--summary TEXT] [--owner PRINCIPAL] [--detail TEXT] [--source-id UUID --source-version N] [--result-id UUID --result-version N] [--result-role deliverable|evidence] [--event-id UUID] [--delivery-id UUID] [--due RFC3339] [--expected-revision N] [--request-id UUID]
+  cairn ledger get --campaign NAME [--kind assignment|decision|blocker|hold|constraint] [--status STATUS] [--owner PRINCIPAL] [--result-role deliverable|evidence] [--op-limit N]
+  cairn ledger set --campaign NAME --kind assignment|decision|blocker|hold|constraint --key KEY [--status STATUS] [--summary TEXT] [--owner PRINCIPAL] [--detail TEXT] [--source-id UUID --source-version N] [--result-id UUID --result-version N] [--result-role deliverable|evidence] [--event-id UUID] [--delivery-id UUID] [--due RFC3339] [--expires RFC3339 | --clear-expires] [--close-reason TEXT] [--replaces TEXT] [--supersedes-key KEY --supersedes-revision N] [--expected-revision N] [--request-id UUID]
+  cairn ledger history --campaign NAME --key KEY [--kind constraint] [--limit N] [--before-revision N]
   cairn ledger sync-context --campaign NAME [--request-id UUID]
   cairn ledger delta --campaign NAME [--epoch N] [--budget BYTES]  (read-only diagnosis; requires --session; does not advance the baseline)
   cairn ledger publish --campaign NAME --op-key KEY (--to PRINCIPAL | --topic TOPIC | --pool POOL [--workspace PATH --harness NAME --model NAME --capability CAP]) --kind EVENT_KIND --version N RECORD_UUID [--summary TEXT] [--blocker] [--action none|review|decide] [--supersedes KEY] [--causation-id UUID] [--correlation-id UUID] [--expect-by RFC3339] [--expect-next-by RFC3339] [--item-key KEY] [--item-kind KIND] [--item-status STATUS]
@@ -44,6 +45,11 @@ var ledgerSubcommandAllowedFlags = map[string]map[string]bool{
 		"owner": true, "detail": true, "source-id": true, "source-version": true,
 		"result-id": true, "result-version": true, "result-role": true, "event-id": true, "delivery-id": true,
 		"due": true, "expected-revision": true, "request-id": true,
+		"expires": true, "clear-expires": true, "close-reason": true, "replaces": true,
+		"supersedes-key": true, "supersedes-revision": true,
+	},
+	"history": {
+		"campaign": true, "kind": true, "key": true, "limit": true, "before-revision": true,
 	},
 	"sync-context": {
 		"campaign": true, "request-id": true,
@@ -98,7 +104,7 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 	subcommand := args[0]
 	allowedSub, validSub := ledgerSubcommandAllowedFlags[subcommand]
 	if !validSub {
-		return nil, invalid("unknown ledger subcommand; expected get, set, sync-context, delta, publish, send, complete, ack, handoff-check, compact, or handoff")
+		return nil, invalid("unknown ledger subcommand; expected get, set, sync-context, delta, history, publish, send, complete, ack, handoff-check, compact, or handoff")
 	}
 	f := flags("ledger " + subcommand)
 	connection := registerLedgerConnectionFlags(f)
@@ -123,6 +129,14 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 	opLimit := f.Int("op-limit", 0, "maximum journaled operations to return")
 	deltaEpoch := f.Int64("epoch", 0, "client banner epoch for ledger delta")
 	deltaBudget := f.Int("budget", 0, "byte budget for ledger delta")
+	expiresStr := f.String("expires", "", "constraint expiry timestamp (RFC3339)")
+	clearExpires := f.Bool("clear-expires", false, "clear constraint expiry")
+	closeReason := f.String("close-reason", "", "constraint close reason")
+	replaces := f.String("replaces", "", "rejected approach this constraint replaces")
+	supersedesKey := f.String("supersedes-key", "", "constraint item key this correction supersedes")
+	supersedesRevision := f.Int64("supersedes-revision", 0, "revision of the superseded constraint")
+	historyLimit := f.Int("limit", 0, "maximum history revisions to return")
+	beforeRevision := f.Int64("before-revision", 0, "history page cursor (exclusive revision)")
 
 	opKey := f.String("op-key", "", "campaign operation idempotency key")
 	to := f.String("to", "", "recipient principal")
@@ -201,7 +215,8 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 		*opKey, *to, *topic, *pool, *workspace, *harness, *model, capabilities,
 		*version, *blocker, *action, *supersedes, *causationID, *correlationID, *expectByStr, *expectNextByStr,
 		*stdin, *plain, *shareable, *sourceKind, *lease, *replyTo, *disposition, *code, *linkKey, *linkKind, *linkStatus,
-		*ifNeeded, *toSessionFlag, *toAgentID, *toExecutionID, *newBinding, *newNativeSession, *project, *deliveryMode, *reason, *note, *resultRole, *linkResultRole, *deltaEpoch, *deltaBudget)
+		*ifNeeded, *toSessionFlag, *toAgentID, *toExecutionID, *newBinding, *newNativeSession, *project, *deliveryMode, *reason, *note, *resultRole, *linkResultRole, *deltaEpoch, *deltaBudget,
+		*expiresStr, *clearExpires, *closeReason, *replaces, *supersedesKey, *supersedesRevision, *historyLimit, *beforeRevision)
 }
 
 func dispatchLedgerSubcommand(
@@ -215,6 +230,7 @@ func dispatchLedgerSubcommand(
 	stdin, plain, shareable bool, sourceKind, lease, replyTo, disposition, code, linkKey, linkKind, linkStatus string,
 	ifNeeded bool, toSessionFlag, toAgentID, toExecutionID, newBinding, newNativeSession, project, deliveryMode, reason, note, resultRole, linkResultRole string,
 	deltaEpoch int64, deltaBudget int,
+	expiresStr string, clearExpires bool, closeReason, replaces, supersedesKey string, supersedesRevision int64, historyLimit int, beforeRevision int64,
 ) (any, error) {
 	if provided["summary"] && strings.TrimSpace(summary) == "" {
 		return nil, invalid("--summary cannot be empty when specified")
@@ -263,11 +279,45 @@ func dispatchLedgerSubcommand(
 		if resultRole != "" && resultRole != "deliverable" && resultRole != "evidence" {
 			return nil, invalid("--result-role must be deliverable or evidence")
 		}
+		var expiresAt *time.Time
+		if expiresStr != "" {
+			t, err := parseEventTimestamp(expiresStr)
+			if err != nil {
+				return nil, invalid("invalid --expires RFC3339 timestamp")
+			}
+			expiresAt = &t
+		}
+		var closeReasonPtr, replacesPtr *string
+		if provided["close-reason"] {
+			closeReasonPtr = &closeReason
+		}
+		if provided["replaces"] {
+			replacesPtr = &replaces
+		}
+		var supersedesRef *core.ConstraintSupersedesRef
+		if supersedesKey != "" || supersedesRevision != 0 {
+			if supersedesKey == "" || supersedesRevision <= 0 {
+				return nil, invalid("both --supersedes-key and positive --supersedes-revision are required together")
+			}
+			supersedesRef = &core.ConstraintSupersedesRef{ItemKey: supersedesKey, Revision: supersedesRevision}
+		}
 		return callOp("ledger-item-set", core.SetCampaignLedgerItemRequest{
 			RequestID: reqID, Repo: repo, Campaign: campaign, Kind: kind, ItemKey: itemKeyFlag,
 			Owner: owner, Status: status, Summary: summary, Detail: detailPtr,
 			Source: srcRef, Result: resRef, ResultRole: resultRole, EventID: eventID, DeliveryID: deliveryIDFlag,
 			DueAt: dueAt, ExpectedRevision: expectedRevision,
+			ExpiresAt: expiresAt, ClearExpiresAt: clearExpires, CloseReason: closeReasonPtr,
+			Replaces: replacesPtr, Supersedes: supersedesRef,
+		})
+	case "history":
+		if f.NArg() != 0 || itemKeyFlag == "" {
+			return nil, invalid("ledger history requires --key and no positional arguments")
+		}
+		if kind != "" && kind != "constraint" {
+			return nil, invalid("ledger history supports only --kind constraint")
+		}
+		return callOp("ledger-item-history", core.GetCampaignConstraintHistoryRequest{
+			Repo: repo, Campaign: campaign, ItemKey: itemKeyFlag, Limit: historyLimit, BeforeRevision: beforeRevision,
 		})
 	case "sync-context":
 		if f.NArg() != 0 {
