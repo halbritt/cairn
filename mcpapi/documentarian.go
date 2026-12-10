@@ -9,6 +9,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+type dispatchStatusArgs struct {
+	Campaign string `json:"campaign,omitempty"`
+}
 type documentarianStatusArgs struct {
 	Topic    string  `json:"topic,omitempty"`
 	Evidence []int64 `json:"evidence,omitempty"`
@@ -46,10 +49,15 @@ func (t messagingTools) documentarianCall(ctx context.Context, request *mcp.Call
 }
 
 func addDocumentarianTools(server *mcp.Server, tools messagingTools) {
+	mcp.AddTool(server, &mcp.Tool{Name: "cairn_dispatch_status", Description: "Read the campaign dispatch binding, mandate, backlog, open child requests, escalations and packages. Omit campaign for your active membership.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, tools.dispatchStatus)
 	mcp.AddTool(server, &mcp.Tool{Name: "cairn_documentarian_status", Description: "Read the campaign editor, versioned brief, and pending work. Omit campaign for your active membership.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, tools.documentarianStatus)
 	mcp.AddTool(server, &mcp.Tool{Name: "cairn_documentarian_propose", Description: "Save an attributed campaign observation for editorial review. Supply a request UUID. Optional source and target references pin exact record versions."}, tools.documentarianPropose)
 	mcp.AddTool(server, &mcp.Tool{Name: "cairn_documentarian_claim", Description: "Claim a bounded batch of pending changes as the current campaign editor. Preserve the token and exact change IDs for apply. Retry identical arguments after uncertain delivery."}, tools.documentarianClaim)
 	mcp.AddTool(server, &mcp.Tool{Name: "cairn_documentarian_apply", Description: "Commit version-checked editorial edits and process a claimed batch atomically. Key proposal dispositions by change ID. Cite the change IDs behind each edit. Preserve the request UUID for retries."}, tools.documentarianApply)
+}
+
+func (t messagingTools) dispatchStatus(ctx context.Context, req *mcp.CallToolRequest, a dispatchStatusArgs) (*mcp.CallToolResult, any, error) {
+	return t.documentarianCall(ctx, req, "dispatch-status", core.DispatchStatusRequest{Repo: t.config.Scope.Repo, Campaign: a.Campaign})
 }
 
 func (t messagingTools) documentarianStatus(ctx context.Context, req *mcp.CallToolRequest, a documentarianStatusArgs) (*mcp.CallToolResult, any, error) {

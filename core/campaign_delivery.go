@@ -95,7 +95,7 @@ func campaignRoleRelevance(camp TeamCampaign, principal string) (role, lead stri
 		if role == "root" || role == "observer" {
 			return true
 		}
-		if role == "lead" {
+		if role == "lead" || role == "dispatch" {
 			return isAncestorOrSelf(principal, it.Owner, nodes)
 		}
 		return it.Owner == principal

@@ -207,7 +207,9 @@ withdraw the request.
 ## Team hierarchy routing and filtered topic subscriptions
 
 For a durable campaign brief and evidence review, see
-[run a campaign documentarian](campaign-documentarian.md).
+[run a campaign documentarian](campaign-documentarian.md). To broker worker
+traffic through a dispatch holder so only digests, decisions and terminal
+packages wake the Lead, see [run a campaign dispatch](campaign-dispatch.md).
 
 Use a campaign when assignments and decisions need to survive across sessions.
 The coordinator records the agreed purpose in `OWNER_DESCRIPTION`. Set the

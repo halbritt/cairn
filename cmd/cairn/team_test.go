@@ -103,6 +103,17 @@ func TestTeamCLIAndFilteredSubscribeAndReroutedSend(t *testing.T) {
 	if _, err := run(ctx, []string{"team", "set-member", "--socket", sock, "--token-file", tok, "--repo", "repo", "--campaign", "alpha", "--member", "agent/w1", "--role", "documentarian", "--expected-binding-revision", "3"}, strings.NewReader("")); err != nil || lastPath != "/v1/team-member-set" || lastBody["role"] != "documentarian" || lastBody["expected_binding_revision"] != float64(3) {
 		t.Fatalf("documentarian binding request: path=%s body=%+v err=%v", lastPath, lastBody, err)
 	}
+	mandateID := uuid.NewString()
+	if _, err := run(ctx, []string{"team", "set-member", "--socket", sock, "--token-file", tok, "--repo", "repo", "--campaign", "alpha", "--member", "agent/w1", "--role", "dispatch", "--mandate", mandateID + "@2", "--expected-binding-revision", "4"}, strings.NewReader("")); err != nil || lastPath != "/v1/team-member-set" || lastBody["role"] != "dispatch" || lastBody["expected_binding_revision"] != float64(4) {
+		t.Fatalf("dispatch binding request: path=%s body=%+v err=%v", lastPath, lastBody, err)
+	}
+	mandateBody, ok := lastBody["mandate"].(map[string]any)
+	if !ok || mandateBody["record_id"] != mandateID || mandateBody["version"] != float64(2) {
+		t.Fatalf("dispatch mandate payload: %+v", lastBody["mandate"])
+	}
+	if _, err := run(ctx, []string{"team", "set-member", "--socket", sock, "--token-file", tok, "--repo", "repo", "--campaign", "alpha", "--member", "agent/w1", "--role", "dispatch", "--mandate", "not-a-ref"}, strings.NewReader("")); err == nil {
+		t.Fatal("expected malformed --mandate to be refused")
+	}
 	// subscribe with --actions defaults include_blockers=true unless --blockers=false; --all-events clears filter.
 	if _, err := run(ctx, []string{"subscribe", "--socket", sock, "--token-file", tok, "--repo", "repo", "--request-id", uuid.NewString(), "--topic", "team.alpha", "--actions", "decide"}, strings.NewReader("")); err != nil {
 		t.Fatalf("subscribe with --actions failed: %v", err)

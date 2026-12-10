@@ -166,7 +166,7 @@ func (s *Store) preflightLedgerLinkTx(ctx context.Context, tx pgx.Tx, camp TeamC
 	if !authorized {
 		if callerNode, ok := nodes[caller]; ok {
 			switch callerNode.role {
-			case "lead":
+			case "lead", "dispatch":
 				prevOK := !existed || isAncestorOrSelf(caller, existing.Owner, nodes)
 				escalating := isStrictAncestor(owner, caller, nodes) && ((itemKind == "decision" && status == "open") || (itemKind == "blocker" && (status == "open" || status == "escalated")))
 				authorized = prevOK && (isAncestorOrSelf(caller, owner, nodes) || escalating)
@@ -181,6 +181,9 @@ func (s *Store) preflightLedgerLinkTx(ctx context.Context, tx pgx.Tx, camp TeamC
 	}
 	if !authorized {
 		return failure("AUTHORITY_DENIED", "caller is not authorized to modify linked campaign ledger item")
+	}
+	if _, inSubtree, isDispatch := dispatchSubtreeCaller(camp, nodes, caller); inSubtree && isDispatch && itemKind == "hold" && !s.channel.Operator && caller != camp.RootAgent {
+		return failure("AUTHORITY_DENIED", "dispatch cannot create or change holds; the lead decides holds")
 	}
 	if _, enrolled := nodes[owner]; !enrolled && owner != camp.RootAgent {
 		return failure("INVALID_REQUEST", "ledger item owner must be an active member of this campaign")

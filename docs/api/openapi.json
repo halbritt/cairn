@@ -807,6 +807,15 @@
           "repo": {
             "type": "string"
           },
+          "special_roles": {
+            "items": {
+              "$ref": "#/components/schemas/core.SpecialRoleHolding"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "started_at": {
             "format": "date-time",
             "type": "string"
@@ -2884,6 +2893,45 @@
         },
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.CampaignPublishRequest"
+      },
+      "core.CampaignRoleBinding": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "holder_execution_id": {
+            "type": "string"
+          },
+          "holder_principal": {
+            "type": "string"
+          },
+          "mandate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecordVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "role_address": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "active",
+          "holder_principal",
+          "revision",
+          "role_address"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.CampaignRoleBinding"
       },
       "core.CampaignSendRequest": {
         "properties": {
@@ -6137,6 +6185,197 @@
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.DiscoveryRanking"
       },
+      "core.DispatchEventRef": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "event_id",
+          "kind"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.DispatchEventRef"
+      },
+      "core.DispatchKindCount": {
+        "properties": {
+          "count": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "count",
+          "kind"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.DispatchKindCount"
+      },
+      "core.DispatchStatus": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "binding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.CampaignRoleBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "campaign": {
+            "type": "string"
+          },
+          "escalations_awaiting_lead": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "holder": {
+            "type": "string"
+          },
+          "holder_age_seconds": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "holder_compactions": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "last_event_to_lead": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.DispatchEventRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "leased_by_kind": {
+            "items": {
+              "$ref": "#/components/schemas/core.DispatchKindCount"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ledger_delta": {
+            "type": "string"
+          },
+          "ledger_delta_owed": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "oldest_backlog": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "open_child_requests": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "open_packages": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "pending_by_kind": {
+            "items": {
+              "$ref": "#/components/schemas/core.DispatchKindCount"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "results_awaiting_acceptance": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "terminal_packages": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active",
+          "campaign",
+          "escalations_awaiting_lead",
+          "leased_by_kind",
+          "online",
+          "open_child_requests",
+          "open_packages",
+          "pending_by_kind",
+          "results_awaiting_acceptance",
+          "terminal_packages"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.DispatchStatus"
+      },
+      "core.DispatchStatusRequest": {
+        "properties": {
+          "campaign": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "campaign"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.DispatchStatusRequest"
+      },
+      "core.DispatchStatusRequest.accepted": {
+        "additionalProperties": false,
+        "properties": {
+          "campaign": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.DispatchStatusRequest"
+      },
       "core.DocumentarianApplyRequest": {
         "properties": {
           "brief": {
@@ -6301,35 +6540,6 @@
         ],
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.DocumentarianApplyResult"
-      },
-      "core.DocumentarianBinding": {
-        "properties": {
-          "active": {
-            "type": "boolean"
-          },
-          "holder_execution_id": {
-            "type": "string"
-          },
-          "holder_principal": {
-            "type": "string"
-          },
-          "revision": {
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "role_address": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "active",
-          "holder_principal",
-          "revision",
-          "role_address"
-        ],
-        "type": "object",
-        "x-go-type": "github.com/halbritt/cairn/core.DocumentarianBinding"
       },
       "core.DocumentarianBrief": {
         "properties": {
@@ -18980,6 +19190,16 @@
           "lead": {
             "type": "string"
           },
+          "mandate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecordVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "member": {
             "type": "string"
           },
@@ -19034,6 +19254,23 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "mandate": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/core.RecordVersionRef.accepted"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "member": {
@@ -19379,6 +19616,26 @@
         },
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.SpawnRequest"
+      },
+      "core.SpecialRoleHolding": {
+        "properties": {
+          "campaign": {
+            "type": "string"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "campaign",
+          "current",
+          "role"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.SpecialRoleHolding"
       },
       "core.StoredDeliveryObservation": {
         "properties": {
@@ -19967,10 +20224,20 @@
           "description": {
             "type": "string"
           },
+          "dispatch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.CampaignRoleBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "documentarian": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/core.DocumentarianBinding"
+                "$ref": "#/components/schemas/core.CampaignRoleBinding"
               },
               {
                 "type": "null"
@@ -27480,6 +27747,154 @@
         "x-cairn-retry": "request-id",
         "x-cairn-session-headers": "optional",
         "x-cairn-source": "server.go"
+      }
+    },
+    "/v1/dispatch-status": {
+      "post": {
+        "operationId": "dispatch-status",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentID"
+          },
+          {
+            "$ref": "#/components/parameters/ExecutionID"
+          },
+          {
+            "$ref": "#/components/parameters/Protocol"
+          },
+          {
+            "$ref": "#/components/parameters/RelayProtocol"
+          },
+          {
+            "$ref": "#/components/parameters/ClientDiagnostics"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "cairn_protocol": {
+                        "description": "Reserved client minimum protocol guard; requires canonical decimal integer syntax, verified and removed before decoding. Older servers refuse it as an unknown field.",
+                        "maximum": 9999,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "campaign": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "repo": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": "object",
+                    "x-go-type": "github.com/halbritt/cairn/core.DispatchStatusRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "description": "Exactly one JSON value. Accepted input: unknown fields are refused; absent and null fields decode as zero values; keys match case-insensitively (encoding/json). Send the canonical shape.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "admission": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/core.DispatchStatus"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "const": true
+                    },
+                    "protocol": {
+                      "$ref": "#/components/schemas/localapi.ProtocolRange"
+                    },
+                    "refusal_id": {
+                      "type": "string"
+                    },
+                    "schema": {
+                      "const": "cairn.response/1"
+                    },
+                    "status": {
+                      "const": "OK"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "ok",
+                    "protocol",
+                    "schema",
+                    "status"
+                  ],
+                  "type": "object",
+                  "x-go-type": "github.com/halbritt/cairn/localapi.response"
+                }
+              }
+            },
+            "description": "Success envelope"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-cairn-canonical-request": {
+          "$ref": "#/components/schemas/core.DispatchStatusRequest"
+        },
+        "x-cairn-go-types": {
+          "request": "github.com/halbritt/cairn/core.DispatchStatusRequest",
+          "response": "github.com/halbritt/cairn/core.DispatchStatus"
+        },
+        "x-cairn-local-roles": [
+          "agent",
+          "observer"
+        ],
+        "x-cairn-remote": "session",
+        "x-cairn-remote-roles": [
+          "agent"
+        ],
+        "x-cairn-request-limit-bytes": 131072,
+        "x-cairn-requires-local-destination": false,
+        "x-cairn-retry": "read",
+        "x-cairn-session-headers": "optional",
+        "x-cairn-source": "campaign_ledger.go"
       }
     },
     "/v1/documentarian-apply": {
@@ -45188,6 +45603,23 @@
                         "type": [
                           "string",
                           "null"
+                        ]
+                      },
+                      "mandate": {
+                        "anyOf": [
+                          {
+                            "anyOf": [
+                              {
+                                "$ref": "#/components/schemas/core.RecordVersionRef.accepted"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
                         ]
                       },
                       "member": {

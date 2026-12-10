@@ -32,6 +32,13 @@ PYTHONPATH=scripts python3 scripts/coordinator_load_report.py \
   --output "$HOME/.cache/cairn-coordinator-load.json"
 ```
 
+With `--dispatch-agent-id` (and `--agent-id` for the Lead), the report also
+carries `dispatch_pairing`: sessions whose sole observed banner is the
+dispatch agent are split out, so `lead_acknowledge_only_share` and
+`lead_bookkeeping_share` stay Lead-only while `lead_tokens`,
+`dispatch_tokens` and `lead_plus_dispatch_tokens` keep the pairing honest.
+Tokens per accepted assignment remain the run resource report's job.
+
 ## Reported dimensions
 
 - `turns.by_trigger`: completed turns classified as `inbox_wakeup`,

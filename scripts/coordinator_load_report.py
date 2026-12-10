@@ -595,10 +595,14 @@ def read_event_stats(path):
     return out
 
 
-def compile_coordinator_load(sessions, *, agent_id=None, state_root=None,
+def compile_coordinator_load(sessions, *, agent_id=None, dispatch_agent_id=None, state_root=None,
                              since=0.0, until=0.0, event_stats=None, max_deliveries=20000):
     if agent_id is not None and canonical_uuid(agent_id) is None:
         raise ValueError("agent_id must be a canonical lowercase UUID")
+    if dispatch_agent_id is not None and canonical_uuid(dispatch_agent_id) is None:
+        raise ValueError("dispatch_agent_id must be a canonical lowercase UUID")
+    if dispatch_agent_id is not None and dispatch_agent_id == agent_id:
+        raise ValueError("dispatch_agent_id must differ from agent_id")
     observed_agents = collections.Counter()
     for sess in sessions:
         observed_agents.update(sess.get("observed_agents") or {})
@@ -672,6 +676,41 @@ def compile_coordinator_load(sessions, *, agent_id=None, state_root=None,
     }
     tool_summary["bookkeeping"]["subcategories"] = dict(sorted(bookkeeping_sub.items()))
 
+    # Dispatch pairing (CAIRN-1055 matched-campaign measurement): a session
+    # belongs to dispatch only when its sole observed Cairn banner is the
+    # dispatch agent. Lead figures below exclude those sessions so the
+    # Lead-only acknowledge-only share stays comparable to a no-dispatch
+    # campaign, while lead_plus_dispatch keeps the pairing honest. Cost per
+    # accepted assignment is the run resource report's job; this report
+    # only carries the wake and bookkeeping shares plus token totals.
+    dispatch_pairing = None
+    if dispatch_agent_id is not None:
+        def _turns_of(sess_list):
+            return [turn for sess in sess_list for turn in sess["turns"].values() if turn["completed"]]
+        dispatch_sessions = [s for s in sessions if set(s.get("observed_agents") or {}) == {dispatch_agent_id}]
+        dispatch_ids = {id(s) for s in dispatch_sessions}
+        lead_sessions = [s for s in sessions if id(s) not in dispatch_ids]
+        lead_turns = _turns_of(lead_sessions)
+        lead_wakes = [turn for turn in lead_turns if turn["wake"]]
+        lead_ack = [turn for turn in lead_wakes if classify_wakeup_outcome(turn) == "acknowledge_only"]
+        lead_tools = sum(len(turn["tool_categories"]) for turn in lead_turns)
+        lead_book = sum(1 for turn in lead_turns for cat in turn["tool_categories"] if cat == "bookkeeping")
+        dispatch_state = load_state_deliveries(
+            state_root, dispatch_agent_id, since, until, max_deliveries=max_deliveries, errors=errors
+        ) if state_root is not None else None
+        dispatch_pairing = dict(
+            dispatch_agent_ref=wf.opaque("agent\0" + dispatch_agent_id),
+            dispatch_sessions=len(dispatch_sessions),
+            lead_tokens=_sum_tokens(lead_turns, duplicate_ids),
+            dispatch_tokens=_sum_tokens(_turns_of(dispatch_sessions), duplicate_ids),
+            lead_plus_dispatch_tokens=all_tokens,
+            lead_acknowledge_only_share=share(len(lead_ack), len(lead_wakes)),
+            lead_bookkeeping_share=share(lead_book, lead_tools),
+            dispatch_deliveries=(summarize_deliveries(dispatch_state, dispatch_agent_id, "coordination_state")
+                                 if dispatch_state is not None else None),
+            per_accepted_assignment="use scripts/run_resource_report.py for Lead-plus-dispatch tokens per accepted assignment",
+        )
+
     state_delivs = load_state_deliveries(
         state_root, resolved_agent, since, until, max_deliveries=max_deliveries, errors=errors
     )
@@ -706,6 +745,7 @@ def compile_coordinator_load(sessions, *, agent_id=None, state_root=None,
         ),
         tool_calls=dict(total=total_tools, by_class=tool_summary),
         deliveries=deliveries,
+        dispatch_pairing=dispatch_pairing,
         event_stats=event_stats,
         parse_errors=dict(errors),
         limitations=[
@@ -745,6 +785,7 @@ def main(argv=None):
     parser.add_argument("--transcript", type=Path, help="single transcript JSONL path")
     parser.add_argument("--harness", choices=("codex", "claude"), help="harness for --transcript")
     parser.add_argument("--agent-id", help="coordinator Cairn agent UUID (auto-detected if unique)")
+    parser.add_argument("--dispatch-agent-id", help="dispatch holder Cairn agent UUID for Lead/dispatch pairing totals")
     parser.add_argument("--coordination-state", type=Path, help="coordination state root or binding state dir")
     parser.add_argument("--event-stats", type=Path, help="optional JSON output from cairn event-stats")
     parser.add_argument("--max-deliveries", type=int, default=20000)
@@ -768,6 +809,7 @@ def main(argv=None):
         report = compile_coordinator_load(
             sessions,
             agent_id=args.agent_id,
+            dispatch_agent_id=args.dispatch_agent_id,
             state_root=args.coordination_state,
             since=since,
             until=until,

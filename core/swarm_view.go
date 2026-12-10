@@ -316,7 +316,7 @@ func (s *Store) swarmScopeTx(ctx context.Context, tx pgx.Tx, repo, campaign stri
 	// coordinator that handed off stays an inactive member row, and its
 	// events stay in the log.
 	roleHolders := map[string]string{}
-	rows, err := tx.Query(ctx, `SELECT role_address, holder_principal FROM cairn.campaign_role_binding WHERE repo=$1 AND campaign=$2 ORDER BY role_name`, repo, campaign)
+	rows, err := tx.Query(ctx, `SELECT role_address, holder_principal FROM cairn.campaign_role_binding WHERE repo=$1 AND campaign=$2 AND binding_active ORDER BY role_name`, repo, campaign)
 	if err != nil {
 		return sc, nil, nil, err
 	}

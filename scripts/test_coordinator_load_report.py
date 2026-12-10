@@ -187,6 +187,33 @@ class CoordinatorLoadReportTests(unittest.TestCase):
         self.assertEqual(report["deliveries"]["external"]["total"], 3)
         self.assertEqual(report["event_stats"], {"deliveries": 4, "handled": 4, "pending": 0})
 
+    def test_dispatch_pairing_splits_lead_and_dispatch(self):
+        def session(agent, wake, tools, tokens, resp):
+            turn = clr._blank_turn()
+            turn.update(completed=True, wake=wake, tool_categories=list(tools),
+                        tool_subcategories=["inbox_lifecycle"] * len(tools),
+                        responses=[resp], usage=[dict(input=tokens, cached=0, write=0, output=10, reasoning=0)])
+            return dict(harness="codex", turns={"t": turn}, errors={}, observed_agents={agent: 1})
+
+        lead = session(COORD_UUID, True, ["bookkeeping"], 1000, "r-lead")
+        dispatch = session(WORKER_UUID, True, ["worker_io", "bookkeeping"], 4000, "r-dispatch")
+        since, until = clr.parse_window_timestamp(SINCE_ISO), clr.parse_window_timestamp(UNTIL_ISO)
+        report = clr.compile_coordinator_load(
+            [lead, dispatch], agent_id=COORD_UUID, dispatch_agent_id=WORKER_UUID, since=since, until=until)
+        pairing = report["dispatch_pairing"]
+        self.assertEqual(pairing["dispatch_sessions"], 1)
+        self.assertEqual(pairing["lead_tokens"]["input"]["total"], 1000)
+        self.assertEqual(pairing["dispatch_tokens"]["input"]["total"], 4000)
+        self.assertEqual(pairing["lead_plus_dispatch_tokens"]["input"]["total"], 5000)
+        # The Lead wake only settled its inbox; the dispatch wake did worker IO.
+        self.assertEqual(pairing["lead_acknowledge_only_share"], 1.0)
+        self.assertEqual(pairing["lead_bookkeeping_share"], 1.0)
+        self.assertIn("run_resource_report.py", pairing["per_accepted_assignment"])
+        with self.assertRaises(ValueError):
+            clr.compile_coordinator_load([lead], agent_id=COORD_UUID, dispatch_agent_id=COORD_UUID, since=since, until=until)
+        plain = clr.compile_coordinator_load([lead], agent_id=COORD_UUID, since=since, until=until)
+        self.assertIsNone(plain["dispatch_pairing"])
+
     def test_claude_streaming_channel_wakes_tool_results_and_transcript_fallback(self):
         channel_wake = (
             f'<channel source="cairn-events" attempt_id="1">\n{audit.WAKE}\n'

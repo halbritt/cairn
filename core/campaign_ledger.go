@@ -723,7 +723,7 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 	if !authorized {
 		if callerNode, ok := nodes[caller]; ok {
 			switch callerNode.role {
-			case "lead":
+			case "lead", "dispatch":
 				prevOK := !existed || isAncestorOrSelf(caller, existing.Owner, nodes)
 				escalating := isStrictAncestor(owner, caller, nodes) && ((req.Kind == "decision" && status == "open") || (req.Kind == "blocker" && (status == "open" || status == "escalated")))
 				newOK := isAncestorOrSelf(caller, owner, nodes) || escalating
@@ -747,6 +747,11 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 		return empty, failure("INVALID_REQUEST", "ledger item owner must be an active member of this campaign")
 	}
 
+	status, err = applyDispatchLedgerGuard(camp, nodes, caller, s.channel.Operator, req.Kind, status, journal)
+	if err != nil {
+		return empty, err
+	}
+
 	status, detail, err = applyCampaignTicket(req, existing, existed, journal, status, detail)
 	if err != nil {
 		return empty, err
@@ -758,7 +763,10 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 	if err = checkLedgerRefSensitivityTx(ctx, tx, req.Repo, camp.Sensitivity, dest.AllowLocal, res, "result"); err != nil {
 		return empty, err
 	}
-	if eventID != "" {
+	// An unchanged inherited reference was validated when it was linked;
+	// revalidating party visibility here would stop an authorized ancestor
+	// (the Lead accepting brokered work) from updating the item at all.
+	if eventID != "" && !(existed && eventID == existing.EventID) {
 		var evSens string
 		err = tx.QueryRow(ctx, `SELECT e.sensitivity FROM cairn.agent_event e WHERE e.event_id=$1 AND e.repo=$4 AND (`+eventVisible+` OR $5)`,
 			eventID, caller, dest.AllowLocal, req.Repo, s.channel.Operator).Scan(&evSens)
@@ -772,7 +780,7 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 			return empty, failure("DESTINATION_PROHIBITED", "shareable campaign ledger cannot reference a local event")
 		}
 	}
-	if deliveryID != "" {
+	if deliveryID != "" && !(existed && deliveryID == existing.DeliveryID) {
 		var delivSens string
 		err = tx.QueryRow(ctx, `SELECT e.sensitivity FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE d.delivery_id=$1 AND e.repo=$4 AND (e.sensitivity='shareable' OR $3) AND (d.consumer=$2 OR e.publisher=$2 OR $5)`,
 			deliveryID, caller, dest.AllowLocal, req.Repo, s.channel.Operator).Scan(&delivSens)

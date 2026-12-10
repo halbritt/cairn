@@ -671,6 +671,9 @@ func (s *Store) publishEventInternalTx(ctx context.Context, tx pgx.Tx, req Publi
 		if err := authorizeDocumentarianPublicationTx(ctx, tx, req.Repo, s.channel.Principal, s.session.Ref.ExecutionID, closure); err != nil {
 			return AgentEvent{}, err
 		}
+		if err := authorizeDispatchPublicationTx(ctx, tx, req.Repo, s.channel.Principal, s.session.Ref.ExecutionID); err != nil {
+			return AgentEvent{}, err
+		}
 	}
 	if !bypassHierarchy && !s.channel.Operator && closure == nil && req.Destination.Type == "agent" {
 		hierRouting, hErr := evaluateHierarchyRoutingTx(ctx, tx, req.Repo, s.channel.Principal, req.Kind, sensitivity, req.Destination)

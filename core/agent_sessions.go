@@ -25,29 +25,38 @@ type AgentMetadata struct {
 	DeliveryMode   string   `json:"delivery_mode"`
 }
 
+// SpecialRoleHolding reports one active special-role binding in a campaign
+// the session belongs to. Current is true only for the bound execution.
+type SpecialRoleHolding struct {
+	Campaign string `json:"campaign"`
+	Role     string `json:"role"`
+	Current  bool   `json:"current"`
+}
+
 type AgentInstance struct {
-	DocumentarianCampaign string        `json:"documentarian_campaign,omitempty"`
-	DocumentarianEditor   bool          `json:"documentarian_editor,omitempty"`
-	LedgerCampaign        string        `json:"ledger_campaign,omitempty"`
-	ProfileOwner          string        `json:"-"`
-	MachineID             string        `json:"machine_id,omitempty"`
-	AgentID               string        `json:"agent_id"`
-	Ordinal               int64         `json:"ordinal"`
-	DisplayName           string        `json:"display_name"`
-	NativeSessionID       string        `json:"native_session_id"`
-	MetadataSource        string        `json:"metadata_source"`
-	Inbox                 string        `json:"inbox"`
-	Repo                  string        `json:"repo"`
-	ExecutionID           string        `json:"execution_id"`
-	DatabaseGeneration    int64         `json:"database_generation"`
-	ContextRevision       int64         `json:"context_revision"`
-	Metadata              AgentMetadata `json:"metadata"`
-	StartedAt             time.Time     `json:"started_at"`
-	CompactionCount       int           `json:"compaction_count"`
-	LastSeen              time.Time     `json:"last_seen"`
-	ExpiresAt             time.Time     `json:"expires_at"`
-	Stopped               bool          `json:"stopped"`
-	Online                bool          `json:"online"`
+	DocumentarianCampaign string               `json:"documentarian_campaign,omitempty"`
+	DocumentarianEditor   bool                 `json:"documentarian_editor,omitempty"`
+	SpecialRoles          []SpecialRoleHolding `json:"special_roles,omitempty"`
+	LedgerCampaign        string               `json:"ledger_campaign,omitempty"`
+	ProfileOwner          string               `json:"-"`
+	MachineID             string               `json:"machine_id,omitempty"`
+	AgentID               string               `json:"agent_id"`
+	Ordinal               int64                `json:"ordinal"`
+	DisplayName           string               `json:"display_name"`
+	NativeSessionID       string               `json:"native_session_id"`
+	MetadataSource        string               `json:"metadata_source"`
+	Inbox                 string               `json:"inbox"`
+	Repo                  string               `json:"repo"`
+	ExecutionID           string               `json:"execution_id"`
+	DatabaseGeneration    int64                `json:"database_generation"`
+	ContextRevision       int64                `json:"context_revision"`
+	Metadata              AgentMetadata        `json:"metadata"`
+	StartedAt             time.Time            `json:"started_at"`
+	CompactionCount       int                  `json:"compaction_count"`
+	LastSeen              time.Time            `json:"last_seen"`
+	ExpiresAt             time.Time            `json:"expires_at"`
+	Stopped               bool                 `json:"stopped"`
+	Online                bool                 `json:"online"`
 }
 
 type RegisterAgentRequest struct {
@@ -354,6 +363,25 @@ func (s *Store) withDocumentarianHint(ctx context.Context, a AgentInstance, dest
 		a.Repo, a.Inbox, a.AgentID, a.ExecutionID, dest.AllowLocal).Scan(&campaign, &editor)
 	if err == nil {
 		a.DocumentarianCampaign, a.DocumentarianEditor = campaign, editor
+	}
+	roleRows, rErr := s.pool.Query(ctx, `SELECT m.campaign, b.role_name, b.holder_principal=m.member AND b.holder_execution_id=a.execution_id
+		FROM cairn.agent_team_member m
+		JOIN cairn.agent_team_campaign c USING(repo,campaign)
+		JOIN cairn.campaign_role_binding b USING(repo,campaign)
+		JOIN cairn.agent_session a ON a.agent_id=$3 AND a.execution_id=$4 AND a.repo=m.repo
+		WHERE m.repo=$1 AND m.member=$2 AND m.active AND c.active AND (c.sensitivity='shareable' OR $5)
+		  AND b.role_name IN ('documentarian','dispatch') AND b.binding_active AND NOT a.stopped
+		  AND a.database_generation=(SELECT generation FROM cairn.retrieval_generation WHERE singleton)
+		ORDER BY m.campaign, b.role_name`,
+		a.Repo, a.Inbox, a.AgentID, a.ExecutionID, dest.AllowLocal)
+	if rErr == nil {
+		for roleRows.Next() {
+			var h SpecialRoleHolding
+			if roleRows.Scan(&h.Campaign, &h.Role, &h.Current) == nil {
+				a.SpecialRoles = append(a.SpecialRoles, h)
+			}
+		}
+		roleRows.Close()
 	}
 	// LedgerCampaign is the CAIRN-1058 wake hint: any active campaign this
 	// session belongs to, not only documentarian-bound ones. The delta and

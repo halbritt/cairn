@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -19,14 +20,15 @@ const teamHelp = `Cairn team hierarchy configuration (authenticated API or --ope
 
 Subcommands:
   cairn team set-campaign --campaign NAME [--root-agent PRINCIPAL] [--description TEXT | --description-file PATH] [--out-of-chain-policy allow|warn|reroute] [--max-coordinator-age-seconds N] [--max-coordinator-compactions N] [--no-coordinator-limits] [--active | --inactive] [--expected-revision N] [--local | --shareable] [--request-id UUID]
-  cairn team set-member --campaign NAME --member PRINCIPAL [--lead PRINCIPAL] [--role lead|worker|documentarian] [--role-label TEXT] [--expected-binding-revision N] [--active | --inactive] [--request-id UUID]
+  cairn team set-member --campaign NAME --member PRINCIPAL [--lead PRINCIPAL] [--role lead|worker|documentarian|dispatch] [--role-label TEXT] [--mandate RECORD@VERSION] [--expected-binding-revision N] [--active | --inactive] [--request-id UUID]
   cairn team get --campaign NAME
   cairn team list [--active-only] [--after CAMPAIGN] [--limit N]
 
 Defaults on campaign creation: max_coordinator_age_seconds=14400, max_coordinator_compactions=3 (pass 0 or --no-coordinator-limits to opt out).
 For a swarm, record the owner's prose (up to 8192 bytes) with --description or --description-file (- for stdin).
 Give each member a free-text --role-label (up to 160 bytes on one line). Use only --role-label to edit the root's member metadata.
-The documentarian reports to the root. Supply the current --expected-binding-revision from team get to replace an enrolled holder.
+The documentarian and dispatch report to the root. Supply the current --expected-binding-revision from team get to replace an enrolled holder.
+Only the root or an operator sets a dispatch holder's --mandate RECORD@VERSION; omit it to keep the current mandate.
 Omit either field on update to keep its value. Pass an empty value to clear it.
 Common flags: --profile NAME | --token-file FILE | --operator, --socket PATH, --repo COLLECTION, --agent-id UUID, --execution-id UUID
 `
@@ -42,7 +44,7 @@ var teamSubcommandAllowedFlags = map[string]map[string]bool{
 	},
 	"set-member": {
 		"campaign": true, "member": true, "lead": true, "role": true,
-		"role-label": true, "expected-binding-revision": true,
+		"role-label": true, "mandate": true, "expected-binding-revision": true,
 		"active": true, "inactive": true, "request-id": true,
 	},
 	"get": {
@@ -81,11 +83,12 @@ func teamCommand(ctx context.Context, args []string, input io.Reader, client *lo
 	outPolicy := f.String("out-of-chain-policy", "", "out-of-chain direct publish policy (allow|warn|reroute)")
 	member := f.String("member", "", "team member principal (e.g. agent/UUID)")
 	lead := f.String("lead", "", "immediate lead principal in campaign (e.g. agent/UUID)")
-	role := f.String("role", "", "member role (lead|worker|documentarian)")
+	role := f.String("role", "", "member role (lead|worker|documentarian|dispatch)")
+	mandate := f.String("mandate", "", "dispatch mandate record reference RECORD@VERSION (root or operator only)")
 	roleLabel := f.String("role-label", "", "free-text role label")
 	activeFlag := f.Bool("active", false, "mark campaign or member active")
 	inactiveFlag := f.Bool("inactive", false, "mark campaign or member inactive")
-	expectedBindingRev := f.Int64("expected-binding-revision", 0, "current documentarian binding revision for a replacement")
+	expectedBindingRev := f.Int64("expected-binding-revision", 0, "current special-role binding revision for a replacement")
 	expectedRev := f.Int64("expected-revision", 0, "expected current revision")
 	localOnly := f.Bool("local", false, "set sensitivity to local")
 	shareableFlag := f.Bool("shareable", false, "set sensitivity to shareable")
@@ -218,7 +221,7 @@ func teamCommand(ctx context.Context, args []string, input io.Reader, client *lo
 	if provided["role-label"] {
 		roleLabelPtr = roleLabel
 	}
-	return dispatchTeamSubcommand(ctx, subcommand, scopeRepo, *requestID, *campaign, *rootAgent, *outPolicy, *member, *lead, *role, descriptionPtr, roleLabelPtr, activePtr, maxAgePtr, maxCompPtr, *expectedRev, *expectedBindingRev, sens, *activeOnly, *after, *limit, *token, *socket, *operatorMode, client, sessionRef)
+	return dispatchTeamSubcommand(ctx, subcommand, scopeRepo, *requestID, *campaign, *rootAgent, *outPolicy, *member, *lead, *role, *mandate, descriptionPtr, roleLabelPtr, activePtr, maxAgePtr, maxCompPtr, *expectedRev, *expectedBindingRev, sens, *activeOnly, *after, *limit, *token, *socket, *operatorMode, client, sessionRef)
 }
 
 func readTeamDescription(path string, input io.Reader) (string, error) {
@@ -244,7 +247,7 @@ func readTeamDescription(path string, input io.Reader) (string, error) {
 }
 
 func dispatchTeamSubcommand(
-	ctx context.Context, subcommand, scopeRepo, requestID, campaign, rootAgent, outPolicy, member, lead, role string,
+	ctx context.Context, subcommand, scopeRepo, requestID, campaign, rootAgent, outPolicy, member, lead, role, mandate string,
 	description, roleLabel *string, activePtr *bool, maxAgePtr, maxCompPtr *int, expectedRev, expectedBindingRev int64, sens string, activeOnly bool, after string, limit int,
 	token, socket string, operatorMode bool, client *localapi.Client, sessionRef *core.AgentSessionRef,
 ) (any, error) {
@@ -280,10 +283,19 @@ func dispatchTeamSubcommand(
 		} else if uuid.Validate(requestID) != nil {
 			return nil, invalid("--request-id must be a UUID")
 		}
+		var mandateRef *core.RecordVersionRef
+		if mandate != "" {
+			recordID, versionText, found := strings.Cut(mandate, "@")
+			version, convErr := strconv.Atoi(versionText)
+			if !found || uuid.Validate(recordID) != nil || convErr != nil || version < 1 {
+				return nil, invalid("--mandate must be RECORD@VERSION with a record UUID and positive version")
+			}
+			mandateRef = &core.RecordVersionRef{RecordID: recordID, Version: version}
+		}
 		operation = "team-member-set"
 		req = core.SetTeamMemberRequest{
 			RequestID: requestID, Repo: scopeRepo, Campaign: campaign,
-			ExpectedBindingRevision: expectedBindingRev, Member: member, Lead: lead, Role: role, RoleLabel: roleLabel, Active: activePtr,
+			ExpectedBindingRevision: expectedBindingRev, Member: member, Lead: lead, Role: role, RoleLabel: roleLabel, Mandate: mandateRef, Active: activePtr,
 		}
 	case "get":
 		if strings.TrimSpace(campaign) == "" {

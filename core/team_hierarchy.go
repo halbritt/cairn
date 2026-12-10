@@ -31,7 +31,7 @@ func DefaultCampaignSubscriptionFilter(role string) *SubscriptionFilter {
 	switch role {
 	case "root":
 		return &SubscriptionFilter{Actions: []string{"decide", "complete"}, IncludeBlockers: true}
-	case "lead":
+	case "lead", "dispatch":
 		return &SubscriptionFilter{DirectReportsOnly: true, IncludeBlockers: true}
 	default:
 		return &SubscriptionFilter{DirectReportsOnly: true}
@@ -87,6 +87,7 @@ type TeamCampaign struct {
 	CreatedAt                 time.Time             `json:"created_at"`
 	UpdatedAt                 time.Time             `json:"updated_at"`
 	Documentarian             *DocumentarianBinding `json:"documentarian,omitempty"`
+	Dispatch                  *CampaignRoleBinding  `json:"dispatch,omitempty"`
 	Members                   []TeamMember          `json:"members,omitempty"`
 }
 
@@ -105,15 +106,16 @@ type SetTeamCampaignRequest struct {
 }
 
 type SetTeamMemberRequest struct {
-	ExpectedBindingRevision int64   `json:"expected_binding_revision,omitempty"`
-	RequestID               string  `json:"request_id"`
-	Repo                    string  `json:"repo,omitempty"`
-	Campaign                string  `json:"campaign"`
-	Member                  string  `json:"member"`
-	Lead                    string  `json:"lead,omitempty"`
-	Role                    string  `json:"role,omitempty"`
-	RoleLabel               *string `json:"role_label,omitempty"`
-	Active                  *bool   `json:"active,omitempty"`
+	ExpectedBindingRevision int64             `json:"expected_binding_revision,omitempty"`
+	RequestID               string            `json:"request_id"`
+	Repo                    string            `json:"repo,omitempty"`
+	Campaign                string            `json:"campaign"`
+	Member                  string            `json:"member"`
+	Lead                    string            `json:"lead,omitempty"`
+	Role                    string            `json:"role,omitempty"`
+	RoleLabel               *string           `json:"role_label,omitempty"`
+	Mandate                 *RecordVersionRef `json:"mandate,omitempty"`
+	Active                  *bool             `json:"active,omitempty"`
 }
 
 type GetTeamCampaignRequest struct {
@@ -273,8 +275,8 @@ func validateCampaignTree(rootAgent string, members map[string]teamNode) error {
 				return failure("INVALID_REQUEST", "team member chain does not reach campaign root")
 			}
 			parent, pExists := members[n.lead]
-			if !pExists || (parent.role != "root" && parent.role != "lead") {
-				return failure("INVALID_REQUEST", "team member lead must be an active root or lead in the same campaign")
+			if !pExists || !isLeaderLikeRole(parent.role) {
+				return failure("INVALID_REQUEST", "team member lead must be an active root, lead or dispatch in the same campaign")
 			}
 			cur = n.lead
 			if cur == rootAgent {
@@ -350,6 +352,9 @@ func readTeamCampaignTx(ctx context.Context, tx pgx.Tx, repo, campaign string, a
 	c.Members = members
 	if err == nil {
 		c.Documentarian, err = readDocumentarianBindingTx(ctx, tx, repo, campaign, allowLocal)
+	}
+	if err == nil {
+		c.Dispatch, err = readSpecialRoleBindingTx(ctx, tx, repo, campaign, "dispatch", allowLocal)
 	}
 	return c, err
 }
@@ -580,20 +585,22 @@ func (s *Store) SetTeamCampaign(ctx context.Context, req SetTeamCampaignRequest,
 			if err = checkCampaignTicketClosure(ctx, tx, req.Repo, req.Campaign); err != nil {
 				return empty, err
 			}
-			if err = s.retireDocumentarianTx(ctx, tx, req.Repo, req.Campaign, curRoot, 0); err != nil {
-				return empty, err
+			for _, spec := range specialRoleSpecs {
+				if err = s.retireSpecialRoleTx(ctx, tx, spec, req.Repo, req.Campaign, curRoot, 0); err != nil {
+					return empty, err
+				}
 			}
 		}
 		if active && sens == "local" && curSens != sens {
 			var incompatible bool
 			if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cairn.campaign_role_binding b LEFT JOIN cairn.agent_session a
                 ON a.repo=b.repo AND 'agent/'||a.agent_id::text=b.holder_principal AND a.execution_id=b.holder_execution_id
-                WHERE b.repo=$1 AND b.campaign=$2 AND b.role_name='documentarian' AND b.binding_active
+                WHERE b.repo=$1 AND b.campaign=$2 AND b.role_name IN ('documentarian','dispatch') AND b.binding_active
                 AND a.visibility IS DISTINCT FROM 'local')`, req.Repo, req.Campaign).Scan(&incompatible); err != nil {
 				return empty, err
 			}
 			if incompatible {
-				return empty, failure("DESTINATION_PROHIBITED", "unenroll the hosted documentarian before making the campaign local")
+				return empty, failure("DESTINATION_PROHIBITED", "unenroll hosted special-role holders before making the campaign local")
 			}
 		}
 		if _, err = tx.Exec(ctx, `UPDATE cairn.agent_team_campaign SET out_of_chain_policy=$3, sensitivity=$4, max_coordinator_age_seconds=$5, max_coordinator_compactions=$6, active=$7, description=NULLIF($8,''), revision=revision+1, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2`, req.Repo, req.Campaign, policy, sens, maxAge, maxComp, active, description); err != nil {
@@ -631,8 +638,11 @@ func (s *Store) SetTeamMember(ctx context.Context, req SetTeamMemberRequest, des
 	if req.ExpectedBindingRevision < 0 {
 		return empty, failure("INVALID_REQUEST", "expected_binding_revision must be nonnegative")
 	}
-	if req.Role != "" && req.Role != "lead" && req.Role != "worker" && req.Role != "documentarian" {
-		return empty, failure("INVALID_REQUEST", "role must be lead, worker or documentarian")
+	if req.Role != "" && req.Role != "lead" && req.Role != "worker" && !isSpecialRole(req.Role) {
+		return empty, failure("INVALID_REQUEST", "role must be lead, worker, documentarian or dispatch")
+	}
+	if req.Mandate != nil && (validID(req.Mandate.RecordID) != nil || req.Mandate.Version < 1) {
+		return empty, failure("INVALID_REQUEST", "mandate must be an exact record version reference")
 	}
 	if req.RoleLabel != nil && (len(*req.RoleLabel) > MaxTeamRoleLabelBytes || !utf8.ValidString(*req.RoleLabel) ||
 		strings.ContainsFunc(*req.RoleLabel, func(r rune) bool {
@@ -671,7 +681,7 @@ func (s *Store) SetTeamMember(ctx context.Context, req SetTeamMemberRequest, des
 		}
 		caller := s.channel.Principal
 		if req.Member == campRoot {
-			if req.RoleLabel == nil || req.Role != "" || req.Lead != "" || req.Active != nil || req.ExpectedBindingRevision != 0 {
+			if req.RoleLabel == nil || req.Role != "" || req.Lead != "" || req.Active != nil || req.ExpectedBindingRevision != 0 || req.Mandate != nil {
 				return empty, failure("INVALID_REQUEST", "only role_label can be changed on the campaign root_agent")
 			}
 			if !s.channel.Operator && caller != campRoot {
@@ -714,31 +724,41 @@ func (s *Store) SetTeamMember(ctx context.Context, req SetTeamMemberRequest, des
 				role = "worker"
 			}
 		}
+		if req.Mandate != nil && role != "dispatch" {
+			return empty, failure("INVALID_REQUEST", "mandate applies only to the dispatch role")
+		}
+		if req.Mandate != nil && !active {
+			return empty, failure("INVALID_REQUEST", "mandate applies only to an active dispatch holder")
+		}
 		lead := req.Lead
-		if lead == "" && role == "documentarian" {
+		if lead == "" && isSpecialRole(role) {
 			lead = campRoot
 		}
 		if lead == "" && existedRow {
 			lead = prevLead
 		}
 		authorized := s.channel.Operator || caller == campRoot
-		if role == "documentarian" || prevRole == "documentarian" {
-			if !authorized {
-				return empty, failure("AUTHORITY_DENIED", "only the campaign root or operator can manage a documentarian")
+		if isSpecialRole(role) || isSpecialRole(prevRole) {
+			managed := role
+			if !isSpecialRole(managed) {
+				managed = prevRole
 			}
-			if active && role == "documentarian" && lead != campRoot {
-				return empty, failure("INVALID_REQUEST", "documentarian must report directly to campaign root")
+			if !authorized {
+				return empty, failure("AUTHORITY_DENIED", "only the campaign root or operator can manage a "+managed)
+			}
+			if active && isSpecialRole(role) && lead != campRoot {
+				return empty, failure("INVALID_REQUEST", role+" must report directly to campaign root")
 			}
 		} else if req.ExpectedBindingRevision != 0 {
-			return empty, failure("INVALID_REQUEST", "expected_binding_revision applies to documentarian changes")
+			return empty, failure("INVALID_REQUEST", "expected_binding_revision applies to special-role changes")
 		}
 		if !authorized {
 			if !existedRow && active && caller == req.Member && role == "worker" {
-				if leadNode, ok := nodes[lead]; ok && (leadNode.role == "root" || leadNode.role == "lead") {
+				if leadNode, ok := nodes[lead]; ok && isLeaderLikeRole(leadNode.role) {
 					authorized = true
 				}
 			} else if existedRow {
-				if callerNode, ok := nodes[caller]; ok && callerNode.role == "lead" {
+				if callerNode, ok := nodes[caller]; ok && (callerNode.role == "lead" || callerNode.role == "dispatch") {
 					existingAllowed := false
 					if existedActive {
 						existingAllowed = isStrictAncestor(caller, req.Member, nodes)
@@ -760,20 +780,42 @@ func (s *Store) SetTeamMember(ctx context.Context, req SetTeamMemberRequest, des
 				break
 			}
 		}
-		if role == "documentarian" && active {
-			previous, err := s.bindDocumentarianTx(ctx, tx, req, campSens, dest, caller)
+		retiredSpecial := false
+		if isSpecialRole(prevRole) && existedActive && !(active && role == prevRole) {
+			spec, _ := specialRole(prevRole)
+			if err = s.retireSpecialRoleTx(ctx, tx, spec, req.Repo, req.Campaign, campRoot, req.ExpectedBindingRevision); err != nil {
+				return empty, err
+			}
+			retiredSpecial = true
+			if spec.TransferResponses {
+				// Retirement reparented the holder's reports to the root in
+				// the same transaction, so the stale child count must not
+				// refuse the deactivation below.
+				hasActiveChildren = false
+			}
+		}
+		if active && isSpecialRole(role) {
+			spec, _ := specialRole(role)
+			previous, err := s.bindSpecialRoleTx(ctx, tx, spec, req, campSens, dest, caller)
 			if err != nil {
 				return empty, err
 			}
 			if previous != req.Member {
 				delete(nodes, previous)
+				if spec.TransferResponses && previous != "" {
+					// The transfer reparented the predecessor's reports to
+					// the successor in the same transaction; mirror it in
+					// the in-memory tree before validation.
+					for member, node := range nodes {
+						if node.lead == previous {
+							node.lead = req.Member
+							nodes[member] = node
+						}
+					}
+				}
 			}
-		} else if prevRole == "documentarian" && existedActive {
-			if err = s.retireDocumentarianTx(ctx, tx, req.Repo, req.Campaign, campRoot, req.ExpectedBindingRevision); err != nil {
-				return empty, err
-			}
-		} else if req.ExpectedBindingRevision != 0 {
-			return empty, failure("VERSION_CONFLICT", "member does not hold an active documentarian binding")
+		} else if req.ExpectedBindingRevision != 0 && !retiredSpecial {
+			return empty, failure("VERSION_CONFLICT", "member does not hold an active special-role binding")
 		}
 		if !active {
 			if hasActiveChildren {
@@ -785,8 +827,8 @@ func (s *Store) SetTeamMember(ctx context.Context, req SetTeamMemberRequest, des
 			return scanTeamMember(tx.QueryRow(ctx, `UPDATE cairn.agent_team_member SET active=false, assigned_by=$4, role_label=NULLIF($5,''), updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND member=$3 RETURNING `+teamMemberColumns,
 				req.Repo, req.Campaign, req.Member, caller, roleLabel))
 		}
-		if role != "lead" && hasActiveChildren {
-			return empty, failure("INVALID_REQUEST", "member with active subordinates must have role lead")
+		if role != "lead" && role != "dispatch" && hasActiveChildren {
+			return empty, failure("INVALID_REQUEST", "member with active subordinates must have role lead or dispatch")
 		}
 		if lead == "" {
 			return empty, failure("INVALID_REQUEST", "lead is required for active team members")
@@ -873,6 +915,10 @@ func (s *Store) ListTeamCampaigns(ctx context.Context, req ListTeamCampaignsRequ
 		}
 		out.Campaigns[i].Members = members
 		out.Campaigns[i].Documentarian, err = readDocumentarianBindingTx(ctx, tx, repo, out.Campaigns[i].Campaign, dest.AllowLocal)
+		if err != nil {
+			return out, err
+		}
+		out.Campaigns[i].Dispatch, err = readSpecialRoleBindingTx(ctx, tx, repo, out.Campaigns[i].Campaign, "dispatch", dest.AllowLocal)
 		if err != nil {
 			return out, err
 		}
