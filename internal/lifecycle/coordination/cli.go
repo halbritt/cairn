@@ -105,6 +105,9 @@ func ValidateConfig(config *value.Value) (*value.Value, error) {
 	if v := config.Get("cd1_prose_fallback"); v != nil && v.Kind != value.Bool {
 		return fail("cd1_prose_fallback requires a boolean")
 	}
+	if v := config.Get("display_only_cues"); v != nil && v.Kind != value.Bool {
+		return fail("display_only_cues requires a boolean")
+	}
 	compactCapable := nativeContains([]string{"codex", "claude", "agy", "opencode", "hermes"}, h) && value.Truth(config.Get("native_delivery"))
 	if v := config.Get("compact_inbox_version"); v != nil && (v.Kind != value.Int || v.Integer != "1" || !compactCapable) {
 		return fail("compact_inbox_version 1 requires supported native delivery")

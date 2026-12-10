@@ -81,6 +81,19 @@ class AccountingTests(unittest.TestCase):
             result = self.audit.analyze_codex(path, 0, 2000000000)
             self.assertEqual(result["errors"]["partial_lines"], 1)
 
+    def test_display_only_cue_absent_from_model_requests_costs_zero(self):
+        # A display-only PostToolUse cue (top-level systemMessage) never enters
+        # api-request blobs, so a measured session with only that cue and an
+        # ordinary owner prompt reports zero recurring Cairn cue bytes/tokens.
+        result = self.run_records([
+            dict(type="hook-output", systemMessage="Cairn inbox: 1 request waiting for agent-1 (delivers at next turn boundary)."),
+            dict(type="api-request-blob", hash="a", message=dict(role="user", content="owner prompt")),
+            dict(type="api-request", keep=0, tail=["a"], querySource="fixture")], "claude")
+        row = result["request_metrics"][0]
+        self.assertEqual(row["cairn_message_bytes"], 0)
+        self.assertEqual(row["cairn_message_proxy_tokens"], 0)
+        self.assertEqual(result["exposure_repetitions"].get("sum", 0), 0)
+
     def test_image_payload_is_not_counted_as_text(self):
         result = self.run_records([
             dict(type="api-request-blob", hash="a", message=dict(role="user", content=[

@@ -173,12 +173,17 @@ func TestHookLifecycleAndToolCue(t *testing.T) {
 		t.Fatalf("unexpected SessionStart output: %s", out.String())
 	}
 
-	// 2. PostToolUse emits tool cue on first arrival, then omits when counts are unchanged.
+	// 2. PostToolUse emits a display-only cue on first arrival, then omits
+	// when counts are unchanged. Claude is a proven display harness, so the
+	// cue must be top-level systemMessage with no model-visible context.
 	out.Reset()
 	toolEv := fmt.Sprintf(`{"hook_event_name":"PostToolUse","session_id":%q,"cwd":%q}`, nativeID, root)
 	code, err = cli.RunCLI(context.Background(), []string{"hook", "--config", cfgPath}, strings.NewReader(toolEv), &out, &errOut)
-	if err != nil || code != 0 || !strings.Contains(out.String(), "1 request waiting for this session") {
-		t.Fatalf("PostToolUse cue failed: code=%d err=%v out=%q", code, err, out.String())
+	if err != nil || code != 0 || !strings.Contains(out.String(), `"systemMessage"`) ||
+		!strings.Contains(out.String(), "Cairn inbox: 1 request waiting for agent-1268") ||
+		strings.Contains(out.String(), "additionalContext") || strings.Contains(out.String(), "hookSpecificOutput") ||
+		strings.Contains(out.String(), "cairn inbox next") {
+		t.Fatalf("PostToolUse display cue failed: code=%d err=%v out=%q", code, err, out.String())
 	}
 	out.Reset()
 	code, err = cli.RunCLI(context.Background(), []string{"hook", "--config", cfgPath}, strings.NewReader(toolEv), &out, &errOut)

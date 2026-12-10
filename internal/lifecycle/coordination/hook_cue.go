@@ -3,14 +3,77 @@ package coordination
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/halbritt/cairn/internal/lifecycle/display"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 )
 
 const InboxCueLookupTimeout = 500 * time.Millisecond
+
+// displayOnlyCuesEnabled is default-on. The binding's display_only_cues:false
+// or CAIRN_DISPLAY_ONLY_CUES=0|false|no|off reverts cues to model context.
+func (c *CLI) displayOnlyCuesEnabled(config *value.Value) bool {
+	if setting := config.Get("display_only_cues"); setting != nil && setting.Kind == value.Bool && !setting.Boolean {
+		return false
+	}
+	if raw, ok := c.lookupEnv("CAIRN_DISPLAY_ONLY_CUES"); ok {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "0", "false", "no", "off":
+			return false
+		}
+	}
+	return true
+}
+
+// InboxDisplayCueText is owner-facing status only: no model instructions, no
+// drain commands, no UUIDs. Delivery itself never depends on it.
+func (c *CLI) InboxDisplayCueText(pending, agent *value.Value) string {
+	if pending == nil || pending.Kind != value.Object {
+		return ""
+	}
+	var parts []string
+	trunc := "+"
+	if !value.Truth(pending.Get("truncated")) {
+		trunc = ""
+	}
+	for _, pair := range [][2]string{{"requests", "request"}, {"notices", "notice"}, {"responses", "response"}} {
+		n, ok := nonnegativeInt(pending.Get(pair[0]))
+		if !ok || n.Sign() == 0 {
+			continue
+		}
+		plural := "s"
+		if n.String() == "1" {
+			plural = ""
+		}
+		parts = append(parts, fmt.Sprintf("%s%s %s%s", n.String(), trunc, pair[1], plural))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	who := "this session"
+	if agent != nil {
+		if name := display.Sanitize(nativeText(agent.Get("display_name")), 64); name != "" {
+			who = name
+		}
+	}
+	return display.Sanitize(fmt.Sprintf("Cairn inbox: %s waiting for %s (delivers at next turn boundary).", strings.Join(parts, ", "), who), display.DefaultMaxBytes)
+}
+
+// cueIsSubagentEvent suppresses cues for child/subagent tool events so a
+// child's waiting-work notice never renders on a parent surface.
+func cueIsSubagentEvent(event *value.Value) bool {
+	for _, key := range []string{"agent_id", "agent_type", "parent_session_id"} {
+		if v := event.Get(key); v != nil && v.Kind == value.String && len(v.String) > 0 {
+			return true
+		}
+	}
+	return false
+}
 
 func inboxPendingRecord(counts, agent *value.Value, now time.Time) *value.Value {
 	if counts == nil || counts.Kind != value.Object || agent == nil || agent.Kind != value.Object {
@@ -165,6 +228,9 @@ func (c *CLI) toolCue(ctx context.Context, config, event *value.Value, hookConfi
 	if event == nil || event.Kind != value.Object {
 		return value.Mapping(), nil
 	}
+	if cueIsSubagentEvent(event) {
+		return value.Mapping(), nil
+	}
 	native := nativeText(event.Get("session_id"))
 	if !value.Truth(config.Get("native_delivery")) || !validNativeSessionID(native) {
 		return value.Mapping(), nil
@@ -240,9 +306,13 @@ func (c *CLI) toolCueInner(ctx context.Context, config, event *value.Value, nati
 	if !arrival {
 		return value.Mapping(), nil
 	}
+	harness := nativeText(config.Get("harness"))
+	if c.displayOnlyCuesEnabled(config) && display.SupportsNativeDisplay(harness) {
+		return display.HookOutput(harness, "PostToolUse", c.InboxDisplayCueText(pending, currentAgent), "", true), nil
+	}
 	cueText, err := c.InboxCueText(pending, config, currentAgent, hookConfigPath)
 	if err != nil {
 		return nil, err
 	}
-	return nativeMap("hookSpecificOutput", nativeMap("hookEventName", "PostToolUse", "additionalContext", cueText)), nil
+	return display.HookOutput(harness, "PostToolUse", "", cueText, false), nil
 }

@@ -11,6 +11,15 @@ processes.
 
 ## 2026-12-10
 
+- The waiting-work cue now uses a display-only hook channel on harnesses
+  with a proven owner-only rendering path (Claude `systemMessage`, OpenCode
+  TUI toast), so the cue renders for the owner without entering model
+  history, recall, or compaction input. Codex, Agy, and Hermes keep the
+  prior model-context cue until their display isolation is proven (Codex
+  accepts `systemMessage` in its hook schema, but no loopback run has
+  proven it stays out of model history). Set `"display_only_cues": false`
+  in a binding or `CAIRN_DISPLAY_ONLY_CUES=0` to restore the model-context
+  cue everywhere. No delivery depends on the display channel.
 - The Muse plugin (0.2.0) now gives messaging a session identity. Its
   launcher registers `MUSE_SESSION_ID`, passes it as `--native-session`,
   heartbeats while the MCP server runs, and leaves when the server exits,

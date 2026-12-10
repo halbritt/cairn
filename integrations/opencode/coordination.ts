@@ -37,6 +37,19 @@ interface SharedBridge {
   bound: boolean
 }
 
+// Defensive second pass for display text: the Go hook already sanitizes,
+// but a toast must never carry terminal control sequences.
+export function sanitizeDisplayText(text: string): string {
+  return text
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b[@-Z\\-_]/g, "")
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 512)
+}
+
 let activeBridge: SharedBridge | null = null
 
 function getActiveInstance(sessionId?: string): PluginInstance | null {
@@ -554,18 +567,29 @@ const plugin: Plugin = async ({ directory, client }) => {
       if (current?.capture)
         await invoke(input.sessionID, "ToolEnd", "", current.turn, undefined,
           { tool: input.tool, call_id: input.callID, request_id: current.requestID }).catch(() => {})
-      // Native tools expose output text; MCP tools still expose raw content
-      // here, before native flattening/truncation. Unknown shapes keep the cue.
+      // Display-only cues (systemMessage) render as a TUI toast and never
+      // touch the tool result, so they need no mutable result shape. Only
+      // the model-context fallback prepends to native/MCP result text.
       const result = output as typeof output & { content?: Array<unknown> }
-      if (closing || !sessions.has(input.sessionID) || cueing.has(input.sessionID) ||
-          (!result || (typeof result.output !== "string" && !Array.isArray(result.content)))) return
+      if (closing || !sessions.has(input.sessionID) || cueing.has(input.sessionID) || !result) return
       cueing.add(input.sessionID)
       try {
         const reply = await invoke(input.sessionID, "PostToolUse", "", "", undefined, {}, 1000)
+        if (closing || !sessions.has(input.sessionID)) return
+        const displayText = reply?.systemMessage
+        if (typeof displayText === "string" && displayText) {
+          const message = sanitizeDisplayText(displayText)
+          if (message) {
+            try {
+              await client?.tui?.showToast({ body: { title: "Cairn inbox", message, variant: "info", duration: 6000 }, query: { directory } })
+            } catch { /* display is best-effort; delivery never depends on it */ }
+          }
+          return
+        }
         const cue = reply?.hookSpecificOutput?.additionalContext
-        if (closing || !sessions.has(input.sessionID) || typeof cue !== "string" || !cue) return
+        if (typeof cue !== "string" || !cue) return
         if (Array.isArray(result.content)) result.content.unshift({ type: "text", text: cue })
-        else result.output = `${cue}\n\n${result.output}`
+        else if (typeof result.output === "string") result.output = `${cue}\n\n${result.output}`
       } catch {
         console.warn("Cairn inbox cue unavailable; tool result unchanged")
       } finally {

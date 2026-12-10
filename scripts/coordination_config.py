@@ -336,6 +336,8 @@ def validate_config(config):
         raise CoordinationError("INVALID_CONFIG", "opencode_cancel_enabled requires an OpenCode boolean")
     if "remind_unacknowledged_turn_end" in config and type(config["remind_unacknowledged_turn_end"]) is not bool:
         raise CoordinationError("INVALID_CONFIG", "remind_unacknowledged_turn_end requires a boolean")
+    if "display_only_cues" in config and type(config["display_only_cues"]) is not bool:
+        raise CoordinationError("INVALID_CONFIG", "display_only_cues requires a boolean")
     if "compact_inbox_version" in config and (type(config["compact_inbox_version"]) is not int or config["compact_inbox_version"] != 1 or config["harness"] not in COMPACT_INBOX_HARNESSES or not config.get("native_delivery")):
         raise CoordinationError("INVALID_CONFIG", "compact_inbox_version 1 requires supported native delivery")
     if "notice_batch_version" in config and (type(config["notice_batch_version"]) is not int or config["notice_batch_version"] != 1 or config.get("compact_inbox_version") != 1 or config["harness"] not in COMPACT_INBOX_HARNESSES or not config.get("native_delivery")):

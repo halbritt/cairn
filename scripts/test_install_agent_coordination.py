@@ -378,6 +378,18 @@ class BridgeOnlyIdleWakeConfig(unittest.TestCase):
             self.assertEqual(caught.exception.code, 'INVALID_CONFIG')
 
 
+class DisplayOnlyCuesConfig(unittest.TestCase):
+    def test_display_only_cues_requires_boolean(self):
+        config = dict(cairn='/fixture/cairn', socket='/fixture/api.sock', token_file='/fixture/token',
+                      state_dir='/fixture/state', repo='fixture', binding='fixture',
+                      harness='claude', native_delivery=True, display_only_cues=False)
+        self.assertEqual(installer.engine.validate_config(config), config)
+        for bad in (0, 1, 'false', None):
+            with self.subTest(bad=bad), self.assertRaises(installer.engine.CoordinationError) as caught:
+                installer.engine.validate_config(dict(config, display_only_cues=bad))
+            self.assertEqual(caught.exception.code, 'INVALID_CONFIG')
+
+
 class CompactInboxInstaller(unittest.TestCase):
     def test_notice_batch_requires_compact_native_binding(self):
         config = dict(cairn='/fixture/cairn', socket='/fixture/api.sock', token_file='/fixture/token',

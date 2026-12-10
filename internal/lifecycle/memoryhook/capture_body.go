@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/halbritt/cairn/internal/lifecycle/display"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 	"github.com/halbritt/cairn/internal/statefile"
 )
@@ -190,7 +191,7 @@ func runCapture(ctx context.Context, config, event *value.Value, directory strin
 			state.Set("capture_pending", value.Mapping(value.Field("reason", value.Text("transcript_unavailable")), value.Field("hook_event", event.Get("hook_event_name"))))
 			captureStatus(state, "transcript_unavailable")
 			observed.Set("outcome", value.Text("transcript_unavailable"))
-			output = value.Mapping(value.Field("systemMessage", value.Text("Cairn capture is pending because Codex supplied no transcript path. It can retry if a later Stop or PreCompact hook provides a valid path.")))
+			output = display.SystemMessage("Cairn capture is pending because Codex supplied no transcript path. It can retry if a later Stop or PreCompact hook provides a valid path.", display.DefaultMaxBytes)
 		} else {
 			var short bool
 			if value.SameText(event.Get("hook_event_name"), "Stop") && !value.Truth(state.Get("capture_pending")) {

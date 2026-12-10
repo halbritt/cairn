@@ -12,6 +12,7 @@ import (
 
 	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/internal/indexview"
+	"github.com/halbritt/cairn/internal/lifecycle/display"
 	"github.com/halbritt/cairn/internal/lifecycle/memoryclient"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 	"github.com/halbritt/cairn/localapi"
@@ -196,7 +197,7 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 		last.Get("records").Items = append(last.Get("records").Items, value.Text(id))
 	}
 	if len(written.Saved) != 0 {
-		return value.Mapping(value.Field("systemMessage", value.Text("Cairn selected memories saved: "+strings.Join(written.Saved, ", ")))), nil
+		return display.SystemMessage("Cairn selected memories saved: "+strings.Join(written.Saved, ", "), display.DefaultMaxBytes), nil
 	}
 	return value.Mapping(), nil
 }
