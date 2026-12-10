@@ -222,6 +222,9 @@ func (s *Store) recompileTx(ctx context.Context, tx pgx.Tx, req RecompileRequest
 	p.Status = "READY"
 	p.Selected = []Selection{}
 	p.Omitted = omissionCensus()
+	if len(p.ExactRefs) > 0 {
+		p.Omitted["EXACT_NOT_SELECTED"] = 0
+	}
 	if signatureSchema {
 		p.Omitted["NO_FAILURE_MATCH"] = 0
 	}

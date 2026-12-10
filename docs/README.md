@@ -86,6 +86,7 @@ The feature references below cover behavior, configuration, and failure paths.
 - [Declare context for a native memory search](search-context.md)
 - [Set the room for one native search](search-room.md)
 - [One shared recall allowance per context window](recall-window.md)
+- [Batch pull, exact references and the session source inventory](source-inventory.md)
 - [Allocate search room for a whole source](inspection-allocation.md)
 - [Source openings beside note spans](note-span-openings.md)
 - [Preview boundaries and missing qualifications](preview-qualifier-limit.md)

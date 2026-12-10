@@ -1,0 +1,118 @@
+package core
+
+import (
+	"context"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+func TestIndexRefsResolveExactVersionsAndReportEveryRef(t *testing.T) {
+	ctx := context.Background()
+	op, _ := testOperator(t)
+	repo := uuid.NewString()
+	mk := func(body string) Record {
+		draft := projectNote(repo)
+		draft.Body = body
+		record, err := op.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: draft})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+	one := mk("exactrefs first source body for the batch checks.")
+	two := mk("exactrefs second source body, unrelated wording entirely.")
+	missing := uuid.NewString()
+	window := 1000000
+	result, err := op.IndexRefs(ctx, CompileRequest{
+		RequestID: uuid.NewString(), Mode: "index", Purpose: "context",
+		Scope: Scope{repo, "task", "run"}, AvailableTokens: 24000, WindowBudgetBytes: &window,
+		ExactRefs: []RecordVersionRef{{two.RecordID, 1}, {one.RecordID, 1}, {missing, 1}},
+	}, Destination{"local", true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Index.Package.Semantic.Schema != SchemaSemantic21 {
+		t.Fatalf("schema: %s", result.Index.Package.Semantic.Schema)
+	}
+	status := map[string]string{}
+	for _, st := range result.Statuses {
+		status[st.Ref.RecordID] = st.Status
+	}
+	if status[one.RecordID] != "included" || status[two.RecordID] != "included" || status[missing] != "unavailable" {
+		t.Fatalf("statuses: %+v", result.Statuses)
+	}
+	if len(result.Index.Package.Semantic.Index) != 2 {
+		t.Fatalf("only exact refs may be indexed: %+v", result.Index.Package.Semantic.Index)
+	}
+	if result.Index.Window == nil || result.Index.Window.ChargedBytes == 0 {
+		t.Fatalf("window must be charged through the compile path: %+v", result.Index.Window)
+	}
+	// A pull from the exact-refs receipt returns the exact version body.
+	handle := ""
+	for _, h := range result.Index.Handles {
+		if h.RecordID == one.RecordID {
+			handle = h.Handle
+		}
+	}
+	exp, err := op.Expand(ctx, ExpandRequest{RequestID: uuid.NewString(), ReceiptID: result.Index.Package.ReceiptID, Handle: handle}, Destination{"local", true})
+	if err != nil || exp.Selection.Record.Body != one.Body || exp.Selection.Record.Version != 1 {
+		t.Fatalf("expand exact ref: %+v %v", exp.Selection.Record, err)
+	}
+	// The sealed exact-refs receipt stays reconstructible.
+	replayed, err := op.Recompile(ctx, RecompileRequest{ReceiptID: result.Index.Package.ReceiptID, Query: ""})
+	if err != nil || replayed.Seal != result.Index.Package.Seal {
+		t.Fatalf("recompile exact refs: %v", err)
+	}
+	// After an edit, the old ref reports version_changed and is not substituted.
+	editedDraft := two.Draft
+	editedDraft.Body = "exactrefs second source body, revised wording."
+	if _, err := op.Edit(ctx, EditRequest{RequestID: uuid.NewString(), RecordID: two.RecordID, ExpectedVersion: 1, Draft: editedDraft}); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := op.IndexRefs(ctx, CompileRequest{
+		RequestID: uuid.NewString(), Mode: "index", Purpose: "context",
+		Scope: Scope{repo, "task", "run"}, AvailableTokens: 24000,
+		ExactRefs: []RecordVersionRef{{two.RecordID, 1}},
+	}, Destination{"local", true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(moved.Statuses) != 1 || moved.Statuses[0].Status != "version_changed" || moved.Statuses[0].CurrentVersion != 2 || len(moved.Index.Package.Semantic.Index) != 0 {
+		t.Fatalf("moved version: %+v index=%+v", moved.Statuses, moved.Index.Package.Semantic.Index)
+	}
+	// A local-only source is unavailable (never described) to a hosted reader.
+	localDraft := projectNote(repo)
+	localDraft.Body = "exactrefs local only source body."
+	localDraft.Sensitivity = "local"
+	localRecord, err := op.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: localDraft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosted, err := op.IndexRefs(ctx, CompileRequest{
+		RequestID: uuid.NewString(), Mode: "index", Purpose: "context",
+		Scope: Scope{repo, "task", "run"}, AvailableTokens: 24000,
+		ExactRefs: []RecordVersionRef{{localRecord.RecordID, 1}},
+	}, Destination{"hosted", false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hosted.Statuses) != 1 || hosted.Statuses[0].Status != "unavailable" || hosted.Statuses[0].CurrentVersion != 0 || len(hosted.Index.Package.Semantic.Index) != 0 {
+		t.Fatalf("hosted local source must only report unavailable: %+v", hosted.Statuses)
+	}
+}
+
+func TestExactRefsValidationWithoutStore(t *testing.T) {
+	if _, err := NormalizeExactRefs(nil); Code(err) != "INVALID_REQUEST" {
+		t.Fatalf("empty refs: %v", err)
+	}
+	refs, err := NormalizeExactRefs([]RecordVersionRef{{uuid.NewString(), 2}, {uuid.NewString(), 1}})
+	if err != nil || len(refs) != 2 {
+		t.Fatalf("normalize: %v %+v", err, refs)
+	}
+	_, err = (&Store{}).Compile(context.Background(), CompileRequest{
+		RequestID: uuid.NewString(), Mode: "index", Purpose: "context", Query: "text",
+		Scope: Scope{"repo", "task", "run"}, AvailableTokens: 24000, ExactRefs: refs,
+	}, Destination{"local", true})
+	requireCode(t, err, "INVALID_REQUEST")
+}

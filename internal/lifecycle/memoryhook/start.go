@@ -666,6 +666,21 @@ func recall(ctx context.Context, client *memoryclient.Client, config, event, sta
 				}
 			}
 		}
+		if (value.SameText(event.Get("source"), "compact") || value.SameText(event.Get("source"), "resume")) && sourceInventoryEnabled(config) {
+			inventoryText, inventoryReason := restoreSourceInventory(deadline, client, config, state, budget)
+			if inventoryText != "" {
+				candidate := inventoryText
+				if body != "" {
+					candidate = body + "\n" + inventoryText
+				}
+				if cost(candidate) <= budget {
+					body = candidate
+				} else {
+					inventoryReason = "budget_deferred"
+				}
+			}
+			status.Set("source_inventory", value.Text(inventoryReason))
+		}
 		ledger.AddCodexCounter(grant, "required_refresh_bytes", requiredCost)
 		ledger.AddCodexCounter(grant, "checkpoint_refresh_bytes", cost(body)-requiredCost)
 		if err := persist(); err != nil {

@@ -41,6 +41,8 @@ const (
 	SchemaSemantic17 = "cairn.semantic/17"
 	SchemaSemantic18 = "cairn.semantic/18"
 	SchemaSemantic19 = "cairn.semantic/19"
+	// 20 is the distinct-query wrapper (distinct_query.go), not a spec row.
+	SchemaSemantic21 = "cairn.semantic/21"
 )
 
 // SchemaSpec owns the declarative compiler capabilities and historical
@@ -67,6 +69,8 @@ type SchemaSpec struct {
 	RequiresSemanticDiscovery bool
 	SupportsQueryProjection   bool
 	RequiresQueryProjection   bool
+	SupportsExactRefs         bool
+	RequiresExactRefs         bool
 	IsPureIDF                 bool
 	IsIndexedIDF              bool
 }
@@ -89,6 +93,7 @@ var schemaSpecTable = []SchemaSpec{
 	{Schema: SchemaSemantic17, Version: 17, IndexSummaryMode: IndexSummaryPreviewSpan, SupportsPage: true, SupportsKinds: true, SupportsTaskPhase: true, SupportsErrorSignature: true, SupportsEntities: true, SupportsAdvisoryConflicts: true, IsPureIDF: true},
 	{Schema: SchemaSemantic18, Version: 18, IndexSummaryMode: IndexSummaryPreviewSpan, IndexedRanking: IndexedRankingInterleaved, SupportsPage: true, SupportsKinds: true, SupportsTaskPhase: true, SupportsErrorSignature: true, SupportsEntities: true, SupportsAdvisoryConflicts: true, SupportsQueryProjection: true, RequiresQueryProjection: true},
 	{Schema: SchemaSemantic19, Version: 19, IndexSummaryMode: IndexSummaryPreviewSpan, IndexedRanking: IndexedRankingInterleavedIDF, SupportsPage: true, SupportsKinds: true, SupportsTaskPhase: true, SupportsErrorSignature: true, SupportsEntities: true, SupportsAdvisoryConflicts: true, SupportsQueryProjection: true, IsIndexedIDF: true},
+	{Schema: SchemaSemantic21, Version: 21, IndexSummaryMode: IndexSummaryPreviewSpan, SupportsKinds: true, SupportsTaskPhase: true, SupportsErrorSignature: true, SupportsEntities: true, SupportsAdvisoryConflicts: true, SupportsExactRefs: true, RequiresExactRefs: true},
 }
 
 var schemaSpecsByName = func() map[string]SchemaSpec {
@@ -169,6 +174,16 @@ func (s SchemaSpec) ValidateRecompileContract(p SemanticPackage, req RecompileRe
 	if advisorySchema != p.AdvisoryConflicts || (advisorySchema && p.Purpose != "context") {
 		return failure("INTEGRITY_FAILURE", "historical advisory conflict intent is invalid")
 	}
+	exactIntent := len(p.ExactRefs) > 0
+	if s.RequiresExactRefs && !exactIntent || exactIntent && !s.SupportsExactRefs {
+		return failure("INTEGRITY_FAILURE", "historical exact-reference intent is invalid")
+	}
+	if exactIntent {
+		normalized, err := NormalizeExactRefs(p.ExactRefs)
+		if err != nil || !slices.Equal(normalized, p.ExactRefs) || p.Mode != "index" || p.Purpose != "context" || req.Query != "" || p.Browse != nil || p.Page != nil || p.EntitiesSHA256 != "" || p.ErrorSignature != "" || len(p.Kinds) > 0 {
+			return failure("INTEGRITY_FAILURE", "historical exact-reference intent is invalid")
+		}
+	}
 	entityIntent := p.EntitiesSHA256 != ""
 	if p.EntitiesSHA256 != entitiesDigest(req.Entities) {
 		return failure("INVALID_REQUEST", "entities do not match the historical intent digest")
@@ -224,6 +239,12 @@ func (s SchemaSpec) ValidateRecompileContract(p SemanticPackage, req RecompileRe
 func resolveCompileSchemaAndRanking(p *SemanticPackage, req CompileRequest, literals []string) bool {
 	p.Schema = SchemaSemantic3
 	p.Ranking = lexicalRanking(4).String()
+	if len(req.ExactRefs) > 0 {
+		p.Schema = SchemaSemantic21
+		p.ExactRefs = req.ExactRefs
+		p.Omitted["EXACT_NOT_SELECTED"] = 0
+		return false
+	}
 	if len(literals) > 0 {
 		p.Ranking = rankingSpec(RankingLexical, RankingTierLiteral).String()
 	}
@@ -345,6 +366,11 @@ func admitEvaluatedCandidate(p *SemanticPackage, selection Selection, e *Candida
 		if resetPoolReason {
 			e.Reason = ""
 		}
+	}
+	if len(p.ExactRefs) > 0 && !selection.Mandatory && !slices.Contains(p.ExactRefs, RecordVersionRef{selection.Record.RecordID, selection.Record.Version}) {
+		e.Reason = "EXACT_NOT_SELECTED"
+		p.Omitted["EXACT_NOT_SELECTED"]++
+		return
 	}
 	if !kindAllowed(p.Kinds, selection) {
 		e.Reason = "KIND_FILTERED"

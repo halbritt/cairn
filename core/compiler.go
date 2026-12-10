@@ -41,6 +41,10 @@ type CompileRequest struct {
 	WindowBudgetBytes      *int         `json:"window_budget_bytes,omitempty"`
 	MinPullBytes           *int         `json:"min_pull_bytes,omitempty"`
 	InspectionPolicy       string       `json:"inspection_policy,omitempty"`
+	// ExactRefs selects exact current record versions without lexical
+	// discovery (CAIRN-1062). Eligibility, mandatory and conflict policy
+	// still apply; a ref whose current version moved is never substituted.
+	ExactRefs []RecordVersionRef `json:"exact_refs,omitempty"`
 }
 
 // Destination comes from trusted host configuration, never request JSON.
@@ -65,13 +69,14 @@ type SemanticPackage struct {
 	SpanContext string `json:"-" cbor:"span_context,omitempty"`
 	// Presentation is sealed but does not spend public context room. Absence
 	// retains the historical preview algorithm and canonical bytes.
-	Presentation      string            `json:"-" cbor:"presentation,omitempty"`
-	MemoryBudget      *MemoryBudget     `json:"memory_budget,omitempty" cbor:"memory_budget,omitempty"`
-	AdvisoryConflicts bool              `json:"advisory_conflicts,omitempty" cbor:"advisory_conflicts,omitempty"`
-	EntitiesSHA256    string            `json:"entities_sha256,omitempty" cbor:"entities_sha256,omitempty"`
-	ErrorSignature    string            `json:"error_signature_sha256,omitempty" cbor:"error_signature_sha256,omitempty"`
-	Kinds             []string          `json:"kinds,omitempty" cbor:"kinds,omitempty"`
-	Discovery         *DiscoveryRanking `json:"discovery,omitempty" cbor:"discovery,omitempty"`
+	Presentation      string             `json:"-" cbor:"presentation,omitempty"`
+	MemoryBudget      *MemoryBudget      `json:"memory_budget,omitempty" cbor:"memory_budget,omitempty"`
+	AdvisoryConflicts bool               `json:"advisory_conflicts,omitempty" cbor:"advisory_conflicts,omitempty"`
+	EntitiesSHA256    string             `json:"entities_sha256,omitempty" cbor:"entities_sha256,omitempty"`
+	ErrorSignature    string             `json:"error_signature_sha256,omitempty" cbor:"error_signature_sha256,omitempty"`
+	ExactRefs         []RecordVersionRef `json:"exact_refs,omitempty" cbor:"exact_refs,omitempty"`
+	Kinds             []string           `json:"kinds,omitempty" cbor:"kinds,omitempty"`
+	Discovery         *DiscoveryRanking  `json:"discovery,omitempty" cbor:"discovery,omitempty"`
 	// The full scoring snapshot stays sealed for replay without spending public search room.
 	IDF             *IDFSnapshot    `json:"-" cbor:"idf,omitempty"`
 	Page            *BrowsePage     `json:"page,omitempty" cbor:"page,omitempty"`
@@ -153,6 +158,16 @@ func (s *Store) Compile(ctx context.Context, req CompileRequest, destination Des
 	}
 	if req.Mode != "" && req.Mode != "index" {
 		return Package{}, failure("INVALID_REQUEST", "unknown compile mode")
+	}
+	if len(req.ExactRefs) > 0 {
+		normalized, err := NormalizeExactRefs(req.ExactRefs)
+		if err != nil {
+			return Package{}, err
+		}
+		if req.Mode != "index" || req.Purpose != "context" || req.Query != "" || req.SemanticQuery != "" || req.Semantic || req.BrowseOffset != nil || req.PageOffset != nil || len(req.Entities) > 0 || req.ErrorSignature != "" || len(req.Kinds) > 0 || req.InspectionPolicy != "" || req.MinPullBytes != nil {
+			return Package{}, failure("INVALID_REQUEST", "exact_refs requires an empty-query context index without browsing, paging, entity, kind, failure-signature, semantic or inspection selectors")
+		}
+		req.ExactRefs = normalized
 	}
 	if req.BrowseOffset != nil && (req.Mode != "index" || req.Query != "" || *req.BrowseOffset < 0 || *req.BrowseOffset > 10000) {
 		return Package{}, failure("INVALID_REQUEST", "browse_offset requires an empty-query index and an offset from 0 to 10000")

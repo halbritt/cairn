@@ -110,6 +110,7 @@ func init() {
 	all = append(all, agentStatusOperations...)
 	all = append(all, agentTeamOperations...)
 	all = append(all, agentLedgerOperations...)
+	all = append(all, sourceInventoryOperations...)
 	operationCatalog = all
 	operationsByName = make(map[string]OperationSpec, len(all))
 	operationsByPath = make(map[string]OperationSpec, len(all))

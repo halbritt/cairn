@@ -268,6 +268,39 @@ func buildAgentSubcommandCatalog() map[string]agentSubcommandSpec {
 			},
 		},
 		{
+			Name:        "pull-batch",
+			Operation:   "expand",
+			AcceptsArgs: true,
+			Help: func() (commandHelp, error) {
+				return commandHelp("cairn agent pull-batch < batch.json\nFetches up to 32 exact pulls under one stated aggregate budget.\nInput: {\"budget_bytes\":N,\"items\":[{\"pull_arguments\":{...},\"record_id\":\"...\",\"version\":1,\"purpose\":\"...\"}]}.\nEvery item is named in the result; a fetched item that cannot fit reports fetched_not_emitted with the credit it spent.\nThis command always reads fresh bodies from the API (no already-delivered shortcut).\n"), nil
+			},
+			Dispatch: func(ctx context.Context, client *localapi.Client, session *core.AgentSessionRef, socketPath, tokenPath string, args []string, input io.Reader) (any, error) {
+				return agentPullBatch(ctx, client, session, socketPath, tokenPath, args, input)
+			},
+		},
+		{
+			Name:        "index-refs",
+			Operation:   "index-refs",
+			AcceptsArgs: true,
+			Help: func() (commandHelp, error) {
+				return commandHelp("cairn agent index-refs --repo COLLECTION --task TASK --run RUN RECORD_UUID:VERSION...\nResolves exact record versions into a fresh index with pull arguments, without a new search.\nstatuses name every reference: included, version_changed, omitted_budget or unavailable. A newer version is never substituted.\nUses the authenticated API. Help does not read stdin or connect to the API.\n"), nil
+			},
+			Dispatch: func(ctx context.Context, client *localapi.Client, _ *core.AgentSessionRef, socketPath, tokenPath string, args []string, _ io.Reader) (any, error) {
+				return agentIndexRefs(ctx, client, nil, socketPath, tokenPath, args)
+			},
+		},
+		{
+			Name:        "sources",
+			Operation:   "source-list",
+			AcceptsArgs: true,
+			Help: func() (commandHelp, error) {
+				return commandHelp("cairn agent sources list|retain|drop ...\nLists or edits this session's durable source inventory (exact references only; requires_refetch is always true).\nUse the top-level --agent-id and --execution-id flags to select the session. Re-fetch listed sources with index-refs.\n"), nil
+			},
+			Dispatch: func(ctx context.Context, client *localapi.Client, _ *core.AgentSessionRef, _, _ string, args []string, _ io.Reader) (any, error) {
+				return agentSources(ctx, client, nil, args)
+			},
+		},
+		{
 			Name:        "pull-evidence",
 			Operation:   "expand-evidence",
 			AcceptsArgs: true,

@@ -493,7 +493,7 @@ func (s *Store) prepareExpansion(ctx context.Context, tx pgx.Tx, req ExpandReque
 		return err
 	}
 	evaluations := map[string]*CandidateEvaluation{}
-	_, candidates, err := s.collectCandidates(ctx, tx, CompileRequest{AdvisoryConflicts: original.AdvisoryConflicts, Context: original.Context, Scope: original.Scope, Purpose: original.Purpose, AvailableTokens: original.AvailableTokens}, dest, evaluations)
+	_, candidates, err := s.collectCandidates(ctx, tx, CompileRequest{AdvisoryConflicts: original.AdvisoryConflicts, ExactRefs: original.ExactRefs, Context: original.Context, Scope: original.Scope, Purpose: original.Purpose, AvailableTokens: original.AvailableTokens}, dest, evaluations)
 	if err != nil {
 		return err
 	}
@@ -680,6 +680,14 @@ func (s *Store) ExpandForReader(ctx context.Context, req ExpandRequest, dest Des
 		slices.SortFunc(positions, func(a, b Selection) int { return strings.Compare(a.Record.RecordID, b.Record.RecordID) })
 		for _, position := range positions {
 			if _, err = tx.Exec(ctx, `INSERT INTO cairn.usage_observation(observation_id,receipt_id,record_id,version,signal,witness,method) VALUES($1,$2,$3,$4,'expanded','instrumented',$5)`, uuid.NewString(), req.ReceiptID, position.Record.RecordID, position.Record.Version, method); err != nil {
+				return Expansion{}, err
+			}
+		}
+		if err := s.captureEmittedSource(ctx, tx, state.selection, req.Span); err != nil {
+			return Expansion{}, err
+		}
+		for _, companion := range state.competing {
+			if err := s.captureEmittedSource(ctx, tx, companion, nil); err != nil {
 				return Expansion{}, err
 			}
 		}

@@ -13,8 +13,12 @@ func TestLookupSchemaSpecCatalogsSupportedCompilerVersions(t *testing.T) {
 	}
 
 	specs := AllSchemaSpecs()
-	if len(specs) != 17 {
-		t.Fatalf("expected 17 compiler schema specs (3..19), got %d", len(specs))
+	if len(specs) != 18 {
+		t.Fatalf("expected 18 compiler schema specs (3..19 plus exact-refs 21), got %d", len(specs))
+	}
+	exact, ok := LookupSchemaSpec(SchemaSemantic21)
+	if !ok || exact.Version != 21 || !exact.SupportsExactRefs || !exact.RequiresExactRefs || exact.IndexSummaryMode != IndexSummaryPreviewSpan || exact.SupportsPage || exact.SupportsBrowse {
+		t.Fatalf("exact-refs schema spec: %+v ok=%v", exact, ok)
 	}
 
 	for v := 3; v <= 19; v++ {
