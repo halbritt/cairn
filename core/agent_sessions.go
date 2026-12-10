@@ -28,6 +28,7 @@ type AgentMetadata struct {
 type AgentInstance struct {
 	DocumentarianCampaign string        `json:"documentarian_campaign,omitempty"`
 	DocumentarianEditor   bool          `json:"documentarian_editor,omitempty"`
+	LedgerCampaign        string        `json:"ledger_campaign,omitempty"`
 	ProfileOwner          string        `json:"-"`
 	MachineID             string        `json:"machine_id,omitempty"`
 	AgentID               string        `json:"agent_id"`
@@ -353,6 +354,21 @@ func (s *Store) withDocumentarianHint(ctx context.Context, a AgentInstance, dest
 		a.Repo, a.Inbox, a.AgentID, a.ExecutionID, dest.AllowLocal).Scan(&campaign, &editor)
 	if err == nil {
 		a.DocumentarianCampaign, a.DocumentarianEditor = campaign, editor
+	}
+	// LedgerCampaign is the CAIRN-1058 wake hint: any active campaign this
+	// session belongs to, not only documentarian-bound ones. The delta and
+	// ack operations recheck membership and destination server-side.
+	var ledgerCampaign string
+	err = s.pool.QueryRow(ctx, `SELECT c.campaign
+		FROM cairn.agent_team_campaign c
+		JOIN cairn.agent_session a ON a.agent_id=$3 AND a.execution_id=$4 AND a.repo=c.repo
+		WHERE c.repo=$1 AND c.active AND (c.sensitivity='shareable' OR $5)
+		  AND NOT a.stopped AND a.database_generation=(SELECT generation FROM cairn.retrieval_generation WHERE singleton)
+		  AND (c.root_agent=$2 OR EXISTS(SELECT 1 FROM cairn.agent_team_member m WHERE m.repo=c.repo AND m.campaign=c.campaign AND m.member=$2 AND m.active))
+		ORDER BY c.campaign LIMIT 1`,
+		a.Repo, a.Inbox, a.AgentID, a.ExecutionID, dest.AllowLocal).Scan(&ledgerCampaign)
+	if err == nil {
+		a.LedgerCampaign = ledgerCampaign
 	}
 	return a, nil
 }

@@ -85,4 +85,12 @@ func TestUpgradePreservesOriginalRecords(t *testing.T) {
 	if err != nil || record.Body != "original retained text" || record.ObservedWriter != "original:writer" || record.Version != 1 {
 		t.Fatalf("upgrade changed original record %+v %v", record, err)
 	}
+	// Migration 110 (CAIRN-1058) delivery baseline tables exist after upgrade.
+	var baselineTables int
+	if err = upgraded.pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname='cairn' AND tablename IN ('campaign_delivery_cursor','campaign_delivery_baseline')`).Scan(&baselineTables); err != nil {
+		t.Fatal(err)
+	}
+	if baselineTables != 2 {
+		t.Fatalf("expected campaign delivery baseline tables after upgrade, found %d", baselineTables)
+	}
 }

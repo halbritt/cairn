@@ -21,6 +21,7 @@ Subcommands:
   cairn ledger get --campaign NAME [--kind assignment|decision|blocker|hold] [--status STATUS] [--owner PRINCIPAL] [--result-role deliverable|evidence] [--op-limit N]
   cairn ledger set --campaign NAME --kind assignment|decision|blocker|hold --key KEY [--status STATUS] [--summary TEXT] [--owner PRINCIPAL] [--detail TEXT] [--source-id UUID --source-version N] [--result-id UUID --result-version N] [--result-role deliverable|evidence] [--event-id UUID] [--delivery-id UUID] [--due RFC3339] [--expected-revision N] [--request-id UUID]
   cairn ledger sync-context --campaign NAME [--request-id UUID]
+  cairn ledger delta --campaign NAME [--epoch N] [--budget BYTES]  (read-only diagnosis; requires --session; does not advance the baseline)
   cairn ledger publish --campaign NAME --op-key KEY (--to PRINCIPAL | --topic TOPIC | --pool POOL [--workspace PATH --harness NAME --model NAME --capability CAP]) --kind EVENT_KIND --version N RECORD_UUID [--summary TEXT] [--blocker] [--action none|review|decide] [--supersedes KEY] [--causation-id UUID] [--correlation-id UUID] [--expect-by RFC3339] [--expect-next-by RFC3339] [--item-key KEY] [--item-kind KIND] [--item-status STATUS]
   cairn ledger send --campaign NAME --op-key KEY (--to PRINCIPAL | --topic TOPIC | --pool POOL [--workspace PATH --harness NAME --model NAME --capability CAP]) --kind EVENT_KIND --stdin [--plain] [--shareable] [--source-kind NOTE_KIND] [--summary TEXT] [--blocker] [--action none|review|decide] [--supersedes KEY] [--causation-id UUID] [--correlation-id UUID] [--expect-by RFC3339] [--expect-next-by RFC3339] [--item-key KEY] [--item-kind KIND] [--item-status STATUS]
   cairn ledger complete --campaign NAME --op-key KEY [--lease LEASE_UUID] --stdin [--shareable] [--source-kind NOTE_KIND] [--reply-to PRINCIPAL] [--causation-id UUID] [--correlation-id UUID] [--summary TEXT] [--item-key KEY] [--item-status STATUS] [--item-result-role deliverable|evidence] DELIVERY_UUID
@@ -46,6 +47,9 @@ var ledgerSubcommandAllowedFlags = map[string]map[string]bool{
 	},
 	"sync-context": {
 		"campaign": true, "request-id": true,
+	},
+	"delta": {
+		"campaign": true, "epoch": true, "budget": true,
 	},
 	"publish": {
 		"campaign": true, "op-key": true, "to": true, "topic": true, "pool": true,
@@ -94,7 +98,7 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 	subcommand := args[0]
 	allowedSub, validSub := ledgerSubcommandAllowedFlags[subcommand]
 	if !validSub {
-		return nil, invalid("unknown ledger subcommand; expected get, set, sync-context, publish, send, complete, ack, handoff-check, compact, or handoff")
+		return nil, invalid("unknown ledger subcommand; expected get, set, sync-context, delta, publish, send, complete, ack, handoff-check, compact, or handoff")
 	}
 	f := flags("ledger " + subcommand)
 	connection := registerLedgerConnectionFlags(f)
@@ -117,6 +121,8 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 	expectedRevision := f.Int64("expected-revision", 0, "expected item revision")
 	requestID := f.String("request-id", "", "stable mutation request UUID")
 	opLimit := f.Int("op-limit", 0, "maximum journaled operations to return")
+	deltaEpoch := f.Int64("epoch", 0, "client banner epoch for ledger delta")
+	deltaBudget := f.Int("budget", 0, "byte budget for ledger delta")
 
 	opKey := f.String("op-key", "", "campaign operation idempotency key")
 	to := f.String("to", "", "recipient principal")
@@ -195,7 +201,7 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 		*opKey, *to, *topic, *pool, *workspace, *harness, *model, capabilities,
 		*version, *blocker, *action, *supersedes, *causationID, *correlationID, *expectByStr, *expectNextByStr,
 		*stdin, *plain, *shareable, *sourceKind, *lease, *replyTo, *disposition, *code, *linkKey, *linkKind, *linkStatus,
-		*ifNeeded, *toSessionFlag, *toAgentID, *toExecutionID, *newBinding, *newNativeSession, *project, *deliveryMode, *reason, *note, *resultRole, *linkResultRole)
+		*ifNeeded, *toSessionFlag, *toAgentID, *toExecutionID, *newBinding, *newNativeSession, *project, *deliveryMode, *reason, *note, *resultRole, *linkResultRole, *deltaEpoch, *deltaBudget)
 }
 
 func dispatchLedgerSubcommand(
@@ -208,6 +214,7 @@ func dispatchLedgerSubcommand(
 	version int, blocker bool, action, supersedes, causationID, correlationID, expectByStr, expectNextByStr string,
 	stdin, plain, shareable bool, sourceKind, lease, replyTo, disposition, code, linkKey, linkKind, linkStatus string,
 	ifNeeded bool, toSessionFlag, toAgentID, toExecutionID, newBinding, newNativeSession, project, deliveryMode, reason, note, resultRole, linkResultRole string,
+	deltaEpoch int64, deltaBudget int,
 ) (any, error) {
 	if provided["summary"] && strings.TrimSpace(summary) == "" {
 		return nil, invalid("--summary cannot be empty when specified")
@@ -268,6 +275,13 @@ func dispatchLedgerSubcommand(
 		}
 		return callOp("ledger-sync-context", core.SyncCampaignContextRequest{
 			RequestID: reqID, Repo: repo, Campaign: campaign,
+		})
+	case "delta":
+		if f.NArg() != 0 {
+			return nil, invalid("ledger delta takes no positional arguments")
+		}
+		return callOp("ledger-delta", core.CampaignLedgerDeltaRequest{
+			Repo: repo, Campaign: campaign, Epoch: deltaEpoch, Budget: deltaBudget,
 		})
 	case "publish", "send":
 		if opKey == "" || kind == "" {

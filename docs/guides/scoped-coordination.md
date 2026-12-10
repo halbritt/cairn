@@ -337,6 +337,17 @@ Deliverables view.
   affected sessions (and `cairn ledger sync-context --campaign CAMPAIGN_NAME` refreshes a
   newly resumed session explicitly) without writing `local` campaign state into `hosted`
   session metadata.
+- Wake-time ledger context is delivered as a per-session delta. The server keeps a
+  delivery baseline (`cairn.campaign_delivery_cursor` and `cairn.campaign_delivery_baseline`,
+  migration 110) of the last ledger revision each session was actually shown, so a second
+  wake with no external change repeats no assignment or ledger lines. A session's own
+  writes are absorbed at write time and never return as news, unless an unseen external
+  edit landed first, in which case the item stays owed. Compaction, coordinator handoff,
+  a new execution, or a database-generation change resets to exactly one budgeted full
+  snapshot; items that do not fit stay owed and are reported, never dropped.
+  `cairn ledger delta --campaign NAME` renders the same delta read-only for diagnosis
+  (it never advances the baseline). Set `CAIRN_DISABLE_CAMPAIGN_DELTA=1` in the hook
+  environment to turn wake deltas off.
 - `cairn ledger publish|send|complete|ack` (and `cairn agent send --campaign NAME --op-key
   KEY`) persist operation idempotency on the server (`cairn.campaign_operation_journal`).
   Retry any uncertain call with the same `--campaign`, `--op-key`, and arguments; changed

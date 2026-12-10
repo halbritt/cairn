@@ -11,6 +11,14 @@ processes.
 
 ## 2026-12-10
 
+- Campaign wakes now deliver ledger deltas against a server-side per-session
+  baseline (migration 110) instead of repeating full ledger state. Own writes
+  are absorbed at write time, an unseen external edit followed by an own
+  partial write stays owed, and compaction, handoff, execution, or generation
+  changes reset to exactly one budgeted full snapshot; over-budget items stay
+  owed and are reported. Baselines survive API and session-host restarts.
+  `cairn ledger delta` renders the same delta read-only, and
+  `CAIRN_DISABLE_CAMPAIGN_DELTA=1` turns wake deltas off.
 - The waiting-work cue now uses a display-only hook channel on harnesses
   with a proven owner-only rendering path (Claude `systemMessage`, OpenCode
   TUI toast), so the cue renders for the owner without entering model

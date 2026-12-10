@@ -194,19 +194,7 @@ func computeLedgerCounts(items []CampaignLedgerItem) CampaignLedgerCounts {
 // task summary from the hosted campaign ledger for the given principal.
 func DeriveCampaignAgentSummary(camp TeamCampaign, principal string, items []CampaignLedgerItem) string {
 	counts := computeLedgerCounts(items)
-	role := "observer"
-	lead := ""
-	if principal == camp.RootAgent {
-		role = "root"
-	} else {
-		for _, m := range camp.Members {
-			if m.Member == principal && m.Active {
-				role = m.Role
-				lead = m.Lead
-				break
-			}
-		}
-	}
+	role, lead, roleRelevant := campaignRoleRelevance(camp, principal)
 	roleDesc := role
 	if lead != "" {
 		roleDesc = role + ", lead=" + lead
@@ -214,23 +202,8 @@ func DeriveCampaignAgentSummary(camp TeamCampaign, principal string, items []Cam
 	header := fmt.Sprintf("campaign %s [%s]: %d active assignments (%d completed), %d open blockers, %d open decisions, %d active holds",
 		camp.Campaign, roleDesc, counts.ActiveAssignments, counts.CompletedAssignments, counts.OpenBlockers, counts.OpenDecisions, counts.ActiveHolds)
 
-	nodes := make(map[string]teamNode, len(camp.Members))
-	for _, m := range camp.Members {
-		if m.Active {
-			nodes[m.Member] = teamNode{lead: m.Lead, role: m.Role}
-		}
-	}
 	relevant := func(it CampaignLedgerItem) bool {
-		if !isActiveLedgerItem(it) {
-			return false
-		}
-		if role == "root" || role == "observer" {
-			return true
-		}
-		if role == "lead" {
-			return isAncestorOrSelf(principal, it.Owner, nodes)
-		}
-		return it.Owner == principal
+		return isActiveLedgerItem(it) && roleRelevant(it)
 	}
 
 	var highlights []string
@@ -665,6 +638,9 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 		return empty, err
 	}
 	if err = syncCampaignAgentSummariesTx(ctx, tx, camp, allItems); err != nil {
+		return empty, err
+	}
+	if err = s.absorbOwnCampaignLedgerWriteTx(ctx, tx, out, existed); err != nil {
 		return empty, err
 	}
 	return out, nil

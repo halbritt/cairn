@@ -718,7 +718,10 @@ func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, conf
 		advanceCompactionEpoch(state, event)
 		pack := c.documentarianWakePack(ctx, config, state, errOut)
 		if pack.text != "" {
-			state.Set("documentarian_seen", pack.seen)
+			if pack.seen != nil {
+				state.Set("documentarian_seen", pack.seen)
+			}
+			c.ackCampaignDelta(ctx, config, pack, errOut)
 		}
 		if err := ns.Save(); err != nil {
 			return nil, err
@@ -878,7 +881,10 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 			pack := c.documentarianWakePack(ctx, config, state, errOut)
 			if pack.text != "" {
 				inbox += pack.text
-				state.Set("documentarian_seen", pack.seen)
+				if pack.seen != nil {
+					state.Set("documentarian_seen", pack.seen)
+				}
+				c.ackCampaignDelta(ctx, config, pack, errOut)
 			}
 			if err := ns.Save(); err != nil {
 				return nil, err
@@ -1095,8 +1101,13 @@ func (c *CLI) formatHookTurnOutput(ctx context.Context, ns *NativeSession, confi
 		message += pack.text
 	}
 	delivered := pack.text != "" && strings.Contains(message, pack.text)
+	if pack.ledgerText != "" && strings.Contains(message, pack.ledgerText) {
+		c.ackCampaignDelta(ctx, config, pack, errOut)
+	}
 	if delivered {
-		state.Set("documentarian_seen", pack.seen)
+		if pack.seen != nil {
+			state.Set("documentarian_seen", pack.seen)
+		}
 		if inbox == "" {
 			c.queueDeliveryObservationReport(reports, ctx, config, state, nil, nativeText(observation.Get("event")), "compact", "documentarian", pack.text, errOut)
 		}

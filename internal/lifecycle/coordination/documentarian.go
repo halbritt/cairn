@@ -26,19 +26,42 @@ func (c *CLI) documentarianPulse(ctx context.Context, config, agent, session *va
 }
 
 type documentarianPack struct {
-	text string
-	seen *value.Value
+	text          string
+	seen          *value.Value
+	ledgerText    string
+	ledgerAck     *value.Value
+	ledgerSession *value.Value
+}
+
+// withCampaignDelta appends the CAIRN-1058 ledger delta (server-baselined)
+// after the editorial block. The campaign is the server's ledger_campaign
+// presence hint, which covers any active membership; without it this is a
+// no-op and solo sessions make no extra call.
+func (c *CLI) withCampaignDelta(ctx context.Context, config, state, session *value.Value, campaign string, pack documentarianPack) documentarianPack {
+	text, ack := c.campaignDeltaWakePack(ctx, config, state, session, campaign)
+	if text == "" || ack == nil {
+		return pack
+	}
+	pack.text += text
+	pack.ledgerText = text
+	pack.ledgerAck = ack
+	pack.ledgerSession = session
+	return pack
 }
 
 func (c *CLI) documentarianWakePack(ctx context.Context, config, state *value.Value, errOut io.Writer) documentarianPack {
 	agent := state.Get("agent")
 	campaign := nativeText(agent.Get("documentarian_campaign"))
-	if campaign == "" {
+	ledgerCampaign := nativeText(agent.Get("ledger_campaign"))
+	if campaign == "" && ledgerCampaign == "" {
 		return documentarianPack{}
 	}
 	session, err := c.sessionRef(agent)
 	if err != nil {
 		return documentarianPack{}
+	}
+	if campaign == "" {
+		return c.withCampaignDelta(ctx, config, state, session, ledgerCampaign, documentarianPack{})
 	}
 	status, err := c.call(ctx, config, "documentarian-status", nativeMap("repo", config.Get("repo"), "campaign", campaign), NativeCallOptions{Session: session, Timeout: 500 * time.Millisecond})
 	if err != nil {
@@ -84,5 +107,5 @@ func (c *CLI) documentarianWakePack(ctx context.Context, config, state *value.Va
 			add("Guidance", norm, nativeText(norm.Get("key")))
 		}
 	}
-	return documentarianPack{text: buf.String(), seen: nativeMap("scope", scope, "records", records)}
+	return c.withCampaignDelta(ctx, config, state, session, ledgerCampaign, documentarianPack{text: buf.String(), seen: nativeMap("scope", scope, "records", records)})
 }

@@ -337,7 +337,11 @@ recovery state on the server; retry uncertain calls with the same `--campaign`,
 `--op-key` and arguments (`ack` and `complete` retries reuse the journaled lease
 when `--lease` is omitted). Ledger updates derive bounded `metadata.task_summary`
 values automatically (`cairn ledger sync-context --campaign CAMPAIGN` refreshes
-a resumed or replacement coordinator session). Docs: `guides/scoped-coordination.md`.
+a resumed or replacement coordinator session). Wake-time ledger context arrives
+as a delta against a server-side per-session baseline: own writes never return
+as news, and compaction or handoff yields exactly one full snapshot.
+`cairn ledger delta --campaign CAMPAIGN` renders that delta read-only.
+Docs: `guides/scoped-coordination.md`.
 
 ### Coordinator: turn on the low-load inbox first
 

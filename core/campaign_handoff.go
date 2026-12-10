@@ -326,6 +326,9 @@ func (s *Store) RecordCoordinatorCompaction(ctx context.Context, req RecordCoord
 		if _, err = tx.Exec(ctx, `UPDATE cairn.agent_session SET compaction_count=compaction_count+1, first_compacted_at=COALESCE(first_compacted_at, clock_timestamp()), context_revision=context_revision+1, last_seen=clock_timestamp(), expires_at=clock_timestamp()+interval '90 seconds' WHERE agent_id=$1`, predPtr.AgentID); err != nil {
 			return empty, err
 		}
+		if err = deleteCampaignDeliveryCursorTx(ctx, tx, predPtr.AgentID, req.Repo, req.Campaign); err != nil {
+			return empty, err
+		}
 		status, _, err := computeCoordinatorHandoffStatusTx(ctx, tx, camp, dest.AllowLocal)
 		return status, err
 	}, guard)
@@ -521,6 +524,14 @@ func (s *Store) resolveOrCreateSuccessorTx(ctx context.Context, tx pgx.Tx, req H
 }
 
 func (s *Store) transferCoordinatorStateTx(ctx context.Context, tx pgx.Tx, repo, campaign, oldPrincipal, newPrincipal, newAgentID, newExecID, newBinding, caller string, generation int64) (int, int, error) {
+	// The predecessor's delivery baseline dies with the handoff and the
+	// successor starts clean, so its next wake is one full snapshot.
+	if err := deleteCampaignDeliveryCursorTx(ctx, tx, strings.TrimPrefix(oldPrincipal, "agent/"), repo, campaign); err != nil {
+		return 0, 0, err
+	}
+	if err := deleteCampaignDeliveryCursorTx(ctx, tx, newAgentID, repo, campaign); err != nil {
+		return 0, 0, err
+	}
 	if _, err := tx.Exec(ctx, `UPDATE cairn.agent_team_campaign SET root_agent=$3, revision=revision+1, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2`, repo, campaign, newPrincipal); err != nil {
 		return 0, 0, err
 	}

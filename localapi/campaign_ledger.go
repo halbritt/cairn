@@ -13,6 +13,8 @@ var agentLedgerOperations = []OperationSpec{
 	bindDestination(OperationSpec{Name: "ledger-handoff-check", SourceFile: "campaign_ledger.go", RemoteAllowed: true, RetryClass: "read"}, (*core.Store).CheckCoordinatorHandoff),
 	bindDestination(OperationSpec{Name: "ledger-compaction", SourceFile: "campaign_ledger.go", RemoteAllowed: true, RetryClass: "request-id"}, (*core.Store).RecordCoordinatorCompaction),
 	bindDestination(OperationSpec{Name: "ledger-handoff", SourceFile: "campaign_ledger.go", RemoteAllowed: true, RetryClass: "request-id"}, (*core.Store).HandoffCampaignCoordinator),
+	bindDestination(OperationSpec{Name: "ledger-delta", SourceFile: "campaign_ledger.go", RemoteSessionAllowed: true, RetryClass: "read"}, (*core.Store).CampaignLedgerDelta),
+	bindDestination(OperationSpec{Name: "ledger-delta-ack", SourceFile: "campaign_ledger.go", RemoteSessionAllowed: true, RetryClass: "request-id"}, (*core.Store).AckCampaignLedgerDelta),
 	bindDestination(OperationSpec{Name: "documentarian-status", SourceFile: "campaign_ledger.go", RemoteSessionAllowed: true, RetryClass: "read"}, (*core.Store).GetDocumentarianStatus),
 	bindDestination(OperationSpec{Name: "documentarian-propose", SourceFile: "campaign_ledger.go", RemoteSessionAllowed: true, RetryClass: "request-id"}, (*core.Store).SubmitDocumentarianProposal),
 	bindDestination(OperationSpec{Name: "documentarian-claim", SourceFile: "campaign_ledger.go", RemoteSessionAllowed: true, RetryClass: "request-id"}, (*core.Store).ClaimDocumentarianDelta),
