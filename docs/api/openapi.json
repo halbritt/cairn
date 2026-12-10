@@ -4320,6 +4320,14 @@
           },
           "semantic_query": {
             "type": "string"
+          },
+          "window_budget_bytes": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -4493,6 +4501,14 @@
           "semantic_query": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "window_budget_bytes": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
               "null"
             ]
           }
@@ -8734,6 +8750,16 @@
             "maximum": 9223372036854775807,
             "minimum": -9223372036854775808,
             "type": "integer"
+          },
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecallWindow"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -9187,6 +9213,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/core.NoteSpan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecallWindow"
               },
               {
                 "type": "null"
@@ -10352,6 +10388,16 @@
           },
           "package": {
             "$ref": "#/components/schemas/core.Package"
+          },
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecallWindow"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -11712,6 +11758,16 @@
           },
           "semantic": {
             "$ref": "#/components/schemas/core.SemanticPackage"
+          },
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecallWindow"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -13492,6 +13548,44 @@
         ],
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.RecallSelectorRollup"
+      },
+      "core.RecallWindow": {
+        "properties": {
+          "charged_bytes": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "generation": {
+            "type": "string"
+          },
+          "limit_bytes": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "remaining_bytes": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "window_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "charged_bytes",
+          "generation",
+          "limit_bytes",
+          "remaining_bytes",
+          "schema",
+          "window_id"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.RecallWindow"
       },
       "core.RecompileRequest": {
         "properties": {
@@ -21763,6 +21857,22 @@
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/localapi.ReaderCapabilities"
       },
+      "localapi.RecallWindowCapabilities": {
+        "properties": {
+          "schema": {
+            "type": "string"
+          },
+          "shared_window_v1": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "schema",
+          "shared_window_v1"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/localapi.RecallWindowCapabilities"
+      },
       "localapi.RefusalStatRow": {
         "properties": {
           "code": {
@@ -21975,6 +22085,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/localapi.QueryInputCapabilities"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recall_window_capabilities": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/localapi.RecallWindowCapabilities"
               },
               {
                 "type": "null"
@@ -25216,6 +25336,14 @@
                       "semantic_query": {
                         "type": [
                           "string",
+                          "null"
+                        ]
+                      },
+                      "window_budget_bytes": {
+                        "maximum": 9223372036854775807,
+                        "minimum": -9223372036854775808,
+                        "type": [
+                          "integer",
                           "null"
                         ]
                       }
@@ -32138,6 +32266,14 @@
                       "semantic_query": {
                         "type": [
                           "string",
+                          "null"
+                        ]
+                      },
+                      "window_budget_bytes": {
+                        "maximum": 9223372036854775807,
+                        "minimum": -9223372036854775808,
+                        "type": [
+                          "integer",
                           "null"
                         ]
                       }

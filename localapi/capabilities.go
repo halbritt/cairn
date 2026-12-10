@@ -18,6 +18,7 @@ const (
 	capabilityInspection    capabilityKind = "inspection_capabilities"
 	capabilitySourceOpening capabilityKind = "source_opening_capabilities"
 	capabilityReader        capabilityKind = "reader_capabilities"
+	capabilityRecallWindow  capabilityKind = "recall_window_capabilities"
 )
 
 type capabilityDescriptor struct {
@@ -60,6 +61,11 @@ var capabilityTable = map[capabilityKind]capabilityDescriptor{
 		field:  "reader_capabilities",
 		schema: ReaderCapabilitiesSchema,
 		flags:  []string{"source_opening"},
+	},
+	capabilityRecallWindow: {
+		field:  "recall_window_capabilities",
+		schema: RecallWindowCapabilitiesSchema,
+		flags:  []string{"shared_window_v1"},
 	},
 }
 

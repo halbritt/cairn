@@ -62,12 +62,12 @@ func (s *Store) recordRecallMissCandidates(ctx context.Context, tx pgx.Tx, obser
  WHERE r.receipt_id=ANY($1::uuid[])
   AND r.caller=$2 AND r.scope->>'repo'=$3 AND m.lifecycle='active'
   AND COALESCE((c.detail->>'lexical_matches')::int,0)>=$4
-  AND c.reason IN ('SELECTED','INDEXED','OPTIONAL_BUDGET','TOTAL_BUDGET','WHOLE_PULL_BUDGET')
+  AND c.reason IN ('SELECTED','INDEXED','OPTIONAL_BUDGET','TOTAL_BUDGET','WHOLE_PULL_BUDGET','WINDOW_BUDGET')
   AND NOT (c.record_id=ANY($5::uuid[]))
   AND NOT EXISTS (SELECT 1 FROM cairn.usage_observation uo WHERE uo.receipt_id=ANY($1::uuid[]) AND uo.record_id=c.record_id AND uo.version=c.version AND uo.signal IN ('expanded','cited'))
   AND NOT EXISTS (SELECT 1 FROM cairn.record_use u WHERE u.receipt_id=ANY($1::uuid[]) AND u.record_id=c.record_id AND u.version=c.version AND u.purpose='context-expansion')
   AND (
-   c.reason IN ('INDEXED','OPTIONAL_BUDGET','TOTAL_BUDGET','WHOLE_PULL_BUDGET')
+   c.reason IN ('INDEXED','OPTIONAL_BUDGET','TOTAL_BUDGET','WHOLE_PULL_BUDGET','WINDOW_BUDGET')
    OR $6::text='agent_tools'
    OR ($6::text='ambient' AND NOT EXISTS (SELECT 1 FROM cairn.record_use u WHERE u.receipt_id=c.receipt_id AND u.record_id=c.record_id AND u.version=c.version AND u.exposure_kind='body'))
    OR EXISTS (SELECT 1 FROM cairn.record_use u WHERE u.receipt_id=c.receipt_id AND u.record_id=c.record_id AND u.version=c.version AND u.exposure_kind='index')

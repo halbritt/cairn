@@ -23,14 +23,18 @@ import (
 type Config struct {
 	Scope           core.Scope
 	AvailableTokens int
-	MaxTokens       int
-	OutputMaxBytes  int
-	UnboundedOutput bool
-	ToolOutputDir   string
-	Context         *core.ContextPins
-	CodexThread     bool
-	SearchView      string
-	ToolProfile     string
+	// RecallWindowBytes is the host's shared per-window recall allowance in
+	// Cairn UTF-8 bytes (0 disables it). Search arguments may only choose
+	// the same or a smaller value; agents cannot raise the host limit.
+	RecallWindowBytes int
+	MaxTokens         int
+	OutputMaxBytes    int
+	UnboundedOutput   bool
+	ToolOutputDir     string
+	Context           *core.ContextPins
+	CodexThread       bool
+	SearchView        string
+	ToolProfile       string
 	// Messaging adds the opt-in session inbox tools. NativeSessionID is the
 	// host conversation they resolve to a registered session; with CodexThread
 	// the tool-call thread is used instead. When NativeSessionID is empty,
@@ -110,6 +114,9 @@ func (c Config) Validate() error {
 	if c.AvailableTokens < 256 || c.AvailableTokens > 1000000 {
 		return fmt.Errorf("MCP memory input room must be between 256 and 1000000")
 	}
+	if c.RecallWindowBytes != 0 && (c.RecallWindowBytes < 256 || c.RecallWindowBytes > 1000000) {
+		return fmt.Errorf("MCP recall window allowance must be between 256 and 1000000, or 0 to disable")
+	}
 	if c.MaxTokens != 0 && (c.MaxTokens < c.AvailableTokens || c.MaxTokens > 1000000) {
 		return fmt.Errorf("MCP maximum input room must be between the default room and 1000000")
 	}
@@ -128,9 +135,10 @@ func (c Config) maxTokens() int {
 
 type searchArgs struct {
 	InspectionPolicy  string            `json:"inspection_policy,omitempty" jsonschema:"Use first-fitting-whole/2 for expansion within declared memory room; /1 retains the legacy 24000-byte ceiling. Both reserve the actual charged cost of the first affordable whole source/group. Requires memory_budget_bytes; cannot combine with min_pull_bytes. The first indexed group is the reserved target; skipped_units counts higher-ranked eligible units too large to inspect. Affordable does not mean most relevant. No bodies are pulled. Check inspection_status; pull revalidates eligibility. Omit for legacy preview allocation. Repeat on retries/pages; changes need a new request UUID."`
-	MemoryBudgetBytes *int              `json:"memory_budget_bytes,omitempty" jsonschema:"Optional smaller memory allowance for this search response and its receipt expansions, in UTF-8 bytes: 256 through available_tokens. available_tokens remains actual free input-context room used by optional policy, not model capacity. Omit to preserve the existing budget. Repeat on retries/pages; changing this field requires a new request UUID. Does not enforce aggregate conversation usage."`
+	MemoryBudgetBytes *int              `json:"memory_budget_bytes,omitempty" jsonschema:"Optional smaller memory allowance for this search response and its receipt expansions, in UTF-8 bytes: 256 through available_tokens. available_tokens remains actual free input-context room used by optional policy, not model capacity. Omit to preserve the existing budget. Repeat on retries/pages; changing this field requires a new request UUID. Per-call only; window_budget_bytes shares one allowance across the window."`
+	WindowBudgetBytes *int              `json:"window_budget_bytes,omitempty" jsonschema:"Optional shared recall allowance for this whole context window, in UTF-8 bytes: 256 through 1000000. Searches, pulls and restored-context compiles in the same window debit one allowance; responses report remaining window bytes. Per-call caps still apply. Required instructions may overdraw and are never truncated. Omit for the host default; may only match or lower it. cairn_history is not charged."`
 	MinPullBytes      *int              `json:"min_pull_bytes,omitempty" jsonschema:"Optional minimum charged receipt expansion allowance left after search. Requires memory_budget_bytes; 1 through min(24000, memory_budget_bytes). Reserves within that budget by reducing preview delivery, never by increasing total room or truncating required context. May refuse if the envelope and required context cannot fit. Not plain body bytes, a guaranteed successful pull, or proof of relevance. Omit for existing allocation; repeat on retries/pages and use a new request UUID when changing it."`
-	AvailableTokens   *int              `json:"available_tokens,omitempty" jsonschema:"Actual free input-context room, in conservative UTF-8 bytes, used by optional policy. At least 256 and no greater than the configured host ceiling; not model capacity. Omit for the host default. Set memory_budget_bytes for a smaller memory allocation without reducing this policy input. Repeat on retries/pages; changed room requires a new request UUID. Does not measure or enforce whole-conversation usage."`
+	AvailableTokens   *int              `json:"available_tokens,omitempty" jsonschema:"Actual free input-context room, in conservative UTF-8 bytes, used by optional policy. At least 256 and no greater than the configured host ceiling; not model capacity. Omit for the host default. Set memory_budget_bytes for a smaller memory allocation without reducing this policy input. Repeat on retries/pages; changed room requires a new request UUID. window_budget_bytes charges one shared allowance across the window."`
 	AdvisoryConflicts bool              `json:"advisory_conflicts,omitempty" jsonschema:"Opt in to qualified competing advisory positions. All positions must be eligible together; otherwise the whole group is omitted. Pulling a marked position returns its complete competing positions under the shared budget. Repeat on retries and later pages. Does not resolve disagreement or change authority."`
 	Entities          []core.EntityRef  `json:"entities,omitempty" jsonschema:"Explicit file or symbol retrieval hints within this repository, at most 16. File names are canonical relative paths; symbol names are qualified labels. Exact kind and case-sensitive name overlap prefers associated notes. May replace query text; cannot browse. Hints do not establish scope, authority or observed workspace state. Repeat on later pages."`
 	Context           *core.ContextPins `json:"context,omitempty" jsonschema:"Context declared for this search only: revision, workspace_sha256, task_class, task_phase, binding_id, capability_id. May fill fields the host left unset; conflicts with configured values are refused. Observe actual task state before declaring it. This does not certify execution or change repository/session scope. Repeat the same context on later pages."`
@@ -220,16 +228,17 @@ type searchEntry = indexview.Entry
 
 type searchResult struct {
 	core.SemanticPackage
-	Preparation      *notePreparation `json:"preparation,omitempty"`
-	Schema           string           `json:"schema"`
-	Index            []searchEntry    `json:"index"`
-	SourceSchema     string           `json:"source_schema"`
-	SourceSeal       string           `json:"source_seal"`
-	ReceiptID        string           `json:"receipt_id"`
-	RequestID        string           `json:"request_id"`
-	ExpiresAt        time.Time        `json:"expires_at"`
-	CreditsRemaining int              `json:"credits_remaining"`
-	BytesRemaining   int              `json:"bytes_remaining"`
+	Preparation      *notePreparation   `json:"preparation,omitempty"`
+	Schema           string             `json:"schema"`
+	Index            []searchEntry      `json:"index"`
+	SourceSchema     string             `json:"source_schema"`
+	SourceSeal       string             `json:"source_seal"`
+	ReceiptID        string             `json:"receipt_id"`
+	RequestID        string             `json:"request_id"`
+	ExpiresAt        time.Time          `json:"expires_at"`
+	CreditsRemaining int                `json:"credits_remaining"`
+	BytesRemaining   int                `json:"bytes_remaining"`
+	Window           *core.RecallWindow `json:"window,omitempty"`
 }
 
 // compactSearchResult is an opt-in projection of the same sealed receipt.
@@ -257,6 +266,7 @@ type compactSearchResult struct {
 	ExpiresAt         time.Time              `json:"expires_at"`
 	CreditsRemaining  int                    `json:"credits_remaining"`
 	BytesRemaining    int                    `json:"bytes_remaining"`
+	Window            *core.RecallWindow     `json:"window,omitempty"`
 }
 
 // NewServer borrows client; its caller owns the connection and process lifetime.
@@ -347,6 +357,10 @@ func (t memoryTools) searchWithPreparation(ctx context.Context, request *mcp.Cal
 			return nil, nil, err
 		}
 	}
+	windowBudget, err := t.config.recallWindowBudget(args.WindowBudgetBytes)
+	if err != nil {
+		return nil, nil, err
+	}
 	prepared, err := indexview.PrepareSearch(indexview.SearchInput{
 		Query:             args.Query,
 		Semantic:          args.Semantic,
@@ -355,6 +369,7 @@ func (t memoryTools) searchWithPreparation(ctx context.Context, request *mcp.Cal
 		Offset:            args.Offset,
 		AvailableTokens:   room,
 		MemoryBudgetBytes: args.MemoryBudgetBytes,
+		WindowBudgetBytes: windowBudget,
 		MinPullBytes:      args.MinPullBytes,
 		InspectionPolicy:  args.InspectionPolicy,
 		AdvisoryConflicts: args.AdvisoryConflicts,
@@ -410,7 +425,7 @@ func searchView(index core.IndexResult, args searchArgs, presentation string, pr
 			Scope: view.Scope, Destination: view.Destination,
 			SourceSchema: view.SourceSchema, SourceSeal: view.SourceSeal,
 			ReceiptID: view.ReceiptID, RequestID: view.RequestID, ExpiresAt: view.ExpiresAt,
-			CreditsRemaining: view.CreditsRemaining, BytesRemaining: view.BytesRemaining,
+			CreditsRemaining: view.CreditsRemaining, BytesRemaining: view.BytesRemaining, Window: view.Window,
 		}, memoryRoom, nil
 	}
 	return view, memoryRoom, err
@@ -445,6 +460,25 @@ func (t memoryTools) history(ctx context.Context, _ *mcp.CallToolRequest, args h
 	var result core.RecordHistory
 	err = t.client.Call(ctx, "history", core.RecordHistoryRequest{RecordID: args.RecordID, Repo: t.config.Scope.Repo, Version: args.Version, BeforeVersion: args.BeforeVersion, Limit: args.Limit, Span: args.Span}, &result)
 	return toolResult(result, err, allowance)
+}
+
+// recallWindowBudget resolves the shared window allowance: the host default
+// applies unless the caller chooses the same or a smaller value.
+func (c Config) recallWindowBudget(supplied *int) (*int, error) {
+	if supplied != nil && (*supplied < 256 || *supplied > 1000000) {
+		return nil, errors.New("INVALID_REQUEST: window_budget_bytes must be between 256 and 1000000")
+	}
+	if c.RecallWindowBytes == 0 {
+		return supplied, nil
+	}
+	if supplied != nil && *supplied > c.RecallWindowBytes {
+		return nil, errors.New("INVALID_REQUEST: window_budget_bytes cannot exceed the host recall window allowance")
+	}
+	if supplied != nil {
+		return supplied, nil
+	}
+	host := c.RecallWindowBytes
+	return &host, nil
 }
 
 // readAllowance keeps free context distinct from the caller's smaller memory allocation.
@@ -660,6 +694,7 @@ func presentSearch(result core.IndexResult, requestID string) (searchResult, err
 		ExpiresAt:        assembled.ExpiresAt,
 		CreditsRemaining: assembled.CreditsRemaining,
 		BytesRemaining:   assembled.BytesRemaining,
+		Window:           assembled.Window,
 	}
 	if err != nil {
 		return view, errors.New(err.Error())

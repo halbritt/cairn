@@ -19,6 +19,8 @@ type clientInfoComponent struct {
 	SearchMemoryBudgetBytes       string          `json:"search_memory_budget_bytes"`
 	SearchMinPullBytes            string          `json:"search_min_pull_bytes"`
 	SupportBasis                  string          `json:"support_basis"`
+	RecallWindow                  string          `json:"recall_window"`
+	RecallWindowSupportBasis      string          `json:"recall_window_support_basis"`
 	InspectionFirstFittingWholeV1 string          `json:"inspection_first_fitting_whole_v1"`
 	InspectionSupportBasis        string          `json:"inspection_support_basis"`
 	SourceOpening                 string          `json:"source_opening"`
@@ -42,8 +44,8 @@ type clientInfoResult struct {
 // cover both its exposed argument and forwarding to the authenticated API.
 func (t memoryTools) clientInfo(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 	result := clientInfoResult{Schema: "cairn.client-info/1",
-		Facade: clientInfoComponent{Build: &t.facadeBuild, SearchMemoryBudgetBytes: "supported", SearchMinPullBytes: "supported", SupportBasis: "registered_search_contract", InspectionFirstFittingWholeV1: "supported", InspectionSupportBasis: "registered_search_contract", SourceOpening: "supported", SourceOpeningBasis: "registered_pull_contract"},
-		API:    clientInfoAPI{clientInfoComponent: clientInfoComponent{SearchMemoryBudgetBytes: "unknown", SearchMinPullBytes: "unknown", SupportBasis: "no_api_capability_contract", InspectionFirstFittingWholeV1: "unknown", InspectionSupportBasis: "no_api_inspection_capability_contract", SourceOpening: "unknown", SourceOpeningBasis: "no_api_source_opening_capability_contract"}, SourceOpeningBinding: "unknown", State: "unavailable"}}
+		Facade: clientInfoComponent{Build: &t.facadeBuild, SearchMemoryBudgetBytes: "supported", SearchMinPullBytes: "supported", SupportBasis: "registered_search_contract", RecallWindow: "supported", RecallWindowSupportBasis: "registered_search_contract", InspectionFirstFittingWholeV1: "supported", InspectionSupportBasis: "registered_search_contract", SourceOpening: "supported", SourceOpeningBasis: "registered_pull_contract"},
+		API:    clientInfoAPI{clientInfoComponent: clientInfoComponent{SearchMemoryBudgetBytes: "unknown", SearchMinPullBytes: "unknown", SupportBasis: "no_api_capability_contract", RecallWindow: "unknown", RecallWindowSupportBasis: "no_api_recall_window_capability_contract", InspectionFirstFittingWholeV1: "unknown", InspectionSupportBasis: "no_api_inspection_capability_contract", SourceOpening: "unknown", SourceOpeningBasis: "no_api_source_opening_capability_contract"}, SourceOpeningBinding: "unknown", State: "unavailable"}}
 	if t.config.SearchView != "" {
 		result.Facade.SearchView = t.config.SearchView
 	}
@@ -60,6 +62,7 @@ func (t memoryTools) clientInfo(ctx context.Context, _ *mcp.CallToolRequest, _ s
 		QueryInputCapabilities    json.RawMessage `json:"query_input_capabilities"`
 		RetrievalCapabilities     json.RawMessage `json:"retrieval_capabilities"`
 		InspectionCapabilities    json.RawMessage `json:"inspection_capabilities"`
+		RecallWindowCapabilities  json.RawMessage `json:"recall_window_capabilities"`
 		SourceOpeningCapabilities json.RawMessage `json:"source_opening_capabilities"`
 	}
 	var err error
@@ -77,6 +80,13 @@ func (t memoryTools) clientInfo(ctx context.Context, _ *mcp.CallToolRequest, _ s
 		} else {
 			result.API.State = "available"
 			result.API.Build = &version.Info
+			if capabilities, ok := localapi.ParseRecallWindowCapabilities(version.RecallWindowCapabilities); ok {
+				result.API.RecallWindow = "unsupported"
+				if capabilities.SharedWindowV1 {
+					result.API.RecallWindow = "supported"
+				}
+				result.API.RecallWindowSupportBasis = "api_recall_window_capabilities_v1"
+			}
 			if capabilities, ok := localapi.ParseInspectionCapabilities(version.InspectionCapabilities); ok {
 				result.API.InspectionFirstFittingWholeV1 = "unsupported"
 				if capabilities.FirstFittingWholeV1 {

@@ -306,7 +306,7 @@ func verifyRestoreSchema(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		var retained []byte
-		if err = tx.QueryRow(ctx, `SELECT digest FROM public.cairn_migration WHERE version=$1`, index+1).Scan(&retained); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT digest FROM public.cairn_migration WHERE version=$1`, migrationVersion(file.Name(), index+1)).Scan(&retained); err != nil {
 			return err
 		}
 		digest := sha256.Sum256(contents)

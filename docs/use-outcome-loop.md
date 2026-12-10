@@ -33,6 +33,14 @@ comprehension or task benefit. False means no such instrumented event is retaine
 it does not prove the agent never accessed the content. Coverage remains separate.
 An older server omits this field, which must not be interpreted as false.
 
+When a shared recall window is active (see
+[recall window](recall-window.md)), `cairn.recall_charge` records each
+delivery's charged bytes with its `receipt_id`. Join it to
+`cairn.retrieval_receipt` and `cairn.usage_observation` on `receipt_id`, and
+sum by `window_id`, to compare per-window recall spend with these use and
+outcome observations. Charges are Cairn bytes delivered, not provider tokens
+or evidence of benefit.
+
 `core.UseReport` accepts `repo`, optional `record_id`, `limit` (1–200) and `offset`.
 Optional `task_id` and `run_id` narrow the retained receipt scope, and optional
 `rollup_days` (1–90, default 7; CLI `--days`) sets the recall rollup window.

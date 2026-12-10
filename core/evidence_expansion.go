@@ -29,6 +29,7 @@ type EvidenceExpansion struct {
 	CreditsRemaining int              `json:"credits_remaining"`
 	BytesRemaining   int              `json:"bytes_remaining"`
 	Span             *EvidenceSpan    `json:"span,omitempty"`
+	Window           *RecallWindow    `json:"window,omitempty"`
 }
 
 // ExpandEvidence discloses one captured supporting object through an existing
@@ -110,8 +111,17 @@ func (s *Store) ExpandEvidence(ctx context.Context, req ExpandEvidenceRequest, d
 		if state.credits <= 0 || cost > state.remaining {
 			return EvidenceExpansion{}, failure("BUDGET_REFUSED", "expansion credits or remaining context bytes exhausted")
 		}
+		if state.window != nil && int64(cost) > state.window.remaining() {
+			return EvidenceExpansion{}, failure("BUDGET_REFUSED", "shared recall window allowance exhausted for this context window")
+		}
 		if _, err = tx.Exec(ctx, `UPDATE cairn.index_session SET credits=credits-1,remaining_bytes=remaining_bytes-$2 WHERE receipt_id=$1`, req.ReceiptID, cost); err != nil {
 			return EvidenceExpansion{}, err
+		}
+		if state.window != nil {
+			if err := debitRecallWindow(ctx, tx, state.window, req.ReceiptID, "expand_evidence", cost); err != nil {
+				return EvidenceExpansion{}, err
+			}
+			result.Window = state.window.report()
 		}
 		if _, err = tx.Exec(ctx, `INSERT INTO cairn.usage_observation(observation_id,receipt_id,record_id,version,signal,witness,method) VALUES($1,$2,$3,$4,'expanded','instrumented',$5)`, uuid.NewString(), req.ReceiptID, result.RecordID, result.Version, method); err != nil {
 			return EvidenceExpansion{}, err

@@ -97,6 +97,7 @@ type SearchInput struct {
 	Offset               *int
 	AvailableTokens      int
 	MemoryBudgetBytes    *int
+	WindowBudgetBytes    *int
 	MinPullBytes         *int
 	InspectionPolicy     string
 	AdvisoryConflicts    bool
@@ -119,6 +120,9 @@ func PrepareSearch(in SearchInput) (PreparedSearch, error) {
 	_, memoryRoom, err := ResolveAllowance(in.AvailableTokens, 0, nil, in.MemoryBudgetBytes)
 	if err != nil {
 		return PreparedSearch{}, err
+	}
+	if in.WindowBudgetBytes != nil && (*in.WindowBudgetBytes < 256 || *in.WindowBudgetBytes > 1000000) {
+		return PreparedSearch{}, invalid("window_budget_bytes must be between 256 and 1000000")
 	}
 	receiptRoom := memoryRoom
 	compiledBudget := in.MemoryBudgetBytes
@@ -177,6 +181,7 @@ func PrepareSearch(in SearchInput) (PreparedSearch, error) {
 	return PreparedSearch{
 		Request: core.CompileRequest{
 			MemoryBudgetBytes: compiledBudget,
+			WindowBudgetBytes: in.WindowBudgetBytes,
 			MinPullBytes:      in.MinPullBytes,
 			InspectionPolicy:  in.InspectionPolicy,
 			AdvisoryConflicts: in.AdvisoryConflicts,

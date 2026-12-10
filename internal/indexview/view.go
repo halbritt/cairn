@@ -20,22 +20,26 @@ type Entry struct {
 // This view preserves semantic fields but is not itself a sealed package.
 type View struct {
 	core.SemanticPackage
-	Schema           string    `json:"schema"`
-	Index            []Entry   `json:"index"`
-	SourceSchema     string    `json:"source_schema"`
-	SourceSeal       string    `json:"source_seal"`
-	ReceiptID        string    `json:"receipt_id"`
-	RequestID        string    `json:"request_id"`
-	ExpiresAt        time.Time `json:"expires_at"`
-	CreditsRemaining int       `json:"credits_remaining"`
-	BytesRemaining   int       `json:"bytes_remaining"`
+	Schema           string             `json:"schema"`
+	Index            []Entry            `json:"index"`
+	SourceSchema     string             `json:"source_schema"`
+	SourceSeal       string             `json:"source_seal"`
+	ReceiptID        string             `json:"receipt_id"`
+	RequestID        string             `json:"request_id"`
+	ExpiresAt        time.Time          `json:"expires_at"`
+	CreditsRemaining int                `json:"credits_remaining"`
+	BytesRemaining   int                `json:"bytes_remaining"`
+	Window           *core.RecallWindow `json:"window,omitempty"`
 }
 
 func AssembleView(result core.IndexResult, schema, request string, command []string) (View, error) {
 	view := View{SemanticPackage: result.Package.Semantic, Schema: schema,
 		SourceSchema: result.Package.Semantic.Schema, SourceSeal: result.Package.Seal, ReceiptID: result.Package.ReceiptID,
 		RequestID: request, Index: []Entry{}, ExpiresAt: result.ExpiresAt,
-		CreditsRemaining: result.CreditsRemaining, BytesRemaining: result.BytesRemaining}
+		CreditsRemaining: result.CreditsRemaining, BytesRemaining: result.BytesRemaining, Window: result.Window}
+	if view.Window == nil {
+		view.Window = result.Package.Window
+	}
 	type versionKey struct {
 		record  string
 		version int

@@ -38,6 +38,7 @@ type CompileRequest struct {
 	Purpose                string       `json:"purpose"`
 	AvailableTokens        int          `json:"available_tokens"`
 	MemoryBudgetBytes      *int         `json:"memory_budget_bytes,omitempty"`
+	WindowBudgetBytes      *int         `json:"window_budget_bytes,omitempty"`
 	MinPullBytes           *int         `json:"min_pull_bytes,omitempty"`
 	InspectionPolicy       string       `json:"inspection_policy,omitempty"`
 }
@@ -98,6 +99,10 @@ type Package struct {
 	Nonce     string          `json:"nonce"`
 	Seal      string          `json:"seal"`
 	Semantic  SemanticPackage `json:"semantic"`
+	// Window is unsealed operational accounting, nil when no shared
+	// per-window allowance was requested. Positional Package literals in
+	// this package keep working because this field comes last.
+	Window *RecallWindow `json:"window,omitempty"`
 }
 
 func (p Package) Render() (string, error) {
@@ -176,6 +181,9 @@ func (s *Store) Compile(ctx context.Context, req CompileRequest, destination Des
 	if req.MemoryBudgetBytes != nil && (req.Mode != "index" || req.Purpose != "context" || *req.MemoryBudgetBytes < 256 || *req.MemoryBudgetBytes > req.AvailableTokens) {
 		return Package{}, failure("INVALID_REQUEST", "memory_budget_bytes requires a context index and 256..available_tokens bytes")
 	}
+	if err := validateWindowBudgetBytes(req.WindowBudgetBytes); err != nil {
+		return Package{}, err
+	}
 	if req.MinPullBytes != nil && (req.MemoryBudgetBytes == nil || *req.MinPullBytes <= 0 || *req.MinPullBytes > min(24000, *req.MemoryBudgetBytes)) {
 		return Package{}, failure("INVALID_REQUEST", "min_pull_bytes requires memory_budget_bytes and 1..min(24000,memory_budget_bytes) bytes")
 	}
@@ -226,6 +234,26 @@ func (s *Store) compileOnce(ctx context.Context, req CompileRequest, destination
 	if err = s.distinctRetryIntent(ctx, tx, req, destination); err != nil {
 		return Package{}, err
 	}
+	// A window-charged retry returns its retained package untouched: packing
+	// against the now-smaller allowance would change the seal and the charge
+	// must happen exactly once, inside the original commit transaction.
+	var window *recallWindowState
+	if req.WindowBudgetBytes != nil {
+		replayed, found, replayErr := s.recallWindowReplay(ctx, tx, req, destination)
+		if replayErr != nil {
+			return Package{}, replayErr
+		}
+		if found {
+			if err = tx.Commit(ctx); err != nil {
+				return Package{}, err
+			}
+			return replayed, nil
+		}
+		window, err = s.resolveRecallWindow(ctx, tx, req.Scope, *req.WindowBudgetBytes)
+		if err != nil {
+			return Package{}, err
+		}
+	}
 	evaluations := map[string]*CandidateEvaluation{}
 	semantic, err := s.compileSnapshot(ctx, tx, req, destination, evaluations, memo)
 	if err != nil {
@@ -261,6 +289,11 @@ func (s *Store) compileOnce(ctx context.Context, req CompileRequest, destination
 		}{req, destination}
 		return Package{}, s.retainRefusal(ctx, intent, refusal, err)
 	}
+	if window != nil {
+		if err = applyWindowBudget(&semantic, evaluations, window.remaining()); err != nil {
+			return Package{}, err
+		}
+	}
 	// Validate the final packed wrapper before it can become a durable receipt.
 	// The pre-packing check cannot cover changes made during packing.
 	if req.SemanticQuery != "" {
@@ -272,7 +305,7 @@ func (s *Store) compileOnce(ctx context.Context, req CompileRequest, destination
 	if err != nil {
 		return Package{}, err
 	}
-	pkg, err := s.commitRetrieval(ctx, tx, req, semantic, canonical, seal, evaluations)
+	pkg, err := s.commitRetrieval(ctx, tx, req, semantic, canonical, seal, evaluations, window)
 	if err != nil {
 		return Package{}, err
 	}
@@ -761,7 +794,7 @@ func lexical(text string) map[string]bool {
 	return result
 }
 
-func (s *Store) commitRetrieval(ctx context.Context, tx pgx.Tx, req CompileRequest, semantic SemanticPackage, canonical []byte, seal string, evaluations map[string]*CandidateEvaluation) (Package, error) {
+func (s *Store) commitRetrieval(ctx context.Context, tx pgx.Tx, req CompileRequest, semantic SemanticPackage, canonical []byte, seal string, evaluations map[string]*CandidateEvaluation, window *recallWindowState) (Package, error) {
 	generation, err := retrievalGeneration(ctx, tx)
 	if err != nil {
 		return Package{}, err
@@ -786,7 +819,7 @@ func (s *Store) commitRetrieval(ctx context.Context, tx pgx.Tx, req CompileReque
 		if oldSeal != seal {
 			return Package{}, failure("STALE_PACKAGE", "source state changed; use a new compile request")
 		}
-		return Package{id, nonce, seal, semantic}, nil
+		return Package{ReceiptID: id, Nonce: nonce, Seal: seal, Semantic: semantic}, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return Package{}, err
@@ -833,12 +866,26 @@ func (s *Store) commitRetrieval(ctx context.Context, tx pgx.Tx, req CompileReque
 			return Package{}, err
 		}
 	}
+	pkg := Package{ReceiptID: id, Nonce: nonce, Seal: seal, Semantic: semantic}
 	if semantic.Mode == "index" {
-		if err := createIndexSession(ctx, tx, id, semantic, req.ExpansionReader); err != nil {
+		// Index mode charges exactly once here, at session creation; the
+		// wrapping Index call must not charge the compile again.
+		if err := createIndexSession(ctx, tx, id, semantic, req.ExpansionReader, window); err != nil {
+			return Package{}, err
+		}
+	} else if window != nil {
+		cost, err := recallCost(semantic)
+		if err != nil {
+			return Package{}, err
+		}
+		if err := debitRecallWindow(ctx, tx, window, id, "compile", cost); err != nil {
 			return Package{}, err
 		}
 	}
-	return Package{id, nonce, seal, semantic}, nil
+	if window != nil {
+		pkg.Window = window.report()
+	}
+	return pkg, nil
 }
 
 // Historical versions retain their token sets. Version 2 excludes fixed English

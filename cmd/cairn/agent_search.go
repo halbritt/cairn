@@ -27,6 +27,7 @@ type agentSearchOptions struct {
 	request       *string
 	tokens        *int
 	memory        *int
+	window        *int
 	minPull       *int
 	browse        *bool
 	advisory      *bool
@@ -54,6 +55,7 @@ func newAgentSearchFlags() (*flag.FlagSet, *agentSearchOptions) {
 	options.request = generatedUUIDFlag(f, "request-id", "index retry identity")
 	options.tokens = f.Int("tokens", 32000, "actual available input context in conservative UTF-8 bytes (not model capacity)")
 	options.memory = f.Int("memory-budget-bytes", 0, "optional smaller search and receipt memory allowance (256 through --tokens); --tokens remains available context for policy")
+	options.window = f.Int("window-budget-bytes", 0, "optional shared recall allowance for this context window (256 through 1000000); searches and pulls in the same task/run debit one allowance and reports show what remains")
 	options.minPull = f.Int("min-pull-bytes", 0, "reserve 1..24000 charged expansion bytes within --memory-budget-bytes; not guaranteed body bytes or a successful pull")
 	options.inspection = f.String("inspection-policy", "", "first-fitting-whole/2 uses declared room; /1 keeps the 24000-byte ceiling. Both reserve a complete source/group within --memory-budget-bytes; mutually exclusive with --min-pull-bytes")
 	options.browse = f.Bool("browse", false, "browse eligible memory without a query (bounded by the memory budget)")
@@ -79,13 +81,15 @@ func agentSearch(ctx context.Context, client *localapi.Client, session *core.Age
 	}
 	query := strings.Join(f.Args(), " ")
 	fileSelected := false
-	var offset, memoryBudget, minPull *int
+	var offset, memoryBudget, windowBudget, minPull *int
 	f.Visit(func(fl *flag.Flag) {
 		switch fl.Name {
 		case "semantic-query-file":
 			fileSelected = true
 		case "memory-budget-bytes":
 			memoryBudget = options.memory
+		case "window-budget-bytes":
+			windowBudget = options.window
 		case "min-pull-bytes":
 			minPull = options.minPull
 		case "offset":
@@ -106,6 +110,7 @@ func agentSearch(ctx context.Context, client *localapi.Client, session *core.Age
 		Offset:               offset,
 		AvailableTokens:      *options.tokens,
 		MemoryBudgetBytes:    memoryBudget,
+		WindowBudgetBytes:    windowBudget,
 		MinPullBytes:         minPull,
 		InspectionPolicy:     *options.inspection,
 		AdvisoryConflicts:    *options.advisory,

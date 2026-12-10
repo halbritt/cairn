@@ -54,6 +54,7 @@ type IndexResult struct {
 	ExpiresAt        time.Time     `json:"expires_at"`
 	CreditsRemaining int           `json:"credits_remaining"`
 	BytesRemaining   int           `json:"bytes_remaining"`
+	Window           *RecallWindow `json:"window,omitempty"`
 }
 
 func indexEntry(r Record) IndexEntry {
@@ -315,7 +316,7 @@ func packIndexPass(p SemanticPackage, candidates []candidate, evaluations map[st
 	}
 	return expandPreviewBoundaries(p, candidates, evaluations)
 }
-func createIndexSession(ctx context.Context, tx pgx.Tx, id string, p SemanticPackage, reader string) error {
+func createIndexSession(ctx context.Context, tx pgx.Tx, id string, p SemanticPackage, reader string, window *recallWindowState) error {
 	cost, err := indexMemoryCost(p)
 	if err != nil {
 		return err
@@ -324,8 +325,17 @@ func createIndexSession(ctx context.Context, tx pgx.Tx, id string, p SemanticPac
 	if budget < minPullBytes(p) {
 		return failure("BUDGET_REFUSED", "index cannot preserve the requested pull allowance")
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO cairn.index_session(receipt_id,remaining_bytes,expansion_reader) VALUES($1,$2,NULLIF($3,''))`, id, budget, reader); err != nil {
+	windowID := ""
+	if window != nil {
+		windowID = window.id
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO cairn.index_session(receipt_id,remaining_bytes,expansion_reader,window_id) VALUES($1,$2,NULLIF($3,''),NULLIF($4,'')::uuid)`, id, budget, reader, windowID); err != nil {
 		return err
+	}
+	if window != nil {
+		if err := debitRecallWindow(ctx, tx, window, id, "index", cost); err != nil {
+			return err
+		}
 	}
 	// Match the compiler's stable lifecycle lock order, independent of rank.
 	entries := append([]IndexEntry{}, p.Index...)
@@ -380,6 +390,13 @@ func readIndex(ctx context.Context, tx pgx.Tx, p Package) (IndexResult, error) {
 	if err != nil {
 		return result, err
 	}
+	result.Window, err = recallWindowForReceipt(ctx, tx, p.ReceiptID)
+	if err != nil {
+		return result, err
+	}
+	if result.Window != nil {
+		result.Package.Window = result.Window
+	}
 	return result, nil
 }
 
@@ -399,12 +416,13 @@ type NoteSpan struct {
 }
 
 type Expansion struct {
-	Competing        []Selection `json:"competing,omitempty"`
-	Selection        Selection   `json:"selection"`
-	CreditsRemaining int         `json:"credits_remaining"`
-	BytesRemaining   int         `json:"bytes_remaining"`
-	Span             *NoteSpan   `json:"span,omitempty"`
-	SourceOpening    *ByteSpan   `json:"source_opening,omitempty"`
+	Competing        []Selection   `json:"competing,omitempty"`
+	Selection        Selection     `json:"selection"`
+	CreditsRemaining int           `json:"credits_remaining"`
+	BytesRemaining   int           `json:"bytes_remaining"`
+	Span             *NoteSpan     `json:"span,omitempty"`
+	SourceOpening    *ByteSpan     `json:"source_opening,omitempty"`
+	Window           *RecallWindow `json:"window,omitempty"`
 }
 
 type expansionState struct {
@@ -413,6 +431,7 @@ type expansionState struct {
 	competing          []Selection
 	selection          Selection
 	credits, remaining int
+	window             *recallWindowState
 }
 
 // Both body and evidence pulls recheck this state before idempotency lookup.
@@ -426,7 +445,8 @@ func (s *Store) prepareExpansion(ctx context.Context, tx pgx.Tx, req ExpandReque
 		return err
 	}
 	var expires, now time.Time
-	err := tx.QueryRow(ctx, `SELECT expires_at,credits,remaining_bytes,clock_timestamp() FROM cairn.index_session WHERE receipt_id=$1 FOR UPDATE`, req.ReceiptID).Scan(&expires, &credits, &remaining, &now)
+	var windowID *string
+	err := tx.QueryRow(ctx, `SELECT expires_at,credits,remaining_bytes,clock_timestamp(),window_id::text FROM cairn.index_session WHERE receipt_id=$1 FOR UPDATE`, req.ReceiptID).Scan(&expires, &credits, &remaining, &now, &windowID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return failure("STALE_HANDLE", "no expansion session for receipt")
 	}
@@ -534,6 +554,13 @@ func (s *Store) prepareExpansion(ctx context.Context, tx pgx.Tx, req ExpandReque
 		}
 	}
 	*state = expansionState{spanContext: original.SpanContext, memoryBudget: original.MemoryBudget, selection: selection, competing: companions, credits: credits, remaining: remaining}
+	if windowID != nil {
+		// Lock order is index_session then its window, everywhere.
+		state.window, err = lockRecallWindow(ctx, tx, *windowID)
+		if err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -635,8 +662,18 @@ func (s *Store) ExpandForReader(ctx context.Context, req ExpandRequest, dest Des
 		if credits <= 0 || cost > remaining {
 			return Expansion{}, failure("BUDGET_REFUSED", "expansion credits or remaining context bytes exhausted")
 		}
+		if state.window != nil && int64(cost) > state.window.remaining() {
+			return Expansion{}, failure("BUDGET_REFUSED", "shared recall window allowance exhausted for this context window")
+		}
 		if _, err = tx.Exec(ctx, `UPDATE cairn.index_session SET credits=credits-1,remaining_bytes=remaining_bytes-$2 WHERE receipt_id=$1`, req.ReceiptID, cost); err != nil {
 			return Expansion{}, err
+		}
+		var windowReport *RecallWindow
+		if state.window != nil {
+			if err := debitRecallWindow(ctx, tx, state.window, req.ReceiptID, "expand", cost); err != nil {
+				return Expansion{}, err
+			}
+			windowReport = state.window.report()
 		}
 
 		positions := append([]Selection{selection}, companions...)
@@ -646,7 +683,7 @@ func (s *Store) ExpandForReader(ctx context.Context, req ExpandRequest, dest Des
 				return Expansion{}, err
 			}
 		}
-		return Expansion{Selection: selection, Competing: companions, CreditsRemaining: credits - 1, BytesRemaining: remaining - cost, Span: span, SourceOpening: opening}, nil
+		return Expansion{Selection: selection, Competing: companions, CreditsRemaining: credits - 1, BytesRemaining: remaining - cost, Span: span, SourceOpening: opening, Window: windowReport}, nil
 	}, guard)
 }
 func sameSelectionFacts(a, b []Selection) bool {

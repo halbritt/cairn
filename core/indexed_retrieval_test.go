@@ -338,7 +338,7 @@ func TestIndexedDiscoveryHistoricalRRFAndInterleavedReceiptsReplaySeparately(t *
 			if err != nil {
 				t.Fatal(err)
 			}
-			pkg, err := s.commitRetrieval(ctx, tx, req, p, canonical, seal, evaluations)
+			pkg, err := s.commitRetrieval(ctx, tx, req, p, canonical, seal, evaluations, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

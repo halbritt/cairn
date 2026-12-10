@@ -159,7 +159,7 @@ func TestCompileSnapshotCannotCrossCommittedRestoreFence(t *testing.T) {
 	if _, err = s.FenceRestore(ctx, RestoreFenceRequest{uuid.NewString(), "Fence after candidate snapshot before receipt commit"}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.commitRetrieval(ctx, tx, req, semantic, canonical, seal, evaluations)
+	_, err = s.commitRetrieval(ctx, tx, req, semantic, canonical, seal, evaluations, nil)
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "40001" {
 		t.Fatalf("old snapshot stamped as fresh: %v", err)
@@ -194,7 +194,7 @@ func TestRestoreFenceWaitsForReceiptCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkg, err := s.commitRetrieval(ctx, tx, req, semantic, canonical, seal, evaluations)
+	pkg, err := s.commitRetrieval(ctx, tx, req, semantic, canonical, seal, evaluations, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

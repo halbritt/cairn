@@ -85,6 +85,7 @@ The feature references below cover behavior, configuration, and failure paths.
 - [Inspect retained record history](record-history.md)
 - [Declare context for a native memory search](search-context.md)
 - [Set the room for one native search](search-room.md)
+- [One shared recall allowance per context window](recall-window.md)
 - [Allocate search room for a whole source](inspection-allocation.md)
 - [Source openings beside note spans](note-span-openings.md)
 - [Preview boundaries and missing qualifications](preview-qualifier-limit.md)

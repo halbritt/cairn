@@ -34,12 +34,36 @@ type Store struct {
 	compatibility CompatibilityPolicy
 }
 
+// migrationVersion reads the numeric prefix of a schema file name, so a
+// migration keeps its allocated version even while a sibling-numbered file
+// has not landed yet. Unnumbered files keep the historical positional
+// version (index+1, passed as fallback).
+func migrationVersion(name string, fallback int) int {
+	n := 0
+	for _, r := range name {
+		if r < '0' || r > '9' {
+			break
+		}
+		n = n*10 + int(r-'0')
+	}
+	if n == 0 {
+		return fallback
+	}
+	return n
+}
+
 func defaultMaxMigrationVersion() int {
 	files, err := schemas.ReadDir("schema")
 	if err != nil {
 		return 0
 	}
-	return len(files)
+	maximum := 0
+	for index, file := range files {
+		if v := migrationVersion(file.Name(), index+1); v > maximum {
+			maximum = v
+		}
+	}
+	return maximum
 }
 
 func DefaultCompatibilityPolicy() CompatibilityPolicy {
@@ -155,23 +179,24 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err = tx.QueryRow(ctx, `SELECT COALESCE(max(version),0) FROM public.cairn_migration`).Scan(&newest); err != nil {
 		return err
 	}
-	if newest > len(files) {
+	if newest > defaultMaxMigrationVersion() {
 		return failure("SCHEMA_MISMATCH", "database is newer than this binary")
 	}
 	for index, file := range files {
+		version := migrationVersion(file.Name(), index+1)
 		contents, err := schemas.ReadFile("schema/" + file.Name())
 		if err != nil {
 			return err
 		}
 		digest := sha256.Sum256(contents)
 		var existing []byte
-		err = tx.QueryRow(ctx, `SELECT digest FROM public.cairn_migration WHERE version=$1`, index+1).Scan(&existing)
+		err = tx.QueryRow(ctx, `SELECT digest FROM public.cairn_migration WHERE version=$1`, version).Scan(&existing)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			if _, err = tx.Exec(ctx, string(contents)); err != nil {
 				return err
 			}
-			if _, err = tx.Exec(ctx, `INSERT INTO public.cairn_migration(version,digest) VALUES($1,$2)`, index+1, digest[:]); err != nil {
+			if _, err = tx.Exec(ctx, `INSERT INTO public.cairn_migration(version,digest) VALUES($1,$2)`, version, digest[:]); err != nil {
 				return err
 			}
 		case err != nil:

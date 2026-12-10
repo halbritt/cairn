@@ -32,6 +32,7 @@ func mcpFlags(f *flag.FlagSet) *mcpOptions {
 	f.StringVar(&o.config.Scope.RunID, "run", "", "host run identity (required unless --codex-thread)")
 	f.BoolVar(&o.config.CodexThread, "codex-thread", false, "group searches by Codex tool-call thread metadata instead of --task/--run")
 	f.IntVar(&o.config.AvailableTokens, "tokens", 16000, "memory input room per tool result")
+	f.IntVar(&o.config.RecallWindowBytes, "recall-window-bytes", 0, "shared recall allowance per context window in UTF-8 bytes (256-1000000; 0 disables); search arguments may only lower it")
 	f.IntVar(&o.config.MaxTokens, "max-tokens", 160000, "maximum explicit search input room and pull output; --tokens remains the default")
 	f.IntVar(&o.config.OutputMaxBytes, "output-max-bytes", outputbound.DefaultOutputMaxBytes, "maximum bounded output bytes for non-strict tools (0 = unbounded)")
 	f.StringVar(&o.config.SearchView, "search-view", "compact/1", "model-facing search presentation: compact/1 or full")

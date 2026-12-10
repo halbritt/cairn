@@ -252,7 +252,7 @@ func (s *Server) serveOperation(w http.ResponseWriter, r *http.Request, c client
 
 var serverOperations = []OperationSpec{
 	bindOperation(OperationSpec{Name: "version", SourceFile: "server.go", RemoteAllowed: true, RemoteObserverAllowed: true, RetryClass: "read"}, func(_ context.Context, _ *Server, _ *http.Request, c client, _ struct{}) (VersionResponse, error) {
-		return VersionResponse{QueryInputCapabilities: &QueryInputCapabilities{Schema: QueryInputCapabilitiesSchema, IndexedSemanticQueryV1: c.indexedSemanticQuery}, PreviewCapabilities: &PreviewCapabilities{Schema: PreviewCapabilitiesSchema, EntitiesOmitted: true}, VersionInfo: VersionInfo{Info: buildinfo.Read(), Protocol: &Protocol}, RetrievalCapabilities: CurrentRetrievalCapabilities(), InspectionCapabilities: CurrentInspectionCapabilities(),
+		return VersionResponse{QueryInputCapabilities: &QueryInputCapabilities{Schema: QueryInputCapabilitiesSchema, IndexedSemanticQueryV1: c.indexedSemanticQuery}, PreviewCapabilities: &PreviewCapabilities{Schema: PreviewCapabilitiesSchema, EntitiesOmitted: true}, VersionInfo: VersionInfo{Info: buildinfo.Read(), Protocol: &Protocol}, RetrievalCapabilities: CurrentRetrievalCapabilities(), InspectionCapabilities: CurrentInspectionCapabilities(), RecallWindowCapabilities: CurrentRecallWindowCapabilities(),
 			SourceOpeningCapabilities: &SourceOpeningCapabilities{Schema: SourceOpeningCapabilitiesSchema, ReaderGuard: true, ReceiptBinding: c.sourceOpening},
 			WriteCapabilities:         CurrentWriteCapabilities()}, nil
 	}),

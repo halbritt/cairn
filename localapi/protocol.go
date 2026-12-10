@@ -99,6 +99,9 @@ type VersionResponse struct {
 	VersionInfo
 	RetrievalCapabilities  *RetrievalCapabilities  `json:"retrieval_capabilities,omitempty"`
 	InspectionCapabilities *InspectionCapabilities `json:"inspection_capabilities,omitempty"`
+	// RecallWindowCapabilities declares the shared per-window allowance; see
+	// RecallWindowCapabilities.
+	RecallWindowCapabilities *RecallWindowCapabilities `json:"recall_window_capabilities,omitempty"`
 	// SourceOpeningCapabilities is per authenticated principal: its binding
 	// state is the one that principal's next context index will use.
 	SourceOpeningCapabilities *SourceOpeningCapabilities `json:"source_opening_capabilities,omitempty"`
