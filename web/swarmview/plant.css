@@ -580,8 +580,12 @@ button:disabled {
   padding-left: 0.8rem;
   margin: 0.7rem 0;
 }
-#line-tickets:not(:empty) {
+#line-tickets:not(:empty), #line-deliverables:not(:empty) {
   margin: 0.8rem 0;
+}
+#line-deliverables summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
 }
 #line-tickets summary {
   cursor: pointer;

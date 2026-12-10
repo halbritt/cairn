@@ -480,3 +480,107 @@ func TestCampaignLedgerAuthorizationAndSensitivityIsolation(t *testing.T) {
 	}, localDst)
 	requireCode(t, err, "DESTINATION_PROHIBITED")
 }
+
+func TestCampaignLedgerResultRole(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	root := f.register(nativeAgent{Binding: "role-root"})
+	worker := f.register(nativeAgent{Binding: "role-worker"})
+	rootView, workerView := f.view(sessionRef(root)), f.view(sessionRef(worker))
+	if _, err := rootView.SetTeamCampaign(ctx, SetTeamCampaignRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "roles", RootAgent: root.Inbox, Sensitivity: "shareable"}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rootView.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "roles", Member: worker.Inbox, Lead: root.Inbox, Role: "worker"}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	srcRef := &RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version}
+	set := func(req SetCampaignLedgerItemRequest) (CampaignLedgerItem, error) {
+		req.RequestID, req.Repo, req.Campaign = uuid.NewString(), f.repo, "roles"
+		return rootView.SetCampaignLedgerItem(ctx, req, f.dest)
+	}
+	// Unmarked results default to evidence.
+	item, err := set(SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "slice-1", Owner: worker.Inbox, Status: "planned", Summary: "First slice"})
+	if err != nil || item.ResultRole != "evidence" {
+		t.Fatalf("default role: %+v %v", item, err)
+	}
+	if _, err := set(SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "slice-2", Owner: worker.Inbox, Status: "planned", Summary: "Second slice"}); err != nil {
+		t.Fatal(err)
+	}
+	// Deliverable needs a result, an assignment kind, and a known value.
+	_, err = set(SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "slice-1", ResultRole: "deliverable"})
+	requireCode(t, err, "INVALID_REQUEST")
+	_, err = set(SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "slice-1", ResultRole: "bogus"})
+	requireCode(t, err, "INVALID_REQUEST")
+	_, err = set(SetCampaignLedgerItemRequest{Kind: "decision", ItemKey: "dec-1", Owner: root.Inbox, Status: "open", Summary: "Decide", Result: srcRef, ResultRole: "deliverable"})
+	requireCode(t, err, "INVALID_REQUEST")
+	_, err = set(SetCampaignLedgerItemRequest{Kind: "blocker", ItemKey: "blk-1", Owner: worker.Inbox, Status: "open", Summary: "Blocked", Result: srcRef, ResultRole: "deliverable"})
+	requireCode(t, err, "INVALID_REQUEST")
+	// Mark, retain on an update that omits the role, and downgrade.
+	item, err = set(SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "slice-1", Result: srcRef, ResultRole: "deliverable"})
+	if err != nil || item.ResultRole != "deliverable" || item.Result == nil {
+		t.Fatalf("mark deliverable: %+v %v", item, err)
+	}
+	item, err = set(SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "slice-1", Status: "in_progress"})
+	if err != nil || item.ResultRole != "deliverable" {
+		t.Fatalf("retain role: %+v %v", item, err)
+	}
+	item, err = set(SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "slice-1", ResultRole: "evidence"})
+	if err != nil || item.ResultRole != "evidence" {
+		t.Fatalf("downgrade role: %+v %v", item, err)
+	}
+	if _, err = set(SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "slice-1", ResultRole: "deliverable"}); err != nil {
+		t.Fatal(err)
+	}
+	// The get filter lists exactly the marked items.
+	for role, want := range map[string]string{"deliverable": "slice-1", "evidence": "slice-2"} {
+		snap, err := rootView.GetCampaignLedger(ctx, GetCampaignLedgerRequest{Repo: f.repo, Campaign: "roles", ResultRole: role}, f.dest)
+		if err != nil || len(snap.Assignments) != 1 || snap.Assignments[0].ItemKey != want || snap.Assignments[0].ResultRole != role {
+			t.Fatalf("filter %s: %+v %v", role, snap.Assignments, err)
+		}
+	}
+	_, err = rootView.GetCampaignLedger(ctx, GetCampaignLedgerRequest{Repo: f.repo, Campaign: "roles", ResultRole: "bogus"}, f.dest)
+	requireCode(t, err, "INVALID_REQUEST")
+
+	// Completing an assignment can mark its result; the role joins the intent hash.
+	if _, err := rootView.CampaignSend(ctx, CampaignSendRequest{
+		Repo: f.repo, Campaign: "roles", OpKey: "send-slice-2", Body: "Do slice 2", Shareable: true,
+		Publication: PublishEventRequest{Kind: "request", Destination: EventDestination{Type: "agent", Name: worker.Inbox}, Summary: "Dispatch slice-2"},
+		ItemKey:     "slice-2",
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	nx, err := workerView.NextEvent(ctx, NextEventRequest{Repo: f.repo, LeaseSeconds: 60}, f.dest)
+	if err != nil || nx.Delivery == nil {
+		t.Fatalf("claim: %+v %v", nx, err)
+	}
+	complete := CampaignCompleteRequest{
+		Repo: f.repo, Campaign: "roles", OpKey: "complete-slice-2",
+		DeliveryID: nx.Delivery.DeliveryID, LeaseID: nx.Delivery.LeaseID,
+		Body: "Slice 2 result", Shareable: true, ItemKey: "slice-2", ItemResultRole: "deliverable",
+	}
+	if _, err := workerView.CampaignComplete(ctx, complete, f.dest); err != nil {
+		t.Fatalf("complete as deliverable: %v", err)
+	}
+	replay := complete
+	replay.LeaseID = ""
+	if _, err := workerView.CampaignComplete(ctx, replay, f.dest); err != nil {
+		t.Fatalf("complete replay: %v", err)
+	}
+	changed := replay
+	changed.ItemResultRole = "evidence"
+	_, err = workerView.CampaignComplete(ctx, changed, f.dest)
+	requireCode(t, err, "IDEMPOTENCY_CONFLICT")
+	bogus := replay
+	bogus.OpKey, bogus.ItemResultRole = "complete-bogus", "bogus"
+	_, err = workerView.CampaignComplete(ctx, bogus, f.dest)
+	requireCode(t, err, "INVALID_REQUEST")
+	snap, err := rootView.GetCampaignLedger(ctx, GetCampaignLedgerRequest{Repo: f.repo, Campaign: "roles", ResultRole: "deliverable"}, f.dest)
+	if err != nil || len(snap.Assignments) != 2 {
+		t.Fatalf("deliverables after complete: %+v %v", snap.Assignments, err)
+	}
+	for _, a := range snap.Assignments {
+		if a.ItemKey == "slice-2" && (a.Status != "completed" || a.Result == nil) {
+			t.Fatalf("completed deliverable: %+v", a)
+		}
+	}
+}

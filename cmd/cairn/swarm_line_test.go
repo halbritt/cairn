@@ -287,3 +287,52 @@ func TestSwarmLineCampaignTickets(t *testing.T) {
 		}
 	}
 }
+
+func TestSwarmLineDeliverables(t *testing.T) {
+	s := newSwarmServer(nil, "", 1, swarmTestToken, swarmNoPanes)
+	line := &plantLine{Name: "one", Kind: "campaign"}
+	v := plantObservation{projection: &plantCensus{Lines: []*plantLine{line}}, facts: &core.PlantFacts{}}
+	ref := &core.RecordVersionRef{RecordID: "2ed74c08-2f42-11ef-a5a2-cf0ff982e53e", Version: 3}
+	const owner = "agent/owner"
+	completedAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	f := core.LineFacts{
+		Labels: map[string]string{owner: "agent-2"},
+		Ledger: []core.CampaignLedgerItem{
+			{Kind: "assignment", ItemKey: "report", Owner: owner, Status: "completed", Summary: "Final report", ResultRole: "deliverable", Source: ref, Result: ref, EventID: "ev-1", DeliveryID: "del-1", CompletedAt: &completedAt},
+			{Kind: "assignment", ItemKey: "notes", Owner: owner, Status: "completed", Summary: "Working notes", ResultRole: "evidence", Result: ref},
+			{Kind: "assignment", ItemKey: "draft", Owner: owner, Status: "review", Summary: "Draft awaiting acceptance", ResultRole: "deliverable", Result: ref},
+			{Kind: "assignment", ItemKey: "unavailable", Owner: owner, Status: "completed", Summary: "Secret shaped " + swarmTestToken, ResultRole: "deliverable", Detail: "PRIVATE-DETAIL"},
+			{Kind: "assignment", ItemKey: "ticket/done", Owner: owner, Status: "completed", Summary: "Ticket output", ResultRole: "deliverable", Result: ref, Detail: `{"schema":"cairn.campaign-ticket/1","disposition":"done","resolution":"Verified output"}`},
+		},
+	}
+	out := s.projectLine(line, v, f, swarmWindowView{}, swarmPromptView{}, time.Now())
+	if len(out.Deliverables) != 3 {
+		t.Fatalf("exactly completed deliverables: %+v", out.Deliverables)
+	}
+	report := out.Deliverables[0]
+	if report.Key != "report" || report.Title != "Final report" || report.Owner != "agent-2" || report.CompletedAt == nil || !report.CompletedAt.Equal(completedAt) || report.Source != ref || report.Result != ref || report.Event != "ev-1" || report.Delivery != "del-1" {
+		t.Fatalf("deliverable: %+v", report)
+	}
+	unavailable := out.Deliverables[1]
+	if unavailable.Key != "unavailable" || unavailable.Title != "Text withheld" || unavailable.Result != nil {
+		t.Fatalf("unavailable deliverable must list withheld without a result: %+v", unavailable)
+	}
+	ticketDone := out.Deliverables[2]
+	if ticketDone.Disposition != "done" || ticketDone.Resolution != "Verified output" {
+		t.Fatalf("ticket deliverable disposition: %+v", ticketDone)
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{owner, "PRIVATE-DETAIL", swarmTestToken} {
+		if strings.Contains(string(data), raw) {
+			t.Fatalf("raw principal/detail/secret leaked: %s", raw)
+		}
+	}
+	// Existing campaigns with nothing marked project no deliverables.
+	empty := s.projectLine(line, v, core.LineFacts{Labels: f.Labels}, swarmWindowView{}, swarmPromptView{}, time.Now())
+	if len(empty.Deliverables) != 0 {
+		t.Fatalf("empty campaign deliverables: %+v", empty.Deliverables)
+	}
+}

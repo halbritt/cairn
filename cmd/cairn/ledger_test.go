@@ -89,12 +89,18 @@ func TestLedgerCLIAndCampaignSendWithoutJournal(t *testing.T) {
 	t.Cleanup(func() { _ = srv.Close() })
 
 	// 1. ledger get
-	if _, err := run(ctx, []string{"ledger", "get", "--socket", sock, "--token-file", tok, "--repo", "repo", "--campaign", "alpha", "--kind", "assignment"}, strings.NewReader("")); err != nil || lastPath != "/v1/ledger-get" || lastBody["campaign"] != "alpha" {
+	if _, err := run(ctx, []string{"ledger", "get", "--socket", sock, "--token-file", tok, "--repo", "repo", "--campaign", "alpha", "--kind", "assignment", "--result-role", "deliverable"}, strings.NewReader("")); err != nil || lastPath != "/v1/ledger-get" || lastBody["campaign"] != "alpha" || lastBody["result_role"] != "deliverable" {
 		t.Fatalf("ledger get failed: path=%s body=%+v err=%v", lastPath, lastBody, err)
 	}
 	// 2. ledger set
-	if _, err := run(ctx, []string{"ledger", "set", "--socket", sock, "--token-file", tok, "--repo", "repo", "--campaign", "alpha", "--kind", "assignment", "--key", "slice-1", "--owner", "agent/w1", "--status", "planned", "--summary", "Slice 1"}, strings.NewReader("")); err != nil || lastPath != "/v1/ledger-item-set" || lastBody["item_key"] != "slice-1" {
+	if _, err := run(ctx, []string{"ledger", "set", "--socket", sock, "--token-file", tok, "--repo", "repo", "--campaign", "alpha", "--kind", "assignment", "--key", "slice-1", "--owner", "agent/w1", "--status", "planned", "--summary", "Slice 1", "--result-id", srcRecID, "--result-version", "1", "--result-role", "deliverable"}, strings.NewReader("")); err != nil || lastPath != "/v1/ledger-item-set" || lastBody["item_key"] != "slice-1" || lastBody["result_role"] != "deliverable" {
 		t.Fatalf("ledger set failed: path=%s body=%+v err=%v", lastPath, lastBody, err)
+	}
+	if _, err := run(ctx, []string{"ledger", "set", "--socket", sock, "--token-file", tok, "--campaign", "alpha", "--kind", "assignment", "--key", "slice-1", "--result-role", "bogus"}, strings.NewReader("")); err == nil {
+		t.Fatal("expected bogus --result-role on ledger set to fail")
+	}
+	if _, err := run(ctx, []string{"ledger", "get", "--socket", sock, "--token-file", tok, "--campaign", "alpha", "--item-result-role", "deliverable"}, strings.NewReader("")); err == nil {
+		t.Fatal("expected disallowed flag --item-result-role on ledger get to fail")
 	}
 	// 3. ledger sync-context
 	sessStr := uuid.NewString() + ":" + uuid.NewString()
@@ -110,7 +116,7 @@ func TestLedgerCLIAndCampaignSendWithoutJournal(t *testing.T) {
 		t.Fatalf("ledger send failed: path=%s body=%+v err=%v", lastPath, lastBody, err)
 	}
 	// 6. ledger complete
-	if _, err := run(ctx, []string{"ledger", "complete", "--socket", sock, "--token-file", tok, "--repo", "repo", "--campaign", "alpha", "--op-key", "op-comp-1", "--lease", leaseID, "--reply-to", "agent/root", "--shareable", "--stdin", "--item-key", "slice-1", delivID}, strings.NewReader("Result body")); err != nil || lastPath != "/v1/ledger-complete" || lastBody["delivery_id"] != delivID {
+	if _, err := run(ctx, []string{"ledger", "complete", "--socket", sock, "--token-file", tok, "--repo", "repo", "--campaign", "alpha", "--op-key", "op-comp-1", "--lease", leaseID, "--reply-to", "agent/root", "--shareable", "--stdin", "--item-key", "slice-1", "--item-result-role", "deliverable", delivID}, strings.NewReader("Result body")); err != nil || lastPath != "/v1/ledger-complete" || lastBody["delivery_id"] != delivID || lastBody["item_result_role"] != "deliverable" {
 		t.Fatalf("ledger complete failed: path=%s body=%+v err=%v", lastPath, lastBody, err)
 	}
 	// 7. ledger ack

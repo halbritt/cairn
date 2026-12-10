@@ -1750,6 +1750,9 @@
           "item_key": {
             "type": "string"
           },
+          "item_result_role": {
+            "type": "string"
+          },
           "item_status": {
             "type": "string"
           },
@@ -1818,6 +1821,12 @@
             ]
           },
           "item_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "item_result_role": {
             "type": [
               "string",
               "null"
@@ -1959,6 +1968,13 @@
           "campaign": {
             "type": "string"
           },
+          "completed_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -2001,6 +2017,9 @@
               }
             ]
           },
+          "result_role": {
+            "type": "string"
+          },
           "revision": {
             "maximum": 9223372036854775807,
             "minimum": -9223372036854775808,
@@ -2037,6 +2056,7 @@
           "kind",
           "owner",
           "repo",
+          "result_role",
           "revision",
           "status",
           "summary",
@@ -9011,6 +9031,9 @@
           "repo": {
             "type": "string"
           },
+          "result_role": {
+            "type": "string"
+          },
           "status": {
             "type": "string"
           }
@@ -9051,6 +9074,12 @@
             ]
           },
           "repo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result_role": {
             "type": [
               "string",
               "null"
@@ -17436,6 +17465,9 @@
               }
             ]
           },
+          "result_role": {
+            "type": "string"
+          },
           "source": {
             "anyOf": [
               {
@@ -17558,6 +17590,12 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "result_role": {
+            "type": [
+              "string",
+              "null"
             ]
           },
           "source": {
@@ -32443,6 +32481,12 @@
                           "null"
                         ]
                       },
+                      "item_result_role": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
                       "item_status": {
                         "type": [
                           "string",
@@ -32644,6 +32688,12 @@
                         ]
                       },
                       "repo": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "result_role": {
                         "type": [
                           "string",
                           "null"
@@ -33211,6 +33261,12 @@
                           {
                             "type": "null"
                           }
+                        ]
+                      },
+                      "result_role": {
+                        "type": [
+                          "string",
+                          "null"
                         ]
                       },
                       "source": {

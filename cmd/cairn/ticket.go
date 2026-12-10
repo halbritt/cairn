@@ -19,7 +19,7 @@ const ticketHelp = `Cairn campaign tickets
   cairn ticket open --campaign NAME --id ID --summary OUTCOME --acceptance CRITERIA --owner PRINCIPAL
   cairn ticket list --campaign NAME [--all]
   cairn ticket handoff --campaign NAME --id ID --owner PRINCIPAL --expected-revision N
-  cairn ticket close --campaign NAME --id ID --expected-revision N --disposition done|dropped|promoted|transferred --resolution TEXT
+  cairn ticket close --campaign NAME --id ID --expected-revision N --disposition done|dropped|promoted|transferred --resolution TEXT [--result-role deliverable|evidence]
 
 IDs are unique within a campaign. List defaults to open tickets in an active campaign.
 Use --all to include closed tickets and tickets in an inactive campaign.
@@ -32,13 +32,14 @@ Connection flags: --profile NAME | --token-file FILE | --operator, --socket PATH
 var ticketIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
 type campaignTicket struct {
-	ID       string                    `json:"id"`
-	Owner    string                    `json:"owner"`
-	Status   string                    `json:"status"`
-	Summary  string                    `json:"summary"`
-	Revision int64                     `json:"revision"`
-	Detail   core.CampaignTicketDetail `json:"detail"`
-	Result   *core.RecordVersionRef    `json:"result,omitempty"`
+	ID         string                    `json:"id"`
+	Owner      string                    `json:"owner"`
+	Status     string                    `json:"status"`
+	Summary    string                    `json:"summary"`
+	Revision   int64                     `json:"revision"`
+	Detail     core.CampaignTicketDetail `json:"detail"`
+	Result     *core.RecordVersionRef    `json:"result,omitempty"`
+	ResultRole string                    `json:"result_role"`
 }
 
 type campaignTicketList struct {
@@ -55,7 +56,7 @@ func ticketCommand(ctx context.Context, args []string, client *localapi.Client, 
 	f := flags("ticket " + subcommand)
 	connection := registerLedgerConnectionFlags(f)
 	campaign := f.String("campaign", "", "campaign name")
-	var id, summary, acceptance, owner, disposition, resolution, requestID string
+	var id, summary, acceptance, owner, disposition, resolution, requestID, resultRole string
 	var expectedRevision int64
 	var all bool
 	if subcommand != "list" {
@@ -76,6 +77,7 @@ func ticketCommand(ctx context.Context, args []string, client *localapi.Client, 
 		f.Int64Var(&expectedRevision, "expected-revision", 0, "expected ticket revision")
 		f.StringVar(&disposition, "disposition", "", "done, dropped, promoted, or transferred")
 		f.StringVar(&resolution, "resolution", "", "closure evidence, reason, or target")
+		f.StringVar(&resultRole, "result-role", "", "result role (deliverable|evidence)")
 	default:
 		return nil, invalid("unknown ticket subcommand; expected open, list, handoff, or close")
 	}
@@ -109,9 +111,12 @@ func ticketCommand(ctx context.Context, args []string, client *localapi.Client, 
 	} else if uuid.Validate(requestID) != nil {
 		return nil, invalid("--request-id must be a UUID")
 	}
+	if resultRole != "" && resultRole != "deliverable" && resultRole != "evidence" {
+		return nil, invalid("--result-role must be deliverable or evidence")
+	}
 	req := core.SetCampaignLedgerItemRequest{
 		RequestID: requestID, Campaign: *campaign, Kind: "assignment", ItemKey: "ticket/" + id,
-		Owner: owner, Summary: summary, ExpectedRevision: expectedRevision, Ticket: true,
+		Owner: owner, Summary: summary, ExpectedRevision: expectedRevision, Ticket: true, ResultRole: resultRole,
 	}
 	if subcommand != "open" && expectedRevision <= 0 {
 		return nil, invalid("positive --expected-revision is required")
@@ -191,7 +196,7 @@ func listCampaignTickets(repo, campaign string, all bool, callOp func(string, an
 		}
 		out.Tickets = append(out.Tickets, campaignTicket{
 			ID: strings.TrimPrefix(item.ItemKey, "ticket/"), Owner: item.Owner,
-			Status: item.Status, Summary: item.Summary, Revision: item.Revision, Detail: detail, Result: item.Result,
+			Status: item.Status, Summary: item.Summary, Revision: item.Revision, Detail: detail, Result: item.Result, ResultRole: item.ResultRole,
 		})
 	}
 	return out, nil

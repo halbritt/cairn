@@ -307,7 +307,8 @@ cairn ledger complete --token-file "$WORKER_TOKEN_FILE" \
   --agent-id "$WORKER_AGENT" --execution-id "$WORKER_EXEC" --repo "$COLLECTION" \
   --campaign CAMPAIGN_NAME --op-key complete-slice-auth \
   --lease LEASE_UUID --reply-to "agent/$COORD_AGENT" --shareable --stdin \
-  --item-key slice-auth --summary 'Completed slice-auth' DELIVERY_UUID < result.txt
+  --item-key slice-auth --item-result-role deliverable \
+  --summary 'Completed slice-auth' DELIVERY_UUID < result.txt
 
 cairn ledger get --token-file "$COORD_TOKEN_FILE" \
   --agent-id "$COORD_AGENT" --execution-id "$COORD_EXEC" --repo "$COLLECTION" \
@@ -320,7 +321,12 @@ coordinator. For other assignments, use the actual request publisher.
 when they are omitted. Look for `state: committed`, the exact `result` and
 the `reply_event` in its response. With `--item-key`, completion also links
 the result to the assignment. Check the `assignments` list from `ledger get`
-for the item key and its current status.
+for the item key and its current status. Pass `--item-result-role deliverable`
+when the result is what the campaign produced; unmarked results default to
+`evidence`, the role is part of the operation's intent, and
+`ledger get --result-role deliverable` (or `ledger set --result-role`)
+filters or corrects it. Only completed deliverables appear in the Swarm
+Deliverables view.
 
 - Typed ledger items (`assignment`, `decision`, `blocker`, `hold`) link exact source and
   result `(record_id, version)` references plus event and delivery UUIDs, and enforce

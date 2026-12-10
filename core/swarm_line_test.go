@@ -217,3 +217,54 @@ func TestSwarmCampaignEditorialVisibilityAndLandingScope(t *testing.T) {
 		t.Fatalf("unexpected handoff brief reference (body size %d)", len(body))
 	}
 }
+
+func TestSwarmLineDeliverableRefsAndCompletionTime(t *testing.T) {
+	ctx := context.Background()
+	f := newSwarmFixture(t, "deliverables")
+	worker, _ := f.member("deliverable-worker")
+	srcRef := &RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version}
+	set := func(key, status, role string) {
+		t.Helper()
+		if _, err := f.rootView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{
+			RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign, Kind: "assignment", ItemKey: key,
+			Owner: worker.Inbox, Status: status, Summary: "Item " + key, Result: srcRef, Source: srcRef, ResultRole: role,
+		}, f.dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A non-ticket deliverable must load its evidence references, and its
+	// completion time must come from the 097 transition journal.
+	set("produced", "completed", "deliverable")
+	set("supporting", "completed", "evidence")
+	set("missing-result", "completed", "deliverable")
+	// An unavailable result record keeps the row but never leaks a reference.
+	f.exec(`UPDATE cairn.campaign_ledger_item SET result_record_id=gen_random_uuid() WHERE repo=$1 AND campaign=$2 AND item_key='missing-result'`, f.repo, f.campaign)
+	// Move updated_at far from the journal time to prove it is never used.
+	f.exec(`UPDATE cairn.campaign_ledger_item SET updated_at=clock_timestamp()+interval '1 day' WHERE repo=$1 AND campaign=$2 AND item_key='produced'`, f.repo, f.campaign)
+	plant, err := f.op.ReadSwarmPlant(ctx, f.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, err := f.op.ReadSwarmLine(ctx, f.repo, "campaign", f.campaign, plant.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey := map[string]CampaignLedgerItem{}
+	for _, it := range line.Ledger {
+		byKey[it.ItemKey] = it
+	}
+	produced, ok := byKey["produced"]
+	if !ok || produced.ResultRole != "deliverable" || produced.Result == nil || *produced.Result != *srcRef || produced.Source == nil || *produced.Source != *srcRef {
+		t.Fatalf("deliverable refs not loaded: %+v", produced)
+	}
+	if produced.CompletedAt == nil || produced.CompletedAt.After(time.Now().Add(time.Hour)) {
+		t.Fatalf("completion time not from transition journal: %+v (updated %v)", produced.CompletedAt, produced.UpdatedAt)
+	}
+	missing, ok := byKey["missing-result"]
+	if !ok || missing.ResultRole != "deliverable" || missing.Result != nil {
+		t.Fatalf("unavailable deliverable must list without a result ref: %+v", missing)
+	}
+	if supporting := byKey["supporting"]; supporting.ResultRole != "evidence" || supporting.Result != nil {
+		t.Fatalf("evidence item must stay evidence and unloaded: %+v", supporting)
+	}
+}

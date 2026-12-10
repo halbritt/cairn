@@ -11,24 +11,25 @@ import (
 )
 
 type factoryLine struct {
-	Name            string           `json:"name"`
-	Kind            string           `json:"kind"`
-	Purpose         string           `json:"purpose,omitempty"`
-	Root            string           `json:"root,omitempty"`
-	Created         *time.Time       `json:"created,omitempty"`
-	Also            []plantOther     `json:"also,omitempty"`
-	Assignments     map[string]int   `json:"assignments,omitempty"`
-	Brief           *lineBrief       `json:"brief,omitempty"`
-	Work            []lineAssignment `json:"work,omitempty"`
-	Tickets         []lineTicket     `json:"tickets,omitempty"`
-	TicketHistory   []lineTicket     `json:"ticket_history,omitempty"`
-	Landings        []lineLanding    `json:"landings,omitempty"`
-	Gates           []lineGate       `json:"gates,omitempty"`
-	Agents          []lineAgent      `json:"agents"`
-	Offline         []lineOffline    `json:"offline,omitempty"`
-	LeadUnavailable string           `json:"lead_unavailable,omitempty"`
-	Messages        []lineEnvelope   `json:"messages,omitempty"`
-	Requests        []lineRequest    `json:"requests,omitempty"`
+	Name            string            `json:"name"`
+	Kind            string            `json:"kind"`
+	Purpose         string            `json:"purpose,omitempty"`
+	Root            string            `json:"root,omitempty"`
+	Created         *time.Time        `json:"created,omitempty"`
+	Also            []plantOther      `json:"also,omitempty"`
+	Assignments     map[string]int    `json:"assignments,omitempty"`
+	Brief           *lineBrief        `json:"brief,omitempty"`
+	Work            []lineAssignment  `json:"work,omitempty"`
+	Tickets         []lineTicket      `json:"tickets,omitempty"`
+	TicketHistory   []lineTicket      `json:"ticket_history,omitempty"`
+	Deliverables    []lineDeliverable `json:"deliverables,omitempty"`
+	Landings        []lineLanding     `json:"landings,omitempty"`
+	Gates           []lineGate        `json:"gates,omitempty"`
+	Agents          []lineAgent       `json:"agents"`
+	Offline         []lineOffline     `json:"offline,omitempty"`
+	LeadUnavailable string            `json:"lead_unavailable,omitempty"`
+	Messages        []lineEnvelope    `json:"messages,omitempty"`
+	Requests        []lineRequest     `json:"requests,omitempty"`
 }
 type lineBrief struct {
 	RecordID string    `json:"record_id"`
@@ -51,6 +52,19 @@ type lineTicket struct {
 	Owner       string                 `json:"owner"`
 	Status      string                 `json:"status"`
 	Acceptance  string                 `json:"acceptance,omitempty"`
+	Disposition string                 `json:"disposition,omitempty"`
+	Resolution  string                 `json:"resolution,omitempty"`
+	Source      *core.RecordVersionRef `json:"source,omitempty"`
+	Result      *core.RecordVersionRef `json:"result,omitempty"`
+	Event       string                 `json:"event,omitempty"`
+	Delivery    string                 `json:"delivery,omitempty"`
+}
+type lineDeliverable struct {
+	Key         string                 `json:"key"`
+	FoldID      string                 `json:"fold_id,omitempty"`
+	Title       string                 `json:"title"`
+	Owner       string                 `json:"owner"`
+	CompletedAt *time.Time             `json:"completed_at,omitempty"`
 	Disposition string                 `json:"disposition,omitempty"`
 	Resolution  string                 `json:"resolution,omitempty"`
 	Source      *core.RecordVersionRef `json:"source,omitempty"`
@@ -302,6 +316,20 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 		if i.Kind == "assignment" {
 			terminal := i.Status == "completed" || i.Status == "cancelled"
 			summary := s.lineSummary(i.Summary)
+			if i.ResultRole == "deliverable" && i.Status == "completed" {
+				d := lineDeliverable{
+					Key: s.lineText(i.ItemKey), Title: summary, Owner: label(i.Owner),
+					CompletedAt: i.CompletedAt, Source: i.Source, Result: i.Result, Event: i.EventID, Delivery: i.DeliveryID,
+				}
+				if d.Key == "Text withheld" {
+					d.FoldID, _ = s.plantLineName("deliverable", i.ItemKey)
+				}
+				if detail, ok := i.TicketDetail(); ok {
+					d.Disposition = s.lineText(detail.Disposition)
+					d.Resolution = s.lineText(detail.Resolution)
+				}
+				out.Deliverables = append(out.Deliverables, d)
+			}
 			if detail, ok := i.TicketDetail(); ok {
 				key := strings.TrimPrefix(i.ItemKey, "ticket/")
 				ticket := lineTicket{

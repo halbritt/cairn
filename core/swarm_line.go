@@ -223,15 +223,21 @@ func (s *Store) ReadSwarmLine(ctx context.Context, repo, kind, name string, gene
 }
 
 func readSwarmLineLedger(ctx context.Context, tx pgx.Tx, repo, campaign string) ([]CampaignLedgerItem, error) {
-	// Only ticket candidates need detail and references. The linked objects are
-	// checked in the same snapshot, with the same destination as the Line.
+	// Only ticket candidates need detail, and ticket or completed-deliverable
+	// candidates need references. The linked objects are checked in the same
+	// snapshot, with the same destination as the Line. Completion time comes
+	// only from the 097 transition journal, never from updated_at.
 	rows, err := tx.Query(ctx, `
 		SELECT i.kind,i.item_key,i.owner,i.status,i.summary,i.due_at,i.created_at,
-			CASE WHEN ticket.candidate THEN i.detail ELSE '' END,
+			CASE WHEN ticket.is_ticket THEN i.detail ELSE '' END,
 			sm.record_id::text,sv.version,rm.record_id::text,rv.version,
-			coalesce(ev.event_id::text,''),coalesce(CASE WHEN de.event_id IS NOT NULL THEN dl.delivery_id::text END,'')
+			coalesce(ev.event_id::text,''),coalesce(CASE WHEN de.event_id IS NOT NULL THEN dl.delivery_id::text END,''),
+			i.result_role,
+			(SELECT max(t.changed_at) FROM cairn.campaign_ledger_transition t
+				WHERE t.repo=i.repo AND t.campaign=i.campaign AND t.kind=i.kind AND t.item_key=i.item_key AND t.new_status='completed')
 		FROM cairn.campaign_ledger_item i
-		CROSS JOIN LATERAL (SELECT i.kind='assignment' AND i.item_key LIKE 'ticket/%' AS candidate) ticket
+		CROSS JOIN LATERAL (SELECT i.kind='assignment' AND i.item_key LIKE 'ticket/%' AS is_ticket,
+			i.kind='assignment' AND (i.item_key LIKE 'ticket/%' OR (i.result_role='deliverable' AND i.status='completed')) AS candidate) ticket
 		LEFT JOIN cairn.record_version sv ON ticket.candidate AND sv.repo=i.repo AND sv.record_id=i.source_record_id
 			AND sv.version=i.source_version AND sv.payload_deleted_by IS NULL
 		LEFT JOIN cairn.memory_record sm ON sm.record_id=sv.record_id AND sm.lifecycle='active' AND (sm.sensitivity='shareable' OR $3)
@@ -253,7 +259,7 @@ func readSwarmLineLedger(ctx context.Context, tx pgx.Tx, repo, campaign string) 
 		var srcID, resultID *string
 		var srcVersion, resultVersion *int
 		err := r.Scan(&item.Kind, &item.ItemKey, &item.Owner, &item.Status, &item.Summary, &item.DueAt, &item.CreatedAt,
-			&item.Detail, &srcID, &srcVersion, &resultID, &resultVersion, &item.EventID, &item.DeliveryID)
+			&item.Detail, &srcID, &srcVersion, &resultID, &resultVersion, &item.EventID, &item.DeliveryID, &item.ResultRole, &item.CompletedAt)
 		if srcID != nil && srcVersion != nil {
 			item.Source = &RecordVersionRef{RecordID: *srcID, Version: *srcVersion}
 		}

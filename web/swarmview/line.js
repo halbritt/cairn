@@ -242,6 +242,43 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
       tickets.append(node("p", "line-meta", "No campaign tickets yet."));
     }
   }
+  const deliverables = replace("line-deliverables");
+  if (campaign) {
+    deliverables.append(node("h3", null, "Deliverables"));
+    const entries = line.deliverables || [];
+    if (entries.length) {
+      const list = node("ul");
+      for (const d of entries) {
+        const card = fold("deliverable/" + (d.fold_id || d.key), "");
+        card.className = "line-ticket line-deliverable";
+        const summary = card.firstElementChild;
+        summary.append(node("span", "ticket-key", d.key),
+          node("strong", "ticket-title", d.title));
+        const holder = node("span", "ticket-holder", "Owner · ");
+        holder.append(/^agent-\d+$/.test(d.owner || "") ? link("/agent/" + d.owner, d.owner) : d.owner || "Unknown agent");
+        summary.append(holder);
+        if (d.completed_at) summary.append(node("span", "ticket-holder", "Completed · " + date(d.completed_at)));
+        const fields = node("dl");
+        const field = (label, value, reference = false) => {
+          const content = node("dd");
+          content.append(value && reference ? node("code", null, value) : value || "Unavailable");
+          fields.append(node("dt", null, label), content);
+        };
+        const record = (r) => (r ? r.record_id + " · version " + r.version : "");
+        if (d.disposition) field("Disposition", d.disposition);
+        if (d.resolution) field("Resolution", d.resolution);
+        field("Source evidence", record(d.source), true);
+        field("Result evidence", record(d.result), true);
+        field("Event reference", d.event, true);
+        field("Delivery reference", d.delivery, true);
+        card.append(fields);
+        item(list, card);
+      }
+      deliverables.append(list);
+    } else {
+      deliverables.append(node("p", "line-meta", "No deliverables marked yet."));
+    }
+  }
   const assignments = replace("line-assignments");
   if (line.work?.length) {
     const rows = fold("work", "Assignments (" + line.work.length + ")");

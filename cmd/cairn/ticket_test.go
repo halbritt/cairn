@@ -55,8 +55,8 @@ func TestTicketCommandCampaignLedgerRoutes(t *testing.T) {
 			data = core.CampaignLedgerSnapshot{
 				Schema: core.CampaignLedgerSchema, Campaign: core.TeamCampaign{Campaign: req.Campaign, Active: campaigns[req.Campaign]},
 				Assignments: []core.CampaignLedgerItem{
-					{Kind: "assignment", ItemKey: "ticket/open", Status: "planned", Detail: typedDetail, Revision: 1},
-					{Kind: "assignment", ItemKey: "ticket/closed", Status: "completed", Detail: closedDetail, Revision: 2, Result: &result},
+					{Kind: "assignment", ItemKey: "ticket/open", Status: "planned", Detail: typedDetail, Revision: 1, ResultRole: "evidence"},
+					{Kind: "assignment", ItemKey: "ticket/closed", Status: "completed", Detail: closedDetail, Revision: 2, Result: &result, ResultRole: "deliverable"},
 					{Kind: "assignment", ItemKey: "ticket/legacy", Status: "planned", Detail: "old detail", Revision: 1},
 					{Kind: "assignment", ItemKey: "ordinary", Status: "planned", Detail: typedDetail, Revision: 1},
 				},
@@ -137,6 +137,11 @@ func TestTicketCommandCampaignLedgerRoutes(t *testing.T) {
 			t.Fatalf("wrong close request: %+v, detail %+v", closeReq, detail)
 		}
 	}
+	roleClose := mutation(append(slices.Clone(session), "close", "--campaign", "alpha", "--id", "open",
+		"--expected-revision", "2", "--disposition", "done", "--resolution", "verified", "--result-role", "deliverable"))
+	if roleClose.ResultRole != "deliverable" || roleClose.Status != "completed" {
+		t.Fatalf("wrong close result role: %+v", roleClose)
+	}
 
 	for _, tc := range []struct {
 		campaign string
@@ -167,10 +172,10 @@ func TestTicketCommandCampaignLedgerRoutes(t *testing.T) {
 			if entry.Detail.Acceptance != "green" || entry.Revision < 1 {
 				t.Fatalf("list lost acceptance or revision: %+v", entry)
 			}
-			if entry.ID == "closed" && (entry.Result == nil || *entry.Result != result) {
+			if entry.ID == "closed" && (entry.Result == nil || *entry.Result != result || entry.ResultRole != "deliverable") {
 				t.Fatalf("list lost the closed ticket's result reference: %+v", entry)
 			}
-			if entry.ID == "open" && entry.Result != nil {
+			if entry.ID == "open" && (entry.Result != nil || entry.ResultRole != "evidence") {
 				t.Fatalf("list invented a result reference: %+v", entry)
 			}
 		}
@@ -193,6 +198,8 @@ func TestTicketCommandValidationBeforeConnect(t *testing.T) {
 		{"handoff", "--campaign", "alpha", "--id", "open", "--owner", "agent/next", "--expected-revision", "1", "--request-id", ""},
 		{"close", "--campaign", "alpha", "--id", "open", "--expected-revision", "1", "--disposition", "unknown", "--resolution", "reason"},
 		{"close", "--campaign", "alpha", "--id", "open", "--expected-revision", "1", "--disposition", "transferred"},
+		{"close", "--campaign", "alpha", "--id", "open", "--expected-revision", "1", "--disposition", "done", "--resolution", "reason", "--result-role", "bogus"},
+		{"open", "--campaign", "alpha", "--id", "open", "--summary", "Ship", "--acceptance", "green", "--owner", "agent/first", "--result-role", "deliverable"},
 	} {
 		if _, err := run(context.Background(), append([]string{"ticket"}, input...), strings.NewReader("")); core.Code(err) != "INVALID_REQUEST" {
 			t.Fatalf("invalid invocation %v returned %v", input, err)

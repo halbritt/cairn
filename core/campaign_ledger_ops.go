@@ -46,20 +46,21 @@ type CampaignSendResult struct {
 }
 
 type CampaignCompleteRequest struct {
-	Repo          string `json:"repo,omitempty"`
-	Campaign      string `json:"campaign"`
-	OpKey         string `json:"op_key"`
-	DeliveryID    string `json:"delivery_id"`
-	LeaseID       string `json:"lease_id,omitempty"`
-	Body          string `json:"body"`
-	SourceKind    string `json:"source_kind,omitempty"`
-	Shareable     bool   `json:"shareable,omitempty"`
-	ReplyTo       string `json:"reply_to,omitempty"`
-	CausationID   string `json:"causation_id,omitempty"`
-	CorrelationID string `json:"correlation_id,omitempty"`
-	Summary       string `json:"summary,omitempty"`
-	ItemKey       string `json:"item_key,omitempty"`
-	ItemStatus    string `json:"item_status,omitempty"`
+	Repo           string `json:"repo,omitempty"`
+	Campaign       string `json:"campaign"`
+	OpKey          string `json:"op_key"`
+	DeliveryID     string `json:"delivery_id"`
+	LeaseID        string `json:"lease_id,omitempty"`
+	Body           string `json:"body"`
+	SourceKind     string `json:"source_kind,omitempty"`
+	Shareable      bool   `json:"shareable,omitempty"`
+	ReplyTo        string `json:"reply_to,omitempty"`
+	CausationID    string `json:"causation_id,omitempty"`
+	CorrelationID  string `json:"correlation_id,omitempty"`
+	Summary        string `json:"summary,omitempty"`
+	ItemKey        string `json:"item_key,omitempty"`
+	ItemStatus     string `json:"item_status,omitempty"`
+	ItemResultRole string `json:"item_result_role,omitempty"`
 }
 
 type CampaignCompleteResult struct {
@@ -351,7 +352,7 @@ func trimmedFallbackSummary(explicitSummary, body string) string {
 	return ""
 }
 
-func (s *Store) finalizeJournalAndLink(ctx context.Context, repo, campaign, opKey, opSens, itemKey, itemKind, explicitStatus, implicitStatus, defaultOwner string, dest Destination, src *RecordVersionRef, eventID, deliveryID, replyEventID string, res *RecordVersionRef, fallbackSummary string) error {
+func (s *Store) finalizeJournalAndLink(ctx context.Context, repo, campaign, opKey, opSens, itemKey, itemKind, explicitStatus, implicitStatus, defaultOwner, itemResultRole string, dest Destination, src *RecordVersionRef, eventID, deliveryID, replyEventID string, res *RecordVersionRef, fallbackSummary string) error {
 	tx, err := s.eventTransaction(repo).begin(ctx)
 	if err != nil {
 		return err
@@ -386,7 +387,7 @@ func (s *Store) finalizeJournalAndLink(ctx context.Context, repo, campaign, opKe
 		}
 		req := SetCampaignLedgerItemRequest{
 			Repo: repo, Campaign: campaign, Kind: itemKind, ItemKey: itemKey,
-			Status: status, Source: src, EventID: eventID, DeliveryID: deliveryID, Result: res,
+			Status: status, Source: src, EventID: eventID, DeliveryID: deliveryID, Result: res, ResultRole: itemResultRole,
 		}
 		if !exists {
 			if itemKind == "assignment" && defaultOwner != "" {
@@ -506,7 +507,7 @@ func (s *Store) CampaignPublish(ctx context.Context, req CampaignPublishRequest,
 	if req.ItemKey != "" && (req.ItemKind == "" || req.ItemKind == "assignment") {
 		implicitStatus = "dispatched"
 	}
-	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, req.ItemKind, req.ItemStatus, implicitStatus, defOwner, dest, &src, ev.EventID, "", "", nil, ev.Summary); err != nil {
+	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, req.ItemKind, req.ItemStatus, implicitStatus, defOwner, "", dest, &src, ev.EventID, "", "", nil, ev.Summary); err != nil {
 		return AgentEvent{}, err
 	}
 	return ev, nil
@@ -613,7 +614,7 @@ func (s *Store) CampaignSend(ctx context.Context, req CampaignSendRequest, dest 
 		implicitStatus = "dispatched"
 	}
 	fallbackSum := trimmedFallbackSummary(ev.Summary, req.Body)
-	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, req.ItemKind, req.ItemStatus, implicitStatus, defOwner, dest, &srcRef, ev.EventID, "", "", nil, fallbackSum); err != nil {
+	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, req.ItemKind, req.ItemStatus, implicitStatus, defOwner, "", dest, &srcRef, ev.EventID, "", "", nil, fallbackSum); err != nil {
 		return empty, err
 	}
 	return CampaignSendResult{
@@ -700,7 +701,7 @@ func (s *Store) CampaignAck(ctx context.Context, req CampaignAckRequest, dest De
 	if err != nil {
 		return AgentDelivery{}, err
 	}
-	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, req.ItemKind, req.ItemStatus, "", "", dest, nil, deliv.Event.EventID, deliv.DeliveryID, "", nil, deliv.Event.Summary); err != nil {
+	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, req.ItemKind, req.ItemStatus, "", "", "", dest, nil, deliv.Event.EventID, deliv.DeliveryID, "", nil, deliv.Event.Summary); err != nil {
 		return AgentDelivery{}, err
 	}
 	return deliv, nil
@@ -717,6 +718,9 @@ func (s *Store) CampaignComplete(ctx context.Context, req CampaignCompleteReques
 	}
 	if err := validateOpHeader(repo, req.Campaign, req.OpKey, req.ItemKey, "assignment", req.ItemStatus); err != nil {
 		return empty, err
+	}
+	if req.ItemResultRole != "" && !validResultRole(req.ItemResultRole) {
+		return empty, failure("INVALID_REQUEST", "item_result_role must be deliverable or evidence")
 	}
 	if validID(req.DeliveryID) != nil {
 		return empty, failure("INVALID_REQUEST", "delivery_id UUID required")
@@ -772,21 +776,22 @@ func (s *Store) CampaignComplete(ctx context.Context, req CampaignCompleteReques
 	}
 	bodySum := sha256.Sum256([]byte(req.Body))
 	intentHash, err := hashCampaignIntent(struct {
-		Op            string `json:"op"`
-		Repo          string `json:"repo"`
-		Campaign      string `json:"campaign"`
-		Destination   string `json:"destination"`
-		DeliveryID    string `json:"delivery_id"`
-		BodySHA256    string `json:"body_sha256"`
-		SourceKind    string `json:"source_kind"`
-		Shareable     bool   `json:"shareable"`
-		ReplyTo       string `json:"reply_to,omitempty"`
-		CausationID   string `json:"causation_id,omitempty"`
-		CorrelationID string `json:"correlation_id,omitempty"`
-		Summary       string `json:"summary,omitempty"`
-		ItemKey       string `json:"item_key,omitempty"`
-		ItemStatus    string `json:"item_status,omitempty"`
-	}{"complete", repo, req.Campaign, dest.Name, req.DeliveryID, hex.EncodeToString(bodySum[:]), srcKind, req.Shareable, req.ReplyTo, req.CausationID, req.CorrelationID, req.Summary, req.ItemKey, req.ItemStatus})
+		Op             string `json:"op"`
+		Repo           string `json:"repo"`
+		Campaign       string `json:"campaign"`
+		Destination    string `json:"destination"`
+		DeliveryID     string `json:"delivery_id"`
+		BodySHA256     string `json:"body_sha256"`
+		SourceKind     string `json:"source_kind"`
+		Shareable      bool   `json:"shareable"`
+		ReplyTo        string `json:"reply_to,omitempty"`
+		CausationID    string `json:"causation_id,omitempty"`
+		CorrelationID  string `json:"correlation_id,omitempty"`
+		Summary        string `json:"summary,omitempty"`
+		ItemKey        string `json:"item_key,omitempty"`
+		ItemStatus     string `json:"item_status,omitempty"`
+		ItemResultRole string `json:"item_result_role,omitempty"`
+	}{"complete", repo, req.Campaign, dest.Name, req.DeliveryID, hex.EncodeToString(bodySum[:]), srcKind, req.Shareable, req.ReplyTo, req.CausationID, req.CorrelationID, req.Summary, req.ItemKey, req.ItemStatus, req.ItemResultRole})
 	if err != nil {
 		return empty, err
 	}
@@ -850,7 +855,7 @@ func (s *Store) CampaignComplete(ctx context.Context, req CampaignCompleteReques
 		implicitStatus = "completed"
 	}
 	fallbackSum := trimmedFallbackSummary(req.Summary, req.Body)
-	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, "assignment", req.ItemStatus, implicitStatus, "", dest, nil, deliv.Event.EventID, deliv.DeliveryID, replyEvID, &resRef, fallbackSum); err != nil {
+	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, "assignment", req.ItemStatus, implicitStatus, "", req.ItemResultRole, dest, nil, deliv.Event.EventID, deliv.DeliveryID, replyEvID, &resRef, fallbackSum); err != nil {
 		return empty, err
 	}
 	return CampaignCompleteResult{

@@ -248,6 +248,18 @@ evidence and delivery references. Closed cards show the last owner and final
 disposition. The three most recently updated closed cards are visible first.
 **Earlier closed** opens the rest. The lanes stack on phones.
 
+Below the tickets, **Deliverables** lists exactly the completed assignments
+whose single result was marked `deliverable` (at `ledger complete` with
+`--item-result-role deliverable`, by `ledger set --result-role`, or confirmed
+at `ticket close --result-role`). Unmarked results default to `evidence` and
+never appear there. Each deliverable shows its title, owner (linked to its
+Station) and completion time from the ledger transition journal, and expands
+to the same source, result, event and delivery references as its ticket card,
+so evidence stays one click away. A result that is ineligible under the
+view's sensitivity rules reads **Unavailable** and never leaks. Campaigns
+with nothing marked show only the empty section; acceptance and status
+semantics are unchanged.
+
 **Works on** shows the agent's open assignment in this campaign, reported task,
 first eligible prompt line, held request summary or last sent message summary,
 in that order. Generated ledger counts are skipped. Agent-origin starts carry

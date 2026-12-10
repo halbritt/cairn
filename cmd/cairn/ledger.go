@@ -18,12 +18,12 @@ import (
 const ledgerHelp = `Cairn hosted campaign ledger (authenticated API or --operator; no private journal files)
 
 Subcommands:
-  cairn ledger get --campaign NAME [--kind assignment|decision|blocker|hold] [--status STATUS] [--owner PRINCIPAL] [--op-limit N]
-  cairn ledger set --campaign NAME --kind assignment|decision|blocker|hold --key KEY [--status STATUS] [--summary TEXT] [--owner PRINCIPAL] [--detail TEXT] [--source-id UUID --source-version N] [--result-id UUID --result-version N] [--event-id UUID] [--delivery-id UUID] [--due RFC3339] [--expected-revision N] [--request-id UUID]
+  cairn ledger get --campaign NAME [--kind assignment|decision|blocker|hold] [--status STATUS] [--owner PRINCIPAL] [--result-role deliverable|evidence] [--op-limit N]
+  cairn ledger set --campaign NAME --kind assignment|decision|blocker|hold --key KEY [--status STATUS] [--summary TEXT] [--owner PRINCIPAL] [--detail TEXT] [--source-id UUID --source-version N] [--result-id UUID --result-version N] [--result-role deliverable|evidence] [--event-id UUID] [--delivery-id UUID] [--due RFC3339] [--expected-revision N] [--request-id UUID]
   cairn ledger sync-context --campaign NAME [--request-id UUID]
   cairn ledger publish --campaign NAME --op-key KEY (--to PRINCIPAL | --topic TOPIC | --pool POOL [--workspace PATH --harness NAME --model NAME --capability CAP]) --kind EVENT_KIND --version N RECORD_UUID [--summary TEXT] [--blocker] [--action none|review|decide] [--supersedes KEY] [--causation-id UUID] [--correlation-id UUID] [--expect-by RFC3339] [--expect-next-by RFC3339] [--item-key KEY] [--item-kind KIND] [--item-status STATUS]
   cairn ledger send --campaign NAME --op-key KEY (--to PRINCIPAL | --topic TOPIC | --pool POOL [--workspace PATH --harness NAME --model NAME --capability CAP]) --kind EVENT_KIND --stdin [--plain] [--shareable] [--source-kind NOTE_KIND] [--summary TEXT] [--blocker] [--action none|review|decide] [--supersedes KEY] [--causation-id UUID] [--correlation-id UUID] [--expect-by RFC3339] [--expect-next-by RFC3339] [--item-key KEY] [--item-kind KIND] [--item-status STATUS]
-  cairn ledger complete --campaign NAME --op-key KEY [--lease LEASE_UUID] --stdin [--shareable] [--source-kind NOTE_KIND] [--reply-to PRINCIPAL] [--causation-id UUID] [--correlation-id UUID] [--summary TEXT] [--item-key KEY] [--item-status STATUS] DELIVERY_UUID
+  cairn ledger complete --campaign NAME --op-key KEY [--lease LEASE_UUID] --stdin [--shareable] [--source-kind NOTE_KIND] [--reply-to PRINCIPAL] [--causation-id UUID] [--correlation-id UUID] [--summary TEXT] [--item-key KEY] [--item-status STATUS] [--item-result-role deliverable|evidence] DELIVERY_UUID
   cairn ledger ack --campaign NAME --op-key KEY [--lease LEASE_UUID] [--disposition handled|ignored|failed] [--code CODE] [--item-key KEY] [--item-kind KIND] [--item-status STATUS] DELIVERY_UUID
   cairn ledger handoff-check --campaign NAME
   cairn ledger compact --campaign NAME [--request-id UUID]
@@ -36,12 +36,12 @@ Do not keep private intent, result, or receipt files on disk; retry uncertain pu
 
 var ledgerSubcommandAllowedFlags = map[string]map[string]bool{
 	"get": {
-		"campaign": true, "kind": true, "status": true, "owner": true, "op-limit": true,
+		"campaign": true, "kind": true, "status": true, "owner": true, "result-role": true, "op-limit": true,
 	},
 	"set": {
 		"campaign": true, "kind": true, "key": true, "status": true, "summary": true,
 		"owner": true, "detail": true, "source-id": true, "source-version": true,
-		"result-id": true, "result-version": true, "event-id": true, "delivery-id": true,
+		"result-id": true, "result-version": true, "result-role": true, "event-id": true, "delivery-id": true,
 		"due": true, "expected-revision": true, "request-id": true,
 	},
 	"sync-context": {
@@ -68,7 +68,7 @@ var ledgerSubcommandAllowedFlags = map[string]map[string]bool{
 		"campaign": true, "op-key": true, "lease": true, "stdin": true,
 		"shareable": true, "source-kind": true, "reply-to": true,
 		"causation-id": true, "correlation-id": true, "summary": true,
-		"item-key": true, "item-status": true,
+		"item-key": true, "item-status": true, "item-result-role": true,
 	},
 	"ack": {
 		"campaign": true, "op-key": true, "lease": true, "disposition": true,
@@ -110,6 +110,7 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 	sourceVer := f.Int("source-version", 0, "source record version")
 	resultID := f.String("result-id", "", "result record UUID")
 	resultVer := f.Int("result-version", 0, "result record version")
+	resultRole := f.String("result-role", "", "result role (deliverable|evidence)")
 	eventID := f.String("event-id", "", "linked event UUID")
 	deliveryIDFlag := f.String("delivery-id", "", "linked delivery UUID")
 	dueStr := f.String("due", "", "due timestamp (RFC3339)")
@@ -145,6 +146,7 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 	linkKey := f.String("item-key", "", "linked ledger item key")
 	linkKind := f.String("item-kind", "", "linked ledger item kind")
 	linkStatus := f.String("item-status", "", "linked ledger item status")
+	linkResultRole := f.String("item-result-role", "", "linked ledger item result role (deliverable|evidence)")
 	ifNeeded := f.Bool("if-needed", false, "only hand off if coordinator age or compaction threshold is reached")
 	toSessionFlag := f.String("to-session", "", "successor AGENT_UUID:EXECUTION_UUID")
 	toAgentID := f.String("to-agent-id", "", "successor agent UUID")
@@ -193,7 +195,7 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 		*opKey, *to, *topic, *pool, *workspace, *harness, *model, capabilities,
 		*version, *blocker, *action, *supersedes, *causationID, *correlationID, *expectByStr, *expectNextByStr,
 		*stdin, *plain, *shareable, *sourceKind, *lease, *replyTo, *disposition, *code, *linkKey, *linkKind, *linkStatus,
-		*ifNeeded, *toSessionFlag, *toAgentID, *toExecutionID, *newBinding, *newNativeSession, *project, *deliveryMode, *reason, *note)
+		*ifNeeded, *toSessionFlag, *toAgentID, *toExecutionID, *newBinding, *newNativeSession, *project, *deliveryMode, *reason, *note, *resultRole, *linkResultRole)
 }
 
 func dispatchLedgerSubcommand(
@@ -205,7 +207,7 @@ func dispatchLedgerSubcommand(
 	opKey, to, topic, pool, workspace, harness, model string, capabilities []string,
 	version int, blocker bool, action, supersedes, causationID, correlationID, expectByStr, expectNextByStr string,
 	stdin, plain, shareable bool, sourceKind, lease, replyTo, disposition, code, linkKey, linkKind, linkStatus string,
-	ifNeeded bool, toSessionFlag, toAgentID, toExecutionID, newBinding, newNativeSession, project, deliveryMode, reason, note string,
+	ifNeeded bool, toSessionFlag, toAgentID, toExecutionID, newBinding, newNativeSession, project, deliveryMode, reason, note, resultRole, linkResultRole string,
 ) (any, error) {
 	if provided["summary"] && strings.TrimSpace(summary) == "" {
 		return nil, invalid("--summary cannot be empty when specified")
@@ -215,8 +217,11 @@ func dispatchLedgerSubcommand(
 		if f.NArg() != 0 {
 			return nil, invalid("ledger get takes no positional arguments")
 		}
+		if resultRole != "" && resultRole != "deliverable" && resultRole != "evidence" {
+			return nil, invalid("--result-role must be deliverable or evidence")
+		}
 		return callOp("ledger-get", core.GetCampaignLedgerRequest{
-			Repo: repo, Campaign: campaign, Kind: kind, Status: status, Owner: owner, OpLimit: opLimit,
+			Repo: repo, Campaign: campaign, Kind: kind, Status: status, Owner: owner, ResultRole: resultRole, OpLimit: opLimit,
 		})
 	case "set":
 		if f.NArg() != 0 || kind == "" || itemKeyFlag == "" {
@@ -248,10 +253,13 @@ func dispatchLedgerSubcommand(
 			}
 			dueAt = &t
 		}
+		if resultRole != "" && resultRole != "deliverable" && resultRole != "evidence" {
+			return nil, invalid("--result-role must be deliverable or evidence")
+		}
 		return callOp("ledger-item-set", core.SetCampaignLedgerItemRequest{
 			RequestID: reqID, Repo: repo, Campaign: campaign, Kind: kind, ItemKey: itemKeyFlag,
 			Owner: owner, Status: status, Summary: summary, Detail: detailPtr,
-			Source: srcRef, Result: resRef, EventID: eventID, DeliveryID: deliveryIDFlag,
+			Source: srcRef, Result: resRef, ResultRole: resultRole, EventID: eventID, DeliveryID: deliveryIDFlag,
 			DueAt: dueAt, ExpectedRevision: expectedRevision,
 		})
 	case "sync-context":
@@ -369,11 +377,14 @@ func dispatchLedgerSubcommand(
 		if len(body) == 0 || len(body) > 65536 || strings.TrimSpace(string(body)) == "" || !utf8.Valid(body) {
 			return nil, invalid("ledger complete requires 1-65536 bytes of nonblank UTF-8 text on stdin")
 		}
+		if linkResultRole != "" && linkResultRole != "deliverable" && linkResultRole != "evidence" {
+			return nil, invalid("--item-result-role must be deliverable or evidence")
+		}
 		return callOp("ledger-complete", core.CampaignCompleteRequest{
 			Repo: repo, Campaign: campaign, OpKey: opKey, DeliveryID: f.Arg(0),
 			LeaseID: lease, Body: string(body), SourceKind: sourceKind, Shareable: shareable,
 			ReplyTo: replyTo, CausationID: causationID, CorrelationID: correlationID,
-			Summary: summary, ItemKey: linkKey, ItemStatus: linkStatus,
+			Summary: summary, ItemKey: linkKey, ItemStatus: linkStatus, ItemResultRole: linkResultRole,
 		})
 	case "ack":
 		if f.NArg() != 1 || opKey == "" {

@@ -34,11 +34,19 @@ type CampaignLedgerItem struct {
 	EventID    string            `json:"event_id,omitempty"`
 	DeliveryID string            `json:"delivery_id,omitempty"`
 	Result     *RecordVersionRef `json:"result,omitempty"`
+	ResultRole string            `json:"result_role"`
 	DueAt      *time.Time        `json:"due_at,omitempty"`
 	Revision   int64             `json:"revision"`
 	UpdatedBy  string            `json:"updated_by"`
 	CreatedAt  time.Time         `json:"created_at"`
 	UpdatedAt  time.Time         `json:"updated_at"`
+	// CompletedAt is populated only by the Swarm Line read, from the 097
+	// transition journal; never from updated_at.
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+}
+
+func validResultRole(role string) bool {
+	return role == "deliverable" || role == "evidence"
 }
 
 type SetCampaignLedgerItemRequest struct {
@@ -57,6 +65,7 @@ type SetCampaignLedgerItemRequest struct {
 	EventID          string            `json:"event_id,omitempty"`
 	DeliveryID       string            `json:"delivery_id,omitempty"`
 	Result           *RecordVersionRef `json:"result,omitempty"`
+	ResultRole       string            `json:"result_role,omitempty"`
 	DueAt            *time.Time        `json:"due_at,omitempty"`
 	ExpectedRevision int64             `json:"expected_revision,omitempty"`
 }
@@ -100,12 +109,13 @@ type CampaignLedgerSnapshot struct {
 }
 
 type GetCampaignLedgerRequest struct {
-	Repo     string `json:"repo,omitempty"`
-	Campaign string `json:"campaign"`
-	Kind     string `json:"kind,omitempty"`
-	Status   string `json:"status,omitempty"`
-	Owner    string `json:"owner,omitempty"`
-	OpLimit  int    `json:"op_limit,omitempty"`
+	Repo       string `json:"repo,omitempty"`
+	Campaign   string `json:"campaign"`
+	Kind       string `json:"kind,omitempty"`
+	Status     string `json:"status,omitempty"`
+	Owner      string `json:"owner,omitempty"`
+	ResultRole string `json:"result_role,omitempty"`
+	OpLimit    int    `json:"op_limit,omitempty"`
 }
 
 type SyncCampaignContextRequest struct {
@@ -249,7 +259,7 @@ func DeriveCampaignAgentSummary(camp TeamCampaign, principal string, items []Cam
 	return prefix + "..."
 }
 
-const campaignLedgerItemColumns = `repo, campaign, kind, item_key, owner, status, summary, detail, source_record_id::text, source_version, COALESCE(event_id::text, ''), COALESCE(delivery_id::text, ''), result_record_id::text, result_version, due_at, revision, updated_by, created_at, updated_at`
+const campaignLedgerItemColumns = `repo, campaign, kind, item_key, owner, status, summary, detail, source_record_id::text, source_version, COALESCE(event_id::text, ''), COALESCE(delivery_id::text, ''), result_record_id::text, result_version, due_at, revision, updated_by, created_at, updated_at, result_role`
 
 func scanCampaignLedgerItem(row pgx.Row) (CampaignLedgerItem, error) {
 	var it CampaignLedgerItem
@@ -258,7 +268,7 @@ func scanCampaignLedgerItem(row pgx.Row) (CampaignLedgerItem, error) {
 	err := row.Scan(
 		&it.Repo, &it.Campaign, &it.Kind, &it.ItemKey, &it.Owner, &it.Status, &it.Summary, &it.Detail,
 		&srcID, &srcVer, &it.EventID, &it.DeliveryID, &resID, &resVer, &it.DueAt,
-		&it.Revision, &it.UpdatedBy, &it.CreatedAt, &it.UpdatedAt,
+		&it.Revision, &it.UpdatedBy, &it.CreatedAt, &it.UpdatedAt, &it.ResultRole,
 	)
 	if srcID != nil && srcVer != nil {
 		it.Source = &RecordVersionRef{RecordID: *srcID, Version: *srcVer}
@@ -284,7 +294,7 @@ func loadCampaignLedgerItemsTx(ctx context.Context, tx pgx.Tx, repo, campaign st
 		COALESCE(CASE WHEN de.event_id IS NOT NULL AND (de.sensitivity='shareable' OR $3) THEN i.delivery_id::text END, ''),
 		CASE WHEN rm.record_id IS NOT NULL AND rm.lifecycle='active' AND rv.payload_deleted_by IS NULL AND (rm.sensitivity='shareable' OR $3) THEN i.result_record_id::text END,
 		CASE WHEN rm.record_id IS NOT NULL AND rm.lifecycle='active' AND rv.payload_deleted_by IS NULL AND (rm.sensitivity='shareable' OR $3) THEN i.result_version END,
-		i.due_at, i.revision, i.updated_by, i.created_at, i.updated_at
+		i.due_at, i.revision, i.updated_by, i.created_at, i.updated_at, i.result_role
 		FROM cairn.campaign_ledger_item i
 		LEFT JOIN cairn.memory_record sm ON sm.record_id = i.source_record_id
 		LEFT JOIN cairn.record_version sv ON sv.record_id = i.source_record_id AND sv.version = i.source_version
@@ -388,6 +398,9 @@ func (s *Store) SetCampaignLedgerItem(ctx context.Context, req SetCampaignLedger
 	}
 	if req.Status != "" && !validLedgerKindAndStatus(req.Kind, req.Status) {
 		return empty, failure("INVALID_REQUEST", "invalid status for ledger item kind "+req.Kind)
+	}
+	if req.ResultRole != "" && !validResultRole(req.ResultRole) {
+		return empty, failure("INVALID_REQUEST", "result_role must be deliverable or evidence")
 	}
 	if err := ValidateEventSummary(req.Summary); err != nil {
 		return empty, err
@@ -540,6 +553,25 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 	if req.DueAt != nil {
 		dueAt = req.DueAt
 	}
+	if req.ResultRole != "" && !validResultRole(req.ResultRole) {
+		return empty, failure("INVALID_REQUEST", "result_role must be deliverable or evidence")
+	}
+	resultRole := req.ResultRole
+	if resultRole == "" {
+		if existed && existing.ResultRole != "" {
+			resultRole = existing.ResultRole
+		} else {
+			resultRole = "evidence"
+		}
+	}
+	if resultRole == "deliverable" {
+		if req.Kind != "assignment" {
+			return empty, failure("INVALID_REQUEST", "only an assignment result can be a deliverable")
+		}
+		if res == nil {
+			return empty, failure("INVALID_REQUEST", "a deliverable requires a result")
+		}
+	}
 
 	authorized := s.channel.Operator || caller == camp.RootAgent
 	if !authorized {
@@ -619,11 +651,11 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 	}
 	var out CampaignLedgerItem
 	if !existed {
-		out, err = scanCampaignLedgerItem(tx.QueryRow(ctx, `INSERT INTO cairn.campaign_ledger_item(repo, campaign, kind, item_key, owner, status, summary, detail, source_record_id, source_version, event_id, delivery_id, result_record_id, result_version, due_at, revision, updated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid,$10,NULLIF($11,'')::uuid,NULLIF($12,'')::uuid,$13::uuid,$14,$15,1,$16) RETURNING `+campaignLedgerItemColumns,
-			req.Repo, req.Campaign, req.Kind, req.ItemKey, owner, status, summary, detail, srcID, srcVer, eventID, deliveryID, resID, resVer, dueAt, caller))
+		out, err = scanCampaignLedgerItem(tx.QueryRow(ctx, `INSERT INTO cairn.campaign_ledger_item(repo, campaign, kind, item_key, owner, status, summary, detail, source_record_id, source_version, event_id, delivery_id, result_record_id, result_version, due_at, revision, updated_by, result_role) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid,$10,NULLIF($11,'')::uuid,NULLIF($12,'')::uuid,$13::uuid,$14,$15,1,$16,$17) RETURNING `+campaignLedgerItemColumns,
+			req.Repo, req.Campaign, req.Kind, req.ItemKey, owner, status, summary, detail, srcID, srcVer, eventID, deliveryID, resID, resVer, dueAt, caller, resultRole))
 	} else {
-		out, err = scanCampaignLedgerItem(tx.QueryRow(ctx, `UPDATE cairn.campaign_ledger_item SET owner=$5, status=$6, summary=$7, detail=$8, source_record_id=$9::uuid, source_version=$10, event_id=NULLIF($11,'')::uuid, delivery_id=NULLIF($12,'')::uuid, result_record_id=$13::uuid, result_version=$14, due_at=$15, revision=revision+1, updated_by=$16, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND kind=$3 AND item_key=$4 RETURNING `+campaignLedgerItemColumns,
-			req.Repo, req.Campaign, req.Kind, req.ItemKey, owner, status, summary, detail, srcID, srcVer, eventID, deliveryID, resID, resVer, dueAt, caller))
+		out, err = scanCampaignLedgerItem(tx.QueryRow(ctx, `UPDATE cairn.campaign_ledger_item SET owner=$5, status=$6, summary=$7, detail=$8, source_record_id=$9::uuid, source_version=$10, event_id=NULLIF($11,'')::uuid, delivery_id=NULLIF($12,'')::uuid, result_record_id=$13::uuid, result_version=$14, due_at=$15, revision=revision+1, updated_by=$16, result_role=$17, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND kind=$3 AND item_key=$4 RETURNING `+campaignLedgerItemColumns,
+			req.Repo, req.Campaign, req.Kind, req.ItemKey, owner, status, summary, detail, srcID, srcVer, eventID, deliveryID, resID, resVer, dueAt, caller, resultRole))
 	}
 	if err != nil {
 		return empty, err
@@ -668,6 +700,9 @@ func (s *Store) GetCampaignLedger(ctx context.Context, req GetCampaignLedgerRequ
 	if req.Owner != "" && !validTeamPrincipal(req.Owner) {
 		return out, failure("INVALID_REQUEST", "invalid owner principal")
 	}
+	if req.ResultRole != "" && !validResultRole(req.ResultRole) {
+		return out, failure("INVALID_REQUEST", "result_role must be deliverable or evidence")
+	}
 	opLimit, err := eventLimit(req.OpLimit)
 	if err != nil {
 		return out, err
@@ -696,6 +731,9 @@ func (s *Store) GetCampaignLedger(ctx context.Context, req GetCampaignLedgerRequ
 			continue
 		}
 		if req.Owner != "" && it.Owner != req.Owner {
+			continue
+		}
+		if req.ResultRole != "" && it.ResultRole != req.ResultRole {
 			continue
 		}
 		switch it.Kind {

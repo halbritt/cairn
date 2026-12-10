@@ -125,7 +125,7 @@ func TestTicketDeliveryCompletionWaitsForAcceptance(t *testing.T) {
 	if err != nil || next.Delivery == nil {
 		t.Fatalf("next: %+v %v", next, err)
 	}
-	done := CampaignCompleteRequest{Repo: f.repo, Campaign: campaign, OpKey: "finish-example", ItemKey: key, DeliveryID: next.Delivery.DeliveryID, LeaseID: next.Delivery.LeaseID, Body: "Example output", Shareable: true, ReplyTo: root.Inbox, Summary: "Example output available"}
+	done := CampaignCompleteRequest{Repo: f.repo, Campaign: campaign, OpKey: "finish-example", ItemKey: key, ItemResultRole: "deliverable", DeliveryID: next.Delivery.DeliveryID, LeaseID: next.Delivery.LeaseID, Body: "Example output", Shareable: true, ReplyTo: root.Inbox, Summary: "Example output available"}
 	for i := 0; i < 2; i++ {
 		if _, err = w.CampaignComplete(ctx, done, f.dest); err != nil {
 			t.Fatal(err)
@@ -136,13 +136,14 @@ func TestTicketDeliveryCompletionWaitsForAcceptance(t *testing.T) {
 		t.Fatalf("get: %+v %v", snap, err)
 	}
 	item := snap.Assignments[0]
-	if item.Status != "review" || item.Result == nil || item.DeliveryID != next.Delivery.DeliveryID || item.Revision != 3 {
+	// Marking at completion is provisional while the ticket waits in review.
+	if item.Status != "review" || item.Result == nil || item.ResultRole != "deliverable" || item.DeliveryID != next.Delivery.DeliveryID || item.Revision != 3 {
 		t.Fatalf("review: %+v", item)
 	}
 	final := `{"disposition":"done","resolution":"Acceptance output verified"}`
-	closeReq := SetCampaignLedgerItemRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, Kind: "assignment", ItemKey: key, Ticket: true, ExpectedRevision: item.Revision, Status: "completed", Detail: &final}
+	closeReq := SetCampaignLedgerItemRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, Kind: "assignment", ItemKey: key, Ticket: true, ExpectedRevision: item.Revision, Status: "completed", Detail: &final, ResultRole: "evidence"}
 	resolved, err := r.SetCampaignLedgerItem(ctx, closeReq, f.dest)
-	if err != nil || resolved.Result == nil || *resolved.Result != *item.Result {
+	if err != nil || resolved.Result == nil || *resolved.Result != *item.Result || resolved.ResultRole != "evidence" {
 		t.Fatalf("final: %+v %v", resolved, err)
 	}
 }

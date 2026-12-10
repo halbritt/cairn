@@ -46,10 +46,19 @@ final disposition. A missing receipt leaves delivery unconfirmed.
 
 ## Resolve open work before closing the campaign
 
+Marking a completion with `ledger complete --item-result-role deliverable`
+is provisional while the ticket sits in review. Confirm or override the
+result role at final disposition with `--result-role deliverable|evidence`
+on `ticket close`; `ticket list` shows each ticket's `result_role`. Only a
+completed ticket whose result is marked `deliverable` appears in the
+campaign Line's Deliverables section. Unmarked results default to
+`evidence`. The role never gates closure or disposition.
+
 ~~~sh
 cairn ticket close --token-file "$TOKEN_FILE" --session "$SESSION" \
   --campaign "$CAMPAIGN" --id cli-help --expected-revision "$REVISION" \
   --disposition done --resolution 'The release CLI printed the search flags' \
+  --result-role deliverable \
   --request-id "$CLOSE_UUID"
 
 cairn ticket list --token-file "$TOKEN_FILE" --session "$SESSION" \
