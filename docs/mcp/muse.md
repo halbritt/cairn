@@ -42,6 +42,19 @@ pinned Cairn binary instead of the first `cairn` on `PATH`. Set
 tools. The token bytes stay in the token file. Only its path is passed to
 Cairn.
 
+With messaging on, the launcher registers this conversation before the
+server starts. It passes `--native-session` with Muse's own
+`MUSE_SESSION_ID`, registers that ID under the `muse-plugin` binding,
+heartbeats every 25 seconds while the server runs, and leaves when the
+server exits. That is the lightweight path from
+[agent sessions](../agent-sessions.md): no lifecycle hooks, and the
+session appears in `cairn_agents` with harness `muse` while it runs.
+Set `CAIRN_REGISTER=0` to skip registration. If registration fails, the
+memory tools still start, but `cairn_agents` with `self`, `cairn_inbox`,
+and the other self-scoped tools refuse with `IDENTITY_UNKNOWN` until the
+session registers. Registration installs no delivery, so the agent reads
+its inbox by calling the tools.
+
 The copy of `cairn` the launcher runs must already accept
 `--client-harness muse`, and the API database must be at schema version 108
 or later. Build and install both from the same checkout as the plugin when

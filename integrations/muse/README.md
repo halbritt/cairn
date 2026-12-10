@@ -8,7 +8,13 @@ Cairn access the other harnesses get from their registrations:
   coordinate;
 - the `cairn` MCP server (`mcp/launch.sh`), which runs `cairn mcp` with a
   fresh per-session task and run label, `--client-harness muse`, and the
-  session messaging tools unless `CAIRN_MESSAGING=0`.
+  session messaging tools unless `CAIRN_MESSAGING=0`. With messaging on,
+  the launcher also registers `MUSE_SESSION_ID` as the session's native
+  ID, heartbeats it while the server runs, and leaves when the server
+  exits, so the inbox tools resolve this conversation with no lifecycle
+  hooks. Set `CAIRN_REGISTER=0` to skip that registration. When
+  registration fails, the memory tools still start and only the
+  self-scoped messaging tools stay unavailable.
 
 The skill text follows the shared skillpack source at `skills/cairn` in the
 skillpack repository. When that source changes, refresh `skills/cairn` here

@@ -9,6 +9,18 @@ installation with `cairn version`; use
 See [build identity](docs/build-identity.md) for unstamped builds and MCP
 processes.
 
+## 2026-12-10
+
+- The Muse plugin (0.2.0) now gives messaging a session identity. Its
+  launcher registers `MUSE_SESSION_ID`, passes it as `--native-session`,
+  heartbeats while the MCP server runs, and leaves when the server exits,
+  so `cairn_agents`, `cairn_send`, `cairn_inbox`, `cairn_ack`, and
+  `cairn_complete` resolve the conversation without lifecycle hooks.
+  `CAIRN_REGISTER=0` turns registration off. A failed registration still
+  starts the memory tools and leaves only the self-scoped messaging tools
+  unavailable. Re-approve the MCP server after updating the plugin,
+  because its definition changed.
+
 ## 2026-12-09
 
 - Muse is now a named client harness. `cairn mcp --client-harness muse`
