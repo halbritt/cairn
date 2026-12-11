@@ -14,8 +14,13 @@ This package has no caller wiring, executable, tokenizer or model backend.
 
 ## Provenance
 
-- The accepted requirement is in `docs/plans/hybrid-runtime-contracts/semantic.md:510-516`,
-  Git blob `a44b916cf7e48ed579c95f7b4d60fd1914788874`.
+- The accepted requirement originated in the historical `semantic/4` plan
+  (`docs/plans/hybrid-runtime-contracts/semantic.md:510-516`, retired from the
+  working tree after cutover; preserved at Git blob
+  `a44b916cf7e48ed579c95f7b4d60fd1914788874`). Current semantic worker
+  contracts live in [semantic discovery](../../docs/semantic-discovery.md),
+  [persistent semantic retrieval](../../docs/persistent-semantic-retrieval.md),
+  and [semantic worker comparison](../../docs/semantic-worker-comparison.md).
 - The unit fixture copies the existing `PYTHON_WHITESPACE_CODEPOINTS` list in
   [`semantic_fixture_cases.py:10-12`](../../scripts/semantic_fixture_cases.py),
   Git blob `b6ff4e33b4f9b9097dbf49a6abfcf1490a9271f2`.

@@ -26,8 +26,10 @@ The checked `memory` caller retains its eight receipt-selection arguments and
 JSON input/output contract. Ordinary recall keeps the original thirteen-second
 invocation deadline, including stdin and preflight; its eleven-second recall
 budget and each selector deadline are capped by that invocation deadline.
-The installed Hermes recall callback is `UserPromptSubmit`; engine support for
-`SessionStart` does not imply that Hermes installs such a callback.
+The installed Hermes recall hooks configure `SessionStart`, `UserPromptSubmit`,
+`PostToolUse`, and `PostToolUseFailure` on `memory`, and the Hermes plugin
+invokes `SessionStart` on startup and compaction alongside `UserPromptSubmit`
+recall.
 Unbound Codex `agent_tools` recall uses the existing native-turn budget and
 checkpoint implementation. Its explicit ambient override uses the ambient
 recall path. Both enter through the checked selection; the bare ordinary Go

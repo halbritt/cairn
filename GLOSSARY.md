@@ -35,6 +35,14 @@ expire and expansion rechecks current eligibility.
 digest. A citation identifies support; it does not establish that support is
 sufficient for a claim.
 
+**Recall window**: An opt-in shared UTF-8 byte allowance across searches,
+pulls, and evidence pulls within one task/run context window (migration `111`).
+See [recall window](docs/recall-window.md).
+
+**Session source inventory**: A per-session list of exact `record_id:version`
+references retained for re-fetching after compaction or resume, without storing
+note bodies (migration `112`). See [source inventory](docs/source-inventory.md).
+
 ## Coordination
 
 **Event**: A durable publication referring to an exact source record version.
@@ -66,6 +74,28 @@ the original request alone does not release it. See
 producer, validated profile owner or collection. Enforced admission spends tokens
 atomically with the publication; PostgreSQL time replenishes them up to the
 configured burst. Observe mode does not spend tokens.
+
+**Campaign ticket**: A short-lived work unit tracked inside a campaign via
+`cairn ticket` (`open`, `list`, `handoff`, `close`) with explicit acceptance
+criteria and disposition, independent of external issue trackers ([decision 0028](docs/decisions/0028-campaign-tickets.md)).
+
+**Documentarian**: An optional subscription-backed campaign editor role (`team
+set-member --role documentarian`) that curates a versioned campaign brief and
+reusable topic notes from routed proposals. See
+[campaign documentarian](docs/guides/campaign-documentarian.md).
+
+**Dispatch**: An optional campaign role (`team set-member --role dispatch`) that
+brokers worker coordination traffic for a Lead under a pinned mandate while
+leaving final acceptance, holds, and constraints to the Lead. See
+[campaign dispatch](docs/guides/campaign-dispatch.md).
+
+**Campaign constraint**: A root- or operator-written ledger entry (`--kind
+constraint`) that rides eligible campaign deliveries in `campaign_context` to
+carry active rules and corrections.
+
+**Deliverable**: A completed campaign assignment result explicitly marked
+`--item-result-role deliverable` (as distinct from `evidence`) so Swarm Line
+surfaces it in **Deliverables**.
 
 ## Lifecycle integration
 
@@ -129,15 +159,16 @@ work item without mutating the external issue tracker.
 Pattern-based redaction rule preventing sensitive external metadata from entering
 projection storage or resurrection across refreshes.
 
-**Work Artifact**:
-An explicitly registered deliverable identity with exact revisions: a Git commit,
-report, CI attempt or Cairn result version. Registration does not fetch, execute
-or verify the external content.
+**Work Artifact** *(writer retired)*:
+Historical registered deliverable identity (`work-artifacts/1`, retired under
+[decision 0027](docs/decisions/0027-retire-work-advice-and-artifacts.md)). Active
+deliverable classification in campaigns uses `--item-result-role deliverable`, and
+run-time file fingerprinting uses `--artifact` ([run artifact evidence](docs/run-artifact-evidence.md)).
 
-**Work Artifact Link**:
-An attributed, revisioned relationship from a work item to one registered
-artifact revision, with role input, output or evidence. Removing the link does
-not remove the deliverable.
+**Work Artifact Link** *(writer retired)*:
+Historical revisioned relationship from a work item to a registered artifact
+revision under `work-artifacts/1` ([decision 0027](docs/decisions/0027-retire-work-advice-and-artifacts.md));
+retained records remain inspectable read-only.
 
 **Coordination Wait**:
 A durable subscription to a supported predicate on an exact request or response
@@ -155,15 +186,16 @@ It does not wake that conversation. Admission requires a verified native
 observation; ordinary user-role messages and caller-selected origin fields do
 not establish one.
 
-**Advice Job**:
-One bounded model invocation with immutable request intent, selected input and
-provider identity. Its execution state is separate from the work item's status.
+**Advice Job** *(retired)*:
+Retired (`work-advice/1`, [decision 0027](docs/decisions/0027-retire-work-advice-and-artifacts.md)).
+Formerly a bounded model invocation with request intent, selected input, and
+provider identity; retained records remain inspectable/purgeable via
+[work coordination](docs/operator/work-coordination.md#disable-settle-and-retire).
 
-**Advice Proposal**:
-A retained, versioned set of possible local changes. Generation creates no work
-annotations or artifact links; an operator must select actions for application.
+**Advice Proposal** *(retired)*:
+Retired (`work-advice/1`, [decision 0027](docs/decisions/0027-retire-work-advice-and-artifacts.md)).
+Formerly a retained versioned set of proposed work-item changes.
 
-**Advice Application**:
-An atomic application of a selected action subset, with its own receipt and exact
-output revisions. Undo is a guarded compensation of that application. The
-requesting actor, model provenance and accepting actor remain distinct.
+**Advice Application** *(retired)*:
+Retired (`work-advice/1`, [decision 0027](docs/decisions/0027-retire-work-advice-and-artifacts.md)).
+Formerly an atomic application of selected advice actions with guarded undo.

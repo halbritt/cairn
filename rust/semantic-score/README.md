@@ -23,12 +23,16 @@ finite-input or refusal policy.
 
 ## Provenance and boundaries
 
-The arithmetic sequence comes from step 4 of `semantic/4`
-(`docs/plans/hybrid-runtime-contracts/semantic.md`),
-Git blob `a44b916cf7e48ed579c95f7b4d60fd1914788874`, lines 144-180, and the
-accumulator/max/clamp/round sequence in
-`semantic_rank.py`,
-Git blob `3af5ba61ee38450bdb074b6ac97c37338059fd05`, lines 111-117.
+The arithmetic sequence comes from step 4 of the historical `semantic/4` plan
+(`docs/plans/hybrid-runtime-contracts/semantic.md`, retired from the working
+tree after cutover; preserved at Git blob
+`a44b916cf7e48ed579c95f7b4d60fd1914788874`, lines 144-180), and the
+accumulator/max/clamp/round sequence in retired `semantic_rank.py` (Git blob
+`3af5ba61ee38450bdb074b6ac97c37338059fd05`, lines 111-117). Current semantic
+worker documentation lives in
+[semantic discovery](../../docs/semantic-discovery.md),
+[persistent semantic retrieval](../../docs/persistent-semantic-retrieval.md),
+and [semantic worker comparison](../../docs/semantic-worker-comparison.md).
 
 The fixtures use independent literal expected integers. They include the
 representable binary ties `+/-1/128`, `+/-3/128`, `+/-5/128` and adjacent `f32`

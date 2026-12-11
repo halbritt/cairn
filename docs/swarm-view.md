@@ -287,8 +287,9 @@ Tabs on the same line share a read-only store snapshot and host observations.
   position within the same collection, campaign, and restore generation; a
   membership change triggers a resync marker so the browser reloads the window
   (`SwarmFlowEventWindow = 300`).
-- **Line message read and lead send:** `GET /api/swarm/line/message` reads one
-  visible envelope's body (up to 16 KiB) in the line's scope. On a campaign
+- **Line message and deliverable reads, and lead send:** `GET /api/swarm/line/message` reads one
+  visible envelope's body or an eligible deliverable's source/result version
+  (up to 16 KiB) in the line's scope. On a campaign
   line with an online lead, `POST /api/swarm/line/action/send` sends a request
   or notice to the campaign's role address (`role/<campaign>/root` or lead)
   after re-checking the lead's online execution under the commit gate.
@@ -485,6 +486,13 @@ first. Assignment deadlines apply to the assigned work.
 Both snapshots carry the same `decisions.scope` for device-local deferrals and
 review history. Its `principal` and `collection` fields are opaque identifiers.
 Its `generation` is the store restore generation, including zero on a fresh store.
+On `/needs`, filters (`q`, `status`, `owner`, `objective`, `cutoff`) narrow visible
+rows while preserving the selected `?row=` URL parameter, device-local deferrals
+stay listed under **Deferred** without reducing `decisions.count` and surface
+early when a deadline tightens, the decision owner changes, or a check reopens,
+and a returning session sees material changes since its saved device checkpoint.
+See [issue evidence](issue-evidence.md) to bind an open direct request to an
+artifact revision, operation, postconditions, and independent verifier.
 
 ### Capacity
 
@@ -913,6 +921,7 @@ store's refusal code.
 | `GET /api/swarm/line/message`, `POST /api/swarm/line/action/send` | Scoped Line message body read and lead-targeted send. |
 | `GET /api/swarm/station/message`, `GET /api/swarm/station/action/{cancel-preview,cancel-request-preview}`, `POST /api/swarm/station/action/{send,replace,cancel-delivery,cancel-wait,reply,cancel-request}` | Scoped Station message body read, previews, and operator actions (including stopped-session request cancellation). |
 | `GET /api/swarm/needs/{detail,message,cancel-preview}`, `POST /api/swarm/needs/{acknowledge,reply,cancel}` | Needs you row detail, scoped operator message read, cancel preview, and inbox/wait actions. |
+| `GET /api/swarm/issue-evidence`, `GET /api/swarm/issue-evidence/source` | Bound issue list, issue detail, and eligible exact-version evidence reads; see [issue evidence](issue-evidence.md). |
 
 Reads and writes check the signed-in session, origin/CSRF rules, and stream scope
 before opening or committing a store call; signing out or session eviction

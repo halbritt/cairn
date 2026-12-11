@@ -154,29 +154,18 @@ adding phrases alone does not demonstrate usefulness.
 
 ## Configure a profile
 
-Generate a local agent profile, keeping the plaintext token out of shell history:
+Create a local agent profile with `cairn profile create` (which writes the
+private token under `event-profiles/` and records its SHA-256 digest in
+`identities.json`; see [operator access configuration](operator/configuration.md#provision-identities)
+for paths, identity fields, and role limits), then start the API daemon:
 
 ```sh
-python3 - <<'PY'
-import hashlib, json, os, pathlib, secrets
-root = pathlib.Path.home() / '.local/share/cairn'
-root.mkdir(mode=0o700, parents=True, exist_ok=True)
-token = secrets.token_urlsafe(32)
-for name, value in {
-    'agent.token': token + '\n',
-    'identities.json': json.dumps([dict(
-        token_sha256=hashlib.sha256(token.encode()).hexdigest(),
-        principal='agent:cairn', repo=os.getcwd(), role='agent', destination='local'
-    )]) + '\n',
-}.items():
-    fd = os.open(root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'w') as stream:
-        stream.write(value)
-PY
+cairn profile create --name agent --repo "$PWD" --destination local
 cairn serve
 ```
 
-The example refuses to overwrite existing credentials. For additional profiles,
+Repeating the same command confirms the existing profile without overwriting
+it. For additional profiles,
 add a distinct principal and token digest to the configuration; up to 32 profiles
 are supported. Restart the server after changes (profile configuration and the
 `CAIRN_SOURCE_OPENING_BINDING` principal list, see
@@ -297,24 +286,28 @@ and needs no stdin request. [Build identity and limitations](build-identity.md).
 Authenticated `clients` takes `{}` or `{"limit":1..100}` and lists only the caller's
 own volatile client observations; see [observed clients](client-observations.md).
 
-Core memory and observation operations include `create`, `edit`, `revise`, `append`,
-`replace`, `set-sections`, `cite`, `delete`, ordinary `supersede`, `compile`,
-`recompile`, `explain-page`, `index`, `expand`, `expand-evidence`, `get`, `history`,
-`evidence`, `usage`, `usage-coverage`, `capture-observation`,
+Selected core memory, observation, and session-scoped operations include
+`create`, `edit`, `revise`, `append`, `replace`, `set-sections`, `cite`,
+`workstream-checkpoint`, `delete`, ordinary `supersede`, `compile`, `recompile`,
+`explain-page`, `index`, `index-refs`, `expand`, `expand-evidence`,
+`source-retain`, `source-list`, `source-drop`, `source-emitted`, `get`,
+`history`, `evidence`, `usage`, `usage-coverage`, `capture-observation`,
 `delivery-observation`, `refusal-stats`; `landing-notice` for the `git-land`
-profile only ([landing notices](git-integration.md#landing-notices)); local-profile-only `conflicts`, `conflict`,
-`preview-retract`, `supersession`, `capture-observations`, `evidence-impact`,
-`check-evidence`, `refusal`, `use-report`, `telemetry-report`, and `run-report`;
-local-host-only `run-status`, `assess-run`, `assessments`, `assessments-page`; and
-observer-only `spawn`, `terminal`, `task-state`, `bind-run`, `run-package`,
-`run-index`, `claim-run`, `link-run-retrieval`, `register-context`, `delivery`, and
-`outcome`. Ordinary agent profiles, local or remote, may also report their own
-lifecycle hook's `recall-observation` (metrics only; see
+profile only ([landing notices](git-integration.md#landing-notices));
+local-profile-only `conflicts`, `conflict`, `preview-retract`, `supersession`,
+`capture-observations`, `evidence-impact`, `check-evidence`, `refusal`,
+`use-report`, `telemetry-report`, and `run-report`; local-host-only `run-status`,
+`assess-run`, `assessments`, `assessments-page`; observer-only `spawn`,
+`terminal`, `task-state`, `bind-run`, `run-package`, `run-index`, `claim-run`,
+`link-run-retrieval`, `register-context`, `delivery`, and `outcome`; and
+campaign/role endpoints including `dispatch-status`, `documentarian-*`, and
+`ledger-delta*`. Ordinary agent profiles, local or remote, may also report
+their own lifecycle hook's `recall-observation` (metrics only; see
 [recall latency and selector cost](use-outcome-loop.md#recall-latency-and-selector-cost));
 the protected `use-report` that shows it stays local-profile-only. See the
 [HTTP reference](reference/api-rest.md) and [OpenAPI contract](api/openapi.json)
-for the complete operation list (including event, session, wait, status, team, and
-ledger endpoints). All use `POST /v1/OPERATION` with JSON
+for the complete 146-operation catalog (including event, session, wait, status,
+team, and ledger endpoints). All use `POST /v1/OPERATION` with JSON
 matching the corresponding core request. `get` takes `record_id`.
 `history` lists bounded retained version metadata or reads one exact body (optionally
 as a byte excerpt with `span`), under
@@ -406,18 +399,23 @@ attempts against concurrent lifecycle mutations.
 
 ## User services
 
-The units under `deploy/` manage this repository's dedicated PostgreSQL cluster
-and Unix API. They assume the checkout is `~/git/cairn`, the installed binary is
+`deploy/` contains templates for this repository's dedicated PostgreSQL cluster
+(`cairn-store.service`), Unix API (`cairn-api.service` and drop-in
+`cairn-api-source-opening.conf`), and delivery starvation metrics
+(`cairn-delivery-alerts.service` and `.timer`); see
+[daemon deployment](operator/daemon-deployment.md) for service details. They
+assume the checkout is `~/git/cairn`, the installed binary is
 `~/.local/bin/cairn`, and the store is `~/.local/share/cairn`. Adjust those paths
 before installation if your layout differs. The API requires the store service;
 neither unit uses the host PostgreSQL cluster or opens a TCP listener.
 
 After building/installing the binary and creating the owner-only identity/token
-files described above, install both units into `~/.config/systemd/user/` and run
-`systemctl --user daemon-reload`. If the dedicated cluster was started manually,
-back it up, then stop it with `bash scripts/local-store.sh stop` before starting
-it under systemd. Enable/start `cairn-api.service`; it brings up `cairn-store.service`.
-The store service uses `CAIRN_BINARY` to run migrations with the installed binary.
+files described above, install `cairn-api.service` and `cairn-store.service`
+into `~/.config/systemd/user/` and run `systemctl --user daemon-reload`. If the
+dedicated cluster was started manually, back it up, then stop it with
+`bash scripts/local-store.sh stop` before starting it under systemd.
+Enable/start `cairn-api.service`; it brings up `cairn-store.service`. The store
+service uses `CAIRN_BINARY` to run migrations with the installed binary.
 
 ```sh
 systemctl --user enable --now cairn-api.service
@@ -434,15 +432,22 @@ lifecycles; never commit the token/config files.
 Deployment-specific options for `cairn-api.service` are applied via systemd
 drop-ins rather than modifying the shared unit template:
 
-- `--semantic-rust-config` configures the Rust semantic worker in `cairn serve`;
-  omit the flag to disable it.
+- `--semantic-rust-config` configures the Rust semantic worker in `cairn serve`.
+  With no semantic flag, `cairn serve` uses `CAIRN_HOME/semantic-rust/active-embed.json`
+  if that owner-only file exists; pass `--no-semantic-rust` (mutually exclusive
+  with `--semantic-rust-config`) or deactivate that file to run without the Rust
+  worker.
 - `CAIRN_SOURCE_OPENING_BINDING` is disabled when unset or `""` in `cairn serve`
   and can be enabled via drop-in ([`deploy/cairn-api-source-opening.conf`](../deploy/cairn-api-source-opening.conf))
   after readers and relays are upgraded; see
   [source openings](note-span-openings.md#enabling-binding-default-off).
-- `deploy/cairn-delivery-alerts.timer` runs `cairn delivery-alerts` every ten
-  minutes to publish starvation metrics for a Prometheus textfile scrape and
-  Alertmanager routing (`systemctl --user enable --now cairn-delivery-alerts.timer`).
+- `deploy/cairn-delivery-alerts.service` and `.timer` run `cairn delivery-alerts`
+  every ten minutes to publish starvation metrics for a Prometheus textfile
+  scrape and Alertmanager routing (`systemctl --user enable --now cairn-delivery-alerts.timer`).
+  Before installing both units, edit `StandardInputText` in the service template
+  so `repo` names your collection and `prometheus_file` points to a `.prom` path
+  in a node_exporter textfile directory writable by the service user. Cairn
+  ships no alert rules; see [prometheus alerts](delivery-health.md#prometheus-alerts).
 
 ### Body-only revisions
 

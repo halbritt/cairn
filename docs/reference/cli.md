@@ -85,9 +85,20 @@ handle, and connection context. A stale handle requires a new search.
 
 Useful search options include `--semantic`, `--entity-file`, `--entity-symbol`,
 `--browse`, `--kind`, and `--offset`. Budget controls include `--tokens`,
-`--memory-budget-bytes`, and `--inspection-policy`; these have distinct meanings
-in [search room](../search-room.md). Omit `--offset` for unpaged search or set it
-to zero to begin ranked pagination.
+`--memory-budget-bytes`, `--inspection-policy`, and `--window-budget-bytes`;
+these have distinct meanings in [search room](../search-room.md) and
+[recall window](../recall-window.md). Omit `--offset` for unpaged search or set
+it to zero to begin ranked pagination.
+
+For exact-version reads without a new search and per-session source tracking:
+
+```sh
+cairn agent index-refs --repo /path/to/collection --task docs-review --run review-1 RECORD_UUID:1
+cairn agent pull-batch < batch.json
+cairn agent sources list
+```
+
+See [batch pull and source inventory](../source-inventory.md).
 
 `remember` defaults to repository-wide applicability and local sensitivity.
 `--shareable` permits hosted delivery. Supported ordinary kinds are `note`,
@@ -132,6 +143,15 @@ cairn publish --request-id REQUEST_UUID --to agent/AGENT_UUID \
 Substitute actual UUIDs and the retained source version. Completion requires the
 current delivery and lease IDs. Acknowledging a notice and completing a request
 are different operations; [event fabric](../agent-event-fabric.md) explains them.
+
+### Coordinate campaigns, tickets, and status
+
+- `cairn team` (`set-campaign`, `set-member`, `get`, `list`): Manage campaign membership, role labels, coordinator age/compaction limits, `documentarian`, and `dispatch` roles.
+- `cairn ledger` (`get`, `set`, `history`, `publish`, `send`, `complete`, `ack`, `sync-context`, `delta`, `handoff-check`, `compact`, `handoff`): Journaled campaign coordination, constraints, and deltas ([scoped coordination](../guides/scoped-coordination.md)).
+- `cairn ticket` (`open`, `list`, `handoff`, `close`): Campaign-local ticket queues independent of external trackers ([campaign tickets](../guides/campaign-tickets.md)).
+- `cairn agent dispatch-status` and `cairn agent documentarian-status|propose|claim|apply`: Role-specific status and editorial batch operations ([campaign dispatch](../guides/campaign-dispatch.md), [campaign documentarian](../guides/campaign-documentarian.md)).
+- `cairn status` (`set`, `get`, `history`, `authorize`): Read or update the bounded workstream status board ([workstream status board](../workstream-status-board.md)).
+- `cairn cd1` (`validate`, `render`): Validate or render `cd1` / `cairn-c/1` symbolic coordination messages on stdin.
 
 ### Record a swarm
 
@@ -194,7 +214,10 @@ cairn mcp --socket /path/to/api.sock --token-file /path/to/agent.token \
 exclusive with explicit `--task` and `--run`. `--tool-profile` defaults to
 `compact/2` (`compact/1`, `compact/2`, or `full`) for tool descriptions, and
 `--search-view` defaults to `compact/1` (`compact/1` or `full`) for result
-presentation. Neither option grants access or changes note authority.
+presentation. `--recall-window-bytes` sets a default per-context-window
+allowance (`256`–`1000000`, `0` disables), and `--documentarian` (with
+`--messaging`) adds the five campaign editorial and dispatch tools. Neither
+option grants access or changes note authority.
 
 ## Operate the service
 
@@ -207,6 +230,7 @@ presentation. Neither option grants access or changes note authority.
 | Enroll another machine | [Multi-machine access](../multi-machine.md) |
 | Schedule an event | [Event scheduling](../event-scheduling.md) |
 | Configure a worker pool | [Worker pools](../worker-pools.md) |
+| Export campaign resource evidence | `cairn resource-export`; see [Run resource report](../run-resource-report.md) |
 
 Check each command's help before applying it to an operational store. Configuration
 and recovery commands have different input and authority requirements from
@@ -216,7 +240,10 @@ ordinary memory commands.
 
 Use `cairn work` for read-only projection from external issue trackers
 (such as Plane), linking internal sessions and records, and adding local progress
-or blocker annotations without mutating external trackers.
+or blocker annotations without mutating external trackers. The `work-advice/1`
+and `work-artifacts/1` writers are retired ([decision 0027](../decisions/0027-retire-work-advice-and-artifacts.md));
+historical advice, artifact, and purge/restore inspection subcommands remain
+read-only for migrated stores ([work coordination](../operator/work-coordination.md)).
 
 ```sh
 cairn work project add --slug SLUG --workspace WS_UUID --project PROJ_UUID
@@ -240,10 +267,15 @@ which agents are running low on context room.
 ```sh
 cairn swarm serve --collection "$HOME/git/cairn"
 cairn swarm url
+cairn swarm issue-bind < issue-bind.json
+cairn swarm issue-link < issue-link.json
+cairn swarm issue-revision < issue-revision.json
 ```
 
 `swarm serve` listens on `127.0.0.1` (default port 8087) with the local
 operator channel. `swarm url` prints the page address with the login token.
+`issue-bind`, `issue-link`, and `issue-revision` manage operator issue-evidence
+associations ([issue evidence](../issue-evidence.md)).
 With `--tailnet-socket`, `--tailnet-origin`, `--tailnet-login` and
 `--tailnet-clients`, the page also has an address on the owner's tailnet
 behind Tailscale Serve. It opens signed in for one tailnet login from the

@@ -1,7 +1,9 @@
 # MCP tool reference
 
-Cairn exposes ten ordinary-memory tools through `cairn mcp`, and seven opt-in
-[session messaging](#session-messaging-opt-in) tools with `--messaging`. The configured
+Cairn exposes ten ordinary-memory tools through `cairn mcp`, seven opt-in
+[session messaging](#session-messaging-opt-in) tools with `--messaging`, and
+five opt-in [campaign editorial and dispatch tools](#campaign-editorial-and-dispatch-opt-in)
+with `--documentarian` (requiring `--messaging`). The configured
 profile determines collection access, identity, and destination; the tool call
 cannot choose a different authenticated principal. Use the [MCP setup guide](../mcp/overview.md)
 to connect a client and [memory search](../guides/memory-search.md) for a walkthrough.
@@ -34,6 +36,7 @@ Search returns required context and optional previews with complete
 | `context` | Declared current applicability context, subject to configured host values |
 | `error_signature_sha256` | Prefer notes linked to a known reviewed failure signature |
 | `advisory_conflicts` | Include eligible competing advisory positions as a complete group |
+| `window_budget_bytes` | Optional shared UTF-8 recall allowance for this context window (`256`–`1000000`); see [recall window](../recall-window.md) |
 | `request_id` | Optional UUID for an identical retry |
 
 The configured collection, task, and run define search scope. There is no
@@ -56,6 +59,12 @@ a source or guarantee that a particular source fits. Alternatively,
 `first-fitting-whole/2` permits expansion within declared room when supported.
 See [inspection allocation](../inspection-allocation.md) for eligibility and
 compatibility conditions.
+
+When `--recall-window-bytes N` (`256`–`1000000`, `0` disables) sets a host default
+or a call supplies `window_budget_bytes`, searches, pulls, and evidence pulls in
+the same context window debit one shared byte allowance; calls may only match
+or lower the host default, and `cairn_history` is not charged. See
+[recall window](../recall-window.md).
 
 ### `cairn_pull`
 
@@ -192,6 +201,21 @@ The second write uses a key derived from it, so a retry with identical
 arguments repeats neither. `cairn_inbox` is for draining an inbox when native
 delivery has stalled. When the host delivers `cairn.session-inbox/1` context it
 already owns that claim; use the arguments it supplies.
+
+### Campaign editorial and dispatch (opt-in)
+
+`cairn mcp --messaging --documentarian` adds five session-scoped tools defined
+in [mcpapi/documentarian.go](../../mcpapi/documentarian.go) for campaigns with an
+enrolled documentarian or dispatch role. They use the same registered session
+resolution and access checks as `--messaging`.
+
+| Tool | Purpose |
+| --- | --- |
+| `cairn_dispatch_status` | Read the dispatch binding, mandate, backlog, open child requests, escalations, and packages ([campaign dispatch](../guides/campaign-dispatch.md)). |
+| `cairn_documentarian_status` | Read the campaign editor binding, versioned brief, and pending proposals/deltas ([campaign documentarian](../guides/campaign-documentarian.md)). |
+| `cairn_documentarian_propose` | Save an attributed campaign observation for editorial review with a request UUID and optional pinned source/target versions. |
+| `cairn_documentarian_claim` | Claim a bounded batch of pending changes as the current campaign editor, returning a claim token and change IDs. |
+| `cairn_documentarian_apply` | Commit version-checked editorial edits and disposition a claimed batch atomically, citing the change IDs behind each edit. |
 
 ### ChatGPT inbox events
 

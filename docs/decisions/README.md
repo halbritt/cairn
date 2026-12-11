@@ -25,6 +25,7 @@ receipt. Number 0001 was never used.
 | [0026 — The synthetic token-efficiency panel is removed](0026-token-efficiency-panel-removed.md) | 2026-12-02 |
 | [0027 — Keep work projection and retire advice and artifact admission](0027-retire-work-advice-and-artifacts.md) | 2026-12-02 |
 | [0028 — Campaign tickets are independent of the issue tracker](0028-campaign-tickets.md) | 2026-12-03 |
+| [0029 — Operator attention Decision Desk and issue evidence](0029-operator-attention-and-decision-desk.md) | 2026-12-11 |
 
 ## Feature design
 

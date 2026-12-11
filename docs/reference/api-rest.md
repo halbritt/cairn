@@ -63,20 +63,24 @@ Lease-based and read operations have separate retry contracts in the catalog.
 
 ## Find an operation
 
-Paths are `/v1/` followed by the operation name. These are selected entry points;
-the OpenAPI contract contains the complete catalog and encoded request limits.
+Paths are `/v1/` followed by the operation name. The table below highlights the
+main entry points across the 146-operation catalog; the [OpenAPI contract](../api/openapi.json)
+contains the complete catalog and encoded request limits.
 
 | Task | Operations |
 | --- | --- |
-| Inspect builds and clients | `version`, `clients` |
-| Create or revise ordinary records | `create`, `edit`, `revise`, `append`, `replace`, `set-sections`, `cite`, `delete` |
-| Retrieve context | `index`, `expand`, `expand-evidence`, `compile`, `explain-page` |
+| Inspect builds and clients | `version`, `clients`, `refusal-stats`, `refusal` |
+| Create or revise ordinary records | `create`, `edit`, `revise`, `append`, `replace`, `set-sections`, `cite`, `workstream-checkpoint`, `get`, `history`, `delete` |
+| Retrieve context and manage source inventory | `index`, `index-refs`, `expand`, `expand-evidence`, `compile`, `recompile`, `explain-page`, `source-retain`, `source-list`, `source-drop`, `source-emitted` |
 | Inspect or change supersession | `preview-retract`, `supersession`, `supersede` |
+| Review runs and outcomes | `run-status`, `assess-run`, `assessments`, `assessments-page`, `use-report`, `run-report`, `telemetry-report`, `link-run-retrieval` |
 | Register and locate sessions | `agent-register`, `agent-context`, `agent-heartbeat`, `agent-leave`, `agent-directory`, `agent-resolve` |
-| Publish and process events | `event-publish`, `event-next`, `event-complete`, `event-retry`, `event-renew` |
-| Observe delivery | `event-watch`, `event-list`, `event-inspect`, `event-group`, `event-groups` |
+| Publish and process events | `event-publish`, `event-notice-flush`, `event-notice-pending`, `event-next`, `event-complete`, `event-retry`, `event-renew`, `landing-notice` |
+| Observe delivery and handoffs | `event-watch`, `event-list`, `event-inspect`, `event-group`, `event-groups`, `event-metrics`, `handoff-request-status` |
+| Manage campaigns, ledger, teams, status, and waits | `team-campaign-set`, `team-member-set`, `team-campaign-get`, `team-campaign-list`, `ledger-item-set`, `ledger-get`, `ledger-item-history`, `ledger-publish`, `ledger-send`, `ledger-complete`, `ledger-ack`, `ledger-sync-context`, `ledger-delta`, `ledger-delta-ack`, `ledger-handoff-check`, `ledger-compaction`, `ledger-handoff`, `dispatch-status`, `documentarian-status`, `documentarian-propose`, `documentarian-claim`, `documentarian-apply`, `status-set`, `status-get`, `status-history`, `status-authorize`, `wait-create`, `wait-get`, `wait-list`, `wait-cancel` |
 | Inspect own pressure and publication fanout | `event-pressure`, `event-fanout`, `event-admission-preview` |
 | Inspect and close own reply obligations | `event-closures`, `event-close-replies` |
+| Host session delivery and worker pools | `session-inbox-*`, `session-quiescence`, `session-delivery-observe`, `wake-*`, `worker-*`, `pool-list` |
 
 For example, session registration is `/v1/agent-register`, and publishing an
 event is `/v1/event-publish`. The CLI's `ack` and `complete` commands both map

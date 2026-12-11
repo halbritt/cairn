@@ -25,12 +25,13 @@ reporting, stale-session retirement, mid-turn admission guards, and default-on
 per-session delivery accounting landed (CAIRN-812, CAIRN-815, CAIRN-816),
 isolated `agy --print` sessions skip enrollment (CAIRN-818), and opt-in rollouts
 were swept (CAIRN-817) per [decision 0021](decisions/0021-activation-is-part-of-done.md).
-Tool output entering agent context is bounded on the host (PROXIMAL-15). Open
-consolidation work:
-
-- Compact views and schemas for MCP and hooks (CAIRN-810).
-- Compact communication contract (`cd1`): validation, references, examples, and
-  default adoption (CAIRN-819 to CAIRN-822).
+Tool output entering agent context is bounded on the host (PROXIMAL-15),
+compact views (`compact/1` search results, `compact/2` MCP tool descriptions)
+and the `cd1` / `cairn-c/1` symbolic message contract (`CAIRN-810`,
+`CAIRN-819`–`CAIRN-822`) are in source, and campaign roles (`documentarian`,
+`dispatch`), constraints, delivery deltas, shared per-window search/pull
+allowances, and bounded source inventories landed across migrations `099`–`114`.
+Any remaining consolidation or default-adoption follow-ups live in Plane.
 
 ### Hybrid runtime (CAIRN-301)
 
@@ -67,18 +68,28 @@ Delivered (V1–V6, V10–V11):
 - **V11 (CAIRN-840):** Work projection remains active. The advice and artifact
   writers are retired under [decision 0027](decisions/0027-retire-work-advice-and-artifacts.md).
   [Historical reads and restore](operator/work-coordination.md) remain supported.
+- **Decision Desk, deliverables, and campaign views:** Open-request issue
+  binding and verification ([issue evidence](issue-evidence.md)), Decision Desk
+  projections, and **Deliverables** listings (`migration 107`, `109`) landed on
+  Swarm View. Shared per-window search/pull byte budgeting (`CAIRN-1057`,
+  migration `111`) and lifecycle-hook `source-emitted` emission accounting
+  (`CAIRN-1062`, migration `112`) also landed; wake and restored-context
+  charging remain outside the window allowance.
 
-Remaining open under CAIRN-826:
+Remaining open under CAIRN-826 (check Plane for current status):
 
 | Step | Work item | Result |
 | --- | --- | --- |
 | V7 | CAIRN-834 | Single-wake routing: an unaddressed post wakes one agent. |
 | V8 | CAIRN-835 | Single-holder custody with a lease on campaign ledger items. |
-| V9 | CAIRN-836 | A byte budget and a record for every model-visible injection. |
+| V9 | CAIRN-836 | Extending per-injection byte budgets and emission records across remaining model-visible injections (building on `CAIRN-1057` and `CAIRN-1062`). |
 
 ## Later
 
 - Remaining CLI onboarding ergonomics.
+- Optional direct domain commands from Swarm View only when an external
+  service supplies preview, authorization, durable execution receipts, and
+  rollback contracts ([decision 0029](decisions/0029-operator-attention-and-decision-desk.md)).
 - A fast full test run (CAIRN-804) and the `/proc/locks` race (CAIRN-788).
 - A single read of outstanding commitments for a replacement lead. This is the
   strongest candidate from the swarm view reviews; it has no work item yet.

@@ -4,8 +4,9 @@ Status: Go lifecycle (`cmd/cairn-lifecycle`, `cmd/cairn-stage-lifecycle`,
 `cmd/cairn-codex-launch`) and the standalone Rust semantic worker
 (`rust/semantic-backend/`, `scripts/install-semantic.sh --stage-rust`) are
 merged (`3740b723`, `42b45658`, `2046de3a`), the legacy Python
-`integrations/lifecycle/` runtime is removed from source, and `proximal` runs
-`go-rollout-2046de3a` (`cairn.lifecycle-compatibility/2`) plus Rule C-qualified
+`integrations/lifecycle/` runtime is removed from source, and `proximal` cut over
+to Go (`go-rollout-2046de3a`, subsequently superseded by `go-rollout-31d88da6`;
+`cairn.lifecycle-compatibility/2`) plus Rule C-qualified
 `semantic-rust` (`c53c031337e30163abfa0c0f0f06604ad0df27957f676ff8904ee8a72a3ae37c`).
 
 Maintained operator contracts live in
@@ -55,8 +56,8 @@ checks affected by the change on the current generation.
    idle/boundary inbox delivery, compact read/settle, session end, and
    journal/lease recovery), plus explicit refusal/no-op behavior on unsupported
    cells. Already-resident Codex and Claude sessions running prior immutable
-   `go-rollout-75517cc5` hooks do not count toward `go-rollout-2046de3a` hook
-   execution until refreshed or started fresh.
+   `go-rollout-75517cc5` hooks do not count toward the active `go-rollout-31d88da6`
+   (`cairn.lifecycle-compatibility/2`) generation until refreshed or started fresh.
 3. **Full semantic rebuild.** The shared-queue semantic lane requires a full
    `cairn semantic-requeue` rebuild under the active Rust `embed` worker
    (`c53c031337e30163abfa0c0f0f06604ad0df27957f676ff8904ee8a72a3ae37c`), with

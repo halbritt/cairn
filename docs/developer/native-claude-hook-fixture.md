@@ -89,6 +89,9 @@ Homes, tokens, databases and executable binaries are excluded from the archive.
 The native executable must be frozen before use and read-only bound into the
 wrapper; its hash is checked before and after execution. The archive retains
 built-image pins, selected invocation traces and separate startup observations.
-Disabled-bound `agent_tools` Source parity and owner/repeat/wake assertions stay
-in `test_r04_bound_provider_wiring.py`; a disabled manifest does not establish an
-enabled native binding.
+Bound `agent_tools` checking and Claude grant assertions stay in the Go lifecycle
+unit suites (`internal/lifecycle/memoryhost/bound_tool_checked_test.go`,
+`internal/lifecycle/memoryhook/claude_grants_test.go`, and
+`internal/lifecycle/coordination/shared_unit_grants_test.go`) and
+`scripts/test_lifecycle_generation_install.py`; a disabled manifest does not
+establish an enabled native binding.

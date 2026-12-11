@@ -19,8 +19,8 @@ exposes them through the shared `host:exec` runner (`mise tasks ls`, `mise run c
 | Documentation | `python3 scripts/verify_docs.py` plus manual source/example review |
 
 `make check` runs Go vet, generated API contract comparison, Go formatting checks,
-and pinned design-source validation. It does not run the test suites or the
-separate documentation checker.
+pinned design-source validation, and `python3 -B scripts/verify_docs.py` (all
+four documentation tiers). It does not run the Go or Python test suites.
 
 `make test` runs Go first, then runs the Python unittest files six at a
 time. To run just the Python suite, use `make test-python`. For a serial

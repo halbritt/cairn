@@ -15,7 +15,11 @@ initial response. Pulls recheck eligibility and enforce their receipt's limits.
 
 Start with [capture](guides/memory-capture.md) and [search](guides/memory-search.md).
 The [index and pull contract](index-and-pull.md) covers budgets, expired handles,
-and partial reads. [Deletion](deletion.md) and [ordinary record deletion](ordinary-delete.md)
+and partial reads. [Recall window](recall-window.md) adds an opt-in shared
+context-window allowance across searches, pulls, and evidence pulls, while
+[batch pull and source inventory](source-inventory.md) adds `agent index-refs`,
+bounded `agent pull-batch`, and session source inventories restored on
+compaction or resume. [Deletion](deletion.md) and [ordinary record deletion](ordinary-delete.md)
 cover different removal paths and their retained dependencies.
 
 A saved note is a fallible claim. Retrieval and producer attribution do not
@@ -26,8 +30,11 @@ and [governed policy](governed-policy.md).
 
 ## Agent integrations
 
-[MCP](mcp/overview.md) exposes ordinary memory tools to compatible clients.
-Codex, Claude Code, OpenCode, Agy, and Hermes have documented integration routes;
+[MCP](mcp/overview.md) exposes ordinary memory tools to compatible clients (plus
+optional session messaging and campaign editorial/dispatch tools).
+Codex, Claude Code, OpenCode, Agy, Hermes, and [Muse](mcp/muse.md)
+(`integrations/muse/`, `--client-harness muse`, requiring schema `108` or later)
+have documented integration routes;
 follow the guide for your client, since configuration and lifecycle support vary.
 For native Windows clients, the repository also includes the
 [Claude Code](mcp/claude-code.md#install-the-native-windows-plugin) (`plugins/cairn-windows/`)
@@ -58,6 +65,13 @@ overridden or `--no-semantic-rust` is set; see
 
 [Campaign tickets](guides/campaign-tickets.md) track short-lived outcomes,
 holders, acceptance and final dispositions independently of any issue tracker.
+Campaign teams also support an enrolled [documentarian](guides/campaign-documentarian.md)
+that curates a brief and topic notes (with writer-routed proposals and
+`workstream-checkpoint` writes, see [memory write routing](memory-write-routing.md)),
+an optional [dispatch](guides/campaign-dispatch.md) role that brokers worker
+traffic under a Lead-set mandate, per-session campaign ledger wake deltas,
+root-owned `constraint` entries carried in `campaign_context`, and
+`deliverable` vs `evidence` result roles displayed in Swarm Deliverables.
 
 The [event system](agent-event-fabric.md) stores requests, notices, and responses
 against exact source versions. [Session discovery](agent-sessions.md),
@@ -85,7 +99,9 @@ loops, or measuring model cost savings.
 require host configuration. An online session does not prove a message was
 handled; acknowledgment and task acceptance are separate. Use
 [delivery health](delivery-health.md) and [recovery](event-recovery.md) to inspect
-stalled or failed work. Cancellation has host-specific gates described in
+stalled or failed work; `cairn delivery-alerts` publishes starvation metrics to
+Prometheus node_exporter textfiles without creating or closing Plane work items.
+Cancellation has host-specific gates described in
 [request controls](request-controls.md); it is not universally available for
 arbitrary running agent tasks.
 
@@ -97,15 +113,20 @@ source visibility checks.
 
 The [swarm view](swarm-view.md) (`cairn swarm serve`) serves the live Plant,
 Line, Agents, Station, Needs you, Capacity, and Shift activity screens over
-loopback or an optional Tailscale Serve tailnet door. It reads stored
+loopback or an optional Tailscale Serve tailnet door, alongside Decision Desk
+issue binding and verification in [issue evidence](issue-evidence.md) (`cairn swarm
+issue-bind|issue-link|issue-revision`). It reads stored
 coordination state alongside read-only host observations (Herdr panes, local
 harness transcripts and Antigravity conversation stores for context fill,
 client prompt-history files for newest prompt lines, and optional loopback
 quota and token services). `cairn swarm serve` enforces schema floor `098`
 (`CheckCompatibilityFloor(ctx, 98)` for the ledger transition journal `097` and
-`git-land` landing notices `098`). It does not start, stop, focus, or compact
-sessions, and replaces the retired Work View browser page and
-`web/workview/` UI (`CAIRN-837`).
+`git-land` landing notices `098`), while source migrations run through `114`
+(documentarian `099`–`106`, issue evidence `107`, Muse harness `108`,
+deliverable roles `109`, campaign delivery baselines `110`, recall window `111`,
+session source inventory `112`, campaign constraints `113`, and dispatch role `114`).
+It does not start, stop, focus, or compact sessions, and replaces the retired
+Work View browser page and `web/workview/` UI (`CAIRN-837`).
 
 Durable waits support the request-response and response-group-closure predicates,
 with a terminal notification outbox. Quiet notices can wait for a verified owner
@@ -155,7 +176,8 @@ refusal paths. Dated native probes establish behavior for their tested client
 versions and configurations. Neither demonstrates general improvements in agent
 quality, token cost, or task completion.
 
-[Use and outcome records](use-outcome-loop.md) support evaluation of selected
+[Use and outcome records](use-outcome-loop.md) and `cairn resource-export`
+([run resource report](run-resource-report.md)) support evaluation of selected
 workflows, including qualitative, delayed, and cumulative benefits. Preserve the
 observations, alternative explanations, and unknown costs behind each conclusion.
 The [roadmap](roadmap.md) lists remaining acceptance work.

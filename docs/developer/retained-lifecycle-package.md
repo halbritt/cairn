@@ -144,17 +144,19 @@ helper/context commands are separate contracts and are not rewritten here.
 
 ## Interim watcher and required Go adoption
 
-The initial R07 hook/binding cutover conditionally retains the current raw
-Python presence watcher selector and bytes. This boundary requires the actual
-captured watcher to pass
-`scripts/check_r07_captured_watcher.py`
-against a complete target `/3` selection. That fixture uses real disposable
-API/PostgreSQL authentication and clients, eight member profiles in six cohorts,
-shared Codex member distinctions, and the same watcher-lock inode. The terminal
-host is scripted; the owner invokes the selected current Go `/3` hook and the
-captured Python `/2` hook after reverse. There is no native/model call. The
-captured 17-file closure uses its byte-preserved selected sidecar; its file-table
-digest remains distinct from the sidecar byte digest.
+The initial R07 hook/binding cutover conditionally retained the raw
+Python presence watcher selector and bytes; `scripts/check_r07_captured_watcher.py`
+and the Python watcher were subsequently retired in `2046de3a` in favor of the
+Go watcher (`cairn-lifecycle coordination watch`, covered by Go unit and census
+checks in `internal/lifecycle/coordination/watch_test.go` and
+`shared_unit_census_retained_test.go`). Historically, that cutover boundary
+required the captured watcher to pass against a complete target `/3` selection:
+real disposable API/PostgreSQL authentication and clients, eight member profiles
+in six cohorts, shared Codex member distinctions, and the same watcher-lock
+inode. The terminal host was scripted; the owner invoked the selected Go `/3`
+hook and the captured Python `/2` hook after reverse. There was no native/model
+call. The captured 17-file closure used its byte-preserved selected sidecar; its
+file-table digest remained distinct from the sidecar byte digest.
 
 Step A stops the watcher before either exchange. The fixture checks stopped
 forward exchange and restart on `/3`, stopped reverse and restart on the

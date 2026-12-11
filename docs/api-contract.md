@@ -144,6 +144,17 @@ The independent optional `inspection_capabilities` sibling declares
 `first_fitting_whole_v1`, indicating search allocation policy support separately
 from `retrieval_capabilities`.
 
+The independent optional `recall_window_capabilities` sibling declares
+`cairn.recall-window-capabilities/1` with the required boolean
+`shared_window_v1`, indicating support for per-context-window recall byte
+allowances without changing `retrieval_capabilities`. See
+[recall window](recall-window.md).
+
+The optional `write_capabilities` sibling declares `cairn.write-capabilities/1`
+with `writer` (`true` when the server reads the `Cairn-Writer` header) and
+`workstream_checkpoint` (`true` when the `workstream-checkpoint` operation is
+served). See [memory write routing](memory-write-routing.md).
+
 ## Event admission contract
 
 The event catalog in `localapi/agent_events.go` binds `event-pressure`,
