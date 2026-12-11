@@ -22,6 +22,12 @@ processes.
   condition it did not cover. Without `prometheus_file`, the operation stays
   read-only and writes nothing. See
   [prometheus alerts](docs/delivery-health.md#prometheus-alerts).
+- Documentation was reconciled with the shipped Go lifecycle engine, schema
+  114, current MCP/API/CLI surfaces, and Prometheus delivery alerts. The
+  shipped operator-attention plan and the retired F02 inbox-caller contract
+  were removed; the operator-attention choices now live in
+  [decision 0029](docs/decisions/0029-operator-attention-and-decision-desk.md),
+  with current behavior in the Swarm View and issue-evidence guides.
 
 ## 2026-12-10
 
