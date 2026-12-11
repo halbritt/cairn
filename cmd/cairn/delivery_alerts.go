@@ -1,16 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"html"
 	"io"
+	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -20,33 +15,30 @@ import (
 	"github.com/halbritt/cairn/core"
 )
 
-// delivery-alerts tells the owner once per new starvation condition. It reads
-// the same review rows as coordination-review attention, never claims,
-// releases or reissues a delivery, and records only alert bookkeeping.
+// delivery-alerts publishes current starvation conditions for Prometheus. It
+// reads the same review rows as coordination-review attention, never claims,
+// releases or reissues a delivery, and records only publication bookkeeping
+// needed to avoid clearing a condition from an incomplete scan.
 
 const deliveryAlertSchema = "cairn.delivery-alerts/1"
 
 type deliveryAlertsRequest struct {
-	Repo         string                 `json:"repo"`
-	StateFile    string                 `json:"state_file,omitempty"`
-	PlaneProject string                 `json:"plane_project,omitempty"`
-	MaxNew       int                    `json:"max_new,omitempty"`
-	MaxPages     int                    `json:"max_pages,omitempty"`
-	Starvation   core.StarvationOptions `json:"starvation,omitempty"`
-}
-
-type deliveryAlertLimits struct {
-	MaxNew int
+	Repo           string                 `json:"repo"`
+	StateFile      string                 `json:"state_file,omitempty"`
+	PrometheusFile string                 `json:"prometheus_file,omitempty"`
+	MaxPages       int                    `json:"max_pages,omitempty"`
+	Starvation     core.StarvationOptions `json:"starvation,omitempty"`
 }
 
 type deliveryAlertEntry struct {
-	Recipient       string    `json:"recipient"`
-	ExecutionID     string    `json:"execution_id,omitempty"`
-	Condition       string    `json:"condition"`
-	OnsetDeliveryID string    `json:"onset_delivery_id"`
-	ExternalID      string    `json:"external_id"`
-	AlertedAt       time.Time `json:"alerted_at"`
-	Ref             string    `json:"ref"`
+	Recipient       string               `json:"recipient"`
+	ExecutionID     string               `json:"execution_id,omitempty"`
+	Condition       string               `json:"condition"`
+	OnsetDeliveryID string               `json:"onset_delivery_id"`
+	ExternalID      string               `json:"external_id,omitempty"`
+	AlertedAt       time.Time            `json:"alerted_at"`
+	Ref             string               `json:"ref,omitempty"`
+	Session         *core.StarvedSession `json:"session,omitempty"`
 }
 
 type deliveryAlertState struct {
@@ -57,245 +49,336 @@ type deliveryAlertState struct {
 
 type deliveryAlertOutcome struct {
 	Key    string `json:"key"`
-	Ref    string `json:"ref,omitempty"`
 	Status string `json:"status"`
-	Error  string `json:"error,omitempty"`
 }
 
 type deliveryAlertsResult struct {
 	Complete        bool                   `json:"complete"`
 	Scanned         int                    `json:"scanned"`
 	Coverage        string                 `json:"coverage"`
-	Notifier        string                 `json:"notifier"`
+	Publisher       string                 `json:"publisher"`
+	MetricsFile     string                 `json:"metrics_file,omitempty"`
 	StarvedSessions []core.StarvedSession  `json:"starved_sessions"`
 	New             []deliveryAlertOutcome `json:"new"`
 	Ongoing         int                    `json:"ongoing"`
 	Cleared         []string               `json:"cleared"`
 	Resolved        []deliveryAlertOutcome `json:"resolved"`
-	Sent            int                    `json:"sent"`
-	Failed          int                    `json:"failed"`
-	Deferred        int                    `json:"deferred"`
+	Published       int                    `json:"published"`
+	Retained        int                    `json:"retained"`
 }
-
-type starvationAlert struct {
-	Session         core.StarvedSession
-	Key             string
-	ExternalID      string
-	Title           string
-	DescriptionHTML string
-}
-
-type alertNotifier func(context.Context, starvationAlert) (string, error)
-
-// alertResolver closes the work item of a condition that is no longer present.
-type alertResolver func(context.Context, deliveryAlertEntry, time.Time) error
 
 func deliveryAlertKey(s core.StarvedSession) string {
 	return s.Recipient + "|" + s.ExecutionID + "|" + s.Condition
 }
 
-// The external ID names one episode: the condition plus the delivery that was
-// oldest when it was first alerted. A retry after a lost state write reuses it.
-func deliveryAlertExternalID(key, onset string) string {
-	sum := sha256.Sum256([]byte(deliveryAlertSchema + "|" + key + "|" + onset))
-	return "starvation-" + hex.EncodeToString(sum[:16])
+func cloneStarvedSession(s core.StarvedSession) core.StarvedSession {
+	if s.LastHandledAt != nil {
+		lastHandledAt := *s.LastHandledAt
+		s.LastHandledAt = &lastHandledAt
+	}
+	return s
 }
 
-func newStarvationAlert(s core.StarvedSession, name string, now time.Time) starvationAlert {
+func cloneDeliveryAlertEntry(entry deliveryAlertEntry) deliveryAlertEntry {
+	if entry.Session != nil {
+		session := cloneStarvedSession(*entry.Session)
+		entry.Session = &session
+	}
+	return entry
+}
+
+// mergeDeliveryAlerts builds the complete set of conditions to publish.
+// Prometheus is a state interface: every run replaces the published set, so
+// there is no per-condition send cap. State is retained only so an incomplete
+// scan cannot make a previously published condition appear to clear.
+func mergeDeliveryAlerts(current []core.StarvedSession, complete bool, previous deliveryAlertState, publishing bool, now time.Time) (deliveryAlertsResult, deliveryAlertState, []core.StarvedSession, error) {
+	res := deliveryAlertsResult{
+		Complete:        complete,
+		StarvedSessions: current,
+		New:             []deliveryAlertOutcome{},
+		Cleared:         []string{},
+		Resolved:        []deliveryAlertOutcome{},
+	}
+	next := deliveryAlertState{Schema: deliveryAlertSchema, Scope: previous.Scope, Alerts: map[string]deliveryAlertEntry{}}
+	if !publishing {
+		for key, entry := range previous.Alerts {
+			next.Alerts[key] = cloneDeliveryAlertEntry(entry)
+		}
+	}
+
+	live := map[string]core.StarvedSession{}
+	for _, session := range current {
+		session = cloneStarvedSession(session)
+		key := deliveryAlertKey(session)
+		if _, seen := live[key]; !seen {
+			if _, known := previous.Alerts[key]; known {
+				res.Ongoing++
+			} else {
+				status := "published"
+				if !publishing {
+					status = "report_only"
+				}
+				res.New = append(res.New, deliveryAlertOutcome{Key: key, Status: status})
+			}
+		}
+		live[key] = session
+	}
+
+	publishedByKey := map[string]core.StarvedSession{}
+	if publishing && !complete {
+		for key, entry := range previous.Alerts {
+			entry = cloneDeliveryAlertEntry(entry)
+			// Preserve even a legacy entry without a renderable snapshot in
+			// state; it simply cannot be republished until it is observed.
+			next.Alerts[key] = entry
+			if entry.Session != nil {
+				publishedByKey[key] = cloneStarvedSession(*entry.Session)
+			}
+		}
+	}
+	for key, session := range live {
+		publishedByKey[key] = session
+	}
+	res.Retained = len(publishedByKey) - len(live)
+	if res.Retained < 0 {
+		res.Retained = 0
+	}
+
+	keys := make([]string, 0, len(publishedByKey))
+	for key := range publishedByKey {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	published := make([]core.StarvedSession, 0, len(keys))
+	if publishing {
+		for _, key := range keys {
+			session := cloneStarvedSession(publishedByKey[key])
+			published = append(published, session)
+			entry, known := previous.Alerts[key]
+			if known {
+				entry = cloneDeliveryAlertEntry(entry)
+			} else {
+				entry = deliveryAlertEntry{AlertedAt: now.UTC()}
+			}
+			entry.Recipient = session.Recipient
+			entry.ExecutionID = session.ExecutionID
+			entry.Condition = session.Condition
+			if entry.OnsetDeliveryID == "" {
+				entry.OnsetDeliveryID = session.OldestDeliveryID
+			}
+			if entry.AlertedAt.IsZero() {
+				entry.AlertedAt = now.UTC()
+			}
+			entry.Ref = "prometheus"
+			snapshot := cloneStarvedSession(session)
+			entry.Session = &snapshot
+			next.Alerts[key] = entry
+		}
+	}
+
+	if complete {
+		cleared := make([]string, 0, len(previous.Alerts))
+		for key := range previous.Alerts {
+			if _, ok := live[key]; !ok {
+				cleared = append(cleared, key)
+			}
+		}
+		sort.Strings(cleared)
+		res.Cleared = cleared
+		for _, key := range cleared {
+			status := "cleared"
+			if !publishing {
+				status = "report_only"
+			}
+			res.Resolved = append(res.Resolved, deliveryAlertOutcome{Key: key, Status: status})
+		}
+	}
+
+	if publishing && len(next.Alerts) > 1000 {
+		return res, previous, nil, invalid("delivery alert state exceeds 1000 conditions")
+	}
+	return res, next, published, nil
+}
+
+func prometheusLabelValue(value string) string {
+	replacer := strings.NewReplacer("\\", "\\\\", "\n", "\\n", "\"", "\\\"")
+	return replacer.Replace(value)
+}
+
+func prometheusLabels(labels map[string]string) string {
+	keys := make([]string, 0, len(labels))
+	for key := range labels {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		parts = append(parts, key+"=\""+prometheusLabelValue(labels[key])+"\"")
+	}
+	return "{" + strings.Join(parts, ",") + "}"
+}
+
+func deliverySessionLabels(s core.StarvedSession) map[string]string {
+	name := s.DisplayName
 	if name == "" {
 		name = s.Recipient
 	}
-	key := deliveryAlertKey(s)
-	age := (time.Duration(s.OldestAgeSeconds) * time.Second).String()
-	var title string
-	if s.Condition == "hold_stalled" {
-		title = fmt.Sprintf("Stalled delivery hold: %s holds %d for %s with no open tools (%s)", name, s.Count, age, s.RecipientState)
-	} else if (s.HostCondition == "native_idle_stale_busy" || s.HostCondition == "lifecycle_hooks_untrusted") && s.RecipientState != "idle" {
-		title = fmt.Sprintf("Inbox starvation: %s has %d pending for %s (%s metadata, host %s)", name, s.Count, age, s.RecipientState, s.HostCondition)
-	} else if s.HostCondition == "native_idle_stale_busy" || s.HostCondition == "lifecycle_hooks_untrusted" {
-		title = fmt.Sprintf("Inbox starvation: %s has %d pending for %s (%s, host %s)", name, s.Count, age, s.RecipientState, s.HostCondition)
-	} else {
-		title = fmt.Sprintf("Inbox starvation: %s has %d pending for %s (%s)", name, s.Count, age, s.RecipientState)
+	return map[string]string{
+		"condition":    s.Condition,
+		"execution_id": s.ExecutionID,
+		"recipient":    s.Recipient,
+		"session":      name,
 	}
-	last := "none recorded"
-	if s.LastHandledAt != nil {
-		last = s.LastHandledAt.UTC().Format(time.RFC3339)
+}
+
+func prometheusFloat(value float64) string {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return "0"
 	}
-	review := `{"repo":"<repo>","consumer":"` + s.Recipient + `","limit":100,"attention":{}}`
-	e := html.EscapeString
+	if value == math.Trunc(value) && math.Abs(value) < 1e15 {
+		return strconv.FormatInt(int64(value), 10)
+	}
+	return strconv.FormatFloat(value, 'f', -1, 64)
+}
+
+func prometheusHeader(b *strings.Builder, name, help string) {
+	b.WriteString("# HELP " + name + " " + help + "\n")
+	b.WriteString("# TYPE " + name + " gauge\n")
+}
+
+func prometheusSample(b *strings.Builder, name string, labels map[string]string, value string) {
+	b.WriteString(name)
+	if len(labels) > 0 {
+		b.WriteString(prometheusLabels(labels))
+	}
+	b.WriteString(" " + value + "\n")
+}
+
+// renderDeliveryAlertMetrics renders a complete node_exporter textfile
+// snapshot. Session series appear only while the condition is published;
+// aggregate scan series are always present so missing or stale runs alert.
+func renderDeliveryAlertMetrics(sessions []core.StarvedSession, scanned int, complete bool, now time.Time) []byte {
+	sorted := append([]core.StarvedSession(nil), sessions...)
+	sort.Slice(sorted, func(i, j int) bool { return deliveryAlertKey(sorted[i]) < deliveryAlertKey(sorted[j]) })
+
 	var b strings.Builder
-	b.WriteString("<p>" + e(s.Diagnosis) + "</p><ul>")
-	for _, row := range [][2]string{
-		{"Session", name + " (" + s.Recipient + ")"},
-		{"Agent / execution", s.AgentID + " / " + s.ExecutionID},
-		{"Condition", s.Condition + ", recipient " + s.RecipientState + ", host " + s.HostCondition},
-		{"Deliveries", fmt.Sprintf("%d (requests %d, responses %d, notices %d)", s.Count, s.Requests, s.Responses, s.Notices)},
-		{"Oldest", age + " (" + s.AgeBasis + "), delivery " + s.OldestDeliveryID},
-		{"Threshold", (time.Duration(s.ThresholdSeconds) * time.Second).String()},
-		{"Last handled delivery", last},
-		{"Detected", now.UTC().Format(time.RFC3339)},
-	} {
-		b.WriteString("<li><strong>" + e(row[0]) + ":</strong> " + e(row[1]) + "</li>")
-	}
-	b.WriteString("</ul><p>Inspect: <code>cairn coordination-review &lt;&lt;&lt; '" + e(review) + "'</code></p>")
-	b.WriteString("<p>cairn delivery-alerts takes no recovery action; it alerts once per new condition, stays quiet while the condition continues, and closes this item when a complete scan no longer sees it.</p>")
-	return starvationAlert{Session: s, Key: key, ExternalID: deliveryAlertExternalID(key, s.OldestDeliveryID), Title: title, DescriptionHTML: b.String()}
-}
-
-// applyDeliveryAlerts is the dedupe policy. A nil notifier reports without
-// recording. Failed notifications are not recorded, so the next run retries. A
-// condition whose work item could not be closed stays recorded, for the same reason.
-func applyDeliveryAlerts(ctx context.Context, current []core.StarvedSession, complete bool, previous deliveryAlertState, limits deliveryAlertLimits, notify alertNotifier, resolve alertResolver, now time.Time) (deliveryAlertsResult, deliveryAlertState, error) {
-	res := deliveryAlertsResult{Complete: complete, StarvedSessions: current, New: []deliveryAlertOutcome{}, Cleared: []string{}, Resolved: []deliveryAlertOutcome{}}
-	next := deliveryAlertState{Schema: deliveryAlertSchema, Scope: previous.Scope, Alerts: map[string]deliveryAlertEntry{}}
-	for k, v := range previous.Alerts {
-		next.Alerts[k] = v
-	}
-	live := map[string]bool{}
-	var failures []string
-	for _, s := range current {
-		key := deliveryAlertKey(s)
-		live[key] = true
-		if _, ok := previous.Alerts[key]; ok {
-			res.Ongoing++
-			continue
-		}
-		alert := newStarvationAlert(s, s.DisplayName, now)
-		if notify == nil {
-			res.New = append(res.New, deliveryAlertOutcome{Key: key, Status: "report_only"})
-			continue
-		}
-		if res.Sent+res.Failed >= limits.MaxNew {
-			res.Deferred++
-			res.New = append(res.New, deliveryAlertOutcome{Key: key, Status: "deferred"})
-			continue
-		}
-		ref, err := notify(ctx, alert)
-		if err != nil {
-			res.Failed++
-			failures = append(failures, s.Recipient+": "+err.Error())
-			res.New = append(res.New, deliveryAlertOutcome{Key: key, Status: "failed", Error: err.Error()})
-			continue
-		}
-		res.Sent++
-		next.Alerts[key] = deliveryAlertEntry{Recipient: s.Recipient, ExecutionID: s.ExecutionID, Condition: s.Condition,
-			OnsetDeliveryID: s.OldestDeliveryID, ExternalID: alert.ExternalID, AlertedAt: now.UTC(), Ref: ref}
-		res.New = append(res.New, deliveryAlertOutcome{Key: key, Ref: ref, Status: "sent"})
-	}
+	prometheusHeader(&b, "cairn_delivery_alert_scan_timestamp_seconds", "Unix time of the last successful Cairn delivery starvation scan.")
+	prometheusSample(&b, "cairn_delivery_alert_scan_timestamp_seconds", nil, strconv.FormatInt(now.Unix(), 10))
+	prometheusHeader(&b, "cairn_delivery_alert_scan_complete", "Whether the last Cairn delivery starvation scan covered every pending, leased, and held delivery.")
+	completeValue := "0"
 	if complete {
-		keys := make([]string, 0, len(previous.Alerts))
-		for key := range previous.Alerts {
-			if !live[key] {
-				keys = append(keys, key)
-			}
+		completeValue = "1"
+	}
+	prometheusSample(&b, "cairn_delivery_alert_scan_complete", nil, completeValue)
+	prometheusHeader(&b, "cairn_delivery_alert_scan_deliveries_scanned", "Deliveries read by the last Cairn delivery starvation scan.")
+	prometheusSample(&b, "cairn_delivery_alert_scan_deliveries_scanned", nil, strconv.Itoa(scanned))
+
+	conditions := map[string]bool{"pending_starved": true, "hold_stalled": true}
+	counts := map[string]int{}
+	for _, s := range sorted {
+		conditions[s.Condition] = true
+		counts[s.Condition]++
+	}
+	conditionNames := make([]string, 0, len(conditions))
+	for condition := range conditions {
+		conditionNames = append(conditionNames, condition)
+	}
+	sort.Strings(conditionNames)
+	prometheusHeader(&b, "cairn_delivery_starved_sessions", "Online Cairn sessions currently in a delivery starvation condition.")
+	for _, condition := range conditionNames {
+		prometheusSample(&b, "cairn_delivery_starved_sessions", map[string]string{"condition": condition}, strconv.Itoa(counts[condition]))
+	}
+
+	prometheusHeader(&b, "cairn_delivery_starved_session", "One while an online Cairn session is in the labelled delivery starvation condition.")
+	for _, s := range sorted {
+		prometheusSample(&b, "cairn_delivery_starved_session", deliverySessionLabels(s), "1")
+	}
+
+	prometheusHeader(&b, "cairn_delivery_starved_session_deliveries", "Pending or held deliveries contributing to a Cairn session starvation condition.")
+	for _, s := range sorted {
+		prometheusSample(&b, "cairn_delivery_starved_session_deliveries", deliverySessionLabels(s), strconv.Itoa(s.Count))
+	}
+
+	prometheusHeader(&b, "cairn_delivery_starved_session_deliveries_by_kind", "Cairn delivery starvation deliveries by event kind.")
+	for _, s := range sorted {
+		for _, kindCount := range []struct {
+			kind  string
+			count int
+		}{{"notice", s.Notices}, {"request", s.Requests}, {"response", s.Responses}} {
+			labels := deliverySessionLabels(s)
+			labels["kind"] = kindCount.kind
+			prometheusSample(&b, "cairn_delivery_starved_session_deliveries_by_kind", labels, strconv.Itoa(kindCount.count))
 		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			entry := previous.Alerts[key]
-			if resolve != nil {
-				if len(res.Resolved) >= limits.MaxNew {
-					res.Deferred++
-					continue
-				}
-				if err := resolve(ctx, entry, now); err != nil {
-					failures = append(failures, entry.Recipient+": "+err.Error())
-					res.Resolved = append(res.Resolved, deliveryAlertOutcome{Key: key, Ref: entry.Ref, Status: "failed", Error: err.Error()})
-					continue
-				}
-				res.Resolved = append(res.Resolved, deliveryAlertOutcome{Key: key, Ref: entry.Ref, Status: "closed"})
-			}
-			delete(next.Alerts, key)
-			res.Cleared = append(res.Cleared, key)
+	}
+
+	prometheusHeader(&b, "cairn_delivery_starved_session_oldest_age_seconds", "Age in seconds of the oldest delivery contributing to a Cairn session starvation condition.")
+	for _, s := range sorted {
+		prometheusSample(&b, "cairn_delivery_starved_session_oldest_age_seconds", deliverySessionLabels(s), prometheusFloat(s.OldestAgeSeconds))
+	}
+
+	prometheusHeader(&b, "cairn_delivery_starved_session_threshold_seconds", "Detector threshold in seconds for a Cairn session starvation condition.")
+	for _, s := range sorted {
+		prometheusSample(&b, "cairn_delivery_starved_session_threshold_seconds", deliverySessionLabels(s), strconv.FormatInt(s.ThresholdSeconds, 10))
+	}
+
+	prometheusHeader(&b, "cairn_delivery_starved_session_last_handled_timestamp_seconds", "Unix time a starved Cairn session last handled a delivery, when known.")
+	for _, s := range sorted {
+		if s.LastHandledAt != nil {
+			prometheusSample(&b, "cairn_delivery_starved_session_last_handled_timestamp_seconds", deliverySessionLabels(s), strconv.FormatInt(s.LastHandledAt.Unix(), 10))
 		}
 	}
-	if len(next.Alerts) > 1000 {
-		return res, previous, invalid("delivery alert state exceeds 1000 conditions")
+
+	prometheusHeader(&b, "cairn_delivery_starved_session_info", "Diagnostic labels for a Cairn session delivery starvation condition.")
+	for _, s := range sorted {
+		labels := deliverySessionLabels(s)
+		labels["age_basis"] = s.AgeBasis
+		labels["agent_id"] = s.AgentID
+		labels["host_condition"] = s.HostCondition
+		labels["oldest_delivery_id"] = s.OldestDeliveryID
+		labels["recipient_state"] = s.RecipientState
+		prometheusSample(&b, "cairn_delivery_starved_session_info", labels, "1")
 	}
-	if len(failures) > 0 {
-		return res, next, fmt.Errorf("delivery alert notification failed for %d condition(s): %s", len(failures), strings.Join(failures, "; "))
-	}
-	return res, next, nil
+
+	return []byte(b.String())
 }
 
-// planeNotifier creates one Plane work item per alert through the installed
-// plane CLI. Its external ID makes a repeated create return the existing item.
-func planeNotifier(project string) alertNotifier {
-	return func(ctx context.Context, a starvationAlert) (string, error) {
-		data, _ := json.Marshal(map[string]string{"external_source": "cairn-delivery-alerts", "external_id": a.ExternalID})
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "plane", "issue", "create", "-p", project, "--name", a.Title,
-			"--priority", "high", "--description-html", a.DescriptionHTML, "--data", string(data))
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		runErr := cmd.Run()
-		var envelope struct {
-			OK   bool `json:"ok"`
-			Data struct {
-				ID         string `json:"id"`
-				SequenceID int    `json:"sequence_id"`
-			} `json:"data"`
-			Error struct {
-				Message    string `json:"message"`
-				HTTPStatus int    `json:"http_status"`
-				Details    struct {
-					ID string `json:"id"`
-				} `json:"details"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
-			return "", fmt.Errorf("plane: unreadable response (%v): %v %s", runErr, err, strings.TrimSpace(stderr.String()))
-		}
-		if envelope.OK && runErr == nil {
-			if envelope.Data.SequenceID > 0 {
-				return project + "-" + strconv.Itoa(envelope.Data.SequenceID), nil
-			}
-			return envelope.Data.ID, nil
-		}
-		if envelope.Error.HTTPStatus == 409 && envelope.Error.Details.ID != "" {
-			return envelope.Error.Details.ID, nil // Already created for this episode.
-		}
-		return "", fmt.Errorf("plane: %s (http %d, %v)", envelope.Error.Message, envelope.Error.HTTPStatus, runErr)
+func writePrometheusTextfile(path string, raw []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
 	}
-}
-
-// planeResolver closes a cleared condition's work item. A later recurrence opens a
-// new one, because it is a new episode. Clearing does not mean the deliveries were
-// handled: the session may have stopped, which the comment says.
-func planeResolver(project string) alertResolver {
-	return func(ctx context.Context, entry deliveryAlertEntry, now time.Time) error {
-		if entry.Ref == "" {
-			return nil
-		}
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		defer cancel()
-		update := exec.CommandContext(ctx, "plane", "issue", "update", entry.Ref, "-p", project, "--state", "Done")
-		var stdout, stderr bytes.Buffer
-		update.Stdout, update.Stderr = &stdout, &stderr
-		runErr := update.Run()
-		var envelope struct {
-			OK    bool `json:"ok"`
-			Error struct {
-				Message    string `json:"message"`
-				HTTPStatus int    `json:"http_status"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
-			return fmt.Errorf("plane: unreadable response (%v): %v %s", runErr, err, strings.TrimSpace(stderr.String()))
-		}
-		// A deleted work item has nothing left to close.
-		if envelope.Error.HTTPStatus == 404 {
-			return nil
-		}
-		if !envelope.OK || runErr != nil {
-			return fmt.Errorf("plane: %s (http %d, %v)", envelope.Error.Message, envelope.Error.HTTPStatus, runErr)
-		}
-		// The state is what matters; a lost comment only loses the explanation.
-		text := "Closed by cairn delivery-alerts: a complete scan at " + now.UTC().Format(time.RFC3339) +
-			" no longer sees this condition. That means the deliveries were handled or failed, or the session stopped. A recurrence opens a new work item."
-		_ = exec.CommandContext(ctx, "plane", "comment", "add", entry.Ref, "-p", project, "--text", text).Run()
-		return nil
+	tmp, err := os.CreateTemp(dir, ".cairn-delivery-*.tmp")
+	if err != nil {
+		return err
 	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o640); err != nil {
+		tmp.Close()
+		return err
+	}
+	n, err := tmp.Write(raw)
+	if err == nil && n != len(raw) {
+		err = io.ErrShortWrite
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	parent, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	return parent.Sync()
 }
 
 func deliveryAlerts(ctx context.Context, store *core.Store, input io.Reader) (any, error) {
@@ -303,20 +386,22 @@ func deliveryAlerts(ctx context.Context, store *core.Store, input io.Reader) (an
 	if err := decode(input, &req); err != nil {
 		return nil, invalid(err.Error())
 	}
-	if req.MaxNew == 0 {
-		req.MaxNew = 5
-	}
 	if req.MaxPages == 0 {
 		req.MaxPages = 10
 	}
-	if req.MaxNew < 1 || req.MaxNew > 20 || req.MaxPages < 1 || req.MaxPages > 50 {
-		return nil, invalid("delivery-alerts max_new must be 1..20 and max_pages 1..50")
-	}
-	if req.PlaneProject != "" && req.StateFile == "" {
-		return nil, invalid("delivery-alerts plane_project requires state_file for deduplication")
+	if req.MaxPages < 1 || req.MaxPages > 50 {
+		return nil, invalid("delivery-alerts max_pages must be 1..50")
 	}
 	if req.StateFile != "" && !filepath.IsAbs(req.StateFile) {
 		return nil, invalid("delivery-alerts state_file must be absolute")
+	}
+	if req.PrometheusFile != "" {
+		if !filepath.IsAbs(req.PrometheusFile) {
+			return nil, invalid("delivery-alerts prometheus_file must be absolute")
+		}
+		if filepath.Ext(req.PrometheusFile) != ".prom" {
+			return nil, invalid("delivery-alerts prometheus_file must end in .prom")
+		}
 	}
 	rows, scanned, complete, err := store.ScanStarvationDeliveries(ctx, req.Repo, req.MaxPages)
 	if err != nil {
@@ -332,24 +417,38 @@ func deliveryAlerts(ctx context.Context, store *core.Store, input io.Reader) (an
 	if err = nameStarvedSessions(ctx, store, req.Repo, current); err != nil {
 		return nil, err
 	}
-	var notify alertNotifier
-	var resolve alertResolver
-	notifier := "none (report only)"
-	if req.PlaneProject != "" {
-		notify, resolve, notifier = planeNotifier(req.PlaneProject), planeResolver(req.PlaneProject), "plane:"+req.PlaneProject
+	publisher := "none (report only)"
+	publishing := req.PrometheusFile != ""
+	if publishing {
+		publisher = "prometheus:textfile"
 	}
 	scope := attentionScope(struct{ Repo, Database, Home string }{req.Repo, os.Getenv("CAIRN_DATABASE_URL"), os.Getenv("CAIRN_HOME")})
 	var res deliveryAlertsResult
-	err = withDeliveryAlertState(req.StateFile, scope, notify != nil, func(previous deliveryAlertState) (deliveryAlertState, error) {
+	err = withDeliveryAlertState(req.StateFile, scope, publishing, func(previous deliveryAlertState) (deliveryAlertState, error) {
 		var next deliveryAlertState
-		var applyErr error
-		res, next, applyErr = applyDeliveryAlerts(ctx, current, complete, previous, deliveryAlertLimits{MaxNew: req.MaxNew}, notify, resolve, now)
-		return next, applyErr
+		var publishedSessions []core.StarvedSession
+		var mergeErr error
+		res, next, publishedSessions, mergeErr = mergeDeliveryAlerts(current, complete, previous, publishing, now)
+		if mergeErr != nil {
+			return previous, mergeErr
+		}
+		if publishing {
+			raw := renderDeliveryAlertMetrics(publishedSessions, scanned, complete, now)
+			if err := writePrometheusTextfile(req.PrometheusFile, raw); err != nil {
+				return previous, fmt.Errorf("write Prometheus delivery metrics: %w", err)
+			}
+			res.Published = len(publishedSessions)
+		}
+		return next, nil
 	})
-	res.Scanned, res.Complete, res.Notifier = scanned, complete, notifier
+	res.Scanned, res.Complete, res.Publisher, res.MetricsFile = scanned, complete, publisher, req.PrometheusFile
 	res.Coverage = "Pending, leased and held deliveries for this repository, up to max_pages pages of each."
 	if !complete {
-		res.Coverage += " Partial scan: more deliveries exist; absence does not clear an alert."
+		if req.StateFile != "" {
+			res.Coverage += " Partial scan: more deliveries exist; previously published conditions retained in state do not clear."
+		} else {
+			res.Coverage += " Partial scan: more deliveries exist; absence does not prove a condition cleared."
+		}
 	}
 	return res, err
 }
@@ -383,9 +482,9 @@ func nameStarvedSessions(ctx context.Context, store *core.Store, repo string, se
 	return nil
 }
 
-// withDeliveryAlertState holds an exclusive lock across read, notify and
-// write so overlapping timer runs cannot alert twice. Without a state file, or
-// in report-only mode, nothing is written.
+// withDeliveryAlertState holds an exclusive lock across loading prior
+// publication state, replacing the Prometheus snapshot, and writing the next
+// state. Without a state file, or in report-only mode, nothing is written.
 func withDeliveryAlertState(path, scope string, write bool, run func(deliveryAlertState) (deliveryAlertState, error)) error {
 	stateFile := LockedStateFile[deliveryAlertState]{
 		Path:             path,

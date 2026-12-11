@@ -441,7 +441,8 @@ drop-ins rather than modifying the shared unit template:
   after readers and relays are upgraded; see
   [source openings](note-span-openings.md#enabling-binding-default-off).
 - `deploy/cairn-delivery-alerts.timer` runs `cairn delivery-alerts` every ten
-  minutes (`systemctl --user enable --now cairn-delivery-alerts.timer`).
+  minutes to publish starvation metrics for a Prometheus textfile scrape and
+  Alertmanager routing (`systemctl --user enable --now cairn-delivery-alerts.timer`).
 
 ### Body-only revisions
 

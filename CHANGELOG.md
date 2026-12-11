@@ -9,6 +9,20 @@ installation with `cairn version`; use
 See [build identity](docs/build-identity.md) for unstamped builds and MCP
 processes.
 
+## 2026-12-11
+
+- Delivery alerts now publish to Prometheus instead of Plane.
+  `prometheus_file` atomically replaces a node_exporter textfile with current
+  `pending_starved` and `hold_stalled` sessions, delivery counts by kind,
+  oldest age, thresholds, diagnostic labels, and scan completeness and
+  timestamp series. Prometheus or MetricsQL rules own firing and
+  Alertmanager owns grouping, repeats, and resolution; Cairn no longer creates
+  or closes Plane work items for these conditions. The optional state file
+  retains the last renderable snapshot so an incomplete scan does not clear a
+  condition it did not cover. Without `prometheus_file`, the operation stays
+  read-only and writes nothing. See
+  [prometheus alerts](docs/delivery-health.md#prometheus-alerts).
+
 ## 2026-12-10
 
 - Campaign wakes now carry the session's campaign ledger state (migration

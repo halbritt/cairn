@@ -216,7 +216,7 @@ separately. It is a current snapshot of the same page, outside the
 `changed`/`cleared` cache, and does not alter the groups or their suppression.
 Because review pages run oldest first, an early page is often all stopped-session
 backlog; filter by `consumer` or run `cairn delivery-alerts` without
-`plane_project` for a bounded report-only scan across pages.
+`prometheus_file` for a bounded report-only scan across pages.
 
 | Condition | Reported when |
 | --- | --- |
@@ -234,7 +234,7 @@ they belong to the stopped-session backlog. Override thresholds with
 `"attention":{"starvation":{"busy_after_seconds":1800,"idle_after_seconds":600,"hold_after_seconds":3600}}`
 (1 through 604800 seconds each).
 
-### Owner alerts
+### Prometheus alerts
 
 `cairn delivery-alerts` scans up to `max_pages` (default 10) pages of pending,
 leased and held deliveries for one repository and applies the same detector:
@@ -243,24 +243,30 @@ leased and held deliveries for one repository and applies the same detector:
 cairn delivery-alerts <<'JSON'
 {"repo":"/path/to/collection",
  "state_file":"/path/to/state/delivery-alerts.json",
- "plane_project":"CAIRN"}
+ "prometheus_file":"/var/lib/prometheus/node-exporter/cairn/cairn-delivery.prom"}
 JSON
 ```
 
-Without `plane_project` it only reports (`new[].status: report_only`) and
-writes nothing. With it, each new condition (inbox, execution, condition)
-creates one high-priority Plane work item through the installed `plane` CLI,
-at most `max_new` (default 5) per run; the rest are `deferred` to the next
-run. The state file records alerted conditions, so a continuing condition stays
-quiet however many deliveries it gains. A complete scan that no longer sees a
-condition clears it and moves its work item to Done with a comment, at most
-`max_new` per run; a later recurrence alerts again, as a new item. Clearing means
-the deliveries were handled or failed, or the session stopped, so read the
-comment before assuming they were handled. A partial scan cannot clear, and a
-close that fails stays recorded and retries. Each work item carries an `external_id` naming the episode, so a
-retry after a lost state write finds the existing item instead of creating a
-duplicate. A failed notification is not recorded and the command exits with an
-error so the unit shows as failed; the next run retries it.
+Without `prometheus_file` it only reports (`new[].status: report_only`) and
+writes nothing. With it, each run atomically replaces the node_exporter
+textfile with the complete set of currently published conditions.
+`cairn_delivery_starved_session` carries the condition, session, inbox and
+execution; companion gauges carry delivery counts by kind, the oldest age and
+threshold, the last handled time when known, and diagnostic labels. Scan
+timestamp, completeness and deliveries-scanned series make a stale or partial
+publisher alertable. Prometheus-compatible rules turn
+`pending_starved` and `hold_stalled` into alerts; Alertmanager owns grouping,
+repeats and resolution, so Cairn does not create an issue per condition or
+episode.
+
+The optional state file retains the last renderable snapshot of each condition.
+A partial scan updates conditions it sees but retains previously published
+conditions, so absence from that scan cannot falsely resolve an alert. A
+complete scan publishes only what it still sees, allowing Alertmanager to
+resolve the rest. Clearing still means only that the condition left the
+detector—its deliveries may have been handled or failed, or the session may
+have stopped. A failed metrics write leaves the prior publication state in
+place and exits with an error, so the unit and stale-scan alert expose it.
 
 The command takes no recovery action: it does not claim, release, reissue or
 notify the starving session. Use `coordination-review` and the recovery
@@ -269,7 +275,10 @@ commands in [event recovery](event-recovery.md) to decide what to do.
 The templates `deploy/cairn-delivery-alerts.service` and `.timer` schedule a run
 every ten minutes. Adapt their paths and install them as user units, then enable with
 `systemctl --user enable --now cairn-delivery-alerts.timer` (disable with
-`systemctl --user disable --now cairn-delivery-alerts.timer`).
+`systemctl --user disable --now cairn-delivery-alerts.timer`). The metrics
+file must be in a node_exporter textfile directory, or a first-level
+subdirectory of one, writable by the service user and readable by the
+Prometheus user.
 
 ## Operational review
 

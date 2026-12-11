@@ -1,18 +1,19 @@
 [Unit]
-Description=Cairn delivery starvation alerts (one Plane work item per new condition)
+Description=Cairn delivery starvation metrics for Prometheus
 Documentation=file://%h/git/cairn/docs/delivery-health.md
 After=network-online.target
 
 [Service]
 Type=oneshot
-# Read-only detection plus alert bookkeeping in the state directory. It never
-# claims, releases or reissues a delivery. Plane credentials come from the
-# installed plane CLI configuration.
+# Read-only detection plus publication bookkeeping in the state directory. It
+# never claims, releases or reissues a delivery. The prometheus_file directory
+# must be a node_exporter textfile directory writable by this user and readable
+# by the Prometheus user.
 StateDirectory=cairn
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 StandardInput=data
-StandardInputText={"repo":"%h/git/cairn","state_file":"%S/cairn/delivery-alerts.json","plane_project":"CAIRN"}
+StandardInputText={"repo":"%h/git/cairn","state_file":"%S/cairn/delivery-alerts.json","prometheus_file":"/var/lib/prometheus/node-exporter/cairn/cairn-delivery.prom"}
 ExecStart=%h/.local/bin/cairn delivery-alerts
 TimeoutStartSec=5min
-UMask=0077
+UMask=0027
 NoNewPrivileges=yes

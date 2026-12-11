@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,244 +16,172 @@ import (
 
 var starvationNow = time.Date(2026, 10, 21, 22, 0, 0, 0, time.UTC)
 
-func itoa(n int) string { return strconv.Itoa(n) }
-
 func starved(recipient, condition, oldest string) core.StarvedSession {
 	return core.StarvedSession{Recipient: recipient, AgentID: "id-" + recipient, ExecutionID: "x-" + recipient, Condition: condition,
 		RecipientState: "busy", Count: 2, Notices: 2, OldestAgeSeconds: 36000, OldestDeliveryID: oldest, AgeBasis: "waiting",
 		ThresholdSeconds: 1800, HostCondition: "busy", Diagnosis: "Online busy session has 2 pending deliveries."}
 }
 
-type recordingNotifier struct {
-	sent        []starvationAlert
-	fail        map[string]bool
-	closed      []string
-	failResolve bool
-}
-
-func (r *recordingNotifier) notify(_ context.Context, a starvationAlert) (string, error) {
-	if r.fail[a.Session.Recipient] {
-		return "", errors.New("plane unavailable")
-	}
-	r.sent = append(r.sent, a)
-	return "CAIRN-" + itoa(900+len(r.sent)), nil
-}
-
-func (r *recordingNotifier) resolve(_ context.Context, e deliveryAlertEntry, _ time.Time) error {
-	if r.failResolve {
-		return errors.New("plane unavailable")
-	}
-	r.closed = append(r.closed, e.Ref)
-	return nil
-}
-
 func emptyAlertState() deliveryAlertState {
 	return deliveryAlertState{Schema: deliveryAlertSchema, Scope: "repo", Alerts: map[string]deliveryAlertEntry{}}
 }
 
-func TestDeliveryAlertsNotifyOncePerNewCondition(t *testing.T) {
-	n := &recordingNotifier{}
-	now := starvationNow
+func TestMergeDeliveryAlertsPublishesEveryCurrentCondition(t *testing.T) {
 	current := []core.StarvedSession{starved("agent/449", "pending_starved", "d1"), starved("agent/468", "hold_stalled", "h1")}
-	res, state, err := applyDeliveryAlerts(context.Background(), current, true, emptyAlertState(), deliveryAlertLimits{MaxNew: 5}, n.notify, n.resolve, now)
-	if err != nil || res.Sent != 2 || len(n.sent) != 2 || len(state.Alerts) != 2 {
-		t.Fatalf("first run: %+v %+v %v", res, state, err)
+	res, state, published, err := mergeDeliveryAlerts(current, true, emptyAlertState(), true, starvationNow)
+	if err != nil || len(published) != 2 || len(res.New) != 2 || len(state.Alerts) != 2 {
+		t.Fatalf("first merge: published=%+v res=%+v state=%+v err=%v", published, res, state, err)
 	}
-	if n.sent[0].ExternalID == "" || n.sent[0].ExternalID == n.sent[1].ExternalID || !strings.Contains(n.sent[0].Title, "agent/449") {
-		t.Fatalf("alerts lack distinct idempotency keys or titles: %+v", n.sent)
+	for _, session := range current {
+		entry := state.Alerts[deliveryAlertKey(session)]
+		if entry.Session == nil || entry.Session.OldestDeliveryID != session.OldestDeliveryID || entry.Ref != "prometheus" || !entry.AlertedAt.Equal(starvationNow) {
+			t.Fatalf("state does not retain a renderable snapshot: %+v", entry)
+		}
 	}
-	// The same conditions on a later run, even with more deliveries, stay quiet.
+
 	current[0].Count, current[0].OldestAgeSeconds = 30, 40000
-	res, state, err = applyDeliveryAlerts(context.Background(), current, true, state, deliveryAlertLimits{MaxNew: 5}, n.notify, n.resolve, now.Add(10*time.Minute))
-	if err != nil || res.Sent != 0 || res.Ongoing != 2 || len(n.sent) != 2 {
-		t.Fatalf("ongoing condition repeated: %+v %v", res, err)
+	res, state, published, err = mergeDeliveryAlerts(current, true, state, true, starvationNow.Add(10*time.Minute))
+	if err != nil || res.Ongoing != 2 || len(res.New) != 0 || len(published) != 2 {
+		t.Fatalf("ongoing merge: published=%+v res=%+v err=%v", published, res, err)
 	}
-	if state.Alerts[deliveryAlertKey(current[0])].Ref != "CAIRN-901" {
-		t.Fatalf("alert reference lost: %+v", state.Alerts)
-	}
-}
-
-func TestDeliveryAlertsClearOnlyOnCompleteScanAndRealertNewEpisode(t *testing.T) {
-	n := &recordingNotifier{}
-	cur := []core.StarvedSession{starved("agent/449", "pending_starved", "d1")}
-	_, state, _ := applyDeliveryAlerts(context.Background(), cur, true, emptyAlertState(), deliveryAlertLimits{MaxNew: 5}, n.notify, n.resolve, starvationNow)
-	res, state, err := applyDeliveryAlerts(context.Background(), nil, false, state, deliveryAlertLimits{MaxNew: 5}, n.notify, n.resolve, starvationNow)
-	if err != nil || len(res.Cleared) != 0 || len(state.Alerts) != 1 {
-		t.Fatalf("partial scan cleared a condition: %+v %v", res, err)
-	}
-	res, state, err = applyDeliveryAlerts(context.Background(), nil, true, state, deliveryAlertLimits{MaxNew: 5}, n.notify, n.resolve, starvationNow)
-	if err != nil || len(res.Cleared) != 1 || len(state.Alerts) != 0 {
-		t.Fatalf("complete scan did not clear: %+v %v", res, err)
-	}
-	cur[0].OldestDeliveryID = "d7"
-	_, _, err = applyDeliveryAlerts(context.Background(), cur, true, state, deliveryAlertLimits{MaxNew: 5}, n.notify, n.resolve, starvationNow.Add(time.Hour))
-	if err != nil || len(n.sent) != 2 || n.sent[0].ExternalID == n.sent[1].ExternalID {
-		t.Fatalf("a recurrence is a new episode with a new key: %+v %v", n.sent, err)
+	entry := state.Alerts[deliveryAlertKey(current[0])]
+	if entry.Session == nil || entry.Session.Count != 30 || !entry.AlertedAt.Equal(starvationNow) {
+		t.Fatalf("ongoing snapshot or first-seen time not retained: %+v", entry)
 	}
 }
 
-// Work items used to stay open forever: 24 of 26 open items were cleared conditions.
-func TestDeliveryAlertsCloseWorkItemsOfClearedConditions(t *testing.T) {
-	n := &recordingNotifier{}
-	limits := deliveryAlertLimits{MaxNew: 5}
-	cur := []core.StarvedSession{starved("agent/449", "pending_starved", "d1"), starved("agent/468", "hold_stalled", "h1")}
-	_, state, err := applyDeliveryAlerts(context.Background(), cur, true, emptyAlertState(), limits, n.notify, n.resolve, starvationNow)
-	if err != nil || len(n.sent) != 2 {
-		t.Fatalf("seed: %+v %v", n.sent, err)
+func TestMergeDeliveryAlertsRetainsSnapshotOnPartialScanAndClearsOnComplete(t *testing.T) {
+	current := []core.StarvedSession{starved("agent/449", "pending_starved", "d1"), starved("agent/468", "hold_stalled", "h1")}
+	_, state, _, err := mergeDeliveryAlerts(current, true, emptyAlertState(), true, starvationNow)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// A partial scan proves nothing about absence.
-	res, state, err := applyDeliveryAlerts(context.Background(), nil, false, state, limits, n.notify, n.resolve, starvationNow)
-	if err != nil || len(n.closed) != 0 || len(res.Resolved) != 0 || len(state.Alerts) != 2 {
-		t.Fatalf("partial scan closed work items: %+v %v", res, err)
+
+	res, state, published, err := mergeDeliveryAlerts(current[:1], false, state, true, starvationNow)
+	if err != nil || len(published) != 2 || res.Retained != 1 || len(res.Cleared) != 0 || len(state.Alerts) != 2 {
+		t.Fatalf("partial scan must retain the unseen snapshot: published=%+v res=%+v state=%+v err=%v", published, res, state, err)
 	}
-	// A continuing condition stays open; only the cleared one closes.
-	res, state, err = applyDeliveryAlerts(context.Background(), cur[:1], true, state, limits, n.notify, n.resolve, starvationNow)
-	if err != nil || len(n.closed) != 1 || n.closed[0] != "CAIRN-902" || res.Ongoing != 1 || len(res.Resolved) != 1 || res.Resolved[0].Status != "closed" || len(state.Alerts) != 1 {
-		t.Fatalf("close: %+v closed=%v %v", res, n.closed, err)
+
+	res, state, published, err = mergeDeliveryAlerts(nil, true, state, true, starvationNow)
+	if err != nil || len(published) != 0 || len(res.Cleared) != 2 || len(res.Resolved) != 2 || len(state.Alerts) != 0 {
+		t.Fatalf("complete scan did not clear: published=%+v res=%+v state=%+v err=%v", published, res, state, err)
 	}
-	// A failed close surfaces, stays recorded and retries on the next run.
-	n.failResolve = true
-	res, state, err = applyDeliveryAlerts(context.Background(), nil, true, state, limits, n.notify, n.resolve, starvationNow)
-	if err == nil || len(state.Alerts) != 1 || len(res.Cleared) != 0 || res.Resolved[0].Status != "failed" {
-		t.Fatalf("failed close was forgotten: %+v %+v %v", res, state, err)
-	}
-	n.failResolve = false
-	res, state, err = applyDeliveryAlerts(context.Background(), nil, true, state, limits, n.notify, n.resolve, starvationNow)
-	if err != nil || len(state.Alerts) != 0 || len(res.Cleared) != 1 || len(n.closed) != 2 {
-		t.Fatalf("retry: %+v %+v %v", res, state, err)
-	}
-	// Each run closes a bounded number; the rest wait for the next run.
-	many := emptyAlertState()
-	for i := 0; i < 4; i++ {
-		many.Alerts["key"+itoa(i)] = deliveryAlertEntry{Recipient: "agent/" + itoa(i), Ref: "CAIRN-" + itoa(i)}
-	}
-	res, many, err = applyDeliveryAlerts(context.Background(), nil, true, many, deliveryAlertLimits{MaxNew: 3}, n.notify, n.resolve, starvationNow)
-	if err != nil || len(res.Resolved) != 3 || res.Deferred != 1 || len(many.Alerts) != 1 {
-		t.Fatalf("bound: %+v %+v %v", res, many, err)
+	for _, outcome := range res.Resolved {
+		if outcome.Status != "cleared" {
+			t.Fatalf("resolved outcome = %+v, want cleared", outcome)
+		}
 	}
 }
 
-func TestPlaneResolverClosesAndTreatsDeletedItemsAsClosed(t *testing.T) {
+func TestMergeDeliveryAlertsRetainsLegacyEntryWithoutSnapshotOnPartialScan(t *testing.T) {
+	previous := emptyAlertState()
+	previous.Alerts["legacy"] = deliveryAlertEntry{Recipient: "agent/legacy", Condition: "pending_starved", Ref: "CAIRN-1"}
+	_, state, published, err := mergeDeliveryAlerts(nil, false, previous, true, starvationNow)
+	if err != nil || len(published) != 0 || len(state.Alerts) != 1 {
+		t.Fatalf("legacy entry should remain in state without being rendered: published=%+v state=%+v err=%v", published, state, err)
+	}
+}
+
+func TestMergeDeliveryAlertsReportOnlyDoesNotRecord(t *testing.T) {
+	previous := emptyAlertState()
+	current := []core.StarvedSession{starved("agent/a", "pending_starved", "1")}
+	res, state, _, err := mergeDeliveryAlerts(current, true, previous, false, starvationNow)
+	if err != nil || len(res.New) != 1 || res.New[0].Status != "report_only" || res.Published != 0 || len(state.Alerts) != 0 {
+		t.Fatalf("report-only merge recorded a condition: res=%+v state=%+v err=%v", res, state, err)
+	}
+}
+
+func TestRenderDeliveryAlertMetrics(t *testing.T) {
+	session := starved("agent/449", "pending_starved", "d1")
+	session.DisplayName = "agent \"449\"\n"
+	at := starvationNow.Add(-time.Hour)
+	session.LastHandledAt = &at
+	text := string(renderDeliveryAlertMetrics([]core.StarvedSession{session}, 513, false, starvationNow))
+	for _, want := range []string{
+		"cairn_delivery_alert_scan_timestamp_seconds " + strconv.FormatInt(starvationNow.Unix(), 10),
+		"cairn_delivery_alert_scan_complete 0",
+		"cairn_delivery_alert_scan_deliveries_scanned 513",
+		"cairn_delivery_starved_sessions{condition=\"pending_starved\"} 1",
+		"cairn_delivery_starved_sessions{condition=\"hold_stalled\"} 0",
+		"session=\"agent \\\"449\\\"\\n\"",
+		"cairn_delivery_starved_session_deliveries_by_kind",
+		"kind=\"notice\"",
+		"oldest_delivery_id=\"d1\"",
+		"cairn_delivery_starved_session_last_handled_timestamp_seconds",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("metrics lack %q:\n%s", want, text)
+		}
+	}
+	if strings.Count(text, "cairn_delivery_starved_session{") != 1 {
+		t.Fatalf("expected one active session sample:\n%s", text)
+	}
+}
+
+func TestWritePrometheusTextfile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cairn", "delivery.prom")
+	if err := writePrometheusTextfile(path, []byte("first\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrometheusTextfile(path, []byte("second\n")); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "second\n" {
+		t.Fatalf("file = %q, want second snapshot", raw)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o640 {
+		t.Fatalf("mode = %o, want 0640", got)
+	}
+	leftovers, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".cairn-delivery-*.tmp"))
+	if err != nil || len(leftovers) != 0 {
+		t.Fatalf("temporary files left behind: %v %v", leftovers, err)
+	}
+}
+
+func TestDeliveryAlertsStateScopeAndPublish(t *testing.T) {
 	dir := t.TempDir()
-	log := filepath.Join(dir, "calls")
-	script := `#!/bin/sh
-printf '%s\n' "$@" >> "` + log + `"
-case "$*" in
-  *CAIRN-404*) echo '{"ok":false,"error":{"code":"not_found","message":"gone","http_status":404}}'; exit 4;;
-  *CAIRN-500*) echo '{"ok":false,"error":{"code":"server","message":"down","http_status":502}}'; exit 6;;
-esac
-echo '{"ok":true,"data":{}}'
-`
-	if err := os.WriteFile(filepath.Join(dir, "plane"), []byte(script), 0o700); err != nil {
+	path := filepath.Join(dir, "state.json")
+	initial := deliveryAlertState{Schema: deliveryAlertSchema, Scope: "other", Alerts: map[string]deliveryAlertEntry{}}
+	raw, _ := json.Marshal(initial)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	resolve := planeResolver("CAIRN")
-	if err := resolve(context.Background(), deliveryAlertEntry{Ref: "CAIRN-321"}, starvationNow); err != nil {
-		t.Fatal(err)
+	called := false
+	err := withDeliveryAlertState(path, "repo", true, func(deliveryAlertState) (deliveryAlertState, error) {
+		called = true
+		return deliveryAlertState{}, nil
+	})
+	if err == nil || called {
+		t.Fatalf("scope-mismatched state err=%v called=%v, want refusal before callback", err, called)
 	}
-	calls, _ := os.ReadFile(log)
-	for _, want := range []string{"issue\nupdate\nCAIRN-321\n-p\nCAIRN\n--state\nDone", "comment\nadd\nCAIRN-321", "session stopped"} {
-		if !strings.Contains(string(calls), want) {
-			t.Fatalf("plane calls lack %q:\n%s", want, calls)
+
+	metricsPath := filepath.Join(dir, "delivery.prom")
+	err = withDeliveryAlertState(path, "other", true, func(previous deliveryAlertState) (deliveryAlertState, error) {
+		res, next, published, err := mergeDeliveryAlerts([]core.StarvedSession{starved("agent/a", "pending_starved", "1")}, true, previous, true, starvationNow)
+		if err != nil || len(res.New) != 1 {
+			return previous, err
 		}
-	}
-	if err := resolve(context.Background(), deliveryAlertEntry{Ref: "CAIRN-404"}, starvationNow); err != nil {
-		t.Fatalf("a deleted item must not fail every later run: %v", err)
-	}
-	if err := resolve(context.Background(), deliveryAlertEntry{Ref: "CAIRN-500"}, starvationNow); err == nil {
-		t.Fatal("server failure reported as closed")
-	}
-	if err := resolve(context.Background(), deliveryAlertEntry{}, starvationNow); err != nil {
+		return next, writePrometheusTextfile(metricsPath, renderDeliveryAlertMetrics(published, 1, true, starvationNow))
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestDeliveryAlertsBoundedAndFailuresRetryLater(t *testing.T) {
-	n := &recordingNotifier{fail: map[string]bool{"agent/b": true}}
-	cur := []core.StarvedSession{starved("agent/a", "pending_starved", "1"), starved("agent/b", "pending_starved", "2"), starved("agent/c", "pending_starved", "3")}
-	res, state, err := applyDeliveryAlerts(context.Background(), cur, true, emptyAlertState(), deliveryAlertLimits{MaxNew: 2}, n.notify, n.resolve, starvationNow)
-	if err == nil || res.Sent != 1 || res.Failed != 1 || res.Deferred != 1 || len(state.Alerts) != 1 {
-		t.Fatalf("want one sent, one failed (error), one deferred: %+v %v", res, err)
-	}
-	n.fail = nil
-	res, state, err = applyDeliveryAlerts(context.Background(), cur, true, state, deliveryAlertLimits{MaxNew: 2}, n.notify, n.resolve, starvationNow)
-	if err != nil || res.Sent != 2 || len(state.Alerts) != 3 {
-		t.Fatalf("failed and deferred alerts not retried: %+v %v", res, err)
+	metrics, metricsErr := os.ReadFile(metricsPath)
+	stateRaw, stateErr := os.ReadFile(path)
+	if metricsErr != nil || stateErr != nil || !strings.Contains(string(metrics), "cairn_delivery_starved_session") || !strings.Contains(string(stateRaw), "\"session\"") {
+		t.Fatalf("metrics/state = %q / %q, errors %v / %v", metrics, stateRaw, metricsErr, stateErr)
 	}
 }
 
-func TestDeliveryAlertsReportOnlyWithoutNotifier(t *testing.T) {
-	cur := []core.StarvedSession{starved("agent/a", "pending_starved", "1")}
-	res, state, err := applyDeliveryAlerts(context.Background(), cur, true, emptyAlertState(), deliveryAlertLimits{MaxNew: 5}, nil, nil, starvationNow)
-	if err != nil || res.Sent != 0 || len(res.New) != 1 || len(state.Alerts) != 0 {
-		t.Fatalf("report-only run must not record alerts: %+v %+v %v", res, state, err)
-	}
-}
-
-func TestPlaneNotifierCreatesIdempotentIssue(t *testing.T) {
-	dir := t.TempDir()
-	log := filepath.Join(dir, "calls")
-	script := `#!/bin/sh
-printf '%s\n' "$@" >> "` + log + `"
-case "$*" in
-  *dup-key*) echo '{"ok":false,"error":{"code":"conflict","message":"exists","http_status":409,"details":{"id":"existing-uuid"}}}'; exit 5;;
-  *broken*) echo '{"ok":false,"error":{"code":"server","message":"down","http_status":502}}'; exit 6;;
-esac
-echo '{"ok":true,"data":{"id":"new-uuid","sequence_id":321}}'
-`
-	if err := os.WriteFile(filepath.Join(dir, "plane"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	notify := planeNotifier("CAIRN")
-	alert := newStarvationAlert(starved("agent/449", "pending_starved", "d1"), "agent-449", starvationNow)
-	ref, err := notify(context.Background(), alert)
-	if err != nil || ref != "CAIRN-321" {
-		t.Fatalf("create: %q %v", ref, err)
-	}
-	calls, _ := os.ReadFile(log)
-	for _, want := range []string{"issue", "create", "-p", "CAIRN", "--name", alert.Title, "external_source", alert.ExternalID, "--description-html"} {
-		if !strings.Contains(string(calls), want) {
-			t.Fatalf("plane call lacks %q:\n%s", want, calls)
-		}
-	}
-	alert.ExternalID = "dup-key"
-	if ref, err = notify(context.Background(), alert); err != nil || ref != "existing-uuid" {
-		t.Fatalf("an existing issue for this episode counts as notified: %q %v", ref, err)
-	}
-	alert.ExternalID = "broken"
-	if _, err = notify(context.Background(), alert); err == nil {
-		t.Fatal("server failure reported as success")
-	}
-}
-
-func TestStarvationAlertTextNamesSessionAgeAndLastHandled(t *testing.T) {
-	s := starved("agent/449", "pending_starved", "d1")
-	at := starvationNow.Add(-11 * time.Hour)
-	s.LastHandledAt = &at
-	a := newStarvationAlert(s, "agent-449", starvationNow)
-	if !strings.Contains(a.Title, "agent-449") || !strings.Contains(a.Title, "10h0m0s") {
-		t.Fatalf("title: %q", a.Title)
-	}
-	for _, want := range []string{"agent-449", "d1", at.UTC().Format(time.RFC3339), "busy", "no recovery action", "coordination-review"} {
-		if !strings.Contains(a.DescriptionHTML, want) {
-			t.Fatalf("description lacks %q: %s", want, a.DescriptionHTML)
-		}
-	}
-	s.Diagnosis = "<script>"
-	if strings.Contains(newStarvationAlert(s, "<b>", starvationNow).DescriptionHTML, "<script>") {
-		t.Fatal("description is not escaped")
-	}
-	s.HostCondition = "lifecycle_hooks_untrusted"
-	s.Diagnosis = "Metadata disagreement and unmet hook requirement: Cairn metadata reports busy while authoritative native state is idle (stale_busy)."
-	disagreed := newStarvationAlert(s, "agent-1259", starvationNow)
-	if !strings.Contains(disagreed.Title, "busy metadata, host lifecycle_hooks_untrusted") || !strings.Contains(disagreed.DescriptionHTML, "stale_busy") {
-		t.Fatalf("expected disagreement in alert title/description: title=%q html=%s", disagreed.Title, disagreed.DescriptionHTML)
-	}
-}
-
-func TestDeliveryAlertsCommandAlertsOnceThroughPlane(t *testing.T) {
+func TestDeliveryAlertsCommandPublishesPrometheusMetricsEndToEnd(t *testing.T) {
 	dsn := os.Getenv("CAIRN_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("run make test-integration")
@@ -295,13 +222,9 @@ func TestDeliveryAlertsCommandAlertsOnceThroughPlane(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	calls := filepath.Join(dir, "calls")
-	fake := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '" + calls + "'\necho '{\"ok\":true,\"data\":{\"id\":\"u\",\"sequence_id\":77}}'\n"
-	if err := os.WriteFile(filepath.Join(dir, "plane"), []byte(fake), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	request := `{"repo":"` + repo + `","state_file":"` + filepath.Join(dir, "alerts.json") + `","plane_project":"CAIRN","starvation":{"idle_after_seconds":1}}`
+	metricsPath := filepath.Join(dir, "cairn-delivery.prom")
+	request := `{"repo":"` + repo + `","state_file":"` + filepath.Join(dir, "alerts.json") +
+		`","prometheus_file":"` + metricsPath + `","starvation":{"idle_after_seconds":1}}`
 	decodeResult := func() deliveryAlertsResult {
 		t.Helper()
 		out, err := run(ctx, []string{"delivery-alerts"}, strings.NewReader(request))
@@ -316,15 +239,15 @@ func TestDeliveryAlertsCommandAlertsOnceThroughPlane(t *testing.T) {
 		return res
 	}
 	first := decodeResult()
-	if !first.Complete || first.Sent != 1 || len(first.StarvedSessions) != 1 || first.StarvedSessions[0].DisplayName != idle.DisplayName || first.New[0].Ref != "CAIRN-77" {
+	if !first.Complete || first.Publisher != "prometheus:textfile" || first.Published != 1 || len(first.StarvedSessions) != 1 || first.StarvedSessions[0].DisplayName != idle.DisplayName {
 		t.Fatalf("first run: %+v", first)
 	}
-	second := decodeResult()
-	if second.Sent != 0 || second.Ongoing != 1 {
-		t.Fatalf("second run repeated the alert: %+v", second)
+	metrics, err := os.ReadFile(metricsPath)
+	if err != nil || !strings.Contains(string(metrics), "cairn_delivery_starved_session") || !strings.Contains(string(metrics), idle.DisplayName) {
+		t.Fatalf("metrics=%q err=%v", metrics, err)
 	}
-	raw, _ := os.ReadFile(calls)
-	if strings.Count(string(raw), "create\n") != 1 || !strings.Contains(string(raw), idle.DisplayName) {
-		t.Fatalf("plane calls:\n%s", raw)
+	second := decodeResult()
+	if second.Published != 1 || second.Ongoing != 1 || len(second.New) != 0 {
+		t.Fatalf("second run: %+v", second)
 	}
 }
