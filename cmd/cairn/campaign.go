@@ -13,12 +13,23 @@ import (
 	"github.com/halbritt/cairn/localapi"
 )
 
-const campaignHelp = `Cairn campaign staffing and lifecycle (authenticated API or --operator)
+const campaignHelp = `Cairn campaign staffing and durable lifecycle (authenticated API or --operator)
 
 Subcommands:
   cairn campaign config get [--project NAME] [--revision N] [--effective]
   cairn campaign config set [--project NAME] (--file PATH | --stdin) [--expected-revision N] [--request-id UUID]
   cairn campaign preview [--project NAME] [--workspace PATH] [--dispatch | --no-dispatch] [--override-file PATH] [--role-override ROLE=JSON]...
+  cairn campaign start --campaign NAME [--project NAME] [--workspace PATH] [--description TEXT | --description-file PATH] [--local | --shareable] [--dispatch | --no-dispatch] [--override-file PATH] [--role-override ROLE=JSON]... [--expected-snapshot ID] [--reply-to PRINCIPAL] [--request-id UUID]
+  cairn campaign accept --start-id UUID [--reason TEXT] [--request-id UUID]
+  cairn campaign decline --start-id UUID [--reason TEXT] [--request-id UUID]
+  cairn campaign status (--start-id UUID | --campaign NAME) [--snapshots]
+  cairn campaign list [--chief PRINCIPAL] [--state open|awaiting_lead|lead_unavailable|enrolling|ready|partial|cancelled|completed] [--after ORDINAL] [--limit N]
+  cairn campaign retry --start-id UUID [--role ROLE]... [--project NAME] [--workspace PATH] [--dispatch | --no-dispatch] [--override-file PATH] [--role-override ROLE=JSON]... [--expected-snapshot ID] [--request-id UUID]
+  cairn campaign result --start-id UUID --outcome completed|failed|abandoned --record-id UUID --version N [--summary TEXT] [--request-id UUID]
+  cairn campaign result (--start-id UUID | --campaign NAME)  (read-only: inspect start & reviewed result)
+  cairn campaign cancel --start-id UUID [--reason TEXT] [--request-id UUID]
+  cairn campaign reconcile --start-id UUID [--request-id UUID]
+  cairn campaign launchers [--name NAME] [--include-offline] [--limit N]
 
 Preferences JSON schema:
   {"dispatch": false, "roles": {"lead": {"required_capabilities": [...], "required_harness": "...", "required_model": "...", "allowed_routes": [...], "preferred_harnesses": [...], "preferred_models": [...], "preferred_routes": [...]}}}
@@ -38,8 +49,28 @@ func campaignCommand(ctx context.Context, args []string, input io.Reader, client
 		return campaignConfigCommand(ctx, args[1:], input, client, callerSession)
 	case "preview":
 		return campaignPreviewCommand(ctx, args[1:], input, client, callerSession)
+	case "start":
+		return campaignStartCreateCommand(ctx, args[1:], input, client, callerSession)
+	case "accept":
+		return campaignDecisionCommand(ctx, false, args[1:], client, callerSession)
+	case "decline":
+		return campaignDecisionCommand(ctx, true, args[1:], client, callerSession)
+	case "status":
+		return campaignStatusCommand(ctx, args[1:], client, callerSession)
+	case "list":
+		return campaignListCommand(ctx, args[1:], client, callerSession)
+	case "retry":
+		return campaignRetryCommand(ctx, args[1:], input, client, callerSession)
+	case "result":
+		return campaignResultCommand(ctx, args[1:], client, callerSession)
+	case "cancel":
+		return campaignCancelCommand(ctx, args[1:], client, callerSession)
+	case "reconcile":
+		return campaignReconcileCommand(ctx, args[1:], client, callerSession)
+	case "launchers":
+		return campaignLaunchersCommand(ctx, args[1:], client, callerSession)
 	default:
-		return nil, invalid("unknown campaign subcommand; expected config or preview")
+		return nil, invalid("unknown campaign subcommand; expected config, preview, start, accept, decline, status, list, retry, result, cancel, reconcile, or launchers")
 	}
 }
 
@@ -107,12 +138,8 @@ func campaignConfigCommand(ctx context.Context, args []string, input io.Reader, 
 	if err != nil {
 		return nil, err
 	}
-	reqID := strings.TrimSpace(*requestID)
-	if reqID == "" {
-		reqID = uuid.NewString()
-	}
 	return callOp("campaign-staffing-set", core.SetCampaignStaffingProfileRequest{
-		RequestID:        reqID,
+		RequestID:        resolveCampaignRequestID(*requestID),
 		Repo:             repo,
 		Project:          *project,
 		ExpectedRevision: *expectedRev,
@@ -158,6 +185,14 @@ func campaignPreviewCommand(ctx context.Context, args []string, input io.Reader,
 		Workspace: *workspace,
 		Overrides: overrides,
 	})
+}
+
+func resolveCampaignRequestID(raw string) string {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return uuid.NewString()
+	}
+	return id
 }
 
 func readCampaignStaffingPreferences(path string, input io.Reader) (core.CampaignStaffingPreferences, error) {

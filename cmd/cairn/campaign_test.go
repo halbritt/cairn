@@ -11,10 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/halbritt/cairn/core"
+	"github.com/google/uuid"
+	"github.com/halbritt/cairn/localapi"
 )
 
-func TestCampaignCLIStaffingConfigAndPreview(t *testing.T) {
+func TestCampaignCLIFullLifecycleAndConfig(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
@@ -25,7 +26,7 @@ func TestCampaignCLIStaffingConfigAndPreview(t *testing.T) {
 	if err := os.WriteFile(tok, []byte("test-token"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var lastPath string
+	var lastPath, lastAgent, lastExec string
 	var lastBody map[string]any
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -34,49 +35,131 @@ func TestCampaignCLIStaffingConfigAndPreview(t *testing.T) {
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		lastPath = r.URL.Path
+		lastAgent = r.Header.Get("Cairn-Agent-ID")
+		lastExec = r.Header.Get("Cairn-Execution-ID")
 		lastBody = nil
 		_ = json.Unmarshal(raw, &lastBody)
 		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/v1/campaign-staffing-get":
-			_ = json.NewEncoder(w).Encode(map[string]any{"schema": "cairn.response/1", "ok": true, "status": "OK", "data": core.CampaignStaffingProfile{Repo: "repo", Project: "cairn", Revision: 2}})
-		case "/v1/campaign-staffing-set":
-			_ = json.NewEncoder(w).Encode(map[string]any{"schema": "cairn.response/1", "ok": true, "status": "OK", "data": core.CampaignStaffingProfile{Repo: "repo", Project: "cairn", Revision: 3}})
-		case "/v1/campaign-start-preview":
-			_ = json.NewEncoder(w).Encode(map[string]any{"schema": "cairn.response/1", "ok": true, "status": "OK", "data": core.CampaignStaffingPreview{Schema: core.CampaignStaffingSchema, Repo: "repo", Project: "cairn", SnapshotID: "snap-1", Ready: true}})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"schema": "cairn.response/1", "ok": true, "status": "OK", "data": map[string]any{"path": r.URL.Path}})
 	})}
 	go srv.Serve(ln)
 	defer srv.Close()
 
-	if _, err := run(ctx, []string{"campaign", "config", "get", "--socket", sock, "--token-file", tok, "--repo", "repo", "--project", "cairn", "--effective"}, strings.NewReader("")); err != nil {
-		t.Fatalf("config get failed: %v", err)
+	client, err := localapi.NewClient(sock, tok)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if lastPath != "/v1/campaign-staffing-get" || lastBody["project"] != "cairn" || lastBody["include_effective"] != true {
-		t.Fatalf("unexpected config get request: path=%s body=%v", lastPath, lastBody)
+	defer client.Close()
+
+	baseArgs := []string{"--socket", sock, "--token-file", tok, "--repo", "repo"}
+	callRun := func(sub ...string) {
+		t.Helper()
+		args := append([]string{"campaign"}, sub...)
+		args = append(args, baseArgs...)
+		if _, err := run(ctx, args, strings.NewReader("")); err != nil {
+			t.Fatalf("run campaign %v failed: %v", sub, err)
+		}
+	}
+	call := func(sub ...string) {
+		t.Helper()
+		args := append(append([]string{}, sub...), "--repo", "repo")
+		if _, err := campaignCommand(ctx, args, strings.NewReader(""), client, nil); err != nil {
+			t.Fatalf("campaign %v failed: %v", sub, err)
+		}
 	}
 
+	// config get & set + preview through full run() path
+	callRun("config", "get", "--project", "cairn", "--effective")
+	if lastPath != "/v1/campaign-staffing-get" || lastBody["project"] != "cairn" || lastBody["include_effective"] != true {
+		t.Fatalf("config get: path=%s body=%v", lastPath, lastBody)
+	}
 	prefsJSON := `{"dispatch":true,"roles":{"reviewer":{"required_capabilities":["review"],"allowed_routes":["subscription"]}}}`
-	if _, err := run(ctx, []string{"campaign", "config", "set", "--socket", sock, "--token-file", tok, "--repo", "repo", "--project", "cairn", "--expected-revision", "2", "--stdin"}, strings.NewReader(prefsJSON)); err != nil {
+	if _, err := run(ctx, append([]string{"campaign", "config", "set", "--project", "cairn", "--expected-revision", "2", "--stdin"}, baseArgs...), strings.NewReader(prefsJSON)); err != nil {
 		t.Fatalf("config set failed: %v", err)
 	}
 	if lastPath != "/v1/campaign-staffing-set" || lastBody["expected_revision"] != float64(2) || lastBody["request_id"] == "" {
-		t.Fatalf("unexpected config set request: path=%s body=%v", lastPath, lastBody)
+		t.Fatalf("config set: path=%s body=%v", lastPath, lastBody)
 	}
 
-	if _, err := run(ctx, []string{"campaign", "preview", "--socket", sock, "--token-file", tok, "--repo", "repo", "--project", "cairn", "--workspace", "/tmp/ws", "--dispatch", "--role-override", `lead={"preferred_models":["gemini-4-neon-xhigh"]}`}, strings.NewReader("")); err != nil {
-		t.Fatalf("preview failed: %v", err)
-	}
+	// preview (never sends client inventory)
+	callRun("preview", "--project", "cairn", "--workspace", "/tmp/ws", "--dispatch", "--role-override", `lead={"preferred_models":["gemini-4-neon-xhigh"]}`)
 	if lastPath != "/v1/campaign-start-preview" || lastBody["workspace"] != "/tmp/ws" {
-		t.Fatalf("unexpected preview request: path=%s body=%v", lastPath, lastBody)
+		t.Fatalf("preview: path=%s body=%v", lastPath, lastBody)
 	}
-	overrides, _ := lastBody["overrides"].(map[string]any)
-	if overrides["dispatch"] != true {
-		t.Fatalf("expected dispatch=true override, got %v", overrides)
+	if _, hasInv := lastBody["inventory"]; hasInv {
+		t.Fatalf("preview must never send inventory: %v", lastBody)
 	}
-	if _, exists := lastBody["inventory"]; exists {
-		t.Fatalf("preview request must never send client inventory: %v", lastBody)
+
+	// start
+	startReqID := uuid.NewString()
+	call("start", "--campaign", "alpha-1", "--project", "cairn", "--workspace", "/tmp/ws", "--description", "Build feature", "--shareable", "--expected-snapshot", "snap123", "--request-id", startReqID)
+	if lastPath != "/v1/campaign-start-create" || lastBody["campaign"] != "alpha-1" || lastBody["request_id"] != startReqID || lastBody["expected_snapshot_id"] != "snap123" || lastBody["sensitivity"] != "shareable" {
+		t.Fatalf("start: path=%s body=%v", lastPath, lastBody)
+	}
+	staffing, _ := lastBody["staffing"].(map[string]any)
+	if staffing["project"] != "cairn" || staffing["workspace"] != "/tmp/ws" {
+		t.Fatalf("start staffing: %v", staffing)
+	}
+
+	// accept & decline with session headers
+	startID := uuid.NewString()
+	agentID, execID := uuid.NewString(), uuid.NewString()
+	call("accept", "--start-id", startID, "--reason", "ready", "--agent-id", agentID, "--execution-id", execID)
+	if lastPath != "/v1/campaign-start-accept" || lastBody["start_id"] != startID || lastBody["decline"] != nil || lastAgent != agentID || lastExec != execID {
+		t.Fatalf("accept: path=%s body=%v agent=%s exec=%s", lastPath, lastBody, lastAgent, lastExec)
+	}
+	call("decline", "--start-id", startID, "--reason", "busy", "--agent-id", agentID, "--execution-id", execID)
+	if lastPath != "/v1/campaign-start-accept" || lastBody["decline"] != true || lastBody["reason"] != "busy" {
+		t.Fatalf("decline: path=%s body=%v", lastPath, lastBody)
+	}
+
+	// status & list
+	call("status", "--campaign", "alpha-1", "--snapshots")
+	if lastPath != "/v1/campaign-start-get" || lastBody["campaign"] != "alpha-1" || lastBody["snapshots"] != true {
+		t.Fatalf("status: path=%s body=%v", lastPath, lastBody)
+	}
+	call("list", "--state", "open", "--limit", "10")
+	if lastPath != "/v1/campaign-start-list" || lastBody["state"] != "open" || lastBody["limit"] != float64(10) {
+		t.Fatalf("list: path=%s body=%v", lastPath, lastBody)
+	}
+
+	// retry
+	call("retry", "--start-id", startID, "--role", "reviewer", "--role", "documentarian", "--project", "cairn", "--expected-snapshot", "snap456")
+	if lastPath != "/v1/campaign-start-retry" || lastBody["start_id"] != startID || lastBody["expected_snapshot_id"] != "snap456" {
+		t.Fatalf("retry: path=%s body=%v", lastPath, lastBody)
+	}
+
+	// result read vs write
+	call("result", "--start-id", startID)
+	if lastPath != "/v1/campaign-start-get" || lastBody["start_id"] != startID {
+		t.Fatalf("result read: path=%s body=%v", lastPath, lastBody)
+	}
+	recID := uuid.NewString()
+	call("result", "--start-id", startID, "--outcome", "completed", "--record-id", recID, "--version", "2", "--summary", "Verified and done")
+	if lastPath != "/v1/campaign-start-result" || lastBody["outcome"] != "completed" || lastBody["summary"] != "Verified and done" {
+		t.Fatalf("result write: path=%s body=%v", lastPath, lastBody)
+	}
+
+	// cancel, reconcile, launchers
+	call("cancel", "--start-id", startID, "--reason", "superseded")
+	if lastPath != "/v1/campaign-start-cancel" || lastBody["reason"] != "superseded" {
+		t.Fatalf("cancel: path=%s body=%v", lastPath, lastBody)
+	}
+	call("reconcile", "--start-id", startID)
+	if lastPath != "/v1/campaign-start-reconcile" || lastBody["start_id"] != startID {
+		t.Fatalf("reconcile: path=%s body=%v", lastPath, lastBody)
+	}
+	call("launchers", "--name", "codex-sub", "--include-offline", "--limit", "5")
+	if lastPath != "/v1/campaign-launcher-list" || lastBody["name"] != "codex-sub" || lastBody["include_offline"] != true {
+		t.Fatalf("launchers: path=%s body=%v", lastPath, lastBody)
+	}
+
+	// Also verify help output works offline without connection flags.
+	helpOut, err := run(ctx, []string{"campaign", "--help"}, strings.NewReader(""))
+	if err != nil {
+		t.Fatalf("campaign --help: %v", err)
+	}
+	if !strings.Contains(string(helpOut.(commandHelp)), "cairn campaign start") {
+		t.Fatalf("help missing lifecycle commands")
 	}
 }

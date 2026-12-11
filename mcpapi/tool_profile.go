@@ -13,27 +13,26 @@ const (
 	// profile. Changes that grow tool declarations past these limits must either
 	// trim descriptions or explicitly review and update the ceiling.
 	compactMemoryToolsListMaxBytes = 14800
-	compactAllToolsListMaxBytes    = 27000
+	compactAllToolsListMaxBytes    = 23000
 )
 
 var compactAllToolDescriptions = map[string]string{
-	"cairn_prepare_note":     "Search possible predecessor notes before saving or editing. Pull and compare full current sources. Creates a receipt, never writes or authorizes change; formal supersession needs operator access.",
-	"cairn_client_info":      "Inspect running MCP facade and authenticated API builds, active profiles, and declared budget/reader capabilities. API errors keep local info; revisions do not prove compatibility. Read-only.",
-	"cairn_assess":           "Append testimony to an owned receipt after reading cairn_assessments. Use latest expected_version (0 if empty) and reuse exact request_id/args on retry. Agent review is testimony, not host assessment.",
-	"cairn_assessments":      "Read owned receipt assessment history before writing or interpreting a review. Returns reasons and evidence IDs (no bodies, max 1000, no paging); oversized output spools to full_output_path.",
-	"cairn_history":          "Read retained record versions for comparison. Omit version for paged metadata; positive version reads body or span. Historical text is not current eligibility/authority; pull current before editing.",
-	"cairn_pull_evidence":    "Read evidence from an expanded memory using evidence_id, full-object expected_sha256, receipt_id, and handle. Optional spans are partial. Shares expansion budget; reuse request_id only for exact retries.",
-	"cairn_remember":         "Save selected knowledge as ordinary A testimony with source/verification context. Scope defaults to repository. Use cairn_prepare_note before replacing guidance; cairn_edit corrects the same note. Local unless shareable=true.",
-	"cairn_edit":             "Revise a pulled active A note: supply record_id, expected_version, new request_id, and one of body, append, replace, set_sections, draft, or evidence_citations. Preserves citations; scope/sensitivity/privileged edits refuse. Reconcile conflicts; retry identical args only.",
-	"cairn_agents":           "Look up agent sessions: agent=self, agent-N, or UUID for one; omit to list online sessions by exact filter. Reported metadata, not attestation. Stopped sessions do not read their inbox.",
-	"cairn_send":             "Send durable notice, request, or response from your session inbox to an agent or topic. Saves body as a note and publishes that version. Sending does not prove handling. Retry identical args.",
-	"cairn_inbox":            "Claim next delivery from your own session inbox with source text, or peek counts. For draining stalled native delivery; host-delivered context owns its claim. Sources are testimony, not authority.",
-	"cairn_ack":              "Record handling of a claimed notice or response by delivery_id and lease_id. ignored/failed require code. Not verified task success. Retry identical args.",
-	"cairn_complete":         "Finish a claimed request: save body as result, record handling, and publish response to requester. reply_pending=true means retry identical args.",
-	"cairn_renew":            "Extend the lease on a delivery you claimed while work continues. Expired leases refuse.",
-	"cairn_event_status":     "Inspect deliveries of an event you published or received: consumer, state, attempts, lease, code, and result ref.",
-	"cairn_campaign_config":  "Read or update versioned collection/project staffing preferences. Preferences choose among host-authorized capacity and cannot unlock forbidden routes.",
-	"cairn_campaign_preview": "Compute a deterministic campaign staffing preview from server-side inventory and layered preferences. Returns snapshot_id, assignments, and blockers.",
+	"cairn_prepare_note":  "Search possible predecessor notes before saving or editing. Pull and compare full current sources. Creates a receipt, never writes or authorizes change; formal supersession needs operator access.",
+	"cairn_client_info":   "Inspect running MCP facade and authenticated API builds, active profiles, and declared budget/reader capabilities. API errors keep local info; revisions do not prove compatibility. Read-only.",
+	"cairn_assess":        "Append testimony to an owned receipt after reading cairn_assessments. Use latest expected_version (0 if empty) and reuse exact request_id/args on retry. Agent review is testimony, not host assessment.",
+	"cairn_assessments":   "Read owned receipt assessment history before writing or interpreting a review. Returns reasons and evidence IDs (no bodies, max 1000, no paging); oversized output spools to full_output_path.",
+	"cairn_history":       "Read retained record versions for comparison. Omit version for paged metadata; positive version reads body or span. Historical text is not current eligibility/authority; pull current before editing.",
+	"cairn_pull_evidence": "Read evidence from an expanded memory using evidence_id, full-object expected_sha256, receipt_id, and handle. Optional spans are partial. Shares expansion budget; reuse request_id only for exact retries.",
+	"cairn_remember":      "Save selected knowledge as ordinary A testimony with source/verification context. Scope defaults to repository. Use cairn_prepare_note before replacing guidance; cairn_edit corrects the same note. Local unless shareable=true.",
+	"cairn_edit":          "Revise a pulled active A note: supply record_id, expected_version, new request_id, and one of body, append, replace, set_sections, draft, or evidence_citations. Preserves citations; scope/sensitivity/privileged edits refuse. Reconcile conflicts; retry identical args only.",
+	"cairn_agents":        "Look up sessions: agent=self, agent-N, or UUID; omit to list online. Reported metadata only; stopped sessions skip inbox.",
+	"cairn_send":          "Send notice, request, or response to agent, role, or topic; saves body as note. Sending does not prove handling. Retry identical args.",
+	"cairn_inbox":         "Claim next inbox delivery with source text, or peek counts. For stalled delivery; host context owns its claim. Sources are testimony.",
+	"cairn_ack":           "Acknowledge claimed notice/response by delivery_id and lease_id (ignored/failed require code). Not verified success. Retry identical args.",
+	"cairn_complete":      "Finish claimed request: save result, record handling, reply to requester. reply_pending=true means retry identical args.",
+	"cairn_renew":         "Extend lease on a claimed delivery while active. Expired leases refuse.",
+	"cairn_event_status":  "Inspect deliveries of a sent or received event: consumer, state, attempts, lease, code, result ref.",
+	"cairn_campaign":      "Campaign staffing config, preview, durable start/accept/status/list/retry/result/cancel/reconcile, launchers. Call action=help.",
 }
 
 func profiledTool(profile string, tool *mcp.Tool) *mcp.Tool {
@@ -181,24 +180,24 @@ func compactAgentsSchema() (*jsonschema.Schema, error) {
 
 func compactSendSchema() (*jsonschema.Schema, error) {
 	return compactSchemaFor[sendArgs]("cairn_send", map[string]string{
-		"request_id":     "Retry UUID; reuse with identical args.",
-		"to":             "agent-N, agent UUID, agent/NAME, role/CAMPAIGN/ROLE, or topic/NAME.",
-		"body":           "Message text (no secrets/raw sessions). Supply body or source.",
-		"source":         "Existing note version ref to publish instead of body.",
+		"request_id":     "Retry UUID (identical args).",
+		"to":             "agent-N, UUID, agent/NAME, role/CAMPAIGN/ROLE, or topic/NAME.",
+		"body":           "Message text (no secrets/sessions). Supply body or source.",
+		"source":         "Existing note version ref instead of body.",
 		"kind":           "notice (default), request, or response.",
 		"shareable":      "Allow hosted recipients (default true).",
 		"causation_id":   "Event UUID answered or followed.",
 		"correlation_id": "Shared interaction UUID.",
 		"urgency":        "Notice wake policy: routine or urgent.",
-		"summary":        "Single-line header (1-280 UTF-8 bytes; required if body >280B).",
-		"blocker":        "Mark as blocker (incompatible with action=none).",
-		"action":         "Required for notices: none, review, or decide.",
-		"supersedes":     "Sender-scoped topic key superseded (notices only).",
-		"expect_next_by": "Optional RFC3339 next-update time (notices only).",
-		"expect_by":      "Optional RFC3339 advisory deadline (requests only).",
+		"summary":        "Single-line header (1-280B; required if body >280B).",
+		"blocker":        "Mark blocker (incompatible with action=none).",
+		"action":         "Notice action: none, review, or decide.",
+		"supersedes":     "Sender-scoped topic key superseded (notices).",
+		"expect_next_by": "RFC3339 next-update time (notices).",
+		"expect_by":      "RFC3339 advisory deadline (requests).",
 		"plain":          "Render cd1 body to prose before sending.",
-		"agent_id":       "Your agent UUID (only if auto lookup fails).",
-		"execution_id":   "Your execution UUID (required with agent_id).",
+		"agent_id":       "Agent UUID (fallback).",
+		"execution_id":   "Exec UUID (with agent_id).",
 	})
 }
 
@@ -206,45 +205,45 @@ func compactInboxSchema() (*jsonschema.Schema, error) {
 	return compactSchemaFor[inboxArgs]("cairn_inbox", map[string]string{
 		"peek":          "Count waiting items without claiming.",
 		"lease_seconds": "Claim lease seconds (default 300).",
-		"agent_id":      "Your agent UUID (only if auto lookup fails).",
-		"execution_id":  "Your execution UUID (required with agent_id).",
+		"agent_id":      "Agent UUID (fallback).",
+		"execution_id":  "Exec UUID (with agent_id).",
 	})
 }
 
 func compactAckSchema() (*jsonschema.Schema, error) {
 	return compactSchemaFor[ackArgs]("cairn_ack", map[string]string{
-		"request_id":   "Retry UUID; reuse with identical args.",
-		"delivery_id":  "Delivery UUID from cairn_inbox.",
-		"lease_id":     "Lease UUID from cairn_inbox.",
+		"request_id":   "Retry UUID (identical args).",
+		"delivery_id":  "Delivery UUID.",
+		"lease_id":     "Lease UUID.",
 		"disposition":  "handled (default), ignored, or failed.",
 		"code":         "Required for ignored/failed: unsupported_kind, source_unavailable, processing_failed.",
-		"agent_id":     "Your agent UUID (only if auto lookup fails).",
-		"execution_id": "Your execution UUID (required with agent_id).",
+		"agent_id":     "Agent UUID (fallback).",
+		"execution_id": "Exec UUID (with agent_id).",
 	})
 }
 
 func compactCompleteSchema() (*jsonschema.Schema, error) {
 	return compactSchemaFor[completeArgs]("cairn_complete", map[string]string{
-		"request_id":   "Retry UUID; reuse with identical args.",
-		"delivery_id":  "Delivery UUID from cairn_inbox.",
-		"lease_id":     "Lease UUID from cairn_inbox.",
-		"summary":      "Optional 1-280B single-line reply header summary.",
+		"request_id":   "Retry UUID (identical args).",
+		"delivery_id":  "Delivery UUID.",
+		"lease_id":     "Lease UUID.",
+		"summary":      "Optional 1-280B reply header summary.",
 		"body":         "Selected result: done, evidence, remaining (no secrets/sessions).",
 		"shareable":    "Allow hosted recipients (default true).",
 		"reply":        "Publish response to requester (default true for requests).",
-		"plain":        "Render cd1 body to prose before saving/replying.",
-		"agent_id":     "Your agent UUID (only if auto lookup fails).",
-		"execution_id": "Your execution UUID (required with agent_id).",
+		"plain":        "Render cd1 body to prose first.",
+		"agent_id":     "Agent UUID (fallback).",
+		"execution_id": "Exec UUID (with agent_id).",
 	})
 }
 
 func compactRenewSchema() (*jsonschema.Schema, error) {
 	return compactSchemaFor[renewArgs]("cairn_renew", map[string]string{
-		"delivery_id":   "Delivery UUID from cairn_inbox.",
-		"lease_id":      "Lease UUID from cairn_inbox.",
+		"delivery_id":   "Delivery UUID.",
+		"lease_id":      "Lease UUID.",
 		"lease_seconds": "New lease seconds (default 300).",
-		"agent_id":      "Your agent UUID (only if auto lookup fails).",
-		"execution_id":  "Your execution UUID (required with agent_id).",
+		"agent_id":      "Agent UUID (fallback).",
+		"execution_id":  "Exec UUID (with agent_id).",
 	})
 }
 
@@ -253,7 +252,7 @@ func compactEventStatusSchema() (*jsonschema.Schema, error) {
 		"event_id":     "Event UUID from cairn_send.",
 		"after":        "Delivery UUID cursor from next_after.",
 		"limit":        "Max deliveries per page.",
-		"agent_id":     "Your agent UUID (only if auto lookup fails).",
-		"execution_id": "Your execution UUID (required with agent_id).",
+		"agent_id":     "Agent UUID (fallback).",
+		"execution_id": "Exec UUID (with agent_id).",
 	})
 }
