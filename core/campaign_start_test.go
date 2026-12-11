@@ -285,9 +285,21 @@ func TestCampaignStartAcceptEnrollsRosterAndReportsToChief(t *testing.T) {
 	if completed.State != CampaignStartCompleted || completed.Result == nil || completed.Result.Result != result || completed.Open {
 		t.Fatalf("completed: %+v", completed)
 	}
-	// The root continues the chain from the last notice it took part in.
-	if final := x.event(t, x.chiefView, completed.LastEventID); final.Ref != result || final.Destination.Name != x.chief.Inbox || final.CausationID != accepted.LastEventID {
-		t.Fatalf("final notice: %+v transitions %+v", final, completed.Transitions)
+	// The root continues the chain from the last notice it took part in (either
+	// the acceptance progress notice or the late-bound roster update sent to it).
+	var wantRootParent string
+	for i := len(ready.Transitions) - 1; i >= 0; i-- {
+		tr := ready.Transitions[i]
+		if tr.EventID != "" && strings.Contains(tr.Reason, "notice to "+x.lead.Inbox) {
+			wantRootParent = tr.EventID
+			break
+		}
+	}
+	if wantRootParent == "" {
+		wantRootParent = accepted.LastEventID
+	}
+	if final := x.event(t, x.chiefView, completed.LastEventID); final.Ref != result || final.Destination.Name != x.chief.Inbox || final.CausationID != wantRootParent {
+		t.Fatalf("final notice: %+v wantCausation=%s transitions %+v", final, wantRootParent, completed.Transitions)
 	}
 	got, err := x.chiefView.GetCampaignStart(ctx, GetCampaignStartRequest{Repo: f.repo, Campaign: "day-one", Snapshots: true}, f.dest)
 	if err != nil || got.StartID != st.StartID || len(got.Selections) != 1 || len(got.Selections[0].Snapshot) == 0 || len(got.Transitions) == 0 {

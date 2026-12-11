@@ -192,10 +192,13 @@ type CampaignStartRole struct {
 	Attempt        int                  `json:"attempt"`
 	Principal      string               `json:"principal,omitempty"`
 	ExecutionID    string               `json:"execution_id,omitempty"`
-	SessionCurrent bool                 `json:"session_current"`
-	Launch         *CampaignStartLaunch `json:"launch,omitempty"`
-	EnrolledAt     *time.Time           `json:"enrolled_at,omitempty"`
-	UpdatedAt      time.Time            `json:"updated_at"`
+	SessionCurrent        bool                 `json:"session_current"`
+	Launch                *CampaignStartLaunch `json:"launch,omitempty"`
+	EnrolledAt            *time.Time           `json:"enrolled_at,omitempty"`
+	UpdatedAt             time.Time            `json:"updated_at"`
+	boundAttemptID        string
+	expectedBinding       string
+	expectedNativeSession string
 }
 
 type CampaignStartSelection struct {
@@ -411,7 +414,7 @@ const campaignStartRoleColumns = `r.role,r.team_role,r.role_label,r.required,r.s
 	COALESCE(r.candidate_id,''),COALESCE(r.capacity_key,''),COALESCE(r.route_id,''),COALESCE(r.harness,''),COALESCE(r.model,''),
 	COALESCE(r.launcher_id,''),COALESCE(r.workspace,''),r.selection_seq,r.attempt,COALESCE(r.principal,''),COALESCE(r.execution_id::text,''),
 	COALESCE(r.launch_attempt_id::text,''),COALESCE(r.launch_claimed_by,''),r.launch_claimed_at,r.launch_lease_expires_at,
-	COALESCE(r.expected_binding,''),COALESCE(r.expected_native_session,''),r.enrolled_at,r.updated_at,
+	COALESCE(r.expected_binding,''),COALESCE(r.expected_native_session,''),COALESCE(r.bound_attempt_id::text,''),r.enrolled_at,r.updated_at,
 	COALESCE((SELECT NOT a.stopped AND a.expires_at>clock_timestamp()
 		AND a.database_generation=(SELECT generation FROM cairn.retrieval_generation WHERE singleton)
 		FROM cairn.agent_session a WHERE a.repo=r.repo AND 'agent/'||a.agent_id::text=r.principal),false)`
@@ -423,10 +426,12 @@ func scanCampaignStartRole(row pgx.Row) (CampaignStartRole, error) {
 	err := row.Scan(&r.Role, &r.TeamRole, &r.RoleLabel, &r.Required, &r.State, &r.Reason, &r.Detail, &r.Mode,
 		&r.CandidateID, &r.CapacityKey, &r.RouteID, &r.Harness, &r.Model, &r.LauncherID, &r.Workspace,
 		&r.SelectionSeq, &r.Attempt, &r.Principal, &r.ExecutionID, &attemptID, &claimedBy, &claimedAt, &leaseAt,
-		&binding, &native, &r.EnrolledAt, &r.UpdatedAt, &r.SessionCurrent)
+		&binding, &native, &r.boundAttemptID, &r.EnrolledAt, &r.UpdatedAt, &r.SessionCurrent)
 	if err != nil {
 		return r, err
 	}
+	r.expectedBinding = binding
+	r.expectedNativeSession = native
 	if attemptID != "" && claimedAt != nil && leaseAt != nil {
 		r.Launch = &CampaignStartLaunch{AttemptID: attemptID, ClaimedBy: claimedBy, ClaimedAt: *claimedAt, LeaseExpiresAt: *leaseAt,
 			ExpectedBinding: binding, ExpectedNativeSession: native}

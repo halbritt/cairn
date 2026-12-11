@@ -440,13 +440,16 @@ func (s *Store) BindCampaignStartRole(ctx context.Context, req BindCampaignStart
 		if r.Mode != "headless" {
 			return empty, failure("INVALID_STATE", "role "+r.Role+" is not a headless launch")
 		}
+		principal := "agent/" + req.AgentID
+		if r.State == CampaignRoleBound || r.State == CampaignRoleEnrolled {
+			return s.rebindCampaignStartRoleTx(ctx, tx, m, r, req, principal, dest)
+		}
 		if err = checkLaunchAttempt(r, req.AttemptID); err != nil {
 			return empty, err
 		}
 		if !m.launchable(r) {
 			return empty, failure("INVALID_STATE", "role "+r.Role+" is not launchable while the start is "+m.st.State)
 		}
-		principal := "agent/" + req.AgentID
 		sess, err := campaignStartSessionTx(ctx, tx, repo, req.AgentID, dest.AllowLocal)
 		if err != nil {
 			return empty, err
@@ -460,6 +463,9 @@ func (s *Store) BindCampaignStartRole(ctx context.Context, req BindCampaignStart
 		if r.Launch != nil && ((r.Launch.ExpectedBinding != "" && r.Launch.ExpectedBinding != sess.Binding) ||
 			(r.Launch.ExpectedNativeSession != "" && r.Launch.ExpectedNativeSession != sess.Native)) {
 			return empty, failure("AUTHORITY_DENIED", "session does not match the binding the launch claimed")
+		}
+		if err = checkCampaignStartSessionWorkspace(r.Workspace, sess.Workspace); err != nil {
+			return empty, err
 		}
 		if code, detail, err := m.sessionAvailability(principal, sess); err != nil {
 			return empty, err
@@ -482,11 +488,105 @@ func (s *Store) BindCampaignStartRole(ctx context.Context, req BindCampaignStart
 		if err = m.refreshState(); err != nil {
 			return empty, err
 		}
+		if r.Role != "lead" {
+			if err = m.notifyRootRosterUpdate(r.Role); err != nil {
+				return empty, err
+			}
+		}
 		if err = m.notifyChief(r.Role + " bound"); err != nil {
 			return empty, err
 		}
 		return m.finish()
 	})
+}
+
+func checkCampaignStartSessionWorkspace(roleWS, sessionWS string) error {
+	if roleWS == "" || sessionWS == "" {
+		return nil
+	}
+	want, err := resolveStaffingWorkspace(roleWS)
+	if err != nil {
+		return err
+	}
+	got, err := resolveStaffingWorkspace(sessionWS)
+	if err != nil {
+		return failure("VERSION_CONFLICT", "session workspace is not a canonical absolute path")
+	}
+	if want != got {
+		return failure("VERSION_CONFLICT", "session workspace "+sessionWS+" does not match role workspace "+roleWS)
+	}
+	return nil
+}
+
+// rebindCampaignStartRoleTx allows an authorized launcher owner or operator to
+// idempotently refresh a bound or enrolled headless role's execution_id after
+// a host restart or single-turn resume without resetting the role state.
+func (s *Store) rebindCampaignStartRoleTx(ctx context.Context, tx pgx.Tx, m *campaignStartTx, r CampaignStartRole, req BindCampaignStartRoleRequest, principal string, dest Destination) (CampaignStart, error) {
+	var empty CampaignStart
+	if !campaignStartOpen(m.st.State) && m.st.State != CampaignStartReady {
+		return empty, failure("INVALID_STATE", "campaign start is "+m.st.State)
+	}
+	if req.AttemptID == "" || r.boundAttemptID == "" || req.AttemptID != r.boundAttemptID {
+		return empty, failure("STALE_LEASE", "launch attempt does not match the bound attempt for role "+r.Role)
+	}
+	if r.Principal != principal {
+		return empty, failure("VERSION_CONFLICT", "role "+r.Role+" is already bound to "+r.Principal)
+	}
+	sess, err := campaignStartSessionTx(ctx, tx, m.st.Repo, req.AgentID, dest.AllowLocal)
+	if err != nil {
+		return empty, err
+	}
+	if !sess.Exists {
+		return empty, failure("NOT_FOUND", "agent session not found")
+	}
+	if sess.ExecutionID != req.ExecutionID || !sess.Current {
+		return empty, failure("STALE_SESSION", "bind the session's current execution")
+	}
+	if (r.expectedBinding != "" && r.expectedBinding != sess.Binding) ||
+		(r.expectedNativeSession != "" && r.expectedNativeSession != sess.Native) {
+		return empty, failure("AUTHORITY_DENIED", "session does not match the binding the launch claimed")
+	}
+	if err = checkCampaignStartSessionWorkspace(r.Workspace, sess.Workspace); err != nil {
+		return empty, err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE cairn.campaign_start_role SET execution_id=$4::uuid,updated_at=clock_timestamp()
+		WHERE repo=$1 AND start_id=$2 AND role=$3`, m.st.Repo, req.StartID, r.Role, req.ExecutionID); err != nil {
+		return empty, err
+	}
+	if r.State == CampaignRoleEnrolled && r.Role != "lead" && m.st.AcceptedBy != "" {
+		nested, err := tx.Begin(ctx)
+		if err != nil {
+			return empty, err
+		}
+		var expectedRev int64
+		if isSpecialRole(r.TeamRole) {
+			b, bErr := loadSpecialRoleBindingTx(ctx, nested, m.st.Repo, m.st.Campaign, r.TeamRole, true, true)
+			if bErr != nil {
+				_ = nested.Rollback(ctx)
+				return empty, bErr
+			}
+			if b != nil && b.Holder == r.Principal {
+				expectedRev = b.Revision
+			}
+		}
+		label := r.RoleLabel
+		if _, err = s.setTeamMemberTx(ctx, nested, SetTeamMemberRequest{
+			Repo: m.st.Repo, Campaign: m.st.Campaign, Member: r.Principal, Lead: m.memberLead(r),
+			Role: r.TeamRole, RoleLabel: &label, ExpectedBindingRevision: expectedRev,
+		}, dest, teamActor{Principal: s.channel.Principal, Operator: s.channel.Operator, RootDelegated: true}); err != nil {
+			_ = nested.Rollback(ctx)
+			return empty, err
+		}
+		if err = nested.Commit(ctx); err != nil {
+			return empty, err
+		}
+	}
+	if r.ExecutionID != req.ExecutionID {
+		if err = m.transition(r.Role, r.State, r.State, "rebound execution "+req.ExecutionID); err != nil {
+			return empty, err
+		}
+	}
+	return m.finish()
 }
 
 // FailCampaignStartRole records a launch that cannot produce a session. The

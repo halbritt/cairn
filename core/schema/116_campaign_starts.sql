@@ -87,6 +87,7 @@ CREATE TABLE cairn.campaign_start_role (
     launch_lease_expires_at timestamptz,
     expected_binding text CHECK (octet_length(expected_binding) BETWEEN 1 AND 256),
     expected_native_session text CHECK (octet_length(expected_native_session) BETWEEN 1 AND 256),
+    bound_attempt_id uuid,
     enrolled_at timestamptz,
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (repo, start_id, role),

@@ -312,8 +312,16 @@ func (c Client) GetStart(ctx context.Context, repo, startID string) (core.Campai
 
 func (c Client) HeartbeatSession(ctx context.Context, session core.AgentSessionRef) (core.AgentInstance, error) {
 	var out core.AgentInstance
-	err := c.API.Call(ctx, "agent-heartbeat", session, &out)
-	return out, err
+	if err := c.API.Call(ctx, "agent-heartbeat", session, &out); err != nil {
+		return core.AgentInstance{}, err
+	}
+	if out.AgentID != "" && out.AgentID != session.AgentID {
+		return core.AgentInstance{}, &core.Error{Code: "SESSION_MISMATCH", Message: fmt.Sprintf("agent-heartbeat returned agent_id %q for expected %q", out.AgentID, session.AgentID)}
+	}
+	if out.ExecutionID != "" && out.ExecutionID != session.ExecutionID {
+		return core.AgentInstance{}, &core.Error{Code: "STALE_SESSION", Message: fmt.Sprintf("agent-heartbeat returned execution_id %q for expected %q", out.ExecutionID, session.ExecutionID)}
+	}
+	return out, nil
 }
 
 func (c Client) SessionInboxReady(ctx context.Context, session core.AgentSessionRef) (core.SessionInboxReadiness, error) {

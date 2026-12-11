@@ -84,6 +84,7 @@ func (m *campaignStartTx) transition(role, from, to, reason string) error {
 // markRole moves a role to a non-launching state and keeps its candidate.
 func (m *campaignStartTx) markRole(r CampaignStartRole, to, reason, detail, principal, execution string) error {
 	_, err := m.tx.Exec(m.ctx, `UPDATE cairn.campaign_start_role SET state=$4,reason=$5,detail=$6,
+		bound_attempt_id=CASE WHEN $4='bound' THEN COALESCE(launch_attempt_id,bound_attempt_id) WHEN $4='enrolled' THEN bound_attempt_id ELSE NULL END,
 		launch_attempt_id=NULL,launch_claimed_by=NULL,launch_claimed_at=NULL,launch_lease_expires_at=NULL,
 		enrolled_at=CASE WHEN $4='enrolled' THEN clock_timestamp() END,
 		principal=COALESCE(NULLIF($7,''),principal),execution_id=COALESCE(NULLIF($8,'')::uuid,execution_id),
@@ -155,15 +156,17 @@ type campaignStartSession struct {
 	Visibility  string
 	Binding     string
 	Native      string
+	Workspace   string
 	Current     bool
 }
 
 func campaignStartSessionTx(ctx context.Context, tx pgx.Tx, repo, agentID string, allowLocal bool) (campaignStartSession, error) {
 	var sess campaignStartSession
 	err := tx.QueryRow(ctx, `SELECT execution_id::text,visibility,binding,native_session_id,
+		COALESCE(metadata->>'workspace',''),
 		NOT stopped AND expires_at>clock_timestamp() AND database_generation=(SELECT generation FROM cairn.retrieval_generation WHERE singleton)
 		FROM cairn.agent_session WHERE repo=$1 AND agent_id=$2::uuid AND (visibility='hosted' OR $3) FOR SHARE`,
-		repo, agentID, allowLocal).Scan(&sess.ExecutionID, &sess.Visibility, &sess.Binding, &sess.Native, &sess.Current)
+		repo, agentID, allowLocal).Scan(&sess.ExecutionID, &sess.Visibility, &sess.Binding, &sess.Native, &sess.Workspace, &sess.Current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return sess, nil
 	}
@@ -327,7 +330,7 @@ func (m *campaignStartTx) applyPlan(p campaignStartPlan, seq, attempt int) error
 		harness=excluded.harness,model=excluded.model,launcher_id=excluded.launcher_id,workspace=excluded.workspace,
 		selection_seq=excluded.selection_seq,attempt=excluded.attempt,principal=excluded.principal,execution_id=NULL,
 		launch_attempt_id=NULL,launch_claimed_by=NULL,launch_claimed_at=NULL,launch_lease_expires_at=NULL,
-		expected_binding=NULL,expected_native_session=NULL,enrolled_at=NULL,updated_at=clock_timestamp()`,
+		expected_binding=NULL,expected_native_session=NULL,bound_attempt_id=NULL,enrolled_at=NULL,updated_at=clock_timestamp()`,
 		m.st.Repo, m.st.StartID, p.Spec.Role, p.Spec.TeamRole, p.Spec.Label, p.Spec.Required, state,
 		truncateUTF8(reason, maxCampaignStartReasonBytes), truncateUTF8(detail, maxCampaignStartDetailBytes),
 		mode, candidate, capacity, route, harness, model, launcher, workspace, seq, attempt, principal)
@@ -750,8 +753,8 @@ func (m *campaignStartTx) notifyLead() error {
 	}
 	fmt.Fprintf(&b, "\nAccept from this session to become the campaign root: cairn campaign accept --start-id %s (MCP cairn_campaign action=\"accept\" params={\"start_id\":\"%s\"}).", m.st.StartID, m.st.StartID)
 	fmt.Fprintf(&b, "\nDecline with a reason: cairn campaign decline --start-id %s --reason TEXT (MCP cairn_campaign action=\"decline\" params={\"start_id\":\"%s\",\"reason\":\"TEXT\"}).", m.st.StartID, m.st.StartID)
-	fmt.Fprintf(&b, "\nInspect full brief and enrollment status: cairn campaign status --start-id %s (MCP cairn_campaign action=\"status\" params={\"start_id\":\"%s\"}).", m.st.StartID, m.st.StartID)
-	b.WriteString("\nAfter acceptance Cairn enrolls the planned roster and reports progress to the chief. Coordinate work with the enrolled team (builder, documentarian, and dispatch if staffed), obtain independent review from the enrolled reviewer, save the reviewed result note (cairn agent remember / cairn_remember), and publish it to the chief:")
+	fmt.Fprintf(&b, "\nInspect full brief and enrollment status (including late-bound headless roles): cairn campaign status --start-id %s (MCP cairn_campaign action=\"status\" params={\"start_id\":\"%s\"}).", m.st.StartID, m.st.StartID)
+	b.WriteString("\nAfter acceptance Cairn enrolls the planned roster (including roles that finish binding later) and reports progress to the chief. Assign work through dispatch when dispatch is active (otherwise directly to workers), involve the documentarian, obtain independent review from the enrolled reviewer, save the reviewed result note (cairn agent remember / cairn_remember), and publish the exact result reference to the chief:")
 	fmt.Fprintf(&b, "\n  cairn campaign result --start-id %s --outcome completed --record-id RECORD_UUID --version VERSION --summary TEXT (MCP cairn_campaign action=\"result\" params={\"start_id\":\"%s\",\"outcome\":\"completed\",\"result\":{\"record_id\":\"RECORD_UUID\",\"version\":1},\"summary\":\"TEXT\"}).", m.st.StartID, m.st.StartID)
 	eventID, err := m.publish(campaignStartNotice{
 		To: lead.Principal, Summary: "Accept campaign start " + m.st.Campaign + " as lead", Body: b.String(),
@@ -762,6 +765,41 @@ func (m *campaignStartTx) notifyLead() error {
 	}
 	_, err = m.tx.Exec(m.ctx, `UPDATE cairn.campaign_start SET lead_event_id=$3 WHERE repo=$1 AND start_id=$2`, m.st.Repo, m.st.StartID, eventID)
 	m.st.LeadEventID = eventID
+	return err
+}
+
+// notifyRootRosterUpdate informs the campaign root when a late-bound non-lead
+// role finishes binding/enrolling after lead acceptance.
+func (m *campaignStartTx) notifyRootRosterUpdate(role string) error {
+	if role == "lead" || m.st.AcceptedBy == "" {
+		return nil
+	}
+	var root string
+	if err := m.tx.QueryRow(m.ctx, `SELECT root_agent FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$2 AND active`, m.st.Repo, m.st.Campaign).Scan(&root); err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		root = m.st.AcceptedBy
+	}
+	if root == "" || root == m.st.ReplyTo {
+		return nil
+	}
+	r, ok := m.st.role(role)
+	if !ok {
+		return nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Late-bound role %s (%s) is now %s on campaign %s (campaign start %s, state %s).\n", r.Role, r.Principal, r.State, m.st.Campaign, m.st.StartID, m.st.State)
+	b.WriteString("Current roster:")
+	for _, item := range m.st.Roles {
+		b.WriteString("\n" + campaignStartRoleLine(item))
+	}
+	fmt.Fprintf(&b, "\nInspect full brief and roster: cairn campaign status --start-id %s (MCP cairn_campaign action=\"status\" params={\"start_id\":\"%s\"}).", m.st.StartID, m.st.StartID)
+	fmt.Fprintf(&b, "\nWhen reviewed work is ready, report the exact result to the chief: cairn campaign result --start-id %s --outcome completed --record-id RECORD_UUID --version VERSION --summary TEXT.", m.st.StartID)
+	_, err := m.publish(campaignStartNotice{
+		To: root, Summary: "Campaign start " + m.st.Campaign + ": " + r.Role + " " + r.State,
+		Body: b.String(), Action: "review", Supersedes: "campaign-start/" + m.st.StartID + "/roster",
+	})
 	return err
 }
 

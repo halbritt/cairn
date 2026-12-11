@@ -166,3 +166,146 @@ func TestCampaignStartLaunchAuthorityByPrincipal(t *testing.T) {
 		t.Fatalf("bound reviewer: %+v", r)
 	}
 }
+
+func TestCampaignStartBindRestartRebindAndWorkspaceCheck(t *testing.T) {
+	ctx := context.Background()
+	x := newCampaignStartFixture(t)
+	f, op := x.f, x.f.operator()
+	owner := testStore(t, Channel{Principal: "rebind-owner-" + f.repo, Repo: f.repo})
+
+	if _, err := owner.RegisterCampaignLauncher(ctx, RegisterCampaignLauncherRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Spec: CampaignLauncherSpec{
+			Name: "rebind-launcher", Harness: "generic", Model: "doc-model", Driver: "headless", Route: "subscription",
+			CapacityKey: "cap-rebind-launcher", MaxConcurrent: 2, Workspaces: []string{"/work/test"}, LaunchSpacingSeconds: 1,
+			Slots: []CampaignLauncherCapacitySlot{{ID: "doc", CapacityKey: "cap-rebind-doc", Capabilities: []string{"docs"}}},
+		},
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	inv := CampaignStartInventory{Targets: map[string]CampaignStartTarget{}}
+	for _, c := range x.inv.Candidates {
+		if c.ID != "docs-a" && c.ID != "reviewer-h" {
+			inv.Candidates = append(inv.Candidates, c)
+			inv.Targets[c.ID] = x.inv.Targets[c.ID]
+		}
+	}
+	revExisting := f.register(nativeAgent{Binding: "cs-rebind-reviewer-e", Workspace: "/work/test"})
+	inv.Candidates = append(inv.Candidates, CampaignStaffingCandidate{
+		ID: "reviewer-e", CapacityKey: revExisting.Inbox, Harness: "generic", Model: "m1",
+		Capabilities: []string{"review"}, Routes: []CampaignStaffingRoute{{ID: "existing-session", Ready: true}},
+	})
+	inv.Targets["reviewer-e"] = CampaignStartTarget{Mode: "existing", AgentID: revExisting.AgentID}
+	slotID := "launcher:rebind-launcher:doc"
+	inv.Candidates = append(inv.Candidates, CampaignStaffingCandidate{
+		ID: slotID, CapacityKey: "cap-rebind-doc", Harness: "generic", Model: "doc-model",
+		Capabilities: []string{"docs"}, Routes: []CampaignStaffingRoute{{ID: "subscription", Ready: true}},
+	})
+	inv.Targets[slotID] = CampaignStartTarget{Mode: "headless", LauncherID: "rebind-launcher", Workspace: "/work/test"}
+
+	st, err := x.start(t, x.chiefView, "camp-rebind", inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = x.accept(x.leadView, st.StartID); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := owner.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "documentarian",
+		LeaseSeconds: 300, ExpectedBinding: "cs-rebind-doc", ExpectedNativeSession: "native-doc-1",
+	}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrong workspace must be refused on bind.
+	wrongWS := f.register(nativeAgent{Binding: "cs-rebind-doc", Native: "native-doc-1", Workspace: "/work/wrong"})
+	if _, err = owner.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "documentarian",
+		AttemptID: claim.Launch.AttemptID, AgentID: wrongWS.AgentID, ExecutionID: wrongWS.ExecutionID,
+	}, f.dest); Code(err) != "VERSION_CONFLICT" {
+		t.Fatalf("wrong workspace bind: %v", err)
+	}
+
+	// Matching workspace binds, enrolls documentarian, transitions start to ready.
+	docSess1 := f.register(nativeAgent{Binding: "cs-rebind-doc", Native: "native-doc-1", Workspace: "/work/test"})
+	ready, err := owner.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "documentarian",
+		AttemptID: claim.Launch.AttemptID, AgentID: docSess1.AgentID, ExecutionID: docSess1.ExecutionID,
+	}, f.dest)
+	if err != nil || ready.State != CampaignStartReady {
+		t.Fatalf("initial bind: %+v %v", ready, err)
+	}
+
+	// Re-registering same binding/native rotates execution_id while keeping agent_id.
+	docSess2 := f.register(nativeAgent{Binding: "cs-rebind-doc", Native: "native-doc-1", Workspace: "/work/test"})
+	if docSess2.AgentID != docSess1.AgentID || docSess2.ExecutionID == docSess1.ExecutionID {
+		t.Fatalf("expected execution rotation for same agent: %+v vs %+v", docSess1, docSess2)
+	}
+	otherAgent := f.register(nativeAgent{Binding: "cs-rebind-other", Native: "native-other", Workspace: "/work/test"})
+
+	// Refusals: wrong attempt, different agent, stale execution, unauthorized chief.
+	if _, err = owner.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "documentarian",
+		AttemptID: uuid.NewString(), AgentID: docSess2.AgentID, ExecutionID: docSess2.ExecutionID,
+	}, f.dest); Code(err) != "STALE_LEASE" {
+		t.Fatalf("wrong attempt rebind: %v", err)
+	}
+	if _, err = owner.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "documentarian",
+		AttemptID: claim.Launch.AttemptID, AgentID: otherAgent.AgentID, ExecutionID: otherAgent.ExecutionID,
+	}, f.dest); Code(err) != "VERSION_CONFLICT" {
+		t.Fatalf("other agent rebind: %v", err)
+	}
+	if _, err = owner.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "documentarian",
+		AttemptID: claim.Launch.AttemptID, AgentID: docSess1.AgentID, ExecutionID: docSess1.ExecutionID,
+	}, f.dest); Code(err) != "STALE_SESSION" {
+		t.Fatalf("stale execution rebind: %v", err)
+	}
+	if _, err = x.chiefView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "documentarian",
+		AttemptID: claim.Launch.AttemptID, AgentID: docSess2.AgentID, ExecutionID: docSess2.ExecutionID,
+	}, f.dest); Code(err) != "AUTHORITY_DENIED" {
+		t.Fatalf("chief rebind: %v", err)
+	}
+
+	// Authorized owner re-bind succeeds on ready start and updates special-role holder_execution_id.
+	rebound, err := owner.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "documentarian",
+		AttemptID: claim.Launch.AttemptID, AgentID: docSess2.AgentID, ExecutionID: docSess2.ExecutionID,
+	}, f.dest)
+	if err != nil || rebound.State != CampaignStartReady {
+		t.Fatalf("rebind: %+v %v", rebound, err)
+	}
+	if r := requireRole(t, rebound, "documentarian", CampaignRoleEnrolled); r.ExecutionID != docSess2.ExecutionID {
+		t.Fatalf("expected updated execution %s, got %+v", docSess2.ExecutionID, r)
+	}
+	var holderExec string
+	if err := op.pool.QueryRow(ctx, `SELECT holder_execution_id::text FROM cairn.campaign_role_binding WHERE repo=$1 AND campaign=$2 AND role_name='documentarian'`, f.repo, "camp-rebind").Scan(&holderExec); err != nil {
+		t.Fatal(err)
+	}
+	if holderExec != docSess2.ExecutionID {
+		t.Fatalf("expected documentarian holder_execution_id=%s, got %s", docSess2.ExecutionID, holderExec)
+	}
+	// Idempotent repeat re-bind with a fresh request_id stays enrolled/ready.
+	if again, err := owner.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "documentarian",
+		AttemptID: claim.Launch.AttemptID, AgentID: docSess2.AgentID, ExecutionID: docSess2.ExecutionID,
+	}, f.dest); err != nil || again.State != CampaignStartReady {
+		t.Fatalf("idempotent rebind: %+v %v", again, err)
+	}
+
+	// Completed start refuses re-bind.
+	if _, err = x.leadView.ReportCampaignStartResult(ctx, CampaignStartResultRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Outcome: "completed",
+		Result: RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version}, Summary: "done",
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = owner.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "documentarian",
+		AttemptID: claim.Launch.AttemptID, AgentID: docSess2.AgentID, ExecutionID: docSess2.ExecutionID,
+	}, f.dest); Code(err) != "INVALID_STATE" {
+		t.Fatalf("completed start rebind: %v", err)
+	}
+}
