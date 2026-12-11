@@ -38,6 +38,18 @@ processes.
   can be retried. `scripts/install-campaign-launcher.py` installs one launcher
   as a user service. See
   [configure a headless launcher](docs/guides/campaign-start.md#2-configure-a-headless-launcher).
+- A Hermes chief can run without a terminal multiplexer. Install its
+  coordination plugin with `scripts/install-agent-coordination.py --harness
+  hermes --native-delivery --idle-wakeup --no-herdr`; the installer keeps the
+  normal presence watcher. When the profile grants
+  `plugins.entries.cairn-coordination.allow_gateway_injection: true`, Cairn
+  wakes an idle Telegram or Signal chat through Hermes's durable gateway
+  automation queue. Campaign progress and the reviewed result then appear in
+  the chat that asked for the work, and a retried wake replays the queued
+  message instead of posting it twice.
+  `scripts/install-hermes-integration.py --messaging` exposes the messaging
+  tools, including `cairn_campaign`, and a reinstall keeps the flag. See
+  [start from chat with Hermes](docs/guides/campaign-start.md#start-from-chat-with-hermes).
 - Delivery alerts now publish to Prometheus instead of Plane.
   `prometheus_file` atomically replaces a node_exporter textfile with current
   `pending_starved` and `hold_stalled` sessions, delivery counts by kind,

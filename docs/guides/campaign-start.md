@@ -434,56 +434,91 @@ cairn team set-campaign --token-file "$LEAD_TOKEN_FILE" --repo "$COLLECTION" \
 
 ## Start from chat with Hermes
 
-Hermes is a chat gateway: it receives a message in Slack or another channel,
-runs an agent turn, and replies in the same thread. It can act as the chief
-with the same `cairn_campaign` tool any other agent uses. Cairn does not
-depend on Hermes, and Hermes keeps the mapping between a start and the chat
-thread that asked for it.
+Hermes is an optional chat gateway. It receives a message in a channel such
+as Telegram or Signal, runs an agent turn in that chat's session, and replies
+in the same chat. It can act as the chief with the same `cairn_campaign` tool
+any other agent uses. Cairn does not depend on Hermes or on a terminal
+multiplexer, and Hermes keeps the mapping between a start and the chat that
+asked for it.
 
 ### Install
 
-Hermes is optional: everything below has a CLI equivalent. Run the Hermes
-installer with the Python environment that belongs to Hermes. Its defaults
-match one particular deployment, so read its `--help` and pass the paths for
-your installation; see [Hermes installation](../hermes-lifecycle.md#installation).
-Add `--messaging` to expose the messaging tools, including `cairn_campaign`:
+Configure your external channels once in Hermes, with `hermes gateway setup`.
+The steps below change one Hermes profile; the default profile is
+`~/.hermes`. For a named profile, use its directory and run each `hermes`
+command as `hermes -p PROFILE ...`.
 
-```sh
-~/.hermes/hermes-agent/venv/bin/python scripts/install-hermes-integration.py \
-  --hermes-home "$HOME/.hermes" --messaging
-```
+1. Install the Cairn MCP server with the messaging tools. Run the installer
+   with the Python environment that belongs to Hermes. Its defaults match
+   one particular deployment, so read its `--help` and pass the paths for
+   your installation; see [Hermes installation](../hermes-lifecycle.md#installation).
 
-Without `--messaging`, a fresh installation exposes memory tools only. A later
-reinstall keeps an enabled `--messaging` even when you leave the flag out.
+   ```sh
+   ~/.hermes/hermes-agent/venv/bin/python scripts/install-hermes-integration.py \
+     --hermes-home "$HOME/.hermes" --messaging
+   ```
 
-A chief needs its own registered session, so that it can start campaigns
-and receive progress and results in its inbox. Install the session presence
-and coordination hooks for the Hermes profile as a separate step. The
-installer's defaults also name one deployment, so pass your API socket,
-profile and collection:
+   `--messaging` adds the messaging tools, including `cairn_campaign`.
+   Without it, a fresh installation exposes memory tools only. A later
+   reinstall keeps an enabled `--messaging` even when you leave the flag out.
 
-```sh
-python3 scripts/install-agent-coordination.py --harness hermes \
-  --binding hermes --settings "$HOME/.hermes" \
-  --socket "$CAIRN_HOME/api.sock" --token-file "$CHIEF_TOKEN_FILE" \
-  --repo "$COLLECTION" --native-delivery
-```
+2. Allow the Cairn plugin to start turns in gateway chats. Hermes refuses
+   plugin messages into a gateway session unless the profile grants this
+   consent explicitly:
 
-This installs the `cairn-presence.service` user watcher; see
-[native presence adapters](../agent-sessions.md#native-presence-adapters).
-Restart the Hermes gateway and any Hermes CLI so they load the new
-configuration, then check the tool:
+   ```sh
+   hermes config set plugins.entries.cairn-coordination.allow_gateway_injection true
+   ```
 
-```sh
-hermes mcp test cairn
-```
+   The profile's `config.yaml` then contains:
 
-The output must list `cairn_campaign`. Inside Hermes the tool appears as
-`mcp__cairn__cairn_campaign`.
+   ```yaml
+   plugins:
+     entries:
+       cairn-coordination:
+         allow_gateway_injection: true
+   ```
+
+   Without this grant, the chief can still start campaigns from a chat, but
+   progress and results wait until someone next writes in that chat.
+
+3. Install the session presence and coordination plugin for the same
+   profile. It registers each Hermes conversation as its own Cairn session,
+   so the chief can receive progress and results. Its defaults also name one
+   deployment, so pass your API socket, profile and collection:
+
+   ```sh
+   python3 scripts/install-agent-coordination.py --harness hermes \
+     --binding hermes --settings "$HOME/.hermes" \
+     --socket "$CAIRN_HOME/api.sock" --token-file "$CHIEF_TOKEN_FILE" \
+     --repo "$COLLECTION" --native-delivery --idle-wakeup --no-herdr
+   ```
+
+   `--idle-wakeup --no-herdr` wakes an idle chat through Hermes's own gateway
+   instead of a terminal multiplexer. The installer copies the plugin to
+   `plugins/cairn-coordination/` in the profile, enables it in `config.yaml`
+   without changing your other settings, and installs the normal
+   `cairn-presence.service` user watcher. Add `--no-service` when a watcher
+   already manages the same coordination root. See
+   [native presence adapters](../agent-sessions.md#native-presence-adapters).
+
+4. Make sure the Hermes gateway's environment has the directory that holds
+   `cairn` and `cairn-lifecycle`, for example `~/.local/bin`, on `PATH`. Then
+   restart the gateway and any Hermes CLI so they load the new plugin and
+   configuration, and check the tool:
+
+   ```sh
+   hermes gateway restart
+   hermes mcp test cairn
+   ```
+
+   The output must list `cairn_campaign`. Inside Hermes the tool appears as
+   `mcp__cairn__cairn_campaign`.
 
 ### Ask from chat
 
-In a Hermes conversation, ask for the work in plain language:
+In a Telegram or Signal chat with your Hermes bot, ask for the work in plain
+language:
 
 > Start a campaign in project demo to add a --dry-run flag to the export
 > command. Show me the team first.
@@ -491,19 +526,28 @@ In a Hermes conversation, ask for the work in plain language:
 The Hermes agent calls `cairn_campaign` with `action: "preview"` and shows
 the proposed lead, builder, reviewer and documentarian. After you confirm, it
 calls `action: "start"` with the preview's `snapshot_id` and a new
-`request_id`, and reports the `start_id`. Progress notices and the final
-result arrive in this conversation's Cairn inbox and are delivered at its next
-turn boundary. To check at any time, ask "what is the status of the export
-campaign?", and Hermes calls `action: "status"`.
+`request_id`, and reports the `start_id`. To check at any time, ask "what is
+the status of the export campaign?", and Hermes calls `action: "status"`.
+
+Progress notices and the final result go to the Cairn session of the chat
+that started the campaign. When that chat is idle, Cairn wakes the same
+gateway session through Hermes's durable automation queue. Hermes runs a
+turn in that session and replies in the original chat, so the person who
+asked sees the lead's acceptance and the reviewed result there. Each wake
+carries a stable client ID, so a retry after a restart replays the queued
+message instead of posting it twice. If a new conversation replaces the
+chat's session, the new session takes over the route and the old session
+ends. Other chiefs, including Hermes CLI conversations, receive the same
+notices through their native inbox delivery.
 
 One Hermes gateway can serve several conversations through one MCP server.
 When more than one of its conversations is online, the tool cannot tell which
 session is calling and refuses with `IDENTITY_AMBIGUOUS`. The conversation's
-own Cairn session line, which the coordination hook adds to its first turn,
+own Cairn session line, which the coordination plugin adds to its first turn,
 names its agent UUID and execution UUID: "Cairn session agent-N has inbox
 ... Use agent UUID ... and execution UUID ...". Ask Hermes to pass those two
-values as `agent_id` and `execution_id`. Never use another conversation's
-IDs or a display name such as `agent-12`.
+values as `agent_id` and `execution_id` in the `cairn_campaign` call. Never
+use another conversation's IDs or a display name such as `agent-12`.
 
 ### The same request from the CLI
 
