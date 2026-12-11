@@ -23,6 +23,23 @@ processes.
   writes no state or metrics (a `state_file` path still gets its directory and
   `.lock` file). See
   [prometheus alerts](docs/delivery-health.md#prometheus-alerts).
+- An inbox-recall wake can now carry the documentarian brief and the campaign
+  ledger delta together when both fit. If only the brief fits, the delta stays
+  queued. The hook acknowledges the delta after saving session state and
+  successfully writing the full output that carries it. A failed write leaves
+  the changes available for the next wake. See
+  [scoped coordination](docs/guides/scoped-coordination.md).
+- The campaign cost report requires distinct acceptance evidence for each
+  assignment. If two assignments share the same final acceptance receipt,
+  both show `unknown`. Manifest receipt bindings are checked against every
+  observation of the attempt. The resource export also includes campaign
+  requests sent directly through the event API that have no current ledger
+  item, so their costs can be attributed. See
+  [accounting rules](docs/run-resource-report.md#accounting-rules).
+- When a compact or resume has too little room for any saved source reference,
+  the lifecycle hook reports `budget_deferred`. Operators can distinguish
+  references that did not fit from an empty source inventory. See
+  [session source inventory](docs/source-inventory.md#session-source-inventory).
 - Documentation was reconciled with the shipped Go lifecycle engine, schema
   114, current MCP/API/CLI surfaces, and Prometheus delivery alerts. The
   shipped operator-attention plan and the retired F02 inbox-caller contract
@@ -30,6 +47,12 @@ processes.
   [decision 0029](docs/decisions/0029-operator-attention-and-decision-desk.md),
   with current behavior in the [Swarm View](docs/swarm-view.md) and
   [issue evidence](docs/issue-evidence.md) guides.
+- The operator guides now explain which Agy hook settings survive an interrupted
+  publication, how to verify an API under a custom `CAIRN_HOME`, and which
+  fields to expect in a staged lifecycle binding. See
+  [lifecycle staging](docs/operator/lifecycle-staging.md),
+  [deployment](docs/operator/deployment.md#verify-client-access), and
+  [installed generations](docs/lifecycle-bundles.md#identity-and-binding).
 
 ## 2026-12-10
 
@@ -41,8 +64,7 @@ processes.
   generation changes reset to exactly one budgeted full snapshot; over-budget
   items stay owed and are reported. An item that moves out of a session's
   view, such as an assignment reassigned away, is reported once to the
-  session that held it. On inbox-recall wakes an unseen documentarian brief
-  goes alone and the ledger delta waits for the next wake. Baselines survive
+  session that held it. Baselines survive
   API and session-host restarts. `cairn ledger delta` renders the same delta
   read-only, and `CAIRN_DISABLE_CAMPAIGN_DELTA=1` turns wake deltas off.
 - Campaigns can enroll an optional singleton dispatch role (migration 114)
@@ -57,16 +79,17 @@ processes.
   binding, backlog, and escalations, and the coordinator load report pairs
   Lead and dispatch load. See
   [Run a campaign dispatch](docs/guides/campaign-dispatch.md).
-- Campaign roots can record constraints, a fifth ledger kind (migration
-  113): corrections that ride every campaign-bound delivery. Only the
+- Campaign roots can record corrections as constraints, a fifth ledger kind
+  (migration 113). Only the
   campaign root or the operator writes them, with
   `cairn ledger set --kind constraint`, `--replaces` prose, an optional
   `--expires`, exact supersession (`--supersedes-key` and
   `--supersedes-revision`), and `--expected-revision` on updates;
-  `cairn ledger history` reads every revision. Deliveries carry the active
-  constraints in `campaign_context` under a 2,048-byte cap, and shareable
-  events never carry local constraints. `CAIRN_CAMPAIGN_CONSTRAINTS=off` on
-  the API service stops attachment in an emergency.
+  `cairn ledger history` reads every revision. Campaign deliveries carry
+  active, eligible constraints in `campaign_context` under a 2,048-byte cap.
+  Shareable events exclude local constraints. Setting
+  `CAIRN_CAMPAIGN_CONSTRAINTS=off` on the API service replaces eligible
+  constraint text with a disabled marker.
 - `cairn agent pull-batch` fetches up to 32 known sources in one call under
   one aggregate byte budget and names every item's outcome, and
   `cairn agent index-refs` mints fresh pulls for exact record versions
@@ -118,8 +141,9 @@ processes.
   cue everywhere. No delivery depends on the display channel.
 - The Muse plugin (0.2.0) now gives messaging a session identity. Its
   launcher registers `MUSE_SESSION_ID`, passes it as `--native-session`,
-  heartbeats while the MCP server runs, and leaves when the server exits,
-  so `cairn_agents`, `cairn_send`, `cairn_inbox`, `cairn_ack`, and
+  and runs a detached heartbeat so it can report the session's departure
+  even when Muse tears down the MCP server. With this identity,
+  `cairn_agents`, `cairn_send`, `cairn_inbox`, `cairn_ack`, and
   `cairn_complete` resolve the conversation without lifecycle hooks.
   `CAIRN_REGISTER=0` turns registration off. A failed registration still
   starts the memory tools and leaves only the self-scoped messaging tools
@@ -139,6 +163,33 @@ processes.
   shared-memory skill and the Cairn MCP tools, with per-session labels and
   the `muse` harness label. See [Use Cairn in Muse](docs/mcp/muse.md) to
   install it, verify the connection, and turn it off.
+
+## 2026-12-04
+
+- Swarm View gained a Decision Desk. Plant previews up to three active human
+  decisions on desktop and two on a phone. **Needs you** shows the full queue,
+  supports reminders and review checkpoints on the current browser, and groups
+  inbox maintenance separately. Operators can preview cancellation of a stalled
+  request, return to an unconfirmed reply, and see a recorded reply while the
+  queue catches up. Keyboard users can skip to the main content and keep focus
+  inside the phone detail dialog. See [Swarm View](docs/swarm-view.md#needs-you).
+- An operator can bind a direct request to an objective, an immutable artifact
+  revision and a designated verifier (migration 107). The Decision Desk tracks
+  the instruction, the executor's report and the independent checks for each
+  required condition. A failed check reopens the issue. See
+  [issue evidence](docs/issue-evidence.md).
+- ChatGPT connectors can opt in to signed `cairn.inbox.requested` notifications
+  for new pending direct requests that match the subscription's exact summary.
+  The notification carries the event ID and kind. The connector reads the
+  request through its existing inbox tools. See
+  [ChatGPT inbox events](docs/reference/mcp-tools.md#chatgpt-inbox-events).
+- New native inbox contexts bind completion and reply to the configured
+  collection. Replies carry a short summary, and the full result stays in the
+  referenced record version, including results over 280 UTF-8 bytes. See
+  [native inbox delivery](docs/native-inbox.md).
+- CLI help now works offline for operator commands and individual agent
+  operations. Use `cairn help swarm-view` and `cairn help backup-restore`
+  to find the commands in each group. See [CLI reference](docs/reference/cli.md).
 
 ## 2026-12-03
 
