@@ -416,6 +416,9 @@ func runMemory(ctx context.Context, config, event *value.Value, bound bool, dire
 			pins := contextPins(config.Get("context"))
 			client, err = memoryclient.New(api, memoryclient.Options{Scope: scope, Context: &pins, Session: sourceInventorySessionWriter(state, session), CommandPrefix: []string{text(config.Get("cairn")), "agent", "--socket", text(config.Get("socket")), "--token-file", text(config.Get("token_file"))}, Diagnostics: diagnostics, ObserveOperation: func(name string, elapsed time.Duration) { operationTime[name] += elapsed }})
 			if err == nil {
+				// Claims journaled before the session registered are recorded
+				// first, so a compact or resume restore lists them.
+				recordEmittedSources(ctx, client, state, nil)
 				if ordinary && value.SameText(config.Get("harness"), "claude") {
 					body, err = claudeRecall(ctx, client, config, event, state, status, project, env, selectors)
 				} else if ordinary && !(value.SameText(config.Get("harness"), "codex") && value.SameText(config.Get("recall_mode"), "agent_tools")) {
@@ -456,6 +459,12 @@ func runMemory(ctx context.Context, config, event *value.Value, bound bool, dire
 		recallElapsed = time.Since(started)
 		if err = saveState(path, state); err != nil {
 			return err
+		}
+		// The output is decided and its state committed: record exactly the
+		// sources it carries as emitted to this session. Lifecycle pulls are
+		// unbound, so this is the hook's only inventory capture.
+		if body != "" && outputReachesModel(config, event) && recordEmittedSources(ctx, client, state, emittedSourceClaims(body)) {
+			_ = saveState(path, state)
 		}
 		injected = len(body)
 		trace["stage"] = "saved"

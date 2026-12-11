@@ -89,11 +89,33 @@ and is not refused. Evidence pulls are not captured.
 The lifecycle hook binds its own searches and its inventory listing to the
 conversation's native session, but not its own pulls. The hook pulls a body
 before it decides whether to inject it, and it can then drop the body for
-relevance or budget, so a hook pull is never recorded as delivered. Context
-that the hook injects is derived again at each boundary and is not listed.
+relevance or budget, so a hook pull is never recorded as delivered.
+
+What the hook does inject is recorded after its output is decided and its
+state is saved. The hook reads the sources from that output alone: every
+exact record reference that carries a body (the whole body) or a span body
+(one byte span). Required rules, emitted candidate bodies and a restored
+checkpoint qualify. Index previews and restored inventory references carry no
+body, so they do not. The hook sends these claims to `source-emitted` with
+the session binding. The store records a claim, with basis `emitted`, only
+when its SHA-256 equals the stored bytes of that exact version (or of the
+named span) and the source is visible to the destination. A claim that does
+not match is counted, never described. A candidate that the hook pulled and
+then dropped, or a checkpoint that ended `budget_deferred`, is not in the
+output, so it is never claimed. The Hermes plugin discards `SessionStart`
+output, so nothing from a Hermes `SessionStart` is recorded.
+
+A Codex `SessionStart` runs before the first prompt registers the
+conversation. When the store answers `inventory_unavailable_no_session`, the
+hook keeps the claims (at most 64) in its state and records them at the next
+boundary whose session resolves, before a compact or resume restore reads
+the listing. Any other capture failure never fails the hook, and the claims
+of that output are not kept.
+Context delivered with an inbox request is not recorded.
 
 `cairn agent sources list|retain|drop` (API: `source-list`,
-`source-retain`, `source-drop`) manages the inventory of the session named
+`source-retain`, `source-drop`; the hook's `source-emitted` has no CLI
+command) manages the inventory of the session named
 by the top-level `--agent-id`/`--execution-id` flags, or by a writer
 binding on the API. A later pull of the same version keeps an explicit
 retain's purpose and basis, and never narrows a whole extent to a partial

@@ -7798,6 +7798,103 @@
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.EditRequest"
       },
+      "core.EmittedSourceClaim": {
+        "properties": {
+          "ref": {
+            "$ref": "#/components/schemas/core.RecordVersionRef"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "span": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.ByteSpanRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "ref",
+          "sha256"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.EmittedSourceClaim"
+      },
+      "core.EmittedSourceClaim.accepted": {
+        "additionalProperties": false,
+        "properties": {
+          "ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecordVersionRef.accepted"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "span": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/core.ByteSpanRequest.accepted"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.EmittedSourceClaim"
+      },
+      "core.EmittedSourcesResult": {
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "evicted": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "recorded": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "unmatched": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "available",
+          "recorded"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.EmittedSourcesResult"
+      },
       "core.EntityRef": {
         "properties": {
           "kind": {
@@ -14546,6 +14643,57 @@
         },
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.RecordCoordinatorCompactionRequest"
+      },
+      "core.RecordEmittedSourcesRequest": {
+        "properties": {
+          "request_id": {
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/core.EmittedSourceClaim"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "sources"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.RecordEmittedSourcesRequest"
+      },
+      "core.RecordEmittedSourcesRequest.accepted": {
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sources": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/core.EmittedSourceClaim.accepted"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.RecordEmittedSourcesRequest"
       },
       "core.RecordHistory": {
         "properties": {
@@ -43318,6 +43466,164 @@
         "x-cairn-go-types": {
           "request": "github.com/halbritt/cairn/core.DropSourceRequest",
           "response": "github.com/halbritt/cairn/core.SourceInventoryResult"
+        },
+        "x-cairn-local-roles": [
+          "agent",
+          "observer"
+        ],
+        "x-cairn-remote": "session",
+        "x-cairn-remote-roles": [
+          "agent"
+        ],
+        "x-cairn-request-limit-bytes": 131072,
+        "x-cairn-requires-local-destination": false,
+        "x-cairn-retry": "request-id",
+        "x-cairn-session-headers": "optional",
+        "x-cairn-source": "source_inventory.go"
+      }
+    },
+    "/v1/source-emitted": {
+      "post": {
+        "operationId": "source-emitted",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentID"
+          },
+          {
+            "$ref": "#/components/parameters/ExecutionID"
+          },
+          {
+            "$ref": "#/components/parameters/Protocol"
+          },
+          {
+            "$ref": "#/components/parameters/RelayProtocol"
+          },
+          {
+            "$ref": "#/components/parameters/ClientDiagnostics"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "cairn_protocol": {
+                        "description": "Reserved client minimum protocol guard; requires canonical decimal integer syntax, verified and removed before decoding. Older servers refuse it as an unknown field.",
+                        "maximum": 9999,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "request_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "sources": {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/core.EmittedSourceClaim.accepted"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": "object",
+                    "x-go-type": "github.com/halbritt/cairn/core.RecordEmittedSourcesRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "description": "Exactly one JSON value. Accepted input: unknown fields are refused; absent and null fields decode as zero values; keys match case-insensitively (encoding/json). Send the canonical shape.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "admission": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/core.EmittedSourcesResult"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "const": true
+                    },
+                    "protocol": {
+                      "$ref": "#/components/schemas/localapi.ProtocolRange"
+                    },
+                    "refusal_id": {
+                      "type": "string"
+                    },
+                    "schema": {
+                      "const": "cairn.response/1"
+                    },
+                    "status": {
+                      "const": "OK"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "ok",
+                    "protocol",
+                    "schema",
+                    "status"
+                  ],
+                  "type": "object",
+                  "x-go-type": "github.com/halbritt/cairn/localapi.response"
+                }
+              }
+            },
+            "description": "Success envelope"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-cairn-canonical-request": {
+          "$ref": "#/components/schemas/core.RecordEmittedSourcesRequest"
+        },
+        "x-cairn-go-types": {
+          "request": "github.com/halbritt/cairn/core.RecordEmittedSourcesRequest",
+          "response": "github.com/halbritt/cairn/core.EmittedSourcesResult"
         },
         "x-cairn-local-roles": [
           "agent",

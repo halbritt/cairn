@@ -51,7 +51,9 @@ processes.
   without a new search. Migration 112 adds a per-session source inventory of
   references only (`cairn agent sources list|retain|drop`); compact or resume
   SessionStart restores a bounded references-only block that asks the model
-  to re-fetch, and `source_inventory_restore: false` turns it off. See
+  to re-fetch, and `source_inventory_restore: false` turns it off. The
+  lifecycle hook records only what its output carries (API `source-emitted`,
+  verified against the stored bytes), never the bodies it pulls and drops. See
   [batch pull and source inventory](docs/source-inventory.md).
 - Searches, pulls, and evidence pulls can debit one shared recall allowance
   per context window (migration 111), so a session cannot spend its whole

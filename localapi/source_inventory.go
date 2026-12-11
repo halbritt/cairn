@@ -17,4 +17,5 @@ var sourceInventoryOperations = []OperationSpec{
 	bindDestination(OperationSpec{Name: "source-retain", SourceFile: "source_inventory.go", RemoteAllowed: false, RemoteSessionAllowed: true, RetryClass: "request-id"}, (*core.Store).RetainSource),
 	bindDestination(OperationSpec{Name: "source-list", SourceFile: "source_inventory.go", RemoteAllowed: false, RemoteSessionAllowed: true, RetryClass: "read"}, (*core.Store).ListSources),
 	bindDestination(OperationSpec{Name: "source-drop", SourceFile: "source_inventory.go", RemoteAllowed: false, RemoteSessionAllowed: true, RetryClass: "request-id"}, (*core.Store).DropSource),
+	bindDestination(OperationSpec{Name: "source-emitted", SourceFile: "source_inventory.go", RemoteAllowed: false, RemoteSessionAllowed: true, RetryClass: "request-id"}, (*core.Store).RecordEmittedSources),
 }

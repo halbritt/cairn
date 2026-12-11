@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -220,8 +221,28 @@ func TestSessionStartCompactPlacesInventoryBeforeCheckpointRefresh(t *testing.T)
 	ckptSHA := hex.EncodeToString(ckptSum[:])
 	// CAIRN-1062 N2: the refresh pull is the hook's own read. It must not
 	// carry the session writer, or the server records it as delivered.
+	// Emission is what captures: after each output the hook names exactly the
+	// sources it emitted (source-emitted, bound to the session). Before the
+	// session registers the store answers no_session and the hook journals
+	// the claims, then records them ahead of the compact restore.
+	type loggedCall struct {
+		op, writer string
+		body       []byte
+	}
 	var expandMu sync.Mutex
 	expandWriters := []string{}
+	calls := []loggedCall{}
+	registered, bigCheckpoint := false, false
+	bigBody := ckptTitle + "\nNext: " + strings.Repeat("defer this checkpoint for budget. ", 120)
+	bigSum := sha256.Sum256([]byte(bigBody))
+	checkpointBody := func() (string, string) {
+		expandMu.Lock()
+		defer expandMu.Unlock()
+		if bigCheckpoint {
+			return bigBody, hex.EncodeToString(bigSum[:])
+		}
+		return ckptBody, ckptSHA
+	}
 	listener, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -232,17 +253,27 @@ func TestSessionStartCompactPlacesInventoryBeforeCheckpointRefresh(t *testing.T)
 			return
 		}
 		op := strings.TrimPrefix(r.URL.Path, "/v1/")
+		raw, _ := io.ReadAll(r.Body)
+		expandMu.Lock()
 		if op == "expand" {
-			expandMu.Lock()
 			expandWriters = append(expandWriters, r.Header.Get(localapi.WriterHeader))
-			expandMu.Unlock()
 		}
+		calls = append(calls, loggedCall{op: op, writer: r.Header.Get(localapi.WriterHeader), body: raw})
+		isRegistered := registered
+		expandMu.Unlock()
 		req := map[string]any{}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		_ = json.Unmarshal(raw, &req)
+		ckptBody, ckptSHA := checkpointBody()
 		var data any
 		switch op {
 		case "version":
 			data = map[string]any{"preview_capabilities": map[string]any{"schema": "cairn.preview-capabilities/1", "entities_omitted": true}}
+		case "source-emitted":
+			if isRegistered {
+				data = core.EmittedSourcesResult{Available: true, Recorded: 1}
+			} else {
+				data = core.EmittedSourcesResult{Available: false, Reason: "inventory_unavailable_no_session"}
+			}
 		case "index":
 			q, _ := req["query"].(string)
 			if strings.Contains(q, "Handoff:") {
@@ -394,6 +425,52 @@ func TestSessionStartCompactPlacesInventoryBeforeCheckpointRefresh(t *testing.T)
 	if err := json.Unmarshal(stateRaw, &stateObj); err != nil {
 		t.Fatal(err)
 	}
+	ruleSum := sha256.Sum256([]byte("Mandatory rule."))
+	ruleClaim := core.EmittedSourceClaim{Ref: core.RecordVersionRef{RecordID: ruleID, Version: 1}, SHA256: hex.EncodeToString(ruleSum[:])}
+	ckptClaim := core.EmittedSourceClaim{Ref: core.RecordVersionRef{RecordID: ckptID, Version: 1}, SHA256: ckptSHA}
+	// The startup output carried the required rule while the conversation
+	// was not registered yet: the claim waits in the hook state.
+	journal, _ := json.Marshal(stateObj[pendingEmittedKey])
+	if want, _ := json.Marshal([]core.EmittedSourceClaim{ruleClaim}); string(journal) != string(want) {
+		t.Fatalf("startup emission journal = %s, want %s", journal, want)
+	}
+	expandMu.Lock()
+	registered = true
+	mark := len(calls)
+	expandMu.Unlock()
+	emissions := func(from int) ([][]core.EmittedSourceClaim, []int, int) {
+		t.Helper()
+		expandMu.Lock()
+		defer expandMu.Unlock()
+		var claims [][]core.EmittedSourceClaim
+		var at []int
+		listAt := -1
+		want := localapi.EncodeWriter(core.MemoryWriter{NativeSessionID: sessionID})
+		for i, call := range calls[from:] {
+			switch call.op {
+			case "source-list":
+				if listAt < 0 {
+					listAt = i
+				}
+			case "source-emitted":
+				if call.writer != want {
+					t.Fatalf("source-emitted writer = %q, want the session %q", call.writer, want)
+				}
+				var sent core.RecordEmittedSourcesRequest
+				if err := json.Unmarshal(call.body, &sent); err != nil {
+					t.Fatal(err)
+				}
+				claims = append(claims, sent.Sources)
+				at = append(at, i)
+			}
+		}
+		return claims, at, listAt
+	}
+	sameClaims := func(got, want []core.EmittedSourceClaim) bool {
+		a, _ := json.Marshal(got)
+		b, _ := json.Marshal(want)
+		return string(a) == string(b)
+	}
 	stateObj["workstream"] = ckptTitle
 	updatedState, err := json.Marshal(stateObj)
 	if err != nil {
@@ -426,14 +503,72 @@ func TestSessionStartCompactPlacesInventoryBeforeCheckpointRefresh(t *testing.T)
 	if err := json.Unmarshal([]byte(ctxText[e2eCkpt:]), &trailing); err != nil || trailing.RecordID != ckptID {
 		t.Fatalf("e2e compact checkpoint block failed json.Unmarshal to EOF: err=%v slice=%s", err, ctxText[e2eCkpt:])
 	}
-	expandMu.Lock()
-	defer expandMu.Unlock()
-	if len(expandWriters) == 0 {
+	// The journaled startup claim is recorded before the restore reads the
+	// listing; the compact output's own source (the restored checkpoint; this
+	// compact search selects no rule) is recorded after it, and the journal
+	// is cleared.
+	claims, at, listAt := emissions(mark)
+	if len(claims) != 2 || listAt < 0 || at[0] > listAt || at[1] < listAt || !sameClaims(claims[0], []core.EmittedSourceClaim{ruleClaim}) || !sameClaims(claims[1], []core.EmittedSourceClaim{ckptClaim}) {
+		t.Fatalf("compact emissions = %+v at %v (source-list at %d)", claims, at, listAt)
+	}
+	stateRaw, err = os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(stateRaw), pendingEmittedKey) {
+		t.Fatalf("a recorded journal stayed in state: %s", stateRaw)
+	}
+	checkWriters := func() int {
+		t.Helper()
+		expandMu.Lock()
+		defer expandMu.Unlock()
+		for _, writer := range expandWriters {
+			if writer != "" {
+				t.Fatalf("checkpoint refresh pull carried session writer %q", writer)
+			}
+		}
+		return len(expandWriters)
+	}
+	pulls := checkWriters()
+	if pulls == 0 {
 		t.Fatal("the checkpoint refresh made no pull")
 	}
-	for _, writer := range expandWriters {
-		if writer != "" {
-			t.Fatalf("checkpoint refresh pull carried session writer %q", writer)
-		}
+
+	// A checkpoint the refresh pulls but cannot fit ends budget_deferred. It
+	// was never emitted, so it is never claimed (this output emits no source
+	// body at all, so the hook makes no source-emitted call).
+	expandMu.Lock()
+	bigCheckpoint = true
+	mark = len(calls)
+	expandMu.Unlock()
+	runCfg.Set("context_bytes", integer(1000))
+	deferredRes := RunStart(context.Background(), runCfg, value.Mapping(
+		value.Field("hook_event_name", value.Text("SessionStart")),
+		value.Field("source", value.Text("compact")),
+		value.Field("prompt", value.Text("")),
+		value.Field("cwd", value.Text(dir)),
+		value.Field("session_id", value.Text(sessionID)),
+	), true, dir, []string{"HOME=" + dir})
+	if deferredRes.ExitCode != 0 || json.Unmarshal([]byte(deferredRes.Stdout), &hookOut) != nil {
+		t.Fatalf("deferred compact RunStart failed: %+v stderr=%s", deferredRes, deferredRes.Stderr)
+	}
+	if strings.Contains(hookOut.HookSpecificOutput.AdditionalContext, `{"schema":"cairn.checkpoint-refresh/1"`) {
+		t.Fatalf("the oversized checkpoint was emitted: %s", hookOut.HookSpecificOutput.AdditionalContext)
+	}
+	stateRaw, err = os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(stateRaw, &stateObj); err != nil {
+		t.Fatal(err)
+	}
+	if recall, _ := stateObj["last_recall"].(map[string]any); recall["checkpoint_refresh"] != "budget_deferred" {
+		t.Fatalf("checkpoint_refresh = %v, want budget_deferred", recall["checkpoint_refresh"])
+	}
+	if checkWriters() <= pulls {
+		t.Fatal("the deferred refresh made no pull")
+	}
+	if claims, _, _ = emissions(mark); len(claims) != 0 {
+		t.Fatalf("deferred compact emissions = %+v, want none", claims)
 	}
 }

@@ -2,6 +2,9 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -173,5 +176,106 @@ func TestSourceInventoryPreservesExplicitPurposeAndWholeExtent(t *testing.T) {
 	got := listed.Entries[0]
 	if got.Purpose != "architecture invariants" || got.Basis != "explicit" || got.Extent != "whole" || len(got.Spans) != 0 {
 		t.Fatalf("emitted partial pull clobbered explicit whole retention: %+v", got)
+	}
+}
+
+// CAIRN-1062: source-emitted is the lifecycle hook's only inventory capture.
+// A claim records an exact version only when its digest matches the stored
+// bytes (whole body or one span) and the source is visible; a body the hook
+// pulled and dropped is never claimed, and a claim the store cannot match is
+// counted, never described or recorded.
+func TestSourceInventoryRecordsOnlyVerifiedEmissions(t *testing.T) {
+	ctx := context.Background()
+	repo := "inventory-emission:" + uuid.NewString()
+	profile := testStore(t, Channel{Principal: "inventory-emission-owner:" + uuid.NewString(), Repo: repo})
+	dest := Destination{Name: "hosted"}
+	create := func(body, sensitivity string) Record {
+		t.Helper()
+		draft := projectNote(repo)
+		draft.Body = body
+		draft.Sensitivity = sensitivity
+		record, err := profile.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: draft})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+	digest := func(s string) string {
+		sum := sha256.Sum256([]byte(s))
+		return hex.EncodeToString(sum[:])
+	}
+	emittedBody := "emitted required rule the model received at SessionStart."
+	spanBody := "Partial source. Only this sentence was excerpted. The rest stayed out."
+	emitted := create(emittedBody, "shareable")
+	spanned := create(spanBody, "shareable")
+	retained := create("explicitly retained source the hook later emitted.", "shareable")
+	local := create("local-only body a hosted session may not record.", "local")
+	excerpt := "Only this sentence was excerpted."
+	offset := strings.Index(spanBody, excerpt)
+
+	// Without a session nothing is recorded and nothing is borrowed.
+	unbound, err := profile.RecordEmittedSources(ctx, RecordEmittedSourcesRequest{RequestID: uuid.NewString(), Sources: []EmittedSourceClaim{{Ref: RecordVersionRef{emitted.RecordID, 1}, SHA256: digest(emittedBody)}}}, dest)
+	if err != nil || unbound.Available || unbound.Reason != "inventory_unavailable_no_session" {
+		t.Fatalf("no-session emission: %+v %v", unbound, err)
+	}
+	// A writer naming an unregistered native session resolves to nothing.
+	early, err := profile.ForWriter(MemoryWriter{NativeSessionID: "thread-not-yet-registered"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := early.RecordEmittedSources(ctx, RecordEmittedSourcesRequest{RequestID: uuid.NewString(), Sources: []EmittedSourceClaim{{Ref: RecordVersionRef{emitted.RecordID, 1}, SHA256: digest(emittedBody)}}}, dest); err != nil || got.Available || got.Reason != "inventory_unavailable_no_session" {
+		t.Fatalf("unregistered writer emission: %+v %v", got, err)
+	}
+	session, _ := inventorySessionStore(t, profile, "thread-emission", dest)
+	if _, err := session.RetainSource(ctx, RetainSourceRequest{RequestID: uuid.NewString(), Ref: RecordVersionRef{retained.RecordID, 1}, Purpose: "explicit basis"}, dest); err != nil {
+		t.Fatal(err)
+	}
+	result, err := session.RecordEmittedSources(ctx, RecordEmittedSourcesRequest{RequestID: uuid.NewString(), Sources: []EmittedSourceClaim{
+		{Ref: RecordVersionRef{emitted.RecordID, 1}, SHA256: digest(emittedBody)},
+		{Ref: RecordVersionRef{spanned.RecordID, 1}, SHA256: digest(excerpt), Span: &ByteSpanRequest{Offset: offset, Length: len(excerpt)}},
+		{Ref: RecordVersionRef{retained.RecordID, 1}, SHA256: digest("explicitly retained source the hook later emitted.")},
+		// A body that is not the stored version (changed or never stored).
+		{Ref: RecordVersionRef{emitted.RecordID, 1}, SHA256: digest(emittedBody + " edited")},
+		// A span whose bytes differ from the stored span.
+		{Ref: RecordVersionRef{spanned.RecordID, 1}, SHA256: digest(excerpt), Span: &ByteSpanRequest{Offset: offset + 1, Length: len(excerpt)}},
+		// A span past the end of the body.
+		{Ref: RecordVersionRef{spanned.RecordID, 1}, SHA256: digest(excerpt), Span: &ByteSpanRequest{Offset: len(spanBody) - 2, Length: len(excerpt)}},
+		// Not visible to this hosted destination, even with the right digest.
+		{Ref: RecordVersionRef{local.RecordID, 1}, SHA256: digest("local-only body a hosted session may not record.")},
+		// A version that does not exist.
+		{Ref: RecordVersionRef{emitted.RecordID, 2}, SHA256: digest(emittedBody)},
+	}}, dest)
+	if err != nil || !result.Available || result.Recorded != 3 || result.Unmatched != 5 {
+		t.Fatalf("emission result: %+v %v", result, err)
+	}
+	listed, err := session.ListSources(ctx, ListSourcesRequest{}, dest)
+	if err != nil || len(listed.Entries) != 3 {
+		t.Fatalf("emission list: %+v %v", listed, err)
+	}
+	byID := map[string]SourceInventoryEntry{}
+	for _, entry := range listed.Entries {
+		byID[entry.Ref.RecordID] = entry
+	}
+	if got := byID[emitted.RecordID]; got.Basis != "emitted" || got.Extent != "whole" || got.BodySHA256 != digest(emittedBody) || !got.RequiresRefetch {
+		t.Fatalf("whole emission entry: %+v", got)
+	}
+	if got := byID[spanned.RecordID]; got.Basis != "emitted" || got.Extent != "partial" || len(got.Spans) != 1 || got.Spans[0] != (ByteSpanRequest{Offset: offset, Length: len(excerpt)}) || got.BodySHA256 != digest(spanBody) {
+		t.Fatalf("span emission entry: %+v", got)
+	}
+	if got := byID[retained.RecordID]; got.Basis != "explicit" || got.Purpose != "explicit basis" {
+		t.Fatalf("an emission must keep an explicit retain's basis and purpose: %+v", got)
+	}
+	if _, ok := byID[local.RecordID]; ok {
+		t.Fatal("an invisible source entered the inventory")
+	}
+	for _, bad := range []RecordEmittedSourcesRequest{
+		{RequestID: uuid.NewString()},
+		{RequestID: uuid.NewString(), Sources: []EmittedSourceClaim{{Ref: RecordVersionRef{emitted.RecordID, 1}, SHA256: "ABC"}}},
+		{RequestID: uuid.NewString(), Sources: []EmittedSourceClaim{{Ref: RecordVersionRef{emitted.RecordID, 0}, SHA256: digest(emittedBody)}}},
+		{RequestID: uuid.NewString(), Sources: make([]EmittedSourceClaim, maxEmittedClaims+1)},
+	} {
+		if _, err := session.RecordEmittedSources(ctx, bad, dest); Code(err) != "INVALID_REQUEST" {
+			t.Fatalf("invalid emission %+v: %v", bad, err)
+		}
 	}
 }

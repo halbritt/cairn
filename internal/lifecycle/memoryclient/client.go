@@ -66,8 +66,10 @@ type Options struct {
 	// capture-writer semantics. Nil leaves reads on the base client. Pull never
 	// carries it: a lifecycle pull is the hook's own read, made before the hook
 	// decides what to emit, so the server must not record it as a source
-	// delivered to the session. Model-facing session pulls (MCP, or
-	// `cairn agent pull` naming a session) still populate the inventory.
+	// delivered to the session. What the hook does emit is recorded by
+	// RecordEmitted after the output is decided. Model-facing session pulls
+	// (MCP, or `cairn agent pull` naming a session) still populate the
+	// inventory.
 	Session *core.MemoryWriter
 }
 
@@ -223,7 +225,8 @@ func (c *Client) Pull(ctx context.Context, request core.ExpandRequest, timeout t
 	var raw json.RawMessage
 	// The server records every writer-bound expansion as an emitted source.
 	// The hook can still drop this body (relevance, context budget), so the
-	// pull stays unbound; the receipt keeps its recall window either way.
+	// pull stays unbound; the hook records what it emits with RecordEmitted.
+	// The receipt keeps its recall window either way.
 	if err := c.api.Call(callCtx, "expand", request, &raw); err != nil {
 		c.observedRPC("pull", started, request, nil, err)
 		return nil, classifyCallError(err)

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -213,6 +214,114 @@ func (s *Store) captureEmittedSource(ctx context.Context, tx pgx.Tx, sel Selecti
 	_, err = upsertInventoryTx(ctx, tx, agentID, RecordVersionRef{sel.Record.RecordID, sel.Record.Version}, "", hex.EncodeToString(digest[:]), "emitted", spans)
 	return err
 }
+
+// maxEmittedClaims bounds one source-emitted call. A hook emits at most a
+// few dozen sources per boundary.
+const maxEmittedClaims = 64
+
+// EmittedSourceClaim names bytes a lifecycle hook put into its model-facing
+// output: the whole body of one exact version (Span nil), or one byte span of
+// it. SHA256 is the digest of exactly the emitted bytes.
+type EmittedSourceClaim struct {
+	Ref    RecordVersionRef `json:"ref"`
+	SHA256 string           `json:"sha256"`
+	Span   *ByteSpanRequest `json:"span,omitempty"`
+}
+
+type RecordEmittedSourcesRequest struct {
+	RequestID string               `json:"request_id"`
+	Sources   []EmittedSourceClaim `json:"sources"`
+}
+
+// EmittedSourcesResult counts claims only. An unmatched claim is never
+// described, so a caller learns nothing about a source it cannot read.
+type EmittedSourcesResult struct {
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+	Recorded  int    `json:"recorded"`
+	Unmatched int    `json:"unmatched,omitempty"`
+	Evicted   int    `json:"evicted,omitempty"`
+}
+
+// RecordEmittedSources records, with basis emitted, the sources a lifecycle
+// hook actually emitted to this session's model. The hook reads bodies with
+// unbound pulls, decides what to inject, and then names only what its final
+// output contains. A claim is recorded only when its digest equals the stored
+// bytes of that exact, currently visible version (or of the named span), so a
+// candidate the hook pulled and then dropped, or a changed body, cannot enter
+// the inventory through this operation.
+func (s *Store) RecordEmittedSources(ctx context.Context, req RecordEmittedSourcesRequest, dest Destination) (EmittedSourcesResult, error) {
+	if err := validID(req.RequestID); err != nil {
+		return EmittedSourcesResult{}, err
+	}
+	if len(req.Sources) == 0 || len(req.Sources) > maxEmittedClaims {
+		return EmittedSourcesResult{}, failure("INVALID_REQUEST", "source-emitted requires 1-64 sources")
+	}
+	for _, claim := range req.Sources {
+		var spans []ByteSpanRequest
+		if claim.Span != nil {
+			spans = []ByteSpanRequest{*claim.Span}
+		}
+		if err := validateInventoryRef(claim.Ref, "", spans); err != nil {
+			return EmittedSourcesResult{}, err
+		}
+		if !emittedDigest.MatchString(claim.SHA256) {
+			return EmittedSourcesResult{}, failure("INVALID_REQUEST", "emitted source requires a lowercase sha256 of the emitted bytes")
+		}
+	}
+	if !s.hasInventoryIdentity() {
+		return EmittedSourcesResult{Available: false, Reason: "inventory_unavailable_no_session"}, nil
+	}
+	return mutate(ctx, s, "source-emitted", req.RequestID, struct {
+		Request     RecordEmittedSourcesRequest
+		Destination Destination
+	}{req, dest}, func(tx pgx.Tx) (EmittedSourcesResult, error) {
+		agentID, ok, err := s.resolveInventoryAgentTx(ctx, tx, s.channel.Repo, dest)
+		if err != nil {
+			return EmittedSourcesResult{}, err
+		}
+		if !ok {
+			return EmittedSourcesResult{Available: false, Reason: "inventory_unavailable_no_session"}, nil
+		}
+		result := EmittedSourcesResult{Available: true}
+		for _, claim := range req.Sources {
+			digest, visible, err := inventoryVisible(ctx, tx, s, claim.Ref, dest)
+			if err != nil {
+				return EmittedSourcesResult{}, err
+			}
+			var spans []ByteSpanRequest
+			matched := visible && claim.Span == nil && claim.SHA256 == digest
+			if visible && claim.Span != nil {
+				var total int
+				var spanDigest string
+				if err := tx.QueryRow(ctx, `SELECT octet_length(convert_to(body,'UTF8')),
+					encode(sha256(substring(convert_to(body,'UTF8') from $3 for $4)),'hex')
+					FROM cairn.record_version WHERE record_id=$1 AND version=$2 AND payload_deleted_by IS NULL`,
+					claim.Ref.RecordID, claim.Ref.Version, claim.Span.Offset+1, claim.Span.Length).Scan(&total, &spanDigest); err != nil {
+					return EmittedSourcesResult{}, err
+				}
+				end := claim.Span.Offset + claim.Span.Length
+				matched = end <= total && claim.SHA256 == spanDigest
+				if matched && (claim.Span.Offset != 0 || end != total) {
+					spans = []ByteSpanRequest{*claim.Span}
+				}
+			}
+			if !matched {
+				result.Unmatched++
+				continue
+			}
+			evicted, err := upsertInventoryTx(ctx, tx, agentID, claim.Ref, "", digest, "emitted", spans)
+			if err != nil {
+				return EmittedSourcesResult{}, err
+			}
+			result.Recorded++
+			result.Evicted += evicted
+		}
+		return result, nil
+	})
+}
+
+var emittedDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // RetainSource records an exact source as a dependency of this session. The
 // source must be currently visible; nothing is stored but the reference,
