@@ -472,6 +472,11 @@ func (s *Store) BindCampaignStartRole(ctx context.Context, req BindCampaignStart
 		} else if code != "" {
 			return empty, failure("VERSION_CONFLICT", detail)
 		}
+		if detail, err := m.participantConflict(r.Role, principal); err != nil {
+			return empty, err
+		} else if detail != "" {
+			return empty, failure("VERSION_CONFLICT", detail)
+		}
 		if err = m.markRole(r, CampaignRoleBound, "", "", principal, req.ExecutionID); err != nil {
 			return empty, err
 		}

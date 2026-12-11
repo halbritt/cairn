@@ -27,6 +27,10 @@ type campaignStartTx struct {
 	st      CampaignStart
 	notes   []string
 	changed bool
+	// root is the campaign team's current root: the accepted lead, or its
+	// successor after a coordinator handoff. st.AcceptedBy stays the
+	// historical acceptor.
+	root string
 }
 
 func (s *Store) loadCampaignStartTx(ctx context.Context, tx pgx.Tx, repo, startID string, dest Destination) (*campaignStartTx, error) {
@@ -34,13 +38,31 @@ func (s *Store) loadCampaignStartTx(ctx context.Context, tx pgx.Tx, repo, startI
 	if err != nil {
 		return nil, err
 	}
-	return &campaignStartTx{s: s, ctx: ctx, tx: tx, dest: dest, st: st}, nil
+	m := &campaignStartTx{s: s, ctx: ctx, tx: tx, dest: dest, st: st}
+	return m, m.loadRoot()
 }
 
 func (m *campaignStartTx) reload() error {
 	st, err := readCampaignStartTx(m.ctx, m.tx, m.st.Repo, m.st.StartID, true, true)
-	if err == nil {
-		m.st = st
+	if err != nil {
+		return err
+	}
+	m.st = st
+	return m.loadRoot()
+}
+
+// loadRoot reads the live team root of an accepted start. A coordinator
+// handoff moves the root, so authority and new enrollments follow the team
+// rather than the session that accepted.
+func (m *campaignStartTx) loadRoot() error {
+	m.root = ""
+	if m.st.AcceptedBy == "" {
+		return nil
+	}
+	err := m.tx.QueryRow(m.ctx, `SELECT root_agent FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$2 AND active`,
+		m.st.Repo, m.st.Campaign).Scan(&m.root)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
 	return err
 }
@@ -49,17 +71,18 @@ func (m *campaignStartTx) actor() string { return m.s.channel.Principal }
 
 func (m *campaignStartTx) isChief() bool { return m.s.channel.Principal == m.st.Chief }
 
+// isRoot reports whether the actor is the campaign's current root.
 func (m *campaignStartTx) isRoot() bool {
-	return m.st.AcceptedBy != "" && m.s.channel.Principal == m.st.AcceptedBy
+	return m.root != "" && m.s.channel.Principal == m.root
 }
 
-// authorizeSteward admits the chief, the accepted root and operators: the
+// authorizeSteward admits the chief, the current root and operators: the
 // principals that may retry, reconcile or cancel a start.
 func (m *campaignStartTx) authorizeSteward() error {
 	if m.s.channel.Operator || m.isChief() || m.isRoot() {
 		return nil
 	}
-	return failure("AUTHORITY_DENIED", "only the start's chief, its accepted root or an operator can change this campaign start")
+	return failure("AUTHORITY_DENIED", "only the start's chief, its current campaign root or an operator can change this campaign start")
 }
 
 func (m *campaignStartTx) transition(role, from, to, reason string) error {
@@ -204,6 +227,67 @@ func (m *campaignStartTx) sessionAvailability(principal string, sess campaignSta
 	return "", "", nil
 }
 
+// departedLead returns the lead of an unaccepted start whose selected or
+// bound session has since stopped, expired or gone. That lead can never
+// accept, so the start must let the chief replace it.
+func (m *campaignStartTx) departedLead() (CampaignStartRole, string, bool, error) {
+	lead, ok := m.st.role("lead")
+	if !ok || m.st.AcceptedBy != "" || lead.Principal == "" || (lead.State != CampaignRolePlanned && lead.State != CampaignRoleBound) {
+		return lead, "", false, nil
+	}
+	sess, err := campaignStartSessionTx(m.ctx, m.tx, m.st.Repo, strings.TrimPrefix(lead.Principal, "agent/"), m.dest.AllowLocal)
+	if err != nil || (sess.Exists && sess.Current) {
+		return lead, "", false, err
+	}
+	_, detail, err := m.sessionAvailability(lead.Principal, sess)
+	return lead, detail, err == nil, err
+}
+
+// failDepartedLead marks a departed lead failed. Its capacity is released,
+// every other role keeps its reservation, the start reports lead_unavailable
+// and the chief can retry the lead alone.
+func (m *campaignStartTx) failDepartedLead() error {
+	lead, detail, departed, err := m.departedLead()
+	if err != nil || !departed {
+		return err
+	}
+	if err = m.markRole(lead, CampaignRoleFailed, "session_unavailable", detail, "", ""); err != nil {
+		return err
+	}
+	return m.reload()
+}
+
+// participantConflict explains why principal cannot take role: each
+// participant of a start is a distinct session, so independent roles (the
+// builder and its reviewer) stay independent. It refuses the start's chief,
+// a session that holds another live role of this start, and an active member
+// of this campaign in any other team role or label (the root included).
+func (m *campaignStartTx) participantConflict(role, principal string) (string, error) {
+	if principal == m.st.Chief {
+		return "session " + principal + " is the chief of this campaign start; each role needs its own session", nil
+	}
+	spec, ok := campaignStartRoleSpecFor(role)
+	if !ok {
+		return "", failure("INTEGRITY_FAILURE", "unknown campaign start role "+role)
+	}
+	var other string
+	err := m.tx.QueryRow(m.ctx, `SELECT 'holds role '||role FROM cairn.campaign_start_role
+		WHERE repo=$1 AND start_id=$2 AND principal=$3 AND role<>$4 AND state IN ('planned','launching','bound','enrolled')
+		UNION ALL
+		SELECT 'is an active '||COALESCE(tm.role_label,tm.role)||' member of campaign '||tm.campaign FROM cairn.agent_team_member tm
+		JOIN cairn.agent_team_campaign c USING(repo,campaign)
+		WHERE tm.repo=$1 AND tm.campaign=$5 AND tm.member=$3 AND tm.active AND c.active
+			AND NOT (tm.role=$6 AND tm.role_label IS NOT DISTINCT FROM $7)
+		LIMIT 1`, m.st.Repo, m.st.StartID, principal, role, m.st.Campaign, spec.TeamRole, spec.Label).Scan(&other)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "session " + principal + " " + other + " of this start; each role needs its own session", nil
+}
+
 // campaignStartPlan is the start's reading of one role in a staffing preview.
 type campaignStartPlan struct {
 	Spec       campaignStartRoleSpec
@@ -254,6 +338,13 @@ func (m *campaignStartTx) planRoles(preview CampaignStaffingPreview, inv Campaig
 				return o.Assignment != nil && o.Target.Mode == "existing" && o.Target.AgentID == target.AgentID
 			}) {
 				code, detail = "session_reserved", "session "+principal+" already staffs another role of this start"
+			}
+			if code == "" {
+				if detail, err = m.participantConflict(a.Role, principal); err != nil {
+					return nil, err
+				} else if detail != "" {
+					code = "session_reserved"
+				}
 			}
 			if code != "" {
 				p.Code, p.Detail = code, detail
@@ -343,6 +434,14 @@ func (m *campaignStartTx) applyPlan(p campaignStartPlan, seq, attempt int) error
 		}
 	} else if err = m.releaseReservation(p.Spec.Role); err != nil {
 		return err
+	}
+	// A replanned lead is a new selection: its accept request is still to
+	// send, and reconcile resends it until it is published.
+	if p.Spec.Role == "lead" && m.st.LeadEventID != "" {
+		if _, err = m.tx.Exec(m.ctx, `UPDATE cairn.campaign_start SET lead_event_id=NULL WHERE repo=$1 AND start_id=$2`, m.st.Repo, m.st.StartID); err != nil {
+			return err
+		}
+		m.st.LeadEventID = ""
 	}
 	note := ""
 	if p.Assignment != nil {
@@ -448,12 +547,12 @@ func (m *campaignStartTx) finish() (CampaignStart, error) {
 // subleads report to dispatch when dispatch is enrolled, and to root otherwise.
 func (m *campaignStartTx) memberLead(r CampaignStartRole) string {
 	if r.TeamRole == "documentarian" || r.TeamRole == "dispatch" || r.TeamRole == "root" {
-		return m.st.AcceptedBy
+		return m.root
 	}
 	if d, ok := m.st.role("dispatch"); ok && d.State == CampaignRoleEnrolled && d.Principal != "" {
 		return d.Principal
 	}
-	return m.st.AcceptedBy
+	return m.root
 }
 
 // reparentWorkersUnderDispatch moves already-enrolled workers and subleads
@@ -506,6 +605,13 @@ func (m *campaignStartTx) enroll(r CampaignStartRole) error {
 	if !sess.Exists || !sess.Current {
 		code, detail, _ := m.sessionAvailability(r.Principal, sess)
 		return m.markRole(r, CampaignRoleFailed, code, detail, "", "")
+	}
+	// The team keeps one row per member, so enrolling a session that is
+	// already another participant would replace its role.
+	if detail, err := m.participantConflict(r.Role, r.Principal); err != nil {
+		return err
+	} else if detail != "" {
+		return m.markRole(r, CampaignRoleFailed, "session_reserved", detail, "", "")
 	}
 	nested, err := m.tx.Begin(m.ctx)
 	if err != nil {
@@ -599,8 +705,11 @@ func (m *campaignStartTx) statusBody(headline string) string {
 		fmt.Fprintf(&b, " %s.", st.StateReason)
 	}
 	fmt.Fprintf(&b, "\nChief: %s.", st.Chief)
-	if st.AcceptedBy != "" {
-		fmt.Fprintf(&b, " Root: %s.", st.AcceptedBy)
+	if m.root != "" {
+		fmt.Fprintf(&b, " Root: %s.", m.root)
+	}
+	if st.AcceptedBy != "" && st.AcceptedBy != m.root {
+		fmt.Fprintf(&b, " Accepted by: %s.", st.AcceptedBy)
 	}
 	if len(m.notes) > 0 {
 		fmt.Fprintf(&b, "\nChanges: %s.", truncateUTF8(strings.Join(m.notes, "; "), 2048))
@@ -621,11 +730,31 @@ func (m *campaignStartTx) statusBody(headline string) string {
 type campaignStartNotice struct {
 	To, Summary, Body, Action, Supersedes string
 	Ref                                   *RecordVersionRef
+	// Required notices carry the state change itself (the final result to
+	// the chief): any failure to publish fails the whole mutation, so the
+	// change and its notice commit together and a same-key retry delivers it.
+	Required bool
 }
 
-// publish writes the notice in a savepoint. Delivery is a notification, not
-// the state change: a refused publication (for example a stopped recipient)
-// is logged on the start and the transition still commits.
+// campaignStartNoticeRefused reports a typed refusal of one notice (its
+// destination, budget or policy). Store faults, integrity failures and ended
+// contexts are not refusals: they fail the mutation so the caller retries.
+func campaignStartNoticeRefused(err error) bool {
+	var e *Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	switch e.Code {
+	case "STORE_ERROR", "TIMEOUT", "INTEGRITY_FAILURE":
+		return false
+	}
+	return true
+}
+
+// publish writes the notice in a savepoint. Most delivery is a notification,
+// not the state change: a typed refusal (for example a stopped recipient) is
+// logged on the start and the transition still commits. A required notice,
+// or any store fault, fails the mutation instead.
 func (m *campaignStartTx) publish(n campaignStartNotice) (string, error) {
 	parent, err := m.causalParent()
 	if err != nil {
@@ -638,7 +767,7 @@ func (m *campaignStartTx) publish(n campaignStartNotice) (string, error) {
 	eventID, err := m.publishNested(nested, n, parent)
 	if err != nil {
 		_ = nested.Rollback(m.ctx)
-		if Code(err) == "" {
+		if n.Required || !campaignStartNoticeRefused(err) {
 			return "", err
 		}
 		return "", m.transition("", m.st.State, m.st.State, "notice to "+n.To+" not sent: "+err.Error())
@@ -929,6 +1058,54 @@ func (m *campaignStartTx) availableInventory(inv CampaignStartInventory) (Campai
 	return out, excluded, nil
 }
 
+// mergeCampaignStartRetryStaffing applies a retry's staffing change to the
+// start's staffing. An omitted project or workspace keeps the start's; a
+// different one is refused. Override fields the retry sets (dispatch, and
+// each non-empty field of a named role) replace the start's; everything
+// else is kept, so a retry that tunes one role does not drop the others.
+func mergeCampaignStartRetryStaffing(base, o CampaignStaffingRequest) (CampaignStaffingRequest, error) {
+	if (o.Project != "" && o.Project != base.Project) || (o.Workspace != "" && o.Workspace != base.Workspace) {
+		return base, failure("INVALID_REQUEST", "a retry keeps the start's project and workspace")
+	}
+	merged := base
+	merged.Overrides = CampaignStaffingPreferences{Dispatch: base.Overrides.Dispatch}
+	if len(base.Overrides.Roles) > 0 || len(o.Overrides.Roles) > 0 {
+		merged.Overrides.Roles = map[string]CampaignStaffingRolePreferences{}
+	}
+	for role, prefs := range base.Overrides.Roles {
+		merged.Overrides.Roles[role] = prefs
+	}
+	if o.Overrides.Dispatch != nil {
+		merged.Overrides.Dispatch = o.Overrides.Dispatch
+	}
+	for role, prefs := range o.Overrides.Roles {
+		cur := merged.Overrides.Roles[role]
+		if len(prefs.RequiredCapabilities) > 0 {
+			cur.RequiredCapabilities = prefs.RequiredCapabilities
+		}
+		if prefs.RequiredHarness != nil {
+			cur.RequiredHarness = prefs.RequiredHarness
+		}
+		if prefs.RequiredModel != nil {
+			cur.RequiredModel = prefs.RequiredModel
+		}
+		if len(prefs.AllowedRoutes) > 0 {
+			cur.AllowedRoutes = prefs.AllowedRoutes
+		}
+		if len(prefs.PreferredHarnesses) > 0 {
+			cur.PreferredHarnesses = prefs.PreferredHarnesses
+		}
+		if len(prefs.PreferredModels) > 0 {
+			cur.PreferredModels = prefs.PreferredModels
+		}
+		if len(prefs.PreferredRoutes) > 0 {
+			cur.PreferredRoutes = prefs.PreferredRoutes
+		}
+		merged.Overrides.Roles[role] = cur
+	}
+	return merged, nil
+}
+
 // campaignStartRetryPlan is what a retry or retry preview resolves against.
 type campaignStartRetryPlan struct {
 	Roles     []string
@@ -943,16 +1120,24 @@ type campaignStartRetryPlan struct {
 func (m *campaignStartTx) retryPlan(reqRoles []string, override *CampaignStaffingRequest, inv CampaignStartInventory) (campaignStartRetryPlan, error) {
 	plan := campaignStartRetryPlan{Staffing: m.st.Staffing}
 	if override != nil {
-		if override.Project != m.st.Project || override.Workspace != m.st.Workspace {
-			return plan, failure("INVALID_REQUEST", "a retry keeps the start's project and workspace")
+		merged, err := mergeCampaignStartRetryStaffing(m.st.Staffing, *override)
+		if err != nil {
+			return plan, err
 		}
-		plan.Staffing = *override
+		plan.Staffing = merged
 	}
 	plan.Staffing.Repo = m.st.Repo
+	_, _, departed, err := m.departedLead()
+	if err != nil {
+		return plan, err
+	}
+	retryable := func(r CampaignStartRole) bool {
+		return campaignRoleRetryable(r.State) || (departed && r.Role == "lead")
+	}
 	roles := slices.Clone(reqRoles)
 	if len(roles) == 0 {
 		for _, r := range m.st.Roles {
-			if campaignRoleRetryable(r.State) {
+			if retryable(r) {
 				roles = append(roles, r.Role)
 			}
 		}
@@ -969,7 +1154,7 @@ func (m *campaignStartTx) retryPlan(reqRoles []string, override *CampaignStaffin
 			}
 			return plan, failure("NOT_FOUND", "campaign start has no role "+role)
 		}
-		if !campaignRoleRetryable(r.State) {
+		if !retryable(r) {
 			return plan, failure("INVALID_STATE", "role "+r.Role+" is "+r.State+" and cannot be retried")
 		}
 	}
@@ -977,7 +1162,7 @@ func (m *campaignStartTx) retryPlan(reqRoles []string, override *CampaignStaffin
 	kept := map[string]string{}
 	keptSessions := map[string]string{}
 	for _, r := range m.st.Roles {
-		if slices.Contains(roles, r.Role) || r.State == CampaignRoleReleased || campaignRoleRetryable(r.State) {
+		if slices.Contains(roles, r.Role) || r.State == CampaignRoleReleased || retryable(r) {
 			continue
 		}
 		if r.CapacityKey != "" {
@@ -1435,6 +1620,9 @@ func (s *Store) retryCampaignStart(ctx context.Context, req CampaignStartRetryRe
 		if err = lock(ctx, tx, "campaign-staffing-profile:"+repo); err != nil {
 			return empty, err
 		}
+		if err = m.failDepartedLead(); err != nil {
+			return empty, err
+		}
 		rawInv, err := load(ctx, tx, repo, m.st.Project, m.st.Workspace, dest)
 		if err != nil {
 			return empty, err
@@ -1579,6 +1767,9 @@ func (s *Store) ReconcileCampaignStart(ctx context.Context, req CampaignStartRec
 		if err = m.expireLaunches(); err != nil {
 			return empty, err
 		}
+		if err = m.failDepartedLead(); err != nil {
+			return empty, err
+		}
 		if err = m.enrollReady(); err != nil {
 			return empty, err
 		}
@@ -1628,7 +1819,7 @@ func (s *Store) ReportCampaignStartResult(ctx context.Context, req CampaignStart
 			return empty, err
 		}
 		if !s.channel.Operator && !m.isRoot() {
-			return empty, failure("AUTHORITY_DENIED", "only the campaign root or an operator can report the campaign result")
+			return empty, failure("AUTHORITY_DENIED", "only the current campaign root or an operator can report the campaign result")
 		}
 		if m.st.AcceptedBy == "" || (m.st.State != CampaignStartReady && m.st.State != CampaignStartPartial && m.st.State != CampaignStartEnrolling) {
 			return empty, failure("INVALID_STATE", "campaign start is "+m.st.State)
@@ -1657,8 +1848,11 @@ func (s *Store) ReportCampaignStartResult(ctx context.Context, req CampaignStart
 			if summary == "" {
 				summary = "Campaign " + m.st.Campaign + " result: " + req.Outcome
 			}
+			// The result and the chief's notice of it commit together: a
+			// refused or failed publication rolls the result back, and a
+			// retry with the same request ID records and delivers it once.
 			if _, err = m.publish(campaignStartNotice{To: m.st.ReplyTo, Summary: summary, Action: "review",
-				Supersedes: "campaign-start/" + m.st.StartID + "/progress", Ref: &ref}); err != nil {
+				Supersedes: "campaign-start/" + m.st.StartID + "/progress", Ref: &ref, Required: true}); err != nil {
 				return empty, err
 			}
 		}
