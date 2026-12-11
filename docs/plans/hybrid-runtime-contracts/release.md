@@ -28,7 +28,8 @@ reverse-settings`, helper binary/symlink restore, and previous
 activation reverses via `scripts/install-semantic.sh --stage-rust --destination
 <dir> --deactivate` and rebuilds derived embeddings against disposable or
 current sources as needed. Retain the previous `go-rollout-*` generation,
-content-addressed `executables/*`, and `publish-result.json` recovery records
+content-addressed `executables/*`, and the retained `exchange.recovery`
+records (path and SHA-256) printed by `publish-settings`
 until the active generation meets the R-08 exit criteria and resident
 pre-cutover client processes exit.
 
