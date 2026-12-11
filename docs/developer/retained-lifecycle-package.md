@@ -13,9 +13,10 @@ the native retained hook reader in
 Active host generations use Go-only `cairn.lifecycle-compatibility/2` staging via
 `stage` in
 [`stage_lifecycle_compatibility.py`](../../scripts/stage_lifecycle_compatibility.py),
-while that script retains legacy `stage-retained` and `inspect --legacy`
-subcommands only for original pinned `/2` retained-package selections (the
-Python `integrations/lifecycle/` runtime sources were retired in `2046de3a`).
+while that script retains legacy `stage-retained` for original pinned `/2`
+retained-package inputs and `inspect --legacy` for both installed retained
+packages and generation-local `retained-argv.json` selections (the Python
+`integrations/lifecycle/` runtime sources were retired in `2046de3a`).
 These Go readers inspect historical selection data without executing Python
 source or an interpreter. Passing them does not establish native refresh, runtime
 adoption, reverse custody, authenticated drain, or permission to operate a host.
@@ -238,8 +239,8 @@ Current Go unit coverage lives in `internal/lifecycle/coordination`:
 - `compatibility_test.go`: checked Go `/2` compatibility staging, issued inbox
   argv, Go-only receipt selection (`TestGoOnlyReceiptSelectsItsCheckedGoLauncher`),
   and refusal of Python fields/retained vectors (`TestGoOnlyReceiptRefusesPythonFieldsAndRetainedVectors`).
-- `retained_package_test.go`: bootstrap selector fields and `/2` retained-package
-  validation (`TestRetainedPackageBootstrapSelectorFields`).
+- `retained_package_test.go`: bootstrap selector fields (`package`, `receipt`)
+  and their mutual exclusion (`TestRetainedPackageBootstrapSelectorFields`).
 - `shared_unit_census_retained_test.go`: retained census session and watcher
   retained-row checks (`TestR06RetainedCensusSession`,
   `TestWatchCensusRetainedPythonRow`).
@@ -253,16 +254,14 @@ mise run test:unit -- ./internal/lifecycle/coordination -run '^TestRetainedPacka
 mise run test:unit -- ./internal/lifecycle/coordination -run '^Test(R06RetainedCensusSession|WatchCensusRetainedPythonRow)' -count=1 -v
 ```
 
-The optional test-only `CAIRN_RETAINED_PACKAGE_SOURCE_FIXTURE` selects a pinned
-three-set JSON file (`base`, `hotfix`, `other`) of complete public code-copy
-descriptors. It enables parity checks over captured source bytes without
-executing those bytes or reading installed originals. The optional
-`CAIRN_RETAINED_PACKAGE_SIDECAR_FIXTURE` selects raw sidecar-copy pins labelled
-`base`, `hotfix`, `other`, and `canonical`. It preserves their bytes, and adds a
-refusal case pairing the canonical sidecar with a different captured closure.
-Without it, sidecars are explicitly generated fixtures. Fixture paths remain
-synthetic; the selected data ledger preserves original path/hash correspondence.
-These results remain local data-contract evidence, not application/native host
+Historically (prior to the Python lifecycle retirement in `2046de3a`), the
+optional test-only `CAIRN_RETAINED_PACKAGE_SOURCE_FIXTURE` and
+`CAIRN_RETAINED_PACKAGE_SIDECAR_FIXTURE` environment variables drove captured
+source-code and sidecar parity checks over synthetic fixture sets (`base`,
+`hotfix`, `other`, and `canonical`). `internal/lifecycle/coordination/retained_package_test.go`
+no longer reads those variables; current unit coverage is limited to
+`TestRetainedPackageBootstrapSelectorFields` and the compatibility/census tests
+above, which remain local data-contract evidence rather than native host
 qualification.
 
 ## Legacy `/1` compatibility generations

@@ -272,7 +272,7 @@ cairn agent --profile agent remember --request-id "$capture_request" --stdin < n
 Use a new request ID for a new note. Empty/blank input, invalid UTF-8, input over
 65,536 bytes, or a mixture of `--stdin` and argument text returns `INVALID_REQUEST`.
 The API's encoded-request size limit still applies. A note that begins with a
-hyphen can follow `--`, as in `cairn agent remember -- '-literal note text'`.
+hyphen can follow `--`, as in `cairn agent --profile agent remember -- '-literal note text'`.
 No directory scan, implicit stdin capture, or automatic shareability is added.
 
 Use a profile configured with `destination: hosted` when the retrieved material

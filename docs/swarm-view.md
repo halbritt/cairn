@@ -391,12 +391,14 @@ ended, its group closed, or its admission or task deadline passed).
 
 ### Needs you
 
-Plant previews up to three active decisions on desktop, or two on a phone, alongside the full unresolved count. The link below opens **Needs you** at `/needs` for the full queue, and Plant links to **Inbox and maintenance** (`/needs#desk-maintenance`) for operational rows. A board question or an open owner decision stays at the top of the decision queue until its cause clears. A ledger decision that you own reads "waiting on decision from owner" on Plant, Needs you, Line and the Station of the agent waiting on it. On `/needs`, **Inbox and maintenance** separates maintenance alerts from human decisions and nests **Standing rows** for items off the current maintenance list: decisions owned by a campaign root (which link to the campaign), failed deliveries, expired waits, missed checkpoints, and handoff reminders. A stalled or stopped inbox can enter the current maintenance list when it has a request the operator can cancel. A held request shows who holds it. Open the row to preview cancellation of one delivery. Other maintenance rows move to nested **Standing rows** after 24 hours unless an online agent waits on them. Work for a stopped agent moves there immediately when nobody waits. Every folded row still opens its detail.
+Plant previews up to three active decisions on desktop, or two on a phone, alongside the full unresolved count. The link below opens **Needs you** at `/needs` for the full queue, and Plant links to **Inbox and maintenance** (`/needs#desk-maintenance`) for operational rows. An open board question or owner decision remains eligible in the decision queue until its cause clears, ordered as described under [Decisions and commitments](#decisions-and-commitments). A ledger decision that you own reads "waiting on decision from owner" on Plant, Needs you, Line and the Station of the agent waiting on it. On `/needs`, **Inbox and maintenance** separates maintenance alerts from human decisions and nests **Standing rows** for items off the current maintenance list: decisions owned by a campaign root (which link to the campaign), failed deliveries, expired waits, missed checkpoints, and handoff reminders. A stalled or stopped inbox can enter the current maintenance list when it has a request the operator can cancel. A held request shows who holds it. Open the row to preview cancellation of one delivery. Other maintenance rows move to nested **Standing rows** after 24 hours unless an online agent waits on them. Work for a stopped agent moves there immediately when nobody waits. Every folded row still opens its detail.
 
-**Hide on this browser** removes the selected alert from this browser’s list,
-Plant preview and attention count. Under **Hidden on this browser**, open the
-row and choose **Restore alert** to bring it back. A different stalled delivery
-or a change in group membership appears again. Hiding affects display only.
+**Hide on this browser** applies to non-human maintenance and standing alerts: it
+moves the selected alert from the active maintenance or standing lists to **Hidden
+on this browser** while preserving Plant's active decision preview and
+unresolved count. Under **Hidden on this browser**, open the row and choose
+**Restore alert** to bring it back. A different stalled delivery or a change in
+group membership appears again. Hiding affects display only.
 **Cancel this request** previews the effects of ending one delivery and asks
 for a reason before applying the cancellation.
 
@@ -484,9 +486,12 @@ rows while preserving the selected `?row=` URL parameter, device-local deferrals
 stay listed under **Deferred** without reducing `decisions.count` and surface
 early when a deadline tightens, the decision owner changes, or a check reopens,
 and a returning session sees material changes since its saved device checkpoint.
-When a refreshed snapshot changes a visible list, keyboard focus restores to the
-same item by its stable row key (`data-need`) and falls back to the queue link on
-Plant (or the **Needs you** heading on `/needs`) if the focused row disappears.
+When a refreshed snapshot changes the Plant preview or a main `/needs` list
+(`#need-list`, active/standing maintenance, or hidden alerts), keyboard focus
+restores to the same item by its stable row key (`data-need`) and falls back to
+the queue link on Plant (or the **Needs you** heading on `/needs`) if the
+focused row disappears; the **Deferred** list restores focus by `data-need` when
+that row stays present and does not set a vanish fallback.
 See [issue evidence](issue-evidence.md) to bind an open direct request to an
 artifact revision, operation, postconditions, and independent verifier.
 
