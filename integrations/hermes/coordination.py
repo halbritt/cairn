@@ -1,5 +1,6 @@
 """Native Hermes session presence and draft-preserving queue bridge."""
 import atexit
+import asyncio
 import hashlib
 import json
 import logging
@@ -21,6 +22,72 @@ logger = logging.getLogger(__name__)
 MAX_PAYLOAD_BYTES = 65536
 MAX_CONCURRENT_CLIENTS = 4
 BRIDGE_PROBE_SECONDS = 0.5
+
+
+def gateway_binding(ctx, session_id, platform):
+    """Only a gateway turn can give the bridge a route, under the plugin's own profile."""
+    if platform not in ('telegram', 'signal'):
+        return None
+    try:
+        from gateway.run import _gateway_runner_ref
+        from gateway.session_authorities import authority_for_home
+        from gateway.session_context import bound_session_key
+        key = bound_session_key()
+        runner = _gateway_runner_ref()
+        if (not key or not runner or not runner._plugin_injection_accepting()
+                or not ctx._gateway_injection_allowed()):
+            return None
+        home = ctx._manager.home_path
+        if not authority_for_home(runner, home):
+            return None
+        entry = runner.session_store.lookup_by_session_key(key)
+        if (entry and entry.session_id == session_id and entry.origin
+                and entry.origin.platform.value == platform
+                and runner._plugin_messaging_session_owned(key, plugin_home=home, plugin_id=ctx.plugin_id)):
+            return key
+    except (ImportError, AttributeError, RuntimeError, OSError):
+        logger.debug('Hermes gateway does not provide a bound messaging FIFO', exc_info=True)
+    return None
+
+
+async def admit_gateway_wake(ctx, runner, key, expected, client_id, text):
+    """Commit through Hermes's profile-owned native automation FIFO, serialized with route rotation."""
+    from gateway.delivery import prime_revived_egress
+    from gateway.platforms.event import MessageEvent, MessageType
+    from gateway.session_authorities import authority_for_home
+    from gateway.session_automation import route_owner_lock
+    from gateway.session_identity import replace_source
+    home = ctx._manager.home_path
+    if not ctx._gateway_injection_allowed() or not runner._plugin_injection_accepting():
+        raise ValueError('gateway injection unavailable or denied')
+    if not runner._plugin_messaging_session_owned(key, plugin_home=home, plugin_id=ctx.plugin_id):
+        raise ValueError('gateway route belongs to another profile')
+    authority = authority_for_home(runner, home)
+    if authority is None:
+        raise ValueError('gateway session authority unavailable')
+    entry = await runner.async_session_store.lookup_by_session_key(key)
+    if not entry or not entry.origin or entry.session_id != expected:
+        raise ValueError('SESSION_MISMATCH: gateway session changed')
+    source = replace_source(runner._restored_source(entry))
+    if source.platform.value not in ('telegram', 'signal'):
+        raise ValueError('unknown gateway messaging platform')
+    async with runner._plugin_injection_scope(source, home):
+        async with route_owner_lock(runner, expected):
+            if runner.session_store.peek_session_id(key) != expected:
+                raise ValueError('SESSION_MISMATCH: gateway session changed')
+            if not runner._plugin_injection_authorized(source, plugin_id=ctx.plugin_id, target=f'session={key}'):
+                raise ValueError('gateway no longer authorizes this route')
+            adapter = runner._delivery_adapter_for(source)
+            if not adapter:
+                raise ValueError('gateway delivery adapter unavailable')
+            # Same producer identity and envelope as Hermes's own plugin admissions;
+            # a repeat for the same client/session replays the durable FIFO row.
+            identity = json.dumps(['plugin', ctx.plugin_id, key, expected, client_id], separators=(',', ':'))
+            event = MessageEvent(text=text, message_type=MessageType.TEXT, source=source, internal=True,
+                                 allow_gateway_control=False, message_id=identity,
+                                 metadata={'gateway_session_key': key, 'gateway_session_id': expected})
+            prime_revived_egress(adapter, event)
+            return await authority.admit_automation(adapter, event, identity)
 
 
 def register(ctx):
@@ -81,6 +148,20 @@ def register(ctx):
     def before(session_id='', turn_id='', task_id='', model='', parent_session_id='', platform='', user_message='', conversation_history=None, **_):
         if not session_id or parent_session_id or platform in ('cron', 'subagent', 'flush', 'auxiliary'):
             return
+        key = gateway_binding(ctx, session_id, platform) if bridge_bound else None
+        if key and isinstance(user_message, str):
+            # Hermes already claimed this input. Refresh its durable receipt at the normal
+            # turn hook, including when no observer is polling session/wake_status.
+            digest = hashlib.sha256(user_message.encode()).hexdigest()
+            with lock:
+                matching = [cid for cid, record in wake_history.items()
+                            if record.get('target_session_id') == session_id and record.get('text_digest') == digest
+                            and record.get('status') == 'pending' and record.get('admission_id')]
+            for cid in matching:
+                try:
+                    wake_status(cid)
+                except (OSError, RuntimeError):
+                    logger.warning('Cairn could not refresh the Hermes admission receipt')
         cli = getattr(getattr(ctx, '_manager', None), '_cli_ref', None)
         adm_lock = getattr(cli, '_admission_lock', None)
         adm_ctx = adm_lock if adm_lock is not None else nullcontext()
@@ -98,7 +179,16 @@ def register(ctx):
                         return
 
                 effective_turn = turn_id or bound_turn or ''
-                sessions[session_id] = dict(context='', task=task_id, model=model, busy=True, turn_id=effective_turn)
+                sessions[session_id] = dict(context='', task=task_id, model=model, busy=True,
+                                            turn_id=effective_turn, gateway_key=key)
+                if key:
+                    for old_sid, old_state in list(sessions.items()):
+                        if old_sid != session_id and old_state.get('gateway_key') == key:
+                            sessions.pop(old_sid)
+                            try:
+                                invoke(old_sid, 'SessionEnd', old_state['task'], old_state['model'])
+                            except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
+                                logger.warning('Superseded gateway session could not be closed')
                 if cli is not None and getattr(cli, 'session_id', None) == session_id:
                     if effective_turn:
                         cli._active_turn_id = effective_turn
@@ -153,12 +243,12 @@ def register(ctx):
 
                 effective_turn = turn_id or bound_turn or ''
                 state['busy'] = False
-                end_event = 'TurnEnd' if platform == 'cli' else 'SessionEnd'
+                end_event = 'TurnEnd' if platform == 'cli' or state.get('gateway_key') else 'SessionEnd'
                 task_val = state['task']
                 model_val = state['model']
                 state['context'] = ''
                 state['turn_id'] = ''
-                if platform != 'cli':
+                if end_event == 'SessionEnd':
                     sessions.pop(session_id, None)
             try:
                 invoke(session_id, end_event, task_val, model_val, turn_id=effective_turn)
@@ -186,24 +276,127 @@ def register(ctx):
     bridge_path = f"/tmp/cairn-hermes-{os.getpid()}.sock"
     bridge_server = None
 
-    def record_wake_outcome(client_id, status, current_sid):
+    def record_wake_outcome(client_id, status, current_sid, **details):
         with lock:
             wake_history[client_id] = {
                 'status': status,
                 'consumed_session_id': current_sid,
-                'updated_at': time.time(),
+                'updated_at': time.time(), **details,
             }
             if len(wake_history) > 100:
-                oldest = sorted(wake_history.keys(), key=lambda k: wake_history[k].get('updated_at', 0))[:20]
+                settled = [k for k, item in wake_history.items()
+                           if item.get('status') != 'pending' or not item.get('gateway_key')]
+                oldest = sorted(settled, key=lambda k: wake_history[k].get('updated_at', 0))[:20]
                 for k in oldest:
                     wake_history.pop(k, None)
             try:
                 tmp = wake_history_file.with_name(f"{wake_history_file.name}.tmp.{uuid.uuid4().hex}")
-                tmp.write_text(json.dumps(wake_history))
+                with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as output:
+                    json.dump(wake_history, output)
+                    output.flush()
+                    os.fsync(output.fileno())
                 tmp.replace(wake_history_file)
             except OSError as exc:
                 logger.warning('Failed to persist Cairn wake history: %s', exc)
                 raise
+
+    def schedule_gateway_wake(target, expected, text, client_id):
+        from gateway.run import _gateway_runner_ref
+        from persistence.core.errors import AuthorityRefusal
+        if target != expected:
+            raise ValueError('SESSION_MISMATCH: target and expected session differ')
+        if not isinstance(client_id, str) or not client_id.strip() or not isinstance(text, str):
+            raise ValueError('gateway wake requires a client_id and text')
+        with lock:
+            state = sessions.get(target) or {}
+            key = state.get('gateway_key')
+            if not key:
+                raise ValueError('SESSION_NOT_FOUND: gateway session has no authorized bound messaging route')
+            runner = _gateway_runner_ref()
+            digest = hashlib.sha256(text.encode()).hexdigest()
+            details = dict(gateway_key=key, target_session_id=target, text_digest=digest)
+            prior = wake_history.get(client_id)
+            if prior:
+                if any(prior.get(k) != v for k, v in details.items()):
+                    raise ValueError('gateway wake client_id was used with another request')
+                if prior['status'] == 'refused':
+                    raise ValueError(prior.get('reason', 'gateway wake refused'))
+                if prior.get('admission_id'):
+                    return
+                if client_id in pending_gateway:
+                    raise RuntimeError('gateway admission is still pending')
+            if not prior and sum(item.get('status') == 'pending' and bool(item.get('gateway_key'))
+                                 for item in wake_history.values()) >= 100:
+                raise RuntimeError('gateway wake admission limit reached')
+            if not runner or not runner._plugin_injection_accepting() or not ctx._gateway_injection_allowed():
+                reason = 'gateway injection unavailable or denied'
+                record_wake_outcome(client_id, 'refused', None, reason=reason, **details)
+                raise ValueError(reason)
+            record_wake_outcome(client_id, 'pending', None, **details)
+            coro = admit_gateway_wake(ctx, runner, key, target, client_id, text)
+            try:
+                future = asyncio.run_coroutine_threadsafe(coro, runner._gateway_loop)
+            except RuntimeError:
+                coro.close()
+                raise
+            pending_gateway.add(client_id)
+
+        recorded = threading.Event()
+
+        def settled(done):
+            try:
+                row = done.result()
+                details.update(admission_id=row.admission_id, owner=row.ref.session_id)
+                record_wake_outcome(client_id, 'pending', None, **details)
+            except (AuthorityRefusal, ValueError) as exc:
+                reason = exc.reason if isinstance(exc, AuthorityRefusal) else str(exc)
+                record_wake_outcome(client_id, 'refused', None, reason=reason, **details)
+            except Exception:
+                logger.exception('Hermes gateway FIFO admission outcome is uncertain')
+                record_wake_outcome(client_id, 'pending', None, reason='gateway admission uncertain', **details)
+            finally:
+                with lock:
+                    pending_gateway.discard(client_id)
+                    recorded.set()
+        future.add_done_callback(settled)
+        if not recorded.wait(2.5):
+            raise RuntimeError('gateway admission is still pending')
+        with lock:
+            outcome = wake_history[client_id]
+            if outcome['status'] == 'refused':
+                raise ValueError(outcome['reason'])
+            if not outcome.get('admission_id'):
+                raise RuntimeError('gateway admission receipt unavailable')
+
+    pending_gateway = set()
+
+    def wake_status(client_id):
+        with lock:
+            outcome = wake_history.get(client_id, {'status': 'pending'}).copy()
+        if outcome['status'] != 'pending' or not outcome.get('admission_id'):
+            return outcome
+        from gateway.run import _gateway_runner_ref
+        from gateway.session_authorities import authority_for_home
+        from gateway.session_persistence import authority_persistence
+        runner = _gateway_runner_ref()
+        authority = authority_for_home(runner, ctx._manager.home_path) if runner else None
+        if authority is None:
+            return outcome
+        row = authority_persistence(authority).admissions.get(admission_id=outcome['admission_id'])
+        if row is None or row.target_session_id != outcome['owner']:
+            return outcome
+        if row.status == 'started' or (row.status == 'terminal' and row.outcome in ('completed', 'interrupted', 'failed')):
+            status, consumed = 'admitted', outcome['target_session_id']
+        elif row.status == 'terminal' and row.outcome in ('rejected', 'cancelled'):
+            status, consumed = 'refused', None
+        else:
+            return outcome
+        more = {k: v for k, v in outcome.items() if k not in ('status', 'consumed_session_id', 'updated_at')}
+        if status == 'refused':
+            more['reason'] = row.outcome
+        record_wake_outcome(client_id, status, consumed, **more)
+        with lock:
+            return wake_history[client_id].copy()
 
     def handle_client(conn):
         try:
@@ -244,6 +437,24 @@ def register(ctx):
                                 continue
                             if not expected_session or not isinstance(expected_session, str) or not expected_session.strip():
                                 conn.sendall(json.dumps({'id': req_id, 'error': {'code': -32602, 'message': 'expected_session_id must be a nonempty string'}}).encode('utf-8') + b'\n')
+                                continue
+
+                            cli = getattr(getattr(ctx, '_manager', None), '_cli_ref', None)
+                            with lock:
+                                bound_gateway = sessions.get(target_session, {}).get('gateway_key')
+                            if bound_gateway or cli is None:
+                                try:
+                                    schedule_gateway_wake(target_session, expected_session, text, client_id)
+                                except (ImportError, AttributeError, ValueError, RuntimeError) as exc:
+                                    reply = {'id': req_id, 'error': {'code': -32000, 'message': str(exc)}}
+                                else:
+                                    with lock:
+                                        busy = bool(sessions.get(target_session, {}).get('busy'))
+                                    reply = {'id': req_id, 'result': dict(queued=True, queued_id=client_id,
+                                             session_id=target_session, busy=busy, started=False,
+                                             request_id=params.get('request_id'), delivery_id=params.get('delivery_id'),
+                                             turn_id=None)}
+                                conn.sendall(json.dumps(reply).encode('utf-8') + b'\n')
                                 continue
 
                             # Explicit queue capability check; never advertise unverified fallback
@@ -586,8 +797,7 @@ def register(ctx):
 
                         elif method == 'session/wake_status':
                             client_id = params.get('client_id')
-                            with lock:
-                                outcome = wake_history.get(client_id, {'status': 'pending'})
+                            outcome = wake_status(client_id)
                             resp = {'id': req_id, 'result': outcome}
                             conn.sendall(json.dumps(resp).encode('utf-8') + b'\n')
 

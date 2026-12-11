@@ -18,6 +18,15 @@ HERMES_COMMANDS = {
 }
 
 
+class HermesInstalledGatewayWake(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get('CAIRN_HERMES_PYTHON') and os.environ.get('CAIRN_HERMES_ROOT'),
+                         'set CAIRN_HERMES_PYTHON and CAIRN_HERMES_ROOT for the native gateway')
+    def test_disposable_telegram_and_signal_gateway(self):
+        subprocess.run([os.environ['CAIRN_HERMES_PYTHON'], '-B', str(ROOT / 'scripts/check_hermes_gateway_wake.py')],
+                       env={**os.environ, 'PYTHONPATH': os.environ['CAIRN_HERMES_ROOT']},
+                       check=True, timeout=60)
+
+
 class HermesProviderObservation(unittest.TestCase):
     def test_only_owner_provider_failure_and_recovery_are_retained(self):
         with tempfile.TemporaryDirectory() as directory:
