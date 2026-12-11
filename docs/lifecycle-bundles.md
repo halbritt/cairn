@@ -21,12 +21,19 @@ is separate from the [caller-origin implementation ID](client-observations.md),
 which identifies the running `cairn-lifecycle` binary image (`/proc/self/exe`
 SHA-256) on outbound local API calls.
 
-Every generation has a `cairn.lifecycle-compatibility/2` receipt and a
-`cairn.inbox-recall-binding/3` manifest. Both pin the same `binary`
-(`{path, sha256}`), `memory_config`, and `1..8` ordered `coordination_configs`.
-A bound selection records its explicit `enabled` value in the manifest. An
-unbound selection adds `profile_mode: "unbound"` and must stage
-`enabled: false`. Missing, tampered, symlinked, or mode-widened members fail
+The staging plan selects `profile_mode` (default `"bound"`). For an unbound
+generation, set `"profile_mode": "unbound"` and `"enabled": false` in the plan.
+
+For a Go-only generation, the stager writes a `cairn.inbox-recall-binding/3`
+manifest (`binding.json`) with the plan's `enabled` value, the binary pin, the
+memory configuration pin (or `{"absent": true}` for coordination-only use),
+and one to eight ordered coordination configuration pins. The
+`cairn.lifecycle-compatibility/2` receipt (`receipt.json`) pins that manifest
+and records the same binary and configuration selections. The
+[legacy compatibility format](developer/retained-lifecycle-package.md#legacy-1-compatibility-generations)
+uses a `cairn.lifecycle-compatibility/1` receipt.
+
+Missing, tampered, symlinked, or mode-widened members fail
 closed before state locks or API calls run.
 
 ## Shared Go mechanisms
@@ -55,11 +62,12 @@ To roll out a new lifecycle build:
 
 1. Stage a new generation and verify its cohort pins. Keep the prior immutable
    generations on disk for client processes that are already running.
-2. Publish the hook settings with `stage_lifecycle_hooks.py publish-settings`.
-   Each publication that changes a settings file prints
-   `exchange.recovery.path` and `exchange.recovery.sha256`; retain them for
-   rollback. Agy layers use `publish-agy`, whose `recovery` record serves only
-   [crash recovery](developer/agy-layer-recovery.md), not rollback.
+2. For Claude, Codex and OpenCode, publish settings with
+   `stage_lifecycle_hooks.py publish-settings`. Each changed file has an
+   `exchange.recovery.path` and `exchange.recovery.sha256` in the result.
+   Retain both for rollback. For Agy, use
+   [`publish-agy`](operator/lifecycle-staging.md#checked-agy-accountproject-publication)
+   to check both layers and retain the returned record when a layer changes.
 3. Trust the updated Codex hook definitions through the Codex app-server. Codex
    skips a hook whose definition changed until it is trusted again; see
    [existing conversations](codex-lifecycle.md#existing-conversations).

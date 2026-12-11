@@ -79,6 +79,8 @@ under systemd. For an external PostgreSQL database, install only
 `cairn-store.service`, and supply `CAIRN_DATABASE_URL` from a protected
 environment file. Do not embed a password in a unit. For a nondefault state
 directory, give the services the same `CAIRN_HOME` as your migration commands.
+If you use the managed store, set `PIDFile=` in `cairn-store.service` to the
+absolute path of `data/postmaster.pid` under that directory.
 
 Put deployment-specific `cairn serve` options in drop-ins under
 `cairn-api.service.d/`; see [background services](daemon-deployment.md).
@@ -104,16 +106,16 @@ without an interactive login.
 
 ## Verify client access
 
-Use the profile and socket to query the running API build:
+In a shell using the API service's `CAIRN_HOME`, replace `NAME` with the
+profile you created and query the running build:
 
 ```sh
-"$HOME/.local/bin/cairn" agent --profile NAME \
-  --socket "$HOME/.local/share/cairn/api.sock" version
+"$HOME/.local/bin/cairn" agent --profile NAME version
 ```
 
-`--profile NAME` reads `CAIRN_HOME/event-profiles/NAME.token`, which
-`cairn profile create` writes. Use `--token-file FILE` instead for a credential
-stored elsewhere.
+The client reads `event-profiles/NAME.token` and connects to `api.sock` under
+the selected state directory. Use `--socket PATH` if the service uses a custom
+socket. Use `--token-file FILE` for a credential stored elsewhere.
 
 `cairn version` reports the executable; `cairn agent ... version` reports the
 server. Search and pull a known shareable note through a hosted profile to check

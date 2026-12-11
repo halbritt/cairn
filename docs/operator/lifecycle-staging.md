@@ -401,9 +401,10 @@ or switch a watcher. Those require the supported native operation and a
 separately authorized host transition. Reversing a file selection alone
 does not prove that a running client returned to its previous configuration.
 
-To apply a staged hook generation onto a live Claude, Codex, Agy or OpenCode
-JSON settings target without clobbering intervening foreign edits, use
-`publish-settings` (backed by `cairn-stage-lifecycle settings-publish`):
+For Agy, use [checked account/project publication](#checked-agy-accountproject-publication)
+so the publisher checks both cumulative hook layers. For a Claude, Codex or
+OpenCode JSON settings target, use `publish-settings` to merge the staged
+Cairn hooks with the current settings:
 
 ```sh
 /usr/bin/python3 -I -S -B /package/stage_lifecycle_hooks.py publish-settings \
@@ -531,14 +532,17 @@ launchers across every member sharing a binding or watcher directory:
    `memory_config`, and `coordination_configs` hashes across all cohorts,
    preserving prior content-addressed executables and prior `go-rollout-*`
    directories in place for resident sessions.
-3. Publish hook settings through `stage_lifecycle_hooks.py publish-settings`.
+3. Publish Claude, Codex and OpenCode settings with `stage_lifecycle_hooks.py publish-settings`.
    For each file it changes, retain `exchange.recovery.path` and
    `exchange.recovery.sha256` from the JSON result printed on stdout; they are
    the `--record` and `--record-sha256` values for `reverse-settings`. Publish
-   paired Agy layers with `publish-agy` instead. Its result returns a separate
-   `recovery` record (`path`, `sha256`) for
-   [`recover-agy-layer`](../developer/agy-layer-recovery.md), which finishes an
-   interrupted publication forward and is not a rollback. Then trust the
+   Agy settings with `publish-agy`. When it changes a layer, retain the
+   `recovery` record (`path`, `sha256`). If publication is interrupted,
+   [`recover-agy-layer`](../developer/agy-layer-recovery.md) checks which
+   settings are active. An interruption before the commit rename leaves the
+   previous settings (or their absence) in effect. After the rename, recovery
+   syncs the directory and preserves the new settings. Once you have verified
+   the intended selection for each member, trust the
    updated Codex hooks through `codex app-server`, and restart
    `cairn-presence.service` against the new `watcher-bindings` directory.
 4. Distinguish fresh sessions from already-resident processes: clients that
