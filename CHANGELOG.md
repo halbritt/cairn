@@ -19,15 +19,17 @@ processes.
   Alertmanager owns grouping, repeats, and resolution; Cairn no longer creates
   or closes Plane work items for these conditions. The optional state file
   retains the last renderable snapshot so an incomplete scan does not clear a
-  condition it did not cover. Without `prometheus_file`, the operation stays
-  read-only and writes nothing. See
+  condition it did not cover. Without `prometheus_file`, it only reports and
+  writes no state or metrics (a `state_file` path still gets its directory and
+  `.lock` file). See
   [prometheus alerts](docs/delivery-health.md#prometheus-alerts).
 - Documentation was reconciled with the shipped Go lifecycle engine, schema
   114, current MCP/API/CLI surfaces, and Prometheus delivery alerts. The
   shipped operator-attention plan and the retired F02 inbox-caller contract
   were removed; the operator-attention choices now live in
   [decision 0029](docs/decisions/0029-operator-attention-and-decision-desk.md),
-  with current behavior in the Swarm View and issue-evidence guides.
+  with current behavior in the [Swarm View](docs/swarm-view.md) and
+  [issue evidence](docs/issue-evidence.md) guides.
 
 ## 2026-12-10
 
