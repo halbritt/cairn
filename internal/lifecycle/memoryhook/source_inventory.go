@@ -94,6 +94,10 @@ func restoreSourceInventory(ctx context.Context, client *memoryclient.Client, co
 	}
 	text := renderSourceInventory(result, limit)
 	if text == "" {
+		if len(result.Entries) > 0 {
+			// Entries exist but not even one fits the room left.
+			return "", "budget_deferred"
+		}
 		return "", "empty"
 	}
 	return text, "restored"
