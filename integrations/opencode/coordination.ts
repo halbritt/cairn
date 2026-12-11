@@ -41,7 +41,7 @@ interface SharedBridge {
 // but a toast must never carry terminal control sequences.
 export function sanitizeDisplayText(text: string): string {
   return text
-    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b\[[0-9:;<=>?]*[ -/]*[@-~]/g, "")
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
     .replace(/\x1b[@-Z\\-_]/g, "")
     .replace(/[\x00-\x1f\x7f-\x9f]/g, " ")

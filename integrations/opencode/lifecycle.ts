@@ -25,8 +25,9 @@ const plugin: Plugin = async ({ client, directory, worktree }) => {
   }
   async function showDisplay(message: unknown) {
     if (typeof message !== "string" || !message) return
-    const clean = message.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    const clean = message.replace(/\x1b\[[0-9:;<=>?]*[ -/]*[@-~]/g, "")
       .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+      .replace(/\x1b[@-Z\\-_]/g, "")
       .replace(/[\x00-\x1f\x7f-\x9f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 512)
     if (!clean) return
     try {

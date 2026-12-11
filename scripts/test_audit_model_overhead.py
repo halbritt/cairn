@@ -94,6 +94,25 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(row["cairn_message_proxy_tokens"], 0)
         self.assertEqual(result["exposure_repetitions"].get("sum", 0), 0)
 
+    def test_display_only_cue_eliminates_recurring_cue_overhead_across_turns(self):
+        fallback_cue = "Cairn inbox: 1 request waiting for this session (cairn inbox next ...)"
+        fallback = self.run_records([
+            dict(type="api-request-blob", hash="f0", message=dict(role="user", content=[
+                dict(type="text", text=f"<system-reminder>{fallback_cue}</system-reminder>"),
+                dict(type="text", text="turn 1 prompt")])),
+            dict(type="api-request-blob", hash="f1", message=dict(role="user", content="turn 2 prompt")),
+            dict(type="api-request", keep=0, tail=["f0"], querySource="fixture"),
+            dict(type="api-request", keep=1, tail=["f1"], querySource="fixture")], "claude")
+        display = self.run_records([
+            dict(type="hook-output", systemMessage="Cairn inbox: 1 request waiting for agent-1 (delivers at next turn boundary)."),
+            dict(type="api-request-blob", hash="d0", message=dict(role="user", content="turn 1 prompt")),
+            dict(type="api-request-blob", hash="d1", message=dict(role="user", content="turn 2 prompt")),
+            dict(type="api-request", keep=0, tail=["d0"], querySource="fixture"),
+            dict(type="api-request", keep=1, tail=["d1"], querySource="fixture")], "claude")
+        self.assertGreater(sum(r["cairn_message_proxy_tokens"] for r in fallback["request_metrics"]), 0)
+        self.assertEqual(sum(r["cairn_message_proxy_tokens"] for r in display["request_metrics"]), 0)
+        self.assertEqual(sum(r["cairn_message_bytes"] for r in display["request_metrics"]), 0)
+
     def test_image_payload_is_not_counted_as_text(self):
         result = self.run_records([
             dict(type="api-request-blob", hash="a", message=dict(role="user", content=[
