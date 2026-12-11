@@ -53,10 +53,11 @@ processes.
   SessionStart restores a bounded references-only block that asks the model
   to re-fetch, and `source_inventory_restore: false` turns it off. See
   [batch pull and source inventory](docs/source-inventory.md).
-- Searches, pulls, evidence pulls, and restored-context compiles can debit
-  one shared recall allowance per context window (migration 111), so a
-  session cannot spend its whole context through many individually legal
-  calls. It is opt-in: `window_budget_bytes` per call,
+- Searches, pulls, and evidence pulls can debit one shared recall allowance
+  per context window (migration 111), so a session cannot spend its whole
+  context through many individually legal calls. Context that the
+  lifecycle hooks restore or deliver on a wake is not charged yet. It is
+  opt-in: `window_budget_bytes` per call,
   `cairn mcp --recall-window-bytes N` as the MCP default (calls may only
   match or lower it), or `cairn agent search --window-budget-bytes N`.
   Optional entries are trimmed with `WINDOW_BUDGET` once the window is spent,

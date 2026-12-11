@@ -70,14 +70,38 @@ whole or partial extent with byte spans, and the selection basis
 never stored, and the table holds no foreign key that could pin a forgotten
 or payload-deleted body.
 
-Successful session pulls are captured automatically in the same transaction
-as the expansion. `cairn agent sources list|retain|drop` (API:
-`source-list`, `source-retain`, `source-drop`) manages the inventory of the
-session named by the top-level `--agent-id`/`--execution-id` flags. Session
-execution and database-generation fencing apply as elsewhere, entries are
-capped at 256 per session with oldest-first eviction reported on retain,
-and a caller without a registered session receives `available: false`
-(`inventory_unavailable_no_session`) instead of borrowing another session.
+A successful session pull is captured in the same transaction as the
+expansion, with basis `emitted`. A pull is a session pull when it names a
+registered session in one of two ways:
+
+- the top-level `--agent-id`/`--execution-id` flags of `cairn agent`, or
+- a writer binding (the `Cairn-Writer` API header) that names the session's
+  agent and execution, or a native session ID that matches exactly one live
+  registered session.
+
+The MCP facade sends a writer binding on `cairn_search`, `cairn_pull` and
+`cairn_pull_evidence`. It names the Claude conversation from
+`CLAUDE_CODE_SESSION_ID`, or the Codex `threadId` of each call, or, with
+`--messaging`, the session found from the host process or the coordination
+state. A writer that does not resolve to a live session captures nothing
+and is not refused. Evidence pulls are not captured.
+
+The lifecycle hook binds its own searches and its inventory listing to the
+conversation's native session, but not its own pulls. The hook pulls a body
+before it decides whether to inject it, and it can then drop the body for
+relevance or budget, so a hook pull is never recorded as delivered. Context
+that the hook injects is derived again at each boundary and is not listed.
+
+`cairn agent sources list|retain|drop` (API: `source-list`,
+`source-retain`, `source-drop`) manages the inventory of the session named
+by the top-level `--agent-id`/`--execution-id` flags, or by a writer
+binding on the API. A later pull of the same version keeps an explicit
+retain's purpose and basis, and never narrows a whole extent to a partial
+one. Session execution and database-generation fencing apply as elsewhere,
+entries are capped at 256 per session with oldest-first eviction reported
+on retain, and a caller without a registered session receives
+`available: false` (`inventory_unavailable_no_session`) instead of
+borrowing another session.
 
 Listing rechecks current visibility on every read. Entries whose source is
 no longer visible to the destination are suppressed entirely (counted in
@@ -85,9 +109,30 @@ no longer visible to the destination are suppressed entirely (counted in
 `requires_refetch: true`: the inventory restores references, purpose and
 prior completeness only.
 
-On a compact or resume `SessionStart`, the lifecycle hook appends a bounded
-`cairn.source-inventory/1` block (references only, required context keeps
-budget priority, omissions are named) after checkpoint refresh. Set
-`source_inventory_restore: false` in the hook configuration to switch it
+On a compact or resume `SessionStart`, the lifecycle hook adds a bounded
+`cairn.source-inventory/1` block: references only, with omissions named.
+The block goes after required context and before the checkpoint refresh
+(`cairn.checkpoint-refresh/1`), which stays the final block. Required
+context and the checkpoint are admitted first; an inventory that does not
+fit the remaining room is left out, never refused, and the hook's recall
+status records `budget_deferred`. The restore reads the first 64 entries in capture order (oldest
+first; pulling the same version again does not move an entry), so in a long
+session newer entries can be left out, and the block then sets `more`.
+
+Set `source_inventory_restore: false` in the hook configuration to switch it
 off. The restored block instructs the model to re-fetch through
 `index-refs`, which charges the current recall window like any other index.
+
+### Not yet available
+
+These parts are deferred until the owner decides; nothing else depends on
+them:
+
+- **MCP tool.** The MCP facade has no `cairn_sources` tool, because its
+  memory tool surface is frozen. Pulls through MCP are still captured and
+  restored, but an MCP-only agent cannot list, retain or drop entries
+  itself; use `cairn agent sources` or the API.
+- **Hermes restore.** The Hermes plugin runs the compact `SessionStart`
+  hook but discards that hook's output, so the inventory block does not
+  reach a Hermes model. Claude (bound and unbound), Codex and OpenCode
+  restore it.

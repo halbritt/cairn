@@ -16,7 +16,12 @@ Provider tokens are a separate measure and are never read or converted.
 | Index search envelope | `indexMemoryCost` of the sealed package | `index` |
 | Body pull (`cairn_pull`) | `expansionMemoryCost` of the payload | `expand` |
 | Evidence pull (`cairn_pull_evidence`) | `expansionMemoryCost` of the payload | `expand_evidence` |
-| Restored or wake context (non-index compile) | Rendered package bytes | `compile` |
+| Non-index compile that sends `window_budget_bytes` | Rendered package bytes | `compile` |
+
+Only searches and pulls are charged today. The lifecycle hooks do not send
+`window_budget_bytes` yet, so the context they restore or deliver on a wake
+is not charged, and no shipped client sends the field on a non-index
+compile. The store charges such a compile once a caller sends it.
 
 Charging happens inside the same idempotent transaction that commits the
 receipt or expansion, so a request-ID replay never double-charges, and an
