@@ -294,6 +294,25 @@ class ScratchOpenCodeBinding(unittest.TestCase):
         self.assertFalse(self.settings.exists())
         self.assertEqual(self.snapshot(), before)
 
+    def test_hermes_native_idle_wake_installs_the_watcher_without_herdr(self):
+        settings = self.scratch / 'hermes'
+        argv = ['install-agent-coordination.py', '--harness', 'hermes', '--binding', 'scratch',
+                '--settings', str(settings), '--root', str(self.root), '--cairn', str(self.cairn),
+                '--socket', str(self.scratch / 'api.sock'), '--token-file', str(self.token),
+                '--repo', 'fixture:scratch', '--native-delivery', '--idle-wakeup', '--no-herdr']
+        env = dict(HOME=str(self.home), PATH=f'{self.home}/.local/bin:{self.bin}:/usr/bin:/bin')
+        with mock.patch.dict(os.environ, env), mock.patch.object(sys, 'argv', argv), \
+                mock.patch.object(installer, 'install_service') as watcher, \
+                mock.patch.object(installer, 'ensure_herdr_integration') as herdr:
+            installer.main()
+        watcher.assert_called_once_with(self.root, str(self.cairn), str(self.cairn_lifecycle))
+        herdr.assert_not_called()
+        config = installer.engine.load_config(self.root / 'bindings/scratch.json')
+        self.assertIs(config['idle_wakeup'], True)
+        self.assertIs(config['native_delivery'], True)
+        self.assertTrue((settings / 'plugins/cairn-coordination/__init__.py').is_file())
+        self.assertTrue((self.home / '.local/bin/cairn-inbox').is_file())
+
     def test_installed_scratch_binding_selects_the_bridge_wake_without_herdr(self):
         self.assertEqual(self.install('--native-delivery', '--idle-wakeup', '--opencode-cancel-trial',
                                       '--no-herdr').returncode, 0)
@@ -320,7 +339,7 @@ class ScratchOpenCodeBinding(unittest.TestCase):
         self.assertFalse((self.root / 'bindings').exists())
         self.assertEqual(self.snapshot(), before)
 
-    def test_no_herdr_is_limited_to_opencode_idle_wake_without_a_herdr_choice(self):
+    def test_no_herdr_requires_a_supported_native_idle_wake_without_a_herdr_choice(self):
         for arguments, harness, message in (
                 (('--native-delivery', '--idle-wakeup', '--no-herdr'), 'claude', '--no-herdr requires'),
                 (('--native-delivery', '--no-herdr'), 'opencode', '--no-herdr requires'),
@@ -357,7 +376,7 @@ class ScratchOpenCodeBinding(unittest.TestCase):
 
 
 class BridgeOnlyIdleWakeConfig(unittest.TestCase):
-    """`idle_wakeup: true` is the OpenCode bridge's switch, never a way to run Herdr."""
+    """`idle_wakeup: true` selects a supported native bridge."""
 
     def config(self, root, **override):
         values = dict(cairn=str(root / 'cairn'), socket=str(root / 'api.sock'), token_file=str(root / 'token'),
@@ -366,12 +385,12 @@ class BridgeOnlyIdleWakeConfig(unittest.TestCase):
         values.update(override)
         return values
 
-    def test_only_opencode_with_native_delivery_accepts_true(self):
+    def test_native_bridges_accept_true_only_with_native_delivery(self):
         engine = installer.engine
         root = Path('/absolute')
         self.assertEqual(engine.validate_config(self.config(root))['idle_wakeup'], True)
         self.assertEqual(engine.validate_config(self.config(root, idle_wakeup='/usr/bin/herdr'))['idle_wakeup'], '/usr/bin/herdr')
-        for override in (dict(harness='claude'), dict(harness='hermes'), dict(harness='codex'), dict(native_delivery=False),
+        for override in (dict(harness='claude'), dict(harness='hermes', native_delivery=False), dict(harness='codex'), dict(native_delivery=False),
                          dict(idle_wakeup=False), dict(idle_wakeup='herdr'), dict(idle_wakeup=1)):
             with self.subTest(override=override), self.assertRaises(engine.CoordinationError) as caught:
                 engine.validate_config(self.config(root, **override))

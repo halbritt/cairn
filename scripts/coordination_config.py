@@ -352,9 +352,9 @@ def validate_config(config):
         raise CoordinationError("INVALID_CONFIG", "notice_auto_settle_version 1 requires native_delivery")
     binding = config["binding"]
     if config.get("idle_wakeup") is not None:
-        bridge_only = config["harness"] == "opencode" and config["idle_wakeup"] is True
+        bridge_only = config["harness"] in ("opencode", "hermes") and config["idle_wakeup"] is True
         if not config.get("native_delivery") or not (bridge_only or (isinstance(config["idle_wakeup"], str) and Path(config["idle_wakeup"]).is_absolute())):
-            raise CoordinationError("INVALID_CONFIG", "idle_wakeup requires an absolute Herdr executable and native_delivery (true is accepted only for the OpenCode bridge)")
+            raise CoordinationError("INVALID_CONFIG", "idle_wakeup requires an absolute Herdr executable and native_delivery (true selects the OpenCode or Hermes native bridge)")
     if "claude_channel_sessions" in config:
         sessions = config["claude_channel_sessions"]
         directory = config.get("claude_channel_dir")

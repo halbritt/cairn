@@ -555,12 +555,11 @@ def main():
                         help='opt a supported --native-delivery binding out of settling action:none notices without a model turn')
     parser.add_argument('--opencode-cancel-trial', action='store_true',
                         help='opt in the OpenCode binding to the request-cancellation trial (requires native delivery and idle wakeup)')
-    parser.add_argument('--idle-wakeup', action='store_true', help='automatically prompt eligible idle Herdr sessions with pending inbox work; also installs Herdr\'s native integration in the selected account home through the installed herdr CLI when missing')
+    parser.add_argument('--idle-wakeup', action='store_true', help='automatically wake eligible idle sessions with pending inbox work; installs the Herdr integration unless --no-herdr is selected')
     parser.add_argument('--herdr', help='Herdr executable for --idle-wakeup (default: resolved from PATH)')
     parser.add_argument('--no-herdr', action='store_true',
-                        help="OpenCode only, with --idle-wakeup --no-service: prepare native bridge wake without Herdr. "
-                             'Skips the Herdr executable and integration checks and changes nothing outside the '
-                             'selected --settings directory and --root, so a scratch directory is usable')
+                        help='use the native Hermes or OpenCode bridge with --idle-wakeup, without Herdr. '
+                             'OpenCode scratch bindings also require --no-service')
     parser.add_argument('--claude-channel-dir', type=Path, help='owner-only directory bridging Claude channel wakes (Claude + --idle-wakeup only)')
     parser.add_argument('--no-service', action='store_true', help='prepare hooks without installing/restarting the watcher')
     args = parser.parse_args()
@@ -601,7 +600,7 @@ def main():
         parser.error('--auto-settle-action-none requires --native-delivery')
     if args.no_auto_settle_action_none and not args.native_delivery:
         parser.error('--no-auto-settle-action-none requires --native-delivery')
-    capable_compact = args.harness in COMPACT_INBOX_HARNESSES and args.native_delivery and not args.no_herdr
+    capable_compact = args.harness in COMPACT_INBOX_HARNESSES and args.native_delivery and not (args.no_herdr and args.harness == 'opencode')
     compact_inbox = args.compact_inbox or (capable_compact and not args.no_compact_inbox)
     if args.notice_batch and not compact_inbox:
         parser.error('--notice-batch requires --compact-inbox')
@@ -657,9 +656,9 @@ def main():
                              'to configure one session without changing the pinned binding')
             if pinned:
                 config['inbox_recall_binding'] = pinned
-    if args.no_herdr and (args.harness != 'opencode' or not args.idle_wakeup or args.herdr):
-        parser.error('--no-herdr requires --harness opencode with --idle-wakeup, and cannot be combined with --herdr')
-    if args.no_herdr and not args.no_service:
+    if args.no_herdr and (args.harness not in ('opencode', 'hermes') or not args.idle_wakeup or args.herdr):
+        parser.error('--no-herdr requires --harness opencode or hermes with --idle-wakeup, and cannot be combined with --herdr')
+    if args.no_herdr and args.harness == 'opencode' and not args.no_service:
         parser.error('--no-herdr requires --no-service; isolated setup must not replace the shared presence watcher')
     if not args.no_herdr:
         args.herdr = args.herdr or shutil.which('herdr')
@@ -667,7 +666,7 @@ def main():
         if args.no_herdr:
             if not args.native_delivery:
                 parser.error('--idle-wakeup requires --native-delivery')
-            config['idle_wakeup'] = True  # OpenCode's bridge never calls Herdr.
+            config['idle_wakeup'] = True
         else:
             if not args.native_delivery or not args.herdr or not Path(args.herdr).is_file():
                 parser.error('--idle-wakeup requires --native-delivery and an installed Herdr executable')
@@ -686,8 +685,7 @@ def main():
     if args.harness in ('codex', 'claude'):
         config['config_home'] = str(args.settings.resolve().parent)
     if args.no_herdr:
-        print(f'OpenCode idle wake uses its native bridge; Herdr was not consulted and no Herdr integration was '
-              f'installed or changed. Only {args.settings.resolve()} and {args.root.resolve()} are written.')
+        print(f'{args.harness} idle wake uses its native bridge. Herdr was not consulted.')
     elif args.idle_wakeup:
         target = ensure_herdr_integration(Path(args.herdr).resolve(), args.harness, args.settings.resolve())
         if target:

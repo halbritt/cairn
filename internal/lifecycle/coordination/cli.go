@@ -134,9 +134,9 @@ func ValidateConfig(config *value.Value) (*value.Value, error) {
 	}
 	binding := config.Get("binding")
 	if wake := config.Get("idle_wakeup"); !nativeNone(wake) {
-		bridge := h == "opencode" && wake.Kind == value.Bool && wake.Boolean
+		bridge := (h == "opencode" || h == "hermes") && wake.Kind == value.Bool && wake.Boolean
 		if !value.Truth(config.Get("native_delivery")) || !(bridge || absoluteText(wake)) {
-			return fail("idle_wakeup requires an absolute Herdr executable and native_delivery (true is accepted only for the OpenCode bridge)")
+			return fail("idle_wakeup requires an absolute Herdr executable and native_delivery (true selects the OpenCode or Hermes native bridge)")
 		}
 	}
 	if sessions := config.Get("claude_channel_sessions"); sessions != nil {

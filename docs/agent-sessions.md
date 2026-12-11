@@ -162,7 +162,7 @@ conflict-checked publication.
 `install-agent-coordination.py` itself reads and writes only the given
 `--settings` file and does not inspect the other layer.
 
-With `--idle-wakeup`, installation also covers the selected account home with
+By default, `--idle-wakeup` also sets up the selected account home with
 Herdr's own native integration: it checks `herdr integration status` and runs
 the installed `herdr integration install <target>` when that integration is
 missing or outdated, never copying Herdr's private assets. Claude selects the
@@ -172,6 +172,13 @@ Hermes through `HERMES_HOME`; OpenCode has one Herdr integration home at
 refused with `--idle-wakeup` alone because Herdr cannot observe it. Codex needs
 no Herdr hooks: idle matching identifies it by its unique open rollout file.
 Both installers preserve unrelated hooks and settings.
+
+For a Hermes chief running without Herdr, install its coordination binding
+with `--harness hermes --native-delivery --idle-wakeup --no-herdr`. Set
+`--settings` to the Hermes profile directory used by the chief. The installer
+writes the native plugin and registers the normal Cairn user presence watcher.
+Use `--no-service` when an existing watcher already manages the selected
+coordination root. Start a fresh Hermes process to load the plugin.
 
 OpenCode's idle wake does not use Herdr. The watcher reaches an idle OpenCode
 session only through the plugin's peer-verified native bridge and never falls back

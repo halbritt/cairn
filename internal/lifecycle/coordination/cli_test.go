@@ -35,6 +35,16 @@ func stage2CLIResult(t *testing.T, c *CLI, args ...string) (int, *value.Value, s
 	}
 	return code, v, errOut.String()
 }
+func TestValidateHermesNativeBridgeWake(t *testing.T) {
+	config := stage2CLIConfig(t.TempDir())
+	config.Set("harness", value.Text("hermes"))
+	config.Set("native_delivery", value.Boolean(true))
+	config.Set("idle_wakeup", value.Boolean(true))
+	if _, err := ValidateConfig(config); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStage2ValidateConfigSourceOrder(t *testing.T) {
 	for _, tc := range []struct {
 		name, message string
@@ -54,7 +64,7 @@ func TestStage2ValidateConfigSourceOrder(t *testing.T) {
 			c.Set("notice_batch_version", value.IntegerText("1"))
 			c.Set("notice_digest_version", value.IntegerText("1"))
 		}},
-		{"wake_true", "idle_wakeup requires an absolute Herdr executable and native_delivery (true is accepted only for the OpenCode bridge)", func(c *value.Value) { c.Set("idle_wakeup", value.Boolean(true)) }},
+		{"wake_true", "idle_wakeup requires an absolute Herdr executable and native_delivery (true selects the OpenCode or Hermes native bridge)", func(c *value.Value) { c.Set("idle_wakeup", value.Boolean(true)) }},
 		{"channel_dir_first", "claude_channel_sessions requires an absolute claude_channel_dir", func(c *value.Value) {
 			c.Set("claude_channel_sessions", value.Boolean(true))
 			c.Set("binding", value.Text(".."))
