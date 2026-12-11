@@ -170,3 +170,55 @@ func TestTicketDeliveryCompletionWaitsForAcceptance(t *testing.T) {
 		t.Fatalf("late evidence changed the closed ticket: %+v", got)
 	}
 }
+
+// Review F19 (CAIRN-1061): the default calls, a completion and a ticket close
+// that both omit the result role, still work: an unmarked result closes as
+// evidence, and a close without --result-role keeps a provisional
+// deliverable mark from completion.
+func TestTicketCloseWithoutResultRole(t *testing.T) {
+	for _, tc := range []struct{ completionRole, want string }{{"", "evidence"}, {"deliverable", "deliverable"}} {
+		t.Run("completion="+tc.want, func(t *testing.T) {
+			ctx := context.Background()
+			f := newNativeFixture(t)
+			root := f.register(nativeAgent{Binding: "norole-root"})
+			worker := f.register(nativeAgent{Binding: "norole-worker"})
+			r, w := f.view(sessionRef(root)), f.view(sessionRef(worker))
+			const campaign = "no-role"
+			const key = "ticket/no-role"
+			if _, err := r.SetTeamCampaign(ctx, SetTeamCampaignRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, RootAgent: root.Inbox, Sensitivity: "shareable"}, f.dest); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, Member: worker.Inbox, Lead: root.Inbox, Role: "worker"}, f.dest); err != nil {
+				t.Fatal(err)
+			}
+			detail := `{"acceptance":"Show the output"}`
+			if _, err := r.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, Kind: "assignment", ItemKey: key, Owner: worker.Inbox, Summary: "Run it", Ticket: true, CreateOnly: true, Detail: &detail}, f.dest); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.CampaignSend(ctx, CampaignSendRequest{Repo: f.repo, Campaign: campaign, OpKey: "dispatch-no-role", ItemKey: key, Body: "Run it", Shareable: true, Publication: PublishEventRequest{Kind: "request", Destination: EventDestination{Type: "agent", Name: worker.Inbox}, Summary: "Run it"}}, f.dest); err != nil {
+				t.Fatal(err)
+			}
+			next, err := w.NextEvent(ctx, NextEventRequest{Repo: f.repo, LeaseSeconds: 60}, f.dest)
+			if err != nil || next.Delivery == nil {
+				t.Fatalf("next: %+v %v", next, err)
+			}
+			done := CampaignCompleteRequest{Repo: f.repo, Campaign: campaign, OpKey: "finish-no-role", ItemKey: key, ItemResultRole: tc.completionRole, DeliveryID: next.Delivery.DeliveryID, LeaseID: next.Delivery.LeaseID, Body: "Output", Shareable: true, ReplyTo: root.Inbox, Summary: "Output available"}
+			if _, err := w.CampaignComplete(ctx, done, f.dest); err != nil {
+				t.Fatal(err)
+			}
+			snap, err := r.GetCampaignLedger(ctx, GetCampaignLedgerRequest{Repo: f.repo, Campaign: campaign}, f.dest)
+			if err != nil || len(snap.Assignments) != 1 {
+				t.Fatalf("get: %+v %v", snap, err)
+			}
+			item := snap.Assignments[0]
+			if item.Status != "review" || item.Result == nil || item.ResultRole != tc.want {
+				t.Fatalf("review: %+v", item)
+			}
+			final := `{"disposition":"done","resolution":"Verified"}`
+			resolved, err := r.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, Kind: "assignment", ItemKey: key, Ticket: true, ExpectedRevision: item.Revision, Status: "completed", Detail: &final}, f.dest)
+			if err != nil || resolved.Status != "completed" || resolved.Result == nil || *resolved.Result != *item.Result || resolved.ResultRole != tc.want {
+				t.Fatalf("close without result role: %+v %v", resolved, err)
+			}
+		})
+	}
+}

@@ -96,6 +96,13 @@ func TestLedgerCLIAndCampaignSendWithoutJournal(t *testing.T) {
 	if _, err := run(ctx, []string{"ledger", "set", "--socket", sock, "--token-file", tok, "--repo", "repo", "--campaign", "alpha", "--kind", "assignment", "--key", "slice-1", "--owner", "agent/w1", "--status", "planned", "--summary", "Slice 1", "--result-id", srcRecID, "--result-version", "1", "--result-role", "deliverable"}, strings.NewReader("")); err != nil || lastPath != "/v1/ledger-item-set" || lastBody["item_key"] != "slice-1" || lastBody["result_role"] != "deliverable" {
 		t.Fatalf("ledger set failed: path=%s body=%+v err=%v", lastPath, lastBody, err)
 	}
+	// The pre-1061 flagless call still works and sends no result role, so the
+	// server keeps the stored role (review F19).
+	if _, err := run(ctx, []string{"ledger", "set", "--socket", sock, "--token-file", tok, "--repo", "repo", "--campaign", "alpha", "--kind", "assignment", "--key", "slice-1", "--owner", "agent/w1", "--status", "planned", "--summary", "Slice 1"}, strings.NewReader("")); err != nil || lastPath != "/v1/ledger-item-set" || lastBody["item_key"] != "slice-1" {
+		t.Fatalf("flagless ledger set failed: path=%s body=%+v err=%v", lastPath, lastBody, err)
+	} else if role, sent := lastBody["result_role"]; sent {
+		t.Fatalf("flagless ledger set sent result_role %v", role)
+	}
 	if _, err := run(ctx, []string{"ledger", "set", "--socket", sock, "--token-file", tok, "--campaign", "alpha", "--kind", "assignment", "--key", "slice-1", "--result-role", "bogus"}, strings.NewReader("")); err == nil {
 		t.Fatal("expected bogus --result-role on ledger set to fail")
 	}
