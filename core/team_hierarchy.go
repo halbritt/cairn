@@ -386,6 +386,34 @@ func validTeamPrincipal(p string) bool {
 	return true
 }
 
+// newTeamCampaign is a validated campaign creation. SetTeamCampaign and the
+// campaign start acceptance share it so a started campaign has exactly the
+// rows, root binding and coordinator defaults of a directly created one.
+type newTeamCampaign struct {
+	Repo, Campaign, RootAgent, Policy, Sensitivity, Description string
+	RootLabel                                                   string
+	MaxAge, MaxCompactions                                      *int
+	Active                                                      bool
+	AssignedBy                                                  string
+}
+
+// Caller holds the collection event lock and has authorized the root.
+func createTeamCampaignTx(ctx context.Context, tx pgx.Tx, c newTeamCampaign) error {
+	if c.Active {
+		if err := ensurePrincipalFreeInOtherCampaignsTx(ctx, tx, c.Repo, c.Campaign, c.RootAgent); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO cairn.agent_team_campaign(repo, campaign, root_agent, out_of_chain_policy, sensitivity, max_coordinator_age_seconds, max_coordinator_compactions, active, revision, description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,1,NULLIF($9,''))`, c.Repo, c.Campaign, c.RootAgent, c.Policy, c.Sensitivity, c.MaxAge, c.MaxCompactions, c.Active, c.Description); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO cairn.agent_team_member(repo, campaign, member, lead, role, assigned_by, active, role_label) VALUES($1,$2,$3,NULL,'root',$4,true,NULLIF($5,''))`, c.Repo, c.Campaign, c.RootAgent, c.AssignedBy, c.RootLabel); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO cairn.campaign_role_binding(repo, campaign, role_name, role_address, holder_principal) VALUES($1,$2,'root',$3,$4) ON CONFLICT(repo, campaign, role_name) DO UPDATE SET holder_principal=$4, updated_at=clock_timestamp()`, c.Repo, c.Campaign, campaignRootRoleAddress(c.Campaign), c.RootAgent)
+	return err
+}
+
 func (s *Store) SetTeamCampaign(ctx context.Context, req SetTeamCampaignRequest, dest Destination) (TeamCampaign, error) {
 	var empty TeamCampaign
 	if err := validEventDestination(dest); err != nil {
@@ -510,18 +538,10 @@ func (s *Store) SetTeamCampaign(ctx context.Context, req SetTeamCampaignRequest,
 			if req.Active != nil {
 				active = *req.Active
 			}
-			if active {
-				if err = ensurePrincipalFreeInOtherCampaignsTx(ctx, tx, req.Repo, req.Campaign, rootAgent); err != nil {
-					return empty, err
-				}
-			}
-			if _, err = tx.Exec(ctx, `INSERT INTO cairn.agent_team_campaign(repo, campaign, root_agent, out_of_chain_policy, sensitivity, max_coordinator_age_seconds, max_coordinator_compactions, active, revision, description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,1,NULLIF($9,''))`, req.Repo, req.Campaign, rootAgent, policy, sens, maxAgePtr, maxCompPtr, active, description); err != nil {
-				return empty, err
-			}
-			if _, err = tx.Exec(ctx, `INSERT INTO cairn.agent_team_member(repo, campaign, member, lead, role, assigned_by, active) VALUES($1,$2,$3,NULL,'root',$4,true)`, req.Repo, req.Campaign, rootAgent, caller); err != nil {
-				return empty, err
-			}
-			if _, err = tx.Exec(ctx, `INSERT INTO cairn.campaign_role_binding(repo, campaign, role_name, role_address, holder_principal) VALUES($1,$2,'root',$3,$4) ON CONFLICT(repo, campaign, role_name) DO UPDATE SET holder_principal=$4, updated_at=clock_timestamp()`, req.Repo, req.Campaign, campaignRootRoleAddress(req.Campaign), rootAgent); err != nil {
+			if err = createTeamCampaignTx(ctx, tx, newTeamCampaign{
+				Repo: req.Repo, Campaign: req.Campaign, RootAgent: rootAgent, Policy: policy, Sensitivity: sens,
+				Description: description, MaxAge: maxAgePtr, MaxCompactions: maxCompPtr, Active: active, AssignedBy: caller,
+			}); err != nil {
 				return empty, err
 			}
 			return readTeamCampaignTx(ctx, tx, req.Repo, req.Campaign, dest.AllowLocal, true)
@@ -670,182 +690,198 @@ func (s *Store) SetTeamMember(ctx context.Context, req SetTeamMemberRequest, des
 		return nil
 	}
 	return mutate(ctx, s.eventTransaction(req.Repo), "team-member-set", req.RequestID, input, func(tx pgx.Tx) (TeamMember, error) {
-		var campRoot, campSens string
-		var campActive bool
-		err := tx.QueryRow(ctx, `SELECT root_agent, sensitivity, active FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$2 FOR UPDATE`, req.Repo, req.Campaign).Scan(&campRoot, &campSens, &campActive)
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && campSens == "local" && !dest.AllowLocal) {
-			return empty, failure("NOT_FOUND", "team campaign not found")
-		}
-		if err != nil {
-			return empty, err
-		}
-		caller := s.channel.Principal
-		if req.Member == campRoot {
-			if req.RoleLabel == nil || req.Role != "" || req.Lead != "" || req.Active != nil || req.ExpectedBindingRevision != 0 || req.Mandate != nil {
-				return empty, failure("INVALID_REQUEST", "only role_label can be changed on the campaign root_agent")
-			}
-			if !s.channel.Operator && caller != campRoot {
-				return empty, failure("AUTHORITY_DENIED", "only the campaign root_agent or an operator can change the root role_label")
-			}
-			return scanTeamMember(tx.QueryRow(ctx, `UPDATE cairn.agent_team_member SET role_label=NULLIF($4,''), updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND member=$3 RETURNING `+teamMemberColumns,
-				req.Repo, req.Campaign, req.Member, *req.RoleLabel))
-		}
-		active := true
-		if req.Active != nil {
-			active = *req.Active
-		}
-		if active && !campActive {
-			return empty, failure("INVALID_REQUEST", "cannot add active members to an inactive campaign")
-		}
-		allMembers, nodes, err := loadCampaignMembersTx(ctx, tx, req.Repo, req.Campaign, false)
-		if err != nil {
-			return empty, err
-		}
-		var existedRow, existedActive bool
-		var prevLead, prevRole, roleLabel string
-		for _, m := range allMembers {
-			if m.Member == req.Member {
-				existedRow = true
-				existedActive = m.Active
-				prevLead = m.Lead
-				prevRole = m.Role
-				roleLabel = m.RoleLabel
-				break
-			}
-		}
-		if req.RoleLabel != nil {
-			roleLabel = *req.RoleLabel
-		}
-		role := req.Role
-		if role == "" {
-			if existedRow {
-				role = prevRole
-			} else {
-				role = "worker"
-			}
-		}
-		if req.Mandate != nil && role != "dispatch" {
-			return empty, failure("INVALID_REQUEST", "mandate applies only to the dispatch role")
-		}
-		if req.Mandate != nil && !active {
-			return empty, failure("INVALID_REQUEST", "mandate applies only to an active dispatch holder")
-		}
-		lead := req.Lead
-		if lead == "" && isSpecialRole(role) {
-			lead = campRoot
-		}
-		if lead == "" && existedRow {
-			lead = prevLead
-		}
-		authorized := s.channel.Operator || caller == campRoot
-		if isSpecialRole(role) || isSpecialRole(prevRole) {
-			managed := role
-			if !isSpecialRole(managed) {
-				managed = prevRole
-			}
-			if !authorized {
-				return empty, failure("AUTHORITY_DENIED", "only the campaign root or operator can manage a "+managed)
-			}
-			if active && isSpecialRole(role) && lead != campRoot {
-				return empty, failure("INVALID_REQUEST", role+" must report directly to campaign root")
-			}
-		} else if req.ExpectedBindingRevision != 0 {
-			return empty, failure("INVALID_REQUEST", "expected_binding_revision applies to special-role changes")
-		}
-		if !authorized {
-			if !existedRow && active && caller == req.Member && role == "worker" {
-				if leadNode, ok := nodes[lead]; ok && isLeaderLikeRole(leadNode.role) {
-					authorized = true
-				}
-			} else if existedRow {
-				if callerNode, ok := nodes[caller]; ok && (callerNode.role == "lead" || callerNode.role == "dispatch") {
-					existingAllowed := false
-					if existedActive {
-						existingAllowed = isStrictAncestor(caller, req.Member, nodes)
-					} else if prevLead != "" {
-						existingAllowed = isAncestorOrSelf(caller, prevLead, nodes)
-					}
-					newAllowed := !active || (lead != "" && isAncestorOrSelf(caller, lead, nodes))
-					authorized = existingAllowed && newAllowed
-				}
-			}
-		}
-		if !authorized {
-			return empty, failure("AUTHORITY_DENIED", "only the campaign root_agent, a self-enrolling worker, an ancestor lead of an enrolled member, or an operator can manage team members")
-		}
-		if err = s.authorizeDispatchExecutionTx(ctx, tx, req.Repo); err != nil {
-			return empty, err
-		}
-		hasActiveChildren := false
-		for child, cn := range nodes {
-			if child != req.Member && cn.lead == req.Member {
-				hasActiveChildren = true
-				break
-			}
-		}
-		retiredSpecial := false
-		if isSpecialRole(prevRole) && existedActive && !(active && role == prevRole) {
-			spec, _ := specialRole(prevRole)
-			if err = s.retireSpecialRoleTx(ctx, tx, spec, req.Repo, req.Campaign, campRoot, req.ExpectedBindingRevision); err != nil {
-				return empty, err
-			}
-			retiredSpecial = true
-			if spec.TransferResponses {
-				// Retirement reparented the holder's reports to the root in
-				// the same transaction, so the stale child count must not
-				// refuse the deactivation below.
-				hasActiveChildren = false
-			}
-		}
-		if active && isSpecialRole(role) {
-			spec, _ := specialRole(role)
-			previous, err := s.bindSpecialRoleTx(ctx, tx, spec, req, campSens, dest, caller)
-			if err != nil {
-				return empty, err
-			}
-			if previous != req.Member {
-				delete(nodes, previous)
-				if spec.TransferResponses && previous != "" {
-					// The transfer reparented the predecessor's reports to
-					// the successor in the same transaction; mirror it in
-					// the in-memory tree before validation.
-					for member, node := range nodes {
-						if node.lead == previous {
-							node.lead = req.Member
-							nodes[member] = node
-						}
-					}
-				}
-			}
-		} else if req.ExpectedBindingRevision != 0 && !retiredSpecial {
-			return empty, failure("VERSION_CONFLICT", "member does not hold an active special-role binding")
-		}
-		if !active {
-			if hasActiveChildren {
-				return empty, failure("INVALID_REQUEST", "member still has active subordinates; reassign or deactivate them first")
-			}
-			if !existedRow {
-				return empty, failure("NOT_FOUND", "team member not found")
-			}
-			return scanTeamMember(tx.QueryRow(ctx, `UPDATE cairn.agent_team_member SET active=false, assigned_by=$4, role_label=NULLIF($5,''), updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND member=$3 RETURNING `+teamMemberColumns,
-				req.Repo, req.Campaign, req.Member, caller, roleLabel))
-		}
-		if role != "lead" && role != "dispatch" && hasActiveChildren {
-			return empty, failure("INVALID_REQUEST", "member with active subordinates must have role lead or dispatch")
-		}
-		if lead == "" {
-			return empty, failure("INVALID_REQUEST", "lead is required for active team members")
-		}
-		if err = ensurePrincipalFreeInOtherCampaignsTx(ctx, tx, req.Repo, req.Campaign, req.Member); err != nil {
-			return empty, err
-		}
-		nodes[req.Member] = teamNode{lead: lead, role: role}
-		if err = validateCampaignTree(campRoot, nodes); err != nil {
-			return empty, err
-		}
-		return scanTeamMember(tx.QueryRow(ctx, `INSERT INTO cairn.agent_team_member(repo, campaign, member, lead, role, assigned_by, active, updated_at, role_label) VALUES($1,$2,$3,$4,$5,$6,true,clock_timestamp(),NULLIF($7,'')) ON CONFLICT(repo, campaign, member) DO UPDATE SET lead=$4, role=$5, assigned_by=$6, role_label=EXCLUDED.role_label, active=true, updated_at=clock_timestamp() RETURNING `+teamMemberColumns,
-			req.Repo, req.Campaign, req.Member, lead, role, caller, roleLabel))
+		return s.setTeamMemberTx(ctx, tx, req, dest, teamActor{Principal: s.channel.Principal, Operator: s.channel.Operator})
 	}, guard)
+}
+
+// teamActor is the authority a member change runs under. RootDelegated is set
+// only by store workflows that already verified a root decision covering this
+// exact change, such as an accepted campaign start enrolling its planned
+// roster; assigned_by still records the principal that caused the change.
+type teamActor struct {
+	Principal     string
+	Operator      bool
+	RootDelegated bool
+}
+
+// Caller holds the collection event lock and has validated req.
+func (s *Store) setTeamMemberTx(ctx context.Context, tx pgx.Tx, req SetTeamMemberRequest, dest Destination, actor teamActor) (TeamMember, error) {
+	var empty TeamMember
+	var campRoot, campSens string
+	var campActive bool
+	err := tx.QueryRow(ctx, `SELECT root_agent, sensitivity, active FROM cairn.agent_team_campaign WHERE repo=$1 AND campaign=$2 FOR UPDATE`, req.Repo, req.Campaign).Scan(&campRoot, &campSens, &campActive)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && campSens == "local" && !dest.AllowLocal) {
+		return empty, failure("NOT_FOUND", "team campaign not found")
+	}
+	if err != nil {
+		return empty, err
+	}
+	caller := actor.Principal
+	if req.Member == campRoot {
+		if req.RoleLabel == nil || req.Role != "" || req.Lead != "" || req.Active != nil || req.ExpectedBindingRevision != 0 || req.Mandate != nil {
+			return empty, failure("INVALID_REQUEST", "only role_label can be changed on the campaign root_agent")
+		}
+		if !s.channel.Operator && caller != campRoot {
+			return empty, failure("AUTHORITY_DENIED", "only the campaign root_agent or an operator can change the root role_label")
+		}
+		return scanTeamMember(tx.QueryRow(ctx, `UPDATE cairn.agent_team_member SET role_label=NULLIF($4,''), updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND member=$3 RETURNING `+teamMemberColumns,
+			req.Repo, req.Campaign, req.Member, *req.RoleLabel))
+	}
+	active := true
+	if req.Active != nil {
+		active = *req.Active
+	}
+	if active && !campActive {
+		return empty, failure("INVALID_REQUEST", "cannot add active members to an inactive campaign")
+	}
+	allMembers, nodes, err := loadCampaignMembersTx(ctx, tx, req.Repo, req.Campaign, false)
+	if err != nil {
+		return empty, err
+	}
+	var existedRow, existedActive bool
+	var prevLead, prevRole, roleLabel string
+	for _, m := range allMembers {
+		if m.Member == req.Member {
+			existedRow = true
+			existedActive = m.Active
+			prevLead = m.Lead
+			prevRole = m.Role
+			roleLabel = m.RoleLabel
+			break
+		}
+	}
+	if req.RoleLabel != nil {
+		roleLabel = *req.RoleLabel
+	}
+	role := req.Role
+	if role == "" {
+		if existedRow {
+			role = prevRole
+		} else {
+			role = "worker"
+		}
+	}
+	if req.Mandate != nil && role != "dispatch" {
+		return empty, failure("INVALID_REQUEST", "mandate applies only to the dispatch role")
+	}
+	if req.Mandate != nil && !active {
+		return empty, failure("INVALID_REQUEST", "mandate applies only to an active dispatch holder")
+	}
+	lead := req.Lead
+	if lead == "" && isSpecialRole(role) {
+		lead = campRoot
+	}
+	if lead == "" && existedRow {
+		lead = prevLead
+	}
+	authorized := actor.Operator || actor.RootDelegated || caller == campRoot
+	if isSpecialRole(role) || isSpecialRole(prevRole) {
+		managed := role
+		if !isSpecialRole(managed) {
+			managed = prevRole
+		}
+		if !authorized {
+			return empty, failure("AUTHORITY_DENIED", "only the campaign root or operator can manage a "+managed)
+		}
+		if active && isSpecialRole(role) && lead != campRoot {
+			return empty, failure("INVALID_REQUEST", role+" must report directly to campaign root")
+		}
+	} else if req.ExpectedBindingRevision != 0 {
+		return empty, failure("INVALID_REQUEST", "expected_binding_revision applies to special-role changes")
+	}
+	if !authorized {
+		if !existedRow && active && caller == req.Member && role == "worker" {
+			if leadNode, ok := nodes[lead]; ok && isLeaderLikeRole(leadNode.role) {
+				authorized = true
+			}
+		} else if existedRow {
+			if callerNode, ok := nodes[caller]; ok && (callerNode.role == "lead" || callerNode.role == "dispatch") {
+				existingAllowed := false
+				if existedActive {
+					existingAllowed = isStrictAncestor(caller, req.Member, nodes)
+				} else if prevLead != "" {
+					existingAllowed = isAncestorOrSelf(caller, prevLead, nodes)
+				}
+				newAllowed := !active || (lead != "" && isAncestorOrSelf(caller, lead, nodes))
+				authorized = existingAllowed && newAllowed
+			}
+		}
+	}
+	if !authorized {
+		return empty, failure("AUTHORITY_DENIED", "only the campaign root_agent, a self-enrolling worker, an ancestor lead of an enrolled member, or an operator can manage team members")
+	}
+	if err = s.authorizeDispatchExecutionTx(ctx, tx, req.Repo); err != nil {
+		return empty, err
+	}
+	hasActiveChildren := false
+	for child, cn := range nodes {
+		if child != req.Member && cn.lead == req.Member {
+			hasActiveChildren = true
+			break
+		}
+	}
+	retiredSpecial := false
+	if isSpecialRole(prevRole) && existedActive && !(active && role == prevRole) {
+		spec, _ := specialRole(prevRole)
+		if err = s.retireSpecialRoleTx(ctx, tx, spec, req.Repo, req.Campaign, campRoot, req.ExpectedBindingRevision); err != nil {
+			return empty, err
+		}
+		retiredSpecial = true
+		if spec.TransferResponses {
+			// Retirement reparented the holder's reports to the root in
+			// the same transaction, so the stale child count must not
+			// refuse the deactivation below.
+			hasActiveChildren = false
+		}
+	}
+	if active && isSpecialRole(role) {
+		spec, _ := specialRole(role)
+		previous, err := s.bindSpecialRoleTx(ctx, tx, spec, req, campSens, dest, caller)
+		if err != nil {
+			return empty, err
+		}
+		if previous != req.Member {
+			delete(nodes, previous)
+			if spec.TransferResponses && previous != "" {
+				// The transfer reparented the predecessor's reports to
+				// the successor in the same transaction; mirror it in
+				// the in-memory tree before validation.
+				for member, node := range nodes {
+					if node.lead == previous {
+						node.lead = req.Member
+						nodes[member] = node
+					}
+				}
+			}
+		}
+	} else if req.ExpectedBindingRevision != 0 && !retiredSpecial {
+		return empty, failure("VERSION_CONFLICT", "member does not hold an active special-role binding")
+	}
+	if !active {
+		if hasActiveChildren {
+			return empty, failure("INVALID_REQUEST", "member still has active subordinates; reassign or deactivate them first")
+		}
+		if !existedRow {
+			return empty, failure("NOT_FOUND", "team member not found")
+		}
+		return scanTeamMember(tx.QueryRow(ctx, `UPDATE cairn.agent_team_member SET active=false, assigned_by=$4, role_label=NULLIF($5,''), updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND member=$3 RETURNING `+teamMemberColumns,
+			req.Repo, req.Campaign, req.Member, caller, roleLabel))
+	}
+	if role != "lead" && role != "dispatch" && hasActiveChildren {
+		return empty, failure("INVALID_REQUEST", "member with active subordinates must have role lead or dispatch")
+	}
+	if lead == "" {
+		return empty, failure("INVALID_REQUEST", "lead is required for active team members")
+	}
+	if err = ensurePrincipalFreeInOtherCampaignsTx(ctx, tx, req.Repo, req.Campaign, req.Member); err != nil {
+		return empty, err
+	}
+	nodes[req.Member] = teamNode{lead: lead, role: role}
+	if err = validateCampaignTree(campRoot, nodes); err != nil {
+		return empty, err
+	}
+	return scanTeamMember(tx.QueryRow(ctx, `INSERT INTO cairn.agent_team_member(repo, campaign, member, lead, role, assigned_by, active, updated_at, role_label) VALUES($1,$2,$3,$4,$5,$6,true,clock_timestamp(),NULLIF($7,'')) ON CONFLICT(repo, campaign, member) DO UPDATE SET lead=$4, role=$5, assigned_by=$6, role_label=EXCLUDED.role_label, active=true, updated_at=clock_timestamp() RETURNING `+teamMemberColumns,
+		req.Repo, req.Campaign, req.Member, lead, role, caller, roleLabel))
 }
 
 func (s *Store) GetTeamCampaign(ctx context.Context, req GetTeamCampaignRequest, dest Destination) (TeamCampaign, error) {
