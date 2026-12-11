@@ -276,9 +276,8 @@ The templates `deploy/cairn-delivery-alerts.service` and `.timer` schedule a run
 every ten minutes. Adapt their paths and install them as user units, then enable with
 `systemctl --user enable --now cairn-delivery-alerts.timer` (disable with
 `systemctl --user disable --now cairn-delivery-alerts.timer`). The metrics
-file must be in a node_exporter textfile directory, or a first-level
-subdirectory of one, writable by the service user and readable by the
-Prometheus user.
+file's directory must itself be configured as a node_exporter textfile
+directory, writable by the service user and readable by the Prometheus user.
 
 ## Operational review
 
