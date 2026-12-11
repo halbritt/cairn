@@ -45,8 +45,11 @@ processes.
   `plugins.entries.cairn-coordination.allow_gateway_injection: true`, Cairn
   wakes an idle Telegram or Signal chat through Hermes's durable gateway
   automation queue. Campaign progress and the reviewed result then appear in
-  the chat that asked for the work, and a retried wake replays the queued
-  message instead of posting it twice.
+  the chat and thread that asked for the work, and a retried wake replays the
+  queued message instead of posting it twice. Cairn wakes only a chat where
+  a person has already written, honors the connector's allowed users, and
+  needs no patched Hermes; the plugin runs with the default
+  `plugins.isolation: in_process`.
   `scripts/install-hermes-integration.py --messaging` exposes the messaging
   tools, including `cairn_campaign`, and a reinstall keeps the flag. See
   [start from chat with Hermes](docs/guides/campaign-start.md#start-from-chat-with-hermes).

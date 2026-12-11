@@ -443,10 +443,11 @@ asked for it.
 
 ### Install
 
-Configure your external channels once in Hermes, with `hermes gateway setup`.
-The steps below change one Hermes profile; the default profile is
-`~/.hermes`. For a named profile, use its directory and run each `hermes`
-command as `hermes -p PROFILE ...`.
+This works with a stock Hermes release; no patched Hermes is needed.
+Configure your external channels once in Hermes, with `hermes gateway setup`,
+including the users each connector allows. The steps below change one Hermes
+profile; the default profile is `~/.hermes`. For a named profile, use its
+directory and run each `hermes` command as `hermes -p PROFILE ...`.
 
 1. Install the Cairn MCP server with the messaging tools. Run the installer
    with the Python environment that belongs to Hermes. Its defaults match
@@ -481,6 +482,14 @@ command as `hermes -p PROFILE ...`.
 
    Without this grant, the chief can still start campaigns from a chat, but
    progress and results wait until someone next writes in that chat.
+   Removing the grant later refuses further wakes.
+
+   The plugin must run inside the gateway process. Keep `plugins.isolation`
+   at its default, `in_process`, and check it:
+
+   ```sh
+   hermes config get plugins.isolation
+   ```
 
 3. Install the session presence and coordination plugin for the same
    profile. It registers each Hermes conversation as its own Cairn session,
@@ -531,13 +540,18 @@ the status of the export campaign?", and Hermes calls `action: "status"`.
 
 Progress notices and the final result go to the Cairn session of the chat
 that started the campaign. When that chat is idle, Cairn wakes the same
-gateway session through Hermes's durable automation queue. Hermes runs a
-turn in that session and replies in the original chat, so the person who
-asked sees the lead's acceptance and the reviewed result there. Each wake
-carries a stable client ID, so a retry after a restart replays the queued
-message instead of posting it twice. If a new conversation replaces the
-chat's session, the new session takes over the route and the old session
-ends. Other chiefs, including Hermes CLI conversations, receive the same
+gateway session through Hermes's durable automation queue, and each chat
+has its own queue. Hermes runs a turn in that session and replies in the
+original chat and thread, so the person who asked sees the lead's acceptance
+and the reviewed result there.
+
+Cairn wakes only a chat where a person has already written to the bot; it
+never opens a new chat. Each wake still needs the connector's current grant
+for that user, so a user the connector no longer allows is refused. Each
+wake carries a stable client ID, so a retry after a restart replays the
+queued message instead of posting it twice. If a new conversation replaces
+the chat's session, wakes addressed to the old session are refused, the new
+session takes over the route, and the old session ends. Other chiefs, including Hermes CLI conversations, receive the same
 notices through their native inbox delivery.
 
 One Hermes gateway can serve several conversations through one MCP server.
