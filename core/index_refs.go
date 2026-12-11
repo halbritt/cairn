@@ -83,7 +83,7 @@ func (s *Store) IndexRefs(ctx context.Context, req CompileRequest, dest Destinat
 		statuses = append(statuses, st)
 	}
 	if len(missing) > 0 {
-		if err := s.classifyMissingRefs(ctx, req, dest, statuses, missing); err != nil {
+		if err := s.classifyMissingRefs(ctx, req, dest, result.Package.ReceiptID, statuses, missing); err != nil {
 			return IndexRefsResult{}, err
 		}
 	}
@@ -93,7 +93,7 @@ func (s *Store) IndexRefs(ctx context.Context, req CompileRequest, dest Destinat
 // classifyMissingRefs distinguishes a moved version and an eligible-but-
 // unbudgeted ref from an inaccessible one, disclosing nothing beyond the
 // caller-supplied ref itself for inaccessible sources.
-func (s *Store) classifyMissingRefs(ctx context.Context, req CompileRequest, dest Destination, statuses []RefStatus, missing []int) error {
+func (s *Store) classifyMissingRefs(ctx context.Context, req CompileRequest, dest Destination, receiptID string, statuses []RefStatus, missing []int) error {
 	tx, err := s.beginLevel(ctx, pgx.RepeatableRead)
 	if err != nil {
 		return err
@@ -123,7 +123,17 @@ func (s *Store) classifyMissingRefs(ctx context.Context, req CompileRequest, des
 		if current != ref.Version {
 			statuses[i].Status = "version_changed"
 			statuses[i].CurrentVersion = current
-		} else {
+			continue
+		}
+		var reason string
+		if err := tx.QueryRow(ctx, `SELECT reason FROM cairn.retrieval_candidate WHERE receipt_id=$1 AND record_id=$2 AND version=$3`, receiptID, ref.RecordID, ref.Version).Scan(&reason); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return err
+		}
+		switch reason {
+		case "OPTIONAL_BUDGET", "TOTAL_BUDGET", "WINDOW_BUDGET", "WHOLE_PULL_BUDGET":
 			statuses[i].Status = "omitted_budget"
 		}
 	}

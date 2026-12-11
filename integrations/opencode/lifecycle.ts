@@ -14,6 +14,7 @@ const plugin: Plugin = async ({ client, directory, worktree }) => {
   const sessions = new Map<string, Session>()
   const pending = new Map<string, Promise<void>>()
   const compacting = new Set<string>()
+  const compacted = new Set<string>()
   let closing = false
   async function disabled() {
     if (process.env.CAIRN_LIFECYCLE_DISABLED === "1" || process.env.CAIRN_LIFECYCLE_CHILD === "1") return true
@@ -111,8 +112,10 @@ const plugin: Plugin = async ({ client, directory, worktree }) => {
         const visible = new Set(output.messages.map(m => m.info.id))
         for (const key of state.blocks.keys()) if (!visible.has(key)) state.blocks.delete(key)
         if (state.turn !== owner.info.id) {
+          const hookEvent = state.started ? "UserPromptSubmit" : "SessionStart"
+          const source = hookEvent === "SessionStart" && compacted.delete(id) ? "compact" : "startup"
           const result = await invoke(id, {
-            hook_event_name: state.started ? "UserPromptSubmit" : "SessionStart", source: "startup",
+            hook_event_name: hookEvent, source,
             prompt: text(owner.parts), retained_record_ids: [...state.blocks.values()].flatMap(b => b.ids),
           })
           state.started = true
@@ -120,14 +123,18 @@ const plugin: Plugin = async ({ client, directory, worktree }) => {
           const context = result.hookSpecificOutput?.additionalContext
           if (context) {
             const start = context.indexOf('{"selected":')
-            const view = JSON.parse(context.slice(start))
-            const ids = [...new Set<string>([
-              ...(view.index ?? []).map((e: any) => e.record_id),
-              ...(view.selected ?? []).map((e: any) => e.record.record_id),
-              ...(view.candidate_bodies ?? []).flatMap((body: any) => [
-                body.response.selection, ...(body.response.competing ?? []),
-              ].map((e: any) => e.record.record_id)),
-            ])]
+            let ids: string[] = []
+            if (start !== -1) {
+              const lineEnd = context.indexOf("\n", start)
+              const view = JSON.parse(lineEnd === -1 ? context.slice(start) : context.slice(start, lineEnd))
+              ids = [...new Set<string>([
+                ...(view.index ?? []).map((e: any) => e.record_id),
+                ...(view.selected ?? []).map((e: any) => e.record.record_id),
+                ...(view.candidate_bodies ?? []).flatMap((body: any) => [
+                  body.response.selection, ...(body.response.competing ?? []),
+                ].map((e: any) => e.record.record_id)),
+              ])]
+            }
             // Replace old versions, and keep one combined request budget.
             for (const [key, block] of state.blocks) if (block.ids.some(i => ids.includes(i))) state.blocks.delete(key)
             while (state.blocks.size && Buffer.byteLength(context) + [...state.blocks.values()].reduce((n, b) => n + Buffer.byteLength(b.text), 0) > budget)
@@ -159,6 +166,7 @@ const plugin: Plugin = async ({ client, directory, worktree }) => {
     "experimental.session.compacting": async ({ sessionID }) => {
       await enqueue(sessionID, () => capture(sessionID, "PreCompact"))
       compacting.add(sessionID)
+      compacted.add(sessionID)
       const state = sessions.get(sessionID)
       if (state) { state.started = false; state.turn = undefined; state.blocks.clear() }
     },
@@ -173,7 +181,10 @@ const plugin: Plugin = async ({ client, directory, worktree }) => {
       if (event.type === "session.error" && event.properties.sessionID) compacting.delete(event.properties.sessionID)
       if (event.type === "session.idle" && sessions.has(event.properties.sessionID) && !closing)
         await enqueue(event.properties.sessionID, () => capture(event.properties.sessionID, "SessionEnd"))
-      if (event.type === "session.deleted") sessions.delete(event.properties.info.id)
+      if (event.type === "session.deleted") {
+        compacted.delete(event.properties.info.id)
+        sessions.delete(event.properties.info.id)
+      }
     },
     dispose: async () => {
       closing = true

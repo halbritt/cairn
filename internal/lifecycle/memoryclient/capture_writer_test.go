@@ -221,4 +221,45 @@ func TestCaptureNamesItsWriter(t *testing.T) {
 			t.Fatalf("routed workstream: %+v, %v", result, err)
 		}
 	})
+	t.Run("SessionOptionBindsSearchAndInventoryWithoutChangingWriter", func(t *testing.T) {
+		api, seen := fixture(t, func(w http.ResponseWriter, _ *http.Request, call requestCapture) {
+			switch call.operation {
+			case "version":
+				declares(t, w, false)
+			case "source-list":
+				success(t, w, map[string]any{"available": true, "entries": []any{}})
+			case "index":
+				success(t, w, map[string]any{
+					"package": map[string]any{
+						"receipt_id": "11111111-1111-4111-8111-111111111111",
+						"seal":       "seal",
+						"semantic": map[string]any{
+							"schema": "cairn.semantic/19", "mode": "index", "status": "READY",
+							"purpose": "context", "destination": map[string]any{"name": "hosted", "allow_local": false},
+							"scope": scope, "query": "sha256:q", "available_tokens": 32000,
+							"selected": []any{}, "index": []any{}, "omitted": map[string]any{},
+						},
+					},
+					"handles": []any{},
+				})
+			}
+		})
+		session := core.MemoryWriter{NativeSessionID: "native-read-session"}
+		c := client(t, api, memoryclient.Options{Scope: scope, Writer: &writer, Session: &session})
+		inv, err := c.SourceInventory(context.Background(), nil)
+		if err != nil || !inv.Available {
+			t.Fatalf("Session-bound SourceInventory(nil): %+v %v", inv, err)
+		}
+		if _, err := c.Search(context.Background(), "needle", memoryclient.SearchOptions{}); err != nil {
+			t.Fatalf("Session-bound Search: %v", err)
+		}
+		captureOps(t, seen, "source-list", "version", "index")
+		for _, call := range seen.snapshot() {
+			if call.operation == "source-list" || call.operation == "index" {
+				if got := call.header.Get(localapi.WriterHeader); got != localapi.EncodeWriter(session) {
+					t.Fatalf("operation %s got writer %q want %q", call.operation, got, localapi.EncodeWriter(session))
+				}
+			}
+		}
+	})
 }

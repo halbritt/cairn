@@ -107,15 +107,20 @@ func claudeAgentContext(ctx context.Context, client *memoryclient.Client, config
 	}
 	if requiredOnly {
 		if value.Truth(grants.Get("active")) {
+			body = appendRestoredSourceInventory(ctx, client, config, event, state, status, body, budget, cost)
 			ledger.AddCodexCounter(grant, "required_refresh_bytes", cost(body))
 		} else {
+			remaining := max(0, budget-number(grants.Get("pending_bytes")))
+			if remaining > 0 {
+				body = appendRestoredSourceInventory(ctx, client, config, event, state, status, body, remaining, cost)
+			}
 			if number(grants.Get("pending_bytes"))+cost(body) > budget {
 				return refuse("initial whole required Claude context exceeds grant budget")
 			}
 			ledger.AddCodexCounter(grants, "pending_bytes", cost(body))
 		}
 		outcome := "empty"
-		if len(selected.Items) > 0 {
+		if len(selected.Items) > 0 || body != "" {
 			outcome = "required_only"
 		}
 		status.Set("outcome", value.Text(outcome))
@@ -131,6 +136,7 @@ func claudeAgentContext(ctx context.Context, client *memoryclient.Client, config
 		if err != nil {
 			return "", err
 		}
+		body = appendRestoredSourceInventory(ctx, client, config, event, state, status, body, remaining, cost)
 		identity := value.Mapping(value.Field("native_owner", value.Text(owner)), value.Field("boundary", value.Text("ordinary_prompt")))
 		keyInput := value.Mapping(value.Field("claude_prompt", value.Text(owner)))
 		if task != "" {

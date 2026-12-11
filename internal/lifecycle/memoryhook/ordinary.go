@@ -156,6 +156,10 @@ func ordinaryRecall(ctx context.Context, client *memoryclient.Client, config, ev
 		body, err = ambientRecall(deadline, client, event, state, status, result, selected, view.Index, intent, budget, deferred, notification, project, dedup, choose, meter)
 	}
 
+	if err == nil && !boundClaude(config) {
+		body = appendRestoredSourceInventory(deadline, client, config, event, state, status, body, budget, func(s string) int { return len(s) })
+		status.Set("bytes", integer(len(body)))
+	}
 	if err == nil {
 		status.Set("elapsed_seconds", rounded(time.Since(started)))
 	}

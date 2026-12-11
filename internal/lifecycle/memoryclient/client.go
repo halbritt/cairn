@@ -61,6 +61,10 @@ type Options struct {
 	// a campaign with a documentarian receives a worker's durable notes as
 	// proposals. Nil keeps the base profile's ordinary writes.
 	Writer *core.MemoryWriter
+	// Session binds session-scoped reads (recall windows, source inventory,
+	// emitted-source capture) when Reads should follow a conversation without
+	// changing capture-writer semantics. Nil leaves reads on the base client.
+	Session *core.MemoryWriter
 }
 
 type SearchOptions struct {
@@ -84,6 +88,9 @@ type Accounting struct {
 // Client is serial, like the Source Memory object. It never closes the SDK.
 type Client struct {
 	api *localapi.Client
+	// reads carries Options.Session when bound; otherwise it equals api.
+	reads   *localapi.Client
+	session *core.MemoryWriter
 	// writes carries the writer on capture mutations only; reads stay on api.
 	writes *localapi.Client
 	// checkpoint caches the server's declaration of the checkpoint operation.
@@ -108,6 +115,12 @@ func New(api *localapi.Client, options Options) (*Client, error) {
 			PullCalls: map[string]int{}, ReceiptCredits: map[string]int{}, SearchReceipts: []string{}}}
 	if options.Context != nil {
 		c.context = *options.Context
+	}
+	c.reads = c.api
+	if options.Session != nil {
+		session := *options.Session
+		c.session = &session
+		c.reads = c.api.ForWriter(session)
 	}
 	c.writes = c.api
 	if options.Writer != nil {
@@ -156,7 +169,7 @@ func (c *Client) Search(ctx context.Context, query string, options SearchOptions
 		c.observedRPC("search", started, nil, nil, err)
 		return indexview.View{}, err
 	}
-	view, err := indexview.RetrieveCLI(callCtx, indexview.NewClientTransport(c.api, nil), prepared, c.commandPrefix)
+	view, err := indexview.RetrieveCLI(callCtx, indexview.NewClientTransport(c.reads, nil), prepared, c.commandPrefix)
 	if err != nil {
 		c.observedRPC("search", started, prepared.Request, nil, err)
 		return indexview.View{}, classifyCallError(err)
@@ -203,7 +216,7 @@ func (c *Client) Pull(ctx context.Context, request core.ExpandRequest, timeout t
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var raw json.RawMessage
-	if err := c.api.Call(callCtx, "expand", request, &raw); err != nil {
+	if err := c.reads.Call(callCtx, "expand", request, &raw); err != nil {
 		c.observedRPC("pull", started, request, nil, err)
 		return nil, classifyCallError(err)
 	}

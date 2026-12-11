@@ -64,6 +64,16 @@ func renderSourceInventory(result core.SourceInventoryResult, limit int) string 
 	}
 }
 
+func sourceInventorySessionWriter(state *value.Value, session string) *core.MemoryWriter {
+	if ref := sourceInventorySession(state); ref != nil {
+		return &core.MemoryWriter{AgentID: ref.AgentID, ExecutionID: ref.ExecutionID}
+	}
+	if session != "" {
+		return &core.MemoryWriter{NativeSessionID: session}
+	}
+	return nil
+}
+
 // restoreSourceInventory returns the bounded inventory block for a compact or
 // resume SessionStart, or "" with a machine reason when nothing restores. A
 // failed read restores nothing and stays retryable on the next start.
@@ -72,14 +82,14 @@ func restoreSourceInventory(ctx context.Context, client *memoryclient.Client, co
 		return "", "disabled"
 	}
 	ref := sourceInventorySession(state)
-	if ref == nil {
-		return "", "no_session"
-	}
 	result, err := client.SourceInventory(ctx, ref)
 	if err != nil {
 		return "", "unavailable"
 	}
 	if !result.Available {
+		if result.Reason == "inventory_unavailable_no_session" && ref == nil {
+			return "", "no_session"
+		}
 		return "", "unavailable"
 	}
 	text := renderSourceInventory(result, limit)
@@ -87,4 +97,30 @@ func restoreSourceInventory(ctx context.Context, client *memoryclient.Client, co
 		return "", "empty"
 	}
 	return text, "restored"
+}
+
+func appendRestoredSourceInventory(ctx context.Context, client *memoryclient.Client, config, event, state, status *value.Value, body string, budget int, cost func(string) int) string {
+	if !(value.SameText(event.Get("hook_event_name"), "SessionStart") && (value.SameText(event.Get("source"), "compact") || value.SameText(event.Get("source"), "resume"))) || !sourceInventoryEnabled(config) {
+		return body
+	}
+	room := budget
+	if body != "" {
+		room = max(0, budget-len(body)-1)
+	}
+	inventoryText, inventoryReason := restoreSourceInventory(ctx, client, config, state, room)
+	if inventoryText != "" {
+		candidate := inventoryText
+		if body != "" {
+			candidate = body + "\n" + inventoryText
+		}
+		if cost(candidate) <= budget {
+			body = candidate
+		} else {
+			inventoryReason = "budget_deferred"
+		}
+	} else if body != "" && room == 0 {
+		inventoryReason = "budget_deferred"
+	}
+	status.Set("source_inventory", value.Text(inventoryReason))
+	return body
 }

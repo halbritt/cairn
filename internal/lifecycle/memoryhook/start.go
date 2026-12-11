@@ -414,7 +414,7 @@ func runMemory(ctx context.Context, config, event *value.Value, bound bool, dire
 				scope.RunID = text(v)
 			}
 			pins := contextPins(config.Get("context"))
-			client, err = memoryclient.New(api, memoryclient.Options{Scope: scope, Context: &pins, CommandPrefix: []string{text(config.Get("cairn")), "agent", "--socket", text(config.Get("socket")), "--token-file", text(config.Get("token_file"))}, Diagnostics: diagnostics, ObserveOperation: func(name string, elapsed time.Duration) { operationTime[name] += elapsed }})
+			client, err = memoryclient.New(api, memoryclient.Options{Scope: scope, Context: &pins, Session: sourceInventorySessionWriter(state, session), CommandPrefix: []string{text(config.Get("cairn")), "agent", "--socket", text(config.Get("socket")), "--token-file", text(config.Get("token_file"))}, Diagnostics: diagnostics, ObserveOperation: func(name string, elapsed time.Duration) { operationTime[name] += elapsed }})
 			if err == nil {
 				if ordinary && value.SameText(config.Get("harness"), "claude") {
 					body, err = claudeRecall(ctx, client, config, event, state, status, project, env, selectors)
@@ -666,21 +666,7 @@ func recall(ctx context.Context, client *memoryclient.Client, config, event, sta
 				}
 			}
 		}
-		if (value.SameText(event.Get("source"), "compact") || value.SameText(event.Get("source"), "resume")) && sourceInventoryEnabled(config) {
-			inventoryText, inventoryReason := restoreSourceInventory(deadline, client, config, state, budget)
-			if inventoryText != "" {
-				candidate := inventoryText
-				if body != "" {
-					candidate = body + "\n" + inventoryText
-				}
-				if cost(candidate) <= budget {
-					body = candidate
-				} else {
-					inventoryReason = "budget_deferred"
-				}
-			}
-			status.Set("source_inventory", value.Text(inventoryReason))
-		}
+		body = appendRestoredSourceInventory(deadline, client, config, event, state, status, body, budget, cost)
 		ledger.AddCodexCounter(grant, "required_refresh_bytes", requiredCost)
 		ledger.AddCodexCounter(grant, "checkpoint_refresh_bytes", cost(body)-requiredCost)
 		if err := persist(); err != nil {
@@ -728,6 +714,16 @@ func recall(ctx context.Context, client *memoryclient.Client, config, event, sta
 				deferred = "native_turn_grant_used"
 			}
 			status.Set("optional_deferred", value.Text(deferred))
+		}
+		if body == "" || emitted+cost(body) <= budget {
+			limit := max(0, budget-emitted)
+			if limit > 0 {
+				next := appendRestoredSourceInventory(deadline, client, config, event, state, status, body, limit, cost)
+				if next != body && (body == "" || value.SameText(status.Get("outcome"), "suppressed")) {
+					status.Set("outcome", value.Text("required_only"))
+				}
+				body = next
+			}
 		}
 		grant.Set("emitted_hook_bytes", integer(emitted+cost(body)))
 		if bound {

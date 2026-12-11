@@ -114,3 +114,64 @@ func TestSourceInventoryCapturesEmittedPulls(t *testing.T) {
 		t.Fatalf("refetch: %+v %v", refs, err)
 	}
 }
+
+func TestSourceInventoryCapturesAndListsViaForWriter(t *testing.T) {
+	ctx := context.Background()
+	repo := "inventory-writer:" + uuid.NewString()
+	profile := testStore(t, Channel{Principal: "inventory-writer-owner:" + uuid.NewString(), Repo: repo})
+	dest := Destination{Name: "local", AllowLocal: true}
+	draft := projectNote(repo)
+	draft.Body = "writerneedle source pulled through base profile + ForWriter."
+	record, err := profile.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: draft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = inventorySessionStore(t, profile, "thread-writer-inv", dest)
+	writerStore, err := profile.ForWriter(MemoryWriter{NativeSessionID: "thread-writer-inv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := writerStore.Index(ctx, CompileRequest{RequestID: uuid.NewString(), Mode: "index", Purpose: "context", Scope: Scope{repo, "task", "run"}, Query: "writerneedle", AvailableTokens: 24000}, dest)
+	if err != nil || len(index.Handles) == 0 {
+		t.Fatalf("index: %+v %v", index, err)
+	}
+	if _, err := writerStore.Expand(ctx, ExpandRequest{RequestID: uuid.NewString(), ReceiptID: index.Package.ReceiptID, Handle: index.Handles[0].Handle}, dest); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := writerStore.ListSources(ctx, ListSourcesRequest{}, dest)
+	if err != nil || !listed.Available || len(listed.Entries) != 1 || listed.Entries[0].Ref.RecordID != record.RecordID || listed.Entries[0].Basis != "emitted" {
+		t.Fatalf("writer inventory: %+v %v", listed, err)
+	}
+}
+
+func TestSourceInventoryPreservesExplicitPurposeAndWholeExtent(t *testing.T) {
+	ctx := context.Background()
+	repo := "inventory-preserve:" + uuid.NewString()
+	profile := testStore(t, Channel{Principal: "inventory-preserve-owner:" + uuid.NewString(), Repo: repo})
+	dest := Destination{Name: "local", AllowLocal: true}
+	draft := projectNote(repo)
+	draft.Body = "preservetarget whole body with lots of searchable context after the first span."
+	record, err := profile.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: draft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, _ := inventorySessionStore(t, profile, "thread-preserve", dest)
+	if _, err := session.RetainSource(ctx, RetainSourceRequest{RequestID: uuid.NewString(), Ref: RecordVersionRef{record.RecordID, 1}, Purpose: "architecture invariants"}, dest); err != nil {
+		t.Fatal(err)
+	}
+	index, err := session.Index(ctx, CompileRequest{RequestID: uuid.NewString(), Mode: "index", Purpose: "context", Scope: Scope{repo, "task", "run"}, Query: "preservetarget", AvailableTokens: 24000}, dest)
+	if err != nil || len(index.Handles) == 0 {
+		t.Fatalf("index: %+v %v", index, err)
+	}
+	if _, err := session.Expand(ctx, ExpandRequest{RequestID: uuid.NewString(), ReceiptID: index.Package.ReceiptID, Handle: index.Handles[0].Handle, Span: &ByteSpanRequest{Offset: 0, Length: 20}}, dest); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := session.ListSources(ctx, ListSourcesRequest{}, dest)
+	if err != nil || len(listed.Entries) != 1 {
+		t.Fatalf("list: %+v %v", listed, err)
+	}
+	got := listed.Entries[0]
+	if got.Purpose != "architecture invariants" || got.Basis != "explicit" || got.Extent != "whole" || len(got.Spans) != 0 {
+		t.Fatalf("emitted partial pull clobbered explicit whole retention: %+v", got)
+	}
+}

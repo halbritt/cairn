@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -115,4 +116,48 @@ func TestExactRefsValidationWithoutStore(t *testing.T) {
 		Scope: Scope{"repo", "task", "run"}, AvailableTokens: 24000, ExactRefs: refs,
 	}, Destination{"local", true})
 	requireCode(t, err, "INVALID_REQUEST")
+}
+
+func TestIndexRefsDistinguishesPolicyExclusionFromBudgetOmission(t *testing.T) {
+	ctx := context.Background()
+	op, _ := testOperator(t)
+	repo := uuid.NewString()
+	deployDraft := projectNote(repo)
+	deployDraft.Body = "deploy phase exact ref note."
+	deployDraft.Pins = &Applicability{TaskPhase: "deploy"}
+	deployRec, err := op.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: deployDraft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewCtx, err := op.IndexRefs(ctx, CompileRequest{
+		RequestID: uuid.NewString(), Mode: "index", Purpose: "context",
+		Scope: Scope{repo, "task", "run"}, AvailableTokens: 24000,
+		Context:   &ContextPins{TaskPhase: "review"},
+		ExactRefs: []RecordVersionRef{{deployRec.RecordID, 1}},
+	}, Destination{"local", true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reviewCtx.Statuses) != 1 || reviewCtx.Statuses[0].Status != "unavailable" {
+		t.Fatalf("context-mismatched ref must report unavailable, not omitted_budget: %+v", reviewCtx.Statuses)
+	}
+	// When genuinely dropped for budget (WINDOW_BUDGET), it reports omitted_budget.
+	bigDraft := projectNote(repo)
+	bigDraft.Body = strings.Repeat("oversized note for tight window budget ", 20)
+	bigRec, err := op.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: bigDraft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	budgeted, err := op.IndexRefs(ctx, CompileRequest{
+		RequestID: uuid.NewString(), Mode: "index", Purpose: "context",
+		Scope: Scope{repo, "task", "run"}, AvailableTokens: 24000,
+		WindowBudgetBytes: ptrInt(256),
+		ExactRefs:         []RecordVersionRef{{bigRec.RecordID, 1}},
+	}, Destination{"local", true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(budgeted.Statuses) != 1 || budgeted.Statuses[0].Status != "omitted_budget" {
+		t.Fatalf("window-budget omitted ref should report omitted_budget: %+v", budgeted.Statuses)
+	}
 }

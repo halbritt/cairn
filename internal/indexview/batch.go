@@ -110,19 +110,69 @@ func RunBatch(ctx context.Context, req BatchRequest, opts BatchOptions, pull Bat
 	for i, item := range req.Items {
 		result.Items[i] = BatchEntry{Index: i, RecordID: item.RecordID, Version: item.Version, Purpose: item.Purpose, Status: "not_attempted"}
 	}
-	size, err := measure(result)
+	syncUsed := func() (int, error) {
+		result.UsedBytes = 0
+		size, err := measure(result)
+		if err != nil {
+			return 0, err
+		}
+		for {
+			result.UsedBytes = size
+			next, err := measure(result)
+			if err != nil {
+				return 0, err
+			}
+			if next == size {
+				return next, nil
+			}
+			size = next
+		}
+	}
+	skeletonSize, err := syncUsed()
 	if err != nil {
 		return BatchResult{}, err
 	}
-	if size > req.BudgetBytes {
+	if skeletonSize > req.BudgetBytes {
 		return BatchResult{}, &core.Error{Code: "BUDGET_REFUSED", Message: "batch status skeleton exceeds the stated aggregate budget; no pull was attempted"}
 	}
+	// Reserve room for any non-delivered status fields before spending a pull so
+	// refused, mismatch, or fetched_not_emitted entries never overshoot BudgetBytes.
+	fitsNonDelivered := func(i int) (bool, error) {
+		saved := result.Items[i]
+		savedUsed := result.UsedBytes
+		defer func() {
+			result.Items[i] = saved
+			result.UsedBytes = savedUsed
+		}()
+		maxInt, code, fetchedVer, fetchedBytes := 10000000, "EXPANSION_BUDGET_EXCEEDED", max(saved.Version+1000, 1000), 10000000
+		result.Items[i].Status = "fetched_version_mismatch"
+		result.Items[i].Code = code
+		result.Items[i].CreditsRemaining = &maxInt
+		result.Items[i].BytesRemaining = &maxInt
+		result.Items[i].FetchedVersion = fetchedVer
+		result.Items[i].FetchedBytes = fetchedBytes
+		size, err := syncUsed()
+		if err != nil {
+			return false, err
+		}
+		return size <= req.BudgetBytes, nil
+	}
 	for i, item := range req.Items {
+		canTry, err := fitsNonDelivered(i)
+		if err != nil {
+			return BatchResult{}, err
+		}
+		if !canTry {
+			break
+		}
 		entry := &result.Items[i]
 		expansion, pullErr := pull(ctx, item.PullArguments)
 		if pullErr != nil {
 			entry.Status = "refused"
 			entry.Code = core.Code(pullErr)
+			if _, err := syncUsed(); err != nil {
+				return BatchResult{}, err
+			}
 			if ctx.Err() != nil {
 				break
 			}
@@ -134,6 +184,9 @@ func RunBatch(ctx context.Context, req BatchRequest, opts BatchOptions, pull Bat
 		if fetched.RecordID != item.RecordID || fetched.Version != item.Version {
 			entry.Status = "fetched_version_mismatch"
 			entry.FetchedVersion = fetched.Version
+			if _, err := syncUsed(); err != nil {
+				return BatchResult{}, err
+			}
 			continue
 		}
 		encoded, err := json.Marshal(expansion)
@@ -141,22 +194,20 @@ func RunBatch(ctx context.Context, req BatchRequest, opts BatchOptions, pull Bat
 			return BatchResult{}, err
 		}
 		entry.Status, entry.Expansion = "delivered", &expansion
-		size, err = measure(result)
+		size, err := syncUsed()
 		if err != nil {
 			return BatchResult{}, err
 		}
 		if size > req.BudgetBytes {
 			entry.Status, entry.Expansion, entry.FetchedBytes = "fetched_not_emitted", nil, len(encoded)
+			if _, err := syncUsed(); err != nil {
+				return BatchResult{}, err
+			}
 			continue
 		}
-		result.UsedBytes = size
 	}
-	if result.UsedBytes == 0 {
-		size, err := measure(result)
-		if err != nil {
-			return BatchResult{}, err
-		}
-		result.UsedBytes = size
+	if _, err := syncUsed(); err != nil {
+		return BatchResult{}, err
 	}
 	return result, nil
 }

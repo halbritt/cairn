@@ -695,11 +695,11 @@ func (s *Store) ExpandForReader(ctx context.Context, req ExpandRequest, dest Des
 				return Expansion{}, err
 			}
 		}
-		if err := s.captureEmittedSource(ctx, tx, state.selection, req.Span); err != nil {
+		if err := s.captureEmittedSource(ctx, tx, state.selection, req.Span, dest); err != nil {
 			return Expansion{}, err
 		}
 		for _, companion := range state.competing {
-			if err := s.captureEmittedSource(ctx, tx, companion, nil); err != nil {
+			if err := s.captureEmittedSource(ctx, tx, companion, nil, dest); err != nil {
 				return Expansion{}, err
 			}
 		}

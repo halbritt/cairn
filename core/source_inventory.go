@@ -58,11 +58,57 @@ type SourceInventoryResult struct {
 	NextAfter  *int64                 `json:"next_after,omitempty"`
 }
 
-func (s *Store) inventorySession() (string, bool) {
-	if s == nil || s.session == nil {
-		return "", false
+func (s *Store) hasInventoryIdentity() bool {
+	return s != nil && (s.session != nil || s.writer != nil)
+}
+
+func (s *Store) resolveInventoryAgentTx(ctx context.Context, tx pgx.Tx, repo string, dest Destination) (string, bool, error) {
+	if s == nil {
+		return "", false, nil
 	}
-	return s.session.Ref.AgentID, true
+	if s.session != nil {
+		return s.session.Ref.AgentID, true, nil
+	}
+	if s.writer == nil {
+		return "", false, nil
+	}
+	generation, err := retrievalGeneration(ctx, tx)
+	if err != nil {
+		return "", false, err
+	}
+	if s.writer.AgentID != "" {
+		var agentID string
+		err := tx.QueryRow(ctx, `SELECT agent_id::text FROM cairn.agent_session
+			WHERE agent_id=$1 AND owner=$2 AND ($3='' OR repo=$3) AND execution_id=$4 AND NOT stopped AND database_generation=$5 AND (visibility='hosted' OR $6)
+			FOR SHARE`, s.writer.AgentID, s.channel.Principal, repo, s.writer.ExecutionID, generation, dest.AllowLocal).Scan(&agentID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		return agentID, true, nil
+	}
+	if s.writer.NativeSessionID != "" {
+		rows, err := tx.Query(ctx, `SELECT agent_id::text FROM cairn.agent_session
+			WHERE native_session_id=$1 AND owner=$2 AND ($3='' OR repo=$3) AND NOT stopped AND database_generation=$4 AND (visibility='hosted' OR $5)
+			ORDER BY last_seen DESC,agent_id FOR SHARE`, s.writer.NativeSessionID, s.channel.Principal, repo, generation, dest.AllowLocal)
+		if err != nil {
+			return "", false, err
+		}
+		ids, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+			var id string
+			err := row.Scan(&id)
+			return id, err
+		})
+		if err != nil {
+			return "", false, err
+		}
+		if len(ids) == 1 {
+			return ids[0], true, nil
+		}
+	}
+	return "", false, nil
 }
 
 func inventoryUnavailable() SourceInventoryResult {
@@ -131,7 +177,15 @@ func upsertInventoryTx(ctx context.Context, tx pgx.Tx, agentID string, ref Recor
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO cairn.session_source_inventory(agent_id,record_id,version,purpose,body_sha256,extent,spans,basis)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8)
-		ON CONFLICT(agent_id,record_id,version) DO UPDATE SET purpose=EXCLUDED.purpose,body_sha256=EXCLUDED.body_sha256,extent=EXCLUDED.extent,spans=EXCLUDED.spans,basis=EXCLUDED.basis,updated_at=transaction_timestamp()`,
+		ON CONFLICT(agent_id,record_id,version) DO UPDATE SET
+			purpose=CASE WHEN EXCLUDED.basis='emitted' AND cairn.session_source_inventory.basis='explicit' THEN cairn.session_source_inventory.purpose ELSE EXCLUDED.purpose END,
+			body_sha256=EXCLUDED.body_sha256,
+			extent=CASE WHEN EXCLUDED.extent='whole' OR (cairn.session_source_inventory.extent='whole' AND EXCLUDED.basis='emitted') THEN 'whole' ELSE EXCLUDED.extent END,
+			spans=CASE WHEN EXCLUDED.extent='whole' OR (cairn.session_source_inventory.extent='whole' AND EXCLUDED.basis='emitted') THEN '[]'::jsonb
+				WHEN EXCLUDED.basis='emitted' AND cairn.session_source_inventory.basis='explicit' THEN cairn.session_source_inventory.spans
+				ELSE EXCLUDED.spans END,
+			basis=CASE WHEN cairn.session_source_inventory.basis='explicit' AND EXCLUDED.basis='emitted' THEN 'explicit' ELSE EXCLUDED.basis END,
+			updated_at=transaction_timestamp()`,
 		agentID, ref.RecordID, ref.Version, purpose, digest, extent, encoded, basis); err != nil {
 		return 0, err
 	}
@@ -146,17 +200,17 @@ func upsertInventoryTx(ctx context.Context, tx pgx.Tx, agentID string, ref Recor
 // captureEmittedSource records a body an expansion actually delivered to this
 // session. It runs in the expansion transaction, so a rolled-back pull never
 // leaves an inventory entry behind.
-func (s *Store) captureEmittedSource(ctx context.Context, tx pgx.Tx, sel Selection, span *ByteSpanRequest) error {
-	agentID, ok := s.inventorySession()
-	if !ok {
-		return nil
+func (s *Store) captureEmittedSource(ctx context.Context, tx pgx.Tx, sel Selection, span *ByteSpanRequest, dest Destination) error {
+	agentID, ok, err := s.resolveInventoryAgentTx(ctx, tx, sel.Record.Scope.Repo, dest)
+	if err != nil || !ok {
+		return err
 	}
 	digest := sha256.Sum256([]byte(sel.Record.Body))
 	var spans []ByteSpanRequest
 	if span != nil {
 		spans = []ByteSpanRequest{*span}
 	}
-	_, err := upsertInventoryTx(ctx, tx, agentID, RecordVersionRef{sel.Record.RecordID, sel.Record.Version}, "", hex.EncodeToString(digest[:]), "emitted", spans)
+	_, err = upsertInventoryTx(ctx, tx, agentID, RecordVersionRef{sel.Record.RecordID, sel.Record.Version}, "", hex.EncodeToString(digest[:]), "emitted", spans)
 	return err
 }
 
@@ -170,14 +224,20 @@ func (s *Store) RetainSource(ctx context.Context, req RetainSourceRequest, dest 
 	if err := validID(req.RequestID); err != nil {
 		return SourceInventoryResult{}, err
 	}
-	agentID, ok := s.inventorySession()
-	if !ok {
+	if !s.hasInventoryIdentity() {
 		return inventoryUnavailable(), nil
 	}
 	return mutate(ctx, s, "source-retain", req.RequestID, struct {
 		Request     RetainSourceRequest
 		Destination Destination
 	}{req, dest}, func(tx pgx.Tx) (SourceInventoryResult, error) {
+		agentID, ok, err := s.resolveInventoryAgentTx(ctx, tx, s.channel.Repo, dest)
+		if err != nil {
+			return SourceInventoryResult{}, err
+		}
+		if !ok {
+			return inventoryUnavailable(), nil
+		}
 		digest, visible, err := inventoryVisible(ctx, tx, s, req.Ref, dest)
 		if err != nil {
 			return SourceInventoryResult{}, err
@@ -201,14 +261,20 @@ func (s *Store) DropSource(ctx context.Context, req DropSourceRequest, dest Dest
 	if err := validID(req.RequestID); err != nil {
 		return SourceInventoryResult{}, err
 	}
-	agentID, ok := s.inventorySession()
-	if !ok {
+	if !s.hasInventoryIdentity() {
 		return inventoryUnavailable(), nil
 	}
 	return mutate(ctx, s, "source-drop", req.RequestID, struct {
 		Request     DropSourceRequest
 		Destination Destination
 	}{req, dest}, func(tx pgx.Tx) (SourceInventoryResult, error) {
+		agentID, ok, err := s.resolveInventoryAgentTx(ctx, tx, s.channel.Repo, dest)
+		if err != nil {
+			return SourceInventoryResult{}, err
+		}
+		if !ok {
+			return inventoryUnavailable(), nil
+		}
 		tag, err := tx.Exec(ctx, `DELETE FROM cairn.session_source_inventory WHERE agent_id=$1 AND record_id=$2 AND version=$3`, agentID, req.Ref.RecordID, req.Ref.Version)
 		if err != nil {
 			return SourceInventoryResult{}, err
@@ -225,8 +291,7 @@ func (s *Store) ListSources(ctx context.Context, req ListSourcesRequest, dest De
 	if req.Limit < 0 || req.Limit > maxInventoryEntries || req.After < 0 {
 		return SourceInventoryResult{}, failure("INVALID_REQUEST", "source list requires a limit of 0-256 and a nonnegative cursor")
 	}
-	agentID, ok := s.inventorySession()
-	if !ok {
+	if !s.hasInventoryIdentity() {
 		return inventoryUnavailable(), nil
 	}
 	limit := req.Limit
@@ -238,6 +303,13 @@ func (s *Store) ListSources(ctx context.Context, req ListSourcesRequest, dest De
 		return SourceInventoryResult{}, err
 	}
 	defer tx.Rollback(ctx)
+	agentID, ok, err := s.resolveInventoryAgentTx(ctx, tx, s.channel.Repo, dest)
+	if err != nil {
+		return SourceInventoryResult{}, err
+	}
+	if !ok {
+		return inventoryUnavailable(), nil
+	}
 	rows, err := tx.Query(ctx, `SELECT record_id::text,version,purpose,body_sha256,extent,spans,basis,updated_at,seq
 		FROM cairn.session_source_inventory WHERE agent_id=$1 AND seq>$2 ORDER BY seq`, agentID, req.After)
 	if err != nil {

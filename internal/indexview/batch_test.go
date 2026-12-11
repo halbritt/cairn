@@ -105,3 +105,71 @@ func TestRunBatchVersionMismatchAndValidation(t *testing.T) {
 		t.Fatalf("batch item wire form: %s", encoded)
 	}
 }
+
+func TestRunBatchStrictAggregateBudgetIncludesStatusAndUsedBytesDigits(t *testing.T) {
+	first, firstExp := batchItem(strings.Repeat("a", 80))
+	second, secondExp := batchItem(strings.Repeat("b", 400))
+	items := []BatchItem{first, second}
+	// Baseline permissive run gives delivered sizes; sweep budgets around the
+	// skeleton, status metadata, and UsedBytes digit boundaries.
+	full, err := RunBatch(context.Background(), BatchRequest{BudgetBytes: 100000, Items: items}, BatchOptions{}, func(_ context.Context, req core.ExpandRequest) (core.Expansion, error) {
+		if req.Handle == first.PullArguments.Handle {
+			return firstExp, nil
+		}
+		return secondExp, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	skeletonProbe, err := RunBatch(context.Background(), BatchRequest{BudgetBytes: 256, Items: []BatchItem{{RecordID: first.RecordID, Version: 1, PullArguments: first.PullArguments}}}, BatchOptions{}, func(_ context.Context, _ core.ExpandRequest) (core.Expansion, error) {
+		return firstExp, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = skeletonProbe
+	for _, outcome := range []string{"ok", "refused", "mismatch"} {
+		seenStatus := false
+		for budget := 256; budget <= full.UsedBytes+16; budget += 3 {
+			res, err := RunBatch(context.Background(), BatchRequest{BudgetBytes: budget, Items: items}, BatchOptions{}, func(_ context.Context, req core.ExpandRequest) (core.Expansion, error) {
+				switch outcome {
+				case "refused":
+					return core.Expansion{}, &core.Error{Code: "EXPANSION_BUDGET_EXCEEDED", Message: "refused"}
+				case "mismatch":
+					mismatch := firstExp
+					mismatch.Selection.Record.RecordID = req.Handle
+					mismatch.Selection.Record.Version = 99
+					return mismatch, nil
+				default:
+					if req.Handle == first.PullArguments.Handle {
+						return firstExp, nil
+					}
+					return secondExp, nil
+				}
+			})
+			if err != nil {
+				if core.Code(err) == "BUDGET_REFUSED" {
+					continue
+				}
+				t.Fatalf("budget=%d outcome=%s err=%v", budget, outcome, err)
+			}
+			encoded, err := json.Marshal(res)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(encoded)+1 > budget || res.UsedBytes != len(encoded)+1 {
+				t.Fatalf("budget=%d outcome=%s overshot or mismeasured: wire=%d used=%d json=%s", budget, outcome, len(encoded)+1, res.UsedBytes, encoded)
+			}
+			for _, it := range res.Items {
+				if (outcome == "ok" && it.Status == "fetched_not_emitted") ||
+					(outcome == "refused" && it.Status == "refused") ||
+					(outcome == "mismatch" && it.Status == "fetched_version_mismatch") {
+					seenStatus = true
+				}
+			}
+		}
+		if !seenStatus {
+			t.Fatalf("did not exercise outcome=%s under tight budgets", outcome)
+		}
+	}
+}

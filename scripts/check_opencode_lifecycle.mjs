@@ -30,8 +30,14 @@ try {
       console.log(JSON.stringify({hookSpecificOutput:{additionalContext:'Cairn lifecycle memory:\\n' + JSON.stringify(view)}}));
       process.exit(0);
     }
-    const text = 'Cairn lifecycle memory:\\n' + JSON.stringify({selected:[], index:[{record_id:"note", version:1}], expanded:{selection:{record:{body:"Useful PostgreSQL lesson"}}}});
-    console.log(JSON.stringify(recall && !event.retained_record_ids.includes("note") ? {hookSpecificOutput:{additionalContext:text}} : {}));
+    if (event.session_id === "ses_inv_only" && recall) {
+      const inv = 'Cairn source inventory from before compaction (references only; re-fetch fresh bodies with index-refs before relying on them):\\n' + JSON.stringify({schema:"cairn.source-inventory/1",entries:[{ref:{record_id:"inv-only",version:1},requires_refetch:true}]});
+      console.log(JSON.stringify({hookSpecificOutput:{additionalContext:inv}}));
+      process.exit(0);
+    }
+    const baseText = 'Cairn lifecycle memory:\\n' + JSON.stringify({selected:[], index:[{record_id:"note", version:1}], expanded:{selection:{record:{body:"Useful PostgreSQL lesson"}}}});
+    const invSuffix = event.source === "compact" ? '\\nCairn source inventory from before compaction:\\n' + JSON.stringify({schema:"cairn.source-inventory/1",entries:[{ref:{record_id:"inv-1",version:1},requires_refetch:true}]}) : "";
+    console.log(JSON.stringify(recall && !event.retained_record_ids.includes("note") ? {hookSpecificOutput:{additionalContext:baseText + invSuffix}} : {}));
   `)
   const engineArgv = [process.execPath, join(root, "engine.mjs"), "--config", "unused"]
   const commands = Object.fromEntries(["SessionStart", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PreCompact", "SessionEnd"].map(name => [name, engineArgv]))
@@ -57,11 +63,19 @@ try {
   await hooks["tool.execute.after"]({ tool: "read", sessionID: "ses_owner" }, { metadata: { display: { type: "file", path: join(root, "store.go") } } })
   await hooks["experimental.session.compacting"]({ sessionID: "ses_owner" }, { context: [] })
   assert.equal(count(await transform([owner()])), 0, "Compaction request must not acquire memory")
-  assert.equal(count(await transform([owner("after-compact")])), 1)
+  const afterCompactOut = await transform([owner("after-compact")])
+  assert.equal(count(afterCompactOut), 1)
+  assert(JSON.stringify(afterCompactOut).includes("cairn.source-inventory/1"), "Post-compaction SessionStart must preserve appended source inventory")
+  const invOnlyOut = await transform([owner("inv-only", "ses_inv_only")])
+  assert(JSON.stringify(invOnlyOut).includes("inv-only"), "Standalone source-inventory context must inject without JSON.parse failure")
   const idle = hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_owner" } } })
   await hooks.dispose()
   await idle
   events = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse)
+  const ownerStarts = events.filter(e => e.session_id === "ses_owner" && e.hook_event_name === "SessionStart")
+  assert.equal(ownerStarts.length, 2)
+  assert.equal(ownerStarts[0].source, "startup")
+  assert.equal(ownerStarts[1].source, "compact")
   const captures = events.filter(e => e.messages)
   assert.equal(captures.length, 2)
   assert(!JSON.stringify(captures).includes("PRIVATE"))

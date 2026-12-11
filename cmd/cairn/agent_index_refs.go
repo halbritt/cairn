@@ -72,6 +72,10 @@ func agentIndexRefs(ctx context.Context, client *localapi.Client, _ *core.AgentS
 			windowBudget = window
 		}
 	})
+	_, memoryRoom, err := indexview.ResolveAllowance(*tokens, 0, tokens, memoryBudget)
+	if err != nil {
+		return nil, err
+	}
 	req := core.CompileRequest{
 		RequestID: *request, Mode: "index", Purpose: "context",
 		Scope:             core.Scope{Repo: *repo, TaskID: *task, RunID: *run},
@@ -96,7 +100,11 @@ func agentIndexRefs(ctx context.Context, client *localapi.Client, _ *core.AgentS
 	if err != nil {
 		return nil, err
 	}
-	view, err := indexview.Present(result.Index, *request, []string{executable, "agent", "--socket", socket, "--token-file", token}, *tokens)
+	room, err := indexview.ResolveViewRoom(result.Index, nil, "", memoryRoom, *tokens)
+	if err != nil {
+		return nil, err
+	}
+	view, err := indexview.Present(result.Index, *request, []string{executable, "agent", "--socket", socket, "--token-file", token}, room)
 	if err != nil {
 		return nil, err
 	}
