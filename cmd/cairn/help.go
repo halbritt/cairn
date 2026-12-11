@@ -65,6 +65,7 @@ Sessions and inboxes
   closures | close-replies (reply and wait-notice reservations; use --help)
 
 Campaigns and work
+  campaign --help (staffing profiles, preview, durable start, status, and recovery)
   status --help (bounded workstream status)
   team --help (campaign descriptions, role labels, and reporting hierarchy)
   ledger --help (hosted campaign ledger and durable operation idempotency)

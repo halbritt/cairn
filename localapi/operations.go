@@ -102,7 +102,7 @@ var (
 )
 
 func init() {
-	all := make([]OperationSpec, 0, len(serverOperations)+len(agentSessionOperations)+len(agentEventOperations)+len(agentWaitOperations)+len(agentStatusOperations)+len(agentTeamOperations)+len(agentLedgerOperations))
+	all := make([]OperationSpec, 0, len(serverOperations)+len(agentSessionOperations)+len(agentEventOperations)+len(agentWaitOperations)+len(agentStatusOperations)+len(agentTeamOperations)+len(agentLedgerOperations)+len(campaignStartOperations))
 	all = append(all, serverOperations...)
 	all = append(all, agentSessionOperations...)
 	all = append(all, agentEventOperations...)
@@ -110,6 +110,7 @@ func init() {
 	all = append(all, agentStatusOperations...)
 	all = append(all, agentTeamOperations...)
 	all = append(all, agentLedgerOperations...)
+	all = append(all, campaignStartOperations...)
 	all = append(all, sourceInventoryOperations...)
 	operationCatalog = all
 	operationsByName = make(map[string]OperationSpec, len(all))

@@ -179,14 +179,14 @@ func normalizeStaffingInventory(inventory []CampaignStaffingCandidate) ([]Campai
 		if !noticeSupersedesKey.MatchString(candidate.ID) || seenCandidates[candidate.ID] ||
 			!noticeSupersedesKey.MatchString(candidate.CapacityKey) || !eventName.MatchString(candidate.Harness) ||
 			!validStaffingModel(candidate.Model) || !validPoolNames(candidate.Capabilities) || len(candidate.Routes) > 16 {
-			return nil, failure("INVALID_INVENTORY", "invalid or duplicate campaign staffing candidate")
+			return nil, failure("INTEGRITY_FAILURE", "invalid or duplicate campaign staffing candidate in trusted inventory")
 		}
 		seenCandidates[candidate.ID] = true
 		seenRoutes := make(map[string]bool, len(candidate.Routes))
 		for _, route := range candidate.Routes {
 			if !noticeSupersedesKey.MatchString(route.ID) || seenRoutes[route.ID] ||
 				(route.Reason != "" && (!eventName.MatchString(route.Reason) || route.Ready)) {
-				return nil, failure("INVALID_INVENTORY", "invalid or duplicate campaign staffing route")
+				return nil, failure("INTEGRITY_FAILURE", "invalid or duplicate campaign staffing route in trusted inventory")
 			}
 			seenRoutes[route.ID] = true
 		}

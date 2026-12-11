@@ -28,9 +28,10 @@ type CampaignStaffingRolePreferences struct {
 }
 
 type CampaignStaffingProfileQuery struct {
-	Repo     string `json:"repo,omitempty"`
-	Project  string `json:"project,omitempty"`
-	Revision int64  `json:"revision,omitempty"` // zero selects the latest revision
+	Repo             string `json:"repo,omitempty"`
+	Project          string `json:"project,omitempty"`
+	Revision         int64  `json:"revision,omitempty"` // zero selects the latest revision
+	IncludeEffective bool   `json:"include_effective,omitempty"`
 }
 
 type SetCampaignStaffingProfileRequest struct {
@@ -42,12 +43,13 @@ type SetCampaignStaffingProfileRequest struct {
 }
 
 type CampaignStaffingProfile struct {
-	Repo        string                      `json:"repo"`
-	Project     string                      `json:"project,omitempty"`
-	Revision    int64                       `json:"revision"`
-	Preferences CampaignStaffingPreferences `json:"preferences"`
-	UpdatedBy   string                      `json:"updated_by,omitempty"`
-	UpdatedAt   *time.Time                  `json:"updated_at,omitempty"`
+	Repo                 string                       `json:"repo"`
+	Project              string                       `json:"project,omitempty"`
+	Revision             int64                        `json:"revision"`
+	Preferences          CampaignStaffingPreferences  `json:"preferences"`
+	EffectivePreferences *CampaignStaffingPreferences `json:"effective_preferences,omitempty"`
+	UpdatedBy            string                       `json:"updated_by,omitempty"`
+	UpdatedAt            *time.Time                   `json:"updated_at,omitempty"`
 }
 
 func validStaffingModel(model string) bool {
@@ -99,9 +101,6 @@ func validateStaffingPreferences(p CampaignStaffingPreferences) error {
 }
 
 func (s *Store) campaignStaffingScope(repo, project string) (string, error) {
-	if err := s.requireOperator(); err != nil {
-		return "", err
-	}
 	if project == "*" || len(project) > 256 || !utf8.ValidString(project) ||
 		strings.TrimSpace(project) != project || strings.ContainsAny(project, "\x00\r\n") {
 		return "", failure("INVALID_REQUEST", "project must be an explicit identifier")
@@ -133,7 +132,7 @@ func (s *Store) CampaignStaffingProfile(ctx context.Context, req CampaignStaffin
 	if req.Revision < 0 {
 		return CampaignStaffingProfile{}, failure("INVALID_REQUEST", "profile revision must be nonnegative")
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.beginLevel(ctx, pgx.RepeatableRead)
 	if err != nil {
 		return CampaignStaffingProfile{}, err
 	}
@@ -141,6 +140,19 @@ func (s *Store) CampaignStaffingProfile(ctx context.Context, req CampaignStaffin
 	profile, err := campaignStaffingProfileTx(ctx, tx, repo, req.Project, req.Revision)
 	if err != nil {
 		return CampaignStaffingProfile{}, err
+	}
+	if req.IncludeEffective {
+		var eff CampaignStaffingPreferences
+		if req.Project == "" {
+			eff = effectiveStaffingPreferences(profile.Preferences)
+		} else {
+			collection, err := campaignStaffingProfileTx(ctx, tx, repo, "", 0)
+			if err != nil {
+				return CampaignStaffingProfile{}, err
+			}
+			eff = effectiveStaffingPreferences(collection.Preferences, profile.Preferences)
+		}
+		profile.EffectivePreferences = &eff
 	}
 	return profile, tx.Commit(ctx)
 }

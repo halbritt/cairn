@@ -25,6 +25,7 @@ Everyday operations:
   closures, close-replies: inspect and close reply reservations (--help)
   status       Read or update the bounded workstream status board (--help)
   team         Record campaign descriptions, member role labels, and reporting chains (--help)
+  campaign     Configure campaign staffing profiles, preview selection, and manage starts (--help)
   ledger       Read or update the hosted campaign ledger and journaled operations (--help)
   ticket       Open, list, hand off, or close campaign tickets (--help)
   documentarian-status, documentarian-propose   Inspect the brief or contribute evidence

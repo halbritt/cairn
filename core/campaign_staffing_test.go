@@ -128,7 +128,67 @@ func TestCampaignStaffingHonorsPermissionsAndPreferenceOrder(t *testing.T) {
 	_, err = resolveCampaignStaffing(req, CampaignStaffingProfile{}, CampaignStaffingProfile{}, inventory)
 	requireCode(t, err, "INVALID_REQUEST")
 	_, err = resolveCampaignStaffing(CampaignStaffingRequest{}, CampaignStaffingProfile{}, CampaignStaffingProfile{}, append(inventory, inventory[0]))
-	requireCode(t, err, "INVALID_INVENTORY")
+	requireCode(t, err, "INTEGRITY_FAILURE")
+}
+
+func TestCampaignStaffingRequestAllowedRoutesCannotEnableForbiddenRoute(t *testing.T) {
+	// Collection restricts to subscription; host launcher only authorizes subscription
+	// and marks paid-api as forbidden (openrouter is absent from launcher inventory).
+	collection := CampaignStaffingProfile{
+		Revision: 1,
+		Preferences: CampaignStaffingPreferences{Roles: map[string]CampaignStaffingRolePreferences{
+			"lead": {AllowedRoutes: []string{"subscription"}},
+		}},
+	}
+	inventory := []CampaignStaffingCandidate{{
+		ID: "launcher:codex-sub", CapacityKey: "account:codex-sub", Harness: "codex", Model: "gpt-6.2-astra",
+		Routes: []CampaignStaffingRoute{
+			{ID: "subscription", Ready: true},
+			{ID: "paid-api", Ready: false, Reason: "route_forbidden"},
+		},
+	}}
+	// Request tries to override AllowedRoutes to select a forbidden paid route or an absent provider.
+	for _, tc := range []struct {
+		name        string
+		allowed     []string
+		wantCode    string
+		wantReasons []string
+	}{
+		{name: "absent_openrouter", allowed: []string{"openrouter"}, wantCode: "permission_route_unavailable"},
+		{name: "forbidden_paid_api", allowed: []string{"paid-api"}, wantCode: "launch_unavailable", wantReasons: []string{"route_forbidden"}},
+		{name: "mixed_forbidden_and_absent", allowed: []string{"openrouter", "paid-api"}, wantCode: "launch_unavailable", wantReasons: []string{"route_forbidden"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := CampaignStaffingRequest{
+				Repo: "fixture", Project: "cairn",
+				Overrides: CampaignStaffingPreferences{Roles: map[string]CampaignStaffingRolePreferences{
+					"lead": {AllowedRoutes: tc.allowed, PreferredRoutes: tc.allowed},
+				}},
+			}
+			preview, err := resolveCampaignStaffing(req, collection, CampaignStaffingProfile{}, inventory)
+			if err != nil {
+				t.Fatalf("resolve failed: %v", err)
+			}
+			for _, a := range preview.Assignments {
+				if a.Role == "lead" {
+					t.Fatalf("forbidden route was selected for lead: %+v", a)
+				}
+			}
+			var leadBlocker *CampaignStaffingBlocker
+			for i := range preview.Blockers {
+				if preview.Blockers[i].Role == "lead" {
+					leadBlocker = &preview.Blockers[i]
+					break
+				}
+			}
+			if leadBlocker == nil || leadBlocker.Code != tc.wantCode {
+				t.Fatalf("lead blocker = %+v, want code %s", leadBlocker, tc.wantCode)
+			}
+			if len(tc.wantReasons) > 0 && !slices.Equal(leadBlocker.RouteReasons, tc.wantReasons) {
+				t.Fatalf("lead route reasons = %v, want %v", leadBlocker.RouteReasons, tc.wantReasons)
+			}
+		})
+	}
 }
 
 func TestCampaignStaffingProfileStorage(t *testing.T) {
@@ -136,12 +196,13 @@ func TestCampaignStaffingProfileStorage(t *testing.T) {
 	repo := "fixture:staffing-" + uuid.NewString()
 	op := testStore(t, Channel{Principal: "operator:staffing", Operator: true})
 	agent := testStore(t, Channel{Principal: "agent:staffing", Repo: repo})
+	otherAgent := testStore(t, Channel{Principal: "agent:other", Repo: "fixture:other-" + uuid.NewString()})
 	query := CampaignStaffingProfileQuery{Repo: repo}
 	defaultProfile, err := op.CampaignStaffingProfile(ctx, query)
 	if err != nil || defaultProfile.Revision != 0 {
 		t.Fatalf("unset profile %+v: %v", defaultProfile, err)
 	}
-	_, err = agent.CampaignStaffingProfile(ctx, query)
+	_, err = otherAgent.CampaignStaffingProfile(ctx, query)
 	requireCode(t, err, "AUTHORITY_DENIED")
 
 	collectionWrite := SetCampaignStaffingProfileRequest{
@@ -150,13 +211,23 @@ func TestCampaignStaffingProfileStorage(t *testing.T) {
 			"lead": {RequiredCapabilities: []string{"collection"}, PreferredModels: []string{"collection-model"}},
 		}},
 	}
-	_, err = agent.SetCampaignStaffingProfile(ctx, collectionWrite)
+	_, err = otherAgent.SetCampaignStaffingProfile(ctx, collectionWrite)
 	requireCode(t, err, "AUTHORITY_DENIED")
-	_, err = agent.PreviewCampaignStaffing(ctx, CampaignStaffingRequest{Repo: repo}, nil)
+	_, err = otherAgent.PreviewCampaignStaffing(ctx, CampaignStaffingRequest{Repo: repo}, nil)
 	requireCode(t, err, "AUTHORITY_DENIED")
 	first, err := op.SetCampaignStaffingProfile(ctx, collectionWrite)
 	if err != nil || first.Revision != 1 || first.UpdatedBy != "operator:staffing" || first.UpdatedAt == nil {
 		t.Fatalf("created profile %+v: %v", first, err)
+	}
+	// Same-repo authenticated agent can read effective profile and preview from store.
+	agentEffective, err := agent.CampaignStaffingProfile(ctx, CampaignStaffingProfileQuery{Repo: repo, IncludeEffective: true})
+	if err != nil || agentEffective.Revision != 1 || agentEffective.EffectivePreferences == nil ||
+		!slices.Equal(agentEffective.EffectivePreferences.Roles["lead"].RequiredCapabilities, []string{"collection"}) {
+		t.Fatalf("agent effective profile %+v: %v", agentEffective, err)
+	}
+	agentPreview, err := agent.PreviewCampaignStaffingFromStore(ctx, CampaignStaffingRequest{Repo: repo}, Destination{Name: "hosted"})
+	if err != nil || agentPreview.CollectionRevision != 1 {
+		t.Fatalf("agent store preview %+v: %v", agentPreview, err)
 	}
 	again, err := op.SetCampaignStaffingProfile(ctx, collectionWrite)
 	if err != nil || again.Revision != 1 || again.UpdatedAt == nil || !first.UpdatedAt.Equal(*again.UpdatedAt) {

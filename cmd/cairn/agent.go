@@ -149,6 +149,15 @@ func buildAgentSubcommandCatalog() map[string]agentSubcommandSpec {
 			},
 		},
 		{
+			Name:        "campaign",
+			Operation:   "campaign-start-preview",
+			AcceptsArgs: true,
+			Help:        func() (commandHelp, error) { return commandHelp(campaignHelp), nil },
+			Dispatch: func(ctx context.Context, client *localapi.Client, session *core.AgentSessionRef, _, _ string, args []string, input io.Reader) (any, error) {
+				return campaignCommand(ctx, args, input, client, session)
+			},
+		},
+		{
 			Name:        "ledger",
 			Operation:   "ledger-get",
 			AcceptsArgs: true,

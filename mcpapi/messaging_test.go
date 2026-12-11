@@ -25,7 +25,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-var messagingToolNames = []string{"cairn_ack", "cairn_agents", "cairn_complete", "cairn_event_status", "cairn_inbox", "cairn_renew", "cairn_send"}
+var messagingToolNames = []string{"cairn_ack", "cairn_agents", "cairn_campaign_config", "cairn_campaign_preview", "cairn_complete", "cairn_event_status", "cairn_inbox", "cairn_renew", "cairn_send"}
 
 type fakeCall struct {
 	Operation string

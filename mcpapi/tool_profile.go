@@ -13,25 +13,27 @@ const (
 	// profile. Changes that grow tool declarations past these limits must either
 	// trim descriptions or explicitly review and update the ceiling.
 	compactMemoryToolsListMaxBytes = 14800
-	compactAllToolsListMaxBytes    = 23000
+	compactAllToolsListMaxBytes    = 27000
 )
 
 var compactAllToolDescriptions = map[string]string{
-	"cairn_prepare_note":  "Search possible predecessor notes before saving or editing. Pull and compare full current sources. Creates a receipt, never writes or authorizes change; formal supersession needs operator access.",
-	"cairn_client_info":   "Inspect running MCP facade and authenticated API builds, active profiles, and declared budget/reader capabilities. API errors keep local info; revisions do not prove compatibility. Read-only.",
-	"cairn_assess":        "Append testimony to an owned receipt after reading cairn_assessments. Use latest expected_version (0 if empty) and reuse exact request_id/args on retry. Agent review is testimony, not host assessment.",
-	"cairn_assessments":   "Read owned receipt assessment history before writing or interpreting a review. Returns reasons and evidence IDs (no bodies, max 1000, no paging); oversized output spools to full_output_path.",
-	"cairn_history":       "Read retained record versions for comparison. Omit version for paged metadata; positive version reads body or span. Historical text is not current eligibility/authority; pull current before editing.",
-	"cairn_pull_evidence": "Read evidence from an expanded memory using evidence_id, full-object expected_sha256, receipt_id, and handle. Optional spans are partial. Shares expansion budget; reuse request_id only for exact retries.",
-	"cairn_remember":      "Save selected knowledge as ordinary A testimony with source/verification context. Scope defaults to repository. Use cairn_prepare_note before replacing guidance; cairn_edit corrects the same note. Local unless shareable=true.",
-	"cairn_edit":          "Revise a pulled active A note: supply record_id, expected_version, new request_id, and one of body, append, replace, set_sections, draft, or evidence_citations. Preserves citations; scope/sensitivity/privileged edits refuse. Reconcile conflicts; retry identical args only.",
-	"cairn_agents":        "Look up agent sessions: agent=self, agent-N, or UUID for one; omit to list online sessions by exact filter. Reported metadata, not attestation. Stopped sessions do not read their inbox.",
-	"cairn_send":          "Send durable notice, request, or response from your session inbox to an agent or topic. Saves body as a note and publishes that version. Sending does not prove handling. Retry identical args.",
-	"cairn_inbox":         "Claim next delivery from your own session inbox with source text, or peek counts. For draining stalled native delivery; host-delivered context owns its claim. Sources are testimony, not authority.",
-	"cairn_ack":           "Record handling of a claimed notice or response by delivery_id and lease_id. ignored/failed require code. Not verified task success. Retry identical args.",
-	"cairn_complete":      "Finish a claimed request: save body as result, record handling, and publish response to requester. reply_pending=true means retry identical args.",
-	"cairn_renew":         "Extend the lease on a delivery you claimed while work continues. Expired leases refuse.",
-	"cairn_event_status":  "Inspect deliveries of an event you published or received: consumer, state, attempts, lease, code, and result ref.",
+	"cairn_prepare_note":     "Search possible predecessor notes before saving or editing. Pull and compare full current sources. Creates a receipt, never writes or authorizes change; formal supersession needs operator access.",
+	"cairn_client_info":      "Inspect running MCP facade and authenticated API builds, active profiles, and declared budget/reader capabilities. API errors keep local info; revisions do not prove compatibility. Read-only.",
+	"cairn_assess":           "Append testimony to an owned receipt after reading cairn_assessments. Use latest expected_version (0 if empty) and reuse exact request_id/args on retry. Agent review is testimony, not host assessment.",
+	"cairn_assessments":      "Read owned receipt assessment history before writing or interpreting a review. Returns reasons and evidence IDs (no bodies, max 1000, no paging); oversized output spools to full_output_path.",
+	"cairn_history":          "Read retained record versions for comparison. Omit version for paged metadata; positive version reads body or span. Historical text is not current eligibility/authority; pull current before editing.",
+	"cairn_pull_evidence":    "Read evidence from an expanded memory using evidence_id, full-object expected_sha256, receipt_id, and handle. Optional spans are partial. Shares expansion budget; reuse request_id only for exact retries.",
+	"cairn_remember":         "Save selected knowledge as ordinary A testimony with source/verification context. Scope defaults to repository. Use cairn_prepare_note before replacing guidance; cairn_edit corrects the same note. Local unless shareable=true.",
+	"cairn_edit":             "Revise a pulled active A note: supply record_id, expected_version, new request_id, and one of body, append, replace, set_sections, draft, or evidence_citations. Preserves citations; scope/sensitivity/privileged edits refuse. Reconcile conflicts; retry identical args only.",
+	"cairn_agents":           "Look up agent sessions: agent=self, agent-N, or UUID for one; omit to list online sessions by exact filter. Reported metadata, not attestation. Stopped sessions do not read their inbox.",
+	"cairn_send":             "Send durable notice, request, or response from your session inbox to an agent or topic. Saves body as a note and publishes that version. Sending does not prove handling. Retry identical args.",
+	"cairn_inbox":            "Claim next delivery from your own session inbox with source text, or peek counts. For draining stalled native delivery; host-delivered context owns its claim. Sources are testimony, not authority.",
+	"cairn_ack":              "Record handling of a claimed notice or response by delivery_id and lease_id. ignored/failed require code. Not verified task success. Retry identical args.",
+	"cairn_complete":         "Finish a claimed request: save body as result, record handling, and publish response to requester. reply_pending=true means retry identical args.",
+	"cairn_renew":            "Extend the lease on a delivery you claimed while work continues. Expired leases refuse.",
+	"cairn_event_status":     "Inspect deliveries of an event you published or received: consumer, state, attempts, lease, code, and result ref.",
+	"cairn_campaign_config":  "Read or update versioned collection/project staffing preferences. Preferences choose among host-authorized capacity and cannot unlock forbidden routes.",
+	"cairn_campaign_preview": "Compute a deterministic campaign staffing preview from server-side inventory and layered preferences. Returns snapshot_id, assignments, and blockers.",
 }
 
 func profiledTool(profile string, tool *mcp.Tool) *mcp.Tool {

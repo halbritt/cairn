@@ -863,5 +863,5 @@ func addMessagingTools(server *mcp.Server, tools messagingTools) error {
 	mcp.AddTool(server, completeTool, tools.complete)
 	mcp.AddTool(server, renewTool, tools.renew)
 	mcp.AddTool(server, eventStatusTool, tools.eventStatus)
-	return nil
+	return addCampaignStartTools(server, tools)
 }

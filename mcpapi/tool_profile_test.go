@@ -194,19 +194,21 @@ func allDeclarations(t *testing.T, profile string) map[string]mcp.Tool {
 
 func TestCompactToolsListSerializedByteCeilingAndArgSchemaContract(t *testing.T) {
 	schemaCompacted := map[string]bool{
-		"cairn_search":       true,
-		"cairn_prepare_note": true,
-		"cairn_remember":     true,
-		"cairn_edit":         true,
-		"cairn_history":      true,
-		"cairn_assessments":  true,
-		"cairn_agents":       true,
-		"cairn_send":         true,
-		"cairn_inbox":        true,
-		"cairn_ack":          true,
-		"cairn_complete":     true,
-		"cairn_renew":        true,
-		"cairn_event_status": true,
+		"cairn_search":           true,
+		"cairn_prepare_note":     true,
+		"cairn_remember":         true,
+		"cairn_edit":             true,
+		"cairn_history":          true,
+		"cairn_assessments":      true,
+		"cairn_agents":           true,
+		"cairn_send":             true,
+		"cairn_inbox":            true,
+		"cairn_ack":              true,
+		"cairn_complete":         true,
+		"cairn_renew":            true,
+		"cairn_event_status":     true,
+		"cairn_campaign_config":  true,
+		"cairn_campaign_preview": true,
 	}
 	for _, tc := range []struct {
 		name      string
@@ -215,7 +217,7 @@ func TestCompactToolsListSerializedByteCeilingAndArgSchemaContract(t *testing.T)
 		ceiling   int
 	}{
 		{name: "memory-10", messaging: false, wantCount: 10, ceiling: compactMemoryToolsListMaxBytes},
-		{name: "all-17", messaging: true, wantCount: 17, ceiling: compactAllToolsListMaxBytes},
+		{name: "all-19", messaging: true, wantCount: 19, ceiling: compactAllToolsListMaxBytes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			full, fullWire := listToolsSerialized(t, "full", tc.messaging)
