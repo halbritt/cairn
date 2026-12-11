@@ -16,6 +16,9 @@ or the [quickstart](quickstart.md) to try it with a local PostgreSQL store.
   exchange requests and results.
 - [Coordinate a bounded group of workers](guides/scoped-coordination.md): send one
   review to exact recipients, wait for replies, link selected results and tear down.
+- [Dispatch campaign work](guides/campaign-dispatch.md),
+  [maintain a campaign brief as documentarian](guides/campaign-documentarian.md),
+  and [track campaign tickets](guides/campaign-tickets.md).
 - [Operate work coordination](operator/work-coordination.md): inspect Plane work,
   link exact deliverables, wait for responses and manage quiet notices.
 - [Find an agent and inspect its inbox](guides/swarm-navigation.md) from
@@ -155,6 +158,7 @@ The feature references below cover behavior, configuration, and failure paths.
 - [Closure reservations for replies and wait notices](closure-reservations.md)
 - [Operator review and explicit reissue](event-recovery.md)
 - [Workstream status board](workstream-status-board.md)
+- [Issue evidence in the Decision Desk](issue-evidence.md)
 - [Worker provider failures](provider-failures.md)
 - [Multiple machines](multi-machine.md)
 

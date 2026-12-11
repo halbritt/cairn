@@ -8,8 +8,8 @@ the harness label `muse` in [observed clients](../client-observations.md).
 Before installing, you need a running Cairn API and an ordinary agent token
 file, as described in [MCP setup](overview.md#choose-your-client).
 For the plugin, export `CAIRN_SOCKET`, `CAIRN_TOKEN_FILE`, and `CAIRN_REPO`
-with the socket path, token-file path, and collection identifier for your
-installation.
+when your installation differs from the defaults listed in
+[Install the plugin](#install-the-plugin).
 
 ## Install the plugin
 

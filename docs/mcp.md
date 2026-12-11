@@ -146,11 +146,14 @@ a current search and pull before acting.
 
 With the compact view enabled, the facade checks the full MCP envelopes for
 search and note-body pulls, including metadata and JSON escaping. An oversized
-result returns `BUDGET_REFUSED`. Evidence pulls still have to pass the server's
-receipt and byte limits. A successful evidence result that exceeds the facade's
-presentation cap is spooled to a private local file. The tool returns
-`full_output_path` and includes an excerpt when it fits. Read the complete
-requested extent when checking the evidence.
+result returns `BUDGET_REFUSED`.
+
+Evidence pulls still have to pass the server's receipt and byte limits. In
+either search view, the facade spools a successful evidence result larger than
+the presentation cap (the smaller of `--output-max-bytes` and `--tokens`) to a
+private local file. The tool returns `full_output_path` and includes an excerpt
+when it fits. With the cap disabled, the facade returns the full result. Read
+the complete requested extent when checking the evidence.
 
 `--tool-profile compact/2` is the default MCP tool-description profile and
 shortens descriptions and argument-schema descriptions across all memory and
@@ -247,8 +250,8 @@ replaced.
 ## Tools
 
 The default facade exposes tools to search and pull memory and evidence, prepare
-and save notes, revise notes, inspect history and assessments, and check the
-connection with `cairn_client_info`. Use the
+and save notes, revise notes, inspect history, read assessments, record them
+with `cairn_assess`, and check the connection with `cairn_client_info`. Use the
 [MCP tool reference](reference/mcp-tools.md) for arguments and result fields.
 
 Add `--messaging` to expose session inbox tools. A session-bound messaging
@@ -442,9 +445,10 @@ retrieval-only access. `--codex-thread` requires each search call to carry `_met
 repository. Repeated searches within a conversation keep that scope; new
 conversations get distinct scopes. This groups a whole conversation, including
 multiple turns, and does not identify execution attempts or prove task outcomes.
-The API profile controls identity, repository access and destination. Capture
-defaults to repository scope. Explicit `task` and `run` capture use the
-thread-derived labels described in [capture scope](#choose-capture-scope).
+The thread ID is a host declaration. The API profile authenticates the caller
+and controls repository access and destination. Capture defaults to repository
+scope. Explicit `task` and `run` capture use the thread-derived labels
+described in [capture scope](#choose-capture-scope).
 Pulls use their original receipts and existing caller and destination checks.
 
 The flag cannot be combined with `--task` or `--run`. Missing or invalid metadata
