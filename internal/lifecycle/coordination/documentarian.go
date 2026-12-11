@@ -28,6 +28,7 @@ func (c *CLI) documentarianPulse(ctx context.Context, config, agent, session *va
 type documentarianPack struct {
 	text          string
 	seen          *value.Value
+	editorial     string
 	ledgerText    string
 	ledgerAck     *value.Value
 	ledgerSession *value.Value
@@ -38,6 +39,10 @@ type documentarianPack struct {
 // presence hint, which covers any active membership; without it this is a
 // no-op and solo sessions make no extra call.
 func (c *CLI) withCampaignDelta(ctx context.Context, config, state, session *value.Value, campaign string, pack documentarianPack) documentarianPack {
+	// The editorial block is kept separately so a path that cannot carry both
+	// parts (the inbox-recall bridge, see formatHookTurnOutput) can send the
+	// editorial block alone and leave the ledger delta owed.
+	pack.editorial = pack.text
 	text, ack := c.campaignDeltaWakePack(ctx, config, state, session, campaign)
 	if text == "" || ack == nil {
 		return pack

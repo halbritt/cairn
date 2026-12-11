@@ -267,8 +267,17 @@ func (s *Store) CampaignLedgerDelta(ctx context.Context, req CampaignLedgerDelta
 	_, _, relevant := campaignRoleRelevance(camp, s.channel.Principal)
 	now := time.Now()
 	var candidates, omittedClosed []CampaignLedgerItem
+	outOfView := map[string]bool{}
 	for _, it := range items {
 		if !relevant(it) {
+			// An item this session already holds that has since moved out of
+			// its view (reassigned, re-parented) is owed exactly once, so the
+			// previous owner learns it no longer has it. The ack then drops
+			// the item from the baseline instead of advancing it.
+			if rev, held := delivered[it.Kind+"\x00"+it.ItemKey]; !full && held && it.Revision > rev {
+				candidates = append(candidates, it)
+				outOfView[it.Kind+"\x00"+it.ItemKey] = true
+			}
 			continue
 		}
 		if full {
@@ -306,6 +315,9 @@ func (s *Store) CampaignLedgerDelta(ctx context.Context, req CampaignLedgerDelta
 	total := len(header)
 	for i, it := range candidates {
 		lines[i] = fmt.Sprintf("%s:%s (%s->%s) %s\n", it.Kind, it.ItemKey, it.Owner, it.Status, it.Summary)
+		if outOfView[it.Kind+"\x00"+it.ItemKey] {
+			lines[i] = fmt.Sprintf("%s:%s (%s->%s) %s [moved out of your view]\n", it.Kind, it.ItemKey, it.Owner, it.Status, it.Summary)
+		}
 		total += len(lines[i])
 	}
 	limit := budget
@@ -443,12 +455,39 @@ func (s *Store) AckCampaignLedgerDelta(ctx context.Context, req AckCampaignLedge
 				return empty, err
 			}
 		}
+		_, _, relevant := campaignRoleRelevance(camp, s.channel.Principal)
 		for _, it := range req.Items {
+			// Acks are checked against the live item: a nonexistent item is
+			// ignored, a revision above the current one is clamped (a stray
+			// ack must not hide future edits), and an item no longer in this
+			// session's view leaves the baseline so its later edits are not
+			// delivered to a former owner.
+			var owner string
+			var current int64
+			err := tx.QueryRow(ctx, `SELECT owner, revision FROM cairn.campaign_ledger_item WHERE repo=$1 AND campaign=$2 AND kind=$3 AND item_key=$4`,
+				repo, camp.Campaign, it.Kind, it.ItemKey).Scan(&owner, &current)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return empty, err
+			}
+			if !relevant(CampaignLedgerItem{Kind: it.Kind, ItemKey: it.ItemKey, Owner: owner}) {
+				if _, err := tx.Exec(ctx, `DELETE FROM cairn.campaign_delivery_baseline WHERE agent_id=$1 AND repo=$2 AND campaign=$3 AND kind=$4 AND item_key=$5`,
+					ref.AgentID, repo, camp.Campaign, it.Kind, it.ItemKey); err != nil {
+					return empty, err
+				}
+				continue
+			}
+			revision := it.Revision
+			if revision > current {
+				revision = current
+			}
 			if _, err := tx.Exec(ctx, `INSERT INTO cairn.campaign_delivery_baseline(agent_id, repo, campaign, kind, item_key, delivered_revision, absorbed)
 				VALUES($1,$2,$3,$4,$5,$6,false)
 				ON CONFLICT(agent_id, repo, campaign, kind, item_key)
 				DO UPDATE SET delivered_revision=GREATEST(cairn.campaign_delivery_baseline.delivered_revision, EXCLUDED.delivered_revision)`,
-				ref.AgentID, repo, camp.Campaign, it.Kind, it.ItemKey, it.Revision); err != nil {
+				ref.AgentID, repo, camp.Campaign, it.Kind, it.ItemKey, revision); err != nil {
 				return empty, err
 			}
 		}

@@ -360,3 +360,111 @@ func TestCampaignDeliveryLocalSensitivityHiddenFromShareable(t *testing.T) {
 	_, err = rootView.CampaignLedgerDelta(ctx, CampaignLedgerDeltaRequest{Repo: f.repo, Campaign: "privdelta"}, f.dest)
 	requireCode(t, err, "DESTINATION_PROHIBITED")
 }
+
+// Review F2: a change that moves an item out of a session's view (here the
+// worker's assignment is reassigned to the lead and cancelled) is delivered to
+// the previous holder exactly once, and its later edits are not.
+func TestCampaignDeliveryReassignAwayDeliveredOnce(t *testing.T) {
+	d := newCampaignDeliveryFixture(t, "reassign")
+	d.set(t, d.leadView, SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "a1", Owner: d.worker.Inbox, Status: "dispatched", Summary: "Worker slice"})
+	if seen := d.deltaAckAll(t, d.workerView, 0, 0); !seen["assignment/a1"] {
+		t.Fatalf("worker never got a1: %v", seen)
+	}
+	d.set(t, d.leadView, SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "a1", Owner: d.lead.Inbox, Status: "cancelled", Summary: "Reassigned; stop work"})
+	out := d.delta(t, d.workerView, 0, 0)
+	if out.Mode != "delta" || len(out.Ack) != 1 || out.Ack[0].ItemKey != "a1" || !strings.Contains(out.Text, "moved out of your view") || !strings.Contains(out.Text, "cancelled") {
+		t.Fatalf("previous owner not told a1 moved away: %+v", out)
+	}
+	d.ack(t, d.workerView, out, "")
+	if again := d.delta(t, d.workerView, 0, 0); again.Text != "" {
+		t.Fatalf("moved-away item delivered twice: %q", again.Text)
+	}
+	d.set(t, d.leadView, SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "a1", Summary: "Lead keeps editing"})
+	if later := d.delta(t, d.workerView, 0, 0); later.Text != "" {
+		t.Fatalf("former owner keeps receiving edits of a moved-away item: %q", later.Text)
+	}
+}
+
+// Review F4: a shareable-destination member of a local campaign gets nothing,
+// whether it names the campaign or relies on resolution, and no presence hint.
+// (The destination-mismatch test above never reaches these guards.)
+func TestCampaignDeliveryLocalCampaignHiddenFromShareableMember(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	localDst := Destination{Name: "local", AllowLocal: true}
+	root := f.register(nativeAgent{Binding: "delta-local-root2", Dest: &localDst})
+	rootView, err := f.receiver.ForAgentSession(sessionRef(root), localDst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := f.register(nativeAgent{Binding: "delta-share-worker"})
+	workerView := f.view(sessionRef(worker))
+	if _, err := rootView.SetTeamCampaign(ctx, SetTeamCampaignRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "privmember", RootAgent: root.Inbox, Sensitivity: "local"}, localDst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rootView.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "privmember", Member: worker.Inbox, Lead: root.Inbox, Role: "worker"}, localDst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rootView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "privmember", Kind: "assignment", ItemKey: "secret1", Owner: worker.Inbox, Status: "planned", Summary: "LOCAL-ONLY-SUMMARY"}, localDst); err != nil {
+		t.Fatal(err)
+	}
+	out, err := workerView.CampaignLedgerDelta(ctx, CampaignLedgerDeltaRequest{Repo: f.repo, Campaign: "privmember"}, f.dest)
+	if err == nil || strings.Contains(out.Text, "LOCAL-ONLY") {
+		t.Fatalf("local campaign rendered to a shareable member by name: %+v %v", out, err)
+	}
+	out, err = workerView.CampaignLedgerDelta(ctx, CampaignLedgerDeltaRequest{Repo: f.repo}, f.dest)
+	requireCode(t, err, "NOT_FOUND")
+	if strings.Contains(out.Text, "LOCAL-ONLY") {
+		t.Fatalf("local campaign rendered through resolution: %+v", out)
+	}
+	_, err = workerView.AckCampaignLedgerDelta(ctx, AckCampaignLedgerDeltaRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "privmember",
+		Items: []CampaignDeltaAckItem{{Kind: "assignment", ItemKey: "secret1", Revision: 1}}}, f.dest)
+	if err == nil {
+		t.Fatal("shareable member acked a local campaign")
+	}
+	hb, err := f.receiver.HeartbeatAgent(ctx, sessionRef(worker), f.dest)
+	if err != nil || hb.LedgerCampaign != "" {
+		t.Fatalf("presence hint names a local campaign for a shareable session: %q %v", hb.LedgerCampaign, err)
+	}
+}
+
+// Review F6: acks are checked against live items. A revision above the
+// current one is clamped (later edits still arrive) and a nonexistent item
+// leaves no baseline row.
+func TestCampaignDeliveryAckClampedToLiveItems(t *testing.T) {
+	ctx := context.Background()
+	d := newCampaignDeliveryFixture(t, "clamp")
+	d.set(t, d.leadView, SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "a1", Owner: d.worker.Inbox, Status: "planned", Summary: "Slice one"})
+	first := d.delta(t, d.rootView, 0, 0)
+	d.ack(t, d.rootView, first, "")
+	if _, err := d.rootView.AckCampaignLedgerDelta(ctx, AckCampaignLedgerDeltaRequest{RequestID: uuid.NewString(), Repo: d.f.repo, Campaign: d.campaign,
+		Items: []CampaignDeltaAckItem{{Kind: "assignment", ItemKey: "a1", Revision: 99}, {Kind: "hold", ItemKey: "ghost", Revision: 5}}}, d.f.dest); err != nil {
+		t.Fatal(err)
+	}
+	var ghosts int
+	if err := d.f.receiver.pool.QueryRow(ctx, `SELECT count(*) FROM cairn.campaign_delivery_baseline WHERE agent_id=$1 AND item_key='ghost'`, d.root.AgentID).Scan(&ghosts); err != nil || ghosts != 0 {
+		t.Fatalf("nonexistent item baselined: %d %v", ghosts, err)
+	}
+	d.set(t, d.leadView, SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "a1", Summary: "Slice one, external edit"})
+	if out := d.delta(t, d.rootView, 0, 0); !strings.Contains(out.Text, "external edit") {
+		t.Fatalf("over-revision ack hid a later edit: %+v", out)
+	}
+}
+
+// Review F7: acking an empty full snapshot creates the cursor, so own writes
+// are absorbed from the start while other sessions still receive them.
+func TestCampaignDeliveryEmptyFullAckStartsAbsorption(t *testing.T) {
+	d := newCampaignDeliveryFixture(t, "emptyfull")
+	empty := d.delta(t, d.rootView, 0, 0)
+	if empty.Mode != "full" || empty.Text != "" || len(empty.Ack) != 0 {
+		t.Fatalf("expected an empty full snapshot: %+v", empty)
+	}
+	d.ack(t, d.rootView, empty, "")
+	d.set(t, d.rootView, SetCampaignLedgerItemRequest{Kind: "hold", ItemKey: "h1", Owner: d.lead.Inbox, Status: "active", Summary: "Own first hold"})
+	if out := d.delta(t, d.rootView, 0, 0); out.Mode != "delta" || out.Text != "" {
+		t.Fatalf("own first write returned as news after an empty full ack: %+v", out)
+	}
+	if seen := d.deltaAckAll(t, d.leadView, 0, 0); !seen["hold/h1"] {
+		t.Fatalf("lead never received root's hold: %v", seen)
+	}
+}

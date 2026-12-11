@@ -3,6 +3,7 @@ package coordination
 import (
 	"context"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/halbritt/cairn/internal/lifecycle/value"
@@ -33,7 +34,18 @@ func (c *CLI) campaignDeltaWakePack(ctx context.Context, config, state, session 
 	}
 	text := nativeText(delta.Get("text"))
 	resolved := nativeText(delta.Get("campaign"))
-	if text == "" || resolved == "" {
+	if resolved == "" {
+		return "", nil
+	}
+	if text == "" {
+		// An empty full snapshot has nothing to emit, so acking it cannot
+		// lose output. The empty ack creates the server cursor; without one,
+		// own-write absorption stays inactive and the session's first own
+		// write would return as news.
+		if value.SameText(delta.Get("mode"), "full") && numberInt(delta.Get("owed")) == 0 {
+			body := nativeMap("request_id", c.newUUID(), "repo", config.Get("repo"), "campaign", resolved, "epoch", epoch, "items", nativeList())
+			_, _ = c.call(ctx, config, "ledger-delta-ack", body, NativeCallOptions{Session: session, Timeout: time.Second})
+		}
 		return "", nil
 	}
 	items := nativeList()
@@ -68,4 +80,23 @@ func (c *CLI) ackCampaignDelta(ctx context.Context, config *value.Value, pack do
 		// context reporting; owed items simply re-render next wake.
 		_ = errOut
 	}
+}
+
+// commitEmittedWakePack records what of a wake pack is present in the text the
+// hook is about to emit: documentarian_seen only for an emitted editorial
+// block, and the ledger delta ack only for emitted ledger text. The ack runs
+// strictly after the native session state is saved, so a failed save (which
+// aborts the hook before any output) never advances the server baseline for
+// text that was not emitted.
+func (c *CLI) commitEmittedWakePack(ctx context.Context, ns *NativeSession, config *value.Value, pack documentarianPack, emitted string, errOut io.Writer) error {
+	if pack.editorial != "" && pack.seen != nil && strings.Contains(emitted, pack.editorial) {
+		ns.Record.Set("documentarian_seen", pack.seen)
+	}
+	if err := ns.Save(); err != nil {
+		return err
+	}
+	if pack.ledgerText != "" && strings.Contains(emitted, pack.ledgerText) {
+		c.ackCampaignDelta(ctx, config, pack, errOut)
+	}
+	return nil
 }
