@@ -37,9 +37,11 @@ being silently skipped by a sequence watermark.
 Each member commits to audit event type, identity, subject, previous/resulting
 version, actor, authority basis, transaction identity and timestamp. SHA-256
 hashes PostgreSQL's JSONB text representation of that metadata; manifest version
-`cairn.audit-checkpoint/1` hashes the ordered member list as Go JSON. Tested restore
-compatibility is PostgreSQL 17. Reasons and payload bytes are excluded. These
-checks establish audit metadata integrity; they do not validate record bodies,
+`cairn.audit-checkpoint/1` hashes the ordered member list as Go JSON. Restore
+checks run on the newest installed PostgreSQL server that provides pgvector
+(`scripts/pg-bin.sh`); the minimum supported version is PostgreSQL 16. Reasons
+and payload bytes are excluded. These checks establish audit metadata
+integrity; they do not validate record bodies,
 current projections, truth, or resistance to a malicious database administrator.
 They are not signatures, security commitments, or a universal memory ledger.
 
@@ -55,16 +57,21 @@ The complete legacy response and canonical digest schema remain `cairn.audit-che
 reader reconstructs the exact old ordered Go JSON bytes incrementally, including
 legacy array order, before comparing the retained and operator-pinned digests.
 
-Use a migration-057-aware binary to verify or restore new checkpoints.
-Pre-057 readers do not support member-backed storage: their existing schema
-check refuses the new stored header, including an empty checkpoint, and their migration/restore
-schema checks refuse a newer migration ledger. This is a fail-closed version
-boundary, not backward read compatibility. An old binary can still read an old
-inline checkpoint; new binaries read both representations. Do not remove the
-storage marker, replace the expected digest, or fill an empty header from current
-state to force an older reader to accept it. Updating or deleting a retained
-header/member is refused; missing, added or altered members cannot match the
-original externally retained digest.
+Verify or restore with a binary whose embedded migrations include every
+migration recorded in the store's ledger (`public.cairn_migration`). A binary
+older than the store's newest migration refuses to open it with
+`SCHEMA_MISMATCH` (`database schema version N exceeds supported version M`), and
+its `cairn migrate` refuses with `database is newer than this binary`.
+`verify-restore` also requires exactly the binary's migration set; the
+[restore session](restore-admission.md) applies current migrations first.
+Member-backed checkpoints are one case of this fail-closed boundary: readers
+that predate migration 057 also refuse the new stored header, including an empty
+checkpoint. This is not backward read compatibility. A binary that supports the
+store's ledger reads both inline and member-backed checkpoints. Do not remove
+the storage marker, replace the expected digest, or fill an empty header from
+current state to force an older reader to accept it. Updating or deleting a
+retained header/member is refused; missing, added or altered members cannot
+match the original externally retained digest.
 
 To verify a restored database, set `CAIRN_DATABASE_URL` to that dedicated restore
 and supply the catalog's `checkpoint_expectation` to `cairn verify-checkpoint`:

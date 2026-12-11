@@ -1,5 +1,12 @@
 # Native owner input for quiet notices
 
+> Status: experimental and unmaintained. The `next-turn-notices/1` feature is
+> off by default. It needs a Codex build from the carried Codex 0.166.0 patch
+> and runs only through the Python `scripts/launch-codex-coordination.py`
+> launcher; the Go `cairn-codex-launch` refuses owner-origin options. No
+> in-tree test exercises that launcher. Other harnesses, and Codex without the
+> patch, use ordinary or compact inbox delivery.
+
 Cairn's quiet notices require a positive observation of a new owner input. The
 supported contract is the carried Codex 0.166.0 patch in
 `patches/codex-owner-origin/`. An ordinary user-role message, `turn_trigger`,
@@ -194,8 +201,9 @@ build receipt outside the repository. The upstream release tag's lockfile still
 names workspace packages `0.0.0`; the carried patch normalizes those names to the
 release's `0.166.0` workspace version. It does not update external dependencies.
 
-Focused checks cover the launcher lifecycle (`scripts/test_codex_launcher.py`,
-`scripts/check_codex_organic_native.py`) and native composer, queue, Core
-admission/recovery, transport authentication, and tracing behavior (see
-`patches/codex-owner-origin/`).
+`patches/codex-owner-origin/test_build.py` checks the build helper's pinned V8
+inputs. The carried patch includes the native composer, queue, Core
+admission/recovery, transport authentication, and tracing tests (see
+`patches/codex-owner-origin/`). No in-tree test currently exercises
+`scripts/launch-codex-coordination.py`, so its launcher lifecycle is unverified.
 An API-driven inbox fixture alone does not validate actual composer origin.

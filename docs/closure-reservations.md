@@ -3,11 +3,12 @@
 A closure reservation holds capacity for work that an accepted obligation still
 needs in order to finish: the reply a request delivery may receive, or the
 terminal notice a [coordination wait](operator/work-coordination.md#wait-for-an-exact-coordination-fact) owes its owner.
-Source support starts with migration 081. Handling, retry, renewal,
+The store records reservations from migration 081 onward; reconciliation
+reserves obligations accepted earlier (see below). Handling, retry, renewal,
 cancellation and accepted-work recovery are never gated by closure capacity
-(explicit `event-reissue` creates a new request and reserves its own closure). Closure limits
-are enforced only under an `enforce` admission policy, which needs schema 084
-and a completed reconciliation; see
+(explicit `event-reissue` creates a new request and reserves its own closure).
+Closure limits are enforced only under an `enforce` admission policy, which
+needs schema 084 or later and a completed reconciliation; see
 [event pressure and admission policy](event-admission.md).
 
 This describes source capability. It does not establish that a running API,
@@ -151,8 +152,8 @@ rows, never refuse, and keep no shadow counters or rate balances.
 Policy limits `max_closure_reserved` (collection) and
 `max_recipient_closure_reserved` (per recipient) apply only when a policy is in
 `enforce` mode. `event-admission-configure` accepts `enforce` only on schema 084
-with a completed reconciliation for the current restore generation, and refuses
-otherwise with `FEATURE_UNAVAILABLE` or `CLOSURE_UNRECONCILED`. Under
+or later with a completed reconciliation for the current restore generation, and
+refuses otherwise with `FEATURE_UNAVAILABLE` or `CLOSURE_UNRECONCILED`. Under
 enforcement a new obligation is refused atomically with:
 
 - `CLOSURE_UNRECONCILED` when no completed reconciliation exists for the current

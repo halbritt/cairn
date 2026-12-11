@@ -29,7 +29,7 @@ member names (including case variants at every level), strings at most 256 bytes
 | `surface` | `cli`, `mcp`, `python-hook`, `other` or `unknown`; anything else is `unknown`. |
 | `harness` | `codex`, `claude`, `opencode`, `hermes`, `agy`, `muse`, `other` or `unknown`. Reported by explicit configuration only (`cairn mcp --client-harness`; the `claude-config`, `codex-config` and `opencode-config` generators forward the flag only when you pass it and add no label of their own); never inferred from task IDs, arguments, `--codex-thread` or a process list. The CLI always reports `unknown`. |
 | `transport_build` | The existing `cairn.build/1` of the *executing Go process*, read once when the client is built. A caller cannot supply it. A running MCP process keeps reporting the build it started with, whatever is installed at its path later. |
-| `origin` | Optional. A fixed component name (currently `lifecycle-memory`), an optional bounded `implementation_id`, and `basis: "reported"`. Both the Python lifecycle memory module (`integrations/lifecycle/memory.py`, via `CAIRN_CALLER_DIAGNOSTICS` on `cairn` CLI calls; [below](#python-lifecycle-memory-origin)) and the Go `cmd/cairn-lifecycle` binary (`internal/lifecycle/memoryhook`, hashing `/proc/self/exe` on its direct API calls) set it. The `cairn` CLI sets `origin` only when `CAIRN_CALLER_DIAGNOSTICS` is provided, validating it against that fixed list and otherwise dropping it; the CLI's own build is never presented as the caller's identity. Every other caller leaves the origin `unknown`. |
+| `origin` | Optional. A fixed component name (currently `lifecycle-memory`), an optional bounded `implementation_id`, and `basis: "reported"`. The Go lifecycle memory hook (`cairn-lifecycle`) sets it on its direct API calls ([below](#lifecycle-memory-origin)). The `cairn` CLI also accepts an origin through `CAIRN_CALLER_DIAGNOSTICS` (at most 512 bytes), validating it against that fixed list and otherwise dropping it; no current Cairn caller sets that variable. The CLI's own build is never presented as the caller's identity. Every other caller leaves the origin `unknown`. |
 | `retrieval_capabilities` | The existing `cairn.retrieval-capabilities/1` search declaration (`search_memory_budget_bytes`, `search_min_pull_bytes`), reused unchanged. It declares implemented request semantics, not authorization, health or a guarantee that the next request succeeds. |
 | `reader_capabilities` | Optional. `cairn.reader-capabilities/1` with the boolean `source_opening`: this client preserves a paired `source_opening` when it decodes an expansion (the Go CLI and MCP facade of a build that has the feature). Absent, malformed or unrecognized means unknown, never ready; an unusable member is dropped without invalidating the rest of the declaration. Older servers ignore it. It is a claim, not a readiness check. |
 
@@ -40,75 +40,55 @@ request bytes, retry behavior and mutation identity (`request_id`) are unchanged
 The client never retries because of it. A declaration that cannot be built within
 bounds is omitted and the call proceeds.
 
-## Python lifecycle memory origin
+<a id="python-lifecycle-memory-origin"></a>
 
-A mixed installation can run the Go CLI from one build while hooks run Python from
-another. The lifecycle memory module (`integrations/lifecycle/memory.py`, shared by
-the Claude Code, Codex, OpenCode and Hermes hooks) therefore reports its own origin
-for the CLI calls it makes, so a cohort shows *which memory source artifact* asked,
-separately from the executing Go CLI's `transport_build` (`surface` stays `cli` and
-`harness` stays `unknown`; the producer adds only `origin`).
+## Lifecycle memory origin
+
+The Go lifecycle memory hook (`cairn-lifecycle memory` and `memory-capture`,
+shared by the Claude Code, Codex, OpenCode and Hermes hooks) reports its own
+origin on its direct API calls. A cohort therefore shows *which lifecycle
+binary* asked, separately from the `transport_build` of the same Go process
+(`surface` stays `cli` and `harness` stays `unknown`).
 
 ```json
 {"component":"lifecycle-memory","implementation_id":"<64 lowercase hex>","basis":"reported"}
 ```
 
-- **Coverage.** Every ordinary `Memory.call` operation (search, pull, history,
-  create, revise and so on) and the best-effort `recall-observation` report, which
-  includes both when the bound [inbox recall](inbox-recall.md) engine makes them.
-  Separately, the Go `cmd/cairn-lifecycle` binary (`internal/lifecycle/memoryhook`)
-  also sets `origin` (`component: "lifecycle-memory"`, `implementation_id` from
-  `/proc/self/exe`) on its direct API calls (ordinary recall, capture selection/reporting,
-  and inbox delivery). The coordination and watch code, selector and provider
-  subprocesses, the MCP facade and other Go clients (such as `cairn watch` and
-  the wake supervisor) are not relabeled.
-- **What the ID is.** The full lowercase SHA-256 of the module's own `.py` source
-  bytes. Two different readable artifacts report different IDs; identical bytes at
-  another path report the same ID. It is never the CLI revision, a Git checkout,
-  telemetry method or a configured or inherited value. The path, source text,
-  prompts, queries, records, tokens, session or repository IDs and exceptions never
-  enter the declaration (at most 512 bytes; the ID is exactly 64 characters).
-- **A source snapshot, not loaded-code attestation.** The module observes its
-  source once when it is initialized, which is one execution or import of the file
-  (an import, a script run or the bound inbox engine's pinned-bytes execution).
-  Python may already have compiled code before that observation, so the ID names
-  what the file contained then, not what the interpreter is running. Every `Memory`
-  object from that module and both outbound paths share the one result; replacing
-  the file afterwards does not change it, and a freshly initialized module (the
-  next hook invocation, a restarted host) may observe a new artifact. A host that
-  keeps the module loaded keeps its snapshot until it is initialized again. Nothing
-  is hashed per call.
-- **Bound inbox engine.** The bridge already read and SHA-256-pinned the exact
-  bytes it executes, so it hands those bytes to the engine instead of letting a
-  second read observe a different file. That engine's ID therefore equals its
-  `engine.sha256` pin in the binding manifest. The [lifecycle bundle](lifecycle-bundles.md)
-  has a separate digest covering imported helpers; it does not replace this ID or
-  extend the caller-origin wire shape.
-- **Unknown stays unknown.** A missing, unreadable, larger-than-1 MiB, nonregular
-  (it is refused without opening it for input, so a FIFO cannot make a hook wait)
-  or bytecode-only source, or one whose identity, size or modification time changes
-  while it is observed, leaves `implementation_id` absent; the origin still reports
-  only `lifecycle-memory` and `reported`. A failed declaration is simply omitted.
-  None of this changes the operation, its arguments, request UUIDs, retries,
-  credits, deadlines, hook output or recall telemetry.
-- **Environment.** The child gets a copy of the environment whose
-  `CAIRN_CALLER_DIAGNOSTICS` is replaced by the module's own value, or removed when
-  none can be built, so an inherited value cannot impersonate the producer. The
-  parent environment is not modified.
-- **Limits.** Ordinary file checks (type, size, identity and modification time
-  compared around one read) do not prove an atomic snapshot against every writer.
-  An older module reports nothing, and an older bridge leaves the engine to
-  observe its own file path. A hostile Python caller can still declare anything the
-  allowlist accepts, which is why the origin is a claim.
+- **Coverage.** Ordinary recall and its recall observation, capture selection
+  and reporting, and bound [inbox recall](inbox-recall.md) delivery. The
+  coordination and watch code, selector and provider subprocesses, the MCP
+  facade and other Go clients (such as `cairn watch` and the wake supervisor)
+  are not relabeled.
+- **What the ID is.** On Linux, the full lowercase SHA-256 of the executing
+  binary, read through `/proc/self/exe` when the declaration is built. A staged
+  hook executes its pinned image, so the ID equals the generation receipt's
+  `binary.sha256`. It is never the CLI revision, a Git checkout, telemetry
+  method or a configured or inherited value. No path, prompt, query, record,
+  token, session or repository ID enters the declaration.
+- **Unknown stays unknown.** When the image cannot be read, `implementation_id`
+  is absent and the origin reports only `lifecycle-memory` and `reported`. A
+  declaration that cannot be built is omitted. Neither changes the operation,
+  its arguments, request UUIDs, retries, credits, deadlines, hook output or
+  recall telemetry.
+- **A reported claim.** The ID describes the file that `/proc/self/exe` named
+  when it was read, not attested loaded code. Any caller under your principal
+  can send the same header, or set `CAIRN_CALLER_DIAGNOSTICS` on a `cairn` CLI
+  call, so treat the origin as a claim.
+- **Older reporters.** A Python lifecycle module from a retained older
+  generation may instead report the SHA-256 of its `memory.py` source snapshot
+  through `CAIRN_CALLER_DIAGNOSTICS`. Compare such an ID with the SHA-256 of
+  that generation's `memory.py`; it never matches a Go binary.
 
-### Compare a reported ID with an expected artifact
+### Compare a reported ID with an expected binary
 
-Hash the artifact you expect, such as the source checkout's file or the installed
-copy (installers copy it byte for byte), then list the cohorts after some
-authorized lifecycle traffic. This uses only `sha256sum` and `jq`:
+Hash the binary you expect, such as the staged image named by the generation
+receipt's `binary.path` or the `cairn-lifecycle` path that a Hermes profile
+records in `cairn/installed.json`. Then list the cohorts after some authorized
+lifecycle traffic. This uses only `sha256sum` and `jq`; set
+`EXPECTED_LIFECYCLE_BINARY` to that path:
 
 ```sh
-expected=$(sha256sum integrations/lifecycle/memory.py | cut -d' ' -f1)
+expected=$(sha256sum "$EXPECTED_LIFECYCLE_BINARY" | cut -d' ' -f1)
 cairn clients --limit 128 | jq --arg id "$expected" '
   .data.rows[]
   | select(.reported.origin.component == "lifecycle-memory")
@@ -116,13 +96,14 @@ cairn clients --limit 128 | jq --arg id "$expected" '
      matches_expected: (.reported.origin.implementation_id == $id)}'
 ```
 
-`matches_expected: true` means a retained cohort reported that source snapshot.
-`false` with an `implementation_id` means another artifact reported; `false` with
-`null` means the source was unobservable (or the caller predates the producer), not
-a mismatch. Rows are volatile cohorts within one API process and 24 hours, silent
+`matches_expected: true` means a retained cohort reported that binary.
+`false` with an `implementation_id` means another binary reported; `false` with
+`null` means the image was unreadable (or the caller sends no origin), not a
+mismatch. Rows are volatile cohorts within one API process and 24 hours, silent
 clients are not enumerated, and an absent row never shows that a hook is current.
-The comparison orders nothing and says nothing about age or staleness; restarting a
-host or reinstalling a hook remains a separately chosen action.
+The comparison orders nothing and says nothing about age or staleness;
+restarting a host or publishing a new hook generation remains a separately
+chosen action.
 
 ## What the server keeps
 
@@ -227,27 +208,26 @@ Client observations identify declared cohorts and their reported features. It do
 
 - enumerate every installed client, identify silent sessions, or survive an API
   restart (no first/last seen across restarts);
-- identify the exact bytes of code a Python interpreter has loaded or of an
-  ordinary `cairn` CLI binary: `cairn` CLI does not hash its own bytes (only
-  `cmd/cairn-lifecycle` hashes `/proc/self/exe`), and the Python lifecycle
-  memory origin is a reported source snapshot taken at initialization;
+- identify the exact bytes of an ordinary `cairn` CLI binary: the `cairn` CLI
+  does not hash its own bytes (only `cairn-lifecycle` hashes `/proc/self/exe`),
+  and that lifecycle origin is itself a reported claim;
 - compare against a release target, order revisions, or say a client is behind;
 - cover other Go clients such as `cairn watch` or the wake supervisor, which send
   no declaration and appear as `missing`; or
 - change any client or restart anything.
 
 Persistent history across restarts, a target-manifest comparison, running-binary
-hashing, origin producers for other callers and a wider capability catalogue are
-deferred and need their own decisions (the persistent form needs PostgreSQL telemetry,
+hashing by other clients, origin producers for other callers and a wider
+capability catalogue are deferred and need their own decisions (the persistent form needs PostgreSQL telemetry,
 authorization, expiry and backup semantics).
 
 ## Release checklist
 
 Record the intended targets and features. Inspect the CLI (`cairn version`) and
 the API (`cairn agent ... version`) separately; inspect the active MCP session
-with `cairn_client_info`; inspect each installed Python entry point independently
-(`sha256sum` of its `memory.py`, then [compare it with the reported
-ID](#compare-a-reported-id-with-an-expected-artifact)); then, after representative
+with `cairn_client_info`; hash each staged `cairn-lifecycle` image (or read its
+receipt's `binary.sha256`), then [compare it with the reported
+ID](#compare-a-reported-id-with-an-expected-binary); then, after representative
 authorized traffic, list `cairn clients` and record missing reporters, an empty window, relay stripping, truncation and eviction
 counters, and a changed `observation_epoch` after any restart. Do not certify
 "all clients updated" because no mismatch was observed. Any restart or upgrade is

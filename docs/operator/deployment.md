@@ -43,10 +43,15 @@ install -d "$HOME/.local/bin"
 install -m 0755 bin/cairn "$HOME/.local/bin/cairn"
 ```
 
-Create the private identity and token files using the
-[profile recipe](../quickstart.md#create-an-agent-profile). Then run:
+Create an agent profile, then start the API. `cairn profile create` writes the
+token to an owner-only file under `CAIRN_HOME/event-profiles/` and records only
+its digest in `identities.json`. The destination defaults to `hosted`, which
+excludes local-only bodies; use `--destination local` for a client that may also
+read eligible local content (see [configuration](configuration.md)). See the
+[profile recipe](../quickstart.md#create-an-agent-profile).
 
 ```sh
+"$HOME/.local/bin/cairn" profile create --name NAME --repo COLLECTION
 "$HOME/.local/bin/cairn" serve
 ```
 
@@ -54,41 +59,44 @@ The default Unix socket is `~/.local/share/cairn/api.sock`, mode 0600, in a
 private directory. The service still requires bearer authentication. Test an
 agent request before installing it as a background service.
 
-## Run under a systemd user service
+## Run under systemd user services
 
-For the default paths above, create
-`~/.config/systemd/user/cairn-api.service`:
+The repository ships user units in [`deploy/`](../../deploy/):
 
-```ini
-[Unit]
-Description=Cairn authenticated API
+- `cairn-store.service` starts the managed cluster with
+  `scripts/local-store.sh start` from a checkout at `~/git/cairn`. Each start
+  also applies migrations with the binary named by `CAIRN_BINARY`
+  (`%h/.local/bin/cairn`).
+- `cairn-api.service` runs `%h/.local/bin/cairn serve`. It requires
+  `cairn-store.service` and sets `UMask=0077` and `NoNewPrivileges=yes`.
 
-[Service]
-Type=simple
-ExecStart=%h/.local/bin/cairn serve
-Restart=on-failure
-RestartSec=5s
+Both units assume the default state directory `~/.local/share/cairn`. Copy them
+into `~/.config/systemd/user/`, and first adjust the checkout, binary and state
+paths if your layout differs. If you started the managed cluster by hand, back
+it up and stop it with `bash scripts/local-store.sh stop` before you start it
+under systemd. For an external PostgreSQL database, install only
+`cairn-api.service`, remove its `Requires=` and `After=` lines for
+`cairn-store.service`, and supply `CAIRN_DATABASE_URL` from a protected
+environment file. Do not embed a password in a unit. For a nondefault state
+directory, give the services the same `CAIRN_HOME` as your migration commands.
 
-[Install]
-WantedBy=default.target
-```
+Put deployment-specific `cairn serve` options in drop-ins under
+`cairn-api.service.d/`; see [background services](daemon-deployment.md).
+Optional units for the scheduler, presence watcher and swarm view are in
+[`integrations/systemd/`](../../integrations/systemd/); adapt their checkout,
+state and collection paths before use.
 
-This unit assumes the database is already running. Configure its startup
-separately using your chosen PostgreSQL setup. The checked-in
-[systemd integrations](../../integrations/systemd/) provide additional service
-examples; inspect and adapt their checkout, state, and profile paths before use.
-For a nondefault state directory or database, supply the same configuration to
-the service as to migration commands. A protected environment file can hold the
-database connection; do not embed a password in a public unit example.
-
-Enable the unit and inspect failures:
+Enable the units and inspect failures:
 
 ```sh
 systemctl --user daemon-reload
 systemctl --user enable --now cairn-api.service
-systemctl --user status cairn-api.service
+systemctl --user status cairn-api.service cairn-store.service
 journalctl --user -u cairn-api.service -n 50
 ```
+
+Starting `cairn-api.service` also starts `cairn-store.service`. Stopping the
+API leaves the store running; stopping the store service stops both.
 
 User-service startup depends on the system's user-manager configuration. Arrange
 boot persistence according to your host's service policy if the API must run
@@ -96,13 +104,16 @@ without an interactive login.
 
 ## Verify client access
 
-Use the profile's socket and token paths to query the running API build:
+Use the profile and socket to query the running API build:
 
 ```sh
-"$HOME/.local/bin/cairn" agent \
-  --socket "$HOME/.local/share/cairn/api.sock" \
-  --token-file "$HOME/.local/share/cairn/agent.token" version
+"$HOME/.local/bin/cairn" agent --profile NAME \
+  --socket "$HOME/.local/share/cairn/api.sock" version
 ```
+
+`--profile NAME` reads `CAIRN_HOME/event-profiles/NAME.token`, which
+`cairn profile create` writes. Use `--token-file FILE` instead for a credential
+stored elsewhere.
 
 `cairn version` reports the executable; `cairn agent ... version` reports the
 server. Search and pull a known shareable note through a hosted profile to check

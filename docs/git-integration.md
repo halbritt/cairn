@@ -131,14 +131,14 @@ comparison detect observed changes; they are not a filesystem transaction.
 
 ## Landing notices
 
-After a push to trunk that succeeded, git-land tells Cairn what landed (owner
-decision 2 of the swarm factory UI, CAIRN-918). It runs
-`cairn agent --token-file $CAIRN_HOME/event-profiles/git-land.token landing-notice`
-with the project (the name of the primary checkout's directory), the full
-commit name that trunk now holds, the commit's first line, and the harness and
-native session of the agent that ran it (`CLAUDE_CODE_SESSION_ID` or
-`CODEX_THREAD_ID`), when one is set. The swarm view's Shift activity counts
-these notices as **landed**; nothing else makes a landing.
+After a push to trunk that succeeded, git-land tells Cairn what landed. It runs
+`cairn agent --token-file "$CAIRN_HOME/event-profiles/git-land.token" landing-notice`
+(`CAIRN_HOME` defaults to `~/.local/share/cairn`) with the project (the name of
+the primary checkout's directory), the full commit name that trunk now holds,
+the commit's first line, and the harness and native session of the agent that
+ran it (`CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`), when one is set. The
+swarm view's Shift activity counts these notices as **landed**; nothing else
+makes a landing.
 
 - Only the `git-land` profile (principal `agent/git-land`) may record a
   notice. A reply that says "landed" stays a reply.
@@ -155,18 +155,31 @@ these notices as **landed**; nothing else makes a landing.
   as `unknown: unreadable reply`, never as recorded. The JSON result reports
   `landing_notice`.
 - Without the profile, git-land sends nothing (`skipped: no git-land profile`).
+- `--campaign NAME` (1 to 64 ASCII letters, digits, `_`, `.` or `-`) asks Cairn
+  to attribute the notice to that campaign through the landing session's
+  campaign membership. The reported outcome then adds `for campaign NAME`,
+  `attributed to another campaign`, `campaign attribution unavailable` or
+  `campaign attribution unknown`. See
+  [campaign evidence](guides/campaign-documentarian.md#contribute-and-review-evidence).
 
-To turn landing notices on for this host, provision the profile and restart
-the API so that it loads it:
+To turn landing notices on for this host, create the profile in the collection
+that should record the landings, then restart the API so that it loads it:
 
 ```sh
-python3 scripts/provision-event-profiles.py --repo "$HOME/git/cairn" git-land
+cairn profile create --name git-land --repo "$HOME/git/cairn"
 systemctl --user restart cairn-api.service
 ```
 
+The command creates principal `agent/git-land` with the default hosted
+destination and writes its token to `$CAIRN_HOME/event-profiles/git-land.token`,
+the path git-land reads.
+
 To turn them off, move `event-profiles/git-land.token` aside: git-land then
-sends nothing. Recorded notices stay; they are removed only with
-`cairn.landing_notice` (see migration 098 for the reverse).
+sends nothing. Recorded notices stay. Do not apply the reverse comment in
+migration 098 to a current store. Its `DROP TABLE` fails because a foreign key
+from migration 100 references `cairn.landing_notice`. Deleting only the ledger
+row leaves the table in place, so the next `cairn migrate` fails when it re-runs
+migration 098, and `verify-restore` refuses the incomplete migration set.
 
 ## Verification
 

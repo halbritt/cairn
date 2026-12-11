@@ -1,8 +1,8 @@
 # Event pressure and admission policy
 
 The event pressure interface reports retained queue state and offers a bounded,
-read-only admission preview. Observation support starts with migration 080.
-The complete enforcement contract requires migration 084 and a compatible binary.
+read-only admission preview. Observation needs schema 080 or later; the
+complete enforcement contract needs schema 084 or later and a compatible binary.
 Policies start `disabled` in a newly created or migrated collection so uncalibrated
 limits never block work automatically. Use `mode: "observe"` to record pressure,
 fanout, and closure state with zero refusals and zero rate-bucket debits before

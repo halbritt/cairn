@@ -97,10 +97,21 @@ Passing `--activate` writes owner-only `<destination>/active-embed.json` and
 `<destination>/active-selection.json` after verifying that any existing semantic
 index (`--protect-model-sha256`, `<destination>/active-selection.json`, or
 `--check-api-socket`) matches the candidate `embed` `model_sha256` unless
-`--allow-reindex` is supplied. `cairn serve` automatically loads
-`<CAIRN_HOME>/semantic-rust/active-embed.json` when present unless
-`--no-semantic-rust` or an explicit `--semantic-*` flag is given. Passing
-`--deactivate` (with optional `--restore-previous`) reverses activation.
+`--allow-reindex` is supplied. Activation requires `--qualify` in the same
+invocation; it refuses a manifest that has not been qualified.
+
+At startup, `cairn serve` reads only `$CAIRN_HOME/semantic-rust/active-embed.json`
+(by default under `~/.local/share/cairn`). Pass that directory as
+`--destination` when the activation should take effect; an activation written to
+another destination selects nothing. Serve loads the file when it is present
+unless `--no-semantic-rust`, `--semantic-command`, `--semantic-stream-command`,
+`--embedding-command` or `--semantic-rust-config` is given;
+`--semantic-idle-timeout` does not disable it. Passing `--deactivate` with the
+same destination removes `active-embed.json`; adding `--restore-previous`
+restores the configuration that the last activation replaced, or removes the
+file when that activation replaced nothing. Restart the API for either change
+to take effect. Removing a serve flag alone does not disable an active selection;
+see [configure and verify](persistent-semantic-retrieval.md#configure-and-verify).
 
 Addresses use compact sorted-key JSON without a final newline. Stored
 `payload.json` and `manifest.json` append a newline, so their whole-file hashes
@@ -112,13 +123,15 @@ Every generation is published by a same-parent rename. Generation files and
 directories are read-only. Staging verifies an existing generation's exact
 bytes, modes and tree; a discrepancy refuses without repairing it. This is an
 owned-filesystem immutability convention, not protection against the owner or
-root changing the filesystem. No `current` symlink or mutable selection is
-created. Release must select one exact absolute launcher through its separately
-authorized configuration transition.
+root changing the filesystem. Staging creates no `current` symlink or mutable
+selection. `--activate` is the only step that writes the mutable
+`active-embed.json` and `active-selection.json` pair; otherwise select one exact
+staged configuration explicitly with `cairn serve --semantic-rust-config`.
 
 Updating a listed host library makes the old launcher refuse on its next start.
-Re-stage the new bytes and use Release's controlled re-selection; the old
-immutable generation is retained rather than repaired.
+Re-stage the new bytes and select the new generation again, by activation or an
+explicit configuration; the old immutable generation is retained rather than
+repaired.
 
 Each launcher takes zero arguments, checks the selected payload and ABI hashes,
 refuses inherited loader overrides, then executes one fixed mode with an empty
@@ -136,9 +149,9 @@ changed immutable bytes, missing/mismatched inputs, fixed argv/environment,
 source/build binding, root relocation and preservation of the Python installer
 boundary.
 
-`scripts/check_semantic_offline_package.py` is a host orchestration entrypoint,
-following `scripts/check_r02_offline_install.py`. It enters the unchanged wrapper
-to build the native fixture and Go supervisor driver. For a new package, further
+`scripts/check_semantic_offline_package.py` is a host orchestration entrypoint.
+It enters the unchanged wrapper to build the native fixture and Go supervisor
+driver. For a new package, further
 sequential wrapper entries prepare the package and baseline observations. The
 host extracts their archives as data with `tarfile`'s `filter='data'`. It then
 starts one direct `bwrap` entry per acceptance case, outside those preparation

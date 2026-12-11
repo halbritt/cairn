@@ -1,5 +1,11 @@
 # Fresh Claude settings owner
 
+> Status: qualification only. This controller accepts exactly one Claude Code
+> image, version 2.1.326 with the SHA-256 below, and refuses any other client.
+> It is not the route for live hook publication: live Claude Code hooks are
+> published and reversed with `stage_lifecycle_hooks.py publish-settings` and
+> `reverse-settings`; see [lifecycle staging](operator/lifecycle-staging.md).
+
 `cairn-stage-lifecycle native-claude-owner` composes checked settings publication,
 a dedicated native child owner, and an authenticated read of that child's Cairn
 custody. The implemented slice qualifies Claude Code **2.1.326**. Qualification
@@ -138,8 +144,10 @@ loss, the retained evidence supplies inspection and requires new qualification
 before any consequential action.
 
 Native-only publication does not call unit-bootstrap switch or exchange the
-lifecycle binding directory. Retained `/2` bindings, Python watchers and issued
-commands remain in place. The later whole-unit/Go-watcher exchange remains held.
+lifecycle binding directory. Retained `/2` bindings and issued commands remain
+in place, and the presence watcher (`cairn-lifecycle coordination watch`) is
+neither restarted nor switched. Whole-unit cutover and rollback follow
+[lifecycle staging](operator/lifecycle-staging.md#whole-unit-cutover-and-previous-generation-rollback).
 
 ## Validation
 

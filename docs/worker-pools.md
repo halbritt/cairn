@@ -43,7 +43,9 @@ separately.
 Save a shareable source note, then publish its exact version:
 
 ```sh
-cairn publish --profile codex --request-id NEW_UUID --pool coding   --workspace /projects/shared-memory --capability review   --kind request --version 1 RECORD_UUID
+cairn publish --profile codex --request-id NEW_UUID --pool coding \
+  --workspace /projects/shared-memory --capability review \
+  --kind request --version 1 RECORD_UUID
 ```
 
 Workspace is mandatory and exact. Optional `--harness`, `--model`, and repeated
@@ -127,6 +129,7 @@ independent task acceptance. Native conversation UUID linkage uses the existing
 Related contracts live in their own documents:
 [one-shot scheduling](event-scheduling.md) publishes to a pool at a future time;
 [request controls](request-controls.md) add admission expiry, task deadlines and
-cancellation; [response groups](response-groups.md) collect replies; and
-[automated wakeups](agent-wakeups.md) cover existing-session delivery. Open
-coordination direction is tracked on the [roadmap](roadmap.md).
+cancellation; [response groups](response-groups.md) collect replies;
+[automated wakeups](agent-wakeups.md) cover the fresh-worker launch contract;
+and [native inbox delivery](native-inbox.md) covers existing-session delivery.
+Open coordination direction is tracked on the [roadmap](roadmap.md).

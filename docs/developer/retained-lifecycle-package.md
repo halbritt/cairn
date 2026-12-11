@@ -261,3 +261,40 @@ Without it, sidecars are explicitly generated fixtures. Fixture paths remain
 synthetic; the selected data ledger preserves original path/hash correspondence.
 These results remain local data-contract evidence, not application/native host
 qualification.
+
+## Legacy `/1` compatibility generations
+
+A compatibility plan that supplies `sources`, `aliases` and `python` stages a
+legacy `cairn.lifecycle-compatibility/1` generation with a Python source
+snapshot. This repository no longer contains those Python lifecycle sources;
+use this form only to re-stage a retained selection from its original pinned
+package. New installations use the Go-only plan in
+[stage lifecycle selections](../operator/lifecycle-staging.md#assemble-a-compatibility-installation-offline).
+A `/1` plan has the Go-only fields except `receipt_schema`, plus:
+
+| Field | Selection |
+| --- | --- |
+| `sources` | Every source basename in the closure declared by the selected `lifecycle_compatibility.py` material writer, each mapped to an independent `{path, sha256}` pin. The map must equal the writer's member set. |
+| `aliases` | Public alias basename to `memory.py` or `coordination.py`; aliases cannot shadow canonical members. |
+| `python` | Approved absolute interpreter path, external to receipt authentication. |
+
+Source files are bounded at 2 MiB each. The assembler probes the selected shell
+with controlled `ENV` and `BASH_ENV` sentinels; reading either startup file
+refuses publication. The probe requires and records an isolated, no-site
+interpreter profile. Python, its stdlib, the shell and the stager remain
+external trust anchors. Retain them with every still-referenced selection;
+recording a version or `sys.path` does not authenticate them.
+
+Besides the binary and generation, a `/1` assembly publishes
+`snapshots/H/*`, where `H` hashes the sorted name-to-digest map of the sources
+and aliases, and `launch/S/inbox`, where `S` hashes each launcher's bytes.
+Launchers are bounded at 64 KiB. The generation adds `retained-argv.json`.
+Inspection verifies the snapshot members and binary against the receipt, reads
+back each launcher's byte count, digest, parsed argv and verifier digest, and
+compares the retained argv with the selection.
+
+When the hook renderer receives a `/1` generation, rows that the Go-only
+routing covers run a checked Go launcher derived from the retained 21-element
+vector. Every other row keeps the generation's retained Python launcher and
+reports `implementation: python`. Each row records the original launcher as
+`retained_launcher`; keep it with the complete selection for reverse selection.

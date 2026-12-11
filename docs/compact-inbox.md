@@ -1,12 +1,12 @@
 # Compact native notices and responses
 
-Native delivery enables `compact_inbox_version: 1` by default for Codex, Claude,
-Agy, OpenCode, and Hermes bindings.
 `scripts/install-agent-coordination.py --native-delivery` enables
 `compact_inbox_version: 1`, `notice_digest_version: 1`
 (`notice_digest_window_seconds: 300`, without `notice_batch_version`), and
-`notice_auto_settle_version: 1` by default for Codex, Claude, Agy, OpenCode, and Hermes bindings (and
-places `cairn-inbox` on the account's `~/.local/bin` path). Pass
+`notice_auto_settle_version: 1` by default for Codex, Claude, Agy, OpenCode,
+and Hermes bindings, and places `cairn-inbox` on the account's `~/.local/bin`
+path. These defaults do not apply to an OpenCode binding installed with
+`--no-herdr`; pass the explicit flags there. Pass
 `--no-compact-inbox`, `--no-notice-digest` (or `--digest-window-seconds 0`), or
 `--no-auto-settle-action-none` to opt a binding out of any of these defaults.
 Removing the capability restores full context for new admissions; an already
@@ -25,8 +25,11 @@ with optional `--digest-window-seconds 1..3600`), or `action: none` auto-settle
 (`--auto-settle-action-none`) for a single live session on a shared
 native binding without modifying the pinned binding
 configuration, disabling inbox recall, or restarting the presence watcher, pass
-`--session NATIVE_SESSION_ID` or `--agent-id AGENT_UUID` (or run
-`configure-session-inbox` with `--config` on the coordination CLI). Per-session
+`--session NATIVE_SESSION_ID` or `--agent-id AGENT_UUID` to the installer. The
+equivalent coordination command is `cairn-lifecycle coordination
+configure-session-inbox --config BINDING` with exactly one of
+`--native-session-id NATIVE_SESSION_ID` or `--agent-id AGENT_UUID`, plus the
+same option flags. Per-session
 options are stored in owner-only files under `<state_dir>/session-options/`;
 other sessions on the shared binding keep their current behavior, and
 `--clear-session-options` removes the per-session override.
@@ -111,9 +114,10 @@ On binding installation `--notice-batch` suppresses the default digest (or pass
 preceding migrations. A new native session must load the changed hooks; if inbox
 recall is enabled, use the manifest repinning procedure above.
 
-returned by `cairn-inbox advance HANDLE`. The helper returns the next notice's
-compact context, or a remainder reason that the batch ended (`batch_limit`,
-`priority_waiting`, `empty`, or `batch_ended`). When the batch ends with
+After explicitly settling a compact **notice**, run `cairn-inbox advance HANDLE`.
+The helper returns the next notice's compact context, or a remainder reason
+that the batch ended (`batch_limit`, `priority_waiting`, `empty`, or
+`batch_ended`). When the batch ends with
 waiting eligible items remaining in the inbox, `session-inbox-advance` and
 `cairn.compact-inbox-batch/1` return `overflow_count` and bounded
 `overflow_refs` (plus `overflow_summary`) up to 16 entries so the caller sees
@@ -142,7 +146,6 @@ An uncertain handoff is saved with one request ID and replayed by the native
 hook. A failed or stale handle must not be treated as a confirmed settlement
 or as permission to retry with a different session. The final notice keeps
 its session hold until the normal turn-end reconciliation.
-
 
 ## FYI notice digests
 

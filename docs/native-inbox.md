@@ -16,7 +16,9 @@ For optional compact notice and response handling, see [compact native inbox](co
 ## Boundaries and ownership
 
 Enable with `scripts/install-agent-coordination.py --native-delivery` after
-installing compatible API and integration builds; see
+installing matching `cairn` and `cairn-lifecycle` builds. The installer needs
+`cairn-lifecycle` beside the selected `cairn` executable or on `PATH`, and its
+hooks and presence watcher run that executable; see
 [agent session setup](agent-sessions.md). Each account
 home keeps its own binding; agents keep their conversation UUIDs across resume.
 
@@ -60,15 +62,21 @@ home keeps its own binding; agents keep their conversation UUIDs across resume.
   existing handling; they do not start another turn themselves.
 
 The host delivers at most one inbox item during a native turn/Stop continuation.
-Further messages wait for the next supported boundary. With `--idle-wakeup`
+A [notice digest or bounded notice batch](compact-inbox.md) is the exception:
+one digest turn can carry several held notices, and a batch can hand over up to
+three notices in one turn through explicit `advance` commands. Further messages
+wait for the next supported boundary. With `--idle-wakeup`
 enabled at installation, the presence watcher can create that boundary by
 prompting an eligible idle Herdr conversation with pending inbox work.
 Installation verifies Herdr's native integration in that account home and
 installs it through the installed `herdr` CLI when needed; see
-[native presence adapters](agent-sessions.md). See [automated agent wakeups](agent-wakeups.md) for process/session checks, focused-pane deferral and host limitations. Codex processes with an
-explicit native Unix listener use the native queue described there, preserving
-the TUI draft. Claude uses its configured native channel; OpenCode and Hermes
-use their native queue endpoints. These harnesses never fall back to terminal
+[native presence adapters](agent-sessions.md). See
+[terminal wake target conditions](delivery-health.md#terminal-wake-target-conditions)
+for the pane and process checks, focused-pane deferral and the conditions the
+watcher reports. Codex processes with an explicit native Unix listener use
+their native app-server queue instead, preserving the TUI draft. Claude uses
+its configured native channel; OpenCode and Hermes use their native queue
+endpoints. These harnesses never fall back to terminal
 input when a native endpoint is missing. The native hook still owns the claim.
 Sessions without an enabled host capability wait for another
 boundary. Native delivery never starts a fresh worker to consume a conversation's inbox.
@@ -115,20 +123,38 @@ engine's `taskless_notification`, accepts this wording and the earlier one
 ("Do not register, manually claim an inbox, ..."). A wake queued before the
 change therefore still binds and is still classified as a wake.
 
-The supported wrapper is `coordination.py inbox drain --config BINDING --agent-id A
---execution-id E` (mirrored by `cairn-lifecycle coordination inbox drain`); the
-cue names it with this hook's binding path. It refuses
+The supported wrapper is `cairn-lifecycle coordination inbox drain --config
+BINDING --agent-id A --execution-id E [--lease-seconds N]`, where `BINDING` is
+the installed binding file (by default
+`$HOME/.local/share/cairn/coordination/bindings/NAME.json`). The cue names the
+exact command with this hook's binding path. On a host that uses
+[staged lifecycle generations](operator/lifecycle-staging.md), the cue prints
+a checked launcher path in place of `cairn-lifecycle coordination`; run the
+command exactly as printed. The usage banner still says
+`coordination.py inbox drain`; it is the same Go command. It refuses
 (`NOT_THIS_SESSION`) unless the binding's state holds that exact live, registered
 agent and execution. It also refuses (`NATIVE_ACTIVE`) while a native intent or
-attempt exists. Otherwise it claims one item with `event-next` under a 900-second
-manual lease. The store returns nothing while any native attempt or wake hold
+attempt exists. Otherwise it claims one item with `event-next` under a manual
+lease of 900 seconds by default (`--lease-seconds` accepts 60 to 3600). The
+store returns nothing while any native attempt or wake hold
 exists, and native acquisition waits for a live manual lease, so the two routes
 never hold one item at once. The wrapper writes an owner-only
 `cairn.session-inbox/1` context with `route: drain` and prints the exact read,
 completion, acknowledgement, reply and renew argv. Completion and reply go through
 the same journaled `inbox` helper as native context, with stable request UUIDs.
 The host does not replay drain journals: rerun the same command to retry an
-uncertain outcome, and run drain again for the next item. The OpenCode coordination plugin shows a display-only cue as a TUI toast
+uncertain outcome, and run drain again for the next item.
+
+A session with the Cairn messaging MCP tools can drain the same way: `cairn_inbox`
+claims one delivery from its own session inbox, `cairn_complete` records a
+request's result and replies, `cairn_ack` settles a notice or response, and
+`cairn_renew` extends the lease. These tools apply the same one-item rule and
+the same store holds, but they do not run the binding's `NOT_THIS_SESSION` and
+`NATIVE_ACTIVE` checks or its journal. When the host has supplied a
+`cairn.session-inbox/1` context, use that context's arguments instead. See the
+[MCP tool reference](reference/mcp-tools.md#session-messaging-opt-in).
+
+The OpenCode coordination plugin shows a display-only cue as a TUI toast
 without touching the tool result; only the model-context fallback (display
 cues switched off) prepends the cue to a completed native tool's output or an
 MCP result's text content, entering the next model continuation without
@@ -285,9 +311,13 @@ or require reply messages.
 ## Source and completion
 
 The adapter writes an owner-only `cairn.session-inbox/1` context file containing
-agent/execution IDs, attempt/delivery/event IDs, sender, event kind, exact source
-reference, read command/input, completion arguments, response arguments and
-acknowledgment arguments.
+agent/execution IDs, attempt/delivery/event/lease IDs, sender, event kind, exact
+source reference, read command/input, completion and acknowledgement arguments,
+the coordination state directory, and the journaled `commands` and
+`request_ids`. For a request it also contains `response` and `finish_reply`
+arguments. When the event declares them, it copies the structured message header
+and fields such as `summary`, `action` and `task_deadline`. An attempt bound to
+a native turn adds `native_turn_id`.
 It contains token-file locations, never credential values or copied transcripts.
 
 Dedicated one-off assignments should use the
@@ -300,11 +330,15 @@ remain repository-scoped. This convention neither rescopes existing records nor
 changes native source references or completion defaults.
 
 The agent reads the selected source using the supplied command and JSON input.
-For a request, `completion` records a concise selected result and handling in one
-transaction. The supplied `response` argv preserves the native UUID, a stable
-publication request ID, recipient, causation and any existing correlation ID.
-Append `--version RESULT_VERSION RESULT_RECORD_UUID` using completion's result.
-Reply publication remains explicit. The supplied argv preserves the sender,
+For a request, run `finish_reply` with a concise selected result on stdin. It
+journals the completion and the reply together, records the result and handling
+in one transaction, then publishes the reply bound to that result; the context's
+own instructions name it first. The separate `completion` and `response` argv
+remain: `completion` records the result and handling, and `response` publishes
+the reply after you append `--version RESULT_VERSION RESULT_RECORD_UUID` from
+completion's result. The supplied `response` argv preserves the native UUID, a
+stable publication request ID, recipient, causation and any existing correlation
+ID. Reply publication remains explicit. The supplied argv preserves the sender,
 recipient, causation and correlation needed to consume the request's
 [closure reservation](closure-reservations.md). A reply that still qualifies
 for that reservation is exempt from fresh-work capacity under an enforced
@@ -320,18 +354,21 @@ Completion request UUIDs remain stable after an uncertain response.
 Handling is a report; neither zero exit nor acknowledgment proves task success.
 
 The context's `completion`, `acknowledgement`, and (for a request) `response`
-and `finish_reply` argv run the lifecycle helper's `inbox` command (`complete`,
-`ack`, `respond`, and `finish-reply`). The context supplies no `settle` argv
-and `coordination.py inbox` rejects `settle`; compact `notice` and `response`
+and `finish_reply` argv run the lifecycle helper's `inbox` command,
+`cairn-lifecycle coordination inbox --context PATH` followed by `complete`,
+`ack`, `respond` or `finish-reply`. On a staged host the argv starts with the
+checked launcher instead; run it as supplied. The usage banner of this command
+still says `coordination.py inbox`. The context supplies no `settle` argv
+and the `inbox` command rejects `settle`; compact `notice` and `response`
 handles use the separate `cairn-inbox settle <handle> <disposition> [--code ...]`
 command ([compact native inbox](compact-inbox.md)), which validates the handle
-and disposition before delegating to `coordination.py inbox --context ... ack`.
-`coordination.py inbox` builds the exact Cairn command from the context's
+and disposition before running the same `inbox --context ... ack` path.
+The `inbox` command builds the exact Cairn command from the context's
 `commands` and `request_ids`, so the agent chooses only which command to run,
 its stdin, and a reply's `--version`. Lock acquisition and subprocess send
 timeouts are separate (there is no composite end-to-end deadline): `inbox`
 waits up to 30 seconds for the journal lock and applies a 30-second timeout per
-`send_intent` subprocess call, so a `finish-reply` invocation that sends both
+send subprocess, so a `finish-reply` invocation that sends both
 `completion` and `response` uses a separate 30-second timeout for each send
 (while background watcher flushing uses a non-blocking journal lock and a
 10-second timeout per send). For a request, `finish-reply` journals both
@@ -378,6 +415,19 @@ reviving a finished gateway turn when the API recovers. It stops presence before
 reconciling an uncertain claim on process/session end, preventing delayed claims
 from committing afterward. Empty polls are durable too: retrying a lost empty
 response cannot claim a message that arrived later.
+
+The explicit recovery commands in this section are modes of
+`cairn-lifecycle coordination`; `cairn-lifecycle coordination --help` lists
+them and their flags. The usage banner still says `coordination.py`; it is the
+same Go command. `BINDING` is the installed binding file. On a staged host the
+checked launcher accepts only `hook`, `inbox` and `watch` and refuses these
+modes, so run them with the selected `cairn-lifecycle` executable and the
+binding file that the hook command names. Do not run a `coordination.py` or
+other Python file left in a coordination root by an earlier installation: that
+engine is retired and must not act on current state. Rerunning
+`scripts/install-agent-coordination.py` removes the retired engine files from
+its coordination root; renamed backup copies stay in place and must not be run
+either.
 
 A Claude channel wake can be claimed and then refused before its bridge grant (for example a
 failed required search). Once the native client observes the hook's exit 2, it blocks that prompt;
@@ -455,9 +505,9 @@ session has no turn or `Stop` to own the claim. Its next real prompt is the
 delivery boundary. The watcher records "daemon-managed background Claude session
 has no wake transport" (`native_transport_unavailable`) instead of attempting a
 wake. A start claim already stranded on the daemon can be settled with
-`coordination.py recover-daemon-start-claim --config BINDING --native-session-id S
---attempt-id A`. Add `--check-only` first. The command requires all of the
-following:
+`cairn-lifecycle coordination recover-daemon-start-claim --config BINDING
+--native-session-id S --attempt-id A`. Add `--check-only` first. The command
+requires all of the following:
 
 - the state is bound to the live daemon;
 - the attempt is untouched: no native turn, tools, journal, close or active prompt;
@@ -469,13 +519,14 @@ It settles `turn_ended` (`processing_failed`, no replay) and rebinds the session
 the worker.
 
 A refusal held that way can be settled later only from that host-written record:
-`coordination.py recover-refused-wake --config BINDING --native-session-id S --attempt-id A
---native-turn-id T`. It repeats every check, decides before writing, and sends nothing to the native
-session. A caller-written statement is not proof of a historical refusal.
+`cairn-lifecycle coordination recover-refused-wake --config BINDING --native-session-id S
+--attempt-id A --native-turn-id T`. It repeats every check, decides before writing, and sends
+nothing to the native session. A caller-written statement is not proof of a historical refusal.
 
 An attempt stuck before this repair has no host record. It can be settled only from Claude Code's own
-operational records, using `coordination.py recover-native-refused-wake --config BINDING --native-session-id S
---attempt-id A --enqueue-record OFF:LEN:SHA --dequeue-record OFF:LEN:SHA --refusal-record OFF:LEN:SHA`.
+operational records, using `cairn-lifecycle coordination recover-native-refused-wake --config BINDING
+--native-session-id S --attempt-id A --enqueue-record OFF:LEN:SHA --dequeue-record OFF:LEN:SHA
+--refusal-record OFF:LEN:SHA`.
 - **Which file it reads:** the session file is derived from the trusted binding's `config_home`, the held
   state's workspace and the session ID, never from the caller. It is opened without following symlinks,
   and only the three pinned byte ranges are read.
@@ -492,8 +543,9 @@ operational records, using `coordination.py recover-native-refused-wake --config
   owning prompt not active). It decides before writing.
 
 For a Codex post-claim hook refusal, the host diagnostic alone does not establish that the native
-turn ended. Use `coordination.py recover-codex-refused-wake --config BINDING --native-session-id S
---attempt-id A --start-record OFF:LEN:SHA --context-record OFF:LEN:SHA --end-record OFF:LEN:SHA`.
+turn ended. Use `cairn-lifecycle coordination recover-codex-refused-wake --config BINDING
+--native-session-id S --attempt-id A --start-record OFF:LEN:SHA --context-record OFF:LEN:SHA
+--end-record OFF:LEN:SHA`.
 Add `--check-only` to validate without changing state or contacting the store. This recovery requires:
 
 - the exact host-recorded hook refusal, matching held attempt, delivery, session and native turn;
@@ -524,7 +576,7 @@ Newly recorded bridge refusals can also include `refusal_stage` and `refusal_rea
 The stage names the operation reached; a reason names an explicit validation guard.
 An unexpected exception keeps a known stage with reason `unknown`. Neither exception
 text nor its class is used to infer a guard. The finite stage/reason pairs are defined
-by `INBOX_REFUSAL_REASONS` in `integrations/lifecycle/grant_ledger.py`; the same filter
+by `copyInboxRefusalDetails` in `internal/lifecycle/coordination/recovery.go`; the same filter
 applies when retaining the diagnostic and exposing the held-attempt observation.
 These fields are diagnostic metadata, not authentication, delivery evidence or a
 reason to retry failed work. Older records without them remain unknown; the fields
@@ -565,8 +617,8 @@ A Codex queue turn can also end on a provider error after it received inbox cont
 `task_complete` can carry `error.codex_error_info: usage_limit_exceeded` with no last agent message.
 Such a turn runs no `Stop` hook. The process stays alive and the watcher keeps renewing the lease, so
 the hold never settles, and later owner turns meet `NATIVE_TURN_MISMATCH`. Settle it
-explicitly with `coordination.py recover-codex-ended-turn --config BINDING --native-session-id S
---attempt-id A --start-record OFF:LEN:SHA --end-record OFF:LEN:SHA`. Add `--check-only` first; it
+explicitly with `cairn-lifecycle coordination recover-codex-ended-turn --config BINDING
+--native-session-id S --attempt-id A --start-record OFF:LEN:SHA --end-record OFF:LEN:SHA`. Add `--check-only` first; it
 changes nothing. The command requires all of the following:
 
 - the held attempt and intent name this native turn, with no close, cancellation or recorded turn end;
@@ -692,7 +744,10 @@ cairn agent --token-file EXISTING_TOKEN session-inbox-reconcile < end.json
 `claim.json` contains `request_id` and `session: {agent_id, execution_id}`.
 Use a new request UUID for each new poll and retain it for retries, including
 empty polls. `end.json` adds `attempt_id` and a reason: `delivery_completed`,
-`turn_ended` or `process_exited`. These are trusted host observations, not new
+`turn_ended` or `process_exited`. Interactive cancellation cleanup uses
+`cancel_confirmed` or `exclusivity_revoked`; see
+[native interactive cancellation](request-controls.md#native-interactive-cancellation-keep-off-by-default).
+These are trusted host observations, not new
 authentication or execution attestation. A profile can reconcile only its own
 registered session/attempt association. Collection and hosted/local restrictions
 continue to apply. A same-reason retry of a closed attempt returns its retained
@@ -721,17 +776,18 @@ zero (`turn/completed` can arrive before Codex's Stop command hook exits). It
 also owns the one refusal vocabulary: queue refusals classify by code, resume
 refusals by pinned message prefix, and every class is a member of the set the
 queue trace validator accepts. Fixtures attach it to the installer's RPC
-closure or to the bundle's queue client, or spawn a stdio app-server with it.
+closure or spawn a stdio app-server with it.
 Its `FakeAppServer` adapter speaks the same JSON-RPC subset, so these ordering
 rules are tested offline (`scripts/test_codex_app_server_session.py`). The
-installed delivery client, `integrations/lifecycle/codex_queue.py`, stays a
-separate bundle member.
+installed delivery client is separate: the presence watcher queues Codex wakes
+through the Go client in `internal/lifecycle/wake/codex.go`.
 
 ## Privacy markers and hook admission
 
-One module, `integrations/lifecycle/hook_admission.py`, decides whether any
-lifecycle hook runs: the environment guards, the account home, the event
-vocabulary, the session identity shape and the privacy walk. The memory engine,
+One package, `internal/lifecycle/admission` (`admission.Decide`), decides
+whether any lifecycle hook runs: the environment guards, the account home, the
+event vocabulary, the session identity shape, the native workspace and the
+privacy walk. The memory engine,
 the coordination hook and the bound inbox recall binding consume that one
 decision instead of keeping their own copies. The marker rule is:
 
@@ -746,7 +802,8 @@ decision instead of keeping their own copies. The marker rule is:
   the working directory.
 
 `CAIRN_LIFECYCLE_DISABLED=1` and `CAIRN_LIFECYCLE_CHILD=1` stop every hook.
-`CAIRN_COORDINATION_DISABLED=1` stops coordination and bound inbox recall only.
+`CAIRN_COORDINATION_DISABLED=1` and `CAIRN_WATCHER_IGNORE=1` stop coordination
+and bound inbox recall only.
 `CAIRN_WAKE_CONTEXT` stops coordination and bound inbox recall unless the named
 wake context is accepted, in which case the fresh worker's coordination hook runs
 even under the lifecycle-child guard. Hooks installed for one account home skip
@@ -755,24 +812,43 @@ harness's own session identity shape (UUIDs for Claude and Codex, `ses_…` for
 OpenCode, printable labels for Hermes); coordination accepts any printable
 native conversation ID within the API byte limit.
 
+### Missing native workspace
+
+Coordination also requires the native workspace to be an existing absolute
+directory. The workspace is the hook event's `cwd`, or for Agy the first
+`workspacePaths` entry. When it is missing, relative or not a directory (for
+example, a removed worktree), admission refuses the hook before any session or
+inbox work. The hook exits 1 and writes this line to stderr:
+
+```text
+Cairn coordination: INVALID_HOST: native workspace must be an existing absolute directory; session presence unavailable
+```
+
+The refused hook registers nothing, refreshes no context, claims nothing and
+writes no inbox context. A wake already submitted for a pending delivery (for
+example a Claude channel wake) stays retained, so the watcher does not send it
+again; that delivery waits. To recover, continue the conversation from an existing
+directory, for example by recreating the directory or resuming from another
+one. While the workspace is unavailable, the session can still
+[drain its own inbox](#waiting-work-cue-during-long-turns) one item at a time.
+
 ## The native session record
 
 Each conversation's host state is one owner-only `cairn.native-session/1`
 file under the coordination state directory, keyed by binding and native
-session ID. `integrations/lifecycle/native_session.py` owns the record's
-attempt-lifecycle transitions: `admit_inbox` (intend one claim for this
-execution's slot and recover it), `recover` (replay a saved batch handoff,
-then claim), `refresh_attempt`, `renew`, `mark_turn_ended`, `release`
-(reconcile under one saved close, then clear), `end_turn` (name
-`delivery_completed` only when the journal proves it), `settle` (record a
+session ID. `NativeSession` in `internal/lifecycle/coordination/session.go`
+owns the record's attempt-lifecycle transitions: `AdmitInbox` (intend one claim
+for this execution's slot and recover it), `Recover` (replay a saved batch
+handoff, then claim), `RefreshAttempt`, `Renew`, `MarkTurnEnded`, `Release`
+(reconcile under one saved close, then clear), `EndTurn` (name
+`delivery_completed` only when the journal proves it), `Settle` (record a
 recovery proof, end the owning turn, reconcile, and record `turn_ended`,
-the store's close reason, or `turn_ended_pending`) and `retire`. The
+the store's close reason, or `turn_ended_pending`) and `Retire`. The
 coordination hook, the watcher, the recovery CLI and the transcript-proof
-verifiers all go through those transitions; the file's key names and values
-are unchanged, so an older installed bundle reads the same record. The
-remaining presence and wake keys (`agent`, `process`, `idle_wake`,
-`wake_refusal`, `native_health`, `active_prompt` and the OpenCode cancel
-bookkeeping) are still written directly by their owners.
+verifiers all go through those transitions. The remaining presence and wake
+keys (`agent`, `process`, `idle_wake`, `wake_refusal`, `native_health`,
+`active_prompt` and the OpenCode cancel bookkeeping) are still written directly
+by their owners.
 
 ## Terminal wake launcher
 

@@ -9,52 +9,49 @@ existing behavior is unchanged.
 ## Binding and activation
 
 One shared binding module owns activation policy, configuration validation,
-profile selection and pinned implementation loading for both hooks. The grant
+profile selection and pinned binary verification for both hooks. The grant
 ledger continues to own session locks, durable activation decisions and budget
 accounting.
 
 Both configurations must name the same absolute `inbox_recall_binding` manifest.
 The manifest is owner-only. Each referenced file is owned by that user, is not
-writable by another user, and is pinned by SHA-256:
+writable by another user, and is pinned by SHA-256.
 
-Build code descriptors from the complete staged [lifecycle bundle](lifecycle-bundles.md).
-For example, from the source checkout after staging the installation; replace
-the illustrative `/absolute` paths with its actual code and configuration paths:
+Stage the binding as part of a Go-only lifecycle generation; see
+[lifecycle staging](operator/lifecycle-staging.md) and
+[installed lifecycle generations](lifecycle-bundles.md). Choose the
+generation's UUID first, then render each memory and coordination
+configuration so that its `inbox_recall_binding` names that generation's
+`generations/selection-ID/binding.json` under the release root. The staging
+plan pins those rendered files as `memory_config` and `coordination_configs`,
+pins the `cairn-lifecycle` binary, and sets `enabled`. Staging refuses a bound
+configuration that names any other binding path. It copies the configurations
+unchanged and writes a `cairn.inbox-recall-binding/3` manifest with this shape
+(illustrative values):
 
-```python
-from pathlib import Path
-import hashlib
-from integrations.lifecycle.lifecycle_bundle import bundle_descriptor
-
-root = Path("/absolute/lifecycle")
-
-def pin(path, *, code=False):
-    descriptor = {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-    if code:
-        descriptor["bundle"] = bundle_descriptor(path.parent)
-    return descriptor
-
-manifest = {
-    "schema": "cairn.inbox-recall-binding/2",
-    "enabled": False,
-    "bridge": pin(root / "inbox_recall.py", code=True),
-    "engine": pin(root / "memory.py", code=True),
-    "memory_config": pin(Path("/absolute/memory.json")),
-    "coordination_configs": [pin(Path("/absolute/coordination.json"))],
+```json
+{
+  "schema": "cairn.inbox-recall-binding/3",
+  "enabled": false,
+  "binary": {"path": "/release/bin/BINARY_SHA256/cairn", "sha256": "BINARY_SHA256"},
+  "memory_config": {"path": "/release/generations/selection-ID/memory.json", "sha256": "MEMORY_SHA256"},
+  "coordination_configs": [
+    {"path": "/release/generations/selection-ID/coordination-0.json", "sha256": "COORDINATION_SHA256"}
+  ]
 }
 ```
 
-The code descriptors retain the entry file's SHA-256 and add the complete bundle's
-file hashes and digest. Version 2 requires both; version 1 readers refuse the new
-schema. New readers also refuse version 1 bindings, so an existing installation
-needs an explicit coherent upgrade. Old installed code is not rewritten by this
-source change.
+The generation's `cairn.lifecycle-compatibility/2` receipt pins the same
+binary, configurations and binding manifest. The receipt version is separate
+from the binding version. Each hook checks that the manifest's `binary`,
+`memory_config` and `coordination_configs` equal the receipt's. The Go hooks
+refuse a legacy `cairn.inbox-recall-binding/2` manifest, which pinned Python
+bridge and engine files; stage a new generation to repin it as `/3`.
 
-The memory engine must implement inbox recall version 1. The bridge executes the
-engine's pinned bytes and hands those same bytes to it, so a current engine's
-reported [caller-origin](client-observations.md#python-lifecycle-memory-origin)
-`implementation_id` equals the manifest's `engine.sha256`; an older engine reports
-none. Configurations must
+The memory hook runs the pinned `binary`. Its reported
+[caller-origin](client-observations.md#lifecycle-memory-origin)
+`implementation_id` is the SHA-256 of that executing image, so it equals the
+manifest's `binary.sha256` when the image is readable. Configurations must
 agree on explicit `harness: "codex"` or `harness: "claude"`, `cairn`, `socket`, `token_file`,
 and repository. Memory uses `recall_mode: "agent_tools"` and a byte allowance
 between 1000 and 9500. Coordination uses `native_delivery: true`. State directories
@@ -67,16 +64,18 @@ The memory hook selects the actual `CODEX_HOME` or `CLAUDE_CONFIG_DIR`, with the
 home used by coordination. It never chooses the first entry
 on ambiguity. An unmatched home retains ordinary required-only wake recall.
 
-Stage immutable files and configurations pointing to an owner-only manifest with
-`enabled: false`. Disabled callbacks preserve the original source instructions,
-required-memory hook, and accounting path without checking partly staged pins.
-Run the pure `inbox_recall.validate_binding(config, require_enabled=False)` check
-against the completed configuration set; it validates all pins without reading
-memory or invoking a provider. One atomic manifest replacement with `enabled: true`
-then activates the adapter. Global opt-outs, lifecycle children, privacy exclusions,
-and capture callbacks do not acquire activation metadata or depend on this manifest.
+Stage the generation with `enabled: false` first. Disabled callbacks keep the
+original source instructions, required-memory hook and accounting path. Before
+you publish its hook rows, run `stage_lifecycle_compatibility.py inspect` with
+the generation pin that staging printed; it checks every pinned member without
+reading memory or invoking a provider. The hooks apply the
+configuration-agreement rules above when they run. To activate the adapter,
+stage another generation with `enabled: true`, which needs its own UUID and
+configurations that name its binding path, and publish its hook rows at a safe
+hook boundary. Global opt-outs, lifecycle children, privacy exclusions, and
+capture callbacks do not acquire activation metadata or depend on this manifest.
 
-Two callbacks can straddle that replacement. The first complete reserved-wake
+Two callbacks can straddle that switch. The first complete reserved-wake
 callback records an enabled/disabled decision for the actual session and native
 turn in the existing memory-budget ledger, or Claude prompt owner in the inbox
 grant ledger, under its session lock. The other
@@ -95,9 +94,10 @@ All pins must still validate before enabled suppression or actual source/recall.
 The initial introduction still requires already-started hook pairs to settle:
 a callback that ran before its configuration referenced the manifest could not
 have recorded a decision. The operator must verify that boundary before the first
-flip. No broad pause of providers is implemented. A disabled flip is not an
-instruction to restore files under a still-running enabled turn; wait for affected
-callbacks/attempts to settle, then restore the coherent pinned set. New turns can
+switch to an enabled generation. No broad pause of providers is implemented.
+Switching back to a disabled generation is not an instruction to remove files
+under a still-running enabled turn; wait for affected callbacks and attempts to
+settle, and keep the enabled generation on disk until they do. New turns can
 choose the disabled path. Activation itself does not install files or change
 services.
 
@@ -184,8 +184,7 @@ Coordination admission and final lease renewal use the enclosing
 hook deadline. This is not a measured five-second end-to-end latency guarantee.
 The normal coordination hook must have enough timeout for admission and cleanup.
 
-With an engine advertising `INBOX_REQUIRED_SEARCH_RETRY_VERSION = 1`, the initial
-required lookup retries once after `TIMEOUT`, `API_UNAVAILABLE`,
+The initial required lookup retries once after `TIMEOUT`, `API_UNAVAILABLE`,
 `API_CONNECTION_FAILED`, or `VERSION_CONFLICT`. Search reports `VERSION_CONFLICT`
 when concurrent database updates exhaust its transaction retries; it is distinct
 from `IDEMPOTENCY_CONFLICT`, which remains a permanent refusal. Both calls use the
@@ -194,7 +193,7 @@ checks still apply. The retry gains no work from a timed-out attempt: the API
 computes the search again before it matches the request ID to a stored receipt.
 This retries only a memory read, never an inbox claim or task.
 Permanent refusals, a second failure, or an exhausted deadline still refuse the
-native prompt without granting context. Older pinned engines keep one lookup.
+native prompt without granting context.
 
 Under the existing session locks, a separate durable marker and grant ledger are
 written and fsynced before output. They contain identities, counters, hashes and
@@ -284,8 +283,9 @@ entry retrieval plus required refresh, not complete mandatory-context
 enforcement through every Claude continuation.
 
 Other harnesses are unsupported by this binding. Default unbound Claude memory
-and coordination behavior is preserved. This extension supplies no installer,
-channel activation, native-session restart, or measured task-benefit claim.
+and coordination behavior is preserved. Staging and publishing a bound
+generation does not activate the Claude channel, restart a native session or
+establish task benefit.
 
 Hook JSON and transport boundaries alone do not establish task benefit, live
 lease races, model compliance, or host adoption.
@@ -294,9 +294,9 @@ lease races, model compliance, or host adoption.
 
 The pinned memory config may set `inbox_recall_trace: true` as a caller-scoped
 diagnostic to observe the next ordinary inbox invocations. It is off by default
-and kept off outside bounded diagnostic runs; enabling it requires a bridge and
-engine with the route-trace contract. An older engine remains unobserved. Enabling
-it is an explicit config/binding update; task text cannot enable diagnostics.
+and kept off outside bounded diagnostic runs. Enabling it is an explicit
+config/binding update in a newly staged generation; task text cannot enable
+diagnostics.
 
 The bridge writes one private JSON file below the memory state directory's
 `inbox-recall-traces/` after both locks release, within the existing reporting

@@ -1,8 +1,8 @@
 # Ambient memory in Codex
 
 Cairn's optional Codex hooks retrieve saved knowledge when a task starts or
-resumes and capture selected checkpoints before compaction. They use the shared
-lifecycle engine, `integrations/lifecycle/memory.py`. Install the [MCP tools](mcp/codex.md)
+resumes and capture selected checkpoints before compaction. They use Cairn's
+shared Go lifecycle engine, `cairn-lifecycle`. Install the [MCP tools](mcp/codex.md)
 for explicit search and correction, then follow [hook installation](#install).
 
 | Codex event | Behavior |
@@ -55,9 +55,6 @@ path will appear or that later transcript data contains dialogue from before
 compaction.
 When capture observations are enabled, this condition is reported as
 `transcript_unavailable` without a snapshot hash or selector outcome.
-The API accepts this outcome starting with schema migration 070. Upgrade the
-API before activating a hook version that can report it. Keep migration 070
-applied on rollback once rows with this outcome have been stored.
 
 Capture events serialize on a separate session `.capture.lock`. They hold the
 ordinary session lock only to snapshot state and commit capture metadata, so a
@@ -101,11 +98,8 @@ come from Codex versions before 0.156. For those, the reader drops the
 such as `<environment_context>` and `<recommended_plugins>`. All other text is
 kept, including owner-written markup. That fallback covers only these known
 forms, and the structural labels are the supported path. Developer items, reasoning, tool calls and their output are always
-omitted. The earlier scan of 30 rollouts (277 excerpt messages) found no injected
-context, but did not establish that queue wakes were excluded: a later retained
-session inspection found a complete wake in capture input. The wake regression
-tests cover both labelled and unlabelled rollouts and retained message offsets.
-Codex now performs edits through its generic `exec` tool instead of
+omitted.
+Codex performs edits through its generic `exec` tool instead of
 `apply_patch`, so the adapter does not collect file hints from tool use.
 Quoted identifiers and task terms still guide retrieval.
 
@@ -187,7 +181,8 @@ to opt it out, or set `CAIRN_LIFECYCLE_DISABLED=1` for one run.
 
 ### Existing conversations
 
-The installer's cwd-based `hooks/list` runs in a separate app-server. A loaded
+The coordination installer (`scripts/install-agent-coordination.py`) trusts
+hooks through a cwd-based `hooks/list` in a separate app-server. A loaded
 thread can still report `trustStatus: modified` and skip its coordination Stop
 hook even when disk `hooks.state` trusts the current definition. Cairn then
 retains `busy` and its watcher cannot wake that conversation. Inspect `hooks/list` with the exact
@@ -222,7 +217,7 @@ failure metadata for diagnosis; restored trust alone does not prove delivery.
 
 ## Optional invocation trace (diagnostic window)
 
-The lifecycle engine (`integrations/lifecycle/memory.py`, used by every harness) can record each invocation's fixed metadata before it reads its configuration or takes the session lock. Tracing is **off** unless the directory `invocation-trace/` exists beside the configuration file passed with `--config` (or `<state_dir>.invocation-trace` when `--config` lives inside an immutable staged `selection-*` generation), owned by you, with mode `0700`. The engine never creates it.
+The Go lifecycle engine (`cairn-lifecycle memory` and `memory-capture`, used by every harness) can record each invocation's fixed metadata before it reads its configuration or takes the session lock. Tracing is **off** unless the directory `invocation-trace/` exists beside the configuration file passed with `--config` (or `<state_dir>.invocation-trace` when `--config` lives inside an immutable staged `selection-*` generation), owned by you, with mode `0700`. The engine never creates it.
 
 - **Enable for a bounded window only.** For mutable configurations, run `mkdir -m 0700 <config dir>/invocation-trace`. When `--config` lives inside an immutable staged `selection-*` generation, create the external state-adjacent directory `mkdir -m 0700 <state_dir>.invocation-trace` instead (never create `invocation-trace/` inside a `selection-*` directory, which alters generation membership; any file, symlink or unsafe-mode object at `<config dir>/invocation-trace` suppresses both paths). Write down the time you enabled and removed it; nothing else records that tracing was on.
 - **One file for every session using that configuration.** `trace.jsonl` (mode `0600`) has `entry`, `parsed` and `exit` lines joined by a random `inv`. When reporting, filter to your own session and turn, and do not copy other sessions' lines.
@@ -235,10 +230,9 @@ The lifecycle engine (`integrations/lifecycle/memory.py`, used by every harness)
 
 ## Verification
 
-Unit tests in `scripts/test_codex_lifecycle.py` cover rollout filtering,
-bounding, the Stop threshold (including a session far larger than the excerpt
-window), retry after a failed capture, continuation handling, and task scope.
-Whether the retrieved memory improves Codex's work remains unmeasured.
+No automated test currently covers Codex rollout filtering, the Stop
+threshold, retry after a failed capture or continuation handling. Whether the
+retrieved memory improves Codex's work remains unmeasured.
 
 ## Idle wake needs the launcher
 

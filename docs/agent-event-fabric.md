@@ -204,7 +204,7 @@ Review any migration separately; do not rewrite or forget historical sources as
 routine cleanup. Completion does not automatically inherit the source task:
 its result uses the supplied Draft/defaults.
 
-For newly admitted native inbox attempts, the coordinator pins a versioned result
+For admitted native inbox attempts, the coordinator pins a versioned result
 policy with the claim request UUID **before** sending the claim. Its supplied
 completion command uses task `coordination-result/<delivery UUID>` and run `*`.
 This keeps a one-off result out of ordinary searches for other tasks; it does not
@@ -212,20 +212,14 @@ change access to its exact authorized History or response reference. Reusable
 lessons remain a separate, explicit memory capture. Existing results are never
 rescoped.
 
-An admission already present at upgrade stays legacy when its policy marker is
-absent, including an uncertain claim whose reply has not arrived. A marker from
-another claim cannot change that admission. An unknown or malformed matching
-policy refuses context generation explicitly. Recovery reuses the exact saved
-completion arguments, body and request UUID; it never strips scope flags or
-changes request identity to get past a refusal.
-
-Install the CLI supporting `complete --task/--run` before enabling this native
-policy. Keep that compatible CLI and coordinator while scoped attempts or pending
-command journals remain: an older coordinator can regenerate legacy commands,
-and an older CLI refuses the new flags. Watchers only replay saved command argv;
-old watcher cleanup can leave a stale marker, which the new coordinator ignores
-for other claims and overwrites on a new admission. Preserve supplied native
-completion arguments rather than inferring policy from the assignment scope.
+An admission without its own policy marker gets completion arguments without
+scope flags. A marker left by another claim cannot change that admission, and a
+new admission overwrites it. An unknown or malformed matching policy refuses
+context generation explicitly. Recovery reuses the exact saved completion
+arguments, body and request UUID; it never strips scope flags or changes request
+identity to get past a refusal. Watchers replay only saved command argv.
+Preserve the supplied native completion arguments rather than inferring a
+policy from the assignment scope.
 
 ## Delivery, leases and completion
 
@@ -320,21 +314,28 @@ see [event pressure and admission policy](event-admission.md).
 
 ## Agent interface
 
-Named hosted profiles live in `~/.local/share/cairn/event-profiles/NAME.token`,
-where `NAME` matches `[a-z][a-z0-9-]{0,63}` (for example, `--profile worker-01`
-for a worker slot with recipient address `agent/worker-01`, or `--profile codex`
-for a harness-named profile). The profile selects an authenticated token, not a
-caller-supplied identity field. Operators can provision them with:
+Named hosted profiles live in `event-profiles/NAME.token` under `CAIRN_HOME`
+(default `~/.local/share/cairn`), where `NAME` matches `[a-z][a-z0-9-]{0,63}`
+(for example, `--profile worker-01` for a worker slot with recipient address
+`agent/worker-01`, or `--profile codex` for a harness-named profile). The
+profile selects an authenticated token, not a caller-supplied identity field.
+Operators provision them with `cairn profile create`, once per name:
 
 ```sh
-python3 scripts/provision-event-profiles.py --repo /path/to/collection \
-  worker-01 worker-02
+cairn profile create --name worker-01 --repo /path/to/collection
+cairn profile create --name worker-02 --repo /path/to/collection
 systemctl --user restart cairn-api.service
 ```
 
-Provisioning preserves existing profiles and reuses existing matching event
-tokens. Ordinary retrieval configuration is unchanged. A session using one named
-profile shares that principal's inbox with other sessions using the same profile.
+The command records only the token's digest in `identities.json`. The
+destination defaults to `hosted`, which excludes local-only bodies; pass
+`--destination local` for a client that may also read eligible local content
+(see [configuration](operator/configuration.md)). Rerunning it for an existing
+matching profile confirms that profile without changing it; an existing identity
+with a different collection or destination is refused. Restart the API so it
+loads new profiles. Ordinary retrieval configuration is unchanged. A session
+using one named profile shares that principal's inbox with other sessions using
+the same profile.
 
 All commands use the authenticated local API and accept `--token-file` and
 `--socket`. Top-level commands are convenience aliases for the event operations
@@ -358,14 +359,16 @@ cairn event-stats
 
 `complete` accepts selected result text as an ordinary note; structured API calls
 accept a complete Draft. `complete --task TASK [--run RUN]` sets the result's
-search scope. Both flags default to `*`, preserving repository-wide results
-when omitted; either label may be supplied independently. Labels must be
-nonblank, at most 256 UTF-8 bytes, and contain no NUL. They are exact search
-labels, not ACLs, inbox identities, or proof of task completion. Existing
-recipient, authentication and sensitivity checks still apply. Keep the same
-request UUID **and all arguments, including scope and result text**, on an
-uncertain retry. Select reusable guidance separately for repository-wide memory
-rather than widening a one-off result solely to make it appear in other tasks.
+search scope. When you omit both flags, the result is saved under task
+`coordination-result/<DELIVERY_UUID>` and run `*`, which keeps a one-off result
+out of searches for other tasks. When you supply only one flag, the other label
+defaults to `*`. Labels must be nonblank, at most 256 UTF-8 bytes, and contain
+no NUL. They are exact search labels, not ACLs, inbox identities, or proof of
+task completion. Existing recipient, authentication and sensitivity checks
+still apply. Keep the same request UUID **and all arguments, including scope
+and result text**, on an uncertain retry. Select reusable guidance separately
+for repository-wide memory rather than widening a one-off result solely to make
+it appear in other tasks.
 
 `ack --disposition ignored|failed --code CODE` records
 terminal failure/ignore. Read the referenced body using `cairn agent history`.

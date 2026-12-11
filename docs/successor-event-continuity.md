@@ -7,9 +7,10 @@ or self-declared successor metadata confers no access to predecessor events.
 Ordinary causal-parent checks still require the publisher or an addressed
 delivery consumer (`NOT_FOUND` otherwise).
 
-Migration 060 adds an explicit, bounded operator authorization in
-`cairn.agent_successor_grant` so a designated successor execution can inspect
-selected predecessor events and publish linked follow-ups attributed to itself.
+Instead, an operator records an explicit, bounded authorization in
+`cairn.agent_successor_grant` (schema 060 or later) so a designated successor
+execution can inspect selected predecessor events and publish linked follow-ups
+attributed to itself.
 
 ## Grant contract and lifetime
 

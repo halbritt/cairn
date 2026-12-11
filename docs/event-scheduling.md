@@ -85,13 +85,23 @@ and cancellation after publication.
 ## Service and restore
 
 `cairn schedule-serve --repo COLLECTION [--once] [--overdue-grace-seconds N]`
-ticks up to 100 due occurrences once per second (or runs one tick and exits
-with `--once`), with a 20-second call budget per tick covering: the bounded
-[request-control sweep](request-controls.md) and notice-expiry sweep,
-scheduled occurrence firing, wait-timeout and wait-outbox sweeps (up to 50 wait
-notices), and the [overdue checkpoint sweep](workstream-status-board.md). The
-service reports readiness
-after its first successful tick and logs occurrence UUID/state/code only.
+ticks once per second (or runs one tick and exits with `--once`), with a
+20-second call budget per tick covering, in order: the bounded
+[request-control sweep](request-controls.md), the notice-expiry sweep,
+campaign-constraint expiry persistence (reads apply expiry without it),
+scheduled occurrence firing (up to 100 due occurrences), wait-timeout and
+wait-outbox sweeps (up to 50 wait notices), and the
+[overdue checkpoint sweep](workstream-status-board.md). See
+[daemon deployment](operator/daemon-deployment.md#scheduled-publication) for
+the service as a whole.
+
+The service logs `scheduler ready` after its first successful tick. Each tick
+logs nonzero counts of expired constraints and unrecorded refusal diagnostics.
+Without `--once`, it also logs one line per processed occurrence with its UUID,
+state and code, and nonzero counts of swept wait timeouts, published wait
+notices and overdue notices; `--once` instead returns those counts in one JSON
+summary. No source body is logged.
+
 The [user unit template](../integrations/systemd/cairn-scheduler.service) requires
 the local store service. Set its collection argument and executable paths for your
 deployment before installation. It uses the same OS-user operator identity as

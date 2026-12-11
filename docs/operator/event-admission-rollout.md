@@ -28,12 +28,15 @@ recipient or splits a topic publication.
 
 ## 1. Upgrade the store
 
-Use one source revision for the CLI, API, scheduler, wake supervisors and native
-lifecycle hooks. Install migrations 080 through 084 together. Migration history records
-each file's version by its position in `core/schema/` together with its digest. You can
-later append newer migrations unchanged, but never omit, reorder, edit or cherry-pick a
-file: a different file at a recorded position refuses with `SCHEMA_MISMATCH` (`migration
-checksum differs`), and a missing file cannot be inserted later.
+These steps apply when you upgrade a store that predates migration 080. Use one
+source revision for the CLI, API, scheduler, wake supervisors and native lifecycle
+hooks. A current executable applies every pending migration, including 080 through
+084, in one transaction. Migration history records each file under the number in its
+file name (`core/schema/NNN_*.sql`) together with its digest. You can later append
+newer migrations unchanged, but never omit, edit, renumber or cherry-pick a file. A
+changed file with a recorded number refuses with `SCHEMA_MISMATCH` (`migration
+checksum differs`). An omitted lower-numbered file is not refused later: the next
+`cairn migrate` applies it after the newer migrations that may depend on it.
 
 1. Back up the store and keep the recovery witness, as described in
    [maintenance](maintenance.md#upgrade-the-schema).
@@ -278,7 +281,7 @@ actual `pg_dump` and older `pg_restore` in a disposable cluster, a scripted loca
 endpoint and a native Codex package:
 
 ```sh
-python3 -B scripts/check_event_scaling_restore.py /path/to/cairn \
+python3 -B scripts/check_event_scaling_restore.py /path/to/cairn-executable \
   --native-manifest /path/to/native-package/manifest.json \
   --report-directory /path/to/new-private-report-directory
 ```

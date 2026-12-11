@@ -149,15 +149,16 @@ For OpenCode and Hermes it names the configuration directory. New native
 processes load the installed hooks. Hermes CLI/gateway require restart.
 
 The disposable [native Agy fixture](developer/native-agy-hook-fixture.md) pins
-Agy 1.5.6 and its executable hash. Account hooks at
+one Agy version and executable hash; that document names them. Account hooks at
 `$HOME/.gemini/config/hooks.json` and project hooks at
 `<workspace>/.agents/hooks.json` are cumulative: the same `cairn-coordination`
 group in both runs `PreInvocation` twice, then `Stop` twice, and delivers the
 context text to the local provider twice. Identical commands are not
 deduplicated. For a given Cairn hook, the installer must select one active layer
 and detect a conflicting copy in the other layer before writing configuration;
-use [`stage_lifecycle_hooks.py publish-agy`](operator/lifecycle-staging.md#checked-agy-accountproject-publication)
-for cross-layer conflict-checked publication.
+use `stage_lifecycle_hooks.py publish-agy`
+([lifecycle staging](operator/lifecycle-staging.md)) for cross-layer
+conflict-checked publication.
 `install-agent-coordination.py` itself reads and writes only the given
 `--settings` file and does not inspect the other layer.
 
@@ -219,7 +220,9 @@ aliases, except that changing workspace resets the inferred project and aliases.
 No prompt or transcript is retained by coordination. Hermes/OpenCode inject only
 into request copies. `.cairn-no-coordination`, `.cairn-no-memory` and the existing
 lifecycle disable/child controls suppress hook registration. Fresh wake workers
-with `CAIRN_WAKE_CONTEXT` retain their separate supervisor lifecycle.
+with `CAIRN_WAKE_CONTEXT` retain their separate supervisor lifecycle. A hook
+whose workspace is no longer an existing directory is refused with
+`INVALID_HOST`; see [missing native workspace](native-inbox.md#missing-native-workspace).
 
 Presence does not imply immediate idle-process wakeup. Opt-in
 [native inbox delivery](native-inbox.md) consumes queued events at supported

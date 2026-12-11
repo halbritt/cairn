@@ -169,15 +169,15 @@ session before any native call. It then calls native `cancelRequest` by request
 ID. It never uses a whole-session abort (`session/abort` stays refused) and
 never kills a process.
 
-`opencode_queue.cancel_request` (and its Go counterpart in
-`internal/lifecycle/wake/opencode.go`) returns three outcomes:
+`wake.OpenCodeCancelRequest` in `internal/lifecycle/wake/opencode.go` returns
+three outcomes:
 
 - **accepted**: the native runner's cancellation settled.
-- **`CancelRefused`** (`OpenCodeCancelRefused` in Go): native code definitely
-  did not act. Its reason is `unavailable`, `unsupported`, `invalid`,
-  `session_unavailable`, `turn_mismatch`, `not_active` or `native_refused`.
-- **`CancelUncertain`** (`OpenCodeCancelUncertain` in Go): native code may
-  have acted. Never automatically resend.
+- **`*OpenCodeCancelRefused`**: native code definitely did not act. Its
+  `Reason` is `unavailable`, `unsupported`, `invalid`, `session_unavailable`,
+  `turn_mismatch`, `not_active` or `native_refused`.
+- **`*OpenCodeCancelUncertain`**: native code may have acted. Never
+  automatically resend.
 
 Acceptance is not evidence of a turn stop or tool cleanup; reconciliation still
 needs those host observations.
@@ -188,8 +188,9 @@ For an admitted exclusive turn, and never for an owner turn, the plugin's
 Descendants inherit them, including processes that call setsid or
 double-fork, which a process-group scan misses.
 
-`process_scan.markers(name, value, since)` finds live same-user processes by
-that marker in `/proc/*/environ`. It reports coverage as unknown, and so never
+`coordination.ScanMarkers(name, value, since)` in
+`internal/lifecycle/coordination/process_scan.go` finds live same-user processes
+by that marker in `/proc/*/environ`. It reports coverage as unknown, and so never
 clear, when a same-user process started at or after `since` has an unreadable
 environment. Zombies are excluded. A process that clears its own environment
 evades the scan.

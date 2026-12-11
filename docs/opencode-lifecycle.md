@@ -4,11 +4,13 @@ The optional native plugin uses Cairn's shared lifecycle engine for selective
 retrieval, separate durable notes, named workstreams and unchanged-capture
 suppression. Install it beside the existing native Cairn tools by staging a
 lifecycle generation and publishing its OpenCode plugin rows; see
-[lifecycle staging](operator/lifecycle-staging.md). Unbound OpenCode memory runs the checked Go launcher.
-Bound OpenCode memory has no Go route, so a generation that selects it is
-`/1` and runs the retained Python caller. The selector uses installed Claude
-with its existing provider credentials. This does not switch OpenCode's task
-model. Start a fresh OpenCode process after installation or update.
+[lifecycle staging](operator/lifecycle-staging.md). Unbound OpenCode memory
+runs the checked Go launcher. Bound OpenCode memory has no Go route and is not
+supported: staging refuses it with "a Go-only generation cannot select the
+retained Python caller". Use unbound memory profiles for OpenCode. The selector
+uses installed Claude with its existing provider credentials. This does not
+switch OpenCode's task model. Start a fresh OpenCode process after installation
+or update.
 
 Installation explicitly enables ordinary hosted lifecycle reads and selected
 writes. They run independently of model-selected memory tools; native tools keep

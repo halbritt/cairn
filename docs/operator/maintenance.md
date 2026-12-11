@@ -15,13 +15,21 @@ Cairn executable, configure its intended database, and run:
 cairn migrate
 ```
 
+`cairn store init` and every start of the managed store through
+`scripts/local-store.sh start`, including `deploy/cairn-store.service`, also run
+`cairn migrate`. The service uses the binary named by `CAIRN_BINARY`
+(`~/.local/bin/cairn` in the shipped unit). Installing a new binary at that path
+therefore migrates the store at its next start. Stop the dependent services
+before you replace the binary, not only before a manual `cairn migrate`.
+
 Migrations live in `core/schema/`. They use a migration lock and transactional
 application. Binaries that implement schema compatibility checks run them at store
 opening and transaction entry; direct-pool helpers can bypass transaction checks.
 Older binaries that lack compatibility checks can still accept ordinary writes
 after a schema upgrade even when their `migrate` command refuses.
-The `cairn.restore_admission` tuple-update barrier in migrations 080 and 084 covers
-only transactions that enter `restore_admission`. Neither mechanism replaces stopping
+The `cairn.restore_admission` tuple-update barrier in migration 080, migration
+084 and many later migrations covers only transactions that enter
+`restore_admission`. Neither mechanism replaces stopping
 and upgrading every old direct-store process; see
 [event admission rollout](event-admission-rollout.md#1-upgrade-the-store).
 A failure must be investigated before restarting dependent services;
@@ -35,7 +43,8 @@ Prefer a forward fix. The reverse note in
 `core/schema/114_campaign_dispatch_role.sql` says to retire every dispatch
 binding and member first, but that is not enough, and the migration file stays
 unchanged because its checksum is recorded. Retirement (`team set-member
---inactive` on the holder, or campaign close) only marks rows inactive: the
+--inactive` on the holder, or closing the campaign with
+`cairn team set-campaign --campaign NAME --inactive`) only marks rows inactive: the
 dispatch member row keeps `role='dispatch'` and the binding keeps its holder
 execution. Restoring the pre-114 `agent_team_member_role_check` and
 `documentarian_execution_required` checks fails on those rows, so they must be

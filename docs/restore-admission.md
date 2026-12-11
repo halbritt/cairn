@@ -185,8 +185,8 @@ custody rows and splits further to fit the existing 16 MiB record limit. A
 retained source is validated one record at a time. The existing 100,000-position
 record-format bound remains. Individual unrepresentable/corrupt records refuse;
 there is no claim of unlimited capacity or automatic recovery of unknown sources.
-The `CaptureRecoverySet` and file-list compatibility paths cap combined encoded
-input/output at 16 MiB and direct larger callers to directory/stream mode. That
+The file forms `recovery-export FILE` and `recovery-inspect FILE...` cap combined
+encoded output/input at 16 MiB and direct larger callers to `--directory`. That
 compatibility refusal is not the large-store recovery strategy.
 
 ## Operations policy and resume

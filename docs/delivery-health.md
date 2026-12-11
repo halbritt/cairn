@@ -120,11 +120,11 @@ the marker belongs to an earlier delivery.
 #### Reconcile a completed retained wake
 
 Use the installed coordination binding and the exact native session, delivery
-and queue submission IDs retained in host state. From this checkout, first
-check the expected outcome without clearing the marker:
+and queue submission IDs retained in host state. First check the expected
+outcome without clearing the marker:
 
 ```bash
-python3 integrations/lifecycle/coordination.py reconcile-codex-queue-wake \
+cairn-lifecycle coordination reconcile-codex-queue-wake \
   --config /path/to/installed-binding.json \
   --native-session-id NATIVE_SESSION_ID \
   --delivery-id RETAINED_DELIVERY_UUID \
@@ -132,7 +132,14 @@ python3 integrations/lifecycle/coordination.py reconcile-codex-queue-wake \
   --outcome completed --check-only
 ```
 
-Replace the binding path and IDs before running the command. For this command,
+On a host with staged lifecycle generations, the
+[waiting-work cue](native-inbox.md#waiting-work-cue-during-long-turns) names a
+checked launcher before `inbox drain`. Use that launcher in place of
+`cairn-lifecycle coordination`, with the same arguments, so the command runs
+the generation selected for this binding.
+
+Replace the binding path and IDs before running the command. The result uses
+schema `cairn.codex-queue-reconciliation/1`. For this command,
 without rollout records, `eligible` with outcome `completed` requires the
 store to confirm that the retained delivery was already handled or completed.
 An active admission or a submission still present in the native queue takes
@@ -170,12 +177,12 @@ cairn coordination-review <<'JSON'
 JSON
 ```
 
-The parent directory must already exist. `state_file` is optional; without it,
-each invocation is an independent snapshot. With it, `attention.changed` shows
-new request conditions, `attention.cleared` shows conditions that no longer
-apply, and an unchanged scan produces empty arrays for both. The ordinary
-review sections and the current `attention.groups` remain available for
-inspection. No summary runs unless explicitly requested; this installs no
+A missing parent directory is created with owner-only permissions. `state_file`
+is optional; without it, each invocation is an independent snapshot. With it,
+`attention.changed` shows new request conditions, `attention.cleared` shows
+conditions that no longer apply, and an unchanged scan produces empty arrays
+for both. The ordinary review sections and the current `attention.groups`
+remain available for inspection. No summary runs unless explicitly requested; this installs no
 poller and triggers no agent turn.
 
 Groups show recipient, cause, freshness, applicability, oldest waiting age and
@@ -248,36 +255,63 @@ JSON
 ```
 
 Without `prometheus_file` it only reports (`new[].status: report_only`) and
-writes nothing. With it, each run atomically replaces the node_exporter
-textfile with the complete set of currently published conditions.
+writes no state or metrics; a `state_file` path still gets its directory and
+an adjacent `.lock` file. With it, each run atomically replaces the
+node_exporter textfile with the complete set of currently published conditions.
 `cairn_delivery_starved_session` carries the condition, session, inbox and
 execution; companion gauges carry delivery counts by kind, the oldest age and
-threshold, the last handled time when known, and diagnostic labels. Scan
-timestamp, completeness and deliveries-scanned series make a stale or partial
-publisher alertable. Prometheus-compatible rules turn
-`pending_starved` and `hold_stalled` into alerts; Alertmanager owns grouping,
-repeats and resolution, so Cairn does not create an issue per condition or
-episode.
+threshold, the last handled time when known, and diagnostic labels. The
+`cairn_delivery_alert_scan_timestamp_seconds`,
+`cairn_delivery_alert_scan_complete` and
+`cairn_delivery_alert_scan_deliveries_scanned` series make a stale or partial
+publisher alertable.
+
+Cairn ships no alert rules. Add Prometheus rules that turn these series into
+alerts; Alertmanager then owns grouping, repeats and resolution. The following
+rule file is illustrative and has not been run against a Prometheus server.
+Adjust its thresholds to your timer schedule:
+
+```yaml
+groups:
+  - name: cairn-delivery
+    rules:
+      - alert: CairnDeliveryStarved
+        expr: cairn_delivery_starved_session == 1
+        annotations:
+          summary: "{{ $labels.session }} is {{ $labels.condition }}"
+      - alert: CairnDeliveryScanStale
+        expr: >-
+          time() - cairn_delivery_alert_scan_timestamp_seconds > 1800
+          or absent(cairn_delivery_alert_scan_timestamp_seconds)
+      - alert: CairnDeliveryScanPartial
+        expr: cairn_delivery_alert_scan_complete == 0
+        for: 30m
+```
 
 The optional state file retains the last renderable snapshot of each condition.
 A partial scan updates conditions it sees but retains previously published
-conditions, so absence from that scan cannot falsely resolve an alert. A
-complete scan publishes only what it still sees, allowing Alertmanager to
-resolve the rest. Clearing still means only that the condition left the
-detector—its deliveries may have been handled or failed, or the session may
-have stopped. A failed metrics write leaves the prior publication state in
-place and exits with an error, so the unit and stale-scan alert expose it.
+conditions, so absence from that scan cannot falsely resolve an alert. Without
+a state file, a partial scan publishes only the conditions it saw, so set
+`state_file` whenever you set `prometheus_file`. A complete scan publishes only
+what it still sees, allowing Alertmanager to resolve the rest. Clearing still
+means only that the condition left the detector—its deliveries may have been
+handled or failed, or the session may have stopped. A failed metrics write
+leaves the prior publication state in place and exits with an error, so the
+unit and stale-scan alert expose it.
 
 The command takes no recovery action: it does not claim, release, reissue or
 notify the starving session. Use `coordination-review` and the recovery
 commands in [event recovery](event-recovery.md) to decide what to do.
 
 The templates `deploy/cairn-delivery-alerts.service` and `.timer` schedule a run
-every ten minutes. Adapt their paths and install them as user units, then enable with
-`systemctl --user enable --now cairn-delivery-alerts.timer` (disable with
-`systemctl --user disable --now cairn-delivery-alerts.timer`). The metrics
-file's directory must itself be configured as a node_exporter textfile
-directory, writable by the service user and readable by the Prometheus user.
+every ten minutes. Adapt their paths and install them as user units, then
+enable with `systemctl --user enable --now cairn-delivery-alerts.timer`
+(disable with `systemctl --user disable --now cairn-delivery-alerts.timer`).
+The metrics file's directory must itself be configured as a node_exporter
+textfile directory and be writable by the service user. The command writes the
+file with mode 0640, so node_exporter's user must read it through the file's
+group; for example, make the directory setgid and owned by node_exporter's
+group.
 
 ## Operational review
 

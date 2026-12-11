@@ -14,9 +14,9 @@ and campaign state is available on the [swarm view](../swarm-view.md).
 
 Use one complete source revision for the CLI, API and scheduler. Work
 coordination requires migrations 075 through 079 together. Do not install a
-branch containing 077 without 076: migration history uses the ordered file
-position and digest. Installing that incomplete set makes later insertion of
-the missing migration incompatible with the recorded history.
+branch containing 077 without 076. Migration history records each file under
+the number in its file name, so a later `cairn migrate` would apply the missing
+076 after 077 instead of refusing it.
 
 Follow the [deployment procedure](deployment.md) and
 [restore admission contract](../restore-admission.md) for the selected store.

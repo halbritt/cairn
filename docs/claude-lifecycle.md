@@ -37,11 +37,11 @@ not observe is omitted, never sent as zero. Reporting is best effort, bounded to
 one second and skipped within 0.75 seconds of the 13-second host timeout; it can
 neither change the hook's output nor fail it, and its own time is not part of the
 reported elapsed time. Set `"recall_observations": false` in the lifecycle
-configuration to stop reporting. The installed hooks are unchanged until they are
-reinstalled with this engine.
+configuration to stop reporting. A staged generation keeps its behavior until
+you stage and publish a new one.
 
 Selected capture emits an observation stream by default via `capture-observation`
-(and installers default `"capture_observations": true` when writing hook config).
+(an absent `capture_observations` field means `true`).
 Set `"capture_observations": false` in a lifecycle binding to disable capture
 observation reporting without changing capture itself. Each Stop, PreCompact or
 SessionEnd capture invocation reports a session SHA-256 reference, the bounded
@@ -62,8 +62,8 @@ reporting failure; it is not a zero-cost capture. Reporting has a one-second cap
 and preserves five seconds of the 150-second capture hook budget. The
 observation is hook testimony, not proof of accepted task work or a billing
 export. Set `"capture_observations": false` on a binding to roll back metering
-without changing capture; installers retain explicit per-binding overrides during
-reinstall.
+without changing capture; staging copies the configuration bytes unchanged, so
+an explicit value carries into each new generation that uses that file.
 
 Ordinary and startup recall skip unconditional zero-byte `SessionStart` and
 empty-prompt `UserPromptSubmit` calls by default when unbound (`"skip_empty_recall": false`
@@ -105,18 +105,21 @@ observation only, not durable per-invocation history or proof of host ingestion.
 The engine config supports optional `preview_model` and `recall_model` fields.
 Preview admission selects `preview_model`, then `recall_model`, then the existing
 `model`; recall body applicability selects `recall_model`, then `model`.
-Capture keeps `model`. With no overrides, selection is unchanged. All four
-lifecycle installers accept `--preview-model` and `--recall-model`; omitting
-either on reinstall retains its installed value. Invalid overrides fail clearly.
+Capture keeps `model`. With no overrides, selection is unchanged. Set these
+fields in the memory configuration that you render for staging; staging copies
+it unchanged. The Hermes installer also accepts `--preview-model` and
+`--recall-model`, and omitting either on reinstall retains its installed value.
+Invalid overrides fail clearly.
 These settings only choose a selector, not a recommended production model.
 
 ## Optional recall through the task agent
 
 `recall_mode` selects `ambient` (the default when absent) or the opt-in
-`agent_tools` path. All four lifecycle installers accept
-`--recall-mode agent_tools`; omitting the option preserves an installed value,
-and `--recall-mode ambient` explicitly restores the normal recall path. Unknown
-values fail before retrieval. This option does not change capture selection.
+`agent_tools` path. Set `"recall_mode": "agent_tools"` in the staged memory
+configuration; `"ambient"` explicitly restores the normal recall path. The
+Hermes installer accepts `--recall-mode agent_tools`; omitting the option there
+preserves an installed value. Unknown values fail before retrieval. This option
+does not change capture selection.
 
 `agent_tools` hook output defaults to `"recall_view": "compact/1"` when omitted;
 set `"recall_view": "full"` to opt out back to the legacy view. This
@@ -438,14 +441,22 @@ No database or MCP server upgrade is needed.
 
 Install these hooks by staging a lifecycle generation and publishing its hook
 rows; see [lifecycle staging](operator/lifecycle-staging.md). Staged rows run
-the checked Go launcher; only the bound cells that have no Go route still run
-the retained Python caller.
+the checked Go launcher. Staging refuses a row that has no Go route, such as
+bound recall in `ambient` mode; a bound memory configuration must use
+`"recall_mode": "agent_tools"`.
 
 To disable hooks for one launch, set `CAIRN_LIFECYCLE_DISABLED=1`. A
 `.cairn-no-memory` file in the working directory, or in any directory above it, disables both
 retrieval and capture there (the [one marker rule](native-inbox.md#privacy-markers-and-hook-admission)).
-To uninstall, reverse the published settings with `publish-settings`; leave
-other hooks intact.
+
+To uninstall, reverse the publication that added these hooks. Run
+`stage_lifecycle_hooks.py reverse-settings --stager PATH --stager-sha256 HEX
+--record PATH --record-sha256 HEX` with the `exchange.recovery.path` and
+`exchange.recovery.sha256` that `publish-settings` printed. It restores the
+settings file's exact bytes from before that publication, and it refuses if the
+file changed afterwards. In that case, remove only the Cairn rows listed in the
+generation's `hook-selection.json` and leave other hooks intact. See
+[hook settings](operator/lifecycle-staging.md#stage-codex-claude-and-agy-hook-settings).
 
 ## Selected capture
 
@@ -474,9 +485,11 @@ cannot run together. Explicit handoffs through the `handoff` skill use the same 
   capacity; the server's packing rules still determine how many previews fit.
   Query, scope and entity hints remain the same across pages. Pages are current
   reads, not a snapshot cursor; changed notes can shift positions. Delivered context text,
-  including guidance and the optional body, is capped by the installation's
-  `context_bytes`: 9,500 UTF-8 bytes for Claude Code, whose hooks keep only about
-  10,000 characters of `additionalContext`, and 12,000 bytes by default elsewhere.
+  including guidance and the optional body, is capped by the configuration's
+  `context_bytes` (1,000 to 65,536 UTF-8 bytes; 12,000 when absent). Claude Code
+  hooks keep only about 10,000 characters of `additionalContext`, so set
+  `context_bytes` to 9,500 or less in a Claude memory configuration. A bound
+  inbox-recall configuration must use 1,000 to 9,500.
   An oversized optional body can use a current, checked `match_span` for class
   A/B notes when that scored passage fits. A lexical hit without `match_span`
   can instead use `summary_span` as the start of an excerpt of at most 1,536
@@ -487,7 +500,8 @@ cannot run together. Explicit handoffs through the `handoff` skill use the same 
   require a whole-body pull. Other oversized bodies are skipped in favor of a
   later candidate when one fits. Bounded preview entries retain their pull
   handles when they fit.
-  With the installed `semantic_fallback` default, the tested sorted hook query
+  `semantic_fallback` is off when absent. With `"semantic_fallback": true` in the
+  staged memory configuration, the tested sorted hook query
   feeds lexical and semantic discovery. The hook inspects up to ten lexical
   previews and the semantic pages within the total bound above. When previews exceed pull credits, a bounded
   tool-free call chooses which current bodies to read; each receipt retains its
@@ -518,8 +532,8 @@ cannot run together. Explicit handoffs through the `handoff` skill use the same 
   body-based model decision checks applicability before injection. Shared words, a file association,
   or a project label alone cannot inject an optional body. An unavailable model
   omits optional guidance, while required context remains. The semantic route
-  also runs after an unhelpful exact-file result. Setting `semantic_fallback`
-  explicitly to `false` keeps the earlier lexical-only route. The hook records
+  also runs after an unhelpful exact-file result. An absent or `false`
+  `semantic_fallback` keeps the lexical-only route. The hook records
   preview and body shortlist sizes, source extents, pull and selector durations,
   aggregate selector-input bytes, provider-reported costs, and omission reasons
   in recall status. `receipt_attempts` counts candidate attempts; `receipt_pull_calls`
@@ -562,8 +576,9 @@ cannot run together. Explicit handoffs through the `handoff` skill use the same 
   bytes; candidates that would exceed it are omitted whole. Preview admission
   has a five-second allowance; the body decision's eight-second allowance
   starts after candidate pulls. Neither extends the 11-second recall deadline.
-  Preview selection remains fallible and can miss relevant later-ranked notes. Reinstall
-  hooks to apply the new default; no running copy is changed.
+  Preview selection remains fallible and can miss relevant later-ranked notes. A
+  configuration change takes effect only in a newly staged and published
+  generation; no running copy is changed.
   Mandatory context is never truncated. Retrieval runs on lifecycle events, not
   on every model or tool request; it does not enforce the whole conversation's
   context budget. Recall has an 11-second local deadline and at most six lexical
@@ -571,7 +586,9 @@ cannot run together. Explicit handoffs through the `handoff` skill use the same 
 - Capture examines at most the final 2 MiB of transcript bytes and supplies at
   most 24,000 bytes of serialized dialogue. A clipped boundary message is labelled.
   Older context can be missing; the previous saved checkpoint helps continuity.
-- Selection has 35 seconds; individual Cairn commands have 5 seconds. Capture
+- Selection has 35 seconds by default; a positive integer `selector_timeout_ms`
+  of at most 150,000 in the memory configuration replaces it. Individual Cairn
+  commands have 5 seconds. Capture
   hooks have a 150-second host timeout to cover bounded candidate reads and up to four selected writes. Capture hashes the selected dialogue and selector contract before any memory/model call. An unchanged excerpt after a confirmed save or null selection skips extraction entirely. Host compaction summaries, local-command wrappers and duplicate transcript UUIDs do not count as new work. Failed writes leave the digest unchanged so another event can retry. A changed model/selector contract also invalidates the digest. Nested lifecycle hooks and transcript persistence
   are disabled for that call. Temporary working directories are removed on exit.
 - Checkpoints are at most 4,500 body bytes plus their title. Identical selected

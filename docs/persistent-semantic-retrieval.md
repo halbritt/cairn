@@ -113,8 +113,9 @@ restricted environment without the database DSN and use prepared local files.
 
 ## Ranking and delivery
 
-New ready persistent searches use `cairn.semantic/19` and
-`interleaved-scope-recency/5` through `/8`. They retain up to 100 lexical candidates
+New ready persistent searches use `cairn.semantic/19` (or `cairn.semantic/20`
+with a [separate `semantic_query`](semantic-discovery.md#separate-lexical-and-semantic-input))
+and `interleaved-scope-recency/5` through `/8`. They retain up to 100 lexical candidates
 and up to 100 dense matches. At each rank, lexical comes first and dense second;
 a record already exposed is skipped. Membership in both lists earns no extra
 position. If one list ends, the other continues. The lexical channel uses the same distinct-term integer IDF and query-specific
@@ -184,12 +185,18 @@ does not change a running service. Choose one of `--embedding-command` (an
 executable implementing the embedding protocol, such as a staged `embed`
 launcher), `--semantic-command`, `--semantic-stream-command` or the explicit
 [`--semantic-rust-config` selection](semantic-worker-comparison.md#rust-workers-through-go);
-they cannot be combined. Rust mode `embed` uses the same asynchronous index owner
-and separate query/document processes. No worker is selected by default, and no
-mode falls back to another worker. A missing or invalid worker configuration or
-executable stops `cairn serve` at startup. If the selected worker fails at run
-time, semantic discovery reports itself unavailable, search returns labelled
-lexical results and the API logs
+they cannot be combined. When none of these four flags is given, `cairn serve`
+loads `$CAIRN_HOME/semantic-rust/active-embed.json` (by default
+`~/.local/share/cairn/semantic-rust/active-embed.json`) if that file exists;
+[package activation](semantic-package.md#staging) writes it. `--no-semantic-rust`
+turns this automatic selection off. Rust mode `embed` uses the same asynchronous
+index owner and separate query/document processes. With no flag and no active
+configuration, no worker is selected, and no mode falls back to another worker.
+A missing or invalid explicitly selected worker configuration or executable stops
+`cairn serve` at startup, as does an invalid active configuration or one that is
+not an owner-only regular file owned by the service user. If the selected worker
+fails at run time, semantic discovery reports itself unavailable, search returns
+labelled lexical results and the API logs
 `semantic indexing unavailable; lexical retrieval remains available`.
 `--semantic-idle-timeout` applies only to the request-scoring stream worker.
 
@@ -203,8 +210,17 @@ cairn agent --token-file "$HOME/.local/share/cairn/hosted-agent.token" search \
 
 Read `discovery.state` and coverage, then inspect the returned source through its
 pull arguments. Model unavailability does not imply an empty collection.
-To disable this backend, remove its serve flag and restart the same API build;
-retained receipts and lexical operation remain supported. Do not drop derivation
+To disable this backend, remove its serve flag, then either add
+`--no-semantic-rust` or remove the active selection, and restart the same API
+build. To remove the active selection:
+
+```sh
+bash scripts/install-semantic.sh --stage-rust \
+  --destination "${CAIRN_HOME:-$HOME/.local/share/cairn}/semantic-rust" --deactivate
+```
+
+Removing the serve flag alone leaves an existing `active-embed.json` selected.
+Retained receipts and lexical operation remain supported. Do not drop derivation
 tables or roll back migrations as an ordinary configuration change.
 
 `cairn.semantic/19` seals the IDF cohort, frequencies and integer scores

@@ -4,11 +4,10 @@ A lifecycle installation stages immutable, hash-pinned `cairn-lifecycle`
 binaries, configuration copies, binding manifests, compatibility receipts, and
 content-addressed shell launchers under a private owner-only release root (such
 as `~/.local/share/cairn/go-rollout-<revision>`). Staged hooks execute their
-pinned Go image directly (`cairn.lifecycle-compatibility/2` and
-`cairn.inbox-recall-binding/3`) and never load code from a source checkout, a
-worktree, or `PATH`. The earlier 17-file Python `integrations/lifecycle/`
-bundle runtime was retired in `2046de3a`; Go validators retain `/1` receipt and
-`/2` binding recognition only for historical inspection and refusal checks.
+pinned Go image directly and never load code from a source checkout, a
+worktree, or `PATH`. The Python lifecycle runtime has been removed. The Go
+hooks refuse a legacy `cairn.inbox-recall-binding/2` manifest; repin it as `/3`
+by staging a new generation.
 
 See [stage lifecycle selections](operator/lifecycle-staging.md) for the exact
 `cairn-stage-lifecycle`, `stage_lifecycle_compatibility.py`, and
@@ -22,11 +21,13 @@ is separate from the [caller-origin implementation ID](client-observations.md),
 which identifies the running `cairn-lifecycle` binary image (`/proc/self/exe`
 SHA-256) on outbound local API calls.
 
-Bound inbox-recall profiles use `cairn.inbox-recall-binding/3`, pinning `binary`
+Every generation has a `cairn.lifecycle-compatibility/2` receipt and a
+`cairn.inbox-recall-binding/3` manifest. Both pin the same `binary`
 (`{path, sha256}`), `memory_config`, and `1..8` ordered `coordination_configs`.
-Unbound profiles stage `cairn.lifecycle-compatibility/2` receipts with
-`enabled: false` and `profile_mode: "unbound"`. Missing, tampered, symlinked, or
-mode-widened members fail closed before state locks or API calls run.
+A bound selection records its explicit `enabled` value in the manifest. An
+unbound selection adds `profile_mode: "unbound"` and must stage
+`enabled: false`. Missing, tampered, symlinked, or mode-widened members fail
+closed before state locks or API calls run.
 
 ## Shared Go mechanisms
 
@@ -50,11 +51,27 @@ Existing staged generations keep their behavior until a new generation is staged
 and published. Upgrading the ordinary `cairn` CLI does not mutate staged
 `go-rollout-*` hook selections.
 
-To roll out a new lifecycle build, stage a new generation, verify its cohort
-pins, publish hook settings via `stage_lifecycle_hooks.py publish-settings`
-while retaining prior immutable generations on disk for already-running client
-processes, and restart `cairn-presence.service` against the new watcher
-bindings. Roll back by running `stage_lifecycle_hooks.py reverse-settings` with
-the retained publication receipt to restore the previous Go generation's exact
-hook settings and watcher selection; see
-[whole-unit cutover and rollback](operator/lifecycle-staging.md#whole-unit-cutover-and-previous-generation-rollback).
+To roll out a new lifecycle build:
+
+1. Stage a new generation and verify its cohort pins. Keep the prior immutable
+   generations on disk for client processes that are already running.
+2. Publish the hook settings with `stage_lifecycle_hooks.py publish-settings`
+   (Agy layers use `publish-agy`). Each publication that changes a settings
+   file prints `exchange.recovery.path` and `exchange.recovery.sha256`; retain
+   them for rollback.
+3. Trust the updated Codex hook definitions through the Codex app-server. Codex
+   skips a hook whose definition changed until it is trusted again; see
+   [existing conversations](codex-lifecycle.md#existing-conversations).
+4. Point the presence watcher at the new generation's watcher bindings: change
+   the `--config-dir` argument of `cairn-presence.service` (for example in a
+   drop-in), run `systemctl --user daemon-reload`, then restart the service.
+
+Roll back by reversing each step. Run `stage_lifecycle_hooks.py
+reverse-settings` with the stager pin and each retained record
+(`--stager PATH --stager-sha256 HEX --record PATH --record-sha256 HEX`). It
+restores only that settings file's exact previous bytes, and it refuses if the
+file changed after the publication. It does not change the watcher selection or
+Codex trust: trust the previous Codex hook selection again, restore the
+previous `--config-dir`, reload and restart `cairn-presence.service`. See
+[whole-unit cutover and rollback](operator/lifecycle-staging.md#whole-unit-cutover-and-previous-generation-rollback)
+for the complete procedure.

@@ -1,8 +1,10 @@
 # Operator review and explicit reissue
 
 These local operator commands use Cairn's existing OS-user store channel. They
-are not new agent profiles or session credentials. Set `CAIRN_DATABASE_URL` to
-the operational store using the normal local setup.
+are not new agent profiles or session credentials. By default they connect to
+the store's private socket under `CAIRN_HOME`; set `CAIRN_DATABASE_URL` only to
+use another store (see
+[configuration](operator/configuration.md#paths-and-database-connection)).
 
 ## Review
 
@@ -46,7 +48,7 @@ defer those notices cleanly (`status: "deferred_capacity"`, counted under
 fingerprint for the deferred item so a later pass retries it; if refusal
 diagnostic retention fails after rollback, `attention.publisher_notifications`
 reports `unrecorded_refusal_diagnostics` and `diagnostic_warning` without
-aborting the batch or discarding `NotifiedFingerprint` entries for notices
+aborting the batch or discarding `notified_fingerprint` entries for notices
 already `sent` or `duplicate_suppressed`. See [delivery health](delivery-health.md) for the
 invocation, coverage and freshness rules. Without `notify_publishers`,
 `attention` performs no store delivery or recovery mutation (though a configured
@@ -214,10 +216,11 @@ JSON
 ```
 
 At most 100 sessions are accepted per request. Each session row is locked and
-rechecked: a session that has resumed reports `not_stopped`, a stop inside the
-window reports `stopped_recently`, and an unknown or foreign UUID reports
-`not_found`. Their deliveries are left alone. Delivery rows are locked before
-holds are read, so a hold recorded meanwhile is retained. Selected pending
+rechecked: a session that has resumed reports `not_stopped`, a stopped session
+from an earlier database generation reports `replaced`, a stop inside the window
+reports `stopped_recently`, and an unknown or foreign UUID reports `not_found`.
+Their deliveries are left alone. Delivery rows are locked before holds are
+read, so a hold recorded meanwhile is retained. Selected pending
 deliveries become `failed` with code `consumer_retired` and the operator's
 control time, identity and reason; expiry is never gated by event admission, and
 failing a pending request delivery releases its reserved reply closure with
