@@ -27,6 +27,8 @@ type Probe interface {
 // Filesystem implements the source probe, including its conversion/errors.
 // WakeAccepted supplies the caller's already-established wake decision; nil
 // means false. Admission never authenticates that decision or grants authority.
+// RoleLaunchAccepted supplies the caller's continuing campaign role launch
+// admission check (CAIRN_ROLE_LAUNCH_CONTEXT); nil means false.
 // IsolatedSession supplies the caller's process-tree check for non-interactive
 // isolated sessions (such as Agy invoked with -p / --print); nil means false.
 type Invocation struct {
@@ -36,6 +38,7 @@ type Invocation struct {
 	Home                     func() ([]rune, error)
 	Filesystem               Probe
 	WakeAccepted             func() (bool, error)
+	RoleLaunchAccepted       func() (bool, error)
 	IsolatedSession          func() (bool, error)
 }
 
@@ -313,8 +316,9 @@ func disabled(in Invocation, consultWake bool) (string, error) {
 		guarded = guarded || equal(in.Environment["CAIRN_COORDINATION_DISABLED"], []rune("1")) || equal(in.Environment["CAIRN_WATCHER_IGNORE"], []rune("1"))
 	}
 	waking := in.Kind != "memory" && len(in.Environment["CAIRN_WAKE_CONTEXT"]) != 0
+	roleLaunching := in.Kind != "memory" && len(in.Environment["CAIRN_ROLE_LAUNCH_CONTEXT"]) != 0
 	isolated := false
-	if !guarded && !waking && (in.Kind == "coordination" || in.Kind == "inbox_recall") &&
+	if !guarded && !waking && !roleLaunching && (in.Kind == "coordination" || in.Kind == "inbox_recall") &&
 		in.Config != nil && stringIs(in.Config.Get("harness"), "agy") &&
 		!equal(in.Environment["CAIRN_ALLOW_PRINT_ENROLLMENT"], []rune("1")) &&
 		in.IsolatedSession != nil {
@@ -333,11 +337,23 @@ func disabled(in Invocation, consultWake bool) (string, error) {
 			return "", nil
 		}
 	}
+	if in.Kind == "coordination" && (guarded || roleLaunching || isolated) && consultWake && in.RoleLaunchAccepted != nil {
+		accepted, err := in.RoleLaunchAccepted()
+		if err != nil {
+			return "", err
+		}
+		if accepted {
+			return "", nil
+		}
+	}
 	if guarded {
 		return "disabled_env", nil
 	}
 	if waking {
 		return "wake_context", nil
+	}
+	if roleLaunching {
+		return "role_launch_context", nil
 	}
 	if isolated {
 		return "isolated_print", nil

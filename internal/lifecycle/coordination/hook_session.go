@@ -16,6 +16,7 @@ import (
 	"github.com/halbritt/cairn/internal/lifecycle/journal"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 	"github.com/halbritt/cairn/internal/lifecycle/wake"
+	"github.com/halbritt/cairn/localapi"
 )
 
 var providerCodePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
@@ -58,8 +59,8 @@ func (c *CLI) registration(config, observation, metadata *value.Value) *value.Va
 	return req
 }
 
-func (c *CLI) wakeContext(config *value.Value) (*value.Value, error) {
-	path, _ := c.lookupEnv("CAIRN_WAKE_CONTEXT")
+func (c *CLI) openContextJSON(config *value.Value, envVar, expectedSchema string, extraKeys ...string) (*value.Value, error) {
+	path, _ := c.lookupEnv(envVar)
 	if path == "" {
 		return nil, nil
 	}
@@ -73,43 +74,59 @@ func (c *CLI) wakeContext(config *value.Value) (*value.Value, error) {
 		return nil, readErr
 	}
 	if len(raw) > 32768 {
-		return nil, nativeRefusal("INVALID_HOST", "wake context is oversized")
+		return nil, nativeRefusal("INVALID_HOST", "launch context is oversized")
 	}
-	wakeObj, err := decodeCompatibilityJSON(c.profile(), SiteStateRead, raw)
+	ctxObj, err := decodeCompatibilityJSON(c.profile(), SiteStateRead, raw)
 	if err != nil {
 		return nil, err
 	}
-	if wakeObj == nil || wakeObj.Kind != value.Object {
-		return nil, nativeRefusal("INVALID_HOST", "wake context must be a JSON object")
+	if ctxObj == nil || ctxObj.Kind != value.Object {
+		return nil, nativeRefusal("INVALID_HOST", "launch context must be a JSON object")
 	}
-	if !value.SameText(wakeObj.Get("schema"), "cairn.wake-context/1") || !value.Truth(wakeObj.Get("native_registration")) {
+	if !value.SameText(ctxObj.Get("schema"), expectedSchema) || !value.Truth(ctxObj.Get("native_registration")) {
 		return nil, nil
 	}
-	if wakeObj.Get("native_registration").Kind != value.Bool || !wakeObj.Get("native_registration").Boolean {
-		return nil, nativeRefusal("INVALID_HOST", "wake association needs typed identifiers and paths")
+	if ctxObj.Get("native_registration").Kind != value.Bool || !ctxObj.Get("native_registration").Boolean {
+		return nil, nativeRefusal("INVALID_HOST", "launch association needs typed identifiers and paths")
 	}
-	for _, key := range []string{"attempt_id", "collection", "socket", "token_file"} {
-		v := wakeObj.Get(key)
-		if v == nil || v.Kind != value.String {
-			return nil, nativeRefusal("INVALID_HOST", "wake association needs typed identifiers and paths")
+	required := append([]string{"attempt_id", "collection", "socket", "token_file"}, extraKeys...)
+	for _, key := range required {
+		v := ctxObj.Get(key)
+		if v == nil || v.Kind != value.String || strings.TrimSpace(nativeText(v)) == "" {
+			return nil, nativeRefusal("INVALID_HOST", "launch association needs typed identifiers and paths")
 		}
 	}
-	if _, err := uuid.Parse(nativeText(wakeObj.Get("attempt_id"))); err != nil {
+	if _, err := uuid.Parse(nativeText(ctxObj.Get("attempt_id"))); err != nil {
 		return nil, &value.Error{Class: "ValueError", Message: err.Error()}
 	}
-	if !nativeEqual(wakeObj.Get("collection"), config.Get("repo")) || !nativeEqual(wakeObj.Get("socket"), config.Get("socket")) {
-		return nil, nativeRefusal("INVALID_HOST", "wake context and native profile must share API and collection")
+	if !nativeEqual(ctxObj.Get("collection"), config.Get("repo")) || !nativeEqual(ctxObj.Get("socket"), config.Get("socket")) {
+		return nil, nativeRefusal("INVALID_HOST", "launch context and native profile must share API and collection")
 	}
-	tfPath, err := sourcePathText(c.profile(), wakeObj.Get("token_file"))
+	tfPath, err := sourcePathText(c.profile(), ctxObj.Get("token_file"))
 	if err != nil {
 		return nil, err
 	}
 	if !filepath.IsAbs(tfPath) {
-		return nil, nativeRefusal("INVALID_HOST", "wake profile path must be absolute")
+		return nil, nativeRefusal("INVALID_HOST", "launch profile path must be absolute")
 	}
-	out := nativeClone(wakeObj)
+	out := nativeClone(ctxObj)
 	out.Set("path", value.Text(path))
 	return out, nil
+}
+
+func (c *CLI) wakeContext(config *value.Value) (*value.Value, error) {
+	return c.openContextJSON(config, "CAIRN_WAKE_CONTEXT", "cairn.wake-context/1")
+}
+
+func (c *CLI) roleLaunchContext(config *value.Value) (*value.Value, error) {
+	ctxObj, err := c.openContextJSON(config, "CAIRN_ROLE_LAUNCH_CONTEXT", "cairn.role-launch-context/1", "start_id", "role")
+	if err != nil || ctxObj == nil {
+		return ctxObj, err
+	}
+	if _, err := uuid.Parse(nativeText(ctxObj.Get("start_id"))); err != nil {
+		return nil, &value.Error{Class: "ValueError", Message: err.Error()}
+	}
+	return ctxObj, nil
 }
 
 func (c *CLI) associateWake(ctx context.Context, config, state *value.Value, statePath string, observation *value.Value) error {
@@ -117,11 +134,7 @@ func (c *CLI) associateWake(ctx context.Context, config, state *value.Value, sta
 	if !value.Truth(wakeObj) || wakeObj.Kind != value.Object {
 		return nil
 	}
-	agent, err := nativeRequired(state, "agent")
-	if err != nil {
-		return err
-	}
-	ref, err := c.sessionRef(agent)
+	agent, ref, err := c.stateAgentAndRef(state)
 	if err != nil {
 		return err
 	}
@@ -138,16 +151,98 @@ func (c *CLI) associateWake(ctx context.Context, config, state *value.Value, sta
 	if _, err := c.call(ctx, callCfg, "wake-change", request, NativeCallOptions{}); err != nil {
 		return err
 	}
-	ctxOut := nativeClone(wakeObj)
+	return c.writeLaunchContextReceipt(wakeObj, ref, agent, observation)
+}
+
+func (c *CLI) associateRoleLaunch(ctx context.Context, config, state *value.Value, statePath string, observation *value.Value) error {
+	roleObj := config.Get("_role_launch")
+	if !value.Truth(roleObj) || roleObj.Kind != value.Object {
+		return nil
+	}
+	agent, ref, err := c.stateAgentAndRef(state)
+	if err != nil {
+		return err
+	}
+	bindReq := state.Get("role_launch_bind")
+	alreadyBound := value.Truth(bindReq) && bindReq.Kind == value.Object &&
+		nativeEqual(bindReq.Get("attempt_id"), roleObj.Get("attempt_id")) &&
+		nativeEqual(bindReq.Get("agent_id"), ref.Get("agent_id")) &&
+		nativeEqual(bindReq.Get("execution_id"), ref.Get("execution_id"))
+	if !alreadyBound {
+		bindReq = nativeMap(
+			"request_id", c.newUUID(),
+			"repo", config.Get("repo"),
+			"start_id", roleObj.Get("start_id"),
+			"role", roleObj.Get("role"),
+			"attempt_id", roleObj.Get("attempt_id"),
+			"agent_id", ref.Get("agent_id"),
+			"execution_id", ref.Get("execution_id"),
+		)
+		state.Set("role_launch_bind", bindReq)
+		if err := c.writeState(statePath, state); err != nil {
+			return err
+		}
+	}
+	callCfg := nativeClone(config)
+	callCfg.Set("token_file", roleObj.Get("token_file"))
+	if _, err := c.call(ctx, callCfg, "campaign-launch-bind", bindReq, NativeCallOptions{}); err != nil {
+		if err := directBindRoleLaunch(ctx, roleObj, config, bindReq); err != nil {
+			return err
+		}
+	}
+	return c.writeLaunchContextReceipt(roleObj, ref, agent, observation)
+}
+
+func directBindRoleLaunch(ctx context.Context, roleObj, config, bindReq *value.Value) error {
+	sock := nativeText(roleObj.Get("socket"))
+	if sock == "" {
+		sock = nativeText(config.Get("socket"))
+	}
+	tok := nativeText(roleObj.Get("token_file"))
+	if sock == "" || tok == "" {
+		return nativeRefusal("INVALID_REQUEST", "missing socket or token_file for campaign-launch-bind")
+	}
+	lc, err := localapi.NewClient(sock, tok)
+	if err != nil {
+		return err
+	}
+	defer lc.Close()
+	payload := map[string]any{
+		"request_id":   nativeText(bindReq.Get("request_id")),
+		"repo":         nativeText(bindReq.Get("repo")),
+		"start_id":     nativeText(bindReq.Get("start_id")),
+		"role":         nativeText(bindReq.Get("role")),
+		"attempt_id":   nativeText(bindReq.Get("attempt_id")),
+		"agent_id":     nativeText(bindReq.Get("agent_id")),
+		"execution_id": nativeText(bindReq.Get("execution_id")),
+	}
+	var out map[string]any
+	return lc.Call(ctx, "campaign-launch-bind", payload, &out)
+}
+
+func (c *CLI) stateAgentAndRef(state *value.Value) (*value.Value, *value.Value, error) {
+	agent, err := nativeRequired(state, "agent")
+	if err != nil {
+		return nil, nil, err
+	}
+	ref, err := c.sessionRef(agent)
+	if err != nil {
+		return nil, nil, err
+	}
+	return agent, ref, nil
+}
+
+func (c *CLI) writeLaunchContextReceipt(ctxObj, ref, agent, observation *value.Value) error {
+	ctxOut := nativeClone(ctxObj)
 	nativePop(ctxOut, "path")
 	ctxOut.Set("session", ref)
 	ctxOut.Set("native_session_id", observation.Get("native_id"))
 	ctxOut.Set("session_inbox", agent.Get("inbox"))
-	wakePath, err := sourcePathText(c.profile(), wakeObj.Get("path"))
+	ctxPath, err := sourcePathText(c.profile(), ctxObj.Get("path"))
 	if err != nil {
 		return err
 	}
-	return c.writeState(wakePath, ctxOut)
+	return c.writeState(ctxPath, ctxOut)
 }
 
 func (c *CLI) observeProvider(config, wakeObj, event *value.Value) error {

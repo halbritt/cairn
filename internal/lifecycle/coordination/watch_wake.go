@@ -295,6 +295,7 @@ func (c *CLI) prepareIdleWake(ctx context.Context, config, state *value.Value, p
 		}
 	}
 	if !value.Truth(config.Get("idle_wakeup")) || !value.Truth(config.Get("native_delivery")) ||
+		value.Truth(state.Get("host_managed_wake")) ||
 		value.Truth(state.Get("inbox_intent")) || value.Truth(state.Get("ending")) || value.Truth(state.Get("retired")) {
 		return nil, nil
 	}

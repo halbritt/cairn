@@ -237,7 +237,7 @@ func (c *CLI) handleHookInner(ctx context.Context, config, event *value.Value, e
 	if c.Compatibility != nil {
 		bridgeDeadline = c.Compatibility.CapDeadline(bridgeDeadline)
 	}
-	var wakeVal *value.Value
+	var wakeVal, roleLaunchVal *value.Value
 	acceptWake := func() (bool, error) {
 		var err error
 		wakeVal, err = c.wakeContext(config)
@@ -246,20 +246,29 @@ func (c *CLI) handleHookInner(ctx context.Context, config, event *value.Value, e
 		}
 		return value.Truth(wakeVal), nil
 	}
+	acceptRoleLaunch := func() (bool, error) {
+		var err error
+		roleLaunchVal, err = c.roleLaunchContext(config)
+		if err != nil {
+			return false, err
+		}
+		return value.Truth(roleLaunchVal), nil
+	}
 	var evNameVal *value.Value
 	if eventName != "" {
 		evNameVal = value.Text(eventName)
 	}
 	decision, err := admission.Decide(admission.Invocation{
-		Kind:            "coordination",
-		Config:          config,
-		Event:           event,
-		EventName:       evNameVal,
-		Environment:     c.admissionEnvironment(),
-		Home:            c.admissionHomeFunc(),
-		Filesystem:      c.admissionProbe(),
-		WakeAccepted:    acceptWake,
-		IsolatedSession: c.isolatedSessionFunc(),
+		Kind:               "coordination",
+		Config:             config,
+		Event:              event,
+		EventName:          evNameVal,
+		Environment:        c.admissionEnvironment(),
+		Home:               c.admissionHomeFunc(),
+		Filesystem:         c.admissionProbe(),
+		WakeAccepted:       acceptWake,
+		RoleLaunchAccepted: acceptRoleLaunch,
+		IsolatedSession:    c.isolatedSessionFunc(),
 	})
 	if err != nil {
 		return nil, err
@@ -273,10 +282,15 @@ func (c *CLI) handleHookInner(ctx context.Context, config, event *value.Value, e
 	if decision.Phase == "cue" {
 		return c.toolCue(ctx, config, event, hookConfigPath)
 	}
-	if value.Truth(wakeVal) {
+	if value.Truth(wakeVal) || value.Truth(roleLaunchVal) {
 		cfgCopy := nativeClone(config)
-		cfgCopy.Set("_wake", wakeVal)
-		cfgCopy.Set("native_delivery", value.Boolean(false))
+		if value.Truth(wakeVal) {
+			cfgCopy.Set("_wake", wakeVal)
+			cfgCopy.Set("native_delivery", value.Boolean(false))
+		}
+		if value.Truth(roleLaunchVal) {
+			cfgCopy.Set("_role_launch", roleLaunchVal)
+		}
 		config = cfgCopy
 	}
 	observation := decision.Observation()
@@ -284,6 +298,9 @@ func (c *CLI) handleHookInner(ctx context.Context, config, event *value.Value, e
 		observation.Set("goal_continuation", value.Boolean(true))
 	}
 	if value.Truth(wakeVal) && !nativeNone(wakeVal.Get("native_session_id")) && !nativeEqual(wakeVal.Get("native_session_id"), observation.Get("native_id")) {
+		return value.Mapping(), nil
+	}
+	if value.Truth(roleLaunchVal) && !nativeNone(roleLaunchVal.Get("native_session_id")) && !nativeEqual(roleLaunchVal.Get("native_session_id"), observation.Get("native_id")) {
 		return value.Mapping(), nil
 	}
 	if decision.Reason == "privacy_marker" {
@@ -294,7 +311,11 @@ func (c *CLI) handleHookInner(ctx context.Context, config, event *value.Value, e
 		return nil, err
 	}
 	if value.SameText(observation.Get("phase"), "provider") {
-		return value.Mapping(), c.observeProvider(config, wakeVal, event)
+		providerCtx := wakeVal
+		if !value.Truth(providerCtx) {
+			providerCtx = roleLaunchVal
+		}
+		return value.Mapping(), c.observeProvider(config, providerCtx, event)
 	}
 	return c.handleHookWithLock(ctx, config, event, observation, process, wakeVal, hookConfigPath, bridgeDeadline, reports, errOut)
 }
@@ -306,7 +327,7 @@ func (c *CLI) admissionEnvironment() map[string][]rune {
 			env[k] = admission.PathPoints(v)
 		}
 	}
-	for _, k := range []string{"CAIRN_LIFECYCLE_DISABLED", "CAIRN_COORDINATION_DISABLED", "CAIRN_WATCHER_IGNORE", "CAIRN_ALLOW_PRINT_ENROLLMENT", "CAIRN_MEMORY_DISABLED", "CAIRN_INBOX_RECALL_DISABLED", "CAIRN_CODEX_OWNER_ORIGIN_LAUNCH_ID", "HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "HERMES_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "CAIRN_WAKE_CONTEXT"} {
+	for _, k := range []string{"CAIRN_LIFECYCLE_DISABLED", "CAIRN_COORDINATION_DISABLED", "CAIRN_WATCHER_IGNORE", "CAIRN_ALLOW_PRINT_ENROLLMENT", "CAIRN_MEMORY_DISABLED", "CAIRN_INBOX_RECALL_DISABLED", "CAIRN_CODEX_OWNER_ORIGIN_LAUNCH_ID", "HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "HERMES_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "CAIRN_WAKE_CONTEXT", "CAIRN_ROLE_LAUNCH_CONTEXT"} {
 		if c.LookupEnv != nil {
 			if v, ok := c.LookupEnv(k); ok {
 				env[k] = admission.PathPoints(v)
@@ -775,6 +796,9 @@ func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, conf
 		state.Set("agent", updated)
 	}
 	state.Set("workspace", observation.Get("workspace"))
+	if value.Truth(config.Get("_role_launch")) {
+		state.Set("host_managed_wake", value.Boolean(true))
+	}
 	if value.SameText(config.Get("harness"), "agy") && value.SameText(observation.Get("event"), "PreInvocation") &&
 		c.agyDocumentarianCheckpoint(config, state, event) {
 		observation.Set("documentarian_checkpoint", value.Boolean(true))
@@ -786,6 +810,9 @@ func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, conf
 		return nil, err
 	}
 	if err := c.associateWake(ctx, config, state, ns.Path, observation); err != nil {
+		return nil, err
+	}
+	if err := c.associateRoleLaunch(ctx, config, state, ns.Path, observation); err != nil {
 		return nil, err
 	}
 	if value.SameText(observation.Get("event"), "SessionStart") && value.SameText(event.Get("source"), "compact") {

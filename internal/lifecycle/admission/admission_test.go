@@ -397,6 +397,43 @@ func TestWatcherIgnoreAndAgyPrintIsolation(t *testing.T) {
 		t.Fatalf("authorized wake worker should enroll: %+v, %v", res, err)
 	}
 
+	// Authorized continuing-role launches (CAIRN_ROLE_LAUNCH_CONTEXT + RoleLaunchAccepted=true)
+	// enroll under CAIRN_LIFECYCLE_CHILD=1 and isolated print, while keeping memory hooks disabled.
+	res, err = Decide(Invocation{
+		Kind:               "coordination",
+		Config:             agyCfg,
+		Event:              agyEvent,
+		Environment:        map[string][]rune{"CAIRN_LIFECYCLE_CHILD": []rune("1"), "CAIRN_ROLE_LAUNCH_CONTEXT": []rune("/tmp/role.json")},
+		Filesystem:         probe,
+		RoleLaunchAccepted: func() (bool, error) { return true, nil },
+		IsolatedSession:    func() (bool, error) { return true, nil },
+	})
+	if err != nil || !res.Run() {
+		t.Fatalf("authorized role launch should enroll: %+v, %v", res, err)
+	}
+	memRes, err := Decide(Invocation{
+		Kind:               "memory",
+		Config:             agyCfg,
+		Event:              agyEvent,
+		Environment:        map[string][]rune{"CAIRN_LIFECYCLE_CHILD": []rune("1"), "CAIRN_ROLE_LAUNCH_CONTEXT": []rune("/tmp/role.json")},
+		Filesystem:         probe,
+		RoleLaunchAccepted: func() (bool, error) { t.Fatal("memory must stay guarded under child env"); return true, nil },
+	})
+	if err != nil || memRes.Run() || memRes.Reason != "disabled_env" {
+		t.Fatalf("expected memory disabled_env for role launch child, got %+v, %v", memRes, err)
+	}
+	rejRes, err := Decide(Invocation{
+		Kind:               "coordination",
+		Config:             agyCfg,
+		Event:              agyEvent,
+		Environment:        map[string][]rune{"CAIRN_ROLE_LAUNCH_CONTEXT": []rune("/tmp/role.json")},
+		Filesystem:         probe,
+		RoleLaunchAccepted: func() (bool, error) { return false, nil },
+	})
+	if err != nil || rejRes.Run() || rejRes.Reason != "role_launch_context" {
+		t.Fatalf("expected role_launch_context refusal when rejected, got %+v, %v", rejRes, err)
+	}
+
 	// Non-agy harnesses (e.g. claude --print) are not affected by IsolatedSession.
 	res, err = Decide(Invocation{
 		Kind:            "coordination",

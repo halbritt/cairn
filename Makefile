@@ -6,6 +6,7 @@ build:
 	go build -o bin/cairn-lifecycle ./cmd/cairn-lifecycle
 	go build -o bin/cairn-stage-lifecycle ./cmd/cairn-stage-lifecycle
 	go build -o bin/cairn-codex-launch ./cmd/cairn-codex-launch
+	go build -o bin/cairn-campaign-launch ./cmd/cairn-campaign-launch
 test:
 	go test ./...
 	$(MAKE) test-python
