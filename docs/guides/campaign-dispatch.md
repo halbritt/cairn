@@ -78,7 +78,9 @@ dropped, so the successor's next wake is one full snapshot.
 Retirement (`team set-member --inactive` on the holder, or campaign close)
 moves the same state to the Lead and reparents reports there. Nothing is
 stranded on the predecessor, and no worker traffic leaks to the Lead
-except through that explicit retirement.
+except through that explicit retirement. Retired member and binding rows
+are kept, so reversing migration 114 also deletes them; see
+[Reverse the dispatch role](../operator/maintenance.md#reverse-the-dispatch-role-migration-114).
 
 ## Inspect
 

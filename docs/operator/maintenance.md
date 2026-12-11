@@ -29,6 +29,55 @@ do not remove migration checks or alter recorded checksums to force acceptance.
 Validate changes locally using disposable databases, as described in
 [developer testing](../developer/testing.md).
 
+## Reverse the dispatch role (migration 114)
+
+Prefer a forward fix. The reverse note in
+`core/schema/114_campaign_dispatch_role.sql` says to retire every dispatch
+binding and member first, but that is not enough, and the migration file stays
+unchanged because its checksum is recorded. Retirement (`team set-member
+--inactive` on the holder, or campaign close) only marks rows inactive: the
+dispatch member row keeps `role='dispatch'` and the binding keeps its holder
+execution. Restoring the pre-114 `agent_team_member_role_check` and
+`documentarian_execution_required` checks fails on those rows, so they must be
+deleted. To reverse the migration:
+
+1. Retire every dispatch holder, so its reports, ledger items and pending
+   deliveries move to the Lead. Both counts must then be zero:
+
+   ```sql
+   SELECT count(*) FROM cairn.agent_team_member WHERE role='dispatch' AND active;
+   SELECT count(*) FROM cairn.campaign_role_binding WHERE role_name='dispatch' AND binding_active;
+   ```
+
+2. Back up the store and stop every process listed in
+   [Upgrade the schema](#upgrade-the-schema). Reverse any later migration
+   first.
+3. Delete the retired dispatch rows and reverse the schema in one
+   transaction:
+
+   ```sql
+   BEGIN;
+   DELETE FROM cairn.campaign_role_binding WHERE role_name='dispatch';
+   DELETE FROM cairn.agent_team_member WHERE role='dispatch';
+   DROP INDEX cairn.dispatch_active_holder;
+   DROP INDEX cairn.agent_team_one_dispatch;
+   ALTER TABLE cairn.campaign_role_binding
+     DROP COLUMN mandate_record_id, DROP COLUMN mandate_version,
+     DROP CONSTRAINT special_role_execution_required,
+     ADD CONSTRAINT documentarian_execution_required CHECK (
+         (role_name='documentarian') = (holder_execution_id IS NOT NULL));
+   ALTER TABLE cairn.agent_team_member DROP CONSTRAINT agent_team_member_role_check,
+     ADD CONSTRAINT agent_team_member_role_check CHECK (
+         role IN ('root','lead','worker','documentarian') AND ((role='root') = (lead IS NULL)));
+   DELETE FROM public.cairn_migration WHERE version=114;
+   COMMIT;
+   ```
+
+The deletes discard dispatch membership history, mandates and binding
+revisions; keep the backup if that history matters. Ledger items, transitions
+and events that name the former dispatch principal stay. Applying migration
+114 again later restarts dispatch binding revisions at 1.
+
 ## Back up a managed local store
 
 For a cluster managed by `scripts/local-store.sh`, use Python 3.11 or newer and

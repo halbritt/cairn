@@ -11,14 +11,74 @@ processes.
 
 ## 2026-12-10
 
-- Campaign wakes now deliver ledger deltas against a server-side per-session
-  baseline (migration 110) instead of repeating full ledger state. Own writes
-  are absorbed at write time, an unseen external edit followed by an own
-  partial write stays owed, and compaction, handoff, execution, or generation
-  changes reset to exactly one budgeted full snapshot; over-budget items stay
-  owed and are reported. Baselines survive API and session-host restarts.
-  `cairn ledger delta` renders the same delta read-only, and
-  `CAIRN_DISABLE_CAMPAIGN_DELTA=1` turns wake deltas off.
+- Campaign wakes now carry the session's campaign ledger state (migration
+  110): one budgeted full snapshot, then only the items changed since a
+  server-side per-session baseline of what the session was actually shown.
+  Own writes are absorbed at write time, an unseen external edit followed by
+  an own partial write stays owed, and compaction, handoff, execution, or
+  generation changes reset to exactly one budgeted full snapshot; over-budget
+  items stay owed and are reported. An item that moves out of a session's
+  view, such as an assignment reassigned away, is reported once to the
+  session that held it. On inbox-recall wakes an unseen documentarian brief
+  goes alone and the ledger delta waits for the next wake. Baselines survive
+  API and session-host restarts. `cairn ledger delta` renders the same delta
+  read-only, and `CAIRN_DISABLE_CAMPAIGN_DELTA=1` turns wake deltas off.
+- Campaigns can enroll an optional singleton dispatch role (migration 114)
+  with `team set-member --role dispatch` and a Lead-set
+  `--mandate RECORD@VERSION`. Dispatch brokers worker traffic for the Lead:
+  it has ledger authority over its subtree and escalates decisions and
+  blockers, but it cannot accept final results, set holds or constraints,
+  change campaign configuration, or manage special roles. Completions in its
+  subtree land in `review` for the Lead. Replacement and retirement move its
+  reports, ledger items, and pending deliveries atomically.
+  `cairn agent dispatch-status` (MCP `cairn_dispatch_status`) shows the
+  binding, backlog, and escalations, and the coordinator load report pairs
+  Lead and dispatch load. See
+  [Run a campaign dispatch](docs/guides/campaign-dispatch.md).
+- Campaign roots can record constraints, a fifth ledger kind (migration
+  113): corrections that ride every campaign-bound delivery. Only the
+  campaign root or the operator writes them, with
+  `cairn ledger set --kind constraint`, `--replaces` prose, an optional
+  `--expires`, exact supersession (`--supersedes-key` and
+  `--supersedes-revision`), and `--expected-revision` on updates;
+  `cairn ledger history` reads every revision. Deliveries carry the active
+  constraints in `campaign_context` under a 2,048-byte cap, and shareable
+  events never carry local constraints. `CAIRN_CAMPAIGN_CONSTRAINTS=off` on
+  the API service stops attachment in an emergency.
+- `cairn agent pull-batch` fetches up to 32 known sources in one call under
+  one aggregate byte budget and names every item's outcome, and
+  `cairn agent index-refs` mints fresh pulls for exact record versions
+  without a new search. Migration 112 adds a per-session source inventory of
+  references only (`cairn agent sources list|retain|drop`); compact or resume
+  SessionStart restores a bounded references-only block that asks the model
+  to re-fetch, and `source_inventory_restore: false` turns it off. See
+  [batch pull and source inventory](docs/source-inventory.md).
+- Searches, pulls, evidence pulls, and restored-context compiles can debit
+  one shared recall allowance per context window (migration 111), so a
+  session cannot spend its whole context through many individually legal
+  calls. It is opt-in: `window_budget_bytes` per call,
+  `cairn mcp --recall-window-bytes N` as the MCP default (calls may only
+  match or lower it), or `cairn agent search --window-budget-bytes N`.
+  Optional entries are trimmed with `WINDOW_BUDGET` once the window is spent,
+  each response reports what remains, and new executions and compactions
+  start a fresh window. See [recall window](docs/recall-window.md).
+- `cairn resource-export` (a local, payload-free operator command) and
+  `scripts/run_resource_report.py` report an offline per-campaign cost per
+  accepted assignment for worker, coordinator, recall-selector, and
+  capture-selector usage from retained local evidence, with retries as a
+  dimension, coverage per source, and owner-burden counts kept beside token
+  costs. Missing usage is a stated gap, never a silent zero: an exact figure
+  needs manifest `role_coverage` declaring each usage role complete, and
+  earlier dispatches of a re-dispatched item are exported and must be
+  linked or declared campaign overhead. Acceptance comes from the final
+  attempt's receipt. See [run resource report](docs/run-resource-report.md).
+- Campaign assignment results can be marked `deliverable` or `evidence`
+  (migration 109); unmarked results are `evidence`. Mark one at
+  `ledger complete --item-result-role deliverable`, correct it with
+  `ledger set --result-role`, filter with `ledger get --result-role`, or
+  confirm it at `ticket close --result-role`. The Swarm Line has a new
+  Deliverables section that lists exactly the completed assignments marked
+  `deliverable`. The role does not change acceptance or closure.
 - The waiting-work cue now uses a display-only hook channel on harnesses
   with a proven owner-only rendering path (Claude `systemMessage`, OpenCode
   TUI toast), so the cue renders for the owner without entering model
