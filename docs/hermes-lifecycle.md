@@ -34,6 +34,11 @@ existed reports `unknown` until its launch has the flag. Running the installer a
 rewrites the whole `mcp_servers.cairn` entry and the lifecycle binding from its own
 options, so arguments added by hand or by another tool are not kept; to keep them,
 append `--client-harness hermes` to the existing `args` instead.
+`--messaging` is the exception: it adds Cairn's messaging tools, including the
+`cairn_campaign` tool a chief of staff uses to
+[start campaigns](guides/campaign-start.md#start-from-chat-with-hermes), and a
+later reinstall keeps an enabled `--messaging` even when you omit the flag.
+Without it a fresh installation exposes memory tools only.
 It refuses to replace another external provider. The first original configuration
 is backed up as `config.yaml.before-cairn`; subsequent installation is idempotent.
 Configuration is written atomically as JSON, which Hermes's YAML reader accepts.

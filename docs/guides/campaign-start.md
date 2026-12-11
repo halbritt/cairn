@@ -1,0 +1,590 @@
+# Start a campaign from one request
+
+A campaign start turns one work request into a staffed, running campaign. A
+chief of staff submits the request. The chief can be any registered session:
+a chat gateway such as Hermes, a Claude Code or Codex session, or a script
+that uses the CLI. Cairn applies your staffing preferences and shows which
+session or launcher slot it would pick for each role. The selected lead
+accepts and becomes the campaign root. Cairn enrolls the rest of the team,
+launches headless roles, and reports progress and the reviewed result back
+to the chief.
+
+The default team is a lead, a builder, an independent reviewer and a
+documentarian. Dispatch is optional. Repeating a start with the same request
+UUID after a restart returns the same start instead of creating another.
+
+## Who owns what
+
+| Concern | Owner |
+| --- | --- |
+| Chat threads and replies to the person who asked | The chief's own frontend, for example a Hermes gateway. Cairn stores no chat mapping. |
+| The request, staffing choices, campaign, roles, ledger and result | Cairn, through the CLI, the local API and the `cairn_campaign` MCP tool |
+| Starting a harness process for a headless role | `cairn-campaign-launch` on the worker host |
+| Whether the work is acceptable | The lead and the independent reviewer, recorded in the ledger and the result |
+
+Every step works the same from the CLI and from MCP. Hermes is one example of
+a chief, not a requirement.
+
+## Before you start
+
+You need:
+
+- A Cairn build at schema 117 or newer, with `cairn` and
+  `cairn-campaign-launch` on `PATH`. `make build` builds both into `bin/`.
+  Check the build with `cairn version`. Upgrade an existing store with a backup and
+  `cairn migrate`; see [maintenance](../operator/maintenance.md).
+- A running API. The [quickstart](../quickstart.md) creates a disposable
+  store, a profile and the API in one state directory.
+- A registered chief session. Native coordination hooks register Claude
+  Code, Codex, OpenCode, Agy and Hermes sessions; see
+  [session coordination](session-coordination.md). The chief never staffs
+  its own start.
+- Capacity for each role: an idle live session registered for the
+  workspace, or a slot on a headless launcher. One launcher with four slots
+  staffs the default team (five with dispatch).
+
+## 1. Prepare a fresh collection
+
+Follow the [quickstart](../quickstart.md) up to, but not including,
+`cairn serve`. Before you start the API, also create a profile for the chief
+and one for the launcher. The API reads the profiles when it starts, so a
+profile created later is refused with `AUTHORITY_DENIED` until you restart
+`cairn serve`.
+
+```sh
+cairn profile create --name chief --repo "$PWD" --destination hosted
+cairn profile create --name launcher --repo "$PWD" --destination hosted
+cairn serve
+```
+
+Leave the API running. In a second terminal, set the variables this guide
+uses:
+
+```sh
+export CAIRN_HOME="/absolute/path/to/cairn-quickstart.XXXXXXXX"
+export COLLECTION="/absolute/path/to/your/checkout"
+export WORKSPACE="$COLLECTION"
+export CHIEF_TOKEN_FILE="$CAIRN_HOME/event-profiles/chief.token"
+```
+
+`COLLECTION` is the value you passed as `--repo`. `WORKSPACE` is the directory
+the team works in. Chief commands that create or change a start also take
+the chief session's `--agent-id` and `--execution-id`. A native coordination
+hook supplies them when the chief is a Claude Code, Codex, OpenCode, Agy or
+Hermes session; see [session coordination](session-coordination.md).
+
+## 2. Configure a headless launcher
+
+A launcher keeps continuing harness sessions running for campaign roles. It
+starts the harness in the role's workspace, waits for that session to register
+with Cairn under its own identity, wakes it when its inbox has work, and
+resumes or reports it after a restart. It needs no terminal multiplexer and no
+chat gateway. `make build` builds it as `bin/cairn-campaign-launch`.
+
+The launched harness registers through its own native coordination hook, so
+install [session presence hooks](../agent-sessions.md#native-presence-adapters) for that harness first,
+pointed at the same API socket and collection as the launcher. The launcher
+passes the role's launch context to the hook, and Cairn binds the role only
+after it matches the reported agent and execution UUIDs to an online session.
+
+This example runs Claude Code headless with four slots, one per default role.
+Save it as `starter.json`, replacing each example path with a real absolute
+path (JSON does not expand shell variables):
+
+```json
+{
+  "schema": "cairn.campaign-launcher/1",
+  "name": "starter",
+  "repo": "/absolute/path/to/your/checkout",
+  "socket": "/absolute/path/to/cairn-quickstart.XXXXXXXX/api.sock",
+  "token_file": "/absolute/path/to/cairn-quickstart.XXXXXXXX/event-profiles/launcher.token",
+  "state_directory": "/absolute/path/to/cairn-quickstart.XXXXXXXX/campaign-launch/starter",
+  "harness": "claude",
+  "driver": "command-session",
+  "command": ["claude", "-p", "--output-format", "json", "{prompt}"],
+  "resume_command": ["claude", "-p", "--output-format", "json", "--resume", "{native_session_id}", "{prompt}"],
+  "route": "subscription:claude",
+  "capacity_key": "starter",
+  "max_concurrent": 4,
+  "launch_spacing_seconds": 5,
+  "workspaces": ["/absolute/path/to/your/checkout"],
+  "subscription_only": true,
+  "no_paid_fallback": true,
+  "slots": [
+    {"id": "lead", "capacity_key": "starter-lead"},
+    {"id": "builder", "capacity_key": "starter-builder"},
+    {"id": "reviewer", "capacity_key": "starter-reviewer"},
+    {"id": "documentarian", "capacity_key": "starter-documentarian"}
+  ]
+}
+```
+
+Each slot is one independent capacity. A slot can override the launcher's
+`harness`, `model`, `route`, `capabilities` and `max_concurrent`, for example
+to give the reviewer a different model from the builder. Add a fifth slot if
+you want dispatch.
+
+`driver` is `command-session` for a command-line harness such as Claude Code,
+OpenCode or Agy, or `codex-app-server` for Codex. A `command-session` command
+must run one turn without interactive prompts and print a JSON line that
+carries the session ID (`session_id`, `thread_id` or `native_session_id`), so
+the launcher can resume it. Choose the harness's permission settings for
+unattended work yourself; the launcher does not change them. The command
+templates accept `{prompt}`, `{native_session_id}`, `{workspace}`, `{role}`,
+`{slot}`, `{harness}`, `{model}`, `{route}`, `{start_id}` and `{attempt_id}`.
+`workspaces` lists exact directories the launcher may work in;
+`allow_worktree_roots` admits any directory under a root.
+
+With `subscription_only` or `no_paid_fallback`, the launcher removes paid API
+keys such as `OPENROUTER_API_KEY`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`
+from the role's environment and refuses a configuration that sets one in
+`command_env`. For a route that starts with `subscription:`, it also checks
+the harness's own sign-in file (`subscription_auth_files`, or the harness
+default) before it reports the route ready. A quota or authentication failure
+during a turn marks the launcher unavailable and fails the role; the launcher
+never falls back to another provider.
+
+Check the configuration, then install it as a user service:
+
+```sh
+cairn-campaign-launch check --config "$PWD/starter.json"
+python3 scripts/install-campaign-launcher.py --config "$PWD/starter.json" \
+  --home "$CAIRN_HOME" --binary "$PWD/bin/cairn-campaign-launch"
+cairn campaign launchers --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION"
+```
+
+`check` prints `route_ready` and, when it is false, a `route_reason` such as
+`driver_unavailable` (the command is not on `PATH`),
+`subscription_auth_missing`, `subscription_auth_invalid` or
+`subscription_oauth_required` (a Codex sign-in that holds only an API key).
+The installer copies the configuration to
+`$CAIRN_HOME/campaign-launchers/starter.json` and enables
+`cairn-campaign-launch-starter.service`. Add `--no-activate` to write the
+files without starting the service. Each role then runs in its own
+`cairn-campaign-role-ATTEMPT_ID.service` unit;
+`cairn-campaign-launch status --config FILE` lists the active attempts.
+
+## 3. Review your staffing preferences
+
+Cairn ships a starter topology with no vendor defaults: `lead`, `builder`,
+`reviewer` and `documentarian`, with `dispatch` off. Without preferences, any
+eligible candidate can fill a role. Each role gets a different capacity, so
+the reviewer never shares the builder's session or launcher slot.
+
+A candidate is a launcher slot allowed to work in the request's workspace, or
+an existing session that is online, idle, registered for the request's
+project or workspace, has no unsettled inbox deliveries, and is not the
+chief. A session that already belongs to an active campaign, or whose
+capacity another start holds, appears in the preview's `excluded` list with
+its reason.
+
+Preferences are stored in the collection and versioned. Each layer overrides
+the one before it:
+
+| Layer | Set with | Applies to |
+| --- | --- | --- |
+| Built-in | Nothing to set | Every collection |
+| Collection | `cairn campaign config set` | Every project in the collection |
+| Project | `cairn campaign config set --project NAME` | Starts for that project |
+| Request | `--override-file` or `--role-override` on preview, start or retry | One start |
+
+Within a layer, a field you leave out inherits the earlier value, and an
+explicit empty list or empty string clears it. Preferences choose among the
+capacity your host already allows; they cannot unlock a route that a launcher
+or session does not offer.
+
+Hard constraints remove candidates; when nothing is left, the role is
+blocked and the preview says why. Soft preferences only rank the candidates
+that remain: first by position in `preferred_harnesses`, then
+`preferred_models`, then `preferred_routes`, then by candidate ID. The same
+inputs always give the same preview.
+
+| Field | Kind |
+| --- | --- |
+| `required_capabilities`, `required_harness`, `required_model`, `allowed_routes` | Hard constraint |
+| `preferred_harnesses`, `preferred_models`, `preferred_routes` | Soft ranking |
+
+This example requires the reviewer to run on Codex and prefers Claude Code
+for the builder. Save it as `staffing.json`:
+
+```json
+{
+  "roles": {
+    "builder": {"preferred_harnesses": ["claude"]},
+    "reviewer": {"required_harness": "codex"}
+  }
+}
+```
+
+Stored preferences change only through the operator CLI on the store's host.
+The local API and the MCP tool have no write operation for them, so no agent
+or chief can change them:
+
+```sh
+cairn campaign config set --operator --repo "$COLLECTION" --file staffing.json \
+  --expected-revision 0 --request-id CONFIG_UUID
+cairn campaign config get --operator --repo "$COLLECTION" --effective
+```
+
+Add `--project NAME` for one project's layer, and `--stdin` in place of
+`--file` to pipe the JSON. Each write returns the new `revision`; pass it as
+`--expected-revision` next time. A stale revision is refused with
+`VERSION_CONFLICT`, so two operators cannot overwrite each other.
+
+A chief reads the stored layers with `cairn campaign config get` (or
+`cairn_campaign` with `action: "config_get"`). To change the team for one
+request, it passes overrides on preview, start or retry, as shown in
+[Preview the team](#4-preview-the-team). Overrides apply to that start only and
+are recorded in its staffing snapshot. A session profile that tries
+`config set` is refused with `AUTHORITY_DENIED`.
+
+## 4. Preview the team
+
+A preview changes nothing and reserves nothing. Run it as the chief, so the
+chief's own session is left out of the candidates:
+
+```sh
+cairn campaign preview --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION" \
+  --agent-id CHIEF_AGENT_UUID --execution-id CHIEF_EXECUTION_UUID \
+  --project demo --workspace "$WORKSPACE"
+```
+
+Read these fields in `data`:
+
+| Field | Meaning |
+| --- | --- |
+| `ready` | Every role has a candidate |
+| `assignments` | One entry per staffed role: `role`, `candidate_id`, `harness`, `model`, `route_id` and `rank` |
+| `blockers` | One entry per unstaffed role, with a `code` and `detail` |
+| `excluded` | Candidates left out before ranking, with a `reason` such as `capacity_held` (another start holds it), `session_in_campaign`, `session_reserved` or `declined` |
+| `effective_preferences` | The merged preferences the preview used |
+| `snapshot_id` | A digest of the inputs and outcome; it changes when preferences or capacity change |
+
+A candidate ID names its source: `session:AGENT_UUID` for an existing session,
+or `launcher:NAME:SLOT` for a launcher slot.
+
+To try a different team for one request, add `--override-file PATH` or
+`--role-override ROLE=JSON`, for example
+`--role-override 'reviewer={"required_harness":"codex"}'`. Add `--dispatch`
+to include the dispatch role.
+
+## 5. Start the campaign
+
+Start with the snapshot you reviewed. If preferences or capacity changed since
+the preview, Cairn refuses instead of silently picking a different team.
+Choose a request UUID and keep it: it is how you recover this start.
+
+```sh
+cairn campaign start --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION" \
+  --agent-id CHIEF_AGENT_UUID --execution-id CHIEF_EXECUTION_UUID \
+  --campaign export-dry-run --project demo --workspace "$WORKSPACE" \
+  --description 'Add a --dry-run flag to the export command' \
+  --expected-snapshot SNAPSHOT_ID --request-id START_UUID
+```
+
+The response has `start_id`, `state: "awaiting_lead"` and one entry in
+`roles` per role, each `planned` with its selected `principal` or launcher.
+Cairn holds that capacity for this start, so a concurrent start by another
+chief gets different sessions. It sends the selected lead a notice asking it
+to accept. A headless lead launches now; the other headless roles launch only
+after the lead accepts.
+
+If the lead role cannot be staffed, the start is refused with `INVALID_STATE`.
+Any other role that cannot be staffed is recorded as `blocked` with its
+blocker code, and the start still opens; retry that role when capacity is
+available. Without `--expected-snapshot`, the start uses whatever team the
+current inputs select.
+
+Use `--description-file PATH` for a longer brief and `--local` to keep the
+start out of hosted delivery. Progress and the result go to the chief's
+inbox; `--reply-to agent/UUID` sends them to another session instead.
+
+## 6. Accept as the selected lead
+
+The selected lead runs this from its own session, with its own profile and
+session IDs:
+
+```sh
+cairn campaign accept --token-file "$LEAD_TOKEN_FILE" --repo "$COLLECTION" \
+  --agent-id LEAD_AGENT_UUID --execution-id LEAD_EXECUTION_UUID \
+  --start-id START_ID --request-id ACCEPT_UUID
+```
+
+Cairn checks that the caller is the selected lead and refuses anyone else
+with `AUTHORITY_DENIED`. It creates the campaign with the lead as root,
+enrolls the builder and reviewer as workers and the documentarian in its
+special role (and dispatch when chosen), and sends the chief the notice
+"Campaign start NAME: ready (lead accepted)". Check the team with
+`cairn team get --campaign export-dry-run`.
+
+A lead that cannot take the work declines with a reason:
+
+```sh
+cairn campaign decline --token-file "$LEAD_TOKEN_FILE" --repo "$COLLECTION" \
+  --agent-id LEAD_AGENT_UUID --execution-id LEAD_EXECUTION_UUID \
+  --start-id START_ID --reason 'Already busy with a release' --request-id DECLINE_UUID
+```
+
+The start becomes `lead_unavailable`, the session is listed in `declined`,
+and the other roles stay planned. Retry the lead role (step 8) to pick
+another lead.
+
+## 7. Follow progress
+
+```sh
+cairn campaign status --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION" \
+  --start-id START_ID
+cairn campaign list --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION" --state open
+```
+
+`status` also accepts `--campaign NAME` for the newest start of that
+campaign, and `--snapshots` adds the full staffing decision. A start moves
+through these states:
+
+| State | Meaning |
+| --- | --- |
+| `awaiting_lead` | Waiting for the selected lead to accept |
+| `lead_unavailable` | The lead declined or could not be reached; retry the lead role |
+| `enrolling` | The lead accepted; headless roles are launching and binding |
+| `ready` | Every required role is enrolled |
+| `partial` | Some roles are enrolled and at least one failed or is blocked |
+| `completed` | The lead recorded the result |
+| `cancelled` | The chief, the lead or an operator cancelled the start |
+
+Each entry in `roles` has a `state` (`planned`, `launching`, `bound`,
+`enrolled`, `blocked`, `failed`, `declined` or `released`), its `mode`
+(`existing` or `headless`), the `principal` and `execution_id` once bound, and
+an `attempt` count. `list --state open` returns starts that still need
+attention.
+
+## 8. Recover after a restart or failure
+
+- **The chief restarted.** Repeat `cairn campaign start` with the same request
+  UUID and arguments. You get the existing start, not a second campaign.
+- **The launcher host restarted.** The launcher service reconciles its role
+  units when it starts. It resumes a saved native session that can resume and
+  marks a lost launch failed. Run `cairn campaign reconcile --start-id
+  START_ID` to bring the start's role states up to date.
+- **A role failed or the lead declined.** Retry only that role. The other
+  roles keep their sessions and capacity, and sessions that declined are not
+  picked again.
+
+```sh
+cairn campaign retry --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION" \
+  --agent-id CHIEF_AGENT_UUID --execution-id CHIEF_EXECUTION_UUID \
+  --start-id START_ID --role lead --request-id RETRY_UUID
+```
+
+The retried role gets a new candidate and its `attempt` count goes up.
+Repeating the call with the same request UUID returns the same result. Omit
+`--role` to retry every retryable role, and add `--override-file` or
+`--role-override` to change the preferences for the retry. Only the chief,
+the accepted lead or an operator can retry, reconcile or cancel a start.
+
+To stop a start that is still open (`awaiting_lead`, `lead_unavailable`,
+`enrolling` or `partial`), cancel it. Roles that have not enrolled become
+`released` and their capacity is free again; enrolled roles stay in the
+campaign. A `ready` or finished start cannot be cancelled: close its campaign
+with `cairn team set-campaign --inactive` as shown in step 9.
+
+```sh
+cairn campaign cancel --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION" \
+  --agent-id CHIEF_AGENT_UUID --execution-id CHIEF_EXECUTION_UUID \
+  --start-id START_ID --reason 'No longer needed' --request-id CANCEL_UUID
+```
+
+## 9. Record and read the reviewed result
+
+When the reviewer has passed the work, the lead saves the reviewed result as
+a note and records it on the start:
+
+```sh
+cairn agent --token-file "$LEAD_TOKEN_FILE" remember --repo "$COLLECTION" \
+  --shareable --stdin < result.md
+cairn campaign result --token-file "$LEAD_TOKEN_FILE" --repo "$COLLECTION" \
+  --agent-id LEAD_AGENT_UUID --execution-id LEAD_EXECUTION_UUID \
+  --start-id START_ID --outcome completed \
+  --record-id RESULT_RECORD_UUID --version 1 \
+  --summary 'Dry-run flag added; reviewer passed' --request-id RESULT_UUID
+```
+
+Only the campaign root or an operator can record the result. The outcome is
+`completed`, `failed` or `abandoned`, and the start becomes `completed`. The
+chief receives a notice whose source is the result note and whose summary is
+your `--summary`. Like every notice from the start, its correlation ID is the
+start ID. The chief reads the result at any time with:
+
+```sh
+cairn campaign result --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION" \
+  --start-id START_ID
+```
+
+`data.result` holds the `outcome`, the exact `result` record and version, the
+`summary`, and who reported it and when.
+
+Recording the result does not close the team. The campaign and its
+membership stay active, so its sessions are not offered to another start.
+When the work is finished, the lead closes the campaign:
+
+```sh
+cairn team set-campaign --token-file "$LEAD_TOKEN_FILE" --repo "$COLLECTION" \
+  --agent-id LEAD_AGENT_UUID --execution-id LEAD_EXECUTION_UUID \
+  --campaign export-dry-run --inactive --request-id CLOSE_UUID
+```
+
+## Start from chat with Hermes
+
+Hermes is a chat gateway: it receives a message in Slack or another channel,
+runs an agent turn, and replies in the same thread. It can act as the chief
+with the same `cairn_campaign` tool any other agent uses. Cairn does not
+depend on Hermes, and Hermes keeps the mapping between a start and the chat
+thread that asked for it.
+
+### Install
+
+Hermes is optional: everything below has a CLI equivalent. Run the Hermes
+installer with the Python environment that belongs to Hermes. Its defaults
+match one particular deployment, so read its `--help` and pass the paths for
+your installation; see [Hermes installation](../hermes-lifecycle.md#installation).
+Add `--messaging` to expose the messaging tools, including `cairn_campaign`:
+
+```sh
+~/.hermes/hermes-agent/venv/bin/python scripts/install-hermes-integration.py \
+  --hermes-home "$HOME/.hermes" --messaging
+```
+
+Without `--messaging`, a fresh installation exposes memory tools only. A later
+reinstall keeps an enabled `--messaging` even when you leave the flag out.
+
+A chief needs its own registered session, so that it can start campaigns
+and receive progress and results in its inbox. Install the session presence
+and coordination hooks for the Hermes profile as a separate step. The
+installer's defaults also name one deployment, so pass your API socket,
+profile and collection:
+
+```sh
+python3 scripts/install-agent-coordination.py --harness hermes \
+  --binding hermes --settings "$HOME/.hermes" \
+  --socket "$CAIRN_HOME/api.sock" --token-file "$CHIEF_TOKEN_FILE" \
+  --repo "$COLLECTION" --native-delivery
+```
+
+This installs the `cairn-presence.service` user watcher; see
+[native presence adapters](../agent-sessions.md#native-presence-adapters).
+Restart the Hermes gateway and any Hermes CLI so they load the new
+configuration, then check the tool:
+
+```sh
+hermes mcp test cairn
+```
+
+The output must list `cairn_campaign`. Inside Hermes the tool appears as
+`mcp__cairn__cairn_campaign`.
+
+### Ask from chat
+
+In a Hermes conversation, ask for the work in plain language:
+
+> Start a campaign in project demo to add a --dry-run flag to the export
+> command. Show me the team first.
+
+The Hermes agent calls `cairn_campaign` with `action: "preview"` and shows
+the proposed lead, builder, reviewer and documentarian. After you confirm, it
+calls `action: "start"` with the preview's `snapshot_id` and a new
+`request_id`, and reports the `start_id`. Progress notices and the final
+result arrive in this conversation's Cairn inbox and are delivered at its next
+turn boundary. To check at any time, ask "what is the status of the export
+campaign?", and Hermes calls `action: "status"`.
+
+One Hermes gateway can serve several conversations through one MCP server.
+When more than one of its conversations is online, the tool cannot tell which
+session is calling and refuses with `IDENTITY_AMBIGUOUS`. The conversation's
+own Cairn session line, which the coordination hook adds to its first turn,
+names its agent UUID and execution UUID: "Cairn session agent-N has inbox
+... Use agent UUID ... and execution UUID ...". Ask Hermes to pass those two
+values as `agent_id` and `execution_id`. Never use another conversation's
+IDs or a display name such as `agent-12`.
+
+### The same request from the CLI
+
+These commands do exactly what the Hermes agent did, and work without Hermes:
+
+```sh
+cairn campaign preview --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION" \
+  --agent-id CHIEF_AGENT_UUID --execution-id CHIEF_EXECUTION_UUID \
+  --project demo --workspace "$WORKSPACE"
+cairn campaign start --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION" \
+  --agent-id CHIEF_AGENT_UUID --execution-id CHIEF_EXECUTION_UUID \
+  --campaign export-dry-run --project demo --workspace "$WORKSPACE" \
+  --description 'Add a --dry-run flag to the export command' \
+  --expected-snapshot SNAPSHOT_ID --request-id START_UUID
+cairn campaign status --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION" \
+  --start-id START_ID
+```
+
+## MCP
+
+Agents use one MCP tool, `cairn_campaign`, which the Cairn MCP server offers
+when it runs with messaging tools (`cairn mcp --messaging`). Each call passes
+an `action` and a `params` object. Mutations also take a `request_id`: reuse
+it to retry safely. When the server cannot tell which session is calling,
+add `agent_id` and `execution_id`.
+
+| `action` | CLI equivalent | Main `params` |
+| --- | --- | --- |
+| `help` | `cairn campaign --help` | None |
+| `config_get` | `cairn campaign config get` | `project`, `revision`, `effective` |
+| `preview` | `cairn campaign preview` | `project`, `workspace`, `overrides` |
+| `start` | `cairn campaign start` | `campaign`, `project`, `workspace`, `description`, `overrides`, `expected_snapshot_id`, `reply_to` |
+| `accept`, `decline` | `cairn campaign accept`, `decline` | `start_id`, `reason` |
+| `status` | `cairn campaign status` | `start_id` or `campaign`, `snapshots` |
+| `list` | `cairn campaign list` | `chief`, `state`, `after`, `limit` |
+| `retry` | `cairn campaign retry` | `start_id`, `roles`, `overrides`, `expected_snapshot_id` |
+| `result` | `cairn campaign result` | `start_id`; to record: `outcome`, `result: {record_id, version}`, `summary` |
+| `cancel`, `reconcile` | `cairn campaign cancel`, `reconcile` | `start_id`, `reason` |
+| `launchers` | `cairn campaign launchers` | `name`, `include_offline`, `limit` |
+
+There is no MCP action for writing stored preferences; that stays with the
+operator CLI. Call `action: "help"` first. It returns every action with its
+parameters, the preferences schema, the start and role states, and the
+blocker codes, without contacting the store.
+
+## Refusals and blocked roles
+
+A preview or start lists each role it cannot staff in `blockers`:
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `capacity_unavailable` | No session or launcher slot is available for this workspace | Start a session in the workspace, allow the workspace in a launcher, or check `excluded` |
+| `required_capability_unavailable` | No candidate has every `required_capabilities` entry | Add the capability to a launcher slot, or relax the preference |
+| `required_selector_unavailable` | No candidate matches `required_harness` or `required_model` | Configure a matching slot, or relax the preference |
+| `permission_route_unavailable` | No matching candidate offers a route in `allowed_routes` | Check the route names in the launcher and the preference |
+| `launch_unavailable` | Matching routes exist but none is ready now | Read `route_reasons`, for example `quota_exhausted` or `session_occupied` |
+| `distinct_capacity_unavailable` | Candidates exist, but other roles already need them | Add capacity: each role needs a different session or slot |
+
+Commands refuse with these codes:
+
+| Code | When | What to do |
+| --- | --- | --- |
+| `AUTHORITY_DENIED` | A session other than the selected lead accepts or declines; someone other than the root records the result; someone other than the chief, the root or an operator retries, reconciles or cancels; a session profile writes preferences | Run the command from the right session, or as the operator |
+| `VERSION_CONFLICT` | The preview changed since `--expected-snapshot`; the campaign name already has an open start; the preferences revision is stale | Preview again, choose another campaign name, or reread the revision |
+| `INVALID_STATE` | The lead role cannot be staffed, or you cancel or retry a start that is no longer open | Add capacity or change preferences and preview again; close an accepted campaign with `cairn team set-campaign --inactive` |
+| `INVALID_REQUEST` | Missing session identity on start, a decline without `--reason`, or an unknown MCP action | Fix the arguments |
+
+An idle session that still has unsettled inbox deliveries is not offered as a
+candidate. Settle its inbox, then preview again.
+
+## Turn it off
+
+- Stop new headless launches and keep the launcher from starting at login:
+  `systemctl --user disable --now cairn-campaign-launch-starter.service`.
+  Each running role is its own user unit, `cairn-campaign-role-ATTEMPT_ID.service`,
+  and keeps running. Stop one with
+  `systemctl --user stop cairn-campaign-role-ATTEMPT_ID.service`. When the
+  launcher starts again, it reconciles the role units it finds.
+- Return a stored layer to the built-in topology by writing an empty
+  preferences object at the next revision:
+  `printf '{}' | cairn campaign config set --operator --repo "$COLLECTION" --stdin --expected-revision N`.
+- Cancel an open start with `cairn campaign cancel --start-id START_ID`, and
+  close an accepted campaign with `cairn team set-campaign --inactive`. Its
+  ledger and result remain readable.

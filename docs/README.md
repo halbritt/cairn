@@ -16,6 +16,9 @@ or the [quickstart](quickstart.md) to try it with a local PostgreSQL store.
   exchange requests and results.
 - [Coordinate a bounded group of workers](guides/scoped-coordination.md): send one
   review to exact recipients, wait for replies, link selected results and tear down.
+- [Start a campaign from one request](guides/campaign-start.md): preview and
+  start a staffed team, accept as lead, configure headless launchers, follow
+  progress, recover, and read the reviewed result.
 - [Dispatch campaign work](guides/campaign-dispatch.md),
   [maintain a campaign brief as documentarian](guides/campaign-documentarian.md),
   and [track campaign tickets](guides/campaign-tickets.md).

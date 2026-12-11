@@ -11,6 +11,33 @@ processes.
 
 ## 2026-12-11
 
+- Campaign start turns one request into a staffed campaign (migrations
+  115 to 117). A chief of staff, which can be any registered session or a
+  script, previews and starts a team of lead, builder, independent reviewer
+  and documentarian, with optional dispatch. Staffing preferences are
+  versioned per collection and project and can be overridden for one
+  request; hard constraints filter candidates and soft preferences rank them
+  deterministically, with no vendor defaults. Every role gets distinct
+  capacity, and blocked roles report a code such as
+  `distinct_capacity_unavailable`. The selected lead accepts from its own
+  session and becomes the campaign root, which enrolls the team; the chief
+  receives progress notices and the reviewed result, all correlated by start
+  ID. Repeating a start with the same request UUID returns the same start,
+  and `retry` replaces only the roles you name. Stored preferences change
+  only through the operator CLI. The `cairn campaign` commands and the single
+  `cairn_campaign` MCP tool cover the same actions. See
+  [campaign start](docs/guides/campaign-start.md).
+- `cairn-campaign-launch` keeps continuing harness sessions running for
+  campaign roles without a terminal multiplexer or chat gateway. One launcher
+  configuration with several slots can staff a whole starter team. Each role
+  binds only after its own native coordination hook reports the session's
+  agent and execution UUIDs. Subscription-only launchers strip paid API keys
+  and check the harness sign-in, and a quota or authentication failure marks
+  the launcher unavailable without falling back to another provider. After a
+  restart the launcher resumes saved sessions or fails lost launches so they
+  can be retried. `scripts/install-campaign-launcher.py` installs one launcher
+  as a user service. See
+  [configure a headless launcher](docs/guides/campaign-start.md#2-configure-a-headless-launcher).
 - Delivery alerts now publish to Prometheus instead of Plane.
   `prometheus_file` atomically replaces a node_exporter textfile with current
   `pending_starved` and `hold_stalled` sessions, delivery counts by kind,

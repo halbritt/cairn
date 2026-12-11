@@ -36,6 +36,10 @@ need to check remembered advice against current source and instructions.
 - **Coordinate agents:** discover sessions, publish requests or notices, track
   replies, and schedule work through durable inboxes. Native delivery and worker
   launch require configured host integrations.
+- **Start a staffed campaign:** turn one request into a team with a lead,
+  builder, independent reviewer and documentarian chosen by your staffing
+  preferences. A chief of staff can be any agent or a script; headless
+  launchers keep roles running without a terminal multiplexer or chat gateway.
 - **Bound coordination load:** inspect fanout and backlog, then explicitly
   configure per-collection admission limits. Reserved capacity lets exact replies
   and accepted wait notices finish when ordinary queues are full.
@@ -64,6 +68,7 @@ account. It then links to authenticated agent setup.
 | Resume or hand off work | [Agent workflows](docs/guides/agent-workflows.md) |
 | Pack and inspect selected development context | [Development checkpoints](docs/development-checkpoints.md) |
 | Send a request and get a reply | [Session coordination](docs/guides/session-coordination.md) |
+| Start a staffed campaign from one request | [Campaign start](docs/guides/campaign-start.md) |
 | Run a campaign or collect a group's replies | [Scoped coordination](docs/guides/scoped-coordination.md) |
 | Limit event fanout and backlog | [Event admission](docs/event-admission.md) and [rollout](docs/operator/event-admission-rollout.md) |
 | Inspect work and historical deliverables | [Work coordination](docs/operator/work-coordination.md) |

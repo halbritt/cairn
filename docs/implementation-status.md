@@ -31,7 +31,8 @@ and [governed policy](governed-policy.md).
 ## Agent integrations
 
 [MCP](mcp/overview.md) exposes ordinary memory tools to compatible clients (plus
-optional session messaging and campaign editorial/dispatch tools).
+optional session messaging, the `cairn_campaign` start tool, and campaign
+editorial/dispatch tools).
 Codex, Claude Code, OpenCode, Agy, Hermes, and [Muse](mcp/muse.md)
 (`integrations/muse/`, `--client-harness muse`, requiring schema `108` or later)
 have documented integration routes;
@@ -63,6 +64,10 @@ overridden or `--no-semantic-rust` is set; see
 
 ## Coordination
 
+[Campaign start](guides/campaign-start.md) turns one request into a staffed
+team from versioned staffing preferences and live session or headless launcher
+capacity, with lead acceptance, replay-safe retries and a reviewed result
+returned to the chief.
 [Campaign tickets](guides/campaign-tickets.md) track short-lived outcomes,
 holders, acceptance and final dispositions independently of any issue tracker.
 Campaign teams also support an enrolled [documentarian](guides/campaign-documentarian.md)
@@ -121,10 +126,11 @@ harness transcripts and Antigravity conversation stores for context fill,
 client prompt-history files for newest prompt lines, and optional loopback
 quota and token services). `cairn swarm serve` enforces schema floor `098`
 (`CheckCompatibilityFloor(ctx, 98)` for the ledger transition journal `097` and
-`git-land` landing notices `098`), while source migrations run through `114`
+`git-land` landing notices `098`), while source migrations run through `117`
 (documentarian `099`–`106`, issue evidence `107`, Muse harness `108`,
 deliverable roles `109`, campaign delivery baselines `110`, recall window `111`,
-session source inventory `112`, campaign constraints `113`, and dispatch role `114`).
+session source inventory `112`, campaign constraints `113`, dispatch role `114`,
+staffing profiles `115`, campaign starts `116`, and campaign launchers `117`).
 It does not start, stop, focus, or compact sessions, and replaces the retired
 Work View browser page and `web/workview/` UI (`CAIRN-837`).
 
