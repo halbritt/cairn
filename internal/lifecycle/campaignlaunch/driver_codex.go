@@ -178,18 +178,33 @@ func runContinuingInboxLoop(ctx context.Context, cfg Config, rec *AttemptRecord,
 			}
 			ref := core.AgentSessionRef{AgentID: rec.AgentID, ExecutionID: rec.ExecutionID}
 			if time.Since(lastBeat) >= 25*time.Second {
-				if err := client.HeartbeatSession(ctx, ref); err != nil {
+				if inst, err := client.HeartbeatSession(ctx, ref); err != nil {
 					if isTerminalSessionErr(err) {
+						if prevExec := rec.ExecutionID; syncBindingFromContext(ctx, cfg, rec, client, rec.NativeSessionID) == nil && rec.ExecutionID != "" && rec.ExecutionID != prevExec {
+							lastBeat = time.Now()
+							continue
+						}
 						return nil
 					}
+					if isFatalSessionProtocolErr(err) {
+						return err
+					}
 					fmt.Fprintf(opts.Log, "campaign-launcher heartbeat attempt %s error: %v\n", rec.AttemptID, err)
+				} else if inst.Stopped {
+					return nil
 				}
 				lastBeat = time.Now()
 			}
 			readyResp, err := client.SessionInboxReady(ctx, ref)
 			if err != nil {
 				if isTerminalSessionErr(err) {
+					if prevExec := rec.ExecutionID; syncBindingFromContext(ctx, cfg, rec, client, rec.NativeSessionID) == nil && rec.ExecutionID != "" && rec.ExecutionID != prevExec {
+						continue
+					}
 					return nil
+				}
+				if isFatalSessionProtocolErr(err) {
+					return err
 				}
 				fmt.Fprintf(opts.Log, "campaign-launcher inbox-ready attempt %s error: %v\n", rec.AttemptID, err)
 				continue
@@ -208,6 +223,14 @@ func runContinuingInboxLoop(ctx context.Context, cfg Config, rec *AttemptRecord,
 func isTerminalSessionErr(err error) bool {
 	switch core.Code(err) {
 	case "AGENT_STOPPED", "SESSION_EXPIRED", "STALE_SESSION", "NOT_FOUND":
+		return true
+	}
+	return false
+}
+
+func isFatalSessionProtocolErr(err error) bool {
+	switch core.Code(err) {
+	case "INVALID_REQUEST", "AUTHORITY_DENIED", "SESSION_MISMATCH", "PROTOCOL_UNSUPPORTED", "DESTINATION_PROHIBITED":
 		return true
 	}
 	return false

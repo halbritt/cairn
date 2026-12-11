@@ -310,9 +310,10 @@ func (c Client) GetStart(ctx context.Context, repo, startID string) (core.Campai
 	return out, err
 }
 
-func (c Client) HeartbeatSession(ctx context.Context, session core.AgentSessionRef) error {
-	var ignored core.AgentInstance
-	return c.API.Call(ctx, "agent-heartbeat", session, &ignored)
+func (c Client) HeartbeatSession(ctx context.Context, session core.AgentSessionRef) (core.AgentInstance, error) {
+	var out core.AgentInstance
+	err := c.API.Call(ctx, "agent-heartbeat", session, &out)
+	return out, err
 }
 
 func (c Client) SessionInboxReady(ctx context.Context, session core.AgentSessionRef) (core.SessionInboxReadiness, error) {

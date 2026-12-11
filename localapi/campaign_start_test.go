@@ -235,7 +235,7 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 
 	// 8. Verify real queued request wakes idle enrolled role via base-profile HeartbeatSession + SessionInboxReady!
 	revRef := core.AgentSessionRef{AgentID: revInst.AgentID, ExecutionID: revInst.ExecutionID}
-	if err := lc.HeartbeatSession(ctx, revRef); err != nil {
+	if _, err := lc.HeartbeatSession(ctx, revRef); err != nil {
 		t.Fatalf("base-profile HeartbeatSession failed: %v", err)
 	}
 	var workNote core.Record
