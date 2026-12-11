@@ -27,6 +27,9 @@ func TestRemoteIdentityValidation(t *testing.T) {
 		func(i *Identity) { i.Role = "operator" },
 		func(i *Identity) { i.Remote = false },
 		func(i *Identity) { i.Remote = false; i.MachineID = "" },
+		func(i *Identity) { i.CampaignLauncher = true },
+		func(i *Identity) { i.Remote = false; i.MachineID = ""; i.Principal = "agent/local-l"; i.Destination = "local"; i.CampaignLauncher = true },
+		func(i *Identity) { i.Remote = false; i.MachineID = ""; i.Principal = "agent/obs-l"; i.Role = "observer"; i.CampaignLauncher = true },
 	} {
 		identity := base
 		change(&identity)

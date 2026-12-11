@@ -143,3 +143,31 @@ func TestProfileRecoversOnlyItsOwnInterruptedToken(t *testing.T) {
 		t.Fatalf("recovery replaced the original token: %v", err)
 	}
 }
+
+func TestProfileCampaignLauncherFlag(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "cairn")
+	t.Setenv("CAIRN_HOME", home)
+	if _, err := profileCommand([]string{"create", "--name", "bad-local", "--repo", "fixture", "--destination", "local", "--campaign-launcher"}); core.Code(err) != "INVALID_REQUEST" {
+		t.Fatalf("expected INVALID_REQUEST for local --campaign-launcher, got %v", err)
+	}
+	res, err := profileCommand([]string{"create", "--name", "starter-launcher", "--repo", "fixture", "--destination", "hosted", "--campaign-launcher"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := res.(profileCreation)
+	if !created.Created || !created.CampaignLauncher {
+		t.Fatalf("expected Created=true and CampaignLauncher=true, got %+v", created)
+	}
+	entries, err := readIdentities(created.Identities)
+	if err != nil || len(entries) != 1 || !entries[0].value.CampaignLauncher {
+		t.Fatalf("identities.json did not persist campaign_launcher: %+v %v", entries, err)
+	}
+	// Idempotent retry with --campaign-launcher succeeds; retry without it refuses.
+	again, err := profileCommand([]string{"create", "--name", "starter-launcher", "--repo", "fixture", "--destination", "hosted", "--campaign-launcher"})
+	if err != nil || again.(profileCreation).Created || !again.(profileCreation).CampaignLauncher {
+		t.Fatalf("idempotent launcher profile retry failed: %+v %v", again, err)
+	}
+	if _, err := profileCommand([]string{"create", "--name", "starter-launcher", "--repo", "fixture", "--destination", "hosted"}); core.Code(err) != "INVALID_REQUEST" {
+		t.Fatalf("expected mismatch error when omitting --campaign-launcher on existing launcher profile, got %v", err)
+	}
+}
