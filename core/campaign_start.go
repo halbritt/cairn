@@ -320,6 +320,18 @@ func agentInbox(p string) bool {
 	return ok && validID(id) == nil
 }
 
+// campaignLauncherCandidateName returns the registry launcher a launcher
+// candidate ID names. The inventory loader builds launcher:NAME for a
+// launcher and launcher:NAME:SLOT for one of its capacity slots.
+func campaignLauncherCandidateName(id string) (string, bool) {
+	rest, ok := strings.CutPrefix(id, "launcher:")
+	if !ok {
+		return "", false
+	}
+	name, _, _ := strings.Cut(rest, ":")
+	return name, true
+}
+
 // normalizeCampaignStartInventory validates the trusted inventory shape the
 // start relies on. Sol's resolver validates the candidates themselves.
 func normalizeCampaignStartInventory(inv CampaignStartInventory) (CampaignStartInventory, error) {
@@ -352,6 +364,9 @@ func normalizeCampaignStartInventory(inv CampaignStartInventory) (CampaignStartI
 		}
 		if !validCampaignWorkspace(t.Workspace) {
 			return inv, failure("INVALID_REQUEST", "inventory target workspace must be a canonical absolute path")
+		}
+		if name, ok := campaignLauncherCandidateName(id); ok && (t.Mode != "headless" || t.LauncherID != name) {
+			return inv, failure("INVALID_REQUEST", "launcher candidate "+id+" must be a headless target of launcher "+name)
 		}
 		out.Targets[id] = t
 	}

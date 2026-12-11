@@ -434,12 +434,7 @@ func (t messagingTools) campaignLaunchersOp(ctx context.Context, args campaignAr
 	if err != nil {
 		return t.boundedToolResult(nil, err, 0)
 	}
-	payload := struct {
-		Repo           string `json:"repo,omitempty"`
-		Name           string `json:"name,omitempty"`
-		IncludeOffline bool   `json:"include_offline,omitempty"`
-		Limit          int    `json:"limit,omitempty"`
-	}{
+	payload := core.CampaignLauncherQuery{
 		Repo:           t.config.Scope.Repo,
 		Name:           p.Name,
 		IncludeOffline: p.IncludeOffline,

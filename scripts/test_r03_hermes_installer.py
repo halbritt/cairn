@@ -45,5 +45,63 @@ class SelectionInputTests(unittest.TestCase):
                     self.assertEqual(sorted(p.name for p in home.iterdir()), ['config.yaml'])
 
 
+class MessagingInstallTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.home = root / 'hermes'
+        self.native = root / 'native.json'
+        self.skill = root / 'skill.md'
+        self.lifecycle = root / 'cairn-lifecycle'
+        self.claude = root / 'claude'
+        self.lifecycle.touch()
+        self.skill.write_text('Fixture skill.')
+        self.native.write_text(json.dumps({
+            'executable': str(root / 'cairn'),
+            'socket': str(root / 'cairn.sock'),
+            'token_file': str(root / 'unused.token'),
+            'repo': '/fixture/collection',
+        }))
+
+    def install(self, *flags):
+        argv = [
+            'install-hermes-integration.py', '--hermes-home', str(self.home),
+            '--native-config', str(self.native), '--skill', str(self.skill),
+            '--cairn-lifecycle', str(self.lifecycle), '--claude', str(self.claude),
+            '--model', 'fixture-model', *flags,
+        ]
+        with patch.object(installer.sys, 'argv', argv), patch('builtins.print'):
+            installer.main()
+        config = json.loads((self.home / 'config.yaml').read_text())
+        return config['mcp_servers']['cairn']['args']
+
+    def test_fresh_install_defaults_to_memory_only(self):
+        args = self.install()
+        self.assertEqual(args[0], 'mcp')
+        self.assertNotIn('--messaging', args)
+
+    def test_fresh_install_enables_explicit_messaging(self):
+        self.assertEqual(self.install('--messaging').count('--messaging'), 1)
+
+    def test_reinstall_preserves_messaging(self):
+        self.install('--messaging')
+        self.assertEqual(self.install().count('--messaging'), 1)
+
+    def test_reinstall_respects_existing_boolean_flag_values(self):
+        self.install()
+        path = self.home / 'config.yaml'
+        config = json.loads(path.read_text())
+        args = config['mcp_servers']['cairn']['args']
+        for existing, expected in (
+                (['--messaging=true'], True),
+                (['--messaging', '--messaging=false'], False),
+                (['--task', '--messaging'], False)):
+            with self.subTest(existing=existing):
+                config['mcp_servers']['cairn']['args'] = [*args, *existing]
+                path.write_text(json.dumps(config))
+                self.assertEqual('--messaging' in self.install(), expected)
+
+
 if __name__ == '__main__':
     unittest.main()

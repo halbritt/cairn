@@ -104,31 +104,74 @@ def make_cairn_handler(state: MockCairnState):
                     state.launchers[req["name"]] = slot
                     state.healths.append(req)
                     return 200, {"ok": True, "status": "OK", "data": slot}
+                def _role_obj(item: dict) -> dict:
+                    role = {
+                        "role": item["role"],
+                        "role_label": item.get("role_label", item["role"]),
+                        "state": item["state"],
+                        "launcher_id": item.get("launcher_id", ""),
+                        "candidate_id": item.get("candidate_id", ""),
+                        "workspace": item.get("workspace", ""),
+                    }
+                    if item.get("agent_id"):
+                        role["principal"] = "agent/" + item["agent_id"]
+                        role["execution_id"] = item.get("execution_id", "")
+                    if item.get("attempt_id"):
+                        role["launch"] = {
+                            "attempt_id": item["attempt_id"],
+                            "claimed_by": "launcher",
+                            "claimed_at": "2026-12-11T00:00:00Z",
+                            "lease_expires_at": "2099-01-01T00:00:00Z",
+                        }
+                    return role
+
+                def _start_obj(item: dict) -> dict:
+                    return {
+                        "start_id": item["start_id"],
+                        "campaign": item.get("campaign", ""),
+                        "workspace": item.get("workspace", ""),
+                        "description": item.get("initial_prompt", ""),
+                        "open": True,
+                        "roles": [_role_obj(item)],
+                    }
+
+                if op == "campaign-start-get":
+                    sid = req.get("start_id", "")
+                    for item in state.launches.values():
+                        if item["start_id"] == sid:
+                            return 200, {"ok": True, "status": "OK", "data": _start_obj(item)}
+                    return 404, {"ok": False, "status": "NOT_FOUND", "message": "missing"}
                 if op == "campaign-launch-list":
                     lid = req.get("launcher_id", "")
-                    items = [v for v in state.launches.values() if not lid or v.get("launcher_id") == lid]
-                    return 200, {"ok": True, "status": "OK", "data": {"launches": items}}
+                    items = [
+                        {"start_id": v["start_id"], "campaign": v.get("campaign", ""), "role": _role_obj(v)}
+                        for v in state.launches.values()
+                        if not lid or v.get("launcher_id") == lid
+                    ]
+                    return 200, {"ok": True, "status": "OK", "data": {"repo": req.get("repo", ""), "launches": items}}
                 if op == "campaign-launch-claim":
                     for k, item in state.launches.items():
                         if item["start_id"] == req["start_id"] and item["role"] == req["role"]:
                             item["state"] = "launching"
-                            return 200, {"ok": True, "status": "OK", "data": dict(item)}
+                            st_obj = _start_obj(item)
+                            return 200, {"ok": True, "status": "OK", "data": {"start": st_obj, "role": item["role"], "launch": st_obj["roles"][0]["launch"]}}
                     return 404, {"ok": False, "status": "NOT_FOUND", "message": "missing"}
                 if op == "campaign-launch-renew":
                     item = state.launches[req["attempt_id"]]
-                    return 200, {"ok": True, "status": "OK", "data": dict(item)}
+                    st_obj = _start_obj(item)
+                    return 200, {"ok": True, "status": "OK", "data": {"start": st_obj, "role": item["role"], "launch": st_obj["roles"][0]["launch"]}}
                 if op == "campaign-launch-bind":
                     state.binds.append(req)
                     item = state.launches[req["attempt_id"]]
                     item["state"] = "bound"
                     item["agent_id"] = req["agent_id"]
                     item["execution_id"] = req["execution_id"]
-                    return 200, {"ok": True, "status": "OK", "data": dict(item)}
+                    return 200, {"ok": True, "status": "OK", "data": _start_obj(item)}
                 if op == "campaign-launch-fail":
                     state.fails.append(req)
                     item = state.launches[req["attempt_id"]]
                     item["state"] = "failed"
-                    return 200, {"ok": True, "status": "OK", "data": dict(item)}
+                    return 200, {"ok": True, "status": "OK", "data": _start_obj(item)}
                 if op == "agent-register":
                     nid = req.get("native_session_id", "")
                     aid = state.agent_by_native.get(nid) or str(uuid.uuid4())
@@ -149,6 +192,8 @@ def make_cairn_handler(state: MockCairnState):
                         agent["metadata"] = req.get("metadata", agent["metadata"])
                     return 200, {"ok": True, "status": "OK", "data": agent}
                 if op == "session-inbox-ready":
+                    if self.headers.get("Cairn-Agent-ID") or self.headers.get("Cairn-Execution-ID"):
+                        return 400, {"ok": False, "status": "INVALID_REQUEST", "message": "native inbox operations require base profile and explicit session"}
                     if state.deliveries:
                         d = state.deliveries[0]
                         return 200, {"ok": True, "status": "OK", "data": {"delivery_id": d["delivery_id"], "event_id": d["event_id"], "action": "complete"}}
@@ -269,7 +314,8 @@ class CampaignLaunchE2ETest(unittest.TestCase):
                         "start_id": start_id,
                         "campaign": "camp-e2e",
                         "role": "builder",
-                        "launcher_id": "launcher:codex-e2e:slot-builder",
+                        "launcher_id": "codex-e2e",
+                        "candidate_id": "launcher:codex-e2e:slot-builder",
                         "workspace": str(link_wt),
                         "state": "planned",
                         "initial_prompt": "Report role acceptance.",

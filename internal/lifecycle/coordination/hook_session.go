@@ -184,6 +184,9 @@ func (c *CLI) associateRoleLaunch(ctx context.Context, config, state *value.Valu
 		}
 	}
 	callCfg := nativeClone(config)
+	if sock := roleObj.Get("socket"); value.Truth(sock) {
+		callCfg.Set("socket", sock)
+	}
 	callCfg.Set("token_file", roleObj.Get("token_file"))
 	if _, err := c.call(ctx, callCfg, "campaign-launch-bind", bindReq, NativeCallOptions{}); err != nil {
 		if err := directBindRoleLaunch(ctx, roleObj, config, bindReq); err != nil {
@@ -217,7 +220,13 @@ func directBindRoleLaunch(ctx context.Context, roleObj, config, bindReq *value.V
 		"execution_id": nativeText(bindReq.Get("execution_id")),
 	}
 	var out map[string]any
-	return lc.Call(ctx, "campaign-launch-bind", payload, &out)
+	if err := lc.Call(ctx, "campaign-launch-bind", payload, &out); err != nil {
+		return err
+	}
+	if sid, _ := out["start_id"].(string); sid != "" && sid != payload["start_id"] {
+		return nativeRefusal("INTEGRITY_FAILURE", "campaign-launch-bind response start_id mismatch")
+	}
+	return nil
 }
 
 func (c *CLI) stateAgentAndRef(state *value.Value) (*value.Value, *value.Value, error) {

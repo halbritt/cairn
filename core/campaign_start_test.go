@@ -14,11 +14,11 @@ import (
 // launcher. Staffing overrides pin each role to one capability so the
 // deterministic preview selects a known candidate per role.
 type campaignStartFixture struct {
-	f                                *nativeFixture
-	chief, lead, builder, docs       AgentInstance
-	chiefView, leadView, builderView *Store
-	staffing                         CampaignStaffingRequest
-	inv                              CampaignStartInventory
+	f                                              *nativeFixture
+	chief, lead, builder, docs                     AgentInstance
+	chiefView, leadView, builderView, launcherView *Store
+	staffing                                       CampaignStaffingRequest
+	inv                                            CampaignStartInventory
 }
 
 func campaignStartCandidate(id, capability string) CampaignStaffingCandidate {
@@ -37,6 +37,17 @@ func newCampaignStartFixture(t *testing.T) *campaignStartFixture {
 	x.chiefView = f.view(sessionRef(x.chief))
 	x.leadView = f.view(sessionRef(x.lead))
 	x.builderView = f.view(sessionRef(x.builder))
+	x.launcherView = testStore(t, Channel{Principal: "launcher-" + f.repo, Repo: f.repo})
+	if _, err := x.launcherView.RegisterCampaignLauncher(context.Background(), RegisterCampaignLauncherRequest{
+		RequestID: uuid.NewString(), Repo: f.repo,
+		Spec: CampaignLauncherSpec{
+			Name: "launcher-1", Harness: "test-harness", Model: "test-model", Driver: "command-session",
+			Route: "subscription", CapacityKey: "cap-launcher-1", MaxConcurrent: 4, LaunchSpacingSeconds: 1,
+			Workspaces: []string{"/work/test"},
+		},
+	}, f.dest); err != nil {
+		t.Fatalf("register test launcher: %v", err)
+	}
 	x.staffing = CampaignStaffingRequest{Repo: f.repo, Project: "cs", Overrides: CampaignStaffingPreferences{Roles: map[string]CampaignStaffingRolePreferences{
 		"lead":          {RequiredCapabilities: []string{"lead"}},
 		"builder":       {RequiredCapabilities: []string{"build"}},
@@ -194,8 +205,14 @@ func TestCampaignStartAcceptEnrollsRosterAndReportsToChief(t *testing.T) {
 	_, err = x.accept(x.leadView, st.StartID)
 	requireCode(t, err, "INVALID_STATE")
 
-	// The headless reviewer launches after acceptance through the launcher API.
-	launches, err := x.chiefView.ListCampaignStartLaunches(ctx, CampaignStartLaunchQuery{Repo: f.repo, LauncherID: "launcher-1"}, f.dest)
+	// The headless reviewer launches after acceptance through the configured
+	// launcher owner principal; an ordinary chief or unrelated worker is denied.
+	if chiefLaunches, err := x.chiefView.ListCampaignStartLaunches(ctx, CampaignStartLaunchQuery{Repo: f.repo, LauncherID: "launcher-1"}, f.dest); err != nil || len(chiefLaunches.Launches) != 0 {
+		t.Fatalf("ordinary chief must not see host launches: %+v %v", chiefLaunches, err)
+	}
+	_, err = x.chiefView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
+	requireCode(t, err, "AUTHORITY_DENIED")
+	launches, err := x.launcherView.ListCampaignStartLaunches(ctx, CampaignStartLaunchQuery{Repo: f.repo, LauncherID: "launcher-1"}, f.dest)
 	if err != nil || len(launches.Launches) != 1 || launches.Launches[0].Role.Role != "reviewer" || launches.Launches[0].StartID != st.StartID {
 		t.Fatalf("launches: %+v %v", launches, err)
 	}
@@ -205,14 +222,17 @@ func TestCampaignStartAcceptEnrollsRosterAndReportsToChief(t *testing.T) {
 	}
 	_, err = x.builderView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
 	requireCode(t, err, "AUTHORITY_DENIED")
-	claim, err := x.chiefView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID,
+	claim, err := x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID,
 		Role: "reviewer", ExpectedBinding: "cs-reviewer"}, f.dest)
 	if err != nil || claim.Launch.AttemptID == "" || claim.Launch.ExpectedBinding != "cs-reviewer" {
 		t.Fatalf("claim: %+v %v", claim, err)
 	}
-	_, err = x.chiefView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
+	_, err = x.chiefView.RenewCampaignStartLaunch(ctx, RenewCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID,
+		Role: "reviewer", AttemptID: claim.Launch.AttemptID, LeaseSeconds: 300}, f.dest)
+	requireCode(t, err, "AUTHORITY_DENIED")
+	_, err = x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
 	requireCode(t, err, "INVALID_STATE")
-	if _, err = x.chiefView.RenewCampaignStartLaunch(ctx, RenewCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID,
+	if _, err = x.launcherView.RenewCampaignStartLaunch(ctx, RenewCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID,
 		Role: "reviewer", AttemptID: claim.Launch.AttemptID, LeaseSeconds: 300}, f.dest); err != nil {
 		t.Fatal(err)
 	}
@@ -221,15 +241,17 @@ func TestCampaignStartAcceptEnrollsRosterAndReportsToChief(t *testing.T) {
 	bind := BindCampaignStartRoleRequest{Repo: f.repo, StartID: st.StartID, Role: "reviewer", AttemptID: uuid.NewString(), AgentID: reviewer.AgentID, ExecutionID: reviewer.ExecutionID}
 	bind.RequestID = uuid.NewString()
 	_, err = x.chiefView.BindCampaignStartRole(ctx, bind, f.dest)
+	requireCode(t, err, "AUTHORITY_DENIED")
+	_, err = x.launcherView.BindCampaignStartRole(ctx, bind, f.dest)
 	requireCode(t, err, "STALE_LEASE")
 	bind.RequestID, bind.AttemptID, bind.AgentID, bind.ExecutionID = uuid.NewString(), claim.Launch.AttemptID, impostor.AgentID, impostor.ExecutionID
-	_, err = x.chiefView.BindCampaignStartRole(ctx, bind, f.dest)
+	_, err = x.launcherView.BindCampaignStartRole(ctx, bind, f.dest)
 	requireCode(t, err, "AUTHORITY_DENIED")
 	bind.RequestID, bind.AgentID, bind.ExecutionID = uuid.NewString(), reviewer.AgentID, uuid.NewString()
-	_, err = x.chiefView.BindCampaignStartRole(ctx, bind, f.dest)
+	_, err = x.launcherView.BindCampaignStartRole(ctx, bind, f.dest)
 	requireCode(t, err, "STALE_SESSION")
 	bind.RequestID, bind.ExecutionID = uuid.NewString(), reviewer.ExecutionID
-	ready, err := x.chiefView.BindCampaignStartRole(ctx, bind, f.dest)
+	ready, err := x.launcherView.BindCampaignStartRole(ctx, bind, f.dest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +261,9 @@ func TestCampaignStartAcceptEnrollsRosterAndReportsToChief(t *testing.T) {
 	if r := requireRole(t, ready, "reviewer", CampaignRoleEnrolled); r.Principal != reviewer.Inbox || r.ExecutionID != reviewer.ExecutionID || !r.SessionCurrent {
 		t.Fatalf("reviewer: %+v", r)
 	}
-	if done := x.event(t, x.chiefView, ready.LastEventID); done.Action != "review" || done.CausationID != accepted.LastEventID {
+	// Launcher owner is a distinct principal from lead/chief, so correlation
+	// links this notice to the start without exposing prior lead->chief events.
+	if done := x.event(t, x.chiefView, ready.LastEventID); done.Action != "review" || done.CorrelationID != st.StartID {
 		t.Fatalf("ready notice: %+v", done)
 	}
 	capacity, err := x.chiefView.CampaignStartCapacity(ctx, CampaignStartCapacityRequest{Repo: f.repo}, f.dest)
@@ -478,12 +502,15 @@ func TestCampaignStartPartialRetryAndRestartRecovery(t *testing.T) {
 		t.Fatalf("accepted: %+v", accepted)
 	}
 	// The headless reviewer launch fails; the start becomes partial and the
-	// chief is asked to decide.
-	claim, err := x.chiefView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
+	// chief is asked to decide. Ordinary chief cannot fail a launch directly.
+	claim, err := x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	failed, err := x.chiefView.FailCampaignStartRole(ctx, FailCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID,
+	_, err = x.chiefView.FailCampaignStartRole(ctx, FailCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID,
+		Role: "reviewer", AttemptID: claim.Launch.AttemptID, Code: "quota_exhausted", Detail: "subscription quota exhausted"}, f.dest)
+	requireCode(t, err, "AUTHORITY_DENIED")
+	failed, err := x.launcherView.FailCampaignStartRole(ctx, FailCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID,
 		Role: "reviewer", AttemptID: claim.Launch.AttemptID, Code: "quota_exhausted", Detail: "subscription quota exhausted"}, f.dest)
 	if err != nil {
 		t.Fatal(err)
@@ -544,12 +571,12 @@ func TestCampaignStartPartialRetryAndRestartRecovery(t *testing.T) {
 	if r := requireRole(t, retried, "reviewer", CampaignRolePlanned); r.Attempt != 2 {
 		t.Fatalf("retried reviewer: %+v", r)
 	}
-	claim, err = x.chiefView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer", LeaseSeconds: 15}, f.dest)
+	claim, err = x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer", LeaseSeconds: 15}, f.dest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.exec(`UPDATE cairn.campaign_start_role SET launch_lease_expires_at=clock_timestamp()-interval '1 second' WHERE start_id=$1 AND role='reviewer'`, st.StartID)
-	_, err = x.chiefView.RenewCampaignStartLaunch(ctx, RenewCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer", AttemptID: claim.Launch.AttemptID}, f.dest)
+	_, err = x.launcherView.RenewCampaignStartLaunch(ctx, RenewCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer", AttemptID: claim.Launch.AttemptID}, f.dest)
 	requireCode(t, err, "STALE_LEASE")
 	reconciled, err := x.chiefView.ReconcileCampaignStart(ctx, CampaignStartReconcileRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID}, f.dest)
 	if err != nil {
@@ -561,14 +588,14 @@ func TestCampaignStartPartialRetryAndRestartRecovery(t *testing.T) {
 	// The lapsed attempt can no longer bind; a fresh claim binds and the
 	// start becomes ready.
 	reviewer := f.register(nativeAgent{Binding: "cs-reviewer"})
-	_, err = x.chiefView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
+	_, err = x.launcherView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
 		AttemptID: claim.Launch.AttemptID, AgentID: reviewer.AgentID, ExecutionID: reviewer.ExecutionID}, f.dest)
 	requireCode(t, err, "STALE_LEASE")
-	claim, err = x.chiefView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
+	claim, err = x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ready, err := x.chiefView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
+	ready, err := x.launcherView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
 		AttemptID: claim.Launch.AttemptID, AgentID: reviewer.AgentID, ExecutionID: reviewer.ExecutionID}, f.dest)
 	if err != nil {
 		t.Fatal(err)
@@ -594,12 +621,12 @@ func TestCampaignStartHeadlessLeadBindsThenAccepts(t *testing.T) {
 	if st.LeadEventID != "" {
 		t.Fatalf("an unbound headless lead was notified: %+v", st)
 	}
-	// Before acceptance only the lead is launchable.
-	launches, err := x.chiefView.ListCampaignStartLaunches(ctx, CampaignStartLaunchQuery{Repo: f.repo}, f.dest)
+	// Before acceptance only the lead is launchable (by launcher owner or operator).
+	launches, err := x.launcherView.ListCampaignStartLaunches(ctx, CampaignStartLaunchQuery{Repo: f.repo}, f.dest)
 	if err != nil || len(launches.Launches) != 1 || launches.Launches[0].Role.Role != "lead" {
 		t.Fatalf("launches before acceptance: %+v %v", launches, err)
 	}
-	_, err = x.chiefView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
+	_, err = x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
 	requireCode(t, err, "INVALID_STATE")
 	op := f.operator()
 	claim, err := op.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "lead"}, f.dest)
@@ -654,30 +681,45 @@ func TestCampaignStartDispatchTopologyAndNoticeContract(t *testing.T) {
 	}
 	inv.Targets["dispatch-a"] = CampaignStartTarget{Mode: "existing", AgentID: disp.AgentID}
 
-	st, err := x.start(t, x.chiefView, "disp-existing", inv)
+	longDesc := strings.Repeat("Deliver full verified campaign workflow with independent review. ", 45)
+	st, err := x.chiefView.StartCampaign(ctx, CampaignStartRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "disp-existing",
+		Description: longDesc, Staffing: x.staffing,
+	}, inv, f.dest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Verify lead notice uses shipped CLI/MCP names (--start-id, cairn_campaign).
+	// Verify lead notice uses shipped CLI/MCP names, long-brief retrieval command, and full delegation/review/result workflow.
 	leadEv := x.event(t, x.leadView, st.LeadEventID)
 	hist, err := x.leadView.History(ctx, RecordHistoryRequest{Repo: f.repo, RecordID: leadEv.Ref.RecordID, Version: leadEv.Ref.Version}, f.dest)
 	if err != nil || len(hist.Versions) == 0 || hist.Versions[0].Body == nil {
 		t.Fatalf("read lead notice body: %+v %v", hist, err)
 	}
 	body := *hist.Versions[0].Body
-	if !strings.Contains(body, "cairn campaign accept --start-id "+st.StartID) || !strings.Contains(body, `cairn_campaign action="accept"`) || strings.Contains(body, "cairn_campaign_accept") {
-		t.Fatalf("unexpected lead notice commands: %s", body)
+	for _, want := range []string{
+		"cairn campaign accept --start-id " + st.StartID,
+		`cairn_campaign action="accept"`,
+		"cairn campaign status --start-id " + st.StartID,
+		"independent review",
+		"cairn campaign result --start-id " + st.StartID,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("lead notice missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "cairn_campaign_accept") {
+		t.Fatalf("stale MCP tool name in lead notice: %s", body)
 	}
 	if _, err := x.accept(x.leadView, st.StartID); err != nil {
 		t.Fatal(err)
 	}
 	// Bind late headless reviewer after dispatch is already enrolled.
-	claim, err := x.chiefView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
+	claim, err := x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rev := f.register(nativeAgent{Binding: "cs-rev-disp"})
-	ready, err := x.chiefView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
+	ready, err := x.launcherView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
 		AttemptID: claim.Launch.AttemptID, AgentID: rev.AgentID, ExecutionID: rev.ExecutionID}, f.dest)
 	if err != nil || ready.State != CampaignStartReady {
 		t.Fatalf("ready with dispatch: %+v %v", ready, err)
@@ -714,12 +756,12 @@ func TestCampaignStartDispatchTopologyAndNoticeContract(t *testing.T) {
 	if _, err := x2.accept(x2.leadView, st2.StartID); err != nil {
 		t.Fatal(err)
 	}
-	dClaim, err := x2.chiefView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: x2.f.repo, StartID: st2.StartID, Role: "dispatch"}, x2.f.dest)
+	dClaim, err := x2.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: x2.f.repo, StartID: st2.StartID, Role: "dispatch"}, x2.f.dest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	disp2 := x2.f.register(nativeAgent{Binding: "cs-disp-late"})
-	ready2, err := x2.chiefView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: x2.f.repo, StartID: st2.StartID, Role: "dispatch",
+	ready2, err := x2.launcherView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: x2.f.repo, StartID: st2.StartID, Role: "dispatch",
 		AttemptID: dClaim.Launch.AttemptID, AgentID: disp2.AgentID, ExecutionID: disp2.ExecutionID}, x2.f.dest)
 	if err != nil || ready2.State != CampaignStartReady {
 		t.Fatalf("late dispatch ready: %+v %v", ready2, err)

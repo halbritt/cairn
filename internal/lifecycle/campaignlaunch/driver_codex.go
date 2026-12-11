@@ -182,6 +182,7 @@ func runContinuingInboxLoop(ctx context.Context, cfg Config, rec *AttemptRecord,
 					if isTerminalSessionErr(err) {
 						return nil
 					}
+					fmt.Fprintf(opts.Log, "campaign-launcher heartbeat attempt %s error: %v\n", rec.AttemptID, err)
 				}
 				lastBeat = time.Now()
 			}
@@ -190,6 +191,7 @@ func runContinuingInboxLoop(ctx context.Context, cfg Config, rec *AttemptRecord,
 				if isTerminalSessionErr(err) {
 					return nil
 				}
+				fmt.Fprintf(opts.Log, "campaign-launcher inbox-ready attempt %s error: %v\n", rec.AttemptID, err)
 				continue
 			}
 			if readyResp.DeliveryID == "" {
@@ -205,7 +207,7 @@ func runContinuingInboxLoop(ctx context.Context, cfg Config, rec *AttemptRecord,
 
 func isTerminalSessionErr(err error) bool {
 	switch core.Code(err) {
-	case "AGENT_STOPPED", "SESSION_EXPIRED", "NOT_FOUND":
+	case "AGENT_STOPPED", "SESSION_EXPIRED", "STALE_SESSION", "NOT_FOUND":
 		return true
 	}
 	return false

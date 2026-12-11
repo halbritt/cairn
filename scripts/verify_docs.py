@@ -307,6 +307,14 @@ def discover_cli_schema(repo_root):
         "event-admission-configure", "event-admission-preview-collection",
         "event-admission-refusals", "closures", "close-replies",
         "event-closures-collection", "event-closure-close", "event-closure-reconcile",
+        "campaign", "campaign-staffing-get", "campaign-staffing-set",
+        "campaign-start-preview", "campaign-start-create", "campaign-start-accept",
+        "campaign-start-get", "campaign-start-list", "campaign-start-retry",
+        "campaign-start-result", "campaign-start-cancel", "campaign-start-reconcile",
+        "campaign-start-capacity", "campaign-launch-list", "campaign-launch-claim",
+        "campaign-launch-renew", "campaign-launch-bind", "campaign-launch-fail",
+        "campaign-launcher-register", "campaign-launcher-heartbeat",
+        "campaign-launcher-health", "campaign-launcher-list",
     ])
 
     subcommands = {
@@ -319,7 +327,8 @@ def discover_cli_schema(repo_root):
         "agent": {"search", "pull", "pull-evidence", "pull-batch", "index-refs", "sources", "remember", "start", "run", "clients", "refusal-stats",
                   "version", "evidence", "send", "publish", "inbox", "ack", "complete",
                   "retry", "renew", "subscribe", "unsubscribe", "subscriptions", "events",
-                  "event-status", "event-stats", "wake-attempts", "wait", "status", "team", "ledger", "ticket"},
+                  "event-status", "event-stats", "wake-attempts", "wait", "status", "team", "ledger", "ticket", "campaign"},
+        "campaign": {"config", "preview", "start", "accept", "decline", "status", "list", "retry", "result", "cancel", "reconcile", "launchers"},
         "work": {"project", "refresh", "list", "show", "associate", "unassociate", "progress", "blocker", "metadata", "artifact", "advice", "features"},
         "swarm": {"serve", "url", "issue-bind", "issue-link", "issue-revision"},
         "wait": {"create", "get", "list", "cancel"},

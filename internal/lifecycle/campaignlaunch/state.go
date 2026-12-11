@@ -132,3 +132,35 @@ func readRoleContext(path string) (RoleLaunchContext, error) {
 	}
 	return rc, nil
 }
+
+func listAttemptRecords(stateDir string) ([]AttemptRecord, error) {
+	dir := filepath.Join(stateDir, "attempts")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []AttemptRecord
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || len(name) <= 5 || name[len(name)-5:] != ".json" {
+			continue
+		}
+		rec, err := readAttemptRecord(stateDir, name[:len(name)-5])
+		if err != nil || rec.AttemptID == "" {
+			continue
+		}
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+func removeAttemptFiles(stateDir, attemptID string) {
+	if attemptID == "" {
+		return
+	}
+	_ = os.Remove(attemptRecordPath(stateDir, attemptID))
+	_ = os.Remove(roleContextPath(stateDir, attemptID))
+}

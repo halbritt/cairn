@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -140,90 +142,166 @@ func (s *Store) loadCampaignStartInventoryTx(ctx context.Context, tx pgx.Tx, rep
 	if s.session != nil && s.session.Ref.AgentID != "" {
 		chiefPrincipal = "agent/" + s.session.Ref.AgentID
 	}
-	rows, err := tx.Query(ctx, `SELECT a.agent_id::text, a.metadata,
-		EXISTS(
-			SELECT 1 FROM cairn.agent_team_member m
-			JOIN cairn.agent_team_campaign c USING(repo, campaign)
-			WHERE m.repo = a.repo AND m.member = 'agent/' || a.agent_id::text
-			  AND m.active AND c.active
-		) AS in_active_campaign,
-		EXISTS(
-			SELECT 1 FROM cairn.agent_delivery d
-			WHERE d.consumer = 'agent/' || a.agent_id::text
-			  AND d.state IN ('pending', 'leased')
-		) AS has_pending_work
-		FROM cairn.agent_session a
-		WHERE a.repo = $1
-		  AND (a.visibility = 'hosted' OR $2)
-		  AND NOT a.stopped
-		  AND a.expires_at > clock_timestamp()
-		  AND a.database_generation = $3
-		  AND a.metadata->>'delivery_mode' = 'existing-session'
-		ORDER BY a.agent_id ASC
-		LIMIT 256`, repo, dest.AllowLocal, generation)
+
+	// 1. Load configured continuing-role headless launchers from migration 117.
+	now := time.Now().UTC()
+	lRows, err := tx.Query(ctx, `SELECT `+campaignLauncherColumns+` FROM cairn.campaign_launcher WHERE repo=$1 ORDER BY name LIMIT $2`, repo, MaxCampaignLaunchers+1)
 	if err != nil {
 		return inv, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var agentID string
-		var meta AgentMetadata
-		var inCampaign, hasPending bool
-		if err := rows.Scan(&agentID, &meta, &inCampaign, &hasPending); err != nil {
-			return inv, err
+	var launchers []CampaignLauncherSlot
+	for lRows.Next() {
+		l, scanErr := scanCampaignLauncher(lRows)
+		if scanErr != nil {
+			lRows.Close()
+			return inv, scanErr
 		}
-		principal := "agent/" + agentID
-		// Never select the requesting chief to staff its own campaign.
-		if principal == chiefPrincipal {
-			continue
-		}
-		if !projectMatchesSession(project, meta) {
-			continue
-		}
-		if workspace != "" {
-			if meta.Workspace == "" {
-				continue
+		launchers = append(launchers, l)
+	}
+	if err := lRows.Err(); err != nil {
+		lRows.Close()
+		return inv, err
+	}
+	lRows.Close()
+	if len(launchers) > MaxCampaignLaunchers {
+		return inv, failure("BUDGET_REFUSED", "configured campaign launchers exceed limit")
+	}
+	for _, l := range launchers {
+		for _, item := range launcherInventoryItems(l, resolvedReqWS, nil, now) {
+			if len(inv.Candidates) >= MaxCampaignInventoryCandidates {
+				return inv, failure("BUDGET_REFUSED", "campaign staffing inventory exceeds 256 candidates")
 			}
-			resolvedSessWS, sessErr := resolveStaffingWorkspace(meta.Workspace)
-			if sessErr != nil || (resolvedSessWS != resolvedReqWS && meta.Workspace != workspace) {
-				continue
+			routes := make([]CampaignStaffingRoute, 0, len(item.Routes))
+			for _, r := range item.Routes {
+				ready, reason := r.Ready, r.Reason
+				if workspace == "" && ready {
+					ready, reason = false, "workspace_required"
+				}
+				if !ready {
+					reason, _ = normalizeRouteCode(reason, "route_unavailable")
+				}
+				routes = append(routes, CampaignStaffingRoute{ID: r.ID, Ready: ready, Reason: reason})
 			}
-		}
-		model := meta.ObservedModel
-		if model == "" {
-			model = meta.Model
-		}
-		if !eventName.MatchString(meta.Harness) || !validStaffingModel(model) {
-			continue
-		}
-		route := CampaignStaffingRoute{ID: "existing-session", Ready: true}
-		switch {
-		case inCampaign:
-			route.Ready = false
-			route.Reason = "already_in_campaign"
-		case meta.State != "idle":
-			route.Ready = false
-			route.Reason = "session_busy"
-		case hasPending:
-			route.Ready = false
-			route.Reason = "session_occupied"
-		}
-		candID := "session:" + agentID
-		inv.Candidates = append(inv.Candidates, CampaignStaffingCandidate{
-			ID:          candID,
-			CapacityKey: principal,
-			Harness:     meta.Harness,
-			Model:       model,
-			Routes:      []CampaignStaffingRoute{route},
-		})
-		inv.Targets[candID] = CampaignStartTarget{
-			Mode:      "existing",
-			AgentID:   agentID,
-			Workspace: meta.Workspace,
+			inv.Candidates = append(inv.Candidates, CampaignStaffingCandidate{
+				ID:           item.ID,
+				CapacityKey:  item.CapacityKey,
+				Harness:      item.Harness,
+				Model:        item.Model,
+				Capabilities: slices.Clone(item.Capabilities),
+				Routes:       routes,
+			})
+			inv.Targets[item.ID] = CampaignStartTarget{
+				Mode:       "headless",
+				LauncherID: item.LauncherName,
+				Workspace:  workspace,
+			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return inv, err
+
+	// 2. Load online existing-session agents scoped strictly to project/workspace
+	// in SQL (with ordinal keyset pagination) so unrelated projects in a shared
+	// collection cannot crowd out eligible sessions.
+	var cursor int64
+	for {
+		rows, err := tx.Query(ctx, `SELECT a.agent_id::text, a.ordinal, a.metadata,
+			EXISTS(
+				SELECT 1 FROM cairn.agent_team_member m
+				JOIN cairn.agent_team_campaign c USING(repo, campaign)
+				WHERE m.repo = a.repo AND m.member = 'agent/' || a.agent_id::text
+				  AND m.active AND c.active
+			) AS in_active_campaign,
+			EXISTS(
+				SELECT 1 FROM cairn.agent_delivery d
+				WHERE d.consumer = 'agent/' || a.agent_id::text
+				  AND d.state IN ('pending', 'leased')
+			) AS has_pending_work
+			FROM cairn.agent_session a
+			WHERE a.repo = $1
+			  AND (a.visibility = 'hosted' OR $2)
+			  AND NOT a.stopped
+			  AND a.expires_at > clock_timestamp()
+			  AND a.database_generation = $3
+			  AND a.metadata->>'delivery_mode' = 'existing-session'
+			  AND ($4 = '' OR ('agent/' || a.agent_id::text) <> $4)
+			  AND ($5 = '' OR lower(COALESCE(a.metadata->>'project', '')) = lower($5)
+			       OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(COALESCE(a.metadata->'project_aliases', '[]'::jsonb)) alias WHERE lower(alias) = lower($5)))
+			  AND ($6 = '' OR COALESCE(a.metadata->>'workspace', '') <> '')
+			  AND a.ordinal > $7
+			ORDER BY a.ordinal ASC
+			LIMIT $8`, repo, dest.AllowLocal, generation, chiefPrincipal, project, workspace, cursor, MaxCampaignInventoryCandidates)
+		if err != nil {
+			return inv, err
+		}
+		batchCount := 0
+		for rows.Next() {
+			batchCount++
+			var agentID string
+			var ordinal int64
+			var meta AgentMetadata
+			var inCampaign, hasPending bool
+			if err := rows.Scan(&agentID, &ordinal, &meta, &inCampaign, &hasPending); err != nil {
+				rows.Close()
+				return inv, err
+			}
+			cursor = ordinal
+			principal := "agent/" + agentID
+			if principal == chiefPrincipal || !projectMatchesSession(project, meta) {
+				continue
+			}
+			if workspace != "" {
+				if meta.Workspace == "" {
+					continue
+				}
+				resolvedSessWS, sessErr := resolveStaffingWorkspace(meta.Workspace)
+				if sessErr != nil || (resolvedSessWS != resolvedReqWS && meta.Workspace != workspace) {
+					continue
+				}
+			}
+			model := meta.ObservedModel
+			if model == "" {
+				model = meta.Model
+			}
+			if !eventName.MatchString(meta.Harness) || !validStaffingModel(model) {
+				continue
+			}
+			route := CampaignStaffingRoute{ID: "existing-session", Ready: true}
+			switch {
+			case inCampaign:
+				route.Ready = false
+				route.Reason = "already_in_campaign"
+			case meta.State != "idle":
+				route.Ready = false
+				route.Reason = "session_busy"
+			case hasPending:
+				route.Ready = false
+				route.Reason = "session_occupied"
+			}
+			candID := "session:" + agentID
+			if len(inv.Candidates) >= MaxCampaignInventoryCandidates {
+				rows.Close()
+				return inv, failure("BUDGET_REFUSED", "campaign staffing inventory exceeds 256 candidates")
+			}
+			inv.Candidates = append(inv.Candidates, CampaignStaffingCandidate{
+				ID:          candID,
+				CapacityKey: principal,
+				Harness:     meta.Harness,
+				Model:       model,
+				Routes:      []CampaignStaffingRoute{route},
+			})
+			inv.Targets[candID] = CampaignStartTarget{
+				Mode:      "existing",
+				AgentID:   agentID,
+				Workspace: meta.Workspace,
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return inv, err
+		}
+		rows.Close()
+		if batchCount < MaxCampaignInventoryCandidates {
+			break
+		}
 	}
 	return inv, nil
 }

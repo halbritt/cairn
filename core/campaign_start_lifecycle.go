@@ -455,6 +455,8 @@ func (m *campaignStartTx) memberLead(r CampaignStartRole) string {
 
 // reparentWorkersUnderDispatch moves already-enrolled workers and subleads
 // under a newly enrolled dispatch holder, leaving the documentarian under root.
+// Each reparent runs in a savepoint so one stopped worker does not keep
+// dispatch from binding or leave other live workers under root.
 func (m *campaignStartTx) reparentWorkersUnderDispatch(dispatchPrincipal string) error {
 	if dispatchPrincipal == "" {
 		return nil
@@ -466,10 +468,23 @@ func (m *campaignStartTx) reparentWorkersUnderDispatch(dispatchPrincipal string)
 		if r.TeamRole != "worker" && r.TeamRole != "lead" {
 			continue
 		}
+		nested, err := m.tx.Begin(m.ctx)
+		if err != nil {
+			return err
+		}
 		label := r.RoleLabel
-		if _, err := m.s.setTeamMemberTx(m.ctx, m.tx, SetTeamMemberRequest{
+		_, err = m.s.setTeamMemberTx(m.ctx, nested, SetTeamMemberRequest{
 			Repo: m.st.Repo, Campaign: m.st.Campaign, Member: r.Principal, Lead: dispatchPrincipal, Role: r.TeamRole, RoleLabel: &label,
-		}, m.dest, teamActor{Principal: m.s.channel.Principal, Operator: m.s.channel.Operator, RootDelegated: true}); err != nil {
+		}, m.dest, teamActor{Principal: m.s.channel.Principal, Operator: m.s.channel.Operator, RootDelegated: true})
+		if err != nil {
+			_ = nested.Rollback(m.ctx)
+			switch Code(err) {
+			case "STALE_SESSION", "NOT_FOUND":
+				continue
+			}
+			return err
+		}
+		if err = nested.Commit(m.ctx); err != nil {
 			return err
 		}
 	}
@@ -722,7 +737,12 @@ func (m *campaignStartTx) notifyLead() error {
 		fmt.Fprintf(&b, "Project: %s. Workspace: %s.\n", m.st.Project, m.st.Workspace)
 	}
 	if m.st.Description != "" {
-		fmt.Fprintf(&b, "Objective:\n%s\n", truncateUTF8(m.st.Description, maxCampaignStartObjectiveBytes))
+		if len(m.st.Description) > maxCampaignStartObjectiveBytes {
+			fmt.Fprintf(&b, "Objective (truncated to %d bytes):\n%s\n", maxCampaignStartObjectiveBytes, truncateUTF8(m.st.Description, maxCampaignStartObjectiveBytes))
+			fmt.Fprintf(&b, "Read the complete objective and start details: cairn campaign status --start-id %s (MCP cairn_campaign action=\"status\" params={\"start_id\":\"%s\"}).\n", m.st.StartID, m.st.StartID)
+		} else {
+			fmt.Fprintf(&b, "Objective:\n%s\n", m.st.Description)
+		}
 	}
 	b.WriteString("Planned roster:")
 	for _, r := range m.st.Roles {
@@ -730,7 +750,9 @@ func (m *campaignStartTx) notifyLead() error {
 	}
 	fmt.Fprintf(&b, "\nAccept from this session to become the campaign root: cairn campaign accept --start-id %s (MCP cairn_campaign action=\"accept\" params={\"start_id\":\"%s\"}).", m.st.StartID, m.st.StartID)
 	fmt.Fprintf(&b, "\nDecline with a reason: cairn campaign decline --start-id %s --reason TEXT (MCP cairn_campaign action=\"decline\" params={\"start_id\":\"%s\",\"reason\":\"TEXT\"}).", m.st.StartID, m.st.StartID)
-	b.WriteString("\nAfter acceptance Cairn enrolls the planned roster under you and reports progress to the chief.")
+	fmt.Fprintf(&b, "\nInspect full brief and enrollment status: cairn campaign status --start-id %s (MCP cairn_campaign action=\"status\" params={\"start_id\":\"%s\"}).", m.st.StartID, m.st.StartID)
+	b.WriteString("\nAfter acceptance Cairn enrolls the planned roster and reports progress to the chief. Coordinate work with the enrolled team (builder, documentarian, and dispatch if staffed), obtain independent review from the enrolled reviewer, save the reviewed result note (cairn agent remember / cairn_remember), and publish it to the chief:")
+	fmt.Fprintf(&b, "\n  cairn campaign result --start-id %s --outcome completed --record-id RECORD_UUID --version VERSION --summary TEXT (MCP cairn_campaign action=\"result\" params={\"start_id\":\"%s\",\"outcome\":\"completed\",\"result\":{\"record_id\":\"RECORD_UUID\",\"version\":1},\"summary\":\"TEXT\"}).", m.st.StartID, m.st.StartID)
 	eventID, err := m.publish(campaignStartNotice{
 		To: lead.Principal, Summary: "Accept campaign start " + m.st.Campaign + " as lead", Body: b.String(),
 		Action: "decide", Supersedes: "campaign-start/" + m.st.StartID + "/lead",

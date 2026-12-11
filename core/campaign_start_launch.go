@@ -122,10 +122,11 @@ func campaignStartLauncherOwnerTx(ctx context.Context, tx pgx.Tx, repo, launcher
 	return owner, err
 }
 
-// authorizeLauncher admits an operator, the start's chief, or the owner of
-// the launcher the role was planned on.
+// authorizeLauncher admits an operator or the registered owner of the
+// continuing-role launcher the role was planned on. Ordinary chiefs request,
+// retry and cancel starts, but do not attest host processes or bind sessions.
 func (m *campaignStartTx) authorizeLauncher(r CampaignStartRole) error {
-	if m.s.channel.Operator || m.isChief() {
+	if m.s.channel.Operator {
 		return nil
 	}
 	owner, err := campaignStartLauncherOwnerTx(m.ctx, m.tx, m.st.Repo, r.LauncherID)
@@ -135,7 +136,7 @@ func (m *campaignStartTx) authorizeLauncher(r CampaignStartRole) error {
 	if owner != "" && owner == m.s.channel.Principal {
 		return nil
 	}
-	return failure("AUTHORITY_DENIED", "only an operator, the start's chief or the role's launcher owner can drive this launch")
+	return failure("AUTHORITY_DENIED", "only an operator or the role's configured launcher owner can drive this launch")
 }
 
 // launchable reports whether a headless role may be launched now. The lead

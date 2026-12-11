@@ -21,14 +21,8 @@ type (
 	cliCampaignStartResultReq    = core.CampaignStartResultRequest
 	cliCampaignStartCancelReq    = core.CampaignStartCancelRequest
 	cliCampaignStartReconcileReq = core.CampaignStartReconcileRequest
+	cliCampaignLauncherQuery     = core.CampaignLauncherQuery
 )
-
-type cliCampaignLauncherQuery struct {
-	Repo           string `json:"repo,omitempty"`
-	Name           string `json:"name,omitempty"`
-	IncludeOffline bool   `json:"include_offline,omitempty"`
-	Limit          int    `json:"limit,omitempty"`
-}
 
 func campaignStartCreateCommand(ctx context.Context, args []string, input io.Reader, client *localapi.Client, callerSession *core.AgentSessionRef) (any, error) {
 	f := flags("campaign start")

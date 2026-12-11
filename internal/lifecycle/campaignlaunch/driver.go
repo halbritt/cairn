@@ -179,13 +179,23 @@ func buildRolePrompt(cfg Config, eff EffectiveExecution, rec AttemptRecord) stri
 func syncBindingFromContext(ctx context.Context, cfg Config, rec *AttemptRecord, client Client, threadID string) error {
 	rc, err := readRoleContext(rec.ContextFile)
 	changed := false
-	if err == nil && rc.Session != nil && rc.Session.AgentID != "" && rc.Session.ExecutionID != "" {
-		if rec.AgentID != rc.Session.AgentID || rec.ExecutionID != rc.Session.ExecutionID {
-			rec.AgentID = rc.Session.AgentID
-			rec.ExecutionID = rc.Session.ExecutionID
-			rec.SessionInbox = rc.SessionInbox
-			changed = true
+	if err == nil {
+		if rc.Schema != RoleLaunchContextSchema || rc.AttemptID != rec.AttemptID || rc.StartID != rec.StartID || rc.Role != rec.Role || rc.Collection != cfg.Repo {
+			return fmt.Errorf("role launch context receipt ownership mismatch for attempt %s", rec.AttemptID)
 		}
+		if rc.Session != nil {
+			if rc.Session.AgentID == "" || rc.Session.ExecutionID == "" {
+				return fmt.Errorf("incomplete session receipt in %s", rec.ContextFile)
+			}
+			if rec.AgentID != rc.Session.AgentID || rec.ExecutionID != rc.Session.ExecutionID {
+				rec.AgentID = rc.Session.AgentID
+				rec.ExecutionID = rc.Session.ExecutionID
+				rec.SessionInbox = rc.SessionInbox
+				changed = true
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	if threadID != "" && rec.NativeSessionID != threadID {
 		rec.NativeSessionID = threadID

@@ -147,8 +147,25 @@ def selected_memory(selection, stager):
                 lifecycle_selection=selection, receipt=inspected['receipt'], binary=receipt['binary'])
 
 
+def mcp_messaging_enabled(args):
+    if not isinstance(args, list) or args[:1] != ['mcp']:
+        return False
+    enabled = False
+    flags = iter(args[1:])
+    for arg in flags:
+        if not isinstance(arg, str) or not arg.startswith('-') or arg in ('-', '--'):
+            break
+        flag, equals, value = arg.removeprefix('-').removeprefix('-').partition('=')
+        if flag == 'messaging':
+            enabled = not equals or value in ('1', 't', 'T', 'true', 'True', 'TRUE')
+        elif not equals and flag not in ('codex-thread', 'documentarian'):
+            # Other Cairn MCP flags take a value, which may itself start with '-'.
+            next(flags, None)
+    return enabled
+
+
 def install(home, native, claude, skill, model=None, preview_model=None, recall_model=None, recall_mode=None,
-            *, lifecycle_selection=None, stager=None, cairn_lifecycle=None):
+            *, lifecycle_selection=None, stager=None, cairn_lifecycle=None, messaging=False):
     if (lifecycle_selection is None) != (stager is None):
         raise ValueError('lifecycle selection and stager must be supplied together')
     if lifecycle_selection is not None and any(value is not None for value in (model, preview_model, recall_model, recall_mode)):
@@ -233,7 +250,11 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
         'mcp', '--socket', native['socket'], '--token-file', native['token_file'], '--repo', native['repo'],
         '--task', label, '--run', label, '--search-view', 'compact/1', '--tool-profile', 'compact/2',
         '--client-harness', 'hermes']
-    config.setdefault('mcp_servers', {})['cairn'] = dict(command=native['executable'], args=args, timeout=30, connect_timeout=10)
+    mcp_servers = config.setdefault('mcp_servers', {})
+    existing = mcp_servers.get('cairn')
+    if messaging or (isinstance(existing, dict) and mcp_messaging_enabled(existing.get('args'))):
+        args.append('--messaging')
+    mcp_servers['cairn'] = dict(command=native['executable'], args=args, timeout=30, connect_timeout=10)
     memory['provider'] = 'cairn'
     backup = home / 'config.yaml.before-cairn'
     if not backup.exists():
@@ -270,6 +291,8 @@ def main():
     parser.add_argument('--recall-model')
     parser.add_argument('--recall-mode', choices=('ambient', 'agent_tools'),
                         help='optional recall path; omitted preserves the installed mode (default ambient)')
+    parser.add_argument('--messaging', action='store_true',
+                        help='expose Cairn messaging and campaign tools; omitted preserves an enabled flag')
     parser.add_argument('--lifecycle-selection', type=Path,
                         help='JSON path/sha256 descriptor for an existing immutable R-02 selection')
     parser.add_argument('--stager', help='approved immutable cairn-stage-lifecycle executable')
@@ -287,7 +310,7 @@ def main():
             str(Path(args.claude).absolute()) if args.claude else None,
             args.skill, model, args.preview_model, args.recall_model, args.recall_mode,
             lifecycle_selection=json.loads(args.lifecycle_selection.read_bytes()) if args.lifecycle_selection else None,
-            stager=args.stager, cairn_lifecycle=args.cairn_lifecycle)
+            stager=args.stager, cairn_lifecycle=args.cairn_lifecycle, messaging=args.messaging)
     if args.lifecycle_selection:
         print(f'Installed selected Hermes memory in {args.hermes_home}; validate it and start a fresh CLI.')
     else:

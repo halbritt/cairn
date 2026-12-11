@@ -165,6 +165,7 @@ func (s *Supervisor) reconcileOnStart(ctx context.Context) error {
 	for _, id := range activeIDs {
 		activeSet[id] = true
 	}
+	resumed := make(map[string]bool)
 	for _, l := range launches {
 		if l.State != "launching" && l.State != "bound" {
 			continue
@@ -188,10 +189,61 @@ func (s *Supervisor) reconcileOnStart(ctx context.Context) error {
 			if err := s.runner.Start(ctx, s.opts.Executable, s.cfgPath, l.AttemptID); err != nil {
 				fmt.Fprintf(s.opts.Log, "reconcile resume %s failed: %v\n", l.AttemptID, err)
 			}
+			resumed[l.AttemptID] = true
 			continue
 		}
 		if l.State == "launching" {
 			_, _ = s.client.FailLaunch(ctx, s.cfg.Repo, l.StartID, l.Role, l.AttemptID, "interrupted_before_bind", "host role process stopped before binding native session")
+		}
+	}
+	// Also reconcile locally persisted attempts against campaign-start-get so
+	// closed/superseded starts clean up while interrupted active bound/enrolled
+	// sessions resume cleanly even after campaign-launch-list no longer lists them.
+	records, _ := listAttemptRecords(s.cfg.StateDirectory)
+	for _, rec := range records {
+		if activeSet[rec.AttemptID] || resumed[rec.AttemptID] {
+			continue
+		}
+		st, err := s.client.GetStart(ctx, s.cfg.Repo, rec.StartID)
+		if err != nil {
+			if core.Code(err) == "NOT_FOUND" {
+				removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
+			} else {
+				fmt.Fprintf(s.opts.Log, "reconcile get start %s for attempt %s: %v\n", rec.StartID, rec.AttemptID, err)
+			}
+			continue
+		}
+		var roleObj *core.CampaignStartRole
+		for i := range st.Roles {
+			if st.Roles[i].Role == rec.Role {
+				roleObj = &st.Roles[i]
+				break
+			}
+		}
+		if roleObj == nil || !st.Open {
+			removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
+			continue
+		}
+		if roleObj.Launch != nil && roleObj.Launch.AttemptID != "" && roleObj.Launch.AttemptID != rec.AttemptID {
+			removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
+			continue
+		}
+		switch roleObj.State {
+		case core.CampaignRoleLaunching, core.CampaignRoleBound, core.CampaignRoleEnrolled:
+			if roleObj.Principal != "" && rec.AgentID != "" && roleObj.Principal != "agent/"+rec.AgentID {
+				removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
+				continue
+			}
+			if rec.NativeSessionID != "" {
+				if err := s.runner.Start(ctx, s.opts.Executable, s.cfgPath, rec.AttemptID); err != nil {
+					fmt.Fprintf(s.opts.Log, "reconcile local resume %s failed: %v\n", rec.AttemptID, err)
+				}
+			} else if roleObj.State == core.CampaignRoleLaunching {
+				_, _ = s.client.FailLaunch(ctx, s.cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, "interrupted_before_bind", "host role process stopped before binding native session")
+				removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
+			}
+		case core.CampaignRolePlanned, core.CampaignRoleFailed, core.CampaignRoleDeclined, core.CampaignRoleReleased, core.CampaignRoleBlocked:
+			removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
 		}
 	}
 	return nil
@@ -243,7 +295,8 @@ func (s *Supervisor) Step(ctx context.Context) error {
 		return err
 	}
 	for _, l := range launches {
-		if l.State != "planned" {
+		claimable := l.State == "planned" || (l.State == "launching" && l.LeaseExpiresAt != nil && !l.LeaseExpiresAt.After(now))
+		if !claimable {
 			continue
 		}
 		if !s.cfg.Spec().PermitsWorkspace(l.Workspace) {

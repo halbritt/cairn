@@ -64,16 +64,42 @@ func (f *fakeAPI) Call(_ context.Context, op string, req, resp any) error {
 		}
 		outBytes, _ := json.Marshal(slot)
 		_ = json.Unmarshal(outBytes, resp)
+	case "campaign-start-get":
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		for _, p := range f.planned {
+			if p.StartID == m["start_id"] {
+				st := core.CampaignStart{StartID: p.StartID, Campaign: p.Campaign, Workspace: p.Workspace, Open: true, Roles: []core.CampaignStartRole{fakeCoreRole(p)}}
+				outBytes, _ := json.Marshal(st)
+				_ = json.Unmarshal(outBytes, resp)
+				return nil
+			}
+		}
+		return &core.Error{Code: "NOT_FOUND", Message: "start not found"}
 	case "campaign-launch-list":
-		outBytes, _ := json.Marshal(LaunchListResponse{Launches: f.planned})
+		items := make([]core.CampaignStartLaunchItem, 0, len(f.planned))
+		for _, p := range f.planned {
+			items = append(items, core.CampaignStartLaunchItem{
+				StartID:  p.StartID,
+				Campaign: p.Campaign,
+				Role:     fakeCoreRole(p),
+			})
+		}
+		outBytes, _ := json.Marshal(core.CampaignStartLaunchList{Repo: "repo", Launches: items})
 		_ = json.Unmarshal(outBytes, resp)
-	case "campaign-launch-claim":
+	case "campaign-launch-claim", "campaign-launch-renew":
 		var m map[string]any
 		_ = json.Unmarshal(raw, &m)
 		for i := range f.planned {
 			if f.planned[i].StartID == m["start_id"] && f.planned[i].Role == m["role"] {
 				f.planned[i].State = "launching"
-				outBytes, _ := json.Marshal(f.planned[i])
+				r := fakeCoreRole(f.planned[i])
+				claim := core.CampaignStartLaunchClaim{
+					Start:  core.CampaignStart{StartID: f.planned[i].StartID, Campaign: f.planned[i].Campaign, Workspace: f.planned[i].Workspace, Roles: []core.CampaignStartRole{r}},
+					Role:   f.planned[i].Role,
+					Launch: *r.Launch,
+				}
+				outBytes, _ := json.Marshal(claim)
 				_ = json.Unmarshal(outBytes, resp)
 				return nil
 			}
@@ -82,18 +108,24 @@ func (f *fakeAPI) Call(_ context.Context, op string, req, resp any) error {
 		var m map[string]any
 		_ = json.Unmarshal(raw, &m)
 		f.binds = append(f.binds, m)
+		role := core.CampaignStartRole{
+			Role:        strMap(m, "role"),
+			State:       core.CampaignRoleBound,
+			Principal:   "agent/" + strMap(m, "agent_id"),
+			ExecutionID: strMap(m, "execution_id"),
+		}
+		st := core.CampaignStart{StartID: strMap(m, "start_id"), Roles: []core.CampaignStartRole{role}}
+		outBytes, _ := json.Marshal(st)
+		_ = json.Unmarshal(outBytes, resp)
 	case "campaign-launch-fail":
 		var m map[string]any
 		_ = json.Unmarshal(raw, &m)
 		f.fails = append(f.fails, m)
-	}
-	return nil
-}
-
-func (f *fakeAPI) CallSession(_ context.Context, _ core.AgentSessionRef, op string, _, resp any) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if op == "session-inbox-ready" {
+		role := core.CampaignStartRole{Role: strMap(m, "role"), State: core.CampaignRoleFailed, Reason: strMap(m, "code")}
+		st := core.CampaignStart{StartID: strMap(m, "start_id"), Roles: []core.CampaignStartRole{role}}
+		outBytes, _ := json.Marshal(st)
+		_ = json.Unmarshal(outBytes, resp)
+	case "session-inbox-ready":
 		f.readyAt++
 		if f.readyAt == 1 {
 			out, _ := json.Marshal(core.SessionInboxReadiness{DeliveryID: "deliv-1"})
@@ -101,6 +133,57 @@ func (f *fakeAPI) CallSession(_ context.Context, _ core.AgentSessionRef, op stri
 			return nil
 		}
 		return &core.Error{Code: "AGENT_STOPPED", Message: "stopped"}
+	case "agent-heartbeat":
+		out, _ := json.Marshal(core.AgentInstance{})
+		_ = json.Unmarshal(out, resp)
+	}
+	return nil
+}
+
+func fakeCoreRole(p CampaignStartLaunch) core.CampaignStartRole {
+	r := core.CampaignStartRole{
+		Role:        p.Role,
+		RoleLabel:   p.RoleLabel,
+		State:       p.State,
+		LauncherID:  p.LauncherID,
+		CandidateID: p.CandidateID,
+		CapacityKey: p.CapacityKey,
+		Harness:     p.Harness,
+		Model:       p.Model,
+		RouteID:     p.RouteID,
+		Workspace:   p.Workspace,
+		ExecutionID: p.ExecutionID,
+	}
+	if p.AgentID != "" {
+		r.Principal = "agent/" + p.AgentID
+	}
+	if p.AttemptID != "" || p.State == "launching" {
+		aid := p.AttemptID
+		if aid == "" {
+			aid = "22222222-2222-4222-8222-222222222222"
+		}
+		exp := time.Now().UTC().Add(2 * time.Minute)
+		if p.LeaseExpiresAt != nil {
+			exp = *p.LeaseExpiresAt
+		}
+		r.Launch = &core.CampaignStartLaunch{
+			AttemptID:             aid,
+			ExpectedBinding:       p.ExpectedBinding,
+			ExpectedNativeSession: p.NativeSessionID,
+			LeaseExpiresAt:        exp,
+		}
+	}
+	return r
+}
+
+func strMap(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return v
+}
+
+func (f *fakeAPI) CallSession(_ context.Context, _ core.AgentSessionRef, op string, _, _ any) error {
+	if op == "session-inbox-ready" || op == "agent-heartbeat" {
+		return &core.Error{Code: "INVALID_REQUEST", Message: "native inbox operations require the existing base profile and explicit session"}
 	}
 	return nil
 }

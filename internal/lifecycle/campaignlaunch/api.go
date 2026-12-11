@@ -2,6 +2,8 @@ package campaignlaunch
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -55,15 +57,7 @@ type LaunchListResponse struct {
 }
 
 func LauncherIDs(cfg Config) []string {
-	if len(cfg.Slots) == 0 {
-		return []string{"launcher:" + cfg.Name}
-	}
-	ids := make([]string, 0, len(cfg.Slots)+1)
-	ids = append(ids, "launcher:"+cfg.Name)
-	for _, slot := range cfg.Slots {
-		ids = append(ids, "launcher:"+cfg.Name+":"+slot.ID)
-	}
-	return ids
+	return []string{cfg.Name}
 }
 
 type Client struct {
@@ -122,94 +116,207 @@ func (c Client) ListLaunches(ctx context.Context, cfg Config) ([]CampaignStartLa
 	seen := make(map[string]bool)
 	var out []CampaignStartLaunch
 	for _, id := range LauncherIDs(cfg) {
-		var resp LaunchListResponse
-		err := c.API.Call(ctx, "campaign-launch-list", map[string]any{
-			"repo":        cfg.Repo,
-			"launcher_id": id,
-			"limit":       128,
+		var resp core.CampaignStartLaunchList
+		err := c.API.Call(ctx, "campaign-launch-list", core.CampaignStartLaunchQuery{
+			Repo:       cfg.Repo,
+			LauncherID: id,
+			Limit:      core.MaxCampaignStartListLimit,
 		}, &resp)
 		if err != nil {
 			return nil, err
 		}
 		for _, item := range resp.Launches {
-			key := item.AttemptID
-			if key == "" {
-				key = item.StartID + ":" + item.Role
+			if item.StartID == "" || item.Role.Role == "" {
+				return nil, fmt.Errorf("campaign-launch-list returned item missing start_id or role identity")
 			}
+			mapped := launchFromRole(item.StartID, item.Campaign, "", item.Role)
+			key := mapped.StartID + ":" + mapped.Role
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			out = append(out, item)
+			out = append(out, mapped)
 		}
 	}
 	return out, nil
 }
 
 func (c Client) ClaimLaunch(ctx context.Context, repo, startID, role, expectedBinding string, leaseSeconds int) (CampaignStartLaunch, error) {
-	var out CampaignStartLaunch
-	req := map[string]any{
-		"request_id":    newUUID(),
-		"repo":          repo,
-		"start_id":      startID,
-		"role":          role,
-		"lease_seconds": leaseSeconds,
+	req := core.ClaimCampaignStartLaunchRequest{
+		RequestID:       newUUID(),
+		Repo:            repo,
+		StartID:         startID,
+		Role:            role,
+		LeaseSeconds:    leaseSeconds,
+		ExpectedBinding: expectedBinding,
 	}
-	if expectedBinding != "" {
-		req["expected_binding"] = expectedBinding
+	var claim core.CampaignStartLaunchClaim
+	if err := c.API.Call(ctx, "campaign-launch-claim", req, &claim); err != nil {
+		return CampaignStartLaunch{}, err
 	}
-	err := c.API.Call(ctx, "campaign-launch-claim", req, &out)
-	return out, err
+	return launchFromClaim(claim, role)
 }
 
 func (c Client) RenewLaunch(ctx context.Context, repo, startID, role, attemptID string, leaseSeconds int) (CampaignStartLaunch, error) {
-	var out CampaignStartLaunch
-	err := c.API.Call(ctx, "campaign-launch-renew", map[string]any{
-		"request_id":    newUUID(),
-		"repo":          repo,
-		"start_id":      startID,
-		"role":          role,
-		"attempt_id":    attemptID,
-		"lease_seconds": leaseSeconds,
-	}, &out)
-	return out, err
+	req := core.RenewCampaignStartLaunchRequest{
+		RequestID:    newUUID(),
+		Repo:         repo,
+		StartID:      startID,
+		Role:         role,
+		AttemptID:    attemptID,
+		LeaseSeconds: leaseSeconds,
+	}
+	var claim core.CampaignStartLaunchClaim
+	if err := c.API.Call(ctx, "campaign-launch-renew", req, &claim); err != nil {
+		return CampaignStartLaunch{}, err
+	}
+	return launchFromClaim(claim, role)
 }
 
 func (c Client) BindLaunch(ctx context.Context, repo, startID, role, attemptID, agentID, executionID string) (CampaignStartLaunch, error) {
-	var out CampaignStartLaunch
-	err := c.API.Call(ctx, "campaign-launch-bind", map[string]any{
-		"request_id":   newUUID(),
-		"repo":         repo,
-		"start_id":     startID,
-		"role":         role,
-		"attempt_id":   attemptID,
-		"agent_id":     agentID,
-		"execution_id": executionID,
-	}, &out)
-	return out, err
+	req := core.BindCampaignStartRoleRequest{
+		RequestID:   newUUID(),
+		Repo:        repo,
+		StartID:     startID,
+		Role:        role,
+		AttemptID:   attemptID,
+		AgentID:     agentID,
+		ExecutionID: executionID,
+	}
+	var st core.CampaignStart
+	if err := c.API.Call(ctx, "campaign-launch-bind", req, &st); err != nil {
+		return CampaignStartLaunch{}, err
+	}
+	out, err := launchFromStart(st, role)
+	if err != nil {
+		return CampaignStartLaunch{}, err
+	}
+	if out.AgentID == "" || out.ExecutionID == "" {
+		return CampaignStartLaunch{}, fmt.Errorf("campaign-launch-bind returned role %q missing bound session identity", role)
+	}
+	return out, nil
 }
 
 func (c Client) FailLaunch(ctx context.Context, repo, startID, role, attemptID, code, detail string) (CampaignStartLaunch, error) {
-	var out CampaignStartLaunch
-	err := c.API.Call(ctx, "campaign-launch-fail", map[string]any{
-		"request_id": newUUID(),
-		"repo":       repo,
-		"start_id":   startID,
-		"role":       role,
-		"attempt_id": attemptID,
-		"code":       code,
-		"detail":     detail,
+	req := core.FailCampaignStartRoleRequest{
+		RequestID: newUUID(),
+		Repo:      repo,
+		StartID:   startID,
+		Role:      role,
+		AttemptID: attemptID,
+		Code:      code,
+		Detail:    detail,
+	}
+	var st core.CampaignStart
+	if err := c.API.Call(ctx, "campaign-launch-fail", req, &st); err != nil {
+		return CampaignStartLaunch{}, err
+	}
+	return launchFromStart(st, role)
+}
+
+func launchFromClaim(claim core.CampaignStartLaunchClaim, wantRole string) (CampaignStartLaunch, error) {
+	targetRole := claim.Role
+	if targetRole == "" {
+		targetRole = wantRole
+	}
+	if claim.Start.StartID == "" || targetRole == "" || claim.Launch.AttemptID == "" {
+		return CampaignStartLaunch{}, fmt.Errorf("campaign launch claim missing start_id, role, or attempt_id identity")
+	}
+	var roleObj core.CampaignStartRole
+	for _, r := range claim.Start.Roles {
+		if r.Role == targetRole {
+			roleObj = r
+			break
+		}
+	}
+	if roleObj.Role == "" {
+		return CampaignStartLaunch{}, fmt.Errorf("campaign launch claim missing role %q in start %s", targetRole, claim.Start.StartID)
+	}
+	if roleObj.Launch == nil {
+		l := claim.Launch
+		roleObj.Launch = &l
+	}
+	out := launchFromRole(claim.Start.StartID, claim.Start.Campaign, claim.Start.Workspace, roleObj)
+	out.InitialPrompt = buildRoleInitialPrompt(claim.Start, roleObj)
+	return out, nil
+}
+
+func launchFromStart(st core.CampaignStart, role string) (CampaignStartLaunch, error) {
+	if st.StartID == "" || role == "" {
+		return CampaignStartLaunch{}, fmt.Errorf("campaign start response missing start_id or role identity")
+	}
+	for _, r := range st.Roles {
+		if r.Role == role {
+			return launchFromRole(st.StartID, st.Campaign, st.Workspace, r), nil
+		}
+	}
+	return CampaignStartLaunch{}, fmt.Errorf("campaign start %s missing role %q", st.StartID, role)
+}
+
+func launchFromRole(startID, campaign, fallbackWS string, r core.CampaignStartRole) CampaignStartLaunch {
+	ws := r.Workspace
+	if ws == "" {
+		ws = fallbackWS
+	}
+	out := CampaignStartLaunch{
+		StartID:     startID,
+		Campaign:    campaign,
+		Role:        r.Role,
+		RoleLabel:   r.RoleLabel,
+		LauncherID:  r.LauncherID,
+		CandidateID: r.CandidateID,
+		CapacityKey: r.CapacityKey,
+		Harness:     r.Harness,
+		Model:       r.Model,
+		RouteID:     r.RouteID,
+		Workspace:   ws,
+		State:       r.State,
+		AgentID:     strings.TrimPrefix(r.Principal, "agent/"),
+		ExecutionID: r.ExecutionID,
+	}
+	if r.Launch != nil {
+		out.AttemptID = r.Launch.AttemptID
+		out.ExpectedBinding = r.Launch.ExpectedBinding
+		out.NativeSessionID = r.Launch.ExpectedNativeSession
+		exp := r.Launch.LeaseExpiresAt
+		out.LeaseExpiresAt = &exp
+	}
+	return out
+}
+
+func buildRoleInitialPrompt(st core.CampaignStart, r core.CampaignStartRole) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "You are the %s role (%s) for Cairn campaign %s (start_id %s).", r.Role, r.RoleLabel, st.Campaign, st.StartID)
+	if st.Workspace != "" {
+		fmt.Fprintf(&b, "\nWorkspace: %s", st.Workspace)
+	}
+	if st.Description != "" {
+		fmt.Fprintf(&b, "\nObjective:\n%s", st.Description)
+	}
+	if r.Role == "lead" {
+		fmt.Fprintf(&b, "\nAccept this campaign from your own session: cairn campaign accept --start-id %s (or MCP cairn_campaign action=\"accept\" params={\"start_id\":\"%s\"}).", st.StartID, st.StartID)
+	} else {
+		fmt.Fprintf(&b, "\nStay available on your Cairn session inbox for campaign %s assignments from the campaign lead.", st.Campaign)
+	}
+	return b.String()
+}
+
+func (c Client) GetStart(ctx context.Context, repo, startID string) (core.CampaignStart, error) {
+	var out core.CampaignStart
+	err := c.API.Call(ctx, "campaign-start-get", core.GetCampaignStartRequest{
+		Repo:    repo,
+		StartID: startID,
 	}, &out)
 	return out, err
 }
 
 func (c Client) HeartbeatSession(ctx context.Context, session core.AgentSessionRef) error {
-	var ignored map[string]any
-	return c.API.CallSession(ctx, session, "agent-heartbeat", session, &ignored)
+	var ignored core.AgentInstance
+	return c.API.Call(ctx, "agent-heartbeat", session, &ignored)
 }
 
 func (c Client) SessionInboxReady(ctx context.Context, session core.AgentSessionRef) (core.SessionInboxReadiness, error) {
 	var out core.SessionInboxReadiness
-	err := c.API.CallSession(ctx, session, "session-inbox-ready", session, &out)
+	err := c.API.Call(ctx, "session-inbox-ready", session, &out)
 	return out, err
 }

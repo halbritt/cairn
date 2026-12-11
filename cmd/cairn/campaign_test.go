@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/halbritt/cairn/localapi"
 )
 
 func TestCampaignCLIFullLifecycleAndConfig(t *testing.T) {
@@ -45,12 +44,6 @@ func TestCampaignCLIFullLifecycleAndConfig(t *testing.T) {
 	go srv.Serve(ln)
 	defer srv.Close()
 
-	client, err := localapi.NewClient(sock, tok)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-
 	baseArgs := []string{"--socket", sock, "--token-file", tok, "--repo", "repo"}
 	callRun := func(sub ...string) {
 		t.Helper()
@@ -58,13 +51,6 @@ func TestCampaignCLIFullLifecycleAndConfig(t *testing.T) {
 		args = append(args, baseArgs...)
 		if _, err := run(ctx, args, strings.NewReader("")); err != nil {
 			t.Fatalf("run campaign %v failed: %v", sub, err)
-		}
-	}
-	call := func(sub ...string) {
-		t.Helper()
-		args := append(append([]string{}, sub...), "--repo", "repo")
-		if _, err := campaignCommand(ctx, args, strings.NewReader(""), client, nil); err != nil {
-			t.Fatalf("campaign %v failed: %v", sub, err)
 		}
 	}
 
@@ -151,7 +137,7 @@ func TestCampaignCLIFullLifecycleAndConfig(t *testing.T) {
 	if lastPath != "/v1/campaign-start-reconcile" || lastBody["start_id"] != startID {
 		t.Fatalf("reconcile: path=%s body=%v", lastPath, lastBody)
 	}
-	call("launchers", "--name", "codex-sub", "--include-offline", "--limit", "5")
+	callRun("launchers", "--name", "codex-sub", "--include-offline", "--limit", "5")
 	if lastPath != "/v1/campaign-launcher-list" || lastBody["name"] != "codex-sub" || lastBody["include_offline"] != true {
 		t.Fatalf("launchers: path=%s body=%v", lastPath, lastBody)
 	}

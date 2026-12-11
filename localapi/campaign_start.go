@@ -21,4 +21,8 @@ var campaignStartOperations = []OperationSpec{
 	bindDestination(OperationSpec{Name: "campaign-launch-renew", SourceFile: "campaign_start.go", RemoteAllowed: false, RetryClass: "request-id"}, (*core.Store).RenewCampaignStartLaunch),
 	bindDestination(OperationSpec{Name: "campaign-launch-bind", SourceFile: "campaign_start.go", RemoteAllowed: false, RetryClass: "request-id"}, (*core.Store).BindCampaignStartRole),
 	bindDestination(OperationSpec{Name: "campaign-launch-fail", SourceFile: "campaign_start.go", RemoteAllowed: false, RetryClass: "request-id"}, (*core.Store).FailCampaignStartRole),
+	bindDestination(OperationSpec{Name: "campaign-launcher-register", SourceFile: "campaign_start.go", RemoteAllowed: false, RetryClass: "request-id"}, (*core.Store).RegisterCampaignLauncher),
+	bindDestination(OperationSpec{Name: "campaign-launcher-heartbeat", SourceFile: "campaign_start.go", RemoteAllowed: false, RetryClass: "idempotent"}, (*core.Store).HeartbeatCampaignLauncher),
+	bindDestination(OperationSpec{Name: "campaign-launcher-health", SourceFile: "campaign_start.go", RemoteAllowed: false, RetryClass: "request-id"}, (*core.Store).ChangeCampaignLauncherHealth),
+	bindDestination(OperationSpec{Name: "campaign-launcher-list", SourceFile: "campaign_start.go", RemoteAllowed: true, RetryClass: "read"}, (*core.Store).CampaignLaunchers),
 }
