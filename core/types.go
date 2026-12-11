@@ -66,6 +66,7 @@ type Channel struct {
 	Principal            string
 	Instrumented         bool
 	Operator             bool
+	CampaignLauncher     bool
 	Repo                 string
 	SourceOpeningBinding bool
 	// CampaignConstraintsOff is the trusted host's emergency switch for

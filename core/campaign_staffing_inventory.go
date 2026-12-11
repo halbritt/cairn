@@ -15,18 +15,39 @@ import (
 // either a new start (start_id omitted) or a retry of an open start (start_id
 // set). Requester JSON never supplies candidate inventory.
 type CampaignStartPreviewInput struct {
-	Repo      string                      `json:"repo,omitempty"`
-	Project   string                      `json:"project,omitempty"`
-	Workspace string                      `json:"workspace,omitempty"`
-	Overrides CampaignStaffingPreferences `json:"overrides,omitempty"`
-	StartID   string                      `json:"start_id,omitempty"`
-	Roles     []string                    `json:"roles,omitempty"`
+	Repo        string                      `json:"repo,omitempty"`
+	Project     string                      `json:"project,omitempty"`
+	Workspace   string                      `json:"workspace,omitempty"`
+	Sensitivity string                      `json:"sensitivity,omitempty"`
+	Overrides   CampaignStaffingPreferences `json:"overrides,omitempty"`
+	StartID     string                      `json:"start_id,omitempty"`
+	Roles       []string                    `json:"roles,omitempty"`
+}
+
+func campaignInventoryDestForSensitivity(dest Destination, sensitivity string) Destination {
+	invDest := dest
+	if sensitivity == "" || sensitivity == "shareable" {
+		invDest.AllowLocal = false
+	}
+	return invDest
+}
+
+func loadStartSensitivityTx(ctx context.Context, tx pgx.Tx, repo, startID string) (string, error) {
+	var sens string
+	err := tx.QueryRow(ctx, `SELECT sensitivity FROM cairn.campaign_start WHERE repo=$1 AND start_id=$2::uuid`, repo, startID).Scan(&sens)
+	return sens, err
 }
 
 // PreviewCampaignStartFromStore previews a start or retry using trusted
 // server-side inventory loaded inside the store transaction, applying the same
 // held-capacity and availability exclusions as StartCampaignFromStore.
 func (s *Store) PreviewCampaignStartFromStore(ctx context.Context, req CampaignStartPreviewInput, dest Destination) (CampaignStartPreview, error) {
+	if req.Sensitivity != "" && req.Sensitivity != "shareable" && req.Sensitivity != "local" {
+		return CampaignStartPreview{}, failure("INVALID_REQUEST", "sensitivity must be shareable or local")
+	}
+	if req.Sensitivity == "local" && !dest.AllowLocal {
+		return CampaignStartPreview{}, failure("DESTINATION_PROHIBITED", "local campaign preview requires a local destination")
+	}
 	pReq := CampaignStartPreviewRequest{
 		Repo:    req.Repo,
 		StartID: req.StartID,
@@ -41,21 +62,39 @@ func (s *Store) PreviewCampaignStartFromStore(ctx context.Context, req CampaignS
 		}
 		pReq.Staffing = &staffing
 	}
-	return s.previewCampaignStart(ctx, pReq, dest, s.loadCampaignStartInventoryTx)
+	return s.previewCampaignStart(ctx, pReq, dest, func(ctx context.Context, tx pgx.Tx, repo, project, workspace string, d Destination) (CampaignStartInventory, error) {
+		sens := req.Sensitivity
+		if req.StartID != "" {
+			loaded, err := loadStartSensitivityTx(ctx, tx, repo, req.StartID)
+			if err != nil {
+				return CampaignStartInventory{}, err
+			}
+			sens = loaded
+		}
+		return s.loadCampaignStartInventoryTx(ctx, tx, repo, project, workspace, campaignInventoryDestForSensitivity(d, sens))
+	})
 }
 
 // StartCampaignFromStore records a durable campaign start using trusted
 // server-side inventory loaded inside the mutation transaction after replay
 // detection.
 func (s *Store) StartCampaignFromStore(ctx context.Context, req CampaignStartRequest, dest Destination) (CampaignStart, error) {
-	return s.startCampaign(ctx, req, dest, s.loadCampaignStartInventoryTx)
+	return s.startCampaign(ctx, req, dest, func(ctx context.Context, tx pgx.Tx, repo, project, workspace string, d Destination) (CampaignStartInventory, error) {
+		return s.loadCampaignStartInventoryTx(ctx, tx, repo, project, workspace, campaignInventoryDestForSensitivity(d, req.Sensitivity))
+	})
 }
 
 // RetryCampaignStartFromStore re-staffs blocked, failed or declined roles of
 // an open start using trusted server-side inventory loaded inside the mutation
 // transaction after replay detection.
 func (s *Store) RetryCampaignStartFromStore(ctx context.Context, req CampaignStartRetryRequest, dest Destination) (CampaignStart, error) {
-	return s.retryCampaignStart(ctx, req, dest, s.loadCampaignStartInventoryTx)
+	return s.retryCampaignStart(ctx, req, dest, func(ctx context.Context, tx pgx.Tx, repo, project, workspace string, d Destination) (CampaignStartInventory, error) {
+		sens, err := loadStartSensitivityTx(ctx, tx, repo, req.StartID)
+		if err != nil {
+			return CampaignStartInventory{}, err
+		}
+		return s.loadCampaignStartInventoryTx(ctx, tx, repo, project, workspace, campaignInventoryDestForSensitivity(d, sens))
+	})
 }
 
 // PreviewCampaignStaffingFromStore resolves a deterministic staffing preview

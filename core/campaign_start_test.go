@@ -37,7 +37,7 @@ func newCampaignStartFixture(t *testing.T) *campaignStartFixture {
 	x.chiefView = f.view(sessionRef(x.chief))
 	x.leadView = f.view(sessionRef(x.lead))
 	x.builderView = f.view(sessionRef(x.builder))
-	x.launcherView = testStore(t, Channel{Principal: "launcher-" + f.repo, Repo: f.repo})
+	x.launcherView = testStore(t, Channel{Principal: "launcher-" + f.repo, Repo: f.repo, CampaignLauncher: true})
 	if _, err := x.launcherView.RegisterCampaignLauncher(context.Background(), RegisterCampaignLauncherRequest{
 		RequestID: uuid.NewString(), Repo: f.repo,
 		Spec: CampaignLauncherSpec{

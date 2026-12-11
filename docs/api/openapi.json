@@ -4841,6 +4841,9 @@
               "null"
             ]
           },
+          "sensitivity": {
+            "type": "string"
+          },
           "start_id": {
             "type": "string"
           },
@@ -4888,6 +4891,12 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "sensitivity": {
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -31124,6 +31133,12 @@
                         },
                         "type": [
                           "array",
+                          "null"
+                        ]
+                      },
+                      "sensitivity": {
+                        "type": [
+                          "string",
                           "null"
                         ]
                       },

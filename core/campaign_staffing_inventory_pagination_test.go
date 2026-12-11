@@ -60,3 +60,60 @@ func TestCampaignStaffingPreviewFindsSessionBeyondUnrelatedPage(t *testing.T) {
 		})
 	}
 }
+
+func TestCampaignStartShareableExcludesLocalSessions(t *testing.T) {
+	ctx := context.Background()
+	repo := "fixture:staffing-sens-" + uuid.NewString()
+	ws := t.TempDir()
+	localDest := Destination{Name: "local", AllowLocal: true}
+	hostedDest := Destination{Name: "hosted", AllowLocal: false}
+	profile := testStore(t, Channel{Principal: "agent:sens-profile", Repo: repo})
+	chief, _ := inventorySessionStore(t, profile, "chief", localDest)
+
+	meta := AgentMetadata{Harness: "codex", Model: "m1", Project: "cairn", Workspace: ws, State: "idle", DeliveryMode: "existing-session"}
+	localSess, err := profile.RegisterAgent(ctx, RegisterAgentRequest{
+		RequestID: uuid.NewString(), Repo: repo, Binding: "local-only", NativeSessionID: "local-1", Metadata: meta,
+	}, localDest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostedSess, err := profile.RegisterAgent(ctx, RegisterAgentRequest{
+		RequestID: uuid.NewString(), Repo: repo, Binding: "hosted-ok", NativeSessionID: "hosted-1", Metadata: meta,
+	}, hostedDest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Default (shareable) preview by a local caller must NOT expose the local-visibility session.
+	prevShareable, err := chief.PreviewCampaignStartFromStore(ctx, CampaignStartPreviewInput{
+		Repo: repo, Project: "cairn", Workspace: ws,
+	}, localDest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range prevShareable.Assignments {
+		if a.CandidateID == "session:"+localSess.AgentID {
+			t.Fatalf("shareable preview leaked local session %s: %+v", localSess.AgentID, prevShareable.Assignments)
+		}
+	}
+	if len(prevShareable.Assignments) != 1 || prevShareable.Assignments[0].CandidateID != "session:"+hostedSess.AgentID {
+		t.Fatalf("expected only hosted session %s in shareable preview, got %+v", hostedSess.AgentID, prevShareable.Assignments)
+	}
+
+	// Explicit local preview by a local caller includes both local and hosted sessions.
+	prevLocal, err := chief.PreviewCampaignStartFromStore(ctx, CampaignStartPreviewInput{
+		Repo: repo, Project: "cairn", Workspace: ws, Sensitivity: "local",
+	}, localDest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prevLocal.Assignments) != 2 {
+		t.Fatalf("expected 2 assignments (hosted + local) in local preview, got %+v", prevLocal.Assignments)
+	}
+	// Hosted caller requesting local preview is refused.
+	if _, err := chief.PreviewCampaignStartFromStore(ctx, CampaignStartPreviewInput{
+		Repo: repo, Project: "cairn", Workspace: ws, Sensitivity: "local",
+	}, hostedDest); Code(err) != "DESTINATION_PROHIBITED" {
+		t.Fatalf("expected DESTINATION_PROHIBITED for hosted local preview, got %v", err)
+	}
+}

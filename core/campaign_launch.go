@@ -343,6 +343,9 @@ func (s *Store) launcherAccess(dest Destination) error {
 	if s.session != nil || s.channel.Instrumented {
 		return failure("INVALID_REQUEST", "campaign launcher requires an ordinary base profile")
 	}
+	if !s.channel.Operator && !s.channel.CampaignLauncher {
+		return failure("AUTHORITY_DENIED", "campaign launcher registration requires an operator or a launcher-authorized profile")
+	}
 	return nil
 }
 

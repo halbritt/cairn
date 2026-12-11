@@ -336,6 +336,9 @@ func (t messagingTools) campaignResultOp(ctx context.Context, request *mcp.CallT
 	if p.Outcome == "" && p.Result.RecordID == "" && p.Result.Version == 0 && p.Summary == "" {
 		return t.campaignStatusOp(ctx, campaignArgs{Params: map[string]any{"start_id": p.StartID, "campaign": p.Campaign}})
 	}
+	if strings.TrimSpace(p.Campaign) != "" {
+		return t.boundedToolResult(nil, messagingError("INVALID_REQUEST", "reporting result requires params.start_id, not params.campaign"), 0)
+	}
 	if strings.TrimSpace(p.StartID) == "" || strings.TrimSpace(p.Outcome) == "" || strings.TrimSpace(p.Result.RecordID) == "" || p.Result.Version < 1 {
 		return t.boundedToolResult(nil, messagingError("INVALID_REQUEST", "reporting result requires params.start_id, params.outcome, and params.result {record_id, version}"), 0)
 	}

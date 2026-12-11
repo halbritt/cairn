@@ -19,7 +19,7 @@ func TestCampaignStartLaunchAuthorityByPrincipal(t *testing.T) {
 	ctx := context.Background()
 	x := newCampaignStartFixture(t)
 	f := x.f
-	owner := testStore(t, Channel{Principal: "launcher-" + f.repo, Repo: f.repo})
+	owner := testStore(t, Channel{Principal: "launcher-" + f.repo, Repo: f.repo, CampaignLauncher: true})
 	registrar, stranger, op := f.receiver, f.sender, f.operator()
 	if _, err := owner.RegisterCampaignLauncher(ctx, RegisterCampaignLauncherRequest{RequestID: uuid.NewString(), Repo: f.repo, Spec: CampaignLauncherSpec{
 		Name: "slot-launcher", Harness: "test-harness", Model: "test-model", Driver: "headless", Route: "subscription",
@@ -171,7 +171,7 @@ func TestCampaignStartBindRestartRebindAndWorkspaceCheck(t *testing.T) {
 	ctx := context.Background()
 	x := newCampaignStartFixture(t)
 	f, op := x.f, x.f.operator()
-	owner := testStore(t, Channel{Principal: "rebind-owner-" + f.repo, Repo: f.repo})
+	owner := testStore(t, Channel{Principal: "rebind-owner-" + f.repo, Repo: f.repo, CampaignLauncher: true})
 
 	if _, err := owner.RegisterCampaignLauncher(ctx, RegisterCampaignLauncherRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Spec: CampaignLauncherSpec{

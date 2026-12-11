@@ -25,13 +25,14 @@ import (
 )
 
 type Identity struct {
-	TokenSHA256 string `json:"token_sha256"`
-	Principal   string `json:"principal"`
-	Repo        string `json:"repo"`
-	Role        string `json:"role"`
-	Destination string `json:"destination"`
-	Remote      bool   `json:"remote,omitempty"`
-	MachineID   string `json:"machine_id,omitempty"`
+	TokenSHA256      string `json:"token_sha256"`
+	Principal        string `json:"principal"`
+	Repo             string `json:"repo"`
+	Role             string `json:"role"`
+	Destination      string `json:"destination"`
+	Remote           bool   `json:"remote,omitempty"`
+	MachineID        string `json:"machine_id,omitempty"`
+	CampaignLauncher bool   `json:"campaign_launcher,omitempty"`
 }
 type client struct {
 	store       *core.Store
@@ -127,7 +128,7 @@ func newWithSemantic(ctx context.Context, dsn string, identities []Identity, ran
 	for _, identity := range identities {
 		digest, _ := hex.DecodeString(identity.TokenSHA256)
 		key := [32]byte(digest)
-		channel := core.Channel{Principal: identity.Principal, Repo: identity.Repo, Instrumented: identity.Role == "observer", SourceOpeningBinding: configured.sourceOpening[identity.Principal], CampaignConstraintsOff: configured.campaignConstraintsOff}
+		channel := core.Channel{Principal: identity.Principal, Repo: identity.Repo, Instrumented: identity.Role == "observer", CampaignLauncher: identity.CampaignLauncher, SourceOpeningBinding: configured.sourceOpening[identity.Principal], CampaignConstraintsOff: configured.campaignConstraintsOff}
 		var store *core.Store
 		var err error
 		if retrieve != nil {

@@ -77,13 +77,14 @@ type enrollment struct {
 // configuredIdentity reads the fields machine operations depend on. Entries are
 // otherwise preserved as the operator wrote them.
 type configuredIdentity struct {
-	TokenSHA256 string `json:"token_sha256"`
-	Principal   string `json:"principal"`
-	Repo        string `json:"repo"`
-	Role        string `json:"role"`
-	Destination string `json:"destination"`
-	Remote      bool   `json:"remote"`
-	MachineID   string `json:"machine_id"`
+	TokenSHA256      string `json:"token_sha256"`
+	Principal        string `json:"principal"`
+	Repo             string `json:"repo"`
+	Role             string `json:"role"`
+	Destination      string `json:"destination"`
+	Remote           bool   `json:"remote"`
+	MachineID        string `json:"machine_id"`
+	CampaignLauncher bool   `json:"campaign_launcher,omitempty"`
 }
 
 type identityEntry struct {
@@ -525,7 +526,7 @@ func validateIdentities(entries []identityEntry) error {
 		if !identity.Remote && strings.HasPrefix(identity.Principal, "machine:") {
 			return invalid("machine:* principals are reserved for remote identities: " + identity.Principal)
 		}
-		identities = append(identities, localapi.Identity{TokenSHA256: identity.TokenSHA256, Principal: identity.Principal, Repo: identity.Repo, Role: identity.Role, Destination: identity.Destination, Remote: identity.Remote, MachineID: identity.MachineID})
+		identities = append(identities, localapi.Identity{TokenSHA256: identity.TokenSHA256, Principal: identity.Principal, Repo: identity.Repo, Role: identity.Role, Destination: identity.Destination, Remote: identity.Remote, MachineID: identity.MachineID, CampaignLauncher: identity.CampaignLauncher})
 	}
 	if err := localapi.ValidateIdentities(identities); err != nil {
 		return invalid("identity configuration would not load: " + err.Error())

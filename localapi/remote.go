@@ -36,6 +36,9 @@ func ValidateIdentities(identities []Identity) error {
 		if identity.Destination != "hosted" && identity.Destination != "local" {
 			return invalid()
 		}
+		if identity.CampaignLauncher && (identity.Remote || identity.Role != "agent" || identity.Destination != "hosted") {
+			return invalid()
+		}
 		if identity.Remote {
 			if !machineIDPattern.MatchString(identity.MachineID) || identity.Destination != "hosted" || identity.Principal != "machine:"+identity.MachineID+"/"+identity.Role {
 				return invalid()

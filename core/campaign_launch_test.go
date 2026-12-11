@@ -13,6 +13,8 @@ func TestCampaignLauncherRegistrationHeartbeatHealthAndOwnership(t *testing.T) {
 	ctx := context.Background()
 	publisher, launcher, source, dest := eventFixture(t)
 	repo := source.Scope.Repo
+	launcher = testStore(t, Channel{Principal: launcher.channel.Principal, Repo: repo, CampaignLauncher: true})
+	otherLauncher := testStore(t, Channel{Principal: "other-launcher-" + repo, Repo: repo, CampaignLauncher: true})
 
 	spec := CampaignLauncherSpec{
 		Name:                 "custom-headless-main",
@@ -92,7 +94,12 @@ func TestCampaignLauncherRegistrationHeartbeatHealthAndOwnership(t *testing.T) {
 	if _, err := publisher.RegisterCampaignLauncher(ctx, RegisterCampaignLauncherRequest{
 		RequestID: uuid.NewString(), Repo: repo, Spec: spec,
 	}, dest); Code(err) != "AUTHORITY_DENIED" {
-		t.Fatalf("expected AUTHORITY_DENIED on foreign registration hijack, got %v", err)
+		t.Fatalf("expected AUTHORITY_DENIED for non-launcher profile, got %v", err)
+	}
+	if _, err := otherLauncher.RegisterCampaignLauncher(ctx, RegisterCampaignLauncherRequest{
+		RequestID: uuid.NewString(), Repo: repo, Spec: spec,
+	}, dest); Code(err) != "AUTHORITY_DENIED" {
+		t.Fatalf("expected AUTHORITY_DENIED on foreign launcher hijack, got %v", err)
 	}
 }
 
@@ -100,6 +107,7 @@ func TestCampaignLauncherMultiSlotHeldCapacityAndExistingSessions(t *testing.T) 
 	ctx := context.Background()
 	publisher, launcher, source, dest := eventFixture(t)
 	repo := source.Scope.Repo
+	launcher = testStore(t, Channel{Principal: launcher.channel.Principal, Repo: repo, CampaignLauncher: true})
 
 	spec := CampaignLauncherSpec{
 		Name:                 "codex-multi-slot",

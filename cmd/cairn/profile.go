@@ -15,22 +15,25 @@ import (
 
 const profileHelp = `Cairn local API profiles (local operator)
 
-  profile create --name NAME --repo REPO [--destination local|hosted]
+  profile create --name NAME --repo REPO [--destination local|hosted] [--campaign-launcher]
 
 Create or confirm an agent profile in CAIRN_HOME. The destination defaults to
 hosted. Choose local for a client that keeps Cairn results on this host.
+Add --campaign-launcher only for a dedicated local host launcher profile
+(hosted destination only); never grant it to ordinary agent profiles.
 Pass the name to cairn agent --profile NAME. A running API must be restarted
 by its operator to load changes. Token bytes stay in the owner-only file.
 `
 
 type profileCreation struct {
-	Name        string `json:"name"`
-	Principal   string `json:"principal"`
-	Repo        string `json:"repo"`
-	Destination string `json:"destination"`
-	TokenFile   string `json:"token_file"`
-	Identities  string `json:"identities"`
-	Created     bool   `json:"created"`
+	Name             string `json:"name"`
+	Principal        string `json:"principal"`
+	Repo             string `json:"repo"`
+	Destination      string `json:"destination"`
+	CampaignLauncher bool   `json:"campaign_launcher,omitempty"`
+	TokenFile        string `json:"token_file"`
+	Identities       string `json:"identities"`
+	Created          bool   `json:"created"`
 }
 
 func profileCommand(args []string) (any, error) {
@@ -44,6 +47,7 @@ func profileCommand(args []string) (any, error) {
 	name := f.String("name", "", "local profile name")
 	repo := f.String("repo", "", "exact collection name")
 	destination := f.String("destination", "hosted", "delivery destination (local or hosted)")
+	campaignLauncher := f.Bool("campaign-launcher", false, "authorize this dedicated local profile to register and drive headless campaign launchers")
 	if err := f.Parse(args[1:]); err != nil {
 		return nil, invalid(err.Error())
 	}
@@ -56,7 +60,10 @@ func profileCommand(args []string) (any, error) {
 	if *destination != "local" && *destination != "hosted" {
 		return nil, invalid("--destination must be local or hosted")
 	}
-	identity := localapi.Identity{Principal: "agent/" + *name, Repo: *repo, Role: "agent", Destination: *destination}
+	if *campaignLauncher && *destination != "hosted" {
+		return nil, invalid("--campaign-launcher requires --destination hosted")
+	}
+	identity := localapi.Identity{Principal: "agent/" + *name, Repo: *repo, Role: "agent", Destination: *destination, CampaignLauncher: *campaignLauncher}
 	return provisionProfile(*name, identity)
 }
 
@@ -75,7 +82,7 @@ func provisionProfile(name string, identity localapi.Identity) (any, error) {
 		return nil, err
 	}
 	created := profileCreation{
-		Name: name, Principal: identity.Principal, Repo: identity.Repo, Destination: identity.Destination,
+		Name: name, Principal: identity.Principal, Repo: identity.Repo, Destination: identity.Destination, CampaignLauncher: identity.CampaignLauncher,
 		TokenFile: filepath.Join(profiles, name+".token"), Identities: filepath.Join(home, "identities.json"),
 	}
 	entries, err := loadIdentityEntries(created.Identities)
@@ -97,8 +104,8 @@ func provisionProfile(name string, identity localapi.Identity) (any, error) {
 			continue
 		}
 		secret := strings.TrimSpace(string(token))
-		if secret == "" || !strings.EqualFold(bound.TokenSHA256, tokenDigest(secret)) || bound.Repo != identity.Repo || bound.Role != identity.Role || bound.Destination != identity.Destination || bound.Remote {
-			return nil, invalid("existing identity does not match this profile, collection, and destination")
+		if secret == "" || !strings.EqualFold(bound.TokenSHA256, tokenDigest(secret)) || bound.Repo != identity.Repo || bound.Role != identity.Role || bound.Destination != identity.Destination || bound.Remote || bound.CampaignLauncher != identity.CampaignLauncher {
+			return nil, invalid("existing identity does not match this profile, collection, destination, and launcher authority")
 		}
 		return created, removePendingProfileToken(created)
 	}
@@ -154,7 +161,7 @@ func publishProfile(profile profileCreation, identity localapi.Identity, entries
 	if err != nil {
 		return err
 	}
-	bound := configuredIdentity{TokenSHA256: identity.TokenSHA256, Principal: identity.Principal, Repo: identity.Repo, Role: identity.Role, Destination: identity.Destination}
+	bound := configuredIdentity{TokenSHA256: identity.TokenSHA256, Principal: identity.Principal, Repo: identity.Repo, Role: identity.Role, Destination: identity.Destination, CampaignLauncher: identity.CampaignLauncher}
 	entries = append(entries, identityEntry{raw: raw, value: bound})
 	if err := validateIdentities(entries); err != nil {
 		return err

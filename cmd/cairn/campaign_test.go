@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/halbritt/cairn/localapi"
 )
 
 func TestCampaignCLIFullLifecycleAndConfig(t *testing.T) {
@@ -32,6 +33,12 @@ func TestCampaignCLIFullLifecycleAndConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := localapi.LookupOperationByPath(r.URL.Path); !ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"schema": "cairn.response/1", "ok": false, "status": "NOT_FOUND", "message": "unknown operation " + r.URL.Path})
+			return
+		}
 		raw, _ := io.ReadAll(r.Body)
 		lastPath = r.URL.Path
 		lastAgent = r.Header.Get("Cairn-Agent-ID")

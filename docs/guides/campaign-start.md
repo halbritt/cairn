@@ -53,7 +53,7 @@ profile created later is refused with `AUTHORITY_DENIED` until you restart
 
 ```sh
 cairn profile create --name chief --repo "$PWD" --destination hosted
-cairn profile create --name launcher --repo "$PWD" --destination hosted
+cairn profile create --name launcher --repo "$PWD" --destination hosted --campaign-launcher
 cairn serve
 ```
 

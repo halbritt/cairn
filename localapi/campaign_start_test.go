@@ -41,7 +41,7 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 	}
 	api, err := localapi.New(ctx, dsn, []localapi.Identity{
 		{TokenSHA256: hashOf(chiefTok), Principal: "host:chief", Repo: repo, Role: "agent", Destination: "hosted"},
-		{TokenSHA256: hashOf(launcherTok), Principal: "host:launcher", Repo: repo, Role: "agent", Destination: "hosted"},
+		{TokenSHA256: hashOf(launcherTok), Principal: "host:launcher", Repo: repo, Role: "agent", Destination: "hosted", CampaignLauncher: true},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -76,9 +76,19 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 	chiefBase := mkClient("chief", chiefTok)
 	launcherBase := mkClient("launcher", launcherTok)
 
-	// 1. Operator policy write route must remain structurally absent from localapi.
+	// 1. Operator policy write route must remain structurally absent from localapi,
+	// and an ordinary hosted agent without CampaignLauncher authority must be refused
+	// from registering a campaign launcher into trusted inventory.
 	if err := chiefBase.Call(ctx, "campaign-staffing-set", map[string]any{"repo": repo}, &json.RawMessage{}); err == nil {
 		t.Fatalf("operator route campaign-staffing-set must not be exposed on localapi")
+	}
+	if err := chiefBase.Call(ctx, "campaign-launcher-register", core.RegisterCampaignLauncherRequest{
+		RequestID: uuid.NewString(), Repo: repo, Spec: core.CampaignLauncherSpec{
+			Name: "rogue-launcher", Harness: "generic", Model: "m1", Driver: "headless", Route: "subscription:test",
+			CapacityKey: "cap-rogue", MaxConcurrent: 1, Workspaces: []string{"/tmp/rogue"}, LaunchSpacingSeconds: 1,
+		},
+	}, &json.RawMessage{}); core.Code(err) != "AUTHORITY_DENIED" {
+		t.Fatalf("expected AUTHORITY_DENIED for non-launcher profile registration, got %v", err)
 	}
 	if _, err := admin.SetCampaignStaffingProfile(ctx, core.SetCampaignStaffingProfileRequest{
 		RequestID: uuid.NewString(), Repo: repo,

@@ -173,25 +173,25 @@ type CampaignStartLaunch struct {
 }
 
 type CampaignStartRole struct {
-	Role           string               `json:"role"`
-	TeamRole       string               `json:"team_role"`
-	RoleLabel      string               `json:"role_label"`
-	Required       bool                 `json:"required"`
-	State          string               `json:"state"`
-	Reason         string               `json:"reason,omitempty"`
-	Detail         string               `json:"detail,omitempty"`
-	Mode           string               `json:"mode,omitempty"`
-	CandidateID    string               `json:"candidate_id,omitempty"`
-	CapacityKey    string               `json:"capacity_key,omitempty"`
-	RouteID        string               `json:"route_id,omitempty"`
-	Harness        string               `json:"harness,omitempty"`
-	Model          string               `json:"model,omitempty"`
-	LauncherID     string               `json:"launcher_id,omitempty"`
-	Workspace      string               `json:"workspace,omitempty"`
-	SelectionSeq   int                  `json:"selection_seq"`
-	Attempt        int                  `json:"attempt"`
-	Principal      string               `json:"principal,omitempty"`
-	ExecutionID    string               `json:"execution_id,omitempty"`
+	Role                  string               `json:"role"`
+	TeamRole              string               `json:"team_role"`
+	RoleLabel             string               `json:"role_label"`
+	Required              bool                 `json:"required"`
+	State                 string               `json:"state"`
+	Reason                string               `json:"reason,omitempty"`
+	Detail                string               `json:"detail,omitempty"`
+	Mode                  string               `json:"mode,omitempty"`
+	CandidateID           string               `json:"candidate_id,omitempty"`
+	CapacityKey           string               `json:"capacity_key,omitempty"`
+	RouteID               string               `json:"route_id,omitempty"`
+	Harness               string               `json:"harness,omitempty"`
+	Model                 string               `json:"model,omitempty"`
+	LauncherID            string               `json:"launcher_id,omitempty"`
+	Workspace             string               `json:"workspace,omitempty"`
+	SelectionSeq          int                  `json:"selection_seq"`
+	Attempt               int                  `json:"attempt"`
+	Principal             string               `json:"principal,omitempty"`
+	ExecutionID           string               `json:"execution_id,omitempty"`
 	SessionCurrent        bool                 `json:"session_current"`
 	Launch                *CampaignStartLaunch `json:"launch,omitempty"`
 	EnrolledAt            *time.Time           `json:"enrolled_at,omitempty"`

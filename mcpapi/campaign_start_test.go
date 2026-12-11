@@ -8,12 +8,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/halbritt/cairn/core"
+	"github.com/halbritt/cairn/localapi"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestMCPCampaignUnifiedToolLifecycle(t *testing.T) {
 	ctx := context.Background()
 	api := &fakeAPI{t: t, handler: func(call fakeCall) (any, *core.Error) {
+		if _, ok := localapi.LookupOperation(call.Operation); !ok {
+			t.Fatalf("MCP tool invoked unregistered localapi operation %q", call.Operation)
+		}
 		switch call.Operation {
 		case "campaign-staffing-get":
 			return core.CampaignStaffingProfile{Repo: "repo", Project: "cairn", Revision: 1}, nil
