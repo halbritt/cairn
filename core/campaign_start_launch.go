@@ -1,0 +1,539 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// truncateUTF8 shortens s to at most limit bytes on a rune boundary.
+func truncateUTF8(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+type CampaignStartLaunchQuery struct {
+	Repo       string `json:"repo,omitempty"`
+	LauncherID string `json:"launcher_id,omitempty"`
+	Limit      int    `json:"limit,omitempty"`
+}
+
+// CampaignStartLaunchItem is one headless role ready for a launcher: a lead
+// awaiting acceptance, or any other role of an accepted start.
+type CampaignStartLaunchItem struct {
+	StartID     string            `json:"start_id"`
+	Campaign    string            `json:"campaign"`
+	Chief       string            `json:"chief"`
+	Sensitivity string            `json:"sensitivity"`
+	Project     string            `json:"project,omitempty"`
+	Role        CampaignStartRole `json:"role"`
+}
+
+type CampaignStartLaunchList struct {
+	Repo     string                    `json:"repo"`
+	Launches []CampaignStartLaunchItem `json:"launches"`
+}
+
+type ClaimCampaignStartLaunchRequest struct {
+	RequestID             string `json:"request_id"`
+	Repo                  string `json:"repo,omitempty"`
+	StartID               string `json:"start_id"`
+	Role                  string `json:"role"`
+	LeaseSeconds          int    `json:"lease_seconds,omitempty"`
+	ExpectedBinding       string `json:"expected_binding,omitempty"`
+	ExpectedNativeSession string `json:"expected_native_session,omitempty"`
+}
+
+type RenewCampaignStartLaunchRequest struct {
+	RequestID    string `json:"request_id"`
+	Repo         string `json:"repo,omitempty"`
+	StartID      string `json:"start_id"`
+	Role         string `json:"role"`
+	AttemptID    string `json:"attempt_id"`
+	LeaseSeconds int    `json:"lease_seconds,omitempty"`
+}
+
+type BindCampaignStartRoleRequest struct {
+	RequestID   string `json:"request_id"`
+	Repo        string `json:"repo,omitempty"`
+	StartID     string `json:"start_id"`
+	Role        string `json:"role"`
+	AttemptID   string `json:"attempt_id,omitempty"`
+	AgentID     string `json:"agent_id"`
+	ExecutionID string `json:"execution_id"`
+}
+
+type FailCampaignStartRoleRequest struct {
+	RequestID string `json:"request_id"`
+	Repo      string `json:"repo,omitempty"`
+	StartID   string `json:"start_id"`
+	Role      string `json:"role"`
+	AttemptID string `json:"attempt_id,omitempty"`
+	Code      string `json:"code"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// CampaignStartLaunchClaim is the launcher's view after a claim or renewal:
+// the start (objective and roster for the launch prompt) and the live claim.
+type CampaignStartLaunchClaim struct {
+	Start  CampaignStart       `json:"start"`
+	Role   string              `json:"role"`
+	Launch CampaignStartLaunch `json:"launch"`
+}
+
+func campaignStartLeaseTTL(seconds int) (time.Duration, error) {
+	if seconds == 0 {
+		return DefaultCampaignStartLaunchTTL, nil
+	}
+	ttl := time.Duration(seconds) * time.Second
+	if ttl < MinCampaignStartLaunchTTL || ttl > MaxCampaignStartLaunchTTL {
+		return 0, failure("INVALID_REQUEST", "lease_seconds must be 15-900")
+	}
+	return ttl, nil
+}
+
+// campaignStartLauncherOwnerTx returns the principal registered as owner of a
+// continuing-role launcher, or "" when no launcher registry is installed or
+// the launcher is unknown. The registry (CAIRN-1075) is optional here.
+func campaignStartLauncherOwnerTx(ctx context.Context, tx pgx.Tx, repo, launcher string) (string, error) {
+	if launcher == "" {
+		return "", nil
+	}
+	var installed bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('cairn.campaign_launcher') IS NOT NULL`).Scan(&installed); err != nil || !installed {
+		return "", err
+	}
+	var owner string
+	err := tx.QueryRow(ctx, `SELECT owner FROM cairn.campaign_launcher WHERE repo=$1 AND name=$2`, repo, launcher).Scan(&owner)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return owner, err
+}
+
+// authorizeLauncher admits an operator, the start's chief, or the owner of
+// the launcher the role was planned on.
+func (m *campaignStartTx) authorizeLauncher(r CampaignStartRole) error {
+	if m.s.channel.Operator || m.isChief() {
+		return nil
+	}
+	owner, err := campaignStartLauncherOwnerTx(m.ctx, m.tx, m.st.Repo, r.LauncherID)
+	if err != nil {
+		return err
+	}
+	if owner != "" && owner == m.s.channel.Principal {
+		return nil
+	}
+	return failure("AUTHORITY_DENIED", "only an operator, the start's chief or the role's launcher owner can drive this launch")
+}
+
+// launchable reports whether a headless role may be launched now. The lead
+// launches first; every other role waits for acceptance so a declined lead
+// never leaves idle sessions behind.
+func (m *campaignStartTx) launchable(r CampaignStartRole) bool {
+	if r.Mode != "headless" || !campaignStartOpen(m.st.State) {
+		return false
+	}
+	if r.Role == "lead" {
+		return m.st.AcceptedBy == "" && m.st.State == CampaignStartAwaitingLead
+	}
+	return m.st.AcceptedBy != ""
+}
+
+func leaseExpired(r CampaignStartRole) bool {
+	return r.Launch != nil && !r.Launch.LeaseExpiresAt.After(time.Now())
+}
+
+// expireLaunches returns roles whose launch claim lapsed to planned.
+func (m *campaignStartTx) expireLaunches() error {
+	var expired []CampaignStartRole
+	rows, err := m.tx.Query(m.ctx, `SELECT role FROM cairn.campaign_start_role WHERE repo=$1 AND start_id=$2 AND state='launching'
+		AND launch_lease_expires_at<=clock_timestamp()`, m.st.Repo, m.st.StartID)
+	if err != nil {
+		return err
+	}
+	var names []string
+	for rows.Next() {
+		var n string
+		if err = rows.Scan(&n); err != nil {
+			rows.Close()
+			return err
+		}
+		names = append(names, n)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for _, n := range names {
+		if r, ok := m.st.role(n); ok {
+			expired = append(expired, r)
+		}
+	}
+	for _, r := range expired {
+		if err = m.markRole(r, CampaignRolePlanned, "launch_lease_expired", "attempt "+r.Launch.AttemptID+" lease lapsed", "", ""); err != nil {
+			return err
+		}
+	}
+	return m.reload()
+}
+
+// ListCampaignStartLaunches lists headless roles a launcher can claim now:
+// planned roles and launching roles whose claim lapsed. Non-operators see
+// only starts they requested or roles on launchers they own.
+func (s *Store) ListCampaignStartLaunches(ctx context.Context, req CampaignStartLaunchQuery, dest Destination) (CampaignStartLaunchList, error) {
+	var empty CampaignStartLaunchList
+	if err := validEventDestination(dest); err != nil {
+		return empty, err
+	}
+	repo, err := s.eventScope(req.Repo, "")
+	if err != nil {
+		return empty, err
+	}
+	if req.Limit == 0 {
+		req.Limit = 25
+	}
+	if req.Limit < 1 || req.Limit > MaxCampaignStartListLimit {
+		return empty, failure("INVALID_REQUEST", "limit must be 1-100")
+	}
+	if req.LauncherID != "" && !validCampaignStartToken(req.LauncherID, 128) {
+		return empty, failure("INVALID_REQUEST", "invalid launcher_id")
+	}
+	tx, err := s.beginLevel(ctx, pgx.RepeatableRead)
+	if err != nil {
+		return empty, err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `SELECT s.start_id::text FROM cairn.campaign_start_role r
+		JOIN cairn.campaign_start s ON s.repo=r.repo AND s.start_id=r.start_id
+		WHERE r.repo=$1 AND r.mode='headless' AND ($2='' OR r.launcher_id=$2) AND (s.sensitivity='shareable' OR $3)
+		AND (r.state='planned' OR (r.state='launching' AND r.launch_lease_expires_at<=clock_timestamp()))
+		AND s.state IN ('awaiting_lead','enrolling','partial')
+		AND ((r.role='lead' AND s.accepted_by IS NULL) OR (r.role<>'lead' AND s.accepted_by IS NOT NULL))
+		GROUP BY s.start_id, s.ordinal ORDER BY s.ordinal LIMIT $4`, repo, req.LauncherID, dest.AllowLocal, MaxCampaignStartListLimit)
+	if err != nil {
+		return empty, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return empty, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return empty, err
+	}
+	out := CampaignStartLaunchList{Repo: repo, Launches: []CampaignStartLaunchItem{}}
+	for _, id := range ids {
+		st, err := readCampaignStartTx(ctx, tx, repo, id, dest.AllowLocal, false)
+		if err != nil {
+			return empty, err
+		}
+		m := &campaignStartTx{s: s, ctx: ctx, tx: tx, dest: dest, st: st}
+		for _, r := range st.Roles {
+			if len(out.Launches) >= req.Limit {
+				break
+			}
+			if !m.launchable(r) || (req.LauncherID != "" && r.LauncherID != req.LauncherID) ||
+				!(r.State == CampaignRolePlanned || (r.State == CampaignRoleLaunching && leaseExpired(r))) {
+				continue
+			}
+			if m.authorizeLauncher(r) != nil {
+				continue
+			}
+			out.Launches = append(out.Launches, CampaignStartLaunchItem{StartID: st.StartID, Campaign: st.Campaign, Chief: st.Chief,
+				Sensitivity: st.Sensitivity, Project: st.Project, Role: r})
+		}
+	}
+	return out, tx.Commit(ctx)
+}
+
+func (s *Store) loadLaunchRoleTx(ctx context.Context, tx pgx.Tx, repo, startID, role string, dest Destination) (*campaignStartTx, CampaignStartRole, error) {
+	m, err := s.loadCampaignStartTx(ctx, tx, repo, startID, dest)
+	if err != nil {
+		return nil, CampaignStartRole{}, err
+	}
+	r, ok := m.st.role(role)
+	if !ok {
+		return nil, r, failure("NOT_FOUND", "campaign start has no role "+role)
+	}
+	if err = m.authorizeLauncher(r); err != nil {
+		return nil, r, err
+	}
+	return m, r, nil
+}
+
+func validateCampaignStartRoleName(role string) error {
+	if _, ok := campaignStartRoleSpecFor(role); !ok {
+		return failure("INVALID_REQUEST", "role must be lead, builder, reviewer, documentarian or dispatch")
+	}
+	return nil
+}
+
+func (m *campaignStartTx) claimResult(role string) (CampaignStartLaunchClaim, error) {
+	st, err := m.finish()
+	if err != nil {
+		return CampaignStartLaunchClaim{}, err
+	}
+	r, _ := st.role(role)
+	if r.Launch == nil {
+		return CampaignStartLaunchClaim{}, failure("INTEGRITY_FAILURE", "claimed role has no launch")
+	}
+	return CampaignStartLaunchClaim{Start: st, Role: role, Launch: *r.Launch}, nil
+}
+
+// ClaimCampaignStartLaunch takes the launch of one headless role for a
+// lease. One live claim exists per role; a lapsed claim can be taken over.
+func (s *Store) ClaimCampaignStartLaunch(ctx context.Context, req ClaimCampaignStartLaunchRequest, dest Destination) (CampaignStartLaunchClaim, error) {
+	var empty CampaignStartLaunchClaim
+	repo, err := s.campaignStartScope(req.Repo, req.RequestID, req.StartID, dest)
+	if err != nil {
+		return empty, err
+	}
+	req.Repo = repo
+	if err = validateCampaignStartRoleName(req.Role); err != nil {
+		return empty, err
+	}
+	ttl, err := campaignStartLeaseTTL(req.LeaseSeconds)
+	if err != nil {
+		return empty, err
+	}
+	if (req.ExpectedBinding != "" && !validCampaignStartToken(req.ExpectedBinding, 256)) ||
+		(req.ExpectedNativeSession != "" && !validCampaignStartToken(req.ExpectedNativeSession, 256)) {
+		return empty, failure("INVALID_REQUEST", "expected_binding and expected_native_session must be 1-256 byte tokens")
+	}
+	input := struct {
+		ClaimCampaignStartLaunchRequest
+		Destination string `json:"destination"`
+		AllowLocal  bool   `json:"allow_local"`
+	}{req, dest.Name, dest.AllowLocal}
+	return mutate(ctx, s.eventTransaction(repo), "campaign-start-launch-claim", req.RequestID, input, func(tx pgx.Tx) (CampaignStartLaunchClaim, error) {
+		m, r, err := s.loadLaunchRoleTx(ctx, tx, repo, req.StartID, req.Role, dest)
+		if err != nil {
+			return empty, err
+		}
+		if !m.launchable(r) {
+			return empty, failure("INVALID_STATE", "role "+r.Role+" is not launchable while the start is "+m.st.State)
+		}
+		if !(r.State == CampaignRolePlanned || (r.State == CampaignRoleLaunching && leaseExpired(r))) {
+			return empty, failure("INVALID_STATE", "role "+r.Role+" is "+r.State)
+		}
+		attempt := uuid.NewString()
+		if _, err = tx.Exec(ctx, `UPDATE cairn.campaign_start_role SET state='launching',reason='',detail='',launch_attempt_id=$4,
+			launch_claimed_by=$5,launch_claimed_at=clock_timestamp(),launch_lease_expires_at=clock_timestamp()+make_interval(secs=>$6),
+			expected_binding=NULLIF($7,''),expected_native_session=NULLIF($8,''),updated_at=clock_timestamp()
+			WHERE repo=$1 AND start_id=$2 AND role=$3`, repo, req.StartID, r.Role, attempt, s.channel.Principal, ttl.Seconds(),
+			req.ExpectedBinding, req.ExpectedNativeSession); err != nil {
+			return empty, err
+		}
+		reason := "attempt " + attempt
+		if r.State == CampaignRoleLaunching {
+			reason += " replaces lapsed attempt " + r.Launch.AttemptID
+		}
+		if err = m.transition(r.Role, r.State, CampaignRoleLaunching, reason); err != nil {
+			return empty, err
+		}
+		return m.claimResult(r.Role)
+	})
+}
+
+// RenewCampaignStartLaunch extends a live claim. A lapsed or replaced claim
+// is refused with STALE_LEASE.
+func (s *Store) RenewCampaignStartLaunch(ctx context.Context, req RenewCampaignStartLaunchRequest, dest Destination) (CampaignStartLaunchClaim, error) {
+	var empty CampaignStartLaunchClaim
+	repo, err := s.campaignStartScope(req.Repo, req.RequestID, req.StartID, dest)
+	if err != nil {
+		return empty, err
+	}
+	req.Repo = repo
+	if err = validateCampaignStartRoleName(req.Role); err != nil {
+		return empty, err
+	}
+	if validID(req.AttemptID) != nil {
+		return empty, failure("INVALID_REQUEST", "attempt_id must be a canonical UUID")
+	}
+	ttl, err := campaignStartLeaseTTL(req.LeaseSeconds)
+	if err != nil {
+		return empty, err
+	}
+	input := struct {
+		RenewCampaignStartLaunchRequest
+		Destination string `json:"destination"`
+		AllowLocal  bool   `json:"allow_local"`
+	}{req, dest.Name, dest.AllowLocal}
+	return mutate(ctx, s.eventTransaction(repo), "campaign-start-launch-renew", req.RequestID, input, func(tx pgx.Tx) (CampaignStartLaunchClaim, error) {
+		m, r, err := s.loadLaunchRoleTx(ctx, tx, repo, req.StartID, req.Role, dest)
+		if err != nil {
+			return empty, err
+		}
+		if r.State != CampaignRoleLaunching || r.Launch == nil || r.Launch.AttemptID != req.AttemptID || leaseExpired(r) {
+			return empty, failure("STALE_LEASE", "launch attempt is no longer the live claim for role "+r.Role)
+		}
+		if _, err = tx.Exec(ctx, `UPDATE cairn.campaign_start_role SET launch_lease_expires_at=clock_timestamp()+make_interval(secs=>$4),updated_at=clock_timestamp()
+			WHERE repo=$1 AND start_id=$2 AND role=$3`, repo, req.StartID, r.Role, ttl.Seconds()); err != nil {
+			return empty, err
+		}
+		return m.claimResult(r.Role)
+	})
+}
+
+// checkLaunchAttempt accepts the live attempt (even past its lease while no
+// one has replaced it) or, without an attempt, a role nobody claimed.
+func checkLaunchAttempt(r CampaignStartRole, attemptID string) error {
+	if attemptID == "" {
+		if r.State != CampaignRolePlanned {
+			return failure("STALE_LEASE", "role "+r.Role+" is "+r.State+"; name its launch attempt")
+		}
+		return nil
+	}
+	if r.State != CampaignRoleLaunching || r.Launch == nil || r.Launch.AttemptID != attemptID {
+		return failure("STALE_LEASE", "launch attempt is no longer the live claim for role "+r.Role)
+	}
+	return nil
+}
+
+// BindCampaignStartRole records the real session a launch produced. Binding
+// the lead asks it to accept; binding another role of an accepted start
+// enrolls it at once.
+func (s *Store) BindCampaignStartRole(ctx context.Context, req BindCampaignStartRoleRequest, dest Destination) (CampaignStart, error) {
+	var empty CampaignStart
+	repo, err := s.campaignStartScope(req.Repo, req.RequestID, req.StartID, dest)
+	if err != nil {
+		return empty, err
+	}
+	req.Repo = repo
+	if err = validateCampaignStartRoleName(req.Role); err != nil {
+		return empty, err
+	}
+	if req.AttemptID != "" && validID(req.AttemptID) != nil {
+		return empty, failure("INVALID_REQUEST", "attempt_id must be a canonical UUID")
+	}
+	if validID(req.AgentID) != nil || validID(req.ExecutionID) != nil {
+		return empty, failure("INVALID_REQUEST", "agent_id and execution_id must be canonical UUIDs")
+	}
+	input := struct {
+		BindCampaignStartRoleRequest
+		Destination string `json:"destination"`
+		AllowLocal  bool   `json:"allow_local"`
+	}{req, dest.Name, dest.AllowLocal}
+	return mutate(ctx, s.eventTransaction(repo), "campaign-start-launch-bind", req.RequestID, input, func(tx pgx.Tx) (CampaignStart, error) {
+		m, r, err := s.loadLaunchRoleTx(ctx, tx, repo, req.StartID, req.Role, dest)
+		if err != nil {
+			return empty, err
+		}
+		if r.Mode != "headless" {
+			return empty, failure("INVALID_STATE", "role "+r.Role+" is not a headless launch")
+		}
+		if err = checkLaunchAttempt(r, req.AttemptID); err != nil {
+			return empty, err
+		}
+		if !m.launchable(r) {
+			return empty, failure("INVALID_STATE", "role "+r.Role+" is not launchable while the start is "+m.st.State)
+		}
+		principal := "agent/" + req.AgentID
+		sess, err := campaignStartSessionTx(ctx, tx, repo, req.AgentID, dest.AllowLocal)
+		if err != nil {
+			return empty, err
+		}
+		if !sess.Exists {
+			return empty, failure("NOT_FOUND", "agent session not found")
+		}
+		if sess.ExecutionID != req.ExecutionID || !sess.Current {
+			return empty, failure("STALE_SESSION", "bind the session's current execution")
+		}
+		if r.Launch != nil && ((r.Launch.ExpectedBinding != "" && r.Launch.ExpectedBinding != sess.Binding) ||
+			(r.Launch.ExpectedNativeSession != "" && r.Launch.ExpectedNativeSession != sess.Native)) {
+			return empty, failure("AUTHORITY_DENIED", "session does not match the binding the launch claimed")
+		}
+		if code, detail, err := m.sessionAvailability(principal, sess); err != nil {
+			return empty, err
+		} else if code != "" {
+			return empty, failure("VERSION_CONFLICT", detail)
+		}
+		if err = m.markRole(r, CampaignRoleBound, "", "", principal, req.ExecutionID); err != nil {
+			return empty, err
+		}
+		if err = m.reload(); err != nil {
+			return empty, err
+		}
+		if r.Role == "lead" {
+			if err = m.notifyLead(); err != nil {
+				return empty, err
+			}
+		} else if err = m.enrollReady(); err != nil {
+			return empty, err
+		}
+		if err = m.refreshState(); err != nil {
+			return empty, err
+		}
+		if err = m.notifyChief(r.Role + " bound"); err != nil {
+			return empty, err
+		}
+		return m.finish()
+	})
+}
+
+// FailCampaignStartRole records a launch that cannot produce a session. The
+// role releases its capacity; the chief or root retries it.
+func (s *Store) FailCampaignStartRole(ctx context.Context, req FailCampaignStartRoleRequest, dest Destination) (CampaignStart, error) {
+	var empty CampaignStart
+	repo, err := s.campaignStartScope(req.Repo, req.RequestID, req.StartID, dest)
+	if err != nil {
+		return empty, err
+	}
+	req.Repo = repo
+	if err = validateCampaignStartRoleName(req.Role); err != nil {
+		return empty, err
+	}
+	if req.AttemptID != "" && validID(req.AttemptID) != nil {
+		return empty, failure("INVALID_REQUEST", "attempt_id must be a canonical UUID")
+	}
+	if !validCampaignStartToken(req.Code, 64) || strings.ContainsAny(req.Code, "/") {
+		return empty, failure("INVALID_REQUEST", "code must be a 1-64 byte token")
+	}
+	if !validCampaignStartText(req.Detail, maxCampaignStartDetailBytes) {
+		return empty, failure("INVALID_REQUEST", "detail must be valid UTF-8 of at most 2048 bytes")
+	}
+	input := struct {
+		FailCampaignStartRoleRequest
+		Destination string `json:"destination"`
+		AllowLocal  bool   `json:"allow_local"`
+	}{req, dest.Name, dest.AllowLocal}
+	return mutate(ctx, s.eventTransaction(repo), "campaign-start-launch-fail", req.RequestID, input, func(tx pgx.Tx) (CampaignStart, error) {
+		m, r, err := s.loadLaunchRoleTx(ctx, tx, repo, req.StartID, req.Role, dest)
+		if err != nil {
+			return empty, err
+		}
+		if r.Mode != "headless" {
+			return empty, failure("INVALID_STATE", "role "+r.Role+" is not a headless launch")
+		}
+		if err = checkLaunchAttempt(r, req.AttemptID); err != nil {
+			return empty, err
+		}
+		if err = m.markRole(r, CampaignRoleFailed, req.Code, req.Detail, "", ""); err != nil {
+			return empty, err
+		}
+		if err = m.refreshState(); err != nil {
+			return empty, err
+		}
+		if err = m.notifyChief(r.Role + " launch failed"); err != nil {
+			return empty, err
+		}
+		return m.finish()
+	})
+}
