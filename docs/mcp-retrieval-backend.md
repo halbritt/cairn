@@ -58,15 +58,10 @@ a principal or establish native MCP launch provenance. The read-only constructor
 is a trusted embedding seam, not a containment boundary against a malicious
 backend; even read operations can have the API's ordinary receipt effects.
 
-This interface includes no trial gate, native command policy, broker transport,
-origin binding, current-attempt receipt ledger or protected credential builder.
-An eventual trial backend must debit the sole original attempt gate before any
-preview/version/index/expand effects, enforce original deadlines and resource
-limits, and bind actual results to that attempt. Store current-read validation
-must still run. A separate result-publication contract must establish observed
-search provenance before making pull membership usable. The current native
-launch remains unavailable for that integration; no SDK control kind or native
-launcher behavior is inferred here.
+The embedding application owns native admission, credential selection, and
+attempt resource limits. For a host that associates a search result with an
+attempt before exposing its pull membership, see
+[search result publication](mcp-search-publication.md).
 
 ## Verification
 

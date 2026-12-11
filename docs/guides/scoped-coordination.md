@@ -354,17 +354,18 @@ Deliverables view.
   writes the entire output containing that delta. The inbox-recall bridge includes the
   documentarian brief and ledger delta when both fit within 3,000 bytes and the remaining
   output allowance. If only the brief fits, the delta stays owed for the next wake.
-  `cairn ledger delta --campaign NAME` renders the same delta read-only for diagnosis
-  (it never advances the baseline). Set `CAIRN_DISABLE_CAMPAIGN_DELTA=1` in the hook
-  environment to turn wake deltas off.
+  Use `cairn ledger delta --campaign NAME --session AGENT_UUID:EXECUTION_UUID`
+  for a read-only diagnostic. Supply the hook's epoch with `--epoch EPOCH`.
+  Set `CAIRN_DISABLE_CAMPAIGN_DELTA=1` in the hook environment to turn wake
+  deltas off.
 - `cairn ledger publish|send|complete|ack` (and `cairn agent send --campaign NAME --op-key
   KEY`) persist operation idempotency on the server (`cairn.campaign_operation_journal`).
   Retry any uncertain call with the same `--campaign`, `--op-key`, and arguments; changed
   intent under the same `op_key` refuses with `IDEMPOTENCY_CONFLICT`.
-- Campaign constraints (migration 113) are a fifth ledger kind, `constraint`: corrections
-  from the campaign lead that ride every dispatch. Only the authenticated campaign root
-  (or the operator) writes them (`cairn ledger set --kind constraint`); workers propose
-  through ordinary messages. A constraint carries `--replaces` prose naming the rejected
+- Campaign constraints (`constraint` ledger items) record corrections from the
+  campaign lead. The authenticated campaign root or the operator writes them
+  with `cairn ledger set --kind constraint`. Workers propose constraints through
+  ordinary messages. A constraint carries `--replaces` prose naming the rejected
   approach, an optional `--expires` time (cleared with `--clear-expires`), and exact
   supersession via `--supersedes-key/--supersedes-revision`, which atomically supersedes
   the predecessor. Terminal states (`superseded`, `expired`, `closed`) require a
@@ -373,16 +374,16 @@ Deliverables view.
   (only to an authorized writer) so the correction can be rebased in one step. Every
   mutation is kept in `cairn.campaign_constraint_revision` and read back with
   `cairn ledger history --campaign NAME --key KEY` (operation `ledger-item-history`).
-  Campaign publish/send binds the campaign to the event at publish time; each
-  campaign-bound delivery then carries a `campaign_context` object with the active
-  constraints rendered whole under a hard 2,048-byte cap (omitted entries are counted,
-  never cut). Expiry is effective at read time even if the scheduler is stopped; the
-  scheduler sweep only persists it. A shareable event never carries local constraints,
-  and a local campaign's identity is redacted for hosted readers. Set
-  `CAIRN_CAMPAIGN_CONSTRAINTS=off` on the API service to stop attachment in an
-  emergency: deliveries then carry an explicit disabled marker, while storage and
-  history remain available. Constraint text is campaign guidance; it does not expand
-  owner authorization.
+  Campaign publish/send binds the campaign to the event at publish time. On
+  delivery output such as claim or renew, `campaign_context` carries active,
+  eligible constraints for the bound campaign. Whole constraints fit within
+  a 2,048-byte cap, and the object counts omitted entries. Expiry takes effect
+  when the delivery is read, even if the scheduler is stopped. A shareable
+  event never carries local constraints, and hosted readers see no local
+  campaign identity. Deliveries without active, eligible constraints omit
+  `campaign_context`. Set `CAIRN_CAMPAIGN_CONSTRAINTS=off` on the API service
+  to replace eligible constraint text with a disabled marker. Storage and
+  history remain available, and owner authorization still governs work.
 
 ## Coordinator role inbox and ledger-driven session handoff
 

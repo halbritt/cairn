@@ -63,6 +63,8 @@ Cairn connection. Its `cairn.client-info/1` result separates:
   with `support_basis: "registered_search_contract"` and
   `inspection_support_basis: "registered_search_contract"`. Tests cover the
   registered search arguments, validation and forwarding to the authenticated API.
+  `facade.recall_window: "supported"` also reports local tool support, with
+  `recall_window_support_basis: "registered_search_contract"`.
 - `api.build`: the build returned by one authenticated `/v1/version` request,
   when available. Recognized API declarations set `api.search_memory_budget_bytes`
   and `api.search_min_pull_bytes` to `"supported"` or `"unsupported"`, with
@@ -72,12 +74,17 @@ Cairn connection. Its `cairn.client-info/1` result separates:
   sets `api.inspection_first_fitting_whole_v1` to `"supported"` or `"unsupported"`
   with `inspection_support_basis: "api_inspection_capabilities_v1"` (otherwise
   `"unknown"` with `"no_api_inspection_capability_contract"`).
+  The [recall window](recall-window.md#enabling-it) declaration sets
+  `api.recall_window` to `"supported"` or `"unsupported"`, with
+  `recall_window_support_basis: "api_recall_window_capabilities_v1"`. If the
+  declaration is missing or unrecognized, those fields report `"unknown"`
+  and `"no_api_recall_window_capability_contract"`.
   A valid build remains available even when its optional declarations are unusable.
   Equal revisions, protocol versions and unrelated extra fields never imply support.
 
 The authenticated `/v1/version` response includes `protocol`,
-`inspection_capabilities`, `source_opening_capabilities`, `query_input_capabilities`,
-`preview_capabilities`, and this fixed retrieval declaration:
+`recall_window_capabilities`, `inspection_capabilities`, `source_opening_capabilities`,
+`query_input_capabilities`, `preview_capabilities`, and this fixed retrieval declaration:
 
 ```json
 {"retrieval_capabilities":{"schema":"cairn.retrieval-capabilities/1","search_memory_budget_bytes":true,"search_min_pull_bytes":true}}

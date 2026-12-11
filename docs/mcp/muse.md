@@ -6,9 +6,10 @@ Cairn memory and messaging tools over MCP and the `cairn` skill. It reports
 the harness label `muse` in [observed clients](../client-observations.md).
 
 Before installing, you need a running Cairn API and an ordinary agent token
-file, as described in [MCP setup](overview.md#choose-your-client). Set the
-connection variables `CAIRN_SOCKET`, `CAIRN_TOKEN_FILE`, and
-`CAIRN_COLLECTION` for your installation.
+file, as described in [MCP setup](overview.md#choose-your-client).
+For the plugin, export `CAIRN_SOCKET`, `CAIRN_TOKEN_FILE`, and `CAIRN_REPO`
+with the socket path, token-file path, and collection identifier for your
+installation.
 
 ## Install the plugin
 
@@ -75,7 +76,9 @@ successful request.
 
 ## Connect without the plugin
 
-If you only want the MCP tools, register the stdio server directly:
+If you only want the MCP tools, register the stdio server directly. Set
+`CAIRN_COLLECTION` to the collection identifier you would pass as `CAIRN_REPO`
+to the plugin launcher. This example passes that value to `--repo`.
 
 ```sh
 muse mcp add cairn --user -- "$(command -v cairn)" mcp \

@@ -47,11 +47,11 @@ invocation is one model-facing call, not one transaction.
 `cairn agent index-refs --repo R --task T --run U RECORD_UUID:VERSION...`
 (or the `index-refs` API operation with `exact_refs` on an index compile)
 resolves up to 32 exact record versions into a fresh index receipt with
-ordinary pull arguments. Lexical discovery is bypassed; eligibility,
-mandatory bootstrap, conflict-group closure, destination checks and recall
-window charging are not — the selector is sealed in the receipt
-(`cairn.semantic/21`) and old receipts keep their historical formats and
-remain reconstructible by recompile.
+ordinary pull arguments. The operation skips lexical discovery and still
+checks eligibility, mandatory bootstrap, conflict-group closure, and
+destination. It charges a recall window when the request opts in. The
+selector is sealed in the receipt (`cairn.semantic/21`), and old receipts
+keep their historical formats and remain reconstructible by recompile.
 
 Every requested reference is named in `statuses` as `included`,
 `version_changed` (with the current version; a newer version is never
@@ -142,8 +142,10 @@ first; pulling the same version again does not move an entry), so in a long
 session newer entries can be left out, and the block then sets `more`.
 
 Set `source_inventory_restore: false` in the hook configuration to switch it
-off. The restored block instructs the model to re-fetch through
-`index-refs`, which charges the current recall window like any other index.
+off. To charge an `index-refs` re-fetch to the
+[shared recall allowance](recall-window.md), pass `--window-budget-bytes N`
+with the same scope and window limit. For the API, supply `window_budget_bytes`.
+Lifecycle restoration of the reference block itself is outside the allowance.
 
 ### Not yet available
 

@@ -151,7 +151,7 @@ The feature references below cover behavior, configuration, and failure paths.
 - [Saved handoffs and request status](handoff-request-status.md)
 - [Stopped-session backlog and publisher notification](stopped-session-backlog.md)
 - [Authorized successor event continuity](successor-event-continuity.md)
-- [Delivery health observations](delivery-health.md)
+- [Delivery health and Prometheus starvation alerts](delivery-health.md)
 - [Event pressure, admission limits and rates](event-admission.md)
 - [Closure reservations for replies and wait notices](closure-reservations.md)
 - [Operator review and explicit reissue](event-recovery.md)
@@ -177,6 +177,7 @@ The feature references below cover behavior, configuration, and failure paths.
 - [Fingerprint selected task files](run-artifact-evidence.md)
 - [Link a wrapped execution to its host attempt](host-attempt-link.md)
 - [Report coordinator load and bookkeeping share](coordinator-load-report.md)
+- [Report resource cost per accepted assignment](run-resource-report.md)
 - [Report model work in a coordination workflow](workflow-model-report.md)
 - [Report model work during recovery](recovery-model-report.md)
 

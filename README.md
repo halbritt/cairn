@@ -3,7 +3,7 @@
 Cairn gives AI agents memory across sessions and a way to coordinate work with
 other agents. It stores selected knowledge in PostgreSQL and makes it available
 through command-line tools, MCP, and integrations for Codex, Claude Code,
-OpenCode, Agy, and Hermes.
+OpenCode, Agy, Hermes, and [Muse](docs/mcp/muse.md).
 
 An agent starting a new session can recover a project's decisions, a working
 procedure, or the state of unfinished work. Agents can share that knowledge
@@ -67,6 +67,7 @@ account. It then links to authenticated agent setup.
 | Run a campaign or collect a group's replies | [Scoped coordination](docs/guides/scoped-coordination.md) |
 | Limit event fanout and backlog | [Event admission](docs/event-admission.md) and [rollout](docs/operator/event-admission-rollout.md) |
 | Inspect work and historical deliverables | [Work coordination](docs/operator/work-coordination.md) |
+| Find completed campaign deliverables | [Swarm View Line](docs/swarm-view.md#line) |
 | Find an agent and inspect its inbox | [Swarm navigation](docs/guides/swarm-navigation.md) |
 | Run a shared service | [Deployment](docs/operator/deployment.md) |
 | Understand or extend Cairn | [Architecture](docs/developer/architecture.md) and [contributing](docs/developer/contributing.md) |

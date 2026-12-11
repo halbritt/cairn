@@ -92,6 +92,12 @@ is unknown or an older tool lacks the field, use the existing smaller
 Never retry an unsupported new argument by silently dropping its cap while
 keeping the larger context declaration.
 
+For one [shared recall allowance](recall-window.md) across searches and pulls
+in a context window, set `window_budget_bytes` on a search or start the facade
+with `--recall-window-bytes N`. A search can match or lower the host limit.
+Once the first call establishes the window's allowance, keep that effective
+limit for the rest of the window. Per-call budgets still apply.
+
 For a complete source whose size is unknown, use the explicit
 [source inspection allocation](inspection-allocation.md):
 `{"query":"deployment rollback", "memory_budget_bytes":4500, "inspection_policy":"first-fitting-whole/1"}`.
@@ -110,14 +116,13 @@ search to enlarge an allocation.
 `cairn mcp --tokens` defaults to 16,000 for ordinary searches. `--max-tokens`
 bounds explicit `available_tokens` requests and pull output, defaulting to
 160,000 bytes (configurable up to 1,000,000). Set it lower to enforce a host
-ceiling; it must be at least `--tokens`. `--output-max-bytes` bounds non-strict
-tool output (`cairn_assessments` and `cairn_pull_evidence`), defaulting to
-12,000 bytes (`0` for unbounded; overridden by `CAIRN_MCP_OUTPUT_MAX_BYTES`,
-`CAIRN_TOOL_OUTPUT_MAX_BYTES`, or `CAIRN_UNBOUNDED_TOOL_OUTPUT`). OpenCode's
-native adapter uses the corresponding `tokens`, `max_tokens`, and
-`output_max_bytes` settings. These are limits, not measurements of free
-conversation room. A running MCP process keeps its startup settings and code
-until it is restarted.
+ceiling of at least `--tokens`. `--output-max-bytes` caps the presentation of
+tools such as `cairn_pull_evidence`, `cairn_assessments`, `cairn_agents`, and
+`cairn_event_status`. It defaults to 12,000 bytes and accepts `0` for unbounded
+presentation. With the flag omitted, `CAIRN_MCP_OUTPUT_MAX_BYTES` or
+`CAIRN_TOOL_OUTPUT_MAX_BYTES` can set the cap. `CAIRN_UNBOUNDED_TOOL_OUTPUT=1`
+disables it. See the [OpenCode adapter](opencode-tools.md) for its corresponding
+settings. Restart the MCP process to apply changes to startup settings.
 
 ## Compact responses and tool descriptions
 
@@ -137,13 +142,15 @@ active `facade.search_view`.
 The authenticated `cairn agent recompile` and `explain-page` operations
 remain available for full retained receipt and candidate diagnostics under the
 same profile. Historical recompilation does not prove current eligibility; use
-a current search and pull before acting. This flag does not change the native
-hook's recall text or the SDK native adapter's source-authored search schema.
-With the compact view enabled, search, body-pull and evidence-pull responses are
-checked as final MCP envelopes, including SDK metadata and JSON escaping. If a
-complete result does not fit, the facade returns a bounded `BUDGET_REFUSED`
-result; it does not clip source content. It has no accepted task-outcome or
-subscription-cost claim yet.
+a current search and pull before acting.
+
+With the compact view enabled, the facade checks the full MCP envelopes for
+search and note-body pulls, including metadata and JSON escaping. An oversized
+result returns `BUDGET_REFUSED`. Evidence pulls still have to pass the server's
+receipt and byte limits. A successful evidence result that exceeds the facade's
+presentation cap is spooled to a private local file. The tool returns
+`full_output_path` and includes an excerpt when it fits. Read the complete
+requested extent when checking the evidence.
 
 `--tool-profile compact/2` is the default MCP tool-description profile and
 shortens descriptions and argument-schema descriptions across all memory and
@@ -239,21 +246,19 @@ replaced.
 
 ## Tools
 
+The default facade exposes tools to search and pull memory and evidence, prepare
+and save notes, revise notes, inspect history and assessments, and check the
+connection with `cairn_client_info`. Use the
+[MCP tool reference](reference/mcp-tools.md) for arguments and result fields.
+
+Add `--messaging` to expose session inbox tools. A session-bound messaging
+facade can also use `--documentarian` to expose `cairn_dispatch_status` and the
+campaign editorial status, propose, claim, and apply tools. Campaign roles
+govern operations. See the [dispatch guide](guides/campaign-dispatch.md#inspect)
+and [documentarian guide](guides/campaign-documentarian.md).
+
 Before saving knowledge that may replace an existing note, use
 [`cairn_prepare_note`](#inspect-possible-predecessors-before-saving).
-
-| Tool | Inputs and behavior |
-| --- | --- |
-| `cairn_search` | A `query`, or `browse: true` without a query; optional retry `request_id` and per-call `context` for fields not fixed by the host. Returns mandatory context plus a bounded index. Each entry has a complete `pull_arguments` object for the next call. |
-| `cairn_pull` | Pass an entry's `pull_arguments` unchanged for the full body. Add `span: {offset: 0, length: 4096}` for a partial A/B source, or copy the entry's `summary_span` to read its exact preview source bytes. Use a new request UUID for each range. Reuse identical arguments for retries. Instructions require whole delivery. |
-| `cairn_pull_evidence` | Original `receipt_id` and `handle`, an attached `evidence_id`, its full-object `expected_sha256`, and a retry `request_id`. Optional `span: {offset: 0, length: 4096}` selects at most that many bytes. Shares the body's expansion credits and bytes. |
-| `cairn_remember` | `body` and a stable UUID `request_id`; optional `scope`, `kind`, `shareable`, `entities` and explicit `pins`. Defaults to an ordinary local note. Returns the record ID, version and retry ID, without echoing the body. |
-| `cairn_prepare_note` | Required short subject `query`; optional `entities`, current `context`, `inspection_policy`, `request_id`, `available_tokens`, `memory_budget_bytes` and `min_pull_bytes`. Returns ordinary eligible search previews/handles plus pre-save guidance. Saves no note and performs no edit or retirement. |
-| `cairn_edit` | `record_id`, `expected_version`, a stable UUID `request_id`, and exactly one of `body`, `append` (a verbatim suffix), `replace` (`old_text`/`new_text` for one exact passage), a complete replacement `draft`, `set_sections` for named workstream sections, or `evidence_citations` to replace source references (`[]` clears them). Revises an active A note; text edits preserve citations. See [ordinary citations](evidence-citations.md#ordinary-notes). Returns identifiers without echoing the body. |
-| `cairn_history` | `record_id` with optional `limit`/`before_version` for retained metadata, or positive `version` for one exact body. Add `span: {offset, length}` for a bounded byte excerpt of that version. Historical comparison only; no current eligibility or authority. Uses configured repository, authenticated destination and the tool output budget. See [retained history](record-history.md#native-tools). |
-| `cairn_assessments` | Known `receipt_id` owned by the configured profile. Reads ordered assessment history with reasons and evidence IDs, without evidence bodies. |
-| `cairn_assess` | A complete assessment request with stable `request_id` and reviewed `expected_version`. Appends a review; returns identifiers and attribution without the reason. Agent reviews remain testimony. See [native review workflow](use-outcome-loop.md#native-review-tools). |
-| `cairn_client_info` | No parameters (`{}`). Read-only diagnostic tool returning running MCP facade build identity, active `search_view` and `tool_profile`, budget capabilities, and source-opening binding. |
 
 When the vocabulary of a saved note is unknown, call `cairn_search` with
 `{"browse": true}` to inspect available topics, then pull relevant entries or
@@ -359,12 +364,9 @@ that a note answers the question.
 The `selected` field retains full mandatory bootstrap; index summaries are not
 substitutes for inspecting relevant bodies. Memory content remains fallible data.
 
-`--tokens` defaults to 16,000, supplies the search's available memory room and
-limits the encoded MCP tool result. The host must reserve room for prompts, tool
-definitions, conversation and output separately. This is not a global task budget.
-No tool result is silently truncated. A presentation `BUDGET_REFUSED` may occur
-after an API operation commits; it does not undo a receipt or refund pull credits.
-Use the same request UUID when retrying with sufficient configured room.
+A presentation `BUDGET_REFUSED` can arrive after the API has committed the
+operation and charged its receipt. Reuse the request UUID for an identical
+retry. If you change the search's declared room, use a fresh request UUID.
 
 Tool errors preserve Cairn's error code and any protected-refusal identifier.
 Transport failures are errors, not empty search results. `STALE_HANDLE` requires
@@ -372,51 +374,6 @@ a new search; an unknown receipt returns `NOT_FOUND`. Startup diagnostics use
 stderr, and normal EOF emits no extra Cairn response envelope on stdout.
 
 The facade does not expose operator actions, run observation or automatic capture.
-
-### Complete MCP Tool Catalog & Parameter Reference
-
-Cairn implements ten standard memory MCP tools across discovery, expansion, capture, mutation, inspection, and review (plus seven optional session-inbox tools when `--messaging` is enabled):
-
-1. **`cairn_search`**: Scoped memory search returning mandatory instructions and candidate previews with expansion handles and `pull_arguments`.
-   - *Parameters*: `query` (string), `browse` (boolean), `semantic` (boolean), `semantic_query` (string), `offset` (integer), `available_tokens` (integer), `memory_budget_bytes` (integer), `min_pull_bytes` (integer), `inspection_policy` (string), `advisory_conflicts` (boolean), `entities` (array of `{kind, name}`), `kinds` (array of string), `context` (object), `error_signature_sha256` (string), `request_id` (UUID).
-   - `error_signature_sha256` is a 64-hex digest of a known failure signature. It prefers an eligible exact lesson version linked by an explicitly shareable operator review; it may replace the query but cannot browse, and it does not establish a current failure. See [failure signature search](failure-signature-search.md).
-   - `semantic_query` is explicit natural-language input for indexed semantic discovery only. It requires `semantic: true`, a nonblank lexical `query` and no `browse`; `query` plus `semantic_query` must fit 4,096 UTF-8 bytes, with valid UTF-8, no NUL and no truncation. Repeat the exact input on retries and pages. The client refuses a peer that does not declare `query_input_capabilities.indexed_semantic_query_v1` before submission, the server refuses the field without an indexed backend (`UNSUPPORTED_QUERY_INPUT`), and a response that does not acknowledge `cairn.semantic/20` is refused after submission: the request may already have committed; do not retry or downgrade that request, even with `semantic_query` retained. This is distinct from ordinary `semantic: true` discovery, which returns labelled lexical fallback when the backend is unavailable. See [separate lexical and semantic input](semantic-discovery.md#separate-lexical-and-semantic-input).
-   - `request_id` is an optional UUID for retrying the identical search; it is not a mutation identity.
-2. **`cairn_pull`**: Reads full text or bounded byte excerpt of a memory record using receipt and handle.
-   - *Parameters*: `receipt_id` (UUID), `handle` (UUID), `span` (`{offset: int, length: int}`), `opening_bytes` (integer, 1–768), `force` (boolean), `request_id` (UUID).
-   - Repeated pulls of an already delivered record version or covered span in the same MCP session return `already_delivered: true` without spending a credit unless `force: true` is supplied or `CAIRN_RECALL_DEDUP=0` is set.
-3. **`cairn_pull_evidence`**: Discloses captured evidence object with cryptographic hash verification and optional byte span selection.
-   - *Parameters*: `receipt_id` (UUID), `handle` (UUID), `evidence_id` (UUID), `expected_sha256` (64-hex digest), `span` (`{offset: int, length: int}`), `request_id` (UUID).
-4. **`cairn_remember`**: Captures explicitly selected knowledge note under authenticated profile.
-   - *Parameters*: `body` (1–65536 bytes UTF-8), `kind` (`note` default, `observation`, `claim`, `lesson`, `procedure`, `decision`, or `preference`), `scope` (`repository`, `task`, `run`), `entities` (array), `pins` (object), `shareable` (boolean), `request_id` (UUID).
-5. **`cairn_edit`**: Atomically updates active Class A note, enforcing version locks and optimistic concurrency.
-   - *Parameters*: `record_id` (UUID), `expected_version` (integer), `request_id` (UUID), and exactly one exclusive edit mode: `body` (string), `append` (string), `replace` (`{old_text, new_text}`), `set_sections` (map of heading title to content), `draft` (object), or `evidence_citations` (array of `{evidence_id, expected_sha256, spans}` citation objects; `[]` clears references).
-6. **`cairn_prepare_note`**: Searches candidate predecessors to inform knowledge capture without writing a note.
-   - *Parameters*: `query` (string), `entities` (array), `context` (object), `available_tokens` (integer), `memory_budget_bytes` (integer), `min_pull_bytes` (integer), `inspection_policy` (string), `request_id` (UUID).
-7. **`cairn_client_info`**: Read-only inspection of running MCP facade build identity, active `search_view`, active `tool_profile`, source opening bindings, and budget allowances.
-   - *Parameters*: None (`{}`).
-8. **`cairn_assess`**: Appends qualitative task assessment to an owned retrieval receipt.
-   - *Parameters*: `receipt_id` (UUID), `expected_version` (integer), `task_outcome` (string), `failure_domain` (string), `failure_kind` (string), `error_signature_sha256` (string), `method` (string), `evidence_ids` (array of UUIDs), `reason` (8–4000 trimmed Unicode characters), `request_id` (UUID).
-9. **`cairn_assessments`**: Reads ordered qualitative assessment history for an owned receipt in ascending version order.
-   - *Parameters*: `receipt_id` (UUID).
-10. **`cairn_history`**: Inspects retained historical versions or byte excerpts of a note without operator database access.
-    - *Parameters*: `record_id` (UUID), `version` (positive integer for body, omit/0 for metadata), `before_version` (integer), `limit` (max 100), `span` (`{offset: int, length: int}`), `available_tokens` (integer), `memory_budget_bytes` (integer).
-
-### Tool Profiles, Search Views, and Token Budgeting
-
-- **Tool Profiles (`--tool-profile`)**:
-  - `compact/2` (default): Shortens descriptions across all MCP tools.
-  - `compact/1`: Shortened descriptions for `cairn_search` and `cairn_pull`, leaving other tools full.
-  - `full`: Opt-out restoring full verbose tool descriptions and JSON schemas.
-- **Search View (`--search-view`)**:
-  - `compact/1` (default): Emits `cairn.mcp-search-compact/1`. Retains required instructions, preview passages, handles, `pull_arguments`, paging, and budget fields while stripping repeated query text, ranking scores, and tokenizer debug metadata.
-  - `full`: Opt-out emitting `cairn.mcp-search/1`.
-- **Token Budgeting (`--tokens`, `--max-tokens`, `--output-max-bytes`)**:
-  - `--tokens` (default: 16,000): Configures default memory allowance per tool result.
-  - `--max-tokens` (default: 160,000; configurable up to 1,000,000): Upper limit for explicit `available_tokens` declarations and maximum pull expansion output.
-  - `--output-max-bytes` (default: 12,000; `0` = unbounded; overridden by `CAIRN_MCP_OUTPUT_MAX_BYTES`, `CAIRN_TOOL_OUTPUT_MAX_BYTES`, or `CAIRN_UNBOUNDED_TOOL_OUTPUT`): Bounds non-strict tool output (`cairn_assessments` and `cairn_pull_evidence`), spooling oversized raw responses to disk.
-- **Byte Span Parameters (`span: {offset, length}`)**:
-  - Accepted by `cairn_pull`, `cairn_pull_evidence`, and `cairn_history`. Allows models to read bounded excerpts (e.g., specific lines or sections) of large notes or evidence files without exhausting conversation context. `offset` is a non-negative byte offset inside the source and `length` is a positive maximum byte count; only EOF clips the range. Note pulls accept offset 0–65,535 and length 1–65,536; evidence pulls accept offset 0–1,048,575 and length 1–1,048,576; history spans use the note bounds and require an exact positive `version`. A zero or negative length is refused with `INVALID_REQUEST`. See [index and pull](index-and-pull.md#previews-and-expansion-limits) and [record history](record-history.md#read-a-passage-from-an-earlier-version).
 
 ## Claude Code
 
@@ -485,9 +442,10 @@ retrieval-only access. `--codex-thread` requires each search call to carry `_met
 repository. Repeated searches within a conversation keep that scope; new
 conversations get distinct scopes. This groups a whole conversation, including
 multiple turns, and does not identify execution attempts or prove task outcomes.
-The metadata is a host declaration, not authentication. The API profile still
-controls identity, repository access and destination. Capture remains repository-wide;
-pulls use their original receipts and existing caller/destination checks.
+The API profile controls identity, repository access and destination. Capture
+defaults to repository scope. Explicit `task` and `run` capture use the
+thread-derived labels described in [capture scope](#choose-capture-scope).
+Pulls use their original receipts and existing caller and destination checks.
 
 The flag cannot be combined with `--task` or `--run`. Missing or invalid metadata
 refuses search with `--codex-thread requires tool-call _meta.threadId`; Cairn does
