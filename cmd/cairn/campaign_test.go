@@ -73,12 +73,10 @@ func TestCampaignCLIFullLifecycleAndConfig(t *testing.T) {
 	if lastPath != "/v1/campaign-staffing-get" || lastBody["project"] != "cairn" || lastBody["include_effective"] != true {
 		t.Fatalf("config get: path=%s body=%v", lastPath, lastBody)
 	}
+	// config set without --operator must refuse (operator-only policy write)
 	prefsJSON := `{"dispatch":true,"roles":{"reviewer":{"required_capabilities":["review"],"allowed_routes":["subscription"]}}}`
-	if _, err := run(ctx, append([]string{"campaign", "config", "set", "--project", "cairn", "--expected-revision", "2", "--stdin"}, baseArgs...), strings.NewReader(prefsJSON)); err != nil {
-		t.Fatalf("config set failed: %v", err)
-	}
-	if lastPath != "/v1/campaign-staffing-set" || lastBody["expected_revision"] != float64(2) || lastBody["request_id"] == "" {
-		t.Fatalf("config set: path=%s body=%v", lastPath, lastBody)
+	if _, err := run(ctx, append([]string{"campaign", "config", "set", "--project", "cairn", "--expected-revision", "2", "--stdin"}, baseArgs...), strings.NewReader(prefsJSON)); err == nil || !strings.Contains(err.Error(), "requires --operator") {
+		t.Fatalf("expected non-operator config set refusal, got: %v", err)
 	}
 
 	// preview (never sends client inventory)

@@ -158,6 +158,9 @@ func (s *Store) CampaignStaffingProfile(ctx context.Context, req CampaignStaffin
 }
 
 func (s *Store) SetCampaignStaffingProfile(ctx context.Context, req SetCampaignStaffingProfileRequest) (CampaignStaffingProfile, error) {
+	if err := s.requireOperator(); err != nil {
+		return CampaignStaffingProfile{}, err
+	}
 	var err error
 	if req.Repo, err = s.campaignStaffingScope(req.Repo, req.Project); err != nil {
 		return CampaignStaffingProfile{}, err

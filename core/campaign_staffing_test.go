@@ -100,6 +100,22 @@ func TestCampaignStaffingReportsBlockers(t *testing.T) {
 	}
 }
 
+func TestCampaignStaffingRetryMatchesOnlySelectedRoles(t *testing.T) {
+	req := CampaignStaffingRequest{Repo: "fixture"}
+	inventory := []CampaignStaffingCandidate{staffingFixture("remaining-capacity")}
+	profile := CampaignStaffingProfile{}
+
+	full, err := resolveCampaignStaffing(req, profile, profile, inventory)
+	if err != nil || len(full.Assignments) != 1 || full.Assignments[0].Role != "lead" {
+		t.Fatalf("full preview %+v: %v", full, err)
+	}
+	retry, err := resolveCampaignStaffing(req, profile, profile, inventory, "reviewer")
+	if err != nil || !retry.Ready || len(retry.Assignments) != 1 || retry.Assignments[0].Role != "reviewer" ||
+		retry.Assignments[0].CapacityKey != "remaining-capacity" || retry.SnapshotID == full.SnapshotID {
+		t.Fatalf("reviewer retry %+v: %v", retry, err)
+	}
+}
+
 func TestCampaignStaffingHonorsPermissionsAndPreferenceOrder(t *testing.T) {
 	req := CampaignStaffingRequest{Repo: "fixture", Overrides: CampaignStaffingPreferences{
 		Roles: map[string]CampaignStaffingRolePreferences{
@@ -212,6 +228,9 @@ func TestCampaignStaffingProfileStorage(t *testing.T) {
 		}},
 	}
 	_, err = otherAgent.SetCampaignStaffingProfile(ctx, collectionWrite)
+	requireCode(t, err, "AUTHORITY_DENIED")
+	// Same-collection non-operator writes must also be refused.
+	_, err = agent.SetCampaignStaffingProfile(ctx, collectionWrite)
 	requireCode(t, err, "AUTHORITY_DENIED")
 	_, err = otherAgent.PreviewCampaignStaffing(ctx, CampaignStaffingRequest{Repo: repo}, nil)
 	requireCode(t, err, "AUTHORITY_DENIED")

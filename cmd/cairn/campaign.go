@@ -17,7 +17,7 @@ const campaignHelp = `Cairn campaign staffing and durable lifecycle (authenticat
 
 Subcommands:
   cairn campaign config get [--project NAME] [--revision N] [--effective]
-  cairn campaign config set [--project NAME] (--file PATH | --stdin) [--expected-revision N] [--request-id UUID]
+  cairn campaign config set --operator [--project NAME] (--file PATH | --stdin) [--expected-revision N] [--request-id UUID]
   cairn campaign preview [--project NAME] [--workspace PATH] [--dispatch | --no-dispatch] [--override-file PATH] [--role-override ROLE=JSON]...
   cairn campaign start --campaign NAME [--project NAME] [--workspace PATH] [--description TEXT | --description-file PATH] [--local | --shareable] [--dispatch | --no-dispatch] [--override-file PATH] [--role-override ROLE=JSON]... [--expected-snapshot ID] [--reply-to PRINCIPAL] [--request-id UUID]
   cairn campaign accept --start-id UUID [--reason TEXT] [--request-id UUID]
@@ -111,6 +111,9 @@ func campaignConfigCommand(ctx context.Context, args []string, input io.Reader, 
 		if !isLedgerConnectionFlag(name) && !allowed[name] {
 			return nil, invalid(fmt.Sprintf("--%s is not valid for campaign config %s", name, sub))
 		}
+	}
+	if sub == "set" && !*conn.operatorMode {
+		return nil, &core.Error{Code: "AUTHORITY_DENIED", Message: "campaign config set requires --operator; agent/API profiles cannot mutate collection or project staffing profiles"}
 	}
 	repo, callOp, err := conn.operation(ctx, "campaign", provided, client, callerSession)
 	if err != nil {

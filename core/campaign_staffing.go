@@ -104,6 +104,12 @@ func (s *Store) PreviewCampaignStaffing(ctx context.Context, req CampaignStaffin
 // campaignStaffingPreviewTx shares resolution with campaign start. A writer
 // using read committed can hold the profile lock until it records the plan.
 func campaignStaffingPreviewTx(ctx context.Context, tx pgx.Tx, req CampaignStaffingRequest, inventory []CampaignStaffingCandidate) (CampaignStaffingPreview, error) {
+	return campaignStaffingPreviewRolesTx(ctx, tx, req, inventory, nil)
+}
+
+// campaignStaffingPreviewRolesTx matches only retryable roles selected by the
+// lifecycle caller. The caller excludes the capacity kept by other roles.
+func campaignStaffingPreviewRolesTx(ctx context.Context, tx pgx.Tx, req CampaignStaffingRequest, inventory []CampaignStaffingCandidate, onlyRoles []string) (CampaignStaffingPreview, error) {
 	collection, err := campaignStaffingProfileTx(ctx, tx, req.Repo, "", 0)
 	if err != nil {
 		return CampaignStaffingPreview{}, err
@@ -115,10 +121,10 @@ func campaignStaffingPreviewTx(ctx context.Context, tx pgx.Tx, req CampaignStaff
 			return CampaignStaffingPreview{}, err
 		}
 	}
-	return resolveCampaignStaffing(req, collection, project, inventory)
+	return resolveCampaignStaffing(req, collection, project, inventory, onlyRoles...)
 }
 
-func resolveCampaignStaffing(req CampaignStaffingRequest, collection, project CampaignStaffingProfile, inventory []CampaignStaffingCandidate) (CampaignStaffingPreview, error) {
+func resolveCampaignStaffing(req CampaignStaffingRequest, collection, project CampaignStaffingProfile, inventory []CampaignStaffingCandidate, onlyRoles ...string) (CampaignStaffingPreview, error) {
 	if req.Workspace != "" && (!filepath.IsAbs(req.Workspace) || filepath.Clean(req.Workspace) != req.Workspace ||
 		len(req.Workspace) > 4096 || !utf8.ValidString(req.Workspace) || strings.ContainsRune(req.Workspace, 0)) {
 		return CampaignStaffingPreview{}, failure("INVALID_REQUEST", "workspace must be a canonical absolute path")
@@ -134,6 +140,13 @@ func resolveCampaignStaffing(req CampaignStaffingRequest, collection, project Ca
 	roles := campaignStaffingRoles[:4]
 	if *prefs.Dispatch {
 		roles = campaignStaffingRoles[:]
+	}
+	if len(onlyRoles) != 0 {
+		roles = slices.DeleteFunc(slices.Clone(roles), func(role string) bool {
+			return !slices.Contains(onlyRoles, role)
+		})
+		onlyRoles = slices.Clone(onlyRoles)
+		slices.Sort(onlyRoles)
 	}
 	options := make([][]CampaignStaffingAssignment, len(roles))
 	reasons := make([]CampaignStaffingBlocker, len(roles))
@@ -160,7 +173,8 @@ func resolveCampaignStaffing(req CampaignStaffingRequest, collection, project Ca
 	payload, err := json.Marshal(struct {
 		Preview    CampaignStaffingPreview     `json:"preview"`
 		Candidates []CampaignStaffingCandidate `json:"inventory"`
-	}{out, candidates})
+		OnlyRoles  []string                    `json:"only_roles,omitempty"`
+	}{out, candidates, onlyRoles})
 	if err != nil {
 		return CampaignStaffingPreview{}, err
 	}

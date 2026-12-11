@@ -13,9 +13,9 @@ import (
 )
 
 type campaignArgs struct {
-	Action      string         `json:"action" jsonschema:"Required action: help, config_get, config_set, preview, start, accept, decline, status, list, retry, result, cancel, reconcile, or launchers."`
+	Action      string         `json:"action" jsonschema:"Required action: help, config_get, preview, start, accept, decline, status, list, retry, result, cancel, reconcile, or launchers."`
 	Params      map[string]any `json:"params,omitempty" jsonschema:"Action-specific parameters object. Call action=help to inspect exact required and optional fields, preferences schema, and state/blocker codes."`
-	RequestID   string         `json:"request_id,omitempty" jsonschema:"Stable retry UUID for mutating actions (config_set, start, accept, decline, retry, result, cancel, reconcile); reuse identically on retry."`
+	RequestID   string         `json:"request_id,omitempty" jsonschema:"Stable retry UUID for mutating actions (start, accept, decline, retry, result, cancel, reconcile); reuse identically on retry."`
 	AgentID     string         `json:"agent_id,omitempty" jsonschema:"Your registered agent UUID. Only when automatic session lookup fails."`
 	ExecutionID string         `json:"execution_id,omitempty" jsonschema:"Your current execution UUID. Required with agent_id."`
 }
@@ -69,8 +69,6 @@ func (t messagingTools) campaign(ctx context.Context, request *mcp.CallToolReque
 	switch action {
 	case "config_get":
 		return t.campaignConfigGet(ctx, args)
-	case "config_set":
-		return t.campaignConfigSet(ctx, args)
 	case "preview":
 		return t.campaignPreviewOp(ctx, request, args)
 	case "start":
@@ -114,30 +112,6 @@ func (t messagingTools) campaignConfigGet(ctx context.Context, args campaignArgs
 		Project:          p.Project,
 		Revision:         p.Revision,
 		IncludeEffective: p.Effective,
-	}, &out)
-	return t.boundedToolResult(out, err, t.config.AvailableTokens)
-}
-
-func (t messagingTools) campaignConfigSet(ctx context.Context, args campaignArgs) (*mcp.CallToolResult, any, error) {
-	type params struct {
-		Project          string                            `json:"project,omitempty"`
-		ExpectedRevision int64                             `json:"expected_revision,omitempty"`
-		Preferences      *core.CampaignStaffingPreferences `json:"preferences"`
-	}
-	p, err := decodeCampaignObject[params](args.Params)
-	if err != nil {
-		return t.boundedToolResult(nil, err, 0)
-	}
-	if p.Preferences == nil {
-		return t.boundedToolResult(nil, messagingError("INVALID_REQUEST", "params.preferences object is required for action=config_set"), 0)
-	}
-	var out core.CampaignStaffingProfile
-	err = t.client.Call(ctx, "campaign-staffing-set", core.SetCampaignStaffingProfileRequest{
-		RequestID:        resolveMCPRequestID(args.RequestID),
-		Repo:             t.config.Scope.Repo,
-		Project:          p.Project,
-		ExpectedRevision: p.ExpectedRevision,
-		Preferences:      *p.Preferences,
 	}, &out)
 	return t.boundedToolResult(out, err, t.config.AvailableTokens)
 }
@@ -490,8 +464,7 @@ func campaignContractHelp() map[string]any {
 			"roles":    "map[role]{required_capabilities, required_harness, required_model, allowed_routes, preferred_harnesses, preferred_models, preferred_routes}; null/omitted inherits, [] or \"\" clears",
 		},
 		"actions": map[string]string{
-			"config_get": "params:{project?, revision?, effective?}",
-			"config_set": "request_id?, params:{project?, expected_revision?, preferences:{dispatch?, roles?}}",
+			"config_get": "params:{project?, revision?, effective?} (profile writes are operator-only via CLI: cairn campaign config set --operator)",
 			"preview":    "params:{project?, workspace?, overrides?:{dispatch?, roles?}} (server loads trusted inventory)",
 			"start":      "request_id?, params:{campaign, project?, workspace?, description?, sensitivity?, overrides?, expected_snapshot_id?, reply_to?}",
 			"accept":     "request_id?, params:{start_id, reason?} (selected lead session only)",
@@ -515,7 +488,7 @@ func campaignContractHelp() map[string]any {
 
 func compactCampaignSchema() (*jsonschema.Schema, error) {
 	return compactSchemaFor[campaignArgs]("cairn_campaign", map[string]string{
-		"action":       "help|config_get|config_set|preview|start|accept|decline|status|list|retry|result|cancel|reconcile|launchers.",
+		"action":       "help|config_get|preview|start|accept|decline|status|list|retry|result|cancel|reconcile|launchers.",
 		"params":       "Action params (call action=help).",
 		"request_id":   "Retry UUID for writes.",
 		"agent_id":     "Agent UUID (fallback).",

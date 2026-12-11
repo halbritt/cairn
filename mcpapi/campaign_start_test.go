@@ -17,8 +17,6 @@ func TestMCPCampaignUnifiedToolLifecycle(t *testing.T) {
 		switch call.Operation {
 		case "campaign-staffing-get":
 			return core.CampaignStaffingProfile{Repo: "repo", Project: "cairn", Revision: 1}, nil
-		case "campaign-staffing-set":
-			return core.CampaignStaffingProfile{Repo: "repo", Project: "cairn", Revision: 2}, nil
 		case "campaign-start-preview":
 			return core.CampaignStaffingPreview{Schema: core.CampaignStaffingSchema, Repo: "repo", Project: "cairn", SnapshotID: "snap-1", Ready: true}, nil
 		default:
@@ -50,18 +48,12 @@ func TestMCPCampaignUnifiedToolLifecycle(t *testing.T) {
 		t.Fatalf("help must not invoke API")
 	}
 
-	// 2. config_get, config_set, preview
+	// 2. config_get and preview (config_set is operator-only CLI, absent from MCP)
 	if res := callTool(map[string]any{"action": "config_get", "params": map[string]any{"project": "cairn", "effective": true}}); res.IsError {
 		t.Fatalf("config_get failed: %+v", res)
 	}
-	if res := callTool(map[string]any{
-		"action": "config_set", "request_id": uuid.NewString(),
-		"params": map[string]any{
-			"project": "cairn", "expected_revision": 1,
-			"preferences": map[string]any{"dispatch": true, "roles": map[string]any{"lead": map[string]any{"preferred_routes": []string{"subscription"}}}},
-		},
-	}); res.IsError {
-		t.Fatalf("config_set failed: %+v", res)
+	if res := callTool(map[string]any{"action": "config_set", "params": map[string]any{"project": "cairn"}}); !res.IsError {
+		t.Fatalf("expected config_set refusal on MCP, got %+v", res)
 	}
 	prevRes := callTool(map[string]any{
 		"action": "preview",
@@ -129,7 +121,7 @@ func TestMCPCampaignUnifiedToolLifecycle(t *testing.T) {
 
 	calls := api.taken()
 	wantOps := []string{
-		"campaign-staffing-get", "campaign-staffing-set", "campaign-start-preview",
+		"campaign-staffing-get", "campaign-start-preview",
 		"campaign-start-create", "campaign-start-accept", "campaign-start-accept",
 		"campaign-start-get", "campaign-start-list", "campaign-start-retry",
 		"campaign-start-get", "campaign-start-result", "campaign-start-cancel",
@@ -138,11 +130,11 @@ func TestMCPCampaignUnifiedToolLifecycle(t *testing.T) {
 	if got := operations(calls); strings.Join(got, ",") != strings.Join(wantOps, ",") {
 		t.Fatalf("ops mismatch:\ngot:  %v\nwant: %v", got, wantOps)
 	}
-	if _, hasInv := calls[2].Body["inventory"]; hasInv {
-		t.Fatalf("MCP preview must never pass inventory: %v", calls[2].Body)
+	if _, hasInv := calls[1].Body["inventory"]; hasInv {
+		t.Fatalf("MCP preview must never pass inventory: %v", calls[1].Body)
 	}
-	if calls[4].AgentID != selfAgent || calls[5].Body["decline"] != true {
-		t.Fatalf("accept/decline headers/body mismatch: %+v %+v", calls[4], calls[5])
+	if calls[3].AgentID != selfAgent || calls[4].Body["decline"] != true {
+		t.Fatalf("accept/decline headers/body mismatch: %+v %+v", calls[3], calls[4])
 	}
 
 	// 4. Unknown params must fail loudly (never silently ignored).
