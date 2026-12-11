@@ -93,9 +93,11 @@ leaving final acceptance, holds, and constraints to the Lead. See
 constraint`) that rides eligible campaign deliveries in `campaign_context` to
 carry active rules and corrections.
 
-**Deliverable**: A completed campaign assignment result explicitly marked
-`--item-result-role deliverable` (as distinct from `evidence`) so Swarm Line
-surfaces it in **Deliverables**.
+**Deliverable**: A completed campaign assignment result with stored
+`result_role=deliverable` (set via `--item-result-role deliverable` on
+`cairn ledger complete`, or `--result-role deliverable` on `cairn ledger set`
+and `cairn ticket close`, as distinct from `evidence`) so Swarm Line surfaces it
+in **Deliverables**.
 
 ## Lifecycle integration
 
@@ -162,8 +164,10 @@ projection storage or resurrection across refreshes.
 **Work Artifact** *(writer retired)*:
 Historical registered deliverable identity (`work-artifacts/1`, retired under
 [decision 0027](docs/decisions/0027-retire-work-advice-and-artifacts.md)). Active
-deliverable classification in campaigns uses `--item-result-role deliverable`, and
-run-time file fingerprinting uses `--artifact` ([run artifact evidence](docs/run-artifact-evidence.md)).
+deliverable classification in campaigns stores `result_role=deliverable`
+(`--item-result-role deliverable` on `ledger complete`, `--result-role deliverable`
+on `ledger set` and `ticket close`), and run-time file fingerprinting uses
+`--artifact` ([run artifact evidence](docs/run-artifact-evidence.md)).
 
 **Work Artifact Link** *(writer retired)*:
 Historical revisioned relationship from a work item to a registered artifact

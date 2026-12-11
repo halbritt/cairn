@@ -14,20 +14,23 @@ scope device-local return state without turning Swarm into an action controller?
 ## Decisions
 
 1. **Plant as quiet overview and Needs you as the Decision Desk.** Plant previews
-   up to three eligible human decisions (`human_decision: true`: operator-owned
-   ledger decisions, resolvable board questions, and direct decisions) beside the
-   full unresolved count (`decisions.count`) and active commitments, while `/needs`
-   renders the full filterable queue and separates maintenance alerts under
-   **Standing rows**.
+   up to three active human decisions on desktop, or two on phones
+   (`human_decision: true`: operator-owned ledger decisions, resolvable board
+   questions, and direct decisions), beside the full unresolved count
+   (`decisions.count`) and active commitments, while `/needs` renders the full
+   filterable queue and groups maintenance alerts under **Inbox and
+   maintenance** with nested **Standing rows**.
 2. **Issue evidence binds requests to immutable targets and independent checks.**
    An operator binds an open direct request via `cairn swarm issue-bind` (`migration
    107`) with an objective, immutable artifact revision (`record:...@version`,
    `git:...`, or `sha256:...`), operation, postconditions, and designated
    verifier. Scoped instructions record `"issue": {"issue_id": ..., "revision": N}`
-   on causal replies; attributed execution claims and independent verifier checks
-   (`cairn.issue-report/1`) advance state (`open`, `instructed`, `executed`,
-   `verified`, `reopened`, `unknown`) without equating delivery acknowledgment or
-   free-form replies with verification.
+   on causal replies; qualifying typed execution reports from the bound executor
+   and independent verifier checks (`cairn.issue-report/1`) advance state
+   (`open`, `instructed`, `executed`, `verified`, `reopened`, `unknown`) without
+   equating delivery acknowledgment, typed `claim` reports, or free-form replies
+   with execution or verification (a typed `claim` can change evidence currentness
+   and require a fresh check without establishing execution).
 3. **Device-local review checkpoints and deferrals.** Browser deferral
    (**Deferred** / revisit time) and returning-operator change digests are keyed to
    `decisions.scope` (`principal`, `collection`, restore `generation`), keeping

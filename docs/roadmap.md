@@ -31,7 +31,8 @@ and the `cd1` / `cairn-c/1` symbolic message contract (`CAIRN-810`,
 `CAIRN-819`–`CAIRN-822`) are in source, and campaign roles (`documentarian`,
 `dispatch`), constraints, delivery deltas, shared per-window search/pull
 allowances, and bounded source inventories landed across migrations `099`–`114`.
-Any remaining consolidation or default-adoption follow-ups live in Plane.
+Track any remaining consolidation or default-adoption follow-ups under
+`CAIRN-807` and its child tickets.
 
 ### Hybrid runtime (CAIRN-301)
 
@@ -76,7 +77,7 @@ Delivered (V1–V6, V10–V11):
   (`CAIRN-1062`, migration `112`) also landed; wake and restored-context
   charging remain outside the window allowance.
 
-Remaining open under CAIRN-826 (check Plane for current status):
+Design follow-ups under `CAIRN-826`:
 
 | Step | Work item | Result |
 | --- | --- | --- |

@@ -76,8 +76,14 @@ competing positions. A stale handle requires a fresh search.
 `span: {"offset": N, "length": N}` selects a byte excerpt. `opening_bytes`
 optionally changes the separately returned prefix for a span; it requires a
 span and is limited to 1–768 bytes when supplied. A fragment or opening is not
-sufficient context for broader claims about the note. See
-[note spans and openings](../note-span-openings.md).
+sufficient context for broader claims about the note. Within an MCP process
+session, repeating `cairn_pull` for an already-delivered record version or
+covered span returns `{"already_delivered": true, ...}` in memory without
+spending a credit or calling the API; pass `force: true` (with a new
+`request_id`) to bypass deduplication and re-read, or set
+`CAIRN_RECALL_DEDUP=0` to disable it. See
+[note spans and openings](../note-span-openings.md) and
+[index and pull](../index-and-pull.md).
 
 ### `cairn_pull_evidence`
 

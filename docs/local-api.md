@@ -181,15 +181,17 @@ sharing the same Unix account.
 In another terminal, submit one JSON request to an agent operation:
 
 ```sh
-cairn agent create < note-request.json
-cairn agent compile < compile-request.json
+cairn agent --profile agent create < note-request.json
+cairn agent --profile agent compile < compile-request.json
 ```
 
-`--token-file FILE` and `--socket PATH` select another provisioned profile or
-socket. Each omitted flag uses its default under `CAIRN_HOME`, or under
-`$HOME/.local/share/cairn` when `CAIRN_HOME` is unset. Supplying both paths
-avoids home-directory lookup, so an agent with neither environment variable can
-still connect. An explicitly empty path returns `INVALID_REQUEST`; an invalid
+`--profile NAME` selects `event-profiles/NAME.token` under `CAIRN_HOME` (or
+`$HOME/.local/share/cairn`), matching the `cairn profile create` recipe above.
+`--token-file FILE` and `--socket PATH` select another provisioned credential or
+socket. Omitting `--profile` and `--token-file` falls back to root
+`agent.token` on an unenrolled setup, and each omitted flag uses its default
+directory; supplying both paths avoids home-directory lookup, so an agent with
+neither environment variable can still connect. An explicitly empty path returns `INVALID_REQUEST`; an invalid
 explicit token path is not replaced with the default token. The agent client
 never opens the database. Use the same request UUID for a transport retry. The
 server has bounded request bodies and deadlines; an HTTP write failure does not roll back a committed mutation.
@@ -228,7 +230,7 @@ write or retry reservation.
 With a provisioned agent token, save text without constructing a `create` request:
 
 ```sh
-cairn agent remember --kind lesson --shareable 'Run make test-integration for storage changes.'
+cairn agent --profile agent remember --kind lesson --shareable 'Run make test-integration for storage changes.'
 ```
 
 `remember` is a client command that calls the existing `/v1/create` endpoint.
@@ -252,7 +254,7 @@ reuse it with the same options and text:
 
 ```sh
 capture_request="$(python3 -c 'import uuid; print(uuid.uuid4())')"
-cairn agent remember --shareable --request-id "$capture_request" 'Check integration before shipping storage changes.'
+cairn agent --profile agent remember --shareable --request-id "$capture_request" 'Check integration before shipping storage changes.'
 ```
 
 Repeating the second command returns the same record. Changing its text or scope
@@ -264,7 +266,7 @@ For a file you have explicitly chosen to capture:
 
 ```sh
 capture_request="$(python3 -c 'import uuid; print(uuid.uuid4())')"
-cairn agent remember --request-id "$capture_request" --stdin < note.txt
+cairn agent --profile agent remember --request-id "$capture_request" --stdin < note.txt
 ```
 
 Use a new request ID for a new note. Empty/blank input, invalid UTF-8, input over
@@ -283,7 +285,7 @@ search/pull another writer's shareable note within the same authorized repositor
 Authenticated `version` takes `{}` and reports the running API executable without
 reading repository data. `cairn agent ... version` also reports its own CLI build
 and needs no stdin request. [Build identity and limitations](build-identity.md).
-Authenticated `clients` takes `{}` or `{"limit":1..100}` and lists only the caller's
+Authenticated `clients` takes `{}` or `{"limit":1..128}` (defaulting to `50` when omitted) and lists only the caller's
 own volatile client observations; see [observed clients](client-observations.md).
 
 Selected core memory, observation, and session-scoped operations include

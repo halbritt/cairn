@@ -10,17 +10,21 @@ inputs. The generation-local retained format remains supported separately.
 The Go validation rules are shared by the bootstrap association reader and
 the native retained hook reader in
 [`retained_package.go`](../../internal/lifecycle/coordination/retained_package.go).
-The earlier Python `stage-retained` producer was retired with the Python
-lifecycle closure in `2046de3a`; active host generations use Go-only
-`cairn.lifecycle-compatibility/2` staging via
-[`stage_lifecycle_compatibility.py`](../../scripts/stage_lifecycle_compatibility.py).
+Active host generations use Go-only `cairn.lifecycle-compatibility/2` staging via
+`stage` in
+[`stage_lifecycle_compatibility.py`](../../scripts/stage_lifecycle_compatibility.py),
+while that script retains legacy `stage-retained` and `inspect --legacy`
+subcommands only for original pinned `/2` retained-package selections (the
+Python `integrations/lifecycle/` runtime sources were retired in `2046de3a`).
 These Go readers inspect historical selection data without executing Python
 source or an interpreter. Passing them does not establish native refresh, runtime
 adoption, reverse custody, authenticated drain, or permission to operate a host.
 
-## Selection and publication
+## Selection and publication (legacy package handling)
 
-The producer accepts a plan with exactly `id`, `package`, and `material`.
+For original pinned `/2` retained-package inputs, the legacy `stage-retained`
+subcommand accepts a plan with exactly `id`, `package`, and `material` (active
+host generations use Go-only `stage` instead).
 `id` is a canonical nonzero UUID. `material` maps every declared generation data
 filename to an original source pin. A pin has exactly lowercase `path` and
 `sha256`: a canonical absolute path and lowercase SHA-256 of its actual bytes.
@@ -158,12 +162,13 @@ hook and the captured Python `/2` hook after reverse. There was no native/model
 call. The captured 17-file closure used its byte-preserved selected sidecar; its
 file-table digest remained distinct from the sidecar byte digest.
 
-Step A stops the watcher before either exchange. The fixture checks stopped
+Historically, step A of that cutover stopped the watcher before either
+exchange; the retired `scripts/check_r07_captured_watcher.py` fixture checked stopped
 forward exchange and restart on `/3`, stopped reverse and restart on the
 original selection, owner wake and settlement, and refusal to exchange while
 the watcher holds the lock. A held-lock refusal cannot be converted into a
 positive by weakening the fence or forcing the exchange. Any named watcher
-contract failure stops the check; a partial run cannot qualify this boundary.
+contract failure stopped the check; a partial run could not qualify that boundary.
 
 Go watcher adoption requires selecting the supported Go unit while preserving
 byte-exact reverse, the same lock identity, and mixed-unit membership.
@@ -181,14 +186,16 @@ remain in force.
 The issued operations are context `ack`, `complete`, `respond`, `finish-reply`,
 compact `read`, `inspect`, `settle`, `advance`, and the tool-cued `drain`.
 `acknowledgement` is the context field that issues `ack`, rather than another
-CLI spelling. The focused process tests execute those tails through independent
-Go and Python `/3` frontends for bound, unbound-with-memory and coordination-only
-profiles. They assert journal commitments, exact API arguments/results, separate
-neighbor delivery, and refusals before store effects. This proves frontend
-behavior with disposable protocol fixtures, not final-image roster adoption.
+CLI spelling. Historically, retired Python fixture scripts (removed with the
+Python runtime in `2046de3a`) exercised those tails through Go and Python `/3`
+frontends. Current unit verification runs in Go under
+`internal/lifecycle/coordination/compatibility_test.go`, covering checked Go
+launcher selection, issued inbox argv, handoff preflight, compact advance, and
+reminder/deadline handling across bound, unbound-with-memory, and
+coordination-only profiles without claiming final-image roster adoption:
 
 ```sh
-mise run test:unit -- scripts/test_issued_inbox_compatibility.py -v
+mise run test:unit -- ./internal/lifecycle/coordination -run '^TestCompatibility(LauncherAndIssuedArgv|IssuedArgvPrefersCheckedGoLauncher|HandoffAndInboxCommandPreflight|CompactAndAdvance|ReminderCueAndDeadline)' -count=1 -v
 ```
 
 ## Consumer adapters and validation scope
@@ -223,31 +230,27 @@ profile, closure and entry stays inside the finite catalog root, and hook
 selections still require `disposable-fixture`. External original inputs supported
 by the explicit bootstrap/package helpers do not grant native census coverage.
 
-The focused checks use the real Go publisher, maintained Python producer and
-inspector, independent Go validator, full bootstrap association and native
-retained reader/launch selection. Disposable three-host shapes include all five
-harnesses, shared Codex multiplicity, bound/unbound and coordination-only roles,
-multiple closures, aliases and facade/delegate. Refusals cover undeclared and
-declared extras, evidence hashes/disagreement, wrong member/binding/argv,
-unsupported multiplicity, changed source, wrong closure/delegate/alias root,
-and absent, changed or inconsistent sidecars.
+Historically, retired Python producer and census scripts (removed in `2046de3a`)
+exercised real Go publication alongside the Python producer and `strace`-captured
+Python exec/exit frames over synthetic registrations and declared settings inputs.
+Current Go unit coverage lives in `internal/lifecycle/coordination`:
 
-The public census regression uses two Claude package selections with a 284-byte
-coordination facade and delegate, a memory alias, distinct complete role
-closures, separated original bindings, safe `0755` profile parents and
-duplicate-last profile bytes. The maintained session producer uses synthetic
-registration. Effective settings and listing are declared fixture inputs;
-owned Python exec/exit frames are collected with `strace` under the existing
-disable guards. Full public census results and file facts are asserted, with
-wrong package/member/entry/closure/source/observed argv refusals. This is source
-and process unit coverage, not a native client run, supported refresh or host
-admission. Malformed native evidence also refuses through the public staging
-and inspection CLIs without publication, traceback or inspection effects.
+- `compatibility_test.go`: checked Go `/2` compatibility staging, issued inbox
+  argv, Go-only receipt selection (`TestGoOnlyReceiptSelectsItsCheckedGoLauncher`),
+  and refusal of Python fields/retained vectors (`TestGoOnlyReceiptRefusesPythonFieldsAndRetainedVectors`).
+- `retained_package_test.go`: bootstrap selector fields and `/2` retained-package
+  validation (`TestRetainedPackageBootstrapSelectorFields`).
+- `shared_unit_census_retained_test.go`: retained census session and watcher
+  retained-row checks (`TestR06RetainedCensusSession`,
+  `TestWatchCensusRetainedPythonRow`).
+
+These Go unit checks remain data-contract and fixture evidence, not a native
+client run, supported refresh, or host admission:
 
 ```sh
-mise run test:unit -- scripts/test_retained_lifecycle_package.py scripts/test_r04_retained2_hook_settings.py -v
+mise run test:unit -- ./internal/lifecycle/coordination -run '^Test(Compatibility|GoOnlyReceipt)' -count=1 -v
 mise run test:unit -- ./internal/lifecycle/coordination -run '^TestRetainedPackage' -count=1 -v
-mise run test:unit -- scripts/test_r06_retained_hook_census.py -v
+mise run test:unit -- ./internal/lifecycle/coordination -run '^Test(R06RetainedCensusSession|WatchCensusRetainedPythonRow)' -count=1 -v
 ```
 
 The optional test-only `CAIRN_RETAINED_PACKAGE_SOURCE_FIXTURE` selects a pinned

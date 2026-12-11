@@ -5,18 +5,20 @@ explicitly selected Claude executable. It runs in the existing hybrid-runtime
 isolation wrapper, with disposable homes, a local scripted Messages provider
 and a synthetic Cairn API. It uses no model account or production installation.
 
-The fixture stages immutable selections A and B with the real R-02 installer
-and R-04 hook renderer. For unbound selections the current renderer uses checked Go
-for recall and tool observation with H13, and `memory-capture` for PreCompact and
-SessionEnd with H150. Select `--profile bound-agent-tools` to use the existing
-enabled binding with `agent_tools` recall: SessionStart and UserPromptSubmit
-select checked Go `memory` with H13 and the same eight flags/stdin. The producer
-also selects Go for bound `agent_tools` PostToolUse/PostToolUseFailure; other
-bound tool modes retain Python. The fixture covers eleven start/prompt cases
-and two native Read cases per profile (`unbound` or `bound-agent-tools`): one
-successful read and one missing-file failure. The default profile is `unbound`.
-Coordination reaches the receipt-checked
-private Go image. `strace` binds each
+The fixture stages immutable Go-only `cairn.lifecycle-compatibility/2`
+selections A and B (receipts carry no `snapshot_root`) with the R-02
+compatibility stager and R-04 hook renderer. For unbound selections
+(`--profile unbound`, the default), every reached memory and coordination hook
+runs the receipt-checked Go binary (`implementation == "go"`), using H13 for
+recall/tool observation and `memory-capture` with H150 for PreCompact and
+SessionEnd. Select `--profile bound-agent-tools` to use the enabled binding with
+`agent_tools` recall: SessionStart, UserPromptSubmit, PostToolUse, and
+PostToolUseFailure all assert `implementation == "go"` and run checked Go
+`memory` with H13 and the eight receipt-selection flags. Other bound tool modes
+remain outside this fixture. The fixture covers eleven start/prompt cases and
+two native Read cases per profile (`unbound` or `bound-agent-tools`): one
+successful read and one missing-file failure. Coordination reaches the
+receipt-checked private Go image. `strace` binds each
 startup, prompt and tool hook's launcher to the program and literal argv it executes in the same PID,
 and checks that process's exit status. Native settings and hook-listing
 readback must match the selected generation. Unexpected generation launchers,
@@ -42,15 +44,19 @@ the native session, Read input, tool-use ID and success/error event; stdout,
 stderr and exit status come from that process. A successful assistant message
 alone cannot qualify tool execution. Native hook or context errors fail the run.
 
-For each captured tool callback, the fixture restores its exact pre-tool memory
-state and runs the retained Source launcher with the observed stdin. It keeps
-both raw results and uses the existing full state/file/trace comparator without
-widening its normalization. A canonical UTF8 ledger containing Japanese, emoji
-and integer `900719925474099312345` must retain every byte. Tool callbacks must
-make no recall API calls. These zero-recall comparisons initialize the borrowed
-comparator's empty optional-selection fixture state and still run its complete
-raw keyset validation and normalization. Before each native process starts, the fixture records
-the selected receipt, all Source closure members and actual program/client pins.
+For each native `Read` callback, the fixture seeds `<session>.inbox-recall.json`
+with opaque UTF-8 and integer data containing Japanese, emoji, and
+`900719925474099312345`, then runs the native Read turn with Go hooks under
+`strace` and `invocation-trace`. It asserts that the captured Go hook PID,
+argv, and stdio match the staged launcher/program, that all ledger bytes remain
+unchanged, that session hints record the read filename or bumped `error_at`,
+that the Go `invocation-trace` records `entry`, `parsed`, and `exit` phases
+ending in `handle`, and that zero recall API calls occur. Before each native
+process starts, `before-native-<name>.json` records the staged selection pin,
+the `cairn.lifecycle-compatibility/2` receipt pin (verified against binary,
+binding, and config digests without `snapshot_root`), built `lifecycle`/`stager`
+image pins, native client path/SHA-256, `fixture_sha256`, and `read_paths`. (No
+Python Source launcher replay or closure-member census is run.)
 
 Refresh closes and joins the target process, then invokes native `--resume`
 with the same conversation UUID, account and working directory, plus the exact
