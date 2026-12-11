@@ -739,6 +739,9 @@ func (s *Store) CampaignComplete(ctx context.Context, req CampaignCompleteReques
 	if req.ItemResultRole != "" && !validResultRole(req.ItemResultRole) {
 		return empty, failure("INVALID_REQUEST", "item_result_role must be deliverable or evidence")
 	}
+	if req.ItemResultRole != "" && req.ItemKey == "" {
+		return empty, failure("INVALID_REQUEST", "item_result_role requires a linked assignment item_key")
+	}
 	if validID(req.DeliveryID) != nil {
 		return empty, failure("INVALID_REQUEST", "delivery_id UUID required")
 	}

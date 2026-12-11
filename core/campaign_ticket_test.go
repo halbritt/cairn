@@ -146,4 +146,27 @@ func TestTicketDeliveryCompletionWaitsForAcceptance(t *testing.T) {
 	if err != nil || resolved.Result == nil || *resolved.Result != *item.Result || resolved.ResultRole != "evidence" {
 		t.Fatalf("final: %+v %v", resolved, err)
 	}
+	_, err = r.CampaignSend(ctx, CampaignSendRequest{
+		Repo: f.repo, Campaign: campaign, OpKey: "late-work", Body: "Late evidence", Shareable: true,
+		Publication: PublishEventRequest{Kind: "request", Destination: EventDestination{Type: "agent", Name: worker.Inbox}},
+	}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := claimNext(t, f, w)
+	done.OpKey, done.DeliveryID, done.LeaseID = "late-completion", late.DeliveryID, late.LeaseID
+	done.Body, done.ReplyTo = "Follow-up evidence", ""
+	result, err := w.CampaignComplete(ctx, done, f.dest)
+	if err != nil || result.Result == *resolved.Result || result.Delivery.State != "handled" {
+		t.Fatalf("late delivery did not settle independently: %+v %v", result, err)
+	}
+	snap, err = r.GetCampaignLedger(ctx, GetCampaignLedgerRequest{Repo: f.repo, Campaign: campaign}, f.dest)
+	if err != nil || len(snap.Assignments) != 1 {
+		t.Fatalf("get after late evidence: %+v %v", snap, err)
+	}
+	got := snap.Assignments[0]
+	if got.Revision != resolved.Revision || got.Result == nil || *got.Result != *resolved.Result ||
+		got.ResultRole != resolved.ResultRole || got.Detail != resolved.Detail || got.DeliveryID != resolved.DeliveryID {
+		t.Fatalf("late evidence changed the closed ticket: %+v", got)
+	}
 }

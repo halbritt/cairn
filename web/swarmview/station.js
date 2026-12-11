@@ -20,6 +20,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
     operation,
     version = 0;
   const rows = (v) => v || [];
+  const evidenceTarget = (ref) => ref && ref.record_id + "@" + ref.version;
   const paragraph = (text) => node("p", "", text);
   const heading = (text) => node("h2", "", text);
   const link = (l) => {
@@ -201,20 +202,21 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
       throw Error(d.error || "This target is unavailable.");
     return d;
   }
-  async function read(id) {
+  async function read(id, evidence = false) {
     clearBody();
     const ctl = new AbortController();
     readController = ctl;
     readTarget = id;
-    reader.querySelector("pre").textContent = "Reading message…";
+    el("message-reading-title").textContent = evidence ? "Deliverable evidence" : "Message detail";
+    reader.querySelector("pre").textContent = evidence ? "Reading evidence…" : "Reading message…";
     reader.showModal();
     try {
       const d = await api("message", id, null, ctl.signal);
       if (readController === ctl && state().ready) {
         reader.querySelector("pre").textContent = d.withheld
           ? "Text withheld"
-          : d.body + (d.truncated ? "\n[Message truncated]" : "");
-        if (line) {
+          : d.body + (d.truncated ? "\n[Text truncated]" : "");
+        if (line && !evidence) {
           section(
             el("message-recipients"),
             "Recipients",
@@ -497,7 +499,8 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
     if (line) {
       if (
         readTarget &&
-        !rows(d.messages).some((m) => m.id === readTarget && m.readable)
+        !rows(d.messages).some((m) => m.id === readTarget && m.readable) &&
+        !rows(d.deliverables).some((item) => [item.source, item.result].some((ref) => evidenceTarget(ref) === readTarget))
       )
         clearBody();
       if (
@@ -522,6 +525,11 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
               message.readable ? "" : "Read this question on the board.",
             );
             if (message.readable) b.dataset.focus = "message/" + message.id;
+          },
+          evidence(parent, item, label, focus) {
+            const target = evidenceTarget(item);
+            const b = control(parent, label, () => read(target, true), "");
+            b.dataset.focus = focus;
           },
           write(parent) {
             const b = control(

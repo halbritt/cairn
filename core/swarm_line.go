@@ -386,6 +386,40 @@ type LineMessageDetail struct {
 	Recipients []LineRecipient
 }
 
+// ReadLineDeliverableEvidence rechecks that the exact record version belongs
+// to a completed deliverable on the current campaign Line.
+func (s *Store) ReadLineDeliverableEvidence(ctx context.Context, repo, campaign string, generation int64, ref RecordVersionRef) (string, error) {
+	if validID(ref.RecordID) != nil || ref.Version < 1 {
+		return "", swarmDeliveryNotFound()
+	}
+	repo, err := s.swarmRepo(repo)
+	if err != nil {
+		return "", err
+	}
+	tx, err := s.beginSwarmRead(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(context.Background())
+	var body string
+	err = tx.QueryRow(ctx, `SELECT v.body FROM cairn.record_version v
+		JOIN cairn.memory_record m USING(record_id)
+		JOIN cairn.agent_team_campaign c ON c.repo=v.repo AND c.campaign=$2 AND c.active
+		JOIN cairn.retrieval_generation g ON g.singleton AND g.generation=$3
+		WHERE v.repo=$1 AND v.record_id=$4 AND v.version=$5 AND v.payload_deleted_by IS NULL
+		  AND m.lifecycle='active' AND (m.sensitivity='shareable' OR $6) AND (c.sensitivity='shareable' OR $6)
+		  AND EXISTS (SELECT 1 FROM cairn.campaign_ledger_item i
+			WHERE i.repo=c.repo AND i.campaign=c.campaign AND i.kind='assignment'
+			  AND i.result_role='deliverable' AND i.status='completed'
+			  AND ((i.source_record_id,i.source_version)=(v.record_id,v.version)
+				OR (i.result_record_id,i.result_version)=(v.record_id,v.version)))`,
+		repo, campaign, generation, ref.RecordID, ref.Version, swarmOperatorDestination.AllowLocal).Scan(&body)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", swarmDeliveryNotFound()
+	}
+	return body, err
+}
+
 // Resolve the line and select the envelope again inside the body read's snapshot.
 func (s *Store) ReadLineMessage(ctx context.Context, repo, kind, name string, generation int64, id string) (LineMessageDetail, error) {
 	var out LineMessageDetail

@@ -253,10 +253,12 @@ whose single result was marked `deliverable` (at `ledger complete` with
 `--item-result-role deliverable`, by `ledger set --result-role`, or confirmed
 at `ticket close --result-role`). Unmarked results default to `evidence` and
 never appear there. Each deliverable shows its title, owner (linked to its
-Station) and completion time from the ledger transition journal, and expands
-to the same source, result, event and delivery references as its ticket card,
-so evidence stays one click away. A result that is ineligible under the
-view's sensitivity rules reads **Unavailable** and never leaks. Campaigns
+Station) and completion time from the ledger transition journal. Use the
+evidence buttons to read eligible source and result versions in the Line
+reader. Expand the card for the exact record, event and delivery references.
+The reader verifies that the reference still belongs to a completed
+deliverable on the current campaign Line. An ineligible reference reads
+**Unavailable**. Campaigns
 with nothing marked show only the empty section; acceptance and status
 semantics are unchanged.
 

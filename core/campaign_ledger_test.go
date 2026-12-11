@@ -524,6 +524,11 @@ func TestCampaignLedgerResultRole(t *testing.T) {
 	if err != nil || item.ResultRole != "deliverable" {
 		t.Fatalf("retain role: %+v %v", item, err)
 	}
+	replacement := plainSource(t, rootView, f.repo, "shareable", "Replacement evidence")
+	item, err = set(SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "slice-1", Result: &replacement})
+	if err != nil || item.ResultRole != "evidence" || item.Result == nil || *item.Result != replacement {
+		t.Fatalf("replacement inherited a deliverable mark: %+v %v", item, err)
+	}
 	item, err = set(SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "slice-1", ResultRole: "evidence"})
 	if err != nil || item.ResultRole != "evidence" {
 		t.Fatalf("downgrade role: %+v %v", item, err)
@@ -558,6 +563,10 @@ func TestCampaignLedgerResultRole(t *testing.T) {
 		DeliveryID: nx.Delivery.DeliveryID, LeaseID: nx.Delivery.LeaseID,
 		Body: "Slice 2 result", Shareable: true, ItemKey: "slice-2", ItemResultRole: "deliverable",
 	}
+	unlinked := complete
+	unlinked.ItemKey = ""
+	_, err = workerView.CampaignComplete(ctx, unlinked, f.dest)
+	requireCode(t, err, "INVALID_REQUEST")
 	if _, err := workerView.CampaignComplete(ctx, complete, f.dest); err != nil {
 		t.Fatalf("complete as deliverable: %v", err)
 	}

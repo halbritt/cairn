@@ -267,4 +267,17 @@ func TestSwarmLineDeliverableRefsAndCompletionTime(t *testing.T) {
 	if supporting := byKey["supporting"]; supporting.ResultRole != "evidence" || supporting.Result != nil {
 		t.Fatalf("evidence item must stay evidence and unloaded: %+v", supporting)
 	}
+	if body, err := f.op.ReadLineDeliverableEvidence(ctx, f.repo, f.campaign, plant.Generation, *srcRef); err != nil || body == "" {
+		t.Fatalf("eligible evidence body: %q %v", body, err)
+	}
+	_, err = f.op.ReadLineDeliverableEvidence(ctx, f.repo, f.campaign, plant.Generation+1, *srcRef)
+	requireCode(t, err, "NOT_FOUND")
+	_, err = f.op.ReadLineDeliverableEvidence(ctx, f.repo, "other-line", plant.Generation, *srcRef)
+	requireCode(t, err, "NOT_FOUND")
+	_, err = f.op.ReadLineDeliverableEvidence(ctx, f.repo, f.campaign, plant.Generation, RecordVersionRef{srcRef.RecordID, srcRef.Version + 1})
+	requireCode(t, err, "NOT_FOUND")
+	f.exec(`UPDATE cairn.campaign_ledger_item SET result_role='evidence'
+		WHERE repo=$1 AND campaign=$2 AND item_key IN ('produced','missing-result')`, f.repo, f.campaign)
+	_, err = f.op.ReadLineDeliverableEvidence(ctx, f.repo, f.campaign, plant.Generation, *srcRef)
+	requireCode(t, err, "NOT_FOUND")
 }

@@ -149,7 +149,16 @@ func (s *swarmServer) observeLine(ctx context.Context, h *plantHub, id string) {
 								lineGrant.messages[msg.ID] = true
 							}
 						}
-						data, _ = json.Marshal(s.projectLine(l, v, *lastLine, v.windowRead, s.promptView(now), now))
+						projection := s.projectLine(l, v, *lastLine, v.windowRead, s.promptView(now), now)
+						lineGrant.evidence = map[string]core.RecordVersionRef{}
+						for _, item := range projection.Deliverables {
+							for _, ref := range []*core.RecordVersionRef{item.Source, item.Result} {
+								if ref != nil {
+									lineGrant.evidence[lineEvidenceTarget(*ref)] = *ref
+								}
+							}
+						}
+						data, _ = json.Marshal(projection)
 					}
 				}
 			}

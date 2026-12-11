@@ -646,7 +646,7 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 	}
 	resultRole := req.ResultRole
 	if resultRole == "" {
-		if existed && existing.ResultRole != "" {
+		if existed && existing.ResultRole != "" && (req.Result == nil || existing.Result != nil && *req.Result == *existing.Result) {
 			resultRole = existing.ResultRole
 		} else {
 			resultRole = "evidence"
@@ -748,6 +748,14 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 	}
 	if _, enrolled := nodes[owner]; !enrolled && owner != camp.RootAgent {
 		return empty, failure("INVALID_REQUEST", "ledger item owner must be an active member of this campaign")
+	}
+
+	if journal && !isActiveLedgerItem(existing) {
+		if _, typed := existing.TicketDetail(); typed {
+			// Late journal settlement records its own result and event.
+			// The ticket retains the exact evidence the Lead accepted.
+			return existing, nil
+		}
 	}
 
 	status, err = applyDispatchLedgerGuard(camp, nodes, caller, s.channel.Operator, req.Kind, status, journal)

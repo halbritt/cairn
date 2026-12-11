@@ -444,6 +444,9 @@ func dispatchLedgerSubcommand(
 		if linkResultRole != "" && linkResultRole != "deliverable" && linkResultRole != "evidence" {
 			return nil, invalid("--item-result-role must be deliverable or evidence")
 		}
+		if linkResultRole != "" && linkKey == "" {
+			return nil, invalid("--item-result-role requires --item-key")
+		}
 		return callOp("ledger-complete", core.CampaignCompleteRequest{
 			Repo: repo, Campaign: campaign, OpKey: opKey, DeliveryID: f.Arg(0),
 			LeaseID: lease, Body: string(body), SourceKind: sourceKind, Shareable: shareable,

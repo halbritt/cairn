@@ -587,6 +587,13 @@ button:disabled {
   cursor: pointer;
   overflow-wrap: anywhere;
 }
+.line-deliverable-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.65rem;
+  padding: 0 0.65rem 0.55rem;
+}
 #line-tickets summary {
   cursor: pointer;
   overflow-wrap: anywhere;
@@ -847,6 +854,8 @@ button:disabled {
 #station-reader {
   max-width: min(42rem, 90vw);
   max-height: 80vh;
+  background: var(--paper);
+  color: var(--ink);
 }
 #station-reader pre {
   white-space: pre-wrap;

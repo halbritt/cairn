@@ -250,13 +250,9 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
       const list = node("ul");
       for (const d of entries) {
         const card = fold("deliverable/" + (d.fold_id || d.key), "");
-        card.className = "line-ticket line-deliverable";
         const summary = card.firstElementChild;
         summary.append(node("span", "ticket-key", d.key),
           node("strong", "ticket-title", d.title));
-        const holder = node("span", "ticket-holder", "Owner · ");
-        holder.append(/^agent-\d+$/.test(d.owner || "") ? link("/agent/" + d.owner, d.owner) : d.owner || "Unknown agent");
-        summary.append(holder);
         if (d.completed_at) summary.append(node("span", "ticket-holder", "Completed · " + date(d.completed_at)));
         const fields = node("dl");
         const field = (label, value, reference = false) => {
@@ -272,7 +268,21 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
         field("Event reference", d.event, true);
         field("Delivery reference", d.delivery, true);
         card.append(fields);
-        item(list, card);
+        const row = item(list, card);
+        row.className = "line-ticket line-deliverable";
+        const toolbar = node("div", "line-deliverable-actions");
+        const holder = node("span", "ticket-holder", "Owner · ");
+        holder.append(/^agent-\d+$/.test(d.owner || "") ? link("/agent/" + d.owner, d.owner) : d.owner || "Unknown agent");
+        toolbar.append(holder);
+        const focus = card.dataset.fold;
+        if (d.source && d.result &&
+            d.source.record_id === d.result.record_id && d.source.version === d.result.version) {
+          actions.evidence(toolbar, d.source, "Read evidence", focus + "/source");
+        } else {
+          if (d.source) actions.evidence(toolbar, d.source, "Read source evidence", focus + "/source");
+          if (d.result) actions.evidence(toolbar, d.result, "Read result evidence", focus + "/result");
+        }
+        row.append(toolbar);
       }
       deliverables.append(list);
     } else {

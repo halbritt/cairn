@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/halbritt/cairn/core"
@@ -13,6 +14,11 @@ type lineScope struct {
 	generation       int64
 	lead             core.LineMember
 	messages         map[string]bool
+	evidence         map[string]core.RecordVersionRef
+}
+
+func lineEvidenceTarget(ref core.RecordVersionRef) string {
+	return ref.RecordID + "@" + strconv.Itoa(ref.Version)
 }
 
 func (s *swarmServer) writeMessageBody(ctx context.Context, w http.ResponseWriter, body string, recipients []core.LineRecipient) {
@@ -60,11 +66,18 @@ func (s *swarmServer) lineHTTPAction(w http.ResponseWriter, r *http.Request, ses
 	release()
 	if read {
 		target := r.URL.Query().Get("target")
-		if !sc.messages[target] {
+		ref, evidence := sc.evidence[target]
+		if !evidence && !sc.messages[target] {
 			http.NotFound(w, r)
 			return
 		}
-		d, err := s.store.ReadLineMessage(r.Context(), s.collection, sc.kind, sc.name, sc.generation, target)
+		var d core.LineMessageDetail
+		var err error
+		if evidence {
+			d.Body, err = s.store.ReadLineDeliverableEvidence(r.Context(), s.collection, sc.name, sc.generation, ref)
+		} else {
+			d, err = s.store.ReadLineMessage(r.Context(), s.collection, sc.kind, sc.name, sc.generation, target)
+		}
 		if err != nil {
 			writeNeedError(w, err)
 			return
@@ -74,7 +87,10 @@ func (s *swarmServer) lineHTTPAction(w http.ResponseWriter, r *http.Request, ses
 			stale()
 			return
 		}
-		stillShown := current.messages[target] && current.generation == sc.generation
+		stillShown := current.generation == sc.generation && current.messages[target]
+		if evidence {
+			stillShown = current.generation == sc.generation && current.evidence[target] == ref
+		}
 		unlock()
 		if !stillShown {
 			stale()
