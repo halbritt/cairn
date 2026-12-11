@@ -158,9 +158,9 @@ per-emission serialized limit. It does not consume or renew an already reserved
 optional grant. Every such output is accumulated in `required_refresh_bytes`;
 initial Codex `emitted_hook_bytes` (Claude `output_bytes`) and reserved optional
 bytes remain unchanged.
-**This does not satisfy an evaluation requiring all cumulative task memory bytes
-to stay below 9500 when initial delivery plus refreshes exceeds that limit.**
-Retain that original evaluation failure instead of silently changing its denominator.
+Each refresh must fit `context_bytes` whole by itself but does not draw from
+the remaining grant, so a task's cumulative delivered memory can exceed
+`context_bytes`.
 With Codex `context_lifecycle: "compact/1"` (enabled by default on Codex
 `agent_tools` bindings), a confirmed current whole unfinished checkpoint may
 follow required context on compact/resume. Its added serialized bytes are recorded

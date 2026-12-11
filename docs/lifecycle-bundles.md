@@ -55,10 +55,11 @@ To roll out a new lifecycle build:
 
 1. Stage a new generation and verify its cohort pins. Keep the prior immutable
    generations on disk for client processes that are already running.
-2. Publish the hook settings with `stage_lifecycle_hooks.py publish-settings`
-   (Agy layers use `publish-agy`). Each publication that changes a settings
-   file prints `exchange.recovery.path` and `exchange.recovery.sha256`; retain
-   them for rollback.
+2. Publish the hook settings with `stage_lifecycle_hooks.py publish-settings`.
+   Each publication that changes a settings file prints
+   `exchange.recovery.path` and `exchange.recovery.sha256`; retain them for
+   rollback. Agy layers use `publish-agy`, whose `recovery` record serves only
+   [crash recovery](developer/agy-layer-recovery.md), not rollback.
 3. Trust the updated Codex hook definitions through the Codex app-server. Codex
    skips a hook whose definition changed until it is trusted again; see
    [existing conversations](codex-lifecycle.md#existing-conversations).
@@ -70,8 +71,10 @@ Roll back by reversing each step. Run `stage_lifecycle_hooks.py
 reverse-settings` with the stager pin and each retained record
 (`--stager PATH --stager-sha256 HEX --record PATH --record-sha256 HEX`). It
 restores only that settings file's exact previous bytes, and it refuses if the
-file changed after the publication. It does not change the watcher selection or
-Codex trust: trust the previous Codex hook selection again, restore the
-previous `--config-dir`, reload and restart `cairn-presence.service`. See
+file changed after the publication. For an Agy layer, publish the previous
+generation's Agy selection with `publish-agy` instead. Neither command changes
+the watcher selection or Codex trust: trust the previous Codex hook selection
+again, restore the previous `--config-dir`, reload and restart
+`cairn-presence.service`. See
 [whole-unit cutover and rollback](operator/lifecycle-staging.md#whole-unit-cutover-and-previous-generation-rollback)
 for the complete procedure.

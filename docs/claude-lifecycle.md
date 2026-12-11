@@ -545,9 +545,10 @@ cannot run together. Explicit handoffs through the `handoff` skill use the same 
   `model_process`: requested model, process-spawn duration, first stdout/stderr
   byte times when observed, total process time including cleanup, exit status,
   and output byte counts. These contain no command arguments, prompts or output
-  text. Spawn time measures `Popen`, not CLI initialization; first output is not
-  provider time-to-first-token. Successful JSON replies may add explicitly
-  labelled CLI-reported duration, API duration, cost and supported usage counts.
+  text. Spawn time measures the Go process spawn (`command.Start()`), not CLI
+  initialization; first output is not provider time-to-first-token. Successful
+  JSON replies may add explicitly labelled CLI-reported duration, API duration,
+  cost and supported usage counts.
   Missing or invalid values remain absent, including cost after a timeout.
   If the enclosing deadline expires before launch, process measurements remain
   absent; an empty observation does not mean a zero-duration call.

@@ -92,49 +92,14 @@ The stable and experimental native protocol exports and Python SDK models were
 regenerated with their upstream generators. From Cairn, run:
 
 ```sh
-python3 scripts/test_codex_launcher.py -q
+python3 -B -m unittest discover -s patches/codex-owner-origin -p 'test_build.py'
 make check
 ```
 
-The launcher suite (`16` tests) covers paired proof delivery, explicit manifest
-refusal, capability probe bounds and child cleanup, executable path replacement
-during probing, operator registration refusal, operator environment removal in
-coordinated and selected direct modes, unsupported mode, and the existing
-launcher lifecycle.
-These component checks establish their listed seams. The complete native
-workflow is checked separately with the staged Cairn lifecycle adapter and a
-fresh disposable Store:
-
-```sh
-python3 scripts/check_codex_organic_native.py /path/to/candidate/cairn \
-  --native-manifest /path/to/complete/package/manifest.json \
-  --report-directory /path/to/new/proof-output
-```
-
-The fixture uses the actual terminal composer, the normal private Unix queue,
-default code mode and its packaged helper, and a local scripted Responses
-server. It enables the feature through the operator CLI. It records exact
-source, delivery, lease and acknowledgement identities, checks the three-item
-limit and frozen cutoff, and rejects forged base-profile and native tool-child
-claims. A separate fault injection withdraws a source through the audited
-operator transition after a duplicate-root claim commits; retirement must
-recover the actual older attempt from Store control and fail its unfinished
-delivery without inventing an acknowledgement.
-
-Successful reports bind the candidate, fixture, native manifest, both native
-executables and staged lifecycle bundle. They measure protocol behavior, not
-model usefulness. No installed binary or running owner session is changed. Store
-integration coverage is maintained separately for the admission and
-cached-disclosure guards.
-
-Other disposable acceptance fixtures can call
-`scenario(host, manifest, report, queued_case=callback)`. After real native
-activation and four quiet publications, the callback receives only that
-`DisposableHost` and a copy of its exact `{agent_id, execution_id}` reference.
-It runs on the main thread with a 45-second alarm and must give its subprocesses
-their own deadlines and cleanup. The result is labelled `variant: queued_case`;
-it returns through normal native cleanup and does not claim the remaining full
-workflow stages. Omitting the callback preserves the seven-stage scenario.
-Publisher-owned notice IDs are available through `event-notice-pending` using
-the existing `sender` profile and supplied agent ID. No launch key or synthetic
-capability registration is exposed by this seam.
+`patches/codex-owner-origin/test_build.py` checks the build helper's pinned V8
+inputs. The launcher suite `scripts/test_codex_launcher.py` and the native
+workflow fixture `scripts/check_codex_organic_native.py` were retired with the
+Python lifecycle engine in 2046de3a. No in-tree test currently exercises
+`scripts/launch-codex-coordination.py`, so its launcher lifecycle and the
+complete owner-origin workflow through a staged Cairn lifecycle adapter are
+unverified. The component checks above establish only their listed seams.

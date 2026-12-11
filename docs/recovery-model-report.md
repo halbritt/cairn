@@ -201,16 +201,19 @@ phase has unknown provider work; zero requires explicit no-model evidence or
 an exactly joined turn with zero responses. Compare matched attempts, operation identities,
 model route and task outcomes before making a cost or recovery-time claim.
 
-`scripts/check_codex_compact_native.py` also emits a bounded
-`cairn.recovery-model-report/3` fixture report from a live disposable Store
-event. After the observed Codex turn claims the delivery, the fixture submits
-one acknowledgement with a deliberately invalid lease, verifies `STALE_LEASE`
-and confirms that the delivery remains leased with one attempt, then handles it
-through the valid compact handle. The adapter requires exact event, delivery,
+`scripts/codex_recovery_fixture_report.py` compiles a bounded
+`cairn.recovery-model-report/3` fixture report from a
+`cairn.codex-recovery-probe/1` receipt. The live probe that produced those
+receipts, `scripts/check_codex_compact_native.py`, was retired with the Python
+lifecycle engine in 2046de3a, and no in-tree check currently produces one. That
+probe let the observed Codex turn claim a disposable Store delivery, submitted
+one acknowledgement with a deliberately invalid lease, verified `STALE_LEASE`
+and that the delivery remained leased with one attempt, then handled it through
+the valid compact handle. The adapter requires exact event, delivery,
 Store attempt and observed native-turn identity across refusal and settlement.
 It emits only opaque delivery/attempt/turn references, the bounded refusal
 code and final disposition. `provider_turn.responses` and usage are null:
-the Codex endpoint is a scripted loopback and does not establish provider
-usage. The wrong-lease call is a fencing control, not an incident sample or a
+the probe's Codex endpoint was a scripted loopback and does not establish
+provider usage. The wrong-lease call is a fencing control, not an incident sample or a
 measurement of recovery work. `scripts/test_codex_recovery_fixture_report.py`
 checks mismatch refusal and null provider accounting without retaining payloads.

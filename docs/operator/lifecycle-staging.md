@@ -531,21 +531,31 @@ launchers across every member sharing a binding or watcher directory:
    `memory_config`, and `coordination_configs` hashes across all cohorts,
    preserving prior content-addressed executables and prior `go-rollout-*`
    directories in place for resident sessions.
-3. Publish hook settings through `stage_lifecycle_hooks.py publish-settings`
-   (or `publish-agy` for paired Agy layers), retaining each emitted
-   `publish-result.json` (`before`/`after` pins) for exact `reverse-settings`
-   rollback, trust updated Codex hooks via `codex app-server`, and restart
+3. Publish hook settings through `stage_lifecycle_hooks.py publish-settings`.
+   For each file it changes, retain `exchange.recovery.path` and
+   `exchange.recovery.sha256` from the JSON result printed on stdout; they are
+   the `--record` and `--record-sha256` values for `reverse-settings`. Publish
+   paired Agy layers with `publish-agy` instead. Its result returns a separate
+   `recovery` record (`path`, `sha256`) for
+   [`recover-agy-layer`](../developer/agy-layer-recovery.md), which finishes an
+   interrupted publication forward and is not a rollback. Then trust the
+   updated Codex hooks through `codex app-server`, and restart
    `cairn-presence.service` against the new `watcher-bindings` directory.
 4. Distinguish fresh sessions from already-resident processes: clients that
    snapshot hooks at startup (Codex, Claude Code) continue running their
    preserved prior generation until restart or resume, while per-invocation
    hook readers (Agy) refresh on the next turn.
-5. Roll back by running `stage_lifecycle_hooks.py reverse-settings` with the
-   retained `publish-result.json` records to restore the previous Go
-   generation's exact settings bytes, re-trusting the previous Codex hook
-   selection, restoring helper pointers, and restarting `cairn-presence.service`
-   against the previous `watcher-bindings` directory. No offline Python
-   restoration closure is maintained.
+5. Roll back each published settings file with `stage_lifecycle_hooks.py
+   reverse-settings --stager PATH --stager-sha256 HEX --record PATH
+   --record-sha256 HEX`, using its retained `exchange.recovery` values. It
+   restores that file's exact previous bytes and refuses if the file changed
+   after publication. `reverse-settings` does not apply to Agy layers: publish
+   the previous generation's Agy selection with `publish-agy`, naming the
+   current Cairn commands in `replace_commands`. `recover-agy-layer` never
+   restores the old backup over a committed selection. Then re-trust the
+   previous Codex hook selection, restore helper pointers, and restart
+   `cairn-presence.service` against the previous `watcher-bindings` directory.
+   No offline Python restoration closure is maintained.
 
 ### Disposable native OpenCode check
 
