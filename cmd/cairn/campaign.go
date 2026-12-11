@@ -18,7 +18,7 @@ const campaignHelp = `Cairn campaign staffing and durable lifecycle (authenticat
 Subcommands:
   cairn campaign config get [--project NAME] [--revision N] [--effective]
   cairn campaign config set --operator [--project NAME] (--file PATH | --stdin) [--expected-revision N] [--request-id UUID]
-  cairn campaign preview [--project NAME] [--workspace PATH] [--dispatch | --no-dispatch] [--override-file PATH] [--role-override ROLE=JSON]...
+  cairn campaign preview [--project NAME] [--workspace PATH] [--start-id UUID] [--role ROLE]... [--dispatch | --no-dispatch] [--override-file PATH] [--role-override ROLE=JSON]...
   cairn campaign start --campaign NAME [--project NAME] [--workspace PATH] [--description TEXT | --description-file PATH] [--local | --shareable] [--dispatch | --no-dispatch] [--override-file PATH] [--role-override ROLE=JSON]... [--expected-snapshot ID] [--reply-to PRINCIPAL] [--request-id UUID]
   cairn campaign accept --start-id UUID [--reason TEXT] [--request-id UUID]
   cairn campaign decline --start-id UUID [--reason TEXT] [--request-id UUID]
@@ -155,9 +155,15 @@ func campaignPreviewCommand(ctx context.Context, args []string, input io.Reader,
 	conn := registerLedgerConnectionFlags(f)
 	project := f.String("project", "", "optional explicit project name")
 	workspace := f.String("workspace", "", "optional canonical absolute workspace path")
+	startID := f.String("start-id", "", "optional open start UUID to preview a retry")
 	dispatchOn := f.Bool("dispatch", false, "enable optional dispatch role for this preview")
 	dispatchOff := f.Bool("no-dispatch", false, "disable optional dispatch role for this preview")
 	overrideFile := f.String("override-file", "", "optional JSON staffing preferences override file (- for stdin)")
+	var roles []string
+	f.Func("role", "role to preview for retry (requires --start-id); repeatable", func(v string) error {
+		roles = append(roles, v)
+		return nil
+	})
 	var roleOverrides []string
 	f.Func("role-override", "role override as ROLE=JSON; repeatable", func(v string) error {
 		roleOverrides = append(roleOverrides, v)
@@ -182,11 +188,13 @@ func campaignPreviewCommand(ctx context.Context, args []string, input io.Reader,
 	if err != nil {
 		return nil, err
 	}
-	return callOp("campaign-start-preview", core.CampaignStaffingRequest{
+	return callOp("campaign-start-preview", core.CampaignStartPreviewInput{
 		Repo:      repo,
 		Project:   *project,
 		Workspace: *workspace,
 		Overrides: overrides,
+		StartID:   *startID,
+		Roles:     roles,
 	})
 }
 

@@ -9,32 +9,64 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// CampaignStartPreviewInput is the flat localapi/CLI/MCP request for previewing
+// either a new start (start_id omitted) or a retry of an open start (start_id
+// set). Requester JSON never supplies candidate inventory.
+type CampaignStartPreviewInput struct {
+	Repo      string                      `json:"repo,omitempty"`
+	Project   string                      `json:"project,omitempty"`
+	Workspace string                      `json:"workspace,omitempty"`
+	Overrides CampaignStaffingPreferences `json:"overrides,omitempty"`
+	StartID   string                      `json:"start_id,omitempty"`
+	Roles     []string                    `json:"roles,omitempty"`
+}
+
+// PreviewCampaignStartFromStore previews a start or retry using trusted
+// server-side inventory loaded inside the store transaction, applying the same
+// held-capacity and availability exclusions as StartCampaignFromStore.
+func (s *Store) PreviewCampaignStartFromStore(ctx context.Context, req CampaignStartPreviewInput, dest Destination) (CampaignStartPreview, error) {
+	pReq := CampaignStartPreviewRequest{
+		Repo:    req.Repo,
+		StartID: req.StartID,
+		Roles:   req.Roles,
+	}
+	if req.StartID == "" || req.Project != "" || req.Workspace != "" || req.Overrides.Dispatch != nil || len(req.Overrides.Roles) > 0 {
+		staffing := CampaignStaffingRequest{
+			Repo:      req.Repo,
+			Project:   req.Project,
+			Workspace: req.Workspace,
+			Overrides: req.Overrides,
+		}
+		pReq.Staffing = &staffing
+	}
+	return s.previewCampaignStart(ctx, pReq, dest, s.loadCampaignStartInventoryTx)
+}
+
+// StartCampaignFromStore records a durable campaign start using trusted
+// server-side inventory loaded inside the mutation transaction after replay
+// detection.
+func (s *Store) StartCampaignFromStore(ctx context.Context, req CampaignStartRequest, dest Destination) (CampaignStart, error) {
+	return s.startCampaign(ctx, req, dest, s.loadCampaignStartInventoryTx)
+}
+
+// RetryCampaignStartFromStore re-staffs blocked, failed or declined roles of
+// an open start using trusted server-side inventory loaded inside the mutation
+// transaction after replay detection.
+func (s *Store) RetryCampaignStartFromStore(ctx context.Context, req CampaignStartRetryRequest, dest Destination) (CampaignStart, error) {
+	return s.retryCampaignStart(ctx, req, dest, s.loadCampaignStartInventoryTx)
+}
+
 // PreviewCampaignStaffingFromStore resolves a deterministic staffing preview
 // using trusted server-side candidate inventory loaded from the store in the
 // same RepeatableRead transaction. Requester JSON never supplies inventory.
 func (s *Store) PreviewCampaignStaffingFromStore(ctx context.Context, req CampaignStaffingRequest, dest Destination) (CampaignStaffingPreview, error) {
-	if err := validEventDestination(dest); err != nil {
-		return CampaignStaffingPreview{}, err
-	}
-	repo, err := s.campaignStaffingScope(req.Repo, req.Project)
-	if err != nil {
-		return CampaignStaffingPreview{}, err
-	}
-	req.Repo = repo
-	tx, err := s.beginLevel(ctx, pgx.RepeatableRead)
-	if err != nil {
-		return CampaignStaffingPreview{}, err
-	}
-	defer tx.Rollback(ctx)
-	inventory, err := s.loadStaffingCandidatesTx(ctx, tx, req.Repo, req.Project, req.Workspace, dest)
-	if err != nil {
-		return CampaignStaffingPreview{}, err
-	}
-	preview, err := campaignStaffingPreviewTx(ctx, tx, req, inventory)
-	if err != nil {
-		return preview, err
-	}
-	return preview, tx.Commit(ctx)
+	out, err := s.PreviewCampaignStartFromStore(ctx, CampaignStartPreviewInput{
+		Repo:      req.Repo,
+		Project:   req.Project,
+		Workspace: req.Workspace,
+		Overrides: req.Overrides,
+	}, dest)
+	return out.CampaignStaffingPreview, err
 }
 
 func resolveStaffingWorkspace(path string) (string, error) {
@@ -81,23 +113,28 @@ func projectMatchesSession(wantProject string, meta AgentMetadata) bool {
 	return false
 }
 
-// loadStaffingCandidatesTx builds trusted server-side staffing candidates from
-// registered online existing-session agents scoped strictly to the target
-// project/workspace, excluding the requesting chief and flagging busy/occupied
-// sessions (merged with CAIRN-1075 headless launchers upon integration).
-func (s *Store) loadStaffingCandidatesTx(ctx context.Context, tx pgx.Tx, repo, project, workspace string, dest Destination) ([]CampaignStaffingCandidate, error) {
+// loadCampaignStartInventoryTx builds trusted server-side staffing candidates
+// and launch targets from registered online existing-session agents scoped
+// strictly to the target project/workspace, excluding the requesting chief and
+// flagging busy/occupied sessions (merged with CAIRN-1075 headless launchers
+// upon integration).
+func (s *Store) loadCampaignStartInventoryTx(ctx context.Context, tx pgx.Tx, repo, project, workspace string, dest Destination) (CampaignStartInventory, error) {
+	inv := CampaignStartInventory{
+		Candidates: []CampaignStaffingCandidate{},
+		Targets:    map[string]CampaignStartTarget{},
+	}
 	// Never expose unrelated sessions across the entire shared collection when
 	// neither an explicit project nor workspace scope was specified.
 	if project == "" && workspace == "" {
-		return []CampaignStaffingCandidate{}, nil
+		return inv, nil
 	}
 	resolvedReqWS, err := resolveStaffingWorkspace(workspace)
 	if err != nil {
-		return nil, err
+		return inv, err
 	}
 	generation, err := retrievalGeneration(ctx, tx)
 	if err != nil {
-		return nil, err
+		return inv, err
 	}
 	chiefPrincipal := s.channel.Principal
 	if s.session != nil && s.session.Ref.AgentID != "" {
@@ -125,16 +162,15 @@ func (s *Store) loadStaffingCandidatesTx(ctx context.Context, tx pgx.Tx, repo, p
 		ORDER BY a.agent_id ASC
 		LIMIT 256`, repo, dest.AllowLocal, generation)
 	if err != nil {
-		return nil, err
+		return inv, err
 	}
 	defer rows.Close()
-	candidates := make([]CampaignStaffingCandidate, 0)
 	for rows.Next() {
 		var agentID string
 		var meta AgentMetadata
 		var inCampaign, hasPending bool
 		if err := rows.Scan(&agentID, &meta, &inCampaign, &hasPending); err != nil {
-			return nil, err
+			return inv, err
 		}
 		principal := "agent/" + agentID
 		// Never select the requesting chief to staff its own campaign.
@@ -172,16 +208,22 @@ func (s *Store) loadStaffingCandidatesTx(ctx context.Context, tx pgx.Tx, repo, p
 			route.Ready = false
 			route.Reason = "session_occupied"
 		}
-		candidates = append(candidates, CampaignStaffingCandidate{
-			ID:          "session:" + agentID,
+		candID := "session:" + agentID
+		inv.Candidates = append(inv.Candidates, CampaignStaffingCandidate{
+			ID:          candID,
 			CapacityKey: principal,
 			Harness:     meta.Harness,
 			Model:       model,
 			Routes:      []CampaignStaffingRoute{route},
 		})
+		inv.Targets[candID] = CampaignStartTarget{
+			Mode:      "existing",
+			AgentID:   agentID,
+			Workspace: meta.Workspace,
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return inv, err
 	}
-	return candidates, nil
+	return inv, nil
 }

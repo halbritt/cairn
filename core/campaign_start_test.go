@@ -630,3 +630,123 @@ func TestCampaignStartHeadlessLeadBindsThenAccepts(t *testing.T) {
 		t.Fatalf("headless root: %+v %v", camp, err)
 	}
 }
+
+func TestCampaignStartDispatchTopologyAndNoticeContract(t *testing.T) {
+	ctx := context.Background()
+	x := newCampaignStartFixture(t)
+	f := x.f
+
+	// 1. Non-operator unbound profile must not silently start without session identity.
+	_, err := f.sender.StartCampaign(ctx, CampaignStartRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "unbound-chief", Staffing: x.staffing,
+	}, x.inv, f.dest)
+	requireCode(t, err, "INVALID_REQUEST")
+
+	// 2. Dispatch enabled with existing dispatch + late-bound reviewer.
+	disp := f.register(nativeAgent{Binding: "cs-dispatch"})
+	dispatchOn := true
+	x.staffing.Overrides.Dispatch = &dispatchOn
+	inv := x.inv
+	inv.Candidates = append(slices.Clone(x.inv.Candidates), campaignStartCandidate("dispatch-a", "dispatch"))
+	inv.Targets = map[string]CampaignStartTarget{}
+	for k, v := range x.inv.Targets {
+		inv.Targets[k] = v
+	}
+	inv.Targets["dispatch-a"] = CampaignStartTarget{Mode: "existing", AgentID: disp.AgentID}
+
+	st, err := x.start(t, x.chiefView, "disp-existing", inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Verify lead notice uses shipped CLI/MCP names (--start-id, cairn_campaign).
+	leadEv := x.event(t, x.leadView, st.LeadEventID)
+	hist, err := x.leadView.History(ctx, RecordHistoryRequest{Repo: f.repo, RecordID: leadEv.Ref.RecordID, Version: leadEv.Ref.Version}, f.dest)
+	if err != nil || len(hist.Versions) == 0 || hist.Versions[0].Body == nil {
+		t.Fatalf("read lead notice body: %+v %v", hist, err)
+	}
+	body := *hist.Versions[0].Body
+	if !strings.Contains(body, "cairn campaign accept --start-id "+st.StartID) || !strings.Contains(body, `cairn_campaign action="accept"`) || strings.Contains(body, "cairn_campaign_accept") {
+		t.Fatalf("unexpected lead notice commands: %s", body)
+	}
+	if _, err := x.accept(x.leadView, st.StartID); err != nil {
+		t.Fatal(err)
+	}
+	// Bind late headless reviewer after dispatch is already enrolled.
+	claim, err := x.chiefView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := f.register(nativeAgent{Binding: "cs-rev-disp"})
+	ready, err := x.chiefView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
+		AttemptID: claim.Launch.AttemptID, AgentID: rev.AgentID, ExecutionID: rev.ExecutionID}, f.dest)
+	if err != nil || ready.State != CampaignStartReady {
+		t.Fatalf("ready with dispatch: %+v %v", ready, err)
+	}
+	camp, err := x.chiefView.GetTeamCampaign(ctx, GetTeamCampaignRequest{Repo: f.repo, Campaign: "disp-existing"}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberLead := map[string]string{}
+	for _, m := range camp.Members {
+		memberLead[m.Member] = m.Lead
+	}
+	if memberLead[disp.Inbox] != x.lead.Inbox || memberLead[x.docs.Inbox] != x.lead.Inbox || memberLead[x.builder.Inbox] != disp.Inbox || memberLead[rev.Inbox] != disp.Inbox {
+		t.Fatalf("existing-dispatch hierarchy mismatch: %+v (root=%s dispatch=%s)", memberLead, x.lead.Inbox, disp.Inbox)
+	}
+
+	// 3. Late-bound headless dispatch reparents already-enrolled workers under dispatch, keeping docs under root.
+	x2 := newCampaignStartFixture(t)
+	x2.staffing.Overrides.Dispatch = &dispatchOn
+	inv2 := x2.inv
+	inv2.Candidates = append(slices.Clone(x2.inv.Candidates), campaignStartCandidate("dispatch-h", "dispatch"))
+	inv2.Targets = map[string]CampaignStartTarget{}
+	for k, v := range x2.inv.Targets {
+		inv2.Targets[k] = v
+	}
+	rev2 := x2.f.register(nativeAgent{Binding: "cs-rev2"})
+	inv2.Targets["reviewer-h"] = CampaignStartTarget{Mode: "existing", AgentID: rev2.AgentID}
+	inv2.Targets["dispatch-h"] = CampaignStartTarget{Mode: "headless", LauncherID: "launcher-1"}
+
+	st2, err := x2.start(t, x2.chiefView, "disp-late", inv2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x2.accept(x2.leadView, st2.StartID); err != nil {
+		t.Fatal(err)
+	}
+	dClaim, err := x2.chiefView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: x2.f.repo, StartID: st2.StartID, Role: "dispatch"}, x2.f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disp2 := x2.f.register(nativeAgent{Binding: "cs-disp-late"})
+	ready2, err := x2.chiefView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: x2.f.repo, StartID: st2.StartID, Role: "dispatch",
+		AttemptID: dClaim.Launch.AttemptID, AgentID: disp2.AgentID, ExecutionID: disp2.ExecutionID}, x2.f.dest)
+	if err != nil || ready2.State != CampaignStartReady {
+		t.Fatalf("late dispatch ready: %+v %v", ready2, err)
+	}
+	camp2, err := x2.chiefView.GetTeamCampaign(ctx, GetTeamCampaignRequest{Repo: x2.f.repo, Campaign: "disp-late"}, x2.f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leads2 := map[string]string{}
+	for _, m := range camp2.Members {
+		leads2[m.Member] = m.Lead
+	}
+	if leads2[disp2.Inbox] != x2.lead.Inbox || leads2[x2.docs.Inbox] != x2.lead.Inbox || leads2[x2.builder.Inbox] != disp2.Inbox || leads2[rev2.Inbox] != disp2.Inbox {
+		t.Fatalf("late-dispatch reparenting mismatch: %+v (root=%s dispatch=%s)", leads2, x2.lead.Inbox, disp2.Inbox)
+	}
+
+	// 4. Unavailable dispatch reports partial accurately while workers enroll under root.
+	x3 := newCampaignStartFixture(t)
+	x3.staffing.Overrides.Dispatch = &dispatchOn
+	rev3 := x3.f.register(nativeAgent{Binding: "cs-rev3"})
+	x3.inv.Targets["reviewer-h"] = CampaignStartTarget{Mode: "existing", AgentID: rev3.AgentID}
+	st3, err := x3.start(t, x3.chiefView, "disp-missing", x3.inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc3, err := x3.accept(x3.leadView, st3.StartID)
+	if err != nil || acc3.State != CampaignStartPartial || !strings.Contains(acc3.StateReason, "dispatch") {
+		t.Fatalf("expected partial with missing dispatch, got: %+v %v", acc3, err)
+	}
+}

@@ -440,6 +440,42 @@ func (m *campaignStartTx) finish() (CampaignStart, error) {
 	return st, err
 }
 
+// memberLead chooses the team hierarchy lead for r. Special roles
+// (documentarian and dispatch) always report directly to root. Workers and
+// subleads report to dispatch when dispatch is enrolled, and to root otherwise.
+func (m *campaignStartTx) memberLead(r CampaignStartRole) string {
+	if r.TeamRole == "documentarian" || r.TeamRole == "dispatch" || r.TeamRole == "root" {
+		return m.st.AcceptedBy
+	}
+	if d, ok := m.st.role("dispatch"); ok && d.State == CampaignRoleEnrolled && d.Principal != "" {
+		return d.Principal
+	}
+	return m.st.AcceptedBy
+}
+
+// reparentWorkersUnderDispatch moves already-enrolled workers and subleads
+// under a newly enrolled dispatch holder, leaving the documentarian under root.
+func (m *campaignStartTx) reparentWorkersUnderDispatch(dispatchPrincipal string) error {
+	if dispatchPrincipal == "" {
+		return nil
+	}
+	for _, r := range m.st.Roles {
+		if r.State != CampaignRoleEnrolled || r.Principal == "" {
+			continue
+		}
+		if r.TeamRole != "worker" && r.TeamRole != "lead" {
+			continue
+		}
+		label := r.RoleLabel
+		if _, err := m.s.setTeamMemberTx(m.ctx, m.tx, SetTeamMemberRequest{
+			Repo: m.st.Repo, Campaign: m.st.Campaign, Member: r.Principal, Lead: dispatchPrincipal, Role: r.TeamRole, RoleLabel: &label,
+		}, m.dest, teamActor{Principal: m.s.channel.Principal, Operator: m.s.channel.Operator, RootDelegated: true}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // enroll adds a bound or existing role session to the accepted campaign.
 // A refusal the role can recover from leaves the role failed with the
 // refusal code; any other error aborts the mutation.
@@ -459,7 +495,7 @@ func (m *campaignStartTx) enroll(r CampaignStartRole) error {
 	}
 	label := r.RoleLabel
 	_, err = m.s.setTeamMemberTx(m.ctx, nested, SetTeamMemberRequest{
-		Repo: m.st.Repo, Campaign: m.st.Campaign, Member: r.Principal, Lead: m.st.AcceptedBy, Role: r.TeamRole, RoleLabel: &label,
+		Repo: m.st.Repo, Campaign: m.st.Campaign, Member: r.Principal, Lead: m.memberLead(r), Role: r.TeamRole, RoleLabel: &label,
 	}, m.dest, teamActor{Principal: m.s.channel.Principal, Operator: m.s.channel.Operator, RootDelegated: true})
 	if err != nil {
 		_ = nested.Rollback(m.ctx)
@@ -473,20 +509,41 @@ func (m *campaignStartTx) enroll(r CampaignStartRole) error {
 	if err = nested.Commit(m.ctx); err != nil {
 		return err
 	}
-	return m.markRole(r, CampaignRoleEnrolled, "", "", "", sess.ExecutionID)
+	if err = m.markRole(r, CampaignRoleEnrolled, "", "", "", sess.ExecutionID); err != nil {
+		return err
+	}
+	if r.Role == "dispatch" {
+		if err = m.reload(); err != nil {
+			return err
+		}
+		return m.reparentWorkersUnderDispatch(r.Principal)
+	}
+	return nil
 }
 
 // enrollReady enrolls every role whose session is known: bound headless
-// roles and planned existing-session roles.
+// roles and planned existing-session roles. Special roles (dispatch,
+// documentarian) enroll first so workers immediately attach under dispatch
+// when dispatch is available.
 func (m *campaignStartTx) enrollReady() error {
 	if m.st.AcceptedBy == "" {
 		return nil
 	}
+	readyToEnroll := func(r CampaignStartRole) bool {
+		return r.Role != "lead" && (r.State == CampaignRoleBound || (r.State == CampaignRolePlanned && r.Mode == "existing"))
+	}
 	for _, r := range m.st.Roles {
-		if r.Role == "lead" {
-			continue
+		if (r.Role == "dispatch" || r.Role == "documentarian") && readyToEnroll(r) {
+			if err := m.enroll(r); err != nil {
+				return err
+			}
 		}
-		if r.State == CampaignRoleBound || (r.State == CampaignRolePlanned && r.Mode == "existing") {
+	}
+	if err := m.reload(); err != nil {
+		return err
+	}
+	for _, r := range m.st.Roles {
+		if r.Role != "dispatch" && r.Role != "documentarian" && readyToEnroll(r) {
 			if err := m.enroll(r); err != nil {
 				return err
 			}
@@ -536,9 +593,9 @@ func (m *campaignStartTx) statusBody(headline string) string {
 	}
 	switch st.State {
 	case CampaignStartLeadUnavailable, CampaignStartPartial:
-		fmt.Fprintf(&b, "\nDecide: retry the listed roles (cairn campaign retry --start %s), or cancel the start.", st.StartID)
+		fmt.Fprintf(&b, "\nDecide: retry the listed roles (cairn campaign retry --start-id %s), or cancel the start.", st.StartID)
 	}
-	fmt.Fprintf(&b, "\nStatus: cairn campaign status --start %s", st.StartID)
+	fmt.Fprintf(&b, "\nStatus: cairn campaign status --start-id %s", st.StartID)
 	return b.String()
 }
 
@@ -671,8 +728,8 @@ func (m *campaignStartTx) notifyLead() error {
 	for _, r := range m.st.Roles {
 		b.WriteString("\n" + campaignStartRoleLine(r))
 	}
-	fmt.Fprintf(&b, "\nAccept from this session to become the campaign root: cairn campaign accept --start %s (MCP cairn_campaign_accept).", m.st.StartID)
-	fmt.Fprintf(&b, "\nDecline with a reason: cairn campaign accept --start %s --decline --reason TEXT.", m.st.StartID)
+	fmt.Fprintf(&b, "\nAccept from this session to become the campaign root: cairn campaign accept --start-id %s (MCP cairn_campaign action=\"accept\" params={\"start_id\":\"%s\"}).", m.st.StartID, m.st.StartID)
+	fmt.Fprintf(&b, "\nDecline with a reason: cairn campaign decline --start-id %s --reason TEXT (MCP cairn_campaign action=\"decline\" params={\"start_id\":\"%s\",\"reason\":\"TEXT\"}).", m.st.StartID, m.st.StartID)
 	b.WriteString("\nAfter acceptance Cairn enrolls the planned roster under you and reports progress to the chief.")
 	eventID, err := m.publish(campaignStartNotice{
 		To: lead.Principal, Summary: "Accept campaign start " + m.st.Campaign + " as lead", Body: b.String(),
@@ -927,10 +984,18 @@ func normalizeCampaignStartRoles(roles []string) ([]string, error) {
 	return out, nil
 }
 
+type campaignStartInventoryLoader func(ctx context.Context, tx pgx.Tx, repo, project, workspace string, dest Destination) (CampaignStartInventory, error)
+
 // PreviewCampaignStart computes the staffing a start (or, with StartID, a
 // retry) would record now from this inventory, after withholding held
 // capacity and unavailable sessions. It writes nothing.
 func (s *Store) PreviewCampaignStart(ctx context.Context, req CampaignStartPreviewRequest, inventory CampaignStartInventory, dest Destination) (CampaignStartPreview, error) {
+	return s.previewCampaignStart(ctx, req, dest, func(context.Context, pgx.Tx, string, string, string, Destination) (CampaignStartInventory, error) {
+		return inventory, nil
+	})
+}
+
+func (s *Store) previewCampaignStart(ctx context.Context, req CampaignStartPreviewRequest, dest Destination, load campaignStartInventoryLoader) (CampaignStartPreview, error) {
 	var empty CampaignStartPreview
 	if err := validEventDestination(dest); err != nil {
 		return empty, err
@@ -957,10 +1022,6 @@ func (s *Store) PreviewCampaignStart(ctx context.Context, req CampaignStartPrevi
 	if req.StartID != "" && validID(req.StartID) != nil {
 		return empty, failure("INVALID_REQUEST", "start_id must be a canonical UUID")
 	}
-	inv, err := normalizeCampaignStartInventory(inventory)
-	if err != nil {
-		return empty, err
-	}
 	tx, err := s.beginLevel(ctx, pgx.RepeatableRead)
 	if err != nil {
 		return empty, err
@@ -969,6 +1030,14 @@ func (s *Store) PreviewCampaignStart(ctx context.Context, req CampaignStartPrevi
 	var preview CampaignStaffingPreview
 	out := CampaignStartPreview{StartID: req.StartID}
 	if req.StartID == "" {
+		rawInv, err := load(ctx, tx, repo, staffing.Project, staffing.Workspace, dest)
+		if err != nil {
+			return empty, err
+		}
+		inv, err := normalizeCampaignStartInventory(rawInv)
+		if err != nil {
+			return empty, err
+		}
 		m := &campaignStartTx{s: s, ctx: ctx, tx: tx, dest: dest, st: CampaignStart{Repo: repo, StartID: uuid.Nil.String()}}
 		available, excluded, err := m.availableInventory(inv)
 		if err != nil {
@@ -990,6 +1059,14 @@ func (s *Store) PreviewCampaignStart(ctx context.Context, req CampaignStartPrevi
 		if !campaignStartOpen(st.State) {
 			return empty, failure("INVALID_STATE", "campaign start is "+st.State)
 		}
+		rawInv, err := load(ctx, tx, repo, st.Project, st.Workspace, dest)
+		if err != nil {
+			return empty, err
+		}
+		inv, err := normalizeCampaignStartInventory(rawInv)
+		if err != nil {
+			return empty, err
+		}
 		plan, err := m.retryPlan(roles, staffing, inv)
 		if err != nil {
 			return empty, err
@@ -1010,6 +1087,12 @@ func (s *Store) PreviewCampaignStart(ctx context.Context, req CampaignStartPrevi
 // the exact decision (preview and inventory) stays in the start's selection.
 // The selected lead must then accept from its own session.
 func (s *Store) StartCampaign(ctx context.Context, req CampaignStartRequest, inventory CampaignStartInventory, dest Destination) (CampaignStart, error) {
+	return s.startCampaign(ctx, req, dest, func(context.Context, pgx.Tx, string, string, string, Destination) (CampaignStartInventory, error) {
+		return inventory, nil
+	})
+}
+
+func (s *Store) startCampaign(ctx context.Context, req CampaignStartRequest, dest Destination, load campaignStartInventoryLoader) (CampaignStart, error) {
 	var empty CampaignStart
 	if err := validEventDestination(dest); err != nil {
 		return empty, err
@@ -1043,6 +1126,9 @@ func (s *Store) StartCampaign(ctx context.Context, req CampaignStartRequest, inv
 	if req.ExpectedSnapshotID != "" && !campaignStartSnapshotPattern.MatchString(req.ExpectedSnapshotID) {
 		return empty, failure("INVALID_REQUEST", "expected_snapshot_id must be a preview snapshot_id")
 	}
+	if !s.channel.Operator && s.session == nil {
+		return empty, failure("INVALID_REQUEST", "starting a campaign requires a registered agent session identity (supply --agent-id and --execution-id, or use --operator)")
+	}
 	if req.ReplyTo == "" && s.session != nil {
 		req.ReplyTo = s.channel.Principal
 	}
@@ -1060,7 +1146,11 @@ func (s *Store) StartCampaign(ctx context.Context, req CampaignStartRequest, inv
 		AllowLocal  bool   `json:"allow_local"`
 	}{req, dest.Name, dest.AllowLocal}
 	return mutate(ctx, s.eventTransaction(repo), "campaign-start", req.RequestID, input, func(tx pgx.Tx) (CampaignStart, error) {
-		inv, err := normalizeCampaignStartInventory(inventory)
+		rawInv, err := load(ctx, tx, repo, req.Staffing.Project, req.Staffing.Workspace, dest)
+		if err != nil {
+			return empty, err
+		}
+		inv, err := normalizeCampaignStartInventory(rawInv)
 		if err != nil {
 			return empty, err
 		}
@@ -1241,6 +1331,12 @@ func (s *Store) campaignStartScope(repo, requestID, startID string, dest Destina
 // an accepted lead are never replaced. As for StartCampaign, the inventory
 // is not part of the request identity.
 func (s *Store) RetryCampaignStart(ctx context.Context, req CampaignStartRetryRequest, inventory CampaignStartInventory, dest Destination) (CampaignStart, error) {
+	return s.retryCampaignStart(ctx, req, dest, func(context.Context, pgx.Tx, string, string, string, Destination) (CampaignStartInventory, error) {
+		return inventory, nil
+	})
+}
+
+func (s *Store) retryCampaignStart(ctx context.Context, req CampaignStartRetryRequest, dest Destination, load campaignStartInventoryLoader) (CampaignStart, error) {
 	var empty CampaignStart
 	repo, err := s.campaignStartScope(req.Repo, req.RequestID, req.StartID, dest)
 	if err != nil {
@@ -1266,10 +1362,6 @@ func (s *Store) RetryCampaignStart(ctx context.Context, req CampaignStartRetryRe
 		AllowLocal  bool   `json:"allow_local"`
 	}{req, dest.Name, dest.AllowLocal}
 	return mutate(ctx, s.eventTransaction(repo), "campaign-start-retry", req.RequestID, input, func(tx pgx.Tx) (CampaignStart, error) {
-		inv, err := normalizeCampaignStartInventory(inventory)
-		if err != nil {
-			return empty, err
-		}
 		m, err := s.loadCampaignStartTx(ctx, tx, repo, req.StartID, dest)
 		if err != nil {
 			return empty, err
@@ -1281,6 +1373,14 @@ func (s *Store) RetryCampaignStart(ctx context.Context, req CampaignStartRetryRe
 			return empty, failure("INVALID_STATE", "campaign start is "+m.st.State)
 		}
 		if err = lock(ctx, tx, "campaign-staffing-profile:"+repo); err != nil {
+			return empty, err
+		}
+		rawInv, err := load(ctx, tx, repo, m.st.Project, m.st.Workspace, dest)
+		if err != nil {
+			return empty, err
+		}
+		inv, err := normalizeCampaignStartInventory(rawInv)
+		if err != nil {
 			return empty, err
 		}
 		plan, err := m.retryPlan(req.Roles, req.Staffing, inv)

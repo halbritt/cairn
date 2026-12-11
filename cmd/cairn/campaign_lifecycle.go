@@ -10,73 +10,18 @@ import (
 	"github.com/halbritt/cairn/localapi"
 )
 
-// Wire payloads matching Opus CAIRN-1074 (core/campaign_start.go) and Hydrogen
-// CAIRN-1075 (core/campaign_launch.go) JSON contracts identically. Replaced with
-// direct core.* aliases when 1074/1075 branches integrate.
-type cliCampaignStartCreateReq struct {
-	RequestID          string                       `json:"request_id"`
-	Repo               string                       `json:"repo,omitempty"`
-	Campaign           string                       `json:"campaign"`
-	Description        string                       `json:"description,omitempty"`
-	Sensitivity        string                       `json:"sensitivity,omitempty"`
-	Staffing           core.CampaignStaffingRequest `json:"staffing"`
-	ExpectedSnapshotID string                       `json:"expected_snapshot_id,omitempty"`
-	ReplyTo            string                       `json:"reply_to,omitempty"`
-}
-
-type cliCampaignStartDecisionReq struct {
-	RequestID string `json:"request_id"`
-	Repo      string `json:"repo,omitempty"`
-	StartID   string `json:"start_id"`
-	Decline   bool   `json:"decline,omitempty"`
-	Reason    string `json:"reason,omitempty"`
-}
-
-type cliCampaignStartGetReq struct {
-	Repo      string `json:"repo,omitempty"`
-	StartID   string `json:"start_id,omitempty"`
-	Campaign  string `json:"campaign,omitempty"`
-	Snapshots bool   `json:"snapshots,omitempty"`
-}
-
-type cliCampaignStartListReq struct {
-	Repo  string `json:"repo,omitempty"`
-	Chief string `json:"chief,omitempty"`
-	State string `json:"state,omitempty"`
-	After int64  `json:"after,omitempty"`
-	Limit int    `json:"limit,omitempty"`
-}
-
-type cliCampaignStartRetryReq struct {
-	RequestID          string                        `json:"request_id"`
-	Repo               string                        `json:"repo,omitempty"`
-	StartID            string                        `json:"start_id"`
-	Roles              []string                      `json:"roles,omitempty"`
-	Staffing           *core.CampaignStaffingRequest `json:"staffing,omitempty"`
-	ExpectedSnapshotID string                        `json:"expected_snapshot_id,omitempty"`
-}
-
-type cliCampaignStartResultReq struct {
-	RequestID string                `json:"request_id"`
-	Repo      string                `json:"repo,omitempty"`
-	StartID   string                `json:"start_id"`
-	Outcome   string                `json:"outcome"`
-	Result    core.RecordVersionRef `json:"result"`
-	Summary   string                `json:"summary,omitempty"`
-}
-
-type cliCampaignStartCancelReq struct {
-	RequestID string `json:"request_id"`
-	Repo      string `json:"repo,omitempty"`
-	StartID   string `json:"start_id"`
-	Reason    string `json:"reason,omitempty"`
-}
-
-type cliCampaignStartReconcileReq struct {
-	RequestID string `json:"request_id"`
-	Repo      string `json:"repo,omitempty"`
-	StartID   string `json:"start_id"`
-}
+// Direct aliases to core CAIRN-1074 request structs; launcher query switches
+// to core.CampaignLauncherQuery when CAIRN-1075 integrates.
+type (
+	cliCampaignStartCreateReq    = core.CampaignStartRequest
+	cliCampaignStartDecisionReq  = core.CampaignStartDecisionRequest
+	cliCampaignStartGetReq       = core.GetCampaignStartRequest
+	cliCampaignStartListReq      = core.ListCampaignStartsRequest
+	cliCampaignStartRetryReq     = core.CampaignStartRetryRequest
+	cliCampaignStartResultReq    = core.CampaignStartResultRequest
+	cliCampaignStartCancelReq    = core.CampaignStartCancelRequest
+	cliCampaignStartReconcileReq = core.CampaignStartReconcileRequest
+)
 
 type cliCampaignLauncherQuery struct {
 	Repo           string `json:"repo,omitempty"`

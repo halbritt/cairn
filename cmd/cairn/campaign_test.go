@@ -88,9 +88,9 @@ func TestCampaignCLIFullLifecycleAndConfig(t *testing.T) {
 		t.Fatalf("preview must never send inventory: %v", lastBody)
 	}
 
-	// start
+	// start, accept, decline, status, list, retry, result, cancel, reconcile through full run() path
 	startReqID := uuid.NewString()
-	call("start", "--campaign", "alpha-1", "--project", "cairn", "--workspace", "/tmp/ws", "--description", "Build feature", "--shareable", "--expected-snapshot", "snap123", "--request-id", startReqID)
+	callRun("start", "--campaign", "alpha-1", "--project", "cairn", "--workspace", "/tmp/ws", "--description", "Build feature", "--shareable", "--expected-snapshot", "snap123", "--request-id", startReqID)
 	if lastPath != "/v1/campaign-start-create" || lastBody["campaign"] != "alpha-1" || lastBody["request_id"] != startReqID || lastBody["expected_snapshot_id"] != "snap123" || lastBody["sensitivity"] != "shareable" {
 		t.Fatalf("start: path=%s body=%v", lastPath, lastBody)
 	}
@@ -102,48 +102,52 @@ func TestCampaignCLIFullLifecycleAndConfig(t *testing.T) {
 	// accept & decline with session headers
 	startID := uuid.NewString()
 	agentID, execID := uuid.NewString(), uuid.NewString()
-	call("accept", "--start-id", startID, "--reason", "ready", "--agent-id", agentID, "--execution-id", execID)
+	callRun("accept", "--start-id", startID, "--reason", "ready", "--agent-id", agentID, "--execution-id", execID)
 	if lastPath != "/v1/campaign-start-accept" || lastBody["start_id"] != startID || lastBody["decline"] != nil || lastAgent != agentID || lastExec != execID {
 		t.Fatalf("accept: path=%s body=%v agent=%s exec=%s", lastPath, lastBody, lastAgent, lastExec)
 	}
-	call("decline", "--start-id", startID, "--reason", "busy", "--agent-id", agentID, "--execution-id", execID)
+	callRun("decline", "--start-id", startID, "--reason", "busy", "--agent-id", agentID, "--execution-id", execID)
 	if lastPath != "/v1/campaign-start-accept" || lastBody["decline"] != true || lastBody["reason"] != "busy" {
 		t.Fatalf("decline: path=%s body=%v", lastPath, lastBody)
 	}
 
 	// status & list
-	call("status", "--campaign", "alpha-1", "--snapshots")
+	callRun("status", "--campaign", "alpha-1", "--snapshots")
 	if lastPath != "/v1/campaign-start-get" || lastBody["campaign"] != "alpha-1" || lastBody["snapshots"] != true {
 		t.Fatalf("status: path=%s body=%v", lastPath, lastBody)
 	}
-	call("list", "--state", "open", "--limit", "10")
+	callRun("list", "--state", "open", "--limit", "10")
 	if lastPath != "/v1/campaign-start-list" || lastBody["state"] != "open" || lastBody["limit"] != float64(10) {
 		t.Fatalf("list: path=%s body=%v", lastPath, lastBody)
 	}
 
-	// retry
-	call("retry", "--start-id", startID, "--role", "reviewer", "--role", "documentarian", "--project", "cairn", "--expected-snapshot", "snap456")
+	// retry & retry preview
+	callRun("preview", "--start-id", startID, "--role", "reviewer")
+	if lastPath != "/v1/campaign-start-preview" || lastBody["start_id"] != startID {
+		t.Fatalf("retry preview: path=%s body=%v", lastPath, lastBody)
+	}
+	callRun("retry", "--start-id", startID, "--role", "reviewer", "--role", "documentarian", "--project", "cairn", "--expected-snapshot", "snap456")
 	if lastPath != "/v1/campaign-start-retry" || lastBody["start_id"] != startID || lastBody["expected_snapshot_id"] != "snap456" {
 		t.Fatalf("retry: path=%s body=%v", lastPath, lastBody)
 	}
 
 	// result read vs write
-	call("result", "--start-id", startID)
+	callRun("result", "--start-id", startID)
 	if lastPath != "/v1/campaign-start-get" || lastBody["start_id"] != startID {
 		t.Fatalf("result read: path=%s body=%v", lastPath, lastBody)
 	}
 	recID := uuid.NewString()
-	call("result", "--start-id", startID, "--outcome", "completed", "--record-id", recID, "--version", "2", "--summary", "Verified and done")
+	callRun("result", "--start-id", startID, "--outcome", "completed", "--record-id", recID, "--version", "2", "--summary", "Verified and done")
 	if lastPath != "/v1/campaign-start-result" || lastBody["outcome"] != "completed" || lastBody["summary"] != "Verified and done" {
 		t.Fatalf("result write: path=%s body=%v", lastPath, lastBody)
 	}
 
 	// cancel, reconcile, launchers
-	call("cancel", "--start-id", startID, "--reason", "superseded")
+	callRun("cancel", "--start-id", startID, "--reason", "superseded")
 	if lastPath != "/v1/campaign-start-cancel" || lastBody["reason"] != "superseded" {
 		t.Fatalf("cancel: path=%s body=%v", lastPath, lastBody)
 	}
-	call("reconcile", "--start-id", startID)
+	callRun("reconcile", "--start-id", startID)
 	if lastPath != "/v1/campaign-start-reconcile" || lastBody["start_id"] != startID {
 		t.Fatalf("reconcile: path=%s body=%v", lastPath, lastBody)
 	}

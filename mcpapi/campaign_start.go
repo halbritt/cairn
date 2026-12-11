@@ -121,6 +121,8 @@ func (t messagingTools) campaignPreviewOp(ctx context.Context, request *mcp.Call
 		Project   string                           `json:"project,omitempty"`
 		Workspace string                           `json:"workspace,omitempty"`
 		Overrides core.CampaignStaffingPreferences `json:"overrides,omitempty"`
+		StartID   string                           `json:"start_id,omitempty"`
+		Roles     []string                         `json:"roles,omitempty"`
 	}
 	p, err := decodeCampaignObject[params](args.Params)
 	if err != nil {
@@ -130,12 +132,14 @@ func (t messagingTools) campaignPreviewOp(ctx context.Context, request *mcp.Call
 	if err != nil {
 		return t.boundedToolResult(nil, err, 0)
 	}
-	var out core.CampaignStaffingPreview
-	err = client.Call(ctx, "campaign-start-preview", core.CampaignStaffingRequest{
+	var out core.CampaignStartPreview
+	err = client.Call(ctx, "campaign-start-preview", core.CampaignStartPreviewInput{
 		Repo:      t.config.Scope.Repo,
 		Project:   p.Project,
 		Workspace: p.Workspace,
 		Overrides: p.Overrides,
+		StartID:   p.StartID,
+		Roles:     p.Roles,
 	}, &out)
 	return t.boundedToolResult(out, err, t.config.AvailableTokens)
 }
@@ -158,20 +162,11 @@ func (t messagingTools) campaignStartOp(ctx context.Context, request *mcp.CallTo
 	if strings.TrimSpace(p.Campaign) == "" {
 		return t.boundedToolResult(nil, messagingError("INVALID_REQUEST", "params.campaign is required for action=start"), 0)
 	}
-	client, err := t.optionalSessionClient(ctx, request, args.AgentID, args.ExecutionID)
+	ref, _, err := t.self(ctx, request, args.AgentID, args.ExecutionID)
 	if err != nil {
 		return t.boundedToolResult(nil, err, 0)
 	}
-	payload := struct {
-		RequestID          string                       `json:"request_id"`
-		Repo               string                       `json:"repo,omitempty"`
-		Campaign           string                       `json:"campaign"`
-		Description        string                       `json:"description,omitempty"`
-		Sensitivity        string                       `json:"sensitivity,omitempty"`
-		Staffing           core.CampaignStaffingRequest `json:"staffing"`
-		ExpectedSnapshotID string                       `json:"expected_snapshot_id,omitempty"`
-		ReplyTo            string                       `json:"reply_to,omitempty"`
-	}{
+	payload := core.CampaignStartRequest{
 		RequestID:          resolveMCPRequestID(args.RequestID),
 		Repo:               t.config.Scope.Repo,
 		Campaign:           p.Campaign,
@@ -182,7 +177,7 @@ func (t messagingTools) campaignStartOp(ctx context.Context, request *mcp.CallTo
 		ReplyTo:            p.ReplyTo,
 	}
 	var out json.RawMessage
-	err = client.Call(ctx, "campaign-start-create", payload, &out)
+	err = t.client.ForAgentSession(ref).Call(ctx, "campaign-start-create", payload, &out)
 	return t.boundedToolResult(out, err, t.config.AvailableTokens)
 }
 
@@ -465,7 +460,7 @@ func campaignContractHelp() map[string]any {
 		},
 		"actions": map[string]string{
 			"config_get": "params:{project?, revision?, effective?} (profile writes are operator-only via CLI: cairn campaign config set --operator)",
-			"preview":    "params:{project?, workspace?, overrides?:{dispatch?, roles?}} (server loads trusted inventory)",
+			"preview":    "params:{project?, workspace?, overrides?:{dispatch?, roles?}, start_id?, roles?:[]} (server loads trusted inventory)",
 			"start":      "request_id?, params:{campaign, project?, workspace?, description?, sensitivity?, overrides?, expected_snapshot_id?, reply_to?}",
 			"accept":     "request_id?, params:{start_id, reason?} (selected lead session only)",
 			"decline":    "request_id?, params:{start_id, reason?} (selected lead session only)",
