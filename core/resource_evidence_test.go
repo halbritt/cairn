@@ -237,12 +237,43 @@ func TestResourceEvidenceMaxRowsCountsSelectorCalls(t *testing.T) {
 }
 
 func TestResourceEvidenceExportsEarlierDispatchOfRedispatchedItem(t *testing.T) {
+	t.Run("journaled send", func(t *testing.T) {
+		checkEarlierResourceDispatch(t, func(r *resourceEvidenceFixture, op, body string) AgentEvent {
+			return r.send(t, "redispatch", op, "item-1", body).Event
+		})
+	})
+	t.Run("direct publication", func(t *testing.T) {
+		ctx := context.Background()
+		checkEarlierResourceDispatch(t, func(r *resourceEvidenceFixture, _, _ string) AgentEvent {
+			ev, err := r.rootView.PublishEvent(ctx, PublishEventRequest{
+				RequestID: uuid.NewString(), Repo: r.f.repo, Campaign: "redispatch", Kind: "request",
+				Ref:         RecordVersionRef{r.f.source.RecordID, r.f.source.Version},
+				Destination: EventDestination{Type: "agent", Name: r.worker.Inbox},
+			}, r.f.dest)
+			if err != nil || ev.Campaign != "redispatch" {
+				t.Fatalf("campaign-bound direct publication: %+v %v", ev, err)
+			}
+			_, err = r.rootView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{
+				RequestID: uuid.NewString(), Repo: r.f.repo, Campaign: "redispatch",
+				Kind: "assignment", ItemKey: "item-1", Owner: r.worker.Inbox, Status: "dispatched",
+				Summary: "Fixture dispatch", EventID: ev.EventID,
+			}, r.f.dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ev
+		})
+	})
+}
+
+func checkEarlierResourceDispatch(t *testing.T, publish func(*resourceEvidenceFixture, string, string) AgentEvent) {
+	t.Helper()
 	ctx := context.Background()
 	r := newResourceCampaign(t, "redispatch")
-	first := r.send(t, "redispatch", "send-first", "item-1", "First dispatch body")
-	second := r.send(t, "redispatch", "send-second", "item-1", "Second dispatch body")
-	firstDelivery := r.deliveryOf(t, first.Event.EventID)
-	secondDelivery := r.deliveryOf(t, second.Event.EventID)
+	first := publish(r, "send-first", "First dispatch body")
+	second := publish(r, "send-second", "Second dispatch body")
+	firstDelivery := r.deliveryOf(t, first.EventID)
+	secondDelivery := r.deliveryOf(t, second.EventID)
 	r.wake(firstDelivery, "")
 	tokens := int64(25)
 	if _, err := r.instrument.RecordRecallObservation(ctx, RecallObservationRequest{
@@ -258,14 +289,14 @@ func TestResourceEvidenceExportsEarlierDispatchOfRedispatchedItem(t *testing.T) 
 		t.Fatal(err)
 	}
 	// The ledger item now names only the second dispatch.
-	if len(export.Assignments) != 1 || export.Assignments[0].EventID != second.Event.EventID {
+	if len(export.Assignments) != 1 || export.Assignments[0].EventID != second.EventID {
 		t.Fatalf("assignments: %+v", export.Assignments)
 	}
 	if len(export.Deliveries) != 1 || export.Deliveries[0].DeliveryID != secondDelivery {
 		t.Fatalf("current deliveries: %+v", export.Deliveries)
 	}
 	if len(export.UnlinkedDispatchDeliveries) != 1 || export.UnlinkedDispatchDeliveries[0].DeliveryID != firstDelivery ||
-		export.UnlinkedDispatchDeliveries[0].EventID != first.Event.EventID || export.Counts.UnlinkedDispatchDeliveries != 1 {
+		export.UnlinkedDispatchDeliveries[0].EventID != first.EventID || export.Counts.UnlinkedDispatchDeliveries != 1 {
 		t.Fatalf("earlier dispatch silently missing: %+v counts %+v", export.UnlinkedDispatchDeliveries, export.Counts)
 	}
 	if !containsStr(export.Gaps, "campaign_dispatch_events_not_linked_to_current_items") {

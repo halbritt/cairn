@@ -273,27 +273,26 @@ def in_window(ts, since, until):
 
 
 def final_receipt(linked, flagged, owned_attempts):
-    """Return the assignment's final linked receipt, or None when ambiguous.
-
-    A single manifest receipt flagged final wins; a lone linked receipt is
-    final; otherwise the receipt carried by the latest owned attempt (by
-    created_at, then namespace and attempt_id) is final, provided every
-    linked receipt is carried by a timestamped attempt.
-    """
-    if len(flagged) == 1:
-        return next(iter(flagged))
+    """Resolve a receipt only after establishing which attempt was final."""
+    if not owned_attempts:
+        candidates = flagged or linked
+        return next(iter(candidates)) if len(candidates) == 1 else None
+    ordered = [(parse_ts(at.get("created_at")), at.get("receipt_id")) for at in owned_attempts]
+    if len(ordered) == 1:
+        latest = {ordered[0][1]}
+    else:
+        if any(ts is None for ts, _ in ordered):
+            return None
+        latest_at = max(ts for ts, _ in ordered)
+        latest = {rid for ts, rid in ordered if ts == latest_at}
+    if len(latest) != 1:
+        return None
+    final = next(iter(latest))
+    if not final:
+        return None
     if flagged:
-        return None
-    if len(linked) == 1:
-        return next(iter(linked))
-    carriers = [at for at in owned_attempts if at.get("receipt_id") in linked]
-    if not carriers or any(parse_ts(at.get("created_at")) is None for at in carriers):
-        return None
-    if {at.get("receipt_id") for at in carriers} != set(linked):
-        return None
-    latest = max(carriers, key=lambda at: (parse_ts(at.get("created_at")), at.get("namespace") or "",
-                                           at.get("attempt_id") or ""))
-    return latest.get("receipt_id")
+        return final if flagged == {final} else None
+    return final if linked.issubset({rid for _, rid in ordered}) else None
 
 
 def compile_report(manifest_path, campaign, since, until):
@@ -384,6 +383,7 @@ def compile_report(manifest_path, campaign, since, until):
     # An operator may attribute an unlinked dispatch to an assignment in the
     # population, or declare it campaign overhead. Anything else stays
     # unresolved and suppresses exact ratios.
+    declared_events = {}
     resolved_events = set()
     for i, entry in enumerate(bounded_list(manifest.get("dispatch_links") or [], "dispatch_links")):
         where = f"dispatch_links[{i}]"
@@ -396,6 +396,10 @@ def compile_report(manifest_path, campaign, since, until):
         require(overhead in (None, True), f"{where}: campaign_overhead must be true when present")
         require((key is None) == (overhead is True) and (key is None or isinstance(key, str)),
                 f"{where}: give exactly one of assignment_key or campaign_overhead: true")
+        if event in declared_events:
+            require(declared_events[event] == key, f"{where}: contradictory dispatch links for event")
+            continue
+        declared_events[event] = key
         if event not in unlinked_events:
             gaps["dispatch_link_for_unknown_event"] += 1
             continue
@@ -451,14 +455,23 @@ def compile_report(manifest_path, campaign, since, until):
         for at in owned[1:]:
             retry_attempts.add((at.get("namespace"), at.get("attempt_id")))
 
+    linked_receipts = collections.defaultdict(set)
+    for rid, owners in receipt_assignments.items():
+        for owner in owners:
+            linked_receipts[owner].add(rid)
+    final_receipts = {
+        key: final_receipt(linked, final_flags.get(key, set()), assignment_attempts.get(key, []))
+        for key, linked in linked_receipts.items()
+    }
+    final_uses = collections.Counter(rid for rid in final_receipts.values() if rid is not None)
     outcomes = {}
     for key in assignments:
-        linked = {rid for rid, owners in receipt_assignments.items() if key in owners}
+        linked = linked_receipts[key]
         if not linked:
             outcomes[key] = dict(outcome="unknown", version=None, gaps=["missing_assessment"])
             gaps["assignment_without_assessment"] += 1
             continue
-        final = final_receipt(linked, final_flags.get(key, set()), assignment_attempts.get(key, []))
+        final = final_receipts[key]
         if final is None:
             outcomes[key] = dict(outcome="unknown", version=None, gaps=["final_receipt_ambiguous"])
             gaps["final_receipt_ambiguous"] += 1
@@ -473,6 +486,10 @@ def compile_report(manifest_path, campaign, since, until):
         # Versions of one receipt are monotonic: the highest is current.
         latest = max(cands, key=lambda a: a.get("version") or 0)
         outcome = latest.get("task_outcome")
+        if outcome == "accepted" and final_uses[final] > 1:
+            outcomes[key] = dict(outcome="unknown", version=None, gaps=["shared_final_receipt"])
+            gaps["shared_final_receipt"] += 1
+            continue
         row_gaps = []
         if outcome not in ("accepted", "rejected", "not_attempted", "unknown"):
             outcome = "unknown"

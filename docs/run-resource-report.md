@@ -29,7 +29,8 @@ python3 -B scripts/run_resource_report.py \
   every assessment version, run-retrieval links, and every linked
   recall/capture selector observation with nullable usage. It also exports
   `unlinked_dispatch_deliveries`: deliveries of the campaign's journaled
-  send/publish events in the window that no current ledger item names, with
+  send/publish events and direct campaign-bound request publications in the
+  window that no current ledger item names, with
   their attempts and selector observations and the gap
   `campaign_dispatch_events_not_linked_to_current_items`. `--max-rows`
   bounds every exported row, selector calls and delegation attempts
@@ -58,12 +59,15 @@ python3 -B scripts/run_resource_report.py \
   plus the cutoff and this rule.
 - **Acceptance.** Only the assignment's final linked receipt classifies it.
   Receipts are linked by wake attempts on the assignment's deliveries
-  or by manifest `assignment_receipts`. The final receipt is the one carried
-  by the assignment's latest attempt (latest `created_at`, then namespace and
-  attempt id). One linked receipt is final by itself, and a manifest entry
-  with `"final": true` names it explicitly. When several linked receipts
-  cannot be ordered (a receipt without a timestamped attempt and no single
-  final flag), the outcome is `unknown` with the gap `final_receipt_ambiguous`.
+  or by manifest `assignment_receipts`. When attempts are present, select
+  the latest by `created_at` before checking its receipt. If the latest
+  attempt lacks a receipt or the evidence disagrees on the final receipt,
+  the outcome is `unknown`. If there are linked receipts but the final one
+  cannot be established, the gap is `final_receipt_ambiguous`. With no
+  recorded attempts, a lone linked receipt or a single manifest entry with
+  `"final": true` identifies the receipt. If multiple assignments would be
+  accepted from the same receipt, each has outcome `unknown` with the gap
+  `shared_final_receipt` until they have distinct acceptance evidence.
   Within the final receipt the highest assessment version (versions are
   monotonic) observed before the cutoff decides. A later re-assessment of a
   superseded attempt never overrides the final attempt; it adds the gap
@@ -99,6 +103,7 @@ python3 -B scripts/run_resource_report.py \
   one event: `assignment_key` attributes its deliveries (and so their
   attempts, receipts, and selector usage) to that assignment, or
   `"campaign_overhead": true` declares it shared campaign cost.
+  Contradictory declarations for the same event are refused.
 - **No silent zero.** A null usage field means unobserved. Exact `total` is
   null with `missing_records` and gap reasons; `known_sum` is the observed
   lower bound. No observed responses is not observed zero unless the selected

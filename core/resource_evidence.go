@@ -323,10 +323,18 @@ func (s *Store) ResourceEvidence(ctx context.Context, req ResourceEvidenceReques
 		}
 	}
 	// The ledger keeps only an item's current event and delivery, so a
-	// re-dispatch under the same item key hides the earlier dispatch. The
-	// operation journal retains every send/publish event of the campaign;
-	// export the deliveries of those no current ledger item names.
-	urows, err := tx.Query(ctx, `SELECT d.delivery_id::text,d.event_id::text,d.consumer,d.state,d.attempts,d.result_id::text,d.result_version,d.available_at,d.completed_at FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE e.repo=$1 AND d.event_id IN (SELECT j.event_id FROM cairn.campaign_operation_journal j WHERE j.repo=$1 AND j.campaign=$2 AND j.operation IN ('send','publish') AND j.event_id IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM cairn.campaign_ledger_item i WHERE i.repo=$1 AND i.campaign=$2 AND i.event_id=d.event_id) AND ($3::timestamptz IS NULL OR e.created_at>=$3) AND ($4::timestamptz IS NULL OR e.created_at<$4) AND d.delivery_id::text<>ALL($5::text[]) ORDER BY d.available_at,d.delivery_id LIMIT $6`, repo, req.Campaign, req.Since, req.Until, deliveryIDs, budget.limit())
+	// re-dispatch under the same item key hides the earlier dispatch. Include
+	// journaled sends/publications and campaign-bound requests published
+	// directly through the event API, without inferring any assignment link.
+	urows, err := tx.Query(ctx, `SELECT d.delivery_id::text,d.event_id::text,d.consumer,d.state,d.attempts,d.result_id::text,d.result_version,d.available_at,d.completed_at
+		FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
+		WHERE e.repo=$1 AND ((e.campaign=$2 AND e.kind='request') OR d.event_id IN (
+			SELECT j.event_id FROM cairn.campaign_operation_journal j
+			WHERE j.repo=$1 AND j.campaign=$2 AND j.operation IN ('send','publish') AND j.event_id IS NOT NULL))
+		AND NOT EXISTS (SELECT 1 FROM cairn.campaign_ledger_item i WHERE i.repo=$1 AND i.campaign=$2 AND i.event_id=d.event_id)
+		AND ($3::timestamptz IS NULL OR e.created_at>=$3) AND ($4::timestamptz IS NULL OR e.created_at<$4)
+		AND d.delivery_id::text<>ALL($5::text[]) ORDER BY d.available_at,d.delivery_id LIMIT $6`,
+		repo, req.Campaign, req.Since, req.Until, deliveryIDs, budget.limit())
 	if err != nil {
 		return out, err
 	}

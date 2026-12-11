@@ -366,6 +366,40 @@ class RunResourceReportTest(unittest.TestCase):
         single = self.build(ev, {"assignment_receipts": links[:1], **ALL_ROLES})
         self.assertEqual(single["population_counts"]["accepted"], 1)
 
+    def test_latest_attempt_without_receipt_never_inherits_earlier_acceptance(self):
+        ev = self.single_accepted(extra_attempts=[wake("a-2", "d-1", None, "2026-12-02T02:00:00Z")])
+        ev["attempts"].reverse()
+        extra = {"usage_observations": [usage_obs("u-1", "worker", tokens(200, 20), key="item-1")],
+                 **ALL_ROLES}
+        earlier_final = {"assignment_key": "item-1", "receipt_id": "r-1", "final": True,
+                         "source": "fixture", "method": "assessment link before retry"}
+        for links in ([], [earlier_final]):
+            with self.subTest(links=links):
+                got = self.build(ev, {**extra, "assignment_receipts": links})
+                self.assertEqual(got["population_counts"]["accepted"], 0)
+                self.assertEqual(got["population_counts"]["unknown"], 1)
+                self.assertIn("final_receipt_ambiguous", got["assignments"][0]["acceptance"]["gaps"])
+                ratio = got["cost_per_accepted_assignment"]["tokens"]["input"]
+                self.assertIsNone(ratio["value"])
+                self.assertIn("unknown_assignment_outcomes", ratio["gaps"])
+                self.assertEqual(got["tokens"]["total"]["input"]["total"], 200)
+
+    def test_shared_final_receipt_cannot_accept_two_assignments(self):
+        ev = self.single_accepted()
+        ev["assignments"].append(assignment("item-2", delivery="d-2"))
+        ev["deliveries"].append(delivery("d-2", event="ev-2"))
+        ev["attempts"].append(wake("a-2", "d-2", "r-1", "2026-12-02T02:00:00Z"))
+        got = self.build(ev, ALL_ROLES)
+        self.assertEqual(got["population_counts"]["accepted"], 0)
+        self.assertEqual(got["population_counts"]["unknown"], 2)
+        self.assertTrue(all("shared_final_receipt" in row["acceptance"]["gaps"] for row in got["assignments"]))
+        self.assertIsNone(got["cost_per_accepted_assignment"]["tokens"]["input"]["value"])
+
+        ev["attempts"][-1]["receipt_id"] = "r-2"
+        ev["assessments"].append(assessment("r-2", 1, "accepted", "2026-12-03T00:00:00Z"))
+        independently_assessed = self.build(ev, ALL_ROLES)
+        self.assertEqual(independently_assessed["population_counts"]["accepted"], 2)
+
     def test_selector_usage_on_retry_attempt_is_in_retry_dimension(self):
         # F12: hook observations carry the attempt UUID of the retry.
         ev = self.single_accepted(
@@ -442,6 +476,11 @@ class RunResourceReportTest(unittest.TestCase):
         self.assertEqual(linked["tokens"]["shared_campaign_level"]["input"]["total"], 0)
         with self.assertRaises(ValueError):
             self.build(ev, {**extra, "dispatch_links": [dict(link, assignment_key="item-1", campaign_overhead=True)]})
+
+        ev["assignments"].append(assignment("item-2"))
+        for contradictory in (dict(link, assignment_key="item-2"), dict(link, campaign_overhead=True)):
+            with self.subTest(contradictory=contradictory), self.assertRaisesRegex(ValueError, "contradictory dispatch links"):
+                self.build(ev, {**extra, "dispatch_links": [dict(link, assignment_key="item-1"), contradictory]})
 
     def test_contradictory_manifest_rejected(self):
         with self.assertRaises(ValueError):
