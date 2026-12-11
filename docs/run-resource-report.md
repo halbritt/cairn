@@ -87,7 +87,11 @@ python3 -B scripts/run_resource_report.py \
   `receipt_binding_attempt_not_owned`. A binding is refused when it
   contradicts the receipt the attempt carries, binds one attempt to two
   receipts or one receipt to two attempts, or names a receipt that another
-  attempt of an assignment in the population already carries. A bound
+  attempt of an assignment in the population already carries. Validation
+  checks every observation of the attempt across the evidence files. A
+  receipt recorded in any observation counts as carried, including when an
+  earlier observation has no receipt. Conflicting receipt IDs, ownership,
+  or creation times leave affected acceptance unknown with a gap. A bound
   receipt counts for every assignment that owns the attempt, so
   `shared_final_receipt` still applies.
 - **Role coverage.** Usage comes from four roles: `worker`, `coordinator`,

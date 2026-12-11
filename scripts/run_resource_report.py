@@ -282,7 +282,7 @@ def final_receipt(linked, flagged, owned_attempts, bound):
     if not owned_attempts:
         candidates = flagged or linked
         return next(iter(candidates)) if len(candidates) == 1 else None
-    ordered = [(parse_ts(at.get("created_at")), attempt_receipt(at, bound)) for at in owned_attempts]
+    ordered = [(at["created_at"], attempt_receipt(at, bound)) for at in owned_attempts]
     if len(ordered) == 1:
         latest = {ordered[0][1]}
     else:
@@ -342,6 +342,8 @@ def compile_report(manifest_path, campaign, since, until):
     assessments = []
     receipt_assignments = collections.defaultdict(set)
     delivery_assignments = collections.defaultdict(set)
+    assignment_dispatches = collections.defaultdict(set)
+    acceptance_gaps = collections.defaultdict(set)
     # Deliveries of journaled campaign dispatches that no current ledger item
     # names (an earlier dispatch of a re-dispatched item, or an item-less send).
     unlinked_events = collections.defaultdict(set)
@@ -370,11 +372,10 @@ def compile_report(manifest_path, campaign, since, until):
                 continue
             a = dict(a)
             a["status"] = a.get("ledger_status") or a.get("status")
-            prior = assignments.get(key)
-            if prior is not None and prior != a:
+            prior = assignments.setdefault(key, a)
+            if prior != a:
                 gaps["conflicting_assignment_export"] += 1
-                continue
-            assignments[key] = a
+            assignment_dispatches[key].add((a.get("delivery_id"), a.get("event_id")))
             owned = set()
             if a.get("delivery_id"):
                 owned.add(a["delivery_id"])
@@ -384,6 +385,11 @@ def compile_report(manifest_path, campaign, since, until):
         attempts.extend(bounded_list(doc.get("attempts") or [], "evidence.attempts"))
         reissues.extend(bounded_list(doc.get("reissues") or [], "evidence.reissues"))
         assessments.extend(bounded_list(doc.get("assessments") or [], "evidence.assessments"))
+    for key, dispatches in assignment_dispatches.items():
+        delivery_ids = {delivery for delivery, _ in dispatches if delivery}
+        event_ids = {event for _, event in dispatches if event}
+        if len(delivery_ids) > 1 or len(event_ids) > 1:
+            acceptance_gaps[key].add("conflicting_assignment_ownership")
 
     # An operator may attribute an unlinked dispatch to an assignment in the
     # population, or declare it campaign overhead. Anything else stays
@@ -421,25 +427,55 @@ def compile_report(manifest_path, campaign, since, until):
     if unresolved_dids:
         gaps["unlinked_campaign_dispatches"] += len(unresolved_dids)
 
-    attempt_by_key = {}
-    attempt_owners = {}
-    assignment_attempts = collections.defaultdict(list)
+    attempt_by_key = collections.defaultdict(list)
     for at in attempts:
         key = (at.get("namespace"), at.get("attempt_id"))
         require(key[0] in ("wake", "native", "delegation") and key[1], "attempt needs namespace and attempt_id")
-        if key in attempt_by_key:
-            if attempt_by_key[key] != at:
-                gaps["conflicting_attempt_export"] += 1
-            continue
-        attempt_by_key[key] = at
+        attempt_by_key[key].append(at)
+
+    attempt_owners = {}
+    attempt_receipts = {}
+    attempt_gaps = {}
+    receipt_gaps = collections.defaultdict(set)
+    carried_by = collections.defaultdict(set)
+    assignment_attempts = collections.defaultdict(list)
+    for key, observations in attempt_by_key.items():
+        if any(at != observations[0] for at in observations):
+            gaps["conflicting_attempt_export"] += 1
+        owner_sets = set()
         owners = set()
-        for did in at.get("delivery_ids") or ([at["delivery_id"]] if at.get("delivery_id") else []):
-            owners.update(delivery_assignments.get(did, set()))
-        attempt_owners[key] = owners
-        for owner in owners:
-            assignment_attempts[owner].append(at)
+        receipts = set()
+        times = set()
+        for at in observations:
+            deliveries_seen = at.get("delivery_ids") or [at.get("delivery_id")]
+            observed_owners = frozenset(
+                owner for did in deliveries_seen for owner in delivery_assignments.get(did, ()))
+            owner_sets.add(observed_owners)
+            owners.update(observed_owners)
             if at.get("receipt_id"):
-                receipt_assignments[at["receipt_id"]].add(owner)
+                receipts.add(at["receipt_id"])
+            times.add(parse_ts(at.get("created_at")))
+        attempt_owners[key] = owners
+        attempt_receipts[key] = receipts
+        conflicts = {code for values, code in (
+            (owner_sets, "conflicting_attempt_ownership"),
+            (receipts, "conflicting_attempt_receipts"),
+            (times, "conflicting_attempt_created_at"),
+        ) if len(values) > 1}
+        attempt_gaps[key] = conflicts
+        # One attempt counts once. Keep all receipt claims for validation and
+        # select a final receipt only from agreed identity and timing evidence.
+        first_time = min((ts for ts in times if ts is not None), default=None)
+        attempt = dict(namespace=key[0], attempt_id=key[1], created_at=first_time,
+                       receipt_id=next(iter(receipts)) if len(receipts) == 1 else None)
+        for owner in owners:
+            assignment_attempts[owner].append(attempt)
+            acceptance_gaps[owner].update(conflicts)
+        if owners:
+            for rid in receipts:
+                carried_by[rid].add(key)
+                receipt_assignments[rid].update(owners)
+                receipt_gaps[rid].update(conflicts)
     final_flags = collections.defaultdict(set)
     # Native attempts never carry a receipt, so a manifest entry may bind its
     # receipt to one exported attempt of the assignment. A bound receipt then
@@ -448,14 +484,7 @@ def compile_report(manifest_path, campaign, since, until):
     # contradicts the receipt the attempt carries or another binding, or
     # when another attempt that an assignment owns carries the receipt.
     declared_bindings, declared_attempts = {}, {}
-    # Receipts already carried by an attempt that some assignment owns; such a
-    # receipt cannot also be bound to a different attempt.
-    carried_by = collections.defaultdict(set)
-    for akey, at in attempt_by_key.items():
-        if at.get("receipt_id") and attempt_owners[akey]:
-            carried_by[at["receipt_id"]].add(akey)
     bound_receipts = {}
-    binding_gaps = collections.defaultdict(list)
     for i, entry in enumerate(bounded_list(manifest.get("assignment_receipts") or [], "assignment_receipts")):
         where = f"assignment_receipts[{i}]"
         require(isinstance(entry, dict), "assignment_receipts entries must be objects")
@@ -481,29 +510,26 @@ def compile_report(manifest_path, campaign, since, until):
             gaps["assignment_receipt_for_unknown_assignment"] += 1
             continue
         if bound is not None:
-            at = attempt_by_key.get(bound)
             problem = None
-            if at is None:
+            if bound not in attempt_by_key:
                 problem = "receipt_binding_attempt_not_in_export"
             elif key not in attempt_owners[bound]:
                 problem = "receipt_binding_attempt_not_owned"
             if problem:
-                binding_gaps[key].append(problem)
-                gaps[problem] += 1
+                acceptance_gaps[key].add(problem)
                 continue
-            carried = at.get("receipt_id")
-            require(not carried or carried == rid, f"{where}: binding contradicts the receipt the attempt carries")
+            require(not attempt_receipts[bound] - {rid}, f"{where}: binding contradicts the receipt the attempt carries")
             require(not carried_by.get(rid, set()) - {bound}, f"{where}: another attempt in the population carries this receipt")
             bound_receipts[bound] = rid
-            for owner in attempt_owners[bound]:
-                receipt_assignments[rid].add(owner)
+            receipt_assignments[rid].update(attempt_owners[bound])
+            receipt_gaps[rid].update(attempt_gaps[bound])
         receipt_assignments[rid].add(key)
         if entry.get("final") is True:
             final_flags[key].add(rid)
 
     retry_attempts = set()
     for key, owned in assignment_attempts.items():
-        owned.sort(key=lambda at: (at.get("created_at") or "", at.get("namespace") or "", at.get("attempt_id") or ""))
+        owned.sort(key=lambda at: (at["created_at"] is not None, at["created_at"], at["namespace"], at["attempt_id"]))
         for at in owned[1:]:
             retry_attempts.add((at.get("namespace"), at.get("attempt_id")))
 
@@ -518,15 +544,17 @@ def compile_report(manifest_path, campaign, since, until):
     final_uses = collections.Counter(rid for rid in final_receipts.values() if rid is not None)
     outcomes = {}
     for key in assignments:
-        if binding_gaps[key]:
-            outcomes[key] = dict(outcome="unknown", version=None, gaps=sorted(set(binding_gaps[key])))
+        final = final_receipts.get(key)
+        problems = acceptance_gaps[key] | receipt_gaps.get(final, set())
+        if problems:
+            outcomes[key] = dict(outcome="unknown", version=None, gaps=sorted(problems))
+            gaps.update(problems)
             continue
         linked = linked_receipts[key]
         if not linked:
             outcomes[key] = dict(outcome="unknown", version=None, gaps=["missing_assessment"])
             gaps["assignment_without_assessment"] += 1
             continue
-        final = final_receipts[key]
         if final is None:
             outcomes[key] = dict(outcome="unknown", version=None, gaps=["final_receipt_ambiguous"])
             gaps["final_receipt_ambiguous"] += 1

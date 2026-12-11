@@ -122,9 +122,16 @@ class RunResourceReportTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def build(self, ev, extra=None):
-        (self.dir / "evidence.json").write_text(json.dumps(ev))
+        return self.build_bundle([ev], extra)
+
+    def build_bundle(self, exports, extra=None):
+        paths = []
+        for i, ev in enumerate(exports):
+            path = f"evidence-{i}.json"
+            (self.dir / path).write_text(json.dumps(ev))
+            paths.append(path)
         manifest = {"schema": "cairn.resource-manifest/1", "campaign": "camp", "repo": "repo-1",
-                    "evidence_files": ["evidence.json"]}
+                    "evidence_files": paths}
         manifest.update(extra or {})
         (self.dir / "manifest.json").write_text(json.dumps(manifest))
         return report.compile_report(self.dir / "manifest.json", "camp", SINCE, UNTIL)
@@ -506,6 +513,96 @@ class RunResourceReportTest(unittest.TestCase):
         got = self.build(ev, {**ALL_ROLES, "assignment_receipts": [receipt_link("item-1", "r-1", "n-1")]})
         self.assertEqual(got["population_counts"]["accepted"], 0)
         self.assertTrue(all(r["acceptance"]["gaps"] == ["shared_final_receipt"] for r in got["assignments"]))
+
+    def test_receipt_bindings_consider_all_observations_in_both_file_orders(self):
+        created = "2026-12-02T01:00:00Z"
+        assessed = "2026-12-03T00:00:00Z"
+        items, deliveries = [assignment("item-1", delivery="d-1")], [delivery("d-1")]
+        running = wake("w-1", "d-1", None, created)
+        running["state"] = "running"
+        for absent in ("receipt_id", "finished_at", "process_state"):
+            del running[absent]
+        older = evidence(items, deliveries, [running])
+        finished = wake("w-1", "d-1", "r-1", created)
+        retry = native("n-2", "d-1", "2026-12-02T02:00:00Z")
+        cases = (
+            (evidence(items, deliveries, [finished], [assessment("r-2", 1, "accepted", assessed)]),
+             receipt_link("item-1", "r-2", "w-1", ns="wake"), "contradicts the receipt the attempt carries"),
+            (evidence(items, deliveries, [finished, retry], [assessment("r-1", 1, "accepted", assessed)]),
+             receipt_link("item-1", "r-1", "n-2"), "another attempt in the population carries this receipt"),
+        )
+        for newer, link, error in cases:
+            for exports in ([older, newer], [newer, older]):
+                with self.subTest(error=error, older_first=exports[0] is older):
+                    with self.assertRaisesRegex(ValueError, error):
+                        self.build_bundle(exports, {**ALL_ROLES, "assignment_receipts": [link]})
+
+    def test_receipt_linked_after_first_export_establishes_acceptance(self):
+        items, deliveries = [assignment("item-1", delivery="d-1")], [delivery("d-1")]
+        created = "2026-12-02T01:00:00Z"
+        older = evidence(items, deliveries, [wake("w-1", "d-1", None, created)])
+        newer = evidence(items, deliveries, [wake("w-1", "d-1", "r-1", created)],
+                         [assessment("r-1", 1, "accepted", "2026-12-03T00:00:00Z")])
+        extra = {**ALL_ROLES, "usage_observations": [usage_obs("u-1", "worker", tokens(200, 20), key="item-1")]}
+        for links in ([], [receipt_link("item-1", "r-1", "w-1", ns="wake")]):
+            for exports in ([older, newer], [newer, older]):
+                with self.subTest(links=links, older_first=exports[0] is older):
+                    got = self.build_bundle(exports, {**extra, "assignment_receipts": links})
+                    self.assertEqual(got["population_counts"]["total_attempts"], 1)
+                    self.assertEqual(got["population_counts"]["accepted"], 1)
+                    self.assertEqual(got["cost_per_accepted_assignment"]["tokens"]["input"]["value"], 200.0)
+
+    def test_conflicting_attempt_observations_leave_acceptance_unknown(self):
+        items = [assignment("item-1", delivery="d-1"), assignment("item-2", delivery="d-2")]
+        deliveries = [delivery("d-1"), delivery("d-2", event="ev-2")]
+        created = "2026-12-02T01:00:00Z"
+        assessed = "2026-12-03T00:00:00Z"
+        assessments = [assessment(rid, 1, "accepted", assessed) for rid in ("r-1", "r-2")]
+        first = evidence(items, deliveries, [wake("w-1", "d-1", "r-1", created)], assessments)
+        cases = (
+            (wake("w-1", "d-1", "r-2", created), "conflicting_attempt_receipts", ("item-1",)),
+            (wake("w-1", "d-2", "r-1", created), "conflicting_attempt_ownership", ("item-1", "item-2")),
+            (wake("w-1", "d-1", "r-1", "2026-12-02T02:00:00Z"), "conflicting_attempt_created_at", ("item-1",)),
+        )
+        for divergent, gap, affected in cases:
+            second = evidence(items, deliveries, [divergent], assessments)
+            for exports in ([first, second], [second, first]):
+                with self.subTest(gap=gap, first_export_first=exports[0] is first):
+                    got = self.build_bundle(exports, ALL_ROLES)
+                    rows = {r["assignment_ref"]: r["acceptance"] for r in got["assignments"]}
+                    for key in affected:
+                        self.assertEqual(rows[report.opaque("assignment", key)]["outcome"], "unknown")
+                        self.assertIn(gap, rows[report.opaque("assignment", key)]["gaps"])
+                    self.assertEqual(got["population_counts"]["accepted"], 0)
+                    self.assertIsNone(got["cost_per_accepted_assignment"]["tokens"]["input"]["value"])
+
+    def test_conflicting_assignment_dispatches_preserve_both_receipt_claims_for_validation(self):
+        earlier = evidence([assignment("item-1", delivery="d-1")], [delivery("d-1")],
+                           [wake("w-1", "d-1", "r-1", "2026-12-02T01:00:00Z")],
+                           [assessment("r-1", 1, "accepted", "2026-12-03T00:00:00Z")])
+        later = evidence([assignment("item-1", delivery="d-2")], [delivery("d-2", event="ev-2")],
+                         [native("n-2", "d-2", "2026-12-02T02:00:00Z")])
+        for exports in ([earlier, later], [later, earlier]):
+            with self.subTest(earlier_first=exports[0] is earlier):
+                got = self.build_bundle(exports, ALL_ROLES)
+                self.assertEqual(got["population_counts"]["accepted"], 0)
+                self.assertEqual(got["assignments"][0]["acceptance"]["gaps"], ["conflicting_assignment_ownership"])
+                with self.assertRaisesRegex(ValueError, "another attempt in the population carries this receipt"):
+                    self.build_bundle(exports, {**ALL_ROLES, "assignment_receipts": [receipt_link("item-1", "r-1", "n-2")]})
+
+    def test_final_receipt_conflict_suppresses_other_claim_to_same_receipt(self):
+        items = [assignment("item-1", delivery="d-1"), assignment("item-2", delivery="d-2")]
+        deliveries = [delivery("d-1"), delivery("d-2", event="ev-2")]
+        started = "2026-12-02T01:00:00Z"
+        other_attempt = wake("w-2", "d-2", "r-1", started)
+        assessed = [assessment("r-1", 1, "accepted", "2026-12-03T00:00:00Z")]
+        first = evidence(items, deliveries, [wake("w-1", "d-1", "r-1", started), other_attempt], assessed)
+        second = evidence(items, deliveries, [wake("w-1", "d-1", "r-2", started), other_attempt], assessed)
+        for exports in ([first, second], [second, first]):
+            with self.subTest(first_export_first=exports[0] is first):
+                got = self.build_bundle(exports, ALL_ROLES)
+                self.assertEqual(got["population_counts"]["accepted"], 0)
+                self.assertTrue(all(r["acceptance"]["gaps"] == ["conflicting_attempt_receipts"] for r in got["assignments"]))
 
     def test_selector_usage_on_retry_attempt_is_in_retry_dimension(self):
         # F12: hook observations carry the attempt UUID of the retry.
