@@ -27,12 +27,16 @@ func wholeExpansionPayload(selection Selection, companions []Selection) (Selecti
 }
 
 func packInspectionIndex(p SemanticPackage, candidates []candidate, evaluations map[string]*CandidateEvaluation, query string) (SemanticPackage, error) {
+	return packInspectionIndexWithPositions(p, candidates, evaluations, query, nil)
+}
+
+func packInspectionIndexWithPositions(p SemanticPackage, candidates []candidate, evaluations map[string]*CandidateEvaluation, query string, positions map[string]int) (SemanticPackage, error) {
 	excluded := map[string]bool{}
 	wholeCosts := map[string]int{}
 	for {
 		trial := p
 		trial.Omitted = maps.Clone(p.Omitted)
-		result, err := packIndexPass(trial, candidates, evaluations, query, excluded, wholeCosts)
+		result, err := packIndexPassWithPositions(trial, candidates, evaluations, query, excluded, wholeCosts, positions)
 		if !errors.Is(err, errInspectionTargetDoesNotFit) {
 			return result, err
 		}

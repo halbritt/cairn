@@ -69,13 +69,21 @@ func indexEntry(r Record) IndexEntry {
 	return IndexEntry{Entities: r.Entities, RecordID: r.RecordID, Version: r.Version, Class: r.Class, Kind: r.Kind, Summary: summary, BodySHA256: hex.EncodeToString(sum[:])}
 }
 func packIndex(p SemanticPackage, candidates []candidate, evaluations map[string]*CandidateEvaluation, query string) (SemanticPackage, error) {
+	return packIndexWithPositions(p, candidates, evaluations, query, nil)
+}
+
+func packIndexWithPositions(p SemanticPackage, candidates []candidate, evaluations map[string]*CandidateEvaluation, query string, positions map[string]int) (SemanticPackage, error) {
 	if p.MemoryBudget != nil && p.MemoryBudget.InspectionPolicy != "" {
-		return packInspectionIndex(p, candidates, evaluations, query)
+		return packInspectionIndexWithPositions(p, candidates, evaluations, query, positions)
 	}
-	return packIndexPass(p, candidates, evaluations, query, nil, nil)
+	return packIndexPassWithPositions(p, candidates, evaluations, query, nil, nil, positions)
 }
 
 func packIndexPass(p SemanticPackage, candidates []candidate, evaluations map[string]*CandidateEvaluation, query string, excluded map[string]bool, wholeCosts map[string]int) (SemanticPackage, error) {
+	return packIndexPassWithPositions(p, candidates, evaluations, query, excluded, wholeCosts, nil)
+}
+
+func packIndexPassWithPositions(p SemanticPackage, candidates []candidate, evaluations map[string]*CandidateEvaluation, query string, excluded map[string]bool, wholeCosts map[string]int, positions map[string]int) (SemanticPackage, error) {
 	inspection := p.MemoryBudget != nil && p.MemoryBudget.InspectionPolicy != ""
 	protected := 0
 	if inspection {
@@ -95,7 +103,11 @@ func packIndexPass(p SemanticPackage, candidates []candidate, evaluations map[st
 	p.Selected = []Selection{}
 	optionalCost := 0
 	seen := map[string]bool{}
-	positions := map[string]int{}
+	if positions == nil {
+		positions = map[string]int{}
+	} else {
+		clear(positions)
+	}
 	optionalPosition, pageStopped := 0, false
 	page, offsetReason := p.Browse, "BROWSE_OFFSET"
 	if p.Page != nil {

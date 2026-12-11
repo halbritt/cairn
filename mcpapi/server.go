@@ -394,7 +394,7 @@ func (t memoryTools) searchWithPreparation(ctx context.Context, request *mcp.Cal
 	if t.attempt != nil {
 		return t.attemptSearch(ctx, prepared.Request, args, prepared.MemoryRoom, prepared.ReceiptRoom)
 	}
-	index, err := t.retrieval.Search(ctx, prepared.Request)
+	index, err := t.retrievalForRequest(ctx, request).Search(ctx, prepared.Request)
 	if err != nil {
 		return t.retrievalToolResult(nil, err, prepared.MemoryRoom)
 	}
@@ -435,7 +435,7 @@ func searchContext(fixed, supplied *core.ContextPins) (*core.ContextPins, error)
 	return indexview.MergeContextPins(fixed, supplied)
 }
 
-func (t memoryTools) pull(ctx context.Context, _ *mcp.CallToolRequest, args core.ExpandRequest) (*mcp.CallToolResult, any, error) {
+func (t memoryTools) pull(ctx context.Context, request *mcp.CallToolRequest, args core.ExpandRequest) (*mcp.CallToolResult, any, error) {
 	if hit, ok := t.pullDedup.checkPull(args); ok {
 		return t.retrievalToolResult(hit, nil, t.config.maxTokens())
 	}
@@ -444,7 +444,7 @@ func (t memoryTools) pull(ctx context.Context, _ *mcp.CallToolRequest, args core
 	if t.attempt != nil {
 		result, err = t.attempt.Pull(ctx, args)
 	} else {
-		result, err = t.retrieval.Pull(ctx, args)
+		result, err = t.retrievalForRequest(ctx, request).Pull(ctx, args)
 	}
 	if err == nil {
 		t.pullDedup.recordPull(args, result)
@@ -498,9 +498,9 @@ func (t memoryTools) assess(ctx context.Context, _ *mcp.CallToolRequest, args co
 	return toolResult(assessmentWriteResult{result.ReceiptID, result.Version, args.RequestID, result.Witness, result.Observer}, err, t.config.AvailableTokens)
 }
 
-func (t memoryTools) pullEvidence(ctx context.Context, _ *mcp.CallToolRequest, args core.ExpandEvidenceRequest) (*mcp.CallToolResult, any, error) {
+func (t memoryTools) pullEvidence(ctx context.Context, request *mcp.CallToolRequest, args core.ExpandEvidenceRequest) (*mcp.CallToolResult, any, error) {
 	var result json.RawMessage
-	err := t.client.Call(ctx, "expand-evidence", args, &result)
+	err := t.clientForRequest(ctx, request).Call(ctx, "expand-evidence", args, &result)
 	return t.boundedRetrievalOutput(result, err, t.config.AvailableTokens)
 }
 
@@ -585,47 +585,90 @@ func (t memoryTools) remember(ctx context.Context, request *mcp.CallToolRequest,
 // and coordination state or process ancestry that cannot be read are errors
 // of the write.
 func (t memoryTools) writerClient(ctx context.Context, request *mcp.CallToolRequest) (*localapi.Client, error) {
+	w, err := t.sessionWriter(ctx, request, true)
+	if err != nil {
+		return nil, err
+	}
+	if w == nil {
+		return t.client, nil
+	}
+	return t.client.ForWriter(*w), nil
+}
+
+func (t memoryTools) retrievalForRequest(ctx context.Context, request *mcp.CallToolRequest) RetrievalBackend {
+	writer, ok := t.retrieval.(writerRetrievalBackend)
+	if !ok {
+		return t.retrieval
+	}
+	w, err := t.sessionWriter(ctx, request, false)
+	if err != nil || w == nil {
+		return t.retrieval
+	}
+	return writer.ForWriter(*w)
+}
+
+func (t memoryTools) clientForRequest(ctx context.Context, request *mcp.CallToolRequest) *localapi.Client {
+	if t.client == nil {
+		return nil
+	}
+	w, err := t.sessionWriter(ctx, request, false)
+	if err != nil || w == nil {
+		return t.client
+	}
+	return t.client.ForWriter(*w)
+}
+
+func (t memoryTools) sessionWriter(ctx context.Context, request *mcp.CallToolRequest, strict bool) (*core.MemoryWriter, error) {
 	if t.config.CodexThread {
 		// Codex names the conversation per tool call; a call without one is
 		// the ad-hoc caller it always was.
 		if request == nil || request.Params == nil {
-			return t.client, nil
+			return nil, nil
 		}
 		thread, _ := request.Params.Meta["threadId"].(string)
 		if thread == "" || thread == "*" || len(thread) > 240 || strings.ContainsFunc(thread, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-			return t.client, nil
+			return nil, nil
 		}
-		return t.client.ForWriter(core.MemoryWriter{NativeSessionID: thread}), nil
+		return &core.MemoryWriter{NativeSessionID: thread}, nil
 	}
 	if native := cmp.Or(t.config.NativeSessionID, t.config.WriterNativeSessionID); native != "" {
-		return t.client.ForWriter(core.MemoryWriter{NativeSessionID: native}), nil
+		return &core.MemoryWriter{NativeSessionID: native}, nil
 	}
-	if !t.config.Messaging || t.config.CoordinationStateRoot == "" {
-		return t.client, nil
+	if !t.config.Messaging || t.config.CoordinationStateRoot == "" || t.client == nil {
+		return nil, nil
 	}
 	host := messagingTools{client: t.client, config: t.config}
 	ref, _, err := host.selfByHostProcess(ctx)
 	if err == nil {
-		return t.client.ForWriter(core.MemoryWriter{AgentID: ref.AgentID, ExecutionID: ref.ExecutionID}), nil
+		return &core.MemoryWriter{AgentID: ref.AgentID, ExecutionID: ref.ExecutionID}, nil
 	}
 	// Only "no unique online session" leaves a question that the coordination
 	// state can answer. Several online sessions on one host, and a lookup that
 	// failed, do not establish that this is an ad-hoc caller.
 	if core.Code(err) != "IDENTITY_UNKNOWN" {
+		if !strict {
+			return nil, nil
+		}
 		return nil, err
 	}
 	native, err := host.hostConversation(ctx)
 	switch {
 	case err != nil:
+		if !strict {
+			return nil, nil
+		}
 		return nil, err
 	case native == "":
-		return t.client, nil
+		return nil, nil
 	case len(native) > 256 || strings.ContainsFunc(native, unicode.IsControl):
+		if !strict {
+			return nil, nil
+		}
 		return nil, messagingError("IDENTITY_UNKNOWN", "the coordination state of this host process names no usable conversation; this memory write cannot name its writer")
 	}
 	// No online session: name the conversation, so the store fences an ended
 	// campaign identity instead of taking it for an ad-hoc caller.
-	return t.client.ForWriter(core.MemoryWriter{NativeSessionID: native}), nil
+	return &core.MemoryWriter{NativeSessionID: native}, nil
 }
 
 func (t memoryTools) edit(ctx context.Context, request *mcp.CallToolRequest, args editArgs) (*mcp.CallToolResult, any, error) {

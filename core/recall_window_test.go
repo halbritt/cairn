@@ -244,3 +244,134 @@ func TestRecallWindowGenerationFollowsAgentSessionCompaction(t *testing.T) {
 		t.Fatalf("fresh window should hold only its own charges under the compacted generation: %+v", second.Window)
 	}
 }
+
+func TestRecallWindowForWriterNativeSessionAutoResetAndFallback(t *testing.T) {
+	ctx := context.Background()
+	op, _ := testOperator(t)
+	repo := uuid.NewString()
+	windowSearchNotes(t, op, repo)
+	metadata := AgentMetadata{Harness: "codex", Project: "window-writer", Workspace: "/tmp/window-writer", State: "idle", DeliveryMode: "existing-session"}
+	instance, err := op.RegisterAgent(ctx, RegisterAgentRequest{RequestID: uuid.NewString(), Repo: repo, Binding: "test-writer", NativeSessionID: "writer-native-1", Metadata: metadata}, Destination{"local", true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writerStore, err := op.ForWriter(MemoryWriter{NativeSessionID: "writer-native-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentStore, err := op.ForAgentSession(AgentSessionRef{AgentID: instance.AgentID, ExecutionID: instance.ExecutionID}, Destination{"local", true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Query: "windowneedle", Purpose: "context", AvailableTokens: 24000, WindowBudgetBytes: ptrInt(100000)}
+	first, err := writerStore.Index(ctx, req, Destination{"local", true})
+	if err != nil || first.Window == nil || !strings.Contains(first.Window.Generation, instance.ExecutionID) || !strings.HasSuffix(first.Window.Generation, ":0") {
+		t.Fatalf("ForWriter native session window: %+v %v", first.Window, err)
+	}
+	var receiptCaller string
+	if err = op.pool.QueryRow(ctx, `SELECT caller FROM cairn.retrieval_receipt WHERE receipt_id=$1`, first.Package.ReceiptID).Scan(&receiptCaller); err != nil {
+		t.Fatal(err)
+	}
+	if receiptCaller != op.channel.Principal {
+		t.Fatalf("ForWriter split receipt caller identity: got %q want %q", receiptCaller, op.channel.Principal)
+	}
+	req.RequestID = uuid.NewString()
+	shared, err := agentStore.Index(ctx, req, Destination{"local", true})
+	if err != nil || shared.Window == nil || shared.Window.WindowID != first.Window.WindowID {
+		t.Fatalf("ForAgentSession and ForWriter must share one window: writer=%+v session=%+v %v", first.Window, shared.Window, err)
+	}
+	if _, err := op.UpdateAgent(ctx, UpdateAgentRequest{RequestID: uuid.NewString(), Session: AgentSessionRef{AgentID: instance.AgentID, ExecutionID: instance.ExecutionID}, ExpectedRevision: instance.ContextRevision, Compacted: true, Metadata: metadata}, Destination{"local", true}); err != nil {
+		t.Fatal(err)
+	}
+	req.RequestID = uuid.NewString()
+	afterCompact, err := writerStore.Index(ctx, req, Destination{"local", true})
+	if err != nil || afterCompact.Window == nil || afterCompact.Window.WindowID == first.Window.WindowID || !strings.HasSuffix(afterCompact.Window.Generation, ":1") {
+		t.Fatalf("compaction must rotate ForWriter window automatically: first=%+v after=%+v %v", first.Window, afterCompact.Window, err)
+	}
+	unregisteredWriter, err := op.ForWriter(MemoryWriter{NativeSessionID: "unregistered-thread"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fallbackStore := range []*Store{unregisteredWriter, op} {
+		req.RequestID = uuid.NewString()
+		res, err := fallbackStore.Index(ctx, req, Destination{"local", true})
+		if err != nil || res.Window == nil || res.Window.Generation != "scope" {
+			t.Fatalf("unregistered/base fallback failed: store=%v window=%+v err=%v", fallbackStore.writer, res.Window, err)
+		}
+	}
+}
+
+func TestRecallWindowTrimUpdatesPageNextOffsetAndInspectionStatus(t *testing.T) {
+	ctx := context.Background()
+	op, _ := testOperator(t)
+	repo := uuid.NewString()
+	for i := 0; i < 4; i++ {
+		draft := projectNote(repo)
+		draft.Body = fmt.Sprintf("pagedwindowneedle item %d %s", i, strings.Repeat("detail ", 12))
+		if _, err := op.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: draft}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full, err := op.Index(ctx, CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "full"}, Query: "pagedwindowneedle", Purpose: "context", AvailableTokens: 24000, PageOffset: ptrInt(0)}, Destination{"local", true})
+	if err != nil || len(full.Package.Semantic.Index) != 4 {
+		t.Fatalf("full paged index: len=%d err=%v", len(full.Package.Semantic.Index), err)
+	}
+	// Budget sized to keep at least one item and force window trimming of the tail.
+	oneEntry := full.Package.Semantic
+	oneEntry.Index = oneEntry.Index[:1]
+	oneCost, err := indexMemoryCost(oneEntry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullCost, err := indexMemoryCost(full.Package.Semantic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := oneCost + (fullCost-oneCost)/2
+	if limit < 256 {
+		limit = 256
+	}
+	trimmed, err := op.Index(ctx, CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "paged-win"}, Query: "pagedwindowneedle", Purpose: "context", AvailableTokens: 24000, PageOffset: ptrInt(0), WindowBudgetBytes: &limit}, Destination{"local", true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trimmed.Package.Semantic.Index) == 0 || trimmed.Package.Semantic.Omitted["WINDOW_BUDGET"] == 0 || trimmed.Package.Semantic.Page == nil || trimmed.Package.Semantic.Page.NextOffset == nil {
+		t.Fatalf("window-trimmed page must expose next_offset: len=%d omitted=%+v page=%+v", len(trimmed.Package.Semantic.Index), trimmed.Package.Semantic.Omitted, trimmed.Package.Semantic.Page)
+	}
+	if *trimmed.Package.Semantic.Page.NextOffset != len(trimmed.Package.Semantic.Index) {
+		t.Fatalf("next_offset=%d want=%d", *trimmed.Package.Semantic.Page.NextOffset, len(trimmed.Package.Semantic.Index))
+	}
+	nextPage, err := op.Index(ctx, CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "full"}, Query: "pagedwindowneedle", Purpose: "context", AvailableTokens: 24000, PageOffset: trimmed.Package.Semantic.Page.NextOffset}, Destination{"local", true})
+	if err != nil || len(nextPage.Package.Semantic.Index) == 0 {
+		t.Fatalf("resume from next_offset failed: %v", err)
+	}
+	if nextPage.Package.Semantic.Index[0].RecordID != full.Package.Semantic.Index[*trimmed.Package.Semantic.Page.NextOffset].RecordID {
+		t.Fatalf("resumed record %s != expected trimmed record %s", nextPage.Package.Semantic.Index[0].RecordID, full.Package.Semantic.Index[*trimmed.Package.Semantic.Page.NextOffset].RecordID)
+	}
+	// Tight remaining window smaller than cost + MinPullBytes downgrades inspection status cleanly.
+	ins := SemanticPackage{
+		Mode:            "index",
+		Purpose:         "context",
+		Schema:          SchemaSemantic21,
+		Status:          "READY",
+		AvailableTokens: 24000,
+		MemoryBudget:    &MemoryBudget{Schema: "cairn.memory-budget/3", Bytes: 8000, MinPullBytes: 1500, InspectionPolicy: firstFittingWhole, InspectionStatus: "ready"},
+		Selected:        []Selection{},
+		Index:           []IndexEntry{{RecordID: uuid.NewString(), Version: 1, Class: "A", Summary: "first item"}},
+		Omitted:         omissionCensus(),
+	}
+	evals := map[string]*CandidateEvaluation{ins.Index[0].RecordID: {RecordID: ins.Index[0].RecordID, Version: 1, Reason: "INDEXED"}}
+	insCost, err := indexMemoryCost(ins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyWindowBudgetWithPositions(&ins, evals, nil, int64(insCost+100)); err != nil {
+		t.Fatal(err)
+	}
+	if len(ins.Index) != 0 || ins.MemoryBudget.InspectionStatus != "no_whole_fits" || ins.MemoryBudget.MinPullBytes != 0 {
+		t.Fatalf("expected no_whole_fits downgrade when window < cost+MinPullBytes: status=%q minPull=%d len=%d", ins.MemoryBudget.InspectionStatus, ins.MemoryBudget.MinPullBytes, len(ins.Index))
+	}
+	if err := validateMemoryBudget(ins); err != nil {
+		t.Fatalf("downgraded memory budget contract invalid: %v", err)
+	}
+}

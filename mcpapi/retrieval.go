@@ -50,9 +50,17 @@ func NewReadOnlyServer(backend RetrievalBackend, config Config) (*mcp.Server, er
 	return server, nil
 }
 
+type writerRetrievalBackend interface {
+	ForWriter(core.MemoryWriter) RetrievalBackend
+}
+
 type localRetrievalBackend struct {
 	client        *localapi.Client
 	previewChoice *localapi.PreviewCapabilityChoice
+}
+
+func (b localRetrievalBackend) ForWriter(w core.MemoryWriter) RetrievalBackend {
+	return localRetrievalBackend{client: b.client.ForWriter(w), previewChoice: b.previewChoice}
 }
 
 func (b localRetrievalBackend) Search(ctx context.Context, request core.CompileRequest) (core.IndexResult, error) {

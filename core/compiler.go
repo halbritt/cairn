@@ -264,13 +264,14 @@ func (s *Store) compileOnce(ctx context.Context, req CompileRequest, destination
 			}
 			return replayed, nil
 		}
-		window, err = s.resolveRecallWindow(ctx, tx, req.Scope, *req.WindowBudgetBytes)
+		window, err = s.resolveRecallWindow(ctx, tx, req.Scope, destination, *req.WindowBudgetBytes)
 		if err != nil {
 			return Package{}, err
 		}
 	}
 	evaluations := map[string]*CandidateEvaluation{}
-	semantic, err := s.compileSnapshot(ctx, tx, req, destination, evaluations, memo)
+	positions := map[string]int{}
+	semantic, err := s.compileSnapshotWithPositions(ctx, tx, req, destination, evaluations, positions, memo)
 	if err != nil {
 		if !durablePolicyRefusal(err) {
 			return Package{}, err
@@ -305,7 +306,7 @@ func (s *Store) compileOnce(ctx context.Context, req CompileRequest, destination
 		return Package{}, s.retainRefusal(ctx, intent, refusal, err)
 	}
 	if window != nil {
-		if err = applyWindowBudget(&semantic, evaluations, window.remaining()); err != nil {
+		if err = applyWindowBudgetWithPositions(&semantic, evaluations, positions, window.remaining()); err != nil {
 			return Package{}, err
 		}
 	}
@@ -363,6 +364,10 @@ type candidate struct {
 }
 
 func (s *Store) compileSnapshot(ctx context.Context, tx pgx.Tx, req CompileRequest, dest Destination, evaluations map[string]*CandidateEvaluation, memo *semanticMemo) (SemanticPackage, error) {
+	return s.compileSnapshotWithPositions(ctx, tx, req, dest, evaluations, nil, memo)
+}
+
+func (s *Store) compileSnapshotWithPositions(ctx context.Context, tx pgx.Tx, req CompileRequest, dest Destination, evaluations map[string]*CandidateEvaluation, positions map[string]int, memo *semanticMemo) (SemanticPackage, error) {
 	p, candidates, err := s.collectCandidates(ctx, tx, req, dest, evaluations)
 	if err != nil {
 		return p, err
@@ -406,7 +411,7 @@ func (s *Store) compileSnapshot(ctx context.Context, tx pgx.Tx, req CompileReque
 				return p, err
 			}
 		}
-		p, err = packIndex(p, candidates, evaluations, req.Query)
+		p, err = packIndexWithPositions(p, candidates, evaluations, req.Query, positions)
 		return p, err
 	}
 	return packCandidates(p, candidates, evaluations)

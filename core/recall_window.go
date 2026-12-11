@@ -59,48 +59,106 @@ func (w *recallWindowState) report() *RecallWindow {
 	return recallWindowReport(w.id, w.generation, w.limit, w.charged)
 }
 
+// recallWindowCaller keeps one window ledger per host/profile identity even
+// when calls alternate between ForAgentSession and ForWriter on one session.
+func (s *Store) recallWindowCaller() string {
+	if s.session != nil && s.session.Profile != "" {
+		return s.session.Profile
+	}
+	return s.channel.Principal
+}
+
 // recallGenerationKey binds a window to registered session state when the
 // caller is identifiable as an agent session: a new execution_id (resume or
 // relaunch) or an incremented compaction_count starts a fresh allowance
 // automatically. Other callers keep one window per exact scope, so a new
 // run label is their fresh allowance. No manual reset exists.
-func (s *Store) recallGenerationKey(ctx context.Context, tx pgx.Tx, scope Scope) (string, error) {
-	agentID := ""
+func (s *Store) recallGenerationKey(ctx context.Context, tx pgx.Tx, scope Scope, dest Destination) (string, error) {
 	if s.session != nil {
-		agentID = s.session.Ref.AgentID
-	} else if suffix, ok := strings.CutPrefix(s.channel.Principal, "agent/"); ok && validID(suffix) == nil {
-		agentID = suffix
+		var execution string
+		var compactions int
+		err := tx.QueryRow(ctx, `SELECT execution_id::text,compaction_count FROM cairn.agent_session WHERE agent_id=$1 AND repo=$2`, s.session.Ref.AgentID, scope.Repo).Scan(&execution, &compactions)
+		if err == nil {
+			return "agent:" + s.session.Ref.AgentID + ":" + execution + ":" + strconv.Itoa(compactions), nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
+		return "agent:" + s.session.Ref.AgentID + ":" + s.session.Ref.ExecutionID + ":session", nil
 	}
-	if agentID == "" {
+	if s.writer != nil {
+		generation, err := retrievalGeneration(ctx, tx)
+		if err != nil {
+			return "", err
+		}
+		if s.writer.AgentID != "" {
+			var execution string
+			var compactions int
+			err := tx.QueryRow(ctx, `SELECT execution_id::text,compaction_count FROM cairn.agent_session
+ WHERE agent_id=$1 AND owner=$2 AND repo=$3 AND (visibility='hosted' OR $4) AND execution_id=$5 AND NOT stopped AND database_generation=$6 FOR SHARE`,
+				s.writer.AgentID, s.channel.Principal, scope.Repo, dest.AllowLocal, s.writer.ExecutionID, generation).Scan(&execution, &compactions)
+			if err == nil {
+				return "agent:" + s.writer.AgentID + ":" + execution + ":" + strconv.Itoa(compactions), nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return "", err
+			}
+			return "scope", nil
+		}
+		if s.writer.NativeSessionID != "" {
+			rows, err := tx.Query(ctx, `SELECT agent_id::text,execution_id::text,compaction_count FROM cairn.agent_session
+ WHERE native_session_id=$1 AND owner=$2 AND repo=$3 AND (visibility='hosted' OR $4) AND NOT stopped AND database_generation=$5
+ ORDER BY last_seen DESC,agent_id FOR SHARE`,
+				s.writer.NativeSessionID, s.channel.Principal, scope.Repo, dest.AllowLocal, generation)
+			if err != nil {
+				return "", err
+			}
+			type liveSession struct {
+				agentID, execution string
+				compactions        int
+			}
+			found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (liveSession, error) {
+				var l liveSession
+				err := row.Scan(&l.agentID, &l.execution, &l.compactions)
+				return l, err
+			})
+			if err != nil {
+				return "", err
+			}
+			if len(found) == 1 {
+				return "agent:" + found[0].agentID + ":" + found[0].execution + ":" + strconv.Itoa(found[0].compactions), nil
+			}
+			return "scope", nil
+		}
 		return "scope", nil
 	}
-	var execution string
-	var compactions int
-	err := tx.QueryRow(ctx, `SELECT execution_id::text,compaction_count FROM cairn.agent_session WHERE agent_id=$1 AND repo=$2`, agentID, scope.Repo).Scan(&execution, &compactions)
-	if err == nil {
-		return "agent:" + agentID + ":" + execution + ":" + strconv.Itoa(compactions), nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
-	}
-	if s.session != nil {
-		return "agent:" + agentID + ":" + s.session.Ref.ExecutionID + ":session", nil
+	if suffix, ok := strings.CutPrefix(s.channel.Principal, "agent/"); ok && validID(suffix) == nil {
+		var execution string
+		var compactions int
+		err := tx.QueryRow(ctx, `SELECT execution_id::text,compaction_count FROM cairn.agent_session WHERE agent_id=$1 AND repo=$2`, suffix, scope.Repo).Scan(&execution, &compactions)
+		if err == nil {
+			return "agent:" + suffix + ":" + execution + ":" + strconv.Itoa(compactions), nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
 	}
 	return "scope", nil
 }
 
 // resolveRecallWindow finds or creates the window row and locks it for the
 // rest of the caller's transaction, serializing charges in one window.
-func (s *Store) resolveRecallWindow(ctx context.Context, tx pgx.Tx, scope Scope, limit int) (*recallWindowState, error) {
-	generation, err := s.recallGenerationKey(ctx, tx, scope)
+func (s *Store) resolveRecallWindow(ctx context.Context, tx pgx.Tx, scope Scope, dest Destination, limit int) (*recallWindowState, error) {
+	generation, err := s.recallGenerationKey(ctx, tx, scope, dest)
 	if err != nil {
 		return nil, err
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO cairn.recall_window(window_id,caller,repo,task_id,run_id,generation_key,limit_bytes) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(caller,repo,task_id,run_id,generation_key) DO NOTHING`, uuid.NewString(), s.channel.Principal, scope.Repo, scope.TaskID, scope.RunID, generation, limit); err != nil {
+	caller := s.recallWindowCaller()
+	if _, err = tx.Exec(ctx, `INSERT INTO cairn.recall_window(window_id,caller,repo,task_id,run_id,generation_key,limit_bytes) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(caller,repo,task_id,run_id,generation_key) DO NOTHING`, uuid.NewString(), caller, scope.Repo, scope.TaskID, scope.RunID, generation, limit); err != nil {
 		return nil, err
 	}
 	w := &recallWindowState{generation: generation}
-	if err = tx.QueryRow(ctx, `SELECT window_id::text,limit_bytes,charged_bytes FROM cairn.recall_window WHERE caller=$1 AND repo=$2 AND task_id=$3 AND run_id=$4 AND generation_key=$5 FOR UPDATE`, s.channel.Principal, scope.Repo, scope.TaskID, scope.RunID, generation).Scan(&w.id, &w.limit, &w.charged); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT window_id::text,limit_bytes,charged_bytes FROM cairn.recall_window WHERE caller=$1 AND repo=$2 AND task_id=$3 AND run_id=$4 AND generation_key=$5 FOR UPDATE`, caller, scope.Repo, scope.TaskID, scope.RunID, generation).Scan(&w.id, &w.limit, &w.charged); err != nil {
 		return nil, err
 	}
 	if w.limit != limit {
@@ -206,18 +264,32 @@ func recallCost(p SemanticPackage) (int, error) {
 // entries. Mandatory selections are never removed: required (class C)
 // content may overdraw a spent window and the charge records the overdraw.
 func applyWindowBudget(p *SemanticPackage, evaluations map[string]*CandidateEvaluation, remaining int64) error {
+	return applyWindowBudgetWithPositions(p, evaluations, nil, remaining)
+}
+
+func applyWindowBudgetWithPositions(p *SemanticPackage, evaluations map[string]*CandidateEvaluation, positions map[string]int, remaining int64) error {
 	omit := func(id string) {
 		if e := evaluations[id]; e != nil {
 			e.Reason = "WINDOW_BUDGET"
 		}
 		p.Omitted["WINDOW_BUDGET"]++
 	}
+	var page *BrowsePage
+	if p.Page != nil {
+		page = p.Page
+	} else if p.Browse != nil {
+		page = p.Browse
+	}
 	for {
 		cost, err := recallCost(*p)
 		if err != nil {
 			return err
 		}
-		if int64(cost) <= remaining {
+		fits := int64(cost) <= remaining
+		if fits && p.Mode == "index" && p.MemoryBudget != nil && p.MemoryBudget.InspectionPolicy != "" && p.MemoryBudget.InspectionStatus == "ready" {
+			fits = int64(cost)+int64(p.MemoryBudget.MinPullBytes) <= remaining
+		}
+		if fits {
 			return nil
 		}
 		if p.Mode == "index" {
@@ -227,6 +299,12 @@ func applyWindowBudget(p *SemanticPackage, evaluations map[string]*CandidateEval
 			key := conflictKey(p.Index[len(p.Index)-1].Conflicts)
 			for {
 				last := p.Index[len(p.Index)-1]
+				if page != nil {
+					if pos, ok := positions[last.RecordID]; ok && (page.NextOffset == nil || pos < *page.NextOffset) {
+						next := pos
+						page.NextOffset = &next
+					}
+				}
 				omit(last.RecordID)
 				p.Index = p.Index[:len(p.Index)-1]
 				if key == "" || len(p.Index) == 0 || conflictKey(p.Index[len(p.Index)-1].Conflicts) != key {
@@ -236,13 +314,16 @@ func applyWindowBudget(p *SemanticPackage, evaluations map[string]*CandidateEval
 			if len(p.Index) == 0 {
 				// Keep the sealed inspection contract valid after its only
 				// protected target was window-trimmed.
-				if p.MemoryBudget != nil && p.MemoryBudget.InspectionPolicy != "" && p.MemoryBudget.InspectionStatus == "ready" {
+				inspection := p.MemoryBudget != nil && p.MemoryBudget.InspectionPolicy != ""
+				if inspection && p.MemoryBudget.InspectionStatus == "ready" {
 					p.MemoryBudget.MinPullBytes = 0
 					p.MemoryBudget.InspectionStatus = "no_whole_fits"
+					p.MemoryBudget.SkippedUnits++
 				}
-				if len(p.Selected) == 0 {
+				if len(p.Selected) == 0 && (!inspection || p.MemoryBudget.InspectionStatus != "no_whole_fits") {
 					p.Status = "SCOPE_EMPTY"
 				}
+				*p = discoveryStatus(*p)
 			}
 			continue
 		}
