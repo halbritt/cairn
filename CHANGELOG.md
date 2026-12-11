@@ -72,7 +72,10 @@ processes.
   needs manifest `role_coverage` declaring each usage role complete, and
   earlier dispatches of a re-dispatched item are exported and must be
   linked or declared campaign overhead. Acceptance comes from the final
-  attempt's receipt. See [run resource report](docs/run-resource-report.md).
+  attempt's receipt. Native session attempts carry no receipt, so a manifest
+  `assignment_receipts` entry binds one to the attempt with
+  `attempt_namespace` and `attempt_id`. See
+  [run resource report](docs/run-resource-report.md).
 - Campaign assignment results can be marked `deliverable` or `evidence`
   (migration 109); unmarked results are `evidence`. Mark one at
   `ledger complete --item-result-role deliverable`, correct it with

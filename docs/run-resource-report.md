@@ -74,6 +74,22 @@ python3 -B scripts/run_resource_report.py \
   `earlier_attempt_reassessed_after_final`. Ledger `completed`, a handled
   delivery, a successful exit, or an earlier accepted attempt never count as
   accepted on their own. No assessment means `unknown` plus a stated gap.
+- **Native sessions and receipt bindings.** Native session attempts never
+  carry a receipt, so an assignment delivered in a native session stays
+  `unknown` unless the manifest binds a receipt to one of its attempts. An
+  `assignment_receipts` entry with `attempt_namespace` (`wake`, `native`, or
+  `delegation`) and `attempt_id` binds its receipt to that exported attempt,
+  which then counts as if it carried the receipt; the latest-attempt rule
+  above still applies, so a binding on an earlier attempt does not classify
+  the assignment. A binding whose attempt is not in the export, or is not an
+  attempt of that assignment, leaves the assignment `unknown` with the gap
+  `receipt_binding_attempt_not_in_export` or
+  `receipt_binding_attempt_not_owned`. A binding is refused when it
+  contradicts the receipt the attempt carries, binds one attempt to two
+  receipts or one receipt to two attempts, or names a receipt that another
+  attempt of an assignment in the population already carries. A bound
+  receipt counts for every assignment that owns the attempt, so
+  `shared_final_receipt` still applies.
 - **Role coverage.** Usage comes from four roles: `worker`, `coordinator`,
   `recall_selector`, and `capture_selector`. A role counts as complete only
   when the manifest's `role_coverage` declares it `complete: true` with
@@ -153,7 +169,10 @@ python3 -B scripts/run_resource_report.py \
   ],
   "assignment_receipts": [
     {"assignment_key": "item-1", "receipt_id": "UUID", "final": true,
-     "source": "operator note", "method": "explicit link"}
+     "source": "operator note", "method": "explicit link"},
+    {"assignment_key": "item-2", "receipt_id": "UUID",
+     "attempt_namespace": "native", "attempt_id": "UUID",
+     "source": "operator note", "method": "receipt of the native turn"}
   ],
   "dispatch_links": [
     {"event_id": "UUID", "assignment_key": "item-1",
@@ -197,8 +216,9 @@ python3 -B scripts/run_resource_report.py \
 Paths are relative to the manifest file. Symlinks, hash mismatches, duplicate
 conflicting observations, contradictory campaign or repository values, owner
 observations carrying text fields, coverage declared complete without
-`source` and `method`, unknown roles, and dispatch links that name both an
-assignment and campaign overhead are refused.
+`source` and `method`, unknown roles, dispatch links that name both an
+assignment and campaign overhead, and contradictory receipt bindings are
+refused.
 
 ## Limits
 

@@ -45,6 +45,22 @@ def wake(aid, did, receipt, at):
             "created_at": at, "finished_at": at}
 
 
+def native(aid, did, at, delivery_ids=None):
+    # The export gives native session attempts no receipt_id field.
+    return {"namespace": "native", "attempt_id": aid, "delivery_id": did, "delivery_ids": delivery_ids or [did],
+            "agent_id": "agent-1", "execution_id": "exec-1", "native_turn_id": "turn-1",
+            "state": "finished", "created_at": at, "finished_at": at}
+
+
+def receipt_link(key, rid, attempt=None, ns="native", final=None):
+    out = {"assignment_key": key, "receipt_id": rid, "source": "fixture", "method": "operator link"}
+    if attempt:
+        out.update(attempt_namespace=ns, attempt_id=attempt)
+    if final is not None:
+        out["final"] = final
+    return out
+
+
 def assessment(receipt, version, outcome, at):
     return {"receipt_id": receipt, "version": version, "task_outcome": outcome,
             "failure_domain": "none" if outcome == "accepted" else "task", "failure_kind": "",
@@ -399,6 +415,97 @@ class RunResourceReportTest(unittest.TestCase):
         ev["assessments"].append(assessment("r-2", 1, "accepted", "2026-12-03T00:00:00Z"))
         independently_assessed = self.build(ev, ALL_ROLES)
         self.assertEqual(independently_assessed["population_counts"]["accepted"], 2)
+
+    def native_accepted(self, extra_attempts=()):
+        return evidence([assignment("item-1", delivery="d-1")], deliveries=[delivery("d-1")],
+                        attempts=[native("n-1", "d-1", "2026-12-02T01:00:00Z"), *extra_attempts],
+                        assessments=[assessment("r-1", 1, "accepted", "2026-12-03T00:00:00Z")])
+
+    def test_native_attempt_with_bound_manifest_receipt_is_accepted(self):
+        # N2: native attempts never carry a receipt; a binding supplies it.
+        ev = self.native_accepted()
+        extra = {"usage_observations": [usage_obs("u-1", "worker", tokens(200, 20), key="item-1")], **ALL_ROLES}
+        for link in (receipt_link("item-1", "r-1", "n-1"), receipt_link("item-1", "r-1", "n-1", final=True)):
+            with self.subTest(link=link):
+                got = self.build(ev, {**extra, "assignment_receipts": [link]})
+                self.assertEqual(got["population_counts"]["accepted"], 1)
+                self.assertEqual(got["assignments"][0]["acceptance"]["outcome"], "accepted")
+                self.assertEqual(got["cost_per_accepted_assignment"]["tokens"]["input"]["value"], 200.0)
+        for links in ([receipt_link("item-1", "r-1")], [receipt_link("item-1", "r-1", final=True)]):
+            with self.subTest(unbound=links):
+                got = self.build(ev, {**extra, "assignment_receipts": links})
+                self.assertEqual(got["population_counts"]["unknown"], 1)
+                self.assertEqual(got["assignments"][0]["acceptance"]["gaps"], ["final_receipt_ambiguous"])
+                self.assertIsNone(got["cost_per_accepted_assignment"]["tokens"]["input"]["value"])
+
+    def test_unbound_native_latest_attempt_never_inherits_wake_acceptance(self):
+        ev = self.native_accepted(extra_attempts=[wake("a-1", "d-1", "r-1", "2026-12-02T00:30:00Z")])
+        for links in ([], [receipt_link("item-1", "r-1", final=True)]):
+            with self.subTest(links=links):
+                got = self.build(ev, {**ALL_ROLES, "assignment_receipts": links})
+                self.assertEqual(got["population_counts"]["accepted"], 0)
+                self.assertEqual(got["assignments"][0]["acceptance"]["gaps"], ["final_receipt_ambiguous"])
+                self.assertIsNone(got["cost_per_accepted_assignment"]["tokens"]["input"]["value"])
+        # A binding on an earlier receipt-less attempt does not classify it either.
+        earlier = self.native_accepted(extra_attempts=[wake("a-0", "d-1", None, "2026-12-02T00:30:00Z")])
+        got = self.build(earlier, {**ALL_ROLES, "assignment_receipts": [receipt_link("item-1", "r-1", "a-0", ns="wake")]})
+        self.assertEqual(got["population_counts"]["accepted"], 0)
+        self.assertEqual(got["assignments"][0]["acceptance"]["gaps"], ["final_receipt_ambiguous"])
+        # Binding the latest attempt's own receipt makes that receipt decide.
+        ev["assessments"].append(assessment("r-2", 1, "rejected", "2026-12-03T00:00:00Z"))
+        got = self.build(ev, {**ALL_ROLES, "assignment_receipts": [receipt_link("item-1", "r-2", "n-1")]})
+        self.assertEqual(got["population_counts"]["rejected"], 1)
+        self.assertEqual(got["population_counts"]["accepted"], 0)
+
+    def test_receipt_bindings_the_export_cannot_confirm_leave_unknown(self):
+        ev = self.native_accepted()
+        ev["assignments"].append(assignment("item-2", delivery="d-2"))
+        ev["deliveries"].append(delivery("d-2", event="ev-2"))
+        ev["attempts"].append(native("n-2", "d-2", "2026-12-02T01:00:00Z"))
+        for link, gap in ((receipt_link("item-1", "r-1", "n-9"), "receipt_binding_attempt_not_in_export"),
+                          (receipt_link("item-1", "r-1", "n-1", ns="wake"), "receipt_binding_attempt_not_in_export"),
+                          (receipt_link("item-1", "r-1", "n-2"), "receipt_binding_attempt_not_owned")):
+            with self.subTest(link=link):
+                got = self.build(ev, {**ALL_ROLES, "assignment_receipts": [link, receipt_link("item-1", "r-1")]})
+                row = next(r for r in got["assignments"] if r["assignment_ref"] == report.opaque("assignment", "item-1"))
+                self.assertEqual(row["acceptance"]["outcome"], "unknown")
+                self.assertEqual(row["acceptance"]["gaps"], [gap])
+                self.assertEqual(got["population_counts"]["accepted"], 0)
+                self.assertTrue(any(g["code"] == gap for g in got["gaps"]))
+                self.assertIsNone(got["cost_per_accepted_assignment"]["tokens"]["input"]["value"])
+
+    def test_contradictory_receipt_bindings_are_refused(self):
+        ev = self.native_accepted(extra_attempts=[wake("a-1", "d-1", "r-1", "2026-12-02T00:30:00Z")])
+        cases = {
+            # Sol's round-2 blocker cannot come back through a binding.
+            "carries this receipt": [receipt_link("item-1", "r-1", "n-1")],
+            "contradicts the receipt the attempt carries": [receipt_link("item-1", "r-2", "a-1", ns="wake")],
+            "contradictory receipt bindings": [receipt_link("item-1", "r-2", "n-1"), receipt_link("item-1", "r-3", "n-1")],
+            "more than one attempt": [receipt_link("item-1", "r-2", "n-1"), receipt_link("item-1", "r-2", "a-1", ns="wake")],
+            "attempt_namespace and attempt_id": [dict(receipt_link("item-1", "r-2"), attempt_id="n-1")],
+            "attempt_namespace must be": [receipt_link("item-1", "r-2", "n-1", ns="session")],
+        }
+        for message, links in cases.items():
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.build(ev, {**ALL_ROLES, "assignment_receipts": links})
+        # A binding that repeats the receipt the attempt already carries is accepted.
+        same = self.build(ev, {**ALL_ROLES, "assignment_receipts": [receipt_link("item-1", "r-1", "a-1", ns="wake")]})
+        self.assertEqual(same["assignments"][0]["acceptance"]["gaps"], ["final_receipt_ambiguous"])
+
+    def test_bound_receipt_keeps_shared_final_receipt_protection(self):
+        ev = self.native_accepted()
+        ev["assignments"].append(assignment("item-2", delivery="d-2"))
+        ev["deliveries"].append(delivery("d-2", event="ev-2"))
+        # item-2 names the same receipt without attempts; both would accept from it.
+        got = self.build(ev, {**ALL_ROLES, "assignment_receipts": [receipt_link("item-1", "r-1", "n-1"),
+                                                                   receipt_link("item-2", "r-1")]})
+        self.assertEqual(got["population_counts"]["accepted"], 0)
+        self.assertTrue(all(r["acceptance"]["gaps"] == ["shared_final_receipt"] for r in got["assignments"]))
+        # One native digest turn served both deliveries: its bound receipt is final for both.
+        ev["attempts"] = [native("n-1", "d-1", "2026-12-02T01:00:00Z", delivery_ids=["d-1", "d-2"])]
+        got = self.build(ev, {**ALL_ROLES, "assignment_receipts": [receipt_link("item-1", "r-1", "n-1")]})
+        self.assertEqual(got["population_counts"]["accepted"], 0)
+        self.assertTrue(all(r["acceptance"]["gaps"] == ["shared_final_receipt"] for r in got["assignments"]))
 
     def test_selector_usage_on_retry_attempt_is_in_retry_dimension(self):
         # F12: hook observations carry the attempt UUID of the retry.

@@ -272,12 +272,17 @@ def in_window(ts, since, until):
     return ts is not None and since <= ts < until
 
 
-def final_receipt(linked, flagged, owned_attempts):
+def attempt_receipt(at, bound):
+    """The receipt an attempt carries, or the one a manifest binding gives it."""
+    return at.get("receipt_id") or bound.get((at.get("namespace"), at.get("attempt_id")))
+
+
+def final_receipt(linked, flagged, owned_attempts, bound):
     """Resolve a receipt only after establishing which attempt was final."""
     if not owned_attempts:
         candidates = flagged or linked
         return next(iter(candidates)) if len(candidates) == 1 else None
-    ordered = [(parse_ts(at.get("created_at")), at.get("receipt_id")) for at in owned_attempts]
+    ordered = [(parse_ts(at.get("created_at")), attempt_receipt(at, bound)) for at in owned_attempts]
     if len(ordered) == 1:
         latest = {ordered[0][1]}
     else:
@@ -436,15 +441,62 @@ def compile_report(manifest_path, campaign, since, until):
             if at.get("receipt_id"):
                 receipt_assignments[at["receipt_id"]].add(owner)
     final_flags = collections.defaultdict(set)
-    for entry in bounded_list(manifest.get("assignment_receipts") or [], "assignment_receipts"):
+    # Native attempts never carry a receipt, so a manifest entry may bind its
+    # receipt to one exported attempt of the assignment. A bound receipt then
+    # counts as if that attempt carried it. A binding the export cannot
+    # confirm leaves the assignment unknown. A binding is refused when it
+    # contradicts the receipt the attempt carries or another binding, or
+    # when another attempt that an assignment owns carries the receipt.
+    declared_bindings, declared_attempts = {}, {}
+    # Receipts already carried by an attempt that some assignment owns; such a
+    # receipt cannot also be bound to a different attempt.
+    carried_by = collections.defaultdict(set)
+    for akey, at in attempt_by_key.items():
+        if at.get("receipt_id") and attempt_owners[akey]:
+            carried_by[at["receipt_id"]].add(akey)
+    bound_receipts = {}
+    binding_gaps = collections.defaultdict(list)
+    for i, entry in enumerate(bounded_list(manifest.get("assignment_receipts") or [], "assignment_receipts")):
+        where = f"assignment_receipts[{i}]"
         require(isinstance(entry, dict), "assignment_receipts entries must be objects")
         require_provenance(entry, "assignment_receipts")
         key, rid = entry.get("assignment_key"), entry.get("receipt_id")
-        require(isinstance(key, str) and isinstance(rid, str), "assignment_receipts need assignment_key and receipt_id")
+        require(isinstance(key, str) and isinstance(rid, str) and rid,
+                "assignment_receipts need assignment_key and receipt_id")
         require(entry.get("final") in (None, True, False), "assignment_receipts final must be a boolean")
+        namespace, attempt_id = entry.get("attempt_namespace"), entry.get("attempt_id")
+        require((namespace is None) == (attempt_id is None),
+                f"{where}: give both attempt_namespace and attempt_id, or neither")
+        bound = None
+        if namespace is not None:
+            require(namespace in ("wake", "native", "delegation") and isinstance(attempt_id, str) and attempt_id,
+                    f"{where}: attempt_namespace must be wake, native or delegation with a non-empty attempt_id")
+            bound = (namespace, attempt_id)
+            if bound in declared_bindings:
+                require(declared_bindings[bound] == rid, f"{where}: contradictory receipt bindings for attempt")
+            if rid in declared_attempts:
+                require(declared_attempts[rid] == bound, f"{where}: receipt bound to more than one attempt")
+            declared_bindings[bound], declared_attempts[rid] = rid, bound
         if key not in assignments:
             gaps["assignment_receipt_for_unknown_assignment"] += 1
             continue
+        if bound is not None:
+            at = attempt_by_key.get(bound)
+            problem = None
+            if at is None:
+                problem = "receipt_binding_attempt_not_in_export"
+            elif key not in attempt_owners[bound]:
+                problem = "receipt_binding_attempt_not_owned"
+            if problem:
+                binding_gaps[key].append(problem)
+                gaps[problem] += 1
+                continue
+            carried = at.get("receipt_id")
+            require(not carried or carried == rid, f"{where}: binding contradicts the receipt the attempt carries")
+            require(not carried_by.get(rid, set()) - {bound}, f"{where}: another attempt in the population carries this receipt")
+            bound_receipts[bound] = rid
+            for owner in attempt_owners[bound]:
+                receipt_assignments[rid].add(owner)
         receipt_assignments[rid].add(key)
         if entry.get("final") is True:
             final_flags[key].add(rid)
@@ -460,12 +512,15 @@ def compile_report(manifest_path, campaign, since, until):
         for owner in owners:
             linked_receipts[owner].add(rid)
     final_receipts = {
-        key: final_receipt(linked, final_flags.get(key, set()), assignment_attempts.get(key, []))
+        key: final_receipt(linked, final_flags.get(key, set()), assignment_attempts.get(key, []), bound_receipts)
         for key, linked in linked_receipts.items()
     }
     final_uses = collections.Counter(rid for rid in final_receipts.values() if rid is not None)
     outcomes = {}
     for key in assignments:
+        if binding_gaps[key]:
+            outcomes[key] = dict(outcome="unknown", version=None, gaps=sorted(set(binding_gaps[key])))
+            continue
         linked = linked_receipts[key]
         if not linked:
             outcomes[key] = dict(outcome="unknown", version=None, gaps=["missing_assessment"])
@@ -750,7 +805,7 @@ def _finish(manifest, base, campaign, repo, since, until, rates, gaps, coverage,
         campaign_ref=opaque("campaign", campaign),
         repo_ref=opaque("repo", repo),
         window=dict(since=since.isoformat(), until=until.isoformat(), cutoff=until.isoformat(),
-                    population="unique campaign assignment keys created in [since, until), followed through the cutoff; acceptance is the highest assessment version of the assignment's final linked receipt (the receipt of its latest attempt)"),
+                    population="unique campaign assignment keys created in [since, until), followed through the cutoff; acceptance is the highest assessment version of the assignment's final linked receipt (the receipt its latest attempt carries or a manifest binding gives it)"),
         population_counts=dict(
             scheduled=len(assignments), attempted=attempted,
             total_attempts=len(attempt_by_key), retry_attempts=len(retry_attempts),
