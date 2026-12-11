@@ -36,6 +36,7 @@ type CampaignDeltaAckItem struct {
 	Kind     string `json:"kind"`
 	ItemKey  string `json:"item_key"`
 	Revision int64  `json:"revision"`
+	MovedOut bool   `json:"moved_out,omitempty"`
 }
 
 type CampaignLedgerDelta struct {
@@ -274,7 +275,7 @@ func (s *Store) CampaignLedgerDelta(ctx context.Context, req CampaignLedgerDelta
 			// its view (reassigned, re-parented) is owed exactly once, so the
 			// previous owner learns it no longer has it. The ack then drops
 			// the item from the baseline instead of advancing it.
-			if rev, held := delivered[it.Kind+"\x00"+it.ItemKey]; !full && held && it.Revision > rev {
+			if _, held := delivered[it.Kind+"\x00"+it.ItemKey]; !full && held {
 				candidates = append(candidates, it)
 				outOfView[it.Kind+"\x00"+it.ItemKey] = true
 			}
@@ -343,7 +344,10 @@ func (s *Store) CampaignLedgerDelta(ctx context.Context, req CampaignLedgerDelta
 			buf.WriteString(header)
 		}
 		buf.WriteString(line)
-		out.Ack = append(out.Ack, CampaignDeltaAckItem{Kind: it.Kind, ItemKey: it.ItemKey, Revision: it.Revision})
+		out.Ack = append(out.Ack, CampaignDeltaAckItem{
+			Kind: it.Kind, ItemKey: it.ItemKey, Revision: it.Revision,
+			MovedOut: outOfView[it.Kind+"\x00"+it.ItemKey],
+		})
 	}
 	if len(omittedClosed) > 0 {
 		line := fmt.Sprintf("%d closed items omitted — cairn ledger get --campaign %s\n", len(omittedClosed), camp.Campaign)
@@ -440,6 +444,9 @@ func (s *Store) AckCampaignLedgerDelta(ctx context.Context, req AckCampaignLedge
 			}
 		case err != nil:
 			return empty, err
+		case curExec == ref.ExecutionID && curGen == generation && req.Epoch < curEpoch:
+			// A delayed ack from before compaction cannot reset a newer cursor.
+			return AckCampaignLedgerDeltaResult{Repo: repo, Campaign: camp.Campaign, Epoch: req.Epoch}, nil
 		case curExec != ref.ExecutionID || curGen != generation || curEpoch != req.Epoch:
 			if _, err := tx.Exec(ctx, `DELETE FROM cairn.campaign_delivery_baseline WHERE agent_id=$1 AND repo=$2 AND campaign=$3`,
 				ref.AgentID, repo, camp.Campaign); err != nil {
@@ -457,11 +464,6 @@ func (s *Store) AckCampaignLedgerDelta(ctx context.Context, req AckCampaignLedge
 		}
 		_, _, relevant := campaignRoleRelevance(camp, s.channel.Principal)
 		for _, it := range req.Items {
-			// Acks are checked against the live item: a nonexistent item is
-			// ignored, a revision above the current one is clamped (a stray
-			// ack must not hide future edits), and an item no longer in this
-			// session's view leaves the baseline so its later edits are not
-			// delivered to a former owner.
 			var owner string
 			var current int64
 			err := tx.QueryRow(ctx, `SELECT owner, revision FROM cairn.campaign_ledger_item WHERE repo=$1 AND campaign=$2 AND kind=$3 AND item_key=$4`,
@@ -472,16 +474,21 @@ func (s *Store) AckCampaignLedgerDelta(ctx context.Context, req AckCampaignLedge
 			if err != nil {
 				return empty, err
 			}
-			if !relevant(CampaignLedgerItem{Kind: it.Kind, ItemKey: it.ItemKey, Owner: owner}) {
-				if _, err := tx.Exec(ctx, `DELETE FROM cairn.campaign_delivery_baseline WHERE agent_id=$1 AND repo=$2 AND campaign=$3 AND kind=$4 AND item_key=$5`,
-					ref.AgentID, repo, camp.Campaign, it.Kind, it.ItemKey); err != nil {
+			revision := min(it.Revision, current)
+			if it.MovedOut {
+				// Only an ack of a rendered move clears the baseline. A
+				// regular ack can arrive after the item leaves this view.
+				if _, err := tx.Exec(ctx, `DELETE FROM cairn.campaign_delivery_baseline
+					WHERE agent_id=$1 AND repo=$2 AND campaign=$3 AND kind=$4 AND item_key=$5
+					AND delivered_revision<=$6`, ref.AgentID, repo, camp.Campaign, it.Kind, it.ItemKey, revision); err != nil {
 					return empty, err
 				}
 				continue
 			}
-			revision := it.Revision
-			if revision > current {
-				revision = current
+			// A late or caller-supplied ack cannot establish prior visibility
+			// for an item outside this session's current view.
+			if !relevant(CampaignLedgerItem{Kind: it.Kind, ItemKey: it.ItemKey, Owner: owner}) {
+				continue
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO cairn.campaign_delivery_baseline(agent_id, repo, campaign, kind, item_key, delivered_revision, absorbed)
 				VALUES($1,$2,$3,$4,$5,$6,false)

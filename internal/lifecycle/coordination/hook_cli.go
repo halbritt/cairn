@@ -30,6 +30,12 @@ const (
 
 type InboxRecallReport func() error
 
+type hookOutputActionsKey struct{}
+
+func withHookOutputActions(ctx context.Context) context.Context {
+	return context.WithValue(ctx, hookOutputActionsKey{}, new([]func()))
+}
+
 type InboxRecallRequest struct {
 	Config        *value.Value
 	Event         *value.Value
@@ -103,11 +109,12 @@ func (c *CLI) HookCommand(ctx context.Context, a cliArgs, input io.Reader, out, 
 		}
 		return 1, err
 	}
+	ctx = withHookOutputActions(ctx)
 	result, err := c.handleHookResolved(ctx, effConfig, event, a.get("--event"), hookConfigPath, errOut)
 	if err != nil {
 		return 1, err
 	}
-	return c.writeHookOutput(effConfig, event, result, out)
+	return c.writeHookOutput(ctx, effConfig, event, result, out)
 }
 
 func (c *CLI) resolveHookConfigPath(cfgPath string) (string, error) {
@@ -143,7 +150,7 @@ func (c *CLI) decodeHookEvent(raw []byte) (*value.Value, error) {
 	return value.DecodeBytes(raw, 0)
 }
 
-func (c *CLI) writeHookOutput(config, event, result *value.Value, out io.Writer) (int, error) {
+func (c *CLI) writeHookOutput(ctx context.Context, config, event, result *value.Value, out io.Writer) (int, error) {
 	if out == nil {
 		return 0, nil
 	}
@@ -162,9 +169,18 @@ func (c *CLI) writeHookOutput(config, event, result *value.Value, out io.Writer)
 	if c.Compatibility != nil && value.SameText(config.Get("harness"), "codex") && buf.Len() > 12000 {
 		return 1, nativeRefusal("OUTPUT_LIMIT", "lifecycle context exceeds the native output allowance")
 	}
-	_, err := out.Write(buf.Bytes())
+	n, err := out.Write(buf.Bytes())
 	if err != nil {
 		return 1, err
+	}
+	if n != buf.Len() {
+		return 1, io.ErrShortWrite
+	}
+	if actions, ok := ctx.Value(hookOutputActionsKey{}).(*[]func()); ok {
+		for _, action := range *actions {
+			action()
+		}
+		*actions = nil
 	}
 	return 0, nil
 }
@@ -717,7 +733,7 @@ func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, conf
 		value.SameText(event.Get("source"), "compact") && value.SameText(event.Get("documentarian_refresh"), "1") {
 		advanceCompactionEpoch(state, event)
 		pack := c.documentarianWakePack(ctx, config, state, errOut)
-		if err := c.commitEmittedWakePack(ctx, ns, config, pack, pack.text, errOut); err != nil {
+		if err := c.prepareWakePackOutput(ctx, ns, config, pack, pack.text); err != nil {
 			return nil, err
 		}
 		return nativeMap("hookSpecificOutput", nativeMap("hookEventName", "TurnStart", "additionalContext", pack.text)), nil
@@ -874,7 +890,7 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 			state.Set("agent", updated)
 			pack := c.documentarianWakePack(ctx, config, state, errOut)
 			inbox += pack.text
-			if err := c.commitEmittedWakePack(ctx, ns, config, pack, inbox, errOut); err != nil {
+			if err := c.prepareWakePackOutput(ctx, ns, config, pack, inbox); err != nil {
 				return nil, err
 			}
 			dec := "block"
@@ -1074,18 +1090,11 @@ func (c *CLI) formatHookTurnOutput(ctx context.Context, ns *NativeSession, confi
 	visibleInbox := inbox
 	if value.Truth(config.Get("inbox_recall_binding")) && inboxRecallWakeValue(event) {
 		if pack.text != "" {
-			// The bridge carries at most 3000 bytes of documentarian_context
-			// and charges it against the combined hook budget, dropping it
-			// whole when it does not fit. The ledger delta must never displace
-			// the editorial block there: send the editorial block alone and
-			// leave the delta owed for the next wake, when the seen editorial
-			// block no longer competes for the space.
-			bridgeContext := pack.text
-			if pack.editorial != "" && pack.ledgerText != "" {
-				bridgeContext = pack.editorial
-			}
 			observation = nativeClone(observation)
-			observation.Set("documentarian_context", value.Text(bridgeContext))
+			observation.Set("documentarian_context", value.Text(pack.text))
+			if pack.editorial != "" && pack.ledgerText != "" {
+				observation.Set("documentarian_fallback_context", value.Text(pack.editorial))
+			}
 		}
 		var err error
 		message, err = c.invokeInboxRecallBridge(ctx, ns, config, event, observation, message, bridgeDeadline, reports)
@@ -1127,11 +1136,8 @@ func (c *CLI) formatHookTurnOutput(ctx context.Context, ns *NativeSession, confi
 			return nil, err
 		}
 	}
-	// Ack only after the state save: a failed save aborts the hook before
-	// any output, and the server baseline must not advance for text that
-	// was never emitted.
 	if ledgerDelivered {
-		c.ackCampaignDelta(ctx, config, pack, errOut)
+		c.queueCampaignDeltaAck(ctx, config, pack.ledgerSession, pack.ledgerAck)
 	}
 	toolCapture := value.SameText(config.Get("harness"), "opencode") && value.SameText(observation.Get("event"), "TurnStart") && value.Truth(config.Get("opencode_cancel_enabled")) && value.Truth(state.Get("inbox_attempt").Get("turn_exclusive")) && nativeEqual(state.Get("inbox_attempt").Get("native_turn_id"), observation.Get("native_turn_id"))
 	adapterMember := (value.SameText(config.Get("harness"), "opencode") || value.SameText(config.Get("harness"), "hermes")) && value.Truth(agent.Get("documentarian_campaign"))

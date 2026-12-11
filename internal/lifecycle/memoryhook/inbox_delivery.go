@@ -550,8 +550,12 @@ func (d *inboxDelivery) deliver(directory string) error {
 	// Add optional editorial material only after selecting whole required memory
 	// and inbox context. Charge escaped hook bytes and preserve any delegated
 	// exact-read allowance already described in the body.
-	if editorial := text(in.Observation.Get("documentarian_context")); editorial != "" && len(editorial) <= 3000 {
-		candidate := body + editorial
+	for _, field := range []string{"documentarian_context", "documentarian_fallback_context"} {
+		optional := text(in.Observation.Get(field))
+		if optional == "" || len(optional) > 3000 {
+			continue
+		}
+		candidate := body + optional
 		check := candidate
 		allowance := number(status.Get("native_allowance_bytes"))
 		if !value.SameText(status.Get("outcome"), "delegated") {
@@ -559,6 +563,7 @@ func (d *inboxDelivery) deliver(directory string) error {
 		}
 		if cost(check)+allowance <= budget {
 			body = candidate
+			break
 		}
 	}
 	if !value.SameText(status.Get("outcome"), "delegated") {

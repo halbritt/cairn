@@ -174,7 +174,8 @@ func TestCampaignDeliveryEpochExecutionGenerationResetAndRestart(t *testing.T) {
 	ctx := context.Background()
 	d := newCampaignDeliveryFixture(t, "resets")
 	d.set(t, d.rootView, SetCampaignLedgerItemRequest{Kind: "hold", ItemKey: "h1", Status: "active", Summary: "Hold everything"})
-	d.deltaAckAll(t, d.rootView, 3, 0)
+	preCompaction := d.delta(t, d.rootView, 3, 0)
+	d.ack(t, d.rootView, preCompaction, "")
 
 	// Restart-safe: a brand-new store pool over the same database still sees
 	// an empty delta for the same session and epoch.
@@ -193,8 +194,9 @@ func TestCampaignDeliveryEpochExecutionGenerationResetAndRestart(t *testing.T) {
 		t.Fatalf("post-compaction wake was not a full snapshot: %+v", full)
 	}
 	d.ack(t, d.rootView, full, "")
+	d.ack(t, d.rootView, preCompaction, "")
 	if out := d.delta(t, d.rootView, 4, 0); out.Mode != "delta" || out.Text != "" {
-		t.Fatalf("second full snapshot after compaction ack: %+v", out)
+		t.Fatalf("late pre-compaction ack reset the current epoch: %+v", out)
 	}
 
 	// Generation mismatch resets.
@@ -466,5 +468,48 @@ func TestCampaignDeliveryEmptyFullAckStartsAbsorption(t *testing.T) {
 	}
 	if seen := d.deltaAckAll(t, d.leadView, 0, 0); !seen["hold/h1"] {
 		t.Fatalf("lead never received root's hold: %v", seen)
+	}
+}
+
+func TestCampaignDeliveryDelayedAckKeepsMoveOwed(t *testing.T) {
+	d := newCampaignDeliveryFixture(t, "staleack")
+	d.set(t, d.leadView, SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "a1", Owner: d.worker.Inbox, Status: "dispatched", Summary: "Run fixture task"})
+	d.ack(t, d.workerView, d.delta(t, d.workerView, 0, 0), "")
+	d.set(t, d.leadView, SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "a1", Summary: "Edit before move"})
+	old := d.delta(t, d.workerView, 0, 0)
+	if len(old.Ack) != 1 || old.Ack[0].Revision != 2 {
+		t.Fatalf("fixture did not capture the older render: %+v", old)
+	}
+	d.set(t, d.leadView, SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "a1", Owner: d.lead.Inbox, Summary: "Reassigned"})
+	d.ack(t, d.workerView, old, "")
+	moved := d.delta(t, d.workerView, 0, 0)
+	if !strings.Contains(moved.Text, "moved out of your view") || len(moved.Ack) != 1 || !moved.Ack[0].MovedOut {
+		t.Fatalf("ack of revision 2 erased the still-owed move at revision 3: %+v", moved)
+	}
+	d.ack(t, d.workerView, moved, "")
+	d.ack(t, d.workerView, old, "")
+	if next := d.delta(t, d.workerView, 0, 0); next.Text != "" {
+		t.Fatalf("a stale item ack resurrected the acknowledged move: %+v", next)
+	}
+}
+
+func TestCampaignDeliveryReportsHierarchyOnlyMove(t *testing.T) {
+	ctx := context.Background()
+	d := newCampaignDeliveryFixture(t, "reparent")
+	old := d.set(t, d.rootView, SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "a1", Owner: d.worker.Inbox, Status: "dispatched", Summary: "Run fixture task"})
+	d.ack(t, d.leadView, d.delta(t, d.leadView, 0, 0), "")
+	if _, err := d.rootView.SetTeamMember(ctx, SetTeamMemberRequest{
+		RequestID: uuid.NewString(), Repo: d.f.repo, Campaign: d.campaign,
+		Member: d.worker.Inbox, Lead: d.root.Inbox, Role: "worker",
+	}, d.f.dest); err != nil {
+		t.Fatal(err)
+	}
+	moved := d.delta(t, d.leadView, 0, 0)
+	if !strings.Contains(moved.Text, "moved out of your view") || len(moved.Ack) != 1 || moved.Ack[0].Revision != old.Revision || !moved.Ack[0].MovedOut {
+		t.Fatalf("lead lost the subtree item at unchanged revision %d without a move notice: %+v", old.Revision, moved)
+	}
+	d.ack(t, d.leadView, moved, "")
+	if next := d.delta(t, d.leadView, 0, 0); next.Text != "" {
+		t.Fatalf("the acknowledged hierarchy move remains owed: %+v", next)
 	}
 }

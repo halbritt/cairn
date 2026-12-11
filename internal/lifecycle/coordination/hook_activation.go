@@ -435,7 +435,7 @@ func (c *CompatibilityContext) InboxRecallOutput(
 		return "", err
 	}
 	if len(raw) > 1024*1024 && observation.Get("documentarian_context") != nil {
-		payload.Set("observation", observation.Without("documentarian_context"))
+		payload.Set("observation", observation.Without("documentarian_context").Without("documentarian_fallback_context"))
 		raw, err = formatValueJSON(payload, false, true, false)
 		if err != nil {
 			return "", err

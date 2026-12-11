@@ -348,12 +348,12 @@ Deliverables view.
   a new execution, or a database-generation change resets to exactly one budgeted full
   snapshot; items that do not fit stay owed and are reported, never dropped. An item
   that leaves a session's view after the session was shown it (for example an assignment
-  reassigned to someone else) is delivered once to that session, marked
-  `[moved out of your view]`, and then drops out of its baseline. The hook acknowledges a
-  delta only after the text is in the emitted output and the session state is saved. The
-  inbox-recall bridge carries at most 3,000 bytes of documentarian context, so on those
-  wakes an unseen documentarian brief goes alone and an owed delta waits for the next
-  wake.
+  reassigned to someone else, or a worker reparented under another lead) is marked
+  `[moved out of your view]`. The move's acknowledgment removes that item from the
+  baseline. The hook acknowledges a delta after it saves session state and successfully
+  writes the entire output containing that delta. The inbox-recall bridge includes the
+  documentarian brief and ledger delta when both fit within 3,000 bytes and the remaining
+  output allowance. If only the brief fits, the delta stays owed for the next wake.
   `cairn ledger delta --campaign NAME` renders the same delta read-only for diagnosis
   (it never advances the baseline). Set `CAIRN_DISABLE_CAMPAIGN_DELTA=1` in the hook
   environment to turn wake deltas off.

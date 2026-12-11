@@ -2,7 +2,6 @@ package coordination
 
 import (
 	"context"
-	"io"
 	"strings"
 	"time"
 
@@ -11,9 +10,8 @@ import (
 
 // CAIRN-1058: the ledger delta half of the wake pack. The server owns the
 // per-session delivery baseline; this client only renders what it is owed and
-// acks after the text is confirmed present in the emitted message, exactly
-// where documentarian_seen advances today. Failures are silent and leave the
-// items owed for the next wake.
+// acks after the hook writes the message containing that text. Failures leave
+// the items owed for the next wake.
 
 func (c *CLI) campaignDeltaDisabled() bool {
 	v, ok := c.lookupEnv("CAIRN_DISABLE_CAMPAIGN_DELTA")
@@ -43,8 +41,8 @@ func (c *CLI) campaignDeltaWakePack(ctx context.Context, config, state, session 
 		// own-write absorption stays inactive and the session's first own
 		// write would return as news.
 		if value.SameText(delta.Get("mode"), "full") && numberInt(delta.Get("owed")) == 0 {
-			body := nativeMap("request_id", c.newUUID(), "repo", config.Get("repo"), "campaign", resolved, "epoch", epoch, "items", nativeList())
-			_, _ = c.call(ctx, config, "ledger-delta-ack", body, NativeCallOptions{Session: session, Timeout: time.Second})
+			body := nativeMap("repo", config.Get("repo"), "campaign", resolved, "epoch", epoch, "items", nativeList())
+			c.queueCampaignDeltaAck(ctx, config, session, body)
 		}
 		return "", nil
 	}
@@ -59,36 +57,34 @@ func (c *CLI) campaignDeltaWakePack(ctx context.Context, config, state, session 
 			if kind == "" || key == "" || revision < 1 {
 				continue
 			}
-			items.Items = append(items.Items, nativeMap("kind", kind, "item_key", key, "revision", nativeInt64(revision)))
+			ackItem := nativeMap("kind", kind, "item_key", key, "revision", nativeInt64(revision))
+			if value.Truth(item.Get("moved_out")) {
+				ackItem.Set("moved_out", value.Boolean(true))
+			}
+			items.Items = append(items.Items, ackItem)
 		}
 	}
 	ackBody := nativeMap("repo", config.Get("repo"), "campaign", resolved, "epoch", epoch, "items", items)
 	return text, ackBody
 }
 
-// ackCampaignDelta advances the server baseline for a pack whose ledger text
-// is confirmed in the emitted history. Best-effort: a failed ack leaves the
-// items owed and they render again on the next wake.
-func (c *CLI) ackCampaignDelta(ctx context.Context, config *value.Value, pack documentarianPack, errOut io.Writer) {
-	if pack.ledgerAck == nil || pack.ledgerText == "" || pack.ledgerSession == nil {
+// queueCampaignDeltaAck schedules the baseline advance after successful hook
+// output. A failed acknowledgement leaves the items owed for the next wake.
+func (c *CLI) queueCampaignDeltaAck(ctx context.Context, config, session, ack *value.Value) {
+	actions, ok := ctx.Value(hookOutputActionsKey{}).(*[]func())
+	if !ok || ack == nil || session == nil {
 		return
 	}
-	body := nativeClone(pack.ledgerAck)
+	body := nativeClone(ack)
 	body.Set("request_id", value.Text(c.newUUID()))
-	if _, err := c.call(ctx, config, "ledger-delta-ack", body, NativeCallOptions{Session: pack.ledgerSession, Timeout: time.Second}); err != nil && errOut != nil {
-		// Deliberately no user-visible noise beyond the existing campaign
-		// context reporting; owed items simply re-render next wake.
-		_ = errOut
-	}
+	*actions = append(*actions, func() {
+		_, _ = c.call(ctx, config, "ledger-delta-ack", body, NativeCallOptions{Session: session, Timeout: time.Second})
+	})
 }
 
-// commitEmittedWakePack records what of a wake pack is present in the text the
-// hook is about to emit: documentarian_seen only for an emitted editorial
-// block, and the ledger delta ack only for emitted ledger text. The ack runs
-// strictly after the native session state is saved, so a failed save (which
-// aborts the hook before any output) never advances the server baseline for
-// text that was not emitted.
-func (c *CLI) commitEmittedWakePack(ctx context.Context, ns *NativeSession, config *value.Value, pack documentarianPack, emitted string, errOut io.Writer) error {
+// prepareWakePackOutput saves the visible editorial state and schedules the
+// ledger acknowledgement if the output contains the ledger text.
+func (c *CLI) prepareWakePackOutput(ctx context.Context, ns *NativeSession, config *value.Value, pack documentarianPack, emitted string) error {
 	if pack.editorial != "" && pack.seen != nil && strings.Contains(emitted, pack.editorial) {
 		ns.Record.Set("documentarian_seen", pack.seen)
 	}
@@ -96,7 +92,7 @@ func (c *CLI) commitEmittedWakePack(ctx context.Context, ns *NativeSession, conf
 		return err
 	}
 	if pack.ledgerText != "" && strings.Contains(emitted, pack.ledgerText) {
-		c.ackCampaignDelta(ctx, config, pack, errOut)
+		c.queueCampaignDeltaAck(ctx, config, pack.ledgerSession, pack.ledgerAck)
 	}
 	return nil
 }

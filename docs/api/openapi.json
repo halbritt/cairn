@@ -2307,6 +2307,9 @@
           "kind": {
             "type": "string"
           },
+          "moved_out": {
+            "type": "boolean"
+          },
           "revision": {
             "maximum": 9223372036854775807,
             "minimum": -9223372036854775808,
@@ -2333,6 +2336,12 @@
           "kind": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "moved_out": {
+            "type": [
+              "boolean",
               "null"
             ]
           },

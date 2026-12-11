@@ -100,9 +100,10 @@ func TestHookLifecycleAndToolCue(t *testing.T) {
 	deliveryID := "22222222-2222-4222-8222-222222222222"
 	leaseID := "33333333-3333-4333-8333-333333333333"
 	recordID := "44444444-4444-4444-8444-444444444444"
+	var stopLedger bool
 
 	agentVal := func(state string, rev int64) *value.Value {
-		return nativeMap(
+		agent := nativeMap(
 			"agent_id", agentID,
 			"execution_id", execID,
 			"display_name", "agent-1268",
@@ -111,8 +112,14 @@ func TestHookLifecycleAndToolCue(t *testing.T) {
 			"context_revision", nativeInt64(rev),
 			"metadata", nativeMap("harness", "claude", "project", "cairn", "workspace", root, "delivery_mode", "existing-session", "state", state),
 		)
+		if stopLedger {
+			agent.Set("ledger_campaign", value.Text("release"))
+		}
+		return agent
 	}
 	var ops []string
+	var ledgerAcks int
+	var stopOutputWritten bool
 	pendingDeliveries := 1
 	pendingCounts := nativeMap("requests", 1, "notices", 0, "responses", 0, "latest_position", 5, "truncated", false)
 	currentAgent := agentVal("busy", 1)
@@ -147,6 +154,16 @@ func TestHookLifecycleAndToolCue(t *testing.T) {
 			)), nil
 		case "session-inbox-pending":
 			return pendingCounts, nil
+		case "ledger-delta":
+			return nativeMap("campaign", "release", "mode", "delta", "text", campaignDeltaText,
+				"ack", nativeList(nativeMap("kind", "blocker", "item_key", "b1", "revision", nativeInt64(3), "moved_out", true))), nil
+		case "ledger-delta-ack":
+			ledgerAcks++
+			items := body.Get("items").Items
+			if !stopOutputWritten || len(items) != 1 || !value.Truth(items[0].Get("moved_out")) {
+				t.Fatalf("Stop must write the ledger before forwarding the move ack: written=%v items=%v", stopOutputWritten, items)
+			}
+			return nativeMap("campaign", "release"), nil
 		case "event-renew":
 			return nativeMap("delivery_id", deliveryID, "lease_id", leaseID, "state", "leased", "event", nativeMap("event_id", deliveryID, "kind", "request", "from", "agent/sender", "ref", nativeMap("record_id", recordID, "version", 1))), nil
 		case "session-inbox-reconcile":
@@ -202,6 +219,28 @@ func TestHookLifecycleAndToolCue(t *testing.T) {
 	code, err = cli.RunCLI(context.Background(), []string{"hook", "--config", cfgPath}, strings.NewReader(stopEv), &out, &errOut)
 	if err != nil || code != 0 || strings.TrimSpace(out.String()) != "{}" {
 		t.Fatalf("second Stop settlement failed: code=%d err=%v out=%q", code, err, out.String())
+	}
+
+	// An idle Stop with a new request blocks and includes the campaign ledger.
+	stopLedger = true
+	pendingDeliveries = 1
+	out.Reset()
+	stopWriter := hookWriterFunc(func(data []byte) (int, error) {
+		if ledgerAcks != 0 {
+			t.Fatal("ledger ack arrived before the Stop output write")
+		}
+		var payload map[string]string
+		if err := json.Unmarshal(data, &payload); err != nil || payload["decision"] != "block" ||
+			!strings.Contains(payload["reason"], "Cairn has a request from agent/sender") ||
+			!strings.Contains(payload["reason"], campaignDeltaText) {
+			t.Fatalf("idle Stop omitted the request or ledger: %s (%v)", data, err)
+		}
+		stopOutputWritten = true
+		return out.Write(data)
+	})
+	code, err = cli.RunCLI(context.Background(), []string{"hook", "--config", cfgPath}, strings.NewReader(stopEv), stopWriter, &errOut)
+	if err != nil || code != 0 || ledgerAcks != 1 {
+		t.Fatalf("idle Stop output failed: code=%d err=%v ack=%d out=%q", code, err, ledgerAcks, out.String())
 	}
 
 	// 4. SessionEnd unregisters and removes state file.
