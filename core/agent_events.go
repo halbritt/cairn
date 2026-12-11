@@ -661,11 +661,36 @@ func (s *Store) publishEventInternalTx(ctx context.Context, tx pgx.Tx, req Publi
 			routing = roleRouting
 		}
 	}
+	if routing != nil && routing.RoleAddress != "" {
+		if req.Campaign != "" && req.Campaign != routing.Campaign {
+			return AgentEvent{}, failure("INVALID_REQUEST", "event campaign disagrees with its role destination")
+		}
+		req.Campaign = routing.Campaign
+	}
+	if req.Campaign == "" && req.Kind == "request" && req.Destination.Type == "agent" && !bypassHierarchy {
+		// A direct request between active members has a unique campaign.
+		// Leave personal requests and raw topic/pool requests unbound.
+		err = tx.QueryRow(ctx, `SELECT c.campaign FROM cairn.agent_team_campaign c
+		    JOIN cairn.agent_team_member a USING(repo,campaign)
+		    JOIN cairn.agent_team_member b USING(repo,campaign)
+		    WHERE c.repo=$1 AND c.active AND (c.sensitivity='shareable' OR $4)
+		      AND a.member=$2 AND a.active AND b.member=$3 AND b.active`,
+			req.Repo, s.channel.Principal, req.Destination.Name, dest.AllowLocal).Scan(&req.Campaign)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return AgentEvent{}, err
+		}
+	}
 	// Resolve the exact reply closure after role/handoff destination resolution so
 	// admission exempts that reply and consumeReplyClosureTx matches the bound recipient.
 	closure, err := matchReplyClosureTx(ctx, tx, req, s.channel.Principal, dest.AllowLocal)
 	if err != nil {
 		return AgentEvent{}, err
+	}
+	if closure != nil && closure.Campaign != "" {
+		if req.Campaign != "" && req.Campaign != closure.Campaign {
+			return AgentEvent{}, failure("INVALID_REQUEST", "event campaign disagrees with its causal request")
+		}
+		req.Campaign = closure.Campaign
 	}
 	if closure != nil && closure.Recipient != req.Destination.Name {
 		req.Destination.Name = closure.Recipient
@@ -907,11 +932,31 @@ func applyNoticeSupersession(ctx context.Context, tx pgx.Tx, check func([]string
 }
 
 func (s *Store) PublishEvent(ctx context.Context, req PublishEventRequest, dest Destination) (AgentEvent, error) {
+	return s.publishEvent(ctx, req, dest, false)
+}
+
+// Campaign journals allocated these inner request UUIDs before the publication
+// began. The old receipt digest omitted Campaign. Accept that exact legacy
+// receipt, while rejecting changed input and keeping the public API strict.
+func (s *Store) publishJournalEvent(ctx context.Context, req PublishEventRequest, campaign string, dest Destination) (AgentEvent, error) {
+	req.Campaign = campaign
+	out, err := s.publishEvent(ctx, req, dest, false)
+	if Code(err) != "IDEMPOTENCY_CONFLICT" {
+		return out, err
+	}
+	req.Campaign = ""
+	return s.publishEvent(ctx, req, dest, true)
+}
+
+func (s *Store) publishEvent(ctx context.Context, req PublishEventRequest, dest Destination, replayOnly bool) (AgentEvent, error) {
 	var err error
 	if req, err = s.normalizePublication(req, dest); err != nil {
 		return AgentEvent{}, err
 	}
 	out, err := mutate(ctx, s.eventTransaction(req.Repo), "event-publish", req.RequestID, req, func(tx pgx.Tx) (AgentEvent, error) {
+		if replayOnly {
+			return AgentEvent{}, failure("IDEMPOTENCY_CONFLICT", "legacy publication receipt is unavailable")
+		}
 		return s.publishEventTx(ctx, tx, req, dest, "")
 	}, func(tx pgx.Tx) error {
 		// Cached publication responses must not bypass a profile's current destination.

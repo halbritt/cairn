@@ -266,6 +266,16 @@ func TestCampaignConstraintExpiryReadTimeAndSweep(t *testing.T) {
 		t.Fatalf("expiry history: %+v %v", hist.Revisions, err)
 	}
 
+	_, err = rootView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "guardrails", Kind: "constraint",
+		ItemKey: "freeze", Summary: "Stale correction", ExpectedRevision: 1,
+	}, f.dest)
+	var conflict *Error
+	if !errors.As(err, &conflict) || conflict.Code != "VERSION_CONFLICT" || conflict.Conflict == nil ||
+		conflict.Conflict.LedgerItem == nil || conflict.Conflict.LedgerItem.Status != "expired" {
+		t.Fatalf("terminal revision conflict lacked current payload: %+v", err)
+	}
+
 	// A terminal constraint cannot be edited or reopened.
 	_, err = rootView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "guardrails", Kind: "constraint",
@@ -286,6 +296,138 @@ func TestCampaignConstraintExpiryReadTimeAndSweep(t *testing.T) {
 	}, f.dest)
 	if err != nil || cleared.ExpiresAt != nil {
 		t.Fatalf("clear expiry: %+v %v", cleared, err)
+	}
+}
+
+func TestCampaignConstraintSweepFollowsEventGate(t *testing.T) {
+	ctx := context.Background()
+	f, root, _, _, _, _ := constraintCampaign(t)
+	past := time.Now().Add(-time.Hour)
+	setConstraint(t, root, f.repo, SetCampaignLedgerItemRequest{ItemKey: "due", Summary: "Due", ExpiresAt: &past}, f.dest)
+	op := f.operator()
+	gate, err := op.eventTransaction(f.repo).begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(ctx)
+	blocked, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if _, err := op.SweepCampaignConstraintExpiries(blocked, CampaignConstraintExpirySweepRequest{Repo: f.repo}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("sweep crossed the event gate: %v", err)
+	}
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := op.SweepCampaignConstraintExpiries(ctx, CampaignConstraintExpirySweepRequest{Repo: f.repo}); err != nil || result.ExpiredCount != 1 {
+		t.Fatalf("sweep after gate release: %+v %v", result, err)
+	}
+}
+
+func TestCampaignConstraintBindsRoleAndDirectRequests(t *testing.T) {
+	ctx := context.Background()
+	f, rootView, _, workerView, root, worker := constraintCampaign(t)
+	ref := RecordVersionRef{f.source.RecordID, f.source.Version}
+	roleReq := PublishEventRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Kind: "request", Ref: ref,
+		Destination: EventDestination{Type: "agent", Name: "role/guardrails/root"},
+	}
+	ev, err := f.sender.PublishEvent(ctx, roleReq, f.dest)
+	if err != nil || ev.Campaign != "guardrails" {
+		t.Fatalf("role request campaign: %+v %v", ev, err)
+	}
+	// Simulate a queued legacy role request with only store-owned routing.
+	f.exec("UPDATE cairn.agent_event SET campaign=NULL WHERE event_id=$1", ev.EventID)
+	claimed := claimNext(t, f, rootView)
+	setConstraint(t, rootView, f.repo, SetCampaignLedgerItemRequest{ItemKey: "new-rule", Summary: "New rule after claim"}, f.dest)
+	renewed, err := rootView.ChangeEventLease(ctx, EventLeaseRequest{
+		DeliveryID: claimed.DeliveryID, LeaseID: claimed.LeaseID,
+	}, true, f.dest)
+	if err != nil || renewed.CampaignContext == nil || !strings.Contains(renewed.CampaignContext.Text, "New rule after claim") {
+		t.Fatalf("renewed role request context: %+v %v", renewed.CampaignContext, err)
+	}
+	direct := roleReq
+	direct.RequestID = uuid.NewString()
+	direct.Destination.Name = worker.Inbox
+	ev, err = rootView.PublishEvent(ctx, direct, f.dest)
+	if err != nil || ev.Campaign != "guardrails" {
+		t.Fatalf("direct member request campaign: %+v %v", ev, err)
+	}
+	if ctx := claimNext(t, f, workerView).CampaignContext; ctx == nil || len(ctx.Items) != 1 {
+		t.Fatalf("direct member request context: %+v", ctx)
+	}
+	other := f.register(nativeAgent{Binding: "other-root"})
+	if _, err := f.view(sessionRef(other)).SetTeamCampaign(ctx, SetTeamCampaignRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "other", RootAgent: other.Inbox,
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	if ev.From != root.Inbox {
+		t.Fatalf("direct request sender: %s", ev.From)
+	}
+	roleReq.RequestID, roleReq.Campaign = uuid.NewString(), "guardrails"
+	roleReq.Destination.Name = "role/other/root"
+	_, err = rootView.PublishEvent(ctx, roleReq, f.dest)
+	requireCode(t, err, "INVALID_REQUEST")
+}
+
+func TestCampaignConstraintReplaysLegacyPublicationReceipts(t *testing.T) {
+	ctx := context.Background()
+	f, rootView, _, workerView, root, worker := constraintCampaign(t)
+	seedLegacyReceipt := func(view *Store, req PublishEventRequest) {
+		t.Helper()
+		req.Repo, req.Campaign = f.repo, ""
+		normalized, err := view.normalizePublication(req, f.dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := mutationDigest(normalized.RequestID, normalized)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.exec(`UPDATE cairn.mutation_request SET request_digest=$3, response=response - 'campaign'
+			WHERE caller=$1 AND operation='event-publish' AND request_id=$2`, view.channel.Principal, req.RequestID, digest[:])
+	}
+	publication := PublishEventRequest{Kind: "request", Destination: EventDestination{Type: "agent", Name: worker.Inbox}}
+	send := CampaignSendRequest{Campaign: "guardrails", OpKey: "legacy-send", Body: "Execute the upgrade test", Shareable: true, Publication: publication}
+	first, err := rootView.CampaignSend(ctx, send, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalSend := publication
+	originalSend.RequestID, originalSend.Ref = first.PublicationRequestID, first.Source
+	seedLegacyReceipt(rootView, originalSend)
+	f.exec(`UPDATE cairn.campaign_operation_journal SET state='source_saved',event_id=NULL
+		WHERE repo=$1 AND campaign='guardrails' AND op_key=$2`, f.repo, send.OpKey)
+	replay, err := rootView.CampaignSend(ctx, send, f.dest)
+	if err != nil || replay.Event.EventID != first.Event.EventID {
+		t.Fatalf("pre-113 interrupted send replay: %+v %v", replay, err)
+	}
+	replay, err = rootView.CampaignSend(ctx, send, f.dest)
+	if err != nil || replay.Event.EventID != first.Event.EventID {
+		t.Fatalf("pre-113 committed send replay: %+v %v", replay, err)
+	}
+	changed := send
+	changed.Body = "Changed intent"
+	_, err = rootView.CampaignSend(ctx, changed, f.dest)
+	requireCode(t, err, "IDEMPOTENCY_CONFLICT")
+
+	delivery := claimNext(t, f, workerView)
+	complete := CampaignCompleteRequest{
+		Campaign: "guardrails", OpKey: "legacy-reply", DeliveryID: delivery.DeliveryID, LeaseID: delivery.LeaseID,
+		Body: "Completed", Shareable: true, ReplyTo: root.Inbox,
+	}
+	result, err := workerView.CampaignComplete(ctx, complete, f.dest)
+	if err != nil || result.ReplyEvent == nil {
+		t.Fatalf("initial completion: %+v %v", result, err)
+	}
+	seedLegacyReceipt(workerView, PublishEventRequest{
+		RequestID: result.ReplyRequestID, Kind: "response", Ref: result.Result,
+		Destination: EventDestination{Type: "agent", Name: root.Inbox},
+		CausationID: delivery.Event.EventID, CorrelationID: delivery.Event.CorrelationID,
+	})
+	completed, err := workerView.CampaignComplete(ctx, complete, f.dest)
+	if err != nil || completed.Result != result.Result || completed.ReplyEvent == nil || completed.ReplyEvent.EventID != result.ReplyEvent.EventID {
+		t.Fatalf("pre-113 reply replay: %+v %v", completed, err)
 	}
 }
 

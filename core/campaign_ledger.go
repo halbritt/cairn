@@ -550,14 +550,6 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 		}
 		return e
 	}
-	if existed && req.Kind == "constraint" {
-		if isTerminalConstraintStatus(constraintEffectiveStatus(existing, time.Now())) {
-			return empty, failure("INVALID_REQUEST", "a terminal constraint cannot be modified; create a new correction")
-		}
-		if !req.CreateOnly && req.ExpectedRevision == 0 {
-			return empty, failure("INVALID_REQUEST", "expected_revision is required to update an existing constraint")
-		}
-	}
 	if existed && req.CreateOnly {
 		return empty, conflictWith(existing, "campaign item key already exists")
 	}
@@ -574,6 +566,14 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 		}
 	} else if req.ExpectedRevision > 0 && req.ExpectedRevision != existing.Revision {
 		return empty, conflictWith(existing, "campaign ledger item revision changed")
+	}
+	if existed && req.Kind == "constraint" {
+		if isTerminalConstraintStatus(constraintEffectiveStatus(existing, time.Now())) {
+			return empty, failure("INVALID_REQUEST", "a terminal constraint cannot be modified; create a new correction")
+		}
+		if req.ExpectedRevision == 0 {
+			return empty, failure("INVALID_REQUEST", "expected_revision is required to update an existing constraint")
+		}
 	}
 
 	owner := req.Owner

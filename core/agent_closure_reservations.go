@@ -159,6 +159,7 @@ type validatedClosure struct {
 	Repo          string
 	Recipient     string
 	Sender        string
+	Campaign      string
 }
 
 // closureAdmitTx refuses n new obligations for recipient when an enforced
@@ -357,7 +358,7 @@ func matchReplyClosureTx(ctx context.Context, tx pgx.Tx, req PublishEventRequest
 		return nil, err
 	}
 	c := validatedClosure{Repo: req.Repo, Sender: publisher}
-	err := tx.QueryRow(ctx, `SELECT r.reservation_id::text, r.obligation, r.recipient
+	err := tx.QueryRow(ctx, `SELECT r.reservation_id::text, r.obligation, r.recipient, coalesce(e.campaign,'')
  FROM cairn.agent_closure_reservation r
  JOIN cairn.agent_event e ON e.event_id=r.request_event_id
  LEFT JOIN cairn.agent_response_group g ON r.obligation='group_reply' AND g.event_id=r.request_event_id
@@ -367,7 +368,7 @@ func matchReplyClosureTx(ctx context.Context, tx pgx.Tx, req PublishEventRequest
    AND (e.sensitivity='shareable' OR $7)
    AND (e.task_deadline IS NULL OR e.task_deadline>clock_timestamp())
    AND (r.obligation<>'group_reply' OR ($6='response' AND g.state='open' AND g.deadline>clock_timestamp()))
- ORDER BY (r.recipient=$4) DESC, r.created_at, r.reservation_id LIMIT 1 FOR UPDATE OF r`, req.Repo, req.CausationID, publisher, req.Destination.Name, req.CorrelationID, req.Kind, allowLocal).Scan(&c.ReservationID, &c.Obligation, &c.Recipient)
+ ORDER BY (r.recipient=$4) DESC, r.created_at, r.reservation_id LIMIT 1 FOR UPDATE OF r`, req.Repo, req.CausationID, publisher, req.Destination.Name, req.CorrelationID, req.Kind, allowLocal).Scan(&c.ReservationID, &c.Obligation, &c.Recipient, &c.Campaign)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

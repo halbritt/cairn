@@ -202,14 +202,23 @@ func (s *Store) campaignConstraintContextTx(ctx context.Context, tx pgx.Tx, repo
 // native attempt, wake read). Settlement-only ownership checks do not call
 // it, so unavailable context can never block completing owned work.
 func (s *Store) hydrateCampaignContextTx(ctx context.Context, tx pgx.Tx, d *AgentDelivery, dest Destination) error {
-	if d.Event.Campaign == "" {
+	campaign := d.Event.Campaign
+	if campaign == "" && d.Event.Routing != nil && d.Event.Routing.RoleAddress != "" {
+		// A queued role-addressed event can predate campaign binding.
+		// Use the resolved address, which is already visibility-checked.
+		parts := strings.Split(d.Event.Routing.RoleAddress, "/")
+		if len(parts) == 3 {
+			campaign = parts[1]
+		}
+	}
+	if campaign == "" {
 		return nil
 	}
 	var eventSensitivity string
 	if err := tx.QueryRow(ctx, `SELECT sensitivity FROM cairn.agent_event WHERE event_id=$1`, d.Event.EventID).Scan(&eventSensitivity); err != nil {
 		return err
 	}
-	cc, err := s.campaignConstraintContextTx(ctx, tx, d.Event.Repo, d.Event.Campaign, eventSensitivity, dest)
+	cc, err := s.campaignConstraintContextTx(ctx, tx, d.Event.Repo, campaign, eventSensitivity, dest)
 	if err != nil {
 		return err
 	}
@@ -370,13 +379,38 @@ func (s *Store) SweepCampaignConstraintExpiries(ctx context.Context, req Campaig
 	if paused {
 		return out, tx.Commit(ctx)
 	}
+	repos := []string{repo}
+	if repo == "" {
+		rows, err := tx.Query(ctx, `SELECT DISTINCT repo FROM (
+			SELECT repo FROM cairn.campaign_ledger_item
+			WHERE kind='constraint' AND status='active' AND expires_at<=clock_timestamp()
+			ORDER BY expires_at,repo,campaign,item_key LIMIT $1
+		) due ORDER BY repo`, limit)
+		if err != nil {
+			return out, err
+		}
+		repos, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return out, err
+		}
+	}
+	// Ledger writers take this gate before locking any item or updating a
+	// member's session summary. Follow that order across the due repositories.
+	if _, err := retrievalGeneration(ctx, tx); err != nil {
+		return out, err
+	}
+	for _, dueRepo := range repos {
+		if err := lock(ctx, tx, "agent-events:"+dueRepo); err != nil {
+			return out, err
+		}
+	}
 	rows, err := tx.Query(ctx, `UPDATE cairn.campaign_ledger_item i
 		SET status='expired', close_reason='expired', revision=i.revision+1, updated_by=$3, updated_at=clock_timestamp()
 		FROM (SELECT repo, campaign, item_key FROM cairn.campaign_ledger_item
-			WHERE kind='constraint' AND status='active' AND expires_at<=clock_timestamp() AND ($1='' OR repo=$1)
-			ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED) due
+			WHERE kind='constraint' AND status='active' AND expires_at<=clock_timestamp() AND repo=ANY($1)
+			ORDER BY expires_at,repo,campaign,item_key LIMIT $2 FOR UPDATE SKIP LOCKED) due
 		WHERE i.repo=due.repo AND i.campaign=due.campaign AND i.kind='constraint' AND i.item_key=due.item_key
-		RETURNING i.repo, i.campaign`, repo, limit, s.channel.Principal)
+		RETURNING i.repo, i.campaign`, repos, limit, s.channel.Principal)
 	if err != nil {
 		return out, err
 	}

@@ -478,6 +478,9 @@ func (s *Store) CampaignPublish(ctx context.Context, req CampaignPublishRequest,
 		return AgentEvent{}, err
 	}
 	normPub := req.Publication
+	if normPub.Campaign != "" && normPub.Campaign != req.Campaign {
+		return AgentEvent{}, failure("INVALID_REQUEST", "publication campaign disagrees with ledger campaign")
+	}
 	normPub.Repo = repo
 	normPub.RequestID = ""
 	if normPub, err = s.normalizePublication(normPub, dest); err != nil {
@@ -509,8 +512,7 @@ func (s *Store) CampaignPublish(ctx context.Context, req CampaignPublishRequest,
 	pub.RequestID = j.actionRequestID
 	// Bind the validated campaign at publish: the event exists before
 	// finalizeJournalAndLink, so the journal link cannot be its source.
-	pub.Campaign = req.Campaign
-	ev, err := s.PublishEvent(ctx, pub, dest)
+	ev, err := s.publishJournalEvent(ctx, pub, req.Campaign, dest)
 	if err != nil {
 		return AgentEvent{}, err
 	}
@@ -565,6 +567,9 @@ func (s *Store) CampaignSend(ctx context.Context, req CampaignSendRequest, dest 
 		return empty, err
 	}
 	normPub := req.Publication
+	if normPub.Campaign != "" && normPub.Campaign != req.Campaign {
+		return empty, failure("INVALID_REQUEST", "publication campaign disagrees with ledger campaign")
+	}
 	normPub.Repo = repo
 	normPub.RequestID = ""
 	normPub.Ref = RecordVersionRef{RecordID: "11111111-1111-4111-8111-111111111111", Version: 1}
@@ -617,8 +622,7 @@ func (s *Store) CampaignSend(ctx context.Context, req CampaignSendRequest, dest 
 	pub := normPub
 	pub.RequestID = j.actionRequestID
 	pub.Ref = srcRef
-	pub.Campaign = req.Campaign
-	ev, err := s.PublishEvent(ctx, pub, dest)
+	ev, err := s.publishJournalEvent(ctx, pub, req.Campaign, dest)
 	if err != nil {
 		return empty, err
 	}
@@ -847,17 +851,16 @@ func (s *Store) CampaignComplete(ctx context.Context, req CampaignCompleteReques
 		if corr == "" {
 			corr = deliv.Event.CorrelationID
 		}
-		replyEv, err := s.PublishEvent(ctx, PublishEventRequest{
+		replyEv, err := s.publishJournalEvent(ctx, PublishEventRequest{
 			RequestID:     j.replyRequestID,
 			Repo:          repo,
-			Campaign:      req.Campaign,
 			Kind:          "response",
 			Ref:           resRef,
 			Destination:   EventDestination{Type: "agent", Name: req.ReplyTo},
 			CausationID:   causation,
 			CorrelationID: corr,
 			Summary:       req.Summary,
-		}, dest)
+		}, req.Campaign, dest)
 		if err != nil {
 			return empty, err
 		}
