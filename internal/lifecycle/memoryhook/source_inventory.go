@@ -99,28 +99,58 @@ func restoreSourceInventory(ctx context.Context, client *memoryclient.Client, co
 	return text, "restored"
 }
 
+func joinHookBlocks(blocks ...string) string {
+	out := ""
+	for _, block := range blocks {
+		if block == "" {
+			continue
+		}
+		if out != "" {
+			out += "\n"
+		}
+		out += block
+	}
+	return out
+}
+
 func appendRestoredSourceInventory(ctx context.Context, client *memoryclient.Client, config, event, state, status *value.Value, body string, budget int, cost func(string) int) string {
+	return appendRestoredSourceInventoryBeforeSuffix(ctx, client, config, event, state, status, body, "", budget, cost)
+}
+
+// appendRestoredSourceInventoryBeforeSuffix inserts restored source inventory
+// after prefix (such as required rules) and before suffix (preserving any
+// trailing cairn.checkpoint-refresh/1 block as the final block).
+func appendRestoredSourceInventoryBeforeSuffix(ctx context.Context, client *memoryclient.Client, config, event, state, status *value.Value, prefix, suffix string, budget int, cost func(string) int) string {
+	existing := joinHookBlocks(prefix, suffix)
 	if !(value.SameText(event.Get("hook_event_name"), "SessionStart") && (value.SameText(event.Get("source"), "compact") || value.SameText(event.Get("source"), "resume"))) || !sourceInventoryEnabled(config) {
-		return body
+		return existing
 	}
-	room := budget
-	if body != "" {
-		room = max(0, budget-len(body)-1)
+	used := len(existing)
+	if existing != "" {
+		used++
 	}
+	room := max(0, budget-used)
 	inventoryText, inventoryReason := restoreSourceInventory(ctx, client, config, state, room)
 	if inventoryText != "" {
-		candidate := inventoryText
-		if body != "" {
-			candidate = body + "\n" + inventoryText
+		candidate := joinHookBlocks(prefix, inventoryText, suffix)
+		if c := cost(candidate); c <= budget {
+			status.Set("source_inventory", value.Text(inventoryReason))
+			return candidate
+		} else if tight := max(0, budget-(c-len(inventoryText))); tight < room {
+			// Re-render once sized to exact wire overhead (e.g. JSON envelope + escapes)
+			// before deferring for budget.
+			if retryText, retryReason := restoreSourceInventory(ctx, client, config, state, tight); retryText != "" {
+				candidate = joinHookBlocks(prefix, retryText, suffix)
+				if cost(candidate) <= budget {
+					status.Set("source_inventory", value.Text(retryReason))
+					return candidate
+				}
+			}
 		}
-		if cost(candidate) <= budget {
-			body = candidate
-		} else {
-			inventoryReason = "budget_deferred"
-		}
-	} else if body != "" && room == 0 {
+		inventoryReason = "budget_deferred"
+	} else if existing != "" && room == 0 {
 		inventoryReason = "budget_deferred"
 	}
 	status.Set("source_inventory", value.Text(inventoryReason))
-	return body
+	return existing
 }

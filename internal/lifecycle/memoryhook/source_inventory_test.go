@@ -2,7 +2,9 @@ package memoryhook
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/halbritt/cairn/core"
+	"github.com/halbritt/cairn/internal/lifecycle/memoryclient"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 	"github.com/halbritt/cairn/localapi"
 )
@@ -192,5 +195,226 @@ func TestSessionStartCompactRestoresInventoryEndToEndWithoutAgentState(t *testin
 				t.Fatalf("%s did not bind session writer on index/source-list: index=%q source-list=%q want=%q", tc.name, gotIndex, gotSourceList, sessionID)
 			}
 		})
+	}
+}
+
+func TestSessionStartCompactPlacesInventoryBeforeCheckpointRefresh(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(dir, "api.sock")
+	tok := filepath.Join(dir, "api.token")
+	if err := os.WriteFile(tok, []byte("hook-order-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ruleID := uuid.NewString()
+	ckptID := uuid.NewString()
+	invID := uuid.NewString()
+	receiptID := uuid.NewString()
+	ckptReceiptID := uuid.NewString()
+	ckptHandle := uuid.NewString()
+	ckptTitle := "Handoff: " + filepath.Base(dir) + " / Fix"
+	ckptBody := ckptTitle + "\nNext: keep checkpoint last."
+	ckptSum := sha256.Sum256([]byte(ckptBody))
+	ckptSHA := hex.EncodeToString(ckptSum[:])
+	listener, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer hook-order-token" {
+			w.WriteHeader(401)
+			return
+		}
+		op := strings.TrimPrefix(r.URL.Path, "/v1/")
+		req := map[string]any{}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var data any
+		switch op {
+		case "version":
+			data = map[string]any{"preview_capabilities": map[string]any{"schema": "cairn.preview-capabilities/1", "entities_omitted": true}}
+		case "index":
+			q, _ := req["query"].(string)
+			if strings.Contains(q, "Handoff:") {
+				data = map[string]any{
+					"package": map[string]any{
+						"receipt_id": ckptReceiptID,
+						"seal":       "blake3:" + strings.Repeat("b", 64),
+						"semantic": map[string]any{
+							"schema": "cairn.semantic/19", "mode": "index", "status": "READY",
+							"scope": req["scope"], "purpose": "context",
+							"destination": map[string]any{"name": "hosted", "allow_local": false},
+							"query":       "sha256:ckpt", "available_tokens": 32000,
+							"page":     map[string]any{"offset": 0},
+							"selected": []any{}, "omitted": map[string]any{},
+							"index": []any{map[string]any{
+								"record_id": ckptID, "version": 1, "class": "A", "kind": "note",
+								"summary": ckptBody, "body_sha256": ckptSHA,
+							}},
+						},
+					},
+					"handles":           []any{map[string]any{"record_id": ckptID, "version": 1, "handle": ckptHandle}},
+					"expires_at":        "2030-01-01T00:00:00Z",
+					"credits_remaining": 4, "bytes_remaining": 24000,
+				}
+			} else {
+				data = map[string]any{
+					"package": map[string]any{
+						"receipt_id": receiptID,
+						"seal":       "blake3:" + strings.Repeat("a", 64),
+						"semantic": map[string]any{
+							"schema": "cairn.semantic/19", "mode": "index", "status": "READY",
+							"scope": req["scope"], "purpose": "context",
+							"destination": map[string]any{"name": "hosted", "allow_local": false},
+							"query":       "sha256:fixture", "available_tokens": 32000,
+							"selected": []any{map[string]any{
+								"record": map[string]any{
+									"record_id": ruleID, "version": 1, "class": "C", "kind": "instruction",
+									"body": "Mandatory rule.",
+								},
+								"mandatory": true,
+							}},
+							"index": []any{}, "omitted": map[string]any{},
+						},
+					},
+					"handles":           []any{},
+					"expires_at":        "2030-01-01T00:00:00Z",
+					"credits_remaining": 4, "bytes_remaining": 24000,
+				}
+			}
+		case "expand":
+			data = map[string]any{
+				"selection": map[string]any{
+					"record": map[string]any{
+						"record_id": ckptID, "version": 1, "class": "A", "kind": "note", "body": ckptBody,
+					},
+				},
+				"credits_remaining": 3, "bytes_remaining": 20000,
+			}
+		case "source-list":
+			data = core.SourceInventoryResult{
+				Available: true,
+				Entries: []core.SourceInventoryEntry{{
+					Ref:             core.RecordVersionRef{RecordID: invID, Version: 1},
+					Purpose:         "pre-compaction source dependency",
+					BodySHA256:      strings.Repeat("c", 64),
+					Extent:          "whole",
+					Spans:           []core.ByteSpanRequest{},
+					Basis:           "explicit",
+					RequiresRefetch: true,
+					UpdatedAt:       time.Unix(0, 0),
+				}},
+			}
+		default:
+			data = map[string]any{}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"schema": "cairn.response/1", "ok": true, "status": "OK", "data": data})
+	})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = server.Serve(listener)
+	}()
+	defer func() {
+		_ = server.Close()
+		<-done
+	}()
+
+	api, err := localapi.NewClient(sock, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	sessionID := uuid.NewString()
+	client, err := memoryclient.New(api, memoryclient.Options{
+		Scope:   core.Scope{Repo: "shared", TaskID: "t", RunID: "r"},
+		Session: &core.MemoryWriter{NativeSessionID: sessionID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := `Required instruction:` + "\n" + `{"selected":[{"mandatory":true,"record":{"record_id":"` + ruleID + `"}}],"index":[]}`
+	suffix := "Current saved unfinished work (ordinary note, verify against this task):\n" +
+		`{"schema":"cairn.checkpoint-refresh/1","record_id":"` + ckptID + `","version":1,"source_extent":"whole","body":"` + strings.ReplaceAll(ckptBody, "\n", `\n`) + `"}`
+	cfg := value.Mapping(value.Field("repo", value.Text("shared")), value.Field("harness", value.Text("codex")))
+	event := value.Mapping(value.Field("hook_event_name", value.Text("SessionStart")), value.Field("source", value.Text("compact")), value.Field("session_id", value.Text(sessionID)))
+	status := value.Mapping()
+	combined := appendRestoredSourceInventoryBeforeSuffix(context.Background(), client, cfg, event, value.Mapping(), status, prefix, suffix, 16000, func(s string) int { return len(s) })
+	invStart := strings.Index(combined, `{"schema":"cairn.source-inventory/1"`)
+	ckptStart := strings.Index(combined, `{"schema":"cairn.checkpoint-refresh/1"`)
+	if invStart <= 0 || ckptStart <= invStart {
+		t.Fatalf("expected inventory before trailing checkpoint block, got: %s", combined)
+	}
+	var trailing struct {
+		Schema   string `json:"schema"`
+		RecordID string `json:"record_id"`
+	}
+	if err := json.Unmarshal([]byte(combined[ckptStart:]), &trailing); err != nil || trailing.RecordID != ckptID {
+		t.Fatalf("checkpoint block must decode cleanly to EOF: err=%v body=%q", err, combined[ckptStart:])
+	}
+
+	// End-to-end RunStart compact flow after startup establishes a turn grant.
+	stateDir := filepath.Join(dir, "state")
+	runCfg := value.Mapping(
+		value.Field("repo", value.Text("shared")),
+		value.Field("cairn", value.Text("/nonexistent/cairn")),
+		value.Field("socket", value.Text(sock)),
+		value.Field("token_file", value.Text(tok)),
+		value.Field("state_dir", value.Text(stateDir)),
+		value.Field("harness", value.Text("codex")),
+		value.Field("recall_mode", value.Text("agent_tools")),
+		value.Field("context_lifecycle", value.Text("compact/1")),
+	)
+	startup := RunStart(context.Background(), runCfg, value.Mapping(
+		value.Field("hook_event_name", value.Text("SessionStart")),
+		value.Field("source", value.Text("startup")),
+		value.Field("prompt", value.Text("seed grant")),
+		value.Field("cwd", value.Text(dir)),
+		value.Field("session_id", value.Text(sessionID)),
+	), true, dir, []string{"HOME=" + dir})
+	if startup.ExitCode != 0 {
+		t.Fatalf("startup RunStart failed: %+v stderr=%s", startup, startup.Stderr)
+	}
+	statePath := filepath.Join(stateDir, sessionID+".json")
+	stateRaw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stateObj map[string]any
+	if err := json.Unmarshal(stateRaw, &stateObj); err != nil {
+		t.Fatal(err)
+	}
+	stateObj["workstream"] = ckptTitle
+	updatedState, err := json.Marshal(stateObj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, updatedState, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	compactRes := RunStart(context.Background(), runCfg, value.Mapping(
+		value.Field("hook_event_name", value.Text("SessionStart")),
+		value.Field("source", value.Text("compact")),
+		value.Field("prompt", value.Text("")),
+		value.Field("cwd", value.Text(dir)),
+		value.Field("session_id", value.Text(sessionID)),
+	), true, dir, []string{"HOME=" + dir})
+	var hookOut struct {
+		HookSpecificOutput struct {
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if compactRes.ExitCode != 0 || json.Unmarshal([]byte(compactRes.Stdout), &hookOut) != nil {
+		t.Fatalf("compact RunStart failed: %+v stderr=%s", compactRes, compactRes.Stderr)
+	}
+	ctxText := hookOut.HookSpecificOutput.AdditionalContext
+	e2eInv := strings.Index(ctxText, `{"schema":"cairn.source-inventory/1"`)
+	e2eCkpt := strings.Index(ctxText, `{"schema":"cairn.checkpoint-refresh/1"`)
+	if e2eInv < 0 || e2eCkpt <= e2eInv {
+		t.Fatalf("e2e compact RunStart ordering wrong (inv=%d ckpt=%d): %s", e2eInv, e2eCkpt, ctxText)
+	}
+	if err := json.Unmarshal([]byte(ctxText[e2eCkpt:]), &trailing); err != nil || trailing.RecordID != ckptID {
+		t.Fatalf("e2e compact checkpoint block failed json.Unmarshal to EOF: err=%v slice=%s", err, ctxText[e2eCkpt:])
 	}
 }

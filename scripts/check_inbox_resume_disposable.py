@@ -188,7 +188,14 @@ def check(binary):
                 and compact_selected["selected"][0]["record"]["record_id"]
                 == original_rule["record_id"],
                 "compact required rule identity differs from the Store issuance")
+        compact_inv_start = compact_text.index('{"schema":"cairn.source-inventory/1"')
         checkpoint_start = compact_text.index('{"schema":"cairn.checkpoint-refresh/1"')
+        require(compact_inv_start < checkpoint_start,
+                "compact source-inventory must appear before trailing checkpoint-refresh block")
+        compact_inv, _ = json.JSONDecoder().raw_decode(compact_text[compact_inv_start:])
+        require(len(compact_inv["entries"]) >= 1
+                and all(entry.get("requires_refetch") is True for entry in compact_inv["entries"]),
+                "compact source-inventory did not decode expected refetch entries")
         compact_view = json.loads(compact_text[checkpoint_start:])
         require(compact_view["record_id"] == checkpoint["record_id"]
                 and compact_view["version"] == 1 and compact_view["body"] == old_checkpoint
@@ -254,7 +261,14 @@ def check(binary):
                 and resume_selected["selected"][0]["record"]["record_id"]
                 == current_rule["record_id"],
                 "resume required rule identity differs from current Store issuance")
+        resume_inv_start = resume_text.index('{"schema":"cairn.source-inventory/1"')
         resume_start = resume_text.index('{"schema":"cairn.checkpoint-refresh/1"')
+        require(resume_inv_start < resume_start,
+                "resume source-inventory must appear before trailing checkpoint-refresh block")
+        resume_inv, _ = json.JSONDecoder().raw_decode(resume_text[resume_inv_start:])
+        require(len(resume_inv["entries"]) >= 1
+                and all(entry.get("requires_refetch") is True for entry in resume_inv["entries"]),
+                "resume source-inventory did not decode expected refetch entries")
         resume_view = json.loads(resume_text[resume_start:])
         require(resume_view["record_id"] == checkpoint["record_id"]
                 and resume_view["version"] == 2 and resume_view["body"] == new_checkpoint

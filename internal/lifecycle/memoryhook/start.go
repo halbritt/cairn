@@ -642,7 +642,7 @@ func recall(ctx context.Context, client *memoryclient.Client, config, event, sta
 	}
 	if refresh {
 		requiredCost := cost(body)
-		checkpointReason := ""
+		checkpointReason, checkpointBlock := "", ""
 		if (config.Get("context_lifecycle") == nil || value.SameText(config.Get("context_lifecycle"), "compact/1")) && (value.SameText(event.Get("source"), "compact") || value.SameText(event.Get("source"), "resume")) {
 			var workstream *string
 			if v := state.Get("workstream"); v != nil && v.Kind == value.String {
@@ -655,18 +655,14 @@ func recall(ctx context.Context, client *memoryclient.Client, config, event, sta
 			}
 			checkpointReason = checkpoint.Reason
 			if checkpoint.Text != "" {
-				candidate := checkpoint.Text
-				if body != "" {
-					candidate = body + "\n" + checkpoint.Text
-				}
-				if cost(candidate) <= budget {
-					body = candidate
+				if cost(joinHookBlocks(body, checkpoint.Text)) <= budget {
+					checkpointBlock = checkpoint.Text
 				} else {
 					checkpointReason = "budget_deferred"
 				}
 			}
 		}
-		body = appendRestoredSourceInventory(deadline, client, config, event, state, status, body, budget, cost)
+		body = appendRestoredSourceInventoryBeforeSuffix(deadline, client, config, event, state, status, body, checkpointBlock, budget, cost)
 		ledger.AddCodexCounter(grant, "required_refresh_bytes", requiredCost)
 		ledger.AddCodexCounter(grant, "checkpoint_refresh_bytes", cost(body)-requiredCost)
 		if err := persist(); err != nil {
