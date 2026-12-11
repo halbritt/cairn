@@ -64,14 +64,25 @@ func isLeaderLikeRole(role string) bool {
 }
 
 func readSpecialRoleBindingTx(ctx context.Context, tx pgx.Tx, repo, campaign, role string, allowLocal bool) (*CampaignRoleBinding, error) {
+	return loadSpecialRoleBindingTx(ctx, tx, repo, campaign, role, allowLocal, false)
+}
+
+func loadSpecialRoleBindingTx(ctx context.Context, tx pgx.Tx, repo, campaign, role string, allowLocal, rawMandate bool) (*CampaignRoleBinding, error) {
 	var b CampaignRoleBinding
 	var mandateID *string
 	var mandateVersion *int
 	err := tx.QueryRow(ctx, `SELECT b.role_address,b.holder_principal,
         CASE WHEN $4 OR EXISTS(SELECT 1 FROM cairn.agent_session a WHERE a.repo=b.repo
             AND 'agent/'||a.agent_id::text=b.holder_principal AND a.execution_id=b.holder_execution_id AND a.visibility='hosted')
-        THEN b.holder_execution_id::text ELSE '' END,b.revision,b.binding_active,b.mandate_record_id::text,b.mandate_version
-        FROM cairn.campaign_role_binding b WHERE b.repo=$1 AND b.campaign=$2 AND b.role_name=$3`, repo, campaign, role, allowLocal).Scan(&b.RoleAddress, &b.Holder, &b.ExecutionID, &b.Revision, &b.Active, &mandateID, &mandateVersion)
+        THEN b.holder_execution_id::text ELSE '' END,b.revision,b.binding_active,
+        CASE WHEN $5 OR m.record_id IS NOT NULL THEN b.mandate_record_id::text END,
+        CASE WHEN $5 OR m.record_id IS NOT NULL THEN b.mandate_version END
+        FROM cairn.campaign_role_binding b
+        LEFT JOIN cairn.record_version v ON v.repo=b.repo AND v.record_id=b.mandate_record_id
+            AND v.version=b.mandate_version AND v.payload_deleted_by IS NULL
+        LEFT JOIN cairn.memory_record m ON m.record_id=v.record_id AND m.lifecycle='active'
+            AND (m.sensitivity='shareable' OR $4)
+        WHERE b.repo=$1 AND b.campaign=$2 AND b.role_name=$3`, repo, campaign, role, allowLocal, rawMandate).Scan(&b.RoleAddress, &b.Holder, &b.ExecutionID, &b.Revision, &b.Active, &mandateID, &mandateVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -110,25 +121,24 @@ func (s *Store) bindSpecialRoleTx(ctx context.Context, tx pgx.Tx, spec specialRo
 	}
 	var mandateID *string
 	var mandateVersion *int
-	if spec.Mandate && req.Mandate != nil {
-		var found bool
-		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cairn.memory_record m JOIN cairn.record_version v USING(record_id)
-            WHERE m.record_id=$1 AND v.version=$2 AND v.repo=$3 AND m.lifecycle='active' AND v.payload_deleted_by IS NULL
-            AND (m.sensitivity='shareable' OR $4))`, req.Mandate.RecordID, req.Mandate.Version, req.Repo, dest.AllowLocal).Scan(&found)
-		if err != nil {
-			return "", err
-		}
-		if !found {
-			return "", failure("NOT_FOUND", "mandate record version unavailable")
-		}
-		mandateID, mandateVersion = &req.Mandate.RecordID, &req.Mandate.Version
-	}
-	old, err := readSpecialRoleBindingTx(ctx, tx, req.Repo, req.Campaign, spec.Name, true)
+	old, err := loadSpecialRoleBindingTx(ctx, tx, req.Repo, req.Campaign, spec.Name, true, true)
 	if err != nil {
 		return "", err
 	}
 	if req.ExpectedBindingRevision > 0 && (old == nil || req.ExpectedBindingRevision != old.Revision) {
 		return "", failure("VERSION_CONFLICT", spec.Name+" binding revision changed")
+	}
+	if spec.Mandate {
+		mandate := req.Mandate
+		if mandate == nil && old != nil {
+			mandate = old.Mandate
+		}
+		if err = checkLedgerRefSensitivityTx(ctx, tx, req.Repo, sensitivity, dest.AllowLocal && visibility == "local", mandate, "mandate"); err != nil {
+			return "", err
+		}
+		if req.Mandate != nil {
+			mandateID, mandateVersion = &req.Mandate.RecordID, &req.Mandate.Version
+		}
 	}
 	previous := ""
 	if old != nil && old.Active {
@@ -210,14 +220,15 @@ func touchSpecialRoleCampaignTx(ctx context.Context, tx pgx.Tx, repo, campaign s
 // role address. Dispatch also brokers campaign-linked worker traffic, so
 // its predicate covers events bound to the campaign at publish, routed
 // with the campaign, or journaled onto a campaign ledger item.
-// Placeholders: $1 repo, $2 role address, $5 campaign; alias e is the event.
-func specialRoleEventPredicate(spec specialRoleSpec, campaignParam string) string {
+// The caller supplies the role address and campaign SQL parameters. The
+// event alias is e.
+func specialRoleEventPredicate(spec specialRoleSpec, addressParam, campaignParam string) string {
 	if !spec.TransferResponses {
 		// The campaign placeholder is always supplied by callers; reference
 		// it so the argument count matches for roles that ignore it.
-		return `(e.routing_info->>'role_address'=$2 AND ` + campaignParam + `::text<>'')`
+		return `(e.routing_info->>'role_address'=` + addressParam + ` AND ` + campaignParam + `::text<>'')`
 	}
-	return `(e.routing_info->>'role_address'=$2 OR e.campaign=` + campaignParam + ` OR e.routing_info->>'campaign'=` + campaignParam + `
+	return `(e.routing_info->>'role_address'=` + addressParam + ` OR e.campaign=` + campaignParam + ` OR e.routing_info->>'campaign'=` + campaignParam + `
         OR EXISTS(SELECT 1 FROM cairn.campaign_ledger_item li WHERE li.repo=e.repo AND li.campaign=` + campaignParam + ` AND li.event_id=e.event_id))`
 }
 
@@ -225,8 +236,8 @@ func specialRoleEventPredicate(spec specialRoleSpec, campaignParam string) strin
 // brokered campaign traffic). Direct personal inbox work outside that set
 // and deliveries already completed by the predecessor retain ownership.
 func (s *Store) transferSpecialRoleWorkTx(ctx context.Context, tx pgx.Tx, spec specialRoleSpec, repo, campaign string, old *CampaignRoleBinding, to, updatedBy string) error {
-	pred := specialRoleEventPredicate(spec, "$5")
-	predOrganic := specialRoleEventPredicate(spec, "$6")
+	pred := specialRoleEventPredicate(spec, "$2", "$5")
+	predOrganic := specialRoleEventPredicate(spec, "$2", "$6")
 	var busy, local bool
 	err := tx.QueryRow(ctx, `SELECT
         EXISTS(SELECT 1 FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
@@ -238,9 +249,9 @@ func (s *Store) transferSpecialRoleWorkTx(ctx context.Context, tx pgx.Tx, spec s
         AND EXISTS(SELECT 1 FROM cairn.agent_event e
             WHERE e.repo=$1 AND `+pred+` AND e.sensitivity='local' AND
             (EXISTS(SELECT 1 FROM cairn.agent_delivery d WHERE d.event_id=e.event_id AND d.consumer=$3 AND d.state IN ('pending','leased')) OR
-             EXISTS(SELECT 1 FROM cairn.agent_closure_reservation r WHERE r.request_event_id=e.event_id AND r.expected_sender=$3 AND r.state='reserved') OR
+             EXISTS(SELECT 1 FROM cairn.agent_closure_reservation r WHERE r.request_event_id=e.event_id AND (r.expected_sender=$3 OR ($6 AND r.recipient=$3)) AND r.state='reserved') OR
              EXISTS(SELECT 1 FROM cairn.agent_organic_notice o WHERE o.event_id=e.event_id AND o.recipient_inbox=$3 AND o.state='queued' AND o.expires_at>clock_timestamp())))`,
-		repo, old.RoleAddress, old.Holder, to, campaign).Scan(&busy, &local)
+		repo, old.RoleAddress, old.Holder, to, campaign, spec.TransferResponses).Scan(&busy, &local)
 	if err != nil {
 		return err
 	}

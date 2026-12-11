@@ -135,6 +135,9 @@ func TestTeamDispatchBindingLifecycleAndCycle(t *testing.T) {
 	if err != nil || !status.Active || status.Holder != d.first.Inbox || status.OpenChildRequests != 1 || !status.Online {
 		t.Fatalf("dispatch status before replacement: %+v %v", status, err)
 	}
+	if len(status.PendingByKind) != 1 || status.PendingByKind[0] != (DispatchKindCount{"request", 1}) {
+		t.Fatalf("dispatch backlog includes personal work: %+v", status.PendingByKind)
+	}
 
 	// Replacement moves reports, ledger ownership, the role delivery and
 	// the outstanding child-request recipient; personal work stays.
@@ -172,7 +175,7 @@ func TestTeamDispatchBindingLifecycleAndCycle(t *testing.T) {
 	comp, err := d.workerView.CampaignComplete(ctx, CampaignCompleteRequest{
 		Repo: f.repo, Campaign: "ops", OpKey: "comp-slice-1",
 		DeliveryID: nx.Delivery.DeliveryID, LeaseID: nx.Delivery.LeaseID,
-		Body: "Slice 1 verified", Shareable: true, ReplyTo: d.second.Inbox, Summary: "Completed slice-1", ItemKey: "slice-1", ItemResultRole: "deliverable",
+		Body: "Slice 1 verified", Shareable: true, ReplyTo: send.Event.From, Summary: "Completed slice-1", ItemKey: "slice-1", ItemResultRole: "deliverable",
 	}, f.dest)
 	if err != nil || comp.ReplyEvent == nil {
 		t.Fatalf("worker CampaignComplete: %+v %v", comp, err)
@@ -211,6 +214,19 @@ func TestTeamDispatchBindingLifecycleAndCycle(t *testing.T) {
 	source := RecordVersionRef{f.source.RecordID, f.source.Version}
 	_, err = updatedView.PublishEvent(ctx, PublishEventRequest{RequestID: uuid.NewString(), Kind: "request", Ref: source, Destination: EventDestination{Type: "agent", Name: d.worker.Inbox}}, f.dest)
 	requireCode(t, err, "STALE_SESSION")
+	_, err = updatedView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{
+		RequestID: uuid.NewString(), Campaign: "ops", Kind: "assignment", ItemKey: "package-notes", Status: "in_progress",
+	}, f.dest)
+	requireCode(t, err, "STALE_SESSION")
+	_, err = updatedView.SetTeamMember(ctx, SetTeamMemberRequest{
+		RequestID: uuid.NewString(), Campaign: "ops", Member: d.worker.Inbox, Lead: d.second.Inbox, Role: "lead",
+	}, f.dest)
+	requireCode(t, err, "STALE_SESSION")
+	_, err = updatedView.CampaignSend(ctx, CampaignSendRequest{
+		Campaign: "ops", OpKey: "unbound-send", Body: "Cannot dispatch", Shareable: true, ItemKey: "unbound",
+		Publication: PublishEventRequest{Kind: "request", Destination: EventDestination{Type: "agent", Name: d.worker.Inbox}},
+	}, f.dest)
+	requireCode(t, err, "STALE_SESSION")
 	if _, err = d.enroll(ctx, d.rootView, d.second.Inbox, 2, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +241,59 @@ func TestTeamDispatchBindingLifecycleAndCycle(t *testing.T) {
 	}
 	if b = d.binding(t); b.Active {
 		t.Fatalf("closed campaign kept dispatch binding: %+v", b)
+	}
+}
+
+func TestTeamDispatchMandateEligibility(t *testing.T) {
+	ctx := context.Background()
+	d := newDispatchFixture(t, "mandate")
+	f := d.f
+	local := Destination{Name: "local", AllowLocal: true}
+	ref := plainSource(t, f.operator(), f.repo, "local", "Local mandate")
+	req := SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: d.campaign, Member: d.first.Inbox, Role: "dispatch", Mandate: &ref}
+	_, err := f.operator().SetTeamMember(ctx, req, local)
+	requireCode(t, err, "NOT_FOUND")
+	if _, err = d.enroll(ctx, d.rootView, d.first.Inbox, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	// An older writer could retain this private reference on a shareable binding.
+	f.exec("UPDATE cairn.campaign_role_binding SET mandate_record_id=$3,mandate_version=$4 WHERE repo=$1 AND campaign=$2 AND role_name='dispatch'", f.repo, d.campaign, ref.RecordID, ref.Version)
+	if got := d.binding(t); got.Mandate != nil {
+		t.Fatalf("hosted binding disclosed local mandate: %+v", got)
+	}
+	req.RequestID, req.Member, req.ExpectedBindingRevision, req.Mandate = uuid.NewString(), d.second.Inbox, 1, nil
+	_, err = f.operator().SetTeamMember(ctx, req, local)
+	requireCode(t, err, "NOT_FOUND")
+	if got := d.binding(t); got.Holder != d.first.Inbox || got.Revision != 1 {
+		t.Fatalf("failed replacement changed the binding: %+v", got)
+	}
+}
+
+func TestTeamDispatchStatusTracksLastDigest(t *testing.T) {
+	ctx := context.Background()
+	d := newDispatchFixture(t, "digest")
+	f := d.f
+	if _, err := d.enroll(ctx, d.rootView, d.first.Inbox, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	post := func(campaign, marker string) AgentEvent {
+		t.Helper()
+		ev, err := d.firstView.PublishEvent(ctx, PublishEventRequest{
+			RequestID: uuid.NewString(), Campaign: campaign, Kind: "notice", Action: "review", Supersedes: marker,
+			Ref: RecordVersionRef{f.source.RecordID, f.source.Version}, Destination: EventDestination{Type: "agent", Name: d.root.Inbox},
+		}, f.dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+	digest := post(d.campaign, "dispatch-digest")
+	update := post(d.campaign, "")
+	post("", "")
+	got, err := d.rootView.GetDispatchStatus(ctx, DispatchStatusRequest{Campaign: d.campaign}, f.dest)
+	if err != nil || got.LastDigest == nil || got.LastDigest.EventID != digest.EventID ||
+		got.LastEventToLead == nil || got.LastEventToLead.EventID != update.EventID {
+		t.Fatalf("dispatch digest and campaign traffic: %+v %v", got, err)
 	}
 }
 

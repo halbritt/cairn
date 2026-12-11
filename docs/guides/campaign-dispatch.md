@@ -107,8 +107,13 @@ PYTHONPATH=scripts python3 scripts/coordinator_load_report.py \
 
 `dispatch_pairing` carries the Lead-only acknowledge-only wake share
 (toward the under-10% goal), the Lead bookkeeping share (under 20%), and
-Lead, dispatch and Lead-plus-dispatch token totals. Tokens per accepted
-assignment, with blocker latency, missed escalations and reopened work as
-guardrails, come from the [run resource report](../run-resource-report.md)
-over the same campaign window; the coordinator report does not duplicate
-that accounting.
+Lead, dispatch and Lead-plus-dispatch token totals. The
+[run resource report](../run-resource-report.md) provides the accepted
+assignment denominator over the same campaign window.
+
+The retained inputs to the coordinator report lack a keyed sequence of
+blocker creation, escalation and Lead receipt timestamps. They also lack
+the package's escalation criteria and complete assignment status histories.
+Blocker latency, missed escalations and reopened work therefore require
+separate evidence from the matched campaign. Record those inputs during
+the trial along with the Lead and dispatch token totals.

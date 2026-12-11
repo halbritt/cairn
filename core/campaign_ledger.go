@@ -516,6 +516,9 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 		}
 	}
 	caller := s.channel.Principal
+	if err = s.authorizeDispatchExecutionTx(ctx, tx, req.Repo); err != nil {
+		return empty, err
+	}
 	if req.Kind == "constraint" && journal {
 		return empty, failure("INVALID_REQUEST", "constraints cannot be written through journal linking; use ledger-item-set")
 	}

@@ -26,6 +26,8 @@ type LineFacts struct {
 	Waits                   []LineWait
 	Holds                   []LineHold
 	Labels                  map[string]string
+	DispatchHolder          string
+	DispatchQueue           PlantQueue
 }
 type LineLanding struct {
 	Project, Commit, Subject string
@@ -107,6 +109,23 @@ func (s *Store) ReadSwarmLine(ctx context.Context, repo, kind, name string, gene
 		f.Ledger, err = readSwarmLineLedger(ctx, tx, repo, name)
 		if err != nil {
 			return f, err
+		}
+		binding, err := readSpecialRoleBindingTx(ctx, tx, repo, name, "dispatch", swarmOperatorDestination.AllowLocal)
+		if err != nil {
+			return f, err
+		}
+		if binding != nil && binding.Active {
+			f.DispatchHolder = binding.Holder
+			pending, _, oldest, err := readDispatchBacklogTx(ctx, tx, repo, name, binding, swarmOperatorDestination.AllowLocal)
+			if err != nil {
+				return f, err
+			}
+			for _, count := range pending {
+				f.DispatchQueue.Count += int(count.Count)
+			}
+			if oldest != nil {
+				f.DispatchQueue.Oldest = *oldest
+			}
 		}
 	}
 	rows, err := tx.Query(ctx, lineMembersCTE+`

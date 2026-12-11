@@ -773,6 +773,9 @@ func (s *Store) SetTeamMember(ctx context.Context, req SetTeamMemberRequest, des
 		if !authorized {
 			return empty, failure("AUTHORITY_DENIED", "only the campaign root_agent, a self-enrolling worker, an ancestor lead of an enrolled member, or an operator can manage team members")
 		}
+		if err = s.authorizeDispatchExecutionTx(ctx, tx, req.Repo); err != nil {
+			return empty, err
+		}
 		hasActiveChildren := false
 		for child, cn := range nodes {
 			if child != req.Member && cn.lead == req.Member {

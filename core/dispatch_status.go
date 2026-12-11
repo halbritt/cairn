@@ -55,21 +55,22 @@ func applyDispatchLedgerGuard(camp TeamCampaign, nodes map[string]teamNode, call
 	return status, nil
 }
 
-// authorizeDispatchPublicationTx fences a replaced dispatch execution out
-// of publishing under the role. Unlike the documentarian, dispatch is not
-// limited to causal replies; only the bound execution may publish.
-func authorizeDispatchPublicationTx(ctx context.Context, tx pgx.Tx, repo, caller, exec string) error {
+// The current session and the active role binding must name the same execution.
+func (s *Store) authorizeDispatchExecutionTx(ctx context.Context, tx pgx.Tx, repo string) error {
+	if s.channel.Operator {
+		return nil
+	}
 	var boundExec string
 	err := tx.QueryRow(ctx, `SELECT holder_execution_id::text FROM cairn.campaign_role_binding b
         JOIN cairn.agent_team_campaign c USING(repo,campaign)
-        WHERE b.repo=$1 AND b.role_name='dispatch' AND b.binding_active AND c.active AND b.holder_principal=$2`, repo, caller).Scan(&boundExec)
+        WHERE b.repo=$1 AND b.role_name='dispatch' AND b.binding_active AND c.active AND b.holder_principal=$2`, repo, s.channel.Principal).Scan(&boundExec)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if exec != boundExec {
+	if s.session == nil || s.session.Ref.ExecutionID != boundExec {
 		return failure("STALE_SESSION", "dispatch execution changed; rebind the current session")
 	}
 	return nil
@@ -110,6 +111,7 @@ type DispatchStatus struct {
 	TerminalPackages          int64             `json:"terminal_packages"`
 	OldestBacklog             *time.Time        `json:"oldest_backlog,omitempty"`
 	LastEventToLead           *DispatchEventRef `json:"last_event_to_lead,omitempty"`
+	LastDigest                *DispatchEventRef `json:"last_digest,omitempty"`
 	LedgerDelta               string            `json:"ledger_delta,omitempty"`
 	LedgerDeltaOwed           int               `json:"ledger_delta_owed,omitempty"`
 }
@@ -184,42 +186,18 @@ func (s *Store) GetDispatchStatus(ctx context.Context, req DispatchStatusRequest
 			result.HolderAge = 0
 		}
 	}
-	rows, err := tx.Query(ctx, `SELECT e.kind,
- count(*) FILTER (WHERE d.state='pending' OR (d.state='leased' AND d.lease_until<=clock_timestamp())),
- count(*) FILTER (WHERE d.state='leased' AND d.lease_until>clock_timestamp()),
- min(e.created_at) FILTER (WHERE d.state='pending' OR (d.state='leased' AND d.lease_until<=clock_timestamp()))
- FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
- WHERE e.repo=$1 AND d.consumer=$2 AND d.state IN ('pending','leased') AND (e.sensitivity='shareable' OR $3)
- GROUP BY e.kind ORDER BY e.kind`, repo, holder, dest.AllowLocal)
+	pending, leased, oldest, err := readDispatchBacklogTx(ctx, tx, repo, req.Campaign, camp.Dispatch, dest.AllowLocal)
 	if err != nil {
 		return result, err
 	}
-	for rows.Next() {
-		var kind string
-		var pending, leased int64
-		var oldest *time.Time
-		if err = rows.Scan(&kind, &pending, &leased, &oldest); err != nil {
-			rows.Close()
-			return result, err
-		}
-		if pending > 0 {
-			result.PendingByKind = append(result.PendingByKind, DispatchKindCount{Kind: kind, Count: pending})
-		}
-		if leased > 0 {
-			result.LeasedByKind = append(result.LeasedByKind, DispatchKindCount{Kind: kind, Count: leased})
-		}
-		if oldest != nil && (result.OldestBacklog == nil || oldest.Before(*result.OldestBacklog)) {
-			result.OldestBacklog = oldest
-		}
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
-		return result, err
-	}
+	result.PendingByKind, result.LeasedByKind, result.OldestBacklog = pending, leased, oldest
+	spec, _ := specialRole("dispatch")
+	predicate := specialRoleEventPredicate(spec, "$5", "$3")
 	err = tx.QueryRow(ctx, `SELECT
  (SELECT count(*) FROM cairn.agent_closure_reservation r JOIN cairn.agent_event e ON e.event_id=r.request_event_id
+   JOIN cairn.memory_record m ON m.record_id=e.record_id
    WHERE r.repo=$1 AND r.recipient=$2 AND r.state='reserved'
-   AND (e.campaign=$3 OR e.routing_info->>'campaign'=$3)),
+   AND `+predicate+` AND ((e.sensitivity='shareable' AND m.sensitivity='shareable') OR $6)),
  (SELECT count(*) FROM cairn.campaign_ledger_item
    WHERE repo=$1 AND campaign=$3 AND owner=$4 AND updated_by=$2
    AND ((kind='decision' AND status='open') OR (kind='blocker' AND status IN ('open','escalated')))),
@@ -233,19 +211,27 @@ func (s *Store) GetDispatchStatus(ctx context.Context, req DispatchStatusRequest
    WHERE repo=$1 AND campaign=$3 AND kind='assignment' AND owner=$2 AND item_key LIKE 'ticket/%' AND status NOT IN ('completed','cancelled')),
  (SELECT count(*) FROM cairn.campaign_ledger_item
    WHERE repo=$1 AND campaign=$3 AND kind='assignment' AND owner=$2 AND item_key LIKE 'ticket/%' AND status IN ('completed','cancelled'))`,
-		repo, holder, req.Campaign, camp.RootAgent).Scan(
+		repo, holder, req.Campaign, camp.RootAgent, camp.Dispatch.RoleAddress, dest.AllowLocal).Scan(
 		&result.OpenChildRequests, &result.EscalationsAwaitingLead, &result.ResultsAwaitingAcceptance,
 		&result.OpenPackages, &result.TerminalPackages)
 	if err != nil {
 		return result, err
 	}
 	var last DispatchEventRef
-	err = tx.QueryRow(ctx, `SELECT e.event_id::text,e.kind,e.created_at FROM cairn.agent_event e
- WHERE e.repo=$1 AND e.publisher=$2 AND e.destination_type='agent' AND e.destination_name=$3
- AND (e.sensitivity='shareable' OR $4) ORDER BY e.position DESC LIMIT 1`,
-		repo, holder, camp.RootAgent, dest.AllowLocal).Scan(&last.EventID, &last.Kind, &last.CreatedAt)
+	leadEvents := `SELECT e.event_id::text,e.kind,e.created_at FROM cairn.agent_event e
+ WHERE e.repo=$1 AND e.publisher=$2 AND e.destination_type='agent' AND e.destination_name=$4
+ AND (e.sensitivity='shareable' OR $6) AND ` + predicate
+	leadArgs := []any{repo, holder, req.Campaign, camp.RootAgent, camp.Dispatch.RoleAddress, dest.AllowLocal}
+	err = tx.QueryRow(ctx, leadEvents+" ORDER BY e.position DESC LIMIT 1", leadArgs...).Scan(&last.EventID, &last.Kind, &last.CreatedAt)
 	if err == nil {
 		result.LastEventToLead = &last
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return result, err
+	}
+	var digest DispatchEventRef
+	err = tx.QueryRow(ctx, leadEvents+" AND e.kind='notice' AND e.notice_supersedes='dispatch-digest' ORDER BY e.position DESC LIMIT 1", leadArgs...).Scan(&digest.EventID, &digest.Kind, &digest.CreatedAt)
+	if err == nil {
+		result.LastDigest = &digest
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return result, err
 	}
@@ -262,4 +248,40 @@ func (s *Store) GetDispatchStatus(ctx context.Context, req DispatchStatusRequest
 		}
 	}
 	return result, nil
+}
+
+func readDispatchBacklogTx(ctx context.Context, tx pgx.Tx, repo, campaign string, binding *CampaignRoleBinding, allowLocal bool) (pending, leased []DispatchKindCount, oldest *time.Time, err error) {
+	pending, leased = []DispatchKindCount{}, []DispatchKindCount{}
+	spec, _ := specialRole("dispatch")
+	predicate := specialRoleEventPredicate(spec, "$2", "$5")
+	rows, err := tx.Query(ctx, `SELECT e.kind,
+ count(*) FILTER (WHERE d.state='pending' OR (d.state='leased' AND d.lease_until<=transaction_timestamp())),
+ count(*) FILTER (WHERE d.state='leased' AND d.lease_until>transaction_timestamp()),
+ min(e.created_at) FILTER (WHERE d.state='pending' OR (d.state='leased' AND d.lease_until<=transaction_timestamp()))
+ FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
+ WHERE e.repo=$1 AND d.consumer=$3 AND d.state IN ('pending','leased')
+ AND (e.sensitivity='shareable' OR $4) AND `+predicate+` GROUP BY e.kind ORDER BY e.kind`,
+		repo, binding.RoleAddress, binding.Holder, allowLocal, campaign)
+	if err != nil {
+		return pending, leased, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind string
+		var waiting, held int64
+		var since *time.Time
+		if err = rows.Scan(&kind, &waiting, &held, &since); err != nil {
+			return pending, leased, oldest, err
+		}
+		if waiting > 0 {
+			pending = append(pending, DispatchKindCount{Kind: kind, Count: waiting})
+		}
+		if held > 0 {
+			leased = append(leased, DispatchKindCount{Kind: kind, Count: held})
+		}
+		if since != nil && (oldest == nil || since.Before(*oldest)) {
+			oldest = since
+		}
+	}
+	return pending, leased, oldest, rows.Err()
 }

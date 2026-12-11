@@ -40,6 +40,10 @@ record or event references. Use the `ledger_delta` text from
 `dispatch-status` as the factual base and add only the judgment the Lead
 needs.
 
+Journal the digest as a notice to the Lead in this campaign with
+`--supersedes dispatch-digest`. Dispatch status uses this key to identify the
+latest digest independently of other Lead traffic.
+
 ## Results and acceptance
 
 When a worker completes, verify the evidence against the package

@@ -221,6 +221,9 @@ func (s *Store) reserveOrLoadJournal(ctx context.Context, repo, campaign, opKey,
 	if err = checkActiveMember(camp, s.channel.Principal, s.channel.Operator); err != nil {
 		return out, camp, err
 	}
+	if err = s.authorizeDispatchExecutionTx(ctx, tx, repo); err != nil {
+		return out, camp, err
+	}
 	if opSens != "local" {
 		opSens = "shareable"
 	}

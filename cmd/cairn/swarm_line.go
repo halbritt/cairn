@@ -437,6 +437,9 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 		}
 		row.Task, row.Source = s.lineTask(tasks[m.Principal], m.Task, p, held, m.Sent, prompts.Unknown[id])
 		q := v.facts.Queues[m.Principal]
+		if m.Principal == f.DispatchHolder {
+			q = f.DispatchQueue
+		}
 		row.Queue = q.Count
 		if q.Count > 0 {
 			row.Oldest = &q.Oldest

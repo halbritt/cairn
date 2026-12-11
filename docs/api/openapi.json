@@ -6260,6 +6260,16 @@
             "minimum": -9223372036854775808,
             "type": "integer"
           },
+          "last_digest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.DispatchEventRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "last_event_to_lead": {
             "anyOf": [
               {

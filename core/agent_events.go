@@ -663,15 +663,24 @@ func (s *Store) publishEventInternalTx(ctx context.Context, tx pgx.Tx, req Publi
 	}
 	// Resolve the exact reply closure after role/handoff destination resolution so
 	// admission exempts that reply and consumeReplyClosureTx matches the bound recipient.
-	closure, err := matchReplyClosureTx(ctx, tx, req, s.channel.Principal)
+	closure, err := matchReplyClosureTx(ctx, tx, req, s.channel.Principal, dest.AllowLocal)
 	if err != nil {
 		return AgentEvent{}, err
+	}
+	if closure != nil && closure.Recipient != req.Destination.Name {
+		req.Destination.Name = closure.Recipient
+		req.Resolution = nil
+		if routing != nil {
+			routing.EffectiveDestination = req.Destination
+		}
 	}
 	if !bypassHierarchy && s.session != nil {
 		if err := authorizeDocumentarianPublicationTx(ctx, tx, req.Repo, s.channel.Principal, s.session.Ref.ExecutionID, closure); err != nil {
 			return AgentEvent{}, err
 		}
-		if err := authorizeDispatchPublicationTx(ctx, tx, req.Repo, s.channel.Principal, s.session.Ref.ExecutionID); err != nil {
+	}
+	if !bypassHierarchy {
+		if err := s.authorizeDispatchExecutionTx(ctx, tx, req.Repo); err != nil {
 			return AgentEvent{}, err
 		}
 	}

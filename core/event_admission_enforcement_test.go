@@ -25,7 +25,7 @@ func testAdmittedPublish(ctx context.Context, s *Store, req PublishEventRequest,
 		if _, err := s.eventSource(ctx, tx, req, dest); err != nil {
 			return AgentEvent{}, err
 		}
-		closure, err := matchReplyClosureTx(ctx, tx, req, s.channel.Principal)
+		closure, err := matchReplyClosureTx(ctx, tx, req, s.channel.Principal, dest.AllowLocal)
 		if err != nil {
 			return AgentEvent{}, err
 		}

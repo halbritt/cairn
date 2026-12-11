@@ -346,7 +346,7 @@ func transferPoolClosureTx(ctx context.Context, tx pgx.Tx, eventID, deliveryID, 
 // request correlation and arrive before any declared group or task deadline.
 // Due group deadlines and declared expiries are applied first, so the first
 // reply after a deadline is ordinary work. A nil result is ordinary work.
-func matchReplyClosureTx(ctx context.Context, tx pgx.Tx, req PublishEventRequest, publisher string) (*validatedClosure, error) {
+func matchReplyClosureTx(ctx context.Context, tx pgx.Tx, req PublishEventRequest, publisher string, allowLocal bool) (*validatedClosure, error) {
 	if (req.Kind != "response" && req.Kind != "failure") || req.CausationID == "" || req.Destination.Type != "agent" {
 		return nil, nil
 	}
@@ -362,10 +362,12 @@ func matchReplyClosureTx(ctx context.Context, tx pgx.Tx, req PublishEventRequest
  JOIN cairn.agent_event e ON e.event_id=r.request_event_id
  LEFT JOIN cairn.agent_response_group g ON r.obligation='group_reply' AND g.event_id=r.request_event_id
  WHERE r.repo=$1 AND r.request_event_id=$2 AND r.state='reserved' AND r.obligation IN ('request_reply','group_reply','pool_reply')
-   AND r.expected_sender=$3 AND r.recipient=$4 AND r.correlation_id IS NOT DISTINCT FROM NULLIF($5,'')::uuid
+   AND r.expected_sender=$3 AND (r.recipient=$4 OR e.publisher=$4)
+   AND r.correlation_id IS NOT DISTINCT FROM NULLIF($5,'')::uuid
+   AND (e.sensitivity='shareable' OR $7)
    AND (e.task_deadline IS NULL OR e.task_deadline>clock_timestamp())
    AND (r.obligation<>'group_reply' OR ($6='response' AND g.state='open' AND g.deadline>clock_timestamp()))
- ORDER BY r.created_at, r.reservation_id LIMIT 1 FOR UPDATE OF r`, req.Repo, req.CausationID, publisher, req.Destination.Name, req.CorrelationID, req.Kind).Scan(&c.ReservationID, &c.Obligation, &c.Recipient)
+ ORDER BY (r.recipient=$4) DESC, r.created_at, r.reservation_id LIMIT 1 FOR UPDATE OF r`, req.Repo, req.CausationID, publisher, req.Destination.Name, req.CorrelationID, req.Kind, allowLocal).Scan(&c.ReservationID, &c.Obligation, &c.Recipient)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
