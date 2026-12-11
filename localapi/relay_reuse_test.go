@@ -172,7 +172,7 @@ func TestRelayReuseAcrossWatcherCadence(t *testing.T) {
 }
 
 func TestRelayLostOrTruncatedReplyOnReusedConnection(t *testing.T) {
-	for _, mode := range []string{"lost", "truncated", "cancelled"} {
+	for _, mode := range []string{"lost", "truncated", "cancelled", "empty"} {
 		t.Run(mode, func(t *testing.T) {
 			var calls, connections atomic.Int32
 			upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -180,6 +180,11 @@ func TestRelayLostOrTruncatedReplyOnReusedConnection(t *testing.T) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				if n == 1 {
 					_, _ = io.WriteString(w, `{}`)
+					return
+				}
+				if mode == "empty" {
+					// net/http emits HTTP 200 without a Cairn outcome when the
+					// upstream handler returns without writing a response.
 					return
 				}
 				if mode == "cancelled" {

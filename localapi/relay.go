@@ -116,7 +116,10 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, in *http.Request) {
 	}
 	defer reply.Body.Close()
 	encoded, err := io.ReadAll(io.LimitReader(reply.Body, ResponseBodyLimit+1))
-	if err != nil || int64(len(encoded)) > ResponseBodyLimit || (reply.StatusCode >= 300 && reply.StatusCode < 400) {
+	// A successful Cairn operation returns a response envelope. A bare 2xx
+	// can be an upstream handler exiting on cancellation after mutation.
+	emptySuccess := reply.StatusCode >= 200 && reply.StatusCode < 300 && len(encoded) == 0
+	if err != nil || emptySuccess || int64(len(encoded)) > ResponseBodyLimit || (reply.StatusCode >= 300 && reply.StatusCode < 400) {
 		relayUncertain(w)
 		return
 	}
