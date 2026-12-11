@@ -139,36 +139,62 @@ type ResourceCaptureObservation struct {
 }
 
 type ResourceEvidenceCounts struct {
-	Assignments            int `json:"assignments"`
-	Deliveries             int `json:"deliveries"`
-	Attempts               int `json:"attempts"`
-	Reissues               int `json:"reissues"`
-	Runs                   int `json:"runs"`
-	Assessments            int `json:"assessments"`
-	RecallObservations     int `json:"recall_observations"`
-	CaptureObservations    int `json:"capture_observations"`
-	UnlinkedRecallInWindow int `json:"unlinked_recall_observations_in_window"`
+	Assignments                int `json:"assignments"`
+	Deliveries                 int `json:"deliveries"`
+	UnlinkedDispatchDeliveries int `json:"unlinked_dispatch_deliveries"`
+	Attempts                   int `json:"attempts"`
+	Reissues                   int `json:"reissues"`
+	Runs                       int `json:"runs"`
+	Assessments                int `json:"assessments"`
+	RecallObservations         int `json:"recall_observations"`
+	SelectorCalls              int `json:"selector_calls"`
+	CaptureObservations        int `json:"capture_observations"`
+	UnlinkedRecallInWindow     int `json:"unlinked_recall_observations_in_window"`
 }
 
 type ResourceEvidence struct {
-	Schema              string                       `json:"schema"`
-	Repo                string                       `json:"repo"`
-	Campaign            string                       `json:"campaign"`
-	SnapshotAt          time.Time                    `json:"snapshot_at"`
-	Since               *time.Time                   `json:"since,omitempty"`
-	Until               *time.Time                   `json:"until,omitempty"`
-	Assignments         []ResourceAssignment         `json:"assignments"`
-	Deliveries          []ResourceDelivery           `json:"deliveries"`
-	Attempts            []ResourceAttempt            `json:"attempts"`
-	Reissues            []ResourceReissue            `json:"reissues"`
-	Runs                []ResourceRun                `json:"runs"`
-	Assessments         []ResourceAssessment         `json:"assessments"`
-	RecallObservations  []ResourceRecallObservation  `json:"recall_observations"`
-	CaptureObservations []ResourceCaptureObservation `json:"capture_observations"`
-	RunRetrievals       []ResourceRunRetrieval       `json:"run_retrievals"`
-	Counts              ResourceEvidenceCounts       `json:"counts"`
-	Gaps                []string                     `json:"gaps"`
-	Interpretation      string                       `json:"interpretation"`
+	Schema      string               `json:"schema"`
+	Repo        string               `json:"repo"`
+	Campaign    string               `json:"campaign"`
+	SnapshotAt  time.Time            `json:"snapshot_at"`
+	Since       *time.Time           `json:"since,omitempty"`
+	Until       *time.Time           `json:"until,omitempty"`
+	Assignments []ResourceAssignment `json:"assignments"`
+	Deliveries  []ResourceDelivery   `json:"deliveries"`
+	// UnlinkedDispatchDeliveries are deliveries of journaled campaign
+	// send/publish events in the window that no current ledger item names.
+	// A re-dispatch under the same item key overwrites the item's event and
+	// delivery, so earlier dispatches survive only here.
+	UnlinkedDispatchDeliveries []ResourceDelivery           `json:"unlinked_dispatch_deliveries"`
+	Attempts                   []ResourceAttempt            `json:"attempts"`
+	Reissues                   []ResourceReissue            `json:"reissues"`
+	Runs                       []ResourceRun                `json:"runs"`
+	Assessments                []ResourceAssessment         `json:"assessments"`
+	RecallObservations         []ResourceRecallObservation  `json:"recall_observations"`
+	CaptureObservations        []ResourceCaptureObservation `json:"capture_observations"`
+	RunRetrievals              []ResourceRunRetrieval       `json:"run_retrievals"`
+	Counts                     ResourceEvidenceCounts       `json:"counts"`
+	Gaps                       []string                     `json:"gaps"`
+	Interpretation             string                       `json:"interpretation"`
+}
+
+// resourceRowBudget bounds every exported row, including selector calls and
+// delegation attempts. Each query asks for at most one row past the remaining
+// budget, so overflow is detected without loading an unbounded result.
+type resourceRowBudget struct {
+	used, max int
+}
+
+func (b *resourceRowBudget) limit() int {
+	return b.max - b.used + 1
+}
+
+func (b *resourceRowBudget) take(n int) error {
+	b.used += n
+	if b.used > b.max {
+		return failure("BUDGET_REFUSED", "resource evidence exceeds max_rows bound; narrow the window or raise max_rows")
+	}
+	return nil
 }
 
 type ResourceRunRetrieval struct {
@@ -182,7 +208,7 @@ type ResourceRunRetrieval struct {
 // retained rows an offline run-resource report may join. It never exposes
 // summaries, detail, reasons, prompts, commands, or lease identifiers.
 func (s *Store) ResourceEvidence(ctx context.Context, req ResourceEvidenceRequest) (ResourceEvidence, error) {
-	out := ResourceEvidence{Schema: ResourceEvidenceSchema, Assignments: []ResourceAssignment{}, Deliveries: []ResourceDelivery{}, Attempts: []ResourceAttempt{}, Reissues: []ResourceReissue{}, Runs: []ResourceRun{}, Assessments: []ResourceAssessment{}, RecallObservations: []ResourceRecallObservation{}, CaptureObservations: []ResourceCaptureObservation{}, RunRetrievals: []ResourceRunRetrieval{}, Gaps: []string{}}
+	out := ResourceEvidence{Schema: ResourceEvidenceSchema, Assignments: []ResourceAssignment{}, Deliveries: []ResourceDelivery{}, UnlinkedDispatchDeliveries: []ResourceDelivery{}, Attempts: []ResourceAttempt{}, Reissues: []ResourceReissue{}, Runs: []ResourceRun{}, Assessments: []ResourceAssessment{}, RecallObservations: []ResourceRecallObservation{}, CaptureObservations: []ResourceCaptureObservation{}, RunRetrievals: []ResourceRunRetrieval{}, Gaps: []string{}}
 	if !s.channel.Operator || s.channel.Repo != "" {
 		return out, failure("AUTHORITY_DENIED", "resource evidence export requires an unscoped operator channel")
 	}
@@ -212,7 +238,7 @@ func (s *Store) ResourceEvidence(ctx context.Context, req ResourceEvidenceReques
 		return out, failure("INVALID_REQUEST", "receipt_ids exceeds 512 entries")
 	}
 	out.Repo, out.Campaign, out.Since, out.Until = repo, req.Campaign, req.Since, req.Until
-	out.Interpretation = "Payload-free retained evidence for offline campaign accounting. Ledger status and delivery state are process state, not acceptance; only the latest versioned run assessment in this export may classify an assignment as accepted. Selector usage is hook testimony with nullable fields: null means unobserved, never zero."
+	out.Interpretation = "Payload-free retained evidence for offline campaign accounting. Ledger status and delivery state are process state, not acceptance; only a versioned run assessment in this export may classify an assignment as accepted. Selector usage is hook testimony with nullable fields: null means unobserved, never zero. Unlinked dispatch deliveries belong to journaled campaign sends or publishes that no current ledger item names (for example an earlier dispatch of a re-dispatched item); their attempts and selector usage are exported but not attributed to an assignment."
 
 	tx, err := s.beginLevel(ctx, pgx.RepeatableRead)
 	if err != nil {
@@ -229,14 +255,7 @@ func (s *Store) ResourceEvidence(ctx context.Context, req ResourceEvidenceReques
 	if !exists {
 		return out, failure("NOT_FOUND", "team campaign not found in repository")
 	}
-	total := 0
-	count := func(n int) error {
-		total += n
-		if total > maxRows {
-			return failure("BUDGET_REFUSED", "resource evidence exceeds max_rows bound; narrow the window or raise max_rows")
-		}
-		return nil
-	}
+	budget := &resourceRowBudget{max: maxRows}
 	gap := func(g string) {
 		for _, e := range out.Gaps {
 			if e == g {
@@ -246,11 +265,15 @@ func (s *Store) ResourceEvidence(ctx context.Context, req ResourceEvidenceReques
 		out.Gaps = append(out.Gaps, g)
 	}
 
-	rows, err := tx.Query(ctx, `SELECT item_key,owner,status,COALESCE(event_id::text,''),COALESCE(delivery_id::text,''),result_record_id::text,result_version,revision,created_at,updated_at FROM cairn.campaign_ledger_item WHERE repo=$1 AND campaign=$2 AND kind='assignment' AND ($3::timestamptz IS NULL OR created_at>=$3) AND ($4::timestamptz IS NULL OR created_at<$4) ORDER BY created_at,item_key`, repo, req.Campaign, req.Since, req.Until)
+	rows, err := tx.Query(ctx, `SELECT item_key,owner,status,COALESCE(event_id::text,''),COALESCE(delivery_id::text,''),result_record_id::text,result_version,revision,created_at,updated_at FROM cairn.campaign_ledger_item WHERE repo=$1 AND campaign=$2 AND kind='assignment' AND ($3::timestamptz IS NULL OR created_at>=$3) AND ($4::timestamptz IS NULL OR created_at<$4) ORDER BY created_at,item_key LIMIT $5`, repo, req.Campaign, req.Since, req.Until, budget.limit())
 	if err != nil {
 		return out, err
 	}
 	for rows.Next() {
+		if err := budget.take(1); err != nil {
+			rows.Close()
+			return out, err
+		}
 		var a ResourceAssignment
 		var resID *string
 		var resVer *int
@@ -270,9 +293,6 @@ func (s *Store) ResourceEvidence(ctx context.Context, req ResourceEvidenceReques
 		return out, err
 	}
 	rows.Close()
-	if err := count(len(out.Assignments)); err != nil {
-		return out, err
-	}
 
 	eventIDs, deliveryIDs := []string{}, []string{}
 	for _, a := range out.Assignments {
@@ -283,52 +303,55 @@ func (s *Store) ResourceEvidence(ctx context.Context, req ResourceEvidenceReques
 			deliveryIDs = append(deliveryIDs, a.DeliveryID)
 		}
 	}
-	drows, err := tx.Query(ctx, `SELECT d.delivery_id::text,d.event_id::text,d.consumer,d.state,d.attempts,d.result_id::text,d.result_version,d.available_at,d.completed_at FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE e.repo=$1 AND (d.delivery_id::text=ANY($2::text[]) OR d.event_id::text=ANY($3::text[])) ORDER BY d.available_at,d.delivery_id`, repo, deliveryIDs, eventIDs)
+	drows, err := tx.Query(ctx, `SELECT d.delivery_id::text,d.event_id::text,d.consumer,d.state,d.attempts,d.result_id::text,d.result_version,d.available_at,d.completed_at FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE e.repo=$1 AND (d.delivery_id::text=ANY($2::text[]) OR d.event_id::text=ANY($3::text[])) ORDER BY d.available_at,d.delivery_id LIMIT $4`, repo, deliveryIDs, eventIDs, budget.limit())
 	if err != nil {
 		return out, err
 	}
+	if out.Deliveries, err = scanResourceDeliveries(drows, budget); err != nil {
+		return out, err
+	}
 	seenDelivery := map[string]bool{}
-	for drows.Next() {
-		var d ResourceDelivery
-		var resID *string
-		var resVer *int
-		if err := drows.Scan(&d.DeliveryID, &d.EventID, &d.Consumer, &d.State, &d.Attempts, &resID, &resVer, &d.CreatedAt, &d.CompletedAt); err != nil {
-			drows.Close()
-			return out, err
-		}
-		if resID != nil && resVer != nil {
-			d.Result = &RecordVersionRef{*resID, *resVer}
-		}
-		out.Deliveries = append(out.Deliveries, d)
+	for _, d := range out.Deliveries {
 		seenDelivery[d.DeliveryID] = true
 		if !containsStr(deliveryIDs, d.DeliveryID) {
 			deliveryIDs = append(deliveryIDs, d.DeliveryID)
 		}
-	}
-	if err := drows.Err(); err != nil {
-		return out, err
-	}
-	drows.Close()
-	if err := count(len(out.Deliveries)); err != nil {
-		return out, err
 	}
 	for _, a := range out.Assignments {
 		if a.DeliveryID != "" && !seenDelivery[a.DeliveryID] {
 			gap("assignment_delivery_not_in_repository")
 		}
 	}
-	if err := loadResourceAttempts(ctx, tx, repo, deliveryIDs, req.Until, &out); err != nil {
+	// The ledger keeps only an item's current event and delivery, so a
+	// re-dispatch under the same item key hides the earlier dispatch. The
+	// operation journal retains every send/publish event of the campaign;
+	// export the deliveries of those no current ledger item names.
+	urows, err := tx.Query(ctx, `SELECT d.delivery_id::text,d.event_id::text,d.consumer,d.state,d.attempts,d.result_id::text,d.result_version,d.available_at,d.completed_at FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE e.repo=$1 AND d.event_id IN (SELECT j.event_id FROM cairn.campaign_operation_journal j WHERE j.repo=$1 AND j.campaign=$2 AND j.operation IN ('send','publish') AND j.event_id IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM cairn.campaign_ledger_item i WHERE i.repo=$1 AND i.campaign=$2 AND i.event_id=d.event_id) AND ($3::timestamptz IS NULL OR e.created_at>=$3) AND ($4::timestamptz IS NULL OR e.created_at<$4) AND d.delivery_id::text<>ALL($5::text[]) ORDER BY d.available_at,d.delivery_id LIMIT $6`, repo, req.Campaign, req.Since, req.Until, deliveryIDs, budget.limit())
+	if err != nil {
 		return out, err
 	}
-	if err := count(len(out.Attempts)); err != nil {
+	if out.UnlinkedDispatchDeliveries, err = scanResourceDeliveries(urows, budget); err != nil {
+		return out, err
+	}
+	for _, d := range out.UnlinkedDispatchDeliveries {
+		deliveryIDs = append(deliveryIDs, d.DeliveryID)
+	}
+	if len(out.UnlinkedDispatchDeliveries) > 0 {
+		gap("campaign_dispatch_events_not_linked_to_current_items")
+	}
+	if err := loadResourceAttempts(ctx, tx, repo, deliveryIDs, req.Until, &out, budget); err != nil {
 		return out, err
 	}
 	// Reissues for the selected deliveries.
-	rrows, err := tx.Query(ctx, `SELECT delivery_id::text,event_id::text,reissued_by,reissued_at FROM cairn.agent_event_reissue WHERE delivery_id::text=ANY($1::text[]) AND ($2::timestamptz IS NULL OR reissued_at<$2) ORDER BY reissued_at,delivery_id`, deliveryIDs, req.Until)
+	rrows, err := tx.Query(ctx, `SELECT delivery_id::text,event_id::text,reissued_by,reissued_at FROM cairn.agent_event_reissue WHERE delivery_id::text=ANY($1::text[]) AND ($2::timestamptz IS NULL OR reissued_at<$2) ORDER BY reissued_at,delivery_id LIMIT $3`, deliveryIDs, req.Until, budget.limit())
 	if err != nil {
 		return out, err
 	}
 	for rrows.Next() {
+		if err := budget.take(1); err != nil {
+			rrows.Close()
+			return out, err
+		}
 		var r ResourceReissue
 		if err := rrows.Scan(&r.DeliveryID, &r.EventID, &r.Operator, &r.At); err != nil {
 			rrows.Close()
@@ -340,9 +363,6 @@ func (s *Store) ResourceEvidence(ctx context.Context, req ResourceEvidenceReques
 		return out, err
 	}
 	rrows.Close()
-	if err := count(len(out.Reissues)); err != nil {
-		return out, err
-	}
 
 	receiptSet := map[string]bool{}
 	for _, id := range req.ReceiptIDs {
@@ -354,10 +374,7 @@ func (s *Store) ResourceEvidence(ctx context.Context, req ResourceEvidenceReques
 		}
 	}
 	receiptIDs := keysOf(receiptSet)
-	if err := loadResourceRuns(ctx, tx, repo, receiptIDs, req.Until, &out, gap); err != nil {
-		return out, err
-	}
-	if err := count(len(out.Runs) + len(out.Assessments) + len(out.RunRetrievals)); err != nil {
+	if err := loadResourceRuns(ctx, tx, repo, receiptIDs, req.Until, &out, gap, budget); err != nil {
 		return out, err
 	}
 	// Selector observations linked to exported runs or their linked retrievals,
@@ -370,16 +387,10 @@ func (s *Store) ResourceEvidence(ctx context.Context, req ResourceEvidenceReques
 	for _, rr := range out.RunRetrievals {
 		linkedReceipts[rr.RetrievalReceiptID] = true
 	}
-	if err := loadResourceRecall(ctx, tx, repo, keysOf(linkedReceipts), deliveryIDs, req.Since, req.Until, &out); err != nil {
+	if err := loadResourceRecall(ctx, tx, repo, keysOf(linkedReceipts), deliveryIDs, req.Since, req.Until, &out, budget); err != nil {
 		return out, err
 	}
-	if err := count(len(out.RecallObservations)); err != nil {
-		return out, err
-	}
-	if err := loadResourceCapture(ctx, tx, repo, deliveryIDs, req.Since, req.Until, &out); err != nil {
-		return out, err
-	}
-	if err := count(len(out.CaptureObservations)); err != nil {
+	if err := loadResourceCapture(ctx, tx, repo, deliveryIDs, req.Since, req.Until, &out, budget); err != nil {
 		return out, err
 	}
 	var unlinked int
@@ -405,16 +416,41 @@ func (s *Store) ResourceEvidence(ctx context.Context, req ResourceEvidenceReques
 	sort.Strings(out.Gaps)
 	out.Counts.Assignments = len(out.Assignments)
 	out.Counts.Deliveries = len(out.Deliveries)
+	out.Counts.UnlinkedDispatchDeliveries = len(out.UnlinkedDispatchDeliveries)
 	out.Counts.Attempts = len(out.Attempts)
 	out.Counts.Reissues = len(out.Reissues)
 	out.Counts.Runs = len(out.Runs)
 	out.Counts.Assessments = len(out.Assessments)
 	out.Counts.RecallObservations = len(out.RecallObservations)
+	for _, o := range out.RecallObservations {
+		out.Counts.SelectorCalls += len(o.SelectorCalls)
+	}
 	out.Counts.CaptureObservations = len(out.CaptureObservations)
 	if err := tx.Commit(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
 		return out, err
 	}
 	return out, nil
+}
+
+func scanResourceDeliveries(rows pgx.Rows, budget *resourceRowBudget) ([]ResourceDelivery, error) {
+	defer rows.Close()
+	out := []ResourceDelivery{}
+	for rows.Next() {
+		if err := budget.take(1); err != nil {
+			return out, err
+		}
+		var d ResourceDelivery
+		var resID *string
+		var resVer *int
+		if err := rows.Scan(&d.DeliveryID, &d.EventID, &d.Consumer, &d.State, &d.Attempts, &resID, &resVer, &d.CreatedAt, &d.CompletedAt); err != nil {
+			return out, err
+		}
+		if resID != nil && resVer != nil {
+			d.Result = &RecordVersionRef{*resID, *resVer}
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 func containsStr(xs []string, v string) bool {
@@ -435,12 +471,16 @@ func keysOf(m map[string]bool) []string {
 	return out
 }
 
-func loadResourceAttempts(ctx context.Context, tx pgx.Tx, repo string, deliveryIDs []string, until *time.Time, out *ResourceEvidence) error {
-	wrows, err := tx.Query(ctx, `SELECT attempt_id::text,delivery_id::text,COALESCE(receipt_id::text,''),state,process_state,created_at,finished_at FROM cairn.agent_wake_attempt WHERE repo=$1 AND delivery_id::text=ANY($2::text[]) AND ($3::timestamptz IS NULL OR created_at<$3) ORDER BY created_at,attempt_id`, repo, deliveryIDs, until)
+func loadResourceAttempts(ctx context.Context, tx pgx.Tx, repo string, deliveryIDs []string, until *time.Time, out *ResourceEvidence, budget *resourceRowBudget) error {
+	wrows, err := tx.Query(ctx, `SELECT attempt_id::text,delivery_id::text,COALESCE(receipt_id::text,''),state,process_state,created_at,finished_at FROM cairn.agent_wake_attempt WHERE repo=$1 AND delivery_id::text=ANY($2::text[]) AND ($3::timestamptz IS NULL OR created_at<$3) ORDER BY created_at,attempt_id LIMIT $4`, repo, deliveryIDs, until, budget.limit())
 	if err != nil {
 		return err
 	}
 	for wrows.Next() {
+		if err := budget.take(1); err != nil {
+			wrows.Close()
+			return err
+		}
 		var at ResourceAttempt
 		at.Namespace = "wake"
 		if err := wrows.Scan(&at.AttemptID, &at.DeliveryID, &at.ReceiptID, &at.State, &at.ProcessState, &at.CreatedAt, &at.FinishedAt); err != nil {
@@ -454,11 +494,15 @@ func loadResourceAttempts(ctx context.Context, tx pgx.Tx, repo string, deliveryI
 		return err
 	}
 	wrows.Close()
-	nrows, err := tx.Query(ctx, `SELECT n.attempt_id::text,n.delivery_id::text,n.agent_id::text,n.execution_id::text,n.native_turn_id,n.created_at,n.finished_at,COALESCE((SELECT array_agg(di.delivery_id::text ORDER BY di.ordinal) FROM cairn.agent_session_digest_item di WHERE di.attempt_id=n.attempt_id),ARRAY[]::text[]) FROM cairn.agent_session_attempt n WHERE (n.delivery_id::text=ANY($1::text[]) OR EXISTS(SELECT 1 FROM cairn.agent_session_digest_item di WHERE di.attempt_id=n.attempt_id AND di.delivery_id::text=ANY($1::text[]))) AND ($2::timestamptz IS NULL OR n.created_at<$2) ORDER BY n.created_at,n.attempt_id`, deliveryIDs, until)
+	nrows, err := tx.Query(ctx, `SELECT n.attempt_id::text,n.delivery_id::text,n.agent_id::text,n.execution_id::text,n.native_turn_id,n.created_at,n.finished_at,COALESCE((SELECT array_agg(di.delivery_id::text ORDER BY di.ordinal) FROM cairn.agent_session_digest_item di WHERE di.attempt_id=n.attempt_id),ARRAY[]::text[]) FROM cairn.agent_session_attempt n WHERE (n.delivery_id::text=ANY($1::text[]) OR EXISTS(SELECT 1 FROM cairn.agent_session_digest_item di WHERE di.attempt_id=n.attempt_id AND di.delivery_id::text=ANY($1::text[]))) AND ($2::timestamptz IS NULL OR n.created_at<$2) ORDER BY n.created_at,n.attempt_id LIMIT $3`, deliveryIDs, until, budget.limit())
 	if err != nil {
 		return err
 	}
 	for nrows.Next() {
+		if err := budget.take(1); err != nil {
+			nrows.Close()
+			return err
+		}
 		var at ResourceAttempt
 		at.Namespace = "native"
 		var digest []string
@@ -491,16 +535,20 @@ func loadResourceAttempts(ctx context.Context, tx pgx.Tx, repo string, deliveryI
 	return nil
 }
 
-func loadResourceRuns(ctx context.Context, tx pgx.Tx, repo string, receiptIDs []string, until *time.Time, out *ResourceEvidence, gap func(string)) error {
+func loadResourceRuns(ctx context.Context, tx pgx.Tx, repo string, receiptIDs []string, until *time.Time, out *ResourceEvidence, gap func(string), budget *resourceRowBudget) error {
 	if len(receiptIDs) == 0 {
 		return nil
 	}
-	rows, err := tx.Query(ctx, `SELECT r.receipt_id::text,r.scope->>'task_id',r.scope->>'run_id',r.created_at,COALESCE(o.process_state,'unknown'),COALESCE(b.attempt_id::text,'') FROM cairn.retrieval_receipt r LEFT JOIN cairn.run_outcome o USING(receipt_id) LEFT JOIN cairn.run_binding b USING(receipt_id) WHERE r.scope->>'repo'=$1 AND r.receipt_id::text=ANY($2::text[]) ORDER BY r.created_at,r.receipt_id`, repo, receiptIDs)
+	rows, err := tx.Query(ctx, `SELECT r.receipt_id::text,r.scope->>'task_id',r.scope->>'run_id',r.created_at,COALESCE(o.process_state,'unknown'),COALESCE(b.attempt_id::text,'') FROM cairn.retrieval_receipt r LEFT JOIN cairn.run_outcome o USING(receipt_id) LEFT JOIN cairn.run_binding b USING(receipt_id) WHERE r.scope->>'repo'=$1 AND r.receipt_id::text=ANY($2::text[]) ORDER BY r.created_at,r.receipt_id LIMIT $3`, repo, receiptIDs, budget.limit())
 	if err != nil {
 		return err
 	}
 	got := map[string]bool{}
 	for rows.Next() {
+		if err := budget.take(1); err != nil {
+			rows.Close()
+			return err
+		}
 		var r ResourceRun
 		if err := rows.Scan(&r.ReceiptID, &r.TaskID, &r.RunID, &r.CompiledAt, &r.ProcessState, &r.DelegationAttemptID); err != nil {
 			rows.Close()
@@ -509,6 +557,11 @@ func loadResourceRuns(ctx context.Context, tx pgx.Tx, repo string, receiptIDs []
 		out.Runs = append(out.Runs, r)
 		got[r.ReceiptID] = true
 		if r.DelegationAttemptID != "" {
+			// The delegation attempt is an exported row of its own.
+			if err := budget.take(1); err != nil {
+				rows.Close()
+				return err
+			}
 			out.Attempts = append(out.Attempts, ResourceAttempt{Namespace: "delegation", AttemptID: r.DelegationAttemptID, ReceiptID: r.ReceiptID, State: "bound", CreatedAt: r.CompiledAt})
 		}
 	}
@@ -521,11 +574,15 @@ func loadResourceRuns(ctx context.Context, tx pgx.Tx, repo string, receiptIDs []
 			gap("linked_receipt_not_in_repository")
 		}
 	}
-	arows, err := tx.Query(ctx, `SELECT receipt_id::text,version,task_outcome,failure_domain,failure_kind,witness,COALESCE(detail->>'method',''),COALESCE(detail->>'error_signature_sha256',''),observed_at FROM cairn.run_assessment WHERE receipt_id::text=ANY($1::text[]) AND ($2::timestamptz IS NULL OR observed_at<$2) ORDER BY receipt_id,version`, receiptIDs, until)
+	arows, err := tx.Query(ctx, `SELECT receipt_id::text,version,task_outcome,failure_domain,failure_kind,witness,COALESCE(detail->>'method',''),COALESCE(detail->>'error_signature_sha256',''),observed_at FROM cairn.run_assessment WHERE receipt_id::text=ANY($1::text[]) AND ($2::timestamptz IS NULL OR observed_at<$2) ORDER BY receipt_id,version LIMIT $3`, receiptIDs, until, budget.limit())
 	if err != nil {
 		return err
 	}
 	for arows.Next() {
+		if err := budget.take(1); err != nil {
+			arows.Close()
+			return err
+		}
 		var a ResourceAssessment
 		if err := arows.Scan(&a.ReceiptID, &a.Version, &a.TaskOutcome, &a.FailureDomain, &a.FailureKind, &a.Witness, &a.Method, &a.ErrorSignature, &a.ObservedAt); err != nil {
 			arows.Close()
@@ -537,11 +594,15 @@ func loadResourceRuns(ctx context.Context, tx pgx.Tx, repo string, receiptIDs []
 		return err
 	}
 	arows.Close()
-	trows, err := tx.Query(ctx, `SELECT run_receipt_id::text,retrieval_receipt_id::text,method,observer FROM cairn.run_retrieval WHERE run_receipt_id::text=ANY($1::text[]) ORDER BY run_receipt_id,retrieval_receipt_id`, receiptIDs)
+	trows, err := tx.Query(ctx, `SELECT run_receipt_id::text,retrieval_receipt_id::text,method,observer FROM cairn.run_retrieval WHERE run_receipt_id::text=ANY($1::text[]) ORDER BY run_receipt_id,retrieval_receipt_id LIMIT $2`, receiptIDs, budget.limit())
 	if err != nil {
 		return err
 	}
 	for trows.Next() {
+		if err := budget.take(1); err != nil {
+			trows.Close()
+			return err
+		}
 		var rr ResourceRunRetrieval
 		if err := trows.Scan(&rr.RunReceiptID, &rr.RetrievalReceiptID, &rr.Method, &rr.Observer); err != nil {
 			trows.Close()
@@ -556,13 +617,17 @@ func loadResourceRuns(ctx context.Context, tx pgx.Tx, repo string, receiptIDs []
 	return nil
 }
 
-func loadResourceRecall(ctx context.Context, tx pgx.Tx, repo string, receiptIDs, deliveryIDs []string, since, until *time.Time, out *ResourceEvidence) error {
-	rows, err := tx.Query(ctx, `SELECT o.observation_id::text,o.harness,o.status,o.method,o.caller,o.observed_at,COALESCE(o.attempt_id::text,''),COALESCE(o.delivery_id::text,''),COALESCE((SELECT array_agg(r.receipt_id::text ORDER BY r.receipt_id) FROM cairn.recall_observation_receipt r WHERE r.observation_id=o.observation_id),ARRAY[]::text[]) FROM cairn.recall_observation o WHERE o.repo=$1 AND ($2::timestamptz IS NULL OR o.observed_at>=$2) AND ($3::timestamptz IS NULL OR o.observed_at<$3) AND (EXISTS(SELECT 1 FROM cairn.recall_observation_receipt r WHERE r.observation_id=o.observation_id AND r.receipt_id::text=ANY($4::text[])) OR o.delivery_id::text=ANY($5::text[])) ORDER BY o.observed_at,o.observation_id`, repo, since, until, receiptIDs, deliveryIDs)
+func loadResourceRecall(ctx context.Context, tx pgx.Tx, repo string, receiptIDs, deliveryIDs []string, since, until *time.Time, out *ResourceEvidence, budget *resourceRowBudget) error {
+	rows, err := tx.Query(ctx, `SELECT o.observation_id::text,o.harness,o.status,o.method,o.caller,o.observed_at,COALESCE(o.attempt_id::text,''),COALESCE(o.delivery_id::text,''),COALESCE((SELECT array_agg(r.receipt_id::text ORDER BY r.receipt_id) FROM cairn.recall_observation_receipt r WHERE r.observation_id=o.observation_id),ARRAY[]::text[]) FROM cairn.recall_observation o WHERE o.repo=$1 AND ($2::timestamptz IS NULL OR o.observed_at>=$2) AND ($3::timestamptz IS NULL OR o.observed_at<$3) AND (EXISTS(SELECT 1 FROM cairn.recall_observation_receipt r WHERE r.observation_id=o.observation_id AND r.receipt_id::text=ANY($4::text[])) OR o.delivery_id::text=ANY($5::text[])) ORDER BY o.observed_at,o.observation_id LIMIT $6`, repo, since, until, receiptIDs, deliveryIDs, budget.limit())
 	if err != nil {
 		return err
 	}
 	idx := map[string]int{}
 	for rows.Next() {
+		if err := budget.take(1); err != nil {
+			rows.Close()
+			return err
+		}
 		var o ResourceRecallObservation
 		o.SelectorCalls = []ResourceSelectorCall{}
 		o.ReceiptIDs = []string{}
@@ -587,11 +652,16 @@ func loadResourceRecall(ctx context.Context, tx pgx.Tx, repo string, receiptIDs,
 	for id := range idx {
 		ids = append(ids, id)
 	}
-	crows, err := tx.Query(ctx, `SELECT observation_id::text,ordinal,stage,outcome,model,model_source,input_tokens,output_tokens,cache_creation_input_tokens,cache_read_input_tokens,reasoning_tokens,partial_usage,cost_usd::text FROM cairn.recall_selector_call WHERE observation_id::text=ANY($1::text[]) ORDER BY observation_id,ordinal`, ids)
+	// Selector calls are exported rows too and count against max_rows.
+	crows, err := tx.Query(ctx, `SELECT observation_id::text,ordinal,stage,outcome,model,model_source,input_tokens,output_tokens,cache_creation_input_tokens,cache_read_input_tokens,reasoning_tokens,partial_usage,cost_usd::text FROM cairn.recall_selector_call WHERE observation_id::text=ANY($1::text[]) ORDER BY observation_id,ordinal LIMIT $2`, ids, budget.limit())
 	if err != nil {
 		return err
 	}
 	for crows.Next() {
+		if err := budget.take(1); err != nil {
+			crows.Close()
+			return err
+		}
 		var oid string
 		var c ResourceSelectorCall
 		if err := crows.Scan(&oid, &c.Ordinal, &c.Stage, &c.Outcome, &c.Model, &c.ModelSource, &c.InputTokens, &c.OutputTokens, &c.CacheCreationInputTokens, &c.CacheReadInputTokens, &c.ReasoningTokens, &c.PartialUsage, &c.CostUSD); err != nil {
@@ -608,15 +678,19 @@ func loadResourceRecall(ctx context.Context, tx pgx.Tx, repo string, receiptIDs,
 	return nil
 }
 
-func loadResourceCapture(ctx context.Context, tx pgx.Tx, repo string, deliveryIDs []string, since, until *time.Time, out *ResourceEvidence) error {
+func loadResourceCapture(ctx context.Context, tx pgx.Tx, repo string, deliveryIDs []string, since, until *time.Time, out *ResourceEvidence, budget *resourceRowBudget) error {
 	// Capture observations have no campaign column; export only those explicitly
 	// correlated to a selected delivery. Uncorrelated rows in the window are
 	// left to manifest-declared session associations, never guessed here.
-	rows, err := tx.Query(ctx, `SELECT observation_id::text,harness,method,caller,session_sha256,outcome,selector_outcome,requested_model,reported_model,input_tokens,output_tokens,cache_creation_input_tokens,cache_read_input_tokens,reasoning_tokens,partial_usage,cost_usd::text,COALESCE(attempt_id::text,''),COALESCE(delivery_id::text,''),observed_at FROM cairn.capture_observation WHERE repo=$1 AND delivery_id::text=ANY($2::text[]) AND ($3::timestamptz IS NULL OR observed_at>=$3) AND ($4::timestamptz IS NULL OR observed_at<$4) ORDER BY observed_at,observation_id`, repo, deliveryIDs, since, until)
+	rows, err := tx.Query(ctx, `SELECT observation_id::text,harness,method,caller,session_sha256,outcome,selector_outcome,requested_model,reported_model,input_tokens,output_tokens,cache_creation_input_tokens,cache_read_input_tokens,reasoning_tokens,partial_usage,cost_usd::text,COALESCE(attempt_id::text,''),COALESCE(delivery_id::text,''),observed_at FROM cairn.capture_observation WHERE repo=$1 AND delivery_id::text=ANY($2::text[]) AND ($3::timestamptz IS NULL OR observed_at>=$3) AND ($4::timestamptz IS NULL OR observed_at<$4) ORDER BY observed_at,observation_id LIMIT $5`, repo, deliveryIDs, since, until, budget.limit())
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
+		if err := budget.take(1); err != nil {
+			rows.Close()
+			return err
+		}
 		var o ResourceCaptureObservation
 		if err := rows.Scan(&o.ObservationID, &o.Harness, &o.Method, &o.Caller, &o.SessionSHA256, &o.Outcome, &o.SelectorOutcome, &o.RequestedModel, &o.ReportedModel, &o.InputTokens, &o.OutputTokens, &o.CacheCreationInputTokens, &o.CacheReadInputTokens, &o.ReasoningTokens, &o.PartialUsage, &o.CostUSD, &o.AttemptID, &o.DeliveryID, &o.ObservedAt); err != nil {
 			rows.Close()

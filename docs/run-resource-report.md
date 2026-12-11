@@ -27,14 +27,21 @@ python3 -B scripts/run_resource_report.py \
   repeatable-read snapshot for one repository and campaign: assignment,
   delivery, every wake/native/delegation attempt, reissue edges, run receipts,
   every assessment version, run-retrieval links, and every linked
-  recall/capture selector observation with nullable usage. Exceeded
-  `--max-rows` fails explicitly. It is a local operator command only; no
-  localapi or MCP surface exposes it, and no migration backs it.
+  recall/capture selector observation with nullable usage. It also exports
+  `unlinked_dispatch_deliveries`: deliveries of the campaign's journaled
+  send/publish events in the window that no current ledger item names, with
+  their attempts and selector observations and the gap
+  `campaign_dispatch_events_not_linked_to_current_items`. `--max-rows`
+  bounds every exported row, selector calls and delegation attempts
+  included; each query reads at most one row past the remaining budget, and
+  an exceeded bound fails explicitly. It is a local operator command only;
+  no localapi or MCP surface exposes it, and no migration backs it.
 - `cairn.resource-manifest/1` — operator-selected inputs: evidence files,
   transcript files with SHA-256 and an explicit assignment or campaign
   association (`source` and `method` required), explicit manifest usage
-  observations, assignment-to-receipt links, owner observations, coverage
-  declarations, and an optional pinned rate table. Campaign membership alone
+  observations, assignment-to-receipt links, dispatch links, owner
+  observations, role and owner coverage declarations, and an optional pinned
+  rate table. Campaign membership alone
   never assigns a session or its usage to a campaign.
 - `cairn.run-resource-report/1` — the report. Output files are created
   exclusively with mode 0600. Assignment and delivery identities are opaque
@@ -43,22 +50,55 @@ python3 -B scripts/run_resource_report.py \
 ## Accounting rules
 
 - **Population.** Unique campaign assignment keys created in `[since, until)`,
-  followed through the stated evidence cutoff. The report shows scheduled,
-  attempted, total attempts, retry attempts, accepted, rejected,
-  not-attempted, unknown, and still-open counts, plus the cutoff and this rule.
-- **Acceptance.** Only the latest versioned assessment (latest `observed_at`,
-  then version) among receipts explicitly linked to the assignment (wake
-  attempt receipts or manifest `assignment_receipts`) classifies an assignment.
-  Ledger `completed`, a handled delivery, a successful exit, or an earlier
-  accepted attempt never override a later rejection and never count as
+  followed through the stated evidence cutoff. An exported assignment with a
+  missing or unparseable `created_at` cannot be placed in the window; it is
+  excluded with the gap `assignment_without_created_at`. The report shows
+  scheduled, attempted, total attempts, retry attempts, accepted, rejected,
+  not-attempted, unknown, still-open, and unlinked dispatch delivery counts,
+  plus the cutoff and this rule.
+- **Acceptance.** Only the assignment's final linked receipt classifies it.
+  Receipts are linked by wake attempts on the assignment's deliveries
+  or by manifest `assignment_receipts`. The final receipt is the one carried
+  by the assignment's latest attempt (latest `created_at`, then namespace and
+  attempt id). One linked receipt is final by itself, and a manifest entry
+  with `"final": true` names it explicitly. When several linked receipts
+  cannot be ordered (a receipt without a timestamped attempt and no single
+  final flag), the outcome is `unknown` with the gap `final_receipt_ambiguous`.
+  Within the final receipt the highest assessment version (versions are
+  monotonic) observed before the cutoff decides. A later re-assessment of a
+  superseded attempt never overrides the final attempt; it adds the gap
+  `earlier_attempt_reassessed_after_final`. Ledger `completed`, a handled
+  delivery, a successful exit, or an earlier accepted attempt never count as
   accepted on their own. No assessment means `unknown` plus a stated gap.
+- **Role coverage.** Usage comes from four roles: `worker`, `coordinator`,
+  `recall_selector`, and `capture_selector`. A role counts as complete only
+  when the manifest's `role_coverage` declares it `complete: true` with
+  `source` and `method`: every usage of that role in the window is in the
+  supplied sources. A declared-complete role with no observations incurred
+  none. An undeclared or incomplete role may have incurred usage that no
+  source shows, so it never counts as zero: every figure spanning it is
+  `null` with the reason `role_coverage_missing:<role>`, and its known sums
+  remain lower bounds. The report's `role_coverage` block shows each role's
+  declaration and observation count.
 - **Cost per accepted assignment.** All attributable campaign cost, including
   failures, retries, and campaign-level shared overhead, divided by the unique
-  accepted assignments. An exact figure appears only when the accepted count
-  is positive, no assignment outcome is unknown, and every attributable usage
-  field is complete. Otherwise the figure is `null` with reasons, and
-  `known_sum` remains as the lower bound of the numerator. Missing provider
-  cost never hides known tokens.
+  accepted assignments. An exact figure (each token field and the
+  provider-reported USD) appears only when the accepted count is positive, no
+  assignment outcome is unknown, every unlinked campaign dispatch is
+  resolved, every role is declared complete, and every usage field of the
+  supplied observations is complete. Otherwise the figure is `null` with
+  reasons, and `known_sum` remains as the lower bound of the numerator.
+  Missing provider cost never hides known tokens.
+- **Unlinked dispatches.** The ledger keeps only an item's current event and
+  delivery, so a re-dispatch under the same item key hides the earlier one;
+  item-less campaign sends have no item at all. Their deliveries, attempts,
+  and selector usage come from `unlinked_dispatch_deliveries`. Their usage
+  counts at campaign level, their attempts count in `total_attempts`, and
+  while any stays unresolved, exact ratios are `null` with the reason
+  `unlinked_campaign_dispatches`. A manifest `dispatch_links` entry resolves
+  one event: `assignment_key` attributes its deliveries (and so their
+  attempts, receipts, and selector usage) to that assignment, or
+  `"campaign_overhead": true` declares it shared campaign cost.
 - **No silent zero.** A null usage field means unobserved. Exact `total` is
   null with `missing_records` and gap reasons; `known_sum` is the observed
   lower bound. No observed responses is not observed zero unless the selected
@@ -68,6 +108,10 @@ python3 -B scripts/run_resource_report.py \
   retry attempts. Usage linked to them appears under `by_dimension.retry`, a
   subset of the campaign totals; it is never added a second time. Wake,
   native, and delegation attempt identifiers are distinct namespaces.
+  Selector observations carry a bare attempt UUID; it attributes their
+  usage to an attempt only when it names exactly one exported attempt,
+  otherwise the usage stays without attempt attribution and the gap
+  `selector_attempt_not_in_export` is stated.
 - **Token fields stay separate.** `input`, `cached`, `write`, `output`, and
   `reasoning` are never summed into one synthetic total, because cached and
   reasoning tokens may be subsets of other fields. Shared or coordinator usage
@@ -103,8 +147,14 @@ python3 -B scripts/run_resource_report.py \
      "complete": true}
   ],
   "assignment_receipts": [
-    {"assignment_key": "item-1", "receipt_id": "UUID",
+    {"assignment_key": "item-1", "receipt_id": "UUID", "final": true,
      "source": "operator note", "method": "explicit link"}
+  ],
+  "dispatch_links": [
+    {"event_id": "UUID", "assignment_key": "item-1",
+     "source": "dispatch log review", "method": "explicit link"},
+    {"event_id": "UUID", "campaign_overhead": true,
+     "source": "dispatch log review", "method": "explicit link"}
   ],
   "usage_observations": [
     {"observation_id": "obs-1", "role": "coordinator", "campaign": "example",
@@ -123,6 +173,16 @@ python3 -B scripts/run_resource_report.py \
                          "source": "reviewer annotation",
                          "method": "manual count"}
   },
+  "role_coverage": {
+    "worker": {"complete": true, "source": "retained transcripts",
+               "method": "every worker session of the campaign selected"},
+    "coordinator": {"complete": true, "source": "retained transcripts",
+                    "method": "lead session selected"},
+    "recall_selector": {"complete": true, "source": "resource export",
+                        "method": "hook observations linked by export"},
+    "capture_selector": {"complete": true, "source": "resource export",
+                         "method": "hook observations linked by export"}
+  },
   "rates": {"source": "pinned price page, 2026-12-01",
             "models": {"model-name": {"input_per_mtok_usd": "3.00",
                                       "output_per_mtok_usd": "15.00"}}}
@@ -130,8 +190,10 @@ python3 -B scripts/run_resource_report.py \
 ```
 
 Paths are relative to the manifest file. Symlinks, hash mismatches, duplicate
-conflicting observations, contradictory campaign or repository values, and
-owner observations carrying text fields are refused.
+conflicting observations, contradictory campaign or repository values, owner
+observations carrying text fields, coverage declared complete without
+`source` and `method`, unknown roles, and dispatch links that name both an
+assignment and campaign overhead are refused.
 
 ## Limits
 

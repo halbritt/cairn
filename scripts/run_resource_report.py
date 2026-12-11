@@ -4,9 +4,10 @@
 Reads only retained local evidence named by a cairn.resource-manifest/1 file:
 cairn.resource-evidence/1 exports, explicitly selected transcripts, explicit
 usage observations, and explicit owner annotations. Acceptance comes only
-from the latest versioned run assessment linked to an assignment. Missing
-usage degrades exact figures to null plus stated gaps; known sums remain as
-lower bounds. Owner-burden counts sit beside token costs, never inside them.
+from the highest assessment version of an assignment's final linked receipt.
+Missing usage, or a usage role without declared complete coverage, degrades
+exact figures to null plus stated gaps; known sums remain as lower bounds.
+Owner-burden counts sit beside token costs, never inside them.
 See docs/run-resource-report.md.
 """
 import argparse
@@ -175,19 +176,33 @@ class Usage:
             (other.role, other.assignment, other.tokens, other.model, other.cost)
 
 
-def summarize(observations):
+def role_reasons(missing_roles):
+    return [f"role_coverage_missing:{role}" for role in (missing_roles or ())]
+
+
+def summarize(observations, missing_roles=None):
+    """Summarize token fields of observations.
+
+    missing_roles None means no role-coverage claim applies, so zero
+    observations is a gap. A list means the figure spans roles: every listed
+    role lacks declared complete coverage and makes the figure inexact; with
+    none listed, zero observations means none were incurred.
+    """
     out = {}
     any_incomplete = any(not o.complete for o in observations)
+    by_role = role_reasons(missing_roles)
+    covered = missing_roles is not None and not by_role
     for field in TOKEN_FIELDS:
         known = [o.tokens[field] for o in observations if o.tokens[field] is not None]
         missing = len(observations) - len(known)
-        exact = missing == 0 and not any_incomplete
+        exact = missing == 0 and not any_incomplete and not by_role
         reasons = []
         if missing:
             reasons.append("missing_usage_field")
         if any_incomplete:
             reasons.append("incomplete_source_coverage")
-        if not observations:
+        reasons.extend(by_role)
+        if not observations and not covered:
             reasons.append("no_observations")
             exact = False
         out[field] = dict(
@@ -199,13 +214,17 @@ def summarize(observations):
     return out
 
 
-def summarize_money(observations, rates):
+def summarize_money(observations, rates, missing_roles=None):
+    by_role = role_reasons(missing_roles)
+    covered = missing_roles is not None and not by_role
+    observed = bool(observations) or covered
     known_costs = [o.cost for o in observations if o.cost is not None]
+    complete_costs = observed and len(known_costs) == len(observations)
     provider = dict(
-        total=money(sum(known_costs, Decimal(0))) if observations and len(known_costs) == len(observations) else None,
+        total=money(sum(known_costs, Decimal(0))) if complete_costs and not by_role else None,
         known_sum=money(sum(known_costs, Decimal(0))),
         missing_records=len(observations) - len(known_costs),
-        gaps=[] if observations and len(known_costs) == len(observations) else ["missing_provider_cost"],
+        gaps=([] if complete_costs else ["missing_provider_cost"]) + by_role,
     )
     estimated = None
     if rates is not None:
@@ -218,11 +237,12 @@ def summarize_money(observations, rates):
                 continue
             est_known += (Decimal(o.tokens["input"]) * rate["input"] +
                           Decimal(o.tokens["output"]) * rate["output"]) / Decimal(1000000)
+        complete_estimate = observed and est_missing == 0
         estimated = dict(
-            total=money(est_known) if observations and est_missing == 0 else None,
+            total=money(est_known) if complete_estimate and not by_role else None,
             known_sum=money(est_known),
             missing_records=est_missing,
-            gaps=[] if observations and est_missing == 0 else ["missing_rate_model_or_usage"],
+            gaps=([] if complete_estimate else ["missing_rate_model_or_usage"]) + by_role,
             note="estimated API-equivalent USD from the manifest rate table; not a measured bill",
         )
     return provider, estimated
@@ -250,6 +270,30 @@ def load_rates(manifest):
 
 def in_window(ts, since, until):
     return ts is not None and since <= ts < until
+
+
+def final_receipt(linked, flagged, owned_attempts):
+    """Return the assignment's final linked receipt, or None when ambiguous.
+
+    A single manifest receipt flagged final wins; a lone linked receipt is
+    final; otherwise the receipt carried by the latest owned attempt (by
+    created_at, then namespace and attempt_id) is final, provided every
+    linked receipt is carried by a timestamped attempt.
+    """
+    if len(flagged) == 1:
+        return next(iter(flagged))
+    if flagged:
+        return None
+    if len(linked) == 1:
+        return next(iter(linked))
+    carriers = [at for at in owned_attempts if at.get("receipt_id") in linked]
+    if not carriers or any(parse_ts(at.get("created_at")) is None for at in carriers):
+        return None
+    if {at.get("receipt_id") for at in carriers} != set(linked):
+        return None
+    latest = max(carriers, key=lambda at: (parse_ts(at.get("created_at")), at.get("namespace") or "",
+                                           at.get("attempt_id") or ""))
+    return latest.get("receipt_id")
 
 
 def compile_report(manifest_path, campaign, since, until):
@@ -294,6 +338,9 @@ def compile_report(manifest_path, campaign, since, until):
     assessments = []
     receipt_assignments = collections.defaultdict(set)
     delivery_assignments = collections.defaultdict(set)
+    # Deliveries of journaled campaign dispatches that no current ledger item
+    # names (an earlier dispatch of a re-dispatched item, or an item-less send).
+    unlinked_events = collections.defaultdict(set)
     for doc in evidence_docs:
         doc_deliveries = bounded_list(doc.get("deliveries") or [], "evidence.deliveries")
         for d in doc_deliveries:
@@ -301,11 +348,21 @@ def compile_report(manifest_path, campaign, since, until):
         event_deliveries = collections.defaultdict(list)
         for d in doc_deliveries:
             event_deliveries[d.get("event_id")].append(d.get("delivery_id"))
+        for d in bounded_list(doc.get("unlinked_dispatch_deliveries") or [], "evidence.unlinked_dispatch_deliveries"):
+            did, event = d.get("delivery_id"), d.get("event_id")
+            require(isinstance(did, str) and did and isinstance(event, str) and event,
+                    "unlinked dispatch delivery needs delivery_id and event_id")
+            deliveries.setdefault(did, d)
+            unlinked_events[event].add(did)
         for a in bounded_list(doc.get("assignments") or [], "evidence.assignments"):
             key = a.get("item_key")
             require(isinstance(key, str) and key, "evidence assignment item_key required")
             created = parse_ts(a.get("created_at"))
-            if created is not None and not in_window(created, since, until):
+            if created is None:
+                # Without a creation time the window rule cannot place it.
+                gaps["assignment_without_created_at"] += 1
+                continue
+            if not in_window(created, since, until):
                 continue
             a = dict(a)
             a["status"] = a.get("ledger_status") or a.get("status")
@@ -324,7 +381,39 @@ def compile_report(manifest_path, campaign, since, until):
         reissues.extend(bounded_list(doc.get("reissues") or [], "evidence.reissues"))
         assessments.extend(bounded_list(doc.get("assessments") or [], "evidence.assessments"))
 
+    # An operator may attribute an unlinked dispatch to an assignment in the
+    # population, or declare it campaign overhead. Anything else stays
+    # unresolved and suppresses exact ratios.
+    resolved_events = set()
+    for i, entry in enumerate(bounded_list(manifest.get("dispatch_links") or [], "dispatch_links")):
+        where = f"dispatch_links[{i}]"
+        require(isinstance(entry, dict), f"{where} must be an object")
+        require_provenance(entry, where)
+        reject_text_fields(entry, where)
+        event, key = entry.get("event_id"), entry.get("assignment_key")
+        require(isinstance(event, str) and event, f"{where}: event_id required")
+        overhead = entry.get("campaign_overhead")
+        require(overhead in (None, True), f"{where}: campaign_overhead must be true when present")
+        require((key is None) == (overhead is True) and (key is None or isinstance(key, str)),
+                f"{where}: give exactly one of assignment_key or campaign_overhead: true")
+        if event not in unlinked_events:
+            gaps["dispatch_link_for_unknown_event"] += 1
+            continue
+        if key is not None:
+            if key not in assignments:
+                gaps["dispatch_link_for_unknown_assignment"] += 1
+                continue
+            for did in unlinked_events[event]:
+                delivery_assignments[did].add(key)
+        resolved_events.add(event)
+    unlinked_dids = {did for dids in unlinked_events.values() for did in dids}
+    unresolved_dids = {did for event, dids in unlinked_events.items() if event not in resolved_events
+                       for did in dids if not delivery_assignments.get(did)}
+    if unresolved_dids:
+        gaps["unlinked_campaign_dispatches"] += len(unresolved_dids)
+
     attempt_by_key = {}
+    attempt_owners = {}
     assignment_attempts = collections.defaultdict(list)
     for at in attempts:
         key = (at.get("namespace"), at.get("attempt_id"))
@@ -337,19 +426,24 @@ def compile_report(manifest_path, campaign, since, until):
         owners = set()
         for did in at.get("delivery_ids") or ([at["delivery_id"]] if at.get("delivery_id") else []):
             owners.update(delivery_assignments.get(did, set()))
+        attempt_owners[key] = owners
         for owner in owners:
             assignment_attempts[owner].append(at)
             if at.get("receipt_id"):
                 receipt_assignments[at["receipt_id"]].add(owner)
+    final_flags = collections.defaultdict(set)
     for entry in bounded_list(manifest.get("assignment_receipts") or [], "assignment_receipts"):
         require(isinstance(entry, dict), "assignment_receipts entries must be objects")
         require_provenance(entry, "assignment_receipts")
         key, rid = entry.get("assignment_key"), entry.get("receipt_id")
         require(isinstance(key, str) and isinstance(rid, str), "assignment_receipts need assignment_key and receipt_id")
+        require(entry.get("final") in (None, True, False), "assignment_receipts final must be a boolean")
         if key not in assignments:
             gaps["assignment_receipt_for_unknown_assignment"] += 1
             continue
         receipt_assignments[rid].add(key)
+        if entry.get("final") is True:
+            final_flags[key].add(rid)
 
     retry_attempts = set()
     for key, owned in assignment_attempts.items():
@@ -359,19 +453,39 @@ def compile_report(manifest_path, campaign, since, until):
 
     outcomes = {}
     for key in assignments:
-        cands = [a for a in assessments if key in receipt_assignments.get(a.get("receipt_id"), set())]
-        cands = [a for a in cands if parse_ts(a.get("observed_at")) is None or parse_ts(a.get("observed_at")) < until]
+        linked = {rid for rid, owners in receipt_assignments.items() if key in owners}
+        if not linked:
+            outcomes[key] = dict(outcome="unknown", version=None, gaps=["missing_assessment"])
+            gaps["assignment_without_assessment"] += 1
+            continue
+        final = final_receipt(linked, final_flags.get(key, set()), assignment_attempts.get(key, []))
+        if final is None:
+            outcomes[key] = dict(outcome="unknown", version=None, gaps=["final_receipt_ambiguous"])
+            gaps["final_receipt_ambiguous"] += 1
+            continue
+        in_cutoff = [a for a in assessments if a.get("receipt_id") in linked
+                     and (parse_ts(a.get("observed_at")) is None or parse_ts(a.get("observed_at")) < until)]
+        cands = [a for a in in_cutoff if a.get("receipt_id") == final]
         if not cands:
             outcomes[key] = dict(outcome="unknown", version=None, gaps=["missing_assessment"])
             gaps["assignment_without_assessment"] += 1
             continue
-        latest = max(cands, key=lambda a: (parse_ts(a.get("observed_at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc),
-                                            a.get("version") or 0))
+        # Versions of one receipt are monotonic: the highest is current.
+        latest = max(cands, key=lambda a: a.get("version") or 0)
         outcome = latest.get("task_outcome")
+        row_gaps = []
         if outcome not in ("accepted", "rejected", "not_attempted", "unknown"):
             outcome = "unknown"
             gaps["assessment_with_unknown_outcome"] += 1
-        outcomes[key] = dict(outcome=outcome, version=latest.get("version"), gaps=[])
+        final_at = parse_ts(latest.get("observed_at"))
+        if final_at is not None and any(
+                a.get("receipt_id") != final and parse_ts(a.get("observed_at")) is not None
+                and parse_ts(a.get("observed_at")) > final_at for a in in_cutoff):
+            # A superseded attempt was re-assessed later; it never overrides
+            # the final attempt, but the disagreement stays visible.
+            row_gaps.append("earlier_attempt_reassessed_after_final")
+            gaps["earlier_attempt_reassessed_after_final"] += 1
+        outcomes[key] = dict(outcome=outcome, version=latest.get("version"), gaps=row_gaps)
 
     usage, usage_index = [], {}
     deduped = 0
@@ -390,6 +504,21 @@ def compile_report(manifest_path, campaign, since, until):
         usage_index[key] = obs
         usage.append(obs)
 
+    # Hook observations carry a bare attempt UUID without its namespace. Use
+    # it only when it names exactly one exported attempt.
+    attempts_by_id = collections.defaultdict(list)
+    for key in attempt_by_key:
+        attempts_by_id[key[1]].append(key)
+
+    def selector_attempt(raw):
+        if not raw:
+            return None
+        matches = attempts_by_id.get(raw, [])
+        if len(matches) != 1:
+            gaps["selector_attempt_not_in_export"] += 1
+            return None
+        return matches[0]
+
     selector_obs = 0
     for doc in evidence_docs:
         for o in bounded_list(doc.get("recall_observations") or [], "evidence.recall_observations"):
@@ -397,6 +526,9 @@ def compile_report(manifest_path, campaign, since, until):
             for rid in o.get("receipt_ids") or []:
                 owners.update(receipt_assignments.get(rid, set()))
             owners.update(delivery_assignments.get(o.get("delivery_id"), set()))
+            attempt = selector_attempt(o.get("attempt_id"))
+            if attempt is not None:
+                owners.update(attempt_owners.get(attempt, set()))
             owner = next(iter(owners)) if len(owners) == 1 else None
             calls = o.get("selector_calls") or []
             if not calls:
@@ -405,33 +537,37 @@ def compile_report(manifest_path, campaign, since, until):
                 selector_obs += 1
                 add_usage(Usage(
                     "recall_selector", f"{o.get('observation_id')}:{c.get('ordinal')}",
-                    "recall_selector", owner, None,
+                    "recall_selector", owner, attempt,
                     validate_selector_tokens(tokens_from_selector(c), "recall selector call"),
                     model=c.get("model"), cost=parse_cost(c.get("cost_usd"), "recall selector call"),
                     complete=c.get("partial_usage") is not True, shared=len(owners) != 1))
         for o in bounded_list(doc.get("capture_observations") or [], "evidence.capture_observations"):
-            owners = delivery_assignments.get(o.get("delivery_id"), set())
-            owner = next(iter(owners)) if len(owners) == 1 else None
             if o.get("selector_outcome") is None:
                 gaps["capture_observation_without_selector"] += 1
                 continue
+            owners = set(delivery_assignments.get(o.get("delivery_id"), set()))
+            attempt = selector_attempt(o.get("attempt_id"))
+            if attempt is not None:
+                owners.update(attempt_owners.get(attempt, set()))
+            owner = next(iter(owners)) if len(owners) == 1 else None
             selector_obs += 1
             model = o.get("reported_model") or o.get("requested_model")
             add_usage(Usage(
-                "capture_selector", str(o.get("observation_id")), "capture_selector", owner, None,
+                "capture_selector", str(o.get("observation_id")), "capture_selector", owner, attempt,
                 validate_selector_tokens(tokens_from_selector(o), "capture selector call"),
                 model=model, cost=parse_cost(o.get("cost_usd"), "capture selector call"),
                 complete=o.get("partial_usage") is not True, shared=len(owners) != 1))
     coverage.append(dict(source="selector_observations", records=selector_obs, complete=selector_obs > 0,
                          gaps=[] if selector_obs else ["no_selector_observations_linked"]))
+    dispatch = dict(unlinked=len(unlinked_dids), unresolved=len(unresolved_dids))
     return _finish(manifest, base, campaign, repo, since, until, rates, gaps, coverage,
                    assignments, deliveries, attempt_by_key, assignment_attempts, retry_attempts,
-                   reissues, outcomes, usage, add_usage, lambda: deduped)
+                   reissues, outcomes, usage, add_usage, lambda: deduped, dispatch)
 
 
 def _finish(manifest, base, campaign, repo, since, until, rates, gaps, coverage,
             assignments, deliveries, attempt_by_key, assignment_attempts, retry_attempts,
-            reissues, outcomes, usage, add_usage, deduped_count):
+            reissues, outcomes, usage, add_usage, deduped_count, dispatch):
     unallocated = []
     transcript_records = 0
     transcript_complete = True
@@ -530,10 +666,14 @@ def _finish(manifest, base, campaign, repo, since, until, rates, gaps, coverage,
                          complete=all(owner_exact[k] is not None for k in OWNER_KINDS),
                          gaps=sorted({g for v in owner_gaps.values() for g in v})))
 
+    role_coverage, missing_roles = _role_coverage(manifest, usage, gaps)
+    coverage.append(dict(source="role_coverage", complete=not missing_roles,
+                         gaps=role_reasons(missing_roles)))
+
     accepted = [k for k, v in outcomes.items() if v["outcome"] == "accepted"]
     counts_by_outcome = collections.Counter(v["outcome"] for v in outcomes.values())
-    totals = summarize(usage)
-    provider, estimated = summarize_money(usage, rates)
+    totals = summarize(usage, missing_roles)
+    provider, estimated = summarize_money(usage, rates, missing_roles)
     ratio_reasons = []
     if not accepted:
         ratio_reasons.append("no_accepted_assignments")
@@ -541,6 +681,11 @@ def _finish(manifest, base, campaign, repo, since, until, rates, gaps, coverage,
         ratio_reasons.append("unknown_assignment_outcomes")
     if unallocated:
         ratio_reasons.append("unallocated_cross_campaign_usage")
+    if dispatch["unresolved"]:
+        ratio_reasons.append("unlinked_campaign_dispatches")
+    # A role without declared complete coverage may have incurred usage that
+    # no supplied source shows; it never counts as zero.
+    ratio_reasons.extend(role_reasons(missing_roles))
     per_accepted = {}
     for field in TOKEN_FIELDS:
         reasons = list(ratio_reasons) + list(totals[field]["gaps"])
@@ -571,12 +716,12 @@ def _finish(manifest, base, campaign, repo, since, until, rates, gaps, coverage,
             assignment_ref=opaque("assignment", key),
             ledger_status=assignments[key].get("status"),
             acceptance=dict(outcome=outcomes[key]["outcome"], assessment_version=outcomes[key]["version"],
-                            source="latest_versioned_assessment" if outcomes[key]["version"] else None,
+                            source="final_receipt_highest_version" if outcomes[key]["version"] else None,
                             gaps=outcomes[key]["gaps"]),
             attempts=len(assignment_attempts.get(key, [])),
             retry_attempts=sum(1 for at in assignment_attempts.get(key, [])
                                if (at.get("namespace"), at.get("attempt_id")) in retry_attempts),
-            tokens=summarize(owned),
+            tokens=summarize(owned, missing_roles),
         ))
 
     still_open = sum(1 for k, a in assignments.items()
@@ -588,23 +733,27 @@ def _finish(manifest, base, campaign, repo, since, until, rates, gaps, coverage,
         campaign_ref=opaque("campaign", campaign),
         repo_ref=opaque("repo", repo),
         window=dict(since=since.isoformat(), until=until.isoformat(), cutoff=until.isoformat(),
-                    population="unique campaign assignment keys created in [since, until), followed through the cutoff; acceptance is the latest versioned assessment for an explicitly linked receipt"),
+                    population="unique campaign assignment keys created in [since, until), followed through the cutoff; acceptance is the highest assessment version of the assignment's final linked receipt (the receipt of its latest attempt)"),
         population_counts=dict(
             scheduled=len(assignments), attempted=attempted,
             total_attempts=len(attempt_by_key), retry_attempts=len(retry_attempts),
             reissue_edges=len(reissues),
             accepted=counts_by_outcome.get("accepted", 0), rejected=counts_by_outcome.get("rejected", 0),
             not_attempted=counts_by_outcome.get("not_attempted", 0), unknown=counts_by_outcome.get("unknown", 0),
-            still_open=still_open),
+            still_open=still_open,
+            unlinked_dispatch_deliveries=dispatch["unlinked"],
+            unresolved_unlinked_dispatch_deliveries=dispatch["unresolved"]),
         assignments=assignment_rows,
         tokens=dict(
             total=totals,
-            by_role={role: summarize([o for o in usage if o.role == role]) for role in ROLES},
+            by_role={role: summarize([o for o in usage if o.role == role],
+                                     [role] if role in missing_roles else [])
+                     for role in ROLES},
             by_dimension=dict(
-                initial=summarize(initial_usage), retry=summarize(retry_usage),
-                without_attempt_attribution=summarize(unattributed),
+                initial=summarize(initial_usage, missing_roles), retry=summarize(retry_usage, missing_roles),
+                without_attempt_attribution=summarize(unattributed, missing_roles),
                 note="retry is a subset dimension of total, never an additional sum"),
-            shared_campaign_level=summarize([o for o in usage if o.assignment is None]),
+            shared_campaign_level=summarize([o for o in usage if o.assignment is None], missing_roles),
             unallocated=dict(records=len(unallocated), tokens=summarize(unallocated)),
         ),
         cost_per_accepted_assignment=dict(
@@ -616,12 +765,37 @@ def _finish(manifest, base, campaign, repo, since, until, rates, gaps, coverage,
         owner_burden=dict(
             counts={k: dict(observed=owner_counts[k], total=owner_exact[k], gaps=owner_gaps[k]) for k in OWNER_KINDS},
             note="explicit annotations only; reported beside token costs and never merged into them"),
+        role_coverage=role_coverage,
         coverage=coverage,
         deduplicated_usage_records=deduped_count(),
         gaps=[dict(code=k, records=v) for k, v in sorted(gaps.items()) if v],
-        interpretation="Cost per accepted assignment includes failures, retries, and shared campaign overhead. Exact figures require complete population, assessment, and usage coverage; otherwise null values carry gap reasons and known sums are lower bounds. Token fields are never summed into one synthetic total and shared usage is never split by input-token equality.",
+        interpretation="Cost per accepted assignment includes failures, retries, and shared campaign overhead. Exact figures require complete population and assessment coverage, every campaign dispatch linked or declared overhead, declared complete coverage for every usage role, and complete usage fields; otherwise null values carry gap reasons and known sums are lower bounds. Token fields are never summed into one synthetic total and shared usage is never split by input-token equality.",
     )
     return report
+
+
+def _role_coverage(manifest, usage, gaps):
+    declared = manifest.get("role_coverage")
+    if declared is None:
+        declared = {}
+    require(isinstance(declared, dict), "role_coverage must be an object")
+    unknown = sorted(set(declared) - set(ROLES))
+    require(not unknown, f"role_coverage: unknown roles {unknown}")
+    block, missing = {}, []
+    for role in ROLES:
+        entry = declared.get(role)
+        require(entry is None or isinstance(entry, dict), f"role_coverage.{role} must be an object")
+        complete = entry is not None and entry.get("complete") is True
+        if complete:
+            # Complete means every usage of this role in the window is in the
+            # supplied sources; zero observations then means none incurred.
+            require_provenance(entry, f"role_coverage.{role}")
+        else:
+            missing.append(role)
+            gaps[f"role_coverage_missing:{role}"] += 1
+        block[role] = dict(complete=complete, observations=sum(1 for o in usage if o.role == role),
+                           gaps=[] if complete else role_reasons([role]))
+    return block, missing
 
 
 def _owner_counts(manifest, campaign, since, until, gaps):

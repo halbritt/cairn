@@ -3,8 +3,11 @@
 Exercises the shipped interfaces only: operator CLI creates a campaign, a
 ledger assignment, a run receipt, and versioned assessments; the payload-free
 export then feeds scripts/run_resource_report.py twice (determinism), and a
-revised assessment must change the accepted count on re-export. The export
-and report must not mutate operational rows.
+revised assessment must change the accepted count on re-export. An exact
+cost per accepted assignment needs declared coverage for every usage role.
+The export and report must not mutate operational rows: the full ledger,
+the receipt's run status and its assessment history are compared around
+each export-and-report pass.
 """
 import json
 import os
@@ -50,11 +53,18 @@ def check(binary):
     def export():
         return call(["resource-export", "--campaign", campaign, "--receipts", receipt, repo])
 
-    def ledger_revision():
-        got = call(["ledger-get"], dict(repo=repo, campaign=campaign))
-        return got["assignments"][0]["revision"]
+    def operational_state():
+        # Every cheap read of the rows the export joins; transaction-time
+        # stamps are excluded because they change on every read.
+        status = call(["run-status", receipt])
+        status.pop("observed_at", None)
+        return dict(ledger=call(["ledger-get"], dict(repo=repo, campaign=campaign)),
+                    run_status=status,
+                    assessments=call(["assessments", receipt]))
 
-    before = ledger_revision()
+    roles = ("worker", "coordinator", "recall_selector", "capture_selector")
+    before = operational_state()
+    assert before["ledger"]["assignments"] and before["assessments"], before
     with tempfile.TemporaryDirectory(prefix="cairn-resource-report-") as tmp:
         work = Path(tmp)
         (work / "evidence.json").write_text(json.dumps(export()))
@@ -74,13 +84,18 @@ def check(binary):
             "owner_coverage": {kind: {"complete": True, "source": "reviewer", "method": "manual"}
                                for kind in ("owner_visible_delivery", "intervention_ask", "corrective_reply")},
         }
+        # Without declared role coverage the exact ratio must stay null.
+        (work / "manifest-no-roles.json").write_text(json.dumps(manifest))
+        manifest["role_coverage"] = {role: {"complete": True, "source": "fixture",
+                                            "method": "every session of the disposable campaign"}
+                                     for role in roles}
         (work / "manifest.json").write_text(json.dumps(manifest))
 
-        def run_report(name):
+        def run_report(name, manifest_name="manifest.json"):
             out = work / name
             result = subprocess.run(
                 [sys.executable, "-B", str(ROOT / "scripts/run_resource_report.py"),
-                 "--manifest", str(work / "manifest.json"), "--campaign", campaign,
+                 "--manifest", str(work / manifest_name), "--campaign", campaign,
                  "--since", SINCE, "--until", UNTIL, "--output", str(out)],
                 capture_output=True, text=True, timeout=30,
                 env=dict(os.environ, PYTHONPATH=str(ROOT / "scripts")))
@@ -94,12 +109,23 @@ def check(binary):
         assert first["cost_per_accepted_assignment"]["tokens"]["input"]["value"] == 100.0, first
         assert first["owner_burden"]["counts"]["intervention_ask"]["total"] == 1
         assert first["tokens"]["total"]["input"]["total"] == 100
+        assert all(first["role_coverage"][role]["complete"] for role in roles), first["role_coverage"]
         print("Export feeds deterministic offline report with exact accepted cost", flush=True)
+        undeclared, _ = run_report("report-no-roles.json", "manifest-no-roles.json")
+        ratio = undeclared["cost_per_accepted_assignment"]["tokens"]["input"]
+        assert ratio["value"] is None, ratio
+        assert {f"role_coverage_missing:{role}" for role in roles} <= set(ratio["gaps"]), ratio
+        assert ratio["known_sum_per_possible_accepted_lower_bound"] == 100.0, ratio
+        assert undeclared["cost_per_accepted_assignment"]["provider_reported_usd"]["value"] is None
+        print("Undeclared role coverage keeps the exact ratio null with stated gaps", flush=True)
+        assert operational_state() == before, "export and report must not mutate operational rows"
 
         call(["assess-run"], dict(request_id=str(uuid.uuid4()), receipt_id=receipt, expected_version=1,
                                   task_outcome="rejected", failure_domain="task", failure_kind="fixture",
                                   method="resource-fixture/1", evidence_ids=[evidence["evidence_id"]],
                                   reason="Revised synthetic assessment"))
+        revised_state = operational_state()
+        assert revised_state["assessments"] != before["assessments"], "fixture revision not visible"
         (work / "evidence.json").write_text(json.dumps(export()))
         revised, _ = run_report("report-3.json")
         assert revised["population_counts"]["accepted"] == 0, revised["population_counts"]
@@ -107,8 +133,8 @@ def check(binary):
         assert revised["cost_per_accepted_assignment"]["tokens"]["input"]["value"] is None
         assert "no_accepted_assignments" in revised["cost_per_accepted_assignment"]["gaps"]
         print("Revised assessment replaces acceptance on re-export; ledger completion never counted", flush=True)
-    assert ledger_revision() == before, "export and report must not mutate operational rows"
-    print("Resource export and offline report left operational rows unchanged")
+    assert operational_state() == revised_state, "export and report must not mutate operational rows"
+    print("Resource export and offline report left ledger, run status and assessments unchanged")
 
 
 if __name__ == "__main__":

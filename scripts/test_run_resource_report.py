@@ -55,6 +55,33 @@ def tokens(i, o, cached=0, write=0, reasoning=0):
     return {"input": i, "cached": cached, "write": write, "output": o, "reasoning": reasoning}
 
 
+def role_coverage(*roles):
+    """Declare complete usage coverage for the named roles (default: all)."""
+    return {role: {"complete": True, "source": "fixture", "method": "every session selected"}
+            for role in (roles or report.ROLES)}
+
+
+ALL_ROLES = {"role_coverage": role_coverage()}
+
+
+def selector_call(ordinal, i, o, cost=None, partial=None):
+    return {"ordinal": ordinal, "stage": "recall", "outcome": "completed", "model": "m-1",
+            "model_source": "reported", "input_tokens": i, "output_tokens": o,
+            "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0,
+            "reasoning_tokens": 0, "partial_usage": partial, "cost_usd": cost}
+
+
+def recall_obs(oid, calls, receipts=(), delivery=None, attempt=None):
+    out = {"observation_id": oid, "harness": "claude", "status": "completed", "method": "fixture",
+           "caller": "hook", "observed_at": "2026-12-02T01:30:00Z", "receipt_ids": list(receipts),
+           "selector_calls": calls}
+    if delivery:
+        out["delivery_id"] = delivery
+    if attempt:
+        out["attempt_id"] = attempt
+    return out
+
+
 def usage_obs(oid, role, tok, key=None, attempt=None, ns="wake", complete=True, cost=None, model=None):
     out = {"observation_id": oid, "role": role, "campaign": "camp", "tokens": tok,
            "source": "fixture", "method": "hand-calculated", "complete": complete}
@@ -102,7 +129,7 @@ class RunResourceReportTest(unittest.TestCase):
             usage_obs("u-2", "worker", tokens(50, 5), key="item-1", attempt="a-2"),
             usage_obs("u-3", "coordinator", tokens(30, 3)),
             usage_obs("u-4", "worker", tokens(20, 2), key="item-2", attempt="a-3"),
-        ]})
+        ], **ALL_ROLES})
         self.assertEqual(got["population_counts"]["scheduled"], 2)
         self.assertEqual(got["population_counts"]["accepted"], 1)
         self.assertEqual(got["population_counts"]["unknown"], 1)
@@ -125,7 +152,8 @@ class RunResourceReportTest(unittest.TestCase):
         got = self.build(ev, {"usage_observations": [
             usage_obs("u-1", "worker", tokens(100, 10), key="item-1", attempt="a-1", cost="0.50", model="m-1"),
         ], "rates": {"source": "fixture prices",
-                     "models": {"m-1": {"input_per_mtok_usd": "1000000", "output_per_mtok_usd": "1000000"}}}})
+                     "models": {"m-1": {"input_per_mtok_usd": "1000000", "output_per_mtok_usd": "1000000"}}},
+            **ALL_ROLES})
         row = next(r for r in got["assignments"] if r["assignment_ref"] == report.opaque("assignment", "item-1"))
         self.assertEqual(row["ledger_status"], "completed")
         self.assertEqual(got["cost_per_accepted_assignment"]["tokens"]["input"]["value"], 100.0)
@@ -206,7 +234,7 @@ class RunResourceReportTest(unittest.TestCase):
                                 "model_source": "reported", "input_tokens": 40, "output_tokens": 4,
                                 "cache_creation_input_tokens": None, "cache_read_input_tokens": None,
                                 "reasoning_tokens": None, "partial_usage": None, "cost_usd": None}]}]
-        got = self.build(ev)
+        got = self.build(ev, ALL_ROLES)
         role = got["tokens"]["by_role"]["recall_selector"]
         self.assertEqual(role["input"]["total"], 40)
         self.assertIsNone(role["cached"]["total"])
@@ -248,6 +276,172 @@ class RunResourceReportTest(unittest.TestCase):
         self.assertNotIn(CANARY, out.read_text())
         self.assertNotIn(CANARY, result.stdout + result.stderr)
         self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+
+    def single_accepted(self, recall=None, extra_attempts=(), extra_assessments=()):
+        return evidence([assignment("item-1", delivery="d-1")], deliveries=[delivery("d-1")],
+                        attempts=[wake("a-1", "d-1", "r-1", "2026-12-02T01:00:00Z"), *extra_attempts],
+                        assessments=[assessment("r-1", 1, "accepted", "2026-12-03T00:00:00Z"), *extra_assessments],
+                        recall=recall)
+
+    def test_whole_missing_role_is_never_a_silent_zero(self):
+        # F9 reproduction: only recall-selector usage is supplied. Worker,
+        # coordinator and capture-selector usage is absent, not zero.
+        ev = self.single_accepted(recall=[recall_obs("ro-1", [selector_call(1, 500, 20, cost="0.01", partial=False)],
+                                                     receipts=["r-1"])])
+        got = self.build(ev)
+        per = got["cost_per_accepted_assignment"]
+        self.assertEqual(got["population_counts"]["accepted"], 1)
+        self.assertIsNone(per["tokens"]["input"]["value"])
+        for role in report.ROLES:
+            self.assertIn(f"role_coverage_missing:{role}", per["tokens"]["input"]["gaps"])
+            self.assertIn(f"role_coverage_missing:{role}", per["provider_reported_usd"]["gaps"])
+            self.assertFalse(got["role_coverage"][role]["complete"])
+        self.assertEqual(per["tokens"]["input"]["known_sum_per_possible_accepted_lower_bound"], 500.0)
+        self.assertIsNone(per["provider_reported_usd"]["value"])
+        self.assertIsNone(got["tokens"]["total"]["input"]["total"])
+        self.assertEqual(got["tokens"]["total"]["input"]["known_sum"], 500)
+        self.assertIsNone(got["money"]["provider_reported_usd"]["total"])
+        self.assertEqual(got["money"]["provider_reported_usd"]["known_sum"], "0.01")
+        self.assertIsNone(got["tokens"]["by_role"]["worker"]["input"]["total"])
+
+        # Declaring only the supplied role is not enough.
+        partial = self.build(ev, {"role_coverage": role_coverage("recall_selector")})
+        gaps = partial["cost_per_accepted_assignment"]["tokens"]["input"]["gaps"]
+        self.assertIsNone(partial["cost_per_accepted_assignment"]["tokens"]["input"]["value"])
+        self.assertNotIn("role_coverage_missing:recall_selector", gaps)
+        for role in ("worker", "coordinator", "capture_selector"):
+            self.assertIn(f"role_coverage_missing:{role}", gaps)
+        self.assertEqual(partial["tokens"]["by_role"]["recall_selector"]["input"]["total"], 500)
+
+        # Every role declared complete: zero observations means none incurred.
+        full = self.build(ev, ALL_ROLES)
+        per = full["cost_per_accepted_assignment"]
+        self.assertEqual(per["tokens"]["input"]["value"], 500.0)
+        self.assertEqual(per["tokens"]["input"]["gaps"], [])
+        self.assertEqual(per["provider_reported_usd"]["value"], "0.01")
+        self.assertEqual(full["tokens"]["by_role"]["worker"]["input"]["total"], 0)
+        self.assertTrue(all(full["role_coverage"][r]["complete"] for r in report.ROLES))
+        self.assertEqual(full["role_coverage"]["recall_selector"]["observations"], 1)
+
+        # Complete coverage needs provenance.
+        with self.assertRaises(ValueError):
+            self.build(ev, {"role_coverage": {"worker": {"complete": True}}})
+        with self.assertRaises(ValueError):
+            self.build(ev, {"role_coverage": {"reviewer": {"complete": True, "source": "s", "method": "m"}}})
+
+    def test_final_attempt_receipt_classifies_not_latest_reassessment(self):
+        # F10 reproduction: the superseded first attempt is re-accepted after
+        # the final attempt was rejected.
+        ev = evidence([assignment("item-1", delivery="d-1")], deliveries=[delivery("d-1")],
+                      attempts=[wake("a-1", "d-1", "r-1", "2026-12-02T01:00:00Z"),
+                                wake("a-2", "d-1", "r-2", "2026-12-02T02:00:00Z")],
+                      assessments=[assessment("r-1", 1, "rejected", "2026-12-02T01:30:00Z"),
+                                   assessment("r-2", 1, "rejected", "2026-12-02T03:00:00Z"),
+                                   assessment("r-1", 2, "accepted", "2026-12-04T00:00:00Z")])
+        got = self.build(ev, ALL_ROLES)
+        self.assertEqual(got["population_counts"]["accepted"], 0)
+        self.assertEqual(got["population_counts"]["rejected"], 1)
+        row = got["assignments"][0]
+        self.assertEqual(row["acceptance"]["outcome"], "rejected")
+        self.assertIn("earlier_attempt_reassessed_after_final", row["acceptance"]["gaps"])
+        self.assertTrue(any(g["code"] == "earlier_attempt_reassessed_after_final" for g in got["gaps"]))
+        # The final attempt's own later version still wins.
+        ev["assessments"].append(assessment("r-2", 2, "accepted", "2026-12-05T00:00:00Z"))
+        self.assertEqual(self.build(ev, ALL_ROLES)["population_counts"]["accepted"], 1)
+
+    def test_manifest_receipts_without_order_are_ambiguous_unless_one_is_final(self):
+        ev = evidence([assignment("item-1")],
+                      assessments=[assessment("r-1", 1, "accepted", "2026-12-04T00:00:00Z"),
+                                   assessment("r-2", 1, "rejected", "2026-12-03T00:00:00Z")])
+        links = [{"assignment_key": "item-1", "receipt_id": rid, "source": "fixture", "method": "explicit link"}
+                 for rid in ("r-1", "r-2")]
+        got = self.build(ev, {"assignment_receipts": links, **ALL_ROLES})
+        self.assertEqual(got["population_counts"]["unknown"], 1)
+        self.assertEqual(got["assignments"][0]["acceptance"]["gaps"], ["final_receipt_ambiguous"])
+        self.assertIsNone(got["cost_per_accepted_assignment"]["tokens"]["input"]["value"])
+        links[1]["final"] = True
+        flagged = self.build(ev, {"assignment_receipts": links, **ALL_ROLES})
+        self.assertEqual(flagged["population_counts"]["rejected"], 1)
+        self.assertEqual(flagged["population_counts"]["accepted"], 0)
+        single = self.build(ev, {"assignment_receipts": links[:1], **ALL_ROLES})
+        self.assertEqual(single["population_counts"]["accepted"], 1)
+
+    def test_selector_usage_on_retry_attempt_is_in_retry_dimension(self):
+        # F12: hook observations carry the attempt UUID of the retry.
+        ev = self.single_accepted(
+            extra_attempts=[wake("a-2", "d-1", "r-1", "2026-12-02T02:00:00Z")],
+            recall=[recall_obs("ro-1", [selector_call(1, 60, 6)], receipts=["r-1"], attempt="a-2"),
+                    recall_obs("ro-2", [selector_call(1, 9, 1)], receipts=["r-1"], attempt="a-1"),
+                    recall_obs("ro-3", [selector_call(1, 5, 1)], receipts=["r-1"], attempt="a-unknown")])
+        ev["capture_observations"] = [{
+            "observation_id": "co-1", "harness": "claude", "method": "fixture", "caller": "hook",
+            "session_sha256": "0" * 64, "outcome": "captured", "selector_outcome": "completed",
+            "requested_model": "m-1", "reported_model": "m-1", "input_tokens": 7, "output_tokens": 1,
+            "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "reasoning_tokens": 0,
+            "partial_usage": False, "cost_usd": None, "attempt_id": "a-2", "delivery_id": "d-1",
+            "observed_at": "2026-12-02T02:30:00Z"}]
+        got = self.build(ev, ALL_ROLES)
+        dims = got["tokens"]["by_dimension"]
+        self.assertEqual(got["population_counts"]["retry_attempts"], 1)
+        self.assertEqual(dims["retry"]["input"]["total"], 67)
+        self.assertEqual(dims["initial"]["input"]["total"], 9)
+        self.assertEqual(dims["without_attempt_attribution"]["input"]["total"], 5)
+        self.assertTrue(any(g["code"] == "selector_attempt_not_in_export" for g in got["gaps"]))
+
+    def test_assignment_without_created_at_is_excluded_with_gap(self):
+        # F13: a missing or unparseable creation time cannot pass the window.
+        missing = assignment("item-2", delivery="d-2")
+        del missing["created_at"]
+        garbled = assignment("item-3")
+        garbled["created_at"] = "not-a-time"
+        ev = self.single_accepted()
+        ev["assignments"] += [missing, garbled]
+        got = self.build(ev, ALL_ROLES)
+        self.assertEqual(got["population_counts"]["scheduled"], 1)
+        self.assertEqual(len(got["assignments"]), 1)
+        gaps = {g["code"]: g["records"] for g in got["gaps"]}
+        self.assertEqual(gaps.get("assignment_without_created_at"), 2)
+
+    def test_unlinked_dispatch_is_shared_cost_and_suppresses_exact_ratio(self):
+        # F11: an earlier dispatch of item-1 that the ledger no longer names.
+        ev = self.single_accepted(
+            extra_attempts=[wake("a-0", "d-0", "r-0", "2026-12-02T00:30:00Z")],
+            extra_assessments=[assessment("r-0", 1, "rejected", "2026-12-02T00:45:00Z")],
+            recall=[recall_obs("ro-0", [selector_call(1, 30, 3)], delivery="d-0")])
+        ev["unlinked_dispatch_deliveries"] = [delivery("d-0", event="ev-0")]
+        ev["gaps"] = ["campaign_dispatch_events_not_linked_to_current_items"]
+        extra = {"usage_observations": [usage_obs("u-1", "worker", tokens(100, 10), key="item-1", attempt="a-1")],
+                 **ALL_ROLES}
+        got = self.build(ev, extra)
+        per = got["cost_per_accepted_assignment"]
+        self.assertEqual(got["population_counts"]["unlinked_dispatch_deliveries"], 1)
+        self.assertEqual(got["population_counts"]["unresolved_unlinked_dispatch_deliveries"], 1)
+        self.assertEqual(got["population_counts"]["total_attempts"], 2)
+        self.assertEqual(got["population_counts"]["retry_attempts"], 0)
+        self.assertIsNone(per["tokens"]["input"]["value"])
+        self.assertIn("unlinked_campaign_dispatches", per["tokens"]["input"]["gaps"])
+        self.assertIn("unlinked_campaign_dispatches", per["provider_reported_usd"]["gaps"])
+        self.assertEqual(per["tokens"]["input"]["known_sum_per_possible_accepted_lower_bound"], 130.0)
+        self.assertEqual(got["tokens"]["shared_campaign_level"]["input"]["total"], 30)
+        codes = {g["code"] for g in got["gaps"]}
+        self.assertIn("campaign_dispatch_events_not_linked_to_current_items", codes)
+        self.assertIn("unlinked_campaign_dispatches", codes)
+
+        # Declared campaign overhead: counted once at campaign level, exact.
+        link = {"event_id": "ev-0", "source": "operator", "method": "dispatch log review"}
+        overhead = self.build(ev, {**extra, "dispatch_links": [dict(link, campaign_overhead=True)]})
+        self.assertEqual(overhead["cost_per_accepted_assignment"]["tokens"]["input"]["value"], 130.0)
+        self.assertEqual(overhead["population_counts"]["unresolved_unlinked_dispatch_deliveries"], 0)
+
+        # Linked to its assignment: the earlier dispatch is the first attempt,
+        # and the final attempt's receipt still classifies.
+        linked = self.build(ev, {**extra, "dispatch_links": [dict(link, assignment_key="item-1")]})
+        self.assertEqual(linked["population_counts"]["retry_attempts"], 1)
+        self.assertEqual(linked["population_counts"]["accepted"], 1)
+        self.assertEqual(linked["cost_per_accepted_assignment"]["tokens"]["input"]["value"], 130.0)
+        self.assertEqual(linked["tokens"]["shared_campaign_level"]["input"]["total"], 0)
+        with self.assertRaises(ValueError):
+            self.build(ev, {**extra, "dispatch_links": [dict(link, assignment_key="item-1", campaign_overhead=True)]})
 
     def test_contradictory_manifest_rejected(self):
         with self.assertRaises(ValueError):
