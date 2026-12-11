@@ -61,9 +61,13 @@ type Options struct {
 	// a campaign with a documentarian receives a worker's durable notes as
 	// proposals. Nil keeps the base profile's ordinary writes.
 	Writer *core.MemoryWriter
-	// Session binds session-scoped reads (recall windows, source inventory,
-	// emitted-source capture) when Reads should follow a conversation without
-	// changing capture-writer semantics. Nil leaves reads on the base client.
+	// Session binds session-scoped reads (the recall-window key of a search and
+	// the source inventory listing) to a conversation without changing
+	// capture-writer semantics. Nil leaves reads on the base client. Pull never
+	// carries it: a lifecycle pull is the hook's own read, made before the hook
+	// decides what to emit, so the server must not record it as a source
+	// delivered to the session. Model-facing session pulls (MCP, or
+	// `cairn agent pull` naming a session) still populate the inventory.
 	Session *core.MemoryWriter
 }
 
@@ -89,6 +93,7 @@ type Accounting struct {
 type Client struct {
 	api *localapi.Client
 	// reads carries Options.Session when bound; otherwise it equals api.
+	// Search and source-list use it; Pull stays on api.
 	reads   *localapi.Client
 	session *core.MemoryWriter
 	// writes carries the writer on capture mutations only; reads stay on api.
@@ -216,7 +221,10 @@ func (c *Client) Pull(ctx context.Context, request core.ExpandRequest, timeout t
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var raw json.RawMessage
-	if err := c.reads.Call(callCtx, "expand", request, &raw); err != nil {
+	// The server records every writer-bound expansion as an emitted source.
+	// The hook can still drop this body (relevance, context budget), so the
+	// pull stays unbound; the receipt keeps its recall window either way.
+	if err := c.api.Call(callCtx, "expand", request, &raw); err != nil {
 		c.observedRPC("pull", started, request, nil, err)
 		return nil, classifyCallError(err)
 	}

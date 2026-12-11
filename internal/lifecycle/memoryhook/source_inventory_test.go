@@ -218,6 +218,10 @@ func TestSessionStartCompactPlacesInventoryBeforeCheckpointRefresh(t *testing.T)
 	ckptBody := ckptTitle + "\nNext: keep checkpoint last."
 	ckptSum := sha256.Sum256([]byte(ckptBody))
 	ckptSHA := hex.EncodeToString(ckptSum[:])
+	// CAIRN-1062 N2: the refresh pull is the hook's own read. It must not
+	// carry the session writer, or the server records it as delivered.
+	var expandMu sync.Mutex
+	expandWriters := []string{}
 	listener, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -228,6 +232,11 @@ func TestSessionStartCompactPlacesInventoryBeforeCheckpointRefresh(t *testing.T)
 			return
 		}
 		op := strings.TrimPrefix(r.URL.Path, "/v1/")
+		if op == "expand" {
+			expandMu.Lock()
+			expandWriters = append(expandWriters, r.Header.Get(localapi.WriterHeader))
+			expandMu.Unlock()
+		}
 		req := map[string]any{}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		var data any
@@ -416,5 +425,15 @@ func TestSessionStartCompactPlacesInventoryBeforeCheckpointRefresh(t *testing.T)
 	}
 	if err := json.Unmarshal([]byte(ctxText[e2eCkpt:]), &trailing); err != nil || trailing.RecordID != ckptID {
 		t.Fatalf("e2e compact checkpoint block failed json.Unmarshal to EOF: err=%v slice=%s", err, ctxText[e2eCkpt:])
+	}
+	expandMu.Lock()
+	defer expandMu.Unlock()
+	if len(expandWriters) == 0 {
+		t.Fatal("the checkpoint refresh made no pull")
+	}
+	for _, writer := range expandWriters {
+		if writer != "" {
+			t.Fatalf("checkpoint refresh pull carried session writer %q", writer)
+		}
 	}
 }
