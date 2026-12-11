@@ -114,8 +114,8 @@ func TestCampaignDeliveryDeltaFullThenEmptyAndExternalEditOnce(t *testing.T) {
 	if first.Mode != "full" || len(first.Ack) != 4 {
 		t.Fatalf("first delta: mode=%q ack=%v text=%q", first.Mode, first.Ack, first.Text)
 	}
-	for _, key := range []string{"a1", "b1", "d1", "h1"} {
-		if !strings.Contains(first.Text, key) {
+	for _, key := range []string{"assignment:a1", "blocker:b1", "decision:d1", "hold:h1"} {
+		if !strings.Contains(first.Text, "\n"+key+" ") {
 			t.Fatalf("full snapshot missing %s: %q", key, first.Text)
 		}
 	}
@@ -130,7 +130,7 @@ func TestCampaignDeliveryDeltaFullThenEmptyAndExternalEditOnce(t *testing.T) {
 
 	d.set(t, d.leadView, SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "a1", Summary: "Slice one, revised scope"})
 	third := d.delta(t, d.rootView, 0, 0)
-	if third.Mode != "delta" || len(third.Ack) != 1 || third.Ack[0].ItemKey != "a1" || !strings.Contains(third.Text, "revised scope") || strings.Contains(third.Text, "b1") {
+	if third.Mode != "delta" || len(third.Ack) != 1 || third.Ack[0].ItemKey != "a1" || !strings.Contains(third.Text, "revised scope") || strings.Contains(third.Text, "\nblocker:b1 ") {
 		t.Fatalf("external edit delta: %+v", third)
 	}
 	d.ack(t, d.rootView, third, "")
