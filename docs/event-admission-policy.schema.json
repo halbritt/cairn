@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://cairn.harm.org/schemas/event-admission-policy/1",
+  "$id": "https://raw.githubusercontent.com/halbritt/cairn/main/docs/event-admission-policy.schema.json",
   "title": "Cairn event admission policy version 1",
   "type": "object",
   "additionalProperties": false,

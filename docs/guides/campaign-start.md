@@ -1,5 +1,9 @@
 # Start a campaign from one request
 
+New to Cairn? [Try a scripted campaign](../day-one.md#run-the-local-example)
+or [install the coordinator skill](../day-one.md#give-your-agent-the-skills)
+for a connected client. This guide covers configuration and operation.
+
 A campaign start turns one work request into a staffed, running campaign. A
 chief of staff submits the request. The chief can be any registered session:
 a chat gateway such as Hermes, a Claude Code or Codex session, or a script
@@ -23,8 +27,9 @@ UUID after a restart returns the same start instead of creating another.
 | Starting a harness process for a headless role | `cairn-campaign-launch` on the worker host |
 | Whether the work is acceptable | The lead and the independent reviewer, recorded in the ledger and the result |
 
-Every step works the same from the CLI and from MCP. Hermes is one example of
-a chief, not a requirement.
+The CLI and MCP both support the campaign start lifecycle. Use the CLI
+to write staffing preferences and close the team. Any registered chief
+can submit a request.
 
 ## Before you start
 

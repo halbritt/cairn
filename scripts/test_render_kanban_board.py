@@ -15,7 +15,7 @@ class RenderKanbanBoardTests(unittest.TestCase):
             "ok": True,
             "status": "OK",
             "data": {
-                "repo": "/home/halbritt/git/cairn",
+                "repo": "/home/user/src/sample",
                 "max_stream_bytes": 2048,
                 "streams": [
                     {

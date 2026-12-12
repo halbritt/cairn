@@ -2,7 +2,33 @@ import importlib.util
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
+
+
+class InputSelectionTests(unittest.TestCase):
+    def test_only_selected_homes_are_scanned_and_manifest_skips_discovery(self):
+        import audit_model_overhead as audit
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            manifest = base / "selected.json"
+            args = ["audit", "--since", "2020-01-01", "--until", "2030-01-01",
+                    "--output", str(base / "report.json")]
+            selection = []
+            for name in ("personal", "work", "excluded"):
+                home = base / name
+                (home / "sessions").mkdir(parents=True)
+                (home / "sessions/log.jsonl").touch()
+                if name != "excluded":
+                    selection.extend(["--codex-home", str(home)])
+            with patch("sys.argv", args + selection + ["--claude-home", str(base / "empty"),
+                                                       "--write-manifest", str(manifest)]):
+                audit.main()
+            self.assertEqual([item["home"] for item in json.loads(manifest.read_text())],
+                             ["personal", "work"])
+            with patch("sys.argv", args + ["--manifest", str(manifest)]), \
+                    patch.object(Path, "rglob", side_effect=AssertionError("unexpected discovery")):
+                audit.main()
 
 
 @unittest.skipUnless(importlib.util.find_spec("tiktoken"), "run with uv --with tiktoken==0.12.0")

@@ -91,13 +91,10 @@ still hold, and required checks must pass before a default changes.
 
 ## Use the provisioned memory interface
 
-The owner's host now uses this existing memory collection across projects in
-Codex, OpenCode, Agy, and Claude Code. The canonical repository value below is
-the shared collection name, independent of the working directory. Include actual
-project context in notes where it matters. See [shared memory](docs/shared-memory.md).
+Use the configured hosted-agent memory profile when available. Its collection
+can serve several projects independently of the working directory. Include
+project context in notes. See [shared memory](docs/shared-memory.md).
 
-On the owner's host, when `~/.local/share/cairn/hosted-agent.token` exists and
-`cairn` is installed, use that profile for hosted-agent memory in this repository.
 At the start of a substantive task, search for relevant prior decisions,
 preferences and lessons. Project direction and corrections are useful memory
 alongside technical procedures; consult their current source before applying them.
@@ -135,18 +132,16 @@ For saved project direction, narrow browsing with `kinds: ["decision", "preferen
 (CLI `--browse --kind decision --kind preference`). Keep those kinds on later
 pages. This uses fallible labels, so search without a filter when classification
 is uncertain. Required instructions and normal access checks still apply.
-The local Codex configuration and native OpenCode adapter use conversation/session
-scope by default; neither identifies individual turns or execution attempts.
-Use the CLI below
-when MCP is unavailable or explicit task/run scope is needed.
+When MCP is unavailable or explicit task/run scope is needed, set
+`CAIRN_SOCKET`, `CAIRN_TOKEN_FILE` and `CAIRN_COLLECTION` from the existing
+hosted connection and use the CLI.
 
 ```sh
-cairn agent --token-file "$HOME/.local/share/cairn/hosted-agent.token" search \
-  --repo "$HOME/git/cairn" --task TASK_ID --run RUN_ID 'relevant task terms'
+cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" search \
+  --repo "$CAIRN_COLLECTION" --task TASK_ID --run RUN_ID 'relevant task terms'
 ```
 
-This profile is bound to the canonical `$HOME/git/cairn` repository identity;
-keep that `--repo` value when working in another worktree. Choose actual task/run
+Keep the provisioned collection when working in another worktree. Choose actual task/run
 identifiers and reuse them for that work. Inspect relevant
 bodies with the returned `pull_command`; A records are fallible notes, so verify
 current source before applying them. A missing profile or unavailable service
@@ -155,7 +150,7 @@ will enter a hosted model, and do not provision credentials as part of routine
 retrieval.
 
 If remembered commands and the installed interface disagree, use `cairn version`
-and `cairn agent --token-file "$HOME/.local/share/cairn/hosted-agent.token" version`
+and `cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" version`
 to distinguish CLI and running API builds. Fresh MCP initialization identifies
 the facade build. Missing VCS stamps mean unknown; revision equality does not
 prove capabilities or freshness. See `docs/build-identity.md`.

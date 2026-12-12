@@ -737,7 +737,7 @@ func TestRefusedRequestsAreStillObservedAfterAuthentication(t *testing.T) {
 
 func TestInvalidDeclarationsAreCountedWithoutEchoOrAdmissionEffects(t *testing.T) {
 	s := observationServer(newFakeClock())
-	canary := "TOKEN-canary-/home/halbritt/secret-prompt"
+	canary := "TOKEN-canary-/home/operator/secret-prompt"
 	for _, value := range []string{canary, raw(`{"schema":"` + canary + `"}`), strings.Repeat("Z", 5000)} {
 		if response := post(s, "/v1/version", localToken, `{}`, map[string][]string{ClientDiagnosticsHeader: {value}}); response.Code != 200 {
 			t.Fatalf("an invalid declaration changed admission: %d", response.Code)

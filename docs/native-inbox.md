@@ -223,6 +223,9 @@ truncates it after the hook; display-only toasts need no result shape at all.
 Token accounting with `scripts/audit_model_overhead.py` counts only model
 request records, so a session whose cues were display-only reports zero
 recurring "Cairn inbox:" bytes — the measured-session check for this channel.
+The audit scans `~/.codex` and `~/.claude` by default. Use repeatable
+`--codex-home` or `--claude-home` options to replace the corresponding
+default. Use `--manifest` alone for a fixed set of log paths.
 Updating the plugin file does not change instances already loaded into a running
 OpenCode process; the updated plugin must be loaded before relying on this cue.
 The cue does not clear an earlier submitted or uncertain channel wake, or prove

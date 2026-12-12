@@ -22,9 +22,9 @@ func TestCD1StructuralInvariantsAndCounterexamples(t *testing.T) {
 
 	// Count-free chk pass & verified with unrelated blk
 	verifiedWithBlk := strings.Join([]string{
-		"cd1 notice striatum-next e512025-oscillation-recovery verified act=review",
+		"cd1 notice sample-project retry-recovery verified act=review",
 		"chk make_check pass",
-		"blk E512025_UNRESOLVED",
+		"blk RETRY_UNRESOLVED",
 	}, "\n")
 	if res := ValidateCD1Message(verifiedWithBlk, CD1ValidateOptions{}); !res.Valid {
 		t.Fatalf("expected verified with passing chk and unrelated blk to pass, got %v", res.Errors)

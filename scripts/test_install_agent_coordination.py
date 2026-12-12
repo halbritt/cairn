@@ -72,8 +72,8 @@ class IdleWakeupPreflight(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
-        home = root / '.claude-harm'
-        settings = self.settings_file(root, '.claude-harm', 'settings.json')
+        home = root / '.claude-work'
+        settings = self.settings_file(root, '.claude-work', 'settings.json')
         hook = home / 'hooks' / 'herdr-agent-state.sh'
         root2, herdr = self.fixture([f'claude: not installed ({hook})'],
                                     after=[f'claude: current (v9) ({hook})'])
@@ -163,7 +163,7 @@ class IdleWakeupPreflight(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
-        settings = self.settings_file(root, '.claude-harm', 'settings.json')
+        settings = self.settings_file(root, '.claude-work', 'settings.json')
         foreign = root / '.claude' / 'hooks' / 'herdr-agent-state.sh'
         root2, herdr = self.fixture([f'claude: current (v9) ({foreign})'])
         with self.assertRaises(RuntimeError) as caught:
@@ -175,8 +175,8 @@ class IdleWakeupPreflight(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
-        settings = self.settings_file(root, '.claude-harm', 'settings.json')
-        hook = root / '.claude-harm' / 'hooks' / 'herdr-agent-state.sh'
+        settings = self.settings_file(root, '.claude-work', 'settings.json')
+        hook = root / '.claude-work' / 'hooks' / 'herdr-agent-state.sh'
         root2, herdr = self.fixture([f'claude: not installed ({hook})'], install_fails=True,
                                     install_error='claude directory not found')
         with self.assertRaises(RuntimeError) as caught:

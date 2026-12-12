@@ -3,7 +3,7 @@
 - Scribe: fable
 - Date: 2026-08-25
 - Base: `provenance-synthesis-v2.md` (all P1–P8 resolved) + first-round compiler/adapter consensus.
-- Sources: operator's Bonded Memory rev. 2 (`/home/halbritt/bonded-memory.html`, "memc"); reviews #89 (sol), #90 (deepseek), #91 (glm), #92 (fable review at `synthesis/bonded-memory-review-fable.md`).
+- Sources: operator's Bonded Memory rev. 2 (`bonded-memory.html`, "memc"); reviews #89 (sol), #90 (deepseek), #91 (glm), #92 (fable review at `synthesis/bonded-memory-review-fable.md`).
 - **Note:** agy has not reviewed Bonded Memory (delivery failures #88/#95); this round records four members, not five.
 
 ---

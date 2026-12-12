@@ -803,7 +803,7 @@ func TestSwarmPromptHidesWhatLooksLikeACredential(t *testing.T) {
 		{"a base64 run with one digit stays", "key " + strings.Repeat("aBc+", 7) + "aB1+ kept", "key " + strings.Repeat("aBc+", 7) + "aB1+ kept"},
 		{"a base64 run with one capital stays", "key " + strings.Repeat("ab1+", 7) + "aB1+ kept", "key " + strings.Repeat("ab1+", 7) + "aB1+ kept"},
 		{"a base64 run with one small letter stays", "key " + strings.Repeat("AB1+", 7) + "aB1+ kept", "key " + strings.Repeat("AB1+", 7) + "aB1+ kept"},
-		{"a run with slashes and no plus sign stays", "open Home/Halbritt2/Git/Cairn3/Docs/Plans/Swarm now", "open Home/Halbritt2/Git/Cairn3/Docs/Plans/Swarm now"},
+		{"a run with slashes and no plus sign stays", "open Home/Example2/Git/Project3/Docs/Plans/Swarm now", "open Home/Example2/Git/Project3/Docs/Plans/Swarm now"},
 		{"a name of 16 characters in the user's place", "clone https://" + strings.Repeat("ab", 8) + "@host/x", "clone https://[hidden]@host/x"},
 		{"a name of 15 characters in the user's place stays", "clone https://" + strings.Repeat("ab", 7) + "c@host/x", "clone https://" + strings.Repeat("ab", 7) + "c@host/x"},
 		{"a flag in capitals and with one dash", "run --PASSWORD a -token b --pw c --auth d --key e", "run --PASSWORD [hidden] -token [hidden] --pw [hidden] --auth [hidden] --key [hidden]"},

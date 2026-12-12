@@ -3844,8 +3844,8 @@
       "api": [],
       "bindings": [
         "claude.json",
-        "codex-3.json",
-        "codex-harm.json",
+        "codex-alt.json",
+        "codex-work.json",
         "codex.json"
       ],
       "busy_exit": 1,

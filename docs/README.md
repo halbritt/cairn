@@ -1,8 +1,9 @@
 # Cairn documentation
 
 Cairn preserves knowledge across agent sessions and coordinates work between
-agents. Start with the [project overview](../README.md) to understand its purpose,
-or the [quickstart](quickstart.md) to try it with a local PostgreSQL store.
+agents. Start with [Your first day with Cairn](day-one.md) for a first
+note, a working example and optional agent skills. The [quickstart](quickstart.md)
+walks through local setup one command at a time.
 
 ## Use Cairn
 

@@ -5,7 +5,7 @@ store, not an agent API profile. Handling or exit zero does not establish task
 acceptance. Account recovery does not itself replay failed work or reset its retry
 budget. Apply [bounded recovery](events.md#bounded-recovery) before reissue;
 routine authorized recovery does not require a fresh permission question. Full
-contracts live in `$HOME/git/cairn/docs/`.
+contracts live under `docs/` in the Cairn source tree.
 
 - `cairn coordination-review` takes `repo` and optional delivery filters. It
   shows retained holds and failures, queued pool requests, stale sessions, slot

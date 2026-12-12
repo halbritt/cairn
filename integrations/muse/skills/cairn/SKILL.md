@@ -1,16 +1,12 @@
 ---
 name: cairn
-description: "Use for shared memory, checkpoints, durable agent inbox events, or a request to ‘form voltron’ and bring agents already working on related projects into one Cairn-coordinated team."
+description: "Use for shared memory, checkpoints, durable agent inbox events, or a request to bring agents already working on related projects into one Cairn-coordinated team."
 ---
 
 # Cairn shared memory and agent events
 
-For a live campaign lead replacement, follow the cairn-successor skill when
-your harness provides it. This plugin copy stays close to the shared skill in
-skillpack (`skills/cairn`), so check that source before editing this copy.
-
-One installed collection serves all projects and agents. Handle connection and
-scope details yourself; include the actual project in project-specific notes.
+Use the collection configured for this client. It can serve multiple projects.
+Name the project in notes that apply only to that project.
 
 At substantive task start or resume, retrieve relevant decisions, lessons and
 handoffs; check them against current source and the user's latest direction.
@@ -18,7 +14,7 @@ During work, save meaningful owner corrections, settled decisions and reasons,
 and verified reusable fixes without waiting for a save request. Skip routine
 progress, speculation, duplicates and facts with no likely future use. Before
 compaction or ending unfinished work, save a checkpoint if context would be
-lost; use the `handoff` skill for checkpoint contents and resume. A lookup-only
+lost. Include the last verified state, open work and limits on resuming. A lookup-only
 request does not trigger storage. Honor explicit exclusions from memory.
 
 Prefer native `cairn_search`, `cairn_pull`, `cairn_remember` and `cairn_edit`;
@@ -58,30 +54,30 @@ saved topics.
 
 ## CLI fallback
 
-Use the existing hosted profile if native tools are unavailable. The repository
-below names the shared collection even when working elsewhere. Reuse task/run
+Set `CAIRN_SOCKET`, `CAIRN_TOKEN_FILE` and `CAIRN_REPO` from the existing
+hosted connection. Keep the collection when working elsewhere. Reuse task/run
 labels during the work; run `cairn agent OPERATION --help` for other forms.
 
 ```sh
 cairn_run=$(uuidgen)
-cairn agent --token-file "$HOME/.local/share/cairn/hosted-agent.token" search \
-  --repo "$HOME/git/cairn" --task cairn-skill --run "$cairn_run" 'topic'
+cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" search \
+  --repo "$CAIRN_REPO" --task cairn-skill --run "$cairn_run" 'topic'
 ```
 
 Read matches with the returned `pull_command` values. For a chosen note on stdin:
 
 ```sh
 cairn_request=$(uuidgen)
-cairn agent --token-file "$HOME/.local/share/cairn/hosted-agent.token" remember \
-  --repo "$HOME/git/cairn" --request-id "$cairn_request" --shareable --stdin
+cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" remember \
+  --repo "$CAIRN_REPO" --request-id "$cairn_request" --shareable --stdin
 ```
 
 If both interfaces fail, report the connection failure; do not claim a save.
 
-## Form Voltron
+## Coordinate existing sessions
 
-When the user says **“form voltron”**, bring live agents already working on
-the same or related projects into one Cairn-coordinated team. Use the shared
+When asked to bring existing agents together, find the sessions already
+working on the same or related projects. Use the shared
 objective from the conversation. If it is unclear which work to bring
 together, ask the user to identify the project or objective.
 

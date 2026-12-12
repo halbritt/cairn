@@ -1,7 +1,11 @@
 # Design sources
 
-These are exact snapshots of the supplied design and its three named synthesis
-and correction documents. See `manifest.json` for original locations and hashes.
-Relative links within the source files are preserved; references to Bonded Memory,
-Council message numbers, and the original RFP require the original local artifacts.
-These documents are design inputs, not operational memory or authority grants.
+The [manifest](manifest.json) lists source names relative to the supplied
+collection. Each `sha256` pins the file distributed with Cairn. In the
+provenance synthesis, a local path was shortened to `bonded-memory.html`.
+Its `original_sha256` preserves the digest cited by the original design in
+section 23.2. The other three files are unchanged.
+
+References to Bonded Memory, Council messages and the original RFP require
+the original artifacts. These documents describe the design and confer no
+operational authority.

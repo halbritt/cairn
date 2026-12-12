@@ -28,6 +28,8 @@ class AppServerSandboxTests(unittest.TestCase):
             (workspace / "task.txt").write_text("one synthetic notice\n")
             selected_auth = base / "selected-auth.json"
             selected_auth.write_text('{"fixture":"selected account"}')
+            other_profile = base / 'other-profile'
+            other_profile.mkdir()
             controller = base / "hidden-rubric.json"
             controller.write_text('{"grade":"hidden"}')
             production_db = base / "production.db"
@@ -54,8 +56,8 @@ const report = {
   productionDbAbsent: !fs.existsSync(''' + json.dumps(str(production_db)) + '''),
   productionConfigAbsent: !fs.existsSync(''' + json.dumps(str(production_config)) + '''),
   productionSocketAbsent: !fs.existsSync(''' + json.dumps(str(production_socket)) + '''),
-  codexHarmAbsent: !fs.existsSync('/home/halbritt/.codex-harm'),
-  codexHomeIsIsolated: process.env.CODEX_HOME !== '/home/halbritt/.codex'
+  otherProfileAbsent: !fs.existsSync(''' + json.dumps(str(other_profile)) + '''),
+  codexHomeIsIsolated: process.env.CODEX_HOME === ''' + json.dumps(str(profile)) + '''
 };
 console.log(JSON.stringify(report));
 ''')
@@ -69,7 +71,7 @@ console.log(JSON.stringify(report));
             self.assertEqual(report, dict(taskVisible=True, authReadable=True,
                 authWriteDenied=True, hiddenRubricAbsent=True, productionDbAbsent=True,
                 productionConfigAbsent=True, productionSocketAbsent=True,
-                codexHarmAbsent=True,
+                otherProfileAbsent=True,
                 codexHomeIsIsolated=True))
 
     def test_profile_must_be_inside_actor_workspace(self):

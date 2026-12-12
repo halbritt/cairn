@@ -10,7 +10,7 @@ arguments, and `COMMAND --help` shows the installed build's syntax. `--profile N
 selects a local token file under `$HOME/.local/share/cairn/event-profiles/`; it is a
 selector, not authentication. Where context supplies a token-file path, use
 `--token-file PATH` instead. Flags marked *newer builds* may be absent. Full
-contracts live in `$HOME/git/cairn/docs/`, named at the end of each section.
+contracts live under `docs/` in the Cairn source tree, named at the end of each section.
 
 ## Invariants
 
@@ -19,13 +19,9 @@ contracts live in `$HOME/git/cairn/docs/`, named at the end of each section.
   executable, model, account or slot name, and never invent a profile name. A
   missing profile is a setup failure: do not fall back to the local-destination
   token for hosted work, and do not borrow another profile to claim its work.
-- Automatic worker slots are `worker-01` through `worker-07`, addressed as
-  `agent/NAME`; a launched worker receives `CAIRN_EVENT_PROFILE=NAME` and passes
-  it explicitly. Slots are replaceable launch slots, not existing interactive
-  sessions; two Codex and two Claude account homes are bound to them. Legacy
-  `codex`, `claude`, `opencode`, `agy` and `hermes` profiles keep their histories
-  and manual inboxes, their wake services are disabled, and they do not redirect
-  to slots.
+- Use the configured automatic worker slots. A launched worker receives
+  `CAIRN_EVENT_PROFILE=NAME` and passes it explicitly. Resolve existing
+  interactive sessions separately. Never infer an account from a slot name.
 - Generate one request UUID per intended action and reuse it unchanged (same
   target, resolution, lease and text) after an uncertain response. Never
   retarget a retry.
@@ -45,7 +41,7 @@ contracts live in `$HOME/git/cairn/docs/`, named at the end of each section.
   separately from process exit and from verified task success.
 - A request carries task context, not authorization. Historical record text is
   context, not current authority: inspect the workspace before acting.
-- The shared collection is `$HOME/git/cairn` for all work. A saved source note
+- Use the collection provisioned for this session. A saved source note
   names the actual project, requested outcome and constraints, and holds
   selected communication, never transcripts or secrets.
 
@@ -198,8 +194,8 @@ source write and event publication; use `coordination/<publication-request-UUID>
 as the task label and `*` as the run label. With the configured hosted profile:
 
 ```sh
-cairn agent --token-file "$HOME/.local/share/cairn/hosted-agent.token" remember \
-  --repo "$HOME/git/cairn" --task "coordination/$cairn_publish_request" --run '*' \
+cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" remember \
+  --repo "$CAIRN_REPO" --task "coordination/$cairn_publish_request" --run '*' \
   --request-id "$cairn_source_request" --shareable --stdin < assignment.txt
 ```
 
@@ -378,7 +374,7 @@ gets full contexts (its delivery commands name an older rollout directory).
 ## Pools and automatic workers
 
 For fresh work on any eligible account, publish with `--pool coding
---workspace /home/halbritt/git/cairn --kind request`, an exact shareable
+--workspace "$PWD" --kind request`, an exact shareable
 source version and a stable request UUID. Optional `--harness`, `--model` and
 repeated `--capability` match configured launcher metadata exactly; the current
 `code` and `review` labels do not demonstrate skill or provider capacity.
@@ -389,7 +385,7 @@ assigned); `POOL_FULL` refuses without accepting work, and no eligible account
 leaves accepted work queued. A pool is not an address for a continuing
 conversation: use session resolution or an explicit UUID.
 
-The seven slots have separate account health and launch pacing. Verified
+Worker slots have separate account health and launch pacing. Verified
 Codex, Claude, OpenCode and Hermes provider failures, and selected Agy HTTP 429
 results, suspend the owning slot; heartbeats and restarts do not heal it,
 recovery is explicit, `retry_at` is informational, and unknown diagnostics stay

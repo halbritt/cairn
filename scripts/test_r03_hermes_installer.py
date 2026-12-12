@@ -1,4 +1,5 @@
 """Hermes-specific selection over the existing R-02 immutable installer."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -64,10 +65,11 @@ class MessagingInstallTests(unittest.TestCase):
             'repo': '/fixture/collection',
         }))
 
-    def install(self, *flags):
+    def install(self, *flags, use_default=False):
         argv = [
             'install-hermes-integration.py', '--hermes-home', str(self.home),
-            '--native-config', str(self.native), '--skill', str(self.skill),
+            '--native-config', str(self.native),
+            *([] if use_default else ['--skill', str(self.skill)]),
             '--cairn-lifecycle', str(self.lifecycle), '--claude', str(self.claude),
             '--model', 'fixture-model', *flags,
         ]
@@ -76,10 +78,33 @@ class MessagingInstallTests(unittest.TestCase):
         config = json.loads((self.home / 'config.yaml').read_text())
         return config['mcp_servers']['cairn']['args']
 
+    def test_bundled_skill_and_profile_override(self):
+        target = self.home / 'skills/cairn/SKILL.md'
+        self.install(use_default=True)
+        self.assertEqual(target.read_bytes(), (ROOT / 'skills/cairn/SKILL.md').read_bytes())
+        target.write_text('Custom instructions')
+        self.install(use_default=True)
+        self.assertEqual(target.read_text(), 'Custom instructions')
+        self.install()
+        self.assertEqual(target.read_bytes(), self.skill.read_bytes())
+
     def test_fresh_install_defaults_to_memory_only(self):
         args = self.install()
         self.assertEqual(args[0], 'mcp')
         self.assertNotIn('--messaging', args)
+
+    def test_coordinator_follows_messaging_and_preserves_custom_skill(self):
+        path = 'skills/cairn-coordinator/SKILL.md'
+        target = self.home / path
+        self.install(use_default=True)
+        self.assertFalse(target.exists())
+        self.install('--messaging', use_default=True)
+        self.assertEqual(target.read_bytes(), (ROOT / path).read_bytes())
+        target.write_text('Custom coordinator')
+        self.install(use_default=True)
+        self.assertEqual(target.read_text(), 'Custom coordinator')
+        manifest = json.loads((self.home / 'cairn/installed.json').read_text())
+        self.assertEqual(manifest['files'][path], hashlib.sha256(target.read_bytes()).hexdigest())
 
     def test_fresh_install_enables_explicit_messaging(self):
         self.assertEqual(self.install('--messaging').count('--messaging'), 1)

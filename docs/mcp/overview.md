@@ -37,6 +37,9 @@ profile controls the authenticated identity, collection access, and whether
 local-only notes are eligible. Task and run labels group retrievals.
 Start a fresh client session after changing its configuration.
 
+For clients that load agent skills, [install the Cairn skills](../day-one.md#give-your-agent-the-skills)
+to guide memory use and delegation. Campaign tools require `--messaging`.
+
 ## Verify the connection
 
 1. For MCP, call `cairn_client_info` with `{}`. Look for

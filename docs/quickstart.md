@@ -1,5 +1,8 @@
 # Quickstart
 
+For a guided example that sets up and removes its own store, see
+[Your first day with Cairn](day-one.md#run-the-local-example).
+
 Cairn lets agents find project decisions, procedures, and lessons saved in
 earlier sessions. If your client already has Cairn tools, start with
 [verifying the connection](mcp/overview.md#verify-the-connection). If your

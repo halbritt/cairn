@@ -55,13 +55,14 @@ quality or cost remain evaluation questions.
 
 ## Get started
 
-The [quickstart](docs/quickstart.md) walks through building Cairn, starting an
-isolated store, and saving and retrieving your first note without a model
-account. It then links to authenticated agent setup.
+Start with [Your first day with Cairn](docs/day-one.md). Carry a decision
+into a new conversation, run a local example without a model account, or
+preview a team from a connected client.
 
 | Your goal | Start here |
 | --- | --- |
 | Try memory locally | [Quickstart](docs/quickstart.md) |
+| Add memory and delegation skills | [Cairn and Cairn Coordinator](docs/day-one.md#give-your-agent-the-skills) |
 | Connect an agent | [MCP setup](docs/mcp/overview.md) |
 | Save useful knowledge | [Memory capture](docs/guides/memory-capture.md) |
 | Find and inspect memory | [Memory search](docs/guides/memory-search.md) |

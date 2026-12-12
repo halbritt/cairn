@@ -11,6 +11,15 @@ processes.
 
 ## 2026-12-11
 
+- [Your first day with Cairn](docs/day-one.md) includes a disposable local
+  campaign and portable skills for memory and coordination. The Hermes
+  installer includes the coordinator when messaging is enabled and keeps
+  existing custom skills.
+- The event admission policy schema uses the published repository URL
+  as its `$id`. Update external schema references if you pinned the old URI.
+- The model overhead audit accepts repeatable `--codex-home` and
+  `--claude-home` options for additional profiles.
+
 - Campaign start turns one request into a staffed campaign (migrations
   115 to 117). A chief of staff, which can be any registered session or a
   script, previews and starts a team of lead, builder, independent reviewer
@@ -1079,9 +1088,7 @@ processes.
 
 - The skill router is now opt-in: the Claude Code, Codex and OpenCode
   lifecycle installers copy it but leave it off unless run with
-  `--skill-router` (replacing `--no-skill-router`). On the owner's host it is
-  installed and off, after the owner ended the router-only skills trial. See
-  the skill router notes (removed 2026-09-28).
+  `--skill-router` (replacing `--no-skill-router`). The router was removed on 2026-09-28.
 - Request status and operator review include delivery-health diagnoses, separate
   from session presence. The lifecycle watcher reports bounded current host
   observations tied to a session execution; missing or stale data stays unknown.
@@ -1120,9 +1127,8 @@ processes.
   number. Run status reports the new `signal` field. See
   [run status](docs/run-status.md#signal-terminated-workers).
 - The lifecycle hook can route each owner prompt to one skill. It asks
-  TypeSafe one Choice over the skillpack catalog, falls back to local Kev,
-  and injects a skill that skillpack hides from the model when confidence is
-  at least 0.70. Visible skills stay with the model. Claude Code, Codex and
+  the configured selector to choose from the skill catalog and injects
+  a hidden skill when confidence is at least 0.70. Visible skills stay with the model. Claude Code, Codex and
   OpenCode installers enable it by default; `--no-skill-router` leaves it
   off. Council paths, slash commands and `.cairn-no-memory` are refused before
   any request. See the skill router notes (removed 2026-09-28).
@@ -1132,12 +1138,9 @@ processes.
 
 ## 2026-09-23
 
-- Twelve live idle-draft and busy-owner-turn trials passed on six native
-  queue routes: both Claude accounts, both Codex accounts, Hermes and
-  OpenCode. In every trial the unsubmitted draft survived and was never
-  submitted. This is trial evidence, not a guarantee. Agy's terminal route and
-  sub-second keystroke races are not covered. See the
-  trial report.
+- Idle-draft and busy-turn trials covered native queue delivery in Claude,
+  Codex, Hermes and OpenCode. The drafts survived without submission.
+  Agy's terminal route and sub-second keystroke races were outside the trials.
 - Use `--dangerously-load-development-channels=server:cairn-events` (the `=`
   form). With a space the variadic flag also consumes a following prompt.
   Refusal text, installer hint and docs now say so.
@@ -1161,11 +1164,8 @@ processes.
   The optional `claude_channel_sessions` list remains an additional restriction;
   `claude_channel_server` overrides the expected server name.
 - The presence watcher logs once per delivery and reason when a ready delivery
-  has no automatic wake transport, instead of returning silently. On 2026-09-22
-  that silence had hidden that no live Claude conversation was wake-eligible:
-  the only listed conversation had exited and the second account had no channel
-  directory. See [native inbox delivery](docs/native-inbox.md) and the
-  detection deployment report.
+  has no automatic wake transport, instead of returning silently. See
+  [native inbox delivery](docs/native-inbox.md).
 
 ## 2026-09-16
 
@@ -1218,17 +1218,13 @@ processes.
   Registration alone does not install presence or native delivery adapters.
   [Identity, commands and recovery](docs/agent-sessions.md).
 
-- **Separate launch slots from accounts.** Seven ordinal wakeup bindings cover
-  both Codex and both Claude accounts. Each worker receives its profile name;
-  legacy inboxes retain their history. The additional Claude account passed a
-  live check; the additional Codex account reported its usage limit. Recorded
-  the coordination v1 plan for live agent
-  identity, metadata-based routing and the deferred feature inventory.
+- **Separate launch slots from accounts.** Ordinal wakeup bindings
+  separate each worker's profile from the account used to launch it.
+  Existing inboxes retain their history.
 
-- **Enable the remaining wakeup profiles.** Codex, Claude Code and Agy now use
-  the same supervised fresh-worker path. Live completion checks passed against a
-  disposable database. Claude's binding uses Sonnet 5 after its configured Fable
-  model returned exhausted credits. Existing interactive settings are preserved.
+- **Enable the remaining wakeup profiles.** Codex, Claude Code and Agy use
+  the same supervised fresh-worker path. Existing interactive settings are
+  preserved.
 
 - **Wake fresh agents for durable requests.** Owner-configured OpenCode and Hermes
   bindings poll their inboxes and launch systemd-managed workers. Durable attempts
@@ -1284,18 +1280,15 @@ processes.
 ## 2026-09-11
 
 - **Use shared memory across projects in all four agents.** Codex, OpenCode,
-  Agy, and Claude Code now have user-level Cairn installations on the owner's
-  host. They save and recall the same collection without per-project setup.
-  Native reads and writes from Pincite and Striatum Next verified the connection.
+  Agy and Claude Code can save and recall the same collection without
+  per-project setup.
   [Use shared memory](docs/shared-memory.md).
 
 - **Inspect everyday agent command flags offline.** `cairn agent search`,
   `remember`, `pull`, and `pull-evidence` now provide readable `--help` and `-h`
   output from the same flag definitions used for execution. Help needs no token,
   API, home directory, or stdin; malformed calls remain errors. Upgrade only the
-  CLI. Clean `75eb01e` is installed after successful exact-source CI and an
-  installed offline check; the API, store, adapter, configuration, and ordinary
-  note inventory were preserved. Checks, installation, and failed model trial.
+  CLI.
 
 ## 2026-09-10
 

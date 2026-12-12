@@ -180,6 +180,12 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
         raise ValueError('Hermes already has an external memory provider; integration would replace it')
     # Validate inputs before changing the active profile.
     skill_body = skill.read_bytes()
+    mcp_servers = config.setdefault('mcp_servers', {})
+    existing = mcp_servers.get('cairn')
+    messaging = messaging or (isinstance(existing, dict) and mcp_messaging_enabled(existing.get('args')))
+    coordinator = home / 'skills/cairn-coordinator/SKILL.md'
+    if messaging:
+        coordinator_body = (coordinator if coordinator.is_file() else ROOT / 'skills/cairn-coordinator/SKILL.md').read_bytes()
     for key in ('executable', 'socket', 'token_file', 'repo'):
         if not isinstance(native.get(key), str) or not native[key]:
             raise ValueError(f'missing Cairn profile field: {key}')
@@ -240,7 +246,9 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
                       dict(commands=default_commands, engine_config=str(engine_path), binary=lifecycle_bin))
     skill_dir = home / 'skills/cairn'
     skill_dir.mkdir(parents=True, exist_ok=True)
-    skill_dir.joinpath('SKILL.md').write_bytes(skill_body)
+    target = skill_dir / 'SKILL.md'
+    if skill.resolve() != target.resolve():
+        target.write_bytes(skill_body)
     # Hermes shares one MCP connection within a profile. These are profile labels,
     # while automatic lifecycle operations use the actual Hermes session ID.
     label = 'hermes/profile/' + hashlib.sha256(str(home).encode()).hexdigest()[:16]
@@ -250,10 +258,14 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
         'mcp', '--socket', native['socket'], '--token-file', native['token_file'], '--repo', native['repo'],
         '--task', label, '--run', label, '--search-view', 'compact/1', '--tool-profile', 'compact/2',
         '--client-harness', 'hermes']
-    mcp_servers = config.setdefault('mcp_servers', {})
-    existing = mcp_servers.get('cairn')
-    if messaging or (isinstance(existing, dict) and mcp_messaging_enabled(existing.get('args'))):
+    skill_files = [target]
+    if messaging:
         args.append('--messaging')
+        if not coordinator.exists():
+            coordinator.parent.mkdir(parents=True, exist_ok=True)
+            with coordinator.open('xb') as out:
+                out.write(coordinator_body)
+        skill_files.append(coordinator)
     mcp_servers['cairn'] = dict(command=native['executable'], args=args, timeout=30, connect_timeout=10)
     memory['provider'] = 'cairn'
     backup = home / 'config.yaml.before-cairn'
@@ -275,7 +287,7 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
         'lifecycle_binary': lifecycle_bin,
         'files': {str(p.relative_to(home)): hashlib.sha256(p.read_bytes()).hexdigest()
                   for p in (plugin / '__init__.py', plugin / 'controls.py',
-                            commands / '__init__.py', commands / 'controls.py', commands / 'plugin.yaml', skill_dir / 'SKILL.md')}})
+                            commands / '__init__.py', commands / 'controls.py', commands / 'plugin.yaml', *skill_files)}})
     return config
 
 
@@ -285,7 +297,7 @@ def main():
     parser.add_argument('--hermes-home', type=Path, default=home / '.hermes')
     parser.add_argument('--native-config', type=Path, default=home / '.config/opencode/cairn.json')
     parser.add_argument('--claude', default=shutil.which('claude'))
-    parser.add_argument('--skill', type=Path, default=home / '.codex-harm/skills/cairn/SKILL.md')
+    parser.add_argument('--skill', type=Path, help='skill file to install (default: keep the profile skill or install the bundled one)')
     parser.add_argument('--model')
     parser.add_argument('--preview-model')
     parser.add_argument('--recall-model')
@@ -306,6 +318,9 @@ def main():
     if model is None and args.lifecycle_selection is None:
         settings = home / '.claude/settings.json'
         model = json.loads(settings.read_text()).get('model') if settings.exists() else None
+    if args.skill is None:
+        existing = args.hermes_home / 'skills/cairn/SKILL.md'
+        args.skill = existing if existing.is_file() else ROOT / 'skills/cairn/SKILL.md'
     install(args.hermes_home.resolve(), json.loads(args.native_config.read_text()),
             str(Path(args.claude).absolute()) if args.claude else None,
             args.skill, model, args.preview_model, args.recall_model, args.recall_mode,

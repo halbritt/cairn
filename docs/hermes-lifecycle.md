@@ -16,8 +16,10 @@ Use the Python environment belonging to Hermes (it supplies PyYAML):
 ```
 
 Defaults use `~/.hermes`, the existing hosted connection in
-`~/.config/opencode/cairn.json`, the installed Claude binary/model, and the shared
-Cairn skill in `~/.codex-harm/skills/cairn/SKILL.md`. Override `--hermes-home` for
+`~/.config/opencode/cairn.json` and the installed Claude binary and model.
+The installer keeps the profile's existing Cairn skill or installs the
+[bundled skill](../skills/cairn/SKILL.md) on a fresh profile.
+Override `--hermes-home` for
 each separate profile, `--native-config` for another existing hosted profile, or
 `--skill`, `--claude` and `--model` for their installed locations. The collection's
 `repo` remains independent of the Hermes working directory.
@@ -38,7 +40,10 @@ append `--client-harness hermes` to the existing `args` instead.
 `cairn_campaign` tool a chief of staff uses to
 [start campaigns](guides/campaign-start.md#start-from-chat-with-hermes), and a
 later reinstall keeps an enabled `--messaging` even when you omit the flag.
-Without it a fresh installation exposes memory tools only.
+With messaging enabled the installer also adds the
+[coordinator skill](../skills/cairn-coordinator/SKILL.md) if absent. It
+preserves an existing coordinator. Without messaging a fresh installation
+exposes memory tools only.
 It refuses to replace another external provider. The first original configuration
 is backed up as `config.yaml.before-cairn`; subsequent installation is idempotent.
 Configuration is written atomically as JSON, which Hermes's YAML reader accepts.
@@ -63,8 +68,8 @@ skill files.
 
 For uninstall, remove `mcp_servers.cairn` and `memory.provider` (when it is `cairn`)
 from the current configuration, remove `cairn-controls` from `plugins.enabled`,
-then remove `plugins/cairn`, `plugins/cairn-controls`, `skills/cairn`,
-`cairn-lifecycle.json` and the profile's `cairn` directory. Restart the gateway and
+then remove `plugins/cairn`, `plugins/cairn-controls`,
+`cairn-lifecycle.json` and the profile's `cairn` directory. Remove `skills/cairn` and `skills/cairn-coordinator` only if installed for this integration. Restart the gateway and
 start a fresh CLI. Restore the backup wholesale only if no later settings need
 preserving. Uninstall does not delete shared notes or native Hermes memory.
 

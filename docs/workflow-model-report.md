@@ -57,7 +57,7 @@ Use `cairn.workflow-links/1` with `events` and `assessments` arrays:
       "kind": "request",
       "publication_state": "committed",
       "sender_turn_id": "native-turn-id",
-      "sender_binding": "codex-three",
+      "sender_binding": "codex-demo",
       "workload": "small_request",
       "owner_input_joined": false,
       "wake_state": "started",

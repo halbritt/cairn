@@ -488,7 +488,7 @@ func TestHostTargetsAndUsagePagesAreChecked(t *testing.T) {
 		"http://localhost.example.invalid/":           false,
 		"https://127.0.0.1:8796/":                     false,
 		"http://user:secret@127.0.0.1:8796/":          false,
-		"http://192.168.1.92:8796/":                   false,
+		"http://192.0.2.10:8796/":                     false,
 		"http://example.invalid/":                     false,
 		"http://127.0.0.1:8796/#part":                 false,
 		"file:///etc/passwd":                          false,

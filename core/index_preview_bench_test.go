@@ -12,7 +12,7 @@ import (
 func BenchmarkPackIndex(b *testing.B) {
 	vocabulary := strings.Fields("recall latency compile retrieval candidate hook timeout store error index expand session agent " +
 		"coordinator campaign rollout binding cohort launcher generation receipt evaluation semantic ranking passage the of and to " +
-		"with is a for on in that this Proximal Codex Claude OpenCode Hermes cache_key failure_mode CAIRN-301 f7bec707 2026-11-22 " +
+		"with is a for on in that this Worknode Codex Claude OpenCode Hermes cache_key failure_mode CAIRN-301 f7bec707 2026-11-22 " +
 		"verified reviewed landed deployed observed measured migration schema journal lease delivery inbox notice request response")
 	rng := rand.New(rand.NewPCG(8000, 1))
 	candidates := make([]candidate, 8000)

@@ -735,14 +735,14 @@ func TestCodexIdleWakeStaleBusyDecisionsAndObservation(t *testing.T) {
 	})
 	procVal := nativeMap("pid", procRef.PID, "start", int64(procRef.Start), "boot", procRef.Boot)
 	agentVal := nativeMap(
-		"agent_id", "47f9039f-65f1-469c-a7b8-5fc3598937d6",
-		"execution_id", "9d32d090-7d9b-48e6-9a97-fd7c5d2cebbb",
-		"native_session_id", "01a1b246-3307-7a73-afdf-2909c5607790",
-		"display_name", "agent-1259",
+		"agent_id", "00000000-0000-4000-8000-000000000004",
+		"execution_id", "00000000-0000-4000-8000-000000000005",
+		"native_session_id", "00000000-0000-7000-8000-000000000007",
+		"display_name", "agent-17",
 		"context_revision", 69,
 		"metadata", nativeMap("harness", "codex", "state", "busy", "delivery_mode", "existing-session", "workspace", root),
 	)
-	sessRef := nativeMap("agent_id", "47f9039f-65f1-469c-a7b8-5fc3598937d6", "execution_id", "9d32d090-7d9b-48e6-9a97-fd7c5d2cebbb")
+	sessRef := nativeMap("agent_id", "00000000-0000-4000-8000-000000000004", "execution_id", "00000000-0000-4000-8000-000000000005")
 	endedEpoch := float64(time.Date(2026, 11, 6, 21, 29, 44, 0, time.UTC).Unix())
 	endClean := nativeMap("timestamp", "2026-11-06T21:29:44.000Z", "payload", nativeMap("turn_id", "t-clean", "error", nil))
 	loc := nativeMap("offset", 100, "length", 50, "sha256", strings.Repeat("c", 64))
@@ -760,8 +760,8 @@ func TestCodexIdleWakeStaleBusyDecisionsAndObservation(t *testing.T) {
 		},
 	}
 	cli.Engine = &RecoveryEngine{Host: cli.Host, Evidence: stubCodexEvidence{endClean, loc}}
-	cfg := nativeMap("binding", "codex-three", "harness", "codex", "native_delivery", true, "idle_wakeup", true, "state_dir", root)
-	healthVal := nativeMap("session", sessRef, "native_session_id", "01a1b246-3307-7a73-afdf-2909c5607790", "process", procVal, "process_alive", true, "status_type", "idle", "queue_count", 0, "queued_present", nil, "observed_at_epoch", endedEpoch+25, "peer", procVal)
+	cfg := nativeMap("binding", "codex-demo", "harness", "codex", "native_delivery", true, "idle_wakeup", true, "state_dir", root)
+	healthVal := nativeMap("session", sessRef, "native_session_id", "00000000-0000-7000-8000-000000000007", "process", procVal, "process_alive", true, "status_type", "idle", "queue_count", 0, "queued_present", nil, "observed_at_epoch", endedEpoch+25, "peer", procVal)
 	st := nativeMap("agent", agentVal, "process", procVal, "workspace", root, "native_health", healthVal, "delivered_since_idle", true)
 
 	// 1. Untrusted Stop hook blocks reconciliation and surfaces lifecycle_hooks_untrusted.

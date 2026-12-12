@@ -50,9 +50,9 @@ func TestConnectorCommandAllowlist(t *testing.T) {
 	}
 
 	allowed := [][]string{
-		{"--config", "/tmp/c.toml", "--instance", "work", "--base-url", "https://plane.harm.org", "--workspace", "harm", "--project", "32043788-2217-4bf3-9aca-aba636355c0d", "--no-resolve", "project", "get", "32043788-2217-4bf3-9aca-aba636355c0d", "--fields", "id,workspace,identifier"},
-		{"--base-url=https://plane.harm.org", "--workspace=harm", "issue", "list", "-p", "32043788-2217-4bf3-9aca-aba636355c0d", "--limit", "10001", "--expand", "state,assignees"},
-		{"state", "list", "-p", "32043788-2217-4bf3-9aca-aba636355c0d"},
+		{"--config", "/tmp/c.toml", "--instance", "work", "--base-url", "https://plane.example.org", "--workspace", "demo", "--project", "aabbccdd-0000-4000-8000-000000000001", "--no-resolve", "project", "get", "aabbccdd-0000-4000-8000-000000000001", "--fields", "id,workspace,identifier"},
+		{"--base-url=https://plane.example.org", "--workspace=demo", "issue", "list", "-p", "aabbccdd-0000-4000-8000-000000000001", "--limit", "10001", "--expand", "state,assignees"},
+		{"state", "list", "-p", "aabbccdd-0000-4000-8000-000000000001"},
 		{"me"},
 		{"version"},
 	}
@@ -65,10 +65,10 @@ func TestConnectorCommandAllowlist(t *testing.T) {
 
 func TestNormalizeOrigin(t *testing.T) {
 	valid := map[string]string{
-		"https://plane.harm.org/":                  "https://plane.harm.org",
-		"HTTPS://Plane.Harm.Org/api/v1":            "https://plane.harm.org",
-		"http://127.0.0.1:8000/some/path?foo=bar":  "http://127.0.0.1:8000",
-		"https://proximal.tail0ecc2e.ts.net:10000": "https://proximal.tail0ecc2e.ts.net:10000",
+		"https://plane.example.org/":                "https://plane.example.org",
+		"HTTPS://Plane.Example.Org/api/v1":          "https://plane.example.org",
+		"http://127.0.0.1:8000/some/path?foo=bar":   "http://127.0.0.1:8000",
+		"https://node.example-tailnet.ts.net:10000": "https://node.example-tailnet.ts.net:10000",
 	}
 	for in, expected := range valid {
 		norm, err := NormalizeOrigin(in)
@@ -79,7 +79,7 @@ func TestNormalizeOrigin(t *testing.T) {
 
 	invalid := []string{
 		"", "   ", "ftp://plane.example.com", "file:///etc/passwd",
-		"javascript:alert(1)", "https:///no-host", "https://user:secret@plane.harm.org",
+		"javascript:alert(1)", "https:///no-host", "https://user:secret@plane.example.org",
 	}
 	for _, in := range invalid {
 		if _, err := NormalizeOrigin(in); err == nil {
@@ -99,8 +99,8 @@ func TestResolveEffectiveConfigPrecedenceAndKeyIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(cfgDir, "config.toml")
-	projUUID := "32043788-2217-4bf3-9aca-aba636355c0d"
-	wsUUID := uuid.MustParse("3753821c-0d30-4f2d-955e-1f4972cc5159")
+	projUUID := "aabbccdd-0000-4000-8000-000000000001"
+	wsUUID := uuid.MustParse("aabbccdd-0000-4000-8000-000000000002")
 
 	tomlBody := fmt.Sprintf(`
 base_url = "https://top.example.com"
@@ -113,13 +113,13 @@ workspace = "work-ws"
 api_key_file = %q
 
 [instance.Personal]
-base_url = "https://plane.harm.org"
-workspace = "harm"
+base_url = "https://plane.example.org"
+workspace = "demo"
 api_key = "inline-secret-1"
 
 [project_overrides.%q]
 instance = "personal"
-workspace = "harm-override"
+workspace = "demo-override"
 `, keyFile, strings.ToUpper(projUUID))
 	if err := os.WriteFile(cfgPath, []byte(tomlBody), 0o600); err != nil {
 		t.Fatal(err)
@@ -145,7 +145,7 @@ workspace = "harm-override"
 	if err != nil {
 		t.Fatalf("override resolve failed: %v", err)
 	}
-	if effOverride.PlaneOrigin != "https://plane.harm.org" || effOverride.WorkspaceSlug != "harm-override" || effOverride.Instance != "Personal" {
+	if effOverride.PlaneOrigin != "https://plane.example.org" || effOverride.WorkspaceSlug != "demo-override" || effOverride.Instance != "Personal" {
 		t.Fatalf("unexpected override effective config: %+v", effOverride)
 	}
 
@@ -188,8 +188,8 @@ func TestResolveAndVerifyRefreshBinding(t *testing.T) {
 	argsLog := filepath.Join(tempDir, "args.log")
 	mockPlane := filepath.Join(tempDir, "mock_plane")
 
-	projUUID := uuid.MustParse("32043788-2217-4bf3-9aca-aba636355c0d")
-	wsUUID := uuid.MustParse("3753821c-0d30-4f2d-955e-1f4972cc5159")
+	projUUID := uuid.MustParse("aabbccdd-0000-4000-8000-000000000001")
+	wsUUID := uuid.MustParse("aabbccdd-0000-4000-8000-000000000002")
 
 	script := `#!/usr/bin/env bash
 printf '%s\n' "$*" > "$MOCK_ARGS_LOG"
@@ -221,7 +221,7 @@ esac
 			t.Fatal(err)
 		}
 	}
-	writeCfg("https://plane.harm.org/", "harm")
+	writeCfg("https://plane.example.org/", "demo")
 
 	t.Setenv("MOCK_ARGS_LOG", argsLog)
 	t.Setenv("MOCK_PROJ_MODE", "ok")
@@ -240,11 +240,11 @@ esac
 	if err != nil {
 		t.Fatalf("ResolveBinding failed: %v", err)
 	}
-	if binding.PlaneOrigin != "https://plane.harm.org" || binding.WorkspaceSlug != "harm" || binding.ProjectIdentifier != "CAIRN" {
+	if binding.PlaneOrigin != "https://plane.example.org" || binding.WorkspaceSlug != "demo" || binding.ProjectIdentifier != "CAIRN" {
 		t.Fatalf("unexpected binding: %+v", binding)
 	}
 	loggedArgs, _ := os.ReadFile(argsLog)
-	for _, want := range []string{"--instance personal", "--base-url https://plane.harm.org", "--workspace harm", "--project " + projUUID.String(), "--no-resolve"} {
+	for _, want := range []string{"--instance personal", "--base-url https://plane.example.org", "--workspace demo", "--project " + projUUID.String(), "--no-resolve"} {
 		if !strings.Contains(string(loggedArgs), want) {
 			t.Fatalf("expected child argv to contain %q, got %q", want, string(loggedArgs))
 		}
@@ -272,7 +272,7 @@ esac
 	t.Setenv("MOCK_PROJ_MODE", "ok")
 
 	// Repointing config.toml workspace slug or base_url must fail VerifyRefreshBinding with CONFIG_MISMATCH
-	writeCfg("https://plane.harm.org/", "repointed-ws")
+	writeCfg("https://plane.example.org/", "repointed-ws")
 	if _, err := c.VerifyRefreshBinding(context.Background(), "personal", binding.PlaneOrigin, wsUUID, projUUID, binding.ConfigRevision); err == nil {
 		t.Fatal("expected CONFIG_MISMATCH when workspace slug is repointed")
 	}
@@ -285,7 +285,7 @@ func TestRefreshIssuesStrictEnvelopeAndAssignees(t *testing.T) {
 	script := `#!/usr/bin/env bash
 case "$MOCK_MODE" in
   "expanded_success")
-    echo '{"ok":true,"data":[{"id":"7fb994ec-93e0-4e7f-8cea-1e9d21df2c55","name":"Task 1","priority":"high","sequence_id":42,"state":{"id":"3753821c-0d30-4f2d-955e-1f4972cc5159","name":"In Progress","group":"started"},"assignees":[{"id":"a3f369ea-d8dd-42ed-bea3-db653abd632b","display_name":"halbritt"}],"updated_at":"2026-11-05T12:00:00Z"}],"meta":{"pagination":{"drained":true,"fetched":1,"total_count":1,"pages":1}}}'
+    echo '{"ok":true,"data":[{"id":"aabbccdd-0000-4000-8000-000000000004","name":"Task 1","priority":"high","sequence_id":42,"state":{"id":"aabbccdd-0000-4000-8000-000000000002","name":"In Progress","group":"started"},"assignees":[{"id":"aabbccdd-0000-4000-8000-000000000005","display_name":"sample-user"}],"updated_at":"2026-11-05T12:00:00Z"}],"meta":{"pagination":{"drained":true,"fetched":1,"total_count":1,"pages":1}}}'
     exit 0
     ;;
   "empty_null")
@@ -301,11 +301,11 @@ case "$MOCK_MODE" in
     exit 0
     ;;
   "undrained")
-    echo '{"ok":true,"data":[{"id":"7fb994ec-93e0-4e7f-8cea-1e9d21df2c55","name":"Task 1","sequence_id":1}],"meta":{"pagination":{"drained":false,"fetched":1,"total_count":1}}}'
+    echo '{"ok":true,"data":[{"id":"aabbccdd-0000-4000-8000-000000000004","name":"Task 1","sequence_id":1}],"meta":{"pagination":{"drained":false,"fetched":1,"total_count":1}}}'
     exit 0
     ;;
   "fetched_mismatch")
-    echo '{"ok":true,"data":[{"id":"7fb994ec-93e0-4e7f-8cea-1e9d21df2c55","name":"Task 1","sequence_id":1}],"meta":{"pagination":{"drained":true,"fetched":2,"total_count":2}}}'
+    echo '{"ok":true,"data":[{"id":"aabbccdd-0000-4000-8000-000000000004","name":"Task 1","sequence_id":1}],"meta":{"pagination":{"drained":true,"fetched":2,"total_count":2}}}'
     exit 0
     ;;
   "too_large")
@@ -326,29 +326,29 @@ esac
 		t.Fatal(err)
 	}
 	c := &Connector{BinaryPath: mockPlane, Timeout: 5 * time.Second}
-	projUUID := uuid.MustParse("32043788-2217-4bf3-9aca-aba636355c0d")
+	projUUID := uuid.MustParse("aabbccdd-0000-4000-8000-000000000001")
 
 	// 1. Expanded assignees & canonical identifier/URL
 	t.Setenv("MOCK_MODE", "expanded_success")
-	items, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.harm.org", "harm", "CAIRN")
+	items, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.example.org", "demo", "CAIRN")
 	if err != nil || len(items) != 1 {
 		t.Fatalf("expanded_success failed: len=%d err=%v", len(items), err)
 	}
 	if items[0].Identifier != "CAIRN-42" {
 		t.Fatalf("expected CAIRN-42, got %q", items[0].Identifier)
 	}
-	if len(items[0].AssigneeIDs) != 1 || items[0].AssigneeIDs[0] != "a3f369ea-d8dd-42ed-bea3-db653abd632b" ||
-		len(items[0].AssigneeNames) != 1 || items[0].AssigneeNames[0] != "halbritt" {
+	if len(items[0].AssigneeIDs) != 1 || items[0].AssigneeIDs[0] != "aabbccdd-0000-4000-8000-000000000005" ||
+		len(items[0].AssigneeNames) != 1 || items[0].AssigneeNames[0] != "sample-user" {
 		t.Fatalf("expanded assignees lost: %+v", items[0])
 	}
-	wantURL := fmt.Sprintf("https://plane.harm.org/harm/projects/%s/issues/%s", projUUID, items[0].PlaneItemUUID)
+	wantURL := fmt.Sprintf("https://plane.example.org/demo/projects/%s/issues/%s", projUUID, items[0].PlaneItemUUID)
 	if items[0].SourceURL != wantURL {
 		t.Fatalf("expected source URL %q, got %q", wantURL, items[0].SourceURL)
 	}
 
 	// 2. Empty drained project with data:null must succeed with 0 items
 	t.Setenv("MOCK_MODE", "empty_null")
-	emptyItems, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.harm.org", "harm", "CAIRN")
+	emptyItems, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.example.org", "demo", "CAIRN")
 	if err != nil || len(emptyItems) != 0 {
 		t.Fatalf("empty_null failed: items=%v err=%v", emptyItems, err)
 	}
@@ -356,18 +356,18 @@ esac
 	// 3. Partial / malformed envelopes must refuse
 	for _, bad := range []string{"missing_data", "missing_meta", "undrained", "fetched_mismatch", "malformed_uuid"} {
 		t.Setenv("MOCK_MODE", bad)
-		if _, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.harm.org", "harm", "CAIRN"); err == nil {
+		if _, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.example.org", "demo", "CAIRN"); err == nil {
 			t.Fatalf("expected error for mode %q, got nil", bad)
 		}
 	}
 
 	t.Setenv("MOCK_MODE", "too_large")
-	if _, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.harm.org", "harm", "CAIRN"); err != ErrTooLarge {
+	if _, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.example.org", "demo", "CAIRN"); err != ErrTooLarge {
 		t.Fatalf("expected ErrTooLarge, got %v", err)
 	}
 
 	t.Setenv("MOCK_MODE", "auth_error")
-	if _, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.harm.org", "harm", "CAIRN"); err != ErrAuthRejected {
+	if _, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.example.org", "demo", "CAIRN"); err != ErrAuthRejected {
 		t.Fatalf("expected ErrAuthRejected, got %v", err)
 	}
 }
@@ -398,18 +398,18 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("MOCK_PID_FILE", pidFile)
-	projUUID := uuid.MustParse("32043788-2217-4bf3-9aca-aba636355c0d")
+	projUUID := uuid.MustParse("aabbccdd-0000-4000-8000-000000000001")
 
 	// 1. Sustained stdout overflow
 	c := &Connector{BinaryPath: mockPlane, Timeout: 10 * time.Second}
 	t.Setenv("MOCK_MODE", "stdout_overflow")
-	if _, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.harm.org", "harm", "CAIRN"); err != ErrTooLarge {
+	if _, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.example.org", "demo", "CAIRN"); err != ErrTooLarge {
 		t.Fatalf("expected ErrTooLarge on stdout overflow, got %v", err)
 	}
 
 	// 2. Sustained stderr overflow
 	t.Setenv("MOCK_MODE", "stderr_overflow")
-	if _, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.harm.org", "harm", "CAIRN"); err == nil {
+	if _, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.example.org", "demo", "CAIRN"); err == nil {
 		t.Fatal("expected error on stderr overflow, got nil")
 	}
 
@@ -418,7 +418,7 @@ esac
 	t.Setenv("MOCK_MODE", "descendant_hang")
 	cShort := &Connector{BinaryPath: mockPlane, Timeout: 150 * time.Millisecond}
 	start := time.Now()
-	_, err := cShort.RefreshIssues(context.Background(), "work", projUUID, "https://plane.harm.org", "harm", "CAIRN")
+	_, err := cShort.RefreshIssues(context.Background(), "work", projUUID, "https://plane.example.org", "demo", "CAIRN")
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("timeout did not reap descendant holding pipe quickly: %v", elapsed)
 	}
@@ -442,7 +442,7 @@ esac
 		cancel()
 	}()
 	startCancel := time.Now()
-	_, err = cLong.RefreshIssues(cancelCtx, "work", projUUID, "https://plane.harm.org", "harm", "CAIRN")
+	_, err = cLong.RefreshIssues(cancelCtx, "work", projUUID, "https://plane.example.org", "demo", "CAIRN")
 	if elapsed := time.Since(startCancel); elapsed > 2*time.Second {
 		t.Fatalf("caller cancellation hung waiting on descendant pipe: %v", elapsed)
 	}
@@ -495,7 +495,7 @@ elif mode == "setsid_pipe_holder" and pid_file:
     sys.stdout.flush()
     os._exit(0)
 
-ns = uuid.UUID("32043788-2217-4bf3-9aca-aba636355c0d")
+ns = uuid.UUID("aabbccdd-0000-4000-8000-000000000001")
 items = []
 for i in range(1, 601):
     items.append({
@@ -517,13 +517,13 @@ os._exit(0)
 	if err := os.WriteFile(mockPlane, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	projUUID := uuid.MustParse("32043788-2217-4bf3-9aca-aba636355c0d")
+	projUUID := uuid.MustParse("aabbccdd-0000-4000-8000-000000000001")
 	c := &Connector{BinaryPath: mockPlane, Timeout: 10 * time.Second}
 
 	// 1. Repeated quick-exit >512 KB stdout bursts never truncate residual pipe bytes.
 	t.Setenv("PIPE_MODE", "quick_burst")
 	for iter := 0; iter < 25; iter++ {
-		got, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.harm.org", "harm", "CAIRN")
+		got, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.example.org", "demo", "CAIRN")
 		if err != nil {
 			t.Fatalf("iter %d: unexpected quick-exit error: %v", iter, err)
 		}
@@ -537,7 +537,7 @@ os._exit(0)
 	t.Setenv("PIPE_MODE", "burst_with_descendant")
 	t.Setenv("PIPE_PID_FILE", pidFile)
 	start := time.Now()
-	got, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.harm.org", "harm", "CAIRN")
+	got, err := c.RefreshIssues(context.Background(), "work", projUUID, "https://plane.example.org", "demo", "CAIRN")
 	if err != nil {
 		t.Fatalf("burst_with_descendant failed: %v", err)
 	}
@@ -559,7 +559,7 @@ os._exit(0)
 			return &faultAfterNReader{r: r, remaining: 4096, err: readBoom}
 		},
 	}
-	_, err = cFault.RefreshIssues(context.Background(), "work", projUUID, "https://plane.harm.org", "harm", "CAIRN")
+	_, err = cFault.RefreshIssues(context.Background(), "work", projUUID, "https://plane.example.org", "demo", "CAIRN")
 	var plErr *Error
 	if !errors.As(err, &plErr) || plErr.Code != "STORE_ERROR" || !errors.Is(err, readBoom) {
 		t.Fatalf("expected STORE_ERROR wrapping readBoom, got %v", err)
@@ -578,7 +578,7 @@ os._exit(0)
 	t.Setenv("PIPE_PID_FILE", setsidPidFile)
 	cSetsid := &Connector{BinaryPath: mockPlane, Timeout: 150 * time.Millisecond}
 	startSetsid := time.Now()
-	_, err = cSetsid.RefreshIssues(context.Background(), "work", projUUID, "https://plane.harm.org", "harm", "CAIRN")
+	_, err = cSetsid.RefreshIssues(context.Background(), "work", projUUID, "https://plane.example.org", "demo", "CAIRN")
 	if elapsed := time.Since(startSetsid); elapsed > 2*time.Second {
 		t.Fatalf("setsid pipe holder hung past runCtx deadline during wg.Wait: %v", elapsed)
 	}

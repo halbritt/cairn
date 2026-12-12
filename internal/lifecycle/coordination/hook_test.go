@@ -1248,20 +1248,20 @@ func TestCodexQueuedWakeAdmitsAcrossStaleLatchAndRefusesMissingContext(t *testin
 	herdrBin := filepath.Join(root, "herdr")
 	writePrivateFile(t, herdrBin, []byte("#!/bin/sh\nexit 1\n"), 0o700)
 	cfgPath := filepath.Join(root, "codex.json")
-	cfgData := `{"binding":"codex-one","harness":"codex","repo":"/repo","state_dir":"` + stateDir + `","cairn":"/bin/true","socket":"/tmp/s.sock","token_file":"/tmp/t.tok","native_delivery":true,"idle_wakeup":"` + herdrBin + `"}`
+	cfgData := `{"binding":"codex-demo","harness":"codex","repo":"/repo","state_dir":"` + stateDir + `","cairn":"/bin/true","socket":"/tmp/s.sock","token_file":"/tmp/t.tok","native_delivery":true,"idle_wakeup":"` + herdrBin + `"}`
 	writePrivateFile(t, cfgPath, []byte(cfgData), 0o600)
 
-	agentID := "0748fb32-687d-424c-b684-f1e9870c67dc"
+	agentID := "00000000-0000-4000-8000-000000000001"
 	execID := "22222222-2222-4222-8222-222222222222"
-	nativeID := "01a1b246-d4f9-7d41-9495-bc77910a8ea2"
-	delivID := "0e413b5b-4b15-48b6-be0a-1262b592096a"
+	nativeID := "00000000-0000-7000-8000-000000000006"
+	delivID := "00000000-0000-4000-8000-000000000002"
 	leaseID := "66666666-6666-4666-8666-666666666666"
-	recordID := "ec16e586-3afb-45fd-97da-1d0716ab0619"
+	recordID := "00000000-0000-4000-8000-000000000003"
 
 	rev := int64(1)
 	agentVal := func(st string, r int64) *value.Value {
 		return nativeMap(
-			"agent_id", agentID, "execution_id", execID, "display_name", "agent-1263",
+			"agent_id", agentID, "execution_id", execID, "display_name", "agent-13",
 			"inbox", "agent/"+agentID, "native_session_id", nativeID, "context_revision", nativeInt64(r),
 			"metadata", nativeMap("harness", "codex", "project", filepath.Base(root), "workspace", root, "delivery_mode", "existing-session", "state", st),
 		)
@@ -1307,7 +1307,7 @@ func TestCodexQueuedWakeAdmitsAcrossStaleLatchAndRefusesMissingContext(t *testin
 		t.Fatal(err)
 	}
 	wakePrompt := msgs[0]
-	sp, err := cli.Host.Locate(nativeMap("state_dir", stateDir, "binding", "codex-one"), nativeID)
+	sp, err := cli.Host.Locate(nativeMap("state_dir", stateDir, "binding", "codex-demo"), nativeID)
 	if err != nil {
 		t.Fatal(err)
 	}

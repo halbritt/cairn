@@ -25,8 +25,8 @@ reporting, stale-session retirement, mid-turn admission guards, and default-on
 per-session delivery accounting landed (CAIRN-812, CAIRN-815, CAIRN-816),
 isolated `agy --print` sessions skip enrollment (CAIRN-818), and opt-in rollouts
 were swept (CAIRN-817) per [decision 0021](decisions/0021-activation-is-part-of-done.md).
-Tool output entering agent context is bounded on the host (PROXIMAL-15),
-compact views (`compact/1` search results, `compact/2` MCP tool descriptions)
+Tool output entering agent context is bounded on the host.
+Compact views (`compact/1` search results, `compact/2` MCP tool descriptions)
 and the `cd1` / `cairn-c/1` symbolic message contract (`CAIRN-810`,
 `CAIRN-819`–`CAIRN-822`) are in source, and campaign roles (`documentarian`,
 `dispatch`), constraints, delivery deltas, shared per-window search/pull
@@ -40,8 +40,7 @@ Go now runs host lifecycle hooks, presence supervision, and launcher staging
 (`cmd/cairn-lifecycle`, `cmd/cairn-stage-lifecycle`, `cmd/cairn-codex-launch`),
 the legacy Python `integrations/lifecycle/` runtime is retired from source
 (`2046de3a`, CAIRN-785), and the isolated Rust semantic worker serves embedding
-and ranking inference ([decision 0020](decisions/0020-hybrid-runtime.md);
-`proximal` cut over under R-07). Remaining open gates before closing CAIRN-301
+and ranking inference ([decision 0020](decisions/0020-hybrid-runtime.md)). Remaining open gates before closing CAIRN-301
 are live behavior and recovery checks across active harness lanes, a full
 post-cutover `cairn semantic-requeue` rebuild, natural
 refresh of pre-cutover resident Codex/Claude processes, and final cross-host

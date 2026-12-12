@@ -1066,7 +1066,7 @@ def run(args):
     driver, probe = Path(args.go_driver), Path(args.probe)
     root = Path('/work')
     require(not (root / 'go.mod').exists() and not (root / '.git').exists(), 'development checkout exposed')
-    require(not Path('/home/halbritt/git/cairn').exists(), 'host checkout exposed')
+    require(not Path('/home').exists() or not any(Path('/home').iterdir()), 'host home tree exposed')
     inventory = package.read_json(root / 'standalone.json')
     require(inventory['schema'] == 'cairn.semantic-standalone-fixture/1', 'wrong standalone descriptor')
     actual = {p.relative_to(root).as_posix(): package.digest(p.read_bytes())

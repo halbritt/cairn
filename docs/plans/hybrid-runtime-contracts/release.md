@@ -1,13 +1,8 @@
 # Hybrid runtime release gates
 
-Status: Go lifecycle (`cmd/cairn-lifecycle`, `cmd/cairn-stage-lifecycle`,
-`cmd/cairn-codex-launch`) and the standalone Rust semantic worker
-(`rust/semantic-backend/`, `scripts/install-semantic.sh --stage-rust`) are
-merged (`3740b723`, `42b45658`, `2046de3a`), the legacy Python
-`integrations/lifecycle/` runtime is removed from source, and `proximal` cut over
-to Go (`go-rollout-2046de3a`, subsequently superseded by `go-rollout-31d88da6`;
-`cairn.lifecycle-compatibility/2`) plus Rule C-qualified
-`semantic-rust` (`c53c031337e30163abfa0c0f0f06604ad0df27957f676ff8904ee8a72a3ae37c`).
+Cairn uses Go for lifecycle hooks and launcher staging and a standalone
+Rust worker for semantic retrieval. The legacy Python lifecycle runtime
+has been removed from source.
 
 Maintained operator contracts live in
 [stage lifecycle selections](../../operator/lifecycle-staging.md),
@@ -20,8 +15,7 @@ ledger ([decision 0023](../../decisions/0023-repository-holds-current-contracts.
 
 ## Rollback, verification and retirement
 
-Per owner decisions (2026-11-23), no offline Python restoration closure is
-maintained for lifecycle hooks or the semantic worker. The post-retirement
+Lifecycle hooks and the semantic worker no longer support rollback to Python. The post-retirement
 rollback target is the previous staged Go generation (`stage_lifecycle_hooks.py
 reverse-settings`, helper binary/symlink restore, and previous
 `watcher-bindings` selection) or rolling forward to a new generation; semantic
@@ -36,32 +30,23 @@ pre-cutover client processes exit.
 ### Verify the current generation
 
 A verification lane is `host × harness × account/binding`, plus one semantic
-lane per shared database/job queue. Deprecated `codex-three` and `zai` accounts
-are exempt from verification (owner, 2026-11-23), even where
-`codex-three` hook settings are kept current on disk.
+lane per shared database and job queue. Record the selected binaries and
+settings for each installation. After a runtime change, repeat the checks
+affected by the change on the current generation.
 
-The owner removed the elapsed-time gate on 2026-12-03. Qualify each lane as soon
-as its required evidence is available. After a runtime change, repeat the
-checks affected by the change on the current generation.
-
-1. **Applicable host scope.** Inventory every managed host running Cairn hooks,
-   watchers, relays, or client bridges (`proximal`, plus any active secondary
-   hosts such as `archon`, `talos`, or Windows SSH MCP clients). Disclose which
-   lanes run on `proximal` versus remote/unobserved hosts rather than inferring
-   multi-host coverage from `proximal` alone.
-2. **Per-harness behavior and recovery cycles.** Each active harness lane
-   (`codex-one`, `codex-two`, `claude-one`, `claude-two`, `agy-one`,
-   `opencode-one`, `hermes-one`) must record observed cycles across its
+1. **Applicable host scope.** Inventory every host running Cairn hooks,
+   watchers, relays or client bridges. Distinguish observed hosts from
+   unverified ones. A check on one host covers only that host.
+2. **Per-harness behavior and recovery cycles.** Each active account binding
+   must record observed cycles across its
    supported memory events (recall, capture, tool/provider observations
    where supported) and supported coordination events (registration, heartbeat,
    idle/boundary inbox delivery, compact read/settle, session end, and
    journal/lease recovery), plus explicit refusal/no-op behavior on unsupported
-   cells. Already-resident Codex and Claude sessions running prior immutable
-   `go-rollout-75517cc5` hooks do not count toward the active `go-rollout-31d88da6`
-   (`cairn.lifecycle-compatibility/2`) generation until refreshed or started fresh.
-3. **Full semantic rebuild.** The shared-queue semantic lane requires a full
-   `cairn semantic-requeue` rebuild under the active Rust `embed` worker
-   (`c53c031337e30163abfa0c0f0f06604ad0df27957f676ff8904ee8a72a3ae37c`), with
+   cells. Start fresh sessions to verify the active generation. Older clients
+   can still have the previous hooks loaded.
+3. **Full semantic rebuild.** Run `cairn semantic-requeue` with the selected
+   Rust embedding worker on the shared queue. Require
    zero stranded jobs and every eligible active nonforgotten document's
    `indexed_at` newer than the requeue timestamp. Ready query coverage prior to
    a post-cutover requeue proves index compatibility, not a completed full
@@ -69,14 +54,12 @@ checks affected by the change on the current generation.
 
 ## Maximum-document semantic evidence
 
-The sealed `"!" * 65536` (65,536 UTF-8 bytes) maximum-punctuation edge case from
-S-R1 verdict `378ded83-462a-47f1-82d8-f5243bef82db` version 1 (seal SHA-256
-`ef04e09d5bb7d906740da0f6406b14b4de3d14a6dfe664d313ce8ebb87815a4d`) remains a
-tracked boundary note: the historical Python supervisor timed out at 90s while
-the standalone 180s oracle and Rust `cairn-semantic-embed` worker complete
-within 90s (`256` passages, pairwise `<= 1e-6`). Do not claim historical 90s
-Python supervisor parity on `"!" * 65536`; keep the population disposition
-explicit in final release signoff.
+Include a document of 65,536 exclamation marks in maximum-size tests.
+Compare the Rust worker with the standalone oracle at 256 passages and
+pairwise difference at most `1e-6`. Record elapsed times and the respective
+90 s worker and 180 s oracle limits. The historical Python supervisor timed
+out at 90 s on this input. Keep that exception separate from numerical
+agreement.
 
 ## Work items and release gates
 
@@ -85,9 +68,9 @@ under `CAIRN-301`.
 
 | Gate | Plane | Current state & open exit criteria |
 | --- | --- | --- |
-| `R-01`–`R-06` | `CAIRN-303`..`308` | **Implemented & verified locally** (`3740b723`, `42b45658`, `2046de3a`; Go/Python unit, lifecycle, and disposable PostgreSQL suites). |
-| `R-07` | `CAIRN-309` | **Cut over on `proximal`** (`go-rollout-2046de3a`, helpers `b40e3df5`/`734333d5`/`d58e36ef`, `cairn-presence.service`, Rule C `semantic-rust` `active-embed.json`). Re-stage if follow-up delivery-observation changes land. |
-| `R-08` | `CAIRN-310` / `CAIRN-785` | **Source retired (`2046de3a`); live verification open.** Keep retained `go-rollout-75517cc5` and `executables/*` until resident pre-cutover sessions exit, active lanes pass their behavior and recovery checks, and the full `semantic-requeue` rebuild completes. |
+| `R-01`–`R-06` | `CAIRN-303` through `CAIRN-308` | Validate the source with unit, lifecycle and disposable PostgreSQL suites. |
+| `R-07` | `CAIRN-309` | Stage the Go lifecycle generation and qualified Rust semantic worker. Re-stage affected components after changes. |
+| `R-08` | `CAIRN-310` / `CAIRN-785` | **Source retired (`2046de3a`); live verification open.** Keep the previous rollout and `executables/*` until resident pre-cutover sessions exit, active lanes pass their behavior and recovery checks, and the full `semantic-requeue` rebuild completes. |
 | `R-09` | `CAIRN-311` | **Open.** Verify the final installed generation across all long-lived clients and applicable hosts, complete the full semantic rebuild, and reconcile any anomalies in the campaign ledger. |
 | `HC-05` | `CAIRN-312` | **Open.** Confirm live effectful cycles across every active harness lane (`codex`, `claude`, `agy`, `opencode`, `hermes`) on refreshed sessions. |
 | `HC-06` | `CAIRN-313` | **Open.** Final cross-host/campaign closure after `R-08`, `R-09`, and `HC-05` exit criteria are met. |

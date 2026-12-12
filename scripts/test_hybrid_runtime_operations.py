@@ -749,10 +749,12 @@ class HybridRuntimeIsolationTests(unittest.TestCase):
             asset_dir = Path(tmp) / 'assets'
             asset_dir.mkdir()
             (asset_dir / 'model_optimized.onnx').write_bytes(b'onnx')
-            homes = ['/root', '/home/halbritt', '/usr/share/ollama']
+            user_home = Path(tmp) / 'user'
+            user_home.mkdir()
+            homes = ['/root', str(user_home), '/usr/share/ollama']
             binds = parse_ro_bind_specs([f'{asset_dir}:/opt/assets/model'], homes)
             self.assertEqual(binds, [(str(asset_dir.resolve()), '/opt/assets/model')])
-            for bad in ('/root:/opt/assets/root', '/home/halbritt:/opt/assets/h', f'{asset_dir}:/home/halbritt/out'):
+            for bad in ('/root:/opt/assets/root', f'{user_home}:/opt/assets/h', f'{asset_dir}:/home/example/out'):
                 with self.assertRaises(ValueError):
                     parse_ro_bind_specs([bad], homes)
 

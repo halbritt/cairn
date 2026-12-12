@@ -37,6 +37,14 @@ file fixtures without invoking real model providers.
 See the [capability map](../reference/lifecycle-slices.md#checked-memory-callers-and-selectors)
 for the supported caller boundary.
 
+### Optional read-only service check
+
+`TestSelectedUnitFenceHostReadOnly` requires both
+`CAIRN_SELECTED_FENCE_LIVE_READONLY=1` and `CAIRN_SELECTED_FENCE_HOST` set to
+the exact hostname of the intended system. Set `CAIRN_SELECTED_FENCE_UNITS`
+to a space-separated list of installed, inactive services to inspect.
+The ordinary suite uses fixtures.
+
 ## Run database integration tests
 
 ```sh

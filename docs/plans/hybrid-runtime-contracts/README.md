@@ -3,8 +3,7 @@
 Go lifecycle (`cmd/cairn-lifecycle`, `cmd/cairn-stage-lifecycle`,
 `cmd/cairn-codex-launch`, `internal/lifecycle/*`) and the standalone Rust
 semantic worker (`rust/semantic-backend/`, `scripts/semantic_package.py`,
-`scripts/semantic_qualify.py`) are implemented, cut over on `proximal`
-(`3740b723`, `42b45658`, `2046de3a`), and documented in maintained guides:
+`scripts/semantic_qualify.py`) are covered in these guides.
 
 - [Architecture](../../developer/architecture.md) and [decision 0020](../../decisions/0020-hybrid-runtime.md)
 - [Lifecycle capability map](../../reference/lifecycle-slices.md) and [installed lifecycle generations](../../lifecycle-bundles.md)

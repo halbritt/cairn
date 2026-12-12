@@ -14,11 +14,8 @@ testable core. It is sufficiently concrete to build incrementally. It does not
 yet specify everything needed to deploy authority-bearing memory or run the
 first real OpenCode task.
 
-The user authorized evaluation, starting implementation when acceptable, naming
-the project Cairn, placing it in `/home/halbritt/git/cairn`, and creating a Git
-remote. This resolves the immediate implementation/repository portion of O1.
-The document's statement that its drafting request did not authorize building
-does not override that later user request.
+The subsequent authorization to implement Cairn and create a Git repository
+resolved the implementation and repository portion of O1.
 
 ## What holds up
 
@@ -106,20 +103,9 @@ its dependent policy and reference guards exist.
 
 ## Inventory and next steps
 
-The target directory was empty and had no applicable ancestor `AGENTS.md`.
-The authenticated GitHub account is `halbritt`. Source artifacts are pinned by
-the [manifest](sources/manifest.json); only the supplied design and its three
-explicit synthesis/correction sources were copied, not private sessions.
-
-PostgreSQL 17 binaries are installed. A host PostgreSQL service answered a
-read-only readiness probe; it was not used for testing or migrated. OpenCode
-was not found on this session's PATH or the two checked user binary paths.
-That does not prove absence elsewhere. The Striatum source has
-`cmd/striatum-backend-opencode/main.go`; `internal/backend/llm/supervisor.go`
-passes rendered prompts through configured stdin or argv before
-`supervise.StartConfined` and observes process termination. This is a promising
-integration point, not proof of installed harness contact or a confirmed
-delegation-event contract. No live tasks were started.
+The [manifest](sources/manifest.json) identifies the design and its three
+synthesis and correction sources. At the time of review the OpenCode input
+route and the integration with the orchestrator still needed verification.
 
 1. Finish Stage 0: locate and probe the configured OpenCode binary/input route;
    inventory the actual authenticated host and spawn/terminal APIs; select an

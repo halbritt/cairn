@@ -353,21 +353,30 @@ def main():
     parser.add_argument("--manifest", type=Path, help="Private frozen list of home/harness/path objects; otherwise select latest modified files")
     parser.add_argument("--write-manifest", type=Path, help="Save selected paths locally for reproducibility; do not publish this file")
     parser.add_argument("--coordination-state", type=Path, help="Optional read-only local journal join")
+    parser.add_argument("--codex-home", type=Path, action="append",
+                        help="Codex home to scan (repeatable, default ~/.codex)")
+    parser.add_argument("--claude-home", type=Path, action="append",
+                        help="Claude home to scan (repeatable, default ~/.claude)")
     args = parser.parse_args()
+    if args.manifest and (args.codex_home or args.claude_home):
+        parser.error("--manifest already selects the input paths")
     since, until = timestamp(args.since), timestamp(args.until)
     if since >= until or not 1 <= args.per_home <= 50:
         parser.error("require since < until and 1 <= per-home <= 50")
     sessions = []
-    manifest = []
-    for home, sub, harness in [(".codex", "sessions", "codex"), (".codex-harm", "sessions", "codex"),
-                               (".codex-3", "sessions", "codex"), (".claude", "projects", "claude"),
-                               (".claude-harm", "projects", "claude")]:
-        paths = [p for p in (Path.home()/home/sub).rglob("*.jsonl") if "subagents" not in p.parts and p.stat().st_mtime >= since]
-        paths.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        for p in paths[:args.per_home]:
-            manifest.append(dict(home=home, harness=harness, path=str(p)))
     if args.manifest:
         manifest = json.loads(args.manifest.read_text())
+    else:
+        manifest = []
+        for harness, sub, homes in [('codex', 'sessions', args.codex_home or [Path.home()/'.codex']),
+                                    ('claude', 'projects', args.claude_home or [Path.home()/'.claude'])]:
+            for home in homes:
+                home = home.expanduser().resolve()
+                paths = [p for p in (home/sub).rglob("*.jsonl")
+                         if "subagents" not in p.parts and p.stat().st_mtime >= since]
+                paths.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+                for p in paths[:args.per_home]:
+                    manifest.append(dict(home=home.name, harness=harness, path=str(p)))
     if args.write_manifest:
         args.write_manifest.write_text(json.dumps(manifest, indent=2)+"\n")
         args.write_manifest.chmod(0o600)

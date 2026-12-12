@@ -16,11 +16,11 @@ func TestAC01_ProjectIdentityAndTupleBinding(t *testing.T) {
 	s := testStore(t, Channel{Principal: "operator:test", Operator: true})
 	ctx := context.Background()
 
-	ws1 := uuid.MustParse("3753821c-0d30-4f2d-955e-1f4972cc5159")
-	proj1 := uuid.MustParse("32043788-2217-4bf3-9aca-aba636355c0d")
+	ws1 := uuid.MustParse("aabbccdd-0000-4000-8000-000000000002")
+	proj1 := uuid.MustParse("aabbccdd-0000-4000-8000-000000000001")
 
-	ws2 := uuid.MustParse("3753821c-0d30-4f2d-955e-1f4972cc5159")
-	proj2 := uuid.MustParse("86ff1524-f0f5-442d-bc7a-57ecdafb6b69")
+	ws2 := uuid.MustParse("aabbccdd-0000-4000-8000-000000000002")
+	proj2 := uuid.MustParse("aabbccdd-0000-4000-8000-000000000003")
 
 	// Bind project 1 in repo:test
 	p1, err := s.AddWorkProject(ctx, AddWorkProjectRequest{

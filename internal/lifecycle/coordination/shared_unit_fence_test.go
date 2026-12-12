@@ -779,13 +779,12 @@ func TestSelectedUnitFenceMissingDatabaseFactsAndPrivateEvidence(t *testing.T) {
 	}
 }
 
-// Property shapes recorded by the read-only three-host audit
-// c9cb91d8-dea9-4ba0-bf35-0635a7b41067/v1. Definition files remain owned fixtures.
+// Exercise distinct systemd property shapes using owned definition fixtures.
 func TestSelectedUnitFenceRecordedStoppedProperties(t *testing.T) {
 	for _, test := range []struct{ host, unit, load, enabled, restart string }{
-		{"proximal", "cairn-wake-agy.service", "loaded", "disabled", "on-failure"},
-		{"proximal", "cairn-store.service", "masked", "masked", "no"},
-		{"archon", "cairn-presence.service", "loaded", "enabled", "on-failure"},
+		{"disabled", "cairn-wake-agy.service", "loaded", "disabled", "on-failure"},
+		{"masked", "cairn-store.service", "masked", "masked", "no"},
+		{"enabled", "cairn-presence.service", "loaded", "enabled", "on-failure"},
 		{"static", "selected.service", "loaded", "static", "always"},
 		{"indirect", "selected.service", "loaded", "indirect", "no"},
 		{"runtime-mask", "selected.service", "masked", "masked-runtime", "no"},
@@ -798,7 +797,7 @@ func TestSelectedUnitFenceRecordedStoppedProperties(t *testing.T) {
 			p["ControlGroup"], p["LoadState"], p["UnitFileState"], p["Restart"] = "", test.load, test.enabled, test.restart
 			if test.load == "masked" {
 				p["FragmentPath"] = "/dev/null"
-				// Actual proximal masked cairn-store omits ExecStart entirely.
+				// A masked unit may omit ExecStart entirely.
 				delete(p, "ExecStart")
 			}
 			r := f.capture()
@@ -1178,13 +1177,13 @@ func TestSelectedUnitFenceProcessDisappearanceNeedsAbsentDirectory(t *testing.T)
 	}
 }
 
-func TestSelectedUnitFenceProximalReadOnly(t *testing.T) {
+func TestSelectedUnitFenceHostReadOnly(t *testing.T) {
 	if os.Getenv("CAIRN_SELECTED_FENCE_LIVE_READONLY") != "1" {
-		t.Skip("NOT RUN: explicit proximal read-only evidence gate is not selected")
+		t.Skip("NOT RUN: explicit host read-only evidence gate is not selected")
 	}
 	hostname, err := os.Hostname()
-	if err != nil || hostname != "proximal" {
-		t.Skip("NOT RUN: this evidence step is admitted only on proximal")
+	if err != nil || hostname == "" || hostname != os.Getenv("CAIRN_SELECTED_FENCE_HOST") {
+		t.Skip("NOT RUN: CAIRN_SELECTED_FENCE_HOST must match the current host")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -1258,7 +1257,14 @@ func TestSelectedUnitFenceProximalReadOnly(t *testing.T) {
 		})
 	}
 	host := &selectedFenceHost{}
-	for _, name := range []string{"cairn-wake-agy.service", "cairn-store.service", "agent-usage-alert.service"} {
+	units := strings.Fields(os.Getenv("CAIRN_SELECTED_FENCE_UNITS"))
+	if len(units) == 0 {
+		t.Skip("NOT RUN: set CAIRN_SELECTED_FENCE_UNITS to the service names to inspect")
+	}
+	for _, name := range units {
+		if !strings.HasSuffix(name, ".service") || strings.HasPrefix(name, "-") || strings.ContainsAny(name, "/ *?[]") {
+			t.Fatal("expected space-separated service unit names")
+		}
 		t.Run(name, func(t *testing.T) {
 			raw, err := host.systemd(ctx, "show", "--all", "--property="+strings.Join(selectedFenceProperties, ","), name)
 			if err != nil {

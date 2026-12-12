@@ -1,0 +1,3 @@
+interface:
+  display_name: "Cairn"
+  short_description: "Recall project decisions and handle Cairn inboxes"

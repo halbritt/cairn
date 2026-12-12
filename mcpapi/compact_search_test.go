@@ -215,7 +215,7 @@ func TestSearchViewDefaultsToCompactAndMeasuresWireSavingsAgainstFull(t *testing
 			Semantic: core.SemanticPackage{
 				Schema:      "cairn.semantic/19",
 				Status:      "READY",
-				Scope:       core.Scope{Repo: "/home/halbritt/git/cairn", TaskID: "measure", RunID: "wire"},
+				Scope:       core.Scope{Repo: "/home/developer/src/demo", TaskID: "measure", RunID: "wire"},
 				Destination: core.Destination{Name: "hosted"},
 				Query:       "sha256:" + strings.Repeat("a", 64),
 				Ranking:     "lexical-bm25/2",

@@ -618,10 +618,8 @@ conversation ID is the session's native session ID. The source is shown as
 
 The client compacts on its own estimate of the context
 (`estimated_tokens_used`, in the same row), which the reader does not show.
-On the owner's host on 2026-11-28 the model's count was between 0.73 and 1.21
-times that estimate for 98% of 65,912 requests, and the largest request was
-122% of its window. A session can therefore pass 100% before the client
-compacts.
+The model's count can exceed that estimate, so the displayed percentage
+can pass 100% before the client compacts.
 
 A failed request leaves a row without usage. The reader goes back up to 128
 rows for the newest counted request and reports its time, so the page shows
@@ -819,9 +817,7 @@ This is a guard and not a proof. A secret in another shape is shown as it
 was typed: a passphrase of several words, a short password with no name
 before it, a `name=value` pair whose name is not in the list. The rules also
 hide text that is no secret, such as a full commit hash, a digest, or the
-word after `token:`. On the owner's host on
-2026-11-29 they changed about 6 in 100 of the first lines in the history
-files. Only the first 2,048 characters of a line are cleaned and searched;
+word after `token:`. Only the first 2,048 characters of a line are cleaned and searched;
 what could be a piece of a credential at that limit is dropped, and nothing
 after it is given.
 

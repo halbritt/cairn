@@ -27,7 +27,7 @@ func TestPreviewCompactionStoreHandlesReplayAndCurrentness(t *testing.T) {
 	other := projectNote(repo)
 	other.Kind = "note"
 	other.Sensitivity = "shareable"
-	other.Body = "CAPLAB handoff retrieval usefulness context. " + strings.Repeat("Synthetic lower-ranked context. ", 50)
+	other.Body = "SAMPLE handoff retrieval usefulness context. " + strings.Repeat("Synthetic lower-ranked context. ", 50)
 	second, err := s.Create(ctx, CreateRequest{uuid.NewString(), other})
 	if err != nil {
 		t.Fatal(err)

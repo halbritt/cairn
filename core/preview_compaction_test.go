@@ -16,7 +16,7 @@ func metadataCandidates(kind string) []candidate {
 	body := "Handoff: Cairn retrieval usefulness. " + strings.Repeat("Synthetic context covering several unrelated details. ", 90)
 	return []candidate{
 		{literal: true, score: 9, selection: Selection{Record: Record{RecordID: "10000000-0000-4000-8000-000000000001", Version: 160, Class: "A", Draft: Draft{Entities: []EntityRef{{Kind: "file", Name: "core/indexed_retrieval.go"}, {Kind: "file", Name: "semantic/index.go"}}, Kind: kind, Body: body[:4237]}}}},
-		{score: 2, selection: Selection{Record: Record{RecordID: "20000000-0000-4000-8000-000000000002", Version: 17, Class: "A", Draft: Draft{Kind: kind, Body: "CAPLAB context. " + strings.Repeat("Synthetic lower ranked details. ", 160)}}}},
+		{score: 2, selection: Selection{Record: Record{RecordID: "20000000-0000-4000-8000-000000000002", Version: 17, Class: "A", Draft: Draft{Kind: kind, Body: "SAMPLE context. " + strings.Repeat("Synthetic lower ranked details. ", 160)}}}},
 	}
 }
 

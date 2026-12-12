@@ -255,7 +255,7 @@ func checkBoundary(selected selection) (boundary, error) {
 		return observed, err
 	}
 	for _, path := range []string{"/usr/bin/python3", "/usr/local/bin/python3", "/lib/libpython3.so",
-		"/home/halbritt/git/cairn", "/work/go.mod", "/work/.git", "/root", "/home"} {
+		"/work/go.mod", "/work/.git", "/root", "/home"} {
 		_, err := os.Stat(path)
 		if !os.IsNotExist(err) {
 			return observed, fmt.Errorf("absence probe did not return ENOENT: %s: %v", path, err)

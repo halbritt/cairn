@@ -16,9 +16,9 @@ Cairn access the other harnesses get from their registrations:
   registration fails, the memory tools still start and only the
   self-scoped messaging tools stay unavailable.
 
-The skill text follows the shared skillpack source at `skills/cairn` in the
-skillpack repository. When that source changes, refresh `skills/cairn` here
-from it and keep only the Muse notes marked in the copy.
+The plugin bundles its own memory and inbox guidance. The optional
+[coordinator skill](../../skills/cairn-coordinator/SKILL.md) covers team
+staffing, review and closure.
 
 The launcher needs a `cairn` build that accepts `--client-harness muse` and
 an API database at schema version 108 or later. It reads `CAIRN_BIN`,
