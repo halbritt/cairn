@@ -3,27 +3,40 @@ package campaignlaunch
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const RoleLaunchContextSchema = "cairn.role-launch-context/1"
 
+type RoleLaunchBindReceipt struct {
+	RequestID   string `json:"request_id,omitempty"`
+	AttemptID   string `json:"attempt_id"`
+	StartID     string `json:"start_id"`
+	Role        string `json:"role"`
+	AgentID     string `json:"agent_id"`
+	ExecutionID string `json:"execution_id"`
+}
+
 type RoleLaunchContext struct {
-	Schema             string          `json:"schema"`
-	NativeRegistration bool            `json:"native_registration"`
-	AttemptID          string          `json:"attempt_id"`
-	StartID            string          `json:"start_id"`
-	Role               string          `json:"role"`
-	Collection         string          `json:"collection"`
-	Repo               string          `json:"repo"`
-	Socket             string          `json:"socket"`
-	TokenFile          string          `json:"token_file"`
-	Session            *SessionReceipt `json:"session,omitempty"`
-	NativeSessionID    string          `json:"native_session_id,omitempty"`
-	SessionInbox       string          `json:"session_inbox,omitempty"`
+	Schema             string                 `json:"schema"`
+	NativeRegistration bool                   `json:"native_registration"`
+	AttemptID          string                 `json:"attempt_id"`
+	StartID            string                 `json:"start_id"`
+	Role               string                 `json:"role"`
+	Collection         string                 `json:"collection"`
+	Repo               string                 `json:"repo"`
+	Socket             string                 `json:"socket"`
+	TokenFile          string                 `json:"token_file,omitempty"`
+	Session            *SessionReceipt        `json:"session,omitempty"`
+	NativeSessionID    string                 `json:"native_session_id,omitempty"`
+	SessionInbox       string                 `json:"session_inbox,omitempty"`
+	Bound              *RoleLaunchBindReceipt `json:"bound,omitempty"`
 }
 
 type SessionReceipt struct {
@@ -32,26 +45,36 @@ type SessionReceipt struct {
 }
 
 type AttemptRecord struct {
-	AttemptID       string    `json:"attempt_id"`
-	StartID         string    `json:"start_id"`
-	Campaign        string    `json:"campaign,omitempty"`
-	Role            string    `json:"role"`
-	RoleLabel       string    `json:"role_label,omitempty"`
-	LauncherID      string    `json:"launcher_id,omitempty"`
-	CandidateID     string    `json:"candidate_id,omitempty"`
-	SlotID          string    `json:"slot_id,omitempty"`
-	Harness         string    `json:"harness,omitempty"`
-	Model           string    `json:"model,omitempty"`
-	RouteID         string    `json:"route_id,omitempty"`
-	Workspace       string    `json:"workspace"`
-	InitialPrompt   string    `json:"initial_prompt,omitempty"`
-	NativeSessionID string    `json:"native_session_id,omitempty"`
-	AgentID         string    `json:"agent_id,omitempty"`
-	ExecutionID     string    `json:"execution_id,omitempty"`
-	SessionInbox    string    `json:"session_inbox,omitempty"`
-	ContextFile     string    `json:"context_file"`
-	Status          string    `json:"status"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	AttemptID           string    `json:"attempt_id"`
+	StartID             string    `json:"start_id"`
+	Campaign            string    `json:"campaign,omitempty"`
+	Role                string    `json:"role"`
+	RoleLabel           string    `json:"role_label,omitempty"`
+	LauncherID          string    `json:"launcher_id,omitempty"`
+	CandidateID         string    `json:"candidate_id,omitempty"`
+	SlotID              string    `json:"slot_id,omitempty"`
+	Harness             string    `json:"harness,omitempty"`
+	Model               string    `json:"model,omitempty"`
+	RouteID             string    `json:"route_id,omitempty"`
+	Workspace           string    `json:"workspace"`
+	InitialPrompt       string    `json:"initial_prompt,omitempty"`
+	NativeSessionID     string    `json:"native_session_id,omitempty"`
+	AgentID             string    `json:"agent_id,omitempty"`
+	ExecutionID         string    `json:"execution_id,omitempty"`
+	PreviousExecutionID string    `json:"previous_execution_id,omitempty"`
+	BindRequestID       string    `json:"bind_request_id,omitempty"`
+	SessionInbox        string    `json:"session_inbox,omitempty"`
+	ContextFile         string    `json:"context_file"`
+	Status              string    `json:"status"`
+	UpdatedAt           time.Time `json:"updated_at"`
+}
+
+func validateAttemptID(attemptID string) error {
+	u, err := uuid.Parse(attemptID)
+	if err != nil || u.String() != attemptID {
+		return fmt.Errorf("invalid attempt_id %q", attemptID)
+	}
+	return nil
 }
 
 func attemptRecordPath(stateDir, attemptID string) string {
@@ -109,9 +132,38 @@ func writeJSONAtomic(path string, v any) error {
 	return nil
 }
 
+func readPrivateJSONFile(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("state file %s must be an owner-only regular file", path)
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != uint32(os.Geteuid()) {
+		return nil, fmt.Errorf("state file %s is not owned by current user", path)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, fmt.Errorf("state file %s exceeds %d bytes", path, maxBytes)
+	}
+	return raw, nil
+}
+
 func readAttemptRecord(stateDir, attemptID string) (AttemptRecord, error) {
 	var rec AttemptRecord
-	raw, err := os.ReadFile(attemptRecordPath(stateDir, attemptID))
+	if err := validateAttemptID(attemptID); err != nil {
+		return rec, err
+	}
+	raw, err := readPrivateJSONFile(attemptRecordPath(stateDir, attemptID), 256*1024)
 	if err != nil {
 		return rec, err
 	}
@@ -123,7 +175,7 @@ func readAttemptRecord(stateDir, attemptID string) (AttemptRecord, error) {
 
 func readRoleContext(path string) (RoleLaunchContext, error) {
 	var rc RoleLaunchContext
-	raw, err := os.ReadFile(path)
+	raw, err := readPrivateJSONFile(path, 64*1024)
 	if err != nil {
 		return rc, err
 	}
@@ -158,7 +210,7 @@ func listAttemptRecords(stateDir string) ([]AttemptRecord, error) {
 }
 
 func removeAttemptFiles(stateDir, attemptID string) {
-	if attemptID == "" {
+	if validateAttemptID(attemptID) != nil {
 		return
 	}
 	_ = os.Remove(attemptRecordPath(stateDir, attemptID))

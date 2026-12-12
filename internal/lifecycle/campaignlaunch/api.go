@@ -5,11 +5,23 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/localapi"
 )
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
 
 // APICaller abstracts localapi.Client so supervisor/runner logic can be tested
 // without requiring a Unix socket, while production passes *localapi.Client.
@@ -101,10 +113,10 @@ func (c Client) ChangeLauncherHealth(ctx context.Context, repo, name, supervisor
 		SupervisorID:     supervisorID,
 		ExpectedRevision: expectedRev,
 		Health:           health,
-		Reason:           reason,
+		Reason:           truncateUTF8(reason, 280),
 		RetryAt:          retryAt,
 		RouteReady:       &routeReady,
-		RouteReason:      routeReason,
+		RouteReason:      truncateUTF8(routeReason, 512),
 	}
 	err := c.API.Call(ctx, "campaign-launcher-health", req, &out)
 	return out, err
@@ -174,8 +186,15 @@ func (c Client) RenewLaunch(ctx context.Context, repo, startID, role, attemptID 
 }
 
 func (c Client) BindLaunch(ctx context.Context, repo, startID, role, attemptID, agentID, executionID string) (CampaignStartLaunch, error) {
+	return c.BindLaunchWithRequestID(ctx, newUUID(), repo, startID, role, attemptID, agentID, executionID)
+}
+
+func (c Client) BindLaunchWithRequestID(ctx context.Context, requestID, repo, startID, role, attemptID, agentID, executionID string) (CampaignStartLaunch, error) {
+	if strings.TrimSpace(requestID) == "" {
+		requestID = newUUID()
+	}
 	req := core.BindCampaignStartRoleRequest{
-		RequestID:   newUUID(),
+		RequestID:   requestID,
 		Repo:        repo,
 		StartID:     startID,
 		Role:        role,
@@ -205,13 +224,18 @@ func (c Client) FailLaunch(ctx context.Context, repo, startID, role, attemptID, 
 		Role:      role,
 		AttemptID: attemptID,
 		Code:      code,
-		Detail:    detail,
+		Detail:    truncateUTF8(strings.ReplaceAll(strings.ReplaceAll(detail, "\r", " "), "\n", " "), 2048),
 	}
 	var st core.CampaignStart
 	if err := c.API.Call(ctx, "campaign-launch-fail", req, &st); err != nil {
 		return CampaignStartLaunch{}, err
 	}
 	return launchFromStart(st, role)
+}
+
+func (c Client) LeaveSession(ctx context.Context, session core.AgentSessionRef) error {
+	var out core.AgentInstance
+	return c.API.Call(ctx, "agent-leave", session, &out)
 }
 
 func launchFromClaim(claim core.CampaignStartLaunchClaim, wantRole string) (CampaignStartLaunch, error) {

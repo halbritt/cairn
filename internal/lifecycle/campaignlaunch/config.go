@@ -18,13 +18,42 @@ import (
 const ConfigSchema = "cairn.campaign-launcher/1"
 
 var blockedPaidEnvVars = map[string]bool{
-	"OPENROUTER_API_KEY":   true,
-	"OPENROUTER_KEY":       true,
-	"OPENAI_API_KEY":       true,
-	"ANTHROPIC_API_KEY":    true,
-	"GEMINI_API_KEY":       true,
-	"GOOGLE_API_KEY":       true,
-	"AZURE_OPENAI_API_KEY": true,
+	"OPENROUTER_API_KEY":    true,
+	"OPENROUTER_KEY":        true,
+	"OPENAI_API_KEY":        true,
+	"ANTHROPIC_API_KEY":     true,
+	"GEMINI_API_KEY":        true,
+	"GOOGLE_API_KEY":        true,
+	"AZURE_OPENAI_API_KEY":  true,
+	"AZURE_OPENAI_ENDPOINT": true,
+	"CODEX_API_KEY":         true,
+}
+
+var blockedPaidEnvPrefixes = []string{
+	"OPENROUTER_",
+	"OPENAI_",
+	"ANTHROPIC_",
+	"CLAUDE_CODE_USE_",
+	"AWS_BEARER_TOKEN",
+}
+
+func isBlockedPaidEnvVar(k string) bool {
+	up := strings.ToUpper(strings.TrimSpace(k))
+	if up == "" {
+		return false
+	}
+	if blockedPaidEnvVars[up] {
+		return true
+	}
+	if strings.HasSuffix(up, "_API_KEY") || strings.HasSuffix(up, "_AUTH_TOKEN") {
+		return true
+	}
+	for _, pref := range blockedPaidEnvPrefixes {
+		if strings.HasPrefix(up, pref) {
+			return true
+		}
+	}
+	return false
 }
 
 type Config struct {
@@ -53,6 +82,7 @@ type Config struct {
 	CommandEnv            map[string]string                   `json:"command_env,omitempty"`
 	SubscriptionAuthFiles []string                            `json:"subscription_auth_files,omitempty"`
 	TurnTimeoutSeconds    int                                 `json:"turn_timeout_seconds,omitempty"`
+	BindTimeoutSeconds    int                                 `json:"bind_timeout_seconds,omitempty"`
 	UnitMode              string                              `json:"unit_mode,omitempty"`
 }
 
@@ -195,8 +225,17 @@ func (c Config) Validate() error {
 		return fmt.Errorf("unsupported installed campaign launcher driver %q", c.Driver)
 	}
 	if c.SubscriptionOnly || c.NoPaidFallback {
+		if !strings.HasPrefix(c.Route, "subscription:") {
+			return fmt.Errorf("route %q prohibited by subscription_only/no_paid_fallback; must start with subscription:", c.Route)
+		}
+		for _, s := range c.Slots {
+			eff, _ := c.EffectiveSlot(s.ID)
+			if !strings.HasPrefix(eff.Route, "subscription:") {
+				return fmt.Errorf("slot %q route %q prohibited by subscription_only/no_paid_fallback; must start with subscription:", s.ID, eff.Route)
+			}
+		}
 		for k := range c.CommandEnv {
-			if blockedPaidEnvVars[k] {
+			if isBlockedPaidEnvVar(k) {
 				return fmt.Errorf("paid fallback env var %s prohibited by subscription_only/no_paid_fallback", k)
 			}
 		}
@@ -208,6 +247,9 @@ func (c Config) Validate() error {
 	}
 	if c.TurnTimeoutSeconds < 0 || c.TurnTimeoutSeconds > 7200 {
 		return fmt.Errorf("turn_timeout_seconds must be 0..7200")
+	}
+	if c.BindTimeoutSeconds < 0 || c.BindTimeoutSeconds > 3600 {
+		return fmt.Errorf("bind_timeout_seconds must be 0..3600")
 	}
 	for _, af := range c.SubscriptionAuthFiles {
 		if !filepath.IsAbs(af) || filepath.Clean(af) != af {
@@ -255,7 +297,7 @@ func SanitizedEnv(base []string, extra map[string]string, ctxPath string, subOnl
 }
 
 func shouldStripEnv(k string, stripPaid bool) bool {
-	if stripPaid && blockedPaidEnvVars[k] {
+	if stripPaid && isBlockedPaidEnvVar(k) {
 		return true
 	}
 	return strings.EqualFold(k, "CAIRN_WAKE_CONTEXT")

@@ -553,7 +553,11 @@ func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation
 				return nil, err
 			}
 			if !alive {
-				if err := ns.Retire(ctx, "", 0); err != nil {
+				if (value.Truth(state.Get("host_managed_wake")) || value.Truth(config.Get("_role_launch"))) && value.Truth(state.Get("agent")) {
+					if err := ns.PauseHostTurn(ctx, "", 0); err != nil {
+						return nil, err
+					}
+				} else if err := ns.Retire(ctx, "", 0); err != nil {
 					return nil, err
 				}
 			} else if value.SameText(config.Get("harness"), "claude") && value.Truth(state.Get("process")) && DaemonWorkerOfAt(c.ProcRoot, wakeProcessRef(process), wakeProcessRef(state.Get("process"))) {
@@ -569,7 +573,14 @@ func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation
 	}
 	if value.SameText(observation.Get("phase"), "leave") {
 		if value.Truth(state) && sameProc && !value.Truth(state.Get("retired")) {
-			if err := ns.Retire(ctx, "turn_ended", 1500*time.Millisecond); err != nil {
+			if (value.Truth(state.Get("host_managed_wake")) || value.Truth(config.Get("_role_launch"))) && value.Truth(state.Get("agent")) {
+				if err := c.setHostManagedIdleBeforePause(ctx, config, state); err != nil {
+					return nil, err
+				}
+				if err := ns.PauseHostTurn(ctx, "turn_ended", 1500*time.Millisecond); err != nil {
+					return nil, err
+				}
+			} else if err := ns.Retire(ctx, "turn_ended", 1500*time.Millisecond); err != nil {
 				return nil, err
 			}
 		}
@@ -580,6 +591,34 @@ func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation
 		return nil, err
 	}
 	return c.handleHookPostSession(ctx, ns, config, event, observation, wakeVal, hookConfigPath, bridgeDeadline, reports, !hadAgent, errOut)
+}
+
+func (c *CLI) setHostManagedIdleBeforePause(ctx context.Context, config, state *value.Value) error {
+	current := state.Get("agent")
+	if !value.Truth(current) {
+		return nil
+	}
+	meta := current.Get("metadata")
+	if meta == nil || meta.Kind != value.Object || value.SameText(meta.Get("state"), "idle") {
+		return nil
+	}
+	ref, err := c.sessionRef(current)
+	if err != nil {
+		return err
+	}
+	nextMeta := nativeClone(meta)
+	nextMeta.Set("state", value.Text("idle"))
+	updated, err := c.call(ctx, config, "agent-context", nativeMap(
+		"request_id", c.newUUID(),
+		"session", ref,
+		"expected_revision", current.Get("context_revision"),
+		"metadata", nextMeta,
+	), NativeCallOptions{})
+	if err != nil {
+		return err
+	}
+	state.Set("agent", updated)
+	return nil
 }
 
 func (c *CLI) ensureHookAgentSession(ctx context.Context, ns *NativeSession, config, observation, process, wakeVal *value.Value, sameProc bool) error {

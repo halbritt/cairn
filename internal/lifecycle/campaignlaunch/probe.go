@@ -46,21 +46,68 @@ func CheckSlotRouteReady(cfg Config, slotID string, lookupEnv func(string) strin
 			return false, "driver_unavailable"
 		}
 	}
-	if !(cfg.SubscriptionOnly || cfg.NoPaidFallback) || !strings.HasPrefix(eff.Route, "subscription:") {
+	if !(cfg.SubscriptionOnly || cfg.NoPaidFallback) {
 		return true, ""
 	}
-	authFiles := cfg.SubscriptionAuthFiles
-	if len(authFiles) == 0 {
-		if def := defaultSubscriptionAuthPath(eff.Harness, envGet); def != "" {
-			authFiles = []string{def}
-		}
+	if !strings.HasPrefix(eff.Route, "subscription:") {
+		return false, "subscription_route_required"
 	}
+	authFiles := resolvedSubscriptionAuthFiles(cfg, eff.Harness, envGet)
 	for _, p := range authFiles {
 		if code := validateSubscriptionAuthFile(eff.Harness, p); code != "" {
 			return false, code
 		}
 	}
 	return true, ""
+}
+
+func resolvedSubscriptionAuthFiles(cfg Config, harness string, envGet func(string) string) []string {
+	if len(cfg.SubscriptionAuthFiles) > 0 {
+		return cfg.SubscriptionAuthFiles
+	}
+	if def := defaultSubscriptionAuthPath(harness, envGet); def != "" {
+		return []string{def}
+	}
+	return nil
+}
+
+// applyValidatedAuthEnv pins child auth-directory env vars (CODEX_HOME /
+// CLAUDE_CONFIG_DIR) to the validated subscription auth directory when
+// subscription_only or no_paid_fallback holds and the caller did not already
+// supply an explicit override.
+func applyValidatedAuthEnv(cfg Config, eff EffectiveExecution, lookupEnv func(string) string, extra map[string]string) map[string]string {
+	out := make(map[string]string, len(extra)+2)
+	for k, v := range extra {
+		out[k] = v
+	}
+	if !(cfg.SubscriptionOnly || cfg.NoPaidFallback) {
+		return out
+	}
+	envGet := func(k string) string {
+		if v, ok := out[k]; ok {
+			return v
+		}
+		if lookupEnv != nil {
+			return lookupEnv(k)
+		}
+		return os.Getenv(k)
+	}
+	files := resolvedSubscriptionAuthFiles(cfg, eff.Harness, envGet)
+	if len(files) == 0 {
+		return out
+	}
+	authDir := filepath.Dir(files[0])
+	switch strings.ToLower(eff.Harness) {
+	case "codex":
+		if _, ok := out["CODEX_HOME"]; !ok && authDir != "" {
+			out["CODEX_HOME"] = authDir
+		}
+	case "claude":
+		if _, ok := out["CLAUDE_CONFIG_DIR"]; !ok && authDir != "" {
+			out["CLAUDE_CONFIG_DIR"] = authDir
+		}
+	}
+	return out
 }
 
 func resolveExecutable(bin, pathEnv string) (string, error) {

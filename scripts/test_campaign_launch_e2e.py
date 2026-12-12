@@ -99,6 +99,8 @@ def make_cairn_handler(state: MockCairnState):
                     slot["revision"] += 1
                     slot["health"] = req["health"]
                     slot["reason"] = req["reason"]
+                    if "retry_at" in req:
+                        slot["retry_at"] = req["retry_at"]
                     if "route_ready" in req:
                         slot["route_ready"] = bool(req["route_ready"])
                     state.launchers[req["name"]] = slot
@@ -142,6 +144,8 @@ def make_cairn_handler(state: MockCairnState):
                             return 200, {"ok": True, "status": "OK", "data": _start_obj(item)}
                     return 404, {"ok": False, "status": "NOT_FOUND", "message": "missing"}
                 if op == "campaign-launch-list":
+                    if req.get("limit", 0) > 100:
+                        return 400, {"ok": False, "status": "INVALID_REQUEST", "message": "limit exceeds 100"}
                     lid = req.get("launcher_id", "")
                     items = [
                         {"start_id": v["start_id"], "campaign": v.get("campaign", ""), "role": _role_obj(v)}
@@ -214,7 +218,9 @@ def make_cairn_handler(state: MockCairnState):
                     }}
                 if op == "session-inbox-finish":
                     return 200, {"ok": True, "status": "OK", "data": {"ok": True}}
-                return 200, {"ok": True, "status": "OK", "data": {}}
+                if op in ("agent-leave", "agent-directory", "session-inbox-active", "session-inbox-claim-abort", "session-attempt-open", "session-attempt-close", "version"):
+                    return 200, {"ok": True, "status": "OK", "data": {"agents": []} if op == "agent-directory" else {}}
+                return 404, {"ok": False, "status": "NOT_FOUND", "message": f"unknown operation {op}"}
     return Handler
 
 

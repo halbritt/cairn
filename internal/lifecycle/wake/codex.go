@@ -260,13 +260,36 @@ func CanResumeCodexQueued(prior WakeEnvelope, endpoint *CodexQueueEndpoint, nati
 
 // CodexQueueClient configures timeouts, read budget, and optional test UID override.
 type CodexQueueClient struct {
-	ConnectTimeout time.Duration
-	RPCTimeout     time.Duration
-	MaxPeerBytes   int64
-	ExpectedUID    *uint32
-	Now            func() time.Time
-	BeforeCall     func(method string, rpc *codexRPC)
+	ConnectTimeout      time.Duration
+	RPCTimeout          time.Duration
+	MaxPeerBytes        int64
+	NoLifetimeReadLimit bool
+	ExpectedUID         *uint32
+	Now                 func() time.Time
+	BeforeCall          func(method string, rpc *codexRPC)
 }
+
+// switchableLimitConn bounds reads to a handshake cap and can switch to
+// unbounded lifetime reads once WebSocket framing enforces per-message limits.
+type switchableLimitConn struct {
+	raw       net.Conn
+	limited   net.Conn
+	unlimited bool
+}
+
+func (c *switchableLimitConn) Read(p []byte) (int, error) {
+	if c.unlimited || c.limited == nil {
+		return c.raw.Read(p)
+	}
+	return c.limited.Read(p)
+}
+func (c *switchableLimitConn) Write(p []byte) (int, error)        { return c.raw.Write(p) }
+func (c *switchableLimitConn) Close() error                       { return c.raw.Close() }
+func (c *switchableLimitConn) LocalAddr() net.Addr                { return c.raw.LocalAddr() }
+func (c *switchableLimitConn) RemoteAddr() net.Addr               { return c.raw.RemoteAddr() }
+func (c *switchableLimitConn) SetDeadline(t time.Time) error      { return c.raw.SetDeadline(t) }
+func (c *switchableLimitConn) SetReadDeadline(t time.Time) error  { return c.raw.SetReadDeadline(t) }
+func (c *switchableLimitConn) SetWriteDeadline(t time.Time) error { return c.raw.SetWriteDeadline(t) }
 
 type perOpTimeoutConn struct {
 	net.Conn
@@ -373,8 +396,9 @@ func (c CodexQueueClient) open(ctx context.Context, endpoint string, process Pro
 		_ = rawConn.Close()
 		return nil, ProcessRef{}, &CodexQueueUnavailable{Message: "native queue endpoint is unavailable", Cause: err}
 	}
+	swConn := &switchableLimitConn{raw: rawConn, limited: limitedConn}
 
-	opConn := &perOpTimeoutConn{Conn: limitedConn, timeout: c.connectTimeout()}
+	opConn := &perOpTimeoutConn{Conn: swConn, timeout: c.connectTimeout()}
 	ws, err := wsHandshake(opConn)
 	if err != nil {
 		_ = limitedConn.Close()
@@ -383,6 +407,9 @@ func (c CodexQueueClient) open(ctx context.Context, endpoint string, process Pro
 			return nil, ProcessRef{}, &CodexQueueUnavailable{Message: "native queue handshake did not complete within byte limit", Cause: err}
 		}
 		return nil, ProcessRef{}, &CodexQueueUnavailable{Message: "native queue endpoint is unavailable", Cause: err}
+	}
+	if c.NoLifetimeReadLimit {
+		swConn.unlimited = true
 	}
 	return ws, peer, nil
 }

@@ -58,10 +58,30 @@ class InstallCampaignLauncherTest(unittest.TestCase):
             dest, unit_path = mod.install(bin_path, cfg_file, home, units, activate_unit=False)
             self.assertEqual(dest, home / "campaign-launchers" / "starter-codex.json")
             self.assertTrue(dest.exists())
+            self.assertEqual(os.stat(dest).st_mode & 0o777, 0o600)
+            self.assertEqual(os.stat(unit_path).st_mode & 0o777, 0o644)
             unit_text = unit_path.read_text()
             self.assertIn("ExecStart=", unit_text)
             self.assertIn("serve --config", unit_text)
             self.assertIn("KillMode=control-group", unit_text)
+
+            # Changing capacity_key/model without --force must be refused; --force succeeds.
+            changed_cfg = json.loads(cfg_file.read_text())
+            changed_cfg["model"] = "gpt-5-codex-v2"
+            cfg_file.write_text(json.dumps(changed_cfg))
+            with self.assertRaises(ValueError):
+                mod.install(bin_path, cfg_file, home, units, activate_unit=False)
+            mod.install(bin_path, cfg_file, home, units, activate_unit=False, force=True)
+
+            # Route not ready (missing auth file) must fail closed unless --allow-not-ready.
+            auth.unlink()
+            with self.assertRaises(ValueError):
+                mod.install(bin_path, cfg_file, home, units, activate_unit=False, force=True)
+
+            # Uninstall removes both config and unit cleanly.
+            mod.uninstall("starter-codex", home, units, deactivate_unit=False)
+            self.assertFalse(dest.exists())
+            self.assertFalse(unit_path.exists())
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/halbritt/cairn/core"
@@ -100,9 +101,12 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 		return errors.New(reasonCode)
 	}
 
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	var leaseLost, bindTimedOut atomic.Bool
 	renewStop := make(chan struct{})
 	defer close(renewStop)
-	go keepLeaseAlive(ctx, client, cfg, rec, renewStop)
+	go keepLeaseAlive(runCtx, cancelRun, client, cfg, rec, renewStop, &leaseLost, &bindTimedOut)
 
 	var drvErr error
 	switch cfg.Driver {
@@ -110,28 +114,48 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 		if !strings.EqualFold(eff.Harness, "codex") {
 			drvErr = fmt.Errorf("codex-app-server driver cannot run harness %q", eff.Harness)
 		} else {
-			drvErr = runCodexAppServerRole(ctx, cfg, eff, &rec, client, opts)
+			drvErr = runCodexAppServerRole(runCtx, cfg, eff, &rec, client, opts)
 		}
 	case "command-session":
-		drvErr = runCommandSessionRole(ctx, cfg, eff, &rec, client, opts)
+		drvErr = runCommandSessionRole(runCtx, cfg, eff, &rec, client, opts)
 	default:
 		drvErr = fmt.Errorf("unsupported installed campaign launcher driver %q", cfg.Driver)
 	}
 
 	var pf *ProviderFailureError
-	if errors.As(drvErr, &pf) {
+	switch {
+	case leaseLost.Load():
+		if rec.AgentID != "" && rec.ExecutionID != "" {
+			_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: rec.AgentID, ExecutionID: rec.ExecutionID})
+		}
+		return nil
+	case bindTimedOut.Load():
+		_, _ = client.FailLaunch(context.Background(), cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, "bind_timeout", "continuing role did not register and bind within bind deadline")
+		return errors.New("bind_timeout")
+	case errors.As(drvErr, &pf):
 		writeHealthAlert(cfg.StateDirectory, attemptID, pf.Code, pf.Message, 300)
 		_, _ = client.FailLaunch(context.Background(), cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, pf.Code, pf.Message)
-	} else if drvErr != nil && ctx.Err() == nil {
+	case drvErr != nil && ctx.Err() == nil:
 		_, _ = client.FailLaunch(context.Background(), cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, "role_run_failed", drvErr.Error())
+	case ctx.Err() != nil && rec.AgentID != "" && rec.ExecutionID != "":
+		_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: rec.AgentID, ExecutionID: rec.ExecutionID})
 	}
 	return drvErr
 }
 
 func envLookupToFunc(fn func(string) string) func(string) string { return fn }
 
-func keepLeaseAlive(ctx context.Context, client Client, cfg Config, rec AttemptRecord, stop <-chan struct{}) {
-	ticker := time.NewTicker(25 * time.Second)
+func keepLeaseAlive(ctx context.Context, cancel context.CancelFunc, client Client, cfg Config, rec AttemptRecord, stop <-chan struct{}, leaseLost, bindTimedOut *atomic.Bool) {
+	bindTimeout := time.Duration(cfg.BindTimeoutSeconds) * time.Second
+	if bindTimeout <= 0 {
+		bindTimeout = 120 * time.Second
+	}
+	bindDeadline := time.Now().Add(bindTimeout)
+	interval := 25 * time.Second
+	if bindTimeout < interval {
+		interval = max(bindTimeout/3, 50*time.Millisecond)
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -141,8 +165,21 @@ func keepLeaseAlive(ctx context.Context, client Client, cfg Config, rec AttemptR
 			return
 		case <-ticker.C:
 			latest, err := readAttemptRecord(cfg.StateDirectory, rec.AttemptID)
-			if err == nil && latest.AgentID == "" {
-				_, _ = client.RenewLaunch(ctx, cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, 90)
+			if err != nil || latest.AgentID != "" {
+				return
+			}
+			if time.Now().After(bindDeadline) {
+				bindTimedOut.Store(true)
+				cancel()
+				return
+			}
+			if _, err := client.RenewLaunch(ctx, cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, 90); err != nil {
+				switch core.Code(err) {
+				case "STALE_LEASE", "INVALID_STATE", "NOT_FOUND", "AUTHORITY_DENIED":
+					leaseLost.Store(true)
+					cancel()
+					return
+				}
 			}
 		}
 	}
@@ -179,19 +216,34 @@ func buildRolePrompt(cfg Config, eff EffectiveExecution, rec AttemptRecord) stri
 func syncBindingFromContext(ctx context.Context, cfg Config, rec *AttemptRecord, client Client, threadID string) error {
 	rc, err := readRoleContext(rec.ContextFile)
 	changed := false
+	needBind := false
 	if err == nil {
 		if rc.Schema != RoleLaunchContextSchema || rc.AttemptID != rec.AttemptID || rc.StartID != rec.StartID || rc.Role != rec.Role || rc.Collection != cfg.Repo {
 			return fmt.Errorf("role launch context receipt ownership mismatch for attempt %s", rec.AttemptID)
+		}
+		if rc.NativeSessionID != "" {
+			if threadID != "" && threadID != rc.NativeSessionID {
+				return fmt.Errorf("native session identity mismatch for attempt %s: tool reported %q, hook receipt recorded %q", rec.AttemptID, threadID, rc.NativeSessionID)
+			}
+			threadID = rc.NativeSessionID
 		}
 		if rc.Session != nil {
 			if rc.Session.AgentID == "" || rc.Session.ExecutionID == "" {
 				return fmt.Errorf("incomplete session receipt in %s", rec.ContextFile)
 			}
+			if rec.AgentID != "" && rec.AgentID != rc.Session.AgentID {
+				return fmt.Errorf("session agent identity mismatch for attempt %s: expected %s, got %s", rec.AttemptID, rec.AgentID, rc.Session.AgentID)
+			}
 			if rec.AgentID != rc.Session.AgentID || rec.ExecutionID != rc.Session.ExecutionID {
+				if rec.ExecutionID != "" && rec.ExecutionID != rc.Session.ExecutionID {
+					rec.PreviousExecutionID = rec.ExecutionID
+					rec.BindRequestID = ""
+				}
 				rec.AgentID = rc.Session.AgentID
 				rec.ExecutionID = rc.Session.ExecutionID
 				rec.SessionInbox = rc.SessionInbox
 				changed = true
+				needBind = !bindReceiptMatches(rc.Bound, rec)
 			}
 		}
 	} else if !os.IsNotExist(err) {
@@ -202,10 +254,22 @@ func syncBindingFromContext(ctx context.Context, cfg Config, rec *AttemptRecord,
 		changed = true
 	}
 	if changed {
-		if rec.AgentID != "" && rec.ExecutionID != "" {
-			if _, err := client.BindLaunch(ctx, cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, rec.AgentID, rec.ExecutionID); err != nil {
-				return err
+		if needBind && rec.AgentID != "" && rec.ExecutionID != "" {
+			boundState, alreadyBound, checkErr := roleAlreadyBoundOnServer(ctx, client, cfg.Repo, rec.StartID, rec.Role, rec.AgentID, rec.ExecutionID)
+			if checkErr == nil && alreadyBound {
+				rec.Status = boundState
+			} else {
+				if rec.BindRequestID == "" {
+					rec.BindRequestID = newUUID()
+					rec.UpdatedAt = time.Now().UTC()
+					_ = writeJSONAtomic(attemptRecordPath(cfg.StateDirectory, rec.AttemptID), rec)
+				}
+				if _, err := client.BindLaunchWithRequestID(ctx, rec.BindRequestID, cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, rec.AgentID, rec.ExecutionID); err != nil {
+					return err
+				}
+				rec.Status = "bound"
 			}
+		} else if !needBind && rec.AgentID != "" && rec.ExecutionID != "" && rec.Status == "claimed" {
 			rec.Status = "bound"
 		}
 		rec.UpdatedAt = time.Now().UTC()
@@ -214,13 +278,37 @@ func syncBindingFromContext(ctx context.Context, cfg Config, rec *AttemptRecord,
 	return nil
 }
 
+func bindReceiptMatches(b *RoleLaunchBindReceipt, rec *AttemptRecord) bool {
+	if b == nil {
+		return false
+	}
+	return b.AttemptID == rec.AttemptID &&
+		b.StartID == rec.StartID &&
+		b.Role == rec.Role &&
+		b.AgentID == rec.AgentID &&
+		b.ExecutionID == rec.ExecutionID
+}
+
+func roleAlreadyBoundOnServer(ctx context.Context, client Client, repo, startID, roleName, agentID, executionID string) (string, bool, error) {
+	st, err := client.GetStart(ctx, repo, startID)
+	if err != nil {
+		return "", false, err
+	}
+	wantPrincipal := "agent/" + agentID
+	for _, r := range st.Roles {
+		if r.Role == roleName {
+			ok := r.Principal == wantPrincipal && r.ExecutionID == executionID && (r.State == core.CampaignRoleBound || r.State == core.CampaignRoleEnrolled)
+			return r.State, ok, nil
+		}
+	}
+	return "", false, fmt.Errorf("role %q not found in start %s", roleName, startID)
+}
+
 func writeHealthAlert(stateDir, attemptID, code, reason string, cooldown int) {
 	if reason == "" {
 		reason = code
 	}
-	if len(reason) > 280 {
-		reason = reason[:280]
-	}
+	reason = truncateUTF8(reason, 280)
 	_ = writeJSONAtomic(filepath.Join(stateDir, "health-alerts", attemptID+".json"), HealthAlert{
 		AttemptID: attemptID,
 		Code:      code,

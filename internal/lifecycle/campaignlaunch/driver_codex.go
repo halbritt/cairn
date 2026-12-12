@@ -31,7 +31,7 @@ func runCodexAppServerRole(ctx context.Context, cfg Config, eff EffectiveExecuti
 	args := append([]string{"app-server", "--listen", "unix://" + sockPath}, extraArgs...)
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = rec.Workspace
-	cmd.Env = SanitizedEnv(os.Environ(), cfg.CommandEnv, rec.ContextFile, cfg.SubscriptionOnly, cfg.NoPaidFallback)
+	cmd.Env = SanitizedEnv(os.Environ(), applyValidatedAuthEnv(cfg, eff, opts.LookupEnv, cfg.CommandEnv), rec.ContextFile, cfg.SubscriptionOnly, cfg.NoPaidFallback)
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

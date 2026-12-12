@@ -45,7 +45,7 @@ func NewSupervisor(cfgPath string, cfg Config, opts SupervisorOptions) (*Supervi
 		if cfg.UnitMode == "process" {
 			opts.Runner = NewProcessRoleRunner(cfg.StateDirectory)
 		} else {
-			opts.Runner = SystemdRoleRunner{}
+			opts.Runner = SystemdRoleRunner{LauncherName: cfg.Name}
 		}
 	}
 	if opts.Executable == "" {
@@ -156,31 +156,81 @@ func (s *Supervisor) Start(ctx context.Context) error {
 }
 
 func (s *Supervisor) reconcileOnStart(ctx context.Context) error {
-	launches, err := s.client.ListLaunches(ctx, s.cfg)
+	activeIDs, err := s.runner.ActiveAttempts(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("reconcile active attempts: %w", err)
 	}
-	activeIDs, _ := s.runner.ActiveAttempts(ctx)
 	activeSet := make(map[string]bool, len(activeIDs))
 	for _, id := range activeIDs {
 		activeSet[id] = true
 	}
-	resumed := make(map[string]bool)
+	handled := make(map[string]bool)
+	// First reconcile locally persisted attempts against campaign-start-get so
+	// closed/superseded starts retire while interrupted active bound/enrolled
+	// sessions on open or ready starts resume cleanly preserving their original
+	// harness/model/route/agent identity.
+	records, _ := listAttemptRecords(s.cfg.StateDirectory)
+	for _, rec := range records {
+		handled[rec.AttemptID] = true
+		st, err := s.client.GetStart(ctx, s.cfg.Repo, rec.StartID)
+		if err != nil {
+			if core.Code(err) == "NOT_FOUND" {
+				if activeSet[rec.AttemptID] {
+					_ = s.runner.Stop(ctx, rec.AttemptID)
+				}
+				removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
+			} else {
+				fmt.Fprintf(s.opts.Log, "reconcile get start %s for attempt %s: %v\n", rec.StartID, rec.AttemptID, err)
+			}
+			continue
+		}
+		if shouldRetireAttempt(st, rec) {
+			if activeSet[rec.AttemptID] {
+				_ = s.runner.Stop(ctx, rec.AttemptID)
+			}
+			removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
+			continue
+		}
+		if activeSet[rec.AttemptID] {
+			continue
+		}
+		roleObj := startRoleByName(st, rec.Role)
+		if roleObj == nil {
+			removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
+			continue
+		}
+		nativeID := rec.NativeSessionID
+		if nativeID == "" && roleObj.Launch != nil {
+			nativeID = roleObj.Launch.ExpectedNativeSession
+		}
+		if nativeID != "" {
+			if rec.ContextFile == "" {
+				rec.ContextFile = roleContextPath(s.cfg.StateDirectory, rec.AttemptID)
+			}
+			if _, statErr := os.Stat(rec.ContextFile); os.IsNotExist(statErr) {
+				if err := s.writeRoleContextFile(rec.AttemptID, rec.StartID, rec.Role, nativeID); err != nil {
+					fmt.Fprintf(s.opts.Log, "reconcile attempt %s write context: %v\n", rec.AttemptID, err)
+					continue
+				}
+			}
+			if err := s.runner.Start(ctx, s.opts.Executable, s.cfgPath, rec.AttemptID); err != nil {
+				fmt.Fprintf(s.opts.Log, "reconcile local resume %s failed: %v\n", rec.AttemptID, err)
+			}
+		} else if roleObj.State == core.CampaignRoleLaunching {
+			_, _ = s.client.FailLaunch(ctx, s.cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, "interrupted_before_bind", "host role process stopped before binding native session")
+			removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
+		}
+	}
+
+	launches, err := s.client.ListLaunches(ctx, s.cfg)
+	if err != nil {
+		return err
+	}
 	for _, l := range launches {
-		if l.State != "launching" && l.State != "bound" {
+		if (l.State != "launching" && l.State != "bound") || validateAttemptID(l.AttemptID) != nil || activeSet[l.AttemptID] || handled[l.AttemptID] {
 			continue
 		}
-		if l.AttemptID == "" {
-			continue
-		}
-		if activeSet[l.AttemptID] {
-			continue
-		}
-		rec, recErr := readAttemptRecord(s.cfg.StateDirectory, l.AttemptID)
 		nativeID := l.NativeSessionID
-		if nativeID == "" && recErr == nil {
-			nativeID = rec.NativeSessionID
-		}
 		if nativeID != "" {
 			if err := s.writeAttemptAndContext(l, nativeID); err != nil {
 				fmt.Fprintf(s.opts.Log, "reconcile attempt %s write context: %v\n", l.AttemptID, err)
@@ -189,64 +239,84 @@ func (s *Supervisor) reconcileOnStart(ctx context.Context) error {
 			if err := s.runner.Start(ctx, s.opts.Executable, s.cfgPath, l.AttemptID); err != nil {
 				fmt.Fprintf(s.opts.Log, "reconcile resume %s failed: %v\n", l.AttemptID, err)
 			}
-			resumed[l.AttemptID] = true
 			continue
 		}
 		if l.State == "launching" {
 			_, _ = s.client.FailLaunch(ctx, s.cfg.Repo, l.StartID, l.Role, l.AttemptID, "interrupted_before_bind", "host role process stopped before binding native session")
 		}
 	}
-	// Also reconcile locally persisted attempts against campaign-start-get so
-	// closed/superseded starts clean up while interrupted active bound/enrolled
-	// sessions resume cleanly even after campaign-launch-list no longer lists them.
-	records, _ := listAttemptRecords(s.cfg.StateDirectory)
-	for _, rec := range records {
-		if activeSet[rec.AttemptID] || resumed[rec.AttemptID] {
-			continue
-		}
-		st, err := s.client.GetStart(ctx, s.cfg.Repo, rec.StartID)
-		if err != nil {
-			if core.Code(err) == "NOT_FOUND" {
-				removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
-			} else {
-				fmt.Fprintf(s.opts.Log, "reconcile get start %s for attempt %s: %v\n", rec.StartID, rec.AttemptID, err)
-			}
-			continue
-		}
-		var roleObj *core.CampaignStartRole
-		for i := range st.Roles {
-			if st.Roles[i].Role == rec.Role {
-				roleObj = &st.Roles[i]
-				break
-			}
-		}
-		if roleObj == nil || !st.Open {
-			removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
-			continue
-		}
-		if roleObj.Launch != nil && roleObj.Launch.AttemptID != "" && roleObj.Launch.AttemptID != rec.AttemptID {
-			removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
-			continue
-		}
-		switch roleObj.State {
-		case core.CampaignRoleLaunching, core.CampaignRoleBound, core.CampaignRoleEnrolled:
-			if roleObj.Principal != "" && rec.AgentID != "" && roleObj.Principal != "agent/"+rec.AgentID {
-				removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
-				continue
-			}
-			if rec.NativeSessionID != "" {
-				if err := s.runner.Start(ctx, s.opts.Executable, s.cfgPath, rec.AttemptID); err != nil {
-					fmt.Fprintf(s.opts.Log, "reconcile local resume %s failed: %v\n", rec.AttemptID, err)
-				}
-			} else if roleObj.State == core.CampaignRoleLaunching {
-				_, _ = s.client.FailLaunch(ctx, s.cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, "interrupted_before_bind", "host role process stopped before binding native session")
-				removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
-			}
-		case core.CampaignRolePlanned, core.CampaignRoleFailed, core.CampaignRoleDeclined, core.CampaignRoleReleased, core.CampaignRoleBlocked:
-			removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
+	return nil
+}
+
+func startRoleByName(st core.CampaignStart, role string) *core.CampaignStartRole {
+	for i := range st.Roles {
+		if st.Roles[i].Role == role {
+			return &st.Roles[i]
 		}
 	}
 	return nil
+}
+
+func shouldRetireAttempt(st core.CampaignStart, rec AttemptRecord) bool {
+	if !st.Open && st.State != core.CampaignStartReady {
+		return true
+	}
+	r := startRoleByName(st, rec.Role)
+	if r == nil {
+		return true
+	}
+	if r.Launch != nil && r.Launch.AttemptID != "" && r.Launch.AttemptID != rec.AttemptID {
+		return true
+	}
+	switch r.State {
+	case core.CampaignRoleLaunching, core.CampaignRoleBound, core.CampaignRoleEnrolled:
+		if r.Principal != "" && rec.AgentID != "" && r.Principal != "agent/"+rec.AgentID {
+			return true
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+func (s *Supervisor) retireFinishedAttempts(ctx context.Context, active []string) []string {
+	activeSet := make(map[string]bool, len(active))
+	for _, id := range active {
+		activeSet[id] = true
+	}
+	records, _ := listAttemptRecords(s.cfg.StateDirectory)
+	stopped := make(map[string]bool)
+	for _, rec := range records {
+		st, err := s.client.GetStart(ctx, s.cfg.Repo, rec.StartID)
+		if err != nil {
+			if core.Code(err) == "NOT_FOUND" {
+				if activeSet[rec.AttemptID] {
+					_ = s.runner.Stop(ctx, rec.AttemptID)
+					stopped[rec.AttemptID] = true
+				}
+				removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
+			}
+			continue
+		}
+		if !shouldRetireAttempt(st, rec) {
+			continue
+		}
+		if activeSet[rec.AttemptID] {
+			_ = s.runner.Stop(ctx, rec.AttemptID)
+			stopped[rec.AttemptID] = true
+		}
+		removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
+	}
+	if len(stopped) == 0 {
+		return active
+	}
+	remaining := make([]string, 0, len(active))
+	for _, id := range active {
+		if !stopped[id] {
+			remaining = append(remaining, id)
+		}
+	}
+	return remaining
 }
 
 func (s *Supervisor) Step(ctx context.Context) error {
@@ -257,6 +327,7 @@ func (s *Supervisor) Step(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	active = s.retireFinishedAttempts(ctx, active)
 	s.mu.Lock()
 	slot := s.slot
 	needBeat := now.Sub(s.lastBeatAt) >= s.opts.HeartbeatInterval || ready != s.routeReady || reason != s.routeWhy
@@ -277,6 +348,17 @@ func (s *Supervisor) Step(ctx context.Context) error {
 		s.lastBeatAt = now
 		s.mu.Unlock()
 		slot = updated
+	}
+	// Recover launcher health back to available once a transient cooldown has
+	// elapsed and the route probe reports ready (AR-M3). Never auto-clear an
+	// indefinite unavailable state (RetryAt == nil).
+	if ready && slot.Health == "unavailable" && slot.RetryAt != nil && !slot.RetryAt.After(now) {
+		if recovered, rErr := s.client.ChangeLauncherHealth(ctx, s.cfg.Repo, s.cfg.Name, slot.SupervisorID, slot.Revision, "available", "route recovered", nil, ready, reason); rErr == nil {
+			s.mu.Lock()
+			s.slot = recovered
+			s.mu.Unlock()
+			slot = recovered
+		}
 	}
 	if !ready || slot.Health != "available" || (slot.RetryAt != nil && slot.RetryAt.After(now)) {
 		return nil
@@ -315,7 +397,11 @@ func (s *Supervisor) Step(ctx context.Context) error {
 			_, _ = s.client.FailLaunch(ctx, s.cfg.Repo, l.StartID, l.Role, l.AttemptID, "slot_mismatch", "claimed launch does not match effective host slot")
 			continue
 		}
-		claimed, err := s.client.ClaimLaunch(ctx, s.cfg.Repo, l.StartID, l.Role, l.ExpectedBinding, s.opts.LeaseSeconds)
+		expectedBinding := l.ExpectedBinding
+		if expectedBinding == "" {
+			expectedBinding = s.cfg.CoordinationBinding
+		}
+		claimed, err := s.client.ClaimLaunch(ctx, s.cfg.Repo, l.StartID, l.Role, expectedBinding, s.opts.LeaseSeconds)
 		if err != nil {
 			continue
 		}
@@ -335,28 +421,42 @@ func (s *Supervisor) Step(ctx context.Context) error {
 	return nil
 }
 
+func (s *Supervisor) writeRoleContextFile(attemptID, startID, role, nativeID string) error {
+	if err := validateAttemptID(attemptID); err != nil {
+		return err
+	}
+	ctxPath := roleContextPath(s.cfg.StateDirectory, attemptID)
+	// Keep the dedicated launcher token host-only (never expose it to child
+	// processes via CAIRN_ROLE_LAUNCH_CONTEXT); the child registers under its
+	// ordinary profile and writes its session receipt, and the host driver
+	// performs the single authorized campaign-launch-bind call.
+	rc := RoleLaunchContext{
+		Schema:             RoleLaunchContextSchema,
+		NativeRegistration: true,
+		AttemptID:          attemptID,
+		StartID:            startID,
+		Role:               role,
+		Collection:         s.cfg.Repo,
+		Repo:               s.cfg.Repo,
+		Socket:             s.cfg.Socket,
+		NativeSessionID:    nativeID,
+	}
+	return writeJSONAtomic(ctxPath, rc)
+}
+
 func (s *Supervisor) writeAttemptAndContext(l CampaignStartLaunch, nativeID string) error {
+	if err := validateAttemptID(l.AttemptID); err != nil {
+		return err
+	}
 	slotID := ExtractSlotID(s.cfg.Name, l.LauncherID, l.CandidateID)
 	eff, err := s.cfg.EffectiveSlot(slotID)
 	if err != nil {
 		return err
 	}
-	ctxPath := roleContextPath(s.cfg.StateDirectory, l.AttemptID)
-	rc := RoleLaunchContext{
-		Schema:             RoleLaunchContextSchema,
-		NativeRegistration: true,
-		AttemptID:          l.AttemptID,
-		StartID:            l.StartID,
-		Role:               l.Role,
-		Collection:         s.cfg.Repo,
-		Repo:               s.cfg.Repo,
-		Socket:             s.cfg.Socket,
-		TokenFile:          s.cfg.TokenFile,
-		NativeSessionID:    nativeID,
-	}
-	if err := writeJSONAtomic(ctxPath, rc); err != nil {
+	if err := s.writeRoleContextFile(l.AttemptID, l.StartID, l.Role, nativeID); err != nil {
 		return err
 	}
+	ctxPath := roleContextPath(s.cfg.StateDirectory, l.AttemptID)
 	rec := AttemptRecord{
 		AttemptID:       l.AttemptID,
 		StartID:         l.StartID,

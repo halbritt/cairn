@@ -1000,7 +1000,7 @@ func (s *NativeSession) Settle(ctx context.Context, kind string, evidence, promp
 	}
 	return outcome, nil
 }
-func (s *NativeSession) Retire(ctx context.Context, reason string, timeout time.Duration) error {
+func (s *NativeSession) flushForExit(ctx context.Context, reason string, timeout time.Duration) (string, error) {
 	if reason == "" {
 		reason = "process_exited"
 	}
@@ -1008,48 +1008,71 @@ func (s *NativeSession) Retire(ctx context.Context, reason string, timeout time.
 		timeout = 4 * time.Second
 	}
 	if e := s.mapping(); e != nil {
-		return e
+		return "", e
 	}
 	s.Record.Set("ending", value.Boolean(true))
 	if s.Record.Get("ending_reason") == nil {
 		s.Record.Set("ending_reason", value.Text(reason))
 	}
 	if e := s.Save(); e != nil {
-		return e
+		return "", e
 	}
 	if !value.Truth(s.Record.Get("agent")) {
 		registration, e := nativeRequired(s.Record, "registration")
 		if e != nil {
-			return e
+			return "", e
 		}
 		agent, e := s.call(ctx, "agent-register", registration, NativeCallOptions{Timeout: timeout})
 		if e != nil {
-			return e
+			return "", e
 		}
 		s.Record.Set("agent", agent)
 		if e = s.Save(); e != nil {
-			return e
+			return "", e
 		}
 	}
 	if value.Truth(s.Record.Get("organic_claim_intent")) || value.Truth(s.Record.Get("organic_advance_intent")) {
 		if _, e := s.Recover(ctx); e != nil {
 			if !nativeContains([]string{"NOT_FOUND", "AUTHORITY_DENIED"}, nativeCode(e)) {
-				return e
+				return "", e
 			}
 			if e = s.retirementOrganicControl(ctx); e != nil {
-				return e
+				return "", e
 			}
 		}
 	}
 	if s.Host.Journal == nil {
-		return &value.ProfileUnavailable{}
+		return "", &value.ProfileUnavailable{}
 	}
 	flushed, e := s.Host.Journal.Flush(ctx, s.Config, s.Record, FlushAll)
 	if e != nil {
-		return e
+		return "", e
 	}
 	if !flushed {
-		return nativeRefusal("INTENT_PENDING", "a journaled inbox command is still uncertain; the session stays until it settles")
+		return "", nativeRefusal("INTENT_PENDING", "a journaled inbox command is still uncertain; the session stays until it settles")
+	}
+	return nativeText(s.Record.Get("ending_reason")), nil
+}
+
+// PauseHostTurn finishes local turn/journal state and releases the host lock
+// on a host-managed single-turn exit without calling agent-leave so continuing
+// roles remain reachable between turns.
+func (s *NativeSession) PauseHostTurn(ctx context.Context, reason string, timeout time.Duration) error {
+	endingReason, e := s.flushForExit(ctx, reason, timeout)
+	if e != nil {
+		return e
+	}
+	if _, e = s.releaseHost(ctx, endingReason, true); e != nil {
+		return e
+	}
+	s.Record.Set("retired", value.Boolean(true))
+	return s.Save()
+}
+
+func (s *NativeSession) Retire(ctx context.Context, reason string, timeout time.Duration) error {
+	endingReason, e := s.flushForExit(ctx, reason, timeout)
+	if e != nil {
+		return e
 	}
 	ref, e := s.sessionRef(s.Record.Get("agent"))
 	if e != nil {
@@ -1058,7 +1081,7 @@ func (s *NativeSession) Retire(ctx context.Context, reason string, timeout time.
 	if _, e = s.call(ctx, "agent-leave", ref, NativeCallOptions{Timeout: timeout}); e != nil && !nativeContains(RetiredSessionCodes, nativeCode(e)) {
 		return e
 	}
-	if _, e = s.releaseHost(ctx, nativeText(s.Record.Get("ending_reason")), true); e != nil {
+	if _, e = s.releaseHost(ctx, endingReason, true); e != nil {
 		return e
 	}
 	s.Record.Set("retired", value.Boolean(true))

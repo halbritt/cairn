@@ -59,14 +59,51 @@ func (c *CLI) registration(config, observation, metadata *value.Value) *value.Va
 	return req
 }
 
-func (c *CLI) openContextJSON(config *value.Value, envVar, expectedSchema string, extraKeys ...string) (*value.Value, error) {
+var allowedRoleLaunchContextKeys = map[string]bool{
+	"schema":              true,
+	"native_registration": true,
+	"attempt_id":          true,
+	"start_id":            true,
+	"role":                true,
+	"collection":          true,
+	"repo":                true,
+	"socket":              true,
+	"token_file":          true,
+	"native_session_id":   true,
+	"session":             true,
+	"session_inbox":       true,
+	"bound":               true,
+}
+
+func (c *CLI) openContextJSON(config *value.Value, envVar, expectedSchema string, strictRole bool, extraKeys ...string) (*value.Value, error) {
 	path, _ := c.lookupEnv(envVar)
 	if path == "" {
 		return nil, nil
 	}
-	f, err := os.Open(path)
+	var f *os.File
+	var err error
+	if strictRole {
+		f, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	} else {
+		f, err = os.Open(path)
+	}
 	if err != nil {
 		return nil, err
+	}
+	if strictRole {
+		info, statErr := f.Stat()
+		if statErr != nil {
+			_ = f.Close()
+			return nil, statErr
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+			_ = f.Close()
+			return nil, nativeRefusal("INVALID_HOST", "role launch context must be an owner-only regular file")
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != uint32(os.Geteuid()) {
+			_ = f.Close()
+			return nil, nativeRefusal("INVALID_HOST", "role launch context must be owned by the current user")
+		}
 	}
 	raw, readErr := io.ReadAll(io.LimitReader(f, 32769))
 	_ = f.Close()
@@ -83,31 +120,49 @@ func (c *CLI) openContextJSON(config *value.Value, envVar, expectedSchema string
 	if ctxObj == nil || ctxObj.Kind != value.Object {
 		return nil, nativeRefusal("INVALID_HOST", "launch context must be a JSON object")
 	}
+	if strictRole {
+		for _, member := range ctxObj.Members {
+			k := string(member.Key)
+			if !allowedRoleLaunchContextKeys[k] {
+				return nil, nativeRefusal("INVALID_HOST", "unexpected key in role launch context: "+k)
+			}
+		}
+	}
 	if !value.SameText(ctxObj.Get("schema"), expectedSchema) || !value.Truth(ctxObj.Get("native_registration")) {
 		return nil, nil
 	}
 	if ctxObj.Get("native_registration").Kind != value.Bool || !ctxObj.Get("native_registration").Boolean {
 		return nil, nativeRefusal("INVALID_HOST", "launch association needs typed identifiers and paths")
 	}
-	required := append([]string{"attempt_id", "collection", "socket", "token_file"}, extraKeys...)
+	required := []string{"attempt_id", "collection", "socket"}
+	if !strictRole {
+		required = append(required, "token_file")
+	}
+	required = append(required, extraKeys...)
 	for _, key := range required {
 		v := ctxObj.Get(key)
 		if v == nil || v.Kind != value.String || strings.TrimSpace(nativeText(v)) == "" {
 			return nil, nativeRefusal("INVALID_HOST", "launch association needs typed identifiers and paths")
 		}
 	}
-	if _, err := uuid.Parse(nativeText(ctxObj.Get("attempt_id"))); err != nil {
+	if strictRole {
+		if !isCanonicalUUID(nativeText(ctxObj.Get("attempt_id"))) {
+			return nil, nativeRefusal("INVALID_HOST", "attempt_id must be a canonical UUID")
+		}
+	} else if _, err := uuid.Parse(nativeText(ctxObj.Get("attempt_id"))); err != nil {
 		return nil, &value.Error{Class: "ValueError", Message: err.Error()}
 	}
 	if !nativeEqual(ctxObj.Get("collection"), config.Get("repo")) || !nativeEqual(ctxObj.Get("socket"), config.Get("socket")) {
 		return nil, nativeRefusal("INVALID_HOST", "launch context and native profile must share API and collection")
 	}
-	tfPath, err := sourcePathText(c.profile(), ctxObj.Get("token_file"))
-	if err != nil {
-		return nil, err
-	}
-	if !filepath.IsAbs(tfPath) {
-		return nil, nativeRefusal("INVALID_HOST", "launch profile path must be absolute")
+	if tfVal := ctxObj.Get("token_file"); value.Truth(tfVal) {
+		tfPath, err := sourcePathText(c.profile(), tfVal)
+		if err != nil {
+			return nil, err
+		}
+		if !filepath.IsAbs(tfPath) {
+			return nil, nativeRefusal("INVALID_HOST", "launch profile path must be absolute")
+		}
 	}
 	out := nativeClone(ctxObj)
 	out.Set("path", value.Text(path))
@@ -115,16 +170,16 @@ func (c *CLI) openContextJSON(config *value.Value, envVar, expectedSchema string
 }
 
 func (c *CLI) wakeContext(config *value.Value) (*value.Value, error) {
-	return c.openContextJSON(config, "CAIRN_WAKE_CONTEXT", "cairn.wake-context/1")
+	return c.openContextJSON(config, "CAIRN_WAKE_CONTEXT", "cairn.wake-context/1", false)
 }
 
 func (c *CLI) roleLaunchContext(config *value.Value) (*value.Value, error) {
-	ctxObj, err := c.openContextJSON(config, "CAIRN_ROLE_LAUNCH_CONTEXT", "cairn.role-launch-context/1", "start_id", "role")
+	ctxObj, err := c.openContextJSON(config, "CAIRN_ROLE_LAUNCH_CONTEXT", "cairn.role-launch-context/1", true, "start_id", "role")
 	if err != nil || ctxObj == nil {
 		return ctxObj, err
 	}
-	if _, err := uuid.Parse(nativeText(ctxObj.Get("start_id"))); err != nil {
-		return nil, &value.Error{Class: "ValueError", Message: err.Error()}
+	if !isCanonicalUUID(nativeText(ctxObj.Get("start_id"))) {
+		return nil, nativeRefusal("INVALID_HOST", "start_id must be a canonical UUID")
 	}
 	return ctxObj, nil
 }
@@ -151,7 +206,7 @@ func (c *CLI) associateWake(ctx context.Context, config, state *value.Value, sta
 	if _, err := c.call(ctx, callCfg, "wake-change", request, NativeCallOptions{}); err != nil {
 		return err
 	}
-	return c.writeLaunchContextReceipt(wakeObj, ref, agent, observation)
+	return c.writeLaunchContextReceipt(wakeObj, ref, agent, observation, nil)
 }
 
 func (c *CLI) associateRoleLaunch(ctx context.Context, config, state *value.Value, statePath string, observation *value.Value) error {
@@ -162,6 +217,12 @@ func (c *CLI) associateRoleLaunch(ctx context.Context, config, state *value.Valu
 	agent, ref, err := c.stateAgentAndRef(state)
 	if err != nil {
 		return err
+	}
+	// When the launcher keeps its dedicated token host-only (no token_file in
+	// role context), the hook only writes the session receipt so the host
+	// driver performs the single authorized campaign-launch-bind call.
+	if strings.TrimSpace(nativeText(roleObj.Get("token_file"))) == "" {
+		return c.writeLaunchContextReceipt(roleObj, ref, agent, observation, nil)
 	}
 	bindReq := state.Get("role_launch_bind")
 	alreadyBound := value.Truth(bindReq) && bindReq.Kind == value.Object &&
@@ -189,11 +250,59 @@ func (c *CLI) associateRoleLaunch(ctx context.Context, config, state *value.Valu
 	}
 	callCfg.Set("token_file", roleObj.Get("token_file"))
 	if _, err := c.call(ctx, callCfg, "campaign-launch-bind", bindReq, NativeCallOptions{}); err != nil {
-		if err := directBindRoleLaunch(ctx, roleObj, config, bindReq); err != nil {
-			return err
+		if err2 := directBindRoleLaunch(ctx, roleObj, config, bindReq); err2 != nil {
+			if !c.roleAlreadyBoundToSession(ctx, roleObj, config, bindReq, ref) {
+				if nativeContains([]string{"STALE_LEASE", "INVALID_STATE", "NOT_FOUND"}, nativeCode(err2)) {
+					nativePop(state, "role_launch_bind")
+					_ = c.writeState(statePath, state)
+					return c.writeLaunchContextReceipt(roleObj, ref, agent, observation, nil)
+				}
+				return err2
+			}
 		}
 	}
-	return c.writeLaunchContextReceipt(roleObj, ref, agent, observation)
+	return c.writeLaunchContextReceipt(roleObj, ref, agent, observation, bindReq)
+}
+
+func (c *CLI) roleAlreadyBoundToSession(ctx context.Context, roleObj, config, bindReq, ref *value.Value) bool {
+	sock := nativeText(roleObj.Get("socket"))
+	if sock == "" {
+		sock = nativeText(config.Get("socket"))
+	}
+	tok := nativeText(roleObj.Get("token_file"))
+	if sock == "" || tok == "" {
+		return false
+	}
+	lc, err := localapi.NewClient(sock, tok)
+	if err != nil {
+		return false
+	}
+	defer lc.Close()
+	var st struct {
+		StartID string `json:"start_id"`
+		Roles   []struct {
+			Role        string `json:"role"`
+			State       string `json:"state"`
+			Principal   string `json:"principal"`
+			ExecutionID string `json:"execution_id"`
+		} `json:"roles"`
+	}
+	err = lc.Call(ctx, "campaign-start-get", map[string]any{
+		"repo":     nativeText(bindReq.Get("repo")),
+		"start_id": nativeText(bindReq.Get("start_id")),
+	}, &st)
+	if err != nil || st.StartID != nativeText(bindReq.Get("start_id")) {
+		return false
+	}
+	wantRole := nativeText(bindReq.Get("role"))
+	wantPrincipal := "agent/" + nativeText(ref.Get("agent_id"))
+	wantExec := nativeText(ref.Get("execution_id"))
+	for _, r := range st.Roles {
+		if r.Role == wantRole && r.Principal == wantPrincipal && r.ExecutionID == wantExec && (r.State == "bound" || r.State == "enrolled") {
+			return true
+		}
+	}
+	return false
 }
 
 func directBindRoleLaunch(ctx context.Context, roleObj, config, bindReq *value.Value) error {
@@ -241,12 +350,22 @@ func (c *CLI) stateAgentAndRef(state *value.Value) (*value.Value, *value.Value, 
 	return agent, ref, nil
 }
 
-func (c *CLI) writeLaunchContextReceipt(ctxObj, ref, agent, observation *value.Value) error {
+func (c *CLI) writeLaunchContextReceipt(ctxObj, ref, agent, observation, bindReq *value.Value) error {
 	ctxOut := nativeClone(ctxObj)
 	nativePop(ctxOut, "path")
 	ctxOut.Set("session", ref)
 	ctxOut.Set("native_session_id", observation.Get("native_id"))
 	ctxOut.Set("session_inbox", agent.Get("inbox"))
+	if bindReq != nil {
+		ctxOut.Set("bound", nativeMap(
+			"request_id", bindReq.Get("request_id"),
+			"attempt_id", ctxObj.Get("attempt_id"),
+			"start_id", ctxObj.Get("start_id"),
+			"role", ctxObj.Get("role"),
+			"agent_id", ref.Get("agent_id"),
+			"execution_id", ref.Get("execution_id"),
+		))
+	}
 	ctxPath, err := sourcePathText(c.profile(), ctxObj.Get("path"))
 	if err != nil {
 		return err

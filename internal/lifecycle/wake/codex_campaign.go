@@ -27,7 +27,7 @@ type CodexTurnResult struct {
 }
 
 func OpenCodexAppServer(ctx context.Context, endpoint string, process ProcessRef, clientName string) (*CodexAppConn, error) {
-	c := CodexQueueClient{ConnectTimeout: 10 * time.Second, RPCTimeout: 15 * time.Second}
+	c := CodexQueueClient{ConnectTimeout: 10 * time.Second, RPCTimeout: 15 * time.Second, NoLifetimeReadLimit: true}
 	ws, _, err := c.open(ctx, endpoint, process, procpeer.ProcessOwner)
 	if err != nil {
 		return nil, err

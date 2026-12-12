@@ -3,6 +3,7 @@ package campaignlaunch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,21 +11,33 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/halbritt/cairn/core"
+	"github.com/halbritt/cairn/localapi"
 )
 
 type fakeAPI struct {
-	mu      sync.Mutex
-	calls   []string
-	healths []core.CampaignLauncherHealthRequest
-	binds   []map[string]any
-	fails   []map[string]any
-	planned []CampaignStartLaunch
-	readyAt int
+	mu           sync.Mutex
+	calls        []string
+	healths      []core.CampaignLauncherHealthRequest
+	claims       []map[string]any
+	binds        []map[string]any
+	fails        []map[string]any
+	planned      []CampaignStartLaunch
+	readyAt      int
+	startState   string
+	startOpen    *bool
+	renewErr     error
+	slotHealth   string
+	slotRetryAt  *time.Time
+	slotRevision int64
 }
 
 func (f *fakeAPI) Call(_ context.Context, op string, req, resp any) error {
+	if _, ok := localapi.LookupOperation(op); !ok {
+		return &core.Error{Code: "NOT_FOUND", Message: "unregistered localapi operation " + op}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, op)
@@ -33,13 +46,22 @@ func (f *fakeAPI) Call(_ context.Context, op string, req, resp any) error {
 	case "campaign-launcher-register":
 		var r core.RegisterCampaignLauncherRequest
 		_ = json.Unmarshal(raw, &r)
+		health := f.slotHealth
+		if health == "" {
+			health = "available"
+		}
+		rev := f.slotRevision
+		if rev == 0 {
+			rev = 1
+		}
 		slot := core.CampaignLauncherSlot{
 			Repo:         r.Repo,
 			Name:         r.Spec.Name,
 			Spec:         r.Spec,
 			SupervisorID: "11111111-1111-4111-8111-111111111111",
-			Revision:     1,
-			Health:       "available",
+			Revision:     rev,
+			Health:       health,
+			RetryAt:      f.slotRetryAt,
 			RouteReady:   r.RouteReady != nil && *r.RouteReady,
 			Online:       true,
 		}
@@ -48,9 +70,17 @@ func (f *fakeAPI) Call(_ context.Context, op string, req, resp any) error {
 	case "campaign-launcher-heartbeat":
 		var r core.HeartbeatCampaignLauncherRequest
 		_ = json.Unmarshal(raw, &r)
+		health := f.slotHealth
+		if health == "" {
+			health = "available"
+		}
+		rev := f.slotRevision
+		if rev == 0 {
+			rev = 1
+		}
 		slot := core.CampaignLauncherSlot{
-			Repo: r.Repo, Name: r.Name, SupervisorID: r.SupervisorID, Revision: 1,
-			Health: "available", RouteReady: r.RouteReady != nil && *r.RouteReady, Online: true,
+			Repo: r.Repo, Name: r.Name, SupervisorID: r.SupervisorID, Revision: rev,
+			Health: health, RetryAt: f.slotRetryAt, RouteReady: r.RouteReady != nil && *r.RouteReady, Online: true,
 		}
 		outBytes, _ := json.Marshal(slot)
 		_ = json.Unmarshal(outBytes, resp)
@@ -58,9 +88,12 @@ func (f *fakeAPI) Call(_ context.Context, op string, req, resp any) error {
 		var r core.CampaignLauncherHealthRequest
 		_ = json.Unmarshal(raw, &r)
 		f.healths = append(f.healths, r)
+		f.slotHealth = r.Health
+		f.slotRetryAt = r.RetryAt
+		f.slotRevision = r.ExpectedRevision + 1
 		slot := core.CampaignLauncherSlot{
-			Repo: r.Repo, Name: r.Name, SupervisorID: r.SupervisorID, Revision: r.ExpectedRevision + 1,
-			Health: r.Health, Reason: r.Reason, RouteReady: r.RouteReady != nil && *r.RouteReady, Online: true,
+			Repo: r.Repo, Name: r.Name, SupervisorID: r.SupervisorID, Revision: f.slotRevision,
+			Health: r.Health, Reason: r.Reason, RetryAt: r.RetryAt, RouteReady: r.RouteReady != nil && *r.RouteReady, Online: true,
 		}
 		outBytes, _ := json.Marshal(slot)
 		_ = json.Unmarshal(outBytes, resp)
@@ -69,7 +102,15 @@ func (f *fakeAPI) Call(_ context.Context, op string, req, resp any) error {
 		_ = json.Unmarshal(raw, &m)
 		for _, p := range f.planned {
 			if p.StartID == m["start_id"] {
-				st := core.CampaignStart{StartID: p.StartID, Campaign: p.Campaign, Workspace: p.Workspace, Open: true, Roles: []core.CampaignStartRole{fakeCoreRole(p)}}
+				open := true
+				if f.startOpen != nil {
+					open = *f.startOpen
+				}
+				state := f.startState
+				if state == "" {
+					state = core.CampaignStartEnrolling
+				}
+				st := core.CampaignStart{StartID: p.StartID, Campaign: p.Campaign, Workspace: p.Workspace, State: state, Open: open, Roles: []core.CampaignStartRole{fakeCoreRole(p)}}
 				outBytes, _ := json.Marshal(st)
 				_ = json.Unmarshal(outBytes, resp)
 				return nil
@@ -88,8 +129,14 @@ func (f *fakeAPI) Call(_ context.Context, op string, req, resp any) error {
 		outBytes, _ := json.Marshal(core.CampaignStartLaunchList{Repo: "repo", Launches: items})
 		_ = json.Unmarshal(outBytes, resp)
 	case "campaign-launch-claim", "campaign-launch-renew":
+		if op == "campaign-launch-renew" && f.renewErr != nil {
+			return f.renewErr
+		}
 		var m map[string]any
 		_ = json.Unmarshal(raw, &m)
+		if op == "campaign-launch-claim" {
+			f.claims = append(f.claims, m)
+		}
 		for i := range f.planned {
 			if f.planned[i].StartID == m["start_id"] && f.planned[i].Role == m["role"] {
 				f.planned[i].State = "launching"
@@ -189,9 +236,11 @@ func (f *fakeAPI) CallSession(_ context.Context, _ core.AgentSessionRef, op stri
 }
 
 type fakeRunner struct {
-	mu      sync.Mutex
-	active  map[string]bool
-	started []string
+	mu        sync.Mutex
+	active    map[string]bool
+	started   []string
+	stopped   []string
+	activeErr error
 }
 
 func (r *fakeRunner) Start(_ context.Context, _, _, id string) error {
@@ -213,11 +262,15 @@ func (r *fakeRunner) Stop(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.active, id)
+	r.stopped = append(r.stopped, id)
 	return nil
 }
 func (r *fakeRunner) ActiveAttempts(context.Context) ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.activeErr != nil {
+		return nil, r.activeErr
+	}
 	var ids []string
 	for id, ok := range r.active {
 		if ok {
@@ -541,5 +594,183 @@ PY
 	}
 	if !strings.Contains(string(raw), "slot=slot-b model=model-beta arg_model=model-beta") {
 		t.Fatalf("expected launched slot-b to run model-beta, got %q", string(raw))
+	}
+}
+
+func TestCampaignLaunchReviewHardening(t *testing.T) {
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "dummy-driver")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	authDir := filepath.Join(tmp, "codex-auth")
+	if err := os.MkdirAll(authDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	authPath := filepath.Join(authDir, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"tokens":{"access_token":"oauth"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testLauncherBaseConfig(tmp, "command-session", bin, authPath, tmp)
+	cfg.CoordinationBinding = "codex-role-bind"
+
+	// AR-B6: paid/non-subscription routes and paid env families must be refused/stripped.
+	badRoute := cfg
+	badRoute.Route = "openrouter:paid-api"
+	if err := badRoute.Validate(); err == nil {
+		t.Fatal("expected non-subscription route to fail Validate under subscription_only")
+	}
+	if ready, reason := CheckSlotRouteReady(badRoute, "", os.Getenv); ready || reason != "subscription_route_required" {
+		t.Fatalf("expected subscription_route_required for openrouter:paid-api, got ready=%v reason=%q", ready, reason)
+	}
+	env := SanitizedEnv([]string{
+		"PATH=/bin",
+		"ANTHROPIC_AUTH_TOKEN=tok",
+		"ANTHROPIC_BASE_URL=https://openrouter.ai",
+		"CODEX_API_KEY=sk-1",
+		"OPENAI_BASE_URL=https://proxy",
+		"CLAUDE_CODE_USE_BEDROCK=1",
+		"AWS_BEARER_TOKEN_BEDROCK=aws",
+		"CUSTOM_API_KEY=bad",
+	}, applyValidatedAuthEnv(cfg, EffectiveExecution{Harness: "codex"}, os.Getenv, nil), "", true, true)
+	for _, kv := range env {
+		for _, banned := range []string{"ANTHROPIC_", "OPENAI_", "OPENROUTER_", "CODEX_API_KEY", "CLAUDE_CODE_USE_", "AWS_BEARER_TOKEN", "CUSTOM_API_KEY"} {
+			if strings.HasPrefix(kv, banned) {
+				t.Fatalf("banned env var leaked: %s", kv)
+			}
+		}
+	}
+	if !slices.Contains(env, "CODEX_HOME="+authDir) {
+		t.Fatalf("expected validated auth dir pinned to CODEX_HOME=%s, got %v", authDir, env)
+	}
+
+	// AR-M4: unit names are scoped per launcher.
+	u1 := RoleUnitNameFor("launcher-alpha", "11111111-1111-4111-8111-111111111111")
+	u2 := RoleUnitNameFor("launcher-beta", "11111111-1111-4111-8111-111111111111")
+	if u1 == u2 {
+		t.Fatalf("expected distinct launcher-scoped unit names, got %s", u1)
+	}
+
+	// AR-M7: truncateUTF8 preserves valid UTF-8 under exact byte caps.
+	multi := strings.Repeat("é", 200) // 400 bytes
+	trunc := truncateUTF8(multi, 280)
+	if len(trunc) > 280 || !utf8.ValidString(trunc) {
+		t.Fatalf("invalid UTF-8 truncation: len=%d valid=%v", len(trunc), utf8.ValidString(trunc))
+	}
+
+	// AR-B3: parseNativeIDFromOutput supports multiline JSON and conversation_id.
+	if got := parseNativeIDFromOutput([]byte("{\n  \"conversation_id\": \"conv-agy-42\"\n}\n")); got != "conv-agy-42" {
+		t.Fatalf("expected conv-agy-42, got %q", got)
+	}
+
+	// AR-M2 (ExpectedBinding), AR-M3 (health recovery), AR-B5 (retirement Stop), AR-M6 (ActiveAttempts error).
+	cfgPath := filepath.Join(tmp, "launcher.json")
+	if err := writeJSONAtomic(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	attemptID := "aaaaaaaa-1111-4111-8111-111111111111"
+	past := time.Now().UTC().Add(-2 * time.Minute)
+	api := &fakeAPI{
+		slotHealth:   "unavailable",
+		slotRetryAt:  &past,
+		slotRevision: 3,
+		planned: []CampaignStartLaunch{{
+			AttemptID:   attemptID,
+			StartID:     "33333333-1111-4111-8111-111111111111",
+			Role:        "reviewer",
+			State:       "planned",
+			LauncherID:  "launcher:codex-sub:slot-a",
+			CandidateID: "launcher:codex-sub:slot-a",
+			Workspace:   tmp,
+		}},
+	}
+	runner := &fakeRunner{activeErr: errors.New("systemctl bus timeout")}
+	sup, err := NewSupervisor(cfgPath, cfg, SupervisorOptions{API: api, Runner: runner, Executable: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.Start(context.Background()); err == nil {
+		t.Fatal("expected reconcileOnStart to return ActiveAttempts error instead of failing live units")
+	}
+	runner.activeErr = nil
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.Step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.healths) == 0 || api.healths[0].Health != "available" {
+		t.Fatalf("expected AR-M3 health recovery to available after retry_at, got %+v", api.healths)
+	}
+	if len(api.claims) != 1 || api.claims[0]["expected_binding"] != "codex-role-bind" {
+		t.Fatalf("expected AR-M2 ExpectedBinding armed on claim, got %+v", api.claims)
+	}
+	// Context file must NOT carry launcher token_file (AR-M1).
+	rc, err := readRoleContext(roleContextPath(cfg.StateDirectory, attemptID))
+	if err != nil || rc.TokenFile != "" {
+		t.Fatalf("expected host-only empty token_file in child role context, got %+v err=%v", rc, err)
+	}
+	// AR-B5: cancelling the start causes Step to retire and Stop the active role unit.
+	closed := false
+	api.startOpen = &closed
+	api.startState = core.CampaignStartCancelled
+	api.planned[0].State = core.CampaignRoleReleased
+	if err := sup.Step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(runner.stopped, attemptID) {
+		t.Fatalf("expected cancelled start to Stop active attempt %s, stopped=%v", attemptID, runner.stopped)
+	}
+}
+
+func TestKeepLeaseAliveCancelsOnStaleLeaseAndBindTimeout(t *testing.T) {
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "slow-driver.sh")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 10\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	authPath := filepath.Join(tmp, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"tokens":{"access_token":"oauth"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testLauncherBaseConfig(tmp, "command-session", bin, authPath, tmp)
+	cfg.BindTimeoutSeconds = 1
+	cfgPath := filepath.Join(tmp, "launcher.json")
+	if err := writeJSONAtomic(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	attemptID := "bbbbbbbb-1111-4111-8111-111111111111"
+	startID := "44444444-1111-4111-8111-111111111111"
+	writeAttempt := func() {
+		ctxPath := roleContextPath(cfg.StateDirectory, attemptID)
+		_ = writeJSONAtomic(ctxPath, RoleLaunchContext{
+			Schema: RoleLaunchContextSchema, NativeRegistration: true, AttemptID: attemptID,
+			StartID: startID, Role: "reviewer", Collection: cfg.Repo, Repo: cfg.Repo, Socket: cfg.Socket,
+		})
+		_ = writeJSONAtomic(attemptRecordPath(cfg.StateDirectory, attemptID), AttemptRecord{
+			AttemptID: attemptID, StartID: startID, Role: "reviewer", LauncherID: "launcher:codex-sub:slot-a",
+			CandidateID: "launcher:codex-sub:slot-a", SlotID: "slot-a", Harness: cfg.Harness, Model: cfg.Model,
+			RouteID: cfg.Route, Workspace: tmp, ContextFile: ctxPath, Status: "claimed", UpdatedAt: time.Now().UTC(),
+		})
+	}
+	// Case 1: STALE_LEASE from RenewLaunch stops attempt cleanly without calling FailLaunch.
+	writeAttempt()
+	apiStale := &fakeAPI{renewErr: &core.Error{Code: "STALE_LEASE", Message: "replaced"}}
+	if err := RunAttempt(context.Background(), cfgPath, attemptID, RunOptions{API: apiStale, PollInterval: 20 * time.Millisecond}); err != nil {
+		t.Fatalf("expected clean exit on STALE_LEASE takeover, got %v", err)
+	}
+	if len(apiStale.fails) != 0 {
+		t.Fatalf("expected no FailLaunch on STALE_LEASE takeover, got %+v", apiStale.fails)
+	}
+
+	// Case 2: Unbound role past BindTimeoutSeconds cancels and calls FailLaunch(bind_timeout).
+	writeAttempt()
+	apiTimeout := &fakeAPI{planned: []CampaignStartLaunch{{AttemptID: attemptID, StartID: startID, Role: "reviewer", State: "launching", Workspace: tmp}}}
+	err := RunAttempt(context.Background(), cfgPath, attemptID, RunOptions{API: apiTimeout, PollInterval: 20 * time.Millisecond})
+	if err == nil || !strings.Contains(err.Error(), "bind_timeout") {
+		t.Fatalf("expected bind_timeout error, got %v", err)
+	}
+	if len(apiTimeout.fails) != 1 || apiTimeout.fails[0]["code"] != "bind_timeout" {
+		t.Fatalf("expected FailLaunch(bind_timeout), got %+v", apiTimeout.fails)
 	}
 }

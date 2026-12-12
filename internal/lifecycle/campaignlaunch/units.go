@@ -28,13 +28,28 @@ type RoleRunner interface {
 }
 
 func RoleUnitName(attemptID string) string {
-	return "cairn-campaign-role-" + attemptID + ".service"
+	return RoleUnitNameFor("", attemptID)
+}
+
+func roleUnitPrefix(launcherName string) string {
+	if strings.TrimSpace(launcherName) == "" {
+		return "cairn-campaign-role-"
+	}
+	sum := sha256.Sum256([]byte(launcherName))
+	return "cairn-campaign-role-" + hex.EncodeToString(sum[:4]) + "-"
+}
+
+func RoleUnitNameFor(launcherName, attemptID string) string {
+	return roleUnitPrefix(launcherName) + attemptID + ".service"
 }
 
 func AcquireSupervisorLock(cfg Config) (*os.File, error) {
-	lockDir := os.Getenv("XDG_RUNTIME_DIR")
+	// Anchor the lock in cfg.StateDirectory so interactive shell invocations
+	// and systemd user services contend on the exact same lock regardless of
+	// XDG_RUNTIME_DIR differences.
+	lockDir := cfg.StateDirectory
 	if lockDir == "" {
-		lockDir = cfg.StateDirectory
+		lockDir = os.Getenv("XDG_RUNTIME_DIR")
 	}
 	if err := os.MkdirAll(lockDir, 0o700); err != nil {
 		return nil, err
@@ -52,17 +67,24 @@ func AcquireSupervisorLock(cfg Config) (*os.File, error) {
 	return f, nil
 }
 
-type SystemdRoleRunner struct{}
+type SystemdRoleRunner struct {
+	LauncherName string
+}
 
-func (SystemdRoleRunner) Start(ctx context.Context, executable, configPath, attemptID string) error {
+func (m SystemdRoleRunner) unitName(attemptID string) string {
+	return RoleUnitNameFor(m.LauncherName, attemptID)
+}
+
+func (m SystemdRoleRunner) Start(ctx context.Context, executable, configPath, attemptID string) error {
 	if _, err := uuid.Parse(attemptID); err != nil {
 		return fmt.Errorf("invalid attempt_id: %w", err)
 	}
+	unit := m.unitName(attemptID)
 	startCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	args := []string{
 		"--user", "--quiet", "--collect",
-		"--unit=" + RoleUnitName(attemptID),
+		"--unit=" + unit,
 		"--property=Type=exec",
 		"--property=KillMode=control-group",
 		"--property=TimeoutStopSec=10s",
@@ -71,18 +93,18 @@ func (SystemdRoleRunner) Start(ctx context.Context, executable, configPath, atte
 	}
 	out, err := exec.CommandContext(startCtx, "systemd-run", args...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("start role unit %s: %w (%s)", RoleUnitName(attemptID), err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("start role unit %s: %w (%s)", unit, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
-func (SystemdRoleRunner) Active(ctx context.Context, attemptID string) (bool, error) {
+func (m SystemdRoleRunner) Active(ctx context.Context, attemptID string) (bool, error) {
 	if _, err := uuid.Parse(attemptID); err != nil {
 		return false, fmt.Errorf("invalid attempt_id: %w", err)
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(checkCtx, "systemctl", "--user", "show", "--property=ActiveState", "--value", RoleUnitName(attemptID)).Output()
+	out, err := exec.CommandContext(checkCtx, "systemctl", "--user", "show", "--property=ActiveState", "--value", m.unitName(attemptID)).Output()
 	state := strings.TrimSpace(string(out))
 	if err == nil {
 		switch state {
@@ -100,23 +122,25 @@ func (m SystemdRoleRunner) Stop(ctx context.Context, attemptID string) error {
 	if err != nil || !active {
 		return err
 	}
+	unit := m.unitName(attemptID)
 	stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(stopCtx, "systemctl", "--user", "stop", RoleUnitName(attemptID)).Run()
+	_ = exec.CommandContext(stopCtx, "systemctl", "--user", "stop", unit).Run()
 	active, err = m.Active(ctx, attemptID)
 	if err != nil {
 		return err
 	}
 	if active {
-		return fmt.Errorf("role unit %s still active after stop", RoleUnitName(attemptID))
+		return fmt.Errorf("role unit %s still active after stop", unit)
 	}
 	return nil
 }
 
-func (SystemdRoleRunner) ActiveAttempts(ctx context.Context) ([]string, error) {
+func (m SystemdRoleRunner) ActiveAttempts(ctx context.Context) ([]string, error) {
 	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(checkCtx, "systemctl", "--user", "list-units", "--type=service", "--state=active,activating", "--no-legend", "--plain", "cairn-campaign-role-*.service").Output()
+	prefix := roleUnitPrefix(m.LauncherName)
+	out, err := exec.CommandContext(checkCtx, "systemctl", "--user", "list-units", "--type=service", "--state=active,activating", "--no-legend", "--plain", prefix+"*.service").Output()
 	if err != nil {
 		return nil, err
 	}
@@ -127,8 +151,8 @@ func (SystemdRoleRunner) ActiveAttempts(ctx context.Context) ([]string, error) {
 			continue
 		}
 		name := fields[0]
-		if strings.HasPrefix(name, "cairn-campaign-role-") && strings.HasSuffix(name, ".service") {
-			id := strings.TrimSuffix(strings.TrimPrefix(name, "cairn-campaign-role-"), ".service")
+		if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".service") {
+			id := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".service")
 			if _, parseErr := uuid.Parse(id); parseErr == nil {
 				ids = append(ids, id)
 			}
