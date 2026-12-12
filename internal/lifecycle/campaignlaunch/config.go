@@ -18,15 +18,17 @@ import (
 const ConfigSchema = "cairn.campaign-launcher/1"
 
 var blockedPaidEnvVars = map[string]bool{
-	"OPENROUTER_API_KEY":    true,
-	"OPENROUTER_KEY":        true,
-	"OPENAI_API_KEY":        true,
-	"ANTHROPIC_API_KEY":     true,
-	"GEMINI_API_KEY":        true,
-	"GOOGLE_API_KEY":        true,
-	"AZURE_OPENAI_API_KEY":  true,
-	"AZURE_OPENAI_ENDPOINT": true,
-	"CODEX_API_KEY":         true,
+	"OPENROUTER_API_KEY":             true,
+	"OPENROUTER_KEY":                 true,
+	"OPENAI_API_KEY":                 true,
+	"ANTHROPIC_API_KEY":              true,
+	"GEMINI_API_KEY":                 true,
+	"GOOGLE_API_KEY":                 true,
+	"AZURE_OPENAI_API_KEY":           true,
+	"AZURE_OPENAI_ENDPOINT":          true,
+	"CODEX_API_KEY":                  true,
+	"GOOGLE_APPLICATION_CREDENTIALS": true,
+	"CODEX_OSS_PROVIDER":             true,
 }
 
 var blockedPaidEnvPrefixes = []string{
@@ -34,7 +36,17 @@ var blockedPaidEnvPrefixes = []string{
 	"OPENAI_",
 	"ANTHROPIC_",
 	"CLAUDE_CODE_USE_",
-	"AWS_BEARER_TOKEN",
+	"AWS_",
+	"AZURE_",
+	"CLOUDSDK_",
+	"GEMINI_",
+	"GOOGLE_GEMINI_",
+	"LITELLM_",
+	"OPENCODE_CONFIG",
+	"OPENCODE_DB",
+	"OPENCODE_AUTH_",
+	"OPENCODE_OPENAI_AUTH_",
+	"OPENCODE_SERVER_",
 }
 
 func isBlockedPaidEnvVar(k string) bool {
@@ -229,18 +241,27 @@ func (c Config) Validate() error {
 		return fmt.Errorf("unsupported installed campaign launcher driver %q", c.Driver)
 	}
 	if c.SubscriptionOnly || c.NoPaidFallback {
-		if !strings.HasPrefix(c.Route, "subscription:") {
-			return fmt.Errorf("route %q prohibited by subscription_only/no_paid_fallback; must start with subscription:", c.Route)
+		if !subscriptionRoute(c.Route) {
+			return fmt.Errorf("route %q prohibited by subscription_only/no_paid_fallback; must name a subscription provider", c.Route)
 		}
 		for _, s := range c.Slots {
 			eff, _ := c.EffectiveSlot(s.ID)
-			if !strings.HasPrefix(eff.Route, "subscription:") {
-				return fmt.Errorf("slot %q route %q prohibited by subscription_only/no_paid_fallback; must start with subscription:", s.ID, eff.Route)
+			if !subscriptionRoute(eff.Route) {
+				return fmt.Errorf("slot %q route %q prohibited by subscription_only/no_paid_fallback; must name a subscription provider", s.ID, eff.Route)
 			}
 		}
 		for k := range c.CommandEnv {
 			if isBlockedPaidEnvVar(k) {
 				return fmt.Errorf("paid fallback env var %s prohibited by subscription_only/no_paid_fallback", k)
+			}
+		}
+		if code := subscriptionConfigRefusal(c, c.Harness); code != "" {
+			return fmt.Errorf("subscription route config refused for harness %q: %s", c.Harness, code)
+		}
+		for _, s := range c.Slots {
+			eff, _ := c.EffectiveSlot(s.ID)
+			if code := subscriptionConfigRefusal(c, eff.Harness); code != "" {
+				return fmt.Errorf("subscription route config refused for slot %q: %s", s.ID, code)
 			}
 		}
 	}
@@ -282,6 +303,10 @@ func SanitizedEnv(base []string, extra map[string]string, ctxPath string, subOnl
 		if shouldStripEnv(k, stripPaid) {
 			continue
 		}
+		if stripPaid && v == "" && isSubscriptionHomeOverride(k) {
+			delete(merged, k)
+			continue
+		}
 		merged[k] = v
 	}
 	merged["CAIRN_LIFECYCLE_CHILD"] = "1"
@@ -305,4 +330,111 @@ func shouldStripEnv(k string, stripPaid bool) bool {
 		return true
 	}
 	return strings.EqualFold(k, "CAIRN_WAKE_CONTEXT")
+}
+
+func isSubscriptionHomeOverride(k string) bool {
+	switch strings.ToUpper(k) {
+	case "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME":
+		return true
+	default:
+		return false
+	}
+}
+
+func subscriptionRoute(route string) bool {
+	provider, ok := strings.CutPrefix(route, "subscription:")
+	return ok && provider != "" && !strings.Contains(strings.ToLower(provider), "openrouter")
+}
+
+func subscriptionConfigRefusal(cfg Config, harness string) string {
+	for k := range cfg.CommandEnv {
+		if isBlockedPaidEnvVar(k) {
+			return "subscription_provider_env_prohibited"
+		}
+	}
+	if _, code := subscriptionAuthPath(cfg, harness, func(string) string { return "" }); code != "" {
+		return code
+	}
+	if home := cfg.CommandEnv["XDG_CONFIG_HOME"]; strings.EqualFold(harness, "opencode") && home != "" && !filepath.IsAbs(home) {
+		return "subscription_auth_home_mismatch"
+	}
+	switch strings.ToLower(harness) {
+	case "codex", "claude", "opencode":
+		for _, argv := range [][]string{cfg.Command, cfg.ResumeCommand} {
+			if len(argv) > 1 && subscriptionArgsChangeRoute(harness, argv[1:]) {
+				return "subscription_provider_args_prohibited"
+			}
+		}
+	}
+	return ""
+}
+
+func subscriptionArgsChangeRoute(harness string, args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		flag, value, assigned := strings.Cut(arg, "=")
+		if assigned && (isBlockedPaidEnvVar(flag) || isSubscriptionHomeOverride(flag) || flag == "HOME") {
+			return true
+		}
+		switch flag {
+		case "--provider", "--model-provider", "--base-url", "--api-key", "--remote", "--attach":
+			return true
+		}
+		switch strings.ToLower(harness) {
+		case "codex":
+			switch flag {
+			case "--oss", "--local-provider", "--remote-auth-token-env":
+				return true
+			}
+			if flag == "--config" || flag == "-c" {
+				if !assigned && i+1 < len(args) {
+					i++
+					value = args[i]
+				}
+				if codexConfigOverrideChangesRoute(value) {
+					return true
+				}
+			} else if strings.HasPrefix(arg, "-c") && codexConfigOverrideChangesRoute(arg[2:]) {
+				return true
+			}
+		case "claude":
+			if flag == "--settings" || flag == "--bare" {
+				return true
+			}
+		case "opencode":
+			if flag == "--config" || flag == "--settings" {
+				return true
+			}
+			if flag == "--model" || flag == "-m" {
+				if !assigned && i+1 < len(args) {
+					i++
+					value = args[i]
+				}
+				if !strings.HasPrefix(value, "openai/") {
+					return true
+				}
+			} else if strings.HasPrefix(arg, "-m") && !strings.HasPrefix(arg[2:], "openai/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func codexConfigOverrideChangesRoute(override string) bool {
+	key, value, assigned := strings.Cut(override, "=")
+	if !assigned {
+		return true
+	}
+	for _, part := range strings.Split(key, ".") {
+		if codexRouteSetting(strings.Trim(strings.TrimSpace(part), `"'`)) || strings.ContainsAny(part, "{}[]\\") {
+			return true
+		}
+	}
+	// An inline table can set more than one field at once. Disallow replacing
+	// containers that can hold a provider or credentials-store selection.
+	return strings.HasPrefix(strings.TrimSpace(value), "{")
 }
