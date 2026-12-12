@@ -46,6 +46,14 @@ func TestCampaignCLIFullLifecycleAndConfig(t *testing.T) {
 		lastBody = nil
 		_ = json.Unmarshal(raw, &lastBody)
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/campaign-start-preview" && lastBody["project"] == "hidden" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"schema": "cairn.response/1", "ok": false, "status": "DESTINATION_PROHIBITED",
+				"message": "DESTINATION_PROHIBITED: local campaign preview requires a local destination",
+			})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"schema": "cairn.response/1", "ok": true, "status": "OK", "data": map[string]any{"path": r.URL.Path}})
 	})}
 	go srv.Serve(ln)
@@ -73,12 +81,25 @@ func TestCampaignCLIFullLifecycleAndConfig(t *testing.T) {
 	}
 
 	// preview (never sends client inventory)
-	callRun("preview", "--project", "cairn", "--workspace", "/tmp/ws", "--dispatch", "--role-override", `lead={"preferred_models":["gemini-4-neon-xhigh"]}`)
-	if lastPath != "/v1/campaign-start-preview" || lastBody["workspace"] != "/tmp/ws" {
+	callRun("preview", "--project", "cairn", "--workspace", "/tmp/ws", "--local", "--dispatch", "--role-override", `lead={"preferred_models":["gemini-4-neon-xhigh"]}`)
+	if lastPath != "/v1/campaign-start-preview" || lastBody["workspace"] != "/tmp/ws" || lastBody["sensitivity"] != "local" {
 		t.Fatalf("preview: path=%s body=%v", lastPath, lastBody)
 	}
 	if _, hasInv := lastBody["inventory"]; hasInv {
 		t.Fatalf("preview must never send inventory: %v", lastBody)
+	}
+	callRun("preview", "--shareable")
+	if lastBody["sensitivity"] != "shareable" {
+		t.Fatalf("shareable preview: %v", lastBody)
+	}
+	_, err = run(ctx, append([]string{"campaign", "preview", "--local", "--shareable"}, baseArgs...), strings.NewReader(""))
+	if err == nil || !strings.Contains(err.Error(), "cannot combine --local and --shareable") {
+		t.Fatalf("expected conflicting sensitivity flags to be refused, got %v", err)
+	}
+	data, err := run(ctx, append([]string{"campaign", "preview", "--local", "--project", "hidden"}, baseArgs...), strings.NewReader(""))
+	envelope, exit := commandEnvelope(data, err)
+	if exit != 2 || envelope.Status != "DESTINATION_PROHIBITED" || envelope.Message != "DESTINATION_PROHIBITED: local campaign preview requires a local destination" {
+		t.Fatalf("preview refusal: exit=%d envelope=%+v", exit, envelope)
 	}
 
 	// start, accept, decline, status, list, retry, result, cancel, reconcile through full run() path
@@ -116,7 +137,7 @@ func TestCampaignCLIFullLifecycleAndConfig(t *testing.T) {
 
 	// retry & retry preview
 	callRun("preview", "--start-id", startID, "--role", "reviewer")
-	if lastPath != "/v1/campaign-start-preview" || lastBody["start_id"] != startID {
+	if lastPath != "/v1/campaign-start-preview" || lastBody["start_id"] != startID || lastBody["sensitivity"] != nil {
 		t.Fatalf("retry preview: path=%s body=%v", lastPath, lastBody)
 	}
 	callRun("retry", "--start-id", startID, "--role", "reviewer", "--role", "documentarian", "--project", "cairn", "--expected-snapshot", "snap456")

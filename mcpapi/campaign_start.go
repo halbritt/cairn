@@ -118,11 +118,12 @@ func (t messagingTools) campaignConfigGet(ctx context.Context, args campaignArgs
 
 func (t messagingTools) campaignPreviewOp(ctx context.Context, request *mcp.CallToolRequest, args campaignArgs) (*mcp.CallToolResult, any, error) {
 	type params struct {
-		Project   string                           `json:"project,omitempty"`
-		Workspace string                           `json:"workspace,omitempty"`
-		Overrides core.CampaignStaffingPreferences `json:"overrides,omitempty"`
-		StartID   string                           `json:"start_id,omitempty"`
-		Roles     []string                         `json:"roles,omitempty"`
+		Project     string                           `json:"project,omitempty"`
+		Workspace   string                           `json:"workspace,omitempty"`
+		Sensitivity string                           `json:"sensitivity,omitempty"`
+		Overrides   core.CampaignStaffingPreferences `json:"overrides,omitempty"`
+		StartID     string                           `json:"start_id,omitempty"`
+		Roles       []string                         `json:"roles,omitempty"`
 	}
 	p, err := decodeCampaignObject[params](args.Params)
 	if err != nil {
@@ -134,12 +135,13 @@ func (t messagingTools) campaignPreviewOp(ctx context.Context, request *mcp.Call
 	}
 	var out core.CampaignStartPreview
 	err = client.Call(ctx, "campaign-start-preview", core.CampaignStartPreviewInput{
-		Repo:      t.config.Scope.Repo,
-		Project:   p.Project,
-		Workspace: p.Workspace,
-		Overrides: p.Overrides,
-		StartID:   p.StartID,
-		Roles:     p.Roles,
+		Repo:        t.config.Scope.Repo,
+		Project:     p.Project,
+		Workspace:   p.Workspace,
+		Sensitivity: p.Sensitivity,
+		Overrides:   p.Overrides,
+		StartID:     p.StartID,
+		Roles:       p.Roles,
 	}, &out)
 	return t.boundedToolResult(out, err, t.config.AvailableTokens)
 }
@@ -458,7 +460,7 @@ func campaignContractHelp() map[string]any {
 		},
 		"actions": map[string]string{
 			"config_get": "params:{project?, revision?, effective?} (profile writes are operator-only via CLI: cairn campaign config set --operator)",
-			"preview":    "params:{project?, workspace?, overrides?:{dispatch?, roles?}, start_id?, roles?:[]} (server loads trusted inventory)",
+			"preview":    "params:{project?, workspace?, sensitivity?, overrides?:{dispatch?, roles?}, start_id?, roles?:[]} (server loads trusted inventory and uses saved sensitivity for retries)",
 			"start":      "request_id?, params:{campaign, project?, workspace?, description?, sensitivity?, overrides?, expected_snapshot_id?, reply_to?}",
 			"accept":     "request_id?, params:{start_id, reason?} (selected lead session only)",
 			"decline":    "request_id?, params:{start_id, reason?} (selected lead session only)",

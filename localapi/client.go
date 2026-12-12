@@ -177,7 +177,10 @@ func (c *Client) Call(ctx context.Context, operation string, request, response a
 			return &core.Error{Code: "PROTOCOL_UNSUPPORTED", Message: "the server predates protocol " +
 				strconv.Itoa(Protocol.Min) + ", this client's minimum; upgrade the server"}
 		}
-		refused := &core.Error{Code: envelope.Status, Message: envelope.Message, RefusalID: envelope.RefusalID}
+		// The server may use a rendered core error as the wire message. Strip
+		// its code prefix before restoring the typed error that renders it.
+		message := strings.TrimPrefix(envelope.Message, envelope.Status+": ")
+		refused := &core.Error{Code: envelope.Status, Message: message, RefusalID: envelope.RefusalID}
 		if refusal.CarriesAdmissionDetails(envelope.Status) {
 			refused.Admission = envelope.Admission
 		}

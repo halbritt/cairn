@@ -59,8 +59,9 @@ func campaignStartCreateCommand(ctx context.Context, args []string, input io.Rea
 	if strings.TrimSpace(*campaign) == "" {
 		return nil, invalid("--campaign is required for campaign start")
 	}
-	if *localOnly && *shareableFlag {
-		return nil, invalid("cannot combine --local and --shareable")
+	sensitivity, err := campaignSensitivity(*localOnly, *shareableFlag)
+	if err != nil {
+		return nil, err
 	}
 	if provided["description"] && provided["description-file"] {
 		return nil, invalid("cannot combine --description and --description-file")
@@ -76,12 +77,6 @@ func campaignStartCreateCommand(ctx context.Context, args []string, input io.Rea
 			return nil, err
 		}
 	}
-	sens := ""
-	if *localOnly {
-		sens = "local"
-	} else if *shareableFlag {
-		sens = "shareable"
-	}
 	repo, callOp, err := conn.operation(ctx, "campaign", provided, client, callerSession)
 	if err != nil {
 		return nil, err
@@ -95,7 +90,7 @@ func campaignStartCreateCommand(ctx context.Context, args []string, input io.Rea
 		Repo:        repo,
 		Campaign:    *campaign,
 		Description: desc,
-		Sensitivity: sens,
+		Sensitivity: sensitivity,
 		Staffing: core.CampaignStaffingRequest{
 			Repo:      repo,
 			Project:   *project,

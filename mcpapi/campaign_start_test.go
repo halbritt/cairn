@@ -48,6 +48,9 @@ func TestMCPCampaignUnifiedToolLifecycle(t *testing.T) {
 	if helpRes.IsError || !strings.Contains(helpRes.Content[0].(*mcp.TextContent).Text, `"cairn.campaign-contract/1"`) {
 		t.Fatalf("help failed: %+v", helpRes)
 	}
+	if !strings.Contains(helpRes.Content[0].(*mcp.TextContent).Text, `"preview":"params:{project?, workspace?, sensitivity?`) {
+		t.Fatalf("preview help missing sensitivity: %+v", helpRes)
+	}
 	if len(api.taken()) != 0 {
 		t.Fatalf("help must not invoke API")
 	}
@@ -62,7 +65,7 @@ func TestMCPCampaignUnifiedToolLifecycle(t *testing.T) {
 	prevRes := callTool(map[string]any{
 		"action": "preview",
 		"params": map[string]any{
-			"project": "cairn", "workspace": "/repo/ws",
+			"project": "cairn", "workspace": "/repo/ws", "sensitivity": "local",
 			"overrides": map[string]any{"roles": map[string]any{"lead": map[string]any{"preferred_routes": []string{"subscription"}}}},
 		},
 	})
@@ -84,7 +87,7 @@ func TestMCPCampaignUnifiedToolLifecycle(t *testing.T) {
 		"action": "start", "request_id": uuid.NewString(), "agent_id": selfAgent, "execution_id": selfExecution,
 		"params": map[string]any{
 			"campaign": "alpha-1", "project": "cairn", "workspace": "/repo/ws",
-			"description": "Ship feature", "sensitivity": "shareable", "expected_snapshot_id": "snap-1",
+			"description": "Ship feature", "sensitivity": "local", "expected_snapshot_id": preview.SnapshotID,
 		},
 	}); res.IsError {
 		t.Fatalf("start failed: %+v", res)
@@ -136,6 +139,9 @@ func TestMCPCampaignUnifiedToolLifecycle(t *testing.T) {
 	}
 	if _, hasInv := calls[1].Body["inventory"]; hasInv {
 		t.Fatalf("MCP preview must never pass inventory: %v", calls[1].Body)
+	}
+	if calls[1].Body["sensitivity"] != "local" || calls[2].Body["sensitivity"] != "local" || calls[2].Body["expected_snapshot_id"] != preview.SnapshotID {
+		t.Fatalf("preview/start sensitivity and snapshot mismatch: preview=%v start=%v", calls[1].Body, calls[2].Body)
 	}
 	if calls[3].AgentID != selfAgent || calls[4].Body["decline"] != true {
 		t.Fatalf("accept/decline headers/body mismatch: %+v %+v", calls[3], calls[4])

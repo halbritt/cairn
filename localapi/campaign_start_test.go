@@ -35,6 +35,7 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 
 	chiefTok := "chief-tok-" + uuid.NewString()
 	launcherTok := "launcher-tok-" + uuid.NewString()
+	localTok := "local-tok-" + uuid.NewString()
 	hashOf := func(s string) string {
 		sum := sha256.Sum256([]byte(s))
 		return hex.EncodeToString(sum[:])
@@ -42,6 +43,7 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 	api, err := localapi.New(ctx, dsn, []localapi.Identity{
 		{TokenSHA256: hashOf(chiefTok), Principal: "host:chief", Repo: repo, Role: "agent", Destination: "hosted"},
 		{TokenSHA256: hashOf(launcherTok), Principal: "host:launcher", Repo: repo, Role: "agent", Destination: "hosted", CampaignLauncher: true},
+		{TokenSHA256: hashOf(localTok), Principal: "host:local-chief", Repo: repo, Role: "agent", Destination: "local"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +137,41 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 	busy := reg(chiefBase, "busy", "cairn", realWS, "busy")
 	unrelated := reg(chiefBase, "other", "other", otherWS, "idle")
 	chiefAPI := chiefBase.ForAgentSession(core.AgentSessionRef{AgentID: chief.AgentID, ExecutionID: chief.ExecutionID})
+
+	localBase := mkClient("local", localTok)
+	localChief := reg(localBase, "local-chief", "private", otherWS, "idle")
+	localLead := reg(localBase, "local-lead", "private", otherWS, "idle")
+	t.Run("local preview and start use the same snapshot", func(t *testing.T) {
+		localAPI := localBase.ForAgentSession(core.AgentSessionRef{AgentID: localChief.AgentID, ExecutionID: localChief.ExecutionID})
+		previewReq := core.CampaignStartPreviewInput{
+			Repo: repo, Project: "private", Workspace: otherWS, Sensitivity: "local",
+			Overrides: core.CampaignStaffingPreferences{Roles: map[string]core.CampaignStaffingRolePreferences{
+				"lead": {RequiredCapabilities: []string{}, AllowedRoutes: []string{"existing-session"}},
+			}},
+		}
+		var preview core.CampaignStartPreview
+		err := chiefAPI.Call(ctx, "campaign-start-preview", previewReq, &preview)
+		if core.Code(err) != "DESTINATION_PROHIBITED" || err.Error() != "DESTINATION_PROHIBITED: local campaign preview requires a local destination" {
+			t.Fatalf("hosted local preview refusal: %v", err)
+		}
+		if err := localAPI.Call(ctx, "campaign-start-preview", previewReq, &preview); err != nil {
+			t.Fatal(err)
+		}
+		if preview.SnapshotID == "" || len(preview.Assignments) != 1 || preview.Assignments[0].CandidateID != "session:"+localLead.AgentID {
+			t.Fatalf("local preview: %+v", preview)
+		}
+		var start core.CampaignStart
+		err = localAPI.Call(ctx, "campaign-start-create", core.CampaignStartRequest{
+			RequestID: uuid.NewString(), Repo: repo, Campaign: "private-e2e", Sensitivity: "local",
+			Staffing: core.CampaignStaffingRequest{
+				Repo: repo, Project: previewReq.Project, Workspace: previewReq.Workspace, Overrides: previewReq.Overrides,
+			},
+			ExpectedSnapshotID: preview.SnapshotID,
+		}, &start)
+		if err != nil || start.SnapshotID != preview.SnapshotID || start.State != core.CampaignStartAwaitingLead {
+			t.Fatalf("local start: %+v %v", start, err)
+		}
+	})
 
 	// 2. Distinct launcher owner registers multi-slot launcher via real campaignlaunch.Client.
 	lc := campaignlaunch.Client{API: campaignlaunch.LocalAPICaller{Client: launcherBase}}
