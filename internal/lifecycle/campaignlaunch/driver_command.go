@@ -7,30 +7,35 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
 )
 
-func runCommandSessionRole(ctx context.Context, cfg Config, eff EffectiveExecution, rec *AttemptRecord, client Client, opts RunOptions) error {
+var commandHTTP401Pattern = regexp.MustCompile(`(?i)(?:^|[^a-z0-9-])401(?:[^a-z0-9-]|$)|http[_ ]?401|status[_ :=]*401`)
+
+func runCommandSessionRole(ctx context.Context, cfg Config, eff EffectiveExecution, state *attemptState, client Client, opts RunOptions) error {
 	timeout := 5 * time.Minute
 	if cfg.TurnTimeoutSeconds > 0 {
 		timeout = time.Duration(cfg.TurnTimeoutSeconds) * time.Second
 	}
-	resumed := rec.NativeSessionID != ""
-	prompt := buildRolePrompt(cfg, eff, *rec)
+	cur := state.snapshot()
+	resumed := cur.NativeSessionID != ""
+	prompt := buildRolePrompt(cfg, eff, cur)
 	if resumed {
-		prompt = fmt.Sprintf("Session resumed for continuing campaign role %s (start_id=%s, attempt_id=%s). Check your Cairn inbox and resume work.", rec.Role, rec.StartID, rec.AttemptID)
+		prompt = fmt.Sprintf("Session resumed for continuing campaign role %s (start_id=%s, attempt_id=%s). Check your Cairn inbox and resume work.", cur.Role, cur.StartID, cur.AttemptID)
 	}
-	if err := invokeCommandTurn(ctx, cfg, eff, rec, client, opts, prompt, resumed, timeout); err != nil {
+	if err := invokeCommandTurn(ctx, cfg, eff, state, client, opts, prompt, resumed, timeout); err != nil {
 		return err
 	}
-	return runContinuingInboxLoop(ctx, cfg, rec, client, opts, func(turnCtx context.Context, wakeText string) error {
-		return invokeCommandTurn(turnCtx, cfg, eff, rec, client, opts, wakeText, true, timeout)
+	return runContinuingInboxLoop(ctx, cfg, state, client, opts, func(turnCtx context.Context, wakeText string) error {
+		return invokeCommandTurn(turnCtx, cfg, eff, state, client, opts, wakeText, true, timeout)
 	})
 }
 
-func invokeCommandTurn(ctx context.Context, cfg Config, eff EffectiveExecution, rec *AttemptRecord, client Client, opts RunOptions, prompt string, resume bool, timeout time.Duration) error {
+func invokeCommandTurn(ctx context.Context, cfg Config, eff EffectiveExecution, state *attemptState, client Client, opts RunOptions, prompt string, resume bool, timeout time.Duration) error {
+	cur := state.snapshot()
 	tpl := cfg.Command
 	if resume && len(cfg.ResumeCommand) > 0 {
 		tpl = cfg.ResumeCommand
@@ -42,11 +47,11 @@ func invokeCommandTurn(ctx context.Context, cfg Config, eff EffectiveExecution, 
 	for i, part := range tpl {
 		r := strings.NewReplacer(
 			"{prompt}", prompt,
-			"{native_session_id}", rec.NativeSessionID,
-			"{workspace}", rec.Workspace,
-			"{attempt_id}", rec.AttemptID,
-			"{start_id}", rec.StartID,
-			"{role}", rec.Role,
+			"{native_session_id}", cur.NativeSessionID,
+			"{workspace}", cur.Workspace,
+			"{attempt_id}", cur.AttemptID,
+			"{start_id}", cur.StartID,
+			"{role}", cur.Role,
 			"{harness}", eff.Harness,
 			"{model}", eff.Model,
 			"{route}", eff.Route,
@@ -65,15 +70,15 @@ func invokeCommandTurn(ctx context.Context, cfg Config, eff EffectiveExecution, 
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	cmd.WaitDelay = 500 * time.Millisecond
-	cmd.Dir = rec.Workspace
+	cmd.Dir = cur.Workspace
 	cmd.Stdin = strings.NewReader(prompt)
 	extraEnv := map[string]string{
-		"CAIRN_ROLE_ATTEMPT_ID":        rec.AttemptID,
-		"CAIRN_ROLE_START_ID":          rec.StartID,
-		"CAIRN_ROLE_NAME":              rec.Role,
-		"CAIRN_ROLE_WORKSPACE":         rec.Workspace,
+		"CAIRN_ROLE_ATTEMPT_ID":        cur.AttemptID,
+		"CAIRN_ROLE_START_ID":          cur.StartID,
+		"CAIRN_ROLE_NAME":              cur.Role,
+		"CAIRN_ROLE_WORKSPACE":         cur.Workspace,
 		"CAIRN_ROLE_PROMPT":            prompt,
-		"CAIRN_ROLE_NATIVE_SESSION_ID": rec.NativeSessionID,
+		"CAIRN_ROLE_NATIVE_SESSION_ID": cur.NativeSessionID,
 		"CAIRN_ROLE_HARNESS":           eff.Harness,
 		"CAIRN_ROLE_MODEL":             eff.Model,
 		"CAIRN_ROLE_ROUTE":             eff.Route,
@@ -87,39 +92,57 @@ func invokeCommandTurn(ctx context.Context, cfg Config, eff EffectiveExecution, 
 			extraEnv[k] = v
 		}
 	}
-	cmd.Env = SanitizedEnv(os.Environ(), applyValidatedAuthEnv(cfg, eff, opts.LookupEnv, extraEnv), rec.ContextFile, cfg.SubscriptionOnly, cfg.NoPaidFallback)
+	cmd.Env = SanitizedEnv(os.Environ(), applyValidatedAuthEnv(cfg, eff, opts.LookupEnv, extraEnv), cur.ContextFile, cfg.SubscriptionOnly, cfg.NoPaidFallback)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	runErr := cmd.Run()
 
-	threadID := rec.NativeSessionID
+	threadID := cur.NativeSessionID
 	if parsedID := parseNativeIDFromOutput(stdout.Bytes()); parsedID != "" {
 		threadID = parsedID
 	}
-	if syncErr := syncBindingFromContext(ctx, cfg, rec, client, threadID); syncErr != nil {
+	if runErr != nil {
+		state.absorbHookSessionForCleanup(threadID)
+		return classifyCommandFailure(strings.TrimSpace(stderr.String()+"\n"+stdout.String()), runErr)
+	}
+	if syncErr := state.syncBinding(ctx, cfg, client, threadID); syncErr != nil {
 		return syncErr
 	}
-	if runErr != nil {
-		combined := strings.TrimSpace(stderr.String() + "\n" + stdout.String())
-		low := strings.ToLower(combined)
-		if strings.Contains(low, "quota") || strings.Contains(low, "rate_limit") ||
-			strings.Contains(low, "rate limit") || strings.Contains(low, "429") ||
-			strings.Contains(low, "insufficient_quota") || strings.Contains(low, "billing") ||
-			strings.Contains(low, "unauthorized") {
-			msg := combined
-			if msg == "" {
-				msg = runErr.Error()
-			}
-			return &ProviderFailureError{Code: "quota_exhausted", Message: msg, Quota: true}
-		}
-		if combined != "" {
-			return fmt.Errorf("command-session failed: %w (%s)", runErr, combined)
-		}
-		return runErr
-	}
 	return nil
+}
+
+func classifyCommandFailure(combined string, runErr error) error {
+	low := strings.ToLower(combined)
+	msg := combined
+	if msg == "" {
+		msg = runErr.Error()
+	}
+	if commandHTTP401Pattern.MatchString(low) ||
+		strings.Contains(low, "unauthorized") ||
+		strings.Contains(low, "authentication") ||
+		strings.Contains(low, "invalid_api_key") ||
+		strings.Contains(low, "invalid api key") ||
+		strings.Contains(low, "invalid_token") ||
+		strings.Contains(low, "token expired") ||
+		strings.Contains(low, "expired_token") ||
+		strings.Contains(low, "auth_error") {
+		return &ProviderFailureError{Code: "authentication_failed", Message: msg, Quota: true}
+	}
+	if strings.Contains(low, "quota") ||
+		strings.Contains(low, "rate_limit") ||
+		strings.Contains(low, "rate limit") ||
+		strings.Contains(low, "429") ||
+		strings.Contains(low, "insufficient_quota") ||
+		strings.Contains(low, "billing") ||
+		strings.Contains(low, "usage limit") {
+		return &ProviderFailureError{Code: "quota_exhausted", Message: msg, Quota: true}
+	}
+	if combined != "" {
+		return fmt.Errorf("command-session failed: %w (%s)", runErr, combined)
+	}
+	return runErr
 }
 
 func parseNativeIDFromOutput(raw []byte) string {

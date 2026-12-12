@@ -66,6 +66,8 @@ type AttemptRecord struct {
 	SessionInbox        string    `json:"session_inbox,omitempty"`
 	ContextFile         string    `json:"context_file"`
 	Status              string    `json:"status"`
+	FailureCode         string    `json:"failure_code,omitempty"`
+	FailureDetail       string    `json:"failure_detail,omitempty"`
 	UpdatedAt           time.Time `json:"updated_at"`
 }
 

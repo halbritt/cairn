@@ -9,12 +9,81 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/localapi"
 )
+
+type attemptState struct {
+	mu  sync.Mutex
+	rec *AttemptRecord
+}
+
+func (s *attemptState) snapshot() AttemptRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return *s.rec
+}
+
+func (s *attemptState) isBound() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rec.AgentID != "" && s.rec.ExecutionID != "" && s.rec.Status != "" && s.rec.Status != "claimed"
+}
+
+func (s *attemptState) syncBinding(ctx context.Context, cfg Config, client Client, threadID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return syncBindingFromContext(ctx, cfg, s.rec, client, threadID)
+}
+
+func (s *attemptState) absorbHookSessionForCleanup(threadID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rec == nil {
+		return
+	}
+	if rc, err := readRoleContext(s.rec.ContextFile); err == nil && rc.Session != nil {
+		if rc.Session.AgentID != "" && rc.Session.ExecutionID != "" {
+			if s.rec.AgentID == "" {
+				s.rec.AgentID = rc.Session.AgentID
+			}
+			if s.rec.AgentID == rc.Session.AgentID {
+				s.rec.ExecutionID = rc.Session.ExecutionID
+			}
+		}
+		if rc.NativeSessionID != "" {
+			s.rec.NativeSessionID = rc.NativeSessionID
+		}
+	}
+	if s.rec.NativeSessionID == "" && threadID != "" {
+		s.rec.NativeSessionID = threadID
+	}
+}
+
+func (s *attemptState) markFailed(stateDir, code, detail string) AttemptRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rc, err := readRoleContext(s.rec.ContextFile); err == nil && rc.Session != nil {
+		if rc.Session.AgentID != "" && rc.Session.ExecutionID != "" {
+			if s.rec.AgentID == "" {
+				s.rec.AgentID = rc.Session.AgentID
+			}
+			if s.rec.AgentID == rc.Session.AgentID {
+				s.rec.ExecutionID = rc.Session.ExecutionID
+			}
+		}
+	}
+	s.rec.Status = "failed"
+	s.rec.FailureCode = code
+	s.rec.FailureDetail = truncateUTF8(detail, 2048)
+	s.rec.UpdatedAt = time.Now().UTC()
+	_ = writeJSONAtomic(attemptRecordPath(stateDir, s.rec.AttemptID), *s.rec)
+	return *s.rec
+}
 
 type HealthAlert struct {
 	AttemptID string    `json:"attempt_id"`
@@ -43,6 +112,9 @@ type RunOptions struct {
 }
 
 func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions) error {
+	if err := validateAttemptID(attemptID); err != nil {
+		return err
+	}
 	absCfg, err := filepath.Abs(cfgPath)
 	if err != nil {
 		return err
@@ -121,10 +193,11 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
+	state := &attemptState{rec: &rec}
 	var leaseLost, bindTimedOut atomic.Bool
 	renewStop := make(chan struct{})
 	defer close(renewStop)
-	go keepLeaseAlive(runCtx, cancelRun, client, cfg, rec, renewStop, &leaseLost, &bindTimedOut)
+	go keepLeaseAlive(runCtx, cancelRun, client, cfg, state, renewStop, &leaseLost, &bindTimedOut)
 
 	var drvErr error
 	switch cfg.Driver {
@@ -132,10 +205,10 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 		if !strings.EqualFold(eff.Harness, "codex") {
 			drvErr = fmt.Errorf("codex-app-server driver cannot run harness %q", eff.Harness)
 		} else {
-			drvErr = runCodexAppServerRole(runCtx, cfg, eff, &rec, client, opts)
+			drvErr = runCodexAppServerRole(runCtx, cfg, eff, state, client, opts)
 		}
 	case "command-session":
-		drvErr = runCommandSessionRole(runCtx, cfg, eff, &rec, client, opts)
+		drvErr = runCommandSessionRole(runCtx, cfg, eff, state, client, opts)
 	default:
 		drvErr = fmt.Errorf("unsupported installed campaign launcher driver %q", cfg.Driver)
 	}
@@ -143,37 +216,70 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 	var pf *ProviderFailureError
 	switch {
 	case leaseLost.Load():
-		if rec.AgentID != "" && rec.ExecutionID != "" {
-			_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: rec.AgentID, ExecutionID: rec.ExecutionID})
+		cur := state.snapshot()
+		if cur.AgentID != "" && cur.ExecutionID != "" {
+			_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: cur.AgentID, ExecutionID: cur.ExecutionID})
 		}
 		return nil
 	case bindTimedOut.Load():
-		_, _ = client.FailLaunch(context.Background(), cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, "bind_timeout", "continuing role did not register and bind within bind deadline")
+		cur := state.markFailed(cfg.StateDirectory, "bind_timeout", "continuing role did not register and bind within bind deadline")
+		if cur.AgentID != "" && cur.ExecutionID != "" {
+			_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: cur.AgentID, ExecutionID: cur.ExecutionID})
+		}
+		if _, failErr := client.FailLaunch(context.Background(), cfg.Repo, cur.StartID, cur.Role, cur.AttemptID, "bind_timeout", "continuing role did not register and bind within bind deadline"); failErr != nil {
+			fmt.Fprintf(opts.Log, "campaign-launcher fail-launch attempt %s (bind_timeout): %v\n", cur.AttemptID, failErr)
+		} else {
+			removeAttemptFiles(cfg.StateDirectory, cur.AttemptID)
+		}
 		return errors.New("bind_timeout")
 	case errors.As(drvErr, &pf):
 		writeHealthAlert(cfg.StateDirectory, attemptID, pf.Code, pf.Message, 300)
-		_, _ = client.FailLaunch(context.Background(), cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, pf.Code, pf.Message)
+		cur := state.markFailed(cfg.StateDirectory, pf.Code, pf.Message)
+		if cur.AgentID != "" && cur.ExecutionID != "" {
+			_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: cur.AgentID, ExecutionID: cur.ExecutionID})
+		}
+		if _, failErr := client.FailLaunch(context.Background(), cfg.Repo, cur.StartID, cur.Role, cur.AttemptID, pf.Code, pf.Message); failErr != nil {
+			fmt.Fprintf(opts.Log, "campaign-launcher fail-launch attempt %s (%s): %v\n", cur.AttemptID, pf.Code, failErr)
+		} else {
+			removeAttemptFiles(cfg.StateDirectory, cur.AttemptID)
+		}
 	case drvErr != nil && ctx.Err() == nil:
-		_, _ = client.FailLaunch(context.Background(), cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, "role_run_failed", drvErr.Error())
-	case ctx.Err() != nil && rec.AgentID != "" && rec.ExecutionID != "":
-		_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: rec.AgentID, ExecutionID: rec.ExecutionID})
+		cur := state.markFailed(cfg.StateDirectory, "role_run_failed", drvErr.Error())
+		if cur.AgentID != "" && cur.ExecutionID != "" {
+			_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: cur.AgentID, ExecutionID: cur.ExecutionID})
+		}
+		if _, failErr := client.FailLaunch(context.Background(), cfg.Repo, cur.StartID, cur.Role, cur.AttemptID, "role_run_failed", drvErr.Error()); failErr != nil {
+			fmt.Fprintf(opts.Log, "campaign-launcher fail-launch attempt %s (role_run_failed): %v\n", cur.AttemptID, failErr)
+		} else {
+			removeAttemptFiles(cfg.StateDirectory, cur.AttemptID)
+		}
+	case ctx.Err() != nil:
+		cur := state.snapshot()
+		if cur.AgentID != "" && cur.ExecutionID != "" {
+			_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: cur.AgentID, ExecutionID: cur.ExecutionID})
+		}
 	}
 	return drvErr
 }
 
 func envLookupToFunc(fn func(string) string) func(string) string { return fn }
 
-func keepLeaseAlive(ctx context.Context, cancel context.CancelFunc, client Client, cfg Config, rec AttemptRecord, stop <-chan struct{}, leaseLost, bindTimedOut *atomic.Bool) {
+func keepLeaseAlive(ctx context.Context, cancel context.CancelFunc, client Client, cfg Config, state *attemptState, stop <-chan struct{}, leaseLost, bindTimedOut *atomic.Bool) {
 	bindTimeout := time.Duration(cfg.BindTimeoutSeconds) * time.Second
 	if bindTimeout <= 0 {
 		bindTimeout = 120 * time.Second
 	}
 	bindDeadline := time.Now().Add(bindTimeout)
-	interval := 25 * time.Second
-	if bindTimeout < interval {
-		interval = max(bindTimeout/3, 50*time.Millisecond)
+	renewInterval := 25 * time.Second
+	if bindTimeout < renewInterval {
+		renewInterval = max(bindTimeout/3, 50*time.Millisecond)
 	}
-	ticker := time.NewTicker(interval)
+	watchInterval := min(bindTimeout/5, 500*time.Millisecond)
+	if watchInterval < 40*time.Millisecond {
+		watchInterval = 40 * time.Millisecond
+	}
+	lastRenew := time.Now()
+	ticker := time.NewTicker(watchInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -182,21 +288,38 @@ func keepLeaseAlive(ctx context.Context, cancel context.CancelFunc, client Clien
 		case <-stop:
 			return
 		case <-ticker.C:
-			latest, err := readAttemptRecord(cfg.StateDirectory, rec.AttemptID)
-			if err != nil || latest.AgentID != "" {
+			cur := state.snapshot()
+			if cur.Status == "failed" {
 				return
+			}
+			if cur.AgentID != "" && cur.ExecutionID != "" && cur.Status != "claimed" {
+				return
+			}
+			if rc, rErr := readRoleContext(cur.ContextFile); rErr == nil && rc.Session != nil && rc.Session.AgentID != "" && rc.Session.ExecutionID != "" {
+				if bindErr := state.syncBinding(ctx, cfg, client, rc.NativeSessionID); bindErr == nil {
+					if after := state.snapshot(); after.AgentID != "" && after.Status != "claimed" {
+						return
+					}
+				} else if core.Code(bindErr) == "STALE_LEASE" {
+					leaseLost.Store(true)
+					cancel()
+					return
+				}
 			}
 			if time.Now().After(bindDeadline) {
 				bindTimedOut.Store(true)
 				cancel()
 				return
 			}
-			if _, err := client.RenewLaunch(ctx, cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, 90); err != nil {
-				switch core.Code(err) {
-				case "STALE_LEASE", "INVALID_STATE", "NOT_FOUND", "AUTHORITY_DENIED":
-					leaseLost.Store(true)
-					cancel()
-					return
+			if time.Since(lastRenew) >= renewInterval {
+				lastRenew = time.Now()
+				if _, err := client.RenewLaunch(ctx, cfg.Repo, cur.StartID, cur.Role, cur.AttemptID, 90); err != nil {
+					switch core.Code(err) {
+					case "STALE_LEASE", "INVALID_STATE", "NOT_FOUND", "AUTHORITY_DENIED":
+						leaseLost.Store(true)
+						cancel()
+						return
+					}
 				}
 			}
 		}

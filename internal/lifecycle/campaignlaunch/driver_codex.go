@@ -17,8 +17,9 @@ import (
 	"github.com/halbritt/cairn/internal/procpeer"
 )
 
-func runCodexAppServerRole(ctx context.Context, cfg Config, eff EffectiveExecution, rec *AttemptRecord, client Client, opts RunOptions) error {
-	sockPath := shortSocketPath(cfg.StateDirectory, rec.AttemptID)
+func runCodexAppServerRole(ctx context.Context, cfg Config, eff EffectiveExecution, state *attemptState, client Client, opts RunOptions) error {
+	cur := state.snapshot()
+	sockPath := shortSocketPath(cfg.StateDirectory, cur.AttemptID)
 	_ = os.Remove(sockPath)
 	defer func() { _ = os.Remove(sockPath) }()
 
@@ -30,8 +31,8 @@ func runCodexAppServerRole(ctx context.Context, cfg Config, eff EffectiveExecuti
 	}
 	args := append([]string{"app-server", "--listen", "unix://" + sockPath}, extraArgs...)
 	cmd := exec.Command(bin, args...)
-	cmd.Dir = rec.Workspace
-	cmd.Env = SanitizedEnv(os.Environ(), applyValidatedAuthEnv(cfg, eff, opts.LookupEnv, cfg.CommandEnv), rec.ContextFile, cfg.SubscriptionOnly, cfg.NoPaidFallback)
+	cmd.Dir = cur.Workspace
+	cmd.Env = SanitizedEnv(os.Environ(), applyValidatedAuthEnv(cfg, eff, opts.LookupEnv, cfg.CommandEnv), cur.ContextFile, cfg.SubscriptionOnly, cfg.NoPaidFallback)
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -60,46 +61,45 @@ func runCodexAppServerRole(ctx context.Context, cfg Config, eff EffectiveExecuti
 		turnTimeout = time.Duration(cfg.TurnTimeoutSeconds) * time.Second
 	}
 
-	resumed := rec.NativeSessionID != ""
+	resumed := cur.NativeSessionID != ""
 	var threadID string
 	if resumed {
-		threadID, err = conn.ResumeThread(ctx, rec.NativeSessionID, rec.Workspace)
+		threadID, err = conn.ResumeThread(ctx, cur.NativeSessionID, cur.Workspace)
 	} else {
-		threadID, err = conn.StartThread(ctx, rec.Workspace, eff.Model, "never", "")
+		threadID, err = conn.StartThread(ctx, cur.Workspace, eff.Model, "never", "")
 	}
 	if err != nil {
 		return err
 	}
-	if err := syncBindingFromContext(ctx, cfg, rec, client, threadID); err != nil {
+	if err := state.syncBinding(ctx, cfg, client, threadID); err != nil {
 		return err
 	}
 
-	prompt := buildRolePrompt(cfg, eff, *rec)
+	prompt := buildRolePrompt(cfg, eff, cur)
 	if resumed {
-		prompt = fmt.Sprintf("Session resumed for continuing campaign role %s (start_id=%s, attempt_id=%s). Check your Cairn inbox and resume work.", rec.Role, rec.StartID, rec.AttemptID)
+		prompt = fmt.Sprintf("Session resumed for continuing campaign role %s (start_id=%s, attempt_id=%s). Check your Cairn inbox and resume work.", cur.Role, cur.StartID, cur.AttemptID)
 	}
-	if err := executeCodexTurn(ctx, conn, cfg, rec, client, threadID, prompt, turnTimeout); err != nil {
+	if err := executeCodexTurn(ctx, conn, cfg, state, client, threadID, prompt, turnTimeout); err != nil {
 		return err
 	}
 
-	return runContinuingInboxLoop(ctx, cfg, rec, client, opts, func(turnCtx context.Context, wakeText string) error {
-		return executeCodexTurn(turnCtx, conn, cfg, rec, client, threadID, wakeText, turnTimeout)
+	return runContinuingInboxLoop(ctx, cfg, state, client, opts, func(turnCtx context.Context, wakeText string) error {
+		return executeCodexTurn(turnCtx, conn, cfg, state, client, threadID, wakeText, turnTimeout)
 	})
 }
 
-func executeCodexTurn(ctx context.Context, conn *wake.CodexAppConn, cfg Config, rec *AttemptRecord, client Client, threadID, prompt string, timeout time.Duration) error {
+func executeCodexTurn(ctx context.Context, conn *wake.CodexAppConn, cfg Config, state *attemptState, client Client, threadID, prompt string, timeout time.Duration) error {
 	turnID, err := conn.StartTurn(ctx, threadID, prompt)
 	if err != nil {
 		return err
 	}
 	res, err := conn.WaitTurn(ctx, threadID, turnID, timeout)
-	if syncErr := syncBindingFromContext(ctx, cfg, rec, client, threadID); syncErr != nil {
-		return syncErr
-	}
 	if err != nil {
+		state.absorbHookSessionForCleanup(threadID)
 		return err
 	}
 	if res.TerminalClass == "failed" {
+		state.absorbHookSessionForCleanup(threadID)
 		if res.ProviderQuota {
 			return &ProviderFailureError{Code: res.FailureCode, Message: res.FailureMessage, Quota: true}
 		}
@@ -107,6 +107,13 @@ func executeCodexTurn(ctx context.Context, conn *wake.CodexAppConn, cfg Config, 
 			return fmt.Errorf("codex turn failed (%s): %s", res.FailureCode, res.FailureMessage)
 		}
 		return errors.New("codex turn failed")
+	}
+	if res.TerminalClass == "cancelled" {
+		state.absorbHookSessionForCleanup(threadID)
+		return errors.New("codex turn cancelled")
+	}
+	if syncErr := state.syncBinding(ctx, cfg, client, threadID); syncErr != nil {
+		return syncErr
 	}
 	return nil
 }
@@ -161,7 +168,7 @@ func stopProcessGroup(cmd *exec.Cmd, waitCh <-chan error) {
 	}
 }
 
-func runContinuingInboxLoop(ctx context.Context, cfg Config, rec *AttemptRecord, client Client, opts RunOptions, onWake func(context.Context, string) error) error {
+func runContinuingInboxLoop(ctx context.Context, cfg Config, state *attemptState, client Client, opts RunOptions, onWake func(context.Context, string) error) error {
 	ticker := time.NewTicker(opts.PollInterval)
 	defer ticker.Stop()
 	lastBeat := time.Now()
@@ -170,43 +177,49 @@ func runContinuingInboxLoop(ctx context.Context, cfg Config, rec *AttemptRecord,
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if rec.AgentID == "" || rec.ExecutionID == "" {
-				_ = syncBindingFromContext(ctx, cfg, rec, client, rec.NativeSessionID)
-				if rec.AgentID == "" || rec.ExecutionID == "" {
+			cur := state.snapshot()
+			if cur.AgentID == "" || cur.ExecutionID == "" {
+				_ = state.syncBinding(ctx, cfg, client, cur.NativeSessionID)
+				cur = state.snapshot()
+				if cur.AgentID == "" || cur.ExecutionID == "" {
 					continue
 				}
 			}
-			ref := core.AgentSessionRef{AgentID: rec.AgentID, ExecutionID: rec.ExecutionID}
+			ref := core.AgentSessionRef{AgentID: cur.AgentID, ExecutionID: cur.ExecutionID}
 			if time.Since(lastBeat) >= 25*time.Second {
 				if inst, err := client.HeartbeatSession(ctx, ref); err != nil {
 					if isTerminalSessionErr(err) {
-						if prevExec := rec.ExecutionID; syncBindingFromContext(ctx, cfg, rec, client, rec.NativeSessionID) == nil && rec.ExecutionID != "" && rec.ExecutionID != prevExec {
-							lastBeat = time.Now()
-							continue
+						if prevExec := cur.ExecutionID; core.Code(err) != "NOT_FOUND" && state.syncBinding(ctx, cfg, client, cur.NativeSessionID) == nil {
+							if next := state.snapshot(); next.ExecutionID != "" && next.ExecutionID != prevExec {
+								lastBeat = time.Now()
+								continue
+							}
 						}
-						return nil
+						return checkExpectedSessionStop(ctx, cfg, client, state.snapshot(), err)
 					}
 					if isFatalSessionProtocolErr(err) {
 						return err
 					}
-					fmt.Fprintf(opts.Log, "campaign-launcher heartbeat attempt %s error: %v\n", rec.AttemptID, err)
+					fmt.Fprintf(opts.Log, "campaign-launcher heartbeat attempt %s error: %v\n", cur.AttemptID, err)
 				} else if inst.Stopped {
-					return nil
+					return checkExpectedSessionStop(ctx, cfg, client, cur, &core.Error{Code: "AGENT_STOPPED", Message: "session stopped"})
 				}
 				lastBeat = time.Now()
 			}
 			readyResp, err := client.SessionInboxReady(ctx, ref)
 			if err != nil {
 				if isTerminalSessionErr(err) {
-					if prevExec := rec.ExecutionID; syncBindingFromContext(ctx, cfg, rec, client, rec.NativeSessionID) == nil && rec.ExecutionID != "" && rec.ExecutionID != prevExec {
-						continue
+					if prevExec := cur.ExecutionID; core.Code(err) != "NOT_FOUND" && state.syncBinding(ctx, cfg, client, cur.NativeSessionID) == nil {
+						if next := state.snapshot(); next.ExecutionID != "" && next.ExecutionID != prevExec {
+							continue
+						}
 					}
-					return nil
+					return checkExpectedSessionStop(ctx, cfg, client, state.snapshot(), err)
 				}
 				if isFatalSessionProtocolErr(err) {
 					return err
 				}
-				fmt.Fprintf(opts.Log, "campaign-launcher inbox-ready attempt %s error: %v\n", rec.AttemptID, err)
+				fmt.Fprintf(opts.Log, "campaign-launcher inbox-ready attempt %s error: %v\n", cur.AttemptID, err)
 				continue
 			}
 			if readyResp.DeliveryID == "" {
@@ -218,6 +231,26 @@ func runContinuingInboxLoop(ctx context.Context, cfg Config, rec *AttemptRecord,
 			}
 		}
 	}
+}
+
+func checkExpectedSessionStop(ctx context.Context, cfg Config, client Client, rec AttemptRecord, sessErr error) error {
+	if core.Code(sessErr) == "AGENT_STOPPED" {
+		return nil
+	}
+	st, stErr := client.GetStart(ctx, cfg.Repo, rec.StartID)
+	if stErr == nil {
+		if shouldRetireAttempt(st, rec) {
+			return nil
+		}
+		return fmt.Errorf("continuing role session ended unexpectedly while role remained active (%s): %w", core.Code(sessErr), sessErr)
+	}
+	if core.Code(sessErr) == "NOT_FOUND" {
+		return fmt.Errorf("role session %s/%s not found under session profile: %w", rec.AgentID, rec.ExecutionID, sessErr)
+	}
+	if core.Code(stErr) == "NOT_FOUND" {
+		return nil
+	}
+	return fmt.Errorf("continuing role session ended (%s): %w", core.Code(sessErr), sessErr)
 }
 
 func isTerminalSessionErr(err error) bool {

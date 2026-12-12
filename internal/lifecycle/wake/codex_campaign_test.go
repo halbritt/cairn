@@ -187,3 +187,35 @@ func TestOpenCodexAppServerExceedsOneMiBLifetimeReads(t *testing.T) {
 		t.Fatalf("WaitTurn failed past 1 MiB lifetime reads: res=%+v err=%v", res, err)
 	}
 }
+
+func TestClassifyCodexErrorParamsAuthAndQuota(t *testing.T) {
+	code, _, quota := classifyCodexErrorParams(map[string]any{
+		"message": "HTTP 401 from provider",
+		"code":    "http_connection_failed_401",
+	})
+	if code != "authentication_failed" || !quota {
+		t.Fatalf("expected authentication_failed with quota=true for 401, got code=%q quota=%v", code, quota)
+	}
+
+	code, _, quota = classifyCodexErrorParams(map[string]any{
+		"message": "turn failed: unauthorized API key",
+	})
+	if code != "authentication_failed" || !quota {
+		t.Fatalf("expected authentication_failed for unauthorized message, got code=%q quota=%v", code, quota)
+	}
+
+	code, _, quota = classifyCodexErrorParams(map[string]any{
+		"message": "HTTP 429 rate_limit exceeded",
+	})
+	if code != "quota_exhausted" || !quota {
+		t.Fatalf("expected quota_exhausted for 429, got code=%q quota=%v", code, quota)
+	}
+
+	// UUID containing -401- segment must not false-trigger HTTP 401 detection.
+	code, _, quota = classifyCodexErrorParams(map[string]any{
+		"message": "thread 11111111-401-4111-8111-111111111111 timed out",
+	})
+	if quota || code == "authentication_failed" {
+		t.Fatalf("unexpected 401 false positive on UUID segment: code=%q quota=%v", code, quota)
+	}
+}

@@ -13,6 +13,7 @@ import (
 )
 
 func truncateUTF8(s string, maxBytes int) string {
+	s = strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "")
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
 	}
@@ -92,7 +93,7 @@ func (c Client) RegisterLauncher(ctx context.Context, cfg Config, activeCount in
 		Spec:        cfg.Spec(),
 		ActiveCount: activeCount,
 		RouteReady:  &routeReady,
-		RouteReason: routeReason,
+		RouteReason: truncateUTF8(routeReason, 280),
 	}
 	err := c.API.Call(ctx, "campaign-launcher-register", req, &out)
 	return out, err
@@ -124,7 +125,7 @@ func (c Client) ChangeLauncherHealth(ctx context.Context, repo, name, supervisor
 		Reason:           truncateUTF8(reason, 280),
 		RetryAt:          retryAt,
 		RouteReady:       &routeReady,
-		RouteReason:      truncateUTF8(routeReason, 512),
+		RouteReason:      truncateUTF8(routeReason, 280),
 	}
 	err := c.API.Call(ctx, "campaign-launcher-health", req, &out)
 	return out, err
@@ -334,7 +335,7 @@ func buildRoleInitialPrompt(st core.CampaignStart, r core.CampaignStartRole) str
 		fmt.Fprintf(&b, "\nObjective:\n%s", st.Description)
 	}
 	if r.Role == "lead" {
-		fmt.Fprintf(&b, "\nAccept this campaign from your own session: cairn campaign accept --start-id %s (or MCP cairn_campaign action=\"accept\" params={\"start_id\":\"%s\"}).", st.StartID, st.StartID)
+		fmt.Fprintf(&b, "\nComplete this initial session turn so the launcher binds your session; accept campaign %s (start_id %s) only after the campaign invitation arrives in your Cairn session inbox.", st.Campaign, st.StartID)
 	} else {
 		fmt.Fprintf(&b, "\nStay available on your Cairn session inbox for campaign %s assignments from the campaign lead.", st.Campaign)
 	}

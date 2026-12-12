@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/halbritt/cairn/internal/procpeer"
 )
+
+var codexHTTP401Pattern = regexp.MustCompile(`(?i)(?:^|[^a-z0-9-])401(?:[^a-z0-9-]|$)|http[_ ]?401|status[_ :=]*401`)
 
 // CodexAppConn maintains one peer-verified WebSocket JSON-RPC session with a
 // supervised codex app-server child for continuing campaign roles.
@@ -230,12 +233,26 @@ func classifyCodexErrorParams(m map[string]any) (string, string, bool) {
 		code = info
 	}
 	low := strings.ToLower(msg + " " + code)
-	quota := strings.Contains(low, "quota") || strings.Contains(low, "rate limit") ||
-		strings.Contains(low, "rate_limit") || strings.Contains(low, "429") ||
-		strings.Contains(low, "billing") || strings.Contains(low, "usage limit") ||
-		strings.Contains(low, "insufficient_quota") || strings.Contains(low, "unauthorized") ||
-		strings.Contains(low, "authentication")
-	if quota && code == "" {
+	auth := codexHTTP401Pattern.MatchString(low) ||
+		strings.Contains(low, "unauthorized") ||
+		strings.Contains(low, "authentication") ||
+		strings.Contains(low, "invalid_api_key") ||
+		strings.Contains(low, "invalid api key") ||
+		strings.Contains(low, "invalid_token") ||
+		strings.Contains(low, "token expired") ||
+		strings.Contains(low, "expired_token") ||
+		strings.Contains(low, "auth_error")
+	quota := auth ||
+		strings.Contains(low, "quota") ||
+		strings.Contains(low, "rate limit") ||
+		strings.Contains(low, "rate_limit") ||
+		strings.Contains(low, "429") ||
+		strings.Contains(low, "billing") ||
+		strings.Contains(low, "usage limit") ||
+		strings.Contains(low, "insufficient_quota")
+	if auth && (code == "" || strings.HasPrefix(strings.ToLower(code), "http_")) {
+		code = "authentication_failed"
+	} else if quota && code == "" {
 		code = "quota_exhausted"
 	}
 	return code, msg, quota

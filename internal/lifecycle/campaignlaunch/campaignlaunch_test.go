@@ -24,11 +24,14 @@ type fakeAPI struct {
 	claims       []map[string]any
 	binds        []map[string]any
 	fails        []map[string]any
+	leaves       []core.AgentSessionRef
 	planned      []CampaignStartLaunch
 	readyAt      int
+	readyErr     error
 	startState   string
 	startOpen    *bool
 	renewErr     error
+	failErr      error
 	slotHealth   string
 	slotRetryAt  *time.Time
 	slotRevision int64
@@ -165,6 +168,9 @@ func (f *fakeAPI) Call(_ context.Context, op string, req, resp any) error {
 		outBytes, _ := json.Marshal(st)
 		_ = json.Unmarshal(outBytes, resp)
 	case "campaign-launch-fail":
+		if f.failErr != nil {
+			return f.failErr
+		}
 		var m map[string]any
 		_ = json.Unmarshal(raw, &m)
 		f.fails = append(f.fails, m)
@@ -172,7 +178,14 @@ func (f *fakeAPI) Call(_ context.Context, op string, req, resp any) error {
 		st := core.CampaignStart{StartID: strMap(m, "start_id"), Roles: []core.CampaignStartRole{role}}
 		outBytes, _ := json.Marshal(st)
 		_ = json.Unmarshal(outBytes, resp)
+	case "agent-leave":
+		var ref core.AgentSessionRef
+		_ = json.Unmarshal(raw, &ref)
+		f.leaves = append(f.leaves, ref)
 	case "session-inbox-ready":
+		if f.readyErr != nil {
+			return f.readyErr
+		}
 		f.readyAt++
 		if f.readyAt == 1 {
 			out, _ := json.Marshal(core.SessionInboxReadiness{DeliveryID: "deliv-1"})
@@ -772,5 +785,300 @@ func TestKeepLeaseAliveCancelsOnStaleLeaseAndBindTimeout(t *testing.T) {
 	}
 	if len(apiTimeout.fails) != 1 || apiTimeout.fails[0]["code"] != "bind_timeout" {
 		t.Fatalf("expected FailLaunch(bind_timeout), got %+v", apiTimeout.fails)
+	}
+}
+
+func TestB2FailedFirstTurnAuthNeverBindsAndPersistsTerminalFailure(t *testing.T) {
+	tmp := t.TempDir()
+	authPath := filepath.Join(tmp, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"tokens":{"access_token":"oauth"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(tmp, "fail-turn1-401.sh")
+	agentID := "bbbbbbbb-1111-4111-8111-111111111111"
+	execID := "cccccccc-1111-4111-8111-111111111111"
+	body := `#!/bin/sh
+python3 - "$CAIRN_ROLE_LAUNCH_CONTEXT" "` + agentID + `" "` + execID + `" << 'PY'
+import json, sys
+p, aid, eid = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(p) as f:
+    doc = json.load(f)
+doc["session"] = {"agent_id": aid, "execution_id": eid}
+doc["native_session_id"] = "sess-401-turn1"
+doc["session_inbox"] = "agent/" + aid
+with open(p, "w") as f:
+    json.dump(doc, f)
+PY
+echo 'HTTP 401 unauthorized' >&2
+exit 1
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testLauncherBaseConfig(tmp, "command-session", script, authPath, tmp)
+	cfg.BindTimeoutSeconds = 5
+	cfgPath := filepath.Join(tmp, "launcher.json")
+	if err := writeJSONAtomic(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	attemptID := "11111111-2222-4111-8111-111111111111"
+	sup := &Supervisor{cfg: cfg, opts: SupervisorOptions{Now: time.Now}}
+	if err := sup.writeAttemptAndContext(CampaignStartLaunch{AttemptID: attemptID, StartID: "s-b2-1", Role: "reviewer", Workspace: tmp}, ""); err != nil {
+		t.Fatal(err)
+	}
+	api := &fakeAPI{}
+	err := RunAttempt(context.Background(), cfgPath, attemptID, RunOptions{API: api, PollInterval: 10 * time.Millisecond})
+	if err == nil {
+		t.Fatal("expected error from failed 401 first turn")
+	}
+	if len(api.binds) != 0 {
+		t.Fatalf("failed first turn must NOT bind/enroll role, binds=%+v", api.binds)
+	}
+	if len(api.leaves) != 1 || api.leaves[0].AgentID != agentID || api.leaves[0].ExecutionID != execID {
+		t.Fatalf("expected LeaveSession cleanup for hook session, got %+v", api.leaves)
+	}
+	if len(api.fails) != 1 || api.fails[0]["code"] != "authentication_failed" {
+		t.Fatalf("expected FailLaunch authentication_failed, got %+v", api.fails)
+	}
+	if _, statErr := os.Stat(attemptRecordPath(cfg.StateDirectory, attemptID)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected attempt record removed after confirmed FailLaunch")
+	}
+
+	// If FailLaunch itself fails (e.g. post-bind STALE_LEASE or API outage), local AttemptRecord
+	// MUST persist Status="failed" so supervisor recovery does not restart the dead role.
+	attemptPost := "22222222-3333-4111-8111-111111111111"
+	_ = sup.writeAttemptAndContext(CampaignStartLaunch{AttemptID: attemptPost, StartID: "s-b2-2", Role: "reviewer", Workspace: tmp}, "")
+	apiRefused := &fakeAPI{failErr: &core.Error{Code: "STALE_LEASE", Message: "refused"}}
+	_ = RunAttempt(context.Background(), cfgPath, attemptPost, RunOptions{API: apiRefused, PollInterval: 10 * time.Millisecond})
+	persisted, readErr := readAttemptRecord(cfg.StateDirectory, attemptPost)
+	if readErr != nil {
+		t.Fatalf("expected failed AttemptRecord preserved when FailLaunch refused: %v", readErr)
+	}
+	if persisted.Status != "failed" || persisted.FailureCode != "authentication_failed" {
+		t.Fatalf("expected durable Status=failed FailureCode=authentication_failed, got %+v", persisted)
+	}
+}
+
+func TestRB1BindsOnReceiptDuringLongFirstTurnAndRM2NotFoundReportsFailure(t *testing.T) {
+	tmp := t.TempDir()
+	authPath := filepath.Join(tmp, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"tokens":{"access_token":"oauth"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(tmp, "slow-turn1.sh")
+	agentID := "bbbbbbbb-4444-4111-8111-111111111111"
+	execID := "cccccccc-4444-4111-8111-111111111111"
+	// Hook writes session receipt quickly (50ms), then Turn 1 continues for 1.3s (> BindTimeoutSeconds=1).
+	body := `#!/bin/sh
+sleep 0.05
+python3 - "$CAIRN_ROLE_LAUNCH_CONTEXT" "` + agentID + `" "` + execID + `" << 'PY'
+import json, sys
+p, aid, eid = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(p) as f:
+    doc = json.load(f)
+doc["session"] = {"agent_id": aid, "execution_id": eid}
+doc["native_session_id"] = "sess-slow-turn1"
+doc["session_inbox"] = "agent/" + aid
+with open(p, "w") as f:
+    json.dump(doc, f)
+PY
+sleep 1.25
+echo '{"native_session_id":"sess-slow-turn1"}'
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testLauncherBaseConfig(tmp, "command-session", script, authPath, tmp)
+	cfg.BindTimeoutSeconds = 1
+	cfg.TurnTimeoutSeconds = 10
+	cfg.ResumeCommand = []string{script}
+	cfgPath := filepath.Join(tmp, "launcher.json")
+	if err := writeJSONAtomic(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1 (R-B1): turn > bind_timeout_seconds binds on receipt without killing turn 1.
+	attemptSlow := "33333333-4444-4111-8111-111111111111"
+	sup := &Supervisor{cfg: cfg, opts: SupervisorOptions{Now: time.Now}}
+	_ = sup.writeAttemptAndContext(CampaignStartLaunch{AttemptID: attemptSlow, StartID: "s-rb1", Role: "builder", Workspace: tmp}, "")
+	apiSlow := &fakeAPI{}
+	if err := RunAttempt(context.Background(), cfgPath, attemptSlow, RunOptions{API: apiSlow, PollInterval: 20 * time.Millisecond}); err != nil {
+		t.Fatalf("expected slow first turn bound on receipt to succeed without bind_timeout, got %v", err)
+	}
+	if len(apiSlow.binds) != 1 || len(apiSlow.fails) != 0 {
+		t.Fatalf("expected single bind and zero failures on R-B1 slow turn, binds=%+v fails=%+v", apiSlow.binds, apiSlow.fails)
+	}
+
+	// Case 2 (R-M2): post-bind SessionInboxReady NOT_FOUND must fail loudly (not exit cleanly).
+	fastScript := filepath.Join(tmp, "fast-turn1.sh")
+	_ = os.WriteFile(fastScript, []byte(strings.ReplaceAll(body, "sleep 1.25\n", "")), 0o755)
+	cfg.Command = []string{fastScript}
+	cfg.BindTimeoutSeconds = 5
+	_ = writeJSONAtomic(cfgPath, cfg)
+	attemptNF := "44444444-5555-4111-8111-111111111111"
+	_ = sup.writeAttemptAndContext(CampaignStartLaunch{AttemptID: attemptNF, StartID: "s-rm2", Role: "reviewer", Workspace: tmp}, "")
+	apiNF := &fakeAPI{
+		planned:  []CampaignStartLaunch{{StartID: "s-rm2", Role: "reviewer", State: "enrolled", AttemptID: attemptNF, AgentID: agentID, ExecutionID: execID, Workspace: tmp}},
+		readyErr: &core.Error{Code: "NOT_FOUND", Message: "session ownership mismatch"},
+	}
+	nfErr := RunAttempt(context.Background(), cfgPath, attemptNF, RunOptions{API: apiNF, PollInterval: 20 * time.Millisecond})
+	if nfErr == nil || core.Code(nfErr) != "NOT_FOUND" {
+		t.Fatalf("expected NOT_FOUND on inbox poll to report failure, got %v", nfErr)
+	}
+	if len(apiNF.fails) != 1 || apiNF.fails[0]["code"] != "role_run_failed" {
+		t.Fatalf("expected FailLaunch(role_run_failed) for NOT_FOUND session mismatch, got %+v", apiNF.fails)
+	}
+
+	// Case 3: Genuine interruption (ctx cancelled) preserves non-failed AttemptRecord and calls LeaveSession without FailLaunch.
+	sleepScript := filepath.Join(tmp, "interrupt.sh")
+	_ = os.WriteFile(sleepScript, []byte("#!/bin/sh\nsleep 5\n"), 0o755)
+	cfg.Command = []string{sleepScript}
+	_ = writeJSONAtomic(cfgPath, cfg)
+	attemptInt := "55555555-6666-4111-8111-111111111111"
+	ctxPath := roleContextPath(cfg.StateDirectory, attemptInt)
+	_ = writeJSONAtomic(ctxPath, RoleLaunchContext{
+		Schema: RoleLaunchContextSchema, NativeRegistration: true, AttemptID: attemptInt,
+		StartID: "s-int", Role: "builder", Collection: cfg.Repo, Repo: cfg.Repo, Socket: cfg.Socket,
+	})
+	_ = writeJSONAtomic(attemptRecordPath(cfg.StateDirectory, attemptInt), AttemptRecord{
+		AttemptID: attemptInt, StartID: "s-int", Role: "builder", Harness: cfg.Harness, Model: cfg.Model, RouteID: cfg.Route,
+		AgentID: agentID, ExecutionID: execID, Workspace: tmp, ContextFile: ctxPath, Status: "bound", UpdatedAt: time.Now().UTC(),
+	})
+	apiInt := &fakeAPI{}
+	intCtx, intCancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer intCancel()
+	_ = RunAttempt(intCtx, cfgPath, attemptInt, RunOptions{API: apiInt, PollInterval: 20 * time.Millisecond})
+	if len(apiInt.fails) != 0 {
+		t.Fatalf("expected zero FailLaunch calls on clean context interruption, got %+v", apiInt.fails)
+	}
+	kept, kErr := readAttemptRecord(cfg.StateDirectory, attemptInt)
+	if kErr != nil || kept.Status != "bound" {
+		t.Fatalf("expected interrupted AttemptRecord preserved with Status=bound, rec=%+v err=%v", kept, kErr)
+	}
+
+	// Sanitize NUL bytes and invalid UTF-8 in truncateUTF8, and reject invalid attemptID before locking.
+	bad := "abc\x00\xff\xfeé"
+	sanitized := truncateUTF8(bad, 280)
+	if strings.ContainsRune(sanitized, 0) || !utf8.ValidString(sanitized) {
+		t.Fatalf("expected NUL and invalid UTF-8 stripped, got %q", sanitized)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StateDirectory, "pids", "not-a-uuid.lock")); !os.IsNotExist(err) {
+		t.Fatal("unexpected stale lock before test")
+	}
+	if badErr := RunAttempt(context.Background(), cfgPath, "not-a-uuid", RunOptions{API: apiInt}); badErr == nil {
+		t.Fatal("expected invalid attemptID refusal before acquiring lock")
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StateDirectory, "pids", "not-a-uuid.lock")); !os.IsNotExist(err) {
+		t.Fatal("RunAttempt created a lock file for an invalid attemptID")
+	}
+}
+
+func TestB2CodexAppServerFailedFirstTurn401NeverBinds(t *testing.T) {
+	tmp := t.TempDir()
+	authPath := filepath.Join(tmp, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"tokens":{"access_token":"oauth"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agentID := "abababab-1111-4111-8111-111111111111"
+	execID := "cdcdcdcd-1111-4111-8111-111111111111"
+	fakeCodex := filepath.Join(tmp, "fake-codex.py")
+	py := `#!/usr/bin/env python3
+import base64, hashlib, json, os, socket, struct, sys
+
+GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+listen = sys.argv[sys.argv.index("--listen") + 1]
+sock_path = listen.removeprefix("unix://")
+
+def recv_frame(conn):
+    b1, b2 = conn.recv(2)
+    n = b2 & 0x7f
+    if n == 126:
+        n = struct.unpack("!H", conn.recv(2))[0]
+    elif n == 127:
+        n = struct.unpack("!Q", conn.recv(8))[0]
+    mask = conn.recv(4) if (b2 & 0x80) else b""
+    data = bytearray()
+    while len(data) < n:
+        data.extend(conn.recv(n - len(data)))
+    if mask:
+        for i in range(len(data)):
+            data[i] ^= mask[i % 4]
+    return json.loads(data.decode())
+
+def send_frame(conn, obj):
+    payload = json.dumps(obj).encode()
+    if len(payload) < 126:
+        hdr = bytes([0x81, len(payload)])
+    else:
+        hdr = struct.pack("!BBH", 0x81, 126, len(payload))
+    conn.sendall(hdr + payload)
+
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(4)
+while True:
+    conn, _ = srv.accept()
+    req = b""
+    while b"\r\n\r\n" not in req:
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        req += chunk
+    if b"\r\n\r\n" not in req:
+        conn.close()
+        continue
+    break
+key = [l.split(":", 1)[1].strip() for l in req.decode().splitlines() if l.lower().startswith("sec-websocket-key:")][0]
+acc = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode()
+conn.sendall(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {acc}\r\n\r\n".encode())
+
+while True:
+    msg = recv_frame(conn)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        send_frame(conn, {"id": mid, "result": {}})
+    elif m == "thread/start":
+        send_frame(conn, {"id": mid, "result": {"thread": {"id": "thr-401"}}})
+    elif m == "turn/start":
+        ctx_path = os.environ["CAIRN_ROLE_LAUNCH_CONTEXT"]
+        with open(ctx_path) as f:
+            doc = json.load(f)
+        doc["session"] = {"agent_id": "` + agentID + `", "execution_id": "` + execID + `"}
+        doc["native_session_id"] = "thr-401"
+        with open(ctx_path, "w") as f:
+            json.dump(doc, f)
+        send_frame(conn, {"id": mid, "result": {"turn": {"id": "turn-401"}}})
+        send_frame(conn, {"method": "turn/failed", "params": {"threadId": "thr-401", "turn": {"id": "turn-401"}, "error": {"message": "HTTP 401 unauthorized", "code": "http_connection_failed_401"}}})
+        break
+`
+	if err := os.WriteFile(fakeCodex, []byte(py), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testLauncherBaseConfig(tmp, "codex-app-server", fakeCodex, authPath, tmp)
+	cfg.BindTimeoutSeconds = 5
+	cfgPath := filepath.Join(tmp, "launcher.json")
+	if err := writeJSONAtomic(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	attemptID := "66666666-7777-4111-8111-111111111111"
+	sup := &Supervisor{cfg: cfg, opts: SupervisorOptions{Now: time.Now}}
+	if err := sup.writeAttemptAndContext(CampaignStartLaunch{AttemptID: attemptID, StartID: "s-codex-401", Role: "reviewer", Workspace: tmp}, ""); err != nil {
+		t.Fatal(err)
+	}
+	api := &fakeAPI{}
+	err := RunAttempt(context.Background(), cfgPath, attemptID, RunOptions{API: api, PollInterval: 20 * time.Millisecond})
+	if err == nil {
+		t.Fatal("expected Codex 401 first-turn failure error")
+	}
+	if len(api.binds) != 0 {
+		t.Fatalf("expected Codex 401 failed first turn not to bind/enroll, binds=%+v", api.binds)
+	}
+	if len(api.leaves) != 1 || api.leaves[0].AgentID != agentID || api.leaves[0].ExecutionID != execID {
+		t.Fatalf("expected LeaveSession cleanup for Codex hook session, got %+v", api.leaves)
+	}
+	if len(api.fails) != 1 || api.fails[0]["code"] != "authentication_failed" {
+		t.Fatalf("expected FailLaunch authentication_failed, got %+v", api.fails)
 	}
 }
