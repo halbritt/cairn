@@ -280,6 +280,7 @@ func (s *Source) scanWriteError(call *ast.CallExpr) {
 
 func loadCatalogRoutes(pkg *types.Package) ([]Route, error) {
 	catalog := localapi.Operations()
+	packages := indexImports(pkg)
 	routes := make([]Route, 0, len(catalog))
 	for _, spec := range catalog {
 		if spec.Name == "" || spec.Method != "POST" || spec.Path != "/v1/"+spec.Name || spec.SourceFile == "" {
@@ -288,11 +289,11 @@ func loadCatalogRoutes(pkg *types.Package) ([]Route, error) {
 		if spec.RequiresLocalDestination != (spec.LocalDestinationMessage != "") {
 			return nil, fmt.Errorf("operation %s has inconsistent local destination guard configuration", spec.Name)
 		}
-		req, err := resolveType(pkg, spec.RequestType)
+		req, err := resolveType(pkg, packages, spec.RequestType)
 		if err != nil {
 			return nil, fmt.Errorf("operation %s request type: %w", spec.Name, err)
 		}
-		resp, err := resolveType(pkg, spec.ResponseType)
+		resp, err := resolveType(pkg, packages, spec.ResponseType)
 		if err != nil {
 			return nil, fmt.Errorf("operation %s response type: %w", spec.Name, err)
 		}
@@ -307,24 +308,35 @@ func loadCatalogRoutes(pkg *types.Package) ([]Route, error) {
 	return routes, nil
 }
 
-func findPackage(root *types.Package, path string) *types.Package {
-	if root.Path() == path {
-		return root
-	}
-	for _, imp := range root.Imports() {
-		if found := findPackage(imp, path); found != nil {
-			return found
+// Preserve the first depth-first match for each path. Shared imports
+// form a DAG. Traversing it for every request and response type can visit
+// the same dependency once per path through the graph.
+func indexImports(root *types.Package) map[string]*types.Package {
+	packages := make(map[string]*types.Package)
+	seen := make(map[*types.Package]bool)
+	var visit func(*types.Package)
+	visit = func(pkg *types.Package) {
+		if seen[pkg] {
+			return
+		}
+		seen[pkg] = true
+		if packages[pkg.Path()] == nil {
+			packages[pkg.Path()] = pkg
+		}
+		for _, imp := range pkg.Imports() {
+			visit(imp)
 		}
 	}
-	return nil
+	visit(root)
+	return packages
 }
 
-func resolveType(pkg *types.Package, rt reflect.Type) (types.Type, error) {
+func resolveType(pkg *types.Package, packages map[string]*types.Package, rt reflect.Type) (types.Type, error) {
 	if rt == nil {
 		return nil, fmt.Errorf("nil reflect.Type")
 	}
 	if rt.PkgPath() != "" && rt.Name() != "" {
-		target := findPackage(pkg, rt.PkgPath())
+		target := packages[rt.PkgPath()]
 		if target == nil {
 			return nil, fmt.Errorf("package %s not found in imports of %s", rt.PkgPath(), pkg.Path())
 		}
@@ -336,13 +348,13 @@ func resolveType(pkg *types.Package, rt reflect.Type) (types.Type, error) {
 	}
 	switch rt.Kind() {
 	case reflect.Slice:
-		elem, err := resolveType(pkg, rt.Elem())
+		elem, err := resolveType(pkg, packages, rt.Elem())
 		if err != nil {
 			return nil, err
 		}
 		return types.NewSlice(elem), nil
 	case reflect.Pointer:
-		elem, err := resolveType(pkg, rt.Elem())
+		elem, err := resolveType(pkg, packages, rt.Elem())
 		if err != nil {
 			return nil, err
 		}
@@ -352,7 +364,7 @@ func resolveType(pkg *types.Package, rt reflect.Type) (types.Type, error) {
 		tags := make([]string, rt.NumField())
 		for i := 0; i < rt.NumField(); i++ {
 			sf := rt.Field(i)
-			ft, err := resolveType(pkg, sf.Type)
+			ft, err := resolveType(pkg, packages, sf.Type)
 			if err != nil {
 				return nil, err
 			}
