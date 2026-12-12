@@ -38,6 +38,9 @@ type Supervisor struct {
 	lastLaunch time.Time
 	routeReady bool
 	routeWhy   string
+	// Only the supervisor loop accesses pendingRecovery. A successful resume
+	// consumes its entry; a later driver exit is a separate failure.
+	pendingRecovery map[string]bool
 }
 
 func NewSupervisor(cfgPath string, cfg Config, opts SupervisorOptions) (*Supervisor, error) {
@@ -152,10 +155,10 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	s.routeWhy = reason
 	s.lastBeatAt = s.opts.Now()
 	s.mu.Unlock()
-	return s.reconcileOnStart(ctx)
+	return s.reconcileOnStart(ctx, nil)
 }
 
-func (s *Supervisor) reconcileOnStart(ctx context.Context) error {
+func (s *Supervisor) reconcileOnStart(ctx context.Context, retry map[string]bool) error {
 	activeIDs, err := s.runner.ActiveAttempts(ctx)
 	if err != nil {
 		return fmt.Errorf("reconcile active attempts: %w", err)
@@ -169,14 +172,22 @@ func (s *Supervisor) reconcileOnStart(ctx context.Context) error {
 	// closed/superseded starts retire while interrupted active bound/enrolled
 	// sessions on open or ready starts resume cleanly preserving their original
 	// harness/model/route/agent identity.
-	records, _ := listAttemptRecords(s.cfg.StateDirectory)
+	records, err := listAttemptRecords(s.cfg.StateDirectory)
+	if err != nil {
+		return fmt.Errorf("reconcile saved attempts: %w", err)
+	}
+	pending := make(map[string]bool)
 	for _, rec := range records {
 		handled[rec.AttemptID] = true
+		if retry != nil && !retry[rec.AttemptID] {
+			continue
+		}
 		st, err := s.client.GetStart(ctx, s.cfg.Repo, rec.StartID)
 		if err != nil {
 			if core.Code(err) == "NOT_FOUND" {
 				s.retireAttempt(ctx, rec.AttemptID, activeSet[rec.AttemptID])
 			} else {
+				pending[rec.AttemptID] = true
 				fmt.Fprintf(s.opts.Log, "reconcile get start %s for attempt %s: %v\n", rec.StartID, rec.AttemptID, err)
 			}
 			continue
@@ -201,13 +212,20 @@ func (s *Supervisor) reconcileOnStart(ctx context.Context) error {
 			if rec.ContextFile == "" {
 				rec.ContextFile = roleContextPath(s.cfg.StateDirectory, rec.AttemptID)
 			}
-			if _, statErr := os.Stat(rec.ContextFile); os.IsNotExist(statErr) {
+			if _, statErr := os.Stat(rec.ContextFile); statErr != nil {
+				if !os.IsNotExist(statErr) {
+					pending[rec.AttemptID] = true
+					fmt.Fprintf(s.opts.Log, "reconcile attempt %s check context: %v\n", rec.AttemptID, statErr)
+					continue
+				}
 				if err := s.writeRoleContextFile(rec.AttemptID, rec.StartID, rec.Role, nativeID); err != nil {
+					pending[rec.AttemptID] = true
 					fmt.Fprintf(s.opts.Log, "reconcile attempt %s write context: %v\n", rec.AttemptID, err)
 					continue
 				}
 			}
 			if err := s.runner.Start(ctx, s.opts.Executable, s.cfgPath, rec.AttemptID); err != nil {
+				pending[rec.AttemptID] = true
 				fmt.Fprintf(s.opts.Log, "reconcile local resume %s failed: %v\n", rec.AttemptID, err)
 			}
 		} else if roleObj.State == core.CampaignRoleLaunching {
@@ -221,16 +239,21 @@ func (s *Supervisor) reconcileOnStart(ctx context.Context) error {
 		return err
 	}
 	for _, l := range launches {
+		if retry != nil && !retry[l.AttemptID] {
+			continue
+		}
 		if (l.State != "launching" && l.State != "bound") || validateAttemptID(l.AttemptID) != nil || activeSet[l.AttemptID] || handled[l.AttemptID] {
 			continue
 		}
 		nativeID := l.NativeSessionID
 		if nativeID != "" {
 			if err := s.writeAttemptAndContext(l, nativeID); err != nil {
+				pending[l.AttemptID] = true
 				fmt.Fprintf(s.opts.Log, "reconcile attempt %s write context: %v\n", l.AttemptID, err)
 				continue
 			}
 			if err := s.runner.Start(ctx, s.opts.Executable, s.cfgPath, l.AttemptID); err != nil {
+				pending[l.AttemptID] = true
 				fmt.Fprintf(s.opts.Log, "reconcile resume %s failed: %v\n", l.AttemptID, err)
 			}
 			continue
@@ -239,6 +262,7 @@ func (s *Supervisor) reconcileOnStart(ctx context.Context) error {
 			_, _ = s.client.FailLaunch(ctx, s.cfg.Repo, l.StartID, l.Role, l.AttemptID, "interrupted_before_bind", "host role process stopped before binding native session")
 		}
 	}
+	s.pendingRecovery = pending
 	return nil
 }
 
@@ -303,6 +327,7 @@ func (s *Supervisor) retireFinishedAttempts(ctx context.Context, active []string
 		}
 		if s.retireAttempt(ctx, rec.AttemptID, activeSet[rec.AttemptID]) {
 			stopped[rec.AttemptID] = true
+			delete(s.pendingRecovery, rec.AttemptID)
 		}
 	}
 	if len(stopped) == 0 {
@@ -360,6 +385,12 @@ func (s *Supervisor) Step(ctx context.Context) error {
 	}
 	if !ready || slot.Health != "available" || (slot.RetryAt != nil && slot.RetryAt.After(now)) {
 		return nil
+	}
+	// Recheck only unfinished startup work, after route and health checks.
+	// Re-read current ownership and active units before resuming. Defer new
+	// claims until the next poll so this pass cannot spend recovered capacity.
+	if len(s.pendingRecovery) != 0 {
+		return s.reconcileOnStart(ctx, s.pendingRecovery)
 	}
 	if len(active) >= s.cfg.MaxConcurrent {
 		return nil
