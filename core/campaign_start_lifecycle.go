@@ -1474,15 +1474,17 @@ func (s *Store) startCampaign(ctx context.Context, req CampaignStartRequest, des
 		AllowLocal  bool   `json:"allow_local"`
 	}{req, dest.Name, dest.AllowLocal}
 	return mutate(ctx, s.eventTransaction(repo), "campaign-start", req.RequestID, input, func(tx pgx.Tx) (CampaignStart, error) {
+		// Withdrawal and slot replacement hold this lock. Acquire it
+		// before reading inventory so a stale slot cannot be reserved.
+		if err := lock(ctx, tx, "campaign-staffing-profile:"+repo); err != nil {
+			return empty, err
+		}
 		rawInv, err := load(ctx, tx, repo, req.Staffing.Project, req.Staffing.Workspace, dest)
 		if err != nil {
 			return empty, err
 		}
 		inv, err := normalizeCampaignStartInventory(rawInv)
 		if err != nil {
-			return empty, err
-		}
-		if err := lock(ctx, tx, "campaign-staffing-profile:"+repo); err != nil {
 			return empty, err
 		}
 		var exists bool

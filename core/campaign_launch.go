@@ -361,6 +361,21 @@ func boundedRouteReason(reason string) error {
 	return nil
 }
 
+func checkLauncherIdle(ctx context.Context, tx pgx.Tx, repo, name string) error {
+	var held bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM cairn.campaign_start_role r
+    JOIN cairn.campaign_start s USING(repo,start_id)
+    WHERE r.repo=$1 AND r.launcher_id=$2 AND r.mode='headless'
+    AND r.state IN ('planned','launching','bound','enrolled')
+    AND s.state NOT IN ('completed','cancelled'))`, repo, name).Scan(&held); err != nil {
+		return err
+	}
+	if held {
+		return failure("INVALID_STATE", "finish or cancel campaign roles before withdrawing or reconfiguring this launcher")
+	}
+	return nil
+}
+
 func (s *Store) RegisterCampaignLauncher(ctx context.Context, req RegisterCampaignLauncherRequest, dest Destination) (CampaignLauncherSlot, error) {
 	if err := s.launcherAccess(dest); err != nil {
 		return CampaignLauncherSlot{}, err
@@ -387,6 +402,9 @@ func (s *Store) RegisterCampaignLauncher(ctx context.Context, req RegisterCampai
 		if err != nil {
 			return CampaignLauncherSlot{}, err
 		}
+		if err = lock(ctx, tx, "campaign-staffing-profile:"+req.Repo); err != nil {
+			return CampaignLauncherSlot{}, err
+		}
 		if err = lock(ctx, tx, "campaign-launcher-register:"+req.Repo); err != nil {
 			return CampaignLauncherSlot{}, err
 		}
@@ -394,12 +412,18 @@ func (s *Store) RegisterCampaignLauncher(ctx context.Context, req RegisterCampai
 			return CampaignLauncherSlot{}, err
 		}
 		var existingOwner string
-		err = tx.QueryRow(ctx, `SELECT owner FROM cairn.campaign_launcher WHERE repo=$1 AND name=$2 FOR UPDATE`, req.Repo, req.Spec.Name).Scan(&existingOwner)
+		var sameSpec bool
+		err = tx.QueryRow(ctx, `SELECT owner, spec=$3::jsonb FROM cairn.campaign_launcher WHERE repo=$1 AND name=$2 FOR UPDATE`, req.Repo, req.Spec.Name, req.Spec).Scan(&existingOwner, &sameSpec)
 		if err == nil && existingOwner != s.channel.Principal {
 			return CampaignLauncherSlot{}, failure("AUTHORITY_DENIED", "campaign launcher belongs to another profile")
 		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return CampaignLauncherSlot{}, err
+		}
+		if err == nil && !sameSpec {
+			if err = checkLauncherIdle(ctx, tx, req.Repo, req.Spec.Name); err != nil {
+				return CampaignLauncherSlot{}, err
+			}
 		}
 		var n int
 		if err = tx.QueryRow(ctx, `SELECT count(*) FROM cairn.campaign_launcher WHERE repo=$1 AND name<>$2`, req.Repo, req.Spec.Name).Scan(&n); err != nil {
@@ -536,16 +560,8 @@ func (s *Store) ChangeCampaignLauncherHealth(ctx context.Context, req CampaignLa
 			if l.Revision != req.ExpectedRevision {
 				return l, failure("VERSION_CONFLICT", "launcher revision changed concurrently")
 			}
-			var held bool
-			if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM cairn.campaign_start_role r
-    JOIN cairn.campaign_start s USING(repo,start_id)
-    WHERE r.repo=$1 AND r.launcher_id=$2 AND r.mode='headless'
-    AND r.state IN ('planned','launching','bound','enrolled')
-    AND s.state NOT IN ('completed','cancelled'))`, req.Repo, req.Name).Scan(&held); err != nil {
+			if err = checkLauncherIdle(ctx, tx, req.Repo, req.Name); err != nil {
 				return l, err
-			}
-			if held {
-				return l, failure("INVALID_STATE", "finish or cancel campaign roles before withdrawing this launcher")
 			}
 			if _, err = tx.Exec(ctx, `DELETE FROM cairn.campaign_launcher WHERE repo=$1 AND name=$2`, req.Repo, req.Name); err != nil {
 				return l, err
