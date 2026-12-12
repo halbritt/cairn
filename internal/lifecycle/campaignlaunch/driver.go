@@ -52,6 +52,9 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 		return err
 	}
 	if opts.API == nil {
+		if err := CheckProfiles(cfg); err != nil {
+			return err
+		}
 		lc, err := localapi.NewClient(cfg.Socket, cfg.TokenFile)
 		if err != nil {
 			return err

@@ -13,7 +13,7 @@ import (
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 )
 
-func TestHookRoleLaunchContextBindAndExistingSessionMode(t *testing.T) {
+func TestHookRoleLaunchReceiptAndExistingSessionMode(t *testing.T) {
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "state")
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -28,8 +28,8 @@ func TestHookRoleLaunchContextBindAndExistingSessionMode(t *testing.T) {
 	}
 	startID := "11111111-1111-4111-8111-111111111111"
 	attemptID := "22222222-2222-4222-8222-222222222222"
-	launchCtx := fmt.Sprintf(`{"schema":"cairn.role-launch-context/1","native_registration":true,"attempt_id":%q,"start_id":%q,"role":"builder","collection":%q,"socket":%q,"token_file":%q}`,
-		attemptID, startID, root, socketPath, tokenPath)
+	launchCtx := fmt.Sprintf(`{"schema":"cairn.role-launch-context/1","native_registration":true,"attempt_id":%q,"start_id":%q,"role":"builder","collection":%q,"socket":%q}`,
+		attemptID, startID, root, socketPath)
 	if err := os.WriteFile(launchPath, []byte(launchCtx), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -56,24 +56,15 @@ func TestHookRoleLaunchContextBindAndExistingSessionMode(t *testing.T) {
 	execID := "da3e0447-4f10-40f7-b64d-6b66de691ef2"
 	nativeID := "22b421c2-2298-41e9-8b0e-659ea2a72ed0"
 	var regDeliveryMode string
-	var boundReq map[string]string
+
 	cli.Host.Call = func(_ context.Context, cfg *value.Value, op string, req *value.Value, _ NativeCallOptions) (*value.Value, error) {
 		switch op {
 		case "agent-register":
 			regDeliveryMode = nativeText(req.Get("metadata").Get("delivery_mode"))
 			return nativeMap("agent_id", agentID, "execution_id", execID, "inbox", "agent/"+agentID, "display_name", "agent-1", "context_revision", int64(1), "metadata", req.Get("metadata")), nil
 		case "campaign-launch-bind":
-			if nativeText(cfg.Get("token_file")) != tokenPath {
-				t.Fatalf("expected token_file %q on campaign-launch-bind, got %q", tokenPath, nativeText(cfg.Get("token_file")))
-			}
-			boundReq = map[string]string{
-				"attempt_id":   nativeText(req.Get("attempt_id")),
-				"start_id":     nativeText(req.Get("start_id")),
-				"role":         nativeText(req.Get("role")),
-				"agent_id":     nativeText(req.Get("agent_id")),
-				"execution_id": nativeText(req.Get("execution_id")),
-			}
-			return nativeMap("ok", true), nil
+			t.Fatal("native hook attempted to use launcher authority")
+			return nil, nil
 		default:
 			return nativeMap(), nil
 		}
@@ -87,9 +78,6 @@ func TestHookRoleLaunchContextBindAndExistingSessionMode(t *testing.T) {
 	if regDeliveryMode != "existing-session" {
 		t.Fatalf("expected existing-session delivery_mode, got %q", regDeliveryMode)
 	}
-	if boundReq == nil || boundReq["attempt_id"] != attemptID || boundReq["agent_id"] != agentID || boundReq["execution_id"] != execID || boundReq["role"] != "builder" || boundReq["start_id"] != startID {
-		t.Fatalf("unexpected campaign-launch-bind payload: %+v", boundReq)
-	}
 	updatedRaw, err := os.ReadFile(launchPath)
 	if err != nil {
 		t.Fatal(err)
@@ -97,6 +85,10 @@ func TestHookRoleLaunchContextBindAndExistingSessionMode(t *testing.T) {
 	var updated map[string]any
 	if err := json.Unmarshal(updatedRaw, &updated); err != nil {
 		t.Fatal(err)
+	}
+	session, ok := updated["session"].(map[string]any)
+	if !ok || session["agent_id"] != agentID || session["execution_id"] != execID || updated["attempt_id"] != attemptID || updated["start_id"] != startID || updated["role"] != "builder" {
+		t.Fatalf("wrong session receipt: %v", updated)
 	}
 	if updated["native_session_id"] != nativeID || updated["session_inbox"] != "agent/"+agentID {
 		t.Fatalf("expected updated launch context receipt, got %+v", updated)
@@ -203,6 +195,15 @@ func TestHookHostManagedSessionEndPausesWithoutAgentLeaveAndHardensContext(t *te
 		t.Fatal("expected unknown key in role launch context to be refused")
 	}
 
+	for _, key := range []string{"token_file", "bound"} {
+		injected := strings.TrimSuffix(validNoToken, "}") + fmt.Sprintf(`,"%s":%q}`, key, tokenPath)
+		if err := os.WriteFile(unknownKeyPath, []byte(injected), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cliCheck.roleLaunchContext(cfgVal); err == nil {
+			t.Fatalf("accepted legacy %s in role context", key)
+		}
+	}
 	// Host-only launcher credential (no token_file in role launch context): hook
 	// writes session receipt without calling campaign-launch-bind, and SessionEnd
 	// pauses idle without agent-leave.

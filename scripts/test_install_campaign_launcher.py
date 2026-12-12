@@ -33,6 +33,9 @@ class InstallCampaignLauncherTest(unittest.TestCase):
             dummy_driver.chmod(0o755)
             auth = tmp / "auth.json"
             auth.write_text('{"tokens":{"access_token":"oauth"}}')
+            for token in ("token", "session-token"):
+                (tmp / token).write_text("fixture-" + token)
+                (tmp / token).chmod(0o600)
             cfg_file = tmp / "src.json"
             cfg_file.write_text(json.dumps({
                 "schema": "cairn.campaign-launcher/1",

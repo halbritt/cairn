@@ -851,7 +851,7 @@ func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, conf
 	if err := c.associateWake(ctx, config, state, ns.Path, observation); err != nil {
 		return nil, err
 	}
-	if err := c.associateRoleLaunch(ctx, config, state, ns.Path, observation); err != nil {
+	if err := c.associateRoleLaunch(config, state, observation); err != nil {
 		return nil, err
 	}
 	if value.SameText(observation.Get("event"), "SessionStart") && value.SameText(event.Get("source"), "compact") {

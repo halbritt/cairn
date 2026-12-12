@@ -16,7 +16,6 @@ import (
 	"github.com/halbritt/cairn/internal/lifecycle/journal"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 	"github.com/halbritt/cairn/internal/lifecycle/wake"
-	"github.com/halbritt/cairn/localapi"
 )
 
 var providerCodePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
@@ -73,11 +72,9 @@ var allowedRoleLaunchContextKeys = map[string]bool{
 	"collection":          true,
 	"repo":                true,
 	"socket":              true,
-	"token_file":          true,
 	"native_session_id":   true,
 	"session":             true,
 	"session_inbox":       true,
-	"bound":               true,
 }
 
 func (c *CLI) openContextJSON(config *value.Value, envVar, expectedSchema string, strictRole bool, extraKeys ...string) (*value.Value, error) {
@@ -211,10 +208,10 @@ func (c *CLI) associateWake(ctx context.Context, config, state *value.Value, sta
 	if _, err := c.call(ctx, callCfg, "wake-change", request, NativeCallOptions{}); err != nil {
 		return err
 	}
-	return c.writeLaunchContextReceipt(wakeObj, ref, agent, observation, nil)
+	return c.writeLaunchContextReceipt(wakeObj, ref, agent, observation)
 }
 
-func (c *CLI) associateRoleLaunch(ctx context.Context, config, state *value.Value, statePath string, observation *value.Value) error {
+func (c *CLI) associateRoleLaunch(config, state, observation *value.Value) error {
 	roleObj := config.Get("_role_launch")
 	if !value.Truth(roleObj) || roleObj.Kind != value.Object {
 		return nil
@@ -223,124 +220,9 @@ func (c *CLI) associateRoleLaunch(ctx context.Context, config, state *value.Valu
 	if err != nil {
 		return err
 	}
-	// When the launcher keeps its dedicated token host-only (no token_file in
-	// role context), the hook only writes the session receipt so the host
-	// driver performs the single authorized campaign-launch-bind call.
-	if strings.TrimSpace(nativeText(roleObj.Get("token_file"))) == "" {
-		return c.writeLaunchContextReceipt(roleObj, ref, agent, observation, nil)
-	}
-	bindReq := state.Get("role_launch_bind")
-	alreadyBound := value.Truth(bindReq) && bindReq.Kind == value.Object &&
-		nativeEqual(bindReq.Get("attempt_id"), roleObj.Get("attempt_id")) &&
-		nativeEqual(bindReq.Get("agent_id"), ref.Get("agent_id")) &&
-		nativeEqual(bindReq.Get("execution_id"), ref.Get("execution_id"))
-	if !alreadyBound {
-		bindReq = nativeMap(
-			"request_id", c.newUUID(),
-			"repo", config.Get("repo"),
-			"start_id", roleObj.Get("start_id"),
-			"role", roleObj.Get("role"),
-			"attempt_id", roleObj.Get("attempt_id"),
-			"agent_id", ref.Get("agent_id"),
-			"execution_id", ref.Get("execution_id"),
-		)
-		state.Set("role_launch_bind", bindReq)
-		if err := c.writeState(statePath, state); err != nil {
-			return err
-		}
-	}
-	callCfg := nativeClone(config)
-	if sock := roleObj.Get("socket"); value.Truth(sock) {
-		callCfg.Set("socket", sock)
-	}
-	callCfg.Set("token_file", roleObj.Get("token_file"))
-	if _, err := c.call(ctx, callCfg, "campaign-launch-bind", bindReq, NativeCallOptions{}); err != nil {
-		if err2 := directBindRoleLaunch(ctx, roleObj, config, bindReq); err2 != nil {
-			if !c.roleAlreadyBoundToSession(ctx, roleObj, config, bindReq, ref) {
-				if nativeContains([]string{"STALE_LEASE", "INVALID_STATE", "NOT_FOUND"}, nativeCode(err2)) {
-					nativePop(state, "role_launch_bind")
-					_ = c.writeState(statePath, state)
-					return c.writeLaunchContextReceipt(roleObj, ref, agent, observation, nil)
-				}
-				return err2
-			}
-		}
-	}
-	return c.writeLaunchContextReceipt(roleObj, ref, agent, observation, bindReq)
-}
-
-func (c *CLI) roleAlreadyBoundToSession(ctx context.Context, roleObj, config, bindReq, ref *value.Value) bool {
-	sock := nativeText(roleObj.Get("socket"))
-	if sock == "" {
-		sock = nativeText(config.Get("socket"))
-	}
-	tok := nativeText(roleObj.Get("token_file"))
-	if sock == "" || tok == "" {
-		return false
-	}
-	lc, err := localapi.NewClient(sock, tok)
-	if err != nil {
-		return false
-	}
-	defer lc.Close()
-	var st struct {
-		StartID string `json:"start_id"`
-		Roles   []struct {
-			Role        string `json:"role"`
-			State       string `json:"state"`
-			Principal   string `json:"principal"`
-			ExecutionID string `json:"execution_id"`
-		} `json:"roles"`
-	}
-	err = lc.Call(ctx, "campaign-start-get", map[string]any{
-		"repo":     nativeText(bindReq.Get("repo")),
-		"start_id": nativeText(bindReq.Get("start_id")),
-	}, &st)
-	if err != nil || st.StartID != nativeText(bindReq.Get("start_id")) {
-		return false
-	}
-	wantRole := nativeText(bindReq.Get("role"))
-	wantPrincipal := "agent/" + nativeText(ref.Get("agent_id"))
-	wantExec := nativeText(ref.Get("execution_id"))
-	for _, r := range st.Roles {
-		if r.Role == wantRole && r.Principal == wantPrincipal && r.ExecutionID == wantExec && (r.State == "bound" || r.State == "enrolled") {
-			return true
-		}
-	}
-	return false
-}
-
-func directBindRoleLaunch(ctx context.Context, roleObj, config, bindReq *value.Value) error {
-	sock := nativeText(roleObj.Get("socket"))
-	if sock == "" {
-		sock = nativeText(config.Get("socket"))
-	}
-	tok := nativeText(roleObj.Get("token_file"))
-	if sock == "" || tok == "" {
-		return nativeRefusal("INVALID_REQUEST", "missing socket or token_file for campaign-launch-bind")
-	}
-	lc, err := localapi.NewClient(sock, tok)
-	if err != nil {
-		return err
-	}
-	defer lc.Close()
-	payload := map[string]any{
-		"request_id":   nativeText(bindReq.Get("request_id")),
-		"repo":         nativeText(bindReq.Get("repo")),
-		"start_id":     nativeText(bindReq.Get("start_id")),
-		"role":         nativeText(bindReq.Get("role")),
-		"attempt_id":   nativeText(bindReq.Get("attempt_id")),
-		"agent_id":     nativeText(bindReq.Get("agent_id")),
-		"execution_id": nativeText(bindReq.Get("execution_id")),
-	}
-	var out map[string]any
-	if err := lc.Call(ctx, "campaign-launch-bind", payload, &out); err != nil {
-		return err
-	}
-	if sid, _ := out["start_id"].(string); sid != "" && sid != payload["start_id"] {
-		return nativeRefusal("INTEGRITY_FAILURE", "campaign-launch-bind response start_id mismatch")
-	}
-	return nil
+	// The native hook attests only its own session. The host is the sole
+	// holder of the launcher profile, and performs the bind.
+	return c.writeLaunchContextReceipt(roleObj, ref, agent, observation)
 }
 
 func (c *CLI) stateAgentAndRef(state *value.Value) (*value.Value, *value.Value, error) {
@@ -355,22 +237,12 @@ func (c *CLI) stateAgentAndRef(state *value.Value) (*value.Value, *value.Value, 
 	return agent, ref, nil
 }
 
-func (c *CLI) writeLaunchContextReceipt(ctxObj, ref, agent, observation, bindReq *value.Value) error {
+func (c *CLI) writeLaunchContextReceipt(ctxObj, ref, agent, observation *value.Value) error {
 	ctxOut := nativeClone(ctxObj)
 	nativePop(ctxOut, "path")
 	ctxOut.Set("session", ref)
 	ctxOut.Set("native_session_id", observation.Get("native_id"))
 	ctxOut.Set("session_inbox", agent.Get("inbox"))
-	if bindReq != nil {
-		ctxOut.Set("bound", nativeMap(
-			"request_id", bindReq.Get("request_id"),
-			"attempt_id", ctxObj.Get("attempt_id"),
-			"start_id", ctxObj.Get("start_id"),
-			"role", ctxObj.Get("role"),
-			"agent_id", ref.Get("agent_id"),
-			"execution_id", ref.Get("execution_id"),
-		))
-	}
 	ctxPath, err := sourcePathText(c.profile(), ctxObj.Get("path"))
 	if err != nil {
 		return err

@@ -92,6 +92,9 @@ func Serve(ctx context.Context, cfgPath string, opts SupervisorOptions) error {
 	if err != nil {
 		return err
 	}
+	if err := CheckProfiles(cfg); err != nil {
+		return err
+	}
 	if !opts.SkipLock {
 		lockFile, err := AcquireSupervisorLock(cfg)
 		if err != nil {

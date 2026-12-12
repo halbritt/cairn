@@ -201,6 +201,14 @@ func (c Client) BindLaunchWithRequestID(ctx context.Context, requestID, repo, st
 	if strings.TrimSpace(requestID) == "" {
 		requestID = newUUID()
 	}
+	// A role can only be bound if its native hook registered under the
+	// ordinary session profile. Readiness is non-claiming and checks both
+	// session identifiers against the authenticated caller.
+	if c.Native != nil {
+		if _, err := c.SessionInboxReady(ctx, core.AgentSessionRef{AgentID: agentID, ExecutionID: executionID}); err != nil {
+			return CampaignStartLaunch{}, fmt.Errorf("verify session_token_file for native role: %w", err)
+		}
+	}
 	req := core.BindCampaignStartRoleRequest{
 		RequestID:   requestID,
 		Repo:        repo,

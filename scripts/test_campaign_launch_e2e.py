@@ -262,6 +262,9 @@ class CampaignLaunchE2ETest(unittest.TestCase):
             tok_path.write_text("fixture-token\n", encoding="utf-8")
             tok_path.chmod(0o600)
 
+            launcher_token = tmp / "launcher.token"
+            launcher_token.write_text("fixture-launcher", encoding="utf-8")
+            launcher_token.chmod(0o600)
             state = MockCairnState()
             server = ThreadingUnixHTTPServer(str(sock_path), make_cairn_handler(state))
             srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -333,19 +336,21 @@ class CampaignLaunchE2ETest(unittest.TestCase):
                     "name": "codex-e2e",
                     "repo": str(real_roots),
                     "socket": str(sock_path),
-                    "token_file": str(tok_path),
+                    "token_file": str(launcher_token),
+                    "session_token_file": str(tok_path),
                     "harness": "codex",
                     "model": clf.DEFAULT_MODEL,
                     "driver": "codex-app-server",
-                    "route": "subscription:openai-codex",
+                    "route": "loopback",
                     "capacity_key": "codex-e2e-main",
                     "max_concurrent": 2,
                     "launch_spacing_seconds": 1,
                     "capabilities": ["lead", "builder", "reviewer"],
                     "allow_worktree_roots": [str(real_roots)],
                     "coordination_binding": "codex-e2e",
-                    "subscription_only": True,
-                    "no_paid_fallback": True,
+                    # Explicitly scripted HTTP loopback, no subscription or remote provider.
+                    "subscription_only": False,
+                    "no_paid_fallback": False,
                     "state_directory": str(tmp / "launcher-state"),
                     "command": [codex_bin],
                     "command_env": {"HOME": str(fake_home), "CODEX_HOME": str(codex_home)},

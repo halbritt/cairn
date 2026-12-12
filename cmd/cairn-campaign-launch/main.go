@@ -49,6 +49,9 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
+		if err := campaignlaunch.CheckProfiles(cfg); err != nil {
+			return err
+		}
 		ready, reason := campaignlaunch.CheckRouteReady(cfg, os.Getenv)
 		enc, err := json.MarshalIndent(map[string]any{
 			"ok":           true,
