@@ -13,7 +13,9 @@ import (
 	"time"
 )
 
-var commandHTTP401Pattern = regexp.MustCompile(`(?i)(?:^|[^a-z0-9-])401(?:[^a-z0-9-]|$)|http[_ ]?401|status[_ :=]*401`)
+var commandHTTP401Pattern = regexp.MustCompile(`(?im)(?:^|http[_ ]?|status[_ :=]*)401\b`)
+
+var commandHTTP429Pattern = regexp.MustCompile(`(?im)(?:^|http[_ ]?|status[_ :=]*)429\b`)
 
 func runCommandSessionRole(ctx context.Context, cfg Config, eff EffectiveExecution, state *attemptState, client Client, opts RunOptions) error {
 	timeout := 5 * time.Minute
@@ -105,9 +107,13 @@ func invokeCommandTurn(ctx context.Context, cfg Config, eff EffectiveExecution, 
 	}
 	if runErr != nil {
 		state.absorbHookSessionForCleanup(threadID)
-		return classifyCommandFailure(strings.TrimSpace(stderr.String()+"\n"+stdout.String()), runErr)
+		diagnostic := strings.TrimSpace(stderr.String())
+		if diagnostic == "" {
+			diagnostic = strings.TrimSpace(stdout.String())
+		}
+		return classifyCommandFailure(diagnostic, runErr)
 	}
-	if syncErr := state.syncBinding(ctx, cfg, client, threadID); syncErr != nil {
+	if syncErr := state.finishBinding(ctx, cfg, client, threadID); syncErr != nil {
 		return syncErr
 	}
 	return nil
@@ -121,7 +127,7 @@ func classifyCommandFailure(combined string, runErr error) error {
 	}
 	if commandHTTP401Pattern.MatchString(low) ||
 		strings.Contains(low, "unauthorized") ||
-		strings.Contains(low, "authentication") ||
+		strings.Contains(low, "authentication failed") || strings.Contains(low, "authentication_error") || strings.Contains(low, "authentication required") ||
 		strings.Contains(low, "invalid_api_key") ||
 		strings.Contains(low, "invalid api key") ||
 		strings.Contains(low, "invalid_token") ||
@@ -133,7 +139,7 @@ func classifyCommandFailure(combined string, runErr error) error {
 	if strings.Contains(low, "quota") ||
 		strings.Contains(low, "rate_limit") ||
 		strings.Contains(low, "rate limit") ||
-		strings.Contains(low, "429") ||
+		commandHTTP429Pattern.MatchString(low) ||
 		strings.Contains(low, "insufficient_quota") ||
 		strings.Contains(low, "billing") ||
 		strings.Contains(low, "usage limit") {

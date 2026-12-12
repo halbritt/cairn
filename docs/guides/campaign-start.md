@@ -553,6 +553,18 @@ that it did not create.
 
 ### A staffed role's session failed
 
+An interrupted bind uses the same request ID on retry. If the driver
+exits unexpectedly, the launcher tries to resume its native session. It
+waits at least 15 seconds between attempts. After three rapid restarts,
+another exit fails the role with `driver_restart_limit`. Check the service
+logs and the installed config and profiles before retrying. A changed
+config or unreadable profile stops the launcher from taking new work.
+
+If the launcher host is permanently lost, only an operator can report the
+bound failure without the launcher. A failure report needs both the attempt
+and current execution IDs. If the root has promoted or reassigned someone,
+check the team before retrying. A failure report does not undo a promotion.
+
 The launcher fails a role whose session hits a quota or authentication
 failure, or whose first turn fails, even after the role was bound or
 enrolled. The role becomes `failed` and a `ready` start becomes `partial`.

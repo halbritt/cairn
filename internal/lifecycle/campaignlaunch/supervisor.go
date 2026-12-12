@@ -7,6 +7,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +46,9 @@ type Supervisor struct {
 	// consumes its entry; a later driver exit is a separate failure.
 	pendingRecovery map[string]bool
 	resumeAfter     map[string]time.Time
+	restarts        map[string]int
+	reportAfter     map[string]time.Time
+	verifyInstalled bool
 }
 
 func NewSupervisor(cfgPath string, cfg Config, opts SupervisorOptions) (*Supervisor, error) {
@@ -78,6 +83,8 @@ func NewSupervisor(cfgPath string, cfg Config, opts SupervisorOptions) (*Supervi
 	return &Supervisor{
 		cfgPath:     cfgPath,
 		resumeAfter: make(map[string]time.Time),
+		restarts:    make(map[string]int),
+		reportAfter: make(map[string]time.Time),
 		cfg:         cfg,
 		client:      Client{API: opts.API},
 		runner:      opts.Runner,
@@ -116,6 +123,7 @@ func Serve(ctx context.Context, cfgPath string, opts SupervisorOptions) error {
 	if err != nil {
 		return err
 	}
+	sup.verifyInstalled = true
 	if err := sup.Start(ctx); err != nil {
 		return err
 	}
@@ -150,11 +158,30 @@ func (s *Supervisor) Slot() core.CampaignLauncherSlot {
 	return s.slot
 }
 
+func (s *Supervisor) installationError() string {
+	if s.verifyInstalled {
+		current, err := LoadConfig(s.cfgPath)
+		if err != nil || !reflect.DeepEqual(current, s.cfg) {
+			return "launcher_config_changed"
+		}
+		if CheckProfiles(current) != nil {
+			return "launcher_profiles_invalid"
+		}
+	}
+	return ""
+}
+func (s *Supervisor) checkRoute() (bool, string) {
+	if reason := s.installationError(); reason != "" {
+		return false, reason
+	}
+	return CheckRouteReady(s.cfg, s.opts.LookupEnv)
+}
+
 func (s *Supervisor) Start(ctx context.Context) error {
 	if err := os.MkdirAll(s.cfg.StateDirectory, 0o700); err != nil {
 		return err
 	}
-	ready, reason := CheckRouteReady(s.cfg, s.opts.LookupEnv)
+	ready, reason := s.checkRoute()
 	active, err := s.runner.ActiveAttempts(ctx)
 	if err != nil {
 		return fmt.Errorf("list active attempts: %w", err)
@@ -249,7 +276,12 @@ func (s *Supervisor) reconcileAttempts(ctx context.Context, retry map[string]boo
 					continue
 				}
 			}
-			s.resumeAfter[rec.AttemptID] = s.opts.Now().Add(15 * time.Second)
+			now := s.opts.Now()
+			if now.Sub(s.resumeAfter[rec.AttemptID]) > 2*time.Minute {
+				s.restarts[rec.AttemptID] = 0
+			}
+			s.restarts[rec.AttemptID]++
+			s.resumeAfter[rec.AttemptID] = now.Add(15 * time.Second)
 			if err := s.runner.Start(ctx, s.opts.Executable, s.cfgPath, rec.AttemptID); err != nil {
 				pending[rec.AttemptID] = true
 				fmt.Fprintf(s.opts.Log, "reconcile local resume %s failed: %v\n", rec.AttemptID, err)
@@ -342,6 +374,8 @@ func (s *Supervisor) retireAttempt(ctx context.Context, id string, active bool) 
 		}
 	}
 	delete(s.resumeAfter, id)
+	delete(s.restarts, id)
+	delete(s.reportAfter, id)
 	removeAttemptFiles(s.cfg.StateDirectory, id)
 	return true
 }
@@ -375,7 +409,33 @@ func (s *Supervisor) retireFinishedAttempts(ctx context.Context, active []string
 			if activeSet[rec.AttemptID] {
 				continue
 			}
+			if rec.Status != "failed" {
+				now := s.opts.Now()
+				role := startRoleByName(st, rec.Role)
+				rec.FailureCode = s.installationError()
+				if rec.FailureCode != "" {
+					rec.FailureDetail = "installation changed or profile unavailable; check launcher before retrying"
+				} else if role.State == core.CampaignRoleLaunching {
+					rec.FailureCode = "interrupted_before_bind"
+					rec.FailureDetail = "driver exited before binding its session"
+				} else if s.restarts[rec.AttemptID] >= 3 && now.Sub(s.resumeAfter[rec.AttemptID]) <= 2*time.Minute {
+					rec.FailureCode = "driver_restart_limit"
+					rec.FailureDetail = "driver exited repeatedly after resume"
+				}
+				if rec.FailureCode != "" {
+					rec.Status = "failed"
+					rec.UpdatedAt = now.UTC()
+					if err := writeJSONAtomic(attemptRecordPath(s.cfg.StateDirectory, rec.AttemptID), rec); err != nil {
+						fmt.Fprintf(s.opts.Log, "save failed attempt %s: %v\n", rec.AttemptID, err)
+					}
+					writeHealthAlert(s.cfg.StateDirectory, rec.AttemptID, rec.FailureCode, rec.FailureDetail, 60)
+					delete(s.resumeAfter, rec.AttemptID)
+				}
+			}
 			if rec.Status == "failed" {
+				if s.opts.Now().Before(s.reportAfter[rec.AttemptID]) {
+					continue
+				}
 				delete(s.pendingRecovery, rec.AttemptID)
 				code := rec.FailureCode
 				if code == "" {
@@ -388,6 +448,7 @@ func (s *Supervisor) retireFinishedAttempts(ctx context.Context, active []string
 				if reportErr == nil || core.Code(reportErr) == "STALE_SESSION" || core.Code(reportErr) == "STALE_LEASE" {
 					s.retireAttempt(ctx, rec.AttemptID, false)
 				} else {
+					s.reportAfter[rec.AttemptID] = s.opts.Now().Add(5 * time.Second)
 					fmt.Fprintf(s.opts.Log, "retry terminal report %s: %v\n", rec.AttemptID, reportErr)
 				}
 				continue
@@ -424,12 +485,13 @@ func (s *Supervisor) retireFinishedAttempts(ctx context.Context, active []string
 func (s *Supervisor) Step(ctx context.Context) error {
 	s.applyHealthAlerts(ctx)
 	now := s.opts.Now()
-	ready, reason := CheckRouteReady(s.cfg, s.opts.LookupEnv)
+	ready, reason := s.checkRoute()
 	active, err := s.runner.ActiveAttempts(ctx)
 	if err != nil {
 		return err
 	}
 	active = s.retireFinishedAttempts(ctx, active)
+	s.applyHealthAlerts(ctx)
 	s.mu.Lock()
 	slot := s.slot
 	needBeat := now.Sub(s.lastBeatAt) >= s.opts.HeartbeatInterval || ready != s.routeReady || reason != s.routeWhy
@@ -490,6 +552,9 @@ func (s *Supervisor) Step(ctx context.Context) error {
 			continue
 		}
 		if l.State == "launching" {
+			if slices.Contains(active, l.AttemptID) {
+				continue
+			}
 			if rec, err := readAttemptRecord(s.cfg.StateDirectory, l.AttemptID); (err == nil && rec.Status == "failed") || (err != nil && !os.IsNotExist(err)) {
 				continue
 			}

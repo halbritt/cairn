@@ -255,6 +255,22 @@ func reportTerminalAttemptFailure(cfg Config, state *attemptState, client Client
 	}
 }
 
+// Turn completion can race an API restart. Use the same pending bind
+// identity as the registration watcher, including on a resumed execution.
+func (s *attemptState) finishBinding(ctx context.Context, cfg Config, client Client, threadID string) error {
+	for retry := 0; ; retry++ {
+		err := s.syncBinding(ctx, cfg, client, threadID)
+		if err == nil || retry >= 3 || isFatalSessionProtocolErr(err) || core.Code(err) == "STALE_LEASE" || core.Code(err) == "VERSION_CONFLICT" {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(1<<retry) * 200 * time.Millisecond):
+		}
+	}
+}
+
 func envLookupToFunc(fn func(string) string) func(string) string { return fn }
 
 func keepLeaseAlive(ctx context.Context, cancel context.CancelFunc, client Client, cfg Config, state *attemptState, stop <-chan struct{}, leaseLost, bindTimedOut *atomic.Bool) {
@@ -377,7 +393,13 @@ func syncBindingFromContext(ctx context.Context, cfg Config, rec *AttemptRecord,
 				rec.ExecutionID = rc.Session.ExecutionID
 				rec.SessionInbox = rc.SessionInbox
 				changed = true
-				needBind = !bindReceiptMatches(rc.Bound, rec)
+				rec.Status = "claimed"
+			}
+			// Identity is durable before the first bind RPC. After an
+			// uncertain response the same receipt still needs binding.
+			if rec.Status == "claimed" {
+				changed = true
+				needBind = true
 			}
 		}
 	} else if !os.IsNotExist(err) {
@@ -396,31 +418,20 @@ func syncBindingFromContext(ctx context.Context, cfg Config, rec *AttemptRecord,
 				if rec.BindRequestID == "" {
 					rec.BindRequestID = newUUID()
 					rec.UpdatedAt = time.Now().UTC()
-					_ = writeJSONAtomic(attemptRecordPath(cfg.StateDirectory, rec.AttemptID), rec)
+					if err := writeJSONAtomic(attemptRecordPath(cfg.StateDirectory, rec.AttemptID), rec); err != nil {
+						return err
+					}
 				}
 				if _, err := client.BindLaunchWithRequestID(ctx, rec.BindRequestID, cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, rec.AgentID, rec.ExecutionID); err != nil {
 					return err
 				}
 				rec.Status = "bound"
 			}
-		} else if !needBind && rec.AgentID != "" && rec.ExecutionID != "" && rec.Status == "claimed" {
-			rec.Status = "bound"
 		}
 		rec.UpdatedAt = time.Now().UTC()
 		return writeJSONAtomic(attemptRecordPath(cfg.StateDirectory, rec.AttemptID), rec)
 	}
 	return nil
-}
-
-func bindReceiptMatches(b *RoleLaunchBindReceipt, rec *AttemptRecord) bool {
-	if b == nil {
-		return false
-	}
-	return b.AttemptID == rec.AttemptID &&
-		b.StartID == rec.StartID &&
-		b.Role == rec.Role &&
-		b.AgentID == rec.AgentID &&
-		b.ExecutionID == rec.ExecutionID
 }
 
 func roleAlreadyBoundOnServer(ctx context.Context, client Client, repo, startID, roleName, agentID, executionID string) (string, bool, error) {

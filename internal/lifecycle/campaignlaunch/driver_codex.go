@@ -101,7 +101,11 @@ func executeCodexTurn(ctx context.Context, conn *wake.CodexAppConn, cfg Config, 
 	if res.TerminalClass == "failed" {
 		state.absorbHookSessionForCleanup(threadID)
 		if res.ProviderQuota {
-			return &ProviderFailureError{Code: res.FailureCode, Message: res.FailureMessage, Quota: true}
+			code := res.FailureCode
+			if code != "authentication_failed" && code != "quota_exhausted" {
+				code = "quota_exhausted"
+			}
+			return &ProviderFailureError{Code: code, Message: res.FailureMessage, Quota: true}
 		}
 		if res.FailureMessage != "" {
 			return fmt.Errorf("codex turn failed (%s): %s", res.FailureCode, res.FailureMessage)
@@ -112,7 +116,7 @@ func executeCodexTurn(ctx context.Context, conn *wake.CodexAppConn, cfg Config, 
 		state.absorbHookSessionForCleanup(threadID)
 		return errors.New("codex turn cancelled")
 	}
-	if syncErr := state.syncBinding(ctx, cfg, client, threadID); syncErr != nil {
+	if syncErr := state.finishBinding(ctx, cfg, client, threadID); syncErr != nil {
 		return syncErr
 	}
 	return nil
@@ -178,10 +182,10 @@ func runContinuingInboxLoop(ctx context.Context, cfg Config, state *attemptState
 			return nil
 		case <-ticker.C:
 			cur := state.snapshot()
-			if cur.AgentID == "" || cur.ExecutionID == "" {
+			if !state.isBound() {
 				_ = state.syncBinding(ctx, cfg, client, cur.NativeSessionID)
 				cur = state.snapshot()
-				if cur.AgentID == "" || cur.ExecutionID == "" {
+				if !state.isBound() {
 					continue
 				}
 			}

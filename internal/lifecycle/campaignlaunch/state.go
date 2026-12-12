@@ -14,29 +14,19 @@ import (
 
 const RoleLaunchContextSchema = "cairn.role-launch-context/1"
 
-type RoleLaunchBindReceipt struct {
-	RequestID   string `json:"request_id,omitempty"`
-	AttemptID   string `json:"attempt_id"`
-	StartID     string `json:"start_id"`
-	Role        string `json:"role"`
-	AgentID     string `json:"agent_id"`
-	ExecutionID string `json:"execution_id"`
-}
-
 type RoleLaunchContext struct {
-	Schema             string                 `json:"schema"`
-	NativeRegistration bool                   `json:"native_registration"`
-	AttemptID          string                 `json:"attempt_id"`
-	StartID            string                 `json:"start_id"`
-	Role               string                 `json:"role"`
-	Collection         string                 `json:"collection"`
-	Repo               string                 `json:"repo"`
-	Socket             string                 `json:"socket"`
-	TokenFile          string                 `json:"token_file,omitempty"`
-	Session            *SessionReceipt        `json:"session,omitempty"`
-	NativeSessionID    string                 `json:"native_session_id,omitempty"`
-	SessionInbox       string                 `json:"session_inbox,omitempty"`
-	Bound              *RoleLaunchBindReceipt `json:"bound,omitempty"`
+	Schema             string          `json:"schema"`
+	NativeRegistration bool            `json:"native_registration"`
+	AttemptID          string          `json:"attempt_id"`
+	StartID            string          `json:"start_id"`
+	Role               string          `json:"role"`
+	Collection         string          `json:"collection"`
+	Repo               string          `json:"repo"`
+	Socket             string          `json:"socket"`
+	TokenFile          string          `json:"token_file,omitempty"`
+	Session            *SessionReceipt `json:"session,omitempty"`
+	NativeSessionID    string          `json:"native_session_id,omitempty"`
+	SessionInbox       string          `json:"session_inbox,omitempty"`
 }
 
 type SessionReceipt struct {
