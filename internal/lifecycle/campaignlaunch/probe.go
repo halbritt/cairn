@@ -25,7 +25,7 @@ func CheckRouteReady(cfg Config, lookupEnv func(string) string) (bool, string) {
 	return true, ""
 }
 
-func CheckSlotRouteReady(cfg Config, slotID string, lookupEnv func(string) string) (bool, string) {
+func CheckSlotRouteReady(cfg Config, slotID string, lookupEnv func(string) string, workspaces ...string) (bool, string) {
 	if lookupEnv == nil {
 		lookupEnv = os.Getenv
 	}
@@ -84,6 +84,7 @@ func CheckSlotRouteReady(cfg Config, slotID string, lookupEnv func(string) strin
 	if code := validateSubscriptionAuthFile(eff.Harness, authPath); code != "" {
 		return false, code
 	}
+	cfg.Workspaces = slices.Concat(cfg.Workspaces, workspaces)
 	for _, path := range subscriptionSettingsPaths(cfg, eff.Harness, authPath, envGet) {
 		if code := validateSubscriptionSettings(eff.Harness, path); code != "" {
 			return false, code
@@ -220,7 +221,10 @@ func subscriptionAuthPath(cfg Config, harness string, lookupEnv func(string) str
 }
 
 func readSubscriptionFile(path string) ([]byte, string) {
-	const maxSize = 256 * 1024
+	return readBoundedFile(path, 256*1024)
+}
+
+func readBoundedFile(path string, maxSize int64) ([]byte, string) {
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, "missing"
@@ -234,7 +238,7 @@ func readSubscriptionFile(path string) ([]byte, string) {
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, maxSize+1))
-	if err != nil || len(raw) > maxSize {
+	if err != nil || int64(len(raw)) > maxSize {
 		return nil, "invalid"
 	}
 	return raw, ""
@@ -340,7 +344,9 @@ func subscriptionSettingsPaths(cfg Config, harness, authPath string, envGet func
 }
 
 func validateSubscriptionSettings(harness, path string) string {
-	raw, code := readSubscriptionFile(path)
+	// Settings may include thousands of project trust records. Keep the
+	// smaller credential limit separate and refuse oversized settings whole.
+	raw, code := readBoundedFile(path, 4*1024*1024)
 	if code == "missing" {
 		return ""
 	}

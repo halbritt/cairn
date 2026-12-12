@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -160,4 +161,29 @@ func TestSubscriptionCredentialFormatsAndCustomHarness(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSubscriptionRouteChecksWholeConfigAndActualWorktree(t *testing.T) {
+	tmp := t.TempDir()
+	auth := filepath.Join(tmp, "auth.json")
+	writeSubscriptionFixture(t, auth, `{"tokens":{"access_token":"fixture"}}`)
+	cfg := testLauncherBaseConfig(tmp, "command-session", "/bin/sh", auth, tmp)
+	path := filepath.Join(tmp, "config.toml")
+	worktree := filepath.Join(tmp, "worktree")
+	padding := strings.Repeat("# project\n", 40000)
+	check := func(reason string) {
+		t.Helper()
+		if ready, got := CheckSlotRouteReady(cfg, "", func(string) string { return "" }, worktree); ready != (reason == "") || got != reason {
+			t.Fatalf("ready=%v reason=%s want %s", ready, got, reason)
+		}
+	}
+	writeSubscriptionFixture(t, path, padding+"model_provider='openai'\n")
+	check("")
+	writeSubscriptionFixture(t, path, padding+"model_provider='other'\n")
+	check("subscription_provider_config_prohibited")
+	writeSubscriptionFixture(t, path, strings.Repeat(padding, 11))
+	check("subscription_settings_invalid")
+	writeSubscriptionFixture(t, path, "model_provider='openai'\n")
+	writeSubscriptionFixture(t, filepath.Join(worktree, ".codex", "config.toml"), "model_provider='other'\n")
+	check("subscription_provider_config_prohibited")
 }

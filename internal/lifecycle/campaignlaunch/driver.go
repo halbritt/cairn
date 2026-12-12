@@ -184,7 +184,7 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 		_, _ = client.FailLaunch(ctx, cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, "slot_mismatch", err.Error())
 		return err
 	}
-	ready, reasonCode := CheckSlotRouteReady(cfg, slotID, envLookupToFunc(opts.LookupEnv))
+	ready, reasonCode := CheckSlotRouteReady(cfg, slotID, envLookupToFunc(opts.LookupEnv), rec.Workspace)
 	if !ready {
 		writeHealthAlert(cfg.StateDirectory, attemptID, reasonCode, reasonCode, 60)
 		_, _ = client.FailLaunch(ctx, cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, reasonCode, reasonCode)
