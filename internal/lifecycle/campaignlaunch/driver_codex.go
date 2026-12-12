@@ -183,7 +183,9 @@ func runContinuingInboxLoop(ctx context.Context, cfg Config, state *attemptState
 		case <-ticker.C:
 			cur := state.snapshot()
 			if !state.isBound() {
-				_ = state.syncBinding(ctx, cfg, client, cur.NativeSessionID)
+				if bindErr := state.syncBinding(ctx, cfg, client, cur.NativeSessionID); isImmediateSyncStopErr(bindErr) {
+					return bindErr
+				}
 				cur = state.snapshot()
 				if !state.isBound() {
 					continue
@@ -193,10 +195,16 @@ func runContinuingInboxLoop(ctx context.Context, cfg Config, state *attemptState
 			if time.Since(lastBeat) >= 25*time.Second {
 				if inst, err := client.HeartbeatSession(ctx, ref); err != nil {
 					if isTerminalSessionErr(err) {
-						if prevExec := cur.ExecutionID; core.Code(err) != "NOT_FOUND" && state.syncBinding(ctx, cfg, client, cur.NativeSessionID) == nil {
-							if next := state.snapshot(); next.ExecutionID != "" && next.ExecutionID != prevExec {
-								lastBeat = time.Now()
-								continue
+						if prevExec := cur.ExecutionID; core.Code(err) != "NOT_FOUND" {
+							bindErr := state.syncBinding(ctx, cfg, client, cur.NativeSessionID)
+							if isImmediateSyncStopErr(bindErr) {
+								return bindErr
+							}
+							if bindErr == nil {
+								if next := state.snapshot(); next.ExecutionID != "" && next.ExecutionID != prevExec {
+									lastBeat = time.Now()
+									continue
+								}
 							}
 						}
 						return checkExpectedSessionStop(ctx, cfg, client, state.snapshot(), err)
@@ -213,9 +221,15 @@ func runContinuingInboxLoop(ctx context.Context, cfg Config, state *attemptState
 			readyResp, err := client.SessionInboxReady(ctx, ref)
 			if err != nil {
 				if isTerminalSessionErr(err) {
-					if prevExec := cur.ExecutionID; core.Code(err) != "NOT_FOUND" && state.syncBinding(ctx, cfg, client, cur.NativeSessionID) == nil {
-						if next := state.snapshot(); next.ExecutionID != "" && next.ExecutionID != prevExec {
-							continue
+					if prevExec := cur.ExecutionID; core.Code(err) != "NOT_FOUND" {
+						bindErr := state.syncBinding(ctx, cfg, client, cur.NativeSessionID)
+						if isImmediateSyncStopErr(bindErr) {
+							return bindErr
+						}
+						if bindErr == nil {
+							if next := state.snapshot(); next.ExecutionID != "" && next.ExecutionID != prevExec {
+								continue
+							}
 						}
 					}
 					return checkExpectedSessionStop(ctx, cfg, client, state.snapshot(), err)

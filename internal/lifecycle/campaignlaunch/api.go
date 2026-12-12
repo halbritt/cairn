@@ -241,6 +241,9 @@ func (c Client) BindLaunchWithRequestID(ctx context.Context, requestID, repo, st
 	if err != nil {
 		return CampaignStartLaunch{}, err
 	}
+	if out.State == core.CampaignRoleReleased {
+		return out, nil
+	}
 	if out.AgentID == "" || out.ExecutionID == "" {
 		return CampaignStartLaunch{}, fmt.Errorf("campaign-launch-bind returned role %q missing bound session identity", role)
 	}

@@ -93,6 +93,25 @@ type HealthAlert struct {
 	At        time.Time `json:"at"`
 }
 
+type TerminalFailureError struct {
+	Code    string
+	Message string
+}
+
+func (e *TerminalFailureError) Error() string {
+	return fmt.Sprintf("terminal launch failure (%s): %s", e.Code, e.Message)
+}
+
+var errRoleReleased = errors.New("campaign role released")
+
+func isImmediateSyncStopErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var tf *TerminalFailureError
+	return errors.Is(err, errRoleReleased) || errors.As(err, &tf) || core.Code(err) == "STALE_LEASE"
+}
+
 type ProviderFailureError struct {
 	Code    string
 	Message string
@@ -194,10 +213,22 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
-	var leaseLost, bindTimedOut atomic.Bool
+	var leaseLost, bindTimedOut, roleReleased atomic.Bool
+	var bindFailMu sync.Mutex
+	var bindFail *TerminalFailureError
+	setBindFail := func(tf *TerminalFailureError) {
+		bindFailMu.Lock()
+		bindFail = tf
+		bindFailMu.Unlock()
+	}
+	getBindFail := func() *TerminalFailureError {
+		bindFailMu.Lock()
+		defer bindFailMu.Unlock()
+		return bindFail
+	}
 	renewStop := make(chan struct{})
 	defer close(renewStop)
-	go keepLeaseAlive(runCtx, cancelRun, client, cfg, state, renewStop, &leaseLost, &bindTimedOut)
+	go keepLeaseAlive(runCtx, cancelRun, client, cfg, state, renewStop, &leaseLost, &bindTimedOut, &roleReleased, setBindFail)
 
 	var drvErr error
 	switch cfg.Driver {
@@ -214,8 +245,20 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 	}
 
 	var pf *ProviderFailureError
+	var tf *TerminalFailureError
 	switch {
-	case leaseLost.Load():
+	case getBindFail() != nil:
+		bf := getBindFail()
+		reportTerminalAttemptFailure(cfg, state, client, opts.Log, bf.Code, bf.Message)
+		return bf
+	case roleReleased.Load() || errors.Is(drvErr, errRoleReleased):
+		cur := state.snapshot()
+		if cur.AgentID != "" && cur.ExecutionID != "" {
+			_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: cur.AgentID, ExecutionID: cur.ExecutionID})
+		}
+		removeAttemptFiles(cfg.StateDirectory, cur.AttemptID)
+		return nil
+	case leaseLost.Load() || core.Code(drvErr) == "STALE_LEASE":
 		cur := state.snapshot()
 		if cur.AgentID != "" && cur.ExecutionID != "" {
 			_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: cur.AgentID, ExecutionID: cur.ExecutionID})
@@ -224,6 +267,8 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 	case bindTimedOut.Load():
 		reportTerminalAttemptFailure(cfg, state, client, opts.Log, "bind_timeout", "continuing role did not register and bind within bind deadline")
 		return errors.New("bind_timeout")
+	case errors.As(drvErr, &tf):
+		reportTerminalAttemptFailure(cfg, state, client, opts.Log, tf.Code, tf.Message)
 	case errors.As(drvErr, &pf):
 		writeHealthAlert(cfg.StateDirectory, attemptID, pf.Code, pf.Message, 300)
 		reportTerminalAttemptFailure(cfg, state, client, opts.Log, pf.Code, pf.Message)
@@ -260,7 +305,7 @@ func reportTerminalAttemptFailure(cfg Config, state *attemptState, client Client
 func (s *attemptState) finishBinding(ctx context.Context, cfg Config, client Client, threadID string) error {
 	for retry := 0; ; retry++ {
 		err := s.syncBinding(ctx, cfg, client, threadID)
-		if err == nil || retry >= 3 || isFatalSessionProtocolErr(err) || core.Code(err) == "STALE_LEASE" || core.Code(err) == "VERSION_CONFLICT" {
+		if err == nil || retry >= 3 || isFatalSessionProtocolErr(err) || isImmediateSyncStopErr(err) || core.Code(err) == "VERSION_CONFLICT" {
 			return err
 		}
 		select {
@@ -273,7 +318,7 @@ func (s *attemptState) finishBinding(ctx context.Context, cfg Config, client Cli
 
 func envLookupToFunc(fn func(string) string) func(string) string { return fn }
 
-func keepLeaseAlive(ctx context.Context, cancel context.CancelFunc, client Client, cfg Config, state *attemptState, stop <-chan struct{}, leaseLost, bindTimedOut *atomic.Bool) {
+func keepLeaseAlive(ctx context.Context, cancel context.CancelFunc, client Client, cfg Config, state *attemptState, stop <-chan struct{}, leaseLost, bindTimedOut, roleReleased *atomic.Bool, setBindFail func(*TerminalFailureError)) {
 	bindTimeout := time.Duration(cfg.BindTimeoutSeconds) * time.Second
 	if bindTimeout <= 0 {
 		bindTimeout = 120 * time.Second
@@ -305,10 +350,19 @@ func keepLeaseAlive(ctx context.Context, cancel context.CancelFunc, client Clien
 				return
 			}
 			if rc, rErr := readRoleContext(cur.ContextFile); rErr == nil && rc.Session != nil && rc.Session.AgentID != "" && rc.Session.ExecutionID != "" {
+				var tf *TerminalFailureError
 				if bindErr := state.syncBinding(ctx, cfg, client, rc.NativeSessionID); bindErr == nil {
 					if after := state.snapshot(); after.AgentID != "" && after.Status != "claimed" {
 						return
 					}
+				} else if errors.Is(bindErr, errRoleReleased) {
+					roleReleased.Store(true)
+					cancel()
+					return
+				} else if errors.As(bindErr, &tf) {
+					setBindFail(tf)
+					cancel()
+					return
 				} else if core.Code(bindErr) == "STALE_LEASE" {
 					leaseLost.Store(true)
 					cancel()
@@ -414,6 +468,8 @@ func syncBindingFromContext(ctx context.Context, cfg Config, rec *AttemptRecord,
 			boundState, alreadyBound, checkErr := roleAlreadyBoundOnServer(ctx, client, cfg.Repo, rec.StartID, rec.Role, rec.AgentID, rec.ExecutionID)
 			if checkErr == nil && alreadyBound {
 				rec.Status = boundState
+			} else if checkErr == nil && boundState == core.CampaignRoleReleased {
+				return errRoleReleased
 			} else {
 				if rec.BindRequestID == "" {
 					rec.BindRequestID = newUUID()
@@ -422,10 +478,21 @@ func syncBindingFromContext(ctx context.Context, cfg Config, rec *AttemptRecord,
 						return err
 					}
 				}
-				if _, err := client.BindLaunchWithRequestID(ctx, rec.BindRequestID, cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, rec.AgentID, rec.ExecutionID); err != nil {
+				bound, err := client.BindLaunchWithRequestID(ctx, rec.BindRequestID, cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, rec.AgentID, rec.ExecutionID)
+				if err != nil {
+					if core.Code(err) == "VERSION_CONFLICT" {
+						return &TerminalFailureError{Code: "session_mismatch", Message: err.Error()}
+					}
 					return err
 				}
-				rec.Status = "bound"
+				if bound.State == core.CampaignRoleReleased {
+					return errRoleReleased
+				}
+				if bound.State != "" {
+					rec.Status = bound.State
+				} else {
+					rec.Status = "bound"
+				}
 			}
 		}
 		rec.UpdatedAt = time.Now().UTC()

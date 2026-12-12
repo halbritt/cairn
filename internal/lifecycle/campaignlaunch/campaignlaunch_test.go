@@ -31,6 +31,8 @@ type fakeAPI struct {
 	startState   string
 	startOpen    *bool
 	renewErr     error
+	bindErr      error
+	bindState    string
 	failErr      error
 	slotHealth   string
 	slotRetryAt  *time.Time
@@ -155,14 +157,26 @@ func (f *fakeAPI) Call(_ context.Context, op string, req, resp any) error {
 			}
 		}
 	case "campaign-launch-bind":
+		if f.bindErr != nil {
+			return f.bindErr
+		}
 		var m map[string]any
 		_ = json.Unmarshal(raw, &m)
 		f.binds = append(f.binds, m)
+		state := f.bindState
+		if state == "" {
+			state = core.CampaignRoleBound
+		}
 		role := core.CampaignStartRole{
 			Role:        strMap(m, "role"),
-			State:       core.CampaignRoleBound,
+			State:       state,
 			Principal:   "agent/" + strMap(m, "agent_id"),
 			ExecutionID: strMap(m, "execution_id"),
+		}
+		if state == core.CampaignRoleReleased {
+			role.Principal = ""
+			role.ExecutionID = ""
+			role.Reason = "membership_revoked"
 		}
 		st := core.CampaignStart{StartID: strMap(m, "start_id"), Roles: []core.CampaignStartRole{role}}
 		outBytes, _ := json.Marshal(st)
@@ -1197,5 +1211,108 @@ echo '{"native_session_id":"sess-bound"}'
 	}
 	if len(apiEarly.fails) != 1 || apiEarly.fails[0]["execution_id"] != execID {
 		t.Fatalf("expected early bound failure to send execution_id=%s, got %+v", execID, apiEarly.fails)
+	}
+}
+
+func TestBindReleasedOnRebindAndVersionConflictSessionMismatch(t *testing.T) {
+	tmp := t.TempDir()
+	authPath := filepath.Join(tmp, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"tokens":{"access_token":"oauth"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agentID := "bbbbbbbb-8888-4111-8111-111111111111"
+	exec1 := "cccccccc-8888-4111-8111-111111111111"
+	exec2 := "dddddddd-8888-4111-8111-111111111111"
+
+	// Slow turn writes hook receipt quickly, then sleeps past short deadline unless cancelled early.
+	script := filepath.Join(tmp, "hook-and-sleep.sh")
+	body := `#!/bin/sh
+EXEC_ID="$CAIRN_TEST_EXEC_ID"
+python3 - "$CAIRN_ROLE_LAUNCH_CONTEXT" "` + agentID + `" "$EXEC_ID" << 'PY'
+import json, sys
+p, aid, eid = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(p) as f:
+    doc = json.load(f)
+doc["session"] = {"agent_id": aid, "execution_id": eid}
+doc["native_session_id"] = "sess-" + eid
+doc["session_inbox"] = "agent/" + aid
+with open(p, "w") as f:
+    json.dump(doc, f)
+PY
+sleep 5
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testLauncherBaseConfig(tmp, "command-session", script, authPath, tmp)
+	cfg.BindTimeoutSeconds = 5
+	cfg.TurnTimeoutSeconds = 10
+	cfg.CommandEnv = map[string]string{"CAIRN_TEST_EXEC_ID": exec1}
+	cfgPath := filepath.Join(tmp, "launcher.json")
+	if err := writeJSONAtomic(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	sup := &Supervisor{cfg: cfg, opts: SupervisorOptions{Now: time.Now}}
+
+	// Case 1 (R-M4): Bind VERSION_CONFLICT stops retries immediately and fails launch with session_mismatch.
+	attemptMismatch := "11111111-8888-4111-8111-111111111111"
+	if err := sup.writeAttemptAndContext(CampaignStartLaunch{AttemptID: attemptMismatch, StartID: "s-rm4", Role: "reviewer", Workspace: tmp}, ""); err != nil {
+		t.Fatal(err)
+	}
+	apiMismatch := &fakeAPI{
+		bindErr: &core.Error{Code: "VERSION_CONFLICT", Message: "session reports claude; role reviewer was staffed for harness codex"},
+	}
+	start := time.Now()
+	err := RunAttempt(context.Background(), cfgPath, attemptMismatch, RunOptions{API: apiMismatch, PollInterval: 10 * time.Millisecond})
+	if err == nil || !strings.Contains(err.Error(), "session_mismatch") {
+		t.Fatalf("expected immediate session_mismatch error on VERSION_CONFLICT, got %v", err)
+	}
+	if time.Since(start) >= 2*time.Second {
+		t.Fatalf("expected VERSION_CONFLICT to abort before bind_timeout, elapsed=%v", time.Since(start))
+	}
+	if len(apiMismatch.fails) != 1 || apiMismatch.fails[0]["code"] != "session_mismatch" || apiMismatch.fails[0]["execution_id"] != nil {
+		t.Fatalf("expected FailLaunch(session_mismatch) without execution_id on pre-bind mismatch, got %+v", apiMismatch.fails)
+	}
+	if len(apiMismatch.leaves) != 1 || apiMismatch.leaves[0].AgentID != agentID || apiMismatch.leaves[0].ExecutionID != exec1 {
+		t.Fatalf("expected LeaveSession cleanup for mismatched session, got %+v", apiMismatch.leaves)
+	}
+
+	// Case 2 (B1/R-M1): Rebind returning released (membership_revoked, empty principal/execution) retires cleanly without FailLaunch.
+	cfg.CommandEnv = map[string]string{"CAIRN_TEST_EXEC_ID": exec2}
+	if err := writeJSONAtomic(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	attemptRevoked := "22222222-8888-4111-8111-111111111111"
+	ctxPath := roleContextPath(cfg.StateDirectory, attemptRevoked)
+	if err := writeJSONAtomic(ctxPath, RoleLaunchContext{
+		Schema: RoleLaunchContextSchema, NativeRegistration: true, AttemptID: attemptRevoked,
+		StartID: "s-b1", Role: "reviewer", Collection: cfg.Repo, Repo: cfg.Repo, Socket: cfg.Socket,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONAtomic(attemptRecordPath(cfg.StateDirectory, attemptRevoked), AttemptRecord{
+		AttemptID: attemptRevoked, StartID: "s-b1", Role: "reviewer", Harness: cfg.Harness, Model: cfg.Model, RouteID: cfg.Route,
+		AgentID: agentID, ExecutionID: exec1, Workspace: tmp, ContextFile: ctxPath, Status: core.CampaignRoleEnrolled, UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	apiReleased := &fakeAPI{
+		planned:   []CampaignStartLaunch{{StartID: "s-b1", Role: "reviewer", State: core.CampaignRoleEnrolled, AttemptID: attemptRevoked, AgentID: agentID, ExecutionID: exec1, Workspace: tmp}},
+		bindState: core.CampaignRoleReleased,
+	}
+	if err := RunAttempt(context.Background(), cfgPath, attemptRevoked, RunOptions{API: apiReleased, PollInterval: 10 * time.Millisecond}); err != nil {
+		t.Fatalf("expected clean retirement on rebind released state, got %v", err)
+	}
+	if len(apiReleased.binds) != 1 {
+		t.Fatalf("expected single rebind attempt before retirement, got %d (%+v)", len(apiReleased.binds), apiReleased.binds)
+	}
+	if len(apiReleased.fails) != 0 {
+		t.Fatalf("expected zero FailLaunch calls on revoked-membership release, got %+v", apiReleased.fails)
+	}
+	if len(apiReleased.leaves) != 1 || apiReleased.leaves[0].AgentID != agentID || apiReleased.leaves[0].ExecutionID != exec2 {
+		t.Fatalf("expected LeaveSession for rotated execution %s on release, got %+v", exec2, apiReleased.leaves)
+	}
+	if _, statErr := os.Stat(attemptRecordPath(cfg.StateDirectory, attemptRevoked)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected attempt record removed after released-on-rebind retirement")
 	}
 }
