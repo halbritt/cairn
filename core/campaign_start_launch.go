@@ -529,7 +529,8 @@ func checkCampaignStartSessionWorkspace(roleWS, sessionWS string) error {
 
 // rebindCampaignStartRoleTx allows an authorized launcher owner or operator to
 // idempotently refresh a bound or enrolled headless role's execution_id after
-// a host restart or single-turn resume without resetting the role state.
+// a host restart or single-turn resume without resetting the role state. It
+// never changes the team: a member the root removed releases the role.
 func (s *Store) rebindCampaignStartRoleTx(ctx context.Context, tx pgx.Tx, m *campaignStartTx, r CampaignStartRole, req BindCampaignStartRoleRequest, principal string, dest Destination) (CampaignStart, error) {
 	var empty CampaignStart
 	if !campaignStartOpen(m.st.State) && m.st.State != CampaignStartReady {
@@ -558,37 +559,48 @@ func (s *Store) rebindCampaignStartRoleTx(ctx context.Context, tx pgx.Tx, m *cam
 	if err = checkCampaignStartSessionWorkspace(r.Workspace, sess.Workspace); err != nil {
 		return empty, err
 	}
+	// A rebind moves only the role's execution. The team stays as the root
+	// left it: a rebind never reactivates, relabels or re-roles a member.
+	if r.State == CampaignRoleEnrolled && r.Role != "lead" && m.st.AcceptedBy != "" {
+		var active bool
+		err = tx.QueryRow(ctx, `SELECT active FROM cairn.agent_team_member WHERE repo=$1 AND campaign=$2 AND member=$3`,
+			m.st.Repo, m.st.Campaign, r.Principal).Scan(&active)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return empty, err
+		}
+		if !active {
+			// The root removed (or replaced) the member: the start's role
+			// is over, and the launcher retires the session.
+			if err = m.markRole(r, CampaignRoleReleased, "membership_revoked", "the campaign root removed "+r.Principal+" from the team", "", ""); err != nil {
+				return empty, err
+			}
+			if err = m.refreshState(); err != nil {
+				return empty, err
+			}
+			if err = m.notifyChief(r.Role + " released: membership revoked by the campaign root"); err != nil {
+				return empty, err
+			}
+			return m.finish()
+		}
+		if isSpecialRole(r.TeamRole) {
+			// A special role the session still holds follows its new
+			// execution, so current-execution fencing keeps working.
+			tag, err := tx.Exec(ctx, `UPDATE cairn.campaign_role_binding SET holder_execution_id=$5::uuid,revision=revision+1,updated_at=clock_timestamp()
+				WHERE repo=$1 AND campaign=$2 AND role_name=$3 AND holder_principal=$4 AND binding_active AND holder_execution_id IS DISTINCT FROM $5::uuid`,
+				m.st.Repo, m.st.Campaign, r.TeamRole, r.Principal, req.ExecutionID)
+			if err != nil {
+				return empty, err
+			}
+			if tag.RowsAffected() > 0 {
+				if err = touchSpecialRoleCampaignTx(ctx, tx, m.st.Repo, m.st.Campaign); err != nil {
+					return empty, err
+				}
+			}
+		}
+	}
 	if _, err = tx.Exec(ctx, `UPDATE cairn.campaign_start_role SET execution_id=$4::uuid,updated_at=clock_timestamp()
 		WHERE repo=$1 AND start_id=$2 AND role=$3`, m.st.Repo, req.StartID, r.Role, req.ExecutionID); err != nil {
 		return empty, err
-	}
-	if r.State == CampaignRoleEnrolled && r.Role != "lead" && m.st.AcceptedBy != "" {
-		nested, err := tx.Begin(ctx)
-		if err != nil {
-			return empty, err
-		}
-		var expectedRev int64
-		if isSpecialRole(r.TeamRole) {
-			b, bErr := loadSpecialRoleBindingTx(ctx, nested, m.st.Repo, m.st.Campaign, r.TeamRole, true, true)
-			if bErr != nil {
-				_ = nested.Rollback(ctx)
-				return empty, bErr
-			}
-			if b != nil && b.Holder == r.Principal {
-				expectedRev = b.Revision
-			}
-		}
-		label := r.RoleLabel
-		if _, err = s.setTeamMemberTx(ctx, nested, SetTeamMemberRequest{
-			Repo: m.st.Repo, Campaign: m.st.Campaign, Member: r.Principal, Lead: m.memberLead(r),
-			Role: r.TeamRole, RoleLabel: &label, ExpectedBindingRevision: expectedRev,
-		}, dest, teamActor{Principal: s.channel.Principal, Operator: s.channel.Operator, RootDelegated: true}); err != nil {
-			_ = nested.Rollback(ctx)
-			return empty, err
-		}
-		if err = nested.Commit(ctx); err != nil {
-			return empty, err
-		}
 	}
 	if r.ExecutionID != req.ExecutionID {
 		if err = m.transition(r.Role, r.State, r.State, "rebound execution "+req.ExecutionID); err != nil {

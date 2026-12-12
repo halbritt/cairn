@@ -721,3 +721,111 @@ func TestCampaignStartBoundLeadTerminalFailure(t *testing.T) {
 		t.Fatalf("reviewer enrolled under %s, want the new root %s", m.Lead, successor.Inbox)
 	}
 }
+
+// teamMemberRow reads a member's stored role, label, lead and activity.
+func teamMemberRow(t *testing.T, s *Store, repo, campaign, member string) (role, label, lead string, active bool) {
+	t.Helper()
+	if err := s.pool.QueryRow(context.Background(), `SELECT role,COALESCE(role_label,''),COALESCE(lead,''),active FROM cairn.agent_team_member WHERE repo=$1 AND campaign=$2 AND member=$3`,
+		repo, campaign, member).Scan(&role, &label, &lead, &active); err != nil {
+		t.Fatalf("team member %s: %v", member, err)
+	}
+	return role, label, lead, active
+}
+
+// TestCampaignStartRebindKeepsRootTeamChanges (B1, R-M1): a launcher rebind,
+// with a fresh request ID and the same or a rotated execution, moves only
+// the role's execution. It keeps the root's relabel and promotion, and it
+// never reactivates a member the root removed: that releases the role.
+func TestCampaignStartRebindKeepsRootTeamChanges(t *testing.T) {
+	ctx := context.Background()
+	x := newCampaignStartFixture(t)
+	f := x.f
+	const campaign = "rebind-root-changes"
+	st, err := x.start(t, x.chiefView, campaign, x.inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = x.accept(x.leadView, st.StartID); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := claim.Launch.AttemptID
+	reviewer := f.register(nativeAgent{Binding: "cs-rebind-reviewer"})
+	bind := func(execution string) (CampaignStart, error) {
+		return x.launcherView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
+			AttemptID: attempt, AgentID: reviewer.AgentID, ExecutionID: execution}, f.dest)
+	}
+	rotate := func() string {
+		t.Helper()
+		req := f.registration(nativeAgent{Binding: "cs-rebind-reviewer"})
+		req.RoleAttemptID = attempt
+		return f.registerRequest(req, f.receiver, f.dest).ExecutionID
+	}
+	root := func(req SetTeamMemberRequest) {
+		t.Helper()
+		req.RequestID, req.Repo, req.Campaign = uuid.NewString(), f.repo, campaign
+		if _, err := x.leadView.SetTeamMember(ctx, req, f.dest); err != nil {
+			t.Fatalf("root team change %+v: %v", req, err)
+		}
+	}
+	execution := reviewer.ExecutionID
+	if ready, err := bind(execution); err != nil || ready.State != CampaignStartReady {
+		t.Fatalf("bind: %+v %v", ready, err)
+	}
+
+	// The root relabels the reviewer; a rotated-execution rebind keeps it.
+	label := "second reviewer"
+	root(SetTeamMemberRequest{Member: reviewer.Inbox, RoleLabel: &label})
+	execution = rotate()
+	rebound, err := bind(execution)
+	if err != nil {
+		t.Fatalf("rebind after relabel: %v", err)
+	}
+	if r := requireRole(t, rebound, "reviewer", CampaignRoleEnrolled); r.ExecutionID != execution {
+		t.Fatalf("rebind execution: %+v", r)
+	}
+	if role, got, _, active := teamMemberRow(t, f.sender, f.repo, campaign, reviewer.Inbox); role != "worker" || got != label || !active {
+		t.Fatalf("relabel lost on rebind: %s %q active=%v", role, got, active)
+	}
+
+	// The root promotes the reviewer to lead over the builder; an
+	// identical rebind keeps that structure.
+	root(SetTeamMemberRequest{Member: reviewer.Inbox, Role: "lead"})
+	root(SetTeamMemberRequest{Member: x.builder.Inbox, Lead: reviewer.Inbox})
+	if _, err = bind(execution); err != nil {
+		t.Fatalf("identical rebind after promotion: %v", err)
+	}
+	if role, _, _, active := teamMemberRow(t, f.sender, f.repo, campaign, reviewer.Inbox); role != "lead" || !active {
+		t.Fatalf("promotion lost on rebind: %s active=%v", role, active)
+	}
+	if _, _, lead, _ := teamMemberRow(t, f.sender, f.repo, campaign, x.builder.Inbox); lead != reviewer.Inbox {
+		t.Fatalf("builder moved from the promoted reviewer to %s", lead)
+	}
+
+	// The root removes the reviewer. Neither an identical nor a rotated
+	// rebind reactivates it; the start releases the role.
+	root(SetTeamMemberRequest{Member: x.builder.Inbox, Lead: x.lead.Inbox})
+	inactive := false
+	root(SetTeamMemberRequest{Member: reviewer.Inbox, Active: &inactive})
+	released, err := bind(execution)
+	if err != nil {
+		t.Fatalf("rebind after revocation: %v", err)
+	}
+	if r := requireRole(t, released, "reviewer", CampaignRoleReleased); r.Reason != "membership_revoked" {
+		t.Fatalf("revoked reviewer: %+v", r)
+	}
+	if _, _, _, active := teamMemberRow(t, f.sender, f.repo, campaign, reviewer.Inbox); active {
+		t.Fatal("rebind reactivated a member the root removed")
+	}
+	if ev := x.event(t, x.chiefView, released.LastEventID); !strings.Contains(ev.Summary, "membership revoked") {
+		t.Fatalf("chief notice: %q", ev.Summary)
+	}
+	_, err = bind(rotate())
+	requireCode(t, err, "STALE_LEASE")
+	if _, _, _, active := teamMemberRow(t, f.sender, f.repo, campaign, reviewer.Inbox); active {
+		t.Fatal("rotated rebind reactivated a member the root removed")
+	}
+}
