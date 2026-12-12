@@ -253,7 +253,10 @@ executable there for you.
 To change an installed configuration, run the installer again with
 `--force`; without it, the installer refuses the change. It also refuses
 `--no-activate` while the launcher's service is active, because that would
-replace the configuration under a running launcher.
+replace the configuration under a running launcher. Keep a copy of the
+previous configuration. If registration fails after installation, fix
+the reported cause or reinstall the previous file with `--force`. Check
+that each slot's concurrency limit fits the launcher's total.
 
 Each role then runs in its own user unit,
 `cairn-campaign-role-PREFIX-ATTEMPT_ID.service`. `PREFIX` is the first 16 hex
@@ -262,7 +265,10 @@ digits of the SHA-256 of the collection path, a NUL byte and the launcher's
 manage each other's roles. `cairn-campaign-launch status --config FILE`
 prints the launcher's `unit_prefix` and its active attempts. Set
 `"unit_mode": "process"` to run roles as child processes of the launcher
-service instead of as units.
+service instead of as units. Keep the default systemd units for unattended
+roles. Each has its own control group, so systemd can clean up helper
+processes even if the harness exits early. In process mode those helpers
+can outlive the role.
 
 ## 3. Review your staffing preferences
 
@@ -553,9 +559,10 @@ that it did not create.
 
 ### A staffed role's session failed
 
-A `session_mismatch` means the session did not match the staffing
-decision. Check the harness, workspace and observed model against the
-selected slot. Use the model ID the harness reports, including any provider
+For `session_mismatch`, read the failure detail first. Confirm the session
+is still active, belongs to no other campaign, and has no conflicting
+reservation or role. Then compare the harness, workspace and observed
+model with the selected slot. Use the model ID the harness reports, including any provider
 prefix or date. If a model is first observed after binding, Cairn checks it
 at the next bind. If the launcher reports `INVALID_STATE` after a manual
 configuration change, restore the previous settings. A registered slot
@@ -567,6 +574,10 @@ waits at least 15 seconds between attempts. After three rapid restarts,
 another exit fails the role with `driver_restart_limit`. Check the service
 logs and the installed config and profiles before retrying. A changed
 config or unreadable profile stops the launcher from taking new work.
+The restart count resets after a quiet interval of over two minutes past
+the next allowed resume. Check the journal for less frequent crashes.
+If the API is down, the launcher keeps retrying failure reports at least
+five seconds apart. Restore connectivity before replacing the role.
 
 If the launcher host is permanently lost, only an operator can report the
 bound failure without the launcher. A failure report needs both the attempt
