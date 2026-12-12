@@ -3783,6 +3783,9 @@
           "model": {
             "type": "string"
           },
+          "model_provenance": {
+            "type": "string"
+          },
           "rank": {
             "maximum": 9223372036854775807,
             "minimum": -9223372036854775808,
@@ -3792,6 +3795,9 @@
             "type": "string"
           },
           "route_id": {
+            "type": "string"
+          },
+          "route_provenance": {
             "type": "string"
           }
         },
