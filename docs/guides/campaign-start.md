@@ -192,9 +192,14 @@ cairn campaign launchers --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION"
 The installer copies the configuration to
 `$CAIRN_HOME/campaign-launchers/starter.json` and enables
 `cairn-campaign-launch-starter.service`. Add `--no-activate` to write the
-files without starting the service. Each role then runs in its own
-`cairn-campaign-role-ATTEMPT_ID.service` unit;
-`cairn-campaign-launch status --config FILE` lists the active attempts.
+files without starting the service. Each role then runs in its own user
+unit, `cairn-campaign-role-PREFIX-ATTEMPT_ID.service`. `PREFIX` is the first
+eight hex digits of the SHA-256 of the launcher's `name`, so two launchers on
+one host never manage each other's roles.
+`cairn-campaign-launch status --config FILE` lists the active attempts, and
+`systemctl --user list-units 'cairn-campaign-role-*'` lists the units. Set
+`"unit_mode": "process"` to run roles as child processes of the launcher
+service instead of as units.
 
 ## 3. Review your staffing preferences
 
@@ -209,6 +214,12 @@ project or workspace, has no unsettled inbox deliveries, and is not the
 chief. A session that already belongs to an active campaign, or whose
 capacity another start holds, appears in the preview's `excluded` list with
 its reason.
+
+Candidates also depend on where the start's results may go. A start is
+shareable by default. A shareable start uses launcher slots and sessions
+registered for hosted delivery. A `--local` start (step 5) uses only sessions
+registered for local delivery. It uses no launcher slots, because launchers
+register through hosted profiles.
 
 Preferences are stored in the collection and versioned. Each layer overrides
 the one before it:
@@ -286,7 +297,7 @@ Read these fields in `data`:
 | Field | Meaning |
 | --- | --- |
 | `ready` | Every role has a candidate |
-| `assignments` | One entry per staffed role: `role`, `candidate_id`, `harness`, `model`, `route_id` and `rank` |
+| `assignments` | One entry per staffed role: `role`, `candidate_id`, `harness`, `model`, `route_id` and `rank`, plus `model_provenance` and `route_provenance` for an existing session |
 | `blockers` | One entry per unstaffed role, with a `code` and `detail` |
 | `excluded` | Candidates left out before ranking, with a `reason` such as `capacity_held` (another start holds it), `session_in_campaign`, `session_reserved` or `declined` |
 | `effective_preferences` | The merged preferences the preview used |
@@ -294,6 +305,14 @@ Read these fields in `data`:
 
 A candidate ID names its source: `session:AGENT_UUID` for an existing session,
 or `launcher:NAME:SLOT` for a launcher slot.
+
+A launcher slot's harness, model and route come from the launcher's checked
+configuration. An existing session's assignment says how far you can trust
+it. `model_provenance: "session_reported"` means the model is what the
+session reported about itself. `route_id: "existing-session"` with
+`route_provenance: "unverified"` means Cairn has not checked which provider
+or subscription the session uses. Use a launcher slot when a role must run on
+a known route.
 
 To try a different team for one request, add `--override-file PATH` or
 `--role-override ROLE=JSON`, for example
@@ -327,9 +346,18 @@ blocker code, and the start still opens; retry that role when capacity is
 available. Without `--expected-snapshot`, the start uses whatever team the
 current inputs select.
 
-Use `--description-file PATH` for a longer brief and `--local` to keep the
-start out of hosted delivery. Progress and the result go to the chief's
-inbox; `--reply-to agent/UUID` sends them to another session instead.
+Use `--description-file PATH` for a longer brief. Progress and the result go
+to the chief's inbox; `--reply-to agent/UUID` sends them to another session
+instead.
+
+Add `--local` to keep the start out of hosted delivery. A local start needs a
+chief whose profile was created with `--destination local`. Otherwise it is
+refused with `DESTINATION_PROHIBITED`. The start staffs only sessions that
+are registered for local delivery (step 3). A preview of a new start always
+shows shareable staffing, so start a local campaign without
+`--expected-snapshot`, and check the team it selected with
+`cairn campaign status`. A retry preview (`--start-id`) uses the start's own
+sensitivity.
 
 ## 6. Accept as the selected lead
 
@@ -389,6 +417,11 @@ Each entry in `roles` has a `state` (`planned`, `launching`, `bound`,
 an `attempt` count. `list --state open` returns starts that still need
 attention.
 
+The chief's inbox shows only the latest unread notice for each topic of a
+start. A newer notice replaces an older one that is still pending,
+whoever sent it. For example, the progress notice from a retry replaces the
+launcher's earlier notice that the start was `partial`.
+
 ## 8. Recover after a restart or failure
 
 - **The chief restarted.** Repeat `cairn campaign start` with the same request
@@ -412,6 +445,15 @@ Repeating the call with the same request UUID returns the same result. Omit
 `--role` to retry every retryable role, and add `--override-file` or
 `--role-override` to change the preferences for the retry. Only the chief,
 the accepted lead or an operator can retry, reconcile or cancel a start.
+
+The preferences belong to the chief until the lead accepts. From then on, new
+sessions join the lead's team. The chief can still retry, but only with the
+accepted preferences: leave out the overrides, or repeat them unchanged. To
+change staffing after acceptance, the current campaign root or an operator
+runs the retry. Anyone else is refused with `AUTHORITY_DENIED`. The root can
+preview such a retry with
+`cairn campaign preview --start-id START_ID --role ROLE`, even for a start
+that it did not create.
 
 To stop a start that is still open (`awaiting_lead`, `lead_unavailable`,
 `enrolling` or `partial`), cancel it. Roles that have not enrolled become
@@ -453,6 +495,12 @@ cairn campaign result --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION" \
 
 `data.result` holds the `outcome`, the exact `result` record and version, the
 `summary`, and who reported it and when.
+
+When a start is `completed` or `cancelled`, the launcher stops that start's
+headless roles on its next pass, every few seconds. It also stops a
+role that was released, failed, declined, relaunched as a new attempt, or
+taken by another session. Until a stopped role's process has exited, that
+role still uses its slot. Existing sessions are not stopped.
 
 Recording the result does not close the team. The campaign and its
 membership stay active, so its sessions are not offered to another start.
@@ -656,10 +704,11 @@ Commands refuse with these codes:
 
 | Code | When | What to do |
 | --- | --- | --- |
-| `AUTHORITY_DENIED` | A session other than the selected lead accepts or declines; someone other than the root records the result; someone other than the chief, the root or an operator retries, reconciles or cancels; a session profile writes preferences | Run the command from the right session, or as the operator |
+| `AUTHORITY_DENIED` | A session other than the selected lead accepts or declines; someone other than the root records the result; someone other than the chief, the root or an operator retries, reconciles or cancels; someone other than the root or an operator changes staffing after the lead accepted; a session profile writes preferences | Run the command from the right session, or as the operator |
 | `VERSION_CONFLICT` | The preview changed since `--expected-snapshot`; the campaign name already has an open start; the preferences revision is stale | Preview again, choose another campaign name, or reread the revision |
 | `INVALID_STATE` | The lead role cannot be staffed, or you cancel or retry a start that is no longer open | Add capacity or change preferences and preview again; close an accepted campaign with `cairn team set-campaign --inactive` |
 | `INVALID_REQUEST` | Missing session identity on start, a decline without `--reason`, or an unknown MCP action | Fix the arguments |
+| `DESTINATION_PROHIBITED` | A `--local` start from a chief whose profile is not local | Start it from a chief with a `--destination local` profile, or leave out `--local` |
 | `AUTHORITY_DENIED` from a launcher | The launcher's `token_file` belongs to a profile without `--campaign-launcher`, such as the chief or `roles` profile | Point `token_file` at the dedicated launcher profile. Keep `session_token_file` on the ordinary profile. |
 
 An idle session that still has unsettled inbox deliveries is not offered as a
@@ -669,10 +718,16 @@ candidate. Settle its inbox, then preview again.
 
 - Stop new headless launches and keep the launcher from starting at login:
   `systemctl --user disable --now cairn-campaign-launch-starter.service`.
-  Each running role is its own user unit, `cairn-campaign-role-ATTEMPT_ID.service`,
-  and keeps running. Stop one with
-  `systemctl --user stop cairn-campaign-role-ATTEMPT_ID.service`. When the
-  launcher starts again, it reconciles the role units it finds.
+  Each running role is its own user unit,
+  `cairn-campaign-role-PREFIX-ATTEMPT_ID.service`, and keeps running. Stop
+  one with `systemctl --user stop` and the unit name from
+  `systemctl --user list-units 'cairn-campaign-role-*'`. When the launcher
+  starts again, it stops the roles of finished or cancelled starts and
+  resumes the rest. With `"unit_mode": "process"`, a role process that an
+  earlier launcher started is asked to stop itself. The launcher never
+  signals a process ID read from disk.
+- Remove a launcher's unit and configuration with
+  `python3 scripts/install-campaign-launcher.py --uninstall --name starter --home "$CAIRN_HOME"`.
 - Return a stored layer to the built-in topology by writing an empty
   preferences object at the next revision:
   `printf '{}' | cairn campaign config set --operator --repo "$COLLECTION" --stdin --expected-revision N`.

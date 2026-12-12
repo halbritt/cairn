@@ -23,9 +23,16 @@ processes.
   session and becomes the campaign root, which enrolls the team; the chief
   receives progress notices and the reviewed result, all correlated by start
   ID. Repeating a start with the same request UUID returns the same start,
-  and `retry` replaces only the roles you name. Stored preferences change
-  only through the operator CLI. The `cairn campaign` commands and the single
-  `cairn_campaign` MCP tool cover the same actions. See
+  and `retry` replaces only the roles you name. After the lead accepts, the
+  chief can retry only with the accepted preferences; changing staffing needs
+  the campaign root or an operator. A shareable start uses launcher slots and
+  hosted sessions; a `--local` start uses only sessions registered for local
+  delivery. A preview marks an existing session's model as
+  `session_reported` and its route as `unverified`. A newer notice about a
+  start replaces the chief's older pending notice on the same topic. Stored
+  preferences change only through the operator CLI. The `cairn campaign`
+  commands and the single `cairn_campaign` MCP tool cover the same actions.
+  See
   [campaign start](docs/guides/campaign-start.md).
 - `cairn-campaign-launch` keeps continuing harness sessions running for
   campaign roles without a terminal multiplexer or chat gateway. One launcher
@@ -40,8 +47,11 @@ processes.
   and check the harness sign-in, and a quota or authentication failure marks
   the launcher unavailable without falling back to another provider. After a
   restart the launcher resumes saved sessions or fails lost launches so they
-  can be retried. `scripts/install-campaign-launcher.py` installs one launcher
-  as a user service. See
+  can be retried. When a start completes or is cancelled, the launcher stops
+  its headless roles. Each role runs in its own
+  `cairn-campaign-role-PREFIX-ATTEMPT_ID.service` unit, with a prefix derived
+  from the launcher name. `scripts/install-campaign-launcher.py` installs one
+  launcher as a user service, and `--uninstall --name NAME` removes it. See
   [configure a headless launcher](docs/guides/campaign-start.md#2-configure-a-headless-launcher).
 - A Hermes chief can run without a terminal multiplexer. Install its
   coordination plugin with `scripts/install-agent-coordination.py --harness
