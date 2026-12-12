@@ -10,7 +10,8 @@ launches headless roles, and reports progress and the reviewed result back
 to the chief.
 
 The default team is a lead, a builder, an independent reviewer and a
-documentarian. Dispatch is optional. Repeating a start with the same request
+documentarian. Dispatch is opt-in; once you request it, the start is not
+ready until dispatch enrolls too. Repeating a start with the same request
 UUID after a restart returns the same start instead of creating another.
 
 ## Who owns what
@@ -383,7 +384,9 @@ snapshot describes the team that start would get.
 To try a different team for one request, add `--override-file PATH` or
 `--role-override ROLE=JSON`, for example
 `--role-override 'reviewer={"required_harness":"codex"}'`. Add `--dispatch`
-to include the dispatch role.
+to include the dispatch role. Dispatch is opt-in, but a requested dispatch is
+required like every other role: the start becomes `ready` only after
+dispatch enrolls.
 
 ## 5. Start the campaign
 
@@ -457,6 +460,11 @@ special role (and dispatch when chosen), and sends the chief the notice
 "Campaign start NAME: ready (lead accepted)". Check the team with
 `cairn team get --campaign export-dry-run`.
 
+With dispatch, the builder and reviewer report to the dispatch session, and
+dispatch and the documentarian report to the lead. A worker that enrolls
+before dispatch reports to the lead until dispatch enrolls, then moves under
+dispatch.
+
 A lead that cannot take the work declines with a reason:
 
 ```sh
@@ -493,8 +501,9 @@ through these states:
 
 Each entry in `roles` has a `state` (`planned`, `launching`, `bound`,
 `enrolled`, `blocked`, `failed`, `declined` or `released`), its `mode`
-(`existing` or `headless`), the `principal` and `execution_id` once bound, and
-an `attempt` count. `list --state open` returns starts that still need
+(`existing` or `headless`), the `principal` and `execution_id` once bound, an
+`attempt` count, and `required`, which is true for every role the start must
+enroll, including a requested dispatch. `list --state open` returns starts that still need
 attention.
 
 The chief's inbox shows only the latest unread notice for each topic of a
@@ -513,6 +522,11 @@ launcher's earlier notice that the start was `partial`.
 - **A role failed or the lead declined.** Retry only that role. The other
   roles keep their sessions and capacity, and sessions that declined are not
   picked again.
+- **A requested dispatch could not be staffed.** The start stays `partial`
+  with a reason such as `not enrolled: dispatch failed (launch_failed)`. The
+  builder and reviewer work under the lead in the meantime. Retry the
+  dispatch role (`--role dispatch`); when the new dispatch session enrolls,
+  the start becomes `ready` and the builder and reviewer move under it.
 
 ```sh
 cairn campaign retry --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION" \

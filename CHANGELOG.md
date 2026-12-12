@@ -14,7 +14,10 @@ processes.
 - Campaign start turns one request into a staffed campaign (migrations
   115 to 117). A chief of staff, which can be any registered session or a
   script, previews and starts a team of lead, builder, independent reviewer
-  and documentarian, with optional dispatch. Staffing preferences are
+  and documentarian, with optional dispatch. A requested dispatch counts
+  toward readiness; until it enrolls the start stays `partial` with the
+  workers under the lead, and a dispatch retry moves them under the new
+  dispatch session. Staffing preferences are
   versioned per collection and project and can be overridden for one
   request; hard constraints filter candidates and soft preferences rank them
   deterministically, with no vendor defaults. Every role gets distinct
