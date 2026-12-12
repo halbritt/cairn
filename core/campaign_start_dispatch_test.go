@@ -128,6 +128,9 @@ func TestCampaignStartDispatchFailureThenRetryReparents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if role, ok := partial.role("dispatch"); !ok || !role.Required {
+		t.Fatal("requested dispatch must be marked required while it blocks readiness")
+	}
 	if partial.State != CampaignStartPartial {
 		t.Fatalf("missing dispatch must leave the start partial: %+v", partial)
 	}

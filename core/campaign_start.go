@@ -51,8 +51,8 @@ const (
 	CampaignRoleReleased  = "released"
 )
 
-// campaignStartRoleSpec maps a staffing role onto the team hierarchy. Every
-// staffed role except dispatch is required for a ready campaign.
+// campaignStartRoleSpec maps a staffing role onto the team hierarchy. Dispatch
+// is opt-in. Once requested, it counts toward readiness like every other role.
 type campaignStartRoleSpec struct {
 	Role, TeamRole, Label string
 	Required              bool
@@ -63,7 +63,7 @@ var campaignStartRoleSpecs = []campaignStartRoleSpec{
 	{Role: "builder", TeamRole: "worker", Label: "builder", Required: true},
 	{Role: "reviewer", TeamRole: "worker", Label: "independent reviewer", Required: true},
 	{Role: "documentarian", TeamRole: "documentarian", Label: "documentarian", Required: true},
-	{Role: "dispatch", TeamRole: "dispatch", Label: "dispatch", Required: false},
+	{Role: "dispatch", TeamRole: "dispatch", Label: "dispatch", Required: true},
 }
 
 func campaignStartRoleSpecFor(role string) (campaignStartRoleSpec, bool) {

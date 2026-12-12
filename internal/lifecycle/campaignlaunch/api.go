@@ -2,7 +2,10 @@ package campaignlaunch
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -107,7 +110,7 @@ func (c Client) HeartbeatLauncher(ctx context.Context, repo, name, supervisorID 
 		SupervisorID: supervisorID,
 		ActiveCount:  &activeCount,
 		RouteReady:   &routeReady,
-		RouteReason:  routeReason,
+		RouteReason:  truncateUTF8(routeReason, 280),
 	}
 	err := c.API.Call(ctx, "campaign-launcher-heartbeat", req, &out)
 	return out, err
@@ -127,7 +130,7 @@ func (c Client) ChangeLauncherHealth(ctx context.Context, repo, name, supervisor
 		RouteReady:       &routeReady,
 		RouteReason:      truncateUTF8(routeReason, 280),
 	}
-	err := c.API.Call(ctx, "campaign-launcher-health", req, &out)
+	err := c.submit(ctx, "campaign-launcher-health", req, &out)
 	return out, err
 }
 
@@ -162,6 +165,17 @@ func (c Client) ListLaunches(ctx context.Context, cfg Config) ([]CampaignStartLa
 	return out, nil
 }
 
+// A lost response may mean the mutation committed. Repeat that exact
+// request once on a transport failure. An API refusal is a final answer.
+func (c Client) submit(ctx context.Context, op string, req, out any) error {
+	err := c.API.Call(ctx, op, req, out)
+	var transport net.Error
+	if err != nil && ctx.Err() == nil && (errors.As(err, &transport) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+		return c.API.Call(ctx, op, req, out)
+	}
+	return err
+}
+
 func (c Client) ClaimLaunch(ctx context.Context, repo, startID, role, expectedBinding string, leaseSeconds int) (CampaignStartLaunch, error) {
 	req := core.ClaimCampaignStartLaunchRequest{
 		RequestID:       newUUID(),
@@ -172,7 +186,7 @@ func (c Client) ClaimLaunch(ctx context.Context, repo, startID, role, expectedBi
 		ExpectedBinding: expectedBinding,
 	}
 	var claim core.CampaignStartLaunchClaim
-	if err := c.API.Call(ctx, "campaign-launch-claim", req, &claim); err != nil {
+	if err := c.submit(ctx, "campaign-launch-claim", req, &claim); err != nil {
 		return CampaignStartLaunch{}, err
 	}
 	return launchFromClaim(claim, role)
@@ -188,7 +202,7 @@ func (c Client) RenewLaunch(ctx context.Context, repo, startID, role, attemptID 
 		LeaseSeconds: leaseSeconds,
 	}
 	var claim core.CampaignStartLaunchClaim
-	if err := c.API.Call(ctx, "campaign-launch-renew", req, &claim); err != nil {
+	if err := c.submit(ctx, "campaign-launch-renew", req, &claim); err != nil {
 		return CampaignStartLaunch{}, err
 	}
 	return launchFromClaim(claim, role)
@@ -249,7 +263,7 @@ func (c Client) FailLaunchForExecution(ctx context.Context, repo, startID, role,
 		Detail:      truncateUTF8(strings.ReplaceAll(strings.ReplaceAll(detail, "\r", " "), "\n", " "), 2048),
 	}
 	var st core.CampaignStart
-	if err := c.API.Call(ctx, "campaign-launch-fail", req, &st); err != nil {
+	if err := c.submit(ctx, "campaign-launch-fail", req, &st); err != nil {
 		return CampaignStartLaunch{}, err
 	}
 	return launchFromStart(st, role)
