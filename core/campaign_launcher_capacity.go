@@ -133,7 +133,9 @@ func (m *campaignStartTx) applyLauncherAggregateCapacity(inv CampaignStartInvent
 func (m *campaignStartTx) applyRetryLauncherCapacity(plan *campaignStartRetryPlan, retryable func(CampaignStartRole) bool) error {
 	keptByLauncher := make(map[string]int)
 	for _, r := range m.st.Roles {
-		if slices.Contains(plan.Roles, r.Role) || r.State == CampaignRoleReleased || retryable(r) {
+		// A failed, blocked or declined role holds no launcher session, even
+		// when it cannot be retried (an accepted lead awaiting a handoff).
+		if slices.Contains(plan.Roles, r.Role) || r.State == CampaignRoleReleased || campaignRoleRetryable(r.State) || retryable(r) {
 			continue
 		}
 		if r.Mode == "headless" && r.LauncherID != "" {
