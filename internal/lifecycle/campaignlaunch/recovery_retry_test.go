@@ -22,7 +22,7 @@ func (a *unreliableStartRead) Call(ctx context.Context, op string, req, resp any
 	return a.fakeAPI.Call(ctx, op, req, resp)
 }
 
-func TestRecoveryRetriesOnlyUnresolvedStartupReceipts(t *testing.T) {
+func TestRecoveryRechecksAuthorityAndResumesInterruptedRoles(t *testing.T) {
 	for _, cancelled := range []bool{false, true} {
 		name := "resume"
 		if cancelled {
@@ -76,15 +76,31 @@ func TestRecoveryRetriesOnlyUnresolvedStartupReceipts(t *testing.T) {
 			if err != nil || rec.NativeSessionID != l.NativeSessionID {
 				t.Fatalf("lost native session: %v", err)
 			}
-			// This is a new exit, not an unresolved startup read.
-			if err := runner.Stop(ctx, l.AttemptID); err != nil {
+			// An unexpected driver exit must also be noticed while the
+			// same supervisor remains online. A reported terminal failure
+			// must stay stopped, even while the server still says "bound".
+			for i, status := range []string{"bound", "failed"} {
+				rec.Status = status
+				if err := writeJSONAtomic(attemptRecordPath(cfg.StateDirectory, l.AttemptID), rec); err != nil {
+					t.Fatal(err)
+				}
+				if err := runner.Stop(ctx, l.AttemptID); err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					if err := sup.Step(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if len(runner.started) != 2 || runner.started[1] != l.AttemptID {
+					t.Fatalf("exit %d (%s), starts: %v", i, status, runner.started)
+				}
+			}
+			if err := sup.Start(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if err := sup.Step(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if len(runner.started) != 1 {
-				t.Fatalf("retried completed recovery: %v", runner.started)
+			if len(runner.started) != 2 {
+				t.Fatal("resumed a terminal failure on supervisor restart")
 			}
 		})
 	}

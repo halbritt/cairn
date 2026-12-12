@@ -143,7 +143,7 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	ready, reason := CheckRouteReady(s.cfg, s.opts.LookupEnv)
 	active, err := s.runner.ActiveAttempts(ctx)
 	if err != nil {
-		active = nil
+		return fmt.Errorf("list active attempts: %w", err)
 	}
 	slot, err := s.client.RegisterLauncher(ctx, s.cfg, len(active), ready, reason)
 	if err != nil {
@@ -155,10 +155,11 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	s.routeWhy = reason
 	s.lastBeatAt = s.opts.Now()
 	s.mu.Unlock()
-	return s.reconcileOnStart(ctx, nil)
+	s.applyHealthAlerts(ctx)
+	return s.reconcileAttempts(ctx, nil)
 }
 
-func (s *Supervisor) reconcileOnStart(ctx context.Context, retry map[string]bool) error {
+func (s *Supervisor) reconcileAttempts(ctx context.Context, retry map[string]bool) error {
 	activeIDs, err := s.runner.ActiveAttempts(ctx)
 	if err != nil {
 		return fmt.Errorf("reconcile active attempts: %w", err)
@@ -177,6 +178,9 @@ func (s *Supervisor) reconcileOnStart(ctx context.Context, retry map[string]bool
 		return fmt.Errorf("reconcile saved attempts: %w", err)
 	}
 	pending := make(map[string]bool)
+	slot := s.Slot()
+	canResume := slot.RouteReady && slot.Health == "available" && (slot.RetryAt == nil || !slot.RetryAt.After(s.opts.Now()))
+	running := len(activeIDs)
 	for _, rec := range records {
 		handled[rec.AttemptID] = true
 		if retry != nil && !retry[rec.AttemptID] {
@@ -196,7 +200,7 @@ func (s *Supervisor) reconcileOnStart(ctx context.Context, retry map[string]bool
 			s.retireAttempt(ctx, rec.AttemptID, activeSet[rec.AttemptID])
 			continue
 		}
-		if activeSet[rec.AttemptID] {
+		if activeSet[rec.AttemptID] || rec.Status == "failed" {
 			continue
 		}
 		roleObj := startRoleByName(st, rec.Role)
@@ -209,6 +213,10 @@ func (s *Supervisor) reconcileOnStart(ctx context.Context, retry map[string]bool
 			nativeID = roleObj.Launch.ExpectedNativeSession
 		}
 		if nativeID != "" {
+			if !canResume || running >= s.cfg.MaxConcurrent {
+				pending[rec.AttemptID] = true
+				continue
+			}
 			if rec.ContextFile == "" {
 				rec.ContextFile = roleContextPath(s.cfg.StateDirectory, rec.AttemptID)
 			}
@@ -227,6 +235,8 @@ func (s *Supervisor) reconcileOnStart(ctx context.Context, retry map[string]bool
 			if err := s.runner.Start(ctx, s.opts.Executable, s.cfgPath, rec.AttemptID); err != nil {
 				pending[rec.AttemptID] = true
 				fmt.Fprintf(s.opts.Log, "reconcile local resume %s failed: %v\n", rec.AttemptID, err)
+			} else {
+				running++
 			}
 		} else if roleObj.State == core.CampaignRoleLaunching {
 			_, _ = s.client.FailLaunch(ctx, s.cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, "interrupted_before_bind", "host role process stopped before binding native session")
@@ -247,6 +257,10 @@ func (s *Supervisor) reconcileOnStart(ctx context.Context, retry map[string]bool
 		}
 		nativeID := l.NativeSessionID
 		if nativeID != "" {
+			if !canResume || running >= s.cfg.MaxConcurrent {
+				pending[l.AttemptID] = true
+				continue
+			}
 			if err := s.writeAttemptAndContext(l, nativeID); err != nil {
 				pending[l.AttemptID] = true
 				fmt.Fprintf(s.opts.Log, "reconcile attempt %s write context: %v\n", l.AttemptID, err)
@@ -255,6 +269,8 @@ func (s *Supervisor) reconcileOnStart(ctx context.Context, retry map[string]bool
 			if err := s.runner.Start(ctx, s.opts.Executable, s.cfgPath, l.AttemptID); err != nil {
 				pending[l.AttemptID] = true
 				fmt.Fprintf(s.opts.Log, "reconcile resume %s failed: %v\n", l.AttemptID, err)
+			} else {
+				running++
 			}
 			continue
 		}
@@ -323,6 +339,18 @@ func (s *Supervisor) retireFinishedAttempts(ctx context.Context, active []string
 			continue
 		}
 		if err == nil && !shouldRetireAttempt(st, rec) {
+			// A driver may die between polls, without a supervisor restart.
+			// Only recover a continuing native session. Never rerun a terminal
+			// failure or issue a new claim for the same slot.
+			if !activeSet[rec.AttemptID] && rec.Status != "failed" && rec.NativeSessionID != "" {
+				role := startRoleByName(st, rec.Role)
+				if role.State == core.CampaignRoleEnrolled || role.State == core.CampaignRoleBound {
+					if s.pendingRecovery == nil {
+						s.pendingRecovery = make(map[string]bool)
+					}
+					s.pendingRecovery[rec.AttemptID] = true
+				}
+			}
 			continue
 		}
 		if s.retireAttempt(ctx, rec.AttemptID, activeSet[rec.AttemptID]) {
@@ -386,11 +414,11 @@ func (s *Supervisor) Step(ctx context.Context) error {
 	if !ready || slot.Health != "available" || (slot.RetryAt != nil && slot.RetryAt.After(now)) {
 		return nil
 	}
-	// Recheck only unfinished startup work, after route and health checks.
+	// Recheck interrupted work, after route and health checks.
 	// Re-read current ownership and active units before resuming. Defer new
 	// claims until the next poll so this pass cannot spend recovered capacity.
 	if len(s.pendingRecovery) != 0 {
-		return s.reconcileOnStart(ctx, s.pendingRecovery)
+		return s.reconcileAttempts(ctx, s.pendingRecovery)
 	}
 	if len(active) >= s.cfg.MaxConcurrent {
 		return nil
