@@ -80,8 +80,12 @@ type FailCampaignStartRoleRequest struct {
 	StartID   string `json:"start_id"`
 	Role      string `json:"role"`
 	AttemptID string `json:"attempt_id,omitempty"`
-	Code      string `json:"code"`
-	Detail    string `json:"detail,omitempty"`
+	// ExecutionID names the bound session execution whose terminal failure
+	// (quota, failed first turn) the driver reports. Required once the role
+	// is bound or enrolled, with the bound attempt as AttemptID.
+	ExecutionID string `json:"execution_id,omitempty"`
+	Code        string `json:"code"`
+	Detail      string `json:"detail,omitempty"`
 }
 
 // CampaignStartLaunchClaim is the launcher's view after a claim or renewal:
@@ -594,8 +598,9 @@ func (s *Store) rebindCampaignStartRoleTx(ctx context.Context, tx pgx.Tx, m *cam
 	return m.finish()
 }
 
-// FailCampaignStartRole records a launch that cannot produce a session. The
-// role releases its capacity; the chief or root retries it.
+// FailCampaignStartRole records a launch that cannot produce a session, or
+// the terminal failure of the session it bound. The role releases its
+// capacity; the chief or root retries it.
 func (s *Store) FailCampaignStartRole(ctx context.Context, req FailCampaignStartRoleRequest, dest Destination) (CampaignStart, error) {
 	var empty CampaignStart
 	repo, err := s.campaignStartScope(req.Repo, req.RequestID, req.StartID, dest)
@@ -608,6 +613,9 @@ func (s *Store) FailCampaignStartRole(ctx context.Context, req FailCampaignStart
 	}
 	if req.AttemptID != "" && validID(req.AttemptID) != nil {
 		return empty, failure("INVALID_REQUEST", "attempt_id must be a canonical UUID")
+	}
+	if req.ExecutionID != "" && validID(req.ExecutionID) != nil {
+		return empty, failure("INVALID_REQUEST", "execution_id must be a canonical UUID")
 	}
 	if !validCampaignStartToken(req.Code, 64) || strings.ContainsAny(req.Code, "/") {
 		return empty, failure("INVALID_REQUEST", "code must be a 1-64 byte token")
@@ -628,6 +636,9 @@ func (s *Store) FailCampaignStartRole(ctx context.Context, req FailCampaignStart
 		if r.Mode != "headless" {
 			return empty, failure("INVALID_STATE", "role "+r.Role+" is not a headless launch")
 		}
+		if r.State == CampaignRoleBound || r.State == CampaignRoleEnrolled {
+			return m.failBoundRole(r, req)
+		}
 		if err = checkLaunchAttempt(r, req.AttemptID); err != nil {
 			return empty, err
 		}
@@ -642,4 +653,144 @@ func (s *Store) FailCampaignStartRole(ctx context.Context, req FailCampaignStart
 		}
 		return m.finish()
 	})
+}
+
+// failBoundRole records the terminal failure of a session a launch already
+// bound: quota exhaustion or a failed first turn. Only the driver of the
+// role's current attempt and execution can report it. A newer execution of
+// the session, rebound into the role or registered and not yet rebound,
+// keeps the role. The failed member leaves the team unless it is the
+// campaign root: moving the root stays with the coordinator handoff policy.
+func (m *campaignStartTx) failBoundRole(r CampaignStartRole, req FailCampaignStartRoleRequest) (CampaignStart, error) {
+	var empty CampaignStart
+	if !campaignStartOpen(m.st.State) && m.st.State != CampaignStartReady {
+		return empty, failure("INVALID_STATE", "campaign start is "+m.st.State)
+	}
+	if req.AttemptID == "" || r.boundAttemptID == "" || req.AttemptID != r.boundAttemptID {
+		return empty, failure("STALE_LEASE", "launch attempt does not match the bound attempt for role "+r.Role)
+	}
+	if req.ExecutionID == "" {
+		return empty, failure("INVALID_REQUEST", "execution_id is required to fail bound role "+r.Role)
+	}
+	// The session's newest execution holds the role: the bound one, or a
+	// restart registered under the same attempt and not yet rebound. The
+	// row lock orders this report against a concurrent re-registration.
+	// The registry read is a guard, not a read for the caller, so a local
+	// session's newer execution keeps the role as well.
+	sess, err := campaignStartSessionTx(m.ctx, m.tx, m.st.Repo, strings.TrimPrefix(r.Principal, "agent/"), true)
+	if err != nil {
+		return empty, err
+	}
+	current := r.ExecutionID
+	if sess.Exists {
+		current = sess.ExecutionID
+	}
+	if req.ExecutionID != current {
+		return empty, failure("STALE_SESSION", "execution "+req.ExecutionID+" is not the current execution of role "+r.Role)
+	}
+	root := r.Principal != "" && r.Principal == m.root
+	if r.State == CampaignRoleEnrolled && !root {
+		if err = m.retireMember(r); err != nil {
+			return empty, err
+		}
+	}
+	if err = m.markRole(r, CampaignRoleFailed, req.Code, req.Detail, "", ""); err != nil {
+		return empty, err
+	}
+	if err = m.reload(); err != nil {
+		return empty, err
+	}
+	if err = m.releaseHandedOffLead(); err != nil {
+		return empty, err
+	}
+	// A ready start reopens: the role is missing again and can be retried.
+	if m.st.State == CampaignStartReady {
+		m.st.State = CampaignStartPartial
+		state, reason := m.aggregate()
+		m.st.State = CampaignStartReady
+		if err = m.setStartState(state, reason); err != nil {
+			return empty, err
+		}
+	} else if err = m.refreshState(); err != nil {
+		return empty, err
+	}
+	if r.Role != "lead" && !root {
+		if err = m.notifyRootRosterUpdate(r.Role); err != nil {
+			return empty, err
+		}
+	}
+	headline := r.Role + " session failed (" + req.Code + ")"
+	if root {
+		headline += "; the campaign root needs a coordinator handoff"
+	}
+	// A failed session always needs the chief's (or root's) decision: retry
+	// the role, or hand off the root.
+	if err = m.notifyChiefAction(headline, "decide"); err != nil {
+		return empty, err
+	}
+	return m.finish()
+}
+
+// retireMember deactivates the team member a failed role enrolled while it
+// still holds that role. The start enrolled it under the root's acceptance,
+// so it retires exactly that member and nothing else; the campaign root is
+// never retired here.
+func (m *campaignStartTx) retireMember(r CampaignStartRole) error {
+	if m.st.AcceptedBy == "" || r.Principal == "" || r.Principal == m.root {
+		return nil
+	}
+	var role string
+	err := m.tx.QueryRow(m.ctx, `SELECT role FROM cairn.agent_team_member WHERE repo=$1 AND campaign=$2 AND member=$3 AND active`,
+		m.st.Repo, m.st.Campaign, r.Principal).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if role != r.TeamRole {
+		return nil
+	}
+	var expectedRev int64
+	if isSpecialRole(r.TeamRole) {
+		b, err := loadSpecialRoleBindingTx(m.ctx, m.tx, m.st.Repo, m.st.Campaign, r.TeamRole, true, true)
+		if err != nil {
+			return err
+		}
+		if b == nil || b.Holder != r.Principal {
+			return nil
+		}
+		expectedRev = b.Revision
+	}
+	nested, err := m.tx.Begin(m.ctx)
+	if err != nil {
+		return err
+	}
+	inactive := false
+	if _, err = m.s.setTeamMemberTx(m.ctx, nested, SetTeamMemberRequest{
+		Repo: m.st.Repo, Campaign: m.st.Campaign, Member: r.Principal, Active: &inactive, ExpectedBindingRevision: expectedRev,
+	}, m.dest, teamActor{Principal: m.s.channel.Principal, Operator: m.s.channel.Operator, RootDelegated: true}); err != nil {
+		_ = nested.Rollback(m.ctx)
+		return err
+	}
+	if err = nested.Commit(m.ctx); err != nil {
+		return err
+	}
+	m.changed = true
+	return nil
+}
+
+// releaseHandedOffLead closes a failed lead of an accepted start once a
+// coordinator handoff has moved the campaign root to another session. The
+// team has a root again, so the start no longer waits for its lead; a
+// launcher or the chief never moves the root itself.
+func (m *campaignStartTx) releaseHandedOffLead() error {
+	lead, ok := m.st.role("lead")
+	if !ok || m.st.AcceptedBy == "" || lead.State != CampaignRoleFailed || m.root == "" || m.root == lead.Principal {
+		return nil
+	}
+	if err := m.markRole(lead, CampaignRoleReleased, "root_handed_off", "campaign root is now "+m.root, "", ""); err != nil {
+		return err
+	}
+	return m.reload()
 }

@@ -456,3 +456,268 @@ func TestCampaignStartProgressSupersedesAcrossPublishers(t *testing.T) {
 		}
 	}
 }
+
+// teamMemberActive reads whether a principal is an active member of a team
+// campaign (inactive rows stay in the table).
+func teamMemberActive(t *testing.T, s *Store, repo, campaign, member string) bool {
+	t.Helper()
+	var active bool
+	if err := s.pool.QueryRow(context.Background(), `SELECT active FROM cairn.agent_team_member WHERE repo=$1 AND campaign=$2 AND member=$3`,
+		repo, campaign, member).Scan(&active); err != nil {
+		t.Fatalf("team member %s: %v", member, err)
+	}
+	return active
+}
+
+// failBound reports a driver's terminal failure of a bound role.
+func failBound(x *campaignStartFixture, view *Store, startID, role, attempt, execution string) (CampaignStart, error) {
+	return view.FailCampaignStartRole(context.Background(), FailCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: x.f.repo, StartID: startID, Role: role,
+		AttemptID: attempt, ExecutionID: execution, Code: "quota_exhausted", Detail: "subscription quota exhausted on the first turn"}, x.f.dest)
+}
+
+// TestCampaignStartBoundRoleTerminalFailure: the driver of an enrolled
+// headless role reports its session's terminal failure (quota, first turn).
+// Only the role's current attempt and execution count: a newer execution,
+// registered or rebound, keeps the role. The failure retires that member,
+// reopens the ready start, tells the chief and the root, and the role is
+// retried onto a fresh session under the root.
+func TestCampaignStartBoundRoleTerminalFailure(t *testing.T) {
+	ctx := context.Background()
+	x := newCampaignStartFixture(t)
+	f := x.f
+	const campaign = "bound-failure"
+	st, err := x.start(t, x.chiefView, campaign, x.inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = x.accept(x.leadView, st.StartID); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := claim.Launch.AttemptID
+	reviewer := f.register(nativeAgent{Binding: "cs-bound-reviewer"})
+	bind := func(agent, execution string) (CampaignStart, error) {
+		return x.launcherView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
+			AttemptID: attempt, AgentID: agent, ExecutionID: execution}, f.dest)
+	}
+	ready, err := bind(reviewer.AgentID, reviewer.ExecutionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRole(t, ready, "reviewer", CampaignRoleEnrolled)
+	if ready.State != CampaignStartReady {
+		t.Fatalf("start before the failure: %s", ready.State)
+	}
+
+	_, err = failBound(x, x.launcherView, st.StartID, "reviewer", "", reviewer.ExecutionID)
+	requireCode(t, err, "STALE_LEASE")
+	_, err = failBound(x, x.launcherView, st.StartID, "reviewer", uuid.NewString(), reviewer.ExecutionID)
+	requireCode(t, err, "STALE_LEASE")
+	_, err = failBound(x, x.launcherView, st.StartID, "reviewer", attempt, "")
+	requireCode(t, err, "INVALID_REQUEST")
+	_, err = failBound(x, x.chiefView, st.StartID, "reviewer", attempt, reviewer.ExecutionID)
+	requireCode(t, err, "AUTHORITY_DENIED")
+
+	// The host restarts the session under its role attempt: a newer
+	// execution is registered and not yet rebound, so the old driver's
+	// report is stale.
+	restart := f.registration(nativeAgent{Binding: "cs-bound-reviewer"})
+	restart.RoleAttemptID = attempt
+	restarted := f.registerRequest(restart, f.receiver, f.dest)
+	if restarted.AgentID != reviewer.AgentID || restarted.ExecutionID == reviewer.ExecutionID {
+		t.Fatalf("restart: %s/%s -> %s/%s", reviewer.AgentID, reviewer.ExecutionID, restarted.AgentID, restarted.ExecutionID)
+	}
+	_, err = failBound(x, x.launcherView, st.StartID, "reviewer", attempt, reviewer.ExecutionID)
+	requireCode(t, err, "STALE_SESSION")
+	rebound, err := bind(restarted.AgentID, restarted.ExecutionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := requireRole(t, rebound, "reviewer", CampaignRoleEnrolled); r.ExecutionID != restarted.ExecutionID {
+		t.Fatalf("rebound execution %s", r.ExecutionID)
+	}
+	_, err = failBound(x, x.launcherView, st.StartID, "reviewer", attempt, reviewer.ExecutionID)
+	requireCode(t, err, "STALE_SESSION")
+
+	failed, err := failBound(x, x.launcherView, st.StartID, "reviewer", attempt, restarted.ExecutionID)
+	if err != nil {
+		t.Fatalf("current execution's terminal failure: %v", err)
+	}
+	if r := requireRole(t, failed, "reviewer", CampaignRoleFailed); r.Reason != "quota_exhausted" {
+		t.Fatalf("failed reviewer: %+v", r)
+	}
+	if failed.State != CampaignStartPartial {
+		t.Fatalf("start after the failure: %s (%s)", failed.State, failed.StateReason)
+	}
+	if teamMemberActive(t, f.sender, f.repo, campaign, reviewer.Inbox) {
+		t.Fatal("the failed reviewer is still an active team member")
+	}
+	for _, p := range []string{x.lead.Inbox, x.builder.Inbox, x.docs.Inbox} {
+		if !teamMemberActive(t, f.sender, f.repo, campaign, p) {
+			t.Fatalf("%s left the team with the reviewer", p)
+		}
+	}
+	if ev := x.event(t, x.chiefView, failed.LastEventID); ev.Action != "decide" || !strings.Contains(ev.Summary, "reviewer session failed (quota_exhausted)") {
+		t.Fatalf("chief notice: %s %q", ev.Action, ev.Summary)
+	}
+	var roster int
+	if err = f.sender.pool.QueryRow(ctx, `SELECT count(*) FROM cairn.agent_event WHERE repo=$1 AND destination_name=$2 AND notice_supersedes=$3 AND summary LIKE '%reviewer failed'`,
+		f.repo, x.lead.Inbox, "campaign-start/"+st.StartID+"/roster").Scan(&roster); err != nil || roster != 1 {
+		t.Fatalf("root roster notices: %d %v", roster, err)
+	}
+	// The failed attempt is over: it can neither rebind nor fail again.
+	_, err = bind(restarted.AgentID, restarted.ExecutionID)
+	requireCode(t, err, "STALE_LEASE")
+	_, err = failBound(x, x.launcherView, st.StartID, "reviewer", attempt, restarted.ExecutionID)
+	requireCode(t, err, "STALE_LEASE")
+
+	// Recovery: the chief retries the reviewer with the accepted
+	// preferences and a fresh session enrolls under the root.
+	retried, err := x.chiefView.RetryCampaignStart(ctx, CampaignStartRetryRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Roles: []string{"reviewer"}}, x.inv, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := requireRole(t, retried, "reviewer", CampaignRolePlanned); r.Attempt != 2 {
+		t.Fatalf("retried reviewer: %+v", r)
+	}
+	claim, err = x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt = claim.Launch.AttemptID
+	fresh := f.register(nativeAgent{Binding: "cs-bound-reviewer-2"})
+	again, err := bind(fresh.AgentID, fresh.ExecutionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRole(t, again, "reviewer", CampaignRoleEnrolled)
+	if again.State != CampaignStartReady {
+		t.Fatalf("start after recovery: %s (%s)", again.State, again.StateReason)
+	}
+	camp, err := x.chiefView.GetTeamCampaign(ctx, GetTeamCampaignRequest{Repo: f.repo, Campaign: campaign}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := teamMemberOf(t, camp, fresh.Inbox); m.Lead != x.lead.Inbox || m.Role != "worker" {
+		t.Fatalf("replacement reviewer: %+v", m)
+	}
+}
+
+// TestCampaignStartBoundLeadTerminalFailure: a headless lead whose session
+// fails before accepting makes the start lead_unavailable, and a lead retry
+// asks a new session to accept. After acceptance the lead is the campaign
+// root: its failure is recorded and the chief told, but neither the launcher
+// nor a chief retry moves the root. An operator's coordinator handoff does,
+// and reconcile then releases the failed lead.
+func TestCampaignStartBoundLeadTerminalFailure(t *testing.T) {
+	ctx := context.Background()
+	x := newCampaignStartFixture(t)
+	f := x.f
+	const campaign = "bound-lead-failure"
+	x.inv.Targets["lead-a"] = CampaignStartTarget{Mode: "headless", LauncherID: "launcher-1"}
+	st, err := x.start(t, x.chiefView, campaign, x.inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindLead := func(binding string) (AgentInstance, CampaignStartLaunchClaim, CampaignStart) {
+		t.Helper()
+		claim, err := x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "lead"}, f.dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess := f.register(nativeAgent{Binding: binding})
+		bound, err := x.launcherView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "lead",
+			AttemptID: claim.Launch.AttemptID, AgentID: sess.AgentID, ExecutionID: sess.ExecutionID}, f.dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireRole(t, bound, "lead", CampaignRoleBound)
+		return sess, claim, bound
+	}
+	first, claim, _ := bindLead("cs-bound-lead-1")
+	unavailable, err := failBound(x, x.launcherView, st.StartID, "lead", claim.Launch.AttemptID, first.ExecutionID)
+	if err != nil {
+		t.Fatalf("unaccepted lead failure: %v", err)
+	}
+	requireRole(t, unavailable, "lead", CampaignRoleFailed)
+	if unavailable.State != CampaignStartLeadUnavailable {
+		t.Fatalf("start after the lead failed: %s", unavailable.State)
+	}
+	if ev := x.event(t, x.chiefView, unavailable.LastEventID); ev.Action != "decide" {
+		t.Fatalf("chief notice action %s", ev.Action)
+	}
+	if _, err = x.accept(f.view(sessionRef(first)), st.StartID); err == nil {
+		t.Fatal("the failed lead accepted")
+	}
+	if _, err = x.chiefView.RetryCampaignStart(ctx, CampaignStartRetryRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Roles: []string{"lead"}}, x.inv, f.dest); err != nil {
+		t.Fatalf("retry the unaccepted lead: %v", err)
+	}
+	second, claim, bound := bindLead("cs-bound-lead-2")
+	if bound.LeadEventID == "" || bound.LeadEventID == unavailable.LeadEventID {
+		t.Fatalf("replacement lead was not asked to accept: %+v", bound)
+	}
+	secondView := f.view(sessionRef(second))
+	if _, err = x.accept(secondView, st.StartID); err != nil {
+		t.Fatal(err)
+	}
+
+	// The accepted lead is the root. Its session fails.
+	rootFailed, err := failBound(x, x.launcherView, st.StartID, "lead", claim.Launch.AttemptID, second.ExecutionID)
+	if err != nil {
+		t.Fatalf("accepted lead failure: %v", err)
+	}
+	requireRole(t, rootFailed, "lead", CampaignRoleFailed)
+	if ev := x.event(t, x.chiefView, rootFailed.LastEventID); ev.Action != "decide" || !strings.Contains(ev.Summary, "coordinator handoff") {
+		t.Fatalf("root failure notice: %s %q", ev.Action, ev.Summary)
+	}
+	camp, err := x.chiefView.GetTeamCampaign(ctx, GetTeamCampaignRequest{Repo: f.repo, Campaign: campaign}, f.dest)
+	if err != nil || camp.RootAgent != second.Inbox || !teamMemberActive(t, f.sender, f.repo, campaign, second.Inbox) {
+		t.Fatalf("the failure moved the root: %+v %v", camp, err)
+	}
+	_, err = x.chiefView.RetryCampaignStart(ctx, CampaignStartRetryRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Roles: []string{"lead"}}, x.inv, f.dest)
+	requireCode(t, err, "INVALID_STATE")
+	if err != nil && !strings.Contains(err.Error(), "coordinator handoff") {
+		t.Fatalf("accepted lead retry refusal: %v", err)
+	}
+	_, err = x.chiefView.RetryCampaignStart(ctx, CampaignStartRetryRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID}, x.inv, f.dest)
+	requireCode(t, err, "INVALID_STATE")
+
+	// An operator hands the root to a new session; reconcile releases the
+	// failed lead and later roles enroll under the new root.
+	successor := f.register(nativeAgent{Binding: "cs-bound-lead-successor"})
+	ref := sessionRef(successor)
+	if ho, err := f.operator().HandoffCampaignCoordinator(ctx, HandoffCampaignCoordinatorRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, Successor: &ref, Shareable: true}, f.dest); err != nil || !ho.Performed {
+		t.Fatalf("operator handoff: %+v %v", ho, err)
+	}
+	successorView := f.view(ref)
+	reconciled, err := successorView.ReconcileCampaignStart(ctx, CampaignStartReconcileRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := requireRole(t, reconciled, "lead", CampaignRoleReleased); r.Reason != "root_handed_off" {
+		t.Fatalf("released lead: %+v", r)
+	}
+	claim, err = x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewer := f.register(nativeAgent{Binding: "cs-bound-lead-reviewer"})
+	ready, err := x.launcherView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
+		AttemptID: claim.Launch.AttemptID, AgentID: reviewer.AgentID, ExecutionID: reviewer.ExecutionID}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready.State != CampaignStartReady {
+		t.Fatalf("start after the handoff: %s (%s)", ready.State, ready.StateReason)
+	}
+	camp, err = x.chiefView.GetTeamCampaign(ctx, GetTeamCampaignRequest{Repo: f.repo, Campaign: campaign}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := teamMemberOf(t, camp, reviewer.Inbox); m.Lead != successor.Inbox {
+		t.Fatalf("reviewer enrolled under %s, want the new root %s", m.Lead, successor.Inbox)
+	}
+}

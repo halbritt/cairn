@@ -965,12 +965,18 @@ func campaignStartNoticeAction(state string) string {
 
 // notifyChief reports this mutation's changes to the start's reply inbox.
 func (m *campaignStartTx) notifyChief(headline string) error {
+	return m.notifyChiefAction(headline, campaignStartNoticeAction(m.st.State))
+}
+
+// notifyChiefAction reports with an explicit action, for changes that need
+// the chief's decision whatever the aggregate state is.
+func (m *campaignStartTx) notifyChiefAction(headline, action string) error {
 	if !m.changed || m.st.ReplyTo == "" {
 		return nil
 	}
 	_, err := m.publish(campaignStartNotice{
 		To: m.st.ReplyTo, Summary: "Campaign start " + m.st.Campaign + ": " + m.st.State + " (" + headline + ")",
-		Body: m.statusBody(headline), Action: campaignStartNoticeAction(m.st.State),
+		Body: m.statusBody(headline), Action: action,
 		Supersedes: "campaign-start/" + m.st.StartID + "/progress",
 	})
 	return err
@@ -1195,8 +1201,12 @@ func (m *campaignStartTx) retryPlan(reqRoles []string, override *CampaignStaffin
 	if err != nil {
 		return plan, err
 	}
+	// An accepted lead is the campaign root: a retry never replaces it. A
+	// coordinator handoff moves the root, and reconcile then releases the
+	// failed lead.
+	acceptedLead := func(r CampaignStartRole) bool { return r.Role == "lead" && m.st.AcceptedBy != "" }
 	retryable := func(r CampaignStartRole) bool {
-		return campaignRoleRetryable(r.State) || (departed && r.Role == "lead")
+		return (campaignRoleRetryable(r.State) && !acceptedLead(r)) || (departed && r.Role == "lead")
 	}
 	roles := slices.Clone(reqRoles)
 	if len(roles) == 0 {
@@ -1218,6 +1228,9 @@ func (m *campaignStartTx) retryPlan(reqRoles []string, override *CampaignStaffin
 			}
 			return plan, failure("NOT_FOUND", "campaign start has no role "+role)
 		}
+		if acceptedLead(r) {
+			return plan, failure("INVALID_STATE", "the lead accepted campaign "+m.st.Campaign+"; move the campaign root with a coordinator handoff (current root or operator), then reconcile")
+		}
 		if !retryable(r) {
 			return plan, failure("INVALID_STATE", "role "+r.Role+" is "+r.State+" and cannot be retried")
 		}
@@ -1226,7 +1239,7 @@ func (m *campaignStartTx) retryPlan(reqRoles []string, override *CampaignStaffin
 	kept := map[string]string{}
 	keptSessions := map[string]string{}
 	for _, r := range m.st.Roles {
-		if slices.Contains(roles, r.Role) || r.State == CampaignRoleReleased || retryable(r) {
+		if slices.Contains(roles, r.Role) || r.State == CampaignRoleReleased || campaignRoleRetryable(r.State) || retryable(r) {
 			continue
 		}
 		if r.CapacityKey != "" {
@@ -1838,6 +1851,9 @@ func (s *Store) ReconcileCampaignStart(ctx context.Context, req CampaignStartRec
 			return empty, err
 		}
 		if err = m.failDepartedLead(); err != nil {
+			return empty, err
+		}
+		if err = m.releaseHandedOffLead(); err != nil {
 			return empty, err
 		}
 		if err = m.enrollReady(); err != nil {

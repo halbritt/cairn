@@ -12507,6 +12507,9 @@
           "detail": {
             "type": "string"
           },
+          "execution_id": {
+            "type": "string"
+          },
           "repo": {
             "type": "string"
           },
@@ -12545,6 +12548,12 @@
             ]
           },
           "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "execution_id": {
             "type": [
               "string",
               "null"
@@ -28779,6 +28788,12 @@
                         ]
                       },
                       "detail": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "execution_id": {
                         "type": [
                           "string",
                           "null"
