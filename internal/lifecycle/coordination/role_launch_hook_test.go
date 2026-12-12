@@ -268,3 +268,121 @@ func TestHookHostManagedSessionEndPausesWithoutAgentLeaveAndHardensContext(t *te
 		}
 	}
 }
+
+func TestAgyProcessExit(t *testing.T) {
+	for _, tc := range []struct {
+		name                                    string
+		managed, pending, resumeFirst, released bool
+	}{
+		{name: "managed", managed: true},
+		{name: "managed_next_hook_first", managed: true, resumeFirst: true},
+		{name: "already_released", managed: true, released: true},
+		{name: "managed_retry_by_watcher", managed: true, pending: true},
+		{name: "managed_retry_by_next_hook", managed: true, pending: true, resumeFirst: true},
+		{name: "ordinary"},
+		{name: "ordinary_retry", pending: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			cli, _, _ := newTestWatchCLI(t, root, procFixtureRoot(t))
+			cfg := nativeMap("binding", "agy-one", "harness", "agy", "repo", root, "state_dir", root,
+				"cairn", "/bin/true", "socket", filepath.Join(root, "api.sock"), "token_file", filepath.Join(root, "agent.token"), "native_delivery", true)
+			launchPath := filepath.Join(root, "role-launch.json")
+			if tc.managed {
+				launch := nativeMap("schema", "cairn.role-launch-context/1", "native_registration", true,
+					"attempt_id", "11111111-1111-4111-8111-111111111111", "start_id", "22222222-2222-4222-8222-222222222222",
+					"role", "builder", "collection", root, "socket", cfg.Get("socket"))
+				writePrivateFile(t, launchPath, encodeFixtureJSON(t, launch), 0o600)
+			}
+			cli.LookupEnv = func(k string) (string, bool) {
+				if tc.managed && k == "CAIRN_ROLE_LAUNCH_CONTEXT" {
+					return launchPath, true
+				}
+				return "", false
+			}
+			pid := 4321
+			cli.Host.OwnerProcess = func(_, _ *value.Value) (*value.Value, error) {
+				return nativeMap("pid", pid, "start", 9876, "state", "S", "parent", 1, "boot", fixtureBoot), nil
+			}
+			const nativeID = "87122e6e-dcaf-45e1-98c4-ec0fd318b5a0"
+			var leaves, idle, registrations int
+			cli.Host.Call = func(_ context.Context, _ *value.Value, op string, req *value.Value, _ NativeCallOptions) (*value.Value, error) {
+				switch op {
+				case "agent-register", "agent-context":
+					if op == "agent-register" {
+						registrations++
+					} else if value.SameText(req.Get("metadata").Get("state"), "idle") {
+						idle++
+						if tc.released {
+							return nil, nativeRefusal("STALE_SESSION", "launcher released role")
+						}
+					}
+					return nativeMap("agent_id", "301e246e-a3b7-498b-b6a7-3d84e592097f", "execution_id", "da3e0447-4f10-40f7-b64d-6b66de691ef2",
+						"display_name", "agent-1", "inbox", "agent/one", "native_session_id", nativeID, "context_revision", 1, "metadata", req.Get("metadata")), nil
+				case "agent-leave":
+					leaves++
+				}
+				return nativeMap(), nil
+			}
+			ctx := t.Context()
+			startTurn := func() {
+				t.Helper()
+				event := nativeMap("conversationId", nativeID, "workspacePaths", nativeList(value.Text(root)), "modelName", "m")
+				if _, err := cli.HandleHook(ctx, cfg, event, "PreInvocation", ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			startTurn()
+			path, err := cli.statePath(cfg, nativeID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			load := func() *value.Value {
+				t.Helper()
+				state, err := cli.Host.Load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return state
+			}
+			if state := load(); value.Truth(state.Get("host_managed_wake")) != tc.managed || !value.SameText(state.Get("agent").Get("metadata").Get("state"), "busy") {
+				t.Fatal("incorrect initial turn ownership or state")
+			}
+
+			// Agy has no SessionEnd. A journal that cannot yet flush leaves
+			// cleanup to either the next scan or the next process's hook.
+			if tc.pending {
+				journal := cli.Host.Journal
+				cli.Host.Journal = testJournalBoundary{flush: func(context.Context, *value.Value, *value.Value, FlushScope) (bool, error) {
+					return false, nil
+				}}
+				err := cli.watchSessionOnce(ctx, cfg, path, nil)
+				if state := load(); nativeCode(err) != "INTENT_PENDING" || !value.Truth(state.Get("ending")) || value.Truth(state.Get("retired")) || leaves != 0 {
+					t.Fatalf("expected pending exit without leave, got err=%v leaves=%d", err, leaves)
+				}
+				cli.Host.Journal = journal
+			}
+			if !tc.resumeFirst {
+				if err := cli.watchSessionOnce(ctx, cfg, path, nil); err != nil {
+					t.Fatal(err)
+				}
+				if state := load(); !value.Truth(state.Get("retired")) || !value.SameText(state.Get("ending_reason"), "process_exited") {
+					t.Fatal("watcher did not finish local process cleanup")
+				}
+			}
+			if tc.released {
+				if leaves != 0 || idle != 1 {
+					t.Fatalf("expected only local cleanup after launcher release, got leaves=%d idle=%d", leaves, idle)
+				}
+			} else if tc.managed {
+				pid++
+				startTurn()
+				if leaves != 0 || idle != 1 || registrations != 2 || value.Truth(load().Get("retired")) {
+					t.Fatalf("expected idle pause and resume, got leaves=%d idle=%d registrations=%d", leaves, idle, registrations)
+				}
+			} else if leaves != 1 || idle != 0 {
+				t.Fatalf("expected ordinary retirement, got leaves=%d idle=%d", leaves, idle)
+			}
+		})
+	}
+}

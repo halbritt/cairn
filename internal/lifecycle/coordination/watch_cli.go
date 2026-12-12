@@ -375,7 +375,7 @@ func (c *CLI) watchSessionLocked(ctx context.Context, config *value.Value, path 
 	ns := c.newNativeSession(config, state, path)
 	var prepared, cancelPrepared *value.Value
 	if value.Truth(state.Get("ending")) {
-		if err := ns.Retire(ctx, "process_exited", 4*time.Second); err != nil {
+		if err := c.finishProcessExit(ctx, ns, "process_exited", 4*time.Second); err != nil {
 			return nil, nil, err
 		}
 	} else {
@@ -413,8 +413,7 @@ func (c *CLI) watchSessionLocked(ctx context.Context, config *value.Value, path 
 		} else if !value.Truth(state.Get("agent")) {
 			state.Set("retired", value.Boolean(true))
 		} else {
-			nativePop(state, agySubagentLeavePending)
-			if err := ns.Retire(ctx, "process_exited", 4*time.Second); err != nil {
+			if err := c.finishProcessExit(ctx, ns, "process_exited", 4*time.Second); err != nil {
 				return nil, nil, err
 			}
 		}

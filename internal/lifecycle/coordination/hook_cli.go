@@ -536,7 +536,7 @@ func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation
 		return nil, &journal.NonObjectError{Field: "state"}
 	}
 	if value.Truth(state.Get("ending")) && !value.Truth(state.Get("retired")) {
-		if err := ns.Retire(ctx, "", 0); err != nil {
+		if err := c.finishProcessExit(ctx, ns, "", 0); err != nil {
 			return nil, err
 		}
 	}
@@ -553,11 +553,7 @@ func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation
 				return nil, err
 			}
 			if !alive {
-				if (value.Truth(state.Get("host_managed_wake")) || value.Truth(config.Get("_role_launch"))) && value.Truth(state.Get("agent")) {
-					if err := ns.PauseHostTurn(ctx, "", 0); err != nil {
-						return nil, err
-					}
-				} else if err := ns.Retire(ctx, "", 0); err != nil {
+				if err := c.finishProcessExit(ctx, ns, "", 0); err != nil {
 					return nil, err
 				}
 			} else if value.SameText(config.Get("harness"), "claude") && value.Truth(state.Get("process")) && DaemonWorkerOfAt(c.ProcRoot, wakeProcessRef(process), wakeProcessRef(state.Get("process"))) {
@@ -571,16 +567,12 @@ func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation
 			}
 		}
 	}
+	if sameProc && value.Truth(config.Get("_role_launch")) {
+		state.Set("host_managed_wake", value.Boolean(true))
+	}
 	if value.SameText(observation.Get("phase"), "leave") {
 		if value.Truth(state) && sameProc && !value.Truth(state.Get("retired")) {
-			if (value.Truth(state.Get("host_managed_wake")) || value.Truth(config.Get("_role_launch"))) && value.Truth(state.Get("agent")) {
-				if err := c.setHostManagedIdleBeforePause(ctx, config, state); err != nil {
-					return nil, err
-				}
-				if err := ns.PauseHostTurn(ctx, "turn_ended", 1500*time.Millisecond); err != nil {
-					return nil, err
-				}
-			} else if err := ns.Retire(ctx, "turn_ended", 1500*time.Millisecond); err != nil {
+			if err := c.finishProcessExit(ctx, ns, "turn_ended", 1500*time.Millisecond); err != nil {
 				return nil, err
 			}
 		}
@@ -591,6 +583,21 @@ func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation
 		return nil, err
 	}
 	return c.handleHookPostSession(ctx, ns, config, event, observation, wakeVal, hookConfigPath, bridgeDeadline, reports, !hadAgent, errOut)
+}
+
+// A continuing role outlives each command process. The launcher owns
+// agent-leave, even if the watcher or the next hook must finish this exit.
+func (c *CLI) finishProcessExit(ctx context.Context, ns *NativeSession, reason string, timeout time.Duration) error {
+	state := ns.Record
+	nativePop(state, agySubagentLeavePending)
+	if !value.Truth(state.Get("host_managed_wake")) || !value.Truth(state.Get("agent")) {
+		return ns.Retire(ctx, reason, timeout)
+	}
+	// The launcher may already have released the role before this scan.
+	if err := c.setHostManagedIdleBeforePause(ctx, ns.Config, state); err != nil && !nativeContains(RetiredSessionCodes, nativeCode(err)) {
+		return err
+	}
+	return ns.PauseHostTurn(ctx, reason, timeout)
 }
 
 func (c *CLI) setHostManagedIdleBeforePause(ctx context.Context, config, state *value.Value) error {
@@ -664,6 +671,11 @@ func (c *CLI) ensureHookAgentSession(ctx context.Context, ns *NativeSession, con
 			}
 		}
 		fresh := nativeMap("schema", "cairn.native-session/1", "process", process, "registration", c.registration(config, observation, retained), "workspace", observation.Get("workspace"))
+		// Save ownership with the registration so a crash before the next
+		// hook write cannot make the watcher retire a continuing role.
+		if value.Truth(config.Get("_role_launch")) {
+			fresh.Set("host_managed_wake", value.Boolean(true))
+		}
 		state.Members = fresh.Members
 		if err := ns.Save(); err != nil {
 			return err
@@ -835,9 +847,6 @@ func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, conf
 		state.Set("agent", updated)
 	}
 	state.Set("workspace", observation.Get("workspace"))
-	if value.Truth(config.Get("_role_launch")) {
-		state.Set("host_managed_wake", value.Boolean(true))
-	}
 	if value.SameText(config.Get("harness"), "agy") && value.SameText(observation.Get("event"), "PreInvocation") &&
 		c.agyDocumentarianCheckpoint(config, state, event) {
 		observation.Set("documentarian_checkpoint", value.Boolean(true))
