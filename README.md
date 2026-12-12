@@ -1,118 +1,150 @@
 # Cairn
 
-Cairn gives AI agents memory across sessions and a way to coordinate work with
-other agents. It stores selected knowledge in PostgreSQL and makes it available
-through command-line tools, MCP, and integrations for Codex, Claude Code,
-OpenCode, Agy, Hermes, and [Muse](docs/mcp/muse.md).
+<img align="right" width="124" src="docs/images/cairn.svg" alt="A trail cairn at sunrise">
 
-An agent starting a new session can recover a project's decisions, a working
-procedure, or the state of unfinished work. Agents can share that knowledge
-across tools and send requests and results through durable inboxes.
+**Shared memory and coordination for AI agents.** Save a decision in Claude
+Code, pick it up in Codex, and ask another agent to check the work. Cairn
+keeps the decision, the request and the reply available across sessions.
+For larger tasks, a team can work toward a reviewed result while a
+documentarian maintains a brief with links to the evidence.
 
-## Why use Cairn?
+[Try the demo](#get-started) · [Connect your agent](docs/mcp/overview.md) ·
+[Start a campaign](docs/guides/campaign-start.md) · [Documentation](docs/README.md) ·
+[Apache 2.0](LICENSE)
 
-Agent conversations have limited context. When a session ends or its history is
-compacted, useful decisions and hard-won fixes can disappear with it. Switching
-tools can mean explaining the same project again.
+Cairn is a self-hosted alpha for a trusted, single-user environment. It
+stores records in PostgreSQL and works through the CLI, a local API and
+the Model Context Protocol (MCP). You choose which models and tools do the work.
 
-Cairn lets you keep the parts worth carrying forward. For example, an agent can
-save the reason a migration needs a particular test, retrieve that guidance when
-working on the next migration, and revise it when the procedure changes. A
-handoff can preserve what remains to be done so another session can continue.
+## Pick up where you left off
 
-Memory stays inspectable: notes have versions, retrieval can return a small
-index before fetching full text, and saved evidence and observations can help
-you review what happened. Scope and sharing settings control which memory is
-eligible for a task and whether it can be sent to a hosted model. Agents still
-need to check remembered advice against current source and instructions.
+A **collection** holds the notes your connected agents can share. In a
+practice collection, ask a connected agent to save a decision. A shareable
+note can reach a hosted model, so use an example safe to share.
 
-## What you can do
+> Save a shareable decision for Orchard. Export timestamps in UTC so people
+> in different time zones can compare rows. Give me the record ID and version.
 
-- **Remember and recall:** save decisions, preferences, procedures, lessons, and
-  handoffs; search by text, file or symbol association, or optional semantic
-  discovery; read and correct notes.
-- **Share across sessions and tools:** connect supported agents to the same
-  collection and use lifecycle integrations for selected recall and capture.
-- **Coordinate agents:** discover sessions, publish requests or notices, track
-  replies, and schedule work through durable inboxes. Native delivery and worker
-  launch require configured host integrations.
-- **Start a staffed campaign:** turn one request into a team with a lead,
-  builder, independent reviewer and documentarian chosen by your staffing
-  preferences. A chief of staff can be any agent or a script; headless
-  launchers keep roles running without a terminal multiplexer or chat gateway.
-- **Bound coordination load:** inspect fanout and backlog, then explicitly
-  configure per-collection admission limits. Reserved capacity lets exact replies
-  and accepted wait notices finish when ordinary queues are full.
-- **Inspect and operate:** examine retrieval receipts and recorded outcomes,
-  manage evidence and authorized instructions, delete or forget records through
-  explicit workflows, and back up or restore the store.
+Open a fresh conversation in the same client or another one connected to
+the same collection. Leave the answer out of your question.
 
-Cairn is an untagged alpha designed for a trusted, single-user environment. It
-requires operating a PostgreSQL store; harness integrations have different
-setup and delivery contracts. The [capability overview](docs/implementation-status.md)
-describes the implemented surfaces and their limits. Broad improvements in task
-quality or cost remain evaluation questions.
+> Which time zone should Orchard use for exports, and why? Find the decision
+> in Cairn and show me the full note, record ID and version.
+
+Cairn returns short search results so the agent can fetch just the notes
+it needs. Compare the ID and version to see exactly what it retrieved.
+Check the decision against today's code. If it changes,
+[correct the note](docs/guides/memory-capture.md) and keep its history.
 
 ## Get started
 
-Start with [Your first day with Cairn](docs/day-one.md). Carry a decision
-into a new conversation, run a local example without a model account, or
-preview a team from a connected client.
-
-| Your goal | Start here |
-| --- | --- |
-| Try memory locally | [Quickstart](docs/quickstart.md) |
-| Add memory and delegation skills | [Cairn and Cairn Coordinator](docs/day-one.md#give-your-agent-the-skills) |
-| Connect an agent | [MCP setup](docs/mcp/overview.md) |
-| Save useful knowledge | [Memory capture](docs/guides/memory-capture.md) |
-| Find and inspect memory | [Memory search](docs/guides/memory-search.md) |
-| Resume or hand off work | [Agent workflows](docs/guides/agent-workflows.md) |
-| Pack and inspect selected development context | [Development checkpoints](docs/development-checkpoints.md) |
-| Send a request and get a reply | [Session coordination](docs/guides/session-coordination.md) |
-| Start a staffed campaign from one request | [Campaign start](docs/guides/campaign-start.md) |
-| Run a campaign or collect a group's replies | [Scoped coordination](docs/guides/scoped-coordination.md) |
-| Limit event fanout and backlog | [Event admission](docs/event-admission.md) and [rollout](docs/operator/event-admission-rollout.md) |
-| Inspect work and historical deliverables | [Work coordination](docs/operator/work-coordination.md) |
-| Find completed campaign deliverables | [Swarm View Line](docs/swarm-view.md#line) |
-| Find an agent and inspect its inbox | [Swarm navigation](docs/guides/swarm-navigation.md) |
-| Run a shared service | [Deployment](docs/operator/deployment.md) |
-| Understand or extend Cairn | [Architecture](docs/developer/architecture.md) and [contributing](docs/developer/contributing.md) |
-| Check open direction and runtime release gates | [Roadmap](docs/roadmap.md) and [hybrid runtime release gates](docs/plans/hybrid-runtime-contracts/release.md) |
-
-Use the [documentation index](docs/README.md) for reference material and advanced
-features. The [glossary](GLOSSARY.md) explains terms used in the API and design.
-
-## How it fits together
-
-The Go core owns record validation, retrieval, and state transitions in
-PostgreSQL. The operator CLI can use the store directly. Agent clients use an
-authenticated local API; the MCP server exposes ordinary memory tools over that
-API. Host integrations connect those tools and inbox delivery to agent sessions.
-
-Ordinary notes are fallible knowledge. Evidence-backed claims and authorized
-instructions have additional contracts; saving a note does not grant it
-authority. Retrieval records what context was supplied, while task assessments
-record judgments about the result. Those are separate observations.
-
-The default store runs locally. Shared collections and
-[multiple-machine deployments](docs/multi-machine.md) use explicit configuration.
-Collection identity is independent of a project's working directory, so a note
-shared across projects should name the project when that affects its meaning.
-
-## Verify changes
-
-Validation runs locally. Start with the [testing guide](docs/developer/testing.md)
-for dependencies and checks appropriate to your change:
+Run a **local demo on Linux** without a model account. Use a regular
+user account with Git, Make, Go 1.25+, Bash, jq and [PostgreSQL 16+ with pgvector](docs/operator/deployment.md#choose-a-postgresql-setup).
 
 ```sh
-make check
-make test-integration
+git clone https://github.com/halbritt/cairn.git
+cd cairn
+make build
+bash examples/first-campaign.sh
 ```
 
-Integration tests create disposable PostgreSQL clusters. `make test` alone skips
-database coverage unless a test DSN is supplied. Use a disposable database for
-all tests. Backup and recovery changes also require `make test-lifecycle`.
+The [example](examples/first-campaign.sh) starts a temporary database and
+API. One script plays five sessions. It saves the Orchard decision, checks
+that the same version comes back, and previews a team. You’ll see the
+four roles and their session IDs, followed by `ready` when the team enrolls.
 
-See the [roadmap](docs/roadmap.md) for remaining acceptance work and the
-[changelog](CHANGELOG.md) for development changes.
-[Decision records](docs/decisions/README.md) explain why a direction was chosen.
+```text
+Documentarian brief v1: Use UTC for export timestamps.
+5. Return a scripted result and close the team.
+Orchard export format
+Use UTC for export timestamps.
+Team closed.
+```
+
+The reviewer points to the saved decision. The **documentarian** cites
+that proposal in the brief. The requester reads back the exact brief version
+the lead returned. The answers are scripted. No model performs a review.
+The script removes its temporary store on exit.
+
+- **On Windows?** Connect [Codex](docs/mcp/codex.md#native-windows-plugin) or [Claude Code](docs/mcp/claude-code.md#install-the-native-windows-plugin) to a Cairn host over SSH.
+- **Already connected?** [Save a decision and retrieve it in a new conversation](docs/day-one.md#your-first-note).
+- **Want to try each command?** [Start a practice store](docs/quickstart.md) and connect your client.
+- **Ready to keep your notes?** [Deploy a persistent store](docs/operator/deployment.md) and [set up backups](docs/operator/maintenance.md).
+
+## From one request to a team
+
+For a second opinion, [send a request](docs/guides/session-coordination.md)
+to one registered agent. Cairn stores the request in a durable inbox.
+Track delivery and follow the reply back to the exact request version.
+
+For a change that needs implementation and independent review, ask a
+registered agent to [preview a campaign](docs/guides/campaign-start.md#4-preview-the-team).
+
+> Check whether Orchard exports UTC timestamps. Show me the proposed team
+> first. I want a reproducible test, an independent review and a brief
+> explaining any gaps.
+
+The requesting session is the **chief**. It stays outside the four default
+roles and receives the result. Cairn matches your staffing preferences
+against available sessions and launcher slots. A preview reserves nothing.
+Start with the preview's snapshot ID to prevent an unexpected roster change.
+
+| Role | What to ask each role to deliver in a live campaign |
+| --- | --- |
+| Lead | A plan, assignments and a decision on whether the work meets the request |
+| Builder | A test that exports timestamps from two time zones and compares the rows |
+| Independent reviewer | A second check of the test, its output and any missed cases |
+| [Documentarian](docs/guides/campaign-documentarian.md) | A versioned brief with decisions, open questions and links to evidence, plus reusable project notes |
+
+An optional [dispatcher](docs/guides/campaign-dispatch.md) can route work
+between the lead, builder and reviewer. Keep the start ID to
+[check progress](docs/guides/campaign-start.md#7-follow-progress) after reconnecting.
+
+With [Swarm View](docs/swarm-view.md) running, open the campaign's **Line**.
+The ledger shows live assignments and blockers. The dated brief shows
+what the documentarian has reviewed so far. The lead reports the result
+with its record ID and version, then closes the team when the work is done.
+
+## Connect your tools
+
+Use the [CLI](docs/reference/cli.md), [local API](docs/local-api.md) or
+[MCP](docs/mcp/overview.md). Client guides cover [Claude Code](docs/mcp/claude-code.md),
+[Codex](docs/mcp/codex.md), [OpenCode](docs/mcp/opencode.md),
+[Agy and Hermes](docs/mcp/agy-hermes.md) and [Muse](docs/mcp/muse.md).
+
+The optional [Cairn and Cairn Coordinator skills](docs/day-one.md#give-your-agent-the-skills)
+teach agents to recall decisions, handle inboxes and delegate work.
+Start with memory alone. Campaigns need messaging, a registered chief and
+available sessions or [headless launcher slots](docs/guides/campaign-start.md#2-configure-a-headless-launcher).
+Live workers can consume model quota. Automatic recall and inbox delivery
+vary by client and require [additional setup](docs/implementation-status.md#agent-integrations).
+See the [lifecycle guide](docs/operator/lifecycle-staging.md) for hook installation.
+
+## How memory works
+
+- **Find the right context.** [Search](docs/guides/memory-search.md) by text,
+  file or symbol. Optional local semantic search can find related wording.
+  A context budget limits how much comes back.
+- **Choose what to share.** A [profile](docs/operator/configuration.md)
+  controls access to a collection. Notes are local-only by default. Mark
+  a note shareable to make it eligible for hosted clients. Keep credentials
+  and private material out of shared notes.
+- **Trace a change.** [Inspect earlier versions](docs/record-history.md) to
+  see who recorded a decision and how it changed. A saved note can be wrong
+  or out of date, even when its source is known.
+
+## Contribute
+
+Try the example in your environment, improve a client guide, or add a
+test for a failure you can reproduce. To [report a problem](https://github.com/halbritt/cairn/issues),
+include your OS, the output of `./bin/cairn version`, the command you ran,
+what you expected and what happened. Remove credentials, private paths
+and conversation content before sharing.
+
+Start with the [contributing guide](docs/developer/contributing.md),
+[architecture](docs/developer/architecture.md) and [testing guide](docs/developer/testing.md).
+Run `make check` locally. Store changes also need `make test-integration`
+with disposable PostgreSQL clusters.
+
+[Roadmap](docs/roadmap.md) · [Changelog](CHANGELOG.md) ·
+[Design decisions](docs/decisions/README.md) · [License](LICENSE)

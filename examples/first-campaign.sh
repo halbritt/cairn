@@ -68,8 +68,14 @@ echo '2. Preview four roles. The chief stays outside the team.'
 preview=$(campaign "$chief" preview "${scope[@]}")
 jq -r '.data.assignments[] | "   \(.role)  \(.candidate_id)"' <<<"$preview"
 snapshot=$(jq -er '.data | select(.ready) | .snapshot_id' <<<"$preview")
-candidate=$(jq -er '.data.assignments[] | select(.role=="lead") | .candidate_id' <<<"$preview")
-lead=${sessions[$candidate]}
+assigned_session() {
+    local candidate
+    candidate=$(jq -er --arg role "$1" '.data.assignments[] | select(.role==$role) | .candidate_id' <<<"$preview")
+    echo "${sessions[$candidate]}"
+}
+lead=$(assigned_session lead)
+editor=$(assigned_session documentarian)
+reviewer=$(assigned_session reviewer)
 
 echo '3. Start with that roster and accept as the selected lead.'
 request=$(uuid)
@@ -80,14 +86,38 @@ id=$(jq -er .data.start_id <<<"$start")
 campaign "$lead" accept --start-id "$id" --request-id "$(uuid)" >/dev/null
 campaign "$chief" status --start-id "$id" | jq -er '.data | select(.state=="ready") | .state'
 
-echo '4. Return a scripted result and close the team.'
-answer=$(agent remember --repo "$PWD" --kind note --shareable 'Example answer: use UTC.')
+echo '4. Give the documentarian a source for the campaign brief.'
+editorial() {
+    local session=$1
+    agent --agent-id "${session%:*}" --execution-id "${session#*:}" "documentarian-$2"
+}
+jq -n --arg repo "$PWD" --arg request "$(uuid)" --argjson note "$note" '
+    {repo:$repo, campaign:"first-review", request_id:$request,
+     body:"The saved decision specifies UTC.", source:($note.data | {record_id,version})}' |
+    editorial "$reviewer" propose >/dev/null
+batch=$(jq -n --arg repo "$PWD" --arg request "$(uuid)" '
+    {repo:$repo, campaign:"first-review", request_id:$request}' | editorial "$editor" claim)
+# This fresh campaign has exactly one proposal. Cite its change ID in the brief.
+brief=$(jq -e --arg request "$(uuid)" '
+    .data as $batch | $batch.entries[] | select(.kind=="proposal") |
+    {campaign:"first-review", request_id:$request, token:$batch.token,
+     brief:{expected_version:0, headline:"Orchard export format",
+            body:"Use UTC for export timestamps.", evidence:[.id]},
+     dispositions:{(.id|tostring):"accepted"}}' <<<"$batch" | editorial "$editor" apply)
+jq -n --arg repo "$PWD" '{repo:$repo, campaign:"first-review"}' |
+    editorial "$lead" status | jq -er --argjson saved "$brief" '
+    .data.brief | select(.record_id==$saved.data.brief.record_id and .version==$saved.data.brief.version) |
+    "Documentarian brief v\(.version): \(.body)"'
+
+echo '5. Return a scripted result and close the team.'
 campaign "$lead" result --start-id "$id" --outcome completed --summary 'Scripted example' \
-    --record-id "$(jq -er .data.record_id <<<"$answer")" --version "$(jq -er .data.version <<<"$answer")" \
+    --record-id "$(jq -er .data.brief.record_id <<<"$brief")" --version "$(jq -er .data.brief.version <<<"$brief")" \
     --request-id "$(uuid)" >/dev/null
 campaign "$chief" result --start-id "$id" |
-    jq -e '.data.result | select(.outcome=="completed") | .result' | agent history |
-    jq -er --argjson saved "$answer" '.data.versions[0] | select(.body==$saved.data.body) | .body'
+    jq -e --argjson saved "$brief" '.data.result |
+        select(.outcome=="completed" and .result==$saved.data.brief) | .result' |
+    agent --agent-id "${chief%:*}" --execution-id "${chief#*:}" history |
+    jq -er '.data.versions[0].body | select(contains("Use UTC for export timestamps."))'
 "$cli" team set-campaign --profile demo --repo "$PWD" --session "$lead" \
     --campaign first-review --inactive --request-id "$(uuid)" >/dev/null
 "$cli" team get --profile demo --repo "$PWD" --session "$lead" --campaign first-review |

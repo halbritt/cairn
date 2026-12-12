@@ -55,11 +55,19 @@ The [example script](../examples/first-campaign.sh) starts its own PostgreSQL
 cluster and Cairn API in a temporary directory. It saves a decision, searches
 for it and reads the exact version. Look for **Orchard exports use UTC.**
 
-It then plays five sessions. One requests a team and four fill the roles.
-You'll see each role and its session ID, then **ready** when the lead has
-accepted and the team has enrolled. The script returns **Example answer:
-use UTC.** and closes the team. The answer is scripted. No model runs or
-reviews the work. On exit the script stops and removes its temporary store.
+One script then plays five sessions. The chief previews a team and starts
+the campaign. When the lead accepts and all four roles enroll, you see
+`ready`. The reviewer points to the saved decision. The documentarian cites
+that proposal in the first version of the campaign brief.
+
+```text
+Documentarian brief v1: Use UTC for export timestamps.
+```
+
+The lead returns that exact brief as the result. The chief reads it back
+and the lead closes the team. Look for `Team closed.` The script uses
+real Cairn operations with scripted decisions. No model runs or performs
+an independent review. The script removes its temporary store on exit.
 
 To type the commands yourself or connect an agent to a running practice
 store, follow the [quickstart](quickstart.md). Use the
@@ -98,6 +106,11 @@ For work that needs a lead, builder, independent reviewer and documentarian,
 use a **campaign**. The session you ask is the **chief**. Any registered
 session can serve, including a chat gateway.
 
+The lead assigns the work, the builder produces a candidate and the reviewer
+checks it independently. The [documentarian](guides/campaign-documentarian.md)
+keeps a versioned brief with the evidence, decisions and open questions.
+The lead still decides whether the work meets the request.
+
 A real campaign needs [session registration](agent-sessions.md),
 messaging (`cairn mcp --messaging` for MCP), and four available worker
 sessions or [launcher slots](guides/campaign-start.md#2-configure-a-headless-launcher).
@@ -119,8 +132,10 @@ Starting can consume model quota. When you're ready, ask the same session
 to proceed.
 
 > Start the previewed team for that read-only README check. Keep the start
-> ID. Have the reviewer verify the evidence independently. Report the
-> reviewed finding and its record version here, then close the team.
+> ID. Have the reviewer verify the evidence independently and the
+> documentarian update the brief with the cited lines and any open questions.
+> Return the reviewed finding and the brief's record ID and version here,
+> then close the team.
 
 Use the start ID to [check progress](guides/campaign-start.md#7-follow-progress)
 even after reconnecting. If the roster changed, preview again. If the
