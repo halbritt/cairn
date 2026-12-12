@@ -480,6 +480,9 @@ func syncBindingFromContext(ctx context.Context, cfg Config, rec *AttemptRecord,
 				}
 				bound, err := client.BindLaunchWithRequestID(ctx, rec.BindRequestID, cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, rec.AgentID, rec.ExecutionID)
 				if err != nil {
+					if core.Code(err) == "AUTHORITY_DENIED" {
+						return &TerminalFailureError{Code: "authority_denied", Message: err.Error()}
+					}
 					if core.Code(err) == "VERSION_CONFLICT" {
 						return &TerminalFailureError{Code: "session_mismatch", Message: err.Error()}
 					}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,11 +41,18 @@ func runCodexAppServerRole(ctx context.Context, cfg Config, eff EffectiveExecuti
 		return fmt.Errorf("start codex app-server: %w", err)
 	}
 	waitCh := make(chan error, 1)
-	go func() { waitCh <- cmd.Wait() }()
-	defer stopProcessGroup(cmd, waitCh)
+	// The endpoint probe can consume the exit result. Closing the channel
+	// makes completion observable again during deferred cleanup.
+	go func() {
+		defer close(waitCh)
+		waitCh <- cmd.Wait()
+	}()
+	stop := sync.OnceFunc(func() { stopProcessGroup(cmd, waitCh) })
+	defer stop()
 
 	procRef, err := waitForUnixEndpoint(ctx, cmd.Process.Pid, sockPath, waitCh, 12*time.Second)
 	if err != nil {
+		stop() // Wait for the stderr copier before inspecting its buffer.
 		if detail := errBuf.String(); detail != "" {
 			return fmt.Errorf("%w (%s)", err, detail)
 		}
@@ -71,7 +79,7 @@ func runCodexAppServerRole(ctx context.Context, cfg Config, eff EffectiveExecuti
 	if err != nil {
 		return err
 	}
-	if err := state.syncBinding(ctx, cfg, client, threadID); err != nil {
+	if err := state.finishBinding(ctx, cfg, client, threadID); err != nil {
 		return err
 	}
 
@@ -163,6 +171,11 @@ func stopProcessGroup(cmd *exec.Cmd, waitCh <-chan error) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
+	select {
+	case <-waitCh:
+		return
+	default:
+	}
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	select {
 	case <-waitCh:
@@ -196,7 +209,7 @@ func runContinuingInboxLoop(ctx context.Context, cfg Config, state *attemptState
 				if inst, err := client.HeartbeatSession(ctx, ref); err != nil {
 					if isTerminalSessionErr(err) {
 						if prevExec := cur.ExecutionID; core.Code(err) != "NOT_FOUND" {
-							bindErr := state.syncBinding(ctx, cfg, client, cur.NativeSessionID)
+							bindErr := state.finishBinding(ctx, cfg, client, cur.NativeSessionID)
 							if isImmediateSyncStopErr(bindErr) {
 								return bindErr
 							}
@@ -222,7 +235,7 @@ func runContinuingInboxLoop(ctx context.Context, cfg Config, state *attemptState
 			if err != nil {
 				if isTerminalSessionErr(err) {
 					if prevExec := cur.ExecutionID; core.Code(err) != "NOT_FOUND" {
-						bindErr := state.syncBinding(ctx, cfg, client, cur.NativeSessionID)
+						bindErr := state.finishBinding(ctx, cfg, client, cur.NativeSessionID)
 						if isImmediateSyncStopErr(bindErr) {
 							return bindErr
 						}

@@ -989,6 +989,19 @@ echo '{"native_session_id":"sess-slow-turn1"}'
 }
 
 func TestB2CodexAppServerFailedFirstTurn401NeverBinds(t *testing.T) {
+	runCodexFirstTurn(t, "turn")
+}
+
+func TestCodexExitBeforeListen(t *testing.T) {
+	runCodexFirstTurn(t, "exit")
+}
+
+func TestCodexRetryEarlyHookBind(t *testing.T) {
+	runCodexFirstTurn(t, "early")
+}
+
+func runCodexFirstTurn(t *testing.T, mode string) {
+	t.Helper()
 	tmp := t.TempDir()
 	authPath := filepath.Join(tmp, "auth.json")
 	if err := os.WriteFile(authPath, []byte(`{"tokens":{"access_token":"oauth"}}`), 0o600); err != nil {
@@ -1051,11 +1064,8 @@ while True:
     msg = recv_frame(conn)
     m = msg.get("method")
     mid = msg.get("id")
-    if m == "initialize":
-        send_frame(conn, {"id": mid, "result": {}})
-    elif m == "thread/start":
-        send_frame(conn, {"id": mid, "result": {"thread": {"id": "thr-401"}}})
-    elif m == "turn/start":
+    early = "` + mode + `" == "early"
+    if m == ("thread/start" if early else "turn/start"):
         ctx_path = os.environ["CAIRN_ROLE_LAUNCH_CONTEXT"]
         with open(ctx_path) as f:
             doc = json.load(f)
@@ -1063,10 +1073,18 @@ while True:
         doc["native_session_id"] = "thr-401"
         with open(ctx_path, "w") as f:
             json.dump(doc, f)
+    if m == "initialize":
+        send_frame(conn, {"id": mid, "result": {}})
+    elif m == "thread/start":
+        send_frame(conn, {"id": mid, "result": {"thread": {"id": "thr-401"}}})
+    elif m == "turn/start":
         send_frame(conn, {"id": mid, "result": {"turn": {"id": "turn-401"}}})
         send_frame(conn, {"method": "turn/failed", "params": {"threadId": "thr-401", "turn": {"id": "turn-401"}, "error": {"message": "HTTP 401 unauthorized", "code": "http_connection_failed_401"}}})
         break
 `
+	if mode == "exit" {
+		py = "#!/bin/sh\necho early-exit >&2\nexit 17\n"
+	}
 	if err := os.WriteFile(fakeCodex, []byte(py), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1082,7 +1100,29 @@ while True:
 		t.Fatal(err)
 	}
 	api := &fakeAPI{}
-	err := RunAttempt(context.Background(), cfgPath, attemptID, RunOptions{API: api, PollInterval: 20 * time.Millisecond})
+	interrupted := &interruptedBind{fakeAPI: api}
+	result := make(chan error, 1)
+	go func() {
+		result <- RunAttempt(t.Context(), cfgPath, attemptID, RunOptions{API: interrupted, PollInterval: 20 * time.Millisecond})
+	}()
+	var err error
+	select {
+	case err = <-result:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Codex driver did not return after child exit")
+	}
+	if mode == "exit" {
+		if err == nil || !strings.Contains(err.Error(), "early-exit") || len(api.fails) != 1 || api.fails[0]["code"] != "role_run_failed" {
+			t.Fatalf("exit=%v failures=%v", err, api.fails)
+		}
+		return
+	}
+	if mode == "early" {
+		if len(interrupted.ids) != 2 || interrupted.ids[0] == "" || interrupted.ids[0] != interrupted.ids[1] || len(api.binds) != 1 || len(api.fails) != 1 || api.fails[0]["code"] != "authentication_failed" {
+			t.Fatalf("bind IDs=%v binds=%v failures=%v err=%v", interrupted.ids, api.binds, api.fails, err)
+		}
+		return
+	}
 	if err == nil {
 		t.Fatal("expected Codex 401 first-turn failure error")
 	}

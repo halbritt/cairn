@@ -553,6 +553,14 @@ that it did not create.
 
 ### A staffed role's session failed
 
+A `session_mismatch` means the session did not match the staffing
+decision. Check the harness, workspace and observed model against the
+selected slot. Use the model ID the harness reports, including any provider
+prefix or date. If a model is first observed after binding, Cairn checks it
+at the next bind. If the launcher reports `INVALID_STATE` after a manual
+configuration change, restore the previous settings. A registered slot
+cannot change its specification while roles are reserved.
+
 An interrupted bind uses the same request ID on retry. If the driver
 exits unexpectedly, the launcher tries to resume its native session. It
 waits at least 15 seconds between attempts. After three rapid restarts,
