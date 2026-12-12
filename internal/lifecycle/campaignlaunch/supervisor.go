@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -45,11 +46,7 @@ type Supervisor struct {
 
 func NewSupervisor(cfgPath string, cfg Config, opts SupervisorOptions) (*Supervisor, error) {
 	if opts.Runner == nil {
-		if cfg.UnitMode == "process" {
-			opts.Runner = NewProcessRoleRunner(cfg.StateDirectory)
-		} else {
-			opts.Runner = SystemdRoleRunner{LauncherName: cfg.Name}
-		}
+		opts.Runner = RunnerFor(cfg)
 	}
 	if opts.Executable == "" {
 		exe, err := os.Executable()
@@ -116,6 +113,17 @@ func Serve(ctx context.Context, cfgPath string, opts SupervisorOptions) error {
 	if err := sup.Start(ctx); err != nil {
 		return err
 	}
+	if socket := os.Getenv("NOTIFY_SOCKET"); socket != "" {
+		conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: socket, Net: "unixgram"})
+		if err != nil {
+			return err
+		}
+		_, err = conn.Write([]byte("READY=1"))
+		conn.Close()
+		if err != nil {
+			return err
+		}
+	}
 	ticker := time.NewTicker(sup.opts.PollInterval)
 	defer ticker.Stop()
 	for {
@@ -155,6 +163,9 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	s.routeWhy = reason
 	s.lastBeatAt = s.opts.Now()
 	s.mu.Unlock()
+	if err := writeJSONAtomic(filepath.Join(s.cfg.StateDirectory, "registration.json"), registration{s.cfg.Repo, s.cfg.Name, slot.SupervisorID}); err != nil {
+		return err
+	}
 	s.applyHealthAlerts(ctx)
 	return s.reconcileAttempts(ctx, nil)
 }

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import importlib.util
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -38,6 +40,7 @@ class InstallCampaignLauncherTest(unittest.TestCase):
                 "repo": str(tmp / "repo"),
                 "socket": str(tmp / "api.sock"),
                 "token_file": str(tmp / "token"),
+                "session_token_file": str(tmp / "session-token"),
                 "harness": "codex",
                 "model": "gpt-5-codex",
                 "driver": "command-session",
@@ -64,6 +67,29 @@ class InstallCampaignLauncherTest(unittest.TestCase):
             self.assertIn("ExecStart=", unit_text)
             self.assertIn("serve --config", unit_text)
             self.assertIn("KillMode=control-group", unit_text)
+
+            self.assertIn("Type=notify", unit_text)
+            config = json.loads(cfg_file.read_bytes())
+            cfg_file.write_text(json.dumps(dict(config, route="subscription:other")))
+            with self.assertRaisesRegex(ValueError, "--force"):
+                mod.install(bin_path, cfg_file, home, units, activate_unit=False)
+            cfg_file.write_text(json.dumps(config))
+            state = Path(config["state_directory"])
+            state.mkdir(exist_ok=True)
+            digest = hashlib.sha256((config["repo"] + "\0" + config["name"]).encode()).hexdigest()[:32]
+            with (state / ("cairn-campaign-launcher-" + digest + ".lock")).open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with self.assertRaisesRegex(ValueError, "live launcher"):
+                    mod.install(bin_path, cfg_file, home, units, activate_unit=False, force=True)
+                with self.assertRaisesRegex(ValueError, "live launcher"):
+                    mod.uninstall(config["name"], home, units, deactivate_unit=False)
+            attempts = state / "attempts"
+            attempts.mkdir()
+            (attempts / "live.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "finish or cancel"):
+                mod.uninstall(config["name"], home, units, deactivate_unit=False)
+            (attempts / "live.json").unlink()
+            self.assertEqual(json.loads(dest.read_bytes()), config)
 
             # Changing capacity_key/model without --force must be refused; --force succeeds.
             changed_cfg = json.loads(cfg_file.read_text())

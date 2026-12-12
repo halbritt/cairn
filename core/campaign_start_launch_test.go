@@ -90,6 +90,13 @@ func TestCampaignStartLaunchAuthorityByPrincipal(t *testing.T) {
 	if r := requireRole(t, st, "reviewer", CampaignRolePlanned); r.CandidateID != slotID || r.LauncherID != "slot-launcher" || r.CapacityKey != "cap-slot-a" {
 		t.Fatalf("slot plan: %+v", r)
 	}
+	page, err := owner.CampaignLaunchers(ctx, CampaignLauncherQuery{Repo: f.repo, Name: "slot-launcher"}, f.dest)
+	if err != nil || len(page.Launchers) != 1 {
+		t.Fatalf("lookup launcher: %v", err)
+	}
+	l := page.Launchers[0]
+	_, err = owner.ChangeCampaignLauncherHealth(ctx, CampaignLauncherHealthRequest{RequestID: uuid.NewString(), Repo: f.repo, Name: l.Name, SupervisorID: l.SupervisorID, ExpectedRevision: l.Revision, Health: "withdraw", Reason: "remove installation"}, f.dest)
+	requireCode(t, err, "INVALID_STATE")
 	if _, err = x.accept(x.leadView, st.StartID); err != nil {
 		t.Fatal(err)
 	}

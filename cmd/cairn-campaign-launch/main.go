@@ -23,7 +23,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: cairn-campaign-launch <check|serve|run|status> --config PATH [--attempt UUID]")
+		return fmt.Errorf("usage: cairn-campaign-launch <check|serve|run|status|withdraw> --config PATH [--attempt UUID]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet(sub, flag.ContinueOnError)
@@ -80,18 +80,24 @@ func run(args []string) error {
 			Log: os.Stderr,
 		})
 
-	case "status":
+	case "status", "withdraw":
 		cfg, err := campaignlaunch.LoadConfig(cfgPath)
 		if err != nil {
 			return err
 		}
 		ready, reason := campaignlaunch.CheckRouteReady(cfg, os.Getenv)
-		var runner campaignlaunch.RoleRunner = campaignlaunch.SystemdRoleRunner{}
-		active, _ := runner.ActiveAttempts(ctx)
+		if sub == "withdraw" {
+			return campaignlaunch.Withdraw(ctx, cfg)
+		}
+		active, err := campaignlaunch.RunnerFor(cfg).ActiveAttempts(ctx)
+		if err != nil {
+			return err
+		}
 		enc, err := json.MarshalIndent(map[string]any{
 			"name":            cfg.Name,
 			"route_ready":     ready,
 			"route_reason":    reason,
+			"unit_prefix":     campaignlaunch.UnitPrefix(cfg),
 			"active_attempts": active,
 		}, "", "  ")
 		if err != nil {

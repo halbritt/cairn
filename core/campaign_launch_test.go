@@ -101,6 +101,26 @@ func TestCampaignLauncherRegistrationHeartbeatHealthAndOwnership(t *testing.T) {
 	}, dest); Code(err) != "AUTHORITY_DENIED" {
 		t.Fatalf("expected AUTHORITY_DENIED on foreign launcher hijack, got %v", err)
 	}
+	withdraw := CampaignLauncherHealthRequest{RequestID: uuid.NewString(), Repo: repo, Name: spec.Name, SupervisorID: paused.SupervisorID, ExpectedRevision: paused.Revision, Health: "withdraw", Reason: "remove installation"}
+	if _, err = otherLauncher.ChangeCampaignLauncherHealth(ctx, withdraw, dest); Code(err) != "AUTHORITY_DENIED" {
+		t.Fatalf("foreign withdrawal: %v", err)
+	}
+	withdraw.RequestID = uuid.NewString()
+	stale := withdraw
+	stale.RequestID, stale.SupervisorID = uuid.NewString(), uuid.NewString()
+	if _, err = launcher.ChangeCampaignLauncherHealth(ctx, stale, dest); Code(err) != "STALE_WORKER" {
+		t.Fatalf("stale withdrawal: %v", err)
+	}
+	for range 2 {
+		retired, err := launcher.ChangeCampaignLauncherHealth(ctx, withdraw, dest)
+		if err != nil || retired.Online || retired.RouteReady || retired.Health != "withdrawn" {
+			t.Fatalf("withdrawal: %+v %v", retired, err)
+		}
+	}
+	page, err := launcher.CampaignLaunchers(ctx, CampaignLauncherQuery{Repo: repo, IncludeOffline: true}, dest)
+	if err != nil || len(page.Launchers) != 0 {
+		t.Fatalf("registry after withdrawal: %+v %v", page, err)
+	}
 }
 
 func TestCampaignLauncherMultiSlotHeldCapacityAndExistingSessions(t *testing.T) {

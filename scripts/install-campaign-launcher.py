@@ -3,6 +3,8 @@
 import argparse
 import fcntl
 import json
+import hashlib
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -35,7 +37,9 @@ After=cairn-api.service
 StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=120s
 ExecStart={quoted(binary)} serve --config {quoted(destination)}
 Restart=on-failure
 RestartSec=5s
@@ -46,6 +50,42 @@ UMask=0077
 [Install]
 WantedBy=default.target
 """
+
+
+def checked_name(name):
+    if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", name):
+        raise ValueError("invalid launcher name")
+    return name
+
+
+def service_running(unit):
+    probe = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True)
+    if probe.returncode not in (0, 3, 4):
+        raise RuntimeError(f"cannot determine service state for {unit}")
+    return probe.stdout.strip() not in ("inactive", "failed", "unknown")
+
+
+def guard_idle(destination, *, offline=False):
+    config = json.loads(destination.read_bytes())
+    state = Path(config["state_directory"])
+    digest = hashlib.sha256((config["repo"] + "\0" + config["name"]).encode()).hexdigest()[:32]
+    lock = state / ("cairn-campaign-launcher-" + digest + ".lock")
+    if offline and lock.exists():
+        with lock.open("rb") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError("refusing to modify a live launcher with --no-activate") from exc
+    attempts = state / "attempts"
+    if attempts.exists() and any(p.suffix == ".json" for p in attempts.iterdir()):
+        raise ValueError("finish or cancel campaign roles and wait for retirement first")
+
+
+def default_binary():
+    installed = Path.home() / ".local/bin/cairn-campaign-launch"
+    if installed.is_file():
+        return installed
+    return Path(__file__).resolve().parents[1] / "bin/cairn-campaign-launch"
 
 
 def install(
@@ -75,9 +115,7 @@ def install(
             text=True,
         )
         check_out = json.loads(proc.stdout)
-        name = check_out.get("name")
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("campaign launcher check output missing canonical name")
+        name = checked_name(check_out.get("name"))
         if not allow_not_ready and not check_out.get("route_ready", False):
             reason = check_out.get("route_reason") or "route_unavailable"
             raise ValueError(f"campaign launcher {name} route is not ready: {reason}")
@@ -86,12 +124,12 @@ def install(
         unit_directory.mkdir(parents=True, exist_ok=True)
         with (unit_directory / (".cairn-campaign-launch-" + name + ".lock")).open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            if destination.exists() and not force:
-                existing = json.loads(destination.read_text())
-                if existing.get("capacity_key") != parsed.get("capacity_key") or existing.get("model") != parsed.get("model"):
-                    raise ValueError(
-                        f"refusing to change capacity_key/model of existing launcher {name} without --force"
-                    )
+            if destination.exists():
+                existing = json.loads(destination.read_bytes())
+                if existing != parsed and not force:
+                    raise ValueError(f"refusing to change launcher {name} configuration without --force")
+                if existing != parsed or not activate_unit:
+                    guard_idle(destination, offline=not activate_unit)
             return activate(binary, temp_path, destination, unit_directory, name, activate_unit)
     finally:
         temp_path.unlink(missing_ok=True)
@@ -100,8 +138,11 @@ def install(
 def activate(binary: Path, temp_path: Path, destination: Path, unit_directory: Path, name: str, activate_unit: bool):
     unit = "cairn-campaign-launch-" + name + ".service"
     unit_path = unit_directory / unit
-    if activate_unit and unit_path.exists():
-        subprocess.run(["systemctl", "--user", "stop", unit], check=False)
+    if unit_path.exists():
+        if not activate_unit and unit_directory == Path.home() / ".config/systemd/user" and service_running(unit):
+            raise ValueError("refusing to rewrite a running service with --no-activate")
+        if activate_unit:
+            subprocess.run(["systemctl", "--user", "stop", unit], check=True)
     os.chmod(temp_path, 0o600)
     temp_path.replace(destination)
     write_atomic(unit_path, render_unit(binary, destination, name).encode(), 0o644)
@@ -114,17 +155,31 @@ def activate(binary: Path, temp_path: Path, destination: Path, unit_directory: P
     return destination, unit_path
 
 
-def uninstall(name: str, home: Path, unit_directory: Path, deactivate_unit: bool = True):
-    if not name or "/" in name or "\\" in name or name in (".", ".."):
-        raise ValueError("invalid launcher name")
+def uninstall(name: str, home: Path, unit_directory: Path, deactivate_unit: bool = True, binary=None):
+    checked_name(name)
     unit = "cairn-campaign-launch-" + name + ".service"
     unit_path = unit_directory / unit
     destination = home / "campaign-launchers" / (name + ".json")
     unit_directory.mkdir(parents=True, exist_ok=True)
     with (unit_directory / (".cairn-campaign-launch-" + name + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if deactivate_unit and unit_path.exists():
-            subprocess.run(["systemctl", "--user", "disable", "--now", unit], check=False)
+        if destination.exists():
+            guard_idle(destination, offline=not deactivate_unit)
+        if not deactivate_unit and unit_directory == Path.home() / ".config/systemd/user" and service_running(unit):
+            raise ValueError("refusing to remove a running service with --no-activate")
+        if deactivate_unit:
+            running = unit_path.exists() and service_running(unit)
+            if running:
+                subprocess.run(["systemctl", "--user", "stop", unit], check=True)
+            try:
+                if destination.exists():
+                    subprocess.run([str(binary or default_binary()), "withdraw", "--config", str(destination)], check=True)
+            except Exception:
+                if running:
+                    subprocess.run(["systemctl", "--user", "start", unit], check=True)
+                raise
+            if unit_path.exists():
+                subprocess.run(["systemctl", "--user", "disable", unit], check=True)
         unit_path.unlink(missing_ok=True)
         destination.unlink(missing_ok=True)
         if deactivate_unit:
@@ -136,20 +191,20 @@ def uninstall(name: str, home: Path, unit_directory: Path, deactivate_unit: bool
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=Path.home() / ".local/bin/cairn-campaign-launch")
+    parser.add_argument("--binary", type=Path, default=default_binary())
     parser.add_argument("--config", type=Path)
     parser.add_argument("--home", type=Path, default=Path.home() / ".local/share/cairn")
     parser.add_argument("--unit-directory", type=Path, default=Path.home() / ".config/systemd/user")
     parser.add_argument("--no-activate", action="store_true", help="write config and unit without enabling via systemctl")
     parser.add_argument("--allow-not-ready", action="store_true", help="install even when check reports route_ready=false")
-    parser.add_argument("--force", action="store_true", help="allow replacing an existing launcher's capacity_key or model")
+    parser.add_argument("--force", action="store_true", help="allow replacing an existing launcher's configuration")
     parser.add_argument("--uninstall", action="store_true", help="stop, disable, and remove the named launcher unit and config")
     parser.add_argument("--name", help="launcher name (required with --uninstall)")
     args = parser.parse_args()
     if args.uninstall:
         if not args.name:
             parser.error("--name is required with --uninstall")
-        uninstall(args.name, args.home.resolve(), args.unit_directory.resolve(), deactivate_unit=not args.no_activate)
+        uninstall(args.name, args.home.resolve(), args.unit_directory.resolve(), deactivate_unit=not args.no_activate, binary=args.binary.resolve())
     else:
         if not args.config:
             parser.error("--config is required unless --uninstall is set")

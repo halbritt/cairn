@@ -494,9 +494,9 @@ func (s *Store) ChangeCampaignLauncherHealth(ctx context.Context, req CampaignLa
 		return CampaignLauncherSlot{}, failure("INVALID_REQUEST", "campaign launcher health requires valid name, supervisor_id and expected_revision")
 	}
 	switch req.Health {
-	case "available", "paused", "unavailable":
+	case "available", "paused", "unavailable", "withdraw":
 	default:
-		return CampaignLauncherSlot{}, failure("INVALID_REQUEST", "campaign launcher health must be available, paused or unavailable")
+		return CampaignLauncherSlot{}, failure("INVALID_REQUEST", "campaign launcher health must be available, paused, unavailable or withdraw")
 	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" || len(reason) > 280 || strings.ContainsRune(reason, 0) {
@@ -506,8 +506,52 @@ func (s *Store) ChangeCampaignLauncherHealth(ctx context.Context, req CampaignLa
 		return CampaignLauncherSlot{}, failure("INVALID_REQUEST", "campaign launcher route_reason is oversized or invalid")
 	}
 	return mutate(ctx, s, "campaign-launcher-health", req.RequestID, req, func(tx pgx.Tx) (CampaignLauncherSlot, error) {
+		if req.Health == "withdraw" {
+			if err = lock(ctx, tx, "campaign-staffing-profile:"+req.Repo); err != nil {
+				return CampaignLauncherSlot{}, err
+			}
+			if err = lock(ctx, tx, "campaign-launcher-register:"+req.Repo); err != nil {
+				return CampaignLauncherSlot{}, err
+			}
+		}
 		if err = lock(ctx, tx, "campaign-launcher:"+req.Repo+":"+req.Name); err != nil {
 			return CampaignLauncherSlot{}, err
+		}
+		if req.Health == "withdraw" {
+			// An offline installation can still be removed by its owner. The
+			// exact supervisor and revision fence a concurrent replacement.
+			l, err := scanCampaignLauncher(tx.QueryRow(ctx, `SELECT `+campaignLauncherColumns+` FROM cairn.campaign_launcher WHERE repo=$1 AND name=$2 FOR UPDATE`, req.Repo, req.Name))
+			if errors.Is(err, pgx.ErrNoRows) {
+				return l, failure("STALE_WORKER", "launcher no longer registered")
+			}
+			if err != nil {
+				return l, err
+			}
+			if l.Owner != s.channel.Principal {
+				return l, failure("AUTHORITY_DENIED", "launcher belongs to another profile")
+			}
+			if l.SupervisorID != req.SupervisorID {
+				return l, failure("STALE_WORKER", "launcher supervisor was replaced")
+			}
+			if l.Revision != req.ExpectedRevision {
+				return l, failure("VERSION_CONFLICT", "launcher revision changed concurrently")
+			}
+			var held bool
+			if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM cairn.campaign_start_role r
+    JOIN cairn.campaign_start s USING(repo,start_id)
+    WHERE r.repo=$1 AND r.launcher_id=$2 AND r.mode='headless'
+    AND r.state IN ('planned','launching','bound','enrolled')
+    AND s.state NOT IN ('completed','cancelled'))`, req.Repo, req.Name).Scan(&held); err != nil {
+				return l, err
+			}
+			if held {
+				return l, failure("INVALID_STATE", "finish or cancel campaign roles before withdrawing this launcher")
+			}
+			if _, err = tx.Exec(ctx, `DELETE FROM cairn.campaign_launcher WHERE repo=$1 AND name=$2`, req.Repo, req.Name); err != nil {
+				return l, err
+			}
+			l.Online, l.RouteReady, l.Health, l.ActiveCount = false, false, "withdrawn", 0
+			return l, nil
 		}
 		l, err := s.claimCampaignLauncher(ctx, tx, req.Repo, req.Name, req.SupervisorID)
 		if err != nil {
