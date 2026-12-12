@@ -158,9 +158,15 @@ you want dispatch.
 
 `driver` is `command-session` for a command-line harness such as Claude Code,
 OpenCode or Agy, or `codex-app-server` for Codex. A `command-session` command
-must run one turn without interactive prompts and print a JSON line that
-carries the session ID (`session_id`, `thread_id` or `native_session_id`), so
-the launcher can resume it. Choose the harness's permission settings for
+must run one turn without interactive prompts. It must print JSON that
+carries the session ID in `native_session_id`, `conversation_id`,
+`session_id` or `thread_id`, so the launcher can resume the session. The
+JSON can be the whole output, even across several lines, or one line among
+other output. For Agy, use `--print --output-format json` in `command`
+and add `--conversation {native_session_id}` in `resume_command`. If the
+harness's hook has already recorded the session ID, that ID wins, and output
+that names a different session fails the role.
+Choose the harness's permission settings for
 unattended work yourself; the launcher does not change them. The command
 templates accept `{prompt}`, `{native_session_id}`, `{workspace}`, `{role}`,
 `{slot}`, `{harness}`, `{model}`, `{route}`, `{start_id}` and `{attempt_id}`.
@@ -409,7 +415,7 @@ through these states:
 | `ready` | Every required role is enrolled |
 | `partial` | Some roles are enrolled and at least one failed or is blocked |
 | `completed` | The lead recorded the result |
-| `cancelled` | The chief, the lead or an operator cancelled the start |
+| `cancelled` | The chief, the campaign root or an operator cancelled the start |
 
 Each entry in `roles` has a `state` (`planned`, `launching`, `bound`,
 `enrolled`, `blocked`, `failed`, `declined` or `released`), its `mode`
@@ -444,14 +450,16 @@ The retried role gets a new candidate and its `attempt` count goes up.
 Repeating the call with the same request UUID returns the same result. Omit
 `--role` to retry every retryable role, and add `--override-file` or
 `--role-override` to change the preferences for the retry. Only the chief,
-the accepted lead or an operator can retry, reconcile or cancel a start.
+the current campaign root or an operator can retry, reconcile or cancel a
+start. The root is the accepted lead until it hands the campaign to another
+session.
 
 The preferences belong to the chief until the lead accepts. From then on, new
 sessions join the lead's team. The chief can still retry, but only with the
 accepted preferences: leave out the overrides, or repeat them unchanged. To
 change staffing after acceptance, the current campaign root or an operator
-runs the retry. Anyone else is refused with `AUTHORITY_DENIED`. The root can
-preview such a retry with
+runs the retry. Anyone else is refused with `AUTHORITY_DENIED`. The same
+rule applies to a retry preview. The root can preview a retry with
 `cairn campaign preview --start-id START_ID --role ROLE`, even for a start
 that it did not create.
 
