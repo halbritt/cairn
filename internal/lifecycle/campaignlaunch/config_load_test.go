@@ -73,3 +73,59 @@ func TestLoadConfigRequiresSafeFileAndOneJSONDocument(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigCollectionAndPaths(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testLauncherBaseConfig(dir, "command-session", "/bin/sh", filepath.Join(dir, "auth.json"), dir)
+	path := filepath.Join(dir, "launcher.json")
+	for _, repo := range []string{"my-team", "team/./project", "研究 group", strings.Repeat("é", 128), "/legacy/checkout"} {
+		cfg.Repo = repo
+		if err := writeJSONAtomic(path, cfg); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LoadConfig(path)
+		if err != nil || got.Repo != repo {
+			t.Errorf("collection %q loaded as %q, error %v", repo, got.Repo, err)
+		}
+	}
+	for _, repo := range []string{"", "*", " ", " team", "/team ", "/x\ny", "/x\x00y", "/bad\xff", "/" + strings.Repeat("é", 128)} {
+		cfg.Repo = repo
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("invalid collection accepted: %q", repo)
+		}
+	}
+
+	// encoding/json silently replaces invalid text during decoding.
+	cfg.Repo = "/legacy/checkout"
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"/bad\xff", `/bad\ud800`} {
+		if err := os.WriteFile(path, []byte(strings.Replace(string(raw), cfg.Repo, invalid, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(path); err == nil {
+			t.Errorf("malformed collection text accepted: %q", invalid)
+		}
+	}
+
+	cfg.Repo = "my-team"
+	for field, set := range map[string]func(*Config, string){
+		"socket":                  func(c *Config, p string) { c.Socket = p },
+		"token_file":              func(c *Config, p string) { c.TokenFile = p },
+		"session_token_file":      func(c *Config, p string) { c.SessionTokenFile = p },
+		"state_directory":         func(c *Config, p string) { c.StateDirectory = p },
+		"workspaces":              func(c *Config, p string) { c.Workspaces = []string{p} },
+		"allow_worktree_roots":    func(c *Config, p string) { c.AllowWorktreeRoots = []string{p} },
+		"subscription_auth_files": func(c *Config, p string) { c.SubscriptionAuthFiles = []string{p + "/auth.json"} },
+	} {
+		for _, p := range []string{"relative", "/tmp/../dir"} {
+			bad := cfg
+			set(&bad, p)
+			if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), field) {
+				t.Errorf("expected %s to reject %q, got %v", field, p, err)
+			}
+		}
+	}
+}

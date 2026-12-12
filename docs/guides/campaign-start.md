@@ -134,8 +134,11 @@ bytes or readable by anyone but you. They also refuse one in which both
 settings name the same file.
 
 This example runs Claude Code headless with four slots, one per default role.
-Save it as `starter.json`, replacing each example path with a real absolute
-path (JSON does not expand shell variables):
+Save it as `starter.json`. Set `repo` to the exact collection name you passed
+to `cairn profile create --repo`. For example, if you used `--repo my-team`,
+set `"repo": "my-team"`. The example uses the checkout path as the collection
+name. The socket, token files, state directory and workspaces always need
+absolute paths. JSON does not expand shell variables.
 
 ```json
 {

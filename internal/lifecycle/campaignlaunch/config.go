@@ -14,6 +14,8 @@ import (
 	"syscall"
 
 	"github.com/halbritt/cairn/core"
+	"github.com/halbritt/cairn/internal/collection"
+	"github.com/halbritt/cairn/internal/jsontext"
 )
 
 const ConfigSchema = "cairn.campaign-launcher/1"
@@ -128,6 +130,9 @@ func LoadConfig(path string) (Config, error) {
 	if len(raw) > 256*1024 {
 		return cfg, fmt.Errorf("campaign launcher config exceeds 256 KiB")
 	}
+	if err := jsontext.CheckUnicode(raw); err != nil {
+		return cfg, fmt.Errorf("invalid campaign launcher config: %w", err)
+	}
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
@@ -220,10 +225,12 @@ func (c Config) Validate() error {
 	if c.Schema != ConfigSchema {
 		return fmt.Errorf("campaign launcher schema must be %s", ConfigSchema)
 	}
+	if !collection.ValidName(c.Repo) {
+		return fmt.Errorf("repo must name an exact collection (1-256 UTF-8 bytes, no wildcard, controls, or surrounding whitespace)")
+	}
 	for _, p := range []struct {
 		name, val string
 	}{
-		{"repo", c.Repo},
 		{"socket", c.Socket},
 		{"token_file", c.TokenFile},
 		{"state_directory", c.StateDirectory},

@@ -501,6 +501,7 @@ echo '{"native_session_id":"sess-cmd-1"}'
 		t.Fatal(err)
 	}
 	cfg := testLauncherBaseConfig(tmp, "command-session", script, authPath, tmp)
+	cfg.Repo = "my-team"
 	cfg.ResumeCommand = []string{script}
 	cfgPath := filepath.Join(tmp, "launcher.json")
 	if err := writeJSONAtomic(cfgPath, cfg); err != nil {
@@ -520,8 +521,8 @@ echo '{"native_session_id":"sess-cmd-1"}'
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(api.binds) != 1 || api.binds[0]["agent_id"] != agentID {
-		t.Fatalf("expected bind call with agent_id %s, got %+v", agentID, api.binds)
+	if len(api.binds) != 1 || api.binds[0]["agent_id"] != agentID || api.binds[0]["repo"] != cfg.Repo {
+		t.Fatalf("expected bind call with agent_id %s and repo %q, got %+v", agentID, cfg.Repo, api.binds)
 	}
 	callsRaw, err := os.ReadFile(marker)
 	if err != nil {

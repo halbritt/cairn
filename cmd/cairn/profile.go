@@ -6,9 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/halbritt/cairn/internal/collection"
 	"github.com/halbritt/cairn/internal/statefile"
 	"github.com/halbritt/cairn/localapi"
 )
@@ -54,7 +53,7 @@ func profileCommand(args []string) (any, error) {
 	if f.NArg() != 0 || !agentProfileName.MatchString(*name) {
 		return nil, invalid("profile create requires --name matching [a-z][a-z0-9-]{0,63} and no positional arguments")
 	}
-	if *repo == "" || *repo == "*" || len(*repo) > 256 || !utf8.ValidString(*repo) || strings.TrimSpace(*repo) != *repo || strings.ContainsFunc(*repo, unicode.IsControl) {
+	if !collection.ValidName(*repo) {
 		return nil, invalid("--repo must name an exact collection (1-256 UTF-8 bytes, no wildcard, controls, or surrounding whitespace)")
 	}
 	if *destination != "local" && *destination != "hosted" {
