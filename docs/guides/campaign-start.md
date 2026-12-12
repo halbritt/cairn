@@ -203,13 +203,27 @@ cairn campaign launchers --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION"
 `subscription_oauth_required` (a Codex sign-in that holds only an API key).
 The installer copies the configuration to
 `$CAIRN_HOME/campaign-launchers/starter.json` and enables
-`cairn-campaign-launch-starter.service`. Add `--no-activate` to write the
-files without starting the service. Each role then runs in its own user
-unit, `cairn-campaign-role-PREFIX-ATTEMPT_ID.service`. `PREFIX` is the first
-eight hex digits of the SHA-256 of the launcher's `name`, so two launchers on
-one host never manage each other's roles.
-`cairn-campaign-launch status --config FILE` lists the active attempts, and
-`systemctl --user list-units 'cairn-campaign-role-*'` lists the units. Set
+`cairn-campaign-launch-starter.service`. The service notifies systemd only
+after the launcher has registered with the API, so the installer returns
+once the launcher is registered. Add `--no-activate` to write the files
+without starting the service.
+
+Pass `--binary` as shown, or copy `bin/cairn-campaign-launch` to
+`~/.local/bin/` first. The default `--binary` is
+`~/.local/bin/cairn-campaign-launch`, and the installer does not put the
+executable there for you.
+
+To change an installed configuration, run the installer again with
+`--force`; without it, the installer refuses the change. It also refuses
+`--no-activate` while the launcher's service is active, because that would
+replace the configuration under a running launcher.
+
+Each role then runs in its own user unit,
+`cairn-campaign-role-PREFIX-ATTEMPT_ID.service`. `PREFIX` is the first 16 hex
+digits of the SHA-256 of the collection path, a NUL byte and the launcher's
+`name`. Launchers for different collections, or with different names, never
+manage each other's roles. `cairn-campaign-launch status --config FILE`
+prints the launcher's `unit_prefix` and its active attempts. Set
 `"unit_mode": "process"` to run roles as child processes of the launcher
 service instead of as units.
 
@@ -752,14 +766,18 @@ candidate. Settle its inbox, then preview again.
   `systemctl --user disable --now cairn-campaign-launch-starter.service`.
   Each running role is its own user unit,
   `cairn-campaign-role-PREFIX-ATTEMPT_ID.service`, and keeps running. Stop
-  one with `systemctl --user stop` and the unit name from
-  `systemctl --user list-units 'cairn-campaign-role-*'`. When the launcher
+  one with `systemctl --user stop`, using the `unit_prefix` and attempt that
+  `cairn-campaign-launch status --config FILE` prints. When the launcher
   starts again, it stops the roles of finished or cancelled starts and
   resumes the rest. With `"unit_mode": "process"`, a role process that an
   earlier launcher started is asked to stop itself. The launcher never
   signals a process ID read from disk.
-- Remove a launcher's unit and configuration with
+- Remove a launcher with
   `python3 scripts/install-campaign-launcher.py --uninstall --name starter --home "$CAIRN_HOME"`.
+  Uninstall refuses while the launcher still runs roles, so finish or cancel
+  their campaigns first. It stops the service, withdraws the launcher's
+  registration so that previews no longer offer its slots, and removes the
+  unit and configuration. With `--no-activate`, it removes only the files.
 - Return a stored layer to the built-in topology by writing an empty
   preferences object at the next revision:
   `printf '{}' | cairn campaign config set --operator --repo "$COLLECTION" --stdin --expected-revision N`.

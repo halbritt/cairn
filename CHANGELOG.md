@@ -51,8 +51,11 @@ processes.
   can be retried. When a start completes or is cancelled, the launcher stops
   its headless roles. Each role runs in its own
   `cairn-campaign-role-PREFIX-ATTEMPT_ID.service` unit, with a prefix derived
-  from the launcher name. `scripts/install-campaign-launcher.py` installs one
-  launcher as a user service, and `--uninstall --name NAME` removes it. See
+  from the collection and launcher name; `cairn-campaign-launch status`
+  prints it. `scripts/install-campaign-launcher.py` installs one launcher as
+  a user service that is ready once registered, needs `--force` to change an
+  installed configuration, and with `--uninstall --name NAME` withdraws and
+  removes an idle launcher. See
   [configure a headless launcher](docs/guides/campaign-start.md#2-configure-a-headless-launcher).
 - A Hermes chief can run without a terminal multiplexer. Install its
   coordination plugin with `scripts/install-agent-coordination.py --harness
