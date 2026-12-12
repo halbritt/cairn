@@ -22,7 +22,7 @@ func TestCampaignStartLaunchAuthorityByPrincipal(t *testing.T) {
 	owner := testStore(t, Channel{Principal: "launcher-" + f.repo, Repo: f.repo, CampaignLauncher: true})
 	registrar, stranger, op := f.receiver, f.sender, f.operator()
 	if _, err := owner.RegisterCampaignLauncher(ctx, RegisterCampaignLauncherRequest{RequestID: uuid.NewString(), Repo: f.repo, Spec: CampaignLauncherSpec{
-		Name: "slot-launcher", Harness: "test-harness", Model: "test-model", Driver: "headless", Route: "subscription",
+		Name: "slot-launcher", Harness: "codex", Model: "test-model", Driver: "headless", Route: "subscription",
 		CapacityKey: "cap-slot-launcher", MaxConcurrent: 2, Workspaces: []string{"/work/test"}, LaunchSpacingSeconds: 1,
 		Slots: []CampaignLauncherCapacitySlot{{ID: "slot-a", CapacityKey: "cap-slot-a", Capabilities: []string{"review"}}},
 	}}, f.dest); err != nil {
@@ -182,7 +182,7 @@ func TestCampaignStartBindRestartRebindAndWorkspaceCheck(t *testing.T) {
 
 	if _, err := owner.RegisterCampaignLauncher(ctx, RegisterCampaignLauncherRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Spec: CampaignLauncherSpec{
-			Name: "rebind-launcher", Harness: "generic", Model: "doc-model", Driver: "headless", Route: "subscription",
+			Name: "rebind-launcher", Harness: "codex", Model: "doc-model", Driver: "headless", Route: "subscription",
 			CapacityKey: "cap-rebind-launcher", MaxConcurrent: 2, Workspaces: []string{"/work/test"}, LaunchSpacingSeconds: 1,
 			Slots: []CampaignLauncherCapacitySlot{{ID: "doc", CapacityKey: "cap-rebind-doc", Capabilities: []string{"docs"}}},
 		},
@@ -204,7 +204,7 @@ func TestCampaignStartBindRestartRebindAndWorkspaceCheck(t *testing.T) {
 	inv.Targets["reviewer-e"] = CampaignStartTarget{Mode: "existing", AgentID: revExisting.AgentID}
 	slotID := "launcher:rebind-launcher:doc"
 	inv.Candidates = append(inv.Candidates, CampaignStaffingCandidate{
-		ID: slotID, CapacityKey: "cap-rebind-doc", Harness: "generic", Model: "doc-model",
+		ID: slotID, CapacityKey: "cap-rebind-doc", Harness: "codex", Model: "doc-model",
 		Capabilities: []string{"docs"}, Routes: []CampaignStaffingRoute{{ID: "subscription", Ready: true}},
 	})
 	inv.Targets[slotID] = CampaignStartTarget{Mode: "headless", LauncherID: "rebind-launcher", Workspace: "/work/test"}

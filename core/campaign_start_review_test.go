@@ -829,3 +829,79 @@ func TestCampaignStartRebindKeepsRootTeamChanges(t *testing.T) {
 		t.Fatal("rotated rebind reactivated a member the root removed")
 	}
 }
+
+// TestCampaignStartBindMatchesStaffingDecision (R-M4): bind and rebind
+// compare the session with the role's staffing decision. A session of
+// another harness, one reporting another model, or one in another workspace
+// is refused without using the attempt. A reported model alias
+// of the decided model binds, and so does a harness that reports no model.
+func TestCampaignStartBindMatchesStaffingDecision(t *testing.T) {
+	ctx := context.Background()
+	x := newCampaignStartFixture(t)
+	f := x.f
+	st, err := x.start(t, x.chiefView, "bind-decision", x.inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = x.accept(x.leadView, st.StartID); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := claim.Launch.AttemptID
+	if r := claim.Start.Roles; len(r) == 0 {
+		t.Fatal("claim has no roster")
+	}
+	session := func(binding, harness, model, workspace string, roleAttempt string) AgentInstance {
+		t.Helper()
+		req := f.registration(nativeAgent{Binding: binding, Harness: harness})
+		req.Metadata.ObservedModel = model
+		req.Metadata.Workspace = workspace
+		req.RoleAttemptID = roleAttempt
+		return f.registerRequest(req, f.receiver, f.dest)
+	}
+	bind := func(a AgentInstance) (CampaignStart, error) {
+		return x.launcherView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
+			AttemptID: attempt, AgentID: a.AgentID, ExecutionID: a.ExecutionID}, f.dest)
+	}
+	for _, c := range []struct {
+		name, harness, model, workspace, want string
+	}{
+		{"harness", "claude", "", "/work/test", "staffed for harness codex"},
+		{"model", "codex", "other-model", "/work/test", "staffed for model test-model"},
+		{"workspace", "codex", "", "/work/other", "does not match role workspace"},
+	} {
+		_, err := bind(session("cs-decision-"+c.name, c.harness, c.model, c.workspace, ""))
+		requireCode(t, err, "VERSION_CONFLICT")
+		if err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%s refusal: %v", c.name, err)
+		}
+	}
+	right := session("cs-decision-right", "codex", "test-model[1m]", "/work/test", "")
+	bound, err := bind(right)
+	if err != nil {
+		t.Fatalf("matching session with a model alias: %v", err)
+	}
+	if r := requireRole(t, bound, "reviewer", CampaignRoleEnrolled); r.Principal != right.Inbox || r.Attempt != 1 {
+		t.Fatalf("bound reviewer: %+v", r)
+	}
+	// A restart that comes back as another harness cannot rebind the role.
+	restarted := session("cs-decision-right", "claude", "", "/work/test", attempt)
+	_, err = bind(restarted)
+	requireCode(t, err, "VERSION_CONFLICT")
+	if r := requireRole(t, x.mustStart(t, st.StartID), "reviewer", CampaignRoleEnrolled); r.ExecutionID != right.ExecutionID {
+		t.Fatalf("refused rebind moved the execution: %+v", r)
+	}
+}
+
+// mustStart reads a start as its chief.
+func (x *campaignStartFixture) mustStart(t *testing.T, startID string) CampaignStart {
+	t.Helper()
+	st, err := x.chiefView.GetCampaignStart(context.Background(), GetCampaignStartRequest{Repo: x.f.repo, StartID: startID}, x.f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}

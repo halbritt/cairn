@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -468,7 +469,7 @@ func (s *Store) BindCampaignStartRole(ctx context.Context, req BindCampaignStart
 			(r.Launch.ExpectedNativeSession != "" && r.Launch.ExpectedNativeSession != sess.Native)) {
 			return empty, failure("AUTHORITY_DENIED", "session does not match the binding the launch claimed")
 		}
-		if err = checkCampaignStartSessionWorkspace(r.Workspace, sess.Workspace); err != nil {
+		if err = checkCampaignStartSessionDecision(r, sess); err != nil {
 			return empty, err
 		}
 		if code, detail, err := m.sessionAvailability(principal, sess); err != nil {
@@ -510,8 +511,11 @@ func (s *Store) BindCampaignStartRole(ctx context.Context, req BindCampaignStart
 }
 
 func checkCampaignStartSessionWorkspace(roleWS, sessionWS string) error {
-	if roleWS == "" || sessionWS == "" {
+	if roleWS == "" {
 		return nil
+	}
+	if sessionWS == "" {
+		return failure("VERSION_CONFLICT", "session reports no workspace; the role runs in "+roleWS)
 	}
 	want, err := resolveStaffingWorkspace(roleWS)
 	if err != nil {
@@ -525,6 +529,50 @@ func checkCampaignStartSessionWorkspace(roleWS, sessionWS string) error {
 		return failure("VERSION_CONFLICT", "session workspace "+sessionWS+" does not match role workspace "+roleWS)
 	}
 	return nil
+}
+
+// checkCampaignStartSessionDecision compares a session with the role's
+// staffing decision: the decided harness must be the session's harness and
+// the workspace its workspace. A reported model must name the decided model;
+// a harness that reports none is not refused for it. Capacity is fixed by the
+// claim: only the claimed launcher's owner binds its attempt.
+func checkCampaignStartSessionDecision(r CampaignStartRole, sess campaignStartSession) error {
+	if r.Harness != "" && !strings.EqualFold(r.Harness, sess.Harness) {
+		got := sess.Harness
+		if got == "" {
+			got = "no harness"
+		}
+		return failure("VERSION_CONFLICT", "session reports "+got+"; role "+r.Role+" was staffed for harness "+r.Harness)
+	}
+	if r.Model != "" && sess.Model != "" && !campaignStartModelMatches(r.Model, sess.Model) {
+		return failure("VERSION_CONFLICT", "session reports model "+sess.Model+"; role "+r.Role+" was staffed for model "+r.Model)
+	}
+	return checkCampaignStartSessionWorkspace(r.Workspace, sess.Workspace)
+}
+
+// campaignStartModelMatches accepts a reported model that names the decided
+// one: the same identifier, or one carrying each of its tokens (an alias such
+// as "opus" against "claude-opus-5-5", or a context suffix).
+func campaignStartModelMatches(decided, reported string) bool {
+	if strings.EqualFold(decided, reported) {
+		return true
+	}
+	split := func(v string) []string {
+		return strings.FieldsFunc(strings.ToLower(v), func(c rune) bool {
+			return !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9')
+		})
+	}
+	have := split(reported)
+	want := split(decided)
+	if len(want) == 0 {
+		return false
+	}
+	for _, w := range want {
+		if !slices.Contains(have, w) {
+			return false
+		}
+	}
+	return true
 }
 
 // rebindCampaignStartRoleTx allows an authorized launcher owner or operator to
@@ -556,7 +604,7 @@ func (s *Store) rebindCampaignStartRoleTx(ctx context.Context, tx pgx.Tx, m *cam
 		(r.expectedNativeSession != "" && r.expectedNativeSession != sess.Native) {
 		return empty, failure("AUTHORITY_DENIED", "session does not match the binding the launch claimed")
 	}
-	if err = checkCampaignStartSessionWorkspace(r.Workspace, sess.Workspace); err != nil {
+	if err = checkCampaignStartSessionDecision(r, sess); err != nil {
 		return empty, err
 	}
 	// A rebind moves only the role's execution. The team stays as the root

@@ -22,7 +22,7 @@ type campaignStartFixture struct {
 }
 
 func campaignStartCandidate(id, capability string) CampaignStaffingCandidate {
-	return CampaignStaffingCandidate{ID: id, CapacityKey: "cap-" + id, Harness: "test-harness", Model: "test-model",
+	return CampaignStaffingCandidate{ID: id, CapacityKey: "cap-" + id, Harness: "codex", Model: "test-model",
 		Capabilities: []string{capability}, Routes: []CampaignStaffingRoute{{ID: "subscription", Ready: true}}}
 }
 
@@ -41,7 +41,7 @@ func newCampaignStartFixture(t *testing.T) *campaignStartFixture {
 	if _, err := x.launcherView.RegisterCampaignLauncher(context.Background(), RegisterCampaignLauncherRequest{
 		RequestID: uuid.NewString(), Repo: f.repo,
 		Spec: CampaignLauncherSpec{
-			Name: "launcher-1", Harness: "test-harness", Model: "test-model", Driver: "command-session",
+			Name: "launcher-1", Harness: "codex", Model: "test-model", Driver: "command-session",
 			Route: "subscription", CapacityKey: "cap-launcher-1", MaxConcurrent: 4, LaunchSpacingSeconds: 1,
 			Workspaces: []string{"/work/test"},
 		},

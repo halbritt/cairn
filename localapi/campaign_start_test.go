@@ -116,19 +116,25 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 		t.Fatal(err)
 	}
 
-	reg := func(c *localapi.Client, native, project, ws, state string) core.AgentInstance {
+	// regAs registers a session of one harness and model. A headless role
+	// session must be the harness and model its slot was staffed for.
+	regAs := func(c *localapi.Client, native, project, ws, state, harness, model string) core.AgentInstance {
 		t.Helper()
 		var inst core.AgentInstance
 		if err := c.Call(ctx, "agent-register", core.RegisterAgentRequest{
 			RequestID: uuid.NewString(), Repo: repo, Binding: "e2e-" + native, NativeSessionID: native,
 			Metadata: core.AgentMetadata{
-				Harness: "generic", Model: "m1", Project: project, Workspace: ws,
+				Harness: harness, Model: model, Project: project, Workspace: ws,
 				State: state, DeliveryMode: "existing-session",
 			},
 		}, &inst); err != nil {
 			t.Fatalf("register %s: %v", native, err)
 		}
 		return inst
+	}
+	reg := func(c *localapi.Client, native, project, ws, state string) core.AgentInstance {
+		t.Helper()
+		return regAs(c, native, project, ws, state, "generic", "m1")
 	}
 
 	chief := reg(chiefBase, "chief", "cairn", realWS, "idle")
@@ -239,7 +245,7 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 	if _, err := lc.RenewLaunch(ctx, repo, st.StartID, "lead", claimedLead.AttemptID, 90); err != nil {
 		t.Fatalf("renew lead: %v", err)
 	}
-	leadInst := reg(launcherBase, "headless-lead", "cairn", linkWS, "idle")
+	leadInst := regAs(launcherBase, "headless-lead", "cairn", linkWS, "idle", "codex", "codex-sub")
 	if _, err := lc.BindLaunch(ctx, repo, st.StartID, "lead", claimedLead.AttemptID, leadInst.AgentID, leadInst.ExecutionID); err != nil {
 		t.Fatalf("bind lead: %v", err)
 	}
@@ -278,7 +284,7 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 	// Register headless reviewer under ordinary agent profile (chiefBase) while
 	// binding via dedicated launcher profile (launcherBase) to test AR-B2
 	// distinct credentials (token_file vs session_token_file).
-	revInst := reg(chiefBase, "headless-rev", "cairn", linkWS, "idle")
+	revInst := regAs(chiefBase, "headless-rev", "cairn", linkWS, "idle", "claude", "claude-sub")
 	if _, err := lc.BindLaunch(ctx, repo, st.StartID, "reviewer", claimedRev2.AttemptID, revInst.AgentID, revInst.ExecutionID); err != nil {
 		t.Fatalf("bind reviewer: %v", err)
 	}
