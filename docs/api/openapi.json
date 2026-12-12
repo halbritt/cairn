@@ -17825,6 +17825,9 @@
           },
           "request_id": {
             "type": "string"
+          },
+          "role_attempt_id": {
+            "type": "string"
           }
         },
         "required": [
@@ -17874,6 +17877,12 @@
             ]
           },
           "request_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role_attempt_id": {
             "type": [
               "string",
               "null"
@@ -27157,6 +27166,12 @@
                         ]
                       },
                       "request_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "role_attempt_id": {
                         "type": [
                           "string",
                           "null"

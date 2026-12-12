@@ -236,8 +236,27 @@ func TestCampaignStartBindRestartRebindAndWorkspaceCheck(t *testing.T) {
 		t.Fatalf("initial bind: %+v %v", ready, err)
 	}
 
-	// Re-registering same binding/native rotates execution_id while keeping agent_id.
-	docSess2 := f.register(nativeAgent{Binding: "cs-rebind-doc", Native: "native-doc-1", Workspace: "/work/test"})
+	// AR-M8: Interactive resume (without RoleAttemptID) or wrong RoleAttemptID
+	// while the headless role session is live must be refused with AGENT_BUSY.
+	reRegReq := RegisterAgentRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Binding: "cs-rebind-doc", NativeSessionID: "native-doc-1",
+		Metadata: AgentMetadata{Harness: "codex", Project: "cs", Workspace: "/work/test", State: "idle", DeliveryMode: "existing-session"},
+	}
+	if _, err = f.receiver.RegisterAgent(ctx, reRegReq, f.dest); Code(err) != "AGENT_BUSY" {
+		t.Fatalf("interactive resume without role_attempt_id: %v", err)
+	}
+	reRegReq.RequestID = uuid.NewString()
+	reRegReq.RoleAttemptID = uuid.NewString()
+	if _, err = f.receiver.RegisterAgent(ctx, reRegReq, f.dest); Code(err) != "AGENT_BUSY" {
+		t.Fatalf("resume with wrong role_attempt_id: %v", err)
+	}
+	// Matching RoleAttemptID rotates execution_id while keeping agent_id.
+	reRegReq.RequestID = uuid.NewString()
+	reRegReq.RoleAttemptID = claim.Launch.AttemptID
+	docSess2, err := f.receiver.RegisterAgent(ctx, reRegReq, f.dest)
+	if err != nil {
+		t.Fatalf("resume with matching role_attempt_id: %v", err)
+	}
 	if docSess2.AgentID != docSess1.AgentID || docSess2.ExecutionID == docSess1.ExecutionID {
 		t.Fatalf("expected execution rotation for same agent: %+v vs %+v", docSess1, docSess2)
 	}

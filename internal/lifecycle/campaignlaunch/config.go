@@ -62,6 +62,7 @@ type Config struct {
 	Repo                  string                              `json:"repo"`
 	Socket                string                              `json:"socket"`
 	TokenFile             string                              `json:"token_file"`
+	SessionTokenFile      string                              `json:"session_token_file,omitempty"`
 	Harness               string                              `json:"harness"`
 	Model                 string                              `json:"model,omitempty"`
 	Driver                string                              `json:"driver"`
@@ -202,6 +203,9 @@ func (c Config) Validate() error {
 		if !filepath.IsAbs(p.val) || filepath.Clean(p.val) != p.val {
 			return fmt.Errorf("%s must be a canonical absolute path", p.name)
 		}
+	}
+	if c.SessionTokenFile != "" && (!filepath.IsAbs(c.SessionTokenFile) || filepath.Clean(c.SessionTokenFile) != c.SessionTokenFile) {
+		return fmt.Errorf("session_token_file must be a canonical absolute path")
 	}
 	if err := c.Spec().Validate(); err != nil {
 		return err

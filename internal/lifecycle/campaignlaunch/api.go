@@ -73,7 +73,15 @@ func LauncherIDs(cfg Config) []string {
 }
 
 type Client struct {
-	API APICaller
+	API    APICaller
+	Native APICaller
+}
+
+func (c Client) nativeAPI() APICaller {
+	if c.Native != nil {
+		return c.Native
+	}
+	return c.API
 }
 
 func (c Client) RegisterLauncher(ctx context.Context, cfg Config, activeCount int, routeReady bool, routeReason string) (core.CampaignLauncherSlot, error) {
@@ -235,7 +243,7 @@ func (c Client) FailLaunch(ctx context.Context, repo, startID, role, attemptID, 
 
 func (c Client) LeaveSession(ctx context.Context, session core.AgentSessionRef) error {
 	var out core.AgentInstance
-	return c.API.Call(ctx, "agent-leave", session, &out)
+	return c.nativeAPI().Call(ctx, "agent-leave", session, &out)
 }
 
 func launchFromClaim(claim core.CampaignStartLaunchClaim, wantRole string) (CampaignStartLaunch, error) {
@@ -336,7 +344,7 @@ func (c Client) GetStart(ctx context.Context, repo, startID string) (core.Campai
 
 func (c Client) HeartbeatSession(ctx context.Context, session core.AgentSessionRef) (core.AgentInstance, error) {
 	var out core.AgentInstance
-	if err := c.API.Call(ctx, "agent-heartbeat", session, &out); err != nil {
+	if err := c.nativeAPI().Call(ctx, "agent-heartbeat", session, &out); err != nil {
 		return core.AgentInstance{}, err
 	}
 	if out.AgentID != "" && out.AgentID != session.AgentID {
@@ -350,6 +358,6 @@ func (c Client) HeartbeatSession(ctx context.Context, session core.AgentSessionR
 
 func (c Client) SessionInboxReady(ctx context.Context, session core.AgentSessionRef) (core.SessionInboxReadiness, error) {
 	var out core.SessionInboxReadiness
-	err := c.API.Call(ctx, "session-inbox-ready", session, &out)
+	err := c.nativeAPI().Call(ctx, "session-inbox-ready", session, &out)
 	return out, err
 }

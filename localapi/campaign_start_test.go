@@ -238,15 +238,24 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 	if err != nil {
 		t.Fatalf("re-claim reviewer: %v", err)
 	}
-	revInst := reg(launcherBase, "headless-rev", "cairn", linkWS, "idle")
+	// Register headless reviewer under ordinary agent profile (chiefBase) while
+	// binding via dedicated launcher profile (launcherBase) to test AR-B2
+	// distinct credentials (token_file vs session_token_file).
+	revInst := reg(chiefBase, "headless-rev", "cairn", linkWS, "idle")
 	if _, err := lc.BindLaunch(ctx, repo, st.StartID, "reviewer", claimedRev2.AttemptID, revInst.AgentID, revInst.ExecutionID); err != nil {
 		t.Fatalf("bind reviewer: %v", err)
 	}
 
-	// 8. Verify real queued request wakes idle enrolled role via base-profile HeartbeatSession + SessionInboxReady!
+	// 8. Verify AR-B2 distinct credentials: launcher profile alone cannot
+	// heartbeat/poll the agent profile's session, while Native (session_token_file)
+	// handles HeartbeatSession, SessionInboxReady, and LeaveSession cleanly.
 	revRef := core.AgentSessionRef{AgentID: revInst.AgentID, ExecutionID: revInst.ExecutionID}
+	if _, err := lc.HeartbeatSession(ctx, revRef); core.Code(err) != "NOT_FOUND" {
+		t.Fatalf("expected launcher-only HeartbeatSession to fail NOT_FOUND on agent-owned session, got %v", err)
+	}
+	lc.Native = campaignlaunch.LocalAPICaller{Client: chiefBase}
 	if _, err := lc.HeartbeatSession(ctx, revRef); err != nil {
-		t.Fatalf("base-profile HeartbeatSession failed: %v", err)
+		t.Fatalf("session_token_file HeartbeatSession failed: %v", err)
 	}
 	var workNote core.Record
 	if err := leadAPI.Call(ctx, "create", core.CreateRequest{
@@ -265,7 +274,10 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 	}
 	readyResp, err := lc.SessionInboxReady(ctx, revRef)
 	if err != nil || readyResp.DeliveryID == "" {
-		t.Fatalf("expected base-profile SessionInboxReady to wake idle enrolled reviewer, got %+v err=%v", readyResp, err)
+		t.Fatalf("expected session_token_file SessionInboxReady to wake idle enrolled reviewer, got %+v err=%v", readyResp, err)
+	}
+	if err := lc.LeaveSession(ctx, revRef); err != nil {
+		t.Fatalf("expected session_token_file LeaveSession to succeed, got %v", err)
 	}
 
 	// 9. Lead records reviewed result -> completed!

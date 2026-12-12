@@ -36,6 +36,7 @@ func (e *ProviderFailureError) Error() string {
 
 type RunOptions struct {
 	API          APICaller
+	SessionAPI   APICaller
 	LookupEnv    func(string) string
 	PollInterval time.Duration
 	Log          io.Writer
@@ -67,7 +68,15 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 	if opts.Log == nil {
 		opts.Log = io.Discard
 	}
-	client := Client{API: opts.API}
+	client := Client{API: opts.API, Native: opts.SessionAPI}
+	if client.Native == nil && cfg.SessionTokenFile != "" {
+		nc, err := localapi.NewClient(cfg.Socket, cfg.SessionTokenFile)
+		if err != nil {
+			return err
+		}
+		defer nc.Close()
+		client.Native = LocalAPICaller{Client: nc}
+	}
 	attemptLock, err := acquireAttemptLock(cfg.StateDirectory, attemptID)
 	if err != nil {
 		return err

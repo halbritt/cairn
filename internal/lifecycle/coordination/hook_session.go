@@ -56,6 +56,11 @@ func (c *CLI) registration(config, observation, metadata *value.Value) *value.Va
 	if launchID, _ := c.lookupEnv("CAIRN_CODEX_OWNER_ORIGIN_LAUNCH_ID"); launchID != "" && value.SameText(config.Get("harness"), "codex") {
 		req.Set("launch_id", value.Text(launchID))
 	}
+	if roleObj := config.Get("_role_launch"); value.Truth(roleObj) && roleObj.Kind == value.Object {
+		if aid := roleObj.Get("attempt_id"); value.Truth(aid) {
+			req.Set("role_attempt_id", aid)
+		}
+	}
 	return req
 }
 

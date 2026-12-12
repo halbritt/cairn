@@ -65,6 +65,7 @@ type RegisterAgentRequest struct {
 	Binding         string        `json:"binding"`
 	NativeSessionID string        `json:"native_session_id"`
 	LaunchID        string        `json:"launch_id,omitempty"`
+	RoleAttemptID   string        `json:"role_attempt_id,omitempty"`
 	Metadata        AgentMetadata `json:"metadata"`
 }
 
@@ -192,6 +193,9 @@ func (s *Store) RegisterAgent(ctx context.Context, req RegisterAgentRequest, des
 	if !eventName.MatchString(req.Binding) || strings.TrimSpace(req.NativeSessionID) == "" || len(req.NativeSessionID) > 256 || strings.ContainsRune(req.NativeSessionID, 0) {
 		return AgentInstance{}, failure("INVALID_REQUEST", "bounded launcher binding and native session ID required")
 	}
+	if req.RoleAttemptID != "" && validID(req.RoleAttemptID) != nil {
+		return AgentInstance{}, failure("INVALID_REQUEST", "role_attempt_id must be a canonical UUID")
+	}
 	if err := req.Metadata.validate(); err != nil {
 		return AgentInstance{}, err
 	}
@@ -233,6 +237,26 @@ func (s *Store) RegisterAgent(ctx context.Context, req RegisterAgentRequest, des
 			}
 			if held {
 				return AgentInstance{}, failure("AGENT_BUSY", "reconcile the active delivery attempt before resuming this agent")
+			}
+			var roleAttempt string
+			roleErr := tx.QueryRow(ctx, `SELECT r.bound_attempt_id::text
+				FROM cairn.agent_session a
+				JOIN cairn.campaign_start_role r ON r.repo=a.repo AND r.principal='agent/'||a.agent_id::text
+				JOIN cairn.campaign_start s ON s.repo=r.repo AND s.start_id=r.start_id
+				WHERE a.agent_id=$1
+				  AND NOT a.stopped
+				  AND a.expires_at>clock_timestamp()
+				  AND a.database_generation=$2
+				  AND r.mode='headless'
+				  AND r.state IN ('bound','enrolled')
+				  AND r.bound_attempt_id IS NOT NULL
+				  AND s.state IN ('awaiting_lead','lead_unavailable','enrolling','partial','ready')
+				LIMIT 1`, existing, generation).Scan(&roleAttempt)
+			if roleErr != nil && !errors.Is(roleErr, pgx.ErrNoRows) {
+				return AgentInstance{}, roleErr
+			}
+			if roleAttempt != "" && req.RoleAttemptID != roleAttempt {
+				return AgentInstance{}, failure("AGENT_BUSY", "session is held by active headless campaign role attempt")
 			}
 			instance, err = scanAgentSession(tx.QueryRow(ctx, `UPDATE cairn.agent_session SET execution_id=$2,database_generation=$3,metadata=$4,visibility=$5,context_revision=context_revision+1,last_seen=clock_timestamp(),expires_at=clock_timestamp()+interval '90 seconds',stopped=false WHERE agent_id=$1 RETURNING `+agentSessionColumns, existing, uuid.NewString(), generation, req.Metadata, dest.Name))
 		}
