@@ -30,7 +30,10 @@ processes.
   delivery, and `preview --local` shows and snapshots that team. A preview
   marks an existing session's model as `session_reported` and its route as
   `unverified`. A newer notice about a
-  start replaces the chief's older pending notice on the same topic. Stored
+  start replaces the chief's older pending notice on the same topic. A role
+  whose session fails after it was staffed becomes `failed` and can be
+  retried. An accepted lead's failure needs a coordinator handoff
+  (`cairn ledger handoff`) followed by `cairn campaign reconcile`. Stored
   preferences change only through the operator CLI. The `cairn campaign`
   commands and the single `cairn_campaign` MCP tool cover the same actions.
   See
@@ -44,8 +47,12 @@ processes.
   the launcher service reads it. Its `session_token_file` is the ordinary
   profile that the role harness's coordination hooks use. A launched role
   registers under that ordinary profile, and its launch context carries no
-  launcher credential. Subscription-only launchers strip paid API keys
-  and check the harness sign-in, and a quota or authentication failure marks
+  launcher credential. `session_token_file` is required, must be an
+  owner-only file distinct from `token_file`, and must own the session the
+  launcher binds. The launcher binds a role as soon as its hook reports the
+  session. Subscription-only launchers strip paid API keys, refuse provider
+  arguments, environment and settings, and check the harness sign-in, and a
+  quota or authentication failure marks
   the launcher unavailable without falling back to another provider. After a
   restart the launcher resumes saved sessions or fails lost launches so they
   can be retried. When a start completes or is cancelled, the launcher stops

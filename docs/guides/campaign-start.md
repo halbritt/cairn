@@ -111,12 +111,21 @@ When the launcher starts a role, the harness receives only a launch context.
 This is an owner-only file that names the start, the role and the attempt.
 It holds no credential and no token path. The harness's own hook registers
 the session with the `roles` profile, and then writes the session's agent and
-execution UUIDs back to that file. The launcher polls that session with
-`session_token_file`. Then it makes the single bind call with its own
-`token_file`. Cairn binds the role only after the reported UUIDs match an
-online session. If a role does not register and bind within
-`bind_timeout_seconds` (default 120, at most 3600), its launch fails with
-`bind_timeout`.
+execution UUIDs back to that file. The launcher binds the role as soon as
+that report appears, even while the first turn is still running. First it
+uses `session_token_file` to confirm that the session belongs to that
+profile; if the role's hooks use another profile, the role is not bound.
+Then it makes the single bind call with its own `token_file`. Cairn binds the
+role only after the reported UUIDs match an online session. If a role does
+not register and bind within `bind_timeout_seconds` (default 120, at most
+3600), its launch fails with `bind_timeout`. A first turn that fails before
+the bind also fails the launch, with a code such as `authentication_failed`,
+`quota_exhausted` or `role_run_failed`.
+
+`session_token_file` is required. `check` and the launcher service refuse a
+configuration in which either token file is missing, empty, larger than 512
+bytes or readable by anyone but you. They also refuse one in which both
+settings name the same file.
 
 This example runs Claude Code headless with four slots, one per default role.
 Save it as `starter.json`, replacing each example path with a real absolute
@@ -181,12 +190,35 @@ builder doing real work, so the example sets one hour.
 
 With `subscription_only` or `no_paid_fallback`, the launcher removes paid API
 keys such as `OPENROUTER_API_KEY`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`
-from the role's environment and refuses a configuration that sets one in
-`command_env`. For a route that starts with `subscription:`, it also checks
-the harness's own sign-in file (`subscription_auth_files`, or the harness
-default) before it reports the route ready. A quota or authentication failure
-during a turn marks the launcher unavailable and fails the role; the launcher
-never falls back to another provider.
+from the role's environment. `check` refuses a configuration that could reach
+another provider. This includes one whose `command_env` sets a provider key
+or endpoint variable such as `ANTHROPIC_BASE_URL`. It also includes one whose
+`command` or `resume_command` passes an argument that selects another
+provider, endpoint or settings file (`subscription_provider_args_prohibited`).
+A home or configuration directory in `command_env` that does not match
+`subscription_auth_files` is refused too (`subscription_auth_home_mismatch`).
+
+For a route that starts with `subscription:`, the launcher also reads the
+harness's own sign-in and settings files (`subscription_auth_files`, or the
+harness defaults) before it reports the route ready. `route_reason` names
+what it found:
+
+- `subscription_auth_missing`, `subscription_auth_invalid` or
+  `subscription_oauth_required`: the sign-in file is absent, unreadable, or
+  holds only an API key.
+- `subscription_auth_store_unsupported`: OpenCode keeps its sign-in in its
+  newer account database.
+- `subscription_settings_invalid`: a settings file cannot be read or parsed.
+- `subscription_provider_config_prohibited`: the settings choose another
+  provider. Examples are a Claude Code `apiKeyHelper`, cloud credential
+  refresh, a `forceLoginMethod` other than `claudeai`, or a provider key in
+  its `env`; a Codex `model_provider` other than `openai` or a
+  `forced_login_method` other than `chatgpt`; or an OpenCode provider,
+  plugin or model outside OpenAI.
+
+A quota or authentication failure during a turn marks the launcher
+unavailable and fails the role; the launcher never falls back to another
+provider.
 
 Check the configuration, then install it as a user service:
 
@@ -501,6 +533,43 @@ rule applies to a retry preview. The root can preview a retry with
 `cairn campaign preview --start-id START_ID --role ROLE`, even for a start
 that it did not create.
 
+### A staffed role's session failed
+
+The launcher fails a role whose session hits a quota or authentication
+failure, or whose first turn fails, even after the role was bound or
+enrolled. The role becomes `failed` and a `ready` start becomes `partial`.
+The root gets a roster notice. The chief gets a `decide` notice that names
+the role and the failure code. What to do next depends on the role:
+
+- **Builder, reviewer, documentarian or dispatch.** Retry that role, as
+  shown above. It gets a fresh session under the current root.
+- **A lead that had not accepted.** The start becomes `lead_unavailable`.
+  Retry the lead role to ask a new session to accept.
+- **A lead that had accepted.** That session is the campaign root, so a retry
+  cannot replace it. Retry is refused with `INVALID_STATE` and the message
+  "move the campaign root with a coordinator handoff (current root or
+  operator), then reconcile". The failed root cannot hand off, so an operator
+  moves the root to a live session that is registered in the collection.
+  Then the chief, the new root or the operator reconciles the start:
+
+```sh
+cairn ledger handoff --operator --repo "$COLLECTION" --campaign export-dry-run \
+  --to-session NEW_ROOT_AGENT_UUID:NEW_ROOT_EXECUTION_UUID \
+  --reason 'Lead session failed' --request-id HANDOFF_UUID
+cairn team get --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION" \
+  --campaign export-dry-run
+cairn campaign reconcile --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION" \
+  --agent-id CHIEF_AGENT_UUID --execution-id CHIEF_EXECUTION_UUID \
+  --start-id START_ID --request-id RECONCILE_UUID
+```
+
+`--operator` works directly on the store, so run it on the API host with
+the same `CAIRN_HOME`. `team get` shows the new `root_agent`. After the
+reconcile, the failed lead is `released` with reason `root_handed_off`, and
+the new root carries on with the team.
+
+### Cancel an open start
+
 To stop a start that is still open (`awaiting_lead`, `lead_unavailable`,
 `enrolling` or `partial`), cancel it. Roles that have not enrolled become
 `released` and their capacity is free again; enrolled roles stay in the
@@ -752,7 +821,7 @@ Commands refuse with these codes:
 | --- | --- | --- |
 | `AUTHORITY_DENIED` | A session other than the selected lead accepts or declines; a chief names another session in `--reply-to`; someone other than the root records the result; someone other than the chief, the root or an operator retries, reconciles or cancels; someone other than the root or an operator changes staffing after the lead accepted; a session profile writes preferences | Run the command from the right session, or as the operator |
 | `VERSION_CONFLICT` | The preview changed since `--expected-snapshot`; the campaign name already has an open start; the preferences revision is stale | Preview again, choose another campaign name, or reread the revision |
-| `INVALID_STATE` | The lead role cannot be staffed, or you cancel or retry a start that is no longer open | Add capacity or change preferences and preview again; close an accepted campaign with `cairn team set-campaign --inactive` |
+| `INVALID_STATE` | The lead role cannot be staffed; you cancel or retry a start that is no longer open; you retry an accepted lead | Add capacity or change preferences and preview again; close an accepted campaign with `cairn team set-campaign --inactive`; for a failed accepted lead, hand off the campaign root and reconcile (step 8) |
 | `INVALID_REQUEST` | Missing session identity on start, a decline without `--reason`, or an unknown MCP action | Fix the arguments |
 | `DESTINATION_PROHIBITED` | A `--local` preview or start from a chief whose profile is not local | Run it from a chief with a `--destination local` profile, or leave out `--local` |
 | `AUTHORITY_DENIED` from a launcher | The launcher's `token_file` belongs to a profile without `--campaign-launcher`, such as the chief or `roles` profile | Point `token_file` at the dedicated launcher profile. Keep `session_token_file` on the ordinary profile. |
