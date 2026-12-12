@@ -2,13 +2,12 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
 import uuid
 
-from test_opencode_tool_parity import built_cairn, seed_opencode_plugin_deps
+from test_opencode_tool_parity import built_cairn, native_opencode, seed_opencode_plugin_deps
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -158,7 +157,7 @@ fail("INVALID_REQUEST", f"unexpected op {op}")
 class OpenCodeMessagingToolsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.opencode = shutil.which("opencode")
+        cls.opencode = native_opencode()
         if not cls.opencode:
             raise unittest.SkipTest("opencode binary is not installed on PATH")
         cls._tmp = tempfile.TemporaryDirectory(prefix="cairn-opencode-msg-test-")
@@ -346,6 +345,7 @@ class OpenCodeMessagingToolsTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
         tool_reqs = [r for r in captured_requests if r.get("tools")]
+        self.assertTrue(tool_reqs, f"no tool declarations reached the loopback fixture: {proc.stderr or proc.stdout}")
         declared_names = {t["function"]["name"] for t in tool_reqs[0]["tools"] if t["function"]["name"].startswith("cairn_")}
         self.assertEqual(declared_names, {f"cairn_{n}" for n in (*MEMORY_TOOLS, *MESSAGING_TOOLS)})
 

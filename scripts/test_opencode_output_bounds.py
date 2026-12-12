@@ -2,14 +2,13 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import stat
 import subprocess
 import tempfile
 import unittest
 import uuid
 
-from test_opencode_tool_parity import built_cairn, seed_opencode_plugin_deps
+from test_opencode_tool_parity import built_cairn, native_opencode, seed_opencode_plugin_deps
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -53,7 +52,7 @@ sys.exit(3)
 class OpenCodeOutputBoundsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.opencode = shutil.which("opencode")
+        cls.opencode = native_opencode()
         if not cls.opencode:
             raise unittest.SkipTest("opencode binary is not installed on PATH")
         cls._tmp = tempfile.TemporaryDirectory(prefix="cairn-opencode-bounds-")

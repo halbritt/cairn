@@ -8,7 +8,7 @@ cairn_edit, force on cairn_pull), so every difference must be listed below with
 its reason. Only top-level names are compared, not nested shapes or bounds.
 
 The static tests need no host. The behavior tests drive the installed adapter
-through `opencode debug agent` with a scripted CLI: no model, API or database.
+through OpenCode V1's `debug agent` with a scripted CLI: no model, API or database.
 """
 import atexit
 import json
@@ -36,6 +36,9 @@ MCP_ONLY_TOOLS = {
     # Reports the running MCP facade build, its profile and API capabilities. The
     # adapter has no facade process: OpenCode loads the installed tool file itself.
     "cairn_client_info",
+    # Campaign operations are exposed by the messaging MCP facade. The native
+    # file-based adapter does not declare a campaign tool.
+    "cairn_campaign",
     # Editorial commands are registered only on the optional MCP editor facade.
     # The OpenCode adapter contributes observations through its ordinary writes.
     "cairn_documentarian_status", "cairn_documentarian_propose", "cairn_dispatch_status",
@@ -51,7 +54,11 @@ MCP_ONLY_ARGUMENTS = {
     # bound with query and a capability check before submission. The adapter would
     # also have to verify that the response kept the distinct input (the MCP tool
     # refuses a silently downgraded response) before it can offer the argument.
-    "cairn_search": {"semantic_query"},
+    # The native adapter does not run the MCP facade's shared recall window.
+    "cairn_search": {"semantic_query", "window_budget_bytes"},
+    # Explicit campaign binding was added to MCP messaging. The native adapter
+    # does not expose that field on its event-publish request.
+    "cairn_send": {"campaign"},
 }
 # tool -> adapter arguments the MCP tool does not have. An argument the adapter
 # derives from the OpenCode session (scope, session identity) is not a tool
@@ -81,6 +88,25 @@ print(json.dumps({"schema": "cairn.response/1", "ok": True, "status": "OK", "dat
 
 
 _BUILT_CAIRN = {}
+
+
+def native_opencode():
+    """Locate the native V1 tool runner without changing the host installation."""
+    selected = os.environ.get("CAIRN_OPENCODE_TEST_BINARY")
+    binary = shutil.which(selected or "opencode")
+    if not binary:
+        if selected:
+            raise RuntimeError(f"CAIRN_OPENCODE_TEST_BINARY is not executable: {selected}")
+        return None
+    probe = subprocess.run([binary, "debug", "agent", "--help"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=10)
+    help_text = probe.stdout + probe.stderr
+    if probe.returncode != 0 or "--pure" not in help_text or "--tool" not in help_text:
+        raise RuntimeError(
+            f"{binary} does not expose the OpenCode V1 debug agent tool runner. "
+            "Set CAIRN_OPENCODE_TEST_BINARY to a compatible OpenCode V1 executable."
+        )
+    return binary
 
 
 def built_cairn():
@@ -196,10 +222,17 @@ def mcp_tools():
     for registration in re.finditer(r"^\s*mcp\.AddTool\(server, (.*), tools\.(\w+)\)$", source, re.M):
         definition, method = registration.groups()
         if re.fullmatch(r"\w+", definition):
-            declared = re.findall(r"^\s*" + definition + r" := &mcp\.Tool\{(.*)$", source, re.M)
+            declared = list(re.finditer(
+                r"^([ \t]*)" + definition + r" := &mcp\.Tool\{([^\n]*)$", source, re.M))
             assert len(declared) == 1, "cannot find the mcp.Tool named by variable " + definition
-            definition = declared[0]
-        names = re.findall(r'\bName: "(cairn_[a-z_]+)"', definition)
+            declaration = declared[0]
+            indent, definition = declaration.groups()
+            if not definition.strip():
+                rest = source[declaration.end():]
+                closing = re.search(r"^" + re.escape(indent) + r"\}[ \t]*$", rest, re.M)
+                assert closing, "unterminated mcp.Tool declaration for handler " + method
+                definition = rest[:closing.start()]
+        names = re.findall(r'\bName:\s*"(cairn_[a-z_]+)"', definition)
         assert len(names) == 1, "cannot read the tool name of handler " + method
         handlers = re.findall(
             r"^func \(\w+ \*?\w+\) " + method + r"\(\w+ context\.Context, \w+ \*mcp\.CallToolRequest, \w+ ([\w.]+|struct\{\})\)",
@@ -310,6 +343,7 @@ class OpenCodeToolParityTests(unittest.TestCase):
         self.assertGreaterEqual(len(self.adapter), 16)
         self.assertEqual(self.mcp["cairn_pull"], {"request_id", "receipt_id", "handle", "span", "opening_bytes", "force"})
         self.assertEqual(self.mcp["cairn_client_info"], set())
+        self.assertEqual(self.mcp["cairn_campaign"], {"action", "params", "request_id", "agent_id", "execution_id"})
         self.assertTrue({"query", "semantic", "context", "entities"} <= self.adapter["cairn_search"])
         self.assertTrue({"to", "body", "kind", "agent_id"} <= self.adapter["cairn_send"], self.adapter["cairn_send"])
         self.assertTrue(all(self.mcp[name] for name in self.mcp if name != "cairn_client_info"))
@@ -370,7 +404,7 @@ class OpenCodeEditParityTests(unittest.TestCase):
 class OpenCodeToolBehaviorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.opencode = shutil.which("opencode")
+        cls.opencode = native_opencode()
         if not cls.opencode:
             raise unittest.SkipTest("opencode binary is not installed on PATH")
         cls._tmp = tempfile.TemporaryDirectory(prefix="cairn-opencode-parity-")
