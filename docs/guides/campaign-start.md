@@ -233,6 +233,10 @@ cairn campaign launchers --token-file "$CHIEF_TOKEN_FILE" --repo "$COLLECTION"
 `driver_unavailable` (the command is not on `PATH`),
 `subscription_auth_missing`, `subscription_auth_invalid` or
 `subscription_oauth_required` (a Codex sign-in that holds only an API key).
+The configuration file must be a regular file that you own, not a symbolic
+link, that only you can write. It must hold exactly one JSON document.
+Ubuntu's default umask (`0002`) makes new files group-writable, so run
+`chmod 600 "$PWD/starter.json"` before `check` if `check` refuses it.
 The installer copies the configuration to
 `$CAIRN_HOME/campaign-launchers/starter.json` and enables
 `cairn-campaign-launch-starter.service`. The service notifies systemd only

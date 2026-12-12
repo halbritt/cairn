@@ -49,8 +49,9 @@ processes.
   registers under that ordinary profile, and its launch context carries no
   launcher credential. `session_token_file` is required, must be an
   owner-only file distinct from `token_file`, and must own the session the
-  launcher binds. The launcher binds a role as soon as its hook reports the
-  session. Subscription-only launchers strip paid API keys, refuse provider
+  launcher binds. The configuration must be one JSON document in a regular
+  file that you own and only you can write. The launcher binds a role as
+  soon as its hook reports the session. Subscription-only launchers strip paid API keys, refuse provider
   arguments, environment and settings, and check the harness sign-in, and a
   quota or authentication failure marks
   the launcher unavailable without falling back to another provider. After a
