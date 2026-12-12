@@ -857,6 +857,7 @@ func TestCampaignStartBindMatchesStaffingDecision(t *testing.T) {
 	session := func(binding, harness, model, workspace string, roleAttempt string) AgentInstance {
 		t.Helper()
 		req := f.registration(nativeAgent{Binding: binding, Harness: harness})
+		req.Metadata.Model = "unrelated-binding-default"
 		req.Metadata.ObservedModel = model
 		req.Metadata.Workspace = workspace
 		req.RoleAttemptID = roleAttempt
@@ -893,6 +894,28 @@ func TestCampaignStartBindMatchesStaffingDecision(t *testing.T) {
 	requireCode(t, err, "VERSION_CONFLICT")
 	if r := requireRole(t, x.mustStart(t, st.StartID), "reviewer", CampaignRoleEnrolled); r.ExecutionID != right.ExecutionID {
 		t.Fatalf("refused rebind moved the execution: %+v", r)
+	}
+}
+
+func TestCampaignStartObservedModelMatches(t *testing.T) {
+	for _, tc := range []struct {
+		choice, observed string
+		matches          bool
+	}{
+		{"sonnet", "claude-sonnet-5-5", true},
+		{"Gemini 3.8 Flash (Low)", "gemini-3.8-flash-low", true},
+		{"test-model", "test-model[1m]", true},
+		{"v2-1", "v1-2", false},
+		{"gpt-6.2", "gpt-6.2-mini", false},
+		{"test-model", "test-model[other]", false},
+		{"small", "smaller", false},
+	} {
+		if campaignStartModelMatches(tc.choice, tc.observed) != tc.matches {
+			t.Errorf("%q against %q: want match=%v", tc.choice, tc.observed, tc.matches)
+		}
+	}
+	if err := checkCampaignStartSessionDecision(CampaignStartRole{Model: "wanted"}, campaignStartSession{}); err != nil {
+		t.Fatal(err)
 	}
 }
 

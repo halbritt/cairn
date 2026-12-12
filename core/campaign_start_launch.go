@@ -550,29 +550,27 @@ func checkCampaignStartSessionDecision(r CampaignStartRole, sess campaignStartSe
 	return checkCampaignStartSessionWorkspace(r.Workspace, sess.Workspace)
 }
 
-// campaignStartModelMatches accepts a reported model that names the decided
-// one: the same identifier, or one carrying each of its tokens (an alias such
-// as "opus" against "claude-opus-5-5", or a context suffix).
+// The native hook's model setting is a shared default, not an observation.
+// Compare observed identifiers in order, allowing punctuation differences,
+// a bracketed context window, and whole-token aliases for short selectors.
 func campaignStartModelMatches(decided, reported string) bool {
 	if strings.EqualFold(decided, reported) {
 		return true
 	}
 	split := func(v string) []string {
-		return strings.FieldsFunc(strings.ToLower(v), func(c rune) bool {
-			return !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9')
-		})
-	}
-	have := split(reported)
-	want := split(decided)
-	if len(want) == 0 {
-		return false
-	}
-	for _, w := range want {
-		if !slices.Contains(have, w) {
-			return false
+		if i := strings.LastIndexByte(v, '['); i > 0 && strings.HasSuffix(v, "]") {
+			window := strings.ToLower(v[i+1 : len(v)-1])
+			if len(window) > 1 && strings.ContainsAny(window[len(window)-1:], "km") && strings.Trim(window[:len(window)-1], "0123456789") == "" {
+				v = v[:i]
+			}
 		}
+		return strings.FieldsFunc(strings.ToLower(v), func(c rune) bool { return !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') })
 	}
-	return true
+	want, have := split(decided), split(reported)
+	if len(want) == 1 {
+		return slices.Contains(have, want[0])
+	}
+	return len(want) > 0 && slices.Equal(want, have)
 }
 
 // rebindCampaignStartRoleTx allows an authorized launcher owner or operator to

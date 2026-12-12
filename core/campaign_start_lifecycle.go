@@ -190,7 +190,7 @@ func campaignStartSessionTx(ctx context.Context, tx pgx.Tx, repo, agentID string
 	var sess campaignStartSession
 	err := tx.QueryRow(ctx, `SELECT execution_id::text,visibility,binding,native_session_id,
 		COALESCE(metadata->>'workspace',''),COALESCE(metadata->>'harness',''),
-		COALESCE(NULLIF(metadata->>'observed_model',''),metadata->>'model',''),
+		COALESCE(metadata->>'observed_model',''),
 		NOT stopped AND expires_at>clock_timestamp() AND database_generation=(SELECT generation FROM cairn.retrieval_generation WHERE singleton)
 		FROM cairn.agent_session WHERE repo=$1 AND agent_id=$2::uuid AND (visibility='hosted' OR $3) FOR SHARE`,
 		repo, agentID, allowLocal).Scan(&sess.ExecutionID, &sess.Visibility, &sess.Binding, &sess.Native, &sess.Workspace, &sess.Harness, &sess.Model, &sess.Current)
