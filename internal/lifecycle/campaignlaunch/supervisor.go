@@ -43,6 +43,7 @@ type Supervisor struct {
 	// Only the supervisor loop accesses pendingRecovery. A successful resume
 	// consumes its entry; a later driver exit is a separate failure.
 	pendingRecovery map[string]bool
+	resumeAfter     map[string]time.Time
 }
 
 func NewSupervisor(cfgPath string, cfg Config, opts SupervisorOptions) (*Supervisor, error) {
@@ -75,11 +76,12 @@ func NewSupervisor(cfgPath string, cfg Config, opts SupervisorOptions) (*Supervi
 		opts.Log = io.Discard
 	}
 	return &Supervisor{
-		cfgPath: cfgPath,
-		cfg:     cfg,
-		client:  Client{API: opts.API},
-		runner:  opts.Runner,
-		opts:    opts,
+		cfgPath:     cfgPath,
+		resumeAfter: make(map[string]time.Time),
+		cfg:         cfg,
+		client:      Client{API: opts.API},
+		runner:      opts.Runner,
+		opts:        opts,
 	}, nil
 }
 
@@ -215,7 +217,7 @@ func (s *Supervisor) reconcileAttempts(ctx context.Context, retry map[string]boo
 			s.retireAttempt(ctx, rec.AttemptID, activeSet[rec.AttemptID])
 			continue
 		}
-		if activeSet[rec.AttemptID] || rec.Status == "failed" {
+		if activeSet[rec.AttemptID] || rec.Status == "failed" || s.opts.Now().Before(s.resumeAfter[rec.AttemptID]) {
 			continue
 		}
 		roleObj := startRoleByName(st, rec.Role)
@@ -247,6 +249,7 @@ func (s *Supervisor) reconcileAttempts(ctx context.Context, retry map[string]boo
 					continue
 				}
 			}
+			s.resumeAfter[rec.AttemptID] = s.opts.Now().Add(15 * time.Second)
 			if err := s.runner.Start(ctx, s.opts.Executable, s.cfgPath, rec.AttemptID); err != nil {
 				pending[rec.AttemptID] = true
 				fmt.Fprintf(s.opts.Log, "reconcile local resume %s failed: %v\n", rec.AttemptID, err)
@@ -281,6 +284,7 @@ func (s *Supervisor) reconcileAttempts(ctx context.Context, retry map[string]boo
 				fmt.Fprintf(s.opts.Log, "reconcile attempt %s write context: %v\n", l.AttemptID, err)
 				continue
 			}
+			s.resumeAfter[l.AttemptID] = s.opts.Now().Add(15 * time.Second)
 			if err := s.runner.Start(ctx, s.opts.Executable, s.cfgPath, l.AttemptID); err != nil {
 				pending[l.AttemptID] = true
 				fmt.Fprintf(s.opts.Log, "reconcile resume %s failed: %v\n", l.AttemptID, err)
@@ -337,6 +341,7 @@ func (s *Supervisor) retireAttempt(ctx context.Context, id string, active bool) 
 			return false
 		}
 	}
+	delete(s.resumeAfter, id)
 	removeAttemptFiles(s.cfg.StateDirectory, id)
 	return true
 }
@@ -357,7 +362,27 @@ func (s *Supervisor) retireFinishedAttempts(ctx context.Context, active []string
 			// A driver may die between polls, without a supervisor restart.
 			// Only recover a continuing native session. Never rerun a terminal
 			// failure or issue a new claim for the same slot.
-			if !activeSet[rec.AttemptID] && rec.Status != "failed" && rec.NativeSessionID != "" {
+			if activeSet[rec.AttemptID] {
+				continue
+			}
+			if rec.Status == "failed" {
+				delete(s.pendingRecovery, rec.AttemptID)
+				code := rec.FailureCode
+				if code == "" {
+					code = "role_run_failed"
+				}
+				// A failed report may have raced an API outage. Replay the
+				// receipt with its original execution, never the one now listed.
+				_, reportErr := s.client.FailLaunchForExecution(ctx, s.cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, rec.ExecutionID, code, rec.FailureDetail)
+				if reportErr == nil || core.Code(reportErr) == "STALE_SESSION" || core.Code(reportErr) == "STALE_LEASE" {
+					s.retireAttempt(ctx, rec.AttemptID, false)
+				} else {
+					fmt.Fprintf(s.opts.Log, "retry terminal report %s: %v\n", rec.AttemptID, reportErr)
+				}
+				continue
+			}
+			// Bound repeated driver deaths without delaying unrelated claims.
+			if rec.NativeSessionID != "" && !s.opts.Now().Before(s.resumeAfter[rec.AttemptID]) {
 				role := startRoleByName(st, rec.Role)
 				if role.State == core.CampaignRoleEnrolled || role.State == core.CampaignRoleBound {
 					if s.pendingRecovery == nil {
@@ -452,6 +477,11 @@ func (s *Supervisor) Step(ctx context.Context) error {
 		claimable := l.State == "planned" || (l.State == "launching" && l.LeaseExpiresAt != nil && !l.LeaseExpiresAt.After(now))
 		if !claimable {
 			continue
+		}
+		if l.State == "launching" {
+			if rec, err := readAttemptRecord(s.cfg.StateDirectory, l.AttemptID); (err == nil && rec.Status == "failed") || (err != nil && !os.IsNotExist(err)) {
+				continue
+			}
 		}
 		if !s.cfg.Spec().PermitsWorkspace(l.Workspace) {
 			_, _ = s.client.FailLaunch(ctx, s.cfg.Repo, l.StartID, l.Role, l.AttemptID, "workspace_not_permitted", "campaign workspace is not permitted by host launcher")

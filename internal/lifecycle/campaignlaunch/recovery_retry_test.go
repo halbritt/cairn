@@ -3,6 +3,8 @@ package campaignlaunch
 import (
 	"context"
 	"errors"
+	"time"
+
 	"github.com/halbritt/cairn/core"
 	"os"
 	"path/filepath"
@@ -11,13 +13,21 @@ import (
 
 type unreliableStartRead struct {
 	*fakeAPI
-	failures int
+	failures     int
+	reportErrors int
 }
 
 func (a *unreliableStartRead) Call(ctx context.Context, op string, req, resp any) error {
 	if op == "campaign-start-get" && a.failures > 0 {
 		a.failures--
 		return errors.New("temporary status failure")
+	}
+	if op == "campaign-launch-fail" {
+		if a.reportErrors > 0 {
+			a.reportErrors--
+			return errors.New("temporarily offline")
+		}
+		a.planned[0].State = core.CampaignRoleFailed
 	}
 	return a.fakeAPI.Call(ctx, op, req, resp)
 }
@@ -38,7 +48,8 @@ func TestRecoveryRechecksAuthorityAndResumesInterruptedRoles(t *testing.T) {
 			l := CampaignStartLaunch{AttemptID: "aaaaaaa1-1111-4111-8111-111111111111", StartID: "s1", Role: "reviewer", State: "bound", NativeSessionID: "existing-thread", Workspace: tmp}
 			api := &unreliableStartRead{fakeAPI: &fakeAPI{planned: []CampaignStartLaunch{l}}, failures: 1}
 			runner := &fakeRunner{}
-			sup, err := NewSupervisor(filepath.Join(tmp, "launcher.json"), cfg, SupervisorOptions{API: api, Runner: runner})
+			now := time.Now()
+			sup, err := NewSupervisor(filepath.Join(tmp, "launcher.json"), cfg, SupervisorOptions{API: api, Runner: runner, Now: func() time.Time { return now }})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -81,12 +92,28 @@ func TestRecoveryRechecksAuthorityAndResumesInterruptedRoles(t *testing.T) {
 			// must stay stopped, even while the server still says "bound".
 			for i, status := range []string{"bound", "failed"} {
 				rec.Status = status
+				rec.ExecutionID = "bbbbbbb1-1111-4111-8111-111111111111"
+				rec.FailureCode = "auth_denied"
+				rec.FailureDetail = "first turn rejected"
+				if status == "failed" {
+					api.reportErrors = 1
+				}
 				if err := writeJSONAtomic(attemptRecordPath(cfg.StateDirectory, l.AttemptID), rec); err != nil {
 					t.Fatal(err)
 				}
 				if err := runner.Stop(ctx, l.AttemptID); err != nil {
 					t.Fatal(err)
 				}
+				if err := sup.Step(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if len(runner.started) != 1+i {
+					t.Fatal("driver restarted before backoff expired")
+				}
+				if _, err := readAttemptRecord(cfg.StateDirectory, l.AttemptID); err != nil {
+					t.Fatal("lost receipt before acknowledgement", err)
+				}
+				now = now.Add(15 * time.Second)
 				for range 2 {
 					if err := sup.Step(ctx); err != nil {
 						t.Fatal(err)
@@ -98,6 +125,12 @@ func TestRecoveryRechecksAuthorityAndResumesInterruptedRoles(t *testing.T) {
 			}
 			if err := sup.Start(ctx); err != nil {
 				t.Fatal(err)
+			}
+			if len(api.fails) != 1 || api.fails[0]["execution_id"] != rec.ExecutionID || api.fails[0]["code"] != rec.FailureCode || api.fails[0]["detail"] != rec.FailureDetail {
+				t.Fatalf("wrong failure replay: %+v", api.fails)
+			}
+			if _, err := readAttemptRecord(cfg.StateDirectory, l.AttemptID); !os.IsNotExist(err) {
+				t.Fatal("acknowledged receipt retained")
 			}
 			if len(runner.started) != 2 {
 				t.Fatal("resumed a terminal failure on supervisor restart")
