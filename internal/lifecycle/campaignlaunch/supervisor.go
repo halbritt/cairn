@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -473,6 +474,10 @@ func (s *Supervisor) Step(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
+		if err := s.validateClaimedLaunch(l, claimed); err != nil {
+			_, _ = s.client.FailLaunch(ctx, s.cfg.Repo, claimed.StartID, claimed.Role, claimed.AttemptID, "claim_mismatch", err.Error())
+			continue
+		}
 		if err := s.writeAttemptAndContext(claimed, ""); err != nil {
 			_, _ = s.client.FailLaunch(ctx, s.cfg.Repo, claimed.StartID, claimed.Role, claimed.AttemptID, "host_context_failed", err.Error())
 			continue
@@ -485,6 +490,35 @@ func (s *Supervisor) Step(ctx context.Context) error {
 		s.lastLaunch = now
 		s.mu.Unlock()
 		break
+	}
+	return nil
+}
+
+func (s *Supervisor) validateClaimedLaunch(requested, claimed CampaignStartLaunch) error {
+	if claimed.StartID != requested.StartID || claimed.Role != requested.Role {
+		return fmt.Errorf("claimed launch (%s/%s) does not match requested (%s/%s)", claimed.StartID, claimed.Role, requested.StartID, requested.Role)
+	}
+	if err := validateAttemptID(claimed.AttemptID); err != nil {
+		return fmt.Errorf("claimed launch has invalid attempt_id: %w", err)
+	}
+	if claimed.LauncherID != "" && claimed.LauncherID != s.cfg.Name &&
+		claimed.LauncherID != "launcher:"+s.cfg.Name &&
+		!strings.HasPrefix(claimed.LauncherID, "launcher:"+s.cfg.Name+":") {
+		return fmt.Errorf("claimed launch belongs to launcher %q, not %q", claimed.LauncherID, s.cfg.Name)
+	}
+	if !s.cfg.Spec().PermitsWorkspace(claimed.Workspace) {
+		return fmt.Errorf("claimed workspace %q is not permitted by host launcher", claimed.Workspace)
+	}
+	slotID := ExtractSlotID(s.cfg.Name, claimed.LauncherID, claimed.CandidateID)
+	eff, err := s.cfg.EffectiveSlot(slotID)
+	if err != nil {
+		return fmt.Errorf("claimed slot mismatch: %w", err)
+	}
+	if (claimed.Model != "" && eff.Model != claimed.Model) ||
+		(claimed.Harness != "" && eff.Harness != claimed.Harness) ||
+		(claimed.RouteID != "" && eff.Route != claimed.RouteID) {
+		return fmt.Errorf("claimed launch (%s/%s/%s) does not match effective slot (%s/%s/%s)",
+			claimed.Harness, claimed.Model, claimed.RouteID, eff.Harness, eff.Model, eff.Route)
 	}
 	return nil
 }
