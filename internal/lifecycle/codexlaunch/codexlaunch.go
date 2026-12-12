@@ -37,13 +37,13 @@ var ownerEnv = []string{
 // Global Codex options. A value option consumes the next argument unless it is
 // written as --name=value; --image also consumes further non-option values.
 var valueOptions = set("-c", "--config", "--enable", "--disable", "--remote",
-	"--remote-auth-token-env", "-i", "--image", "-m", "--model",
+	"--remote-auth-token-env", "--env", "-i", "--image", "-m", "--model",
 	"--local-provider", "-p", "--profile", "-s", "--sandbox",
 	"-C", "--cd", "--add-dir", "-a", "--ask-for-approval")
 
 // FlagOptions take no value. The set is not consulted while classifying; it
 // records which documented options are known, for the installed-help check.
-var flagOptions = set("--strict-config", "--oss", "--approve-for-me", "--no-daemon",
+var flagOptions = set("--strict-config", "--cloud", "--oss", "--approve-for-me", "--no-daemon",
 	"--dangerously-bypass-approvals-and-sandbox",
 	"--dangerously-bypass-hook-trust", "--worktree", "--search",
 	"--no-alt-screen", "-h", "--help", "-V", "--version",
@@ -98,14 +98,16 @@ func Classify(arguments []string) Classification {
 		literal = len(arguments)
 	}
 	result := Classification{ServerConfig: []string{}}
-	helpOrVersion := false
+	directFlag := false
 	for _, argument := range arguments[:literal] {
 		if argument == "--remote" || strings.HasPrefix(argument, "--remote=") {
 			result.ExplicitRemote = true
 		}
 		switch argument {
-		case "-h", "--help", "-V", "--version", "--cairn-owner-origin-capabilities":
-			helpOrVersion = true
+		// A cloud thread uses the native client transport. Do not add
+		// a local private app-server endpoint to its arguments.
+		case "--cloud", "-h", "--help", "-V", "--version", "--cairn-owner-origin-capabilities":
+			directFlag = true
 		}
 	}
 	hasCommand := false
@@ -145,8 +147,8 @@ func Classify(arguments []string) Classification {
 		}
 		index++
 	}
-	result.Direct = result.ExplicitRemote || helpOrVersion || (hasCommand && directCommands[result.Command])
-	result.Update = !result.ExplicitRemote && !helpOrVersion && hasCommand && result.Command == "update"
+	result.Direct = result.ExplicitRemote || directFlag || (hasCommand && directCommands[result.Command])
+	result.Update = !result.ExplicitRemote && !directFlag && hasCommand && result.Command == "update"
 	return result
 }
 
