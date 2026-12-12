@@ -47,7 +47,8 @@ func staffingOptions(role string, prefs CampaignStaffingRolePreferences, candida
 			ranked = append(ranked, rankedStaffingAssignment{
 				assignment: CampaignStaffingAssignment{
 					Role: role, CandidateID: candidate.ID, CapacityKey: candidate.CapacityKey,
-					Harness: candidate.Harness, Model: candidate.Model, RouteID: route.ID,
+					Harness: candidate.Harness, Model: candidate.Model, ModelProvenance: candidate.ModelProvenance,
+					RouteID: route.ID, RouteProvenance: route.Provenance,
 				},
 				harness: staffingPreferenceRank(prefs.PreferredHarnesses, candidate.Harness),
 				model:   staffingPreferenceRank(prefs.PreferredModels, candidate.Model),

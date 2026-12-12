@@ -24,14 +24,6 @@ type CampaignStartPreviewInput struct {
 	Roles       []string                    `json:"roles,omitempty"`
 }
 
-func campaignInventoryDestForSensitivity(dest Destination, sensitivity string) Destination {
-	invDest := dest
-	if sensitivity == "" || sensitivity == "shareable" {
-		invDest.AllowLocal = false
-	}
-	return invDest
-}
-
 func loadStartSensitivityTx(ctx context.Context, tx pgx.Tx, repo, startID string) (string, error) {
 	var sens string
 	err := tx.QueryRow(ctx, `SELECT sensitivity FROM cairn.campaign_start WHERE repo=$1 AND start_id=$2::uuid`, repo, startID).Scan(&sens)
@@ -71,7 +63,7 @@ func (s *Store) PreviewCampaignStartFromStore(ctx context.Context, req CampaignS
 			}
 			sens = loaded
 		}
-		return s.loadCampaignStartInventoryTx(ctx, tx, repo, project, workspace, campaignInventoryDestForSensitivity(d, sens))
+		return s.loadCampaignStartInventoryTx(ctx, tx, repo, project, workspace, d, sens)
 	})
 }
 
@@ -80,7 +72,7 @@ func (s *Store) PreviewCampaignStartFromStore(ctx context.Context, req CampaignS
 // detection.
 func (s *Store) StartCampaignFromStore(ctx context.Context, req CampaignStartRequest, dest Destination) (CampaignStart, error) {
 	return s.startCampaign(ctx, req, dest, func(ctx context.Context, tx pgx.Tx, repo, project, workspace string, d Destination) (CampaignStartInventory, error) {
-		return s.loadCampaignStartInventoryTx(ctx, tx, repo, project, workspace, campaignInventoryDestForSensitivity(d, req.Sensitivity))
+		return s.loadCampaignStartInventoryTx(ctx, tx, repo, project, workspace, d, req.Sensitivity)
 	})
 }
 
@@ -93,7 +85,7 @@ func (s *Store) RetryCampaignStartFromStore(ctx context.Context, req CampaignSta
 		if err != nil {
 			return CampaignStartInventory{}, err
 		}
-		return s.loadCampaignStartInventoryTx(ctx, tx, repo, project, workspace, campaignInventoryDestForSensitivity(d, sens))
+		return s.loadCampaignStartInventoryTx(ctx, tx, repo, project, workspace, d, sens)
 	})
 }
 
@@ -154,15 +146,20 @@ func projectMatchesSession(wantProject string, meta AgentMetadata) bool {
 	return false
 }
 
-// loadCampaignStartInventoryTx builds trusted server-side staffing candidates
-// and launch targets from registered online existing-session agents scoped
-// strictly to the target project/workspace, excluding the requesting chief and
-// flagging busy/occupied sessions (merged with CAIRN-1075 headless launchers
-// upon integration).
-func (s *Store) loadCampaignStartInventoryTx(ctx context.Context, tx pgx.Tx, repo, project, workspace string, dest Destination) (CampaignStartInventory, error) {
+// loadCampaignStartInventoryTx selects launchers and registered sessions for
+// the requested sensitivity and workspace. It scopes existing sessions to the
+// project, excludes the chief, and marks busy sessions unavailable.
+func (s *Store) loadCampaignStartInventoryTx(ctx context.Context, tx pgx.Tx, repo, project, workspace string, dest Destination, sensitivity string) (CampaignStartInventory, error) {
 	inv := CampaignStartInventory{
 		Candidates: []CampaignStaffingCandidate{},
 		Targets:    map[string]CampaignStartTarget{},
+	}
+	visibility := "hosted"
+	if sensitivity == "local" {
+		if !dest.AllowLocal {
+			return inv, failure("DESTINATION_PROHIBITED", "local campaign staffing requires a local destination")
+		}
+		visibility = "local"
 	}
 	// Never expose unrelated sessions across the entire shared collection when
 	// neither an explicit project nor workspace scope was specified.
@@ -182,9 +179,11 @@ func (s *Store) loadCampaignStartInventoryTx(ctx context.Context, tx pgx.Tx, rep
 		chiefPrincipal = "agent/" + s.session.Ref.AgentID
 	}
 
-	// 1. Load configured continuing-role headless launchers from migration 117.
+	// Continuing-role launchers register through hosted profiles. Only
+	// shareable starts can use those slots.
 	now := time.Now().UTC()
-	lRows, err := tx.Query(ctx, `SELECT `+campaignLauncherColumns+` FROM cairn.campaign_launcher WHERE repo=$1 ORDER BY name LIMIT $2`, repo, MaxCampaignLaunchers+1)
+	lRows, err := tx.Query(ctx, `SELECT `+campaignLauncherColumns+` FROM cairn.campaign_launcher
+		WHERE repo=$1 AND $2 ORDER BY name LIMIT $3`, repo, visibility == "hosted", MaxCampaignLaunchers+1)
 	if err != nil {
 		return inv, err
 	}
@@ -256,7 +255,7 @@ func (s *Store) loadCampaignStartInventoryTx(ctx context.Context, tx pgx.Tx, rep
 			) AS has_pending_work
 			FROM cairn.agent_session a
 			WHERE a.repo = $1
-			  AND (a.visibility = 'hosted' OR $2)
+			  AND a.visibility = $2
 			  AND NOT a.stopped
 			  AND a.expires_at > clock_timestamp()
 			  AND a.database_generation = $3
@@ -267,7 +266,7 @@ func (s *Store) loadCampaignStartInventoryTx(ctx context.Context, tx pgx.Tx, rep
 			  AND ($6 = '' OR COALESCE(a.metadata->>'workspace', '') <> '')
 			  AND a.ordinal > $7
 			ORDER BY a.ordinal ASC
-			LIMIT $8`, repo, dest.AllowLocal, generation, chiefPrincipal, project, workspace, cursor, MaxCampaignInventoryCandidates)
+			LIMIT $8`, repo, visibility, generation, chiefPrincipal, project, workspace, cursor, MaxCampaignInventoryCandidates)
 		if err != nil {
 			return inv, err
 		}
@@ -303,7 +302,11 @@ func (s *Store) loadCampaignStartInventoryTx(ctx context.Context, tx pgx.Tx, rep
 			if !eventName.MatchString(meta.Harness) || !validStaffingModel(model) {
 				continue
 			}
-			route := CampaignStaffingRoute{ID: "existing-session", Ready: true}
+			modelProvenance := ""
+			if model != "" {
+				modelProvenance = "session_reported"
+			}
+			route := CampaignStaffingRoute{ID: "existing-session", Ready: true, Provenance: "unverified"}
 			switch {
 			case inCampaign:
 				route.Ready = false
@@ -321,11 +324,12 @@ func (s *Store) loadCampaignStartInventoryTx(ctx context.Context, tx pgx.Tx, rep
 				return inv, failure("BUDGET_REFUSED", "campaign staffing inventory exceeds 256 candidates")
 			}
 			inv.Candidates = append(inv.Candidates, CampaignStaffingCandidate{
-				ID:          candID,
-				CapacityKey: principal,
-				Harness:     meta.Harness,
-				Model:       model,
-				Routes:      []CampaignStaffingRoute{route},
+				ID:              candID,
+				CapacityKey:     principal,
+				Harness:         meta.Harness,
+				Model:           model,
+				ModelProvenance: modelProvenance,
+				Routes:          []CampaignStaffingRoute{route},
 			})
 			inv.Targets[candID] = CampaignStartTarget{
 				Mode:      "existing",

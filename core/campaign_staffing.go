@@ -29,35 +29,39 @@ type CampaignStaffingRequest struct {
 	Overrides CampaignStaffingPreferences `json:"overrides"`
 }
 
-// CampaignStaffingCandidate comes from trusted headless launch inventory.
+// CampaignStaffingCandidate comes from trusted server-side inventory.
 // CapacityKey identifies one independently assignable slot across all aliases
 // and route variants. The caller selects inventory for the request's workspace.
 type CampaignStaffingCandidate struct {
-	ID           string                  `json:"id"`
-	CapacityKey  string                  `json:"capacity_key"`
-	Harness      string                  `json:"harness"`
-	Model        string                  `json:"model,omitempty"`
-	Capabilities []string                `json:"capabilities,omitempty"`
-	Routes       []CampaignStaffingRoute `json:"routes"`
+	ID              string                  `json:"id"`
+	CapacityKey     string                  `json:"capacity_key"`
+	Harness         string                  `json:"harness"`
+	Model           string                  `json:"model,omitempty"`
+	ModelProvenance string                  `json:"model_provenance,omitempty"`
+	Capabilities    []string                `json:"capabilities,omitempty"`
+	Routes          []CampaignStaffingRoute `json:"routes"`
 }
 
-// CampaignStaffingRoute.Ready reports trusted permission and launch admission
-// for this candidate and workspace. Reason is a short machine-readable
-// refusal code, for example authentication_failed or quota_exhausted.
+// CampaignStaffingRoute.Ready reports admission for this candidate and
+// workspace. Provenance marks an existing session's provider route unverified.
+// Reason is a short machine-readable refusal code.
 type CampaignStaffingRoute struct {
-	ID     string `json:"id"`
-	Ready  bool   `json:"ready"`
-	Reason string `json:"reason,omitempty"`
+	ID         string `json:"id"`
+	Ready      bool   `json:"ready"`
+	Reason     string `json:"reason,omitempty"`
+	Provenance string `json:"provenance,omitempty"`
 }
 
 type CampaignStaffingAssignment struct {
-	Role        string `json:"role"`
-	CandidateID string `json:"candidate_id"`
-	CapacityKey string `json:"capacity_key"`
-	Harness     string `json:"harness"`
-	Model       string `json:"model,omitempty"`
-	RouteID     string `json:"route_id"`
-	Rank        int    `json:"rank"` // 1-based among distinct eligible capacities for the role
+	Role            string `json:"role"`
+	CandidateID     string `json:"candidate_id"`
+	CapacityKey     string `json:"capacity_key"`
+	Harness         string `json:"harness"`
+	Model           string `json:"model,omitempty"`
+	ModelProvenance string `json:"model_provenance,omitempty"`
+	RouteID         string `json:"route_id"`
+	RouteProvenance string `json:"route_provenance,omitempty"`
+	Rank            int    `json:"rank"` // 1-based among distinct eligible capacities for the role
 }
 
 type CampaignStaffingBlocker struct {

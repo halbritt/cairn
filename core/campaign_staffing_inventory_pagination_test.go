@@ -100,15 +100,15 @@ func TestCampaignStartShareableExcludesLocalSessions(t *testing.T) {
 		t.Fatalf("expected only hosted session %s in shareable preview, got %+v", hostedSess.AgentID, prevShareable.Assignments)
 	}
 
-	// Explicit local preview by a local caller includes both local and hosted sessions.
+	// A local start may staff only sessions registered for local delivery.
 	prevLocal, err := chief.PreviewCampaignStartFromStore(ctx, CampaignStartPreviewInput{
 		Repo: repo, Project: "cairn", Workspace: ws, Sensitivity: "local",
 	}, localDest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(prevLocal.Assignments) != 2 {
-		t.Fatalf("expected 2 assignments (hosted + local) in local preview, got %+v", prevLocal.Assignments)
+	if len(prevLocal.Assignments) != 1 || prevLocal.Assignments[0].CandidateID != "session:"+localSess.AgentID {
+		t.Fatalf("expected only local session %s in local preview, got %+v", localSess.AgentID, prevLocal.Assignments)
 	}
 	// Hosted caller requesting local preview is refused.
 	if _, err := chief.PreviewCampaignStartFromStore(ctx, CampaignStartPreviewInput{
