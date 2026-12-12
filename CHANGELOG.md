@@ -31,7 +31,12 @@ processes.
   campaign roles without a terminal multiplexer or chat gateway. One launcher
   configuration with several slots can staff a whole starter team. Each role
   binds only after its own native coordination hook reports the session's
-  agent and execution UUIDs. Subscription-only launchers strip paid API keys
+  agent and execution UUIDs. The launcher's `token_file` is a dedicated
+  profile created with `cairn profile create --campaign-launcher`, and only
+  the launcher service reads it. Its `session_token_file` is the ordinary
+  profile that the role harness's coordination hooks use. A launched role
+  registers under that ordinary profile, and its launch context carries no
+  launcher credential. Subscription-only launchers strip paid API keys
   and check the harness sign-in, and a quota or authentication failure marks
   the launcher unavailable without falling back to another provider. After a
   restart the launcher resumes saved sessions or fails lost launches so they

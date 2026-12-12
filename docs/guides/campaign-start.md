@@ -46,16 +46,23 @@ You need:
 ## 1. Prepare a fresh collection
 
 Follow the [quickstart](../quickstart.md) up to, but not including,
-`cairn serve`. Before you start the API, also create a profile for the chief
-and one for the launcher. The API reads the profiles when it starts, so a
-profile created later is refused with `AUTHORITY_DENIED` until you restart
+`cairn serve`. Before you start the API, also create three profiles: one for
+the chief, one for the role sessions that the launcher starts, and one for
+the launcher itself. The API reads the profiles when it starts, so a profile
+created later is refused with `AUTHORITY_DENIED` until you restart
 `cairn serve`.
 
 ```sh
 cairn profile create --name chief --repo "$PWD" --destination hosted
+cairn profile create --name roles --repo "$PWD" --destination hosted
 cairn profile create --name launcher --repo "$PWD" --destination hosted --campaign-launcher
 cairn serve
 ```
+
+`chief` and `roles` are ordinary agent profiles. Only `launcher` has
+`--campaign-launcher`, which lets it register a launcher, report its health,
+and bind the roles it starts. Do not give that flag to any other profile, and
+do not give the launcher's token to a chief or a role session.
 
 Leave the API running. In a second terminal, set the variables this guide
 uses:
@@ -81,11 +88,35 @@ with Cairn under its own identity, wakes it when its inbox has work, and
 resumes or reports it after a restart. It needs no terminal multiplexer and no
 chat gateway. `make build` builds it as `bin/cairn-campaign-launch`.
 
-The launched harness registers through its own native coordination hook, so
-install [session presence hooks](../agent-sessions.md#native-presence-adapters) for that harness first,
-pointed at the same API socket and collection as the launcher. The launcher
-passes the role's launch context to the hook, and Cairn binds the role only
-after it matches the reported agent and execution UUIDs to an online session.
+The launcher uses two credentials from two different profiles:
+
+| Setting | Profile | What uses it |
+| --- | --- | --- |
+| `token_file` | The dedicated `launcher` profile, created with `--campaign-launcher` | Only the launcher service. It registers the launcher, sends heartbeats, claims role launches, binds each role, and reports failed launches. |
+| `session_token_file` | An ordinary profile: the one the harness's native coordination hooks use (`roles` in this guide) | The launcher's calls on the role session it started: inbox-readiness polls, session heartbeats, and leaving the session when the role stops |
+
+A launched role registers the same way as any other session. Before you
+install the launcher, install
+[session presence hooks](../agent-sessions.md#native-presence-adapters) for the
+role's harness. Use the ordinary `roles` profile, and the same API socket and
+collection as the launcher:
+
+```sh
+python3 scripts/install-agent-coordination.py --harness claude --binding roles \
+  --socket "$CAIRN_HOME/api.sock" \
+  --token-file "$CAIRN_HOME/event-profiles/roles.token" --repo "$COLLECTION"
+```
+
+When the launcher starts a role, the harness receives only a launch context.
+This is an owner-only file that names the start, the role and the attempt.
+It holds no credential and no token path. The harness's own hook registers
+the session with the `roles` profile, and then writes the session's agent and
+execution UUIDs back to that file. The launcher polls that session with
+`session_token_file`. Then it makes the single bind call with its own
+`token_file`. Cairn binds the role only after the reported UUIDs match an
+online session. If a role does not register and bind within
+`bind_timeout_seconds` (default 120, at most 3600), its launch fails with
+`bind_timeout`.
 
 This example runs Claude Code headless with four slots, one per default role.
 Save it as `starter.json`, replacing each example path with a real absolute
@@ -98,6 +129,7 @@ path (JSON does not expand shell variables):
   "repo": "/absolute/path/to/your/checkout",
   "socket": "/absolute/path/to/cairn-quickstart.XXXXXXXX/api.sock",
   "token_file": "/absolute/path/to/cairn-quickstart.XXXXXXXX/event-profiles/launcher.token",
+  "session_token_file": "/absolute/path/to/cairn-quickstart.XXXXXXXX/event-profiles/roles.token",
   "state_directory": "/absolute/path/to/cairn-quickstart.XXXXXXXX/campaign-launch/starter",
   "harness": "claude",
   "driver": "command-session",
@@ -628,6 +660,7 @@ Commands refuse with these codes:
 | `VERSION_CONFLICT` | The preview changed since `--expected-snapshot`; the campaign name already has an open start; the preferences revision is stale | Preview again, choose another campaign name, or reread the revision |
 | `INVALID_STATE` | The lead role cannot be staffed, or you cancel or retry a start that is no longer open | Add capacity or change preferences and preview again; close an accepted campaign with `cairn team set-campaign --inactive` |
 | `INVALID_REQUEST` | Missing session identity on start, a decline without `--reason`, or an unknown MCP action | Fix the arguments |
+| `AUTHORITY_DENIED` from a launcher | The launcher's `token_file` belongs to a profile without `--campaign-launcher`, such as the chief or `roles` profile | Point `token_file` at the dedicated launcher profile. Keep `session_token_file` on the ordinary profile. |
 
 An idle session that still has unsettled inbox deliveries is not offered as a
 candidate. Settle its inbox, then preview again.
