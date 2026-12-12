@@ -122,7 +122,8 @@ func applyValidatedAuthEnv(cfg Config, eff EffectiveExecution, lookupEnv func(st
 	}
 	// Setting CLAUDE_CONFIG_DIR explicitly changes where Claude loads its
 	// user MCP settings, even when the directory is its ordinary default.
-	if _, explicit := cfg.CommandEnv[key]; explicit || baseHome == "" || home != filepath.Join(baseHome, defaultDir) {
+	_, explicit := cfg.CommandEnv[key]
+	if baseHome == "" || home != filepath.Join(baseHome, defaultDir) || (explicit && key != "CLAUDE_CONFIG_DIR") {
 		out[key] = home
 	} else {
 		// SanitizedEnv removes a selected home with an empty override.

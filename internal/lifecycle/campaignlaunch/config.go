@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/halbritt/cairn/core"
 )
@@ -104,11 +105,22 @@ func LoadConfig(path string) (Config, error) {
 	if !filepath.IsAbs(path) {
 		return cfg, fmt.Errorf("config path must be absolute: %s", path)
 	}
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return cfg, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return cfg, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 {
+		return cfg, fmt.Errorf("campaign launcher config must be a regular file with no group or other write permissions")
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != uint32(os.Geteuid()) {
+		return cfg, fmt.Errorf("campaign launcher config must be owned by the current user")
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, 256*1024+1))
 	if err != nil {
 		return cfg, err
@@ -120,6 +132,10 @@ func LoadConfig(path string) (Config, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
 		return cfg, fmt.Errorf("invalid campaign launcher config: %w", err)
+	}
+	var trailing json.RawMessage
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return cfg, fmt.Errorf("campaign launcher config must contain exactly one JSON document")
 	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, err

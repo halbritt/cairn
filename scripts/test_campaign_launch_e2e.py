@@ -361,6 +361,7 @@ class CampaignLaunchE2ETest(unittest.TestCase):
                         {"id": "slot-reviewer", "capacity_key": "cap-reviewer"},
                     ],
                 }), encoding="utf-8")
+                launcher_cfg.chmod(0o600)
 
                 subprocess.run([str(launcher_bin), "check", "--config", str(launcher_cfg)], check=True)
                 proc = subprocess.Popen(

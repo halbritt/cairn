@@ -73,6 +73,34 @@ func TestSubscriptionRoutePinsCheckedCredentialHome(t *testing.T) {
 	}
 }
 
+func TestSubscriptionRouteKeepsDefaultClaudeHomeImplicit(t *testing.T) {
+	home := t.TempDir()
+	defaultDir := filepath.Join(home, ".claude")
+	path := filepath.Join(defaultDir, ".credentials.json")
+	writeSubscriptionFixture(t, path, `{"claudeAiOauth":{"accessToken":"fixture"}}`)
+	cfg := testLauncherBaseConfig(home, "command-session", "/bin/sh", path, home)
+	cfg.Harness = "claude"
+	lookup := func(key string) string {
+		if key == "HOME" {
+			return home
+		}
+		return ""
+	}
+	for _, explicit := range []bool{false, true} {
+		if explicit {
+			cfg.CommandEnv = map[string]string{"CLAUDE_CONFIG_DIR": defaultDir}
+		}
+		if ready, reason := CheckRouteReady(cfg, lookup); !ready {
+			t.Fatalf("default Claude home refused: %s", reason)
+		}
+		extra := applyValidatedAuthEnv(cfg, EffectiveExecution{Harness: "claude"}, lookup, cfg.CommandEnv)
+		env := SanitizedEnv([]string{"HOME=" + home, "CLAUDE_CONFIG_DIR=/alternate"}, extra, "", true, false)
+		if !slices.Equal(env, []string{"CAIRN_LIFECYCLE_CHILD=1", "HOME=" + home}) {
+			t.Fatalf("explicit=%t: default Claude home should be implicit in %v", explicit, env)
+		}
+	}
+}
+
 func TestSubscriptionRouteRejectsProviderSettingsAndArguments(t *testing.T) {
 	for _, tc := range []struct {
 		harness, authFile, credential, settingsFile, allowed, blocked string
