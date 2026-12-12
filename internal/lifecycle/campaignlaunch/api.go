@@ -234,14 +234,19 @@ func (c Client) BindLaunchWithRequestID(ctx context.Context, requestID, repo, st
 }
 
 func (c Client) FailLaunch(ctx context.Context, repo, startID, role, attemptID, code, detail string) (CampaignStartLaunch, error) {
+	return c.FailLaunchForExecution(ctx, repo, startID, role, attemptID, "", code, detail)
+}
+
+func (c Client) FailLaunchForExecution(ctx context.Context, repo, startID, role, attemptID, executionID, code, detail string) (CampaignStartLaunch, error) {
 	req := core.FailCampaignStartRoleRequest{
-		RequestID: newUUID(),
-		Repo:      repo,
-		StartID:   startID,
-		Role:      role,
-		AttemptID: attemptID,
-		Code:      code,
-		Detail:    truncateUTF8(strings.ReplaceAll(strings.ReplaceAll(detail, "\r", " "), "\n", " "), 2048),
+		RequestID:   newUUID(),
+		Repo:        repo,
+		StartID:     startID,
+		Role:        role,
+		AttemptID:   attemptID,
+		ExecutionID: executionID,
+		Code:        code,
+		Detail:      truncateUTF8(strings.ReplaceAll(strings.ReplaceAll(detail, "\r", " "), "\n", " "), 2048),
 	}
 	var st core.CampaignStart
 	if err := c.API.Call(ctx, "campaign-launch-fail", req, &st); err != nil {

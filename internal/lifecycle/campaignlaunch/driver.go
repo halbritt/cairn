@@ -170,30 +170,30 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 	if err != nil {
 		return err
 	}
+	state := &attemptState{rec: &rec}
 	slotID := rec.SlotID
 	if slotID == "" {
 		slotID = ExtractSlotID(cfg.Name, rec.LauncherID, rec.CandidateID)
 	}
 	eff, err := cfg.EffectiveSlot(slotID)
 	if err != nil {
-		_, _ = client.FailLaunch(ctx, cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, "slot_mismatch", err.Error())
+		reportTerminalAttemptFailure(cfg, state, client, opts.Log, "slot_mismatch", err.Error())
 		return err
 	}
 	if (rec.Model != "" && rec.Model != eff.Model) || (rec.Harness != "" && rec.Harness != eff.Harness) || (rec.RouteID != "" && rec.RouteID != eff.Route) {
 		err := fmt.Errorf("attempt slot settings (%s/%s/%s) diverge from launcher slot %q", rec.Harness, rec.Model, rec.RouteID, slotID)
-		_, _ = client.FailLaunch(ctx, cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, "slot_mismatch", err.Error())
+		reportTerminalAttemptFailure(cfg, state, client, opts.Log, "slot_mismatch", err.Error())
 		return err
 	}
 	ready, reasonCode := CheckSlotRouteReady(cfg, slotID, envLookupToFunc(opts.LookupEnv), rec.Workspace)
 	if !ready {
 		writeHealthAlert(cfg.StateDirectory, attemptID, reasonCode, reasonCode, 60)
-		_, _ = client.FailLaunch(ctx, cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, reasonCode, reasonCode)
+		reportTerminalAttemptFailure(cfg, state, client, opts.Log, reasonCode, reasonCode)
 		return errors.New(reasonCode)
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
-	state := &attemptState{rec: &rec}
 	var leaseLost, bindTimedOut atomic.Bool
 	renewStop := make(chan struct{})
 	defer close(renewStop)
@@ -222,37 +222,13 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 		}
 		return nil
 	case bindTimedOut.Load():
-		cur := state.markFailed(cfg.StateDirectory, "bind_timeout", "continuing role did not register and bind within bind deadline")
-		if cur.AgentID != "" && cur.ExecutionID != "" {
-			_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: cur.AgentID, ExecutionID: cur.ExecutionID})
-		}
-		if _, failErr := client.FailLaunch(context.Background(), cfg.Repo, cur.StartID, cur.Role, cur.AttemptID, "bind_timeout", "continuing role did not register and bind within bind deadline"); failErr != nil {
-			fmt.Fprintf(opts.Log, "campaign-launcher fail-launch attempt %s (bind_timeout): %v\n", cur.AttemptID, failErr)
-		} else {
-			removeAttemptFiles(cfg.StateDirectory, cur.AttemptID)
-		}
+		reportTerminalAttemptFailure(cfg, state, client, opts.Log, "bind_timeout", "continuing role did not register and bind within bind deadline")
 		return errors.New("bind_timeout")
 	case errors.As(drvErr, &pf):
 		writeHealthAlert(cfg.StateDirectory, attemptID, pf.Code, pf.Message, 300)
-		cur := state.markFailed(cfg.StateDirectory, pf.Code, pf.Message)
-		if cur.AgentID != "" && cur.ExecutionID != "" {
-			_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: cur.AgentID, ExecutionID: cur.ExecutionID})
-		}
-		if _, failErr := client.FailLaunch(context.Background(), cfg.Repo, cur.StartID, cur.Role, cur.AttemptID, pf.Code, pf.Message); failErr != nil {
-			fmt.Fprintf(opts.Log, "campaign-launcher fail-launch attempt %s (%s): %v\n", cur.AttemptID, pf.Code, failErr)
-		} else {
-			removeAttemptFiles(cfg.StateDirectory, cur.AttemptID)
-		}
+		reportTerminalAttemptFailure(cfg, state, client, opts.Log, pf.Code, pf.Message)
 	case drvErr != nil && ctx.Err() == nil:
-		cur := state.markFailed(cfg.StateDirectory, "role_run_failed", drvErr.Error())
-		if cur.AgentID != "" && cur.ExecutionID != "" {
-			_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: cur.AgentID, ExecutionID: cur.ExecutionID})
-		}
-		if _, failErr := client.FailLaunch(context.Background(), cfg.Repo, cur.StartID, cur.Role, cur.AttemptID, "role_run_failed", drvErr.Error()); failErr != nil {
-			fmt.Fprintf(opts.Log, "campaign-launcher fail-launch attempt %s (role_run_failed): %v\n", cur.AttemptID, failErr)
-		} else {
-			removeAttemptFiles(cfg.StateDirectory, cur.AttemptID)
-		}
+		reportTerminalAttemptFailure(cfg, state, client, opts.Log, "role_run_failed", drvErr.Error())
 	case ctx.Err() != nil:
 		cur := state.snapshot()
 		if cur.AgentID != "" && cur.ExecutionID != "" {
@@ -260,6 +236,23 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 		}
 	}
 	return drvErr
+}
+
+func reportTerminalAttemptFailure(cfg Config, state *attemptState, client Client, log io.Writer, code, detail string) {
+	wasBound := state.isBound()
+	cur := state.markFailed(cfg.StateDirectory, code, detail)
+	if cur.AgentID != "" && cur.ExecutionID != "" {
+		_ = client.LeaveSession(context.Background(), core.AgentSessionRef{AgentID: cur.AgentID, ExecutionID: cur.ExecutionID})
+	}
+	failExecID := ""
+	if wasBound {
+		failExecID = cur.ExecutionID
+	}
+	if _, failErr := client.FailLaunchForExecution(context.Background(), cfg.Repo, cur.StartID, cur.Role, cur.AttemptID, failExecID, code, detail); failErr != nil {
+		fmt.Fprintf(log, "campaign-launcher fail-launch attempt %s (%s): %v\n", cur.AttemptID, code, failErr)
+	} else {
+		removeAttemptFiles(cfg.StateDirectory, cur.AttemptID)
+	}
 }
 
 func envLookupToFunc(fn func(string) string) func(string) string { return fn }

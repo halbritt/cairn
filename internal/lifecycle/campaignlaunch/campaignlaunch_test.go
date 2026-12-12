@@ -1082,3 +1082,120 @@ while True:
 		t.Fatalf("expected FailLaunch authentication_failed, got %+v", api.fails)
 	}
 }
+
+func TestFailLaunchForExecutionAndPostBindFailures(t *testing.T) {
+	tmp := t.TempDir()
+	authPath := filepath.Join(tmp, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"tokens":{"access_token":"oauth"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agentID := "bbbbbbbb-7777-4111-8111-111111111111"
+	execID := "cccccccc-7777-4111-8111-111111111111"
+
+	// Case 1: Pre-bind Turn-1 failure must NOT include execution_id in FailLaunchForExecution.
+	turn1FailScript := filepath.Join(tmp, "turn1-fail.sh")
+	turn1Body := `#!/bin/sh
+python3 - "$CAIRN_ROLE_LAUNCH_CONTEXT" "` + agentID + `" "` + execID + `" << 'PY'
+import json, sys
+p, aid, eid = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(p) as f:
+    doc = json.load(f)
+doc["session"] = {"agent_id": aid, "execution_id": eid}
+doc["native_session_id"] = "sess-prebind"
+doc["session_inbox"] = "agent/" + aid
+with open(p, "w") as f:
+    json.dump(doc, f)
+PY
+echo 'HTTP 401 unauthorized' >&2
+exit 1
+`
+	if err := os.WriteFile(turn1FailScript, []byte(turn1Body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testLauncherBaseConfig(tmp, "command-session", turn1FailScript, authPath, tmp)
+	cfg.BindTimeoutSeconds = 5
+	cfgPath := filepath.Join(tmp, "launcher.json")
+	if err := writeJSONAtomic(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	sup := &Supervisor{cfg: cfg, opts: SupervisorOptions{Now: time.Now}}
+	attemptPre := "11111111-7777-4111-8111-111111111111"
+	if err := sup.writeAttemptAndContext(CampaignStartLaunch{AttemptID: attemptPre, StartID: "s-exec-pre", Role: "reviewer", Workspace: tmp}, ""); err != nil {
+		t.Fatal(err)
+	}
+	apiPre := &fakeAPI{}
+	if err := RunAttempt(context.Background(), cfgPath, attemptPre, RunOptions{API: apiPre, PollInterval: 10 * time.Millisecond}); err == nil {
+		t.Fatal("expected pre-bind Turn-1 failure")
+	}
+	if len(apiPre.fails) != 1 || apiPre.fails[0]["execution_id"] != nil {
+		t.Fatalf("expected omitted execution_id for pre-bind failure, got %+v", apiPre.fails)
+	}
+
+	// Case 2: Post-bind failure (Turn 1 binds, then continuing session fails) MUST send cur.ExecutionID.
+	turn1OKScript := filepath.Join(tmp, "turn1-ok.sh")
+	turn1OKBody := `#!/bin/sh
+python3 - "$CAIRN_ROLE_LAUNCH_CONTEXT" "` + agentID + `" "` + execID + `" << 'PY'
+import json, sys
+p, aid, eid = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(p) as f:
+    doc = json.load(f)
+doc["session"] = {"agent_id": aid, "execution_id": eid}
+doc["native_session_id"] = "sess-bound"
+doc["session_inbox"] = "agent/" + aid
+with open(p, "w") as f:
+    json.dump(doc, f)
+PY
+echo '{"native_session_id":"sess-bound"}'
+`
+	if err := os.WriteFile(turn1OKScript, []byte(turn1OKBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Command = []string{turn1OKScript}
+	if err := writeJSONAtomic(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	attemptPost := "22222222-7777-4111-8111-111111111111"
+	if err := sup.writeAttemptAndContext(CampaignStartLaunch{AttemptID: attemptPost, StartID: "s-exec-post", Role: "reviewer", Workspace: tmp}, ""); err != nil {
+		t.Fatal(err)
+	}
+	apiPost := &fakeAPI{
+		planned:  []CampaignStartLaunch{{StartID: "s-exec-post", Role: "reviewer", State: "enrolled", AttemptID: attemptPost, AgentID: agentID, ExecutionID: execID, Workspace: tmp}},
+		readyErr: &core.Error{Code: "NOT_FOUND", Message: "session ownership mismatch"},
+	}
+	if err := RunAttempt(context.Background(), cfgPath, attemptPost, RunOptions{API: apiPost, PollInterval: 20 * time.Millisecond}); err == nil {
+		t.Fatal("expected post-bind error")
+	}
+	if len(apiPost.fails) != 1 || apiPost.fails[0]["execution_id"] != execID || apiPost.fails[0]["code"] != "role_run_failed" {
+		t.Fatalf("expected post-bind FailLaunchForExecution with execution_id=%s, got %+v", execID, apiPost.fails)
+	}
+
+	// Case 3: Early route-unready failure on an already-bound attempt sends ExecutionID and leaves/cleans up.
+	if err := os.Remove(authPath); err != nil {
+		t.Fatal(err)
+	}
+	attemptEarly := "33333333-7777-4111-8111-111111111111"
+	ctxPath := roleContextPath(cfg.StateDirectory, attemptEarly)
+	if err := writeJSONAtomic(ctxPath, RoleLaunchContext{
+		Schema: RoleLaunchContextSchema, NativeRegistration: true, AttemptID: attemptEarly,
+		StartID: "s-exec-early", Role: "reviewer", Collection: cfg.Repo, Repo: cfg.Repo, Socket: cfg.Socket,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONAtomic(attemptRecordPath(cfg.StateDirectory, attemptEarly), AttemptRecord{
+		AttemptID: attemptEarly, StartID: "s-exec-early", Role: "reviewer", Harness: cfg.Harness, Model: cfg.Model, RouteID: cfg.Route,
+		AgentID: agentID, ExecutionID: execID, Workspace: tmp, ContextFile: ctxPath, Status: "bound", UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	apiEarly := &fakeAPI{}
+	if err := RunAttempt(context.Background(), cfgPath, attemptEarly, RunOptions{API: apiEarly, PollInterval: 20 * time.Millisecond}); err == nil {
+		t.Fatal("expected early route-unready error")
+	}
+	if len(apiEarly.leaves) != 1 || apiEarly.leaves[0].AgentID != agentID || apiEarly.leaves[0].ExecutionID != execID {
+		t.Fatalf("expected LeaveSession on early bound failure, got %+v", apiEarly.leaves)
+	}
+	if len(apiEarly.fails) != 1 || apiEarly.fails[0]["execution_id"] != execID {
+		t.Fatalf("expected early bound failure to send execution_id=%s, got %+v", execID, apiEarly.fails)
+	}
+}
