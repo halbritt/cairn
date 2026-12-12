@@ -175,20 +175,14 @@ func (s *Supervisor) reconcileOnStart(ctx context.Context) error {
 		st, err := s.client.GetStart(ctx, s.cfg.Repo, rec.StartID)
 		if err != nil {
 			if core.Code(err) == "NOT_FOUND" {
-				if activeSet[rec.AttemptID] {
-					_ = s.runner.Stop(ctx, rec.AttemptID)
-				}
-				removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
+				s.retireAttempt(ctx, rec.AttemptID, activeSet[rec.AttemptID])
 			} else {
 				fmt.Fprintf(s.opts.Log, "reconcile get start %s for attempt %s: %v\n", rec.StartID, rec.AttemptID, err)
 			}
 			continue
 		}
 		if shouldRetireAttempt(st, rec) {
-			if activeSet[rec.AttemptID] {
-				_ = s.runner.Stop(ctx, rec.AttemptID)
-			}
-			removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
+			s.retireAttempt(ctx, rec.AttemptID, activeSet[rec.AttemptID])
 			continue
 		}
 		if activeSet[rec.AttemptID] {
@@ -279,6 +273,19 @@ func shouldRetireAttempt(st core.CampaignStart, rec AttemptRecord) bool {
 	}
 }
 
+// Keep the receipt on a failed stop. The next pass must still see the
+// attempt and count its capacity until the driver has actually exited.
+func (s *Supervisor) retireAttempt(ctx context.Context, id string, active bool) bool {
+	if active {
+		if err := s.runner.Stop(ctx, id); err != nil {
+			fmt.Fprintf(s.opts.Log, "stop campaign attempt %s: %v\n", id, err)
+			return false
+		}
+	}
+	removeAttemptFiles(s.cfg.StateDirectory, id)
+	return true
+}
+
 func (s *Supervisor) retireFinishedAttempts(ctx context.Context, active []string) []string {
 	activeSet := make(map[string]bool, len(active))
 	for _, id := range active {
@@ -288,24 +295,15 @@ func (s *Supervisor) retireFinishedAttempts(ctx context.Context, active []string
 	stopped := make(map[string]bool)
 	for _, rec := range records {
 		st, err := s.client.GetStart(ctx, s.cfg.Repo, rec.StartID)
-		if err != nil {
-			if core.Code(err) == "NOT_FOUND" {
-				if activeSet[rec.AttemptID] {
-					_ = s.runner.Stop(ctx, rec.AttemptID)
-					stopped[rec.AttemptID] = true
-				}
-				removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
-			}
+		if err != nil && core.Code(err) != "NOT_FOUND" {
 			continue
 		}
-		if !shouldRetireAttempt(st, rec) {
+		if err == nil && !shouldRetireAttempt(st, rec) {
 			continue
 		}
-		if activeSet[rec.AttemptID] {
-			_ = s.runner.Stop(ctx, rec.AttemptID)
+		if s.retireAttempt(ctx, rec.AttemptID, activeSet[rec.AttemptID]) {
 			stopped[rec.AttemptID] = true
 		}
-		removeAttemptFiles(s.cfg.StateDirectory, rec.AttemptID)
 	}
 	if len(stopped) == 0 {
 		return active

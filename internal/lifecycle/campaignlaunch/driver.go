@@ -85,6 +85,12 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 		_ = os.Remove(attemptLock.Name())
 		_ = attemptLock.Close()
 	}()
+	if cfg.UnitMode == "process" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		go watchStopRequest(ctx, cancel, cfg.StateDirectory, attemptID)
+	}
 	rec, err := readAttemptRecord(cfg.StateDirectory, attemptID)
 	if err != nil {
 		return err

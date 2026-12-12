@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -211,23 +210,59 @@ func (p *ProcessRoleRunner) Active(_ context.Context, attemptID string) (bool, e
 	return attemptLockHeld(p.StateDir, attemptID), nil
 }
 
-func (p *ProcessRoleRunner) Stop(_ context.Context, attemptID string) error {
+func (p *ProcessRoleRunner) Stop(ctx context.Context, attemptID string) error {
+	if err := validateAttemptID(attemptID); err != nil {
+		return err
+	}
 	p.mu.Lock()
 	cmd := p.procs[attemptID]
 	p.mu.Unlock()
 	if cmd == nil || cmd.Process == nil {
-		return nil
-	}
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if active, _ := p.Active(context.Background(), attemptID); !active {
+		// A previous supervisor may have started this driver. Ask the lock
+		// holder to stop itself. A PID read from disk could have been reused.
+		if p.StateDir == "" || !attemptLockHeld(p.StateDir, attemptID) {
 			return nil
 		}
-		time.Sleep(50 * time.Millisecond)
+		if err := writeJSONAtomic(stopRequestPath(p.StateDir, attemptID), true); err != nil {
+			return err
+		}
+	} else {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
 	}
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	return errors.New("sent SIGKILL to role process group")
+	deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if active, _ := p.Active(ctx, attemptID); !active {
+			return nil
+		}
+		select {
+		case <-deadline.Done():
+			return fmt.Errorf("stop role %s: %w", attemptID, deadline.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func stopRequestPath(stateDir, attemptID string) string {
+	return filepath.Join(stateDir, "pids", attemptID+".stop")
+}
+
+func watchStopRequest(ctx context.Context, cancel context.CancelFunc, stateDir, attemptID string) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := os.Stat(stopRequestPath(stateDir, attemptID)); err == nil {
+				cancel()
+				return
+			}
+		}
+	}
 }
 
 func (p *ProcessRoleRunner) ActiveAttempts(_ context.Context) ([]string, error) {

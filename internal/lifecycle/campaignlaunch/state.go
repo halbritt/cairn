@@ -213,6 +213,7 @@ func removeAttemptFiles(stateDir, attemptID string) {
 	if validateAttemptID(attemptID) != nil {
 		return
 	}
+	_ = os.Remove(stopRequestPath(stateDir, attemptID))
 	_ = os.Remove(attemptRecordPath(stateDir, attemptID))
 	_ = os.Remove(roleContextPath(stateDir, attemptID))
 }
