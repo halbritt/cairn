@@ -5,11 +5,17 @@ import (
 	"slices"
 )
 
-type rankedStaffingAssignment struct {
+type staffingChoice struct {
 	assignment CampaignStaffingAssignment
-	harness    int
-	model      int
-	route      int
+	group      string
+	groupLimit int
+}
+
+type rankedStaffingAssignment struct {
+	choice  staffingChoice
+	harness int
+	model   int
+	route   int
 }
 
 func staffingPreferenceRank(preferred []string, value string) int {
@@ -19,7 +25,7 @@ func staffingPreferenceRank(preferred []string, value string) int {
 	return len(preferred)
 }
 
-func staffingOptions(role string, prefs CampaignStaffingRolePreferences, candidates []CampaignStaffingCandidate) ([]CampaignStaffingAssignment, CampaignStaffingBlocker) {
+func staffingOptions(role string, prefs CampaignStaffingRolePreferences, candidates []CampaignStaffingCandidate) ([]staffingChoice, CampaignStaffingBlocker) {
 	var ranked []rankedStaffingAssignment
 	var capabilitiesMatched, selectorsMatched, routesMatched bool
 	var routeReasons []string
@@ -45,10 +51,14 @@ func staffingOptions(role string, prefs CampaignStaffingRolePreferences, candida
 				continue
 			}
 			ranked = append(ranked, rankedStaffingAssignment{
-				assignment: CampaignStaffingAssignment{
-					Role: role, CandidateID: candidate.ID, CapacityKey: candidate.CapacityKey,
-					Harness: candidate.Harness, Model: candidate.Model, ModelProvenance: candidate.ModelProvenance,
-					RouteID: route.ID, RouteProvenance: route.Provenance,
+				choice: staffingChoice{
+					assignment: CampaignStaffingAssignment{
+						Role: role, CandidateID: candidate.ID, CapacityKey: candidate.CapacityKey,
+						Harness: candidate.Harness, Model: candidate.Model, ModelProvenance: candidate.ModelProvenance,
+						RouteID: route.ID, RouteProvenance: route.Provenance,
+					},
+					group:      candidate.CapacityGroup,
+					groupLimit: candidate.CapacityGroupLimit,
 				},
 				harness: staffingPreferenceRank(prefs.PreferredHarnesses, candidate.Harness),
 				model:   staffingPreferenceRank(prefs.PreferredModels, candidate.Model),
@@ -62,17 +72,17 @@ func staffingOptions(role string, prefs CampaignStaffingRolePreferences, candida
 	}
 	slices.SortFunc(ranked, compareStaffingAssignment)
 	seen := make(map[string]bool, len(candidates))
-	options := make([]CampaignStaffingAssignment, 0, len(candidates))
+	options := make([]staffingChoice, 0, len(candidates))
 	for _, item := range ranked {
-		if !seen[item.assignment.CapacityKey] {
-			item.assignment.Rank = len(options) + 1
-			options = append(options, item.assignment)
-			seen[item.assignment.CapacityKey] = true
+		if !seen[item.choice.assignment.CapacityKey] {
+			item.choice.assignment.Rank = len(options) + 1
+			options = append(options, item.choice)
+			seen[item.choice.assignment.CapacityKey] = true
 		}
 	}
 	return options, CampaignStaffingBlocker{
 		Role: role, Code: "distinct_capacity_unavailable",
-		Detail: "Eligible launch capacity is already needed for other roles.",
+		Detail: "Eligible launch capacity is already needed for other roles or at its concurrency limit.",
 	}
 }
 
@@ -99,10 +109,10 @@ func compareStaffingAssignment(a, b rankedStaffingAssignment) int {
 	if order := cmp.Compare(a.route, b.route); order != 0 {
 		return order
 	}
-	if order := cmp.Compare(a.assignment.CandidateID, b.assignment.CandidateID); order != 0 {
+	if order := cmp.Compare(a.choice.assignment.CandidateID, b.choice.assignment.CandidateID); order != 0 {
 		return order
 	}
-	return cmp.Compare(a.assignment.RouteID, b.assignment.RouteID)
+	return cmp.Compare(a.choice.assignment.RouteID, b.choice.assignment.RouteID)
 }
 
 func staffingBlocker(role string, hasCandidates, capabilitiesMatched, selectorsMatched, routesMatched bool, reasons []string) CampaignStaffingBlocker {
@@ -129,52 +139,132 @@ func staffingBlocker(role string, hasCandidates, capabilitiesMatched, selectorsM
 }
 
 // Fill as many roles as possible. In role order, select the highest-ranked
-// candidate that leaves that maximum achievable for the remaining roles.
+// candidate that leaves that maximum achievable for the remaining roles under
+// both distinct capacity keys and aggregate launcher concurrency groups.
 // A greedy choice without the feasibility check can strand the only reviewer.
-func selectStaffingAssignments(options [][]CampaignStaffingAssignment) []CampaignStaffingAssignment {
+func selectStaffingAssignments(options [][]staffingChoice) []CampaignStaffingAssignment {
 	selected := make([]CampaignStaffingAssignment, len(options))
-	used := make(map[string]bool, len(options))
-	remaining := staffingMatchingSize(options, used)
+	usedCap := make(map[string]bool, len(options))
+	usedGroup := make(map[string]int, len(options))
+	remaining := staffingMatchingSize(options, usedCap, usedGroup)
 	for i, choices := range options {
 		if remaining == 0 {
 			break
 		}
-		for _, candidate := range choices {
-			key := candidate.CapacityKey
-			if used[key] {
+		for _, choice := range choices {
+			key := choice.assignment.CapacityKey
+			if usedCap[key] {
 				continue
 			}
-			used[key] = true
-			if staffingMatchingSize(options[i+1:], used) >= remaining-1 {
-				selected[i] = candidate
+			if choice.group != "" && usedGroup[choice.group] >= choice.groupLimit {
+				continue
+			}
+			usedCap[key] = true
+			if choice.group != "" {
+				usedGroup[choice.group]++
+			}
+			if staffingMatchingSize(options[i+1:], usedCap, usedGroup) >= remaining-1 {
+				selected[i] = choice.assignment
 				remaining--
 				break
 			}
-			delete(used, key)
+			delete(usedCap, key)
+			if choice.group != "" {
+				usedGroup[choice.group]--
+				if usedGroup[choice.group] == 0 {
+					delete(usedGroup, choice.group)
+				}
+			}
 		}
 	}
 	return selected
 }
 
-func staffingMatchingSize(options [][]CampaignStaffingAssignment, reserved map[string]bool) int {
-	owners := make(map[string]int, len(options))
-	var assign func(int, map[string]bool) bool
-	assign = func(role int, seen map[string]bool) bool {
-		for _, candidate := range options[role] {
-			key := candidate.CapacityKey
-			if reserved[key] || seen[key] {
+type staffingFlowEdge struct {
+	to  int
+	rev int
+	cap int
+}
+
+func staffingMatchingSize(options [][]staffingChoice, reservedCap map[string]bool, reservedGroup map[string]int) int {
+	if len(options) == 0 {
+		return 0
+	}
+	const source, sink = 0, 1
+	roleOffset := 2
+	adj := make([][]staffingFlowEdge, roleOffset+len(options))
+	addEdge := func(from, to, cap int) {
+		adj[from] = append(adj[from], staffingFlowEdge{to: to, rev: len(adj[to]), cap: cap})
+		adj[to] = append(adj[to], staffingFlowEdge{to: from, rev: len(adj[from]) - 1, cap: 0})
+	}
+	addNode := func() int {
+		adj = append(adj, nil)
+		return len(adj) - 1
+	}
+	capNode := make(map[string]int)
+	groupNode := make(map[string]int)
+	for r, choices := range options {
+		rNode := roleOffset + r
+		addEdge(source, rNode, 1)
+		seenRoleCap := make(map[string]bool, len(choices))
+		for _, ch := range choices {
+			key := ch.assignment.CapacityKey
+			if reservedCap[key] || seenRoleCap[key] {
 				continue
 			}
-			seen[key] = true
-			if existing, assigned := owners[key]; !assigned || assign(existing, seen) {
-				owners[key] = role
+			remGroup := 0
+			if ch.group != "" {
+				remGroup = ch.groupLimit - reservedGroup[ch.group]
+				if remGroup <= 0 {
+					continue
+				}
+			}
+			seenRoleCap[key] = true
+			cNode, ok := capNode[key]
+			if !ok {
+				cNode = addNode()
+				capNode[key] = cNode
+				if ch.group == "" {
+					addEdge(cNode, sink, 1)
+				} else {
+					gNode, gOK := groupNode[ch.group]
+					if !gOK {
+						gNode = addNode()
+						groupNode[ch.group] = gNode
+						addEdge(gNode, sink, remGroup)
+					}
+					addEdge(cNode, gNode, 1)
+				}
+			}
+			addEdge(rNode, cNode, 1)
+		}
+	}
+	flow := 0
+	for {
+		visited := make([]bool, len(adj))
+		var dfs func(u int) bool
+		dfs = func(u int) bool {
+			if u == sink {
 				return true
 			}
+			visited[u] = true
+			for i := range adj[u] {
+				e := &adj[u][i]
+				if e.cap <= 0 || visited[e.to] {
+					continue
+				}
+				if dfs(e.to) {
+					e.cap--
+					adj[e.to][e.rev].cap++
+					return true
+				}
+			}
+			return false
 		}
-		return false
+		if !dfs(source) {
+			break
+		}
+		flow++
 	}
-	for role := range options {
-		assign(role, make(map[string]bool))
-	}
-	return len(owners)
+	return flow
 }

@@ -33,13 +33,15 @@ type CampaignStaffingRequest struct {
 // CapacityKey identifies one independently assignable slot across all aliases
 // and route variants. The caller selects inventory for the request's workspace.
 type CampaignStaffingCandidate struct {
-	ID              string                  `json:"id"`
-	CapacityKey     string                  `json:"capacity_key"`
-	Harness         string                  `json:"harness"`
-	Model           string                  `json:"model,omitempty"`
-	ModelProvenance string                  `json:"model_provenance,omitempty"`
-	Capabilities    []string                `json:"capabilities,omitempty"`
-	Routes          []CampaignStaffingRoute `json:"routes"`
+	ID                 string                  `json:"id"`
+	CapacityKey        string                  `json:"capacity_key"`
+	CapacityGroup      string                  `json:"capacity_group,omitempty"`
+	CapacityGroupLimit int                     `json:"capacity_group_limit,omitempty"`
+	Harness            string                  `json:"harness"`
+	Model              string                  `json:"model,omitempty"`
+	ModelProvenance    string                  `json:"model_provenance,omitempty"`
+	Capabilities       []string                `json:"capabilities,omitempty"`
+	Routes             []CampaignStaffingRoute `json:"routes"`
 }
 
 // CampaignStaffingRoute.Ready reports admission for this candidate and
@@ -152,7 +154,7 @@ func resolveCampaignStaffing(req CampaignStaffingRequest, collection, project Ca
 		onlyRoles = slices.Clone(onlyRoles)
 		slices.Sort(onlyRoles)
 	}
-	options := make([][]CampaignStaffingAssignment, len(roles))
+	options := make([][]staffingChoice, len(roles))
 	reasons := make([]CampaignStaffingBlocker, len(roles))
 	for i, role := range roles {
 		options[i], reasons[i] = staffingOptions(role, prefs.Roles[role], candidates)
@@ -193,12 +195,31 @@ func normalizeStaffingInventory(inventory []CampaignStaffingCandidate) ([]Campai
 	}
 	candidates := make([]CampaignStaffingCandidate, len(inventory))
 	seenCandidates := make(map[string]bool, len(inventory))
+	groupLimits := make(map[string]int, len(inventory))
+	capGroups := make(map[string]string, len(inventory))
 	for i, candidate := range inventory {
 		if !noticeSupersedesKey.MatchString(candidate.ID) || seenCandidates[candidate.ID] ||
 			!noticeSupersedesKey.MatchString(candidate.CapacityKey) || !eventName.MatchString(candidate.Harness) ||
 			!validStaffingModel(candidate.Model) || !validPoolNames(candidate.Capabilities) || len(candidate.Routes) > 16 {
 			return nil, failure("INTEGRITY_FAILURE", "invalid or duplicate campaign staffing candidate in trusted inventory")
 		}
+		if candidate.CapacityGroup == "" {
+			if candidate.CapacityGroupLimit != 0 {
+				return nil, failure("INTEGRITY_FAILURE", "campaign staffing candidate capacity_group_limit requires capacity_group")
+			}
+		} else {
+			if !noticeSupersedesKey.MatchString(candidate.CapacityGroup) || candidate.CapacityGroupLimit < 1 || candidate.CapacityGroupLimit > 64 {
+				return nil, failure("INTEGRITY_FAILURE", "invalid campaign staffing candidate capacity_group or limit in trusted inventory")
+			}
+			if prev, ok := groupLimits[candidate.CapacityGroup]; ok && prev != candidate.CapacityGroupLimit {
+				return nil, failure("INTEGRITY_FAILURE", "inconsistent campaign staffing capacity_group_limit in trusted inventory")
+			}
+			groupLimits[candidate.CapacityGroup] = candidate.CapacityGroupLimit
+		}
+		if prevGroup, ok := capGroups[candidate.CapacityKey]; ok && prevGroup != candidate.CapacityGroup {
+			return nil, failure("INTEGRITY_FAILURE", "inconsistent campaign staffing capacity_group for capacity_key in trusted inventory")
+		}
+		capGroups[candidate.CapacityKey] = candidate.CapacityGroup
 		seenCandidates[candidate.ID] = true
 		seenRoutes := make(map[string]bool, len(candidate.Routes))
 		for _, route := range candidate.Routes {

@@ -90,10 +90,10 @@ func (s CampaignLauncherSpec) Validate() error {
 	if s.CoordinationBinding != "" && !eventName.MatchString(s.CoordinationBinding) {
 		return failure("INVALID_REQUEST", "campaign launcher coordination_binding must be bounded")
 	}
-	return validateLauncherSlots(s.Slots)
+	return validateLauncherSlots(s.Slots, s.MaxConcurrent)
 }
 
-func validateLauncherSlots(slots []CampaignLauncherCapacitySlot) error {
+func validateLauncherSlots(slots []CampaignLauncherCapacitySlot, maxConcurrent int) error {
 	if len(slots) > MaxCampaignLauncherSlots {
 		return failure("INVALID_REQUEST", "campaign launcher slots exceed maximum count")
 	}
@@ -122,6 +122,9 @@ func validateLauncherSlots(slots []CampaignLauncherCapacitySlot) error {
 		}
 		if slot.MaxConcurrent < 0 || slot.MaxConcurrent > 64 {
 			return failure("INVALID_REQUEST", "campaign launcher slot max_concurrent must be 0..64")
+		}
+		if slot.MaxConcurrent > maxConcurrent {
+			return failure("INVALID_REQUEST", "campaign launcher slot max_concurrent exceeds launcher max_concurrent")
 		}
 	}
 	return nil
@@ -309,6 +312,8 @@ type CampaignStaffingInventoryScope struct {
 type CampaignStaffingInventoryItem struct {
 	ID                  string                   `json:"id"`
 	CapacityKey         string                   `json:"capacity_key"`
+	CapacityGroup       string                   `json:"capacity_group,omitempty"`
+	CapacityGroupLimit  int                      `json:"capacity_group_limit,omitempty"`
 	Harness             string                   `json:"harness"`
 	Model               string                   `json:"model,omitempty"`
 	Capabilities        []string                 `json:"capabilities,omitempty"`
@@ -663,9 +668,14 @@ func (s *Store) LoadCampaignStaffingInventoryScopedTx(ctx context.Context, tx pg
 		return nil, failure("BUDGET_REFUSED", "configured campaign launchers exceed limit")
 	}
 
+	heldLaunchers, err := loadLauncherHeldCountsTx(ctx, tx, scope, uuid.Nil.String())
+	if err != nil {
+		return nil, err
+	}
+
 	items := make([]CampaignStaffingInventoryItem, 0, len(launchers))
 	for _, l := range launchers {
-		items = append(items, launcherInventoryItems(l, resolvedWS, heldCapacityKeys, now)...)
+		items = append(items, launcherInventoryItemsWithHeld(l, resolvedWS, heldCapacityKeys, heldLaunchers[l.Name], now)...)
 	}
 	if len(items) > MaxCampaignInventoryCandidates {
 		return nil, failure("BUDGET_REFUSED", "campaign staffing inventory exceeds 256 candidates")
@@ -727,7 +737,18 @@ func (s *Store) LoadCampaignStaffingInventoryScopedTx(ctx context.Context, tx pg
 }
 
 func launcherInventoryItems(l CampaignLauncherSlot, resolvedWS string, heldCapacityKeys map[string]bool, now time.Time) []CampaignStaffingInventoryItem {
-	baseCode, baseDetail := launcherAdmissionFailure(l, resolvedWS, now)
+	return launcherInventoryItemsWithHeld(l, resolvedWS, heldCapacityKeys, 0, now)
+}
+
+func launcherInventoryItemsWithHeld(l CampaignLauncherSlot, resolvedWS string, heldCapacityKeys map[string]bool, serverHeld int, now time.Time) []CampaignStaffingInventoryItem {
+	effectiveUsed := max(l.ActiveCount, serverHeld)
+	remaining := l.Spec.MaxConcurrent - effectiveUsed
+	baseCode, baseDetail := launcherAdmissionFailureWithUsed(l, resolvedWS, effectiveUsed, now)
+	capGroup, capLimit := "", 0
+	if remaining > 0 {
+		capGroup = "launcher:" + l.Name
+		capLimit = remaining
+	}
 	slots := l.Spec.Slots
 	if len(slots) == 0 {
 		ready := baseCode == ""
@@ -738,6 +759,8 @@ func launcherInventoryItems(l CampaignLauncherSlot, resolvedWS string, heldCapac
 		return []CampaignStaffingInventoryItem{{
 			ID:                  "launcher:" + l.Name,
 			CapacityKey:         l.Spec.CapacityKey,
+			CapacityGroup:       capGroup,
+			CapacityGroupLimit:  capLimit,
 			Harness:             l.Spec.Harness,
 			Model:               l.Spec.Model,
 			Capabilities:        slices.Clone(l.Spec.Capabilities),
@@ -774,6 +797,8 @@ func launcherInventoryItems(l CampaignLauncherSlot, resolvedWS string, heldCapac
 		items = append(items, CampaignStaffingInventoryItem{
 			ID:                  "launcher:" + l.Name + ":" + slot.ID,
 			CapacityKey:         slot.CapacityKey,
+			CapacityGroup:       capGroup,
+			CapacityGroupLimit:  capLimit,
 			Harness:             harness,
 			Model:               model,
 			Capabilities:        slices.Clone(caps),
@@ -799,6 +824,10 @@ func normalizeRouteCode(raw, fallback string) (string, string) {
 }
 
 func launcherAdmissionFailure(l CampaignLauncherSlot, resolvedWS string, now time.Time) (string, string) {
+	return launcherAdmissionFailureWithUsed(l, resolvedWS, l.ActiveCount, now)
+}
+
+func launcherAdmissionFailureWithUsed(l CampaignLauncherSlot, resolvedWS string, effectiveUsed int, now time.Time) (string, string) {
 	switch {
 	case !l.Online:
 		return "launcher_offline", "launcher offline or lease expired"
@@ -812,7 +841,7 @@ func launcherAdmissionFailure(l CampaignLauncherSlot, resolvedWS string, now tim
 		return normalizeRouteCode(l.RouteReason, "route_unavailable")
 	case resolvedWS != "" && !l.Spec.PermitsWorkspace(resolvedWS):
 		return "workspace_not_permitted", "launcher does not permit campaign workspace"
-	case l.ActiveCount >= l.Spec.MaxConcurrent:
+	case effectiveUsed >= l.Spec.MaxConcurrent:
 		return "launcher_capacity_exhausted", "launcher at max_concurrent"
 	default:
 		return "", ""

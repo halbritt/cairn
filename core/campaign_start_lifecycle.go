@@ -357,6 +357,9 @@ func (m *campaignStartTx) planRoles(preview CampaignStaffingPreview, inv Campaig
 		p.Assignment, p.Target = &assignment, target
 		plans = append(plans, p)
 	}
+	if err := m.checkLauncherAggregateCapacity(plans, only); err != nil {
+		return nil, err
+	}
 	for _, b := range preview.Blockers {
 		spec, ok := campaignStartRoleSpecFor(b.Role)
 		if !ok {
@@ -1073,6 +1076,10 @@ func (m *campaignStartTx) availableInventory(inv CampaignStartInventory) (Campai
 			out.Targets[c.ID] = target
 		}
 	}
+	out, err = m.applyLauncherAggregateCapacity(out, nil)
+	if err != nil {
+		return inv, nil, err
+	}
 	return out, excluded, nil
 }
 
@@ -1251,6 +1258,9 @@ func (m *campaignStartTx) retryPlan(reqRoles []string, override *CampaignStaffin
 				plan.Inventory.Targets[c.ID] = t
 			}
 		}
+	}
+	if err = m.applyRetryLauncherCapacity(&plan, retryable); err != nil {
+		return plan, err
 	}
 	slices.SortFunc(plan.Excluded, func(a, b CampaignStartExclusion) int { return strings.Compare(a.CandidateID, b.CandidateID) })
 	return plan, nil

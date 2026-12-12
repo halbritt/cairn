@@ -221,12 +221,14 @@ func (s *Store) loadCampaignStartInventoryTx(ctx context.Context, tx pgx.Tx, rep
 				routes = append(routes, CampaignStaffingRoute{ID: r.ID, Ready: ready, Reason: reason})
 			}
 			inv.Candidates = append(inv.Candidates, CampaignStaffingCandidate{
-				ID:           item.ID,
-				CapacityKey:  item.CapacityKey,
-				Harness:      item.Harness,
-				Model:        item.Model,
-				Capabilities: slices.Clone(item.Capabilities),
-				Routes:       routes,
+				ID:                 item.ID,
+				CapacityKey:        item.CapacityKey,
+				CapacityGroup:      item.CapacityGroup,
+				CapacityGroupLimit: item.CapacityGroupLimit,
+				Harness:            item.Harness,
+				Model:              item.Model,
+				Capabilities:       slices.Clone(item.Capabilities),
+				Routes:             routes,
 			})
 			inv.Targets[item.ID] = CampaignStartTarget{
 				Mode:       "headless",
