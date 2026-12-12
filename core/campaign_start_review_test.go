@@ -307,13 +307,33 @@ func TestCampaignStartBindRequiresDistinctParticipants(t *testing.T) {
 	}
 }
 
-// TestCampaignStartRetryStaffingMerges (AR-M15): a retry's staffing change
-// inherits an omitted project and workspace and overlays only the override
-// fields it sets, keeping the start's other role preferences.
+// failReviewerLaunch claims the reviewer's headless launch as the launcher and
+// fails it, which publishes the launcher's partial (decide) notice to the
+// chief.
+func failReviewerLaunch(t *testing.T, x *campaignStartFixture, startID string) CampaignStart {
+	t.Helper()
+	ctx, f := context.Background(), x.f
+	claim, err := x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: startID, Role: "reviewer"}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := x.launcherView.FailCampaignStartRole(ctx, FailCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: startID, Role: "reviewer",
+		AttemptID: claim.Launch.AttemptID, Code: "launch_failed", Detail: "harness exited"}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// TestCampaignStartRetryStaffingMerges: a retry's staffing override keeps the
+// start's project and workspace and merges into the accepted preferences.
+// After acceptance the chief may retry only with the accepted preferences
+// (AR-M12); changed staffing needs the current root or an operator.
 func TestCampaignStartRetryStaffingMerges(t *testing.T) {
 	ctx := context.Background()
 	x := newCampaignStartFixture(t)
 	f := x.f
+	operator := testStore(t, Channel{Principal: "operator:cs-staffing", Operator: true})
 	st, err := x.start(t, x.chiefView, "retry-staffing", x.inv)
 	if err != nil {
 		t.Fatal(err)
@@ -321,25 +341,53 @@ func TestCampaignStartRetryStaffingMerges(t *testing.T) {
 	if _, err = x.accept(x.leadView, st.StartID); err != nil {
 		t.Fatal(err)
 	}
-	claim, err := x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer"}, f.dest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = x.launcherView.FailCampaignStartRole(ctx, FailCampaignStartRoleRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
-		AttemptID: claim.Launch.AttemptID, Code: "launch_failed", Detail: "harness exited"}, f.dest); err != nil {
-		t.Fatal(err)
-	}
+	failReviewerLaunch(t, x, st.StartID)
 	retry := CampaignStartRetryRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Roles: []string{"reviewer"},
 		Staffing: &CampaignStaffingRequest{Project: "other"}}
 	_, err = x.chiefView.RetryCampaignStart(ctx, retry, x.inv, f.dest)
 	requireCode(t, err, "INVALID_REQUEST")
-	retry.RequestID = uuid.NewString()
-	retry.Staffing = &CampaignStaffingRequest{Overrides: CampaignStaffingPreferences{Roles: map[string]CampaignStaffingRolePreferences{
+
+	changed := &CampaignStaffingRequest{Overrides: CampaignStaffingPreferences{Roles: map[string]CampaignStaffingRolePreferences{
 		"reviewer": {PreferredRoutes: []string{"subscription"}},
 	}}}
-	retried, err := x.chiefView.RetryCampaignStart(ctx, retry, x.inv, f.dest)
+	preview := CampaignStartPreviewRequest{Repo: f.repo, StartID: st.StartID, Roles: []string{"reviewer"}, Staffing: changed}
+	_, err = x.chiefView.PreviewCampaignStart(ctx, preview, x.inv, f.dest)
+	requireCode(t, err, "AUTHORITY_DENIED")
+	retry.RequestID, retry.Staffing = uuid.NewString(), changed
+	_, err = x.chiefView.RetryCampaignStart(ctx, retry, x.inv, f.dest)
+	requireCode(t, err, "AUTHORITY_DENIED")
+	if err != nil && !strings.Contains(err.Error(), "current campaign root or an operator") {
+		t.Fatalf("chief staffing change refusal: %v", err)
+	}
+	for name, view := range map[string]*Store{"root": x.leadView, "operator": operator} {
+		if _, err = view.PreviewCampaignStart(ctx, preview, x.inv, f.dest); err != nil {
+			t.Fatalf("%s previews changed staffing: %v", name, err)
+		}
+	}
+
+	// The chief retries with the accepted preferences, restated or omitted.
+	retry.RequestID = uuid.NewString()
+	retry.Staffing = &CampaignStaffingRequest{Project: "cs", Overrides: CampaignStaffingPreferences{Roles: map[string]CampaignStaffingRolePreferences{
+		"reviewer": {RequiredCapabilities: []string{"review"}},
+	}}}
+	same, err := x.chiefView.RetryCampaignStart(ctx, retry, x.inv, f.dest)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("chief retries with the accepted preferences: %v", err)
+	}
+	requireRole(t, same, "reviewer", CampaignRolePlanned)
+	if ok, err := campaignStaffingSame(same.Staffing, x.staffing); err != nil || !ok {
+		t.Fatalf("restated staffing changed the start: %+v (%v)", same.Staffing, err)
+	}
+	failReviewerLaunch(t, x, st.StartID)
+	if _, err = x.chiefView.RetryCampaignStart(ctx, CampaignStartRetryRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Roles: []string{"reviewer"}}, x.inv, f.dest); err != nil {
+		t.Fatalf("chief retries without staffing: %v", err)
+	}
+	failReviewerLaunch(t, x, st.StartID)
+
+	retry.RequestID, retry.Staffing = uuid.NewString(), changed
+	retried, err := x.leadView.RetryCampaignStart(ctx, retry, x.inv, f.dest)
+	if err != nil {
+		t.Fatalf("root changes staffing: %v", err)
 	}
 	requireRole(t, retried, "reviewer", CampaignRolePlanned)
 	got := retried.Staffing
@@ -348,5 +396,63 @@ func TestCampaignStartRetryStaffingMerges(t *testing.T) {
 		!slices.Equal(reviewer.RequiredCapabilities, []string{"review"}) || !slices.Equal(reviewer.PreferredRoutes, []string{"subscription"}) ||
 		!slices.Equal(got.Overrides.Roles["builder"].RequiredCapabilities, []string{"build"}) {
 		t.Fatalf("merged retry staffing: %+v", got)
+	}
+}
+
+// chiefDelivery reads the delivery of one notice to one inbox.
+func chiefDelivery(t *testing.T, s *Store, eventID, consumer string) (state, code, supersededBy string) {
+	t.Helper()
+	if err := s.pool.QueryRow(context.Background(), `SELECT d.state,COALESCE(d.code,''),COALESCE(d.superseded_by::text,'')
+		FROM cairn.agent_delivery d WHERE d.event_id=$1::uuid AND d.consumer=$2`, eventID, consumer).Scan(&state, &code, &supersededBy); err != nil {
+		t.Fatalf("delivery of %s to %s: %v", eventID, consumer, err)
+	}
+	return state, code, supersededBy
+}
+
+// TestCampaignStartProgressSupersedesAcrossPublishers (AR-M11): start notices
+// are published by whichever principal acted. A launcher's partial (decide)
+// notice to the chief is replaced by the root's or the chief's later progress
+// notice for the same start, not left pending beside it.
+func TestCampaignStartProgressSupersedesAcrossPublishers(t *testing.T) {
+	ctx := context.Background()
+	x := newCampaignStartFixture(t)
+	f := x.f
+	st, err := x.start(t, x.chiefView, "progress-supersede", x.inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = x.accept(x.leadView, st.StartID); err != nil {
+		t.Fatal(err)
+	}
+	inbox := st.ReplyTo
+	if inbox == "" {
+		t.Fatal("start has no reply inbox")
+	}
+	for _, step := range []struct {
+		name string
+		view *Store
+	}{{"root", x.leadView}, {"chief", x.chiefView}} {
+		failed := failReviewerLaunch(t, x, st.StartID)
+		stale := failed.LastEventID
+		if ev := x.event(t, x.chiefView, stale); ev.From != "launcher-"+f.repo || ev.Action != "decide" {
+			t.Fatalf("%s: launcher notice from %q action %q", step.name, ev.From, ev.Action)
+		}
+		if state, _, _ := chiefDelivery(t, f.sender, stale, inbox); state != "pending" {
+			t.Fatalf("%s: launcher notice is %s before the retry", step.name, state)
+		}
+		retried, err := step.view.RetryCampaignStart(ctx, CampaignStartRetryRequest{RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Roles: []string{"reviewer"}}, x.inv, f.dest)
+		if err != nil {
+			t.Fatalf("%s retry: %v", step.name, err)
+		}
+		if retried.LastEventID == stale {
+			t.Fatalf("%s retry sent no progress notice", step.name)
+		}
+		state, code, by := chiefDelivery(t, f.sender, stale, inbox)
+		if state != "ignored" || code != "superseded" || by != retried.LastEventID {
+			t.Fatalf("%s: launcher notice is %s/%s by %q, want superseded by %s", step.name, state, code, by, retried.LastEventID)
+		}
+		if state, _, _ := chiefDelivery(t, f.sender, retried.LastEventID, inbox); state != "pending" {
+			t.Fatalf("%s: retry notice is %s", step.name, state)
+		}
 	}
 }

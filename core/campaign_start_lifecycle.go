@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -853,6 +854,23 @@ func (m *campaignStartTx) publishNested(tx pgx.Tx, n campaignStartNotice, parent
 		m.st.Repo, m.st.StartID, m.st.State, "notice to "+n.To+" ("+n.Action+")", ev.EventID); err != nil {
 		return "", err
 	}
+	// The event store supersedes only the publisher's own notices, but a
+	// start's notices are published by whichever principal acted: the chief,
+	// the root, a launcher or a reconciler. A newer notice of this start on
+	// the same topic replaces the pending older ones in the same inbox,
+	// whoever published them, so a launcher's stale decide does not outlive
+	// the retry that answered it.
+	if n.Supersedes != "" {
+		if _, err = tx.Exec(m.ctx, `UPDATE cairn.agent_delivery d SET state='ignored',completed_at=clock_timestamp(),code='superseded',superseded_by=$1::uuid
+			FROM cairn.agent_event e, cairn.campaign_start_transition t
+			WHERE d.event_id=e.event_id AND t.repo=$2 AND t.start_id=$3 AND t.event_id=e.event_id
+			AND e.repo=$2 AND e.kind='notice' AND e.notice_supersedes=$4 AND e.event_id<>$1::uuid
+			AND ((SELECT ne.sensitivity FROM cairn.agent_event ne WHERE ne.event_id=$1::uuid)='shareable' OR e.sensitivity='local')
+			AND d.state='pending' AND EXISTS(SELECT 1 FROM cairn.agent_delivery dn WHERE dn.event_id=$1::uuid AND dn.consumer=d.consumer)
+			AND `+wakeHold+` AND `+sessionInboxHold, ev.EventID, m.st.Repo, m.st.StartID, n.Supersedes); err != nil {
+			return "", err
+		}
+	}
 	m.changed = true
 	return ev.EventID, nil
 }
@@ -1106,6 +1124,42 @@ func mergeCampaignStartRetryStaffing(base, o CampaignStaffingRequest) (CampaignS
 	return merged, nil
 }
 
+// authorizeStaffingChange admits a retry's merged staffing. Before the lead
+// accepts, every steward may change it. After acceptance new sessions join the
+// root's team, so the chief may retry only with the accepted preferences, and
+// a change needs the current root or an operator.
+func (m *campaignStartTx) authorizeStaffingChange(merged CampaignStaffingRequest) error {
+	if m.st.AcceptedBy == "" || m.s.channel.Operator || m.isRoot() {
+		return nil
+	}
+	same, err := campaignStaffingSame(m.st.Staffing, merged)
+	if err != nil || same {
+		return err
+	}
+	return failure("AUTHORITY_DENIED", "after the lead accepts, only the current campaign root or an operator can change the start's staffing; retry without staffing to reuse the accepted preferences")
+}
+
+// campaignStaffingSame compares two staffing requests of one start as their
+// stored form, treating no role overrides and an empty set alike.
+func campaignStaffingSame(a, b CampaignStaffingRequest) (bool, error) {
+	norm := func(r CampaignStaffingRequest) ([]byte, error) {
+		r.Repo = ""
+		if len(r.Overrides.Roles) == 0 {
+			r.Overrides.Roles = nil
+		}
+		return json.Marshal(r)
+	}
+	ra, err := norm(a)
+	if err != nil {
+		return false, err
+	}
+	rb, err := norm(b)
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(ra, rb), nil
+}
+
 // campaignStartRetryPlan is what a retry or retry preview resolves against.
 type campaignStartRetryPlan struct {
 	Roles     []string
@@ -1122,6 +1176,9 @@ func (m *campaignStartTx) retryPlan(reqRoles []string, override *CampaignStaffin
 	if override != nil {
 		merged, err := mergeCampaignStartRetryStaffing(m.st.Staffing, *override)
 		if err != nil {
+			return plan, err
+		}
+		if err = m.authorizeStaffingChange(merged); err != nil {
 			return plan, err
 		}
 		plan.Staffing = merged
@@ -1298,6 +1355,9 @@ func (s *Store) previewCampaignStart(ctx context.Context, req CampaignStartPrevi
 			return empty, err
 		}
 		m := &campaignStartTx{s: s, ctx: ctx, tx: tx, dest: dest, st: st}
+		if err = m.loadRoot(); err != nil {
+			return empty, err
+		}
 		if err = m.authorizeSteward(); err != nil {
 			return empty, err
 		}
