@@ -353,8 +353,18 @@ func (s *Supervisor) retireFinishedAttempts(ctx context.Context, active []string
 	}
 	records, _ := listAttemptRecords(s.cfg.StateDirectory)
 	stopped := make(map[string]bool)
+	// Read each roster once per poll. A five-role campaign should not
+	// require five identical status reads. Recovery rechecks before launch.
+	rosters := make(map[string]core.CampaignStart)
 	for _, rec := range records {
-		st, err := s.client.GetStart(ctx, s.cfg.Repo, rec.StartID)
+		st, ok := rosters[rec.StartID]
+		var err error
+		if !ok {
+			st, err = s.client.GetStart(ctx, s.cfg.Repo, rec.StartID)
+			if err == nil {
+				rosters[rec.StartID] = st
+			}
+		}
 		if err != nil && core.Code(err) != "NOT_FOUND" {
 			continue
 		}
@@ -373,6 +383,7 @@ func (s *Supervisor) retireFinishedAttempts(ctx context.Context, active []string
 				}
 				// A failed report may have raced an API outage. Replay the
 				// receipt with its original execution, never the one now listed.
+				delete(rosters, rec.StartID)
 				_, reportErr := s.client.FailLaunchForExecution(ctx, s.cfg.Repo, rec.StartID, rec.Role, rec.AttemptID, rec.ExecutionID, code, rec.FailureDetail)
 				if reportErr == nil || core.Code(reportErr) == "STALE_SESSION" || core.Code(reportErr) == "STALE_LEASE" {
 					s.retireAttempt(ctx, rec.AttemptID, false)

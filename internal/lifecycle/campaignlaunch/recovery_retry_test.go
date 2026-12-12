@@ -138,3 +138,45 @@ func TestRecoveryRechecksAuthorityAndResumesInterruptedRoles(t *testing.T) {
 		})
 	}
 }
+
+type rosterAPI struct {
+	*fakeAPI
+	roster core.CampaignStart
+	reads  int
+}
+
+func (a *rosterAPI) Call(ctx context.Context, op string, req, resp any) error {
+	if op == "campaign-start-get" {
+		a.reads++
+		*resp.(*core.CampaignStart) = a.roster
+		return nil
+	}
+	return a.fakeAPI.Call(ctx, op, req, resp)
+}
+
+func TestRetirementRefreshesSharedRosterOncePerPoll(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := testLauncherBaseConfig(tmp, "command-session", "/bin/true", filepath.Join(tmp, "auth.json"), tmp)
+	api := &rosterAPI{fakeAPI: &fakeAPI{}, roster: core.CampaignStart{StartID: "s1", Open: true}}
+	sup, err := NewSupervisor(filepath.Join(tmp, "launcher.json"), cfg, SupervisorOptions{API: api, Runner: &fakeRunner{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var active []string
+	for _, role := range []string{"lead", "builder", "reviewer"} {
+		l := CampaignStartLaunch{AttemptID: newUUID(), StartID: "s1", Role: role, State: "bound", Workspace: tmp}
+		if err := sup.writeAttemptAndContext(l, ""); err != nil {
+			t.Fatal(err)
+		}
+		api.roster.Roles = append(api.roster.Roles, fakeCoreRole(l))
+		active = append(active, l.AttemptID)
+	}
+	if got := sup.retireFinishedAttempts(context.Background(), active); len(got) != 3 || api.reads != 1 {
+		t.Fatalf("active=%v reads=%d", got, api.reads)
+	}
+	api.roster.Open = false
+	api.roster.State = core.CampaignStartCancelled
+	if got := sup.retireFinishedAttempts(context.Background(), active); len(got) != 0 || api.reads != 2 {
+		t.Fatalf("active=%v reads=%d", got, api.reads)
+	}
+}
