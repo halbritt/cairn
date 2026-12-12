@@ -139,6 +139,7 @@ path (JSON does not expand shell variables):
   "capacity_key": "starter",
   "max_concurrent": 4,
   "launch_spacing_seconds": 5,
+  "turn_timeout_seconds": 3600,
   "workspaces": ["/absolute/path/to/your/checkout"],
   "subscription_only": true,
   "no_paid_fallback": true,
@@ -172,6 +173,11 @@ templates accept `{prompt}`, `{native_session_id}`, `{workspace}`, `{role}`,
 `{slot}`, `{harness}`, `{model}`, `{route}`, `{start_id}` and `{attempt_id}`.
 `workspaces` lists exact directories the launcher may work in;
 `allow_worktree_roots` admits any directory under a root.
+
+`turn_timeout_seconds` limits each turn of a role, from its first prompt to
+each later wake. The launcher stops a turn that runs longer. The default is
+300 seconds and the maximum is 7200. Five minutes is short for a lead or
+builder doing real work, so the example sets one hour.
 
 With `subscription_only` or `no_paid_fallback`, the launcher removes paid API
 keys such as `OPENROUTER_API_KEY`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`
@@ -356,9 +362,11 @@ blocker code, and the start still opens; retry that role when capacity is
 available. Without `--expected-snapshot`, the start uses whatever team the
 current inputs select.
 
-Use `--description-file PATH` for a longer brief. Progress and the result go
-to the chief's inbox; `--reply-to agent/UUID` sends them to another session
-instead.
+Use `--description-file PATH` for a longer brief. Progress notices and the
+result always go to the chief's own session inbox. Only an operator who
+starts a campaign can send them to another session, with
+`--reply-to agent/UUID`. A chief that names any session other than itself is
+refused with `AUTHORITY_DENIED`.
 
 Add `--local` to keep the start out of hosted delivery. A local start needs a
 chief whose profile was created with `--destination local`. Otherwise it is
@@ -697,7 +705,7 @@ add `agent_id` and `execution_id`.
 | `help` | `cairn campaign --help` | None |
 | `config_get` | `cairn campaign config get` | `project`, `revision`, `effective` |
 | `preview` | `cairn campaign preview` | `project`, `workspace`, `sensitivity` (`shareable` or `local`), `overrides`; for a retry preview, `start_id` and `roles` |
-| `start` | `cairn campaign start` | `campaign`, `project`, `workspace`, `description`, `sensitivity`, `overrides`, `expected_snapshot_id`, `reply_to` |
+| `start` | `cairn campaign start` | `campaign`, `project`, `workspace`, `description`, `sensitivity`, `overrides`, `expected_snapshot_id`, `reply_to` (another session's inbox: operators only) |
 | `accept`, `decline` | `cairn campaign accept`, `decline` | `start_id`, `reason` |
 | `status` | `cairn campaign status` | `start_id` or `campaign`, `snapshots` |
 | `list` | `cairn campaign list` | `chief`, `state`, `after`, `limit` |
@@ -728,7 +736,7 @@ Commands refuse with these codes:
 
 | Code | When | What to do |
 | --- | --- | --- |
-| `AUTHORITY_DENIED` | A session other than the selected lead accepts or declines; someone other than the root records the result; someone other than the chief, the root or an operator retries, reconciles or cancels; someone other than the root or an operator changes staffing after the lead accepted; a session profile writes preferences | Run the command from the right session, or as the operator |
+| `AUTHORITY_DENIED` | A session other than the selected lead accepts or declines; a chief names another session in `--reply-to`; someone other than the root records the result; someone other than the chief, the root or an operator retries, reconciles or cancels; someone other than the root or an operator changes staffing after the lead accepted; a session profile writes preferences | Run the command from the right session, or as the operator |
 | `VERSION_CONFLICT` | The preview changed since `--expected-snapshot`; the campaign name already has an open start; the preferences revision is stale | Preview again, choose another campaign name, or reread the revision |
 | `INVALID_STATE` | The lead role cannot be staffed, or you cancel or retry a start that is no longer open | Add capacity or change preferences and preview again; close an accepted campaign with `cairn team set-campaign --inactive` |
 | `INVALID_REQUEST` | Missing session identity on start, a decline without `--reason`, or an unknown MCP action | Fix the arguments |
