@@ -27,8 +27,9 @@ processes.
   chief can retry only with the accepted preferences; changing staffing needs
   the campaign root or an operator. A shareable start uses launcher slots and
   hosted sessions; a `--local` start uses only sessions registered for local
-  delivery. A preview marks an existing session's model as
-  `session_reported` and its route as `unverified`. A newer notice about a
+  delivery, and `preview --local` shows and snapshots that team. A preview
+  marks an existing session's model as `session_reported` and its route as
+  `unverified`. A newer notice about a
   start replaces the chief's older pending notice on the same topic. Stored
   preferences change only through the operator CLI. The `cairn campaign`
   commands and the single `cairn_campaign` MCP tool cover the same actions.

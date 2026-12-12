@@ -320,6 +320,10 @@ session reported about itself. `route_id: "existing-session"` with
 or subscription the session uses. Use a launcher slot when a role must run on
 a known route.
 
+Add `--local` to preview a local start (step 5), or `--shareable` to state
+the default. Preview with the same sensitivity you start with, so the
+snapshot describes the team that start would get.
+
 To try a different team for one request, add `--override-file PATH` or
 `--role-override ROLE=JSON`, for example
 `--role-override 'reviewer={"required_harness":"codex"}'`. Add `--dispatch`
@@ -359,11 +363,23 @@ instead.
 Add `--local` to keep the start out of hosted delivery. A local start needs a
 chief whose profile was created with `--destination local`. Otherwise it is
 refused with `DESTINATION_PROHIBITED`. The start staffs only sessions that
-are registered for local delivery (step 3). A preview of a new start always
-shows shareable staffing, so start a local campaign without
-`--expected-snapshot`, and check the team it selected with
-`cairn campaign status`. A retry preview (`--start-id`) uses the start's own
-sensitivity.
+are registered for local delivery (step 3). Preview it with `--local` as
+well, and pass that preview's `snapshot_id` as `--expected-snapshot`:
+
+```sh
+cairn campaign preview --token-file "$LOCAL_CHIEF_TOKEN_FILE" --repo "$COLLECTION" \
+  --agent-id CHIEF_AGENT_UUID --execution-id CHIEF_EXECUTION_UUID \
+  --project demo --workspace "$WORKSPACE" --local
+cairn campaign start --token-file "$LOCAL_CHIEF_TOKEN_FILE" --repo "$COLLECTION" \
+  --agent-id CHIEF_AGENT_UUID --execution-id CHIEF_EXECUTION_UUID \
+  --campaign private-review --project demo --workspace "$WORKSPACE" \
+  --description 'Review the export change locally' --local \
+  --expected-snapshot SNAPSHOT_ID --request-id START_UUID
+```
+
+`LOCAL_CHIEF_TOKEN_FILE` is the token file of a profile created with
+`--destination local`. `--local` and `--shareable` cannot be combined. A retry
+preview (`--start-id`) always uses the start's saved sensitivity.
 
 ## 6. Accept as the selected lead
 
@@ -680,8 +696,8 @@ add `agent_id` and `execution_id`.
 | --- | --- | --- |
 | `help` | `cairn campaign --help` | None |
 | `config_get` | `cairn campaign config get` | `project`, `revision`, `effective` |
-| `preview` | `cairn campaign preview` | `project`, `workspace`, `overrides` |
-| `start` | `cairn campaign start` | `campaign`, `project`, `workspace`, `description`, `overrides`, `expected_snapshot_id`, `reply_to` |
+| `preview` | `cairn campaign preview` | `project`, `workspace`, `sensitivity` (`shareable` or `local`), `overrides`; for a retry preview, `start_id` and `roles` |
+| `start` | `cairn campaign start` | `campaign`, `project`, `workspace`, `description`, `sensitivity`, `overrides`, `expected_snapshot_id`, `reply_to` |
 | `accept`, `decline` | `cairn campaign accept`, `decline` | `start_id`, `reason` |
 | `status` | `cairn campaign status` | `start_id` or `campaign`, `snapshots` |
 | `list` | `cairn campaign list` | `chief`, `state`, `after`, `limit` |
@@ -716,7 +732,7 @@ Commands refuse with these codes:
 | `VERSION_CONFLICT` | The preview changed since `--expected-snapshot`; the campaign name already has an open start; the preferences revision is stale | Preview again, choose another campaign name, or reread the revision |
 | `INVALID_STATE` | The lead role cannot be staffed, or you cancel or retry a start that is no longer open | Add capacity or change preferences and preview again; close an accepted campaign with `cairn team set-campaign --inactive` |
 | `INVALID_REQUEST` | Missing session identity on start, a decline without `--reason`, or an unknown MCP action | Fix the arguments |
-| `DESTINATION_PROHIBITED` | A `--local` start from a chief whose profile is not local | Start it from a chief with a `--destination local` profile, or leave out `--local` |
+| `DESTINATION_PROHIBITED` | A `--local` preview or start from a chief whose profile is not local | Run it from a chief with a `--destination local` profile, or leave out `--local` |
 | `AUTHORITY_DENIED` from a launcher | The launcher's `token_file` belongs to a profile without `--campaign-launcher`, such as the chief or `roles` profile | Point `token_file` at the dedicated launcher profile. Keep `session_token_file` on the ordinary profile. |
 
 An idle session that still has unsettled inbox deliveries is not offered as a
