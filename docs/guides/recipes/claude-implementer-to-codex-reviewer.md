@@ -30,14 +30,17 @@ worktree, catching a seeded defect before verifying the fix.
 
 Place temporary repositories and worktrees under `$HOME/.cache` (never `/tmp`),
 and refuse inherited Git overrides (`GIT_DIR`, `GIT_WORK_TREE`,
-`GIT_INDEX_FILE`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_COUNT`,
-`GIT_CONFIG_PARAMETERS`, `GIT_TEMPLATE_DIR`, `GIT_COMMON_DIR`) before
-isolating user/system Git config, hooks, templates, and file-only transport. In
-Terminal 1 (with `bin/cairn` built via `make build`), set up the isolated Git
-fixture, bare origin, worktrees, and disposable store, then start `cairn serve`:
+`GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
+`GIT_COMMON_DIR`, `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
+`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`,
+`GIT_TEMPLATE_DIR`, `GIT_EXEC_PATH`, `GIT_ALLOW_PROTOCOL`, `GIT_SSH_COMMAND`)
+before isolating user/system Git config, hooks, templates, and file-only
+transport. In Terminal 1 (with `bin/cairn` built via `make build`), set up the
+isolated Git fixture, bare origin, worktrees, and disposable store, then start
+`cairn serve`:
 
 ```sh
-if [[ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_COMMON_DIR:-}${GIT_CONFIG:-}${GIT_CONFIG_GLOBAL:-}${GIT_CONFIG_SYSTEM:-}${GIT_CONFIG_COUNT:-}${GIT_CONFIG_PARAMETERS:-}${GIT_TEMPLATE_DIR:-}" ]]; then
+if [[ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_OBJECT_DIRECTORY:-}${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}${GIT_COMMON_DIR:-}${GIT_CONFIG:-}${GIT_CONFIG_GLOBAL:-}${GIT_CONFIG_SYSTEM:-}${GIT_CONFIG_NOSYSTEM:-}${GIT_CONFIG_PARAMETERS:-}${GIT_CONFIG_COUNT:-}${GIT_TEMPLATE_DIR:-}${GIT_EXEC_PATH:-}${GIT_ALLOW_PROTOCOL:-}${GIT_SSH_COMMAND:-}" ]]; then
   echo "Unset inherited GIT_* overrides before running this recipe." >&2
 else
   umask 077 &&
@@ -45,6 +48,7 @@ else
   mkdir -p "$HOME/.cache" &&
   unset CAIRN_DATABASE_URL &&
   RECIPE_ROOT="$(mktemp -d "$HOME/.cache/cairn-recipe2.XXXXXXXX")" &&
+  [[ ! -L "$RECIPE_ROOT" ]] &&
   RECIPE_ROOT_REAL="$(realpath -e "$RECIPE_ROOT")" &&
   export RECIPE_ROOT="$RECIPE_ROOT_REAL" RECIPE_ROOT_REAL &&
   printf '%s\n' "$RECIPE_ROOT_REAL" > "$RECIPE_ROOT_REAL/.cairn-recipe2-root" &&
@@ -91,10 +95,18 @@ EOF
   git -C "$SEED_REPO" worktree add -q --detach "$REVIEW_WT" "$BASE_SHA" &&
   [[ "$(git -C "$IMPL_WT" remote get-url --push origin)" == "$ORIGIN_REPO" ]] &&
   [[ "$(git -C "$REVIEW_WT" remote get-url origin)" == "$ORIGIN_REPO" ]] &&
-  if mkdir -p "$CAIRN_HOME" && cairn store init; then
+  mkdir -p "$CAIRN_HOME" &&
+  [[ ! -L "$CAIRN_HOME" && "$(realpath -e "$CAIRN_HOME")" == "$RECIPE_ROOT_REAL/cairn-home" ]] &&
+  if cairn store init; then
     if cairn profile create --name practice --repo "$COLLECTION" --destination hosted; then
-      printf 'RECIPE_ROOT=%s\nCAIRN_HOME=%s\nBASE_SHA=%s\n' "$RECIPE_ROOT_REAL" "$CAIRN_HOME" "$BASE_SHA" &&
-      cairn serve
+      if [[ -d "$CAIRN_HOME/event-profiles" && ! -L "$CAIRN_HOME/event-profiles" ]] &&
+         [[ "$(realpath -e "$CAIRN_HOME/event-profiles")" == "$RECIPE_ROOT_REAL/cairn-home/event-profiles" ]] &&
+         [[ -f "$CAIRN_HOME/event-profiles/practice.token" && ! -L "$CAIRN_HOME/event-profiles/practice.token" ]]; then
+        printf 'RECIPE_ROOT=%s\nCAIRN_HOME=%s\nBASE_SHA=%s\n' "$RECIPE_ROOT_REAL" "$CAIRN_HOME" "$BASE_SHA" &&
+        cairn serve
+      else
+        echo "Practice profile directory invalid." >&2
+      fi
     fi
   fi
 fi
@@ -108,43 +120,102 @@ fixture, and generate isolated MCP configs without modifying `$HOME/.claude` or
 `$HOME/.codex`:
 
 ```sh
-umask 077 &&
-export PATH="$PWD/bin:$PATH" &&
-unset CAIRN_DATABASE_URL &&
-RECIPE_ROOT="/absolute/path/to/cairn-recipe2.XXXXXXXX" &&
-RECIPE_ROOT_REAL="$(realpath -e "$RECIPE_ROOT")" &&
-if [[ ! -L "$RECIPE_ROOT" && -f "$RECIPE_ROOT/.cairn-recipe2-root" && ! -L "$RECIPE_ROOT/.cairn-recipe2-root" && "$(cat "$RECIPE_ROOT/.cairn-recipe2-root")" == "$RECIPE_ROOT_REAL" ]]; then
-  export RECIPE_ROOT="$RECIPE_ROOT_REAL" RECIPE_ROOT_REAL &&
-  export CAIRN_HOME="$RECIPE_ROOT_REAL/cairn-home" &&
-  export CAIRN_SOCKET="$CAIRN_HOME/api.sock" &&
-  export CAIRN_TOKEN_FILE="$CAIRN_HOME/event-profiles/practice.token" &&
-  export ORIGIN_REPO="$RECIPE_ROOT_REAL/orchard-origin.git" &&
-  export SEED_REPO="$RECIPE_ROOT_REAL/orchard-seed" &&
-  export IMPL_WT="$RECIPE_ROOT_REAL/orchard-impl" &&
-  export REVIEW_WT="$RECIPE_ROOT_REAL/orchard-review" &&
-  export COLLECTION="practice:orchard-review" &&
-  export GIT_CONFIG_GLOBAL="$RECIPE_ROOT_REAL/gitconfig" &&
-  export GIT_CONFIG_SYSTEM=/dev/null &&
-  export GIT_CONFIG_NOSYSTEM=1 &&
-  export GIT_TEMPLATE_DIR="$RECIPE_ROOT_REAL/git-template" &&
-  export GIT_ALLOW_PROTOCOL=file &&
-  [[ "$(git -C "$IMPL_WT" remote get-url --push origin)" == "$ORIGIN_REPO" ]] &&
-  [[ "$(git -C "$REVIEW_WT" remote get-url origin)" == "$ORIGIN_REPO" ]] &&
-  [[ -S "$CAIRN_SOCKET" && ! -L "$CAIRN_SOCKET" && -f "$CAIRN_TOKEN_FILE" && ! -L "$CAIRN_TOKEN_FILE" ]] &&
-  cairn claude-config \
-    --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" \
-    --repo "$COLLECTION" --task orchard-review --run claude-impl \
-    --client-harness claude --tool-profile compact/2 --messaging > "$RECIPE_ROOT_REAL/cairn-claude.json" &&
-  install -d -m 0700 "$RECIPE_ROOT_REAL/codex-home" &&
-  cairn codex-config \
-    --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" \
-    --repo "$COLLECTION" --codex-thread \
-    --client-harness codex --tool-profile compact/2 --messaging > "$RECIPE_ROOT_REAL/codex-home/config.toml"
+recipe2_unset_stale() {
+  unset RECIPE_ROOT_REAL CAIRN_HOME CAIRN_SOCKET CAIRN_TOKEN_FILE \
+    ORIGIN_REPO SEED_REPO IMPL_WT REVIEW_WT BASE_SHA \
+    IMPL_AGENT IMPL_EXEC REVIEW_AGENT REVIEW_EXEC
+  RECIPE2_SETUP_FAILED=1
+}
+recipe2_check_clean_git_env() {
+  [[ -z "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_OBJECT_DIRECTORY:-}${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}${GIT_COMMON_DIR:-}${GIT_CONFIG:-}${GIT_CONFIG_GLOBAL:-}${GIT_CONFIG_SYSTEM:-}${GIT_CONFIG_NOSYSTEM:-}${GIT_CONFIG_PARAMETERS:-}${GIT_CONFIG_COUNT:-}${GIT_TEMPLATE_DIR:-}${GIT_EXEC_PATH:-}${GIT_ALLOW_PROTOCOL:-}${GIT_SSH_COMMAND:-}" ]]
+}
+recipe2_check_git_env() {
+  [[ -z "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_OBJECT_DIRECTORY:-}${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}${GIT_COMMON_DIR:-}${GIT_CONFIG:-}${GIT_CONFIG_PARAMETERS:-}${GIT_CONFIG_COUNT:-}${GIT_EXEC_PATH:-}${GIT_SSH_COMMAND:-}" ]] &&
+  [[ "${GIT_CONFIG_GLOBAL:-}" == "${RECIPE_ROOT_REAL:-}/gitconfig" && ! -L "$GIT_CONFIG_GLOBAL" && -f "$GIT_CONFIG_GLOBAL" ]] &&
+  [[ "${GIT_CONFIG_SYSTEM:-}" == "/dev/null" && "${GIT_CONFIG_NOSYSTEM:-}" == "1" ]] &&
+  [[ "${GIT_TEMPLATE_DIR:-}" == "${RECIPE_ROOT_REAL:-}/git-template" && ! -L "$GIT_TEMPLATE_DIR" && -d "$GIT_TEMPLATE_DIR" ]] &&
+  [[ "${GIT_ALLOW_PROTOCOL:-}" == "file" ]]
+}
+recipe2_check_fixture() {
+  [[ "${RECIPE2_SETUP_FAILED:-0}" == "0" && -z "${CAIRN_DATABASE_URL:-}" && -n "${RECIPE_ROOT:-}" && -n "${RECIPE_ROOT_REAL:-}" ]] &&
+  [[ ! -L "$RECIPE_ROOT" && -d "$RECIPE_ROOT" && "$(realpath -e "$RECIPE_ROOT")" == "$RECIPE_ROOT_REAL" ]] &&
+  [[ ! -L "$RECIPE_ROOT_REAL" && -f "$RECIPE_ROOT_REAL/.cairn-recipe2-root" && ! -L "$RECIPE_ROOT_REAL/.cairn-recipe2-root" ]] &&
+  [[ "$(cat "$RECIPE_ROOT_REAL/.cairn-recipe2-root")" == "$RECIPE_ROOT_REAL" ]] &&
+  [[ "${CAIRN_HOME:-}" == "$RECIPE_ROOT_REAL/cairn-home" && -d "$CAIRN_HOME" && ! -L "$CAIRN_HOME" && "$(realpath -e "$CAIRN_HOME")" == "$CAIRN_HOME" ]] &&
+  [[ -d "$CAIRN_HOME/event-profiles" && ! -L "$CAIRN_HOME/event-profiles" && "$(realpath -e "$CAIRN_HOME/event-profiles")" == "$CAIRN_HOME/event-profiles" ]] &&
+  [[ "${CAIRN_SOCKET:-}" == "$CAIRN_HOME/api.sock" && -S "$CAIRN_SOCKET" && ! -L "$CAIRN_SOCKET" && "$(realpath -e "$CAIRN_SOCKET")" == "$CAIRN_SOCKET" ]] &&
+  [[ "${CAIRN_TOKEN_FILE:-}" == "$CAIRN_HOME/event-profiles/practice.token" && -f "$CAIRN_TOKEN_FILE" && ! -L "$CAIRN_TOKEN_FILE" && "$(realpath -e "$CAIRN_TOKEN_FILE")" == "$CAIRN_TOKEN_FILE" ]] &&
+  [[ "${ORIGIN_REPO:-}" == "$RECIPE_ROOT_REAL/orchard-origin.git" && -d "$ORIGIN_REPO" && ! -L "$ORIGIN_REPO" && "$(realpath -e "$ORIGIN_REPO")" == "$ORIGIN_REPO" ]] &&
+  [[ "${SEED_REPO:-}" == "$RECIPE_ROOT_REAL/orchard-seed" && -d "$SEED_REPO" && ! -L "$SEED_REPO" && "$(realpath -e "$SEED_REPO")" == "$SEED_REPO" ]] &&
+  [[ "${IMPL_WT:-}" == "$RECIPE_ROOT_REAL/orchard-impl" && -d "$IMPL_WT" && ! -L "$IMPL_WT" && "$(realpath -e "$IMPL_WT")" == "$IMPL_WT" ]] &&
+  [[ "${REVIEW_WT:-}" == "$RECIPE_ROOT_REAL/orchard-review" && -d "$REVIEW_WT" && ! -L "$REVIEW_WT" && "$(realpath -e "$REVIEW_WT")" == "$REVIEW_WT" ]] &&
+  recipe2_check_git_env &&
+  [[ "$(git -C "$IMPL_WT" remote get-url --push origin 2>/dev/null)" == "$ORIGIN_REPO" ]] &&
+  [[ "$(git -C "$REVIEW_WT" remote get-url origin 2>/dev/null)" == "$ORIGIN_REPO" ]]
+}
+recipe2_check_configs() {
+  recipe2_check_fixture &&
+  [[ -f "$RECIPE_ROOT_REAL/cairn-claude.json" && ! -L "$RECIPE_ROOT_REAL/cairn-claude.json" ]] &&
+  [[ "$(realpath -e "$RECIPE_ROOT_REAL/cairn-claude.json")" == "$RECIPE_ROOT_REAL/cairn-claude.json" ]] &&
+  grep -qF "$CAIRN_SOCKET" "$RECIPE_ROOT_REAL/cairn-claude.json" &&
+  grep -qF "$CAIRN_TOKEN_FILE" "$RECIPE_ROOT_REAL/cairn-claude.json" &&
+  [[ -d "$RECIPE_ROOT_REAL/codex-home" && ! -L "$RECIPE_ROOT_REAL/codex-home" ]] &&
+  [[ "$(realpath -e "$RECIPE_ROOT_REAL/codex-home")" == "$RECIPE_ROOT_REAL/codex-home" ]] &&
+  [[ -f "$RECIPE_ROOT_REAL/codex-home/config.toml" && ! -L "$RECIPE_ROOT_REAL/codex-home/config.toml" ]] &&
+  [[ "$(realpath -e "$RECIPE_ROOT_REAL/codex-home/config.toml")" == "$RECIPE_ROOT_REAL/codex-home/config.toml" ]] &&
+  grep -qF "$CAIRN_SOCKET" "$RECIPE_ROOT_REAL/codex-home/config.toml" &&
+  grep -qF "$CAIRN_TOKEN_FILE" "$RECIPE_ROOT_REAL/codex-home/config.toml"
+}
+
+if recipe2_check_clean_git_env &&
+   umask 077 &&
+   export PATH="$PWD/bin:$PATH" &&
+   unset CAIRN_DATABASE_URL &&
+   RECIPE_ROOT="/absolute/path/to/cairn-recipe2.XXXXXXXX" &&
+   [[ ! -L "$RECIPE_ROOT" ]] &&
+   RECIPE_ROOT_REAL="$(realpath -e "$RECIPE_ROOT")" &&
+   RECIPE2_SETUP_FAILED=0 &&
+   export RECIPE_ROOT="$RECIPE_ROOT_REAL" RECIPE_ROOT_REAL &&
+   export CAIRN_HOME="$RECIPE_ROOT_REAL/cairn-home" &&
+   export CAIRN_SOCKET="$CAIRN_HOME/api.sock" &&
+   export CAIRN_TOKEN_FILE="$CAIRN_HOME/event-profiles/practice.token" &&
+   export ORIGIN_REPO="$RECIPE_ROOT_REAL/orchard-origin.git" &&
+   export SEED_REPO="$RECIPE_ROOT_REAL/orchard-seed" &&
+   export IMPL_WT="$RECIPE_ROOT_REAL/orchard-impl" &&
+   export REVIEW_WT="$RECIPE_ROOT_REAL/orchard-review" &&
+   export COLLECTION="practice:orchard-review" &&
+   export GIT_CONFIG_GLOBAL="$RECIPE_ROOT_REAL/gitconfig" &&
+   export GIT_CONFIG_SYSTEM=/dev/null &&
+   export GIT_CONFIG_NOSYSTEM=1 &&
+   export GIT_TEMPLATE_DIR="$RECIPE_ROOT_REAL/git-template" &&
+   export GIT_ALLOW_PROTOCOL=file &&
+   recipe2_check_fixture &&
+   [[ ! -e "$RECIPE_ROOT_REAL/codex-home" || ( -d "$RECIPE_ROOT_REAL/codex-home" && ! -L "$RECIPE_ROOT_REAL/codex-home" ) ]] &&
+   install -d -m 0700 "$RECIPE_ROOT_REAL/codex-home"; then
+  if cairn claude-config \
+       --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" \
+       --repo "$COLLECTION" --task orchard-review --run claude-impl \
+       --client-harness claude --tool-profile compact/2 --messaging > "$RECIPE_ROOT_REAL/cairn-claude.json.tmp" &&
+     mv -f "$RECIPE_ROOT_REAL/cairn-claude.json.tmp" "$RECIPE_ROOT_REAL/cairn-claude.json" &&
+     cairn codex-config \
+       --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" \
+       --repo "$COLLECTION" --codex-thread \
+       --client-harness codex --tool-profile compact/2 --messaging > "$RECIPE_ROOT_REAL/codex-home/config.toml.tmp" &&
+     mv -f "$RECIPE_ROOT_REAL/codex-home/config.toml.tmp" "$RECIPE_ROOT_REAL/codex-home/config.toml" &&
+     recipe2_check_configs; then
+    printf 'Configured %s\n' "$RECIPE_ROOT_REAL"
+  else
+    rm -f "$RECIPE_ROOT_REAL/cairn-claude.json" "$RECIPE_ROOT_REAL/cairn-claude.json.tmp" \
+      "$RECIPE_ROOT_REAL/codex-home/config.toml" "$RECIPE_ROOT_REAL/codex-home/config.toml.tmp"
+    recipe2_unset_stale
+    echo "Failed to generate valid client configs." >&2
+  fi
 else
-  echo "Invalid practice root or marker; check RECIPE_ROOT." >&2
+  recipe2_unset_stale
+  echo "Invalid practice root, marker, endpoint, or inherited GIT_* override; check RECIPE_ROOT." >&2
 fi
-# Keep credentials out of practice state; if the isolated Codex profile needs sign-in, run:
-# CODEX_HOME="$RECIPE_ROOT_REAL/codex-home" codex login
+# Keep credentials out of practice state; if the isolated Codex profile needs sign-in, verify guards first, then run:
+# declare -F recipe2_check_configs >/dev/null && recipe2_check_configs && CODEX_HOME="$RECIPE_ROOT_REAL/codex-home" codex login
 ```
 
 For manual practice without native hooks, register two distinct sessions with
@@ -152,30 +223,44 @@ separate bindings, native session IDs, and workspaces (`IMPL_AGENT` and
 `REVIEW_AGENT`), and verify they resolve cleanly:
 
 ```sh
-if [[ -S "${CAIRN_SOCKET:-}" && -f "${CAIRN_TOKEN_FILE:-}" && -d "${IMPL_WT:-}" && -d "${REVIEW_WT:-}" ]]; then
-  reg_impl=$(cairn agents register --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" --repo "$COLLECTION" \
-    --request-id "$(cat /proc/sys/kernel/random/uuid)" --binding practice-claude \
-    --native-session "$(cat /proc/sys/kernel/random/uuid)" --harness claude \
-    --project orchard --workspace "$IMPL_WT" --task "Implement UTC export" \
-    --state busy --delivery-mode existing-session) &&
-  IMPL_AGENT="$(jq -er .data.agent_id <<<"$reg_impl")" &&
-  IMPL_EXEC="$(jq -er .data.execution_id <<<"$reg_impl")" &&
-  reg_rev=$(cairn agents register --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" --repo "$COLLECTION" \
-    --request-id "$(cat /proc/sys/kernel/random/uuid)" --binding practice-codex \
-    --native-session "$(cat /proc/sys/kernel/random/uuid)" --harness codex \
-    --project orchard --workspace "$REVIEW_WT" --task "Independent review" \
-    --state idle --delivery-mode existing-session) &&
-  REVIEW_AGENT="$(jq -er .data.agent_id <<<"$reg_rev")" &&
-  REVIEW_EXEC="$(jq -er .data.execution_id <<<"$reg_rev")" &&
-  export IMPL_AGENT IMPL_EXEC REVIEW_AGENT REVIEW_EXEC &&
-  printf 'IMPL=%s:%s\nREVIEW=%s:%s\n' "$IMPL_AGENT" "$IMPL_EXEC" "$REVIEW_AGENT" "$REVIEW_EXEC"
+if declare -F recipe2_check_configs >/dev/null && recipe2_check_configs; then
+  unset IMPL_AGENT IMPL_EXEC REVIEW_AGENT REVIEW_EXEC
+  RECIPE2_MANUAL_SESSIONS_FAILED=1
+  if reg_impl=$(cairn agents register --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" --repo "$COLLECTION" \
+       --request-id "$(cat /proc/sys/kernel/random/uuid)" --binding practice-claude \
+       --native-session "$(cat /proc/sys/kernel/random/uuid)" --harness claude \
+       --project orchard --workspace "$IMPL_WT" --task "Implement UTC export" \
+       --state busy --delivery-mode existing-session) &&
+     IMPL_AGENT="$(jq -er .data.agent_id <<<"$reg_impl")" &&
+     IMPL_EXEC="$(jq -er .data.execution_id <<<"$reg_impl")" &&
+     reg_rev=$(cairn agents register --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" --repo "$COLLECTION" \
+       --request-id "$(cat /proc/sys/kernel/random/uuid)" --binding practice-codex \
+       --native-session "$(cat /proc/sys/kernel/random/uuid)" --harness codex \
+       --project orchard --workspace "$REVIEW_WT" --task "Independent review" \
+       --state idle --delivery-mode existing-session) &&
+     REVIEW_AGENT="$(jq -er .data.agent_id <<<"$reg_rev")" &&
+     REVIEW_EXEC="$(jq -er .data.execution_id <<<"$reg_rev")" &&
+     [[ -n "$IMPL_AGENT" && -n "$IMPL_EXEC" && -n "$REVIEW_AGENT" && -n "$REVIEW_EXEC" ]]; then
+    RECIPE2_MANUAL_SESSIONS_FAILED=0
+    export IMPL_AGENT IMPL_EXEC REVIEW_AGENT REVIEW_EXEC
+    printf 'IMPL=%s:%s\nREVIEW=%s:%s\n' "$IMPL_AGENT" "$IMPL_EXEC" "$REVIEW_AGENT" "$REVIEW_EXEC"
+  else
+    if [[ -n "${IMPL_AGENT:-}" && -n "${IMPL_EXEC:-}" ]]; then
+      cairn agents leave --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" --agent-id "$IMPL_AGENT" --execution-id "$IMPL_EXEC" >/dev/null 2>&1
+    fi
+    unset IMPL_AGENT IMPL_EXEC REVIEW_AGENT REVIEW_EXEC
+    echo "Session registration failed." >&2
+  fi
 else
-  echo "Practice endpoint or worktrees missing." >&2
+  unset IMPL_AGENT IMPL_EXEC REVIEW_AGENT REVIEW_EXEC
+  RECIPE2_MANUAL_SESSIONS_FAILED=1
+  echo "Practice endpoint, marker, configs, or worktrees invalid." >&2
 fi
 ```
 
-Manual registrations expire after 90 seconds; send a heartbeat every 30 seconds
-from Terminal 2 when resolving live presence (`cairn agents heartbeat --token-file "$CAIRN_TOKEN_FILE" --agent-id "$REVIEW_AGENT" --execution-id "$REVIEW_EXEC"`).
+Manual registrations expire after 90 seconds; after confirming
+`recipe2_check_fixture`, send a heartbeat every 30 seconds from Terminal 2
+when resolving live presence (`cairn agents heartbeat --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" --agent-id "$REVIEW_AGENT" --execution-id "$REVIEW_EXEC"`).
 If your client already has native coordination hooks installed for that
 profile, use the hook-supplied `agent_id`/`execution_id` and its supplied inbox
 delivery commands—never claim another session's inbox or start a second
@@ -186,10 +271,11 @@ delivery commands—never claim another session's inbox or start a second
 Launch Claude Code in `$IMPL_WT` with `--strict-mcp-config`:
 
 ```sh
-if [[ -d "${IMPL_WT:-}" && -f "${RECIPE_ROOT_REAL:-}/cairn-claude.json" ]]; then
+if declare -F recipe2_check_configs >/dev/null && recipe2_check_configs &&
+   [[ "${RECIPE2_MANUAL_SESSIONS_FAILED:-0}" == "0" ]]; then
   (cd "$IMPL_WT" && claude --strict-mcp-config --mcp-config "$RECIPE_ROOT_REAL/cairn-claude.json")
 else
-  echo "Implementer worktree or cairn-claude.json missing." >&2
+  echo "Implementer worktree, marker, endpoint, or cairn-claude.json invalid." >&2
 fi
 ```
 
@@ -208,10 +294,11 @@ Prompt Claude Code (keeping the deliberate `+02:00` bug in Round 1):
 Launch Codex in `$REVIEW_WT` with its isolated `$CODEX_HOME`:
 
 ```sh
-if [[ -d "${REVIEW_WT:-}" && -f "${RECIPE_ROOT_REAL:-}/codex-home/config.toml" ]]; then
+if declare -F recipe2_check_configs >/dev/null && recipe2_check_configs &&
+   [[ "${RECIPE2_MANUAL_SESSIONS_FAILED:-0}" == "0" ]]; then
   (cd "$REVIEW_WT" && CODEX_HOME="$RECIPE_ROOT_REAL/codex-home" codex)
 else
-  echo "Reviewer worktree or isolated Codex config missing." >&2
+  echo "Reviewer worktree, marker, endpoint, or isolated Codex config invalid." >&2
 fi
 ```
 
@@ -272,11 +359,17 @@ Prompt Codex:
   launch in the swapped worktrees:
 
   ```sh
-  if [[ -d "${IMPL_WT:-}" && -d "${REVIEW_WT:-}" && -f "${RECIPE_ROOT_REAL:-}/codex-home/config.toml" && -f "${RECIPE_ROOT_REAL:-}/cairn-claude.json" ]]; then
-    (cd "$IMPL_WT" && CODEX_HOME="$RECIPE_ROOT_REAL/codex-home" codex) &&
-    (cd "$REVIEW_WT" && claude --strict-mcp-config --mcp-config "$RECIPE_ROOT_REAL/cairn-claude.json")
+  if declare -F recipe2_check_configs >/dev/null && recipe2_check_configs &&
+     [[ "${RECIPE2_MANUAL_SESSIONS_FAILED:-0}" == "0" ]]; then
+    if (cd "$IMPL_WT" && CODEX_HOME="$RECIPE_ROOT_REAL/codex-home" codex); then
+      if recipe2_check_configs && [[ "${RECIPE2_MANUAL_SESSIONS_FAILED:-0}" == "0" ]]; then
+        (cd "$REVIEW_WT" && claude --strict-mcp-config --mcp-config "$RECIPE_ROOT_REAL/cairn-claude.json")
+      else
+        echo "Swapped practice fixture or configs invalidated before Claude launch." >&2
+      fi
+    fi
   else
-    echo "Swapped worktrees or configs missing." >&2
+    echo "Swapped worktrees, marker, endpoint, or configs invalid." >&2
   fi
   ```
 
@@ -292,14 +385,19 @@ Prompt Codex:
    even when `errexit` is off:
 
    ```sh
-   if [[ -z "${CAIRN_DATABASE_URL:-}" && -n "${RECIPE_ROOT_REAL:-}" && ! -L "$RECIPE_ROOT_REAL" ]] &&
-      [[ -f "$RECIPE_ROOT_REAL/.cairn-recipe2-root" && ! -L "$RECIPE_ROOT_REAL/.cairn-recipe2-root" ]] &&
+   if [[ "${RECIPE2_SETUP_FAILED:-0}" == "0" && "${RECIPE2_MANUAL_SESSIONS_FAILED:-0}" == "0" ]] &&
+      [[ -z "${CAIRN_DATABASE_URL:-}" && -n "${RECIPE_ROOT:-}" && -n "${RECIPE_ROOT_REAL:-}" ]] &&
+      [[ ! -L "$RECIPE_ROOT" && -d "$RECIPE_ROOT" && "$(realpath -e "$RECIPE_ROOT")" == "$RECIPE_ROOT_REAL" ]] &&
+      [[ ! -L "$RECIPE_ROOT_REAL" && -f "$RECIPE_ROOT_REAL/.cairn-recipe2-root" && ! -L "$RECIPE_ROOT_REAL/.cairn-recipe2-root" ]] &&
       [[ "$(cat "$RECIPE_ROOT_REAL/.cairn-recipe2-root")" == "$RECIPE_ROOT_REAL" ]] &&
-      [[ "${CAIRN_SOCKET:-}" == "$RECIPE_ROOT_REAL/cairn-home/api.sock" && -S "$CAIRN_SOCKET" && ! -L "$CAIRN_SOCKET" ]] &&
-      [[ "${CAIRN_TOKEN_FILE:-}" == "$RECIPE_ROOT_REAL/cairn-home/event-profiles/practice.token" && -f "$CAIRN_TOKEN_FILE" && ! -L "$CAIRN_TOKEN_FILE" ]] &&
+      [[ "${CAIRN_HOME:-}" == "$RECIPE_ROOT_REAL/cairn-home" && -d "$CAIRN_HOME" && ! -L "$CAIRN_HOME" && "$(realpath -e "$CAIRN_HOME")" == "$RECIPE_ROOT_REAL/cairn-home" ]] &&
+      [[ -d "$CAIRN_HOME/event-profiles" && ! -L "$CAIRN_HOME/event-profiles" && "$(realpath -e "$CAIRN_HOME/event-profiles")" == "$RECIPE_ROOT_REAL/cairn-home/event-profiles" ]] &&
+      [[ "${CAIRN_SOCKET:-}" == "$RECIPE_ROOT_REAL/cairn-home/api.sock" && -S "$CAIRN_SOCKET" && ! -L "$CAIRN_SOCKET" && "$(realpath -e "$CAIRN_SOCKET")" == "$RECIPE_ROOT_REAL/cairn-home/api.sock" ]] &&
+      [[ "${CAIRN_TOKEN_FILE:-}" == "$RECIPE_ROOT_REAL/cairn-home/event-profiles/practice.token" && -f "$CAIRN_TOKEN_FILE" && ! -L "$CAIRN_TOKEN_FILE" && "$(realpath -e "$CAIRN_TOKEN_FILE")" == "$RECIPE_ROOT_REAL/cairn-home/event-profiles/practice.token" ]] &&
       [[ -n "${IMPL_AGENT:-}" && -n "${IMPL_EXEC:-}" && -n "${REVIEW_AGENT:-}" && -n "${REVIEW_EXEC:-}" ]]; then
-     cairn agents leave --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" --agent-id "$IMPL_AGENT" --execution-id "$IMPL_EXEC" &&
+     if cairn agents leave --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" --agent-id "$IMPL_AGENT" --execution-id "$IMPL_EXEC"; then
        cairn agents leave --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" --agent-id "$REVIEW_AGENT" --execution-id "$REVIEW_EXEC"
+     fi
    else
      echo "Session leave guard failed; skipping." >&2
    fi
@@ -313,10 +411,13 @@ Prompt Codex:
 
    ```sh
    if [[ -z "${CAIRN_DATABASE_URL:-}" && -n "${RECIPE_ROOT:-}" && -n "${RECIPE_ROOT_REAL:-}" && -n "${CAIRN_HOME:-}" && -n "${SEED_REPO:-}" && -n "${IMPL_WT:-}" && -n "${REVIEW_WT:-}" ]] &&
+      [[ -z "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_OBJECT_DIRECTORY:-}${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}${GIT_COMMON_DIR:-}${GIT_CONFIG:-}${GIT_CONFIG_PARAMETERS:-}${GIT_CONFIG_COUNT:-}${GIT_EXEC_PATH:-}${GIT_SSH_COMMAND:-}" ]] &&
+      [[ "${GIT_CONFIG_GLOBAL:-}" == "$RECIPE_ROOT_REAL/gitconfig" && "${GIT_CONFIG_SYSTEM:-}" == "/dev/null" && "${GIT_CONFIG_NOSYSTEM:-}" == "1" && "${GIT_TEMPLATE_DIR:-}" == "$RECIPE_ROOT_REAL/git-template" && "${GIT_ALLOW_PROTOCOL:-}" == "file" ]] &&
       [[ ! -L "$RECIPE_ROOT" && ! -L "$CAIRN_HOME" && ! -L "$SEED_REPO" && ! -L "$IMPL_WT" && ! -L "$REVIEW_WT" ]] &&
       [[ -f "$RECIPE_ROOT/.cairn-recipe2-root" && ! -L "$RECIPE_ROOT/.cairn-recipe2-root" ]] &&
       [[ "$(realpath -e "$RECIPE_ROOT")" == "$RECIPE_ROOT_REAL" && "$(cat "$RECIPE_ROOT/.cairn-recipe2-root")" == "$RECIPE_ROOT_REAL" ]] &&
       [[ "$(realpath -e "$CAIRN_HOME")" == "$RECIPE_ROOT_REAL/cairn-home" ]] &&
+      [[ ! -e "$CAIRN_HOME/event-profiles" || ( -d "$CAIRN_HOME/event-profiles" && ! -L "$CAIRN_HOME/event-profiles" && "$(realpath -e "$CAIRN_HOME/event-profiles")" == "$RECIPE_ROOT_REAL/cairn-home/event-profiles" ) ]] &&
       [[ "$(realpath -e "$SEED_REPO")" == "$RECIPE_ROOT_REAL/orchard-seed" ]] &&
       [[ "$(realpath -e "$IMPL_WT")" == "$RECIPE_ROOT_REAL/orchard-impl" ]] &&
       [[ "$(realpath -e "$REVIEW_WT")" == "$RECIPE_ROOT_REAL/orchard-review" ]]; then

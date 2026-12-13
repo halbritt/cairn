@@ -283,7 +283,8 @@ expect_reject() {
     fi
 }
 
-# Adversarial negative controls for reviewer log validators.
+# Adversarial negative controls for reviewer log validators (including single-fault
+# logs where every other field is valid).
 printf 'usage: bad arg\n' > "$demo/adv-exit2.log"
 expect_reject check_seeded_defect_log 2 "$demo/adv-exit2.log"
 printf 'Ran 0 tests in 0.000s\n\nOK\n' > "$demo/adv-zero.log"
@@ -293,6 +294,83 @@ printf 'ERROR: test_utc_z_format\nImportError: boom\nRan 1 test in 0.000s\n\nFAI
 expect_reject check_seeded_defect_log 1 "$demo/adv-err.log"
 printf 'Ran 1 test in 0.000s\n\nOK\n' > "$demo/adv-unnamed.log"
 expect_reject check_positive_pass_log 0 "$demo/adv-unnamed.log"
+
+cat > "$demo/adv-defect-valid.log" <<'LOG'
+FAIL: test_utc_z_format (test_orchard_export.TestOrchardExport)
+AssertionError: '2026-12-13T17:00:00+02:00' != '2026-12-13T15:00:00Z'
+Ran 1 test in 0.000s
+
+FAILED (failures=1)
+LOG
+expect_reject check_seeded_defect_log 2 "$demo/adv-defect-valid.log"
+
+cat > "$demo/adv-defect-wrong-assert.log" <<'LOG'
+FAIL: test_utc_z_format (test_orchard_export.TestOrchardExport)
+AssertionError: '2026-12-13T15:00:00+00:00' != '2026-12-13T15:00:00Z'
+Ran 1 test in 0.000s
+
+FAILED (failures=1)
+LOG
+expect_reject check_seeded_defect_log 1 "$demo/adv-defect-wrong-assert.log"
+
+cat > "$demo/adv-defect-zero.log" <<'LOG'
+FAIL: test_utc_z_format (test_orchard_export.TestOrchardExport)
+AssertionError: '2026-12-13T17:00:00+02:00' != '2026-12-13T15:00:00Z'
+Ran 0 tests in 0.000s
+
+FAILED (failures=1)
+LOG
+expect_reject check_seeded_defect_log 1 "$demo/adv-defect-zero.log"
+
+cat > "$demo/adv-defect-failures2.log" <<'LOG'
+FAIL: test_utc_z_format (test_orchard_export.TestOrchardExport)
+AssertionError: '2026-12-13T17:00:00+02:00' != '2026-12-13T15:00:00Z'
+Ran 1 test in 0.000s
+
+FAILED (failures=2)
+LOG
+expect_reject check_seeded_defect_log 1 "$demo/adv-defect-failures2.log"
+
+cat > "$demo/adv-defect-wrong-test.log" <<'LOG'
+FAIL: test_other_format (test_orchard_export.TestOrchardExport)
+AssertionError: '2026-12-13T17:00:00+02:00' != '2026-12-13T15:00:00Z'
+Ran 1 test in 0.000s
+
+FAILED (failures=1)
+LOG
+expect_reject check_seeded_defect_log 1 "$demo/adv-defect-wrong-test.log"
+
+cat > "$demo/adv-pass-valid.log" <<'LOG'
+test_utc_z_format (test_orchard_export.TestOrchardExport) ... ok
+Ran 1 test in 0.000s
+
+OK
+LOG
+expect_reject check_positive_pass_log 1 "$demo/adv-pass-valid.log"
+
+cat > "$demo/adv-pass-zero.log" <<'LOG'
+test_utc_z_format (test_orchard_export.TestOrchardExport) ... ok
+Ran 0 tests in 0.000s
+
+OK
+LOG
+expect_reject check_positive_pass_log 0 "$demo/adv-pass-zero.log"
+
+cat > "$demo/adv-pass-wrong-test.log" <<'LOG'
+test_other_format (test_orchard_export.TestOrchardExport) ... ok
+Ran 1 test in 0.000s
+
+OK
+LOG
+expect_reject check_positive_pass_log 0 "$demo/adv-pass-wrong-test.log"
+
+cat > "$demo/adv-pass-no-ok.log" <<'LOG'
+test_utc_z_format (test_orchard_export.TestOrchardExport) ... ok
+Ran 1 test in 0.000s
+
+FAILED (failures=1)
+LOG
+expect_reject check_positive_pass_log 0 "$demo/adv-pass-no-ok.log"
 
 rc_r1=0
 (cd "$review_wt" && python3 -B -m unittest discover -v -s . -p 'test_*.py') >"$demo/test-r1.log" 2>&1 || rc_r1=$?
