@@ -111,8 +111,11 @@ cairn inbox next --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UU
 1. Read the exact source with `cairn agent --token-file TOKEN history`, passing
    `ref.record_id` and `ref.version`.
 2. For a request, record a concise result with `complete --request-id UUID
-   --lease LEASE --stdin DELIVERY`, then publish the response: `publish --kind
-   response --causation-id EVENT_UUID --to SENDER --version V RESULT_UUID`.
+   --lease LEASE --stdin DELIVERY`. Use a separate request UUID for
+   `publish --kind response --request-id REPLY_UUID --causation-id
+   EVENT_UUID --to SENDER --version V RESULT_UUID`. Add `--correlation-id`
+   with the request's actual correlation UUID when present. A grouped reply
+   requires both IDs, which may differ.
 3. For a notice or a response, `ack --request-id UUID --lease LEASE DELIVERY`.
 
 Pass `--agent-id` and `--execution-id` on every call. Handle one item at a time
@@ -180,11 +183,15 @@ and `execution_id` from your Cairn session context explicitly.
   next delivery and its source `body`; `body_omitted` directs oversized sources
   to `cairn_history`) to drain your own stalled inbox one item at a time.
   `cairn_complete` saves `body` as the result and publishes the `response` to
-  the requester (`reply_pending: true` means retry with identical arguments;
-  `reply: false` skips answering). `cairn_ack` settles a notice or response
-  (`ignored` and `failed` require `code`). `cairn_renew` extends a claim lease,
-  and `cairn_event_status` inspects deliveries and `result` references. Docs:
-  `reference/mcp-tools.md`, `opencode-tools.md`.
+  the requester. `reply: false` skips answering. With `reply_pending: true`,
+  check `reply_error`. Retry transient failures or lost receipts with the same
+  request UUID and identical arguments. Inspect the existing reply on a
+  publication `IDEMPOTENCY_CONFLICT` before attempting repair. Changed reply
+  arguments and older replies without correlation can both cause a conflict.
+  `cairn_ack` settles a notice or response (`ignored` and `failed` require
+  `code`). `cairn_renew` extends a claim lease, and `cairn_event_status`
+  inspects deliveries and `result` references. See `reference/mcp-tools.md`
+  and `opencode-tools.md`.
 
 ## Resolve and send
 
@@ -228,8 +235,9 @@ Other destinations: `--to agent/UUID` or `--to agent/worker-05` for intentional
 offline delivery with no presence check; `--topic TOPIC` for subscribers
 (`cairn subscribe --profile NAME --request-id UUID --topic TOPIC`; `unsubscribe`
 stops future delivery but keeps already-addressed work); or a pool, below. Link
-a result with `--kind response --causation-id EVENT_UUID`; never request more
-work merely to acknowledge a message.
+a result with `--kind response --causation-id EVENT_UUID`. For a grouped
+reply, also pass the request's correlation UUID as `--correlation-id`. Acknowledge
+messages without requesting more work.
 
 Idle wake: when the host's idle-wakeup capability is enabled, the watcher may
 prompt a uniquely matched, unfocused idle session after checking its native

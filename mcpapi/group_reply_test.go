@@ -1,6 +1,7 @@
 package mcpapi
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -13,6 +14,16 @@ import (
 	"github.com/halbritt/cairn/core"
 	"github.com/jackc/pgx/v5"
 )
+
+func TestDefaultCompactCompletionReplyGuidance(t *testing.T) {
+	tools, _ := listToolsSerialized(t, "", true)
+	description := tools["cairn_complete"].Description
+	for _, want := range []string{"reply_pending", "transient failures or lost receipts", "identical args", "Inspect publication conflicts before repair"} {
+		if !strings.Contains(description, want) {
+			t.Errorf("default cairn_complete description lacks %q: %q", want, description)
+		}
+	}
+}
 
 type groupReplyFixture struct {
 	*messagingStoreFixture
@@ -249,6 +260,66 @@ func TestGroupReplyLegacyIntentAgainstStore(t *testing.T) {
 	if answer["event_id"] != legacy.EventID || answer["correlation_id"] != nil ||
 		senderTool.ok(t, "cairn_inbox", map[string]any{})["delivery"] != nil {
 		t.Fatalf("legacy response was changed or duplicated: %v", answer)
+	}
+}
+
+func TestGroupReplyChangedArgumentsAgainstStore(t *testing.T) {
+	f := newGroupReplyFixture(t, newMessagingStoreFixture(t, nil))
+	event := f.request(t, core.EventDestination{Type: "agent", Name: f.worker.Inbox}, "all", uuid.NewString())
+	args := f.claim(t, f.tool, event)
+	done := f.tool.ok(t, "cairn_complete", args)
+	f.assertReply(t, event, done)
+	before := f.group(t, event, "collected", 1, "responded")
+	ref := resultRef(t, done)
+
+	conn, err := pgx.Connect(f.ctx, f.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(f.ctx)
+	type storedCounts struct{ versions, events, deliveries int }
+	counts := func(t *testing.T) storedCounts {
+		t.Helper()
+		var stored storedCounts
+		err := conn.QueryRow(f.ctx, `SELECT
+			(SELECT count(*) FROM cairn.record_version WHERE repo=$1),
+			(SELECT count(*) FROM cairn.agent_event WHERE repo=$1),
+			(SELECT count(*) FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE e.repo=$1)`,
+			f.repo).Scan(&stored.versions, &stored.events, &stored.deliveries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	initial := counts(t)
+	for _, tc := range []struct{ field, value string }{
+		{"summary", "Different valid summary"},
+		{"body", "Different selected result."},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			changed := maps.Clone(args)
+			changed[tc.field] = tc.value
+			if tc.field == "summary" {
+				conflict := f.tool.ok(t, "cairn_complete", changed)
+				message, _ := conflict["reply_error"].(string)
+				if conflict["reply_pending"] != true || conflict["reply_event_id"] != nil || resultRef(t, conflict) != ref ||
+					!strings.HasPrefix(message, "IDEMPOTENCY_CONFLICT:") || !strings.Contains(message, "Inspect the existing reply") ||
+					!strings.Contains(message, "An older MCP facade may have committed") {
+					t.Fatalf("changed summary should expose a publication conflict with only a possible legacy cause: %v", conflict)
+				}
+			} else {
+				f.tool.refused(t, "cairn_complete", changed, "IDEMPOTENCY_CONFLICT")
+			}
+			if retry := f.tool.ok(t, "cairn_complete", args); !reflect.DeepEqual(retry, done) {
+				t.Fatalf("identical retry did not recover the original result and event: %v", retry)
+			}
+			if after := counts(t); after != initial {
+				t.Fatalf("conflict changed stored version, event, or delivery counts: before=%+v after=%+v", initial, after)
+			}
+			if after := f.group(t, event, "collected", 1, "responded"); !reflect.DeepEqual(after, before) {
+				t.Fatalf("conflict changed the group: %+v", after)
+			}
+		})
 	}
 }
 

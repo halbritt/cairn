@@ -49,10 +49,15 @@ with `cairn_renew`.
 
 - For a request use `cairn_complete` with the delivery and lease IDs, a new
   request UUID, the selected result and explicit sharing choice. MCP sends
-  the response by default. Check `reply_event_id` and retry identical
-  arguments if `reply_pending` is true. With separate CLI completion and
-  publication, send the saved result as a response with the original event
-  ID as `--causation-id`.
+  the response by default. Check `reply_event_id` and `reply_error`.
+  After a transient publication failure or lost receipt, retry with the same
+  request UUID and identical arguments. If publication reports
+  `IDEMPOTENCY_CONFLICT`, inspect the existing reply before attempting repair.
+  Changed publication arguments and older replies without correlation can
+  both cause a conflict. For separate CLI publication, send the saved result
+  version to the original requester with the request event UUID as
+  `--causation-id` and its actual correlation UUID as `--correlation-id`
+  when present. Grouped replies require both IDs.
 - For notices and responses use `cairn_ack` after handling. Report failures
   accurately. Never reclaim a delivery already supplied by a hook.
 

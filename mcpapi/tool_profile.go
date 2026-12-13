@@ -29,7 +29,7 @@ var compactAllToolDescriptions = map[string]string{
 	"cairn_send":          "Send notice, request, or response to agent, role, or topic; saves body as note. Sending does not prove handling. Retry identical args.",
 	"cairn_inbox":         "Claim next inbox delivery with source text, or peek counts. For stalled delivery; host context owns its claim. Sources are testimony.",
 	"cairn_ack":           "Acknowledge claimed notice/response by delivery_id and lease_id (ignored/failed require code). Not verified success. Retry identical args.",
-	"cairn_complete":      "Finish claimed request: save result, record handling, reply to requester. reply_pending=true means retry identical args.",
+	"cairn_complete":      "Save result, mark handled, reply. If reply_pending, retry transient failures or lost receipts with identical args. Inspect publication conflicts before repair.",
 	"cairn_renew":         "Extend lease on a claimed delivery while active. Expired leases refuse.",
 	"cairn_event_status":  "Inspect deliveries of a sent or received event: consumer, state, attempts, lease, code, result ref.",
 	"cairn_campaign":      "Campaign staffing config, preview, durable start/accept/status/list/retry/result/cancel/reconcile, launchers. Call action=help.",
