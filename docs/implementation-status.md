@@ -124,7 +124,10 @@ issue-bind|issue-link|issue-revision`). It reads stored
 coordination state alongside read-only host observations (Herdr panes, local
 harness transcripts and Antigravity conversation stores for context fill,
 client prompt-history files for newest prompt lines, and optional loopback
-quota and token services). `cairn swarm serve` enforces schema floor `098`
+quota and token services). [Memories](swarm-view.md#memories) supports
+read-only search and inspection of current notes using the view added in
+migration `103`. Local-only notes require loopback access.
+`cairn swarm serve` enforces schema floor `098`
 (`CheckCompatibilityFloor(ctx, 98)` for the ledger transition journal `097` and
 `git-land` landing notices `098`), while source migrations run through `117`
 (documentarian `099`–`106`, issue evidence `107`, Muse harness `108`,

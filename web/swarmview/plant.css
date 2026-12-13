@@ -79,6 +79,7 @@ header nav,
 }
 header nav {
   display: flex;
+  flex-wrap: wrap;
 }
 header nav a[aria-current="page"] {
   font-weight: 750;
@@ -1356,14 +1357,15 @@ a[data-agent] {
   .directory-links {
     grid-column: 1 / -1;
   }
-  /* Five destinations stay on one line down to 320 px. */
+  /* Keep every destination reachable on a narrow screen. */
   .bottom {
     gap: 4px;
     font-size: 0.85rem;
+    overflow-x: auto;
     justify-content: space-between;
   }
   .bottom a {
-    flex: 0 1 auto;
+    flex: 0 0 auto;
     min-width: 44px;
     white-space: nowrap;
   }

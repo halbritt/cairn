@@ -9,6 +9,12 @@ installation with `cairn version`; use
 See [build identity](docs/build-identity.md) for unstamped builds and MCP
 processes.
 
+## 2026-12-12
+
+- [Memories in Swarm view](docs/swarm-view.md#memories) lets you browse
+  saved notes, search their text, filter by kind and read the current
+  version on a desktop or phone. Local-only notes stay on loopback.
+
 ## 2026-12-11
 
 - [Your first day with Cairn](docs/day-one.md) includes a disposable local

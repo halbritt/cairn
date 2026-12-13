@@ -440,10 +440,12 @@ func (c *swarmSessionCommits) drain() {
 // swarmReads is the read side of the view. The store implements it; a test
 // can script it.
 type swarmServer struct {
-	stationUsers atomic.Int32
-	readShift    func(context.Context, string, int, string) (core.ShiftFacts, time.Time, int64, error)
-	readStation  func(context.Context, string, core.StationIdentity) (core.StationFacts, error)
-	readHistory  func(context.Context, string, string) (core.HistoricalStation, error)
+	memories          swarmMemoryReader
+	publicTokenLength int
+	stationUsers      atomic.Int32
+	readShift         func(context.Context, string, int, string) (core.ShiftFacts, time.Time, int64, error)
+	readStation       func(context.Context, string, core.StationIdentity) (core.StationFacts, error)
+	readHistory       func(context.Context, string, string) (core.HistoricalStation, error)
 	// The request cancel of owner-cancel-request, through the store.
 	previewRequestCancel func(context.Context, string, string, string) (core.SwarmCancelPreview, error)
 	cancelRequest        func(context.Context, core.SwarmRequestCancelRequest) (core.SwarmCancelDeliveryResult, error)
@@ -492,6 +494,7 @@ type swarmServer struct {
 
 func newSwarmServer(store *core.Store, collection string, port int, token string, panes swarmPaneReader) *swarmServer {
 	return &swarmServer{
+		memories:  store,
 		readShift: store.ReadSwarmShift, readStation: store.ReadSwarmStation, readHistory: store.HistoricalStation, previewRequestCancel: store.GetSwarmRequestCancelPreview, cancelRequest: store.CancelSwarmRequest, readLine: store.ReadSwarmLine, plantTokenLength: len(token), store: store, collection: collection, port: port, tokenHash: sha256.Sum256([]byte(token)),
 		panes:   newSwarmPaneLoop(panes, 5*time.Second, 15*time.Second),
 		windows: newSwarmWindowLoop(swarmNoWindowReader, 15*time.Second, 60*time.Second),
@@ -891,6 +894,9 @@ func decodeSwarmBody(w http.ResponseWriter, r *http.Request, into any) bool {
 }
 
 var swarmAssets = map[string][2]string{
+	"/memories":     {"memories.html", "text/html; charset=utf-8"},
+	"/memories.js":  {"memories.js", "application/javascript; charset=utf-8"},
+	"/memories.css": {"memories.css", "text/css; charset=utf-8"},
 	"/agents":       {"plant.html", "text/html; charset=utf-8"},
 	"/directory.js": {"directory.js", "application/javascript; charset=utf-8"},
 	"/station.js":   {"station.js", "application/javascript; charset=utf-8"},
@@ -1067,6 +1073,8 @@ func (s *swarmServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.signOut(id, session)
 		http.SetCookie(plain, s.sessionCookie(door, "", -1))
 		writeSwarmJSON(plain, http.StatusOK, map[string]any{"ok": true})
+	case r.URL.Path == "/api/swarm/memories", r.URL.Path == "/api/swarm/memories/detail":
+		s.memoriesHTTP(w, r)
 	case r.URL.Path == "/api/swarm/issue-evidence", r.URL.Path == "/api/swarm/issue-evidence/source":
 		s.issueEvidenceHTTP(w, r)
 	case r.URL.Path == "/api/swarm/plant/heartbeat":
@@ -1319,6 +1327,7 @@ func runSwarmServe(ctx context.Context, store *core.Store, args []string) (any, 
 	server.public = public
 	if public != nil {
 		server.publicTokenHash = sha256.Sum256([]byte(publicToken))
+		server.publicTokenLength = len(publicToken)
 	}
 	// The true window fill comes from the harness transcripts of this host.
 	server.windows = newSwarmWindowLoop(newTranscriptWindowReader(directory, "/proc"), 15*time.Second, 60*time.Second)

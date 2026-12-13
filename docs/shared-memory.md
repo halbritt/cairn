@@ -5,6 +5,9 @@ and lessons. A note saved through one configured client can be retrieved through
 another, subject to the collection's scope and destination rules. This lets you
 carry project knowledge into a new conversation without copying entire chat logs.
 
+To inspect a collection yourself, open [Memories in Swarm view](swarm-view.md#memories).
+Search by project name or paste a record ID to read the current version.
+
 ## Choose the collection
 
 The `repo` setting identifies the memory collection. It does not have to match

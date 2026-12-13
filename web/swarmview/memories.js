@@ -12,7 +12,7 @@
   const api = (path, options) => fetch("/api/" + path, {
     cache: "no-store", mode: "same-origin", redirect: "error", ...options,
   });
-  let session, pending, selected, offset = 0, nextOffset = 0, query = "";
+  let session, csrf, pending, selected, offset = 0, nextOffset = 0, query = "";
 
   function node(tag, text, name) {
     const n = document.createElement(tag);
@@ -39,7 +39,7 @@
 
   function clear() {
     session?.abort();
-    session = undefined;
+    session = csrf = undefined;
     closeDetail();
     el("view").hidden = el("refresh").hidden = el("sign-out").hidden = true;
     el("token").value = search.value = "";
@@ -180,9 +180,11 @@
       for (const k of kinds) kind.add(new Option(label(k), k));
       kind.value = filter;
       const count = page.records.length;
-      el("count").textContent = count
-        ? "Showing " + (start + 1) + "–" + (start + count)
-        : "No memories found";
+      let summary = "Showing " + (start + 1) + "–" + (start + count);
+      if (!count) summary = "No memories found";
+      else if (!start && !page.more)
+        summary = count === 1 ? "1 memory" : count + " memories";
+      el("count").textContent = summary;
       el("previous").disabled = !offset;
       el("next").disabled = !page.more || nextOffset > 1000000;
       el("results").replaceChildren(...page.records.map(row));
@@ -223,6 +225,7 @@
         signedOut("");
         return;
       }
+      csrf = auth.csrf_token;
       el("view").hidden = el("refresh").hidden = el("sign-out").hidden = false;
       list();
     } catch {
@@ -258,7 +261,11 @@
     const { signal } = session;
     try {
       const r = await api("auth/session", { signal });
-      if (!r.ok || !(await r.json()).authenticated) throw Error();
+      if (!r.ok) throw Error();
+      const auth = await r.json();
+      // A different tab may have signed out. The tailnet can automatically
+      // create a new session here, so compare the session-specific token too.
+      if (!auth.authenticated || auth.csrf_token !== csrf) throw Error();
     } catch {
       if (!signal.aborted) signedOut("Session unavailable. Sign in again.");
     }
@@ -275,5 +282,9 @@
       history.replaceState(null, "", location.pathname + location.search);
     return token;
   }
+  window.addEventListener("hashchange", () => {
+    const token = initialToken();
+    if (token) start(token);
+  });
   start(initialToken());
 })();

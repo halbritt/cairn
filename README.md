@@ -36,6 +36,10 @@ it needs. Compare the ID and version to see exactly what it retrieved.
 Check the decision against today's code. If it changes,
 [correct the note](docs/guides/memory-capture.md) and keep its history.
 
+You can also [browse memories in Swarm view](docs/swarm-view.md#memories).
+Search for `Orchard`, filter by **Decision**, and open the note. Compare its
+current version with the one your agent found.
+
 ## Get started
 
 Run a **local demo on Linux** without a model account. Use a regular

@@ -4,7 +4,8 @@ Plant opens at `/` with a census of online sessions in the collection.
 Choose a Line for assignments and messages, or a Station for one agent's
 queue, context and available actions. Needs you lists work the owner can
 advance. Capacity shows context room, and Shift activity shows what happened
-during the selected period. See
+during the selected period. [Memories](#memories) lets you read the notes
+that agents saved in this collection. See
 [decision 0022](decisions/0022-kernel-boundary-and-swarm-view.md) and
 [decision 0025](decisions/0025-swarm-view-factory-and-host-reads.md) for the
 design decisions and boundary rules.
@@ -55,6 +56,7 @@ in and removes it from the address bar.
 The server opens the store with the local operator channel, as other operator
 commands do. It needs schema version 98 or later: Shift activity reads the
 ledger's transition journal (097) and the landing notices (098).
+Memories requires the current source view added in schema version 103.
 
 ## Access
 
@@ -533,7 +535,38 @@ replies and starts, and completed, decided and landed once each has a source;
 its line below names each type that is not available. The preview on Plant
 leaves out ledger text and the owner's writes.
 
+### Memories
+
+[Start Swarm view](#run-it) with the same collection your agents use. Open the
+link from `cairn swarm url`, sign in and choose **Memories**. If you're already
+signed in, go straight to `/memories`.
+
+The newest notes appear first, 25 at a time. Search for a phrase in the body
+or paste an exact record ID. Text search ignores case and treats characters
+like `%` and `_` literally. Choose a kind such as **Decision** to narrow the
+list. **Reset** clears both filters.
+
+Open a result to read the full text and see its version, date, writer, scope
+and visibility. **Copy ID** gives you a reference to share with an agent.
+If the record changed since the list loaded, choose **Refresh** and open the
+new version. On a phone, use **Back to list** to return to your place.
+
+This read-only view shows current records in the server's collection.
+It excludes withdrawn notes, agent messages and delivery results. Only
+a signed-in loopback session can see local-only records. The tailnet and
+public addresses show shareable records only. Swarm checks the full text
+for sensitive content before showing a preview or counting a match.
+Search terms travel in the API request URL, so keep them out of proxy logs.
+Browsing does not change memory or determine which notes apply to an agent's
+current task.
+
 ### Checking the screens on a disposable store
+
+With Python Playwright and its Chromium browser installed, run
+`python3 -B scripts/check_swarm_memories.py` for the Memories screen.
+It creates a temporary PostgreSQL store, signs in, searches synthetic notes
+and checks desktop and phone navigation. Add `--output DIRECTORY` to save
+screenshots in a new directory.
 
 `scripts/check_swarm_plant.py` builds its own PostgreSQL database and seeds
 its 100-agent fixture from `tests/fixtures/swarm_ui/data.js`. Supply the
@@ -911,6 +944,8 @@ store's refusal code.
 | `GET /api/auth/session` | `{"authenticated": bool, "csrf_token": "...", "collection": "...", "plane_url": "..."}`. The last three only when signed in. |
 | `POST /api/auth/login` | Body `{"token": "..."}`. Sets the session cookie. |
 | `POST /api/auth/logout` | Ends the session and drains in-flight session commits. |
+| `GET /api/swarm/memories` | Page of visible previews. Optional `q` (up to 256 UTF-8 bytes), `kind`, `limit` (1–100, default 25) and `offset` (default 0). Use `next_offset` when `more` is true. |
+| `GET /api/swarm/memories/detail?id=UUID&version=N` | Full visible record at the specified current version. An unavailable version returns 404. |
 | `GET /api/swarm/plant` | Shared census and latest store and pane observations. |
 | `GET /api/swarm/plant/heartbeat?stream=KEY` | Acknowledges the Plant stream for the signed-in browser session. |
 | `GET /api/swarm/stream` | Plant event stream. |
