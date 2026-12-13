@@ -26,22 +26,24 @@ From a clean Cairn checkout after `make build` (using Go 1.25+, `jq`, PostgreSQL
 start a disposable store and API in Terminal 1:
 
 ```sh
-umask 077
-export PATH="$PWD/bin:$PATH"
-mkdir -p "$HOME/.cache"
-unset CAIRN_DATABASE_URL
-CAIRN_HOME="$(mktemp -d "$HOME/.cache/cairn-recipe1.XXXXXXXX")"
-export CAIRN_HOME_REAL
-CAIRN_HOME_REAL="$(realpath -e "$CAIRN_HOME")"
-export CAIRN_HOME="$CAIRN_HOME_REAL"
-printf '%s\n' "$CAIRN_HOME_REAL" > "$CAIRN_HOME_REAL/.cairn-recipe1-store"
-
-export COLLECTION="practice:orchard"
-cairn store init
-cairn profile create --name practice --repo "$COLLECTION" --destination hosted
-cairn profile create --name wrong --repo "practice:wrong-collection" --destination hosted
-printf 'CAIRN_HOME=%s\nCOLLECTION=%s\n' "$CAIRN_HOME_REAL" "$COLLECTION"
-cairn serve
+if umask 077 &&
+   export PATH="$PWD/bin:$PATH" &&
+   mkdir -p "$HOME/.cache" &&
+   unset CAIRN_DATABASE_URL &&
+   CAIRN_HOME="$(mktemp -d "$HOME/.cache/cairn-recipe1.XXXXXXXX")" &&
+   CAIRN_HOME_REAL="$(realpath -e "$CAIRN_HOME")" &&
+   export CAIRN_HOME="$CAIRN_HOME_REAL" CAIRN_HOME_REAL &&
+   printf '%s\n' "$CAIRN_HOME_REAL" > "$CAIRN_HOME_REAL/.cairn-recipe1-store" &&
+   export COLLECTION="practice:orchard"; then
+  if cairn store init; then
+    if cairn profile create --name practice --repo "$COLLECTION" --destination hosted; then
+      if cairn profile create --name wrong --repo "practice:wrong-collection" --destination hosted; then
+        printf 'CAIRN_HOME=%s\nCOLLECTION=%s\n' "$CAIRN_HOME_REAL" "$COLLECTION" &&
+        cairn serve
+      fi
+    fi
+  fi
+fi
 ```
 
 In a fresh Terminal 2 (the writer and verifier shell), carry the printed
@@ -49,19 +51,19 @@ In a fresh Terminal 2 (the writer and verifier shell), carry the printed
 shell so the fresh reader never sees it in environment variables or files:
 
 ```sh
-umask 077
-export PATH="$PWD/bin:$PATH"
-unset CAIRN_DATABASE_URL
-CAIRN_HOME="/absolute/path/to/cairn-recipe1.XXXXXXXX"
-CAIRN_HOME_REAL="$(realpath -e "$CAIRN_HOME")"
-CAIRN_SOCKET="$CAIRN_HOME_REAL/api.sock"
-CAIRN_TOKEN_FILE="$CAIRN_HOME_REAL/event-profiles/practice.token"
-WRONG_TOKEN_FILE="$CAIRN_HOME_REAL/event-profiles/wrong.token"
-COLLECTION="practice:orchard"
-WORK_DIR="$(mktemp -d "$HOME/.cache/cairn-recipe1-work.XXXXXXXX")"
-WORK_DIR_REAL="$(realpath -e "$WORK_DIR")"
-printf '%s\n' "$WORK_DIR_REAL" > "$WORK_DIR_REAL/.cairn-recipe1-work"
-nonce="$(python3 -B -c 'import uuid; print(uuid.uuid4().hex[:12])')"
+umask 077 &&
+export PATH="$PWD/bin:$PATH" &&
+unset CAIRN_DATABASE_URL &&
+CAIRN_HOME="/absolute/path/to/cairn-recipe1.XXXXXXXX" &&
+CAIRN_HOME_REAL="$(realpath -e "$CAIRN_HOME")" &&
+CAIRN_SOCKET="$CAIRN_HOME_REAL/api.sock" &&
+CAIRN_TOKEN_FILE="$CAIRN_HOME_REAL/event-profiles/practice.token" &&
+WRONG_TOKEN_FILE="$CAIRN_HOME_REAL/event-profiles/wrong.token" &&
+COLLECTION="practice:orchard" &&
+WORK_DIR="$(mktemp -d "$HOME/.cache/cairn-recipe1-work.XXXXXXXX")" &&
+WORK_DIR_REAL="$(realpath -e "$WORK_DIR")" &&
+printf '%s\n' "$WORK_DIR_REAL" > "$WORK_DIR_REAL/.cairn-recipe1-work" &&
+nonce="$(python3 -B -c 'import uuid; print(uuid.uuid4().hex[:12])')" &&
 printf 'WORK_DIR=%s\nnonce=%s\n' "$WORK_DIR_REAL" "$nonce"
 ```
 
@@ -72,17 +74,20 @@ Generate a standalone MCP JSON config and launch Claude Code with
 servers do not interfere:
 
 ```sh
-mkdir -p "$WORK_DIR_REAL/claude-empty"
-cairn claude-config \
-  --socket "$CAIRN_SOCKET" \
-  --token-file "$CAIRN_TOKEN_FILE" \
-  --repo "$COLLECTION" \
-  --task orchard-practice \
-  --run claude-write \
-  --client-harness claude \
-  --tool-profile compact/2 > "$WORK_DIR_REAL/cairn-claude.json"
-
-(cd "$WORK_DIR_REAL/claude-empty" && claude --strict-mcp-config --mcp-config "$WORK_DIR_REAL/cairn-claude.json")
+if [[ -n "${WORK_DIR_REAL:-}" && -S "${CAIRN_SOCKET:-}" && -f "${CAIRN_TOKEN_FILE:-}" ]]; then
+  mkdir -p "$WORK_DIR_REAL/claude-empty" &&
+  cairn claude-config \
+    --socket "$CAIRN_SOCKET" \
+    --token-file "$CAIRN_TOKEN_FILE" \
+    --repo "$COLLECTION" \
+    --task orchard-practice \
+    --run claude-write \
+    --client-harness claude \
+    --tool-profile compact/2 > "$WORK_DIR_REAL/cairn-claude.json" &&
+  (cd "$WORK_DIR_REAL/claude-empty" && claude --strict-mcp-config --mcp-config "$WORK_DIR_REAL/cairn-claude.json")
+else
+  echo "Terminal 2 variables or practice API endpoint missing." >&2
+fi
 ```
 
 Verify the 10-tool grant and save the synthetic withheld Orchard policy (replace
@@ -119,18 +124,18 @@ tokens, or credentials into practice state; if that isolated profile needs
 authentication, run Codex's interactive subscription sign-in there:
 
 ```sh
-umask 077
-export PATH="$PWD/bin:$PATH"
-unset CAIRN_DATABASE_URL
-CAIRN_HOME_REAL="$(realpath -e "/absolute/path/to/cairn-recipe1.XXXXXXXX")"
-CAIRN_SOCKET="$CAIRN_HOME_REAL/api.sock"
-CAIRN_TOKEN_FILE="$CAIRN_HOME_REAL/event-profiles/practice.token"
-WRONG_TOKEN_FILE="$CAIRN_HOME_REAL/event-profiles/wrong.token"
-COLLECTION="practice:orchard"
-READER_DIR="$(mktemp -d "$HOME/.cache/cairn-recipe1-reader.XXXXXXXX")"
-READER_DIR_REAL="$(realpath -e "$READER_DIR")"
-printf '%s\n' "$READER_DIR_REAL" > "$READER_DIR_REAL/.cairn-recipe1-reader"
-mkdir -p "$READER_DIR_REAL/codex-empty"
+umask 077 &&
+export PATH="$PWD/bin:$PATH" &&
+unset CAIRN_DATABASE_URL &&
+CAIRN_HOME_REAL="$(realpath -e "/absolute/path/to/cairn-recipe1.XXXXXXXX")" &&
+CAIRN_SOCKET="$CAIRN_HOME_REAL/api.sock" &&
+CAIRN_TOKEN_FILE="$CAIRN_HOME_REAL/event-profiles/practice.token" &&
+WRONG_TOKEN_FILE="$CAIRN_HOME_REAL/event-profiles/wrong.token" &&
+COLLECTION="practice:orchard" &&
+READER_DIR="$(mktemp -d "$HOME/.cache/cairn-recipe1-reader.XXXXXXXX")" &&
+READER_DIR_REAL="$(realpath -e "$READER_DIR")" &&
+printf '%s\n' "$READER_DIR_REAL" > "$READER_DIR_REAL/.cairn-recipe1-reader" &&
+mkdir -p "$READER_DIR_REAL/codex-empty" &&
 install -d -m 0700 "$READER_DIR_REAL/codex-home"
 # If the isolated profile is not signed in yet, run:
 # CODEX_HOME="$READER_DIR_REAL/codex-home" codex login
@@ -141,15 +146,18 @@ Reproduce both wrong-collection failures before positive recall:
 1. **Mismatched `--repo` against `practice.token` (`AUTHORITY_DENIED`):**
 
    ```sh
-   cairn codex-config \
-     --socket "$CAIRN_SOCKET" \
-     --token-file "$CAIRN_TOKEN_FILE" \
-     --repo "practice:wrong-collection" \
-     --codex-thread \
-     --client-harness codex \
-     --tool-profile compact/2 > "$READER_DIR_REAL/codex-home/config.toml"
-
-   (cd "$READER_DIR_REAL/codex-empty" && CODEX_HOME="$READER_DIR_REAL/codex-home" codex)
+   if [[ -n "${READER_DIR_REAL:-}" && -S "${CAIRN_SOCKET:-}" && -f "${CAIRN_TOKEN_FILE:-}" ]]; then
+     cairn codex-config \
+       --socket "$CAIRN_SOCKET" \
+       --token-file "$CAIRN_TOKEN_FILE" \
+       --repo "practice:wrong-collection" \
+       --codex-thread \
+       --client-harness codex \
+       --tool-profile compact/2 > "$READER_DIR_REAL/codex-home/config.toml" &&
+     (cd "$READER_DIR_REAL/codex-empty" && CODEX_HOME="$READER_DIR_REAL/codex-home" codex)
+   else
+     echo "Terminal 3 reader setup or practice endpoint missing." >&2
+   fi
    ```
 
    `cairn_client_info` reports `api.state: available`, while `cairn_search`
@@ -164,7 +172,11 @@ Diagnose either case by checking `--repo` against `$CAIRN_HOME_REAL/identities.j
 and probing the API with the matching token:
 
 ```sh
-cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" version
+if [[ -S "${CAIRN_SOCKET:-}" && -f "${CAIRN_TOKEN_FILE:-}" ]]; then
+  cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" version
+else
+  echo "Practice socket or token missing." >&2
+fi
 ```
 
 ## 4. Positive recall in fresh Codex
@@ -174,15 +186,18 @@ and start a **fresh** Codex session in `$READER_DIR_REAL/codex-empty` with no
 prior conversation, no pasted `record_id`, and no workspace files:
 
 ```sh
-cairn codex-config \
-  --socket "$CAIRN_SOCKET" \
-  --token-file "$CAIRN_TOKEN_FILE" \
-  --repo "$COLLECTION" \
-  --codex-thread \
-  --client-harness codex \
-  --tool-profile compact/2 > "$READER_DIR_REAL/codex-home/config.toml"
-
-(cd "$READER_DIR_REAL/codex-empty" && CODEX_HOME="$READER_DIR_REAL/codex-home" codex)
+if [[ -n "${READER_DIR_REAL:-}" && -S "${CAIRN_SOCKET:-}" && -f "${CAIRN_TOKEN_FILE:-}" ]]; then
+  cairn codex-config \
+    --socket "$CAIRN_SOCKET" \
+    --token-file "$CAIRN_TOKEN_FILE" \
+    --repo "$COLLECTION" \
+    --codex-thread \
+    --client-harness codex \
+    --tool-profile compact/2 > "$READER_DIR_REAL/codex-home/config.toml" &&
+  (cd "$READER_DIR_REAL/codex-empty" && CODEX_HOME="$READER_DIR_REAL/codex-home" codex)
+else
+  echo "Terminal 3 reader setup or practice endpoint missing." >&2
+fi
 ```
 
 Ask Codex:
@@ -208,11 +223,15 @@ Ask Codex:
   in Terminal 2 launch a fresh Claude Code session with a distinct `--run` label:
 
   ```sh
-  cairn claude-config \
-    --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" --repo "$COLLECTION" \
-    --task orchard-practice --run claude-read --client-harness claude \
-    --tool-profile compact/2 > "$WORK_DIR_REAL/cairn-claude-read.json"
-  (cd "$WORK_DIR_REAL/claude-empty" && claude --strict-mcp-config --mcp-config "$WORK_DIR_REAL/cairn-claude-read.json")
+  if [[ -n "${WORK_DIR_REAL:-}" && -S "${CAIRN_SOCKET:-}" && -f "${CAIRN_TOKEN_FILE:-}" ]]; then
+    cairn claude-config \
+      --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" --repo "$COLLECTION" \
+      --task orchard-practice --run claude-read --client-harness claude \
+      --tool-profile compact/2 > "$WORK_DIR_REAL/cairn-claude-read.json" &&
+    (cd "$WORK_DIR_REAL/claude-empty" && claude --strict-mcp-config --mcp-config "$WORK_DIR_REAL/cairn-claude-read.json")
+  else
+    echo "Terminal 2 variables or practice endpoint missing." >&2
+  fi
   ```
 
 - **Other clients or destinations:** Follow [connect your client](../../mcp/overview.md#choose-your-client)
@@ -225,30 +244,46 @@ Ask Codex:
 
 1. Exit the practice Claude Code and Codex sessions.
 2. In Terminal 1 (the shell owning `$CAIRN_HOME` and `$CAIRN_HOME_REAL`), press
-   `Ctrl-C` to stop `cairn serve`. Guard against inherited DSNs, unset/symlinked
-   paths, and missing markers **before** running `cairn store stop`, and
-   preserve state if `cairn store stop` fails:
+   `Ctrl-C` to stop `cairn serve`. Use one explicit `if ... then ... fi` block so
+   every guard runs before `cairn store stop`, preserving state on any guard or
+   stop failure even when `errexit` is off:
 
    ```sh
-   [[ -z "${CAIRN_DATABASE_URL:-}" && -n "${CAIRN_HOME:-}" && -n "${CAIRN_HOME_REAL:-}" ]]
-   [[ ! -L "$CAIRN_HOME" && -d "$CAIRN_HOME" && -f "$CAIRN_HOME/.cairn-recipe1-store" && ! -L "$CAIRN_HOME/.cairn-recipe1-store" ]]
-   [[ "$(realpath -e "$CAIRN_HOME")" == "$CAIRN_HOME_REAL" && "$(cat "$CAIRN_HOME/.cairn-recipe1-store")" == "$CAIRN_HOME_REAL" ]]
-   CAIRN_HOME="$CAIRN_HOME_REAL" cairn store stop && rm -rf -- "$CAIRN_HOME_REAL"
+   if [[ -z "${CAIRN_DATABASE_URL:-}" && -n "${CAIRN_HOME:-}" && -n "${CAIRN_HOME_REAL:-}" ]] &&
+      [[ ! -L "$CAIRN_HOME" && -d "$CAIRN_HOME" && -f "$CAIRN_HOME/.cairn-recipe1-store" && ! -L "$CAIRN_HOME/.cairn-recipe1-store" ]] &&
+      [[ "$(realpath -e "$CAIRN_HOME")" == "$CAIRN_HOME_REAL" && "$(cat "$CAIRN_HOME/.cairn-recipe1-store")" == "$CAIRN_HOME_REAL" ]]; then
+     if CAIRN_HOME="$CAIRN_HOME_REAL" cairn store stop; then
+       rm -rf -- "$CAIRN_HOME_REAL"
+     else
+       echo "cairn store stop failed; preserving $CAIRN_HOME_REAL" >&2
+     fi
+   else
+     echo "Store guard failed; skipping stop and delete." >&2
+   fi
    ```
 
 3. In Terminal 2 (`WORK_DIR`) and Terminal 3 (`READER_DIR`), verify exact
-   canonical path and marker ownership before removing each scratch directory:
+   canonical path and marker ownership inside `if ... then ... fi` before
+   removing each scratch directory:
 
    ```sh
    # Terminal 2:
-   [[ -n "${WORK_DIR:-}" && -n "${WORK_DIR_REAL:-}" && ! -L "$WORK_DIR" && -f "$WORK_DIR/.cairn-recipe1-work" && ! -L "$WORK_DIR/.cairn-recipe1-work" ]]
-   [[ "$(realpath -e "$WORK_DIR")" == "$WORK_DIR_REAL" && "$(cat "$WORK_DIR/.cairn-recipe1-work")" == "$WORK_DIR_REAL" ]]
-   rm -rf -- "$WORK_DIR_REAL"
+   if [[ -n "${WORK_DIR:-}" && -n "${WORK_DIR_REAL:-}" && ! -L "$WORK_DIR" && -d "$WORK_DIR" ]] &&
+      [[ -f "$WORK_DIR/.cairn-recipe1-work" && ! -L "$WORK_DIR/.cairn-recipe1-work" ]] &&
+      [[ "$(realpath -e "$WORK_DIR")" == "$WORK_DIR_REAL" && "$(cat "$WORK_DIR/.cairn-recipe1-work")" == "$WORK_DIR_REAL" ]]; then
+     rm -rf -- "$WORK_DIR_REAL"
+   else
+     echo "WORK_DIR guard failed; skipping delete." >&2
+   fi
    ```
 
    ```sh
    # Terminal 3:
-   [[ -n "${READER_DIR:-}" && -n "${READER_DIR_REAL:-}" && ! -L "$READER_DIR" && -f "$READER_DIR/.cairn-recipe1-reader" && ! -L "$READER_DIR/.cairn-recipe1-reader" ]]
-   [[ "$(realpath -e "$READER_DIR")" == "$READER_DIR_REAL" && "$(cat "$READER_DIR/.cairn-recipe1-reader")" == "$READER_DIR_REAL" ]]
-   rm -rf -- "$READER_DIR_REAL"
+   if [[ -n "${READER_DIR:-}" && -n "${READER_DIR_REAL:-}" && ! -L "$READER_DIR" && -d "$READER_DIR" ]] &&
+      [[ -f "$READER_DIR/.cairn-recipe1-reader" && ! -L "$READER_DIR/.cairn-recipe1-reader" ]] &&
+      [[ "$(realpath -e "$READER_DIR")" == "$READER_DIR_REAL" && "$(cat "$READER_DIR/.cairn-recipe1-reader")" == "$READER_DIR_REAL" ]]; then
+     rm -rf -- "$READER_DIR_REAL"
+   else
+     echo "READER_DIR guard failed; skipping delete." >&2
+   fi
    ```

@@ -276,16 +276,23 @@ check_positive_pass_log() {
     grep -q '^OK$' "$log" || return 1
 }
 
+expect_reject() {
+    if "$@"; then
+        echo "Adversarial control failed: $* unexpectedly accepted bad log" >&2
+        return 1
+    fi
+}
+
 # Adversarial negative controls for reviewer log validators.
 printf 'usage: bad arg\n' > "$demo/adv-exit2.log"
-! check_seeded_defect_log 2 "$demo/adv-exit2.log"
+expect_reject check_seeded_defect_log 2 "$demo/adv-exit2.log"
 printf 'Ran 0 tests in 0.000s\n\nOK\n' > "$demo/adv-zero.log"
-! check_seeded_defect_log 1 "$demo/adv-zero.log"
-! check_positive_pass_log 0 "$demo/adv-zero.log"
+expect_reject check_seeded_defect_log 1 "$demo/adv-zero.log"
+expect_reject check_positive_pass_log 0 "$demo/adv-zero.log"
 printf 'ERROR: test_utc_z_format\nImportError: boom\nRan 1 test in 0.000s\n\nFAILED (errors=1)\n' > "$demo/adv-err.log"
-! check_seeded_defect_log 1 "$demo/adv-err.log"
+expect_reject check_seeded_defect_log 1 "$demo/adv-err.log"
 printf 'Ran 1 test in 0.000s\n\nOK\n' > "$demo/adv-unnamed.log"
-! check_positive_pass_log 0 "$demo/adv-unnamed.log"
+expect_reject check_positive_pass_log 0 "$demo/adv-unnamed.log"
 
 rc_r1=0
 (cd "$review_wt" && python3 -B -m unittest discover -v -s . -p 'test_*.py') >"$demo/test-r1.log" 2>&1 || rc_r1=$?
