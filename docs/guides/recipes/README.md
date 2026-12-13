@@ -1,22 +1,27 @@
 # Cross-client recipes
 
 These recipes walk through two multi-client workflows using Cairn's manual
-practice setup ([quickstart](../../quickstart.md)) and disposable state.
+practice setup ([quickstart](../../quickstart.md)), isolated client settings,
+and disposable PostgreSQL state.
 
-| Recipe | Clients and mode | Negative case exercised | Runnable script |
+| Recipe | Client path and mode | Negative case exercised | Runnable local script |
 | --- | --- | --- | --- |
 | [Claude Code decision to fresh Codex recall](claude-decision-to-codex-recall.md) | Memory-only (`compact/2`, no `--messaging`) | Wrong-collection `--repo` failure (`AUTHORITY_DENIED` and isolated empty collection) | [01-decision-recall.sh](../../../examples/recipes/01-decision-recall.sh) |
 | [Claude Code implementer to independent Codex reviewer](claude-implementer-to-codex-reviewer.md) | Session messaging (`--messaging`) + externally prepared worktrees | Stale-revision commit mismatch and a seeded failing test caught at pinned SHA | [02-worktree-review.sh](../../../examples/recipes/02-worktree-review.sh) |
 
-## What the scripts verify vs. pending live qualification
+## Scripted verification vs. live sessions
 
-Each runnable script under `examples/recipes/` starts a disposable PostgreSQL
-cluster and `cairn serve` under `$HOME/.cache`, generates the client MCP
-configurations, drives the exact CLI and stdio JSON-RPC MCP operations, tests the
-negative and retry paths, and removes all owned temporary state on exit.
+The scripts under `examples/recipes/` start a disposable PostgreSQL cluster and
+`cairn serve` under `$HOME/.cache`, generate isolated client configurations,
+exercise the negative and retry paths, and clean up owned state on exit:
 
-Scripted runs do not start real Claude Code or Codex model sessions and do not
-modify `$HOME/.claude` or `$HOME/.codex`. Live model-backed qualification
-remains pending for separate lead assignment against the completed client
-configuration, native-proof, and packaged-install work (`C01`, `C02`, `C16`,
-`A09`).
+- `01-decision-recall.sh` exercises config generation and **stdio JSON-RPC MCP**
+  calls against `cairn mcp`.
+- `02-worktree-review.sh` exercises `--messaging` config generation,
+  **CLI session coordination** (`cairn agents`, `agent send`, `inbox next`,
+  `complete`, `publish`, `ack`), a **stdio JSON-RPC MCP** `tools/list` check on
+  `cairn mcp --messaging`, and isolated local Git worktrees.
+
+Neither script launches real `claude` or `codex` model sessions or modifies
+`$HOME/.claude` or `$HOME/.codex`. End-to-end qualification with live model
+sessions remains pending.

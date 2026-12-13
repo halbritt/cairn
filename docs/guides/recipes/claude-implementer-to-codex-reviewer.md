@@ -8,28 +8,36 @@ worktree, catching a seeded defect before verifying the fix.
 - **Runnable local script:** [02-worktree-review.sh](../../../examples/recipes/02-worktree-review.sh)
 - **Coordination references:** [session coordination](../session-coordination.md),
   [agent sessions](../../agent-sessions.md), [quickstart](../../quickstart.md)
-- **Live qualification status:** Scripted checks verify the disposable store,
-  isolated worktrees, `--messaging` configs, session registration, idempotent
-  retries, stale-commit and seeded-defect catches, completion, causal reply,
-  and cleanup. End-to-end live Claude Code and Codex model runs remain pending
-  separate lead qualification after `C01`, `C02`, `C16`, and `A09`.
+- **Scope of scripted proof:** The runnable script verifies config generation,
+  an 18-tool `cairn mcp --messaging` stdio `tools/list` probe, the CLI session
+  messaging flow (`register`, `resolve`, `agent send`, `inbox next`, `history`,
+  `complete`, `publish`, `ack`, `leave`), isolated local Git worktrees,
+  stale-commit and seeded-defect catches, retries, and guarded cleanup. Live
+  Claude Code and Codex model runs remain pending.
 
 ## Duties and grants
 
 | Actor | Duties | Grants and boundaries |
 | --- | --- | --- |
-| User / lead | Create the isolated worktrees, start the practice store and API, supply config/session UUIDs, integrate verified commits, and run cleanup. | Owns Git branches, `git worktree` lifecycle, landing, and `$CAIRN_HOME`. |
-| Claude Code (implementer) | Edit and test only inside `$IMPL_WT`, commit cleanly, push to the local bare origin, send the pinned-SHA request (`cairn_send`), and acknowledge replies (`cairn_ack`). | Ordinary `hosted` profile for `$COLLECTION` with `--messaging` (17 tools: 10 memory + 7 messaging; no `--documentarian`, no `--campaign-launcher`). Registered as its own session (`IMPL_AGENT` / `IMPL_EXEC`). |
-| Codex (independent reviewer) | Verify `HEAD` matches the exact requested SHA and `$REVIEW_WT` is clean, run tests without editing candidate code, report defects or pass via `cairn_complete`. | Same `hosted` collection with `--messaging` and its own distinct session (`REVIEW_AGENT` / `REVIEW_EXEC`). Never modifies `$IMPL_WT` or lands commits. |
-| Cairn (`serve`, `mcp`, PostgreSQL) | Store task-scoped request sources, deliver events, enforce lease/idempotency/resolution checks, and link causal responses (`causation_id`). | Never creates Git worktrees, never launches harnesses, never merges code, and never verifies test truth. |
+| User / lead | Prepare isolated worktrees, start the practice store and API, carry paths across shells, verify registrations, integrate checked commits, and run cleanup. | Owns Git branches, `git worktree` lifecycle, landing, and `$CAIRN_HOME`. |
+| Claude Code (implementer) | Edit and test only inside `$IMPL_WT`, commit cleanly, push to the local fixture `origin`, send the pinned-SHA request (`cairn_send`), and acknowledge replies (`cairn_ack`). | Ordinary `hosted` profile for `$COLLECTION` with `--messaging` (18 tools on `cairn mcp --messaging`; no `--documentarian`, no `--campaign-launcher`). Distinct session (`IMPL_AGENT` / `IMPL_EXEC`). |
+| Codex (independent reviewer) | Check `HEAD` matches the exact requested SHA and `$REVIEW_WT` is clean, run tests and an independent check without editing candidate code, and complete via `cairn_complete`. | Same `hosted` collection with `--messaging` (current `cairn codex-config --messaging` emits 17 tools in `enabled_tools`, omitting `cairn_campaign`, while enabling the 7 session-inbox tools). Distinct session (`REVIEW_AGENT` / `REVIEW_EXEC`). |
+| Cairn (`serve`, `mcp`, PostgreSQL) | Store task-scoped request sources, deliver events, enforce lease/idempotency/resolution checks, and link causal responses (`causation_id`). | Never creates Git worktrees, never launches harnesses, never merges code, and never certifies test truth. |
 
-## 1. Prepare the disposable Orchard repository and worktrees
+## 1. Prepare isolated fixture worktrees and start the API
 
-Place all temporary repositories and worktrees under `$HOME/.cache` (never `/tmp`,
-where `systemd-tmpfiles-clean` removes aged files). Keep the reviewer's
-worktree separate from the implementer's worktree:
+Place temporary repositories and worktrees under `$HOME/.cache` (never `/tmp`),
+and reject inherited Git variables (`GIT_DIR`, `GIT_WORK_TREE`,
+`GIT_INDEX_FILE`, `GIT_COMMON_DIR`) that could redirect mutations to another
+checkout. In Terminal 1 (with `bin/cairn` built via `make build`), create the
+local bare origin, worktrees, and disposable store, then start `cairn serve`:
 
 ```sh
+if [[ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_COMMON_DIR:-}" ]]; then
+  echo "Unset inherited GIT_* overrides before running this recipe." >&2
+  exit 1
+fi
+export PATH="$PWD/bin:$PATH"
 mkdir -p "$HOME/.cache"
 export RECIPE_ROOT
 RECIPE_ROOT="$(mktemp -d "$HOME/.cache/cairn-recipe2.XXXXXXXX")"
@@ -37,14 +45,15 @@ export ORIGIN_REPO="$RECIPE_ROOT/orchard-origin.git"
 export SEED_REPO="$RECIPE_ROOT/orchard-seed"
 export IMPL_WT="$RECIPE_ROOT/orchard-impl"
 export REVIEW_WT="$RECIPE_ROOT/orchard-review"
+export CAIRN_HOME="$RECIPE_ROOT/cairn-home"
+export COLLECTION="practice:orchard-review"
+unset CAIRN_DATABASE_URL
 
 git init --bare -q "$ORIGIN_REPO"
-git clone -q "$ORIGIN_REPO" "$SEED_REPO"
+git clone -q "$ORIGIN_REPO" "$SEED_REPO" 2>/dev/null
 git -C "$SEED_REPO" config user.name "Orchard Practice"
 git -C "$SEED_REPO" config user.email "practice@orchard.example"
-cat <<'EOF' > "$SEED_REPO/README.md"
-# Orchard disposable fixture
-EOF
+printf '# Orchard disposable fixture\n' > "$SEED_REPO/README.md"
 printf '__pycache__/\n*.pyc\n' > "$SEED_REPO/.gitignore"
 git -C "$SEED_REPO" add README.md .gitignore
 git -C "$SEED_REPO" commit -q -m "Initial Orchard fixture"
@@ -54,30 +63,29 @@ BASE_SHA="$(git -C "$SEED_REPO" rev-parse HEAD)"
 
 git -C "$SEED_REPO" worktree add -q -b impl/utc-export "$IMPL_WT" "$BASE_SHA"
 git -C "$SEED_REPO" worktree add -q --detach "$REVIEW_WT" "$BASE_SHA"
-```
 
-## 2. Start the practice store and `--messaging` configs
-
-In Terminal 1, start the disposable store and API:
-
-```sh
-export PATH="$PWD/bin:$PATH"
-export CAIRN_HOME="$RECIPE_ROOT/cairn-home"
-unset CAIRN_DATABASE_URL
-export COLLECTION="practice:orchard-review"
-
+mkdir -p "$CAIRN_HOME"
 cairn store init
 cairn profile create --name practice --repo "$COLLECTION" --destination hosted
+printf 'RECIPE_ROOT=%s\nCAIRN_HOME=%s\nBASE_SHA=%s\n' "$RECIPE_ROOT" "$CAIRN_HOME" "$BASE_SHA"
 cairn serve
 ```
 
-In Terminal 2, generate both `--messaging` configs (keep generated files in
-`$RECIPE_ROOT` without altering `$HOME/.claude` or production configs):
+## 2. Generate `--messaging` configs and register manual sessions
+
+In a fresh Terminal 2, carry the printed `RECIPE_ROOT` path explicitly, verify
+that only the local fixture remote is configured, and generate isolated MCP
+configs without modifying `$HOME/.claude` or `$HOME/.codex`:
 
 ```sh
 export PATH="$PWD/bin:$PATH"
+export RECIPE_ROOT="/absolute/path/to/cairn-recipe2.XXXXXXXX"
+export CAIRN_HOME="$RECIPE_ROOT/cairn-home"
 export CAIRN_SOCKET="$CAIRN_HOME/api.sock"
 export CAIRN_TOKEN_FILE="$CAIRN_HOME/event-profiles/practice.token"
+export SEED_REPO="$RECIPE_ROOT/orchard-seed"
+export IMPL_WT="$RECIPE_ROOT/orchard-impl"
+export REVIEW_WT="$RECIPE_ROOT/orchard-review"
 export COLLECTION="practice:orchard-review"
 
 cairn claude-config \
@@ -85,115 +93,150 @@ cairn claude-config \
   --repo "$COLLECTION" --task orchard-review --run claude-impl \
   --client-harness claude --tool-profile compact/2 --messaging > "$RECIPE_ROOT/cairn-claude.json"
 
+install -d -m 0700 "$RECIPE_ROOT/codex-home"
+if [[ -f "$HOME/.codex/auth.json" ]]; then
+  install -m 0600 "$HOME/.codex/auth.json" "$RECIPE_ROOT/codex-home/auth.json"
+fi
 cairn codex-config \
   --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" \
   --repo "$COLLECTION" --codex-thread \
-  --client-harness codex --tool-profile compact/2 --messaging > "$RECIPE_ROOT/codex-cairn.toml"
+  --client-harness codex --tool-profile compact/2 --messaging > "$RECIPE_ROOT/codex-home/config.toml"
 ```
 
-For manual practice without host coordination hooks, register one session for
-each client (`--workspace "$IMPL_WT"` for Claude Code, `--workspace "$REVIEW_WT"`
-for Codex), or configure [native presence hooks](../../agent-sessions.md#native-presence-adapters).
-Keep the returned `agent_id` and `execution_id` pairs (`IMPL_AGENT` / `IMPL_EXEC`
-and `REVIEW_AGENT` / `REVIEW_EXEC`). Manual registrations expire after 90
-seconds unless refreshed with `cairn agents heartbeat` or addressed directly by
-inbox (`agent/$REVIEW_AGENT`).
+For manual practice without native hooks, register two distinct sessions with
+separate bindings, native session IDs, and workspaces (`IMPL_AGENT` and
+`REVIEW_AGENT`), and verify they resolve cleanly:
+
+```sh
+reg_impl=$(cairn agents register --token-file "$CAIRN_TOKEN_FILE" --repo "$COLLECTION" \
+  --request-id "$(cat /proc/sys/kernel/random/uuid)" --binding practice-claude \
+  --native-session "$(cat /proc/sys/kernel/random/uuid)" --harness claude \
+  --project orchard --workspace "$IMPL_WT" --task "Implement UTC export" \
+  --state busy --delivery-mode existing-session)
+export IMPL_AGENT="$(jq -er .data.agent_id <<<"$reg_impl")"
+export IMPL_EXEC="$(jq -er .data.execution_id <<<"$reg_impl")"
+
+reg_rev=$(cairn agents register --token-file "$CAIRN_TOKEN_FILE" --repo "$COLLECTION" \
+  --request-id "$(cat /proc/sys/kernel/random/uuid)" --binding practice-codex \
+  --native-session "$(cat /proc/sys/kernel/random/uuid)" --harness codex \
+  --project orchard --workspace "$REVIEW_WT" --task "Independent review" \
+  --state idle --delivery-mode existing-session)
+export REVIEW_AGENT="$(jq -er .data.agent_id <<<"$reg_rev")"
+export REVIEW_EXEC="$(jq -er .data.execution_id <<<"$reg_rev")"
+printf 'IMPL=%s:%s\nREVIEW=%s:%s\n' "$IMPL_AGENT" "$IMPL_EXEC" "$REVIEW_AGENT" "$REVIEW_EXEC"
+```
+
+Manual registrations expire after 90 seconds; send a heartbeat every 30 seconds
+from Terminal 2 when resolving live presence (`cairn agents heartbeat --token-file "$CAIRN_TOKEN_FILE" --agent-id "$REVIEW_AGENT" --execution-id "$REVIEW_EXEC"`).
+If your client already has native coordination hooks installed for that
+profile, use the hook-supplied `agent_id`/`execution_id` and its supplied inbox
+delivery commands—never claim another session's inbox or start a second
+`cairn_inbox` / `cairn inbox next` consumer.
 
 ## 3. Round 1: implement with a seeded defect and catch it in review
 
-Launch Claude Code in `$IMPL_WT` with `--mcp-config "$RECIPE_ROOT/cairn-claude.json"`
-and run this prompt (for a seeded defect test, intentionally keep the export
-offset wrong on the first commit):
+Launch Claude Code in `$IMPL_WT` with `--strict-mcp-config`:
 
-> Work only inside this worktree. Add `orchard_export.py` and `test_orchard_export.py`
-> testing UTC `Z` export formatting, with a deliberate `+02:00` bug in
-> `orchard_export.py` so the test fails. Commit cleanly, push `HEAD` to
-> `origin`, and call `cairn_send` (`kind: "request"`, `shareable: true`,
-> `to: "agent/<REVIEW_AGENT>"`, using `agent_id` and `execution_id`) pinning
-> the exact `git rev-parse HEAD` SHA, `$REVIEW_WT`, and `python3 -m unittest`
-> command.
+```sh
+(cd "$IMPL_WT" && claude --strict-mcp-config --mcp-config "$RECIPE_ROOT/cairn-claude.json")
+```
 
-If `cairn_send` returns an uncertain result, retry with the **exact same
-`request_id` UUID and identical arguments** (or, via CLI, `cairn agent send`
-with the same `--journal` path and stdin). Cairn returns the existing `event_id`
-without creating a second event or duplicate inbox item.
+Prompt Claude Code (keeping the deliberate `+02:00` bug in Round 1):
 
-### Reviewer negative case A: stale revision caught before testing
+> Work only inside this worktree. Add `orchard_export.py` (`format_export_ts`)
+> and `test_orchard_export.py` asserting UTC `Z` output, leaving a deliberate
+> `+02:00` offset bug in `orchard_export.py`. Commit cleanly, push `HEAD` to
+> `origin`, and send a `cairn_send` request (`kind: "request"`, `shareable: true`,
+> `to: "agent/<REVIEW_AGENT>"`, passing your manual `agent_id` and
+> `execution_id`) with the exact `git rev-parse HEAD` SHA, `$REVIEW_WT`, and
+> `python3 -B -m unittest` command. Keep your `request_id` to retry safely.
 
-Start a distinct Codex session in `$REVIEW_WT` with the generated `[mcp_servers.cairn]`
-configuration and send this prompt:
+Launch Codex in `$REVIEW_WT` with its isolated `$CODEX_HOME`:
+
+```sh
+(cd "$REVIEW_WT" && CODEX_HOME="$RECIPE_ROOT/codex-home" codex)
+```
+
+Prompt Codex:
 
 > Work read-only in `$REVIEW_WT`; never edit candidate files. Claim your Cairn
-> inbox request (`cairn_inbox` with your `agent_id` and `execution_id`, or use
-> native inbox context). Check `git rev-parse HEAD` and `git status --porcelain`
-> against the requested pinned commit SHA BEFORE running tests. If `HEAD` does
-> not match the pinned SHA, stop, report the mismatch, then `git fetch origin`
-> and `git checkout --detach <PINNED_SHA>`. Only once `HEAD` matches and the
-> worktree is clean, run the requested test command and complete the request
-> (`cairn_complete`) with the exact SHA, command, and pass/fail evidence.
+> inbox request (`cairn_inbox` using your manual `agent_id` and `execution_id`)
+> and read its exact source. First check `git rev-parse HEAD` and
+> `git status --porcelain` against the requested pinned SHA. When `HEAD` is on
+> `$BASE_SHA` (`HEAD != <CANDIDATE_SHA>`), report the stale-revision mismatch,
+> then `git fetch origin` and `git checkout --detach <CANDIDATE_SHA>`. Once
+> clean at `<CANDIDATE_SHA>`, run `python3 -B -m unittest` (rejecting zero
+> tests) AND run an independent check against `format_export_ts` with your own
+> non-UTC timestamp. Call `cairn_complete` with the exact SHA, command, and
+> pass/fail details.
 
-Because `$REVIEW_WT` starts on `$BASE_SHA`, Codex first observes
-`HEAD != <CANDIDATE_SHA>` and refuses to run tests against stale code until it
-checks out `<CANDIDATE_SHA>`.
-
-### Reviewer negative case B: seeded defect caught at `<CANDIDATE_SHA>`
-
-At clean `<CANDIDATE_SHA>`, `python3 -m unittest` fails on the `+02:00` vs `Z`
-assertion. Codex calls `cairn_complete` (which saves the result note, marks the
-delivery `handled`, and publishes a causal `response` with `causation_id` set to
-the request's `event_id`):
-
-- **Expected evidence (rejection):** `outcome: changes_required`, exact
-  `commit: <CANDIDATE_SHA>`, clean `git status --porcelain`, failing test name
-  and assertion diff, and `reply_committed: true`.
-- **Implementer acknowledgment:** Claude Code inspects the reply (`cairn_inbox`
-  or native delivery) and acknowledges it with `cairn_ack` (`handled`).
+- **Expected evidence (rejection):** `cairn_complete` returns
+  `delivery.state: "handled"`, `delivery.result` (`record_id`, `version`), and
+  `reply_event_id` (with `reply_pending` absent/false). The result records
+  `outcome: changes_required`, `<CANDIDATE_SHA>`, the failing assertion (`+02:00`
+  vs `Z`), and the independent check failure.
+- **Implementer verification:** Claude Code claims its reply (`cairn_inbox`),
+  checks `causation_id` and the result `record_id`/`version` against the
+  response body, and acknowledges it (`cairn_ack`).
 
 ## 4. Round 2: fix and independent re-verification
 
-1. In Claude Code (`$IMPL_WT`), fix `orchard_export.py` to format UTC (`Z`), run
-   `python3 -m unittest`, commit `<FIXED_SHA>`, push to `origin`, and call
-   `cairn_send` with a **fresh** `request_id` pinning `<FIXED_SHA>`.
-2. In Codex (`$REVIEW_WT`), claim the new request, fetch and detach to
-   `<FIXED_SHA>`, confirm `git rev-parse HEAD` equals `<FIXED_SHA>` and
-   `git status --porcelain` is empty, run `python3 -m unittest`, and call
-   `cairn_complete` with `outcome: pass`, exact `<FIXED_SHA>`, and test counts.
-3. In Claude Code, read the reply (`cairn_inbox` / `cairn_event_status`) and
-   acknowledge it (`cairn_ack`). The user or lead handles landing in the
-   repository.
+1. In Claude Code (`$IMPL_WT`), fix `orchard_export.py` to emit UTC `Z`, run
+   `python3 -B -m unittest`, commit `<FIXED_SHA>`, push to `origin`, and call
+   `cairn_send` with a fresh `request_id` pinning `<FIXED_SHA>`.
+2. In Codex (`$REVIEW_WT`), claim and read the new request source, check out
+   `<FIXED_SHA>`, confirm `git rev-parse HEAD == <FIXED_SHA>` and clean
+   `git status --porcelain`, run `python3 -B -m unittest` (`Ran 1 test`, `OK`)
+   plus your independent `format_export_ts` check, and complete via
+   `cairn_complete` (`outcome: pass`, `<FIXED_SHA>`, test count).
+3. In Claude Code, verify `causation_id`, result reference, and result body, then
+   acknowledge via `cairn_ack`. The user or lead handles repository landing.
 
-## 5. Failure and retry rules
+## 5. Grants, retries, and swaps
 
-- **Uncertain `cairn_complete`:** If `cairn_complete` drops or returns
-  `reply_pending: true`, retry with the **exact same `request_id`, `delivery_id`,
-  `lease_id`, and `body`** so Cairn reuses the saved result without repeating
-  the write.
-- **`STALE_LEASE`:** Reconcile `cairn_event_status` before claiming or
-  retrying; never start a second worker for an already-completed request.
-- **`STALE_RESOLUTION` / `RECIPIENT_STOPPED`:** Re-check presence (`cairn_agents`),
-  or address the stable inbox `agent/<UUID>` when an offline wait is intended.
+- **Inspect grants:** Compare the generated `enabled_tools` in
+  `"$RECIPE_ROOT/codex-home/config.toml"` against `cairn mcp --messaging`
+  `tools/list` (18 server tools vs. 17 in the generated Codex allowlist, which
+  omits `cairn_campaign`). Neither config grants `--documentarian` or
+  `--campaign-launcher`.
+- **Retry without duplicate work:** For an uncertain `cairn_send`,
+  `cairn_complete` (`reply_pending: true`), or CLI `cairn agent send --journal`,
+  retry with the **exact same `request_id` (or `--journal`), `delivery_id`,
+  `lease_id`, and body**. On `STALE_LEASE`, check `cairn_event_status` before
+  acting. On `STALE_RESOLUTION` or `RECIPIENT_STOPPED`, refresh heartbeat/resolve
+  or address `agent/<REVIEW_AGENT>` explicitly.
+- **Swap implementer and reviewer:** Register Codex (`--workspace "$IMPL_WT"`)
+  as implementer and Claude Code (`--workspace "$REVIEW_WT"`) as reviewer, then
+  launch in the swapped worktrees:
 
-## 6. Swaps
+  ```sh
+  (cd "$IMPL_WT" && CODEX_HOME="$RECIPE_ROOT/codex-home" codex)
+  (cd "$REVIEW_WT" && claude --strict-mcp-config --mcp-config "$RECIPE_ROOT/cairn-claude.json")
+  ```
 
-- **Swap implementer and reviewer:** Have Codex implement in `$IMPL_WT` and a
-  fresh Claude Code session verify in `$REVIEW_WT` using the same `--messaging`
-  grants and pinned-commit check.
-- **Add a third documentarian / campaign brief step:** Enroll a full four-role
-  team with [campaign start](../../guides/campaign-start.md) (requires
-  `--documentarian` on `cairn mcp` and an enrolled documentarian session).
+- **Optional documentarian step:** To add a campaign brief, use
+  [campaign start](../../guides/campaign-start.md) with `--documentarian`.
 
-## 7. Cleanup
+## 6. Cleanup
 
-1. Exit both client sessions and revert any temporary `[mcp_servers.cairn]`
-   entry from your Codex configuration.
-2. Mark both practice sessions stopped, stop `cairn serve` (`Ctrl-C` in
-   Terminal 1), and remove the worktrees, store, and temp root:
+1. Exit both practice client sessions.
+2. In Terminal 2 (the shell holding `$IMPL_AGENT`, `$REVIEW_AGENT`, and
+   `$CAIRN_TOKEN_FILE`), leave both sessions **while `cairn serve` is still
+   running**:
 
    ```sh
    cairn agents leave --token-file "$CAIRN_TOKEN_FILE" --agent-id "$IMPL_AGENT" --execution-id "$IMPL_EXEC"
    cairn agents leave --token-file "$CAIRN_TOKEN_FILE" --agent-id "$REVIEW_AGENT" --execution-id "$REVIEW_EXEC"
-   cairn store stop
-   git -C "$SEED_REPO" worktree remove "$IMPL_WT"
-   git -C "$SEED_REPO" worktree remove "$REVIEW_WT"
-   rm -rf -- "$RECIPE_ROOT"
+   ```
+
+3. In Terminal 1 (the shell owning `$CAIRN_HOME` and `$RECIPE_ROOT`), press
+   `Ctrl-C` to stop `cairn serve`, then stop the store and remove only confirmed
+   fixture paths if `cairn store stop` succeeds (preserving state on stop failure):
+
+   ```sh
+   if cairn store stop && [[ -n "${RECIPE_ROOT:-}" && "$RECIPE_ROOT" == "$HOME/.cache/cairn-recipe2."* ]]; then
+     git -C "$SEED_REPO" worktree remove "$IMPL_WT"
+     git -C "$SEED_REPO" worktree remove "$REVIEW_WT"
+     rm -rf -- "$RECIPE_ROOT"
+   fi
    ```
