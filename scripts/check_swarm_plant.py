@@ -829,7 +829,8 @@ def inspect_shared_screens(context, url):
             for width, height in ((390, 844), (320, 568)):
                 tab.set_viewport_size({"width": width, "height": height})
                 assert tab.evaluate("document.documentElement.scrollWidth <= innerWidth"), (tab.url, width)
-                assert tab.locator(".bottom a:visible").count() == 5, tab.url
+                assert tab.locator(".bottom a:visible").count() == 6, tab.url
+                assert tab.locator('.bottom a[href="/memories"]').is_visible(), tab.url
                 boxes = [a.bounding_box() for a in tab.locator(".bottom a:visible").all()]
                 assert len({round(b["y"] + b["height"] / 2) // 30 for b in boxes}) == 1, ("bottom navigation wraps", tab.url, width)
                 assert unlinked_agents(tab) == [], tab.url
