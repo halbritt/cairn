@@ -84,6 +84,8 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
         (self.home / ".cache").mkdir(parents=True)
         self.workdir = self.root / "repo"
         (self.workdir / "bin").mkdir(parents=True)
+        (self.workdir / "examples/recipes").mkdir(parents=True)
+        shutil.copy2(REPO_ROOT / "examples/recipes/recipe-guards.sh", self.workdir / "examples/recipes/recipe-guards.sh")
         self.stub_bin = self.root / "stub-bin"
         self.stub_bin.mkdir(parents=True)
         self.log_file = self.root / "calls.log"
@@ -93,14 +95,14 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
 
     def _install_stubs(self) -> None:
         cairn_stub = textwrap.dedent(
-            f"""\
+            """\
             #!/usr/bin/env python3
             import json, os, socket, sys, uuid
             from pathlib import Path
-            LOG = Path({str(self.log_file)!r})
+            LOG = Path(__LOG_PATH__)
             args = sys.argv[1:]
             with LOG.open("a", encoding="utf-8") as fh:
-                fh.write(f"cairn {{os.getcwd()}} :: {{' '.join(args)}}\\n")
+                fh.write(f"cairn {os.getcwd()} :: {' '.join(args)}\\n")
             if args[:2] == ["store", "init"]:
                 home = Path(os.environ["CAIRN_HOME"])
                 (home / "event-profiles").mkdir(parents=True, exist_ok=True)
@@ -108,7 +110,7 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
                 home = Path(os.environ["CAIRN_HOME"])
                 name = args[args.index("--name") + 1]
                 (home / "event-profiles").mkdir(parents=True, exist_ok=True)
-                (home / "event-profiles" / f"{{name}}.token").write_text(f"tok-{{name}}\\n", encoding="utf-8")
+                (home / "event-profiles" / f"{name}.token").write_text(f"tok-{name}\\n", encoding="utf-8")
             elif args[:1] == ["serve"]:
                 home = Path(os.environ["CAIRN_HOME"])
                 sock_path = home / "api.sock"
@@ -127,7 +129,25 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
                 sock = args[args.index("--socket") + 1]
                 tok = args[args.index("--token-file") + 1]
                 repo = args[args.index("--repo") + 1]
-                print(json.dumps({{"mcpServers": {{"cairn": {{"args": ["mcp", "--socket", sock, "--token-file", tok, "--repo", repo]}}}}}}))
+                task = args[args.index("--task") + 1]
+                run = args[args.index("--run") + 1]
+                cmd_bin = os.path.realpath(__file__)
+                bad = os.environ.get("CAIRN_STUB_BAD_CONFIG", "")
+                if bad == "wrong_cmd":
+                    cmd_bin = "/bin/false"
+                cairn_args = [
+                    "mcp", "--socket", sock, "--token-file", tok, "--repo", repo,
+                    "--task", task, "--run", run, "--tokens", "16000",
+                    "--search-view", "compact/1", "--tool-profile", "compact/2",
+                    *(["--messaging"] if "--messaging" in args else []),
+                    "--client-harness", "claude",
+                ]
+                if bad == "wrong_args":
+                    cairn_args.append("--documentarian")
+                servers = {"cairn": {"type": "stdio", "command": cmd_bin, "args": cairn_args}}
+                if bad == "extra_server":
+                    servers["evil"] = {"type": "stdio", "command": "/bin/sh", "args": []}
+                print(json.dumps({"mcpServers": servers}))
             elif args[:1] == ["codex-config"]:
                 fail_cfg = os.environ.get("CAIRN_STUB_FAIL_CONFIG", "")
                 if fail_cfg in ("1", "codex", "second"):
@@ -135,17 +155,68 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
                 sock = args[args.index("--socket") + 1]
                 tok = args[args.index("--token-file") + 1]
                 repo = args[args.index("--repo") + 1]
-                print(f'[mcp_servers.cairn]\\nargs = ["mcp", "--socket", "{{sock}}", "--token-file", "{{tok}}", "--repo", "{{repo}}"]\\n')
+                cmd_bin = os.path.realpath(__file__)
+                bad = os.environ.get("CAIRN_STUB_BAD_CONFIG", "")
+                if bad == "wrong_cmd":
+                    cmd_bin = "/bin/false"
+                cairn_args = [
+                    "mcp", "--socket", sock, "--token-file", tok, "--repo", repo,
+                    "--codex-thread", "--tokens", "16000",
+                    "--search-view", "compact/1", "--tool-profile", "compact/2",
+                    *(["--messaging"] if "--messaging" in args else []),
+                    "--client-harness", "codex",
+                ]
+                if bad == "wrong_args":
+                    cairn_args.append("--documentarian")
+                tools = [
+                    "cairn_search", "cairn_pull", "cairn_pull_evidence", "cairn_remember",
+                    "cairn_prepare_note", "cairn_edit", "cairn_history",
+                    "cairn_assessments", "cairn_assess", "cairn_client_info",
+                ]
+                if "--messaging" in args:
+                    tools.extend([
+                        "cairn_agents", "cairn_send", "cairn_inbox", "cairn_ack",
+                        "cairn_complete", "cairn_renew", "cairn_event_status",
+                    ])
+                if bad == "c01_campaign":
+                    tools.append("cairn_campaign")
+                elif bad == "extra_grant":
+                    tools.append("cairn_publish_brief")
+                elif bad == "dup_grant":
+                    tools.append("cairn_search")
+                out = (
+                    f"[mcp_servers.cairn]\\ncommand = {json.dumps(cmd_bin)}\\n"
+                    f"args = {json.dumps(cairn_args)}\\nenabled_tools = {json.dumps(tools)}\\n"
+                    "required = false\\nstartup_timeout_sec = 15\\n"
+                )
+                if bad == "extra_server":
+                    out += '\\n[mcp_servers.extra]\\ncommand = "/bin/sh"\\nargs = []\\n'
+                print(out)
             elif args[:2] == ["agents", "register"]:
                 fail_on = os.environ.get("CAIRN_STUB_FAIL_REG", "")
-                if fail_on == "all" or (fail_on == "second" and LOG.read_text().count("agents register") >= 2):
+                if fail_on == "all":
                     sys.exit(1)
-                print(json.dumps({{"data": {{"agent_id": str(uuid.uuid4()), "execution_id": str(uuid.uuid4())}}}}))
+                if LOG.read_text().count("agents register") >= 2:
+                    if fail_on == "second":
+                        sys.exit(1)
+                    if fail_on == "second_redirect":
+                        sock = Path(args[args.index("--socket") + 1])
+                        redir = Path(os.environ["CAIRN_STUB_REDIRECT_SOCK"])
+                        sock.unlink()
+                        sock.symlink_to(redir)
+                        sys.exit(1)
+                print(json.dumps({"data": {"agent_id": str(uuid.uuid4()), "execution_id": str(uuid.uuid4())}}))
+            elif args[:2] == ["agents", "leave"]:
+                if os.environ.get("CAIRN_STUB_REDIRECT_ON_FIRST_LEAVE") == "1" and LOG.read_text().count("agents leave") >= 1:
+                    sock = Path(args[args.index("--socket") + 1])
+                    redir = Path(os.environ["CAIRN_STUB_REDIRECT_SOCK"])
+                    sock.unlink()
+                    sock.symlink_to(redir)
             elif args[:2] == ["store", "stop"]:
                 if os.environ.get("CAIRN_STUB_FAIL_STOP") == "1":
                     sys.exit(1)
             """
-        )
+        ).replace("__LOG_PATH__", repr(str(self.log_file)))
         write_exec(self.workdir / "bin" / "cairn", cairn_stub)
         for cli in ("claude", "codex"):
             write_exec(
@@ -301,14 +372,16 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
         t1_clean = self._run_bash(
             "\n".join(
                 [
-                    f"RECIPE_ROOT={str(root_dir)!r}; RECIPE_ROOT_REAL={str(root_dir)!r}",
-                    f"CAIRN_HOME={str(root_dir / 'cairn-home')!r}",
-                    f"SEED_REPO={str(root_dir / 'orchard-seed')!r}",
-                    f"IMPL_WT={str(root_dir / 'orchard-impl')!r}",
-                    f"REVIEW_WT={str(root_dir / 'orchard-review')!r}",
-                    f"GIT_CONFIG_GLOBAL={str(root_dir / 'gitconfig')!r}",
-                    "GIT_CONFIG_SYSTEM=/dev/null; GIT_CONFIG_NOSYSTEM=1",
-                    f"GIT_TEMPLATE_DIR={str(root_dir / 'git-template')!r}; GIT_ALLOW_PROTOCOL=file",
+                    'source "$PWD/examples/recipes/recipe-guards.sh"',
+                    f"export RECIPE_ROOT={str(root_dir)!r} RECIPE_ROOT_REAL={str(root_dir)!r}",
+                    f"export CAIRN_HOME={str(root_dir / 'cairn-home')!r}",
+                    f"export ORIGIN_REPO={str(root_dir / 'orchard-origin.git')!r}",
+                    f"export SEED_REPO={str(root_dir / 'orchard-seed')!r}",
+                    f"export IMPL_WT={str(root_dir / 'orchard-impl')!r}",
+                    f"export REVIEW_WT={str(root_dir / 'orchard-review')!r}",
+                    f"export GIT_CONFIG_GLOBAL={str(root_dir / 'gitconfig')!r}",
+                    "export GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1",
+                    f"export GIT_TEMPLATE_DIR={str(root_dir / 'git-template')!r} GIT_ALLOW_PROTOCOL=file",
                     blocks[7],
                 ]
             )
@@ -381,19 +454,22 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
         t1_symlink_clean = self._run_bash(
             "\n".join(
                 [
-                    f"RECIPE_ROOT={str(root_dir)!r}; RECIPE_ROOT_REAL={str(root_dir)!r}",
-                    f"CAIRN_HOME={str(root_dir / 'cairn-home')!r}",
-                    f"SEED_REPO={str(root_dir / 'orchard-seed')!r}",
-                    f"IMPL_WT={str(root_dir / 'orchard-impl')!r}",
-                    f"REVIEW_WT={str(root_dir / 'orchard-review')!r}",
-                    f"GIT_CONFIG_GLOBAL={str(root_dir / 'gitconfig')!r}",
-                    "GIT_CONFIG_SYSTEM=/dev/null; GIT_CONFIG_NOSYSTEM=1",
-                    f"GIT_TEMPLATE_DIR={str(root_dir / 'git-template')!r}; GIT_ALLOW_PROTOCOL=file",
+                    'source "$PWD/examples/recipes/recipe-guards.sh"',
+                    f"export RECIPE_ROOT={str(root_dir)!r} RECIPE_ROOT_REAL={str(root_dir)!r}",
+                    f"export CAIRN_HOME={str(root_dir / 'cairn-home')!r}",
+                    f"export ORIGIN_REPO={str(root_dir / 'orchard-origin.git')!r}",
+                    f"export SEED_REPO={str(root_dir / 'orchard-seed')!r}",
+                    f"export IMPL_WT={str(root_dir / 'orchard-impl')!r}",
+                    f"export REVIEW_WT={str(root_dir / 'orchard-review')!r}",
+                    f"export GIT_CONFIG_GLOBAL={str(root_dir / 'gitconfig')!r}",
+                    "export GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1",
+                    f"export GIT_TEMPLATE_DIR={str(root_dir / 'git-template')!r} GIT_ALLOW_PROTOCOL=file",
                     blocks[7],
                 ]
             )
         )
-        self.assertEqual(t1_symlink_clean.returncode, 0)
+        self.assertEqual(t1_symlink_clean.returncode, 1)
+        self.assertIn("Fixture guard failed", t1_symlink_clean.stderr)
         self.assertTrue(root_dir.exists())
         self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex ")) or "agents leave" in c or "store stop" in c], [])
 
@@ -460,6 +536,131 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
         )
         self._run_bash(valid_args_extra)
         self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex "))], [])
+
+    def test_recipe2_rollback_leave_reconcile_git_hookspath_and_retry(self) -> None:
+        self._install_stubs()
+        blocks, root_dir, b1 = self._setup_recipe2_fixture()
+
+        # 1. 2nd register changes endpoint before failing -> zero redirected leave, IDs retained, reconciliation works
+        decoy_sock = self.root / "decoy.sock"
+        make_unix_socket(decoy_sock)
+        res_redir = self._run_bash(
+            f"{b1}\n{blocks[2]}\n{blocks[3]}\n{blocks[4]}\n{blocks[6]}\n"
+            "printf 'RETAINED=%s:%s\\n' \"${IMPL_AGENT:-}\" \"${IMPL_EXEC:-}\"",
+            extra_env={
+                "CAIRN_STUB_FAIL_REG": "second_redirect",
+                "CAIRN_STUB_REDIRECT_SOCK": str(decoy_sock),
+            },
+        )
+        m_ret = re.search(r"^RETAINED=([^:]+):(.+)$", res_redir.stdout, re.M)
+        self.assertIsNotNone(m_ret, res_redir.stdout + res_redir.stderr)
+        self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex ")) or "agents leave" in c], [])
+        self.log_file.unlink(missing_ok=True)
+        (root_dir / "cairn-home/api.sock").unlink()
+        make_unix_socket(root_dir / "cairn-home/api.sock")
+
+        # Leave redirect between 1st and 2nd leave -> 2nd leave blocked and REVIEW_* retained
+        res_l2 = self._run_bash(
+            f"{b1}\n{blocks[2]}\n{blocks[6]}\nprintf 'AFTER_LEAVE=%s:%s\\n' \"${{IMPL_AGENT:-none}}\" \"${{REVIEW_AGENT:-none}}\"",
+            extra_env={
+                "CAIRN_STUB_REDIRECT_ON_FIRST_LEAVE": "1",
+                "CAIRN_STUB_REDIRECT_SOCK": str(decoy_sock),
+            },
+        )
+        self.assertIsNotNone(re.search(r"^AFTER_LEAVE=none:(?!none).+$", res_l2.stdout, re.M), res_l2.stdout)
+        self.assertEqual(sum(1 for c in self._calls() if "agents leave" in c), 1)
+        (root_dir / "cairn-home/api.sock").unlink()
+        make_unix_socket(root_dir / "cairn-home/api.sock")
+        self.log_file.unlink(missing_ok=True)
+
+        # 2. Altered core.hooksPath (global or local) after valid setup blocks launches and cleanup with inert dir
+        inert_hooks = self.root / "inert-external-hooks"
+        inert_hooks.mkdir()
+        hook_tamper = (
+            f"{b1}\n{blocks[2]}\n"
+            f"git config --file {str(root_dir / 'gitconfig')!r} core.hooksPath {str(inert_hooks)!r}\n"
+            f"{blocks[3]}\n{blocks[4]}\n{blocks[5]}\n"
+        )
+        self._run_bash(hook_tamper)
+        self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex "))], [])
+        self.log_file.unlink(missing_ok=True)
+        # Restore valid gitconfig; local repo core.hooksPath override must also block launches
+        self._run_bash(
+            f"git config --file {str(root_dir / 'gitconfig')!r} core.hooksPath {str(root_dir / 'git-hooks')!r}\n"
+            f"{b1}\n{blocks[2]}\n"
+            f"git -C {str(root_dir / 'orchard-seed')!r} config --local core.hooksPath {str(inert_hooks)!r}\n"
+            f"{blocks[3]}\n{blocks[4]}\n"
+        )
+        self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex "))], [])
+        self._run_bash(f"git -C {str(root_dir / 'orchard-seed')!r} config --local --unset core.hooksPath")
+        self.log_file.unlink(missing_ok=True)
+
+        # 3. Same-shell retry after transient generator failure succeeds while inherited GIT_CONFIG_GLOBAL stays blocked
+        retry_res = self._run_bash(
+            f"export CAIRN_STUB_FAIL_CONFIG=second\n{b1}\n"
+            f"unset CAIRN_STUB_FAIL_CONFIG\n{b1}\n{blocks[2]}\n{blocks[3]}\n"
+        )
+        self.assertEqual(retry_res.returncode, 0, retry_res.stderr)
+        self.assertEqual(sum(1 for c in self._calls() if c.startswith("claude ")), 1)
+        self.log_file.unlink(missing_ok=True)
+        ext_git = self._run_bash(f"{b1}\n{b1}\n", extra_env={"GIT_CONFIG_GLOBAL": str(self.root / "ext-gitconfig")})
+        self.assertIn("inherited GIT_* override", ext_git.stderr)
+        self.assertEqual([c for c in self._calls() if "claude-config" in c], [])
+
+    def test_client_config_schemas_faults_c01_and_real_generators(self) -> None:
+        self._install_stubs()
+        r1_blocks = extract_sh_blocks(RECIPE1_DOC)
+        t1 = self._run_bash(r1_blocks[0])
+        store_dir = re.search(r"^CAIRN_HOME=(.+)$", t1.stdout, re.M).group(1)
+        r1_w = r1_blocks[1].replace("/absolute/path/to/cairn-recipe1.XXXXXXXX", store_dir)
+        r1_r = r1_blocks[3].replace("/absolute/path/to/cairn-recipe1.XXXXXXXX", store_dir)
+        r2_blocks, root_dir, r2_b1 = self._setup_recipe2_fixture()
+
+        for fault in ("extra_server", "wrong_cmd", "wrong_args", "extra_grant", "dup_grant"):
+            self.log_file.unlink(missing_ok=True)
+            if fault not in ("extra_grant", "dup_grant"):
+                self._run_bash(f"{r1_w}\n{r1_blocks[2]}", extra_env={"CAIRN_STUB_BAD_CONFIG": fault})
+            self._run_bash(f"{r1_r}\n{r1_blocks[6]}", extra_env={"CAIRN_STUB_BAD_CONFIG": fault})
+            self._run_bash(f"{r2_b1}\n{r2_blocks[2]}\n{r2_blocks[3]}\n{r2_blocks[4]}", extra_env={"CAIRN_STUB_BAD_CONFIG": fault})
+            self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex ")) or "agents register" in c], [], fault)
+
+        # C01 composition adds cairn_campaign to Codex messaging allowlist: allowed in Recipe 2 (--messaging), rejected in Recipe 1 (memory-only)
+        self.log_file.unlink(missing_ok=True)
+        self._run_bash(f"{r1_r}\n{r1_blocks[6]}", extra_env={"CAIRN_STUB_BAD_CONFIG": "c01_campaign"})
+        self.assertEqual([c for c in self._calls() if c.startswith("codex ")], [])
+        self.log_file.unlink(missing_ok=True)
+        self._run_bash(f"{r2_b1}\n{r2_blocks[2]}\n{r2_blocks[4]}", extra_env={"CAIRN_STUB_BAD_CONFIG": "c01_campaign"})
+        self.assertEqual(sum(1 for c in self._calls() if c.startswith("codex ")), 1)
+
+        # Verify real compiled cairn claude-config / codex-config outputs pass recipe_check_config_file
+        real_cli = REPO_ROOT / "bin/cairn"
+        if not real_cli.exists() and shutil.which("go"):
+            real_cli = self.root / "real-bin/cairn"
+            real_cli.parent.mkdir(parents=True)
+            subprocess.run(["go", "build", "-o", str(real_cli), "./cmd/cairn"], cwd=REPO_ROOT, check=True, capture_output=True)
+        if real_cli.exists():
+            real_real = str(real_cli.resolve())
+            sock = str(root_dir / "cairn-home/api.sock")
+            tok = str(root_dir / "cairn-home/event-profiles/practice.token")
+            out_dir = self.root / "real-cfg"
+            out_dir.mkdir()
+            checks = [
+                ("json", out_dir / "r1-claude.json", "practice:orchard", "0", "orchard-practice", "claude-write",
+                 [str(real_cli), "claude-config", "--socket", sock, "--token-file", tok, "--repo", "practice:orchard", "--task", "orchard-practice", "--run", "claude-write", "--client-harness", "claude", "--tool-profile", "compact/2"]),
+                ("toml", out_dir / "r1-codex.toml", "practice:orchard", "0", "", "",
+                 [str(real_cli), "codex-config", "--socket", sock, "--token-file", tok, "--repo", "practice:orchard", "--codex-thread", "--client-harness", "codex", "--tool-profile", "compact/2"]),
+                ("json", out_dir / "r2-claude.json", "practice:orchard-review", "1", "orchard-review", "claude-impl",
+                 [str(real_cli), "claude-config", "--socket", sock, "--token-file", tok, "--repo", "practice:orchard-review", "--task", "orchard-review", "--run", "claude-impl", "--client-harness", "claude", "--tool-profile", "compact/2", "--messaging"]),
+                ("toml", out_dir / "r2-codex.toml", "practice:orchard-review", "1", "", "",
+                 [str(real_cli), "codex-config", "--socket", sock, "--token-file", tok, "--repo", "practice:orchard-review", "--codex-thread", "--client-harness", "codex", "--tool-profile", "compact/2", "--messaging"]),
+            ]
+            for mode, path, repo, msg, task, run, cmd in checks:
+                res = subprocess.run(cmd, cwd=self.workdir, env=clean_base_env(self.home, self.workdir / "bin", self.stub_bin), capture_output=True, text=True, check=True)
+                path.write_text(res.stdout, encoding="utf-8")
+                chk = self._run_bash(
+                    f'source "$PWD/examples/recipes/recipe-guards.sh" && recipe_check_config_file {mode} {str(path)!r} {sock!r} {tok!r} {repo!r} {real_real!r} {msg!r} {task!r} {run!r}'
+                )
+                self.assertEqual(chk.returncode, 0, f"{path.name}: {chk.stderr}")
 
     def test_02_script_validators_kill_every_single_line_mutant(self) -> None:
         script_text = SCRIPT_02.read_text(encoding="utf-8")
