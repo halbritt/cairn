@@ -241,6 +241,36 @@ output. `scripts/check_skill_profiles.py` checks each shipped route, mode and
 tool profile against the launched facade's `tools/list` and the tools named by
 the shipped skills.
 
+### OpenCode: MCP entry versus native adapter
+
+OpenCode has two separate routes. Configure one per project.
+
+- `cairn opencode-config` emits an `mcp.cairn` entry that launches this stdio
+  facade. Its tools, arguments and modes are the ones on this page, and
+  `scripts/check_skill_profiles.py` checks it with the other MCP routes.
+  The `--memory-only` permission map must be exactly `"*": "deny"`,
+  `"cairn_cairn_search": "allow"` and `"cairn_cairn_pull": "allow"`.
+- `cairn opencode-install` installs a native file-based adapter
+  (`.opencode/tools/cairn.ts`) that runs the `cairn agent` CLI. It is a
+  separate implementation, not this facade, and the MCP checks do not cover
+  it. Its descriptions follow `CAIRN_OPENCODE_TOOL_PROFILE` (`full` or
+  `compact/1`), not `--tool-profile`.
+
+The current adapter source provides `cairn_search`, `cairn_pull`,
+`cairn_pull_evidence`, `cairn_remember`, `cairn_prepare_note`, `cairn_edit`,
+`cairn_history`, `cairn_assessments` and `cairn_assess`, and with `--messaging`
+the seven session tools `cairn_agents`, `cairn_send`, `cairn_inbox`,
+`cairn_ack`, `cairn_complete`, `cairn_renew` and `cairn_event_status`. It does
+not provide `cairn_client_info`, `cairn_campaign` or the editorial and dispatch
+tools, and the installer has no `--documentarian` option. Its `cairn_search`
+does not accept `semantic_query` or `window_budget_bytes`, and its `cairn_send`
+does not accept `campaign`; the adapter refuses them with `INVALID_REQUEST`.
+Use the MCP entry with `--messaging` for the `cairn-coordinator` skill, which
+needs `cairn_campaign`. `scripts/test_opencode_tool_parity.py` records these
+differences and compares shared top-level argument names; its behavior tests
+need an OpenCode V1 binary. This list describes the current source. It does not
+claim that the native adapter behaves the same as the facade.
+
 ### ChatGPT inbox events
 
 A dedicated connector can enable outbound MCP Events with both

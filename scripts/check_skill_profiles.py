@@ -196,7 +196,11 @@ def render(binary, generator, args, env, cwd):
 
 
 def route_config(generator, stdout):
-    """Return (argv, effective allowlist or None) from a generator's output."""
+    """Return (argv, policy) from a generator's output.
+
+    The policy is Codex's enabled_tools list, OpenCode's raw permission map, or
+    None when the client adds no restriction (Claude Code, default OpenCode).
+    """
     if generator == 'codex-config':
         server = tomllib.loads(stdout)['mcp_servers']['cairn']
         return [server['command'], *server['args']], server['enabled_tools']
@@ -210,11 +214,38 @@ def route_config(generator, stdout):
         raise ParityError(f'opencode-config emitted unexpected keys: {config}')
     command = config['mcp']['cairn']['command']
     permission = config.get('permission')
+    if permission is not None and not isinstance(permission, dict):
+        raise ParityError(f'opencode-config permission is not a map: {permission!r}')
+    return command, permission
+
+
+# OpenCode names an MCP tool <server>_<tool>; the generated server is "cairn".
+OPENCODE_SERVER = 'cairn'
+
+
+def check_opencode_permission(label, permission, served_names, allowed):
+    """Require the exact generated policy: deny by default, allow only `allowed`.
+
+    Every key must be "*" or an alias of a served tool, and every value must
+    match. Extra entries are refused whatever their value, so an added "ask"
+    or a "deny" for a misspelled alias fails as well as a widened grant.
+    """
+    expected = {'*': 'deny', **{f'{OPENCODE_SERVER}_{tool}': 'allow' for tool in allowed}}
+    problems = []
     if permission is None:
-        return command, None
-    if permission.get('*') != 'deny':
-        raise ParityError(f'opencode-config permission does not deny by default: {permission}')
-    return command, [key.removeprefix('cairn_') for key, value in permission.items() if key != '*' and value == 'allow']
+        problems.append('no permission policy')
+        permission = {}
+    for key, value in permission.items():
+        tool = key.removeprefix(OPENCODE_SERVER + '_') if key.startswith(OPENCODE_SERVER + '_') else None
+        if key != '*' and tool not in served_names:
+            problems.append(f'{key!r} is not an alias of a served tool')
+        elif key not in expected:
+            problems.append(f'{key!r}: {value!r} is an extra policy entry')
+        elif value != expected[key]:
+            problems.append(f'{key!r} is {value!r}, not {expected[key]!r}')
+    problems += [f'{key!r} is missing' for key in sorted(expected.keys() - permission.keys())]
+    if problems:
+        raise ParityError(f'{label} permission differs from {expected}: ' + '; '.join(problems))
 
 
 def served(label, argv, env, expected, allowlist=None, route=None, mode=None, found=()):
@@ -254,6 +285,8 @@ def check(binary, root, base_environment):
                 if result.returncode != 0 or result.stderr:
                     raise ParityError(f'{label}: generator failed: {result.stderr}')
                 argv, allowlist = route_config(generator, result.stdout)
+                if generator == 'opencode-config' and allowlist is not None:
+                    raise ParityError(f'{label}: opencode-config added a permission policy without --memory-only: {allowlist}')
                 check_argv(label, argv, flags, profile)
                 names, schemas, wire, model = served(label, argv, env, expected, allowlist, client, mode, found)
                 effective.setdefault(client, {})[mode] = set(allowlist if allowlist is not None else names)
@@ -267,9 +300,9 @@ def check(binary, root, base_environment):
     # OpenCode memory-only is an explicitly narrower policy: search and pull.
     result = render(binary, 'opencode-config', [*base[:-2], '--memory-only'], env, root)
     outputs.append(result.stdout + result.stderr)
-    argv, allowlist = route_config('opencode-config', result.stdout)
-    served('opencode/memory-only', argv, env, MODES['memory'][0], route='opencode', mode='memory', found=found)
-    compare('opencode/memory-only effective permission', ('cairn_search', 'cairn_pull'), allowlist)
+    argv, permission = route_config('opencode-config', result.stdout)
+    names, _, _, _ = served('opencode/memory-only', argv, env, MODES['memory'][0], route='opencode', mode='memory', found=found)
+    check_opencode_permission('opencode/memory-only', permission, names, ('cairn_search', 'cairn_pull'))
     # Muse launches the facade itself; messaging is on unless CAIRN_MESSAGING=0.
     muse_env = dict(env, CAIRN_BIN=binary, CAIRN_SOCKET=str(root / 'api.sock'), CAIRN_TOKEN_FILE=str(token_file),
                     CAIRN_REPO='fixture:skill-profiles', CAIRN_REGISTER='0', CAIRN_HOME=str(root))
@@ -298,7 +331,8 @@ def check(binary, root, base_environment):
         print(f'  codex {mode} {profile}: {count} tools, tools/list wire {wire} bytes, model-facing ~{model} bytes')
     print(f'Skill/profile parity: {len(found)} skill and guide references across {len({p for p, _, _ in found})} documents; '
           'Codex, Claude Code and OpenCode generators in memory, messaging and documentarian modes under default, '
-          'compact/1 and full profiles; OpenCode memory-only; Muse launcher with and without messaging. '
+          'compact/1 and full profiles; OpenCode memory-only exact permission map; Muse launcher with and without messaging. '
+          'The native opencode-install adapter is not an MCP route and is not checked here (see test_opencode_tool_parity.py). '
           'Windows plugins are static ssh contracts (not launched); Agy and Hermes use the direct argv.')
 
 
@@ -354,6 +388,31 @@ def check_negative_cases(binary, root, env, base, outputs, found):
     if 'no shipped skill line names a missing tool' not in message or unreferenced[0] not in message:
         raise ParityError(f'unreferenced swap diagnostic is not exact: {message}')
     print('  negative: ' + message)
+    # The generated OpenCode memory-only entry must match exactly; each mutation
+    # of the parsed entry is re-serialized and read back through route_config.
+    generated = json.loads(render(binary, 'opencode-config', [*base[:-2], '--memory-only'], env, root).stdout)
+    memory_names = MODES['memory'][0]
+
+    def opencode_policy(change):
+        mutated = json.loads(json.dumps(generated))
+        change(mutated['permission'])
+        _, policy = route_config('opencode-config', json.dumps(mutated))
+        check_opencode_permission('mutated opencode/memory-only', policy, memory_names, ('cairn_search', 'cairn_pull'))
+
+    opencode_policy(lambda permission: None)  # The unmodified entry passes.
+    for label, change, needle in (
+            ('added ask for a served tool', lambda p: p.update({'cairn_cairn_remember': 'ask'}), "'cairn_cairn_remember': 'ask' is an extra"),
+            ('added deny for a wrong alias', lambda p: p.update({'cairn_cairn_wrong': 'deny'}), "'cairn_cairn_wrong' is not an alias"),
+            ('alias without the server prefix', lambda p: p.update({'cairn_search': p.pop('cairn_cairn_search')}),
+             "'cairn_search' is not an alias"),
+            ('widened default', lambda p: p.update({'*': 'allow'}), "'*' is 'allow', not 'deny'"),
+            ('allow changed to ask', lambda p: p.update({'cairn_cairn_pull': 'ask'}), "'cairn_cairn_pull' is 'ask', not 'allow'"),
+            ('grant removed', lambda p: p.pop('cairn_cairn_pull'), "'cairn_cairn_pull' is missing"),
+            ('extra allow', lambda p: p.update({'cairn_cairn_edit': 'allow'}), "'cairn_cairn_edit': 'allow' is an extra")):
+        message = must_fail(f'opencode memory-only {label}', lambda change=change: opencode_policy(change))
+        if needle not in message:
+            raise ParityError(f'opencode memory-only {label}: diagnostic lacks {needle!r}: {message}')
+    print(f'  negative: {message}')
     rendered = render(binary, 'codex-config', [*base, '--messaging', '--documentarian'], env, root)
     argv, allowlist = route_config('codex-config', rendered.stdout)
     dropped = [arg for arg in argv if arg != '--documentarian']
