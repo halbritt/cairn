@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Memories · Cairn</title>
+    <link rel="stylesheet" href="/memories.css" />
+    <script defer src="/memories.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="skip" href="#main">Skip to main content</a>
+      <nav aria-label="Primary">
+        <a href="/">Plant</a>
+        <a href="/needs">Needs you</a>
+        <a href="/agents">Agents</a>
+        <a href="/capacity">Capacity</a>
+        <a href="/shift">Shift activity</a>
+        <a href="/memories" aria-current="page">Memories</a>
+      </nav>
+      <button id="sign-out" hidden>Sign out</button>
+    </header>
+    <main id="main" tabindex="-1">
+      <div class="title">
+        <h1>Memories</h1>
+        <button id="refresh" hidden>Refresh</button>
+      </div>
+      <p id="status" role="status"></p>
+      <noscript>Enable JavaScript to view memories.</noscript>
+      <form id="login" method="post" autocomplete="off" hidden>
+        <label for="token">Swarm view token</label>
+        <input id="token" type="password" name="token" autocomplete="off" required />
+        <button>Sign in</button>
+      </form>
+      <div id="view" hidden>
+        <p id="visibility"></p>
+        <form id="filters" role="search" autocomplete="off">
+          <input type="search" id="memory-search" aria-label="Search memories"
+                 placeholder="Search text or exact record ID" autocomplete="off"
+                 autocapitalize="off" spellcheck="false" />
+          <select id="memory-kind" aria-label="Memory kind">
+            <option value="">All kinds</option>
+          </select>
+          <button id="search">Search</button>
+          <button type="button" id="reset">Reset</button>
+        </form>
+        <div id="library">
+          <section id="index" aria-label="Search results">
+            <div class="toolbar">
+              <p id="count" role="status"></p>
+              <button id="previous" disabled>Previous</button>
+              <button id="next" disabled>Next</button>
+            </div>
+            <ol id="results"></ol>
+          </section>
+          <article id="detail" aria-label="Selected memory" tabindex="-1" hidden>
+            <div class="toolbar">
+              <button id="back">Back to list</button>
+              <button id="copy-id" hidden>Copy ID</button>
+            </div>
+            <p id="notice" role="status"></p>
+            <div id="record" hidden>
+              <h2 id="kind"></h2>
+              <p id="stamp"></p>
+              <div id="body" dir="auto"></div>
+              <dl id="metadata"></dl>
+            </div>
+          </article>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>
