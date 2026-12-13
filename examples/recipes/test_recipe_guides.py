@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -719,6 +720,61 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
         self.assertEqual(prunable_res.returncode, 1)
         self.assertEqual([c for c in self._calls() if "store stop" in c], [])
         self.assertTrue(root2.exists())
+
+        # 4. Foreign local core.fsmonitor=/usr/bin/true: prove Trace2 captures /usr/bin/true on direct git status,
+        #    then prove guarded cleanup validates all configs BEFORE any git status (0 helper starts, 0 status, 0 stop/remove),
+        #    and converges cleanly once core.fsmonitor is unset.
+        _, root3, _ = self._setup_recipe2_fixture()
+        t1_env3 = t1_env.replace(str(root_dir), str(root3))
+        git_env3 = {
+            **clean_base_env(self.home, self.workdir / "bin", self.stub_bin),
+            "GIT_CONFIG_GLOBAL": str(root3 / "gitconfig"),
+            "GIT_CONFIG_SYSTEM": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TEMPLATE_DIR": str(root3 / "git-template"),
+            "GIT_ALLOW_PROTOCOL": "file",
+        }
+        subprocess.run(
+            ["git", "-C", str(root3 / "orchard-seed"), "config", "--local", "core.fsmonitor", "/usr/bin/true"],
+            check=True,
+            env=git_env3,
+        )
+        # Prove GIT_TRACE2_EVENT instrumentation captures child_start /usr/bin/true during direct git status (Red baseline)
+        probe_trace = self.root / "trace2-probe.jsonl"
+        subprocess.run(
+            ["git", "-C", str(root3 / "orchard-review"), "status", "--porcelain", "--untracked-files=all"],
+            check=True,
+            env={**git_env3, "GIT_TRACE2_EVENT": str(probe_trace)},
+            capture_output=True,
+        )
+        probe_events = [json.loads(line) for line in probe_trace.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertTrue(
+            any(ev.get("event") == "child_start" and "/usr/bin/true" in ev.get("argv", []) for ev in probe_events),
+            "Trace2 failed to observe /usr/bin/true fsmonitor probe",
+        )
+        # Guarded cleanup MUST refuse BEFORE running git status in either worktree -> 0 helper starts, 0 status, 0 stop/removal
+        clean_trace = self.root / "trace2-cleanup.jsonl"
+        self.log_file.unlink(missing_ok=True)
+        fsm_res = self._run_bash(f"{t1_env3}\n{blocks[7]}", extra_env={"GIT_TRACE2_EVENT": str(clean_trace)})
+        self.assertEqual(fsm_res.returncode, 1)
+        clean_events = [json.loads(line) for line in clean_trace.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertFalse(
+            any(ev.get("event") == "child_start" and "/usr/bin/true" in ev.get("argv", []) for ev in clean_events),
+            clean_events,
+        )
+        self.assertFalse(any(ev.get("event") == "cmd_name" and ev.get("name") == "status" for ev in clean_events), clean_events)
+        self.assertEqual([c for c in self._calls() if "store stop" in c], [])
+        self.assertTrue((root3 / "orchard-impl").is_dir())
+        self.assertTrue((root3 / "orchard-review").is_dir())
+        # Unsetting foreign core.fsmonitor allows clean cleanup convergence (Green)
+        subprocess.run(
+            ["git", "-C", str(root3 / "orchard-seed"), "config", "--local", "--unset", "core.fsmonitor"],
+            check=True,
+            env=git_env3,
+        )
+        fsm_ok = self._run_bash(f"{t1_env3}\n{blocks[7]}")
+        self.assertEqual(fsm_ok.returncode, 0, fsm_ok.stderr)
+        self.assertFalse(root3.exists())
 
     def test_client_config_schemas_faults_c01_and_real_generators(self) -> None:
         self._install_stubs()

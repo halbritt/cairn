@@ -268,6 +268,7 @@ for tok in wt_raw.split(b"\0") + [b""]:
         cur.append(tok)
 
 active_targets = [seed_repo]
+present_worktrees = []
 for wt in (impl_wt, review_wt):
     exists = os.path.lexists(wt)
     if mode == "cleanup" and not exists:
@@ -281,11 +282,9 @@ for wt in (impl_wt, review_wt):
         sys.exit(1)
     if wt_real_records.get(wt) != wt:
         sys.exit(1)
-    if mode == "cleanup":
-        if rec["locked"]:
-            sys.exit(1)
-        if subprocess.check_output(["git", "-C", wt, "status", "--porcelain", "--untracked-files=all"]):
-            sys.exit(1)
+    if mode == "cleanup" and rec["locked"]:
+        sys.exit(1)
+    present_worktrees.append(wt)
     active_targets.append(wt)
 
 for wt in active_targets:
@@ -328,6 +327,11 @@ for wt in active_targets:
         sys.exit(1)
     if "remote.origin.pushurl" in eff:
         sys.exit(1)
+
+if mode == "cleanup":
+    for wt in present_worktrees:
+        if subprocess.check_output(["git", "-C", wt, "status", "--porcelain", "--untracked-files=all"]):
+            sys.exit(1)
 PY
 }
 
