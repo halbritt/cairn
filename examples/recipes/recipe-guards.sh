@@ -168,9 +168,13 @@ recipe1_check_reader() {
 }
 
 recipe2_unset_owned_setup() {
+  if [[ -n "${IMPL_AGENT:-}${IMPL_EXEC:-}${REVIEW_AGENT:-}${REVIEW_EXEC:-}" ]]; then
+    RECIPE2_SETUP_FAILED=1
+    echo "Preserving unresolved session IDs and fixture context (IMPL=${IMPL_AGENT:-none}:${IMPL_EXEC:-none} REVIEW=${REVIEW_AGENT:-none}:${REVIEW_EXEC:-none}); reconcile via recipe2_leave_sessions." >&2
+    return 1
+  fi
   unset RECIPE_ROOT_REAL CAIRN_HOME CAIRN_SOCKET CAIRN_TOKEN_FILE \
     ORIGIN_REPO SEED_REPO IMPL_WT REVIEW_WT BASE_SHA \
-    IMPL_AGENT IMPL_EXEC REVIEW_AGENT REVIEW_EXEC \
     RECIPE2_CLAUDE_CONFIG_SHA256 RECIPE2_CODEX_CONFIG_SHA256
   if [[ "${RECIPE2_OWNED_GIT_ENV:-0}" == "1" ]]; then
     unset GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM GIT_TEMPLATE_DIR GIT_ALLOW_PROTOCOL
@@ -194,6 +198,7 @@ recipe2_check_git_env() {
 }
 
 recipe2_check_git_fixture() {
+  local mode="${1:-active}"
   local root_real="${RECIPE_ROOT_REAL:-}"
   recipe2_check_git_env || return 1
   [[ -d "$root_real/git-hooks" && ! -L "$root_real/git-hooks" && "$(realpath -e "$root_real/git-hooks")" == "$root_real/git-hooks" ]] || return 1
@@ -201,9 +206,9 @@ recipe2_check_git_fixture() {
   if [[ -e "$SEED_REPO/.git/hooks" ]]; then
     [[ -d "$SEED_REPO/.git/hooks" && ! -L "$SEED_REPO/.git/hooks" && "$(realpath -e "$SEED_REPO/.git/hooks")" == "$SEED_REPO/.git/hooks" ]] || return 1
   fi
-  python3 -B - "$root_real" "$ORIGIN_REPO" "$SEED_REPO" "$IMPL_WT" "$REVIEW_WT" <<'PY'
+  python3 -B - "$mode" "$root_real" "$ORIGIN_REPO" "$SEED_REPO" "$IMPL_WT" "$REVIEW_WT" <<'PY'
 import os, subprocess, sys
-root_real, origin_repo, seed_repo, impl_wt, review_wt = sys.argv[1:]
+mode, root_real, origin_repo, seed_repo, impl_wt, review_wt = sys.argv[1:]
 gitconfig = os.path.join(root_real, "gitconfig")
 expected_global = {
     "user.name": ["Orchard Practice"],
@@ -235,7 +240,55 @@ allowed_local_prefixes = ("branch.",)
 global_origin = f"file:{gitconfig}"
 seed_git = os.path.join(seed_repo, ".git")
 
-for wt in (seed_repo, impl_wt, review_wt):
+wt_raw = subprocess.check_output(["git", "-C", seed_repo, "worktree", "list", "--porcelain", "-z"])
+wt_records = {}
+wt_real_records = {}
+cur = []
+for tok in wt_raw.split(b"\0") + [b""]:
+    if tok == b"":
+        if cur:
+            path = None
+            info = {"locked": False, "prunable": False, "bare": False}
+            for item in cur:
+                s = item.decode("utf-8", "strict")
+                if s.startswith("worktree "):
+                    path = s[len("worktree "):]
+                elif s == "locked" or s.startswith("locked "):
+                    info["locked"] = True
+                elif s == "prunable" or s.startswith("prunable "):
+                    info["prunable"] = True
+                elif s == "bare":
+                    info["bare"] = True
+            if path:
+                wt_records[path] = info
+                if os.path.lexists(path):
+                    wt_real_records[os.path.realpath(path)] = path
+            cur = []
+    else:
+        cur.append(tok)
+
+active_targets = [seed_repo]
+for wt in (impl_wt, review_wt):
+    exists = os.path.lexists(wt)
+    if mode == "cleanup" and not exists:
+        if wt in wt_records or wt in wt_real_records or os.path.dirname(wt) != root_real:
+            sys.exit(1)
+        continue
+    if not exists or os.path.islink(wt) or not os.path.isdir(wt) or os.path.realpath(wt) != wt:
+        sys.exit(1)
+    rec = wt_records.get(wt)
+    if rec is None or rec["bare"] or rec["prunable"]:
+        sys.exit(1)
+    if wt_real_records.get(wt) != wt:
+        sys.exit(1)
+    if mode == "cleanup":
+        if rec["locked"]:
+            sys.exit(1)
+        if subprocess.check_output(["git", "-C", wt, "status", "--porcelain", "--untracked-files=all"]):
+            sys.exit(1)
+    active_targets.append(wt)
+
+for wt in active_targets:
     gd, gcd = subprocess.check_output(
         ["git", "-C", wt, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
         text=True,
@@ -444,11 +497,12 @@ recipe2_cleanup_terminal1() {
      [[ ! -e "$CAIRN_HOME/event-profiles" || ( -d "$CAIRN_HOME/event-profiles" && ! -L "$CAIRN_HOME/event-profiles" && "$(realpath -e "$CAIRN_HOME/event-profiles")" == "$RECIPE_ROOT_REAL/cairn-home/event-profiles" ) ]] &&
      [[ "$(realpath -e "$ORIGIN_REPO")" == "$RECIPE_ROOT_REAL/orchard-origin.git" ]] &&
      [[ "$(realpath -e "$SEED_REPO")" == "$RECIPE_ROOT_REAL/orchard-seed" ]] &&
-     [[ "$(realpath -e "$IMPL_WT")" == "$RECIPE_ROOT_REAL/orchard-impl" ]] &&
-     [[ "$(realpath -e "$REVIEW_WT")" == "$RECIPE_ROOT_REAL/orchard-review" ]] &&
-     recipe2_check_git_fixture; then
+     [[ "$IMPL_WT" == "$RECIPE_ROOT_REAL/orchard-impl" && "$REVIEW_WT" == "$RECIPE_ROOT_REAL/orchard-review" ]] &&
+     recipe2_check_git_fixture cleanup; then
     if CAIRN_HOME="$RECIPE_ROOT_REAL/cairn-home" cairn store stop; then
-      if git -C "$SEED_REPO" worktree remove "$IMPL_WT" && git -C "$SEED_REPO" worktree remove "$REVIEW_WT"; then
+      if { [[ ! -e "$IMPL_WT" ]] || git -C "$SEED_REPO" worktree remove "$IMPL_WT"; } &&
+         { [[ ! -e "$REVIEW_WT" ]] || git -C "$SEED_REPO" worktree remove "$REVIEW_WT"; } &&
+         [[ ! -e "$IMPL_WT" && ! -L "$IMPL_WT" && ! -e "$REVIEW_WT" && ! -L "$REVIEW_WT" ]]; then
         rm -rf -- "$RECIPE_ROOT_REAL"
       else
         echo "Worktree removal failed; preserving $RECIPE_ROOT_REAL" >&2
@@ -463,8 +517,3 @@ recipe2_cleanup_terminal1() {
     return 1
   fi
 }
-
-
-
-
-

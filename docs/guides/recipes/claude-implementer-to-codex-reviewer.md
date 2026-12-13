@@ -127,9 +127,11 @@ fixture, and generate isolated MCP configs without modifying `$HOME/.claude` or
 `$HOME/.codex`:
 
 ```sh
-if [[ -f "$PWD/examples/recipes/recipe-guards.sh" && ! -L "$PWD/examples/recipes/recipe-guards.sh" ]] &&
-   source "$PWD/examples/recipes/recipe-guards.sh" &&
-   recipe2_check_clean_git_env; then
+if [[ -n "${IMPL_AGENT:-}${IMPL_EXEC:-}${REVIEW_AGENT:-}${REVIEW_EXEC:-}" ]]; then
+  echo "Unresolved session IDs remain (IMPL=${IMPL_AGENT:-none}:${IMPL_EXEC:-none} REVIEW=${REVIEW_AGENT:-none}:${REVIEW_EXEC:-none}); preserve fixture context and reconcile via recipe2_leave_sessions." >&2
+elif [[ -f "$PWD/examples/recipes/recipe-guards.sh" && ! -L "$PWD/examples/recipes/recipe-guards.sh" ]] &&
+     source "$PWD/examples/recipes/recipe-guards.sh" &&
+     recipe2_check_clean_git_env; then
   if umask 077 &&
      export PATH="$PWD/bin:$PATH" &&
      unset CAIRN_DATABASE_URL &&
@@ -336,9 +338,11 @@ Prompt Codex:
 
 3. In Terminal 1 (the shell owning `$RECIPE_ROOT`, `$RECIPE_ROOT_REAL`,
    `$CAIRN_HOME`, `$SEED_REPO`, `$IMPL_WT`, and `$REVIEW_WT`), press `Ctrl-C` to
-   stop `cairn serve`. Guard every path, marker, effective Git fixture setting,
-   and unset `CAIRN_DATABASE_URL` before running `cairn store stop`, preserving
-   state on any guard, stop, or worktree-removal failure:
+   stop `cairn serve`. Preflight paths, markers, effective Git fixture settings,
+   clean/unlocked worktree state for both worktrees (or verified already-removed
+   unregistered owned worktrees during recovery), and unset
+   `CAIRN_DATABASE_URL` before running `cairn store stop`, preserving state on
+   any guard, stop, dirty-worktree, or worktree-removal failure:
 
    ```sh
    if declare -F recipe2_cleanup_terminal1 >/dev/null; then

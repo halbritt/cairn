@@ -606,6 +606,119 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
         ext_git = self._run_bash(f"{b1}\n{b1}\n", extra_env={"GIT_CONFIG_GLOBAL": str(self.root / "ext-gitconfig")})
         self.assertIn("inherited GIT_* override", ext_git.stderr)
         self.assertEqual([c for c in self._calls() if "claude-config" in c], [])
+        self.log_file.unlink(missing_ok=True)
+
+        # 4. Re-pasting exact b1 setup after second_redirect OR partial leave preserves unresolved IDs & original context, then reconciles after socket restore
+        sock_real_str = str(root_dir / "cairn-home/api.sock")
+        (root_dir / "cairn-home/api.sock").unlink()
+        make_unix_socket(root_dir / "cairn-home/api.sock")
+        re_setup_redir = self._run_bash(
+            "\n".join(
+                [
+                    b1,
+                    blocks[2],
+                    "orig_impl=$IMPL_AGENT orig_exec=$IMPL_EXEC orig_home=$CAIRN_HOME orig_sock=$CAIRN_SOCKET orig_tok=$CAIRN_TOKEN_FILE",
+                    b1,
+                    blocks[2],
+                    blocks[6],
+                    "printf 'SAME=%s:%s:%s:%s:%s\\n' "
+                    "\"$([[ ${IMPL_AGENT:-} == $orig_impl ]] && echo ok || echo bad)\" "
+                    "\"$([[ ${IMPL_EXEC:-} == $orig_exec ]] && echo ok || echo bad)\" "
+                    "\"$([[ ${CAIRN_HOME:-} == $orig_home ]] && echo ok || echo bad)\" "
+                    "\"$([[ ${CAIRN_SOCKET:-} == $orig_sock ]] && echo ok || echo bad)\" "
+                    "\"$([[ ${CAIRN_TOKEN_FILE:-} == $orig_tok ]] && echo ok || echo bad)\"",
+                    f"rm -f \"$CAIRN_SOCKET\" && python3 -B -c 'import socket, sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); s.close()' {sock_real_str!r}",
+                    blocks[6],
+                    "printf 'RECONCILED=%s\\n' \"${IMPL_AGENT:-cleared}\"",
+                ]
+            ),
+            extra_env={"CAIRN_STUB_FAIL_REG": "second_redirect", "CAIRN_STUB_REDIRECT_SOCK": str(decoy_sock)},
+        )
+        self.assertIn("SAME=ok:ok:ok:ok:ok", re_setup_redir.stdout, re_setup_redir.stdout + re_setup_redir.stderr)
+        self.assertIn("RECONCILED=cleared", re_setup_redir.stdout, re_setup_redir.stdout + re_setup_redir.stderr)
+        self.assertEqual(sum(1 for c in self._calls() if "agents leave" in c), 1)
+        self.assertEqual(sum(1 for c in self._calls() if "agents register" in c), 2)
+        self.log_file.unlink(missing_ok=True)
+
+        # Re-pasting setup after surviving REVIEW IDs also preserves IDs and reconciles after restoring socket
+        (root_dir / "cairn-home/api.sock").unlink()
+        make_unix_socket(root_dir / "cairn-home/api.sock")
+        reconcile_script = "\n".join(
+            [
+                b1,
+                blocks[2],
+                blocks[6],  # leaves IMPL, redirects on first leave, retains REVIEW_*
+                b1,         # re-pasting setup must preserve REVIEW_* and original context
+                "printf 'KEPT_REV=%s:%s\\n' \"${REVIEW_AGENT:-none}\" \"${REVIEW_EXEC:-none}\"",
+                f"rm -f \"$CAIRN_SOCKET\" && python3 -B -c 'import socket, sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); s.close()' {sock_real_str!r}",
+                blocks[6],  # now reconciles surviving REVIEW_* cleanly
+                "printf 'AFTER_REC=%s\\n' \"${REVIEW_AGENT:-cleared}\"",
+            ]
+        )
+        res_rec = self._run_bash(
+            reconcile_script,
+            extra_env={"CAIRN_STUB_REDIRECT_ON_FIRST_LEAVE": "1", "CAIRN_STUB_REDIRECT_SOCK": str(decoy_sock)},
+        )
+        self.assertIsNotNone(re.search(r"^KEPT_REV=(?!none)[^:]+:(?!none).+$", res_rec.stdout, re.M), res_rec.stdout + res_rec.stderr)
+        self.assertIn("AFTER_REC=cleared", res_rec.stdout)
+        self.assertEqual(sum(1 for c in self._calls() if "agents leave" in c), 2)
+
+    def test_recipe2_cleanup_preflight_partial_recovery_and_unsafe_paths(self) -> None:
+        self._install_stubs()
+        blocks, root_dir, b1 = self._setup_recipe2_fixture()
+        t1_env = "\n".join(
+            [
+                'source "$PWD/examples/recipes/recipe-guards.sh"',
+                f"export RECIPE_ROOT={str(root_dir)!r} RECIPE_ROOT_REAL={str(root_dir)!r}",
+                f"export CAIRN_HOME={str(root_dir / 'cairn-home')!r}",
+                f"export ORIGIN_REPO={str(root_dir / 'orchard-origin.git')!r}",
+                f"export SEED_REPO={str(root_dir / 'orchard-seed')!r}",
+                f"export IMPL_WT={str(root_dir / 'orchard-impl')!r}",
+                f"export REVIEW_WT={str(root_dir / 'orchard-review')!r}",
+                f"export GIT_CONFIG_GLOBAL={str(root_dir / 'gitconfig')!r}",
+                "export GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1",
+                f"export GIT_TEMPLATE_DIR={str(root_dir / 'git-template')!r} GIT_ALLOW_PROTOCOL=file",
+            ]
+        )
+
+        # 1. Untracked file in REVIEW_WT blocks BEFORE store stop and BEFORE removing IMPL_WT
+        untracked = root_dir / "orchard-review" / "notes.txt"
+        untracked.write_text("keep me\n", encoding="utf-8")
+        dirty_res = self._run_bash(f"{t1_env}\n{blocks[7]}")
+        self.assertEqual(dirty_res.returncode, 1)
+        self.assertTrue((root_dir / "orchard-impl").is_dir())
+        self.assertTrue(untracked.is_file())
+        self.assertEqual([c for c in self._calls() if "store stop" in c], [])
+        untracked.unlink()
+
+        # 2. Simulate interrupted cleanup (IMPL_WT already removed & unregistered):
+        #    active checks MUST still reject missing IMPL_WT, failed stop MUST preserve REVIEW_WT, retry converges cleanly
+        subprocess.run(["git", "-C", str(root_dir / "orchard-seed"), "worktree", "remove", str(root_dir / "orchard-impl")], check=True, env={**clean_base_env(self.home, self.workdir / "bin", self.stub_bin), "GIT_CONFIG_GLOBAL": str(root_dir / "gitconfig"), "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TEMPLATE_DIR": str(root_dir / "git-template"), "GIT_ALLOW_PROTOCOL": "file"})
+        no_launch = self._run_bash(f"{b1}\n{blocks[2]}\n{blocks[3]}\n{blocks[4]}")
+        self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex ")) or "agents register" in c], [])
+        fail_stop = self._run_bash(f"{t1_env}\n{blocks[7]}", extra_env={"CAIRN_STUB_FAIL_STOP": "1"})
+        self.assertEqual(fail_stop.returncode, 1)
+        self.assertTrue((root_dir / "orchard-review").is_dir())
+        # Unsafe locked REVIEW_WT also blocks cleanup before stop
+        subprocess.run(["git", "-C", str(root_dir / "orchard-seed"), "worktree", "lock", str(root_dir / "orchard-review")], check=True, env={**clean_base_env(self.home, self.workdir / "bin", self.stub_bin), "GIT_CONFIG_GLOBAL": str(root_dir / "gitconfig"), "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TEMPLATE_DIR": str(root_dir / "git-template"), "GIT_ALLOW_PROTOCOL": "file"})
+        self.log_file.unlink(missing_ok=True)
+        locked_res = self._run_bash(f"{t1_env}\n{blocks[7]}")
+        self.assertEqual(locked_res.returncode, 1)
+        self.assertEqual([c for c in self._calls() if "store stop" in c], [])
+        subprocess.run(["git", "-C", str(root_dir / "orchard-seed"), "worktree", "unlock", str(root_dir / "orchard-review")], check=True, env={**clean_base_env(self.home, self.workdir / "bin", self.stub_bin), "GIT_CONFIG_GLOBAL": str(root_dir / "gitconfig"), "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TEMPLATE_DIR": str(root_dir / "git-template"), "GIT_ALLOW_PROTOCOL": "file"})
+        # Clean retry converges completely after partial removal
+        ok_conv = self._run_bash(f"{t1_env}\n{blocks[7]}")
+        self.assertEqual(ok_conv.returncode, 0, ok_conv.stderr)
+        self.assertFalse(root_dir.exists())
+
+        # 3. Missing-but-still-registered worktree (deleted via rm -rf without unregistering) MUST be refused
+        _, root2, _ = self._setup_recipe2_fixture()
+        shutil.rmtree(root2 / "orchard-impl")
+        t1_env2 = t1_env.replace(str(root_dir), str(root2))
+        prunable_res = self._run_bash(f"{t1_env2}\n{blocks[7]}")
+        self.assertEqual(prunable_res.returncode, 1)
+        self.assertEqual([c for c in self._calls() if "store stop" in c], [])
+        self.assertTrue(root2.exists())
 
     def test_client_config_schemas_faults_c01_and_real_generators(self) -> None:
         self._install_stubs()
