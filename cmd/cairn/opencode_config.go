@@ -59,6 +59,11 @@ func writeOpenCodeConfig(out io.Writer, args []string, executable string) error 
 	if err := o.validate(f.NArg()); err != nil {
 		return err
 	}
+	// The memory-only policy denies every other tool. Refuse a combination
+	// that would start tools the generated policy then hides.
+	if *memoryOnly && o.config.Messaging {
+		return invalid("opencode-config --memory-only allows only cairn_search and cairn_pull; omit --messaging and --documentarian, or omit --memory-only to allow the session tools")
+	}
 	command, err := o.command(executable)
 	if err != nil {
 		return err

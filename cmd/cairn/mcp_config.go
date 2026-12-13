@@ -9,6 +9,32 @@ import (
 	"github.com/halbritt/cairn/internal/outputbound"
 )
 
+// Tool names a generated host allowlist enables, by facade mode. They are
+// written out independently of mcpapi and compared with the facade's actual
+// tools/list in tests, so a renamed, added or dropped tool fails there rather
+// than silently disappearing from a client.
+var (
+	mcpMemoryToolNames = []string{"cairn_search", "cairn_pull", "cairn_pull_evidence", "cairn_remember", "cairn_prepare_note",
+		"cairn_edit", "cairn_history", "cairn_assessments", "cairn_assess", "cairn_client_info"}
+	mcpMessagingToolNames = []string{"cairn_agents", "cairn_send", "cairn_inbox", "cairn_ack", "cairn_complete",
+		"cairn_renew", "cairn_event_status", "cairn_campaign"}
+	mcpDocumentarianToolNames = []string{"cairn_dispatch_status", "cairn_documentarian_status", "cairn_documentarian_propose",
+		"cairn_documentarian_claim", "cairn_documentarian_apply"}
+)
+
+// toolNames lists every tool the configured facade serves. Validation has
+// already required --messaging for --documentarian.
+func (o *mcpOptions) toolNames() []string {
+	names := append([]string{}, mcpMemoryToolNames...)
+	if o.config.Messaging {
+		names = append(names, mcpMessagingToolNames...)
+	}
+	if o.config.Documentarian {
+		names = append(names, mcpDocumentarianToolNames...)
+	}
+	return names
+}
+
 func (o *mcpOptions) command(executable string) ([]string, error) {
 	// Harnesses may launch from another directory. Resolve paths without
 	// opening credentials or connecting to the API just to render configuration.
@@ -27,6 +53,9 @@ func (o *mcpOptions) command(executable string) ([]string, error) {
 		command = append(command, "--task", o.config.Scope.TaskID, "--run", o.config.Scope.RunID)
 	}
 	command = append(command, "--tokens", strconv.Itoa(o.config.AvailableTokens))
+	if o.config.RecallWindowBytes != 0 {
+		command = append(command, "--recall-window-bytes", strconv.Itoa(o.config.RecallWindowBytes))
+	}
 	if o.config.MaxTokens != 160000 {
 		command = append(command, "--max-tokens", strconv.Itoa(o.config.MaxTokens))
 	}
@@ -43,6 +72,9 @@ func (o *mcpOptions) command(executable string) ([]string, error) {
 	}
 	if o.config.Messaging {
 		command = append(command, "--messaging")
+		if o.config.Documentarian {
+			command = append(command, "--documentarian")
+		}
 		if o.config.EventsDir != "" {
 			command = append(command, "--messaging-events-dir", o.config.EventsDir)
 		}

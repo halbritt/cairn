@@ -80,6 +80,29 @@ class CodexConfigTest(unittest.TestCase):
         self.assertEqual(server['args'], ['mcp', *args[:7], '--tokens', '16000',
                          '--search-view', 'full', '--tool-profile', 'full'])
 
+    def test_session_modes_enable_every_served_tool(self):
+        base = ['--socket', '/missing.sock', '--token-file', '/missing.token', '--repo', 'repo:fixture',
+                '--task', 'task', '--run', 'run']
+        memory = ['cairn_search', 'cairn_pull', 'cairn_pull_evidence', 'cairn_remember', 'cairn_prepare_note',
+                  'cairn_edit', 'cairn_history', 'cairn_assessments', 'cairn_assess', 'cairn_client_info']
+        messaging = ['cairn_agents', 'cairn_send', 'cairn_inbox', 'cairn_ack', 'cairn_complete',
+                     'cairn_renew', 'cairn_event_status', 'cairn_campaign']
+        documentarian = ['cairn_dispatch_status', 'cairn_documentarian_status', 'cairn_documentarian_propose',
+                         'cairn_documentarian_claim', 'cairn_documentarian_apply']
+        for flags, tools in ((['--messaging'], memory + messaging),
+                             (['--messaging', '--documentarian'], memory + messaging + documentarian)):
+            result = self.render(*base, *flags, '--recall-window-bytes', '4096')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            server = tomllib.loads(result.stdout.decode())['mcp_servers']['cairn']
+            self.assertEqual(server['enabled_tools'], tools)
+            for flag in flags:
+                self.assertEqual(server['args'].count(flag), 1, server['args'])
+            self.assertEqual(server['args'][server['args'].index('--recall-window-bytes') + 1], '4096')
+        refused = self.render(*base, '--documentarian')
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(refused.stdout, b'')
+        self.assertIn(b'--documentarian requires --messaging', refused.stderr)
+
     def test_invalid_cli_is_stderr_only(self):
         result = self.render('--socket', '/missing.sock')
         self.assertNotEqual(result.returncode, 0)

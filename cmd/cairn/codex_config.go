@@ -22,20 +22,16 @@ func writeCodexConfig(out io.Writer, args []string, executable string) error {
 	if err != nil {
 		return err
 	}
-	quoted := make([]string, len(command))
-	for i, arg := range command {
-		encoded, err := json.Marshal(arg)
-		if err != nil {
-			return err
-		}
-		// JSON's string escapes also work in TOML basic strings. TOML
-		// additionally forbids a literal DEL character; Go quoting uses
-		// escapes such as \x7f that TOML 1.0 does not accept.
-		quoted[i] = strings.ReplaceAll(string(encoded), "\x7f", `\u007f`)
+	quoted, err := tomlStrings(command)
+	if err != nil {
+		return err
 	}
-	messagingTools := ""
-	if o.config.Messaging {
-		messagingTools = `, "cairn_agents", "cairn_send", "cairn_inbox", "cairn_ack", "cairn_complete", "cairn_renew", "cairn_event_status"`
+	// The allowlist names exactly the tools this facade mode serves. A missing
+	// name hides a shipped tool from Codex; an extra one names a tool the
+	// facade does not serve.
+	enabled, err := tomlStrings(o.toolNames())
+	if err != nil {
+		return err
 	}
 	prefix := ""
 	if *disableStartupUpdate {
@@ -44,9 +40,24 @@ func writeCodexConfig(out io.Writer, args []string, executable string) error {
 	_, err = fmt.Fprintf(out, `%s[mcp_servers.cairn]
 command = %s
 args = [%s]
-enabled_tools = ["cairn_search", "cairn_pull", "cairn_pull_evidence", "cairn_remember", "cairn_prepare_note", "cairn_edit", "cairn_history", "cairn_assessments", "cairn_assess", "cairn_client_info"%s]
+enabled_tools = [%s]
 required = %t
 startup_timeout_sec = 15
-`, prefix, quoted[0], strings.Join(quoted[1:], ", "), messagingTools, *required)
+`, prefix, quoted[0], strings.Join(quoted[1:], ", "), strings.Join(enabled, ", "), *required)
 	return err
+}
+
+// tomlStrings quotes values as TOML basic strings. JSON's string escapes also
+// work in TOML basic strings. TOML additionally forbids a literal DEL
+// character; Go quoting uses escapes such as \x7f that TOML 1.0 does not accept.
+func tomlStrings(values []string) ([]string, error) {
+	quoted := make([]string, len(values))
+	for i, value := range values {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		quoted[i] = strings.ReplaceAll(string(encoded), "\x7f", `\u007f`)
+	}
+	return quoted, nil
 }

@@ -1,6 +1,6 @@
 # MCP tool reference
 
-Cairn exposes ten ordinary-memory tools through `cairn mcp`, seven opt-in
+Cairn exposes ten ordinary-memory tools through `cairn mcp`, eight opt-in
 [session messaging](#session-messaging-opt-in) tools with `--messaging`, and
 five opt-in [campaign editorial and dispatch tools](#campaign-editorial-and-dispatch-opt-in)
 with `--documentarian` (requiring `--messaging`). The configured
@@ -170,8 +170,9 @@ capability support is not compatibility. See [build identity](../build-identity.
 
 ## Session messaging (opt-in)
 
-`cairn mcp --messaging` adds seven tools that call the same API operations as
-the `cairn agent` event commands, through the same profile. Without the flag the
+`cairn mcp --messaging` adds eight tools. Seven call the same API operations as
+the `cairn agent` event commands, through the same profile; `cairn_campaign`
+calls the `cairn campaign` operations. Without the flag the
 tool list is unchanged. The source is [mcpapi/messaging.go](../../mcpapi/messaging.go);
 [agent events](../agent-event-fabric.md), [agent sessions](../agent-sessions.md) and [native inbox](../native-inbox.md)
 hold the contracts.
@@ -201,6 +202,7 @@ and are not credentials; the API checks them on every call.
 | `cairn_complete` | Save `body` as the result of a claimed request, record handling, and publish the result to the requester as a response caused by the request (accepts `summary`, `reply` defaulting to `true` for requests, and `shareable` defaulting to `true`). `reply_pending` reports a recorded completion whose response was not published. |
 | `cairn_renew` | Extend the lease on a claimed delivery. |
 | `cairn_event_status` | Read an event's deliveries: consumer, state, attempts, lease, code and result reference. |
+| `cairn_campaign` | Configure, preview, start, accept, inspect, retry and close a staffed campaign with a top-level `action` and an action-specific `params` object; `{"action":"help"}` returns the installed contract ([campaign start](../guides/campaign-start.md)). |
 
 `cairn_send` and `cairn_complete` each make two writes from one `request_id`.
 The second write uses a key derived from it, so a retry with identical
@@ -222,6 +224,22 @@ resolution and access checks as `--messaging`.
 | `cairn_documentarian_propose` | Save an attributed campaign observation for editorial review with a request UUID and optional pinned source/target versions. |
 | `cairn_documentarian_claim` | Claim a bounded batch of pending changes as the current campaign editor, returning a claim token and change IDs. |
 | `cairn_documentarian_apply` | Commit version-checked editorial edits and disposition a claimed batch atomically, citing the change IDs behind each edit. |
+
+### Generated client configuration
+
+`cairn codex-config`, `cairn claude-config` and `cairn opencode-config` forward
+every `cairn mcp` flag, including `--messaging`, `--documentarian` and
+`--recall-window-bytes`, into the generated launch command. The generated Codex
+`enabled_tools` names exactly the tools that mode serves: ten for memory, 18
+with `--messaging`, and 23 with `--messaging --documentarian`. Editorial tools
+appear only when `--documentarian` is requested. Claude Code and the default
+OpenCode output add no allowlist, so the client sees the facade's `tools/list`.
+`opencode-config --memory-only` allows only `cairn_search` and `cairn_pull` and
+refuses `--messaging` and `--documentarian`; omit `--memory-only` to use them.
+Every generator refuses `--documentarian` without `--messaging` before writing
+output. `scripts/check_skill_profiles.py` checks each shipped route, mode and
+tool profile against the launched facade's `tools/list` and the tools named by
+the shipped skills.
 
 ### ChatGPT inbox events
 

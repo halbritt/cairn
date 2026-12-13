@@ -31,6 +31,17 @@ def check(binary):
                 assert b'UTF-8' in result.stderr, (command, field, result.stderr)
                 assert b'missing.token' not in result.stderr, 'Startup reached credential access'
 
+        # Unsupported mode combinations refuse before credentials or output.
+        refusals = [(command, ['--documentarian'], b'--documentarian requires --messaging')
+                    for command in ('mcp', 'opencode-config', 'codex-config', 'claude-config')]
+        refusals += [('opencode-config', [*extra, '--memory-only'], b'omit --memory-only')
+                     for extra in (['--messaging'], ['--messaging', '--documentarian'])]
+        for command, extra, reason in refusals:
+            result = invoke(command, [*base, *extra])
+            assert result.returncode != 0 and not result.stdout, (command, extra, result)
+            assert reason in result.stderr, (command, extra, result.stderr)
+            assert b'missing.token' not in result.stderr, 'Startup reached credential access'
+
         boundary = '界' * 85 + 'a'  # Exactly 256 UTF-8 bytes.
         literal = r'日本語 😀 � literal \uD800'
         args = [*base, '--repo', boundary, '--task', boundary, '--run', boundary,

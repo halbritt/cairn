@@ -164,9 +164,14 @@ func TestCompactV1LeavesOtherToolDeclarationsUnchanged(t *testing.T) {
 
 func listToolsSerialized(t *testing.T, profile string, messaging bool) (map[string]mcp.Tool, int) {
 	t.Helper()
+	return listModeToolsSerialized(t, profile, messaging, false)
+}
+
+func listModeToolsSerialized(t *testing.T, profile string, messaging, documentarian bool) (map[string]mcp.Tool, int) {
+	t.Helper()
 	server, err := NewServer(nil, Config{
 		Scope:           core.Scope{Repo: "repo", TaskID: "task", RunID: "run"},
-		AvailableTokens: 32000, ToolProfile: profile, Messaging: messaging,
+		AvailableTokens: 32000, ToolProfile: profile, Messaging: messaging, Documentarian: documentarian,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -212,19 +217,19 @@ func TestCompactToolsListSerializedByteCeilingAndArgSchemaContract(t *testing.T)
 	for _, tc := range []struct {
 		name      string
 		messaging bool
-		wantCount int
+		wantNames []string
 		ceiling   int
 	}{
-		{name: "memory-10", messaging: false, wantCount: 10, ceiling: compactMemoryToolsListMaxBytes},
-		{name: "all-18", messaging: true, wantCount: 18, ceiling: compactAllToolsListMaxBytes},
+		{name: "memory-10", messaging: false, wantNames: memoryToolNames, ceiling: compactMemoryToolsListMaxBytes},
+		{name: "all-18", messaging: true, wantNames: append(append([]string{}, memoryToolNames...), messagingToolNames...), ceiling: compactAllToolsListMaxBytes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			full, fullWire := listToolsSerialized(t, "full", tc.messaging)
 			v1, v1Wire := listToolsSerialized(t, "compact/1", tc.messaging)
 			v2, v2Wire := listToolsSerialized(t, "compact/2", tc.messaging)
 			def, defWire := listToolsSerialized(t, "", tc.messaging)
-			if len(full) != tc.wantCount || len(v1) != tc.wantCount || len(v2) != tc.wantCount || len(def) != tc.wantCount {
-				t.Fatalf("unexpected tool counts: full=%d v1=%d v2=%d def=%d want=%d", len(full), len(v1), len(v2), len(def), tc.wantCount)
+			for profile, listed := range map[string]map[string]mcp.Tool{"full": full, "compact/1": v1, "compact/2": v2, "default": def} {
+				assertToolNames(t, profile, listed, tc.wantNames)
 			}
 			if !reflect.DeepEqual(def, v2) || defWire != v2Wire {
 				t.Fatalf("omitted ToolProfile did not default to compact/2: def=%d v2=%d", defWire, v2Wire)
@@ -235,7 +240,7 @@ func TestCompactToolsListSerializedByteCeilingAndArgSchemaContract(t *testing.T)
 			if v2Wire > tc.ceiling {
 				t.Fatalf("%s compact/2 tools/list serialized bytes %d exceeds strict ceiling %d", tc.name, v2Wire, tc.ceiling)
 			}
-			t.Logf("%s tools/list serialized bytes: full=%d compact/1=%d compact/2=%d (ceiling=%d)", tc.name, fullWire, v1Wire, v2Wire, tc.ceiling)
+			t.Logf("%s tools/list serialized bytes: full=%d compact/1=%d compact/2=%d (ceiling=%d); model-facing name+description+schema bytes: full=%d compact/2=%d", tc.name, fullWire, v1Wire, v2Wire, tc.ceiling, modelFacingBytes(t, full), modelFacingBytes(t, v2))
 			for name, previous := range full {
 				current, ok := v2[name]
 				if !ok {
@@ -333,5 +338,90 @@ func TestCompactToolProfileUsesUnchangedSearchHandler(t *testing.T) {
 		if err != nil || !result.IsError {
 			t.Fatalf("profile %q changed invalid-input refusal: %+v %v", profile, result, err)
 		}
+	}
+}
+
+// Expected names are written out here, independently of the registration
+// code, so a renamed tool fails even when the count is unchanged. The messaging
+// names are messagingToolNames in messaging_test.go.
+var (
+	memoryToolNames = []string{"cairn_search", "cairn_pull", "cairn_pull_evidence", "cairn_remember", "cairn_prepare_note",
+		"cairn_edit", "cairn_history", "cairn_assessments", "cairn_assess", "cairn_client_info"}
+	documentarianToolNames = []string{"cairn_dispatch_status", "cairn_documentarian_status", "cairn_documentarian_propose",
+		"cairn_documentarian_claim", "cairn_documentarian_apply"}
+)
+
+func assertToolNames(t *testing.T, label string, listed map[string]mcp.Tool, want []string) {
+	t.Helper()
+	wantSet := make(map[string]bool, len(want))
+	for _, name := range want {
+		wantSet[name] = true
+		if _, ok := listed[name]; !ok {
+			t.Errorf("%s tools/list lacks %s", label, name)
+		}
+	}
+	for name := range listed {
+		if !wantSet[name] {
+			t.Errorf("%s tools/list has unexpected %s", label, name)
+		}
+	}
+	if len(wantSet) != len(want) {
+		t.Fatalf("%s expected names repeat: %q", label, want)
+	}
+}
+
+// modelFacingBytes approximates what a client puts in model context for the
+// tools: names, descriptions and input schemas, without JSON-RPC framing or
+// annotations. It is reported separately from the wire size.
+func modelFacingBytes(t *testing.T, listed map[string]mcp.Tool) int {
+	t.Helper()
+	total := 0
+	for name, tool := range listed {
+		schema, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += len(name) + len(tool.Description) + len(schema)
+	}
+	return total
+}
+
+func TestDocumentarianModeToolsListContract(t *testing.T) {
+	want := append(append(append([]string{}, memoryToolNames...), messagingToolNames...), documentarianToolNames...)
+	full, fullWire := listModeToolsSerialized(t, "full", true, true)
+	assertToolNames(t, "documentarian/full", full, want)
+	for _, profile := range []string{"", "compact/1", "compact/2"} {
+		listed, wire := listModeToolsSerialized(t, profile, true, true)
+		assertToolNames(t, "documentarian/"+profile, listed, want)
+		for name, previous := range full {
+			current := listed[name]
+			if !reflect.DeepEqual(previous.Annotations, current.Annotations) {
+				t.Fatalf("%s %s changed annotations", profile, name)
+			}
+			var oldSchema, newSchema any
+			for target, schema := range map[*any]any{&oldSchema: previous.InputSchema, &newSchema: current.InputSchema} {
+				encoded, err := json.Marshal(schema)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(encoded, target); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !reflect.DeepEqual(withoutDescriptions(oldSchema), withoutDescriptions(newSchema)) {
+				t.Fatalf("%q changed %s validation schema", profile, name)
+			}
+		}
+		t.Logf("documentarian-23 profile %q tools/list serialized bytes=%d (full=%d); model-facing bytes=%d", profile, wire, fullWire, modelFacingBytes(t, listed))
+	}
+	// Editorial tools appear only on request: messaging alone never grants them.
+	messaging, _ := listModeToolsSerialized(t, "", true, false)
+	for _, name := range documentarianToolNames {
+		if _, ok := messaging[name]; ok {
+			t.Fatalf("messaging without --documentarian exposed %s", name)
+		}
+	}
+	if _, err := NewServer(nil, Config{Scope: core.Scope{Repo: "repo", TaskID: "task", RunID: "run"}, AvailableTokens: 32000, Documentarian: true}); err == nil {
+		t.Fatal("documentarian mode without messaging started a facade")
 	}
 }

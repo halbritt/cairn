@@ -14,6 +14,7 @@ from check_entities import check_harness as check_entities
 from check_advisory_conflicts import check_harness as check_advisory_conflicts
 from check_native_history import check as check_history
 from check_native_assessments import check as check_assessments
+from check_skill_profiles import check as check_skill_profiles
 
 
 @contextmanager
@@ -189,6 +190,9 @@ def check(binary, root, environment, claim, support):
         assert tool('cairn_pull', entry['pull_arguments'])['selection']['record']['body'] == draft['body']
     with session(binary, root, environment, generated='codex'):
         pass  # Initialization compares the generated allowlist with actual MCP discovery.
+    # Every shipped route, mode and profile: generated argv, stdio tools/list,
+    # effective allowlist or permission set, and skill references by line.
+    check_skill_profiles(binary, root, environment)
     if environment.get('CAIRN_CLAUDE_BINARY'):
         from check_claude_config import check as check_claude
         check_claude(environment['CAIRN_CLAUDE_BINARY'], binary, root)
