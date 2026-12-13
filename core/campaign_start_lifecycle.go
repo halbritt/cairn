@@ -1102,7 +1102,7 @@ func mergeCampaignStartRetryStaffing(base, o CampaignStaffingRequest) (CampaignS
 		return base, failure("INVALID_REQUEST", "a retry keeps the start's project and workspace")
 	}
 	merged := base
-	merged.Overrides = CampaignStaffingPreferences{Dispatch: base.Overrides.Dispatch}
+	merged.Overrides = CampaignStaffingPreferences{Dispatch: base.Overrides.Dispatch, RequireCrossModelReview: base.Overrides.RequireCrossModelReview || o.Overrides.RequireCrossModelReview}
 	if len(base.Overrides.Roles) > 0 || len(o.Overrides.Roles) > 0 {
 		merged.Overrides.Roles = map[string]CampaignStaffingRolePreferences{}
 	}
@@ -1178,17 +1178,18 @@ func campaignStaffingSame(a, b CampaignStaffingRequest) (bool, error) {
 
 // campaignStartRetryPlan is what a retry or retry preview resolves against.
 type campaignStartRetryPlan struct {
-	Roles     []string
-	Staffing  CampaignStaffingRequest
-	Inventory CampaignStartInventory
-	Excluded  []CampaignStartExclusion
+	KeptModels map[string]string
+	Roles      []string
+	Staffing   CampaignStaffingRequest
+	Inventory  CampaignStartInventory
+	Excluded   []CampaignStartExclusion
 }
 
 // retryPlan selects the roles to retry and hides every capacity key and
 // session that other roles of this start keep, plus sessions that declined
 // it, so the selected roles are staffed from what remains.
 func (m *campaignStartTx) retryPlan(reqRoles []string, override *CampaignStaffingRequest, inv CampaignStartInventory) (campaignStartRetryPlan, error) {
-	plan := campaignStartRetryPlan{Staffing: m.st.Staffing}
+	plan := campaignStartRetryPlan{Staffing: m.st.Staffing, KeptModels: map[string]string{}}
 	if override != nil {
 		merged, err := mergeCampaignStartRetryStaffing(m.st.Staffing, *override)
 		if err != nil {
@@ -1244,6 +1245,9 @@ func (m *campaignStartTx) retryPlan(reqRoles []string, override *CampaignStaffin
 	for _, r := range m.st.Roles {
 		if slices.Contains(roles, r.Role) || r.State == CampaignRoleReleased || campaignRoleRetryable(r.State) || retryable(r) {
 			continue
+		}
+		if r.Role == "builder" || r.Role == "reviewer" {
+			plan.KeptModels[r.Role] = r.Model
 		}
 		if r.CapacityKey != "" {
 			kept[r.CapacityKey] = r.Role
@@ -1402,7 +1406,7 @@ func (s *Store) previewCampaignStart(ctx context.Context, req CampaignStartPrevi
 		if err != nil {
 			return empty, err
 		}
-		if preview, err = campaignStaffingPreviewRolesTx(ctx, tx, plan.Staffing, plan.Inventory.Candidates, plan.Roles); err != nil {
+		if preview, err = campaignStaffingPreviewRolesTx(ctx, tx, plan.Staffing, plan.Inventory.Candidates, plan.Roles, plan.KeptModels); err != nil {
 			return empty, err
 		}
 		out.Roles, out.Excluded = plan.Roles, plan.Excluded
@@ -1545,6 +1549,12 @@ func (s *Store) startCampaign(ctx context.Context, req CampaignStartRequest, des
 				return empty, err
 			}
 			roles = append(roles, p.Spec.Role)
+		}
+		// Retain the effective requirement even if an operator later changes the defaults.
+		if preview.EffectivePreferences.RequireCrossModelReview && !req.Staffing.Overrides.RequireCrossModelReview {
+			if _, err = tx.Exec(ctx, `UPDATE cairn.campaign_start SET staffing=jsonb_set(staffing,'{overrides,require_cross_model_review}','true') WHERE repo=$1 AND start_id=$2`, repo, startID); err != nil {
+				return empty, err
+			}
 		}
 		if err = m.recordSelection(1, preview, available, roles); err != nil {
 			return empty, err
@@ -1723,7 +1733,7 @@ func (s *Store) retryCampaignStart(ctx context.Context, req CampaignStartRetryRe
 		if err != nil {
 			return empty, err
 		}
-		preview, err := campaignStaffingPreviewRolesTx(ctx, tx, plan.Staffing, plan.Inventory.Candidates, plan.Roles)
+		preview, err := campaignStaffingPreviewRolesTx(ctx, tx, plan.Staffing, plan.Inventory.Candidates, plan.Roles, plan.KeptModels)
 		if err != nil {
 			return empty, err
 		}
@@ -1747,7 +1757,8 @@ func (s *Store) retryCampaignStart(ctx context.Context, req CampaignStartRetryRe
 		if err = m.recordSelection(seq, preview, plan.Inventory, plan.Roles); err != nil {
 			return empty, err
 		}
-		if req.Staffing != nil {
+		if req.Staffing != nil || preview.EffectivePreferences.RequireCrossModelReview {
+			plan.Staffing.Overrides.RequireCrossModelReview = preview.EffectivePreferences.RequireCrossModelReview
 			raw, err := json.Marshal(plan.Staffing)
 			if err != nil {
 				return empty, err

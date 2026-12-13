@@ -25,7 +25,7 @@ func staffingPreferenceRank(preferred []string, value string) int {
 	return len(preferred)
 }
 
-func staffingOptions(role string, prefs CampaignStaffingRolePreferences, candidates []CampaignStaffingCandidate) ([]staffingChoice, CampaignStaffingBlocker) {
+func staffingOptions(role string, prefs CampaignStaffingRolePreferences, candidates []CampaignStaffingCandidate, cross bool) ([]staffingChoice, CampaignStaffingBlocker) {
 	var ranked []rankedStaffingAssignment
 	var capabilitiesMatched, selectorsMatched, routesMatched bool
 	var routeReasons []string
@@ -71,14 +71,26 @@ func staffingOptions(role string, prefs CampaignStaffingRolePreferences, candida
 		return nil, staffingBlocker(role, len(candidates) != 0, capabilitiesMatched, selectorsMatched, routesMatched, slices.Compact(routeReasons))
 	}
 	slices.SortFunc(ranked, compareStaffingAssignment)
-	seen := make(map[string]bool, len(candidates))
+	seen := make(map[[2]string]bool, len(candidates))
 	options := make([]staffingChoice, 0, len(candidates))
 	for _, item := range ranked {
-		if !seen[item.choice.assignment.CapacityKey] {
+		a := item.choice.assignment
+		key := [2]string{a.CapacityKey, ""}
+		if cross {
+			if a.ModelProvenance == "session_configured" || reviewModel(a.Model) == "" {
+				continue
+			}
+			// A single slot can offer more than one model. Keep each option for the pair search.
+			key[1] = a.Model
+		}
+		if !seen[key] {
 			item.choice.assignment.Rank = len(options) + 1
 			options = append(options, item.choice)
-			seen[item.choice.assignment.CapacityKey] = true
+			seen[key] = true
 		}
+	}
+	if cross && len(options) == 0 {
+		return nil, crossModelBlocker(role)
 	}
 	return options, CampaignStaffingBlocker{
 		Role: role, Code: "distinct_capacity_unavailable",

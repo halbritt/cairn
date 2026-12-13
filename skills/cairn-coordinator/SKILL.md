@@ -40,7 +40,10 @@ are under `cairn campaign --help`. For a resumed task, check `list` and
    lead, builder, independent reviewer, documentarian and optional
    dispatch against the user's constraints. The chief stays outside this
    team. For cross-model review, verify distinct, known builder and reviewer
-   models. Use `overrides.roles.builder.required_model` and
+   models. Set `overrides.require_cross_model_review` to true to ask the
+   selector to enforce this across starts and retries. Check the effective
+   setting and any `cross_model_unavailable` blocker. Use
+   `overrides.roles.builder.required_model` and
    `overrides.roles.reviewer.required_model` to constrain the preview when
    needed. Check model and route provenance. Report any uncertainty when
    a session only reports its own model or the route is unverified.
@@ -74,7 +77,9 @@ Only the selected lead calls `accept` with `start_id` after checking the
 brief and capacity, or `decline` with a reason. Check `status` for enrolled
 roles. Delegate to the enrolled members. Set `campaign` on `cairn_send`
 for campaign work. Use the campaign ledger to track assignments and results. Give editors separate work areas and clear ownership.
-Send review to an independent reviewer on the exact candidate. Have the
+Give the independent reviewer the task, acceptance criteria, base and exact
+candidate, reproduction steps and authorized evidence references. Recheck the
+models and request an independent verdict tied to that revision. Have the
 documentarian capture the verified outcome. Resolve material findings
 and recheck the changed candidate before reporting completion.
 

@@ -455,12 +455,13 @@ func campaignContractHelp() map[string]any {
 		"schema": "cairn.campaign-contract/1",
 		"roles":  []string{"lead", "builder", "reviewer", "documentarian", "dispatch"},
 		"preferences_schema": map[string]any{
-			"dispatch": "optional bool (default false; inherits when omitted)",
-			"roles":    "map[role]{required_capabilities, required_harness, required_model, allowed_routes, preferred_harnesses, preferred_models, preferred_routes}; null/omitted inherits, [] or \"\" clears",
+			"dispatch":                   "optional bool (default false; inherits when omitted)",
+			"require_cross_model_review": "optional bool. True at any layer requires known, different builder and reviewer models, including on retry.",
+			"roles":                      "map[role]{required_capabilities, required_harness, required_model, allowed_routes, preferred_harnesses, preferred_models, preferred_routes}; null/omitted inherits, [] or \"\" clears",
 		},
 		"actions": map[string]string{
 			"config_get": "params:{project?, revision?, effective?} (profile writes are operator-only via CLI: cairn campaign config set --operator)",
-			"preview":    "params:{project?, workspace?, sensitivity?, overrides?:{dispatch?, roles?}, start_id?, roles?:[]} (server loads trusted inventory and uses saved sensitivity for retries)",
+			"preview":    "params:{project?, workspace?, sensitivity?, overrides?:{dispatch?, require_cross_model_review?, roles?}, start_id?, roles?:[]} (server loads trusted inventory and uses saved sensitivity for retries)",
 			"start":      "request_id?, params:{campaign, project?, workspace?, description?, sensitivity?, overrides?, expected_snapshot_id?, reply_to?}",
 			"accept":     "request_id?, params:{start_id, reason?} (selected lead session only)",
 			"decline":    "request_id?, params:{start_id, reason?} (selected lead session only)",

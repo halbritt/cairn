@@ -45,7 +45,7 @@ func (s *Store) PreviewCampaignStartFromStore(ctx context.Context, req CampaignS
 		StartID: req.StartID,
 		Roles:   req.Roles,
 	}
-	if req.StartID == "" || req.Project != "" || req.Workspace != "" || req.Overrides.Dispatch != nil || len(req.Overrides.Roles) > 0 {
+	if req.StartID == "" || req.Project != "" || req.Workspace != "" || req.Overrides.Dispatch != nil || req.Overrides.RequireCrossModelReview || len(req.Overrides.Roles) > 0 {
 		staffing := CampaignStaffingRequest{
 			Repo:      req.Repo,
 			Project:   req.Project,
@@ -307,6 +307,9 @@ func (s *Store) loadCampaignStartInventoryTx(ctx context.Context, tx pgx.Tx, rep
 			modelProvenance := ""
 			if model != "" {
 				modelProvenance = "session_reported"
+				if meta.ObservedModel == "" {
+					modelProvenance = "session_configured"
+				}
 			}
 			route := CampaignStaffingRoute{ID: "existing-session", Ready: true, Provenance: "unverified"}
 			switch {

@@ -292,6 +292,32 @@ chief. A session that already belongs to an active campaign, or whose
 capacity another start holds, appears in the preview's `excluded` list with
 its reason.
 
+Separate capacity keeps each role in its own session. Two sessions can use
+the same model. To require a different model for review, set this preference
+on the collection, project or request.
+
+```json
+{"require_cross_model_review": true}
+```
+
+An enabled requirement survives narrower overrides and retries of that start.
+A retry of just one role checks the other role's retained model. The selector
+tries lower-ranked options to preserve a complete team. It reports
+`cross_model_unavailable` when it cannot find a known, distinct model.
+Resolve the blocker before assigning review. Check the actual models again
+on the exact candidate, especially when a client can change models mid-session.
+
+Cairn compares model identifiers, allowing for spelling, context-window and
+effort variants. A launcher supplies its configured model. An existing session
+needs an observed model, which remains self-reported. Use consistent model IDs
+across providers. Cairn cannot resolve arbitrary vendor aliases or attest to
+the model a provider executed.
+
+Give the reviewer the task, acceptance criteria, base and candidate revisions,
+reproduction steps and accessible evidence references. Keep private reasoning
+and unrelated history out of the handoff. Have the reviewer reproduce the
+result independently and record the verdict against the exact revision.
+
 Candidates also depend on where the start's results may go. A start is
 shareable by default. A shareable start uses launcher slots and sessions
 registered for hosted delivery. A `--local` start (step 5) uses only sessions
@@ -308,7 +334,9 @@ the one before it:
 | Project | `cairn campaign config set --project NAME` | Starts for that project |
 | Request | `--override-file` or `--role-override` on preview, start or retry | One start |
 
-Within a layer, a field you leave out inherits the earlier value, and an
+The cross-model requirement combines layers with logical OR. Removing it
+from the operator profile affects future starts once no other layer requires it.
+Other omitted fields inherit their earlier values. An
 explicit empty list or empty string clears it. Preferences choose among the
 capacity your host already allows; they cannot unlock a route that a launcher
 or session does not offer.
@@ -386,7 +414,8 @@ or `launcher:NAME:SLOT` for a launcher slot.
 A launcher slot's harness, model and route come from the launcher's checked
 configuration. An existing session's assignment says how far you can trust
 it. `model_provenance: "session_reported"` means the model is what the
-session reported about itself. `route_id: "existing-session"` with
+session reported about itself. `session_configured` identifies a configured
+fallback when there was no observation. `route_id: "existing-session"` with
 `route_provenance: "unverified"` means Cairn has not checked which provider
 or subscription the session uses. Use a launcher slot when a role must run on
 a known route.
@@ -867,6 +896,7 @@ A preview or start lists each role it cannot staff in `blockers`:
 | --- | --- | --- |
 | `capacity_unavailable` | No session or launcher slot is available for this workspace | Start a session in the workspace, allow the workspace in a launcher, or check `excluded` |
 | `required_capability_unavailable` | No candidate has every `required_capabilities` entry | Add the capability to a launcher slot, or relax the preference |
+| `cross_model_unavailable` | The builder and reviewer need different known models | Offer another model on separate capacity and preview again |
 | `required_selector_unavailable` | No candidate matches `required_harness` or `required_model` | Configure a matching slot, or relax the preference |
 | `permission_route_unavailable` | No matching candidate offers a route in `allowed_routes` | Check the route names in the launcher and the preference |
 | `launch_unavailable` | Matching routes exist but none is ready now | Read `route_reasons`, for example `quota_exhausted` or `session_occupied` |

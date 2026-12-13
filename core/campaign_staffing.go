@@ -110,12 +110,12 @@ func (s *Store) PreviewCampaignStaffing(ctx context.Context, req CampaignStaffin
 // campaignStaffingPreviewTx shares resolution with campaign start. A writer
 // using read committed can hold the profile lock until it records the plan.
 func campaignStaffingPreviewTx(ctx context.Context, tx pgx.Tx, req CampaignStaffingRequest, inventory []CampaignStaffingCandidate) (CampaignStaffingPreview, error) {
-	return campaignStaffingPreviewRolesTx(ctx, tx, req, inventory, nil)
+	return campaignStaffingPreviewRolesTx(ctx, tx, req, inventory, nil, nil)
 }
 
 // campaignStaffingPreviewRolesTx matches only retryable roles selected by the
 // lifecycle caller. The caller excludes the capacity kept by other roles.
-func campaignStaffingPreviewRolesTx(ctx context.Context, tx pgx.Tx, req CampaignStaffingRequest, inventory []CampaignStaffingCandidate, onlyRoles []string) (CampaignStaffingPreview, error) {
+func campaignStaffingPreviewRolesTx(ctx context.Context, tx pgx.Tx, req CampaignStaffingRequest, inventory []CampaignStaffingCandidate, onlyRoles []string, keptModels map[string]string) (CampaignStaffingPreview, error) {
 	collection, err := campaignStaffingProfileTx(ctx, tx, req.Repo, "", 0)
 	if err != nil {
 		return CampaignStaffingPreview{}, err
@@ -127,10 +127,14 @@ func campaignStaffingPreviewRolesTx(ctx context.Context, tx pgx.Tx, req Campaign
 			return CampaignStaffingPreview{}, err
 		}
 	}
-	return resolveCampaignStaffing(req, collection, project, inventory, onlyRoles...)
+	return resolveStaffingWithKeptModels(req, collection, project, inventory, onlyRoles, keptModels)
 }
 
 func resolveCampaignStaffing(req CampaignStaffingRequest, collection, project CampaignStaffingProfile, inventory []CampaignStaffingCandidate, onlyRoles ...string) (CampaignStaffingPreview, error) {
+	return resolveStaffingWithKeptModels(req, collection, project, inventory, onlyRoles, nil)
+}
+
+func resolveStaffingWithKeptModels(req CampaignStaffingRequest, collection, project CampaignStaffingProfile, inventory []CampaignStaffingCandidate, onlyRoles []string, keptModels map[string]string) (CampaignStaffingPreview, error) {
 	if req.Workspace != "" && (!filepath.IsAbs(req.Workspace) || filepath.Clean(req.Workspace) != req.Workspace ||
 		len(req.Workspace) > 4096 || !utf8.ValidString(req.Workspace) || strings.ContainsRune(req.Workspace, 0)) {
 		return CampaignStaffingPreview{}, failure("INVALID_REQUEST", "workspace must be a canonical absolute path")
@@ -157,9 +161,34 @@ func resolveCampaignStaffing(req CampaignStaffingRequest, collection, project Ca
 	options := make([][]staffingChoice, len(roles))
 	reasons := make([]CampaignStaffingBlocker, len(roles))
 	for i, role := range roles {
-		options[i], reasons[i] = staffingOptions(role, prefs.Roles[role], candidates)
+		cross := prefs.RequireCrossModelReview && (role == "builder" || role == "reviewer")
+		options[i], reasons[i] = staffingOptions(role, prefs.Roles[role], candidates, cross)
+		if cross && len(options[i]) > 0 {
+			peer := "builder"
+			if role == "builder" {
+				peer = "reviewer"
+			}
+			if model, ok := keptModels[peer]; ok {
+				options[i] = slices.DeleteFunc(options[i], func(c staffingChoice) bool { return !distinctReviewModels(model, c.assignment.Model) })
+				if len(options[i]) == 0 {
+					reasons[i] = crossModelBlocker(role)
+				}
+			}
+		}
 	}
 	selected := selectStaffingAssignments(options)
+	if prefs.RequireCrossModelReview {
+		b, r := slices.Index(roles, "builder"), slices.Index(roles, "reviewer")
+		if b >= 0 && r >= 0 && selected[b].CandidateID != "" && selected[r].CandidateID != "" && !distinctReviewModels(selected[b].Model, selected[r].Model) {
+			selected = selectCrossModelAssignments(options, b, r)
+			if selected[r].CandidateID == "" {
+				reasons[r] = crossModelBlocker("reviewer")
+			}
+			if selected[b].CandidateID == "" {
+				reasons[b] = crossModelBlocker("builder")
+			}
+		}
+	}
 	out := CampaignStaffingPreview{
 		Schema: CampaignStaffingSchema, Repo: req.Repo, Project: req.Project, Workspace: req.Workspace,
 		CollectionRevision: collection.Revision, ProjectRevision: project.Revision, EffectivePreferences: prefs,
@@ -180,7 +209,8 @@ func resolveCampaignStaffing(req CampaignStaffingRequest, collection, project Ca
 		Preview    CampaignStaffingPreview     `json:"preview"`
 		Candidates []CampaignStaffingCandidate `json:"inventory"`
 		OnlyRoles  []string                    `json:"only_roles,omitempty"`
-	}{out, candidates, onlyRoles})
+		KeptModels map[string]string           `json:"kept_models,omitempty"`
+	}{out, candidates, onlyRoles, keptModels})
 	if err != nil {
 		return CampaignStaffingPreview{}, err
 	}
@@ -246,6 +276,7 @@ func effectiveStaffingPreferences(layers ...CampaignStaffingPreferences) Campaig
 		out.Roles[role] = CampaignStaffingRolePreferences{}
 	}
 	for _, layer := range layers {
+		out.RequireCrossModelReview = out.RequireCrossModelReview || layer.RequireCrossModelReview
 		if layer.Dispatch != nil {
 			dispatch = *layer.Dispatch
 		}

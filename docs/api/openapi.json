@@ -3849,6 +3849,9 @@
               "null"
             ]
           },
+          "require_cross_model_review": {
+            "type": "boolean"
+          },
           "roles": {
             "additionalProperties": {
               "$ref": "#/components/schemas/core.CampaignStaffingRolePreferences"
@@ -3866,6 +3869,12 @@
         "additionalProperties": false,
         "properties": {
           "dispatch": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "require_cross_model_review": {
             "type": [
               "boolean",
               "null"

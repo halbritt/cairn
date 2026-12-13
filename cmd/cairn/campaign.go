@@ -32,9 +32,10 @@ Subcommands:
   cairn campaign launchers [--name NAME] [--include-offline] [--limit N]
 
 Preferences JSON schema:
-  {"dispatch": false, "roles": {"lead": {"required_capabilities": [...], "required_harness": "...", "required_model": "...", "allowed_routes": [...], "preferred_harnesses": [...], "preferred_models": [...], "preferred_routes": [...]}}}
+  {"dispatch": false, "require_cross_model_review": true, "roles": {"lead": {"required_capabilities": [...], "required_harness": "...", "required_model": "...", "allowed_routes": [...], "preferred_harnesses": [...], "preferred_models": [...], "preferred_routes": [...]}}}
 Fixed roles: lead, builder, reviewer, documentarian (plus optional dispatch).
 Preference layers merge in order: built-in < collection < project < request override.
+Any layer can require cross-model review. A narrower layer cannot turn that requirement off.
 Preferences choose among host-authorized capacity and cannot unlock forbidden routes.
 
 For a new start, use the same sensitivity in preview and start. Retry previews use the saved start sensitivity.

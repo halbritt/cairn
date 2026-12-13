@@ -13,8 +13,10 @@ import (
 // CampaignStaffingPreferences is an overlay. A nil field inherits from the
 // previous layer. A non-nil empty list or empty string clears a preference.
 type CampaignStaffingPreferences struct {
-	Dispatch *bool                                      `json:"dispatch,omitempty"`
-	Roles    map[string]CampaignStaffingRolePreferences `json:"roles,omitempty"`
+	// Any layer may require different builder and reviewer models.
+	RequireCrossModelReview bool                                       `json:"require_cross_model_review,omitempty"`
+	Dispatch                *bool                                      `json:"dispatch,omitempty"`
+	Roles                   map[string]CampaignStaffingRolePreferences `json:"roles,omitempty"`
 }
 
 type CampaignStaffingRolePreferences struct {
