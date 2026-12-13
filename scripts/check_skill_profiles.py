@@ -58,13 +58,38 @@ class ParityError(AssertionError):
     pass
 
 
-def compare(label, expected, actual):
-    """Compare by name so an equal-count substitution fails."""
+def difference(expected, actual):
+    """Return missing, extra and duplicate counts by name, so equal counts still differ."""
     actual_list = list(actual)
     actual_set = set(actual_list)
-    missing, extra = sorted(set(expected) - actual_set), sorted(actual_set - set(expected))
-    if missing or extra or len(actual_list) != len(actual_set):
-        raise ParityError(f'{label}: missing {missing}, extra {extra}, duplicates {len(actual_list) - len(actual_set)}')
+    return sorted(set(expected) - actual_set), sorted(actual_set - set(expected)), len(actual_list) - len(actual_set)
+
+
+def compare(label, expected, actual):
+    missing, extra, duplicates = difference(expected, actual)
+    if missing or extra or duplicates:
+        raise ParityError(f'{label}: missing {missing}, extra {extra}, duplicates {duplicates}')
+
+
+def check_route_tools(label, route, mode, expected, actual, found):
+    """Exact name check for one route and mode.
+
+    A failure lists missing, extra and duplicate names and every shipped skill
+    or guide line on this route that names a missing tool. The check stays
+    exact when no shipped line names the tool.
+    """
+    missing, extra, duplicates = difference(expected, actual)
+    if not (missing or extra or duplicates):
+        return
+    affected = []
+    for path, line, tool in found:
+        required, _, routes = DOCUMENTS[path]
+        if tool in missing and route in routes:
+            need = 'requires' if tool in MODES[required][0] else 'may use'
+            affected.append(f'{path}:{line} {need} {tool}')
+    lines = '; '.join(affected) if affected else 'no shipped skill line names a missing tool'
+    raise ParityError(f'{label} (route {route}, mode {mode}): missing {missing}, extra {extra}, '
+                      f'duplicates {duplicates}; affected skill lines: {lines}')
 
 
 def references(root=REPO, documents=DOCUMENTS):
@@ -192,12 +217,12 @@ def route_config(generator, stdout):
     return command, [key.removeprefix('cairn_') for key, value in permission.items() if key != '*' and value == 'allow']
 
 
-def served(label, argv, env, expected, allowlist=None):
+def served(label, argv, env, expected, allowlist=None, route=None, mode=None, found=()):
     with facade(argv, env) as (result, wire):
         names = [tool['name'] for tool in result['tools']]
-        compare(label + ' tools/list', expected, names)
+        check_route_tools(label + ' tools/list', route, mode, expected, names, found)
         if allowlist is not None:
-            compare(label + ' allowlist', names, allowlist)
+            check_route_tools(label + ' allowlist', route, mode, expected, allowlist, found)
         schemas = {tool['name']: strip_descriptions(tool['inputSchema']) for tool in result['tools']}
         model_bytes = sum(len(tool['name']) + len(tool.get('description', '')) +
                           len(json.dumps(tool['inputSchema'], separators=(',', ':'))) for tool in result['tools'])
@@ -230,7 +255,7 @@ def check(binary, root, base_environment):
                     raise ParityError(f'{label}: generator failed: {result.stderr}')
                 argv, allowlist = route_config(generator, result.stdout)
                 check_argv(label, argv, flags, profile)
-                names, schemas, wire, model = served(label, argv, env, expected, allowlist)
+                names, schemas, wire, model = served(label, argv, env, expected, allowlist, client, mode, found)
                 effective.setdefault(client, {})[mode] = set(allowlist if allowlist is not None else names)
                 if reference_schemas is None:
                     reference_schemas = schemas
@@ -243,14 +268,15 @@ def check(binary, root, base_environment):
     result = render(binary, 'opencode-config', [*base[:-2], '--memory-only'], env, root)
     outputs.append(result.stdout + result.stderr)
     argv, allowlist = route_config('opencode-config', result.stdout)
-    served('opencode/memory-only', argv, env, MODES['memory'][0])
+    served('opencode/memory-only', argv, env, MODES['memory'][0], route='opencode', mode='memory', found=found)
     compare('opencode/memory-only effective permission', ('cairn_search', 'cairn_pull'), allowlist)
     # Muse launches the facade itself; messaging is on unless CAIRN_MESSAGING=0.
     muse_env = dict(env, CAIRN_BIN=binary, CAIRN_SOCKET=str(root / 'api.sock'), CAIRN_TOKEN_FILE=str(token_file),
                     CAIRN_REPO='fixture:skill-profiles', CAIRN_REGISTER='0', CAIRN_HOME=str(root))
     for mode, messaging in (('messaging', '1'), ('memory', '0')):
         names, _, _, _ = served(f'muse/{mode}', ['sh', str(REPO / 'integrations/muse/mcp/launch.sh')],
-                                dict(muse_env, CAIRN_MESSAGING=messaging), MODES[mode][0])
+                                dict(muse_env, CAIRN_MESSAGING=messaging), MODES[mode][0],
+                                route='muse', mode=mode, found=found)
         effective.setdefault('muse', {})[mode] = set(names)
     # Every advertised native route must serve each tool its skills require
     # when started in the mode the skill names.
@@ -264,7 +290,7 @@ def check(binary, root, base_environment):
             if tool not in effective[route][optional]:
                 raise ParityError(f'{path}:{line} names {tool}, which {route} in {optional} mode does not enable')
     check_windows_plugins()
-    check_negative_cases(binary, root, env, base, outputs)
+    check_negative_cases(binary, root, env, base, outputs, found)
     for output in outputs:
         if secret and secret in output:
             raise ParityError('a generator printed the token file contents')
@@ -285,7 +311,7 @@ def check_windows_plugins():
             raise ParityError(f'{manifest}: no longer the static ssh forced-command contract: {server}')
 
 
-def check_negative_cases(binary, root, env, base, outputs):
+def check_negative_cases(binary, root, env, base, outputs, found):
     def refused(label, generator, args, needle):
         result = render(binary, generator, args, env, root)
         outputs.append(result.stdout + result.stderr)
@@ -295,8 +321,8 @@ def check_negative_cases(binary, root, env, base, outputs):
     def must_fail(label, action):
         try:
             action()
-        except ParityError:
-            return
+        except ParityError as failure:
+            return str(failure)
         raise ParityError(f'negative case passed: {label}')
 
     expected = MODES['messaging'][0]
@@ -304,10 +330,34 @@ def check_negative_cases(binary, root, env, base, outputs):
     must_fail('equal-count substitution', lambda: compare('swap', expected, swapped))
     must_fail('extra grant', lambda: compare('grant', expected, [*expected, 'cairn_documentarian_apply']))
     must_fail('duplicate hides a missing tool', lambda: compare('dup', expected, [*sorted(expected)[1:], sorted(expected)[1]]))
+    # A parsed generated Codex messaging entry with cairn_campaign swapped at
+    # equal count must fail and name the coordinator skill's real lines.
+    entry = render(binary, 'codex-config', [*base, '--messaging'], env, root)
+    _, generated = route_config('codex-config', entry.stdout)
+    swapped_entry = ['cairn_campaigns' if name == 'cairn_campaign' else name for name in generated]
+    coordinator = [f'{path}:{line}' for path, line, tool in found
+                   if tool == 'cairn_campaign' and path == 'skills/cairn-coordinator/SKILL.md']
+    message = must_fail('generated Codex entry with cairn_campaign swapped', lambda: check_route_tools(
+        'codex/messaging/default allowlist', 'codex', 'messaging', MODES['messaging'][0], swapped_entry, found))
+    if len(swapped_entry) != len(generated) or not coordinator or "missing ['cairn_campaign']" not in message \
+            or "extra ['cairn_campaigns']" not in message \
+            or not all(f'{line} requires cairn_campaign' in message for line in coordinator):
+        raise ParityError(f'campaign swap diagnostic lacks the names or coordinator lines {coordinator}: {message}')
+    print('  negative: ' + message)
+    # Exactness does not depend on a skill naming the tool.
+    unreferenced = sorted(MODES['memory'][0] - {tool for _, _, tool in found})
+    if not unreferenced:
+        raise ParityError('every memory tool is named by a skill; choose another unreferenced-tool negative')
+    renamed = [name + '_renamed' if name == unreferenced[0] else name for name in sorted(MODES['memory'][0])]
+    message = must_fail('unreferenced tool swapped', lambda: check_route_tools(
+        'codex/memory/default allowlist', 'codex', 'memory', MODES['memory'][0], renamed, found))
+    if 'no shipped skill line names a missing tool' not in message or unreferenced[0] not in message:
+        raise ParityError(f'unreferenced swap diagnostic is not exact: {message}')
+    print('  negative: ' + message)
     rendered = render(binary, 'codex-config', [*base, '--messaging', '--documentarian'], env, root)
     argv, allowlist = route_config('codex-config', rendered.stdout)
     dropped = [arg for arg in argv if arg != '--documentarian']
-    must_fail('dropped --documentarian', lambda: served('dropped', dropped, env, MODES['documentarian'][0], allowlist))
+    must_fail('dropped --documentarian', lambda: served('dropped', dropped, env, MODES['documentarian'][0], allowlist, 'codex', 'documentarian', found))
     must_fail('argv without the dropped flag', lambda: check_argv('dropped', dropped, ['--messaging', '--documentarian'], None))
     must_fail('unknown skill tool', lambda: check_references([('skills/cairn/SKILL.md', 1, 'cairn_bogus')]))
     must_fail('skill tool outside its profile',
