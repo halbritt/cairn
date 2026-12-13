@@ -1,6 +1,7 @@
 """Exercise the Memories screen in Chromium against a disposable Swarm server.
 
-mise run host:exec -- --timeout 8m --weight 1 -- uv run --project "$HOME/git/uipass" --frozen python -B scripts/check_swarm_memories.py
+Requires Python Playwright and its Chromium browser.
+Run with python3 -B scripts/check_swarm_memories.py
 """
 
 import argparse
@@ -72,7 +73,11 @@ def inspect_browser(browser, url, seed, ids, output):
     page.goto(url)
     for width in (320, 390):
         page.set_viewport_size({"width": width, "height": 740})
-        expect(page.locator(".bottom a:visible")).to_have_count(6)
+        links = page.locator(".bottom a:visible")
+        expect(links).to_have_count(6)
+        assert links.evaluate_all(
+            "links => links.every(a => a.scrollWidth <= a.clientWidth)"
+        ), f"Plant navigation labels overflow their links at {width}px"
         if output:
             page.screenshot(path=output / f"plant-{width}.png")
         page.locator('.bottom a[href="/memories"]').click()
