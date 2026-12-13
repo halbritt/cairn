@@ -526,3 +526,40 @@ func TestConnectProbeReportsFailuresAtTheServerStage(t *testing.T) {
 	connectExecutable = func() (string, error) { return "/opt/other/cairn", nil }
 	check("fail,not_run,not_run,not_run,not_run")
 }
+
+// A foreign write in the window after apply's first comparison must still be
+// detected: the final comparison refuses, and a file that appears in place of
+// an absent one is never replaced.
+func TestConnectRefusesAForeignWriteDuringInstall(t *testing.T) {
+	for _, existing := range []bool{true, false} {
+		f := newPracticeFixture(t)
+		home := f.clientHome(t, "codex")
+		path := filepath.Join(home, "config.toml")
+		if existing {
+			writeFile(t, path, customCodexConfig, 0o600)
+		}
+		preview := mustConnect(t, "preview", "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+		foreign := "# written by another program during apply\n"
+		step := "before-compare"
+		if !existing {
+			step = "before-replace"
+		}
+		connectFault = func(at string) error {
+			if at == step {
+				os.Remove(path)
+				writeFile(t, path, foreign, 0o600)
+			}
+			return nil
+		}
+		_, err := connectRun(t, "apply", "--state-dir", f.stateDir(), "--plan", field(t, preview, "plan", "plan_id").(string))
+		connectFault = nil
+		requireCode(t, err, "CONFLICT")
+		if now, _, _ := fileInfo(t, path); now != foreign {
+			t.Fatalf("existing=%v: the foreign write was replaced", existing)
+		}
+		status := mustConnect(t, "status", "--state-dir", f.stateDir())
+		if leftovers := status["leftover_temp_files"].([]any); len(leftovers) != 0 {
+			t.Fatalf("existing=%v: refused install left a temporary file: %v", existing, leftovers)
+		}
+	}
+}
