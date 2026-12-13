@@ -42,6 +42,28 @@ Scheduled groups use the subscriptions at firing; these three refusals retain a
 skipped occurrence with the refusal code. Scheduling does not move an absolute
 response deadline forward.
 
+## Complete and reply from MCP
+
+`cairn_complete` records the selected result and marks the request delivery
+handled. Its automatic response uses the request event UUID as `causation_id`
+and copies the request's actual `correlation_id`, including a custom value.
+The authenticated member publishes the exact result version to the original
+requester. `reply: false` records completion without publishing a response.
+
+`reply_pending: true` preserves the committed result reference when publication
+could not be confirmed. After a transient failure or lost receipt, retry with
+the same `request_id` and identical arguments. The retry reuses the same result
+and reply publication key.
+
+An older MCP facade could commit an unmatched reply without correlation. A retry
+through the corrected facade then returns `reply_pending` and
+`IDEMPOTENCY_CONFLICT` with the existing result reference. Inspect the group's
+observations and the original reply before attempting repair. For an open group
+with a confirmed unmatched legacy reply, a separately authorized publication
+from the original member can reuse the existing result version with the correct
+causation and correlation. Use a new publication UUID for that explicit repair.
+A closed group stays closed. The member's completed work requires no rerun.
+
 ## Reply explicitly
 
 Use an ordinary `response` publication with:

@@ -639,6 +639,28 @@ func TestCompleteRepliesToRequester(t *testing.T) {
 	f.refused(t, "cairn_complete", map[string]any{"request_id": "x", "delivery_id": deliveryID, "lease_id": leaseID, "body": "Result."}, "request_id must be a UUID")
 }
 
+func TestCompleteReplyRequiresResult(t *testing.T) {
+	f := newMessagingFixture(t, Config{NativeSessionID: "native-self"})
+	inner := f.api.handler
+	f.api.handler = func(call fakeCall) (any, *core.Error) {
+		if call.Operation == "event-complete" {
+			recorded, err := inner(call)
+			delivery := recorded.(core.AgentDelivery)
+			delivery.Result = nil
+			return delivery, err
+		}
+		return inner(call)
+	}
+	args := map[string]any{"request_id": uuid.NewString(), "delivery_id": deliveryID, "lease_id": leaseID, "body": "Synthetic result."}
+	done := f.ok(t, "cairn_complete", args)
+	if done["reply_pending"] != true || done["reply_error"] != "completion returned no result reference" || done["reply_event_id"] != nil {
+		t.Fatalf("unexpected completion without a result: %v", done)
+	}
+	if got := operations(f.api.taken()); !reflect.DeepEqual(got, []string{"agent-directory", "event-complete"}) {
+		t.Fatalf("unexpected operations: %v", got)
+	}
+}
+
 func TestAckRenewAndStatus(t *testing.T) {
 	f := newMessagingFixture(t, Config{NativeSessionID: "native-self"})
 	request := uuid.NewString()
@@ -669,12 +691,18 @@ func TestAckRenewAndStatus(t *testing.T) {
 	}
 }
 
-// TestMessagingAgainstStore sends a request between two registered sessions
-// through the real API and store.
-func TestMessagingAgainstStore(t *testing.T) {
+type messagingStoreFixture struct {
+	ctx    context.Context
+	dsn    string
+	repo   string
+	client *localapi.Client
+}
+
+func newMessagingStoreFixture(t *testing.T, wrap func(http.Handler) http.Handler) *messagingStoreFixture {
+	t.Helper()
 	dsn := testDatabase(t)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
 	op, err := core.Open(ctx, dsn, core.Channel{Principal: "operator:mcp-test", Operator: true})
 	if err != nil {
 		t.Fatal(err)
@@ -692,24 +720,39 @@ func TestMessagingAgainstStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer api.Close()
-	client := serveAPI(t, api)
-	register := func(native string) core.AgentInstance {
-		var instance core.AgentInstance
-		if err := client.Call(ctx, "agent-register", core.RegisterAgentRequest{RequestID: uuid.NewString(), Repo: repo, Binding: "mcp-test", NativeSessionID: native, Metadata: core.AgentMetadata{Harness: "claude", Project: "cairn", Workspace: "/work/cairn", State: "idle", DeliveryMode: "existing-session"}}, &instance); err != nil {
-			t.Fatal(err)
-		}
-		return instance
+	t.Cleanup(api.Close)
+	var handler http.Handler = api
+	if wrap != nil {
+		handler = wrap(api)
 	}
-	sender, receiver := register("native-sender"), register("native-receiver")
-	session := func(native string) *messagingFixture {
-		server, err := NewServer(client, Config{Scope: core.Scope{Repo: repo, TaskID: "task", RunID: "run"}, AvailableTokens: 32000, Messaging: true, NativeSessionID: native})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return &messagingFixture{session: connect(t, ctx, server)}
+	return &messagingStoreFixture{ctx: ctx, dsn: dsn, repo: repo, client: serveAPI(t, handler)}
+}
+
+func (f *messagingStoreFixture) register(t *testing.T, native string) core.AgentInstance {
+	t.Helper()
+	var instance core.AgentInstance
+	req := core.RegisterAgentRequest{RequestID: uuid.NewString(), Repo: f.repo, Binding: "mcp-test", NativeSessionID: native, Metadata: core.AgentMetadata{Harness: "claude", Project: "cairn", Workspace: "/work/cairn", State: "idle", DeliveryMode: "existing-session"}}
+	if err := f.client.Call(f.ctx, "agent-register", req, &instance); err != nil {
+		t.Fatal(err)
 	}
-	a, b := session("native-sender"), session("native-receiver")
+	return instance
+}
+
+func (f *messagingStoreFixture) session(t *testing.T, agent core.AgentInstance) *messagingFixture {
+	t.Helper()
+	server, err := NewServer(f.client, Config{Scope: core.Scope{Repo: f.repo, TaskID: "task", RunID: "run"}, AvailableTokens: 32000, Messaging: true, NativeSessionID: agent.NativeSessionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &messagingFixture{session: connect(t, f.ctx, server)}
+}
+
+// TestMessagingAgainstStore sends a request between two registered sessions
+// through the real API and store.
+func TestMessagingAgainstStore(t *testing.T) {
+	f := newMessagingStoreFixture(t, nil)
+	sender, receiver := f.register(t, "native-sender"), f.register(t, "native-receiver")
+	a, b := f.session(t, sender), f.session(t, receiver)
 
 	if self := a.ok(t, "cairn_agents", map[string]any{"agent": "self"})["agents"].([]any)[0].(map[string]any); self["agent_id"] != sender.AgentID || self["execution_id"] != sender.ExecutionID {
 		t.Fatalf("self: %v", self)
