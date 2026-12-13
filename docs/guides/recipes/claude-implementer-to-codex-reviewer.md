@@ -41,17 +41,21 @@ if [[ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_COMMON_DIR:-}${
   echo "Unset inherited GIT_* overrides before running this recipe." >&2
   exit 1
 fi
+umask 077
 export PATH="$PWD/bin:$PATH"
 mkdir -p "$HOME/.cache"
-export RECIPE_ROOT
-RECIPE_ROOT="$(mktemp -d "$HOME/.cache/cairn-recipe2.XXXXXXXX")"
-export ORIGIN_REPO="$RECIPE_ROOT/orchard-origin.git"
-export SEED_REPO="$RECIPE_ROOT/orchard-seed"
-export IMPL_WT="$RECIPE_ROOT/orchard-impl"
-export REVIEW_WT="$RECIPE_ROOT/orchard-review"
-export CAIRN_HOME="$RECIPE_ROOT/cairn-home"
-export COLLECTION="practice:orchard-review"
 unset CAIRN_DATABASE_URL
+RECIPE_ROOT="$(mktemp -d "$HOME/.cache/cairn-recipe2.XXXXXXXX")"
+export RECIPE_ROOT_REAL
+RECIPE_ROOT_REAL="$(realpath -e "$RECIPE_ROOT")"
+export RECIPE_ROOT="$RECIPE_ROOT_REAL"
+printf '%s\n' "$RECIPE_ROOT_REAL" > "$RECIPE_ROOT_REAL/.cairn-recipe2-root"
+export ORIGIN_REPO="$RECIPE_ROOT_REAL/orchard-origin.git"
+export SEED_REPO="$RECIPE_ROOT_REAL/orchard-seed"
+export IMPL_WT="$RECIPE_ROOT_REAL/orchard-impl"
+export REVIEW_WT="$RECIPE_ROOT_REAL/orchard-review"
+export CAIRN_HOME="$RECIPE_ROOT_REAL/cairn-home"
+export COLLECTION="practice:orchard-review"
 
 install -d -m 0700 "$RECIPE_ROOT/git-hooks" "$RECIPE_ROOT/git-template"
 cat <<EOF > "$RECIPE_ROOT/gitconfig"
@@ -108,19 +112,23 @@ fixture, and generate isolated MCP configs without modifying `$HOME/.claude` or
 `$HOME/.codex`:
 
 ```sh
+umask 077
 export PATH="$PWD/bin:$PATH"
-export RECIPE_ROOT="/absolute/path/to/cairn-recipe2.XXXXXXXX"
-export CAIRN_HOME="$RECIPE_ROOT/cairn-home"
+unset CAIRN_DATABASE_URL
+RECIPE_ROOT="/absolute/path/to/cairn-recipe2.XXXXXXXX"
+RECIPE_ROOT_REAL="$(realpath -e "$RECIPE_ROOT")"
+[[ ! -L "$RECIPE_ROOT" && -f "$RECIPE_ROOT/.cairn-recipe2-root" && "$(cat "$RECIPE_ROOT/.cairn-recipe2-root")" == "$RECIPE_ROOT_REAL" ]]
+export CAIRN_HOME="$RECIPE_ROOT_REAL/cairn-home"
 export CAIRN_SOCKET="$CAIRN_HOME/api.sock"
 export CAIRN_TOKEN_FILE="$CAIRN_HOME/event-profiles/practice.token"
-export SEED_REPO="$RECIPE_ROOT/orchard-seed"
-export IMPL_WT="$RECIPE_ROOT/orchard-impl"
-export REVIEW_WT="$RECIPE_ROOT/orchard-review"
+export SEED_REPO="$RECIPE_ROOT_REAL/orchard-seed"
+export IMPL_WT="$RECIPE_ROOT_REAL/orchard-impl"
+export REVIEW_WT="$RECIPE_ROOT_REAL/orchard-review"
 export COLLECTION="practice:orchard-review"
-export GIT_CONFIG_GLOBAL="$RECIPE_ROOT/gitconfig"
+export GIT_CONFIG_GLOBAL="$RECIPE_ROOT_REAL/gitconfig"
 export GIT_CONFIG_SYSTEM=/dev/null
 export GIT_CONFIG_NOSYSTEM=1
-export GIT_TEMPLATE_DIR="$RECIPE_ROOT/git-template"
+export GIT_TEMPLATE_DIR="$RECIPE_ROOT_REAL/git-template"
 export GIT_ALLOW_PROTOCOL=file
 
 git -C "$IMPL_WT" remote get-url --push origin
@@ -129,16 +137,15 @@ git -C "$REVIEW_WT" remote get-url origin
 cairn claude-config \
   --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" \
   --repo "$COLLECTION" --task orchard-review --run claude-impl \
-  --client-harness claude --tool-profile compact/2 --messaging > "$RECIPE_ROOT/cairn-claude.json"
+  --client-harness claude --tool-profile compact/2 --messaging > "$RECIPE_ROOT_REAL/cairn-claude.json"
 
-install -d -m 0700 "$RECIPE_ROOT/codex-home"
-if [[ -f "$HOME/.codex/auth.json" ]]; then
-  install -m 0600 "$HOME/.codex/auth.json" "$RECIPE_ROOT/codex-home/auth.json"
-fi
+install -d -m 0700 "$RECIPE_ROOT_REAL/codex-home"
+# Keep credentials out of practice state; if this isolated profile needs sign-in, run:
+# CODEX_HOME="$RECIPE_ROOT_REAL/codex-home" codex login
 cairn codex-config \
   --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" \
   --repo "$COLLECTION" --codex-thread \
-  --client-harness codex --tool-profile compact/2 --messaging > "$RECIPE_ROOT/codex-home/config.toml"
+  --client-harness codex --tool-profile compact/2 --messaging > "$RECIPE_ROOT_REAL/codex-home/config.toml"
 ```
 
 For manual practice without native hooks, register two distinct sessions with
@@ -264,23 +271,32 @@ Prompt Codex:
 ## 6. Cleanup
 
 1. Exit both practice client sessions.
-2. In Terminal 2 (the shell holding `$IMPL_AGENT`, `$REVIEW_AGENT`, and
-   `$CAIRN_TOKEN_FILE`), leave both sessions **while `cairn serve` is still
-   running**:
+2. In Terminal 2 (the shell holding `$IMPL_AGENT`, `$REVIEW_AGENT`,
+   `$CAIRN_SOCKET`, and `$CAIRN_TOKEN_FILE`), verify the exact practice fixture
+   and endpoint **before** leaving sessions while `cairn serve` is still running:
 
    ```sh
-   cairn agents leave --token-file "$CAIRN_TOKEN_FILE" --agent-id "$IMPL_AGENT" --execution-id "$IMPL_EXEC"
-   cairn agents leave --token-file "$CAIRN_TOKEN_FILE" --agent-id "$REVIEW_AGENT" --execution-id "$REVIEW_EXEC"
+   [[ -z "${CAIRN_DATABASE_URL:-}" && -n "${RECIPE_ROOT_REAL:-}" && ! -L "$RECIPE_ROOT_REAL" ]]
+   [[ -f "$RECIPE_ROOT_REAL/.cairn-recipe2-root" && ! -L "$RECIPE_ROOT_REAL/.cairn-recipe2-root" ]]
+   [[ "$(cat "$RECIPE_ROOT_REAL/.cairn-recipe2-root")" == "$RECIPE_ROOT_REAL" ]]
+   [[ "${CAIRN_SOCKET:-}" == "$RECIPE_ROOT_REAL/cairn-home/api.sock" && -S "$CAIRN_SOCKET" && ! -L "$CAIRN_SOCKET" ]]
+   [[ "${CAIRN_TOKEN_FILE:-}" == "$RECIPE_ROOT_REAL/cairn-home/event-profiles/practice.token" && -f "$CAIRN_TOKEN_FILE" && ! -L "$CAIRN_TOKEN_FILE" ]]
+   cairn agents leave --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" --agent-id "$IMPL_AGENT" --execution-id "$IMPL_EXEC"
+   cairn agents leave --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" --agent-id "$REVIEW_AGENT" --execution-id "$REVIEW_EXEC"
    ```
 
-3. In Terminal 1 (the shell owning `$CAIRN_HOME` and `$RECIPE_ROOT`), press
-   `Ctrl-C` to stop `cairn serve`, then stop the store and remove only confirmed
-   fixture paths if `cairn store stop` succeeds (preserving state on stop failure):
+3. In Terminal 1 (the shell owning `$RECIPE_ROOT`, `$RECIPE_ROOT_REAL`, and
+   `$CAIRN_HOME`), press `Ctrl-C` to stop `cairn serve`. Guard every path,
+   marker, and unset `CAIRN_DATABASE_URL` **before** running `cairn store stop`
+   or removing worktrees, preserving state if any step fails:
 
    ```sh
-   if cairn store stop && [[ -n "${RECIPE_ROOT:-}" && "$RECIPE_ROOT" == "$HOME/.cache/cairn-recipe2."* ]]; then
-     git -C "$SEED_REPO" worktree remove "$IMPL_WT"
-     git -C "$SEED_REPO" worktree remove "$REVIEW_WT"
-     rm -rf -- "$RECIPE_ROOT"
-   fi
+   [[ -z "${CAIRN_DATABASE_URL:-}" && -n "${RECIPE_ROOT:-}" && -n "${RECIPE_ROOT_REAL:-}" && -n "${CAIRN_HOME:-}" ]]
+   [[ ! -L "$RECIPE_ROOT" && ! -L "$CAIRN_HOME" && -f "$RECIPE_ROOT/.cairn-recipe2-root" && ! -L "$RECIPE_ROOT/.cairn-recipe2-root" ]]
+   [[ "$(realpath -e "$RECIPE_ROOT")" == "$RECIPE_ROOT_REAL" && "$(cat "$RECIPE_ROOT/.cairn-recipe2-root")" == "$RECIPE_ROOT_REAL" ]]
+   [[ "$(realpath -e "$CAIRN_HOME")" == "$RECIPE_ROOT_REAL/cairn-home" ]]
+   CAIRN_HOME="$RECIPE_ROOT_REAL/cairn-home" cairn store stop && \
+     git -C "$SEED_REPO" worktree remove "$IMPL_WT" && \
+     git -C "$SEED_REPO" worktree remove "$REVIEW_WT" && \
+     rm -rf -- "$RECIPE_ROOT_REAL"
    ```
