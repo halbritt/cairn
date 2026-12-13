@@ -1,0 +1,207 @@
+# Connect command reference
+
+`cairn connect` adds Cairn's memory facade to one client home. Every change goes
+through four explicit steps: preview, apply, verify and undo. It is alpha. It
+supports two targets, and it reports each proof stage separately so that a
+generated file or a server probe is never mistaken for a connected client.
+
+```text
+cairn connect preview --client codex|claude --home DIR [--project DIR]
+    (--practice ROOT --role seed|recall | --profile NAME --repo COLLECTION)
+    [--tools memory|read-only]
+cairn connect apply  --state-dir DIR --plan PLAN_ID
+cairn connect undo   --state-dir DIR (--receipt RECEIPT_ID | --all)
+cairn connect status --state-dir DIR [--repair]
+cairn connect verify --state-dir DIR --receipt RECEIPT_ID --stage probe
+cairn connect verify --state-dir DIR --receipt RECEIPT_ID --stage open --seed cli
+cairn connect verify --state-dir DIR --challenge CHALLENGE_ID --stage check \
+    --answer FILE|- [--client-evidence FILE]
+```
+
+Output is the usual `cairn.response/1` JSON envelope. Connect never reads a
+token, restarts a client, or edits global settings.
+
+## Supported targets
+
+| Client | File that changes | `--home` |
+| --- | --- | --- |
+| Codex | `DIR/config.toml`, user scope | The `CODEX_HOME` directory. There is no implicit default; start Codex with `CODEX_HOME=DIR`. |
+| Claude Code | `PROJECT/.mcp.json`, project scope | The directory holding `.claude.json` (`HOME` or `CLAUDE_CONFIG_DIR`). It is read only. |
+
+Connect refuses these and names the existing route instead:
+
+- Claude Code user or local scope. Running sessions rewrite `.claude.json`, so a
+  compare-before-replace edit would race them. Use `cairn claude-config` with
+  `claude mcp add-json`.
+- OpenCode, Agy, Hermes, Muse and the Windows plugins. Use their generators or
+  [guides](../mcp/overview.md).
+- Messaging and documentarian facades. Use `codex-config` or `claude-config`
+  and merge the entry manually.
+
+## Preview and apply
+
+Preview resolves the socket, the token file path and the collection from the
+practice manifest or the profile, and builds the entry with the same generator
+code as `codex-config` and `claude-config`. The token file's ownership and mode
+are checked; its content is never read. Preview writes an owner-only plan and
+prints:
+
+- a redacted minimal diff (your home directory shows as `~`; unchanged lines
+  are only counted)
+- findings: `block` stops apply and carries a repair, `warn` and `info` explain
+  shadowing, plugins, consent and how to start the client with this home
+- the apply command
+
+Preview blocks on:
+
+- another entry that runs Cairn under a different name
+- a Codex project layer `PROJECT/.codex/config.toml` that defines
+  `[mcp_servers.cairn]`
+- a Claude Code local-scope `cairn` entry for the project, which overrides the
+  project file
+
+Plugin declarations under the client home that serve Cairn produce a warning,
+because connect cannot tell whether the plugin is enabled.
+
+Apply changes only the selected file, and only if it still holds the previewed
+bytes, mode and generated entry. Otherwise it refuses with `CONFLICT` and asks
+for a new preview. The write sequence:
+
+1. Write a journaled temporary file in the same directory, with the original
+   mode (`0600` when the file was absent), and sync it.
+2. Compare the target with the plan again.
+3. Replace the target with `rename`. A missing original is created with `link`,
+   which never replaces a file that appeared in the meantime.
+
+A private backup of the original bytes stays in the state directory. Applying
+the same entry again writes nothing and reports `changed: false`.
+
+The edit keeps every other byte:
+
+- Codex: only the `[mcp_servers.cairn]` table is replaced or appended. Comments
+  and blank lines before the next table stay. The file must still parse
+  afterwards, every setting other than the cairn entry must compare equal, and
+  the entry must equal the generated one.
+- Claude Code: only `mcpServers.cairn` is replaced or inserted, by byte offset.
+
+Connect refuses input it cannot edit unambiguously and says how to fix it:
+
+- dotted or inline cairn keys
+- a top-level inline `mcp_servers` value
+- `[mcp_servers.cairn.*]` sub-tables or `[[mcp_servers.cairn]]`
+- duplicate tables or JSON keys
+- CRLF line endings or a byte-order mark
+- JSON with comments
+- a symbolic link, a hard-linked file, a foreign owner, or a group- or
+  world-writable file or directory
+
+## Tools and grants
+
+`--tools memory` allows the ten memory tools. `--tools read-only` (the default
+for the recall role) lists seven of them in the Codex allowlist, leaving out
+`cairn_remember`, `cairn_edit` and `cairn_assess`. The facade serves all ten
+either way.
+
+Verify reports the served tools, the allowlist and the effective tools
+separately. Claude Code has no generated allowlist, so read-only is not
+enforced there and preview says so. Neither client's own approval prompts are
+inspected.
+
+## Undo and status
+
+Undo restores the backup, or removes a file that was absent before, only while
+the file still holds exactly the bytes that apply installed. After any other
+edit it refuses with `CONFLICT` and tells you how to remove the cairn entry by
+hand.
+
+`undo --all` works from the newest receipt back. Run it before deleting a
+practice root: if any change cannot be undone it reports `refused` and exits
+nonzero.
+
+Status derives each receipt's state from the file's current bytes:
+
+- `installed`, `not_installed` or `changed_since_apply`
+- `undone` or `no_change`
+
+It also counts `unresolved` changes and lists leftover temporary files from
+interrupted applies. `status --repair` removes a leftover only when both journal
+records name it and its device, inode and owner match. A file that merely has a
+matching name is never removed.
+
+## Verify
+
+Verify has five stages. Each one passes, fails, stays `unverified`, or is
+`not_run`. `connected` is true only when all five pass.
+
+| Stage | What passes it |
+| --- | --- |
+| generated | The entry generated now equals the applied one, and its allowlist names only served tools. |
+| applied | The file holds the applied bytes and entry, and no checked layer shadows it. |
+| server_responding | This command launches the installed command over stdio, gets exactly the memory tool set, and `cairn_client_info` reports the API available. For a practice root the API revision must equal the manifest's `api_build`. This is a probe, not a client. |
+| client_seen | Client evidence: a Claude Code transcript from the recall home's `projects` directory. It must hold one session that started after the challenge opened, in the recall project, whose prompts did not contain the record ID or value, with successful `mcp__cairn__` tool results. |
+| exact_recall | The answer's record ID, version and value all match, the record still has that version, and the client's own `cairn_pull` result holds the whole body of that version. |
+
+`--stage open --seed cli` needs a recall-role practice receipt whose first three
+stages pass. It saves three records through the practice's own profiles:
+
+- the decision, holding a fresh random value after neutral text
+- a local-only decoy
+- a wrong-collection decoy
+
+The challenge keeps only digests, never the value. It then prints the question
+for a new session of the recall client: the project and a public tag only.
+
+`--stage check` reads the client's JSON answer, which must be exactly
+`{"record_id":"…","version":N,"value":"…"}`.
+
+| Problem | Stage that fails |
+| --- | --- |
+| Missing or group-readable token file, unready practice run, stopped API | server_responding |
+| Session that started before the challenge, prompt that carried the answer, session in another directory | client_seen |
+| Made-up value | exact_recall (value mismatch) |
+| Local-only decoy | exact_recall (destination) |
+| Other collection | exact_recall (collection) |
+| Record changed after open | exact_recall (invalidated) |
+
+A matching answer with no evidence leaves client_seen and exact_recall
+`unverified`. This applies to a pasted answer too.
+
+## Practice root
+
+With `--practice ROOT`, connect reads the owner-only `ROOT/practice.json`
+(schema `cairn.practice/1`) created by the practice package. It treats none of
+the paths as authority:
+
+- every path must be absolute and clean
+- `cairn_home` must be inside the root, the socket and token files inside
+  `cairn_home`, and the marker inside the root
+- the collection must be `practice/<practice_id>`; the decoy collection is
+  `practice/<practice_id>-decoy`
+- token files must be owner-only and the three profiles distinct
+- the marker and binary must match their digests
+
+Inherited `CAIRN_DATABASE_URL`, `CAIRN_SOCKET`, `CAIRN_TOKEN_FILE`,
+`CAIRN_API_URL`, `CAIRN_PROFILE` and a different `CAIRN_HOME` are refused.
+Readiness comes from `cairn-practice status --root ROOT --json`, which must
+report a top-level `"ready": true`.
+
+Connect state lives in `ROOT/connect` (owner-only, immutable records). With
+`--profile` it lives in `CAIRN_HOME/connect`.
+
+## Limits
+
+- Codex client evidence is not supported in v1, so Codex `client_seen` and
+  whole-pull recall stay `unverified`.
+- Seeding through a live client A is not supported; `--seed cli` is scripted
+  and labelled as such.
+- Client evidence is a file the same Unix user can write. It is checked but
+  cannot be authenticated.
+- A recall session running as the same user could read the practice store
+  outside Cairn.
+- There is a brief window between the final comparison and the rename. Clients
+  do not lock their configuration.
+- Plugin enablement is not resolved.
+- Codex project trust is not checked; a project layer is reported whether or
+  not the project is trusted.
+- An API without a build revision fails `server_responding` against a practice
+  manifest.

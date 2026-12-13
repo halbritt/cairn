@@ -1,0 +1,528 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/halbritt/cairn/core"
+)
+
+type practiceFixture struct {
+	base, root, home string
+	manifest         practiceManifest
+}
+
+func writeFile(t *testing.T, path string, data string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(data), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mkdirMode(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Mkdir(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newPracticeFixture builds a synthetic retained practice root: real Unix
+// socket, owner-only token files that are never read, and a fake
+// cairn-practice status command that reports ready while ROOT/ready exists.
+func newPracticeFixture(t *testing.T) practiceFixture {
+	t.Helper()
+	for _, name := range append(connectOperationalEnv, "CAIRN_HOME") {
+		t.Setenv(name, "")
+	}
+	base, err := os.MkdirTemp("", "cc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	base, _ = filepath.EvalSymlinks(base)
+	f := practiceFixture{base: base, root: filepath.Join(base, "practice")}
+	mkdirMode(t, f.root, 0o700)
+	f.home = filepath.Join(f.root, "home")
+	mkdirMode(t, f.home, 0o700)
+	mkdirMode(t, filepath.Join(f.home, "event-profiles"), 0o700)
+	listener, err := net.Listen("unix", filepath.Join(f.home, "api.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	m := practiceManifest{Schema: practiceSchema, PracticeID: "p1", CairnHome: f.home, Socket: filepath.Join(f.home, "api.sock"), Collection: "practice/p1", APIBuild: "abc123"}
+	for role, profile := range map[string]*practiceProfile{"seed": &m.Profiles.Seed, "recall": &m.Profiles.Recall, "decoy": &m.Profiles.Decoy} {
+		profile.Name = "practice-" + role
+		profile.TokenFile = filepath.Join(f.home, "event-profiles", profile.Name+".token")
+		writeFile(t, profile.TokenFile, "synthetic-"+role, 0o600)
+	}
+	m.Marker = filepath.Join(f.root, "marker")
+	writeFile(t, m.Marker, "practice marker p1\n", 0o600)
+	m.MarkerSHA256 = sha256Hex([]byte("practice marker p1\n"))
+	m.Binary = filepath.Join(base, "cairn-binary")
+	writeFile(t, m.Binary, "synthetic binary", 0o700)
+	m.BinarySHA256 = sha256Hex([]byte("synthetic binary"))
+	f.manifest = m
+	f.writeManifest(t, m)
+	writeFile(t, filepath.Join(f.root, "ready"), "", 0o600)
+	status := filepath.Join(base, "cairn-practice")
+	writeFile(t, status, "#!/bin/sh\nif [ -e \"$3/ready\" ]; then echo '{\"ready\":true}'; else echo '{\"ready\":false}'; fi\n", 0o700)
+	previousStatus, previousExecutable := practiceStatusCommand, connectExecutable
+	practiceStatusCommand = func() (string, error) { return status, nil }
+	connectExecutable = func() (string, error) { return "/opt/cairn/bin/cairn", nil }
+	t.Cleanup(func() { practiceStatusCommand, connectExecutable = previousStatus, previousExecutable })
+	return f
+}
+
+func (f practiceFixture) writeManifest(t *testing.T, m practiceManifest) {
+	t.Helper()
+	raw, _ := json.Marshal(m)
+	path := filepath.Join(f.root, "practice.json")
+	os.Remove(path)
+	writeFile(t, path, string(raw), 0o600)
+}
+
+func (f practiceFixture) clientHome(t *testing.T, name string) string {
+	t.Helper()
+	path := filepath.Join(f.base, name)
+	mkdirMode(t, path, 0o700)
+	return path
+}
+
+func (f practiceFixture) stateDir() string { return filepath.Join(f.root, "connect") }
+
+func connectRun(t *testing.T, args ...string) (map[string]any, error) {
+	t.Helper()
+	value, err := run(context.Background(), append([]string{"connect"}, args...), strings.NewReader(""))
+	raw, marshalErr := json.Marshal(value)
+	if marshalErr != nil {
+		t.Fatal(marshalErr)
+	}
+	var data map[string]any
+	_ = json.Unmarshal(raw, &data)
+	return data, err
+}
+
+func mustConnect(t *testing.T, args ...string) map[string]any {
+	t.Helper()
+	data, err := connectRun(t, args...)
+	if err != nil {
+		t.Fatalf("connect %v: %v (%v)", args, err, data)
+	}
+	return data
+}
+
+func field(t *testing.T, data map[string]any, path ...string) any {
+	t.Helper()
+	var value any = data
+	for _, key := range path {
+		object, ok := value.(map[string]any)
+		if !ok {
+			t.Fatalf("no %v in %v", path, data)
+		}
+		value = object[key]
+	}
+	return value
+}
+
+func requireCode(t *testing.T, err error, code string) {
+	t.Helper()
+	if err == nil || core.Code(err) != code {
+		t.Fatalf("error = %v, want %s", err, code)
+	}
+}
+
+func (f practiceFixture) previewApply(t *testing.T, args ...string) (string, map[string]any) {
+	t.Helper()
+	preview := mustConnect(t, append([]string{"preview"}, args...)...)
+	plan := field(t, preview, "plan", "plan_id").(string)
+	applied := mustConnect(t, "apply", "--state-dir", f.stateDir(), "--plan", plan)
+	return field(t, applied, "receipt", "receipt_id").(string), applied
+}
+
+func fileInfo(t *testing.T, path string) (string, time.Time, os.FileMode) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(path)
+	return string(data), info.ModTime(), info.Mode().Perm()
+}
+
+const customCodexConfig = `# personal settings, keep me
+model = "local"
+
+[mcp_servers.custom]   # unrelated custom entry
+command = "/usr/bin/custom tool"
+args = ["--flag"]
+`
+
+func TestConnectCodexChangesOnlySelectedHomeAndRepeatsWithZeroBytes(t *testing.T) {
+	f := newPracticeFixture(t)
+	selected, other := f.clientHome(t, "codex-b"), f.clientHome(t, "codex-a")
+	writeFile(t, filepath.Join(selected, "config.toml"), customCodexConfig, 0o640)
+	writeFile(t, filepath.Join(other, "config.toml"), customCodexConfig, 0o600)
+	receipt, applied := f.previewApply(t, "--client", "codex", "--home", selected, "--practice", f.root, "--role", "recall")
+	if applied["changed"] != true {
+		t.Fatalf("first apply did not change: %v", applied)
+	}
+	text, mtime, mode := fileInfo(t, filepath.Join(selected, "config.toml"))
+	if !strings.HasPrefix(text, customCodexConfig) || !strings.Contains(text, "[mcp_servers.cairn]") || mode != 0o640 {
+		t.Fatalf("selected home: mode %o\n%s", mode, text)
+	}
+	if !strings.Contains(text, `"--codex-thread"`) || strings.Contains(text, `"cairn_remember"`) {
+		t.Fatalf("recall role should use thread scope and the read-only allowlist:\n%s", text)
+	}
+	if untouched, _, _ := fileInfo(t, filepath.Join(other, "config.toml")); untouched != customCodexConfig {
+		t.Fatalf("unselected home changed:\n%s", untouched)
+	}
+	time.Sleep(20 * time.Millisecond)
+	_, second := f.previewApply(t, "--client", "codex", "--home", selected, "--practice", f.root, "--role", "recall")
+	again, mtimeAgain, _ := fileInfo(t, filepath.Join(selected, "config.toml"))
+	if second["changed"] != false || again != text || !mtimeAgain.Equal(mtime) {
+		t.Fatalf("second run changed bytes or mtime: %v", second)
+	}
+	undo := mustConnect(t, "undo", "--state-dir", f.stateDir(), "--receipt", receipt)
+	if results := undo["results"].([]any); results[0].(map[string]any)["result"] != "undone" {
+		t.Fatalf("undo = %v", undo)
+	}
+	if restored, _, restoredMode := fileInfo(t, filepath.Join(selected, "config.toml")); restored != customCodexConfig || restoredMode != 0o640 {
+		t.Fatalf("undo did not restore the original bytes and mode (%o):\n%s", restoredMode, restored)
+	}
+	status := mustConnect(t, "status", "--state-dir", f.stateDir())
+	if status["unresolved"].(float64) != 0 {
+		t.Fatalf("status after undo = %v", status)
+	}
+}
+
+func TestConnectRefusesChangedInputBetweenPreviewAndApply(t *testing.T) {
+	f := newPracticeFixture(t)
+	home := f.clientHome(t, "codex")
+	path := filepath.Join(home, "config.toml")
+	writeFile(t, path, customCodexConfig, 0o600)
+	preview := mustConnect(t, "preview", "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+	edited := customCodexConfig + "\n# edited by another tool\n"
+	writeFile(t, path, edited, 0o600)
+	_, err := connectRun(t, "apply", "--state-dir", f.stateDir(), "--plan", field(t, preview, "plan", "plan_id").(string))
+	requireCode(t, err, "CONFLICT")
+	if now, _, _ := fileInfo(t, path); now != edited {
+		t.Fatal("a refused apply changed the file")
+	}
+	// An executable change after preview makes the plan stale.
+	preview = mustConnect(t, "preview", "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+	connectExecutable = func() (string, error) { return "/opt/other/cairn", nil }
+	_, err = connectRun(t, "apply", "--state-dir", f.stateDir(), "--plan", field(t, preview, "plan", "plan_id").(string))
+	requireCode(t, err, "CONFLICT")
+}
+
+func TestConnectAbsentFileIsCreatedPrivateAndUndoRemovesIt(t *testing.T) {
+	f := newPracticeFixture(t)
+	home := f.clientHome(t, "codex")
+	receipt, _ := f.previewApply(t, "--client", "codex", "--home", home, "--practice", f.root, "--role", "seed")
+	text, _, mode := fileInfo(t, filepath.Join(home, "config.toml"))
+	if mode != 0o600 || !strings.Contains(text, `"connect-seed"`) || !strings.Contains(text, `"cairn_remember"`) {
+		t.Fatalf("created file mode %o:\n%s", mode, text)
+	}
+	mustConnect(t, "undo", "--state-dir", f.stateDir(), "--receipt", receipt)
+	if _, err := os.Lstat(filepath.Join(home, "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("undo left the created file: %v", err)
+	}
+}
+
+func TestConnectUndoRefusesForeignEditAndUndoAllGoesNewestFirst(t *testing.T) {
+	f := newPracticeFixture(t)
+	home := f.clientHome(t, "codex")
+	path := filepath.Join(home, "config.toml")
+	writeFile(t, path, customCodexConfig, 0o600)
+	first, _ := f.previewApply(t, "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall", "--tools", "memory")
+	_, _ = f.previewApply(t, "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+	if _, err := connectRun(t, "undo", "--state-dir", f.stateDir(), "--receipt", first); err == nil {
+		t.Fatal("undoing an older receipt under a newer one was accepted")
+	}
+	mustConnect(t, "undo", "--state-dir", f.stateDir(), "--all")
+	if restored, _, _ := fileInfo(t, path); restored != customCodexConfig {
+		t.Fatalf("undo --all did not restore the original:\n%s", restored)
+	}
+	receipt, _ := f.previewApply(t, "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+	text, _, _ := fileInfo(t, path)
+	foreign := text + "\n# user edit after apply\n"
+	writeFile(t, path, foreign, 0o600)
+	data, err := connectRun(t, "undo", "--state-dir", f.stateDir(), "--receipt", receipt)
+	requireCode(t, err, "CONFLICT")
+	if now, _, _ := fileInfo(t, path); now != foreign {
+		t.Fatal("refused undo changed the file")
+	}
+	if !strings.Contains(field(t, data, "results").([]any)[0].(map[string]any)["repair"].(string), "manually") {
+		t.Fatalf("refusal has no repair: %v", data)
+	}
+	status := mustConnect(t, "status", "--state-dir", f.stateDir())
+	if status["unresolved"].(float64) != 1 {
+		t.Fatalf("status should report one unresolved change: %v", status)
+	}
+}
+
+func TestConnectInterruptedWriteKeepsTargetAndJournalsLeftover(t *testing.T) {
+	for _, step := range []string{"after-temp-create", "before-compare", "before-replace"} {
+		t.Run(step, func(t *testing.T) {
+			f := newPracticeFixture(t)
+			home := f.clientHome(t, "codex")
+			path := filepath.Join(home, "config.toml")
+			writeFile(t, path, customCodexConfig, 0o600)
+			preview := mustConnect(t, "preview", "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+			connectFault = func(at string) error {
+				if at == step {
+					return invalid("simulated interruption at " + at)
+				}
+				return nil
+			}
+			_, err := connectRun(t, "apply", "--state-dir", f.stateDir(), "--plan", field(t, preview, "plan", "plan_id").(string))
+			connectFault = nil
+			if err == nil {
+				t.Fatal("interrupted apply reported success")
+			}
+			if now, _, _ := fileInfo(t, path); now != customCodexConfig {
+				t.Fatal("interrupted apply changed the target")
+			}
+			status := mustConnect(t, "status", "--state-dir", f.stateDir())
+			leftovers := status["leftover_temp_files"].([]any)
+			if len(leftovers) != 1 || leftovers[0].(map[string]any)["verified"] != true {
+				t.Fatalf("leftovers = %v", leftovers)
+			}
+			if receipts := status["receipts"].([]any); receipts[0].(map[string]any)["state"] != "not_installed" {
+				t.Fatalf("receipt state = %v", receipts)
+			}
+			repaired := mustConnect(t, "status", "--state-dir", f.stateDir(), "--repair")
+			temp := repaired["leftover_temp_files"].([]any)[0].(map[string]any)
+			if temp["removed"] != true {
+				t.Fatalf("verified leftover not removed: %v", temp)
+			}
+			if _, err := os.Lstat(temp["temp"].(string)); !os.IsNotExist(err) {
+				t.Fatal("leftover temporary file still exists")
+			}
+			// The plan applies cleanly after the repair.
+			preview = mustConnect(t, "preview", "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+			mustConnect(t, "apply", "--state-dir", f.stateDir(), "--plan", field(t, preview, "plan", "plan_id").(string))
+		})
+	}
+}
+
+func TestConnectNeverRemovesUnjournaledTemporaryFile(t *testing.T) {
+	f := newPracticeFixture(t)
+	home := f.clientHome(t, "codex")
+	mustConnect(t, "preview", "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+	id := newConnectID()
+	target := filepath.Join(home, "config.toml")
+	temp := connectTempName(target, id)
+	pending, _ := connectStatePath(f.stateDir(), "pending", id, ".json")
+	if err := writeConnectStateFile(pending, connectTempJournal{Schema: connectJournalSchema, AttemptID: id, Target: target, Temp: temp}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, temp, "someone else's file with a matching name", 0o600)
+	status := mustConnect(t, "status", "--state-dir", f.stateDir(), "--repair")
+	leftover := status["leftover_temp_files"].([]any)[0].(map[string]any)
+	if leftover["verified"] != false || leftover["removed"] == true {
+		t.Fatalf("unverified leftover handled as connect's own: %v", leftover)
+	}
+	if _, err := os.Lstat(temp); err != nil {
+		t.Fatal("unverified temporary file was removed")
+	}
+}
+
+func TestConnectRefusesUnsafeTargetsAndAlteredState(t *testing.T) {
+	f := newPracticeFixture(t)
+	args := func(home string) []string {
+		return []string{"preview", "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall"}
+	}
+	link := f.clientHome(t, "codex-link")
+	writeFile(t, filepath.Join(f.base, "elsewhere.toml"), "", 0o600)
+	if err := os.Symlink(filepath.Join(f.base, "elsewhere.toml"), filepath.Join(link, "config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connectRun(t, args(link)...); err == nil {
+		t.Error("symlinked config.toml accepted")
+	}
+	shared := f.clientHome(t, "codex-shared")
+	os.Chmod(shared, 0o777)
+	if _, err := connectRun(t, args(shared)...); err == nil {
+		t.Error("world-writable home accepted")
+	}
+	real := f.clientHome(t, "codex-real")
+	if err := os.Symlink(real, filepath.Join(f.base, "codex-alias")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connectRun(t, args(filepath.Join(f.base, "codex-alias"))...); err == nil {
+		t.Error("symlinked home accepted")
+	}
+	if _, err := connectRun(t, args(filepath.Join(f.base, "missing"))...); err == nil {
+		t.Error("missing home accepted")
+	}
+
+	home := f.clientHome(t, "codex")
+	preview := mustConnect(t, args(home)...)
+	planID := field(t, preview, "plan", "plan_id").(string)
+	planPath, _ := connectStatePath(f.stateDir(), "plans", planID, ".json")
+	original, _ := os.ReadFile(planPath)
+	os.Chmod(planPath, 0o644)
+	if _, err := connectRun(t, "apply", "--state-dir", f.stateDir(), "--plan", planID); err == nil {
+		t.Error("group-readable plan accepted")
+	}
+	os.Chmod(planPath, 0o600)
+	var plan map[string]any
+	json.Unmarshal(original, &plan)
+	plan["extra"] = true
+	raw, _ := json.Marshal(plan)
+	writeFile(t, planPath, string(raw), 0o600)
+	if _, err := connectRun(t, "apply", "--state-dir", f.stateDir(), "--plan", planID); err == nil {
+		t.Error("plan with an unknown field accepted")
+	}
+	delete(plan, "extra")
+	plan["command"] = []string{"/tmp/evil", "mcp"}
+	raw, _ = json.Marshal(plan)
+	writeFile(t, planPath, string(raw), 0o600)
+	_, err := connectRun(t, "apply", "--state-dir", f.stateDir(), "--plan", planID)
+	requireCode(t, err, "CONFLICT")
+	if _, err := connectRun(t, "apply", "--state-dir", f.stateDir(), "--plan", "../plans/"+planID); err == nil {
+		t.Error("path-like plan identifier accepted")
+	}
+	if _, err := connectRun(t, "apply", "--state-dir", f.stateDir()+"/", "--plan", planID); err == nil {
+		t.Error("unclean state directory accepted")
+	}
+	if _, err := os.Lstat(filepath.Join(home, "config.toml")); !os.IsNotExist(err) {
+		t.Fatal("a refused apply created the client file")
+	}
+}
+
+func TestConnectClaudeProjectScopeAndShadowingLocalEntry(t *testing.T) {
+	f := newPracticeFixture(t)
+	home, project := f.clientHome(t, "claude-home"), f.clientHome(t, "claude-project")
+	writeFile(t, filepath.Join(project, ".mcp.json"), "{\n  \"mcpServers\": {\n    \"custom\": {\"command\": \"/bin/custom\"}\n  }\n}\n", 0o644)
+	receipt, _ := f.previewApply(t, "--client", "claude", "--home", home, "--project", project, "--practice", f.root, "--role", "recall")
+	text, _, mode := fileInfo(t, filepath.Join(project, ".mcp.json"))
+	if mode != 0o644 || !strings.Contains(text, `"custom": {"command": "/bin/custom"}`) || !strings.Contains(text, `"connect-recall"`) {
+		t.Fatalf("project file mode %o:\n%s", mode, text)
+	}
+	preview := mustConnect(t, "preview", "--client", "claude", "--home", home, "--project", project, "--practice", f.root, "--role", "recall")
+	codes := []string{}
+	for _, finding := range field(t, preview, "plan", "findings").([]any) {
+		codes = append(codes, finding.(map[string]any)["code"].(string))
+	}
+	if !strings.Contains(strings.Join(codes, ","), "ROLE_NOT_ENFORCED") {
+		t.Fatalf("read-only Claude role should warn that it is not enforced: %v", codes)
+	}
+	mustConnect(t, "undo", "--state-dir", f.stateDir(), "--receipt", receipt)
+	state, _ := json.Marshal(map[string]any{"projects": map[string]any{project: map[string]any{"mcpServers": map[string]any{"cairn": map[string]any{"command": "/x/cairn", "args": []string{"mcp"}}}}}})
+	writeFile(t, filepath.Join(home, ".claude.json"), string(state), 0o600)
+	data, err := connectRun(t, "preview", "--client", "claude", "--home", home, "--project", project, "--practice", f.root, "--role", "recall")
+	if err == nil || !strings.Contains(err.Error(), "LOCAL_SCOPE_SHADOWS") || !strings.Contains(err.Error(), "claude mcp remove cairn --scope local") {
+		t.Fatalf("local shadow not blocked with a repair: %v %v", err, data)
+	}
+}
+
+func TestConnectRefusesUnsupportedCombinations(t *testing.T) {
+	f := newPracticeFixture(t)
+	home := f.clientHome(t, "home")
+	for name, args := range map[string][]string{
+		"opencode":          {"--client", "opencode", "--home", home, "--practice", f.root, "--role", "recall"},
+		"messaging":         {"--client", "codex", "--home", home, "--practice", f.root, "--role", "recall", "--tools", "messaging"},
+		"documentarian":     {"--client", "codex", "--home", home, "--practice", f.root, "--role", "recall", "--tools", "documentarian"},
+		"claude-no-project": {"--client", "claude", "--home", home, "--practice", f.root, "--role", "recall"},
+		"both-sources":      {"--client", "codex", "--home", home, "--practice", f.root, "--role", "recall", "--profile", "x", "--repo", "y"},
+		"no-home":           {"--client", "codex", "--practice", f.root, "--role", "recall"},
+		"bad-role":          {"--client", "codex", "--home", home, "--practice", f.root, "--role", "decoy"},
+		"positional":        {"--client", "codex", "--home", home, "--practice", f.root, "--role", "recall", "extra"},
+	} {
+		if _, err := connectRun(t, append([]string{"preview"}, args...)...); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+func TestConnectDoesNotTrustManifestPaths(t *testing.T) {
+	f := newPracticeFixture(t)
+	home := f.clientHome(t, "home")
+	preview := func() error {
+		_, err := connectRun(t, "preview", "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+		return err
+	}
+	if err := preview(); err != nil {
+		t.Fatalf("valid manifest refused: %v", err)
+	}
+	mutations := map[string]func(m *practiceManifest){
+		"collection":    func(m *practiceManifest) { m.Collection = "operational/repo" },
+		"token-outside": func(m *practiceManifest) { m.Profiles.Recall.TokenFile = filepath.Join(f.base, "cairn-binary") },
+		"home-outside":  func(m *practiceManifest) { m.CairnHome = f.base },
+		"relative":      func(m *practiceManifest) { m.Socket = "home/api.sock" },
+		"marker-digest": func(m *practiceManifest) { m.MarkerSHA256 = strings.Repeat("0", 64) },
+		"binary-digest": func(m *practiceManifest) { m.BinarySHA256 = strings.Repeat("1", 64) },
+		"same-profiles": func(m *practiceManifest) { m.Profiles.Decoy.Name = m.Profiles.Recall.Name },
+		"schema":        func(m *practiceManifest) { m.Schema = "cairn.practice/2" },
+	}
+	for name, mutate := range mutations {
+		m := f.manifest
+		mutate(&m)
+		f.writeManifest(t, m)
+		if err := preview(); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	f.writeManifest(t, f.manifest)
+	t.Setenv("CAIRN_DATABASE_URL", "postgres:///operational")
+	if err := preview(); err == nil {
+		t.Error("inherited CAIRN_DATABASE_URL accepted")
+	}
+	t.Setenv("CAIRN_DATABASE_URL", "")
+	os.Chmod(f.manifest.Profiles.Recall.TokenFile, 0o644)
+	if err := preview(); err == nil {
+		t.Error("group-readable token file accepted at preview")
+	}
+	os.Chmod(f.manifest.Profiles.Recall.TokenFile, 0o600)
+	os.Remove(filepath.Join(f.root, "ready"))
+	if err := preview(); err == nil || !strings.Contains(err.Error(), "not ready") {
+		t.Errorf("not-ready practice accepted: %v", err)
+	}
+}
+
+func TestConnectProbeReportsFailuresAtTheServerStage(t *testing.T) {
+	f := newPracticeFixture(t)
+	home := f.clientHome(t, "codex")
+	receipt, _ := f.previewApply(t, "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+	check := func(want string) map[string]any {
+		t.Helper()
+		report := mustConnect(t, "verify", "--state-dir", f.stateDir(), "--receipt", receipt, "--stage", "probe")
+		statuses := []string{}
+		for _, stage := range report["stages"].([]any) {
+			statuses = append(statuses, stage.(map[string]any)["status"].(string))
+		}
+		if strings.Join(statuses, ",") != want || report["connected"] != false {
+			t.Fatalf("stages = %v, want %s (%v)", statuses, want, report)
+		}
+		return report
+	}
+	os.Remove(filepath.Join(f.root, "ready"))
+	if report := check("pass,pass,fail,not_run,not_run"); report["first_failing"] != "server_responding" {
+		t.Fatalf("first failing = %v", report["first_failing"])
+	}
+	writeFile(t, filepath.Join(f.root, "ready"), "", 0o600)
+	os.Chmod(f.manifest.Profiles.Recall.TokenFile, 0o644)
+	check("pass,pass,fail,not_run,not_run")
+	os.Chmod(f.manifest.Profiles.Recall.TokenFile, 0o600)
+	text, _, _ := fileInfo(t, filepath.Join(home, "config.toml"))
+	writeFile(t, filepath.Join(home, "config.toml"), text+"# edit\n", 0o600)
+	check("pass,fail,not_run,not_run,not_run")
+	writeFile(t, filepath.Join(home, "config.toml"), text, 0o600)
+	connectExecutable = func() (string, error) { return "/opt/other/cairn", nil }
+	check("fail,not_run,not_run,not_run,not_run")
+}

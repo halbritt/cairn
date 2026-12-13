@@ -134,6 +134,9 @@ func dispatch(ctx context.Context, args []string, input io.Reader) (any, error) 
 		}
 		return nil, relayRemote(ctx, args[1:])
 	}
+	if args[0] == "connect" {
+		return connectCommand(ctx, args[1:], input)
+	}
 	if args[0] == "opencode-install" {
 		executable, err := os.Executable()
 		if err != nil {
