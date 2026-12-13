@@ -30,6 +30,7 @@ type DeliveryRecord = {
     expect_next_by?: string, expect_by?: string, task_deadline?: string,
     from: string, created_at: string,
     causation_id?: string, correlation_id?: string, ref: RecordRef,
+    response_group?: { deadline: string, partial_policy: string },
     destination: { type: string, name: string },
   },
 }
@@ -613,8 +614,8 @@ export const ack = validatedTool({
 
 export const complete = validatedTool({
   description: profiledDescription(
-    "Finish a claimed request: save body as its result note and record handling atomically, then publish that result to the requester as a response caused by the request. reply_pending true means the completion is recorded but the response was not published; retry with the same request_id and identical arguments. Set reply false to record the result without answering. Other external effects need their own idempotency." + messagingIdentityNote,
-    "Finish a claimed request: save body as the result, record handling, and publish it to the requester as a response. reply_pending means retry with identical arguments.",
+    "Finish a claimed request: save body as its result note and record handling atomically, then publish that result to the requester. The reply names the request event as its cause and carries the request's correlation ID. reply_pending true means completion was recorded and the current reply could not be confirmed. Retry transient failures or lost receipts with the same request_id and identical arguments. Inspect a publication conflict before attempting repair. Set reply false to record the result without answering. Other external effects need their own idempotency." + messagingIdentityNote,
+    "Save result, mark handled, reply. If reply_pending, retry transient failures or lost receipts with identical args. Inspect publication conflicts before repair.",
   ),
   args: {
     request_id: z.string().describe("A UUID chosen before completing; reuse it with identical arguments to retry."),
@@ -662,17 +663,28 @@ export const complete = validatedTool({
       } else if (!delivery.event.from) {
         result.reply_error = "request has no sender to answer"
       } else {
+        const { event_id, correlation_id, response_group, from } = delivery.event
         try {
           const event = await call(config, context, ["event-publish"], {
             request_id: derivedRequestID(args.request_id, "cairn_complete/response"),
             repo: config.repo, kind: "response", ref: delivery.result,
-            destination: { type: "agent", name: delivery.event.from }, causation_id: delivery.event.event_id,
+            destination: { type: "agent", name: from }, causation_id: event_id,
+            ...(correlation_id ? { correlation_id } : {}),
             ...(args.summary ? { summary: args.summary } : {}),
           }, ref) as { event_id?: string }
           delete result.reply_pending
           result.reply_event_id = event.event_id
         } catch (err) {
-          result.reply_error = err instanceof Error ? err.message : "Cairn operation failed; inspect the local API connection and service"
+          let message = err instanceof Error ? err.message : "Cairn operation failed; inspect the local API connection and service"
+          if (correlation_id && message.startsWith("IDEMPOTENCY_CONFLICT:")) {
+            message += `. The request event UUID is ${event_id}. ` +
+              "A conflict can result from changed arguments under the same request_id or a reply that an older adapter committed without correlation. " +
+              "Inspect the existing reply before attempting repair."
+            if (response_group) {
+              message += ` The authorized group owner can inspect observations with \`cairn response-group ${event_id}\` (raw operation \`event-group\`).`
+            }
+          }
+          result.reply_error = message
         }
       }
     }

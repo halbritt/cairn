@@ -24,6 +24,19 @@ def uuidv5_sha1(namespace_uuid: str, purpose: str) -> str:
     return str(uuid.uuid5(uuid.UUID(namespace_uuid), purpose))
 
 
+def isolated_opencode_env(work, config_path):
+    env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
+    for key, folder in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"),
+                        ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state")]:
+        directory = work / folder
+        directory.mkdir()
+        env[key] = str(directory)
+    seed_opencode_plugin_deps(work / "config/opencode", work / ".opencode")
+    return dict(env, OPENCODE_CONFIG=str(config_path), OPENCODE_DISABLE_AUTOUPDATE="true",
+                OPENCODE_DISABLE_MODELS_FETCH="true", OPENCODE_DISABLE_DEFAULT_PLUGINS="true",
+                CAIRN_OPENCODE_TOOL_PROFILE="compact/1")
+
+
 FAKE_CAIRN_CLI = r'''#!/usr/bin/python3
 import json, pathlib, subprocess, sys, uuid
 
@@ -105,6 +118,19 @@ elif op == "create":
 elif op == "event-publish":
     if body["kind"] in state.get("fail_publish", []):
         fail("ADMISSION_REFUSED", "synthetic refusal")
+    if body["kind"] == "response" and "reply_receipts" in state:
+        key = body["request_id"]
+        if key == state.get("refused_reply"):
+            fail("ADMISSION_REFUSED", "synthetic refusal before publication")
+        receipts = state["reply_receipts"]
+        if key in receipts:
+            if receipts[key] != body:
+                fail("IDEMPOTENCY_CONFLICT", "request UUID already used with different content")
+        else:
+            receipts[key] = body
+            state_path.write_text(json.dumps(state))
+            if key == state.get("lost_reply_receipt"):
+                sys.exit(1)
     event_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, body["request_id"]))
     ok({
         "event_id": event_id,
@@ -126,9 +152,9 @@ elif op == "history":
         fail("NOT_FOUND", "synthetic missing source")
     ok({"record_id": body["record_id"], "versions": [{"version": body["version"], "body": state["source_body"]}]})
 elif op in ("event-complete", "event-renew"):
-    d = dict(state["delivery"], state="completed")
+    d = dict(state.get("completion_deliveries", {}).get(body["delivery_id"], state["delivery"]), state="completed")
     if body.get("draft"):
-        d["result"] = {"record_id": state["result_record"], "version": 1}
+        d["result"] = {"record_id": state["result_record"], "version": state.get("result_version", 1)}
     else:
         d["event"] = dict(d["event"], kind="notice")
     ok(d)
@@ -168,6 +194,192 @@ class OpenCodeMessagingToolsTests(unittest.TestCase):
     def tearDownClass(cls):
         if hasattr(cls, "_tmp"):
             cls._tmp.cleanup()
+
+    def test_completion_reply_correlation_and_retry(self):
+        work = self.root / "completion"
+        work.mkdir()
+        repo = "fixture:opencode-completion"
+        subprocess.run(
+            [str(self.cairn_bin), "opencode-install", "--project", str(work),
+             "--socket", str(work / "absent.sock"), "--token-file", str(work / "absent.token"),
+             "--repo", repo, "--messaging"],
+            check=True, capture_output=True, text=True, timeout=15,
+        )
+        fake_cli = work / "fake-cairn"
+        fake_cli.write_text(FAKE_CAIRN_CLI, encoding="utf-8")
+        fake_cli.chmod(0o700)
+        settings_path = work / ".opencode/cairn.json"
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        settings["executable"] = str(fake_cli)
+        settings_path.write_text(json.dumps(settings), encoding="utf-8")
+        config_path = work / "opencode.json"
+        config_path.write_text(json.dumps({
+            "model": "fixture/probe",
+            "provider": {"fixture": {"npm": "@ai-sdk/openai-compatible", "name": "Completion fixture",
+                         "options": {"baseURL": "http://127.0.0.1:1/v1", "apiKey": "unused"},
+                         "models": {"probe": {"name": "Probe"}}}},
+            "permission": {"*": "deny", "cairn_complete": "allow"},
+        }), encoding="utf-8")
+        env = isolated_opencode_env(work, config_path)
+
+        def uid():
+            return str(uuid.uuid4())
+
+        worker, execution, requester, source_record = uid(), uid(), uid(), uid()
+        result_ref = {"record_id": uid(), "version": 7}
+        deliveries = {}
+
+        def complete_args(*, grouped=False, correlation=None, reply=True):
+            event = {"event_id": uid(), "causation_id": uid(), "kind": "request", "from": f"agent/{requester}",
+                     "created_at": "2026-11-18T00:00:00Z", "ref": {"record_id": source_record, "version": 3},
+                     "destination": {"type": "agent", "name": f"agent/{worker}"}}
+            if grouped:
+                event["response_group"] = {"deadline": "2026-11-18T00:05:00Z", "partial_policy": "all"}
+                event["correlation_id"] = correlation or event["event_id"]
+            elif correlation:
+                event["correlation_id"] = correlation
+            delivery, lease = uid(), uid()
+            deliveries[delivery] = {"delivery_id": delivery, "lease_id": lease, "state": "leased", "event": event}
+            args = dict(request_id=uid(), delivery_id=delivery, lease_id=lease, agent_id=worker,
+                        execution_id=execution, body="Selected fixture result.", summary="Fixture result")
+            if not reply:
+                args["reply"] = False
+            return args
+
+        def reply_key(args):
+            return uuidv5_sha1(args["request_id"], "cairn_complete/response")
+
+        def expected_publish(args):
+            event = deliveries[args["delivery_id"]]["event"]
+            publish = dict(request_id=reply_key(args), kind="response", repo=repo, ref=result_ref,
+                           destination={"type": "agent", "name": f"agent/{requester}"},
+                           causation_id=event["event_id"], summary=args["summary"])
+            if "correlation_id" in event:
+                publish["correlation_id"] = event["correlation_id"]
+            return publish
+
+        grouped = complete_args(grouped=True, correlation=uid())
+        legacy = complete_args(grouped=True, correlation=uid())
+        plain = complete_args()
+        ungrouped_custom = complete_args(correlation=uid())
+        lost = complete_args(grouped=True)
+        refused = complete_args(grouped=True)
+        quiet = complete_args(grouped=True, reply=False)
+        legacy_publish = expected_publish(legacy)
+        del legacy_publish["correlation_id"]
+        state_path = work / "state.json"
+        state_path.write_text(json.dumps({
+            "delivery": deliveries[grouped["delivery_id"]], "completion_deliveries": deliveries,
+            "result_record": result_ref["record_id"], "result_version": result_ref["version"],
+            "reply_receipts": {reply_key(legacy): legacy_publish},
+            "lost_reply_receipt": reply_key(lost), "refused_reply": reply_key(refused),
+        }), encoding="utf-8")
+        calls_path = work / "calls.jsonl"
+
+        def invoke(args):
+            calls_path.unlink(missing_ok=True)
+            proc = subprocess.run(
+                [self.opencode, "debug", "agent", "build", "--pure", "--tool", "cairn_complete",
+                 "--params", json.dumps(args)], cwd=work, env=env, stdin=subprocess.DEVNULL,
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            output = json.loads(json.loads(proc.stdout)["result"]["output"])
+            calls = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
+            expect_reply = args.get("reply", True)
+            self.assertEqual([call["op"] for call in calls],
+                             ["event-complete", "event-publish"] if expect_reply else ["event-complete"])
+            for call in calls:
+                self.assertEqual((call["agent_id"], call["execution_id"]), (worker, execution))
+            completion = calls[0]["body"]
+            self.assertEqual(completion["request_id"], args["request_id"])
+            self.assertEqual(completion["delivery_id"], args["delivery_id"])
+            self.assertEqual(completion["lease_id"], args["lease_id"])
+            self.assertEqual(completion["draft"]["body"], args["body"])
+            self.assertEqual(output["delivery"]["result"], result_ref)
+            if expect_reply:
+                self.assertEqual(calls[1]["body"], expected_publish(args))
+            return output
+
+        def assert_conflict(output, args):
+            self.assertIs(output.get("reply_pending"), True)
+            self.assertNotIn("reply_event_id", output)
+            error = output["reply_error"]
+            event = deliveries[args["delivery_id"]]["event"]
+            for text in ("IDEMPOTENCY_CONFLICT:", f"request event UUID is {event['event_id']}",
+                         "A conflict can result from changed arguments under the same request_id",
+                         "or a reply that an older adapter committed without correlation",
+                         "Inspect the existing reply before attempting repair"):
+                self.assertIn(text, error)
+            if "response_group" in event:
+                self.assertIn(f"authorized group owner can inspect observations with `cairn response-group {event['event_id']}`", error)
+                self.assertIn("raw operation `event-group`", error)
+            else:
+                self.assertNotIn("response-group", error)
+                self.assertNotIn("event-group", error)
+
+        def receipts():
+            return json.loads(state_path.read_text(encoding="utf-8"))["reply_receipts"]
+
+        with self.subTest("grouped custom correlation and changed summary"):
+            original = invoke(grouped)
+            self.assertTrue(original.get("reply_event_id"))
+            self.assertNotIn("reply_pending", original)
+            committed = receipts()
+            changed = dict(grouped, summary="Different valid summary")
+            assert_conflict(invoke(changed), changed)
+            self.assertEqual(invoke(grouped), original)
+            self.assertEqual(receipts(), committed)
+
+        with self.subTest("already committed legacy reply"):
+            committed = receipts()
+            assert_conflict(invoke(legacy), legacy)
+            self.assertEqual(receipts(), committed)
+
+        with self.subTest("ungrouped replies"):
+            self.assertTrue(invoke(plain).get("reply_event_id"))
+            self.assertTrue(invoke(ungrouped_custom).get("reply_event_id"))
+            committed = receipts()
+            changed = dict(ungrouped_custom, summary="Different ungrouped summary")
+            assert_conflict(invoke(changed), changed)
+            self.assertEqual(receipts(), committed)
+
+        with self.subTest("grouped default correlation and a lost publication receipt"):
+            uncertain = invoke(lost)
+            self.assertIs(uncertain.get("reply_pending"), True)
+            self.assertNotIn("reply_event_id", uncertain)
+            self.assertIn("Cairn CLI failed", uncertain["reply_error"])
+            self.assertNotIn("older adapter", uncertain["reply_error"])
+            committed = receipts()
+            self.assertEqual(committed[reply_key(lost)], expected_publish(lost))
+            recovered = invoke(lost)
+            self.assertEqual(recovered["reply_event_id"], str(uuid.uuid5(uuid.NAMESPACE_DNS, reply_key(lost))))
+            self.assertNotIn("reply_pending", recovered)
+            self.assertEqual(receipts(), committed)
+
+        with self.subTest("publication refused and reply suppressed"):
+            committed = receipts()
+            pending = invoke(refused)
+            self.assertIs(pending.get("reply_pending"), True)
+            self.assertEqual(pending["reply_error"], "ADMISSION_REFUSED: synthetic refusal before publication")
+            self.assertNotIn("reply_event_id", pending)
+            suppressed = invoke(quiet)
+            self.assertNotIn("reply_pending", suppressed)
+            self.assertNotIn("reply_event_id", suppressed)
+            self.assertEqual(receipts(), committed)
+
+        for profile in ("compact/1", "full"):
+            with self.subTest(profile=profile):
+                proc = subprocess.run(
+                    ["node", "--input-type=module", "--eval",
+                     "import {pathToFileURL} from 'node:url'; "
+                     "console.log((await import(pathToFileURL(process.argv[1]).href)).complete.description)",
+                     str(work / ".opencode/tools/cairn.ts")], cwd=work, stdin=subprocess.DEVNULL,
+                    env=dict(env, CAIRN_OPENCODE_TOOL_PROFILE=profile), capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                for text in ("reply_pending", "transient failures or lost receipts", "identical", "publication conflict"):
+                    self.assertIn(text, proc.stdout)
 
     def test_messaging_tools_end_to_end_and_compact_profile(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -317,20 +529,7 @@ class OpenCodeMessagingToolsTests(unittest.TestCase):
         }
         config_path = work / "opencode.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
-        env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
-        for key, folder in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"),
-                            ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state")]:
-            d = work / folder
-            d.mkdir()
-            env[key] = str(d)
-        seed_opencode_plugin_deps(work / "config/opencode", work / ".opencode")
-        env.update(
-            OPENCODE_CONFIG=str(config_path),
-            OPENCODE_DISABLE_AUTOUPDATE="true",
-            OPENCODE_DISABLE_MODELS_FETCH="true",
-            OPENCODE_DISABLE_DEFAULT_PLUGINS="true",
-            CAIRN_OPENCODE_TOOL_PROFILE="compact/1",
-        )
+        env = isolated_opencode_env(work, config_path)
         thread.start()
         try:
             proc = subprocess.run(
