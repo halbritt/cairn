@@ -140,8 +140,10 @@ def mcp_session(command, expected_tools=None):
 claude_srv = json.loads((demo / "cairn-claude.json").read_text())["mcpServers"]["cairn"]
 nonce = uuid.uuid4().hex[:12]
 decision_body = (
-    f"Orchard practice batch export policy ({nonce}): format timestamps in UTC "
-    f"(RFC 3339 Z), use delimiter '|', and prefix files 'orchard_v4_{nonce}'."
+    "Orchard practice batch export policy for downstream table reconciliations "
+    "across multi-region CSV pipelines: always normalize source timestamps before "
+    "row comparisons, use UTC (RFC 3339 Z), delimit fields with '|', and name "
+    f"outputs 'orchard_v4_{nonce}'."
 )
 save_req = str(uuid.uuid4())
 
@@ -184,7 +186,10 @@ with mcp_session([codex_srv["command"], *codex_srv["args"]], set(codex_srv["enab
     found = tool("cairn_search", dict(query="Orchard practice batch export policy"),
                  meta={"threadId": "codex-fresh-1"})
     require(len(found["index"]) == 1, repr(found))
-    pulled = tool("cairn_pull", found["index"][0]["pull_arguments"],
+    preview = found["index"][0]
+    require(nonce not in preview.get("summary", ""), repr(preview))
+    require({"request_id", "receipt_id", "handle"} <= set(preview["pull_arguments"].keys()), repr(preview))
+    pulled = tool("cairn_pull", preview["pull_arguments"],
                   meta={"threadId": "codex-fresh-1"})
     rec = pulled["selection"]["record"]
     require(rec["record_id"] == saved["record_id"], repr(rec))

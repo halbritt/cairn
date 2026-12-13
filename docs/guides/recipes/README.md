@@ -13,15 +13,17 @@ and disposable PostgreSQL state.
 
 The scripts under `examples/recipes/` start a disposable PostgreSQL cluster and
 `cairn serve` under `$HOME/.cache`, generate isolated client configurations,
-exercise the negative and retry paths, and clean up owned state on exit:
+exercise negative controls and idempotent retries, and clean up owned state on
+exit:
 
 - `01-decision-recall.sh` exercises config generation and **stdio JSON-RPC MCP**
   calls against `cairn mcp`.
 - `02-worktree-review.sh` exercises `--messaging` config generation,
   **CLI session coordination** (`cairn agents`, `agent send`, `inbox next`,
-  `complete`, `publish`, `ack`), a **stdio JSON-RPC MCP** `tools/list` check on
-  `cairn mcp --messaging`, and isolated local Git worktrees.
+  `complete`, `publish`, `ack`), **stdio JSON-RPC MCP** messaging checks
+  (`tools/list`, `cairn_agents`, `cairn_event_status`) against `cairn mcp --messaging`,
+  and isolated local Git worktrees.
 
 Neither script launches real `claude` or `codex` model sessions or modifies
 `$HOME/.claude` or `$HOME/.codex`. End-to-end qualification with live model
-sessions remains pending.
+sessions remains separate.

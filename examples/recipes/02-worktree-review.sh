@@ -12,7 +12,7 @@ for tool in jq git python3; do
 done
 python3 -B -c 'import tomllib' 2>/dev/null || { echo 'Python 3.11+ with tomllib is required.' >&2; exit 1; }
 
-if [[ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_OBJECT_DIRECTORY:-}${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}${GIT_COMMON_DIR:-}${GIT_CONFIG_PARAMETERS:-}${GIT_CONFIG_COUNT:-}${GIT_SSH_COMMAND:-}" ]]; then
+if [[ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_OBJECT_DIRECTORY:-}${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}${GIT_COMMON_DIR:-}${GIT_CONFIG:-}${GIT_CONFIG_GLOBAL:-}${GIT_CONFIG_SYSTEM:-}${GIT_CONFIG_NOSYSTEM:-}${GIT_CONFIG_PARAMETERS:-}${GIT_CONFIG_COUNT:-}${GIT_TEMPLATE_DIR:-}${GIT_EXEC_PATH:-}${GIT_ALLOW_PROTOCOL:-}${GIT_SSH_COMMAND:-}" ]]; then
     echo 'Refusing inherited Git override environment variables.' >&2
     exit 1
 fi
@@ -71,12 +71,35 @@ for ((i=0; i<100; i++)); do
 done
 "$cli" agent --profile practice version >/dev/null || { cat "$demo/server.log" >&2; exit 1; }
 
-echo "1. Prepare isolated Orchard fixture repo, local-only remote, and two external worktrees."
+echo "1. Isolate Git config/hooks/templates/file-only transport and create external worktrees."
+install -d -m 0700 "$demo/git-hooks" "$demo/git-template"
+cat <<EOF > "$demo/gitconfig"
+[user]
+	name = Orchard Practice
+	email = practice@orchard.example
+[core]
+	hooksPath = $demo/git-hooks
+[init]
+	templateDir = $demo/git-template
+	defaultBranch = main
+[protocol]
+	allow = never
+[protocol "file"]
+	allow = always
+[commit]
+	gpgsign = false
+[tag]
+	gpgsign = false
+EOF
+export GIT_CONFIG_GLOBAL="$demo/gitconfig"
+export GIT_CONFIG_SYSTEM=/dev/null
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_TEMPLATE_DIR="$demo/git-template"
+export GIT_ALLOW_PROTOCOL=file
+
 origin_repo="$demo/orchard-origin.git"
 git init --bare -q "$origin_repo"
 git clone -q "$origin_repo" "$seed_repo" 2>/dev/null
-git -C "$seed_repo" config user.name "Orchard Practice"
-git -C "$seed_repo" config user.email "practice@orchard.example"
 printf '# Orchard disposable fixture\n' > "$seed_repo/README.md"
 printf '__pycache__/\n*.pyc\n' > "$seed_repo/.gitignore"
 git -C "$seed_repo" add README.md .gitignore
@@ -85,12 +108,13 @@ git -C "$seed_repo" push -q -u origin HEAD:main
 base_sha=$(git -C "$seed_repo" rev-parse HEAD)
 git -C "$seed_repo" worktree add -q -b impl/utc-export "$impl_wt" "$base_sha"
 git -C "$seed_repo" worktree add -q --detach "$review_wt" "$base_sha"
-git -C "$impl_wt" config user.name "Orchard Implementer"
-git -C "$impl_wt" config user.email "impl@orchard.example"
 
 for repo_dir in "$seed_repo" "$impl_wt" "$review_wt"; do
     [[ "$(git -C "$repo_dir" remote get-url origin)" == "$origin_repo" ]]
+    [[ "$(git -C "$repo_dir" remote get-url --push origin)" == "$origin_repo" ]]
+    [[ "$(git -C "$repo_dir" config --get core.hooksPath)" == "$demo/git-hooks" ]]
 done
+git -C "$impl_wt" ls-remote --heads origin >/dev/null
 
 echo "2. Generate --messaging configs, probe 18-tool stdio MCP, and register sessions."
 sock="$CAIRN_HOME/api.sock"
@@ -127,7 +151,7 @@ claude_cfg = json.loads(pathlib.Path(sys.argv[1]).read_text())["mcpServers"]["ca
 require("--messaging" in claude_cfg["args"], repr(claude_cfg))
 codex_cfg = tomllib.loads(pathlib.Path(sys.argv[2]).read_text())["mcp_servers"]["cairn"]
 require("--messaging" in codex_cfg["args"], repr(codex_cfg))
-require(set(codex_cfg["enabled_tools"]) == (memory_tools | session_tools), repr(codex_cfg["enabled_tools"]))
+require((memory_tools | session_tools) <= set(codex_cfg["enabled_tools"]), repr(codex_cfg["enabled_tools"]))
 
 env = dict(os.environ, CAIRN_DATABASE_URL="host=/absent-mcp-client dbname=denied")
 env.pop("HOME", None)
@@ -235,25 +259,59 @@ git -C "$review_wt" checkout -q --detach "$cand_sha"
 [[ "$(git -C "$review_wt" rev-parse HEAD)" == "$cand_sha" ]]
 [[ -z "$(git -C "$review_wt" status --porcelain)" ]]
 
-if (cd "$review_wt" && python3 -B -m unittest discover -s . -p 'test_*.py') >"$demo/test-r1.log" 2>&1; then
-    echo "Expected seeded defect to fail in Round 1" >&2
-    exit 1
-fi
-grep -qE '^Ran 1 test ' "$demo/test-r1.log"
-grep -qE '^FAILED \(failures=1\)$' "$demo/test-r1.log"
-grep -q 'FAIL: test_utc_z_format' "$demo/test-r1.log"
-grep -q '+02:00' "$demo/test-r1.log"
+check_seeded_defect_log() {
+    local rc=$1 log=$2
+    [[ "$rc" -eq 1 ]] || return 1
+    grep -qE '^Ran 1 test ' "$log" || return 1
+    grep -qE '^FAILED \(failures=1\)$' "$log" || return 1
+    grep -qE '^FAIL: test_utc_z_format ' "$log" || return 1
+    grep -qF "AssertionError: '2026-12-13T17:00:00+02:00' != '2026-12-13T15:00:00Z'" "$log" || return 1
+}
 
+check_positive_pass_log() {
+    local rc=$1 log=$2
+    [[ "$rc" -eq 0 ]] || return 1
+    grep -qE '^test_utc_z_format .* \.\.\. ok$' "$log" || return 1
+    grep -qE '^Ran 1 test ' "$log" || return 1
+    grep -q '^OK$' "$log" || return 1
+}
+
+# Adversarial negative controls for reviewer log validators.
+printf 'usage: bad arg\n' > "$demo/adv-exit2.log"
+! check_seeded_defect_log 2 "$demo/adv-exit2.log"
+printf 'Ran 0 tests in 0.000s\n\nOK\n' > "$demo/adv-zero.log"
+! check_seeded_defect_log 1 "$demo/adv-zero.log"
+! check_positive_pass_log 0 "$demo/adv-zero.log"
+printf 'ERROR: test_utc_z_format\nImportError: boom\nRan 1 test in 0.000s\n\nFAILED (errors=1)\n' > "$demo/adv-err.log"
+! check_seeded_defect_log 1 "$demo/adv-err.log"
+printf 'Ran 1 test in 0.000s\n\nOK\n' > "$demo/adv-unnamed.log"
+! check_positive_pass_log 0 "$demo/adv-unnamed.log"
+
+rc_r1=0
+(cd "$review_wt" && python3 -B -m unittest discover -v -s . -p 'test_*.py') >"$demo/test-r1.log" 2>&1 || rc_r1=$?
+check_seeded_defect_log "$rc_r1" "$demo/test-r1.log"
+
+indep_rc=0
 (cd "$review_wt" && python3 -B - <<'PY'
+import sys
 from datetime import datetime, timezone, timedelta
 from orchard_export import format_export_ts
 
 got = format_export_ts(datetime(2026, 7, 1, 12, 30, 0, tzinfo=timezone(timedelta(hours=-7))))
-if got == "2026-07-01T19:30:00Z" or "+02:00" not in got:
-    raise SystemExit(f"Expected independent check to catch +02:00 defect, got {got!r}")
+if got == "2026-07-01T19:30:00Z":
+    sys.exit(0)
+if "+02:00" in got:
+    sys.exit(10)
+sys.exit(11)
 PY
-)
-echo "   Seeded defect (+02:00 vs UTC Z) caught by unittest (1 test, 1 failure) and independent check."
+) || indep_rc=$?
+[[ "$indep_rc" -eq 10 ]]
+
+# Adversarial control: unrelated ImportError exits 1, distinct from defect exit 10.
+adv_indep_rc=0
+(cd "$review_wt" && python3 -B -c 'import orchard_export_missing' >/dev/null 2>&1) || adv_indep_rc=$?
+[[ "$adv_indep_rc" -ne 0 && "$adv_indep_rc" -ne 10 ]]
+echo "   Seeded defect (+02:00 vs UTC Z) caught specifically (rc=1, 1 test, adversarial controls passed)."
 
 del1=$(jq -er .data.delivery.delivery_id "$demo/claim-r1.json")
 lease1=$(jq -er .data.delivery.lease_id "$demo/claim-r1.json")
@@ -261,7 +319,7 @@ comp1_req=$(uuid)
 cat <<EOF > "$demo/result-r1.txt"
 outcome: changes_required
 commit: $cand_sha
-command: python3 -B -m unittest discover -s . -p 'test_*.py'
+command: python3 -B -m unittest discover -v -s . -p 'test_*.py'
 finding: orchard_export.py emits +02:00 instead of UTC Z (test_utc_z_format + independent check failed).
 EOF
 
@@ -273,10 +331,66 @@ res1_id=$(jq -er .data.result.record_id <<<"$comp1")
 res1_ver=$(jq -er .data.result.version <<<"$comp1")
 [[ "$res1_id" == "$(jq -er .data.result.record_id <<<"$comp1_retry")" ]]
 
-"$cli" publish --profile practice --agent-id "$rev_id" --execution-id "$rev_exec" \
-    --request-id "$(uuid)" --to "agent/$impl_id" --kind response \
+pub1_req=$(uuid)
+pub1=$("$cli" publish --profile practice --agent-id "$rev_id" --execution-id "$rev_exec" \
+    --request-id "$pub1_req" --to "agent/$impl_id" --kind response \
     --causation-id "$req1_event" --summary "Changes required for $cand_sha" \
-    --version "$res1_ver" "$res1_id" >/dev/null
+    --version "$res1_ver" "$res1_id")
+pub1_retry=$("$cli" publish --profile practice --agent-id "$rev_id" --execution-id "$rev_exec" \
+    --request-id "$pub1_req" --to "agent/$impl_id" --kind response \
+    --causation-id "$req1_event" --summary "Changes required for $cand_sha" \
+    --version "$res1_ver" "$res1_id")
+pub1_event=$(jq -er .data.event_id <<<"$pub1")
+[[ "$pub1_event" == "$(jq -er .data.event_id <<<"$pub1_retry")" ]]
+
+"$cli" event-status --profile practice --agent-id "$rev_id" --execution-id "$rev_exec" "$pub1_event" | jq -e \
+    --arg rev "agent/$rev_id" --arg impl "agent/$impl_id" --arg req "$req1_event" \
+    --arg rid "$res1_id" --argjson ver "$res1_ver" '
+    .data.event.from == $rev and .data.event.causation_id == $req and
+    .data.event.ref.record_id == $rid and .data.event.ref.version == $ver and
+    (.data.deliveries | length == 1) and .data.deliveries[0].consumer == $impl' >/dev/null
+
+python3 -B - "$demo/cairn-claude.json" "$impl_id" "$impl_exec" "$rev_id" "$req1_event" "$pub1_event" "$res1_id" "$res1_ver" <<'PY'
+import json, os, pathlib, select, subprocess, sys
+cfg = json.loads(pathlib.Path(sys.argv[1]).read_text())["mcpServers"]["cairn"]
+impl_id, impl_exec, rev_id, req1_event, pub1_event, res1_id, res1_ver = (
+    sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7], int(sys.argv[8])
+)
+env = dict(os.environ, CAIRN_DATABASE_URL="host=/absent-mcp-client dbname=denied")
+env.pop("HOME", None); env.pop("CAIRN_HOME", None)
+proc = subprocess.Popen([cfg["command"], *cfg["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+def rpc(rid, method, params):
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}) + "\n")
+    proc.stdin.flush()
+    if not select.select([proc.stdout], [], [], 15)[0]:
+        raise SystemExit(f"{method} timed out")
+    return json.loads(proc.stdout.readline())["result"]
+def call(rid, name, args):
+    res = rpc(rid, "tools/call", {"name": name, "arguments": args})
+    text = res["content"][0]["text"]
+    if res.get("isError"):
+        raise SystemExit(f"{name} failed: {text}")
+    return json.loads(text)
+try:
+    rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "msg-probe", "version": "1"}})
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}) + "\n")
+    proc.stdin.flush()
+    ag_res = call(2, "cairn_agents", {"agent": impl_id})
+    if ag_res["agents"][0]["agent_id"] != impl_id:
+        raise SystemExit(f"Unexpected cairn_agents lookup: {ag_res}")
+    req_ev = call(3, "cairn_event_status", {"event_id": req1_event, "agent_id": impl_id, "execution_id": impl_exec})
+    d_req = req_ev["deliveries"][0]
+    if d_req["state"] != "handled" or d_req["result"] != {"record_id": res1_id, "version": res1_ver}:
+        raise SystemExit(f"Unexpected req1 cairn_event_status: {req_ev}")
+    pub_ev = call(4, "cairn_event_status", {"event_id": pub1_event, "agent_id": impl_id, "execution_id": impl_exec})
+    if pub_ev["from"] != f"agent/{rev_id}" or pub_ev["kind"] != "response" or len(pub_ev["deliveries"]) != 1 or pub_ev["deliveries"][0]["consumer"] != f"agent/{impl_id}":
+        raise SystemExit(f"Unexpected pub1 cairn_event_status: {pub_ev}")
+finally:
+    proc.stdin.close(); proc.wait(timeout=5)
+if proc.returncode != 0:
+    raise SystemExit(proc.stderr.read())
+PY
+echo "   Round 1 response $pub1_event verified via CLI retry + stdio MCP (cairn_agents, cairn_event_status)."
 
 "$cli" inbox next --profile practice --agent-id "$impl_id" --execution-id "$impl_exec" > "$demo/reply-r1.json"
 [[ "$(jq -er .data.delivery.event.causation_id "$demo/reply-r1.json")" == "$req1_event" ]]
@@ -297,8 +411,9 @@ from datetime import datetime, timezone
 def format_export_ts(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 PY
-(cd "$impl_wt" && python3 -B -m unittest discover -s . -p 'test_*.py') >"$demo/impl-r2.log" 2>&1
-grep -qE '^Ran 1 test ' "$demo/impl-r2.log" && grep -q '^OK$' "$demo/impl-r2.log"
+rc_impl_r2=0
+(cd "$impl_wt" && python3 -B -m unittest discover -v -s . -p 'test_*.py') >"$demo/impl-r2.log" 2>&1 || rc_impl_r2=$?
+check_positive_pass_log "$rc_impl_r2" "$demo/impl-r2.log"
 git -C "$impl_wt" add orchard_export.py
 git -C "$impl_wt" commit -q -m "Format Orchard timestamps in UTC Z"
 git -C "$impl_wt" push -q origin HEAD:refs/heads/impl/utc-export
@@ -328,18 +443,21 @@ git -C "$review_wt" fetch -q origin impl/utc-export
 git -C "$review_wt" checkout -q --detach "$fixed_sha"
 [[ "$(git -C "$review_wt" rev-parse HEAD)" == "$fixed_sha" ]]
 [[ -z "$(git -C "$review_wt" status --porcelain)" ]]
-(cd "$review_wt" && python3 -B -m unittest discover -s . -p 'test_*.py') >"$demo/test-r2.log" 2>&1
-grep -qE '^Ran 1 test ' "$demo/test-r2.log" && grep -q '^OK$' "$demo/test-r2.log"
+rc_r2=0
+(cd "$review_wt" && python3 -B -m unittest discover -v -s . -p 'test_*.py') >"$demo/test-r2.log" 2>&1 || rc_r2=$?
+check_positive_pass_log "$rc_r2" "$demo/test-r2.log"
 
+indep_r2_rc=0
 (cd "$review_wt" && python3 -B - <<'PY'
+import sys
 from datetime import datetime, timezone, timedelta
 from orchard_export import format_export_ts
 
 got = format_export_ts(datetime(2026, 7, 1, 12, 30, 0, tzinfo=timezone(timedelta(hours=-7))))
-if got != "2026-07-01T19:30:00Z":
-    raise SystemExit(f"Expected 2026-07-01T19:30:00Z, got {got!r}")
+sys.exit(0 if got == "2026-07-01T19:30:00Z" else 10)
 PY
-)
+) || indep_r2_rc=$?
+[[ "$indep_r2_rc" -eq 0 ]]
 
 del2=$(jq -er .data.delivery.delivery_id "$demo/claim-r2.json")
 lease2=$(jq -er .data.delivery.lease_id "$demo/claim-r2.json")
@@ -354,10 +472,24 @@ EOF
 res2_id=$(jq -er .data.result.record_id <<<"$comp2")
 res2_ver=$(jq -er .data.result.version <<<"$comp2")
 
-"$cli" publish --profile practice --agent-id "$rev_id" --execution-id "$rev_exec" \
-    --request-id "$(uuid)" --to "agent/$impl_id" --kind response \
+pub2_req=$(uuid)
+pub2=$("$cli" publish --profile practice --agent-id "$rev_id" --execution-id "$rev_exec" \
+    --request-id "$pub2_req" --to "agent/$impl_id" --kind response \
     --causation-id "$req2_event" --summary "Pass for $fixed_sha" \
-    --version "$res2_ver" "$res2_id" >/dev/null
+    --version "$res2_ver" "$res2_id")
+pub2_retry=$("$cli" publish --profile practice --agent-id "$rev_id" --execution-id "$rev_exec" \
+    --request-id "$pub2_req" --to "agent/$impl_id" --kind response \
+    --causation-id "$req2_event" --summary "Pass for $fixed_sha" \
+    --version "$res2_ver" "$res2_id")
+pub2_event=$(jq -er .data.event_id <<<"$pub2")
+[[ "$pub2_event" == "$(jq -er .data.event_id <<<"$pub2_retry")" ]]
+
+"$cli" event-status --profile practice --agent-id "$rev_id" --execution-id "$rev_exec" "$pub2_event" | jq -e \
+    --arg rev "agent/$rev_id" --arg impl "agent/$impl_id" --arg req "$req2_event" \
+    --arg rid "$res2_id" --argjson ver "$res2_ver" '
+    .data.event.from == $rev and .data.event.causation_id == $req and
+    .data.event.ref.record_id == $rid and .data.event.ref.version == $ver and
+    (.data.deliveries | length == 1) and .data.deliveries[0].consumer == $impl' >/dev/null
 
 "$cli" inbox next --profile practice --agent-id "$impl_id" --execution-id "$impl_exec" > "$demo/reply-r2.json"
 [[ "$(jq -er .data.delivery.event.causation_id "$demo/reply-r2.json")" == "$req2_event" ]]

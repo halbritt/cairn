@@ -9,31 +9,35 @@ worktree, catching a seeded defect before verifying the fix.
 - **Coordination references:** [session coordination](../session-coordination.md),
   [agent sessions](../../agent-sessions.md), [quickstart](../../quickstart.md)
 - **Scope of scripted proof:** The runnable script verifies config generation,
-  an 18-tool `cairn mcp --messaging` stdio `tools/list` probe, the CLI session
+  stdio JSON-RPC MCP checks (`tools/list`, `cairn_agents`,
+  `cairn_event_status`) on `cairn mcp --messaging`, the CLI session
   messaging flow (`register`, `resolve`, `agent send`, `inbox next`, `history`,
-  `complete`, `publish`, `ack`, `leave`), isolated local Git worktrees,
-  stale-commit and seeded-defect catches, retries, and guarded cleanup. Live
-  Claude Code and Codex model runs remain pending.
+  `complete`, `publish` retry, `ack`, `leave`), isolated local Git worktrees
+  (isolated config/hooks/templates/file-only transport), stale-commit and
+  seeded-defect catches, adversarial negative controls, and guarded cleanup.
+  Live Claude Code and Codex model runs remain separate.
 
 ## Duties and grants
 
 | Actor | Duties | Grants and boundaries |
 | --- | --- | --- |
-| User / lead | Prepare isolated worktrees, start the practice store and API, carry paths across shells, verify registrations, integrate checked commits, and run cleanup. | Owns Git branches, `git worktree` lifecycle, landing, and `$CAIRN_HOME`. |
-| Claude Code (implementer) | Edit and test only inside `$IMPL_WT`, commit cleanly, push to the local fixture `origin`, send the pinned-SHA request (`cairn_send`), and acknowledge replies (`cairn_ack`). | Ordinary `hosted` profile for `$COLLECTION` with `--messaging` (18 tools on `cairn mcp --messaging`; no `--documentarian`, no `--campaign-launcher`). Distinct session (`IMPL_AGENT` / `IMPL_EXEC`). |
-| Codex (independent reviewer) | Check `HEAD` matches the exact requested SHA and `$REVIEW_WT` is clean, run tests and an independent check without editing candidate code, and complete via `cairn_complete`. | Same `hosted` collection with `--messaging` (current `cairn codex-config --messaging` emits 17 tools in `enabled_tools`, omitting `cairn_campaign`, while enabling the 7 session-inbox tools). Distinct session (`REVIEW_AGENT` / `REVIEW_EXEC`). |
+| User / lead | Prepare isolated worktrees, start the practice store and API, carry paths and isolated Git env across shells, verify registrations, integrate checked commits, and run cleanup. | Owns Git branches, `git worktree` lifecycle, landing, and `$CAIRN_HOME`. |
+| Claude Code (implementer) | Edit and test only inside `$IMPL_WT`, commit cleanly, push `HEAD:refs/heads/impl/utc-export` to the local fixture `origin`, send the pinned-SHA request (`cairn_send`), and acknowledge replies (`cairn_ack`). | Ordinary `hosted` profile for `$COLLECTION` (created without `--campaign-launcher`), `cairn mcp --messaging` (no `--documentarian`). Distinct session (`IMPL_AGENT` / `IMPL_EXEC`). |
+| Codex (independent reviewer) | Check `HEAD` matches the exact requested SHA and `$REVIEW_WT` is clean, run tests and an independent check without editing candidate code, and complete via `cairn_complete`. | Same `hosted` collection with `cairn mcp --messaging` (no `--documentarian`); verify `enabled_tools` includes the 7 session-inbox tools (`cairn_agents`, `cairn_send`, `cairn_inbox`, `cairn_ack`, `cairn_complete`, `cairn_renew`, `cairn_event_status`). Distinct session (`REVIEW_AGENT` / `REVIEW_EXEC`). |
 | Cairn (`serve`, `mcp`, PostgreSQL) | Store task-scoped request sources, deliver events, enforce lease/idempotency/resolution checks, and link causal responses (`causation_id`). | Never creates Git worktrees, never launches harnesses, never merges code, and never certifies test truth. |
 
 ## 1. Prepare isolated fixture worktrees and start the API
 
 Place temporary repositories and worktrees under `$HOME/.cache` (never `/tmp`),
-and reject inherited Git variables (`GIT_DIR`, `GIT_WORK_TREE`,
-`GIT_INDEX_FILE`, `GIT_COMMON_DIR`) that could redirect mutations to another
-checkout. In Terminal 1 (with `bin/cairn` built via `make build`), create the
-local bare origin, worktrees, and disposable store, then start `cairn serve`:
+and refuse inherited Git overrides (`GIT_DIR`, `GIT_WORK_TREE`,
+`GIT_INDEX_FILE`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_COUNT`,
+`GIT_CONFIG_PARAMETERS`, `GIT_TEMPLATE_DIR`, `GIT_COMMON_DIR`) before
+isolating user/system Git config, hooks, templates, and file-only transport. In
+Terminal 1 (with `bin/cairn` built via `make build`), set up the isolated Git
+fixture, bare origin, worktrees, and disposable store, then start `cairn serve`:
 
 ```sh
-if [[ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_COMMON_DIR:-}" ]]; then
+if [[ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_COMMON_DIR:-}${GIT_CONFIG:-}${GIT_CONFIG_GLOBAL:-}${GIT_CONFIG_SYSTEM:-}${GIT_CONFIG_COUNT:-}${GIT_CONFIG_PARAMETERS:-}${GIT_TEMPLATE_DIR:-}" ]]; then
   echo "Unset inherited GIT_* overrides before running this recipe." >&2
   exit 1
 fi
@@ -49,10 +53,33 @@ export CAIRN_HOME="$RECIPE_ROOT/cairn-home"
 export COLLECTION="practice:orchard-review"
 unset CAIRN_DATABASE_URL
 
+install -d -m 0700 "$RECIPE_ROOT/git-hooks" "$RECIPE_ROOT/git-template"
+cat <<EOF > "$RECIPE_ROOT/gitconfig"
+[user]
+	name = Orchard Practice
+	email = practice@orchard.example
+[core]
+	hooksPath = $RECIPE_ROOT/git-hooks
+[init]
+	templateDir = $RECIPE_ROOT/git-template
+	defaultBranch = main
+[protocol]
+	allow = never
+[protocol "file"]
+	allow = always
+[commit]
+	gpgsign = false
+[tag]
+	gpgsign = false
+EOF
+export GIT_CONFIG_GLOBAL="$RECIPE_ROOT/gitconfig"
+export GIT_CONFIG_SYSTEM=/dev/null
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_TEMPLATE_DIR="$RECIPE_ROOT/git-template"
+export GIT_ALLOW_PROTOCOL=file
+
 git init --bare -q "$ORIGIN_REPO"
 git clone -q "$ORIGIN_REPO" "$SEED_REPO" 2>/dev/null
-git -C "$SEED_REPO" config user.name "Orchard Practice"
-git -C "$SEED_REPO" config user.email "practice@orchard.example"
 printf '# Orchard disposable fixture\n' > "$SEED_REPO/README.md"
 printf '__pycache__/\n*.pyc\n' > "$SEED_REPO/.gitignore"
 git -C "$SEED_REPO" add README.md .gitignore
@@ -63,6 +90,8 @@ BASE_SHA="$(git -C "$SEED_REPO" rev-parse HEAD)"
 
 git -C "$SEED_REPO" worktree add -q -b impl/utc-export "$IMPL_WT" "$BASE_SHA"
 git -C "$SEED_REPO" worktree add -q --detach "$REVIEW_WT" "$BASE_SHA"
+git -C "$IMPL_WT" remote get-url origin
+git -C "$REVIEW_WT" remote get-url --push origin
 
 mkdir -p "$CAIRN_HOME"
 cairn store init
@@ -73,9 +102,10 @@ cairn serve
 
 ## 2. Generate `--messaging` configs and register manual sessions
 
-In a fresh Terminal 2, carry the printed `RECIPE_ROOT` path explicitly, verify
-that only the local fixture remote is configured, and generate isolated MCP
-configs without modifying `$HOME/.claude` or `$HOME/.codex`:
+In a fresh Terminal 2, carry the printed `RECIPE_ROOT` path and isolated Git
+environment explicitly, verify that `origin` resolves only to the local bare
+fixture, and generate isolated MCP configs without modifying `$HOME/.claude` or
+`$HOME/.codex`:
 
 ```sh
 export PATH="$PWD/bin:$PATH"
@@ -87,6 +117,14 @@ export SEED_REPO="$RECIPE_ROOT/orchard-seed"
 export IMPL_WT="$RECIPE_ROOT/orchard-impl"
 export REVIEW_WT="$RECIPE_ROOT/orchard-review"
 export COLLECTION="practice:orchard-review"
+export GIT_CONFIG_GLOBAL="$RECIPE_ROOT/gitconfig"
+export GIT_CONFIG_SYSTEM=/dev/null
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_TEMPLATE_DIR="$RECIPE_ROOT/git-template"
+export GIT_ALLOW_PROTOCOL=file
+
+git -C "$IMPL_WT" remote get-url --push origin
+git -C "$REVIEW_WT" remote get-url origin
 
 cairn claude-config \
   --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" \
@@ -145,11 +183,13 @@ Prompt Claude Code (keeping the deliberate `+02:00` bug in Round 1):
 
 > Work only inside this worktree. Add `orchard_export.py` (`format_export_ts`)
 > and `test_orchard_export.py` asserting UTC `Z` output, leaving a deliberate
-> `+02:00` offset bug in `orchard_export.py`. Commit cleanly, push `HEAD` to
-> `origin`, and send a `cairn_send` request (`kind: "request"`, `shareable: true`,
-> `to: "agent/<REVIEW_AGENT>"`, passing your manual `agent_id` and
-> `execution_id`) with the exact `git rev-parse HEAD` SHA, `$REVIEW_WT`, and
-> `python3 -B -m unittest` command. Keep your `request_id` to retry safely.
+> `+02:00` offset bug in `orchard_export.py`. Commit cleanly, run
+> `git push origin HEAD:refs/heads/impl/utc-export`, and send a `cairn_send`
+> request (`kind: "request"`, `shareable: true`, `to: "agent/<REVIEW_AGENT>"`,
+> passing your manual `agent_id` and `execution_id`) with the exact
+> `git rev-parse HEAD` SHA, `$REVIEW_WT`, and
+> `python3 -B -m unittest discover -v -s . -p 'test_*.py'` command. Keep your
+> `request_id` to retry safely.
 
 Launch Codex in `$REVIEW_WT` with its isolated `$CODEX_HOME`:
 
@@ -165,10 +205,11 @@ Prompt Codex:
 > `git status --porcelain` against the requested pinned SHA. When `HEAD` is on
 > `$BASE_SHA` (`HEAD != <CANDIDATE_SHA>`), report the stale-revision mismatch,
 > then `git fetch origin` and `git checkout --detach <CANDIDATE_SHA>`. Once
-> clean at `<CANDIDATE_SHA>`, run `python3 -B -m unittest` (rejecting zero
-> tests) AND run an independent check against `format_export_ts` with your own
-> non-UTC timestamp. Call `cairn_complete` with the exact SHA, command, and
-> pass/fail details.
+> clean at `<CANDIDATE_SHA>`, run
+> `python3 -B -m unittest discover -v -s . -p 'test_*.py'` (verifying exit 1,
+> `test_utc_z_format`, and non-zero test count) AND run an independent check
+> against `format_export_ts` with your own non-UTC timestamp. Call
+> `cairn_complete` with the exact SHA, command, and pass/fail details.
 
 - **Expected evidence (rejection):** `cairn_complete` returns
   `delivery.state: "handled"`, `delivery.result` (`record_id`, `version`), and
@@ -182,22 +223,25 @@ Prompt Codex:
 ## 4. Round 2: fix and independent re-verification
 
 1. In Claude Code (`$IMPL_WT`), fix `orchard_export.py` to emit UTC `Z`, run
-   `python3 -B -m unittest`, commit `<FIXED_SHA>`, push to `origin`, and call
-   `cairn_send` with a fresh `request_id` pinning `<FIXED_SHA>`.
+   `python3 -B -m unittest discover -v -s . -p 'test_*.py'`, commit `<FIXED_SHA>`, run
+   `git push origin HEAD:refs/heads/impl/utc-export`, and call `cairn_send`
+   with a fresh `request_id` pinning `<FIXED_SHA>`.
 2. In Codex (`$REVIEW_WT`), claim and read the new request source, check out
    `<FIXED_SHA>`, confirm `git rev-parse HEAD == <FIXED_SHA>` and clean
-   `git status --porcelain`, run `python3 -B -m unittest` (`Ran 1 test`, `OK`)
-   plus your independent `format_export_ts` check, and complete via
-   `cairn_complete` (`outcome: pass`, `<FIXED_SHA>`, test count).
+   `git status --porcelain`, run `python3 -B -m unittest discover -v -s . -p 'test_*.py'` (`test_utc_z_format ... ok`,
+   `Ran 1 test`, `OK`) plus your independent `format_export_ts` check, and
+   complete via `cairn_complete` (`outcome: pass`, `<FIXED_SHA>`, test count).
 3. In Claude Code, verify `causation_id`, result reference, and result body, then
    acknowledge via `cairn_ack`. The user or lead handles repository landing.
 
 ## 5. Grants, retries, and swaps
 
-- **Inspect grants:** Compare the generated `enabled_tools` in
-  `"$RECIPE_ROOT/codex-home/config.toml"` against `cairn mcp --messaging`
-  `tools/list` (18 server tools vs. 17 in the generated Codex allowlist, which
-  omits `cairn_campaign`). Neither config grants `--documentarian` or
+- **Inspect grants:** Check that `"$RECIPE_ROOT/codex-home/config.toml"`
+  includes the 10 ordinary memory tools and the 7 session-inbox tools used in
+  this recipe (`cairn_agents`, `cairn_send`, `cairn_inbox`, `cairn_ack`,
+  `cairn_complete`, `cairn_renew`, `cairn_event_status`) matching
+  `cairn mcp --messaging` `tools/list`. Neither MCP server enables
+  `--documentarian`, and the practice profile is created without
   `--campaign-launcher`.
 - **Retry without duplicate work:** For an uncertain `cairn_send`,
   `cairn_complete` (`reply_pending: true`), or CLI `cairn agent send --journal`,

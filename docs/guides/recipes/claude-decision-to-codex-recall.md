@@ -15,7 +15,7 @@ wrong-collection failure.
 | Actor | Duties | Grants and boundaries |
 | --- | --- | --- |
 | User | Start the disposable store and API, carry paths across clean shells, launch isolated fresh sessions, check IDs/versions, and run cleanup. | Owns `$CAIRN_HOME` and isolated practice configs. Never mixes practice tokens with operational stores or live `$HOME/.claude` / `$HOME/.codex`. |
-| Claude Code (writer) | Verify connection (`cairn_client_info`) and save one unpredictable shareable Orchard decision via `cairn_remember`. | Ordinary `hosted` profile scoped to `$COLLECTION` with `--tool-profile compact/2` (10 memory tools; no `--messaging`, no `--documentarian`, no `--campaign-launcher`). |
+| Claude Code (writer) | Verify connection (`cairn_client_info`) and save one unpredictable shareable Orchard decision via `cairn_remember`. | Uses an ordinary `hosted` profile created for `$COLLECTION` (without `--campaign-launcher`), and `cairn mcp` with `--tool-profile compact/2` (10 ordinary memory tools; no `--messaging` or `--documentarian`). |
 | Codex (fresh reader) | Start with no prior thread history or answer files, search (`cairn_search`), and pull the whole note (`cairn_pull`). | Same `hosted` collection access (`$COLLECTION`). Cannot read `shareable: false` notes or records in other collections. |
 | Cairn (`serve`, `mcp`, PostgreSQL) | Enforce profile collection/destination access, persist immutable versions, issue bounded receipts, and check idempotency. | Never starts client sessions, never copies notes across collections, and never certifies claim truth. |
 
@@ -79,14 +79,17 @@ cairn claude-config \
 ```
 
 Verify the 10-tool grant and save the synthetic withheld Orchard policy (replace
-`<NONCE>` with the printed `$NONCE` value):
+`<NONCE>` with the printed `$NONCE` value; keeping the withheld suffix past the
+first 160 bytes ensures the search preview alone cannot reveal it without
+`cairn_pull`):
 
 > Call `cairn_client_info` and confirm `api.state` is `available`. Confirm only
 > the 10 ordinary memory tools are present. Then save a shareable `decision`
-> note in Cairn: "Orchard practice batch export policy (<NONCE>): format
-> timestamps in UTC (RFC 3339 `Z`), use delimiter `|`, and prefix files
-> `orchard_v4_<NONCE>`." Return the exact `record_id`, `version`, and
-> `request_id`.
+> note in Cairn: "Orchard practice batch export policy for downstream table
+> reconciliations across multi-region CSV pipelines: always normalize source
+> timestamps before row comparisons, use UTC (RFC 3339 `Z`), delimit fields
+> with `|`, and name outputs `orchard_v4_<NONCE>`." Return the exact
+> `record_id`, `version`, and `request_id`.
 
 ### Expected evidence and retry
 
