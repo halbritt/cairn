@@ -1,0 +1,664 @@
+#!/usr/bin/env python3
+"""Operate a disposable or retained local Cairn practice store."""
+
+import argparse
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+
+ROLES = ("seed", "recall", "decoy")
+OWNER_SCHEMA = "cairn.practice-owner/1"
+PRACTICE_SCHEMA = "cairn.practice/1"
+HASH = re.compile(r"[0-9a-f]{64}")
+REVISION = re.compile(r"[0-9a-f]{40}")
+TARGET_ENV = (
+    "CAIRN_HOME", "CAIRN_DATABASE_URL", "CAIRN_TEST_DATABASE_URL", "CAIRN_SOCKET",
+    "CAIRN_TOKEN_FILE", "CAIRN_PROFILE", "CAIRN_COLLECTION", "CAIRN_REPO", "CAIRN_PG_BIN",
+    "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGSERVICE", "PGSERVICEFILE",
+)
+STORE_CONFIGS = ("PG_VERSION", "postgresql.conf", "postgresql.auto.conf", "pg_hba.conf", "pg_ident.conf")
+ROOT_CONTENTS = {"owner.json", "practice.json", "lock", "bin", "home", "connect", "store.json", "api.json", "api.log"}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def present(path):
+    return os.path.lexists(path)
+
+
+def json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f"duplicate JSON field {key}")
+        result[key] = value
+    return result
+
+
+def private(path, *, directory=False, mode_mask=0o077):
+    info = path.lstat()
+    is_kind = stat.S_ISDIR if directory else stat.S_ISREG
+    require(is_kind(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & mode_mask
+            and (directory or info.st_nlink == 1), f"unsafe practice path {path}")
+    return info
+
+
+def read_file(path, limit):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
+                and info.st_nlink == 1 and info.st_size <= limit, f"unsafe or oversized practice file {path}")
+        raw = stream.read(limit + 1)
+        require(len(raw) <= limit, f"practice file exceeded its size limit {path}")
+        return raw
+
+
+def read_json(path):
+    return json.loads(read_file(path, 131072), object_pairs_hook=json_object)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_json(path, data, *, initial=False):
+    fd, name = tempfile.mkstemp(prefix="." + path.name + "-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(data, stream, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        if initial:
+            os.link(name, path)
+        else:
+            if present(path):
+                private(path)
+            os.replace(name, path)
+        sync_directory(path.parent)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def hash_file(path, *, mode_mask=0o077):
+    private(path, mode_mask=mode_mask)
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def root_path(value):
+    require(os.path.isabs(value) and os.path.normpath(value) == value and value != "/",
+            "practice root must be an absolute normalized path")
+    require(not any(ord(c) < 32 or ord(c) == 127 or c == "," for c in value),
+            "practice root cannot contain commas or control characters")
+    root = Path(value)
+    require(len(os.fsencode(root / "home/socket/.s.PGSQL.5432")) <= 107, "practice root is too long for PostgreSQL Unix sockets")
+    for parent in reversed(root.parents):
+        info = parent.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid in (0, os.getuid())
+                and (not info.st_mode & 0o022 or (info.st_uid == 0 and info.st_mode & stat.S_ISVTX)),
+                f"unsafe practice parent {parent}")
+    return root
+
+
+def reject_inherited_targets():
+    inherited = [name for name in TARGET_ENV if os.environ.get(name)]
+    require(not inherited, "unset inherited target variables before using practice: " + ", ".join(inherited))
+
+
+def execution_env():
+    return {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TZ") if key in os.environ}
+
+
+def command(argv, *, cwd=None, env=None, body=None, timeout=110):
+    result = subprocess.run(argv, cwd=cwd, env=env or execution_env(), text=True, capture_output=True,
+                            input=None if body is None else json.dumps(body),
+                            stdin=subprocess.DEVNULL if body is None else None, timeout=timeout)
+    return result
+
+
+def pg_directory(path, *, match=None):
+    if path is None:
+        probe = command(["pg_config", "--bindir"], timeout=8)
+        require(probe.returncode == 0, "pg_config could not select PostgreSQL; use --pg-bin")
+        path = probe.stdout.strip()
+    require(isinstance(path, str) and os.path.isabs(path), "use an absolute --pg-bin path")
+    directory = Path(path).resolve(strict=True)
+    for name in ("initdb", "pg_ctl", "postgres", "pg_config"):
+        binary = directory / name
+        require(binary.is_file() and os.access(binary, os.X_OK), f"missing PostgreSQL executable {binary}")
+    version = command([str(directory / "postgres"), "--version"], timeout=8)
+    parsed = re.fullmatch(r"postgres \(PostgreSQL\) (\d+).*", version.stdout.strip())
+    require(version.returncode == 0 and parsed and int(parsed[1]) >= 16, "PostgreSQL 16 or newer is required")
+    if match is not None:
+        require(parsed[1] == match, "PostgreSQL major differs from the retained cluster")
+    for flag, relative in (("--sharedir", "extension/vector.control"), ("--pkglibdir", "vector.so")):
+        config = command([str(directory / "pg_config"), flag], timeout=8)
+        require(config.returncode == 0 and (Path(config.stdout.strip()) / relative).is_file(),
+                "matching pgvector is required for this PostgreSQL installation")
+    return directory, parsed[1]
+
+
+def initial_binary():
+    release = Path(__file__).resolve().parent.parent
+    manifest = read_json(release / "manifest.json")
+    pinned = release / "bin/cairn"
+    digest = hash_file(pinned, mode_mask=0o022)
+    revision = manifest["source_sha"]
+    require(REVISION.fullmatch(revision) and digest == manifest["files"]["bin/cairn"]["sha256"],
+            "selected installation binary differs from its manifest")
+    return pinned, digest, revision
+
+
+def stamp(pid):
+    try:
+        stat_data = (Path("/proc") / str(pid) / "stat").read_text()
+        fields = stat_data[stat_data.rfind(")") + 2:].split()
+    except FileNotFoundError:
+        return None
+    return None if fields[0] == "Z" else int(fields[19])
+
+
+def boot_id():
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def mount_points():
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        escaped = line.split()[4]
+        yield Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), escaped))
+
+
+def safe_tree(root):
+    root_stat = private(root, directory=True)
+    require(not any(path == root or path.is_relative_to(root) for path in mount_points()),
+            "a mount point crosses the practice root")
+    for entry, directories, files in os.walk(root, followlinks=False):
+        for name in directories + files:
+            path = Path(entry) / name
+            info = path.lstat()
+            mode = info.st_mode
+            require(info.st_uid == os.getuid() and info.st_dev == root_stat.st_dev and mode & 0o022 == 0
+                    and (stat.S_ISDIR(mode) or stat.S_ISSOCK(mode) or (stat.S_ISREG(mode) and info.st_nlink == 1)),
+                    f"foreign, linked or writable practice path {path}")
+
+
+def socket_info(path):
+    info = path.lstat()
+    require(stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid(), f"not an owned socket: {path}")
+    return [info.st_dev, info.st_ino]
+
+
+def socket_peer(path):
+    before = socket_info(path)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(1)
+        try:
+            peer.connect(str(path))
+        except ConnectionRefusedError:
+            return None
+        pid, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    require(uid == os.getuid() and before == socket_info(path), "practice socket changed or has a foreign owner")
+    return pid
+
+
+class Practice:
+    def __init__(self, root):
+        self.root = root
+        self.home = root / "home"
+        self.socket = self.home / "api.sock"
+        self.data = self.home / "data"
+        self.binary = root / "bin/cairn"
+        self.marker = root / "owner.json"
+        self.path = root / "practice.json"
+        self.store_stamp = root / "store.json"
+        self.api_stamp = root / "api.json"
+
+    def create(self, pg_bin):
+        binary, sha, revision = initial_binary()
+        pg_bin, pg_major = pg_directory(pg_bin)
+        require(shutil.disk_usage(self.root.parent).free >= 256 * 1024 * 1024,
+                "less than 256 MiB free for the private practice")
+        self.root.mkdir(mode=0o700)
+        identity = self.root.stat()
+        write_json(self.marker, {"schema": OWNER_SCHEMA, "root": str(self.root), "dev": identity.st_dev,
+                                 "inode": identity.st_ino, "practice_id": uuid.uuid4().hex, "binary_sha256": sha,
+                                 "api_build": revision, "pg_bin": str(pg_bin), "pg_major": pg_major}, initial=True)
+        (self.root / "bin").mkdir(mode=0o700)
+        self.home.mkdir(mode=0o700)
+        with binary.open("rb") as original, self.binary.open("xb") as pinned:
+            shutil.copyfileobj(original, pinned)
+            os.fchmod(pinned.fileno(), 0o700)
+            pinned.flush()
+            os.fsync(pinned.fileno())
+        sync_directory(self.binary.parent)
+        sync_directory(self.root)
+
+    @contextmanager
+    def locked(self):
+        private(self.root, directory=True)
+        # Prove ownership before creating a lock in an existing directory.
+        self.load_owner()
+        fd = os.open(self.root / "lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, "rb") as lock:
+            private(self.root / "lock")
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.load_owner()
+            yield lock.fileno()
+
+    def load_owner(self):
+        identity = private(self.root, directory=True)
+        raw = read_file(self.marker, 65536)
+        owner = json.loads(raw, object_pairs_hook=json_object)
+        require(set(owner) == {"schema", "root", "dev", "inode", "practice_id", "binary_sha256",
+                               "api_build", "pg_bin", "pg_major"}
+                and owner["schema"] == OWNER_SCHEMA and owner["root"] == str(self.root)
+                and (owner["dev"], owner["inode"]) == (identity.st_dev, identity.st_ino)
+                and re.fullmatch(r"[0-9a-f]{32}", owner["practice_id"])
+                and HASH.fullmatch(owner["binary_sha256"]) and REVISION.fullmatch(owner["api_build"])
+                and os.path.isabs(owner["pg_bin"]) and re.fullmatch(r"\d+", owner["pg_major"]),
+                "practice ownership marker differs")
+        self.owner = owner
+        self.marker_hash = hashlib.sha256(raw).hexdigest()
+        self.collection = "practice/" + owner["practice_id"]
+        self.profiles = {role: {"name": role, "token_file": str(self.home / "event-profiles" / (role + ".token"))}
+                         for role in ROLES}
+        self.manifest = {"schema": PRACTICE_SCHEMA, "practice_id": owner["practice_id"],
+                         "collection": self.collection, "profiles": self.profiles,
+                         "cairn_home": str(self.home), "socket": str(self.socket), "binary": str(self.binary),
+                         "binary_sha256": owner["binary_sha256"], "api_build": owner["api_build"],
+                         "marker": str(self.marker), "marker_sha256": self.marker_hash}
+        if present(self.path):
+            require(read_json(self.path) == self.manifest, "practice manifest differs from the owned paths or marker")
+
+    def env(self):
+        return dict(execution_env(), CAIRN_HOME=str(self.home), CAIRN_PG_BIN=self.owner["pg_bin"])
+
+    def cli(self, *args, body=None, expected="OK", timeout=110):
+        result = command([str(self.binary), *args], cwd=self.root, env=self.env(), body=body, timeout=timeout)
+        try:
+            envelope = json.loads(result.stdout, object_pairs_hook=json_object)
+            require(envelope["schema"] == "cairn.response/1"
+                    and envelope["ok"] is (result.returncode == 0)
+                    and envelope["status"] == expected and (expected == "OK") == (result.returncode == 0),
+                    f"Cairn {args[-1] if args[0] == 'agent' else ' '.join(args[:2])} returned {envelope.get('status')}: {envelope.get('message', '')}")
+        except json.JSONDecodeError as error:
+            raise ValueError(f"Cairn {args[0]} produced no valid envelope") from error
+        return envelope.get("data")
+
+    def agent(self, role, operation, body=None, *, session=None, expected="OK"):
+        binding = [] if session is None else ["--agent-id", session["agent_id"], "--execution-id", session["execution_id"]]
+        return self.cli("agent", "--socket", str(self.socket), "--token-file", self.profiles[role]["token_file"],
+                        *binding, operation, body=body, expected=expected, timeout=12)
+
+    def check_runtime(self):
+        private(self.home, directory=True)
+        private(self.binary.parent, directory=True)
+        require(hash_file(self.binary) == self.owner["binary_sha256"], "pinned practice binary hash differs")
+        require(set(item.name for item in self.root.iterdir() if not item.name.startswith(".")) <= ROOT_CONTENTS,
+                "unexpected paths in practice root")
+        safe_tree(self.root)
+
+    def config_seal(self):
+        return {"marker_sha256": self.marker_hash, "pg_bin": self.owner["pg_bin"],
+                "configs": {name: hash_file(self.data / name) for name in STORE_CONFIGS}}
+
+    def check_postgres(self):
+        if not present(self.data):
+            require(not present(self.store_stamp), "managed data directory is missing")
+            return "uninitialized"
+        require(present(self.store_stamp), "partial PostgreSQL initialization has no seal. Preserve the root for inspection")
+        require(read_json(self.store_stamp) == self.config_seal(), "sealed PostgreSQL configuration differs")
+        pid_path = self.data / "postmaster.pid"
+        if not present(pid_path):
+            require(not present(self.home / "socket/.s.PGSQL.5432")
+                    and not present(self.home / "socket/.s.PGSQL.5432.lock"), "unowned PostgreSQL socket or lock")
+            return "stopped"
+        lines = read_file(pid_path, 2048).decode().splitlines()
+        require(len(lines) >= 5 and lines[0].isdigit() and int(lines[0]) > 1 and lines[1] == str(self.data)
+                and lines[3] == "5432", "foreign or malformed PostgreSQL PID file")
+        pid = int(lines[0])
+        proc = Path("/proc") / str(pid)
+        ticks = stamp(pid)
+        require(ticks is not None and proc.stat().st_uid == os.getuid()
+                and os.path.samefile(proc / "cwd", self.data)
+                and os.path.samefile(proc / "exe", Path(self.owner["pg_bin"]) / "postgres"),
+                "PostgreSQL PID identity is foreign or stale")
+        seconds = next(int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines() if line.startswith("btime "))
+        require(abs(seconds + ticks / os.sysconf("SC_CLK_TCK") - int(lines[2])) <= 5,
+                "PostgreSQL PID start time differs")
+        peer = self.home / "socket/.s.PGSQL.5432"
+        # The kernel reports the Unix listener's original creator PID.
+        require(socket_peer(peer) == pid, "PostgreSQL socket belongs to another process")
+        state = self.cli("store", "status")
+        require(state["state"] == "running" and state["directory"] == str(self.home)
+                and state["socket"] == str(self.home / "socket"), "managed store status differs")
+        return "running"
+
+    def api_receipt(self):
+        if not present(self.api_stamp):
+            require(not present(self.socket), "API socket exists without a process receipt")
+            return None, None
+        receipt = read_json(self.api_stamp)
+        require(set(receipt) == {"marker_sha256", "pid", "start_ticks", "boot", "socket"}
+                and receipt["marker_sha256"] == self.marker_hash and type(receipt["pid"]) is int and receipt["pid"] > 1
+                and type(receipt["start_ticks"]) is int and receipt["start_ticks"] > 0,
+                "invalid practice API process receipt")
+        pid = receipt["pid"]
+        if receipt["boot"] != boot_id() or stamp(pid) is None:
+            return receipt, None
+        require(stamp(pid) == receipt["start_ticks"], "API PID has been reused")
+        proc = Path("/proc") / str(pid)
+        require(proc.stat().st_uid == os.getuid() and os.path.samefile(proc / "exe", self.binary)
+                and (proc / "cmdline").read_bytes().split(b"\0")[:-1] == [os.fsencode(a) for a in self.serve_args()],
+                "API PID belongs to a foreign process")
+        if present(self.socket):
+            require(socket_peer(self.socket) == pid, "API socket is not owned by the recorded process")
+            require(receipt["socket"] is None or receipt["socket"] == socket_info(self.socket), "API socket inode differs")
+        return receipt, pid
+
+    def new_api(self, fd):
+        receipt, pid = self.api_receipt()
+        if pid is not None:
+            return
+        self.remove_dead_socket(receipt)
+        flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        with os.fdopen(os.open(self.root / "api.log", flags, 0o600), "ab") as log:
+            private(self.root / "api.log")
+            child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_serve",
+                                      str(self.root), str(fd)], cwd=self.root, env=self.env(), stdin=subprocess.DEVNULL,
+                                     stdout=log, stderr=log, start_new_session=True, pass_fds=(fd,))
+        until = time.monotonic() + 12
+        while time.monotonic() < until:
+            if child.poll() is not None:
+                raise ValueError("API startup exited. Inspect the private api.log and retry start")
+            if present(self.socket):
+                new, active = self.api_receipt()
+                require(active == child.pid, "new API process does not own its socket")
+                new["socket"] = socket_info(self.socket)
+                write_json(self.api_stamp, new)
+                return
+            time.sleep(0.05)
+        raise ValueError("API readiness deadline expired. The process receipt was retained for stop or retry")
+
+    def serve_args(self):
+        return [str(self.binary), "serve", "--socket", str(self.socket), "--no-semantic-rust"]
+
+    def serve_child(self, fd):
+        self.load_owner()
+        require(os.path.samestat(os.fstat(fd), private(self.root / "lock")), "serve requires the inherited practice lock")
+        write_json(self.api_stamp, {"marker_sha256": self.marker_hash, "pid": os.getpid(),
+                                    "start_ticks": stamp(os.getpid()), "boot": boot_id(), "socket": None})
+        os.set_inheritable(fd, False)
+        os.execve(self.binary, self.serve_args(), self.env())
+
+    def verify_dead_socket(self, receipt):
+        if not present(self.socket):
+            return False
+        inode = socket_info(self.socket)
+        require(receipt is not None and receipt["socket"] == inode and socket_peer(self.socket) is None,
+                "unverified stale API socket. Preserve the root for inspection")
+        return True
+
+    def remove_dead_socket(self, receipt):
+        if self.verify_dead_socket(receipt):
+            self.socket.unlink()
+
+    def check_profiles(self, *, complete=False):
+        identities = self.home / "identities.json"
+        entries = read_json(identities) if present(identities) else []
+        require(isinstance(entries, list), "practice identities must be an array")
+        found = set()
+        scoped = {"agent/" + role: self.collection + ("-decoy" if role == "decoy" else "") for role in ROLES}
+        for entry in entries:
+            require(isinstance(entry, dict), "invalid practice identity")
+            principal = entry.get("principal")
+            require(isinstance(principal, str) and principal in scoped and principal not in found
+                    and entry.get("repo") == scoped[principal] and entry.get("role") == "agent"
+                    and entry.get("destination") == "hosted" and not entry.get("remote")
+                    and not entry.get("machine_id") and not entry.get("campaign_launcher"),
+                    "practice contains a foreign or privileged identity")
+            found.add(principal)
+        require(not complete or found == scoped.keys(), "practice synthetic profiles are incomplete")
+
+    def readiness(self, *, store=None):
+        out = {"ready": False, "root": str(self.root), "manifest": str(self.path), "store": store,
+               "api": False, "profiles": []}
+        if store is None:
+            out["store"] = self.check_postgres()
+        _, pid = self.api_receipt()
+        if pid is None or not present(self.socket) or out["store"] != "running" or not present(self.path):
+            return out
+        self.check_profiles(complete=True)
+        out["api"] = True
+        for role, profile in self.profiles.items():
+            private(Path(profile["token_file"]))
+            version = self.agent(role, "version")
+            require(version["server"]["vcs_revision"] == self.owner["api_build"], "practice API build differs")
+            out["profiles"].append(role)
+        out["ready"] = True
+        out["api_build"] = self.owner["api_build"]
+        return out
+
+    def start(self, fd, pg_bin):
+        self.check_runtime()
+        self.check_profiles()
+        receipt, pid = self.api_receipt()
+        if pid is None:
+            self.verify_dead_socket(receipt)
+        selected, _ = pg_directory(pg_bin or self.owner["pg_bin"], match=self.owner["pg_major"])
+        require(str(selected) == self.owner["pg_bin"], "PostgreSQL tool path differs from the practice marker")
+        status = self.check_postgres()
+        if status != "running":
+            require(not present(self.home / "socket/.s.PGSQL.5432")
+                    and not present(self.home / "socket/.s.PGSQL.5432.lock"), "unowned PostgreSQL socket or lock")
+            started = self.cli("store", "init")
+            require(started["state"] == "running" and started["directory"] == str(self.home)
+                    and started["socket"] == str(self.home / "socket"), "managed store initialization returned foreign paths")
+            if status == "uninitialized":
+                write_json(self.store_stamp, self.config_seal(), initial=True)
+        require(self.check_postgres() == "running", "private store is not ready")
+        for role in ROLES:
+            collection = self.collection + ("-decoy" if role == "decoy" else "")
+            profile = self.cli("profile", "create", "--name", role, "--repo", collection, "--destination", "hosted")
+            require(profile["token_file"] == self.profiles[role]["token_file"] and profile["repo"] == collection,
+                    "synthetic profile differs from its intended scope")
+        self.check_profiles(complete=True)
+        if not present(self.path):
+            write_json(self.path, self.manifest, initial=True)
+        self.new_api(fd)
+        status = self.readiness(store="running")
+        require(status["ready"], "practice API, profiles or manifest are not ready")
+        return status
+
+    def stop(self):
+        self.check_runtime()
+        store = self.check_postgres()
+        receipt, pid = self.api_receipt()
+        if pid is not None:
+            fd = os.pidfd_open(pid)
+            try:
+                _, still = self.api_receipt()
+                require(still == pid, "API identity changed before stop")
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+                poll = select.poll()
+                poll.register(fd, select.POLLIN)
+                require(poll.poll(15000), "API did not stop. Practice root was retained")
+            finally:
+                os.close(fd)
+        self.remove_dead_socket(receipt)
+        if store == "running":
+            require(self.check_postgres() == "running", "managed store changed before stop")
+            stopped = self.cli("store", "stop")
+            require(stopped["state"] == "stopped", "managed store did not stop")
+        require(self.check_postgres() != "running", "managed store remains running")
+        return {"ready": False, "root": str(self.root), "state": "stopped"}
+
+    def check_client_journal(self):
+        connect = self.root / "connect"
+        if present(connect):
+            private(connect, directory=True)
+            require(not any(connect.iterdir()), "client rollback state is present. Run cairn connect undo --state-dir "
+                    + str(connect) + " --all explicitly, then preserve the resolved journal outside this root")
+
+    def cleanup(self):
+        self.check_client_journal()
+        self.stop()
+        safe_tree(self.root)
+        self.check_client_journal()
+        info = self.root.lstat()
+        require((info.st_dev, info.st_ino) == (self.owner["dev"], self.owner["inode"]), "practice root identity changed")
+        shutil.rmtree(self.root)
+        sync_directory(self.root.parent)
+        return {"removed": True, "root": str(self.root)}
+
+
+def ref(value):
+    return {key: value[key] for key in ("record_id", "version")}
+
+
+def scripted_demo(practice):
+    def uid():
+        return str(uuid.uuid4())
+
+    tag = "Orchard practice " + uuid.uuid4().hex
+    body = tag + ". Decision: export timestamps in UTC."
+    repo = practice.collection
+    saved = practice.agent("seed", "create", {"request_id": uid(), "draft": {"scope": {"repo": repo, "task_id": "*", "run_id": "*"},
+                           "kind": "decision", "claim_type": "self", "sensitivity": "shareable", "body": body}})
+    search = practice.cli("agent", "--socket", str(practice.socket), "--token-file",
+                          practice.profiles["recall"]["token_file"], "search", "--repo", repo,
+                          "--task", "demo", "--run", "recall", tag, timeout=12)
+    match = next((row for row in search["index"] if row["record_id"] == saved["record_id"] and row["version"] == saved["version"]), None)
+    require(match is not None, "scripted search did not find the exact saved decision")
+    pulled = practice.agent("recall", "pull", match["pull_arguments"])["selection"]["record"]
+    require(ref(pulled) == ref(saved) and pulled["body"] == body, "scripted pull did not return the exact decision")
+
+    def register(role):
+        return practice.agent(role, "agent-register", {"request_id": uid(), "repo": repo, "binding": "practice-demo",
+                              "native_session_id": uid(), "metadata": {"harness": "generic", "project": "orchard",
+                              "workspace": str(practice.root), "state": "idle", "delivery_mode": "existing-session"}})
+    sender, worker = register("seed"), register("recall")
+    sent, received = [], []
+    for role, session, dst in (("seed", sender, worker["inbox"]), ("recall", worker, sender["inbox"])):
+        event = practice.agent(role, "event-publish", {"request_id": uid(), "kind": "request" if not sent else "response",
+                              "ref": ref(saved) if not received else ref(received[0]["result"]),
+                              "destination": {"type": "agent", "name": dst},
+                              **({"causation_id": sent[0]["event_id"]} if sent else {})}, session=session)
+        sent.append(event)
+        other = worker if role == "seed" else sender
+        consumer = "recall" if role == "seed" else "seed"
+        delivery = practice.agent(consumer, "event-next", {"repo": repo}, session=other)["delivery"]
+        require(delivery["event"]["event_id"] == event["event_id"], "scripted inbox received the wrong event")
+        settle = {"request_id": uid(), "delivery_id": delivery["delivery_id"], "lease_id": delivery["lease_id"],
+                  "disposition": "handled"}
+        if role == "seed":
+            settle["draft"] = {"scope": {"repo": repo, "task_id": "demo", "run_id": "reply"},
+                               "kind": "note", "claim_type": "self", "sensitivity": "shareable", "body": "Verified the UTC decision."}
+        received.append(practice.agent(consumer, "event-complete", settle, session=other))
+    require(received[1]["event"]["causation_id"] == sent[0]["event_id"] and
+            received[1]["event"]["ref"] == ref(received[0]["result"]), "scripted causal reply identity differs")
+    return {"scripted": True, "decision": ref(saved), "exact_pull": True, "request_event": sent[0]["event_id"],
+            "reply_event": sent[1]["event_id"], "verified_reply": True}
+
+
+def interrupted(signum, _frame):
+    raise InterruptedError(f"interrupted by signal {signum}")
+
+
+def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "_serve":
+        Practice(root_path(sys.argv[2])).serve_child(int(sys.argv[3]))
+        return
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="operation", required=True)
+    for action in ("demo", "start", "status", "reconnect", "stop", "cleanup", "reset"):
+        options = sub.add_parser(action)
+        options.add_argument("--root", required=action != "demo")
+        options.add_argument("--json", action="store_true", help="emit a machine-readable result")
+        if action in ("demo", "start", "reconnect", "reset"):
+            options.add_argument("--pg-bin")
+    args = parser.parse_args()
+    require(os.geteuid() != 0 and sys.platform == "linux" and sys.version_info >= (3, 11)
+            and hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"),
+            "use a regular account on Linux with Python 3.11+ and pidfd support")
+    os.umask(0o077)
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, interrupted)
+    reject_inherited_targets()
+    if args.root is None:
+        cache = Path.home() / ".cache"
+        cache.mkdir(mode=0o700, exist_ok=True)
+        args.root = str(cache / ("cairn-demo-" + uuid.uuid4().hex[:12]))
+    root = root_path(args.root)
+    practice = Practice(root)
+    action = args.operation
+    try:
+        if not present(root):
+            if action in ("cleanup", "stop", "status"):
+                print(json.dumps({"root": str(root), "ready": False, "removed": False, "state": "absent"}))
+                return
+            require(action != "reconnect", "practice root does not exist. Use start to create it")
+            practice.create(args.pg_bin)
+            if action == "reset":
+                action = "start"
+        else:
+            require(action != "demo", "demo requires a new unused root")
+        with practice.locked() as fd:
+            if action == "status":
+                practice.check_runtime()
+                output = practice.readiness()
+            elif action == "stop":
+                output = practice.stop()
+            elif action in ("cleanup", "reset"):
+                if action == "reset":
+                    initial_binary()
+                    pg_directory(args.pg_bin)
+                output = practice.cleanup()
+            else:
+                output = practice.start(fd, args.pg_bin)
+                if action == "demo":
+                    try:
+                        proof = scripted_demo(practice)
+                    finally:
+                        cleanup = practice.cleanup()
+                    output = {**proof, "removed": cleanup["removed"]}
+        if action == "reset":
+            practice.create(args.pg_bin)
+            with practice.locked() as fd:
+                output = practice.start(fd, args.pg_bin)
+        print(json.dumps(output, sort_keys=True))
+    except (OSError, ValueError, KeyError, TypeError, StopIteration, subprocess.SubprocessError) as error:
+        if action == "status":
+            print(json.dumps({"ready": False, "root": str(root), "error": str(error)}, sort_keys=True))
+        raise ValueError(f"{error}. Inspect retained practice state at {root}") from error
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        sys.exit(f"cairn-practice: {error}")
