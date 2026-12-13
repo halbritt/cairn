@@ -123,7 +123,8 @@ fixture, and generate isolated MCP configs without modifying `$HOME/.claude` or
 recipe2_unset_stale() {
   unset RECIPE_ROOT_REAL CAIRN_HOME CAIRN_SOCKET CAIRN_TOKEN_FILE \
     ORIGIN_REPO SEED_REPO IMPL_WT REVIEW_WT BASE_SHA \
-    IMPL_AGENT IMPL_EXEC REVIEW_AGENT REVIEW_EXEC
+    IMPL_AGENT IMPL_EXEC REVIEW_AGENT REVIEW_EXEC \
+    RECIPE2_CLAUDE_CONFIG_SHA256 RECIPE2_CODEX_CONFIG_SHA256
   RECIPE2_SETUP_FAILED=1
 }
 recipe2_check_clean_git_env() {
@@ -153,18 +154,58 @@ recipe2_check_fixture() {
   [[ "$(git -C "$IMPL_WT" remote get-url --push origin 2>/dev/null)" == "$ORIGIN_REPO" ]] &&
   [[ "$(git -C "$REVIEW_WT" remote get-url origin 2>/dev/null)" == "$ORIGIN_REPO" ]]
 }
+recipe2_check_config_file() {
+  local mode="$1" cfg="$2" sock="$3" tok="$4" repo="$5"
+  python3 -B - "$mode" "$cfg" "$sock" "$tok" "$repo" <<'PY'
+import json, sys, tomllib
+mode, path, sock, tok, repo = sys.argv[1:]
+with open(path, "rb") as fh:
+    doc = json.load(fh) if mode == "json" else tomllib.load(fh)
+srv = doc["mcpServers"]["cairn"] if mode == "json" else doc["mcp_servers"]["cairn"]
+args = srv["args"]
+def vals(flag):
+    return [args[i + 1] for i in range(len(args) - 1) if args[i] == flag]
+if any(isinstance(a, str) and a.startswith(("--socket=", "--token-file=", "--repo=")) for a in args):
+    sys.exit(1)
+if vals("--socket") != [sock] or vals("--token-file") != [tok] or vals("--repo") != [repo]:
+    sys.exit(1)
+PY
+}
+recipe2_write_config() {
+  local dest_dir="$1" dest_name="$2" mode="$3" out_var="$4"
+  shift 4
+  local dest="$dest_dir/$dest_name" tmp="" digest=""
+  [[ -n "$dest_dir" && -d "$dest_dir" && ! -L "$dest_dir" ]] || return 1
+  [[ "$(realpath -e "$dest_dir")" == "$dest_dir" ]] || return 1
+  [[ ! -e "$dest" || ( -f "$dest" && ! -L "$dest" ) ]] || return 1
+  tmp="$(mktemp "$dest_dir/.tmp.${dest_name}.XXXXXXXX")" || return 1
+  if "$@" > "$tmp" &&
+     recipe2_check_config_file "$mode" "$tmp" "$CAIRN_SOCKET" "$CAIRN_TOKEN_FILE" "$COLLECTION" &&
+     digest="$(sha256sum "$tmp" | awk '{print $1}')" &&
+     [[ -n "$digest" && ! -L "$dest" && ! -d "$dest" ]] &&
+     mv -T -f "$tmp" "$dest" &&
+     [[ -f "$dest" && ! -L "$dest" && "$(realpath -e "$dest")" == "$dest" ]] &&
+     [[ "$(sha256sum "$dest" | awk '{print $1}')" == "$digest" ]]; then
+    printf -v "$out_var" '%s' "$digest"
+    return 0
+  fi
+  rm -f -- "$tmp"
+  unset "$out_var"
+  return 1
+}
 recipe2_check_configs() {
   recipe2_check_fixture &&
+  [[ -n "${RECIPE2_CLAUDE_CONFIG_SHA256:-}" && -n "${RECIPE2_CODEX_CONFIG_SHA256:-}" ]] &&
   [[ -f "$RECIPE_ROOT_REAL/cairn-claude.json" && ! -L "$RECIPE_ROOT_REAL/cairn-claude.json" ]] &&
   [[ "$(realpath -e "$RECIPE_ROOT_REAL/cairn-claude.json")" == "$RECIPE_ROOT_REAL/cairn-claude.json" ]] &&
-  grep -qF "$CAIRN_SOCKET" "$RECIPE_ROOT_REAL/cairn-claude.json" &&
-  grep -qF "$CAIRN_TOKEN_FILE" "$RECIPE_ROOT_REAL/cairn-claude.json" &&
+  [[ "$(sha256sum "$RECIPE_ROOT_REAL/cairn-claude.json" | awk '{print $1}')" == "$RECIPE2_CLAUDE_CONFIG_SHA256" ]] &&
+  recipe2_check_config_file json "$RECIPE_ROOT_REAL/cairn-claude.json" "$CAIRN_SOCKET" "$CAIRN_TOKEN_FILE" "$COLLECTION" &&
   [[ -d "$RECIPE_ROOT_REAL/codex-home" && ! -L "$RECIPE_ROOT_REAL/codex-home" ]] &&
   [[ "$(realpath -e "$RECIPE_ROOT_REAL/codex-home")" == "$RECIPE_ROOT_REAL/codex-home" ]] &&
   [[ -f "$RECIPE_ROOT_REAL/codex-home/config.toml" && ! -L "$RECIPE_ROOT_REAL/codex-home/config.toml" ]] &&
   [[ "$(realpath -e "$RECIPE_ROOT_REAL/codex-home/config.toml")" == "$RECIPE_ROOT_REAL/codex-home/config.toml" ]] &&
-  grep -qF "$CAIRN_SOCKET" "$RECIPE_ROOT_REAL/codex-home/config.toml" &&
-  grep -qF "$CAIRN_TOKEN_FILE" "$RECIPE_ROOT_REAL/codex-home/config.toml"
+  [[ "$(sha256sum "$RECIPE_ROOT_REAL/codex-home/config.toml" | awk '{print $1}')" == "$RECIPE2_CODEX_CONFIG_SHA256" ]] &&
+  recipe2_check_config_file toml "$RECIPE_ROOT_REAL/codex-home/config.toml" "$CAIRN_SOCKET" "$CAIRN_TOKEN_FILE" "$COLLECTION"
 }
 
 if recipe2_check_clean_git_env &&
@@ -192,21 +233,19 @@ if recipe2_check_clean_git_env &&
    recipe2_check_fixture &&
    [[ ! -e "$RECIPE_ROOT_REAL/codex-home" || ( -d "$RECIPE_ROOT_REAL/codex-home" && ! -L "$RECIPE_ROOT_REAL/codex-home" ) ]] &&
    install -d -m 0700 "$RECIPE_ROOT_REAL/codex-home"; then
-  if cairn claude-config \
+  if recipe2_write_config "$RECIPE_ROOT_REAL" "cairn-claude.json" json RECIPE2_CLAUDE_CONFIG_SHA256 \
+       cairn claude-config \
        --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" \
        --repo "$COLLECTION" --task orchard-review --run claude-impl \
-       --client-harness claude --tool-profile compact/2 --messaging > "$RECIPE_ROOT_REAL/cairn-claude.json.tmp" &&
-     mv -f "$RECIPE_ROOT_REAL/cairn-claude.json.tmp" "$RECIPE_ROOT_REAL/cairn-claude.json" &&
-     cairn codex-config \
+       --client-harness claude --tool-profile compact/2 --messaging &&
+     recipe2_write_config "$RECIPE_ROOT_REAL/codex-home" "config.toml" toml RECIPE2_CODEX_CONFIG_SHA256 \
+       cairn codex-config \
        --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" \
        --repo "$COLLECTION" --codex-thread \
-       --client-harness codex --tool-profile compact/2 --messaging > "$RECIPE_ROOT_REAL/codex-home/config.toml.tmp" &&
-     mv -f "$RECIPE_ROOT_REAL/codex-home/config.toml.tmp" "$RECIPE_ROOT_REAL/codex-home/config.toml" &&
+       --client-harness codex --tool-profile compact/2 --messaging &&
      recipe2_check_configs; then
     printf 'Configured %s\n' "$RECIPE_ROOT_REAL"
   else
-    rm -f "$RECIPE_ROOT_REAL/cairn-claude.json" "$RECIPE_ROOT_REAL/cairn-claude.json.tmp" \
-      "$RECIPE_ROOT_REAL/codex-home/config.toml" "$RECIPE_ROOT_REAL/codex-home/config.toml.tmp"
     recipe2_unset_stale
     echo "Failed to generate valid client configs." >&2
   fi

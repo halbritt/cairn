@@ -60,7 +60,8 @@ shell so the fresh reader never sees it in environment variables or files:
 
 ```sh
 recipe1_unset_writer_stale() {
-  unset CAIRN_HOME_REAL CAIRN_SOCKET CAIRN_TOKEN_FILE WRONG_TOKEN_FILE WORK_DIR WORK_DIR_REAL nonce
+  unset CAIRN_HOME_REAL CAIRN_SOCKET CAIRN_TOKEN_FILE WRONG_TOKEN_FILE \
+    WORK_DIR WORK_DIR_REAL nonce RECIPE1_CLAUDE_SHA256 RECIPE1_CLAUDE_READ_SHA256
 }
 recipe1_check_store() {
   local token_path="${1:-${CAIRN_TOKEN_FILE:-}}"
@@ -76,6 +77,45 @@ recipe1_check_store() {
   [[ -n "$token_path" && -f "$token_path" && ! -L "$token_path" ]] &&
   [[ "$(realpath -e "$token_path")" == "$CAIRN_HOME_REAL/event-profiles/$(basename "$token_path")" ]] &&
   [[ "$token_path" == "$CAIRN_HOME_REAL/event-profiles/practice.token" || "$token_path" == "$CAIRN_HOME_REAL/event-profiles/wrong.token" ]]
+}
+recipe1_check_config_file() {
+  local mode="$1" cfg="$2" sock="$3" tok="$4" repo="$5"
+  python3 -B - "$mode" "$cfg" "$sock" "$tok" "$repo" <<'PY'
+import json, sys, tomllib
+mode, path, sock, tok, repo = sys.argv[1:]
+with open(path, "rb") as fh:
+    doc = json.load(fh) if mode == "json" else tomllib.load(fh)
+srv = doc["mcpServers"]["cairn"] if mode == "json" else doc["mcp_servers"]["cairn"]
+args = srv["args"]
+def vals(flag):
+    return [args[i + 1] for i in range(len(args) - 1) if args[i] == flag]
+if any(isinstance(a, str) and a.startswith(("--socket=", "--token-file=", "--repo=")) for a in args):
+    sys.exit(1)
+if vals("--socket") != [sock] or vals("--token-file") != [tok] or vals("--repo") != [repo]:
+    sys.exit(1)
+PY
+}
+recipe1_write_config() {
+  local dest_dir="$1" dest_name="$2" mode="$3" sock="$4" tok="$5" repo="$6" out_var="$7"
+  shift 7
+  local dest="$dest_dir/$dest_name" tmp="" digest=""
+  [[ -n "$dest_dir" && -d "$dest_dir" && ! -L "$dest_dir" ]] || return 1
+  [[ "$(realpath -e "$dest_dir")" == "$dest_dir" ]] || return 1
+  [[ ! -e "$dest" || ( -f "$dest" && ! -L "$dest" ) ]] || return 1
+  tmp="$(mktemp "$dest_dir/.tmp.${dest_name}.XXXXXXXX")" || return 1
+  if "$@" > "$tmp" &&
+     recipe1_check_config_file "$mode" "$tmp" "$sock" "$tok" "$repo" &&
+     digest="$(sha256sum "$tmp" | awk '{print $1}')" &&
+     [[ -n "$digest" && ! -L "$dest" && ! -d "$dest" ]] &&
+     mv -T -f "$tmp" "$dest" &&
+     [[ -f "$dest" && ! -L "$dest" && "$(realpath -e "$dest")" == "$dest" ]] &&
+     [[ "$(sha256sum "$dest" | awk '{print $1}')" == "$digest" ]]; then
+    printf -v "$out_var" '%s' "$digest"
+    return 0
+  fi
+  rm -f -- "$tmp"
+  unset "$out_var"
+  return 1
 }
 recipe1_check_work() {
   [[ -n "${WORK_DIR:-}" && -n "${WORK_DIR_REAL:-}" && ! -L "$WORK_DIR" && -d "$WORK_DIR" ]] &&
@@ -124,24 +164,23 @@ servers do not interfere:
 
 ```sh
 if declare -F recipe1_check_store >/dev/null && declare -F recipe1_check_work >/dev/null &&
+   declare -F recipe1_write_config >/dev/null &&
    recipe1_check_store "$CAIRN_TOKEN_FILE" && recipe1_check_work; then
-  if cairn claude-config \
+  if recipe1_write_config "$WORK_DIR_REAL" "cairn-claude.json" json \
+       "$CAIRN_SOCKET" "$CAIRN_TOKEN_FILE" "$COLLECTION" RECIPE1_CLAUDE_SHA256 \
+       cairn claude-config \
        --socket "$CAIRN_SOCKET" \
        --token-file "$CAIRN_TOKEN_FILE" \
        --repo "$COLLECTION" \
        --task orchard-practice \
        --run claude-write \
        --client-harness claude \
-       --tool-profile compact/2 > "$WORK_DIR_REAL/cairn-claude.json.tmp" &&
-     mv -f "$WORK_DIR_REAL/cairn-claude.json.tmp" "$WORK_DIR_REAL/cairn-claude.json" &&
-     [[ -f "$WORK_DIR_REAL/cairn-claude.json" && ! -L "$WORK_DIR_REAL/cairn-claude.json" ]] &&
-     [[ "$(realpath -e "$WORK_DIR_REAL/cairn-claude.json")" == "$WORK_DIR_REAL/cairn-claude.json" ]] &&
-     grep -qF "$CAIRN_SOCKET" "$WORK_DIR_REAL/cairn-claude.json" &&
-     grep -qF "$CAIRN_TOKEN_FILE" "$WORK_DIR_REAL/cairn-claude.json" &&
+       --tool-profile compact/2 &&
+     [[ -n "${RECIPE1_CLAUDE_SHA256:-}" && "$(sha256sum "$WORK_DIR_REAL/cairn-claude.json" | awk '{print $1}')" == "$RECIPE1_CLAUDE_SHA256" ]] &&
+     recipe1_check_config_file json "$WORK_DIR_REAL/cairn-claude.json" "$CAIRN_SOCKET" "$CAIRN_TOKEN_FILE" "$COLLECTION" &&
      recipe1_check_store "$CAIRN_TOKEN_FILE" && recipe1_check_work; then
     (cd "$WORK_DIR_REAL/claude-empty" && claude --strict-mcp-config --mcp-config "$WORK_DIR_REAL/cairn-claude.json")
   else
-    rm -f "$WORK_DIR_REAL/cairn-claude.json" "$WORK_DIR_REAL/cairn-claude.json.tmp"
     echo "Failed to generate valid cairn-claude.json." >&2
   fi
 else
@@ -184,7 +223,8 @@ authentication, run Codex's interactive subscription sign-in there:
 
 ```sh
 recipe1_unset_reader_stale() {
-  unset CAIRN_HOME CAIRN_HOME_REAL CAIRN_SOCKET CAIRN_TOKEN_FILE WRONG_TOKEN_FILE READER_DIR READER_DIR_REAL
+  unset CAIRN_HOME CAIRN_HOME_REAL CAIRN_SOCKET CAIRN_TOKEN_FILE WRONG_TOKEN_FILE \
+    READER_DIR READER_DIR_REAL RECIPE1_CODEX_SHA256
 }
 recipe1_check_store() {
   local token_path="${1:-${CAIRN_TOKEN_FILE:-}}"
@@ -200,6 +240,45 @@ recipe1_check_store() {
   [[ -n "$token_path" && -f "$token_path" && ! -L "$token_path" ]] &&
   [[ "$(realpath -e "$token_path")" == "$CAIRN_HOME_REAL/event-profiles/$(basename "$token_path")" ]] &&
   [[ "$token_path" == "$CAIRN_HOME_REAL/event-profiles/practice.token" || "$token_path" == "$CAIRN_HOME_REAL/event-profiles/wrong.token" ]]
+}
+recipe1_check_config_file() {
+  local mode="$1" cfg="$2" sock="$3" tok="$4" repo="$5"
+  python3 -B - "$mode" "$cfg" "$sock" "$tok" "$repo" <<'PY'
+import json, sys, tomllib
+mode, path, sock, tok, repo = sys.argv[1:]
+with open(path, "rb") as fh:
+    doc = json.load(fh) if mode == "json" else tomllib.load(fh)
+srv = doc["mcpServers"]["cairn"] if mode == "json" else doc["mcp_servers"]["cairn"]
+args = srv["args"]
+def vals(flag):
+    return [args[i + 1] for i in range(len(args) - 1) if args[i] == flag]
+if any(isinstance(a, str) and a.startswith(("--socket=", "--token-file=", "--repo=")) for a in args):
+    sys.exit(1)
+if vals("--socket") != [sock] or vals("--token-file") != [tok] or vals("--repo") != [repo]:
+    sys.exit(1)
+PY
+}
+recipe1_write_config() {
+  local dest_dir="$1" dest_name="$2" mode="$3" sock="$4" tok="$5" repo="$6" out_var="$7"
+  shift 7
+  local dest="$dest_dir/$dest_name" tmp="" digest=""
+  [[ -n "$dest_dir" && -d "$dest_dir" && ! -L "$dest_dir" ]] || return 1
+  [[ "$(realpath -e "$dest_dir")" == "$dest_dir" ]] || return 1
+  [[ ! -e "$dest" || ( -f "$dest" && ! -L "$dest" ) ]] || return 1
+  tmp="$(mktemp "$dest_dir/.tmp.${dest_name}.XXXXXXXX")" || return 1
+  if "$@" > "$tmp" &&
+     recipe1_check_config_file "$mode" "$tmp" "$sock" "$tok" "$repo" &&
+     digest="$(sha256sum "$tmp" | awk '{print $1}')" &&
+     [[ -n "$digest" && ! -L "$dest" && ! -d "$dest" ]] &&
+     mv -T -f "$tmp" "$dest" &&
+     [[ -f "$dest" && ! -L "$dest" && "$(realpath -e "$dest")" == "$dest" ]] &&
+     [[ "$(sha256sum "$dest" | awk '{print $1}')" == "$digest" ]]; then
+    printf -v "$out_var" '%s' "$digest"
+    return 0
+  fi
+  rm -f -- "$tmp"
+  unset "$out_var"
+  return 1
 }
 recipe1_check_reader() {
   [[ -n "${READER_DIR:-}" && -n "${READER_DIR_REAL:-}" && ! -L "$READER_DIR" && -d "$READER_DIR" ]] &&
@@ -250,23 +329,22 @@ Reproduce both wrong-collection failures before positive recall:
    ```sh
    if TARGET_TOKEN="$CAIRN_TOKEN_FILE" &&
       declare -F recipe1_check_store >/dev/null && declare -F recipe1_check_reader >/dev/null &&
+      declare -F recipe1_write_config >/dev/null &&
       recipe1_check_store "$TARGET_TOKEN" && recipe1_check_reader; then
-     if cairn codex-config \
+     if recipe1_write_config "$READER_DIR_REAL/codex-home" "config.toml" toml \
+          "$CAIRN_SOCKET" "$TARGET_TOKEN" "practice:wrong-collection" RECIPE1_CODEX_SHA256 \
+          cairn codex-config \
           --socket "$CAIRN_SOCKET" \
           --token-file "$TARGET_TOKEN" \
           --repo "practice:wrong-collection" \
           --codex-thread \
           --client-harness codex \
-          --tool-profile compact/2 > "$READER_DIR_REAL/codex-home/config.toml.tmp" &&
-        mv -f "$READER_DIR_REAL/codex-home/config.toml.tmp" "$READER_DIR_REAL/codex-home/config.toml" &&
-        [[ -f "$READER_DIR_REAL/codex-home/config.toml" && ! -L "$READER_DIR_REAL/codex-home/config.toml" ]] &&
-        [[ "$(realpath -e "$READER_DIR_REAL/codex-home/config.toml")" == "$READER_DIR_REAL/codex-home/config.toml" ]] &&
-        grep -qF "$CAIRN_SOCKET" "$READER_DIR_REAL/codex-home/config.toml" &&
-        grep -qF "$TARGET_TOKEN" "$READER_DIR_REAL/codex-home/config.toml" &&
+          --tool-profile compact/2 &&
+        [[ -n "${RECIPE1_CODEX_SHA256:-}" && "$(sha256sum "$READER_DIR_REAL/codex-home/config.toml" | awk '{print $1}')" == "$RECIPE1_CODEX_SHA256" ]] &&
+        recipe1_check_config_file toml "$READER_DIR_REAL/codex-home/config.toml" "$CAIRN_SOCKET" "$TARGET_TOKEN" "practice:wrong-collection" &&
         recipe1_check_store "$TARGET_TOKEN" && recipe1_check_reader; then
        (cd "$READER_DIR_REAL/codex-empty" && CODEX_HOME="$READER_DIR_REAL/codex-home" codex)
      else
-       rm -f "$READER_DIR_REAL/codex-home/config.toml" "$READER_DIR_REAL/codex-home/config.toml.tmp"
        echo "Failed to generate valid codex config.toml." >&2
      fi
    else
@@ -301,23 +379,22 @@ prior conversation, no pasted `record_id`, and no workspace files:
 
 ```sh
 if declare -F recipe1_check_store >/dev/null && declare -F recipe1_check_reader >/dev/null &&
+   declare -F recipe1_write_config >/dev/null &&
    recipe1_check_store "$CAIRN_TOKEN_FILE" && recipe1_check_reader; then
-  if cairn codex-config \
+  if recipe1_write_config "$READER_DIR_REAL/codex-home" "config.toml" toml \
+       "$CAIRN_SOCKET" "$CAIRN_TOKEN_FILE" "$COLLECTION" RECIPE1_CODEX_SHA256 \
+       cairn codex-config \
        --socket "$CAIRN_SOCKET" \
        --token-file "$CAIRN_TOKEN_FILE" \
        --repo "$COLLECTION" \
        --codex-thread \
        --client-harness codex \
-       --tool-profile compact/2 > "$READER_DIR_REAL/codex-home/config.toml.tmp" &&
-     mv -f "$READER_DIR_REAL/codex-home/config.toml.tmp" "$READER_DIR_REAL/codex-home/config.toml" &&
-     [[ -f "$READER_DIR_REAL/codex-home/config.toml" && ! -L "$READER_DIR_REAL/codex-home/config.toml" ]] &&
-     [[ "$(realpath -e "$READER_DIR_REAL/codex-home/config.toml")" == "$READER_DIR_REAL/codex-home/config.toml" ]] &&
-     grep -qF "$CAIRN_SOCKET" "$READER_DIR_REAL/codex-home/config.toml" &&
-     grep -qF "$CAIRN_TOKEN_FILE" "$READER_DIR_REAL/codex-home/config.toml" &&
+       --tool-profile compact/2 &&
+     [[ -n "${RECIPE1_CODEX_SHA256:-}" && "$(sha256sum "$READER_DIR_REAL/codex-home/config.toml" | awk '{print $1}')" == "$RECIPE1_CODEX_SHA256" ]] &&
+     recipe1_check_config_file toml "$READER_DIR_REAL/codex-home/config.toml" "$CAIRN_SOCKET" "$CAIRN_TOKEN_FILE" "$COLLECTION" &&
      recipe1_check_store "$CAIRN_TOKEN_FILE" && recipe1_check_reader; then
     (cd "$READER_DIR_REAL/codex-empty" && CODEX_HOME="$READER_DIR_REAL/codex-home" codex)
   else
-    rm -f "$READER_DIR_REAL/codex-home/config.toml" "$READER_DIR_REAL/codex-home/config.toml.tmp"
     echo "Failed to generate valid codex config.toml." >&2
   fi
 else
@@ -349,20 +426,19 @@ Ask Codex:
 
   ```sh
   if declare -F recipe1_check_store >/dev/null && declare -F recipe1_check_work >/dev/null &&
+     declare -F recipe1_write_config >/dev/null &&
      recipe1_check_store "$CAIRN_TOKEN_FILE" && recipe1_check_work; then
-    if cairn claude-config \
+    if recipe1_write_config "$WORK_DIR_REAL" "cairn-claude-read.json" json \
+         "$CAIRN_SOCKET" "$CAIRN_TOKEN_FILE" "$COLLECTION" RECIPE1_CLAUDE_READ_SHA256 \
+         cairn claude-config \
          --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" --repo "$COLLECTION" \
          --task orchard-practice --run claude-read --client-harness claude \
-         --tool-profile compact/2 > "$WORK_DIR_REAL/cairn-claude-read.json.tmp" &&
-       mv -f "$WORK_DIR_REAL/cairn-claude-read.json.tmp" "$WORK_DIR_REAL/cairn-claude-read.json" &&
-       [[ -f "$WORK_DIR_REAL/cairn-claude-read.json" && ! -L "$WORK_DIR_REAL/cairn-claude-read.json" ]] &&
-       [[ "$(realpath -e "$WORK_DIR_REAL/cairn-claude-read.json")" == "$WORK_DIR_REAL/cairn-claude-read.json" ]] &&
-       grep -qF "$CAIRN_SOCKET" "$WORK_DIR_REAL/cairn-claude-read.json" &&
-       grep -qF "$CAIRN_TOKEN_FILE" "$WORK_DIR_REAL/cairn-claude-read.json" &&
+         --tool-profile compact/2 &&
+       [[ -n "${RECIPE1_CLAUDE_READ_SHA256:-}" && "$(sha256sum "$WORK_DIR_REAL/cairn-claude-read.json" | awk '{print $1}')" == "$RECIPE1_CLAUDE_READ_SHA256" ]] &&
+       recipe1_check_config_file json "$WORK_DIR_REAL/cairn-claude-read.json" "$CAIRN_SOCKET" "$CAIRN_TOKEN_FILE" "$COLLECTION" &&
        recipe1_check_store "$CAIRN_TOKEN_FILE" && recipe1_check_work; then
       (cd "$WORK_DIR_REAL/claude-empty" && claude --strict-mcp-config --mcp-config "$WORK_DIR_REAL/cairn-claude-read.json")
     else
-      rm -f "$WORK_DIR_REAL/cairn-claude-read.json" "$WORK_DIR_REAL/cairn-claude-read.json.tmp"
       echo "Failed to generate valid cairn-claude-read.json." >&2
     fi
   else

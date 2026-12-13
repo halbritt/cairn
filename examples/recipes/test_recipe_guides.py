@@ -52,17 +52,21 @@ def write_exec(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-def make_unix_socket(path: Path) -> socket.socket:
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.bind(str(path))
-    sock.listen(1)
-    return sock
+def make_unix_socket(path: Path) -> None:
+    if path.exists() or path.is_symlink():
+        path.unlink()
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        srv.bind(str(path))
+        srv.listen(1)
+    finally:
+        srv.close()
 
 
-def clean_base_env(home_dir: Path, extra_path: Path) -> dict[str, str]:
+def clean_base_env(home_dir: Path, workdir_bin: Path, extra_path: Path) -> dict[str, str]:
     env = {
         "HOME": str(home_dir),
-        "PATH": f"{extra_path}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "PATH": f"{workdir_bin}:{extra_path}:{os.environ.get('PATH', '/usr/bin:/bin')}",
         "TERM": "xterm-256color",
     }
     if "USER" in os.environ:
@@ -83,26 +87,15 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
         self.stub_bin = self.root / "stub-bin"
         self.stub_bin.mkdir(parents=True)
         self.log_file = self.root / "calls.log"
-        self.sockets: list[socket.socket] = []
 
     def tearDown(self) -> None:
-        for sock in self.sockets:
-            try:
-                sock.close()
-            except OSError:
-                pass
-        for pid_file in self.root.rglob("serve.pid"):
-            try:
-                os.kill(int(pid_file.read_text().strip()), 15)
-            except (OSError, ValueError):
-                pass
         self._tmp.cleanup()
 
     def _install_stubs(self) -> None:
         cairn_stub = textwrap.dedent(
             f"""\
             #!/usr/bin/env python3
-            import json, os, signal, socket, sys, uuid
+            import json, os, socket, sys, uuid
             from pathlib import Path
             LOG = Path({str(self.log_file)!r})
             args = sys.argv[1:]
@@ -119,41 +112,30 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
             elif args[:1] == ["serve"]:
                 home = Path(os.environ["CAIRN_HOME"])
                 sock_path = home / "api.sock"
-                if sock_path.exists():
+                if sock_path.exists() or sock_path.is_symlink():
                     sock_path.unlink()
                 srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                srv.bind(str(sock_path))
-                srv.listen(4)
-                pid = os.fork()
-                if pid == 0:
-                    os.setsid()
-                    devnull = os.open(os.devnull, os.O_RDWR)
-                    for fd in (0, 1, 2):
-                        os.dup2(devnull, fd)
-                    if devnull > 2:
-                        os.close(devnull)
-                    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-                    while True:
-                        try:
-                            conn, _ = srv.accept()
-                            conn.close()
-                        except OSError:
-                            break
-                    sys.exit(0)
-                srv.close()
-                (home / "serve.pid").write_text(str(pid), encoding="utf-8")
+                try:
+                    srv.bind(str(sock_path))
+                    srv.listen(4)
+                finally:
+                    srv.close()
             elif args[:1] == ["claude-config"]:
-                if os.environ.get("CAIRN_STUB_FAIL_CONFIG") == "1":
+                fail_cfg = os.environ.get("CAIRN_STUB_FAIL_CONFIG", "")
+                if fail_cfg in ("1", "claude"):
                     sys.exit(1)
                 sock = args[args.index("--socket") + 1]
                 tok = args[args.index("--token-file") + 1]
-                print(json.dumps({{"mcpServers": {{"cairn": {{"args": ["--socket", sock, "--token-file", tok]}}}}}}))
+                repo = args[args.index("--repo") + 1]
+                print(json.dumps({{"mcpServers": {{"cairn": {{"args": ["mcp", "--socket", sock, "--token-file", tok, "--repo", repo]}}}}}}))
             elif args[:1] == ["codex-config"]:
-                if os.environ.get("CAIRN_STUB_FAIL_CONFIG") == "1":
+                fail_cfg = os.environ.get("CAIRN_STUB_FAIL_CONFIG", "")
+                if fail_cfg in ("1", "codex", "second"):
                     sys.exit(1)
                 sock = args[args.index("--socket") + 1]
                 tok = args[args.index("--token-file") + 1]
-                print(f'[mcp_servers.cairn]\\nargs = ["--socket", "{{sock}}", "--token-file", "{{tok}}"]\\n')
+                repo = args[args.index("--repo") + 1]
+                print(f'[mcp_servers.cairn]\\nargs = ["mcp", "--socket", "{{sock}}", "--token-file", "{{tok}}", "--repo", "{{repo}}"]\\n')
             elif args[:2] == ["agents", "register"]:
                 fail_on = os.environ.get("CAIRN_STUB_FAIL_REG", "")
                 if fail_on == "all" or (fail_on == "second" and LOG.read_text().count("agents register") >= 2):
@@ -162,13 +144,6 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
             elif args[:2] == ["store", "stop"]:
                 if os.environ.get("CAIRN_STUB_FAIL_STOP") == "1":
                     sys.exit(1)
-                home = Path(os.environ.get("CAIRN_HOME", ""))
-                pid_file = home / "serve.pid"
-                if pid_file.exists():
-                    try:
-                        os.kill(int(pid_file.read_text().strip()), 15)
-                    except OSError:
-                        pass
             """
         )
         write_exec(self.workdir / "bin" / "cairn", cairn_stub)
@@ -181,7 +156,7 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
             )
 
     def _run_bash(self, script: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-        env = clean_base_env(self.home, self.stub_bin)
+        env = clean_base_env(self.home, self.workdir / "bin", self.stub_bin)
         if extra_env:
             env.update(extra_env)
         return subprocess.run(
@@ -224,9 +199,9 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
         t3 = self._run_bash(f"{b3}\n{blocks[4]}\n{b4_wrong_tok}\n{blocks[5]}\n{blocks[6]}\n{blocks[10]}")
         self.assertEqual(t3.returncode, 0, t3.stderr)
 
-        # Terminal 1 cleanup
+        # Terminal 1 standalone cleanup (stub cairn must already be first in PATH)
         t1_clean = self._run_bash(
-            f"export PATH=\"$PWD/bin:$PATH\"; CAIRN_HOME={store_dir!r}; CAIRN_HOME_REAL=$(realpath -e \"$CAIRN_HOME\")\n{blocks[8]}"
+            f"CAIRN_HOME={store_dir!r}; CAIRN_HOME_REAL=$(realpath -e \"$CAIRN_HOME\")\n{blocks[8]}"
         )
         self.assertEqual(t1_clean.returncode, 0, t1_clean.stderr)
         self.assertEqual(t1_clean.stderr, "")
@@ -268,6 +243,43 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
         self.assertTrue(store_dir.exists())
         self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex ")) or " version" in c or "store stop" in c], [])
 
+        # 3. Restore real event-profiles; test Recipe 1 redirected writes (.tmp + target symlinks) & partial failure
+        (store_dir / "event-profiles").unlink()
+        shutil.copytree(decoy / "event-profiles", store_dir / "event-profiles")
+        (store_dir / "event-profiles/practice.token").write_text("tok-practice\n", encoding="utf-8")
+        (store_dir / "event-profiles/wrong.token").write_text("tok-wrong\n", encoding="utf-8")
+        self.log_file.unlink(missing_ok=True)
+        sentinel = self.root / "r1-sentinel.txt"
+        sentinel.write_text("KEEP_R1_SENTINEL\n", encoding="utf-8")
+
+        r1_redir_w = (
+            f"{b1}\n"
+            f"ln -s {str(sentinel)!r} \"$WORK_DIR_REAL/cairn-claude.json.tmp\"\n"
+            f"ln -s {str(sentinel)!r} \"$WORK_DIR_REAL/cairn-claude-read.json.tmp\"\n"
+            f"{blocks[2]}\n{blocks[7]}\n"
+            f"rm -f \"$WORK_DIR_REAL/cairn-claude.json\" && ln -s {str(sentinel)!r} \"$WORK_DIR_REAL/cairn-claude.json\"\n"
+            f"{blocks[2]}\n"
+        )
+        self._run_bash(r1_redir_w)
+        r1_redir_r = (
+            f"{b3}\n"
+            f"ln -s {str(sentinel)!r} \"$READER_DIR_REAL/codex-home/config.toml.tmp\"\n"
+            f"{blocks[6]}\n"
+            f"rm -f \"$READER_DIR_REAL/codex-home/config.toml\" && ln -s {str(sentinel)!r} \"$READER_DIR_REAL/codex-home/config.toml\"\n"
+            f"{blocks[4]}\n{blocks[6]}\n"
+        )
+        self._run_bash(r1_redir_r)
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "KEEP_R1_SENTINEL\n")
+        # Only the valid pre-symlink launches (2 writer + 1 positive reader) ran; target-symlink launches did not.
+        self.assertEqual(sum(1 for c in self._calls() if c.startswith("claude ")), 2)
+        self.assertEqual(sum(1 for c in self._calls() if c.startswith("codex ")), 1)
+        self.log_file.unlink(missing_ok=True)
+        # Partial config gen failure cleans newly created unique temps and never launches
+        self._run_bash(f"{b1}\n{blocks[2]}\n{blocks[7]}", extra_env={"CAIRN_STUB_FAIL_CONFIG": "1"})
+        self._run_bash(f"{b3}\n{blocks[4]}\n{blocks[6]}", extra_env={"CAIRN_STUB_FAIL_CONFIG": "1"})
+        self.assertEqual(list((self.home / ".cache").rglob(".tmp.*")), [])
+        self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex "))], [])
+
     def _setup_recipe2_fixture(self) -> tuple[list[str], Path, str]:
         blocks = extract_sh_blocks(RECIPE2_DOC)
         self.assertEqual(len(blocks), 8)
@@ -289,7 +301,6 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
         t1_clean = self._run_bash(
             "\n".join(
                 [
-                    'export PATH="$PWD/bin:$PATH"',
                     f"RECIPE_ROOT={str(root_dir)!r}; RECIPE_ROOT_REAL={str(root_dir)!r}",
                     f"CAIRN_HOME={str(root_dir / 'cairn-home')!r}",
                     f"SEED_REPO={str(root_dir / 'orchard-seed')!r}",
@@ -343,9 +354,8 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
         self._run_bash(no_sock)
         self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex ")) or "agents register" in c], [])
 
-        # Recreate socket for registration-failure & intermediate-symlink tests
-        srv = make_unix_socket(root_dir / "cairn-home/api.sock")
-        self.sockets.append(srv)
+        # Recreate socket inode for registration-failure & intermediate-symlink tests
+        make_unix_socket(root_dir / "cairn-home/api.sock")
         fail_reg = f"{b1}\n{blocks[2]}\necho '==AFTER_REG=='\n{blocks[3]}\n{blocks[4]}\n{blocks[5]}\n{blocks[6]}"
         self._run_bash(fail_reg, extra_env={"CAIRN_STUB_FAIL_REG": "all"})
         self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex ")) or "agents leave" in c], [])
@@ -361,9 +371,7 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
         decoy_home = self.root / "decoy-cairn-home"
         (decoy_home / "event-profiles").mkdir(parents=True)
         (decoy_home / "event-profiles/practice.token").write_text("decoy\n", encoding="utf-8")
-        srv.close()
-        decoy_srv = make_unix_socket(decoy_home / "api.sock")
-        self.sockets.append(decoy_srv)
+        make_unix_socket(decoy_home / "api.sock")
         swap_home = (
             f"{b1}\n{blocks[2]}\n"
             f"rm -rf {str(root_dir / 'cairn-home')!r} && ln -s {str(decoy_home)!r} {str(root_dir / 'cairn-home')!r}\n"
@@ -389,6 +397,13 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
         self.assertTrue(root_dir.exists())
         self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex ")) or "agents leave" in c or "store stop" in c], [])
 
+        # Restore cairn-home for redirected-write & tampered-config checks
+        (root_dir / "cairn-home").unlink()
+        (root_dir / "cairn-home/event-profiles").mkdir(parents=True)
+        (root_dir / "cairn-home/event-profiles/practice.token").write_text("tok-practice\n", encoding="utf-8")
+        make_unix_socket(root_dir / "cairn-home/api.sock")
+        self.log_file.unlink(missing_ok=True)
+
         # 4. Inherited GIT_OBJECT_DIRECTORY refused cleanly in both Terminal 1 and Terminal 2
         ext_obj = self.root / "ext-git-objects"
         ext_obj.mkdir()
@@ -397,6 +412,54 @@ class RecipeGuidesRegressionTest(unittest.TestCase):
         self.assertIn("Unset inherited GIT_*", t1_git.stderr)
         self.assertIn("inherited GIT_*", t2_git.stderr)
         self.assertEqual(list(ext_obj.iterdir()), [])
+
+        # 5. Predictable .tmp symlink / target symlink / partial config failure cannot overwrite outside sentinel
+        sentinel_tmp = self.root / "outside-tmp-sentinel.txt"
+        sentinel_tmp.write_text("KEEP_TMP_SENTINEL\n", encoding="utf-8")
+        (root_dir / "cairn-claude.json.tmp").symlink_to(sentinel_tmp)
+        self.assertEqual(self._run_bash(b1).returncode, 0)
+        self.assertEqual(sentinel_tmp.read_text(encoding="utf-8"), "KEEP_TMP_SENTINEL\n")
+        self.assertEqual(list(root_dir.glob(".tmp.*")), [])
+
+        sentinel_cfg = self.root / "outside-target-sentinel.txt"
+        sentinel_cfg.write_text("KEEP_TARGET_SENTINEL\n", encoding="utf-8")
+        (root_dir / "cairn-claude.json").unlink()
+        (root_dir / "cairn-claude.json").symlink_to(sentinel_cfg)
+        self._run_bash(f"{b1}\n{blocks[2]}\n{blocks[3]}\n{blocks[4]}\n{blocks[5]}")
+        self.assertEqual(sentinel_cfg.read_text(encoding="utf-8"), "KEEP_TARGET_SENTINEL\n")
+        self.assertEqual(list(root_dir.glob(".tmp.*")), [])
+        self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex ")) or "agents register" in c], [])
+        (root_dir / "cairn-claude.json").unlink()
+
+        # Partial failure on 2nd config leaves no temp leftovers and fails closed on registration/launches
+        self._run_bash(f"{b1}\n{blocks[2]}\n{blocks[3]}\n{blocks[4]}\n{blocks[5]}", extra_env={"CAIRN_STUB_FAIL_CONFIG": "second"})
+        self.assertEqual(list(root_dir.glob(".tmp.*")), [])
+        self.assertEqual(list((root_dir / "codex-home").glob(".tmp.*")), [])
+        self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex ")) or "agents register" in c], [])
+
+        # 6. Tampered config.toml after setup+registration (wrong socket in args, valid socket in comment) & digest tamper
+        sock_real = str(root_dir / "cairn-home/api.sock")
+        tok_real = str(root_dir / "cairn-home/event-profiles/practice.token")
+        spoof_toml = (
+            f"# {sock_real}\n[mcp_servers.cairn]\n"
+            f'args = ["mcp", "--socket", "/decoy/api.sock", "--token-file", "{tok_real}", "--repo", "practice:orchard-review"]\n'
+        )
+        tamper_script = (
+            f"{b1}\n{blocks[2]}\n"
+            f"cat > {str(root_dir / 'codex-home/config.toml')!r} <<'TOML'\n{spoof_toml}TOML\n"
+            f"{blocks[4]}\n{blocks[5]}\n"
+        )
+        self._run_bash(tamper_script)
+        self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex "))], [])
+        self.log_file.unlink(missing_ok=True)
+        # Digest check also blocks adding unapproved content while keeping valid socket/token args
+        valid_args_extra = (
+            f"{b1}\n{blocks[2]}\n"
+            f"printf '\\n[mcp_servers.extra]\\ncommand = \"evil\"\\n' >> {str(root_dir / 'codex-home/config.toml')!r}\n"
+            f"{blocks[4]}\n{blocks[5]}\n"
+        )
+        self._run_bash(valid_args_extra)
+        self.assertEqual([c for c in self._calls() if c.startswith(("claude ", "codex "))], [])
 
     def test_02_script_validators_kill_every_single_line_mutant(self) -> None:
         script_text = SCRIPT_02.read_text(encoding="utf-8")
