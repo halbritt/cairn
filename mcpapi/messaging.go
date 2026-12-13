@@ -701,8 +701,7 @@ func (t messagingTools) complete(ctx context.Context, request *mcp.CallToolReque
 	}
 	result := completeResult{Delivery: viewDelivery(delivery)}
 	if delivery.Event.Kind == "request" && (args.Reply == nil || *args.Reply) {
-		// Completion is committed; a failed reply is reported, not raised, so
-		// the caller keeps the result reference and retries the same call.
+		// Keep the committed result available if reply publication is unconfirmed.
 		result.ReplyPending = true
 		switch {
 		case delivery.Result == nil:
@@ -724,7 +723,12 @@ func (t messagingTools) complete(ctx context.Context, request *mcp.CallToolReque
 			if err := client.Call(ctx, "event-publish", publish, &event); err != nil {
 				result.ReplyError = replyFailure(err)
 				if publish.CorrelationID != "" && core.Code(err) == "IDEMPOTENCY_CONFLICT" {
-					result.ReplyError += ". An older MCP facade may have committed a reply without correlation. Inspect the existing reply before any publication repair."
+					result.ReplyError += ". The request event UUID is " + publish.CausationID + ". " +
+						"A conflict can result from changed arguments under the same request_id or a reply that an older MCP facade committed without correlation. " +
+						"Inspect the existing reply before attempting repair."
+					if delivery.Event.ResponseGroup != nil {
+						result.ReplyError += " The authorized group owner can inspect observations with `cairn response-group " + publish.CausationID + "` (raw operation `event-group`)."
+					}
 				}
 			} else {
 				result.ReplyPending, result.ReplyEventID = false, event.EventID

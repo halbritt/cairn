@@ -124,9 +124,17 @@ def check(binary, legacy_binary):
             counts = [host.count(table) for table in tables]
             with facade(host, worker["native_session_id"], binary) as current:
                 replay = current("complete", **args)
-                require(replay.get("reply_pending") and "IDEMPOTENCY_CONFLICT" in replay["reply_error"] and
-                        "older MCP" in replay["reply_error"] and not replay.get("reply_event_id") and
+                error = replay.get("reply_error", "")
+                require(replay.get("reply_pending") and "IDEMPOTENCY_CONFLICT" in error and
+                        "changed arguments under the same request_id" in error and
+                        "older MCP facade committed without correlation" in error and
+                        f"authorized group owner can inspect observations with `cairn response-group {event['event_id']}`" in error and
+                        not replay.get("reply_event_id") and
                         replay["delivery"]["result"] == legacy["delivery"]["result"], replay)
+            owner_inspection = ["response-group", *host.connection("sender", sender), event["event_id"]]
+            require(host.command(owner_inspection) == initial, "owner CLI inspection differs from the raw operation")
+            recipient_inspection = ["response-group", *host.connection("worker", worker), event["event_id"]]
+            host.command(recipient_inspection, expected="NOT_FOUND")
             require([host.count(table) for table in tables] == counts and group_status(event) == initial,
                     "upgrade replay changed the committed result, event, delivery, or observation")
             print("MCP legacy binary reproduction and upgrade replay passed")

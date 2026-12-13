@@ -119,6 +119,33 @@ func (f *groupReplyFixture) assertReply(t *testing.T, request core.AgentEvent, d
 	}
 }
 
+func assertReplyConflict(t *testing.T, event core.AgentEvent, conflict map[string]any, ref core.RecordVersionRef) {
+	t.Helper()
+	message, _ := conflict["reply_error"].(string)
+	if conflict["reply_pending"] != true || conflict["reply_event_id"] != nil || resultRef(t, conflict) != ref ||
+		!strings.HasPrefix(message, "IDEMPOTENCY_CONFLICT:") {
+		t.Fatalf("publication conflict did not retain the result: %v", conflict)
+	}
+	for _, want := range []string{
+		"request event UUID is " + event.EventID,
+		"A conflict can result from changed arguments under the same request_id",
+		"or a reply that an older MCP facade committed without correlation",
+		"Inspect the existing reply before attempting repair",
+	} {
+		if !strings.Contains(message, want) {
+			t.Errorf("conflict guidance lacks %q: %q", want, message)
+		}
+	}
+	if event.ResponseGroup != nil {
+		want := "The authorized group owner can inspect observations with `cairn response-group " + event.EventID + "` (raw operation `event-group`)"
+		if !strings.Contains(message, want) {
+			t.Errorf("group conflict lacks an owner inspection route: %q", message)
+		}
+	} else if strings.Contains(message, "response-group") || strings.Contains(message, "event-group") {
+		t.Errorf("ungrouped conflict suggests a group inspection route: %q", message)
+	}
+}
+
 func TestGroupReplyAgainstStore(t *testing.T) {
 	store := newMessagingStoreFixture(t, nil)
 	for _, scenario := range []struct {
@@ -146,6 +173,11 @@ func TestGroupReplyAgainstStore(t *testing.T) {
 			args := f.claim(t, f.tool, event)
 			done := f.tool.ok(t, "cairn_complete", args)
 			f.assertReply(t, event, done)
+			if scenario.policy == "" && scenario.custom {
+				changed := maps.Clone(args)
+				changed["summary"] = "Different valid summary"
+				assertReplyConflict(t, event, f.tool.ok(t, "cairn_complete", changed), resultRef(t, done))
+			}
 			if replay := f.tool.ok(t, "cairn_complete", args); !reflect.DeepEqual(replay, done) {
 				t.Fatalf("retry changed completion: %v / %v", done, replay)
 			}
@@ -246,11 +278,7 @@ func TestGroupReplyLegacyIntentAgainstStore(t *testing.T) {
 	delete(args, "reply")
 	for range 2 {
 		replay := f.tool.ok(t, "cairn_complete", args)
-		message, _ := replay["reply_error"].(string)
-		if replay["reply_pending"] != true || !strings.HasPrefix(message, "IDEMPOTENCY_CONFLICT:") ||
-			!strings.Contains(message, "older MCP") || replay["reply_event_id"] != nil || resultRef(t, replay) != ref {
-			t.Fatalf("legacy mismatch was not exposed: %v", replay)
-		}
+		assertReplyConflict(t, event, replay, ref)
 		if after := f.group(t, event, "open", 0, "unmatched"); !reflect.DeepEqual(before, after) {
 			t.Fatalf("upgrade replay changed group state: %+v", after)
 		}
@@ -301,12 +329,7 @@ func TestGroupReplyChangedArgumentsAgainstStore(t *testing.T) {
 			changed[tc.field] = tc.value
 			if tc.field == "summary" {
 				conflict := f.tool.ok(t, "cairn_complete", changed)
-				message, _ := conflict["reply_error"].(string)
-				if conflict["reply_pending"] != true || conflict["reply_event_id"] != nil || resultRef(t, conflict) != ref ||
-					!strings.HasPrefix(message, "IDEMPOTENCY_CONFLICT:") || !strings.Contains(message, "Inspect the existing reply") ||
-					!strings.Contains(message, "An older MCP facade may have committed") {
-					t.Fatalf("changed summary should expose a publication conflict with only a possible legacy cause: %v", conflict)
-				}
+				assertReplyConflict(t, event, conflict, ref)
 			} else {
 				f.tool.refused(t, "cairn_complete", changed, "IDEMPOTENCY_CONFLICT")
 			}

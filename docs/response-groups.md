@@ -55,14 +55,20 @@ could not be confirmed. After a transient failure or lost receipt, retry with
 the same `request_id` and identical arguments. The retry reuses the same result
 and reply publication key.
 
-An older MCP facade could commit an unmatched reply without correlation. A retry
-through the corrected facade then returns `reply_pending` and
-`IDEMPOTENCY_CONFLICT` with the existing result reference. Inspect the group's
-observations and the original reply before attempting repair. For an open group
-with a confirmed unmatched legacy reply, a separately authorized publication
-from the original member can reuse the existing result version with the correct
-causation and correlation. Use a new publication UUID for that explicit repair.
-A closed group stays closed. The member's completed work requires no rerun.
+On a correlated publication, changed reply arguments under the same `request_id`
+or a reply committed without correlation by an older MCP facade can cause
+`IDEMPOTENCY_CONFLICT`. The error includes the request event UUID, and the
+completion still returns the existing result reference. Inspect the original
+reply before attempting repair. For a grouped request, the authorized group
+owner can inspect observations with `cairn response-group EVENT_UUID` using
+the group owner's profile and, when applicable, session. The raw operation is
+`event-group`.
+
+For an open group with a confirmed unmatched legacy reply, a separately
+authorized publication from the original member can reuse the existing result
+version with the correct causation and correlation. Use a new publication UUID
+for that explicit repair. A closed group stays closed. The member's completed
+work requires no rerun.
 
 ## Reply explicitly
 
