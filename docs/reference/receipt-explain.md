@@ -25,6 +25,11 @@ prints nothing else:
   listed twice.
 - Each continuation cursor names the last entry of its page.
 - The last page carries no cursor.
+- Every page that continues returns at least one entry, and the chain holds at
+  most 10,000 candidates, the API's retained bound. The API also limits each
+  page by encoded size, so a page can hold fewer entries than `--page-size`
+  asks for and a long receipt can need more than 100 pages.
+- The seal is `blake3:` followed by 64 lowercase hexadecimal characters.
 
 If the API refuses any page because a retained member was withdrawn or is no
 longer disclosable to you, the whole inspection is unavailable
@@ -104,5 +109,7 @@ unchanged records. `differences` lists changed records up to `--rows`.
   query, use `recompile` separately.
 - Completeness relies on the API's `more` flag on each page. The command checks
   the order, cursors and seal it can see.
+- Each `--search` and `--open` file is read up to 8 MiB. A larger file is
+  refused without reading the rest.
 - Receipts with expired candidate detail or unsupported explanation formats
   refuse as `explain-page` does.

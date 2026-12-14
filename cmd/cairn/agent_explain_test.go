@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -43,6 +44,7 @@ type fakeExplainReceipt struct {
 	refuseAt   int // refuse the Nth call (1-based) with refuseCode
 	refuseCode string
 	tamper     func(call int, page *core.ExplanationPage)
+	maxRows    int // like the API's 30 KiB page bound: fewer rows than asked
 	calls      int
 }
 
@@ -69,7 +71,11 @@ func explainCaller(t *testing.T, receipts map[string]*fakeExplainReceipt) explai
 				return nil, &core.Error{Code: "INVALID_REQUEST", Message: "cursor is not a member of this receipt"}
 			}
 		}
-		end := min(start+req.Limit, len(r.candidates))
+		rowsPerPage := req.Limit
+		if r.maxRows > 0 {
+			rowsPerPage = min(rowsPerPage, r.maxRows)
+		}
+		end := min(start+rowsPerPage, len(r.candidates))
 		page.Candidates = append(page.Candidates, r.candidates[start:end]...)
 		if end < len(r.candidates) {
 			page.More, page.NextAfterRecordID, page.NextAfterVersion = true, r.candidates[end-1].RecordID, r.candidates[end-1].Version
@@ -411,5 +417,86 @@ func TestAgentExplainUsesTheExplainPageEndpoint(t *testing.T) {
 	help, err := run(context.Background(), append(args, "explain", "--help"), strings.NewReader(""))
 	if err != nil || !strings.Contains(string(help.(commandHelp)), "does not rerun the search") {
 		t.Fatalf("help = %v %v", help, err)
+	}
+}
+
+func explainManyCandidates(n int) []core.CandidateReference {
+	out := make([]core.CandidateReference, n)
+	digest := explainDigest("many")
+	for i := range out {
+		out[i] = core.CandidateReference{RecordID: fmt.Sprintf("%08x-0000-4000-8000-%012x", i, i), Version: 1, Reason: "INDEXED", Rank: i + 1, Cost: explainCost(378), BodySHA256: &digest, FactsPresent: true}
+	}
+	return out
+}
+
+// The API bounds each page by encoded bytes as well as count: 378-byte rows
+// fit about 81 to a 30 KiB page, so 10000 candidates need 124 pages even at
+// the default limit of 100. The chain is bounded by candidates, not pages.
+func TestExplainAcceptsByteLimitedPagesUpToTheCandidateBound(t *testing.T) {
+	r := &fakeExplainReceipt{seal: explainSeal('a'), candidates: explainManyCandidates(10000), maxRows: 81}
+	result, err := runExplain(t, map[string]*fakeExplainReceipt{explainReceiptA: r}, "--receipt", explainReceiptA, "--rows", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := result["receipt"].(map[string]any)
+	if receipt["chain"] != "complete" || receipt["evaluated"].(float64) != 10000 || receipt["pages"].(float64) != 124 || r.calls != 124 {
+		t.Fatalf("byte-limited chain: %v calls %d", receipt, r.calls)
+	}
+	// One past the bound refuses, wherever the extra row falls.
+	over := &fakeExplainReceipt{seal: explainSeal('a'), candidates: explainManyCandidates(10001), maxRows: 81}
+	if _, err := runExplain(t, map[string]*fakeExplainReceipt{explainReceiptA: over}, "--receipt", explainReceiptA); core.Code(err) != "REPLAY_INCOMPLETE" || !strings.Contains(err.Error(), "more than 10000 candidates") {
+		t.Fatalf("10001 candidates: %v", err)
+	}
+	// A continued page without rows makes no progress and refuses.
+	stall := &fakeExplainReceipt{seal: explainSeal('a'), candidates: explainManyCandidates(300), maxRows: 81,
+		tamper: func(call int, p *core.ExplanationPage) {
+			if call == 2 {
+				// No rows, and a cursor that repeats the previous page's
+				// last entry: only the forward-progress rule refuses this.
+				prev := explainManyCandidates(300)[80]
+				p.Candidates, p.NextAfterRecordID, p.NextAfterVersion = nil, prev.RecordID, prev.Version
+			}
+		}}
+	if _, err := runExplain(t, map[string]*fakeExplainReceipt{explainReceiptA: stall}, "--receipt", explainReceiptA); core.Code(err) != "REPLAY_INCOMPLETE" {
+		t.Fatalf("stalled continuation: %v", err)
+	}
+}
+
+func TestExplainRefusesASealThatIsNotLowercaseHex(t *testing.T) {
+	for _, seal := range []string{"blake3:" + strings.Repeat("g", 64), "blake3:" + strings.Repeat("A", 64), "blake3:" + strings.Repeat("a", 63) + " "} {
+		r := explainFixtureA()
+		r.seal = seal
+		if len(seal) != 71 {
+			t.Fatalf("fixture seal length %d", len(seal))
+		}
+		if _, err := runExplain(t, map[string]*fakeExplainReceipt{explainReceiptA: r}, "--receipt", explainReceiptA); core.Code(err) != "REPLAY_INCOMPLETE" || !strings.Contains(err.Error(), "no valid seal") {
+			t.Errorf("seal %q: %v", seal, err)
+		}
+	}
+}
+
+// The evidence limit is enforced while reading: an endless source stops at
+// the limit, a file of exactly 8 MiB is read, and one byte more is refused.
+func TestExplainEvidenceReadLimit(t *testing.T) {
+	receipts := func() map[string]*fakeExplainReceipt {
+		return map[string]*fakeExplainReceipt{explainReceiptA: explainFixtureA()}
+	}
+	if _, err := runExplain(t, receipts(), "--receipt", explainReceiptA, "--search", "/dev/zero"); core.Code(err) != "INVALID_REQUEST" || !strings.Contains(err.Error(), "larger than 8 MiB") {
+		t.Fatalf("endless evidence: %v", err)
+	}
+	view, _ := json.Marshal(explainSearchView(explainSeal('a'), "ready", explainFixtureA().candidates[0]))
+	padded := func(size int) string {
+		path := filepath.Join(t.TempDir(), "search.json")
+		data := append(append([]byte{}, view...), []byte(strings.Repeat(" ", size-len(view)))...)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	if _, err := runExplain(t, receipts(), "--receipt", explainReceiptA, "--search", padded(explainEvidenceLimit)); err != nil {
+		t.Fatalf("evidence of exactly 8 MiB: %v", err)
+	}
+	if _, err := runExplain(t, receipts(), "--receipt", explainReceiptA, "--search", padded(explainEvidenceLimit+1)); core.Code(err) != "INVALID_REQUEST" || !strings.Contains(err.Error(), "larger than 8 MiB") {
+		t.Fatalf("evidence one byte over: %v", err)
 	}
 }

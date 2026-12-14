@@ -49,7 +49,20 @@ Any refused page, a withdrawn or no longer disclosable member, or a broken
 chain makes the whole result unavailable; no partial summary is printed.
 `
 
-var explainUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var (
+	explainUUID        = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	explainSealPattern = regexp.MustCompile(`^blake3:[0-9a-f]{64}$`)
+)
+
+// explainMaxCandidates is the API's bound on a retained candidate set. Pages
+// are limited by encoded bytes as well as count, so the number of pages is not
+// bounded by limit; the chain is bounded by its cumulative candidates instead,
+// and every continued page must make forward progress.
+const explainMaxCandidates = 10000
+
+// explainEvidenceLimit bounds each caller-supplied evidence file; it is
+// enforced while reading.
+const explainEvidenceLimit = 8 << 20
 
 type explainList []string
 
@@ -158,9 +171,6 @@ func readExplainChain(ctx context.Context, call explainPageCaller, receiptID str
 	req := core.ExplainPageRequest{ReceiptID: receiptID, Limit: limit}
 	lastID, lastVersion := "", 0
 	for {
-		if chain.Pages > 10000/limit+2 {
-			return incomplete("more pages than the retained bound allows")
-		}
 		raw, err := call(ctx, req)
 		if err != nil {
 			if core.Code(err) == "PAYLOAD_UNAVAILABLE" {
@@ -178,7 +188,7 @@ func readExplainChain(ctx context.Context, call explainPageCaller, receiptID str
 		switch {
 		case page.Schema != "cairn.receipt-candidates/1" || !page.Historical || page.ReceiptID != receiptID:
 			return incomplete("a page names another receipt or format")
-		case !strings.HasPrefix(page.Seal, "blake3:") || len(page.Seal) != 71:
+		case !explainSealPattern.MatchString(page.Seal):
 			return incomplete("a page has no valid seal")
 		case page.Coverage != "retained_evaluated_set" || page.ExplanationVersion != 2:
 			return incomplete("a page has unsupported coverage or explanation version")
@@ -197,6 +207,9 @@ func readExplainChain(ctx context.Context, call explainPageCaller, receiptID str
 			}
 			if _, dup := chain.byRecord[c.RecordID]; dup {
 				return incomplete("a record appears with two versions")
+			}
+			if len(chain.Candidates) == explainMaxCandidates {
+				return incomplete(fmt.Sprintf("more than %d candidates, beyond the retained bound", explainMaxCandidates))
 			}
 			lastID, lastVersion = c.RecordID, c.Version
 			chain.byRecord[c.RecordID] = c
@@ -455,11 +468,16 @@ func explainDifferenceFor(a, b explainChain, id string, opened map[string]map[st
 
 // readExplainJSON reads a small caller file, unwrapping a saved CLI envelope.
 func readExplainJSON(path string, into any) error {
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return invalid(err.Error())
 	}
-	if len(data) > 8<<20 {
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, explainEvidenceLimit+1))
+	if err != nil {
+		return invalid(err.Error())
+	}
+	if len(data) > explainEvidenceLimit {
 		return invalid(path + " is larger than 8 MiB")
 	}
 	return decodeExplainJSON(path, data, into)
