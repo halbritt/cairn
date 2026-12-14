@@ -1388,6 +1388,22 @@ a[data-agent] {
   min-height: 6em;
 }
 /* Buttons keep the page's target sizes: 44 px high on a phone. */
+/* CAIRN-1098: scoped decision choices sit inline with their labels. */
+.need-reply fieldset {
+  margin: 0;
+  border: 1px solid #c9d1d9;
+  padding: 6px 10px;
+}
+.need-reply fieldset label:has(> input[type=radio]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+.need-reply input[type=radio] {
+  width: auto;
+  margin: 0;
+}
 .need-reply button {
   justify-self: start;
 }
@@ -1781,7 +1797,7 @@ html:has(.decision-desk-page) {
     grid-template-columns: minmax(0, 3fr) minmax(0, 5fr);
   }
 }
-#need-detail.desk-reviewing :is(#need-description, #need-actions, #need-reply > h3, #need-reply > label),
+#need-detail.desk-reviewing :is(#need-description, #need-actions, #need-reply > h3, #need-reply > label, #need-reply > fieldset),
 #need-detail.desk-reading-source :is(#need-description, #need-actions, #need-reply, #need-cancel, #desk-detail-update) {
   display: none;
 }

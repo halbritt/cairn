@@ -1679,6 +1679,7 @@ def inspect_station(seed, context, url):
         page.locator("html[data-store-ready=true]").wait_for()
         inspect_station_outside_campaign(seed, page)
         inspect_replies(seed, page, url)
+        inspect_scoped_decision(seed, page, url)
         inspect_owner_decision(seed, page, url)
         inspect_request_cancel(seed, page, url)
         stopped = seed.sql("SELECT 'agent-'||ordinal FROM cairn.agent_session WHERE native_session_id='past-member-stop'")
@@ -1693,6 +1694,12 @@ def inspect_station(seed, context, url):
 def keyboard_fill(page, label, text, form="#station-form"):
     page.locator(form).get_by_label(label, exact=True).focus()
     page.keyboard.type(text)
+
+
+def keyboard_check(locator):
+    locator.focus()
+    locator.page.keyboard.press("Space")
+    assert locator.is_checked()
 
 
 def keyboard_press(locator):
@@ -2031,6 +2038,96 @@ def inspect_replies(seed, page, url):
     page.locator("#desk-maintenance").evaluate("e => e.open = true")
     replied.get_by_text("replied, not yet acknowledged", exact=False).wait_for()
     page.screenshot(path=str(seed.directory / "needs-reply-390.png"))
+
+
+def inspect_scoped_decision(seed, page, url):
+    """CAIRN-1098: answer the second of two identical prompts with a scoped
+    decision by keyboard, lose the response, check its receipt with the same
+    request: exactly one decision is recorded, as an ordinary causal reply,
+    and the delivery stays pending. The first prompt gets nothing."""
+    agent = seed.sql("SELECT agent_id FROM cairn.agent_session WHERE NOT stopped ORDER BY ordinal LIMIT 1")
+    first = seed_owner_request(seed, agent, "Approve the export plan?")
+    second = seed_owner_request(seed, agent, "Approve the export plan?")
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.goto(url + "/needs?row=sent%3A" + second[1])
+    page.locator("html[data-store-ready=true]").wait_for()
+    keyboard_press(page.locator("#reply-request:enabled"))
+    form = page.locator("#need-reply")
+    keyboard_check(form.locator("#desk-mode-decision"))
+    assert form.locator("#desk-decision").is_visible()
+    assert not form.get_by_label("Summary").is_visible()
+    keyboard_check(form.locator("#desk-choice-revise"))
+    keyboard_press(form.get_by_role("button", name="Review instruction"))
+    page.locator("#desk-reply-status").get_by_text("Give a reason to ask for a revision.").wait_for()
+    keyboard_check(form.locator("#desk-choice-accept"))
+    form.locator("#desk-decision-reason").focus()
+    page.keyboard.type("Plan matches the agreed scope.")
+    keyboard_press(form.get_by_role("button", name="Review instruction"))
+    send = page.locator("#desk-confirm-reply:enabled")
+    send.wait_for()
+    preview = page.locator(".desk-reply-preview").inner_text()
+    assert "accept" in preview and "grants no authority" in preview, preview
+    page.screenshot(path=str(seed.directory / "needs-decision-preview-1280.png"))
+    lost, sent = [], []
+
+    def lose(route):
+        sent.append(json.loads(route.request.post_data))
+        if lost:
+            route.continue_()
+            return
+        lost.append(route.fetch().status)  # the store records it; the page never hears
+        route.abort()
+
+    page.route("**/api/swarm/needs/reply", lose)
+    keyboard_press(send)
+    page.locator("#desk-reply-status").get_by_text("Receipt unknown", exact=False).wait_for()
+    assert lost == [200], lost
+    keyboard_press(page.locator("#desk-confirm-reply:enabled"))
+    page.locator("#detail-notice").get_by_text("Decision recorded as evidence.", exact=False).wait_for()
+    page.unroute("**/api/swarm/needs/reply")
+    assert len(sent) == 2 and sent[0] == sent[1] and "summary" not in sent[0], sent
+    check_reply(seed, *second)
+    # Replay the page's own request through the signed-in session: the route
+    # and the store refuse each variant, and none writes a response.
+    sent = sent[0]
+
+    def post(body):
+        return page.evaluate("""async body => {
+            const auth = await (await fetch("/api/auth/session")).json();
+            const res = await fetch("/api/swarm/needs/reply", {method: "POST", body,
+                headers: {"Content-Type": "application/json", "X-CSRF-Token": auth.csrf_token}});
+            return [res.status, (await res.json().catch(() => ({}))).error || ""];
+        }""", body if isinstance(body, str) else json.dumps(body))
+
+    assert post(sent) == [200, ""], post(sent)
+    cases = {
+        "first prompt's delivery": (dict(sent, key="sent:" + first[1], request_id=uid()), 409, "another request or revision"),
+        "stale revision": (dict(sent, request_id=uid(), decision=dict(sent["decision"], revision=sent["decision"]["revision"] + 1)), 409, "another request or revision"),
+        "out of set": (dict(sent, request_id=uid(), decision=dict(sent["decision"], choice="approve")), 400, "a decision is one of accept, revise, defer"),
+        "conflicting retry": (dict(sent, decision=dict(sent["decision"], choice="defer")), 409, ""),
+        "second decision": (dict(sent, request_id=uid()), 409, "Already replied"),
+    }
+    for name, (body, status, words) in cases.items():
+        got = post(body)
+        assert got[0] == status and words in got[1], (name, got)
+    malformed = json.dumps(dict(sent, request_id=uid(), decision=dict(sent["decision"], extra=1)))
+    assert post(malformed)[0] == 400
+    assert post('{"key":') [0] == 400
+    assert seed.sql(f"SELECT count(*) FROM cairn.agent_event WHERE causation_id IN ('{first[0]}','{second[0]}')") == "1"
+    assert seed.sql(f"""SELECT count(*)||':'||min(summary) FROM cairn.agent_event
+        WHERE kind='response' AND causation_id='{second[0]}'""") == "1:Decision: accept"
+    assert seed.sql(f"SELECT count(*) FROM cairn.agent_event WHERE causation_id='{first[0]}'") == "0"
+    page.locator("#reply-request:disabled").wait_for()
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(url + "/needs?row=sent%3A" + first[1])
+    page.locator("html[data-store-ready=true]").wait_for()
+    keyboard_press(page.locator("#reply-request:enabled"))
+    keyboard_check(page.locator("#need-reply #desk-mode-decision"))
+    page.locator("#desk-decision").wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=str(seed.directory / "needs-decision-390.png"))
+    keyboard_press(page.locator("#need-reply").get_by_role("button", name="Close draft"))
 
 
 def inspect_factory_needs(seed, page, url, attention):
@@ -2662,6 +2759,7 @@ def main():
     ap.add_argument("--performance", action="store_true")
     ap.add_argument("--plans", action="store_true")
     ap.add_argument("--scope-budgets", action="store_true", help="Run the two five-tab AC-98 cases only")
+    ap.add_argument("--decisions", action="store_true", help="Run the scoped decision check only (CAIRN-1098)")
     args = ap.parse_args()
     if min(args.attempt_mix) <= 0:
         ap.error("supply the three positive live attempt counts for this qualification")
@@ -2678,7 +2776,16 @@ def main():
                 if args.plans:
                     plan_and_backlog(seed)
                 with sync_playwright() as pw:
-                    if not args.plans and not args.scope_budgets:
+                    if args.decisions:
+                        browser = pw.chromium.launch()
+                        try:
+                            page = browser.new_context(viewport={"width": 1280, "height": 800}).new_page()
+                            page.goto(url + "/#token=" + TOKEN)
+                            page.locator("html[data-store-ready=true]").wait_for()
+                            inspect_scoped_decision(seed, page, url)
+                        finally:
+                            browser.close()
+                    elif not args.plans and not args.scope_budgets:
                         inspect_browser(seed, url, pw, details=not args.performance)
                     if args.performance:
                         read_budget(seed)

@@ -33,6 +33,9 @@ type PlantNeed struct {
 	Closed, Board bool
 	// Delivery identifies the open delivery behind a stopped or stalled row.
 	Delivery string
+	// Revision is the record version a "sent" event carries: the revision a
+	// scoped decision must name (CAIRN-1098). It is 0 for other rows.
+	Revision int
 }
 
 type PlantRequestPair struct {
@@ -122,37 +125,37 @@ SELECT CASE i.kind WHEN 'decision' THEN 'decision' ELSE 'escalation' END,
  i.campaign||'/'||i.kind||'/'||i.item_key,i.campaign,CASE WHEN i.owner=$2 THEN c.root_agent ELSE i.owner END,
  coalesce(i.event_id::text,''),'',i.summary,'',i.created_at,false,i.kind='decision' AND i.owner=$2,'',
  CASE WHEN i.kind='decision' AND i.owner=$2 THEN i.detail ELSE '' END,
- CASE WHEN i.kind='decision' AND i.owner=$2 THEN i.due_at END
+ CASE WHEN i.kind='decision' AND i.owner=$2 THEN i.due_at END,0
 FROM cairn.campaign_ledger_item i JOIN cairn.agent_team_campaign c USING(repo,campaign)
 WHERE i.repo=$1 AND (c.sensitivity='shareable' OR $5)
 AND ((i.kind='decision' AND i.status='open' AND i.owner IN ($2,c.root_agent)) OR (i.kind='blocker' AND i.status='escalated'))
 UNION ALL
-SELECT 'workstream',stream,'',owner,'','','','',updated_at,false,false,'','',NULL FROM cairn.workstream_status
+SELECT 'workstream',stream,'',owner,'','','','',updated_at,false,false,'','',NULL,0 FROM cairn.workstream_status
 WHERE repo=$1 AND decision_needed<>'' AND state<>'done'
 UNION ALL
 SELECT 'sent',d.delivery_id::text,'',e.publisher,e.event_id::text,'','',e.kind,e.created_at,
- d.state='leased' AND d.lease_until>$3,false,'','',NULL
+ d.state='leased' AND d.lease_until>$3,false,'','',NULL,e.version
 FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
 WHERE e.repo=$1 AND d.consumer=$2 AND d.state IN ('pending','leased')
 UNION ALL
-SELECT 'failed',d.delivery_id::text,'',d.consumer,e.event_id::text,d.code,'',e.kind,coalesce(d.completed_at,d.available_at),false,false,'','',NULL
+SELECT 'failed',d.delivery_id::text,'',d.consumer,e.event_id::text,d.code,'',e.kind,coalesce(d.completed_at,d.available_at),false,false,'','',NULL,0
 FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
 LEFT JOIN cairn.agent_event_reissue rr ON rr.delivery_id=d.delivery_id
 WHERE e.repo=$1 AND d.state='failed' AND d.code NOT IN ('operator_cancelled','operator_released','consumer_retired') AND rr.delivery_id IS NULL
 UNION ALL
-SELECT 'timeout',w.wait_uuid::text,'',w.owner_principal,w.dependency_event_uuid::text,w.dependency_event_uuid::text,'','',w.resolved_at,false,false,'','',NULL
+SELECT 'timeout',w.wait_uuid::text,'',w.owner_principal,w.dependency_event_uuid::text,w.dependency_event_uuid::text,'','',w.resolved_at,false,false,'','',NULL,0
 FROM cairn.agent_wait w WHERE w.collection=$1 AND w.generation=$4 AND w.state='timed_out'
 UNION ALL
 SELECT 'stopped',a.agent_id::text,'','agent/'||a.agent_id::text,e.event_id::text,'all','',e.kind,d.available_at,
  d.state='leased' AND d.lease_until>$3 OR EXISTS(SELECT 1 FROM cairn.agent_session_attempt t WHERE t.delivery_id=d.delivery_id AND t.finished_at IS NULL),
- false,d.delivery_id::text,'',NULL
+ false,d.delivery_id::text,'',NULL,0
 FROM cairn.agent_session a JOIN cairn.agent_delivery d ON d.consumer='agent/'||a.agent_id::text
 JOIN cairn.agent_event e ON e.event_id=d.event_id AND e.repo=a.repo
 WHERE a.repo=$1 AND a.stopped AND d.state IN ('pending','leased')
 UNION ALL
 SELECT 'handoff',c.campaign,c.campaign,c.root_agent,'','','','',
  least(CASE WHEN a.started_at+make_interval(secs=>c.max_coordinator_age_seconds)<=$3 THEN a.started_at+make_interval(secs=>c.max_coordinator_age_seconds) END,
- CASE WHEN a.compaction_count>=c.max_coordinator_compactions THEN coalesce(a.first_compacted_at,c.updated_at) END),false,false,'','',NULL
+ CASE WHEN a.compaction_count>=c.max_coordinator_compactions THEN coalesce(a.first_compacted_at,c.updated_at) END),false,false,'','',NULL,0
 FROM cairn.agent_team_campaign c JOIN cairn.agent_session a ON a.repo=c.repo AND 'agent/'||a.agent_id::text=c.root_agent
 WHERE c.repo=$1 AND c.active AND (a.started_at+make_interval(secs=>c.max_coordinator_age_seconds)<=$3 OR a.compaction_count>=c.max_coordinator_compactions)
 `
@@ -165,7 +168,7 @@ func readPlantAttention(ctx context.Context, tx pgx.Tx, repo, operator string, f
 	}
 	items, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (PlantNeed, error) {
 		var n PlantNeed
-		err := r.Scan(&n.Kind, &n.ID, &n.Campaign, &n.Subject, &n.Event, &n.Cause, &n.Summary, &n.MessageKind, &n.Since, &n.Leased, &n.OwnerDecision, &n.Delivery, &n.DecisionDetail, &n.DecisionDueAt)
+		err := r.Scan(&n.Kind, &n.ID, &n.Campaign, &n.Subject, &n.Event, &n.Cause, &n.Summary, &n.MessageKind, &n.Since, &n.Leased, &n.OwnerDecision, &n.Delivery, &n.DecisionDetail, &n.DecisionDueAt, &n.Revision)
 		return n, err
 	})
 	if err != nil {

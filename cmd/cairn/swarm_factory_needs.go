@@ -119,6 +119,17 @@ type needOpen struct {
 
 type needReply struct {
 	Reason string `json:"reason,omitempty"`
+	// Decision names the exact request and revision a scoped decision must
+	// carry, and the fixed choices the store accepts (CAIRN-1098). It is
+	// display metadata: the store validates every decision again.
+	Decision *needDecision `json:"decision,omitempty"`
+}
+
+type needDecision struct {
+	RequestEventID string   `json:"request_event_id"`
+	Revision       int      `json:"revision"`
+	Choices        []string `json:"choices"`
+	ReasonLimit    int      `json:"reason_limit"`
 }
 type needList struct {
 	Current     []needRow        `json:"current"`
@@ -500,6 +511,10 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 				d.Row.Replied = n.Replied
 			case n.Closed:
 				d.Reply.Reason = "Already ended: the request has closed"
+			default:
+				if n.Revision > 0 {
+					d.Reply.Decision = &needDecision{n.Event, n.Revision, core.SwarmDecisionChoices, core.SwarmDecisionReasonLimit}
+				}
 			}
 		}
 		openRequest(d, n)
@@ -809,6 +824,9 @@ func (s *swarmServer) factoryNeedReply(w http.ResponseWriter, r *http.Request, s
 		Summary   string               `json:"summary"`
 		Body      string               `json:"body"`
 		Issue     *core.IssueSelection `json:"issue,omitempty"`
+		// Decision is a scoped choice instead of a free-text reply; the
+		// store validates it (CAIRN-1098).
+		Decision *core.SwarmDecision `json:"decision,omitempty"`
 	}
 	if !decodeSwarmBody(w, r, &req) {
 		return
@@ -823,7 +841,7 @@ func (s *swarmServer) factoryNeedReply(w http.ResponseWriter, r *http.Request, s
 		http.NotFound(w, r)
 		return
 	}
-	_, err := s.store.ReplySwarmRequest(r.Context(), core.SwarmReplyRequest{SwarmActionRequest: core.SwarmActionRequest{Repo: s.collection, RequestID: req.RequestID}, DeliveryID: id, Summary: req.Summary, Body: req.Body, Generation: gen, Issue: req.Issue})
+	_, err := s.store.ReplySwarmRequest(r.Context(), core.SwarmReplyRequest{SwarmActionRequest: core.SwarmActionRequest{Repo: s.collection, RequestID: req.RequestID}, DeliveryID: id, Summary: req.Summary, Body: req.Body, Generation: gen, Issue: req.Issue, Decision: req.Decision})
 	if err == nil {
 		s.plant.mu.Lock()
 		select {
@@ -835,6 +853,18 @@ func (s *swarmServer) factoryNeedReply(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	if writeReplyRefusal(w, err) {
+		return
+	}
+	if req.Decision != nil && core.Code(err) == "INVALID_REQUEST" {
+		// The store's fixed messages say which rule the decision broke.
+		var e *core.Error
+		if errors.As(err, &e) {
+			swarmRefuse(w, 400, "INVALID_REQUEST", e.Message)
+			return
+		}
+	}
+	if req.Decision != nil && core.Code(err) == "VERSION_CONFLICT" {
+		swarmRefuse(w, 409, "VERSION_CONFLICT", "This decision is for another request or revision. Read the request again before deciding.")
 		return
 	}
 	if req.Issue != nil && core.Code(err) == "VERSION_CONFLICT" {

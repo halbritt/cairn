@@ -448,6 +448,40 @@ checks the restore generation, operator principal and expected inbox head.
 second reply to the same request, or a reply to a closed request, is refused
 with `VERSION_CONFLICT`.
 
+#### Scoped decisions
+
+A request in your inbox can also be answered with a decision instead of a
+message. In the reply form, choose **A decision**, then `accept`, `revise` or
+`defer`, and optionally a one-line reason of up to 280 characters. A
+`revise` decision needs a reason. The reply detail's `reply.decision` names
+the request event, its revision (the record version the request carries) and
+the allowed choices. The page shows these values, and the store checks them
+again on every send.
+
+To send a decision, `POST /api/swarm/needs/reply` takes `decision` instead of
+`summary` and `body`:
+`{"choice":"accept","reason":"...","request_event_id":"...","revision":1}`.
+The store accepts it only from the signed-in operator, for the delivery
+named by `key`. The decision must name that delivery's request event and
+revision, and the request must still be open with no reply from you. A
+decision meant for another request (for example, an earlier identical
+prompt) or another revision is refused with `VERSION_CONFLICT`. An
+out-of-set choice, a malformed reason, missing fields, or free text sent
+alongside a decision is refused with `INVALID_REQUEST`.
+
+Retrying a send with the same request UUID returns the first result. This
+covers a response lost in transit. The same request UUID with a different
+choice is refused with `IDEMPOTENCY_CONFLICT`. A new request UUID is refused
+because the request already has your reply.
+
+The store writes a decision as an ordinary reply. Its summary is
+`Decision: CHOICE`. Its body states the choice, the reason, the request and
+revision, and that the decision starts no action and grants no authority.
+Clients that read plain replies need no change. Like any reply, it names the
+request as its cause and leaves your delivery in the inbox until you
+acknowledge it. A recorded decision is evidence for the requester. Any
+action that follows needs its own authorization.
+
 #### Decisions and commitments
 
 Plant's `census.needs.decisions` and Needs you's `needs.decisions` describe the

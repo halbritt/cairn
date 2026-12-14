@@ -27,6 +27,9 @@ type SwarmReplyRequest struct {
 	// Generation, when set, is the store generation the page observed.
 	Generation int64           `json:"-"`
 	Issue      *IssueSelection `json:"issue,omitempty"`
+	// Decision, when set, replaces Summary and Body with a validated choice
+	// (swarm_view_decision.go). Summary and Body must then be empty.
+	Decision *SwarmDecision `json:"decision,omitempty"`
 }
 
 // SwarmReplyResult names the published response and the request it answers.
@@ -60,6 +63,15 @@ func (s *Store) ReplySwarmRequest(ctx context.Context, req SwarmReplyRequest) (S
 	if err := validID(req.DeliveryID); err != nil {
 		return out, err
 	}
+	if req.Decision != nil {
+		if req.Summary != "" || req.Body != "" || req.Issue != nil {
+			return out, failure("INVALID_REQUEST", "a decision carries no free-text summary, message or issue evidence")
+		}
+		if err := validateSwarmDecision(req.Decision); err != nil {
+			return out, err
+		}
+		req.Summary, req.Body = swarmDecisionReply(*req.Decision)
+	}
 	if strings.TrimSpace(req.Summary) == "" || strings.TrimSpace(req.Body) == "" {
 		return out, failure("INVALID_REQUEST", "a reply needs a summary and a message")
 	}
@@ -85,18 +97,21 @@ func (s *Store) ReplySwarmRequest(ctx context.Context, req SwarmReplyRequest) (S
 		Body       string          `json:"body"`
 		Sender     string          `json:"sender,omitempty"`
 		Issue      *IssueSelection `json:"issue,omitempty"`
-	}{req.Repo, req.DeliveryID, req.Summary, req.Body, req.Sender, req.Issue}
+		// Omitted for a plain reply, so its intent is unchanged.
+		Decision *SwarmDecision `json:"decision,omitempty"`
+	}{req.Repo, req.DeliveryID, req.Summary, req.Body, req.Sender, req.Issue, req.Decision}
 	event, err := mutate(ctx, s.eventTransaction(req.Repo), "event-publish", req.RequestID, intent, func(tx pgx.Tx) (AgentEvent, error) {
 		var eventID, publisher, correlation, sensitivity, kind string
+		var revision int
 		var closed, replied bool
-		err := tx.QueryRow(ctx, `SELECT e.event_id::text,e.publisher,coalesce(e.correlation_id::text,''),e.sensitivity,e.kind,
+		err := tx.QueryRow(ctx, `SELECT e.event_id::text,e.publisher,coalesce(e.correlation_id::text,''),e.sensitivity,e.kind,e.version,
 			`+fmt.Sprintf(swarmRequestClosedSQL, "clock_timestamp()")+`,
 			EXISTS(SELECT 1 FROM cairn.agent_event r WHERE r.repo=e.repo AND r.causation_id=e.event_id AND r.publisher=d.consumer AND r.kind IN ('response','failure'))
 			FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
 			WHERE e.repo=$1 AND d.delivery_id=$2 AND d.consumer=$3
 			AND NOT (e.destination_type='topic' AND e.destination_name='agent-board')
 			FOR SHARE OF d`,
-			req.Repo, req.DeliveryID, s.channel.Principal).Scan(&eventID, &publisher, &correlation, &sensitivity, &kind, &closed, &replied)
+			req.Repo, req.DeliveryID, s.channel.Principal).Scan(&eventID, &publisher, &correlation, &sensitivity, &kind, &revision, &closed, &replied)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && req.Sender != "" && publisher != req.Sender) {
 			return AgentEvent{}, swarmDeliveryNotFound()
 		}
@@ -106,6 +121,8 @@ func (s *Store) ReplySwarmRequest(ctx context.Context, req SwarmReplyRequest) (S
 		switch {
 		case kind != "request":
 			return AgentEvent{}, failure("INVALID_REQUEST", swarmReplyRequest)
+		case req.Decision != nil && (req.Decision.RequestEventID != eventID || req.Decision.Revision != revision):
+			return AgentEvent{}, failure("VERSION_CONFLICT", SwarmDecisionMismatch)
 		case replied:
 			return AgentEvent{}, failure("VERSION_CONFLICT", SwarmReplyRepeat)
 		case closed:

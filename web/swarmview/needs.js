@@ -1516,9 +1516,66 @@ function factoryAttention({ el, node, set, age, time, state }) {
     }
     const recipient = detail.row.agent || "the original sender";
     form.append(node("h3", "", "Reply to " + recipient));
+    // CAIRN-1098: a request may be answered with a scoped decision. The
+    // offer is display metadata; the store validates the decision again.
+    const offer = detail?.reply?.decision;
+    let decide;
+    if (offer) {
+      const modes = node("fieldset", "desk-decision-mode");
+      modes.append(node("legend", "", "Answer with"));
+      decide = {};
+      for (const [value, label] of [["words", "A message"], ["decision", "A decision"]]) {
+        const wrap = node("label", "");
+        const radio = node("input");
+        radio.type = "radio";
+        radio.name = "desk-answer-mode";
+        radio.value = value;
+        radio.checked = value === "words";
+        radio.id = "desk-mode-" + value;
+        radio.onchange = () => showMode();
+        wrap.append(radio, document.createTextNode(" " + label));
+        modes.append(wrap);
+      }
+      form.append(modes);
+    }
     const summary = field("Summary", "input");
     summary.maxLength = 280;
     const body = field("Message", "textarea");
+    if (offer) {
+      const choices = node("fieldset", "desk-decision");
+      choices.id = "desk-decision";
+      choices.append(node("legend", "", "Decision"));
+      decide.radios = offer.choices.map(choice => {
+        const wrap = node("label", "");
+        const radio = node("input");
+        radio.type = "radio";
+        radio.name = "desk-decision-choice";
+        radio.value = choice;
+        radio.id = "desk-choice-" + choice;
+        wrap.append(radio, document.createTextNode(" " + choice));
+        choices.append(wrap);
+        return radio;
+      });
+      const reasonWrap = node("label", "", "Reason (one line; required to revise)");
+      decide.reason = node("input");
+      decide.reason.id = "desk-decision-reason";
+      decide.reason.maxLength = offer.reason_limit;
+      reasonWrap.append(decide.reason);
+      choices.append(reasonWrap, node("p", "desk-meta",
+        "A decision is recorded as evidence for the requester. It starts no action and grants no authority."));
+      decide.fieldset = choices;
+      form.append(choices);
+    }
+    function decisionMode() {
+      return Boolean(decide) && el("desk-mode-decision")?.checked;
+    }
+    function showMode() {
+      const deciding = decisionMode();
+      summary.parentElement.hidden = body.parentElement.hidden = deciding;
+      summary.required = body.required = !deciding;
+      if (decide) decide.fieldset.hidden = !deciding;
+    }
+    showMode();
     const review = node("button", "", "Review instruction");
     review.type = "submit";
     const cancel = button("Close draft", () => {
@@ -1539,21 +1596,35 @@ function factoryAttention({ el, node, set, age, time, state }) {
       review.hidden = false;
       cancel.hidden = false;
       summary.readOnly = body.readOnly = false;
-      summary.focus();
+      if (decide) {
+        decide.reason.readOnly = false;
+        for (const radio of [...decide.radios, ...form.querySelectorAll("[name=desk-answer-mode]")]) radio.disabled = false;
+      }
+      (decisionMode() ? decide.radios[0] : summary).focus();
     };
     function showPreview(intent) {
       previewsInvalid = false;
       set(status, intent.uncertain ? "Receipt unknown. Check again using the same instruction." : "");
-      const send = button(intent.uncertain ? "Check instruction receipt" : "Send instruction to " + intent.recipient,
+      const send = button(intent.uncertain ? "Check instruction receipt"
+        : (intent.decision ? "Send decision to " : "Send instruction to ") + intent.recipient,
         () => sendReply(form, intent, status, send, back));
       send.id = "desk-confirm-reply";
       const back = button("Edit draft", edit);
       back.disabled = Boolean(intent.uncertain);
-      const heading = node("h4", "", "Review instruction");
+      const heading = node("h4", "", intent.decision ? "Review decision" : "Review instruction");
       heading.tabIndex = -1;
       const words = node("pre", "desk-reply-text", intent.body);
       const issue = intent.evidence;
-      previewPanel.replaceChildren(heading, facts([
+      if (intent.decision) {
+        previewPanel.replaceChildren(heading, facts([
+          ["Recipient", intent.recipient],
+          ["In reply to", title(intent.row)],
+          ["Decision", intent.decision.choice],
+          ["Reason", intent.decision.reason],
+          ["Request revision", String(intent.decision.revision)],
+          ["Effect", "Records your decision as evidence for the requester. It starts no action and grants no authority."],
+        ]), node("p", "desk-meta", "The store checks the choice, the request and its revision again when you send."), send, back);
+      } else previewPanel.replaceChildren(heading, facts([
         ["Recipient", intent.recipient],
         ["In reply to", title(intent.row)],
         ["Objective", issue?.objective || objectiveName(intent.row)],
@@ -1573,17 +1644,43 @@ function factoryAttention({ el, node, set, age, time, state }) {
       review.hidden = true;
       cancel.hidden = true;
       summary.readOnly = body.readOnly = true;
+      if (decide) {
+        decide.reason.readOnly = true;
+        for (const radio of [...decide.radios, ...form.querySelectorAll("[name=desk-answer-mode]")]) radio.disabled = true;
+      }
       heading.focus();
       ready();
     }
     form.onsubmit = async (event) => {
       event.preventDefault();
       if (review.hidden || selected !== replyKey) return;
-      if (!summary.value.trim() || !body.value.trim()) {
+      let decision;
+      if (decisionMode()) {
+        const choice = decide.radios.find(radio => radio.checked)?.value;
+        const reason = decide.reason.value;
+        if (!choice) {
+          set(status, "Choose " + offer.choices.join(", ") + ".");
+          return;
+        }
+        if (reason !== reason.trim() || /[\u0000-\u001f\u007f-\u009f]/.test(reason)) {
+          set(status, "Write the reason as one line without leading or trailing spaces.");
+          return;
+        }
+        if ([...reason].length > offer.reason_limit) {
+          set(status, "Shorten the reason to " + offer.reason_limit + " characters.");
+          return;
+        }
+        if (choice === "revise" && !reason) {
+          set(status, "Give a reason to ask for a revision.");
+          return;
+        }
+        decision = { choice, request_event_id: offer.request_event_id, revision: offer.revision };
+        if (reason) decision.reason = reason;
+      } else if (!summary.value.trim() || !body.value.trim()) {
         set(status, "Enter a summary and a message.");
         return;
       }
-      if (new TextEncoder().encode(summary.value).length > 280) {
+      if (!decision && new TextEncoder().encode(summary.value).length > 280) {
         set(status, "Shorten the summary to 280 UTF-8 bytes.");
         return;
       }
@@ -1599,6 +1696,20 @@ function factoryAttention({ el, node, set, age, time, state }) {
         const refusal = replyRefusal(detail);
         if (!detail?.reply || refusal || !state().ready) {
           set(status, refusal || "This reply is unavailable in the current read.");
+          return;
+        }
+        if (decision) {
+          const current = detail.reply.decision;
+          if (!current || current.request_event_id !== decision.request_event_id || current.revision !== decision.revision) {
+            set(status, "The request changed. Read it again before deciding.");
+            return;
+          }
+          showPreview({
+            key, decision, summary: "Decision: " + decision.choice, draft: "",
+            body: "Decision: " + decision.choice + (decision.reason ? "\nReason: " + decision.reason : ""),
+            premise: premise(detail), recipient: detail.row.agent || "the original sender", row: detail.row,
+            id: crypto.randomUUID(),
+          });
           return;
         }
         const evidence = detail.evidence;
@@ -1618,8 +1729,15 @@ function factoryAttention({ el, node, set, age, time, state }) {
     el("need-actions").after(form);
     const pending = pendingReplies.get(selected);
     if (pending?.uncertain) {
-      summary.value = pending.summary;
-      body.value = pending.draft;
+      if (pending.decision && decide) {
+        el("desk-mode-decision").checked = true;
+        showMode();
+        for (const radio of decide.radios) radio.checked = radio.value === pending.decision.choice;
+        decide.reason.value = pending.decision.reason || "";
+      } else {
+        summary.value = pending.summary;
+        body.value = pending.draft;
+      }
       showPreview(pending);
     } else summary.focus();
   }
@@ -1666,10 +1784,12 @@ function factoryAttention({ el, node, set, age, time, state }) {
           "Content-Type": "application/json",
           "X-CSRF-Token": auth.csrf_token,
         },
-        body: JSON.stringify({
-          key, request_id: retryState.id, stream: current.stream, window: current.window,
-          summary: intent.summary, body: intent.body, issue: intent.issue,
-        }),
+        body: JSON.stringify(intent.decision
+          ? { key, request_id: retryState.id, stream: current.stream, window: current.window, decision: intent.decision }
+          : {
+            key, request_id: retryState.id, stream: current.stream, window: current.window,
+            summary: intent.summary, body: intent.body, issue: intent.issue,
+          }),
       });
       if (res.status === 401) {
         clearBody();
@@ -1688,7 +1808,9 @@ function factoryAttention({ el, node, set, age, time, state }) {
         await loadDetail(false, true);
         if (key !== selected) return;
         refreshEvidenceIndex();
-        notify("Instruction recorded. The delivery stays in your inbox until you acknowledge it.");
+        notify(intent.decision
+          ? "Decision recorded as evidence. It starts no action. The delivery stays in your inbox until you acknowledge it."
+          : "Instruction recorded. The delivery stays in your inbox until you acknowledge it.");
         el("detail-title").focus({ preventScroll: true });
         return;
       }
