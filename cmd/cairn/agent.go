@@ -319,6 +319,15 @@ func buildAgentSubcommandCatalog() map[string]agentSubcommandSpec {
 			},
 		},
 		{
+			Name:        "history-diff",
+			Operation:   "history",
+			AcceptsArgs: true,
+			Help:        func() (commandHelp, error) { return commandHelp(historyDiffHelp), nil },
+			Dispatch: func(ctx context.Context, client *localapi.Client, _ *core.AgentSessionRef, _, _ string, args []string, input io.Reader) (any, error) {
+				return agentHistoryDiff(ctx, client, args, input)
+			},
+		},
+		{
 			Name:        "pull-evidence",
 			Operation:   "expand-evidence",
 			AcceptsArgs: true,

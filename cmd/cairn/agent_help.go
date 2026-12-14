@@ -36,6 +36,7 @@ Everyday operations:
   search       Find relevant notes using a query or --browse
   pull         Read a selected note using the returned receipt and handle
   pull-evidence Read a selected supporting source
+  history-diff Compare two exact retained versions of one record (--help)
   version      Identify the CLI and running API builds
   clients      List the client implementations this API process observed for your own principal (--help)
   refusal-stats List volatile per-process refusal counts for your own principal (--help)

@@ -138,3 +138,43 @@ eligibility result, launch permission or task-value judgment.
 Historical excerpts may inspect any retained class already available to this
 reader. They do not satisfy current instruction delivery: current instruction and
 competing-position pulls still require complete bodies.
+
+## Compare two retained versions (`history-diff`)
+
+Use `cairn agent history-diff` to compare two explicit positive versions of one
+record within your profile's authorized repository and destination:
+
+```sh
+cairn agent --token-file /path/to/ordinary-agent.token history-diff \
+  --record RECORD_UUID --from 1 --to 2
+```
+
+You can also pass one JSON object on stdin (`{"record_id":"RECORD_UUID","from_version":1,"to_version":2,"repo":"REPOSITORY","max_bytes":131072}`). Do not combine flags with stdin JSON.
+
+Guarantees and constraints:
+
+- **Separate snapshots with recheck:** `history-diff` performs two exact
+  authenticated `history` calls (one per requested version) followed by a
+  metadata-only recheck of both versions (`before_version = v + 1, limit = 1`).
+  Because each `history` call runs in its own `RepeatableRead` snapshot rather
+  than one multi-version transaction, output marks `separate_snapshots: true`.
+  Any change in availability, digest, byte length, writer, or timestamp
+  between read and recheck aborts without emitting partial data.
+- **No replacement, winner, or conflict inference:** output reports only the
+  two versions' metadata (`version`, `class`, `kind`, `written_at`,
+  `observed_writer`, `witness`, `body_sha256`, `body_bytes`), current record
+  headers as returned (`current_version`, `current_class`,
+  `current_lifecycle`), and bounded unified hunks (`note: "no text change"` when
+  both versions share the same text, such as superseded copies). It never calls
+  supersession, conflict, or replacement lookups, and leaves the current-only
+  browser untouched.
+- **Uniform refusal and scope boundaries:** forgotten records, excluded or
+  missing sides, wrong repositories, hosted requests against local records,
+  cross-repository version mismatches, and UUID-scoped coordination envelopes
+  (`coordination/<UUID>` or `coordination-result/<UUID>`) fail with one uniform
+  `NOT_FOUND` (`"version pair unavailable"`) without leaking any body, digest,
+  byte count, hint, or existence signal.
+- **Bounded work and output:** line count per side (max 4,096), edit distance
+  (max 2,048), and serialized JSON envelope size (default 131,072 bytes via
+  `--max-bytes`, floor 512, ceiling 262,144) refuse with `BUDGET_REFUSED`
+  instead of truncating output.
