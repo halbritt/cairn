@@ -62,19 +62,16 @@ OpenCode and ordinary Cairn retrieval retain their existing histories and
 receipts independently of this map. Submitted names appear in the ordinary
 tool arguments/result and are therefore visible to the model using the tool.
 
-The plugin observes `read`, `edit`, `write`, `grep`, and `glob`. Results with
-`output.metadata.display.type` set to a value other than `"file"` (such as
-directory listings) are skipped. For `read`, `display.type === "file"` (with
-`display.path`) is required; for `edit`, `write`, `grep`, and `glob`, the plugin
-uses `display.path` when `display.type === "file"` or falls back to
-`args.filePath` or `args.path`. Missing or denied calls, paths outside the
-worktree, filesystem-root worktrees, and names incompatible with Cairn's
-file-reference contract are skipped. Paths are logical paths relative to
-OpenCode's worktree, without physical symlink resolution. Reading or touching a
-symlink inside the worktree can consequently supply its logical name. Tool
-observation is not proof of relevance, file identity across renames, or
-execution success. Shell reads, language-server activity and inferred symbols
-are not collected.
+On OpenCode V2, successful `read` calls contribute their path for text and
+media files. Successful `edit` and `write` calls contribute their target file.
+`grep` and `glob` contribute the file entries in their structured results.
+The hook ignores directory listings, search roots, empty results, and failed
+or denied calls. It resolves relative paths against OpenCode's workspace
+directory and keeps only valid logical file names within that directory. A
+filesystem-root workspace supplies no hints. Symlinks retain their logical
+names. Tool observation does not establish relevance or file identity across
+renames. Shell reads, language-server activity and inferred symbols are outside
+this hook's coverage.
 
 The hook never fetches memory. Retrieval passes through the existing native
 `cairn_search` tool and its permission callback. For a file-specific read

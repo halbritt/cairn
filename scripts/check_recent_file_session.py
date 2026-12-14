@@ -1,4 +1,4 @@
-"""Native V2 read-to-memory retrieval, permissions and retry checks."""
+"""Installed V2 file hints, permissions, retries and session isolation."""
 import argparse
 import hashlib
 import json
@@ -17,6 +17,66 @@ MEMORY = {f'cairn_{name}' for name in ('search', 'prepare_note', 'history', 'ass
 MESSAGING = {f'cairn_{name}' for name in ('agents', 'send', 'inbox', 'ack', 'complete', 'renew', 'event_status')}
 
 
+def check_relative_operations(fixture, query):
+    """Exercise real V2 file tools and distinct sessions on one installed plugin instance."""
+    work = fixture.work
+    sub = work / 'sub'
+    sub.mkdir()
+    for name in ('edit', 'grep', 'glob', 'failed', 'isolated'):
+        (sub / (name + '.go')).write_text('package fixture\nvar ' + name + ' = 1\n')
+    (work.parent / 'outside.go').write_text('package outside\n')
+
+    def search(key):
+        return key, 'cairn_search', {'query': query}
+
+    edited = 'package fixture\nvar edit = 2\n'
+    written = 'package fixture\nvar written = 1\n'
+    first, second, resumed = fixture.run_sessions([
+        {'calls': [
+            ('edit', 'edit', {'path': 'sub/edit.go', 'oldString': 'var edit = 1', 'newString': 'var edit = 2'}),
+            ('write', 'write', {'path': 'sub/written.go', 'content': written}),
+            ('grep', 'grep', {'path': 'sub', 'pattern': 'var grep = 1'}),
+            ('glob', 'glob', {'path': 'sub', 'pattern': 'glob.go'}),
+            search('observed'),
+        ]},
+        {'calls': [search('fresh'), ('read', 'read', {'path': 'sub/isolated.go'}), search('own')]},
+        {'resume': 0, 'calls': [search('retained')]},
+    ])
+    assert first['session'] != second['session'] and first['session'] == resumed['session']
+    for key in ('edit', 'write', 'grep', 'glob'):
+        assert first['results'][key]['status'] == 'completed', first['results'][key]
+    assert (sub / 'edit.go').read_text() == edited
+    assert (sub / 'written.go').read_text() == written
+
+    def refs(*names):
+        return [{'kind': 'file', 'name': 'sub/' + name + '.go'} for name in names]
+
+    expected = refs('edit', 'written', 'grep', 'glob')
+    observations = {}
+    for turn, key, entities in ((first, 'observed', expected),
+                                (second, 'fresh', []), (second, 'own', refs('isolated')),
+                                (resumed, 'retained', expected)):
+        actual = json.loads(turn['results'][key]['output'])['query_entities']
+        assert actual == entities, (key, actual, entities)
+        observations[key] = actual
+    negative = fixture.run([
+        ('directory', 'read', {'path': 'sub'}),
+        ('outside-read', 'read', {'path': '../outside.go'}),
+        ('empty-grep', 'grep', {'path': 'sub/failed.go', 'pattern': 'NO_FIXTURE_MATCH'}),
+        ('failed-edit', 'edit', {'path': 'sub/failed.go', 'oldString': 'NO_FIXTURE_MATCH', 'newString': 'unused'}),
+        search('filtered'),
+    ])
+    for key in ('directory', 'outside-read', 'empty-grep'):
+        assert negative['results'][key]['status'] == 'completed', negative['results'][key]
+    assert negative['results']['failed-edit']['status'] == 'error', negative['results']['failed-edit']
+    filtered = json.loads(negative['results']['filtered']['output'])['query_entities']
+    assert filtered == [], filtered
+    observations['filtered'] = filtered
+    (work / 'result.json').write_text(json.dumps([first, second, resumed, negative], indent=2) + '\n')
+    evidence = {'sessions': [turn['session'] for turn in (first, second, resumed)], 'observations': observations}
+    return first['declared'], sum(turn['requests'] for turn in (first, second, resumed, negative)), evidence
+
+
 def check(binary, root, environment, opencode, *, token_file=None):
     output = root / 'recent-file-session'
     output.mkdir(mode=0o700)
@@ -33,7 +93,8 @@ def check(binary, root, environment, opencode, *, token_file=None):
     binary = str(Path(binary).resolve())
     mounts = [] if Path(binary).is_relative_to(root) else [(binary, binary, 'ro')]
     reports = []
-    for case in ('baseline', 'enabled', 'search-denied', 'scope-denied', 'read-denied', 'config-messaging'):
+    for case in ('relative-operations', 'baseline', 'enabled', 'search-denied', 'scope-denied', 'read-denied',
+                 'config-messaging'):
         work = output / case
         work.mkdir()
         subprocess.run(['git', 'init', '-q', str(work)], check=True, timeout=10)
@@ -93,16 +154,28 @@ def check(binary, root, environment, opencode, *, token_file=None):
                        'cairn_search': 'deny' if case == 'search-denied' else 'allow'}
         if case == 'scope-denied':
             permissions['cairn_search'] = {'*': 'allow', 'fixture:socket': 'deny'}
+        if case == 'relative-operations':
+            permissions.update(dict.fromkeys(('edit', 'write', 'grep', 'glob', 'external_directory'), 'allow'))
         fixture = NativeOpenCode(opencode, root, work, permissions, binds=mounts, user_config=user_config)
         denied = [tool for tool in ('read', 'cairn_search') if permissions[tool] == 'deny']
-        report = fixture.run(calls, unadvertised=denied)
-        advertised = {tool for tool in report['declared'] if tool.startswith('cairn_')}
+        evidence = {}
+        if case == 'relative-operations':
+            declared, request_count, evidence = check_relative_operations(fixture, query)
+        else:
+            report = fixture.run(calls, unadvertised=denied)
+            (work / 'result.json').write_text(json.dumps(report, indent=2) + '\n')
+            declared, request_count = report['declared'], report['requests']
+            assert request_count == len(calls) + 1, (case, request_count)
+        advertised = {tool for tool in declared if tool.startswith('cairn_')}
         expected_tools = MEMORY | MESSAGING if user_config else MEMORY
         assert advertised == expected_tools - set(denied), (case, advertised)
         for relative, digest in manifest.items():
             assert hashlib.sha256((target / relative).read_bytes()).hexdigest() == digest, relative
-        (work / 'result.json').write_text(json.dumps(report, indent=2) + '\n')
-        assert report['requests'] == len(calls) + 1, (case, report['requests'])
+        reports.append(dict(case=case, main_requests=request_count, inference_calls=0, passed=True,
+                            rerun_unchanged=True, installed_files=manifest, advertised_tools=sorted(advertised),
+                            **evidence))
+        if case == 'relative-operations':
+            continue
         results = report['results']
         if case == 'read-denied':
             assert results['read']['status'] == 'error' and 'read' not in report['declared'], results['read']
@@ -131,8 +204,6 @@ def check(binary, root, environment, opencode, *, token_file=None):
                                      input=json.dumps(dict(record_id=captured['record_id'], version=1)),
                                      capture_output=True, text=True, check=True, timeout=15)
             assert not json.loads(history.stdout)['data']['versions'][0].get('entities')
-        reports.append(dict(case=case, main_requests=report['requests'], inference_calls=0, passed=True, rerun_unchanged=True,
-                            installed_files=manifest, advertised_tools=sorted(advertised)))
     report = dict(schema='cairn.recent-file-session-check/1',
                   opencode_sha256=hashlib.sha256(Path(opencode).read_bytes()).hexdigest(), cases=reports)
     (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')

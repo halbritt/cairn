@@ -534,9 +534,9 @@ For a task restricted to memory search and body pulls, that permission object is
 `{"*":"deny","cairn_cairn_search":"allow","cairn_cairn_pull":"allow"}`.
 Choose permissions appropriate to the full task when adding other tools.
 
-`opencode mcp list --pure` checks connection. Verify that it lists `cairn` as
-connected: an observed invalid configuration returned exit zero while reporting
-no configured servers. OpenCode prefixes tool names with
+On OpenCode V2, run `opencode mcp list --standalone` and verify that it lists
+`cairn` as connected. An observed invalid configuration exited successfully
+while reporting no configured servers. OpenCode prefixes tool names with
 the configured server name; this entry exposes names such as
 `cairn_cairn_search`. Its permission configuration can allow search/pull while
 denying capture. See the [OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/)

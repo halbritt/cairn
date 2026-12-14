@@ -132,12 +132,9 @@ ownership under the configured API profile; agent reviews remain testimony.
 The installer does not add automatic startup retrieval; the system-prompt hook
 is not gated by tool permissions, so normal tools continue to use the native
 permission context. Use [explicit compact startup](compact-start.md) to preload
-an index through `cairn agent start` (with the same API principal), or install
-the optional [OpenCode lifecycle plugin](opencode-lifecycle.md).
-
-OpenCode initializes its `@opencode-ai/plugin` SDK dependencies in its
-configuration directories during startup, so a fresh environment can perform
-registry access before a Cairn tool runs.
+an index through `cairn agent start` with the same API principal. The
+[historical ambient plugin](opencode-lifecycle.md) uses the deprecated V1 hook
+interface.
 
 ## Scope and behavior
 
@@ -403,6 +400,12 @@ permission refusals over scripted V2 loopback.
 python3 -B scripts/check_recent_file_session.py \
   --cairn /absolute/path/to/cairn --report "$HOME/.cache/opencode-install-proof.json"
 ```
+
+The fixture also runs relative file operations and checks isolation between
+sessions on one private V2 server. The scripted OpenAI-compatible endpoint
+accepted the native tools' JSON Schema root `type: ["object"]`. That spelling
+preserves caller arguments for Cairn's strict validation. Live providers with
+their own schema restrictions remain untested.
 
 `cairn_pull` also accepts `span: {offset: 0, length: 4096}` for a partial A/B
 note, plus optional `opening_bytes` (0–768, requires `span`; 0 or omission uses

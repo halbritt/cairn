@@ -105,7 +105,7 @@ Create an owner-written JSON file using absolute paths:
   "agent_token": "/home/OWNER/.local/share/cairn/event-profiles/opencode.token",
   "observer_token": "/home/OWNER/.local/share/cairn/hosted-observer.token",
   "directory": "/home/OWNER/git/cairn",
-  "command": ["/absolute/opencode", "run", "--pure", "--auto", "--format", "json", "-m", "PROVIDER/MODEL"],
+  "command": ["/absolute/opencode", "run", "--standalone", "--auto", "--format", "json", "-m", "PROVIDER/MODEL"],
   "timeout_seconds": 600,
   "state_directory": "/home/OWNER/.local/share/cairn/wake/artifacts/opencode"
 }
@@ -118,7 +118,7 @@ Fresh worker command shapes (model and profile choices belong to the binding):
 | Codex | `codex exec --json --ephemeral --sandbox danger-full-access -c 'approval_policy="never"' -m MODEL --` |
 | Claude Code | `claude --print --verbose --output-format stream-json --permission-mode acceptEdits --permission-prompts none --allowedTools Bash --model MODEL --` |
 | Agy | `agy --model MODEL --output-format stream-json --print-timeout 9m30s --dangerously-skip-permissions --print` (leaves a margin before the 600-second supervisor timeout) |
-| OpenCode | `opencode run --auto --format json -m PROVIDER/MODEL` |
+| OpenCode V2 | `opencode run --standalone --auto --format json -m PROVIDER/MODEL` |
 | Hermes | `hermes --provider PROVIDER --model MODEL -z` |
 
 These unattended launch permissions apply only to the configured worker
@@ -142,9 +142,12 @@ The asserted principal is checked through the authenticated API, never used as
 a caller-selected identity. One host lock covers the collection and principal.
 Each profile has its own concurrency limit; bindings that share a workspace must
 coordinate edits through their task instructions or use separate workspaces.
-OpenCode's `--pure` disables external plugins, including native coordination;
-omit it when native registration is required. The other native hooks/plugins
-also need to be installed in the selected account configuration.
+OpenCode V2 uses `--standalone` to start a private server with the selected
+configuration. The deprecated V1 `--pure` flag disabled external plugins.
+Install and verify the hooks required by the binding in the selected account
+configuration. [V2 native tool installation](opencode-tools.md) supplies
+explicit Cairn tools. [Historical OpenCode lifecycle coverage](opencode-lifecycle.md)
+describes the V1 hook interface.
 
 ```sh
 cairn wake check --config /absolute/binding.json

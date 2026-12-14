@@ -1,15 +1,18 @@
 """Run a native OpenCode V2 project against a private scripted provider."""
 from collections import deque
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import atexit
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 
 
@@ -59,13 +62,15 @@ class NativeOpenCode:
         self.root = root
         self.work = work
         self.binds = binds
+        # OpenCode snapshots the project after tool calls. Keep its mutable state outside that tree.
+        private = root / ".opencode-fixture-state" / work.relative_to(root)
         self.environment = {
             "PATH": "/usr/bin:/bin",
-            "HOME": str(work / "home"),
-            "XDG_CONFIG_HOME": str(work / "config"),
-            "XDG_CACHE_HOME": str(work / "cache"),
-            "XDG_DATA_HOME": str(work / "data"),
-            "XDG_STATE_HOME": str(work / "state"),
+            "HOME": str(private / "home"),
+            "XDG_CONFIG_HOME": str((work if user_config else private) / "config"),
+            "XDG_CACHE_HOME": str(private / "cache"),
+            "XDG_DATA_HOME": str(private / "data"),
+            "XDG_STATE_HOME": str(private / "state"),
             "OPENCODE_CONFIG": str(work / "opencode.json"),
             "OPENCODE_DISABLE_AUTOUPDATE": "true",
             "OPENCODE_DISABLE_MODELS_FETCH": "true",
@@ -81,6 +86,13 @@ class NativeOpenCode:
         self.permissions = permissions
 
     def run(self, calls, *, extra_env=None, unadvertised=()):
+        return self._run({"calls": calls, "unadvertised": list(unadvertised)}, extra_env, 65)
+
+    def run_sessions(self, rounds):
+        """Run several native turns through one private server, optionally resuming a prior turn."""
+        return self._run({"rounds": rounds}, None, 125)
+
+    def _run(self, request, extra_env, timeout):
         from fixture_sandbox import sandbox_command
 
         script = Path(__file__).resolve()
@@ -89,8 +101,8 @@ class NativeOpenCode:
         command = sandbox_command(self.root, self.work.relative_to(self.root), mounts, env,
                                   ["/usr/bin/python3", "/fixture.py", self.binary], include_home_go=False)
         command.insert(1, "--unshare-net")
-        request = {"calls": calls, "permissions": self.permissions, "unadvertised": list(unadvertised)}
-        result = subprocess.run(command, input=json.dumps(request), capture_output=True, text=True, timeout=65)
+        request["permissions"] = self.permissions
+        result = subprocess.run(command, input=json.dumps(request), capture_output=True, text=True, timeout=timeout)
         if result.returncode:
             raise AssertionError(result.stderr or result.stdout)
         return json.loads(result.stdout)
@@ -113,13 +125,45 @@ class NativeOpenCode:
         return json.loads(output)
 
 
+@contextmanager
+def shared_server(binary):
+    # This runs inside an unshared network namespace with only fixture processes.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = dict(os.environ, OPENCODE_PASSWORD=uuid.uuid4().hex)
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as log:
+        process = subprocess.Popen([binary, "serve", "--hostname", "127.0.0.1", "--port", str(port)],
+                                   env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 10
+            while process.poll() is None and time.monotonic() < deadline:
+                with socket.socket() as probe:
+                    if probe.connect_ex(("127.0.0.1", port)) == 0:
+                        break
+                time.sleep(0.05)
+            else:
+                log.seek(0)
+                raise AssertionError("OpenCode server did not start: " + log.read())
+            yield f"http://127.0.0.1:{port}", env
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
+
+
 def run_isolated(binary, request):
-    calls = deque(request["calls"])
+    calls = deque()
     declared = {}
     unadvertised = set(request.get("unadvertised", ()))
     errors = []
     final_messages = []
     requests = 0
+    call_count = 0
 
     def fill(value, messages):
         if isinstance(value, dict):
@@ -146,7 +190,7 @@ def run_isolated(binary, request):
                 self.send_error(400)
                 return
             payload = json.loads(self.rfile.read(length))
-            if requests > len(request["calls"]) + 2:
+            if requests > call_count + 2:
                 errors.append("Scripted provider request budget exhausted")
                 self.send_error(429)
                 return
@@ -179,6 +223,89 @@ def run_isolated(binary, request):
             self.end_headers()
             self.wfile.write(data)
 
+    def start_turn(turn_calls):
+        nonlocal requests, call_count
+        calls.extend(turn_calls)
+        call_count = len(turn_calls)
+        requests = 0
+        declared.clear()
+        final_messages.clear()
+
+    def finish_turn(turn_calls, session, results):
+        expected = {call[0] for call in turn_calls}
+        if calls or errors or results.keys() != expected:
+            raise AssertionError((errors, list(calls), sorted(results), expected))
+        return {"session": session, "results": results, "declared": dict(declared),
+                "messages": list(final_messages), "requests": requests}
+
+    def run_turn(turn_calls):
+        start_turn(turn_calls)
+        command = [binary, "run", "--standalone", "--format", "json", "--agent", "build",
+                   "--model", "fixture/probe", "--print-logs", "--title", "Cairn native fixture"]
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as events_file:
+            proc = subprocess.run(command + ["Run the scripted fixture."], stdin=subprocess.DEVNULL,
+                                  stdout=events_file, stderr=subprocess.PIPE, text=True, timeout=58)
+            events_file.seek(0)
+            stdout = events_file.read()
+        # JSONL uses LF; literal Unicode separators can occur inside a JSON string.
+        events = [json.loads(line) for line in stdout.split("\n") if line.strip()]
+        results = {event["part"]["id"]: event["part"]["state"] for event in events if event["type"] == "tool_use"}
+        expected = {call[0] for call in turn_calls}
+        if proc.returncode or results.keys() != expected:
+            raise AssertionError((errors, list(calls), sorted(results), proc.stderr, stdout))
+        sessions = {event["sessionID"] for event in events if "sessionID" in event}
+        assert len(sessions) == 1, sessions
+        return finish_turn(turn_calls, sessions.pop(), results)
+
+    def run_server_turn(turn_calls, url, env, session):
+        # Explicit session operations keep the server and its plugin instance alive across turns.
+        def api(method, path, data=None, timeout=10):
+            command = [binary, "api", "--server", url, method, path]
+            if data is not None:
+                command.extend(["--data", json.dumps(data)])
+            proc = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, timeout=timeout)
+            if proc.returncode:
+                raise AssertionError((method, path, proc.stderr, proc.stdout))
+            if proc.stdout.strip():
+                return json.loads(proc.stdout)["data"]
+
+        if session is None:
+            session = api("POST", "/api/session", {"title": "Cairn native fixture", "agent": "build"})["id"]
+        start_turn(turn_calls)
+        prompt = api("POST", f"/api/session/{session}/prompt", {"text": "Run the scripted fixture."})
+        # Inspect messages from this prompt; idle state can change across a resumed session.
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            history = api("GET", f"/api/session/{session}/message?limit=100")
+            messages = []
+            for message in history:
+                if message["id"] == prompt["id"]:
+                    break
+                messages.append(message)
+            else:
+                time.sleep(0.1)
+                continue
+            if any(message["type"] == "assistant" and message.get("finish") == "stop" and
+                   any(item["type"] == "text" and item["text"] == "Fixture complete."
+                       for item in message.get("content", ())) for message in messages):
+                break
+            time.sleep(0.1)
+        else:
+            pending = api("GET", f"/api/session/{session}/permission")
+            raise AssertionError(("Native session did not finish", session, requests, list(calls), pending, messages[:2]))
+        expected = {call[0] for call in turn_calls}
+        results = {}
+        for message in messages:
+            if message["type"] != "assistant":
+                continue
+            for part in message.get("content", ()):
+                if part["type"] == "tool" and part["id"] in expected:
+                    state = part["state"]
+                    output = "\n".join(item["text"] for item in state.get("content", ()) if item["type"] == "text")
+                    results[part["id"]] = {**state, "output": output}
+        return finish_turn(turn_calls, session, results)
+
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
         Path(os.environ["OPENCODE_CONFIG"]).write_text(json.dumps({
             "model": "fixture/probe",
@@ -191,27 +318,17 @@ def run_isolated(binary, request):
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
         try:
-            command = [binary, "run", "--standalone", "--format", "json", "--agent", "build",
-                       "--model", "fixture/probe", "--title", "Cairn native fixture", "--print-logs"]
-            with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as events_file:
-                proc = subprocess.run(command + ["Run the scripted fixture."], stdin=subprocess.DEVNULL,
-                                      stdout=events_file, stderr=subprocess.PIPE, text=True, timeout=58)
-                events_file.seek(0)
-                stdout = events_file.read()
+            if "rounds" not in request:
+                return run_turn(request["calls"])
+            turns = []
+            with shared_server(binary) as (url, env):
+                for entry in request["rounds"]:
+                    session = turns[entry["resume"]]["session"] if "resume" in entry else None
+                    turns.append(run_server_turn(entry["calls"], url, env, session))
+            return turns
         finally:
             server.shutdown()
             thread.join(timeout=2)
-
-    # JSONL uses LF; literal Unicode separators can occur inside a JSON string.
-    events = [json.loads(line) for line in stdout.split("\n") if line.strip()]
-    results = {event["part"]["id"]: event["part"]["state"] for event in events if event["type"] == "tool_use"}
-    expected = {call[0] for call in request["calls"]}
-    if proc.returncode or calls or errors or results.keys() != expected:
-        raise AssertionError((errors, list(calls), sorted(results), proc.stderr, stdout))
-    sessions = {event["sessionID"] for event in events if "sessionID" in event}
-    assert len(sessions) == 1, sessions
-    return {"session": sessions.pop(), "results": results, "declared": declared, "messages": final_messages,
-            "requests": requests}
 
 
 if __name__ == "__main__":
