@@ -27,6 +27,46 @@ use a launcher that supplies new labels.
 Start a fresh Agy session and follow the
 [read and write checks](overview.md#verify-the-connection).
 
+### Native Windows plugin
+
+The [Cairn for Windows plugin](../../plugins/cairn-antigravity-windows/README.md)
+adds the Cairn memory tools and the `cairn-memory` skill to native Windows
+Antigravity (Desktop or CLI). It uses the Windows OpenSSH alias `cairn-mcp` and
+a dedicated key. The SSH host runs the forced `cairn mcp` command and holds the
+Cairn token. If you already have the alias for Claude Code or Codex, reuse it
+here. For a new connection, follow the
+[Windows key and alias setup](claude-code.md#install-the-native-windows-plugin).
+If multiple clients share the key, use neutral task and run labels and omit the
+optional client harness flag.
+
+From a local checkout of the Cairn repository in Windows PowerShell:
+
+- With Antigravity CLI (`agy`):
+
+```powershell
+agy plugin install .\plugins\cairn-antigravity-windows
+```
+
+- With Antigravity Desktop (user plugins directory):
+
+```powershell
+$dst = Join-Path $env:USERPROFILE ".gemini\config\plugins\cairn-windows"
+if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
+New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
+Copy-Item -Recurse .\plugins\cairn-antigravity-windows $dst
+```
+
+If you previously registered `cairn` manually in
+`%USERPROFILE%\.gemini\config\mcp_config.json`, remove that duplicate entry so
+the plugin owns the `cairn` server cleanly.
+
+Start a fresh Antigravity conversation (or restart Antigravity Desktop if the
+plugin does not appear under **Plugins > Installed**) and ask Antigravity to
+call `cairn_client_info` and read a known shareable note. To disable or
+uninstall the plugin, use **Plugins > Installed > Cairn for Windows**, run
+`agy plugin disable cairn-windows` or `agy plugin uninstall cairn-windows`, or
+remove `%USERPROFILE%\.gemini\config\plugins\cairn-windows`.
+
 ## Hermes
 
 For explicit tools, register the stdio server with your active Hermes profile.

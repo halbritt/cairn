@@ -49,6 +49,8 @@ DOCUMENTS = {
     'plugins/cairn-windows/README.md': ('memory', 'memory', ('windows-claude',)),
     'plugins/cairn-codex-windows/skills/memory/SKILL.md': ('memory', 'memory', ('windows-codex',)),
     'plugins/cairn-codex-windows/README.md': ('memory', 'memory', ('windows-codex',)),
+    'plugins/cairn-antigravity-windows/skills/cairn-memory/SKILL.md': ('memory', 'memory', ('windows-antigravity',)),
+    'plugins/cairn-antigravity-windows/README.md': ('memory', 'memory', ('windows-antigravity',)),
 }
 # A tool name, not a shell variable such as $cairn_run or cairn_run=$(...).
 REFERENCE = re.compile(r'(?<![$\w])(cairn_[a-z_]+)\b(?!\s*=)')
@@ -339,10 +341,14 @@ def check(binary, root, base_environment):
 def check_windows_plugins():
     """The Windows plugins are static ssh forced-command contracts, not native launches."""
     for manifest, servers in (('plugins/cairn-windows/.claude-plugin/plugin.json', 'mcpServers'),
-                              ('plugins/cairn-codex-windows/.mcp.json', 'mcpServers')):
+                              ('plugins/cairn-codex-windows/.mcp.json', 'mcpServers'),
+                              ('plugins/cairn-antigravity-windows/mcp_config.json', 'mcpServers')):
         server = json.loads((REPO / manifest).read_text())[servers]['cairn']
         if server['command'] != 'ssh.exe' or server['args'][-2:] != ['cairn-mcp', 'false']:
             raise ParityError(f'{manifest}: no longer the static ssh forced-command contract: {server}')
+    agy_manifest = json.loads((REPO / 'plugins/cairn-antigravity-windows/plugin.json').read_text())
+    if agy_manifest.get('name') != 'cairn-windows':
+        raise ParityError(f'plugins/cairn-antigravity-windows/plugin.json: unexpected plugin name: {agy_manifest}')
 
 
 def check_negative_cases(binary, root, env, base, outputs, found):

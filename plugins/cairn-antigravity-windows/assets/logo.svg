@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" fill="none">
+  <title>A trail cairn at sunrise</title>
+  <defs>
+    <clipPath id="sky"><circle cx="96" cy="96" r="92"/></clipPath>
+    <linearGradient id="dawn" x2="0" y2="1">
+      <stop stop-color="#99d4da"/>
+      <stop offset=".6" stop-color="#ffefc4"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#sky)">
+    <path fill="url(#dawn)" d="M0 0h192v192H0z"/>
+    <circle cx="137" cy="63" r="29" fill="#ffad54"/>
+    <path fill="#84b8b7" d="M0 84 41 55 89 101 149 72 200 104V200H0z"/>
+    <path fill="#fff3d4" d="m18 71 23-16 21 20-16-8-4 6-7-7z"/>
+    <path fill="#41868b" d="m0 77 52 24 33 18 46-14 32-18 37-9v122H0z"/>
+    <path fill="#275d69" d="m0 97 69 25 35 6 48-10 48-21v103H0z"/>
+    <path fill="#173745" d="m0 147 35-7 33-2 56-1 44 7 32 10v46H0z"/>
+    <g stroke="#173745" stroke-linejoin="round" stroke-width="4">
+      <path fill="#d39970" d="M50 137q-7-6-1-15l15-10 49-4 22 8 13 15q2 9-10 10l-64 2z"/>
+      <path fill="#f5c49b" d="M61 108q-5-4 0-13l16-11 37-1 15 9q6 9-1 13l-16 5-32 2z"/>
+      <path fill="#e8a66f" d="M69 83q-6-5-1-13l16-10 22-1 10 7q6 12-2 15l-17 4z"/>
+      <path fill="#ffd498" d="M79 58q-6-11 9-20 10-6 16 5l4 9q1 8-11 8z"/>
+    </g>
+    <path fill="#8e5445" d="m50 124 14-10 16-1-14 9 3 10 57 6-52 3-23-6q-4-5-1-11M62 97l16-11 10 1-13 10 3 7 24 5-22 1-17-4q-4-4-1-9M70 71l14-9 11 1-15 9 2 7 17 4-29-2q-5-5 0-10M80 56q-4-8 10-17l-3 13 11 6z"/>
+    <path stroke="#ffe9bd" stroke-width="3" stroke-linecap="round" d="m116 114 14 5 9 10m-31-41 14 5m-20-29 8 4"/>
+  </g>
+</svg>

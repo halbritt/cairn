@@ -38,8 +38,9 @@ Codex, Claude Code, OpenCode, Agy, Hermes, and [Muse](mcp/muse.md)
 have documented integration routes;
 follow the guide for your client, since configuration and lifecycle support vary.
 For native Windows clients, the repository also includes the
-[Claude Code](mcp/claude-code.md#install-the-native-windows-plugin) (`plugins/cairn-windows/`)
-and [Codex](mcp/codex.md#native-windows-plugin) (`plugins/cairn-codex-windows/`)
+[Claude Code](mcp/claude-code.md#install-the-native-windows-plugin) (`plugins/cairn-windows/`),
+[Codex](mcp/codex.md#native-windows-plugin) (`plugins/cairn-codex-windows/`),
+and [Antigravity](mcp/agy-hermes.md#native-windows-plugin) (`plugins/cairn-antigravity-windows/`)
 plugins, which run `cairn mcp` over a forced-command Windows OpenSSH alias
 (`cairn-mcp`) while keeping tokens on the Cairn host.
 
