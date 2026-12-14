@@ -11,8 +11,75 @@ administrator gave you connection details but your client has no tools yet,
 API socket path, token-file path, and provisioned collection name. The
 collection is the value passed as `--repo`, which can serve several projects.
 
-To try Cairn independently, start the disposable store below and save and
-retrieve a sample note. Use this same store to test writes from your client.
+To try Cairn without building it, use a local practice package and
+[run the scripted demo](#try-cairn-from-a-local-package). To build from
+source instead, [start a disposable local store](#start-a-disposable-local-store),
+then save and retrieve a sample note. Use that store to test writes from your
+client.
+
+## Try Cairn from a local package
+
+Cairn is not distributed as a download yet. You need a practice archive, its
+`install-practice.py` installer and the separately retained build evidence
+from someone who built them locally. See
+[building a local artifact](reference/practice-package.md#build-and-qualify-a-local-artifact).
+
+Before you start, check these prerequisites. Installing them is not part of
+the two commands below:
+
+- Linux on the archive's platform, for example x86-64 for a `linux-amd64`
+  archive, with kernel 5.10 or newer.
+- Python 3.11 or newer as `python3`.
+- PostgreSQL 16 or newer, with `pgvector` installed for that server version.
+  The demo selects the server through `pg_config` on your `PATH`.
+- A regular user account. Your home directory and the directories above it
+  must not be writable by your group or other users. If your umask is `002`,
+  check any directory you create for the install with `ls -ld`.
+- No inherited `CAIRN_*`, `PGHOST`, `PGPORT`, `PGDATABASE` or `PGSERVICE`
+  variables. The demo names any it refuses.
+
+Check the installer file against `installer_sha256` in the build evidence:
+
+```sh
+sha256sum /path/to/install-practice.py
+```
+
+Then install and run the demo. Replace the paths with absolute paths, and
+`ARCHIVE_SHA256` with the `sha256` value from the build evidence:
+
+```sh
+python3 /path/to/install-practice.py install /path/to/cairn-practice.tar.gz --sha256 ARCHIVE_SHA256
+"$HOME/.local/opt/cairn-practice/bin/cairn-practice" demo
+```
+
+The installer verifies the archive digest, platform and contents, and then
+installs under `$HOME/.local/opt/cairn-practice`. It prints JSON with the
+launcher path in `command`. A repeat install of the same archive prints
+`"changed": false`.
+
+The demo runs without a model, a client or credentials. It creates a private
+store under `$HOME/.cache/cairn-demo-*` and three synthetic profiles. Then it:
+
+1. Saves a decision through one profile.
+2. Finds it and pulls the exact record and version through another profile.
+3. Sends a request and receives a reply caused by that request.
+4. Removes the store.
+
+On success it prints one JSON line with `"exact_pull": true`,
+`"verified_reply": true` and `"removed": true`, plus the decision's
+`record_id` and `version` and the request and reply event IDs. If it fails, it
+names the step and any practice path it kept for inspection.
+
+To remove the installation, run the installer again:
+
+```sh
+python3 /path/to/install-practice.py uninstall
+```
+
+To keep a practice store running for a real client, see
+[keeping a practice store](reference/practice-package.md#keep-a-practice-store-for-reconnecting),
+and connect the client with [`cairn connect`](reference/connect.md). Client
+setup and model-backed recall take longer than the demo.
 
 ## Start a disposable local store
 
