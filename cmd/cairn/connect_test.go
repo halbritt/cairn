@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -81,7 +82,7 @@ func newPracticeFixture(t *testing.T) practiceFixture {
 	writeFile(t, status, "#!/bin/sh\nif [ -e \"$3/ready\" ]; then echo '{\"ready\":true}'; else echo '{\"ready\":false}'; fi\n", 0o700)
 	previousStatus, previousExecutable := practiceStatusCommand, connectExecutable
 	practiceStatusCommand = func() (string, error) { return status, nil }
-	connectExecutable = func() (string, error) { return "/opt/cairn/bin/cairn", nil }
+	connectExecutable = func() (string, error) { return m.Binary, nil }
 	t.Cleanup(func() { practiceStatusCommand, connectExecutable = previousStatus, previousExecutable })
 	return f
 }
@@ -221,11 +222,21 @@ func TestConnectRefusesChangedInputBetweenPreviewAndApply(t *testing.T) {
 	if now, _, _ := fileInfo(t, path); now != edited {
 		t.Fatal("a refused apply changed the file")
 	}
-	// An executable change after preview makes the plan stale.
+	// A different cairn than the practice binary is refused before apply.
 	preview = mustConnect(t, "preview", "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
-	connectExecutable = func() (string, error) { return "/opt/other/cairn", nil }
+	other := f.otherBinary(t)
+	connectExecutable = func() (string, error) { return other, nil }
 	_, err = connectRun(t, "apply", "--state-dir", f.stateDir(), "--plan", field(t, preview, "plan", "plan_id").(string))
-	requireCode(t, err, "CONFLICT")
+	if err == nil || !strings.Contains(err.Error(), "not the practice binary") {
+		t.Fatalf("apply with another executable: %v", err)
+	}
+}
+
+func (f practiceFixture) otherBinary(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(f.base, "other-cairn")
+	writeFile(t, path, "a different build", 0o700)
+	return path
 }
 
 func TestConnectAbsentFileIsCreatedPrivateAndUndoRemovesIt(t *testing.T) {
@@ -523,7 +534,33 @@ func TestConnectProbeReportsFailuresAtTheServerStage(t *testing.T) {
 	writeFile(t, filepath.Join(home, "config.toml"), text+"# edit\n", 0o600)
 	check("pass,fail,not_run,not_run,not_run")
 	writeFile(t, filepath.Join(home, "config.toml"), text, 0o600)
-	connectExecutable = func() (string, error) { return "/opt/other/cairn", nil }
+	// The installed executable's bytes change after apply: refused before launch.
+	writeFile(t, f.manifest.Binary, "tampered build", 0o700)
+	check("fail,not_run,not_run,not_run,not_run")
+	writeFile(t, f.manifest.Binary, "synthetic binary", 0o700)
+
+	// The facade answers; its build facts decide server_responding.
+	path, _ := connectStatePath(f.stateDir(), "receipts", receipt, ".json")
+	var stored connectReceipt
+	if err := readConnectStateFile(path, &stored); err != nil {
+		t.Fatal(err)
+	}
+	clean := false
+	facade := probeBuild{Revision: f.manifest.APIBuild, Modified: &clean}
+	defer func() { connectProbe = probeFacade }()
+	connectProbe = func(context.Context, []string) ([]string, probeInfo, error) {
+		var info probeInfo
+		info.Facade.Build, info.API.Build, info.API.State = facade, probeBuild{Revision: f.manifest.APIBuild, Modified: &clean}, "available"
+		return stored.ServedTools, info, nil
+	}
+	check("pass,pass,pass,not_run,not_run")
+	facade = probeBuild{}
+	if report := check("pass,pass,fail,not_run,not_run"); !strings.Contains(fmt.Sprint(report["stages"]), "facade reports no build revision") {
+		t.Fatalf("unstamped facade: %v", report["stages"])
+	}
+
+	other := f.otherBinary(t)
+	connectExecutable = func() (string, error) { return other, nil }
 	check("fail,not_run,not_run,not_run,not_run")
 }
 
@@ -561,5 +598,122 @@ func TestConnectRefusesAForeignWriteDuringInstall(t *testing.T) {
 		if leftovers := status["leftover_temp_files"].([]any); len(leftovers) != 0 {
 			t.Fatalf("existing=%v: refused install left a temporary file: %v", existing, leftovers)
 		}
+	}
+}
+
+func probeStatuses(t *testing.T, args []string) []string {
+	t.Helper()
+	report := mustConnect(t, args...)
+	statuses := []string{}
+	for _, stage := range report["stages"].([]any) {
+		statuses = append(statuses, stage.(map[string]any)["status"].(string))
+	}
+	return statuses
+}
+
+// nextVerify extracts the printed verify step and returns its arguments.
+func nextVerify(t *testing.T, applied map[string]any) []string {
+	t.Helper()
+	for _, step := range applied["next"].([]any) {
+		if text := step.(string); strings.HasPrefix(text, "cairn connect verify ") {
+			return strings.Fields(strings.TrimPrefix(text, "cairn connect "))
+		}
+	}
+	t.Fatalf("no verify step in %v", applied["next"])
+	return nil
+}
+
+func TestConnectRepeatApplyKeepsTheInstallingReceipt(t *testing.T) {
+	f := newPracticeFixture(t)
+	home := f.clientHome(t, "codex")
+	path := filepath.Join(home, "config.toml")
+	writeFile(t, path, customCodexConfig, 0o600)
+	first, _ := f.previewApply(t, "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+	installed, _, _ := fileInfo(t, path)
+	_, again := f.previewApply(t, "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+	if again["changed"] != false || again["state"] != "already_installed" || field(t, again, "receipt", "receipt_id") != first {
+		t.Fatalf("repeat apply = %v", again)
+	}
+	// The printed verify step reaches the applied stage and passes it; the
+	// fixture binary is not a real facade, so the probe stops there.
+	if statuses := probeStatuses(t, nextVerify(t, again)); statuses[0] != "pass" || statuses[1] != "pass" {
+		t.Fatalf("printed verify step: %v", statuses)
+	}
+	if now, _, _ := fileInfo(t, path); now != installed {
+		t.Fatal("repeat apply changed the file")
+	}
+	receipts, _ := listConnectReceipts(f.stateDir())
+	if len(receipts) != 1 {
+		t.Fatalf("repeat apply wrote %d receipts", len(receipts))
+	}
+	mustConnect(t, "undo", "--state-dir", f.stateDir(), "--receipt", first)
+	if restored, _, _ := fileInfo(t, path); restored != customCodexConfig {
+		t.Fatal("the original undo was lost")
+	}
+}
+
+func TestConnectEntryPresentWithoutReceiptIsRecordedNotOwned(t *testing.T) {
+	f := newPracticeFixture(t)
+	home := f.clientHome(t, "codex")
+	path := filepath.Join(home, "config.toml")
+	// Install through one state, then forget that state: the entry is present
+	// but no receipt here installed it.
+	f.previewApply(t, "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+	installed, _, _ := fileInfo(t, path)
+	if err := os.RemoveAll(f.stateDir()); err != nil {
+		t.Fatal(err)
+	}
+	_, applied := f.previewApply(t, "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+	if applied["state"] != "present_unmanaged" || applied["changed"] != false {
+		t.Fatalf("apply over a present entry = %v", applied)
+	}
+	if statuses := probeStatuses(t, nextVerify(t, applied)); statuses[0] != "pass" || statuses[1] != "pass" {
+		t.Fatalf("printed verify step: %v", statuses)
+	}
+	undo := mustConnect(t, "undo", "--state-dir", f.stateDir(), "--all")
+	if undo["refused"].(float64) != 0 {
+		t.Fatalf("undo = %v", undo)
+	}
+	if now, _, _ := fileInfo(t, path); now != installed {
+		t.Fatal("undo removed an entry connect did not write")
+	}
+	if status := mustConnect(t, "status", "--state-dir", f.stateDir()); status["unresolved"].(float64) != 0 {
+		t.Fatalf("status = %v", status)
+	}
+}
+
+func TestConnectBindsTheEntryToTheResolvedVerifiedExecutable(t *testing.T) {
+	f := newPracticeFixture(t)
+	link := filepath.Join(f.base, "cairn-current")
+	if err := os.Symlink(f.manifest.Binary, link); err != nil {
+		t.Fatal(err)
+	}
+	connectExecutable = func() (string, error) { return link, nil }
+	home := f.clientHome(t, "codex")
+	f.previewApply(t, "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+	command, _, err := installedCodexEntry("test", []byte(func() string { s, _, _ := fileInfo(t, filepath.Join(home, "config.toml")); return s }()))
+	if err != nil || command[0] != f.manifest.Binary {
+		t.Fatalf("entry launches %q, want the resolved practice binary %q (%v)", command, f.manifest.Binary, err)
+	}
+	os.Chmod(f.manifest.Binary, 0o770)
+	if _, err := connectRun(t, "preview", "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall"); err == nil {
+		t.Error("group-writable practice binary accepted")
+	}
+}
+
+func TestConnectProfileModeRefusesAChangedExecutableAtApply(t *testing.T) {
+	f := newPracticeFixture(t)
+	cairnHome := filepath.Join(f.base, "cairn-home")
+	mkdirMode(t, cairnHome, 0o700)
+	mkdirMode(t, filepath.Join(cairnHome, "event-profiles"), 0o700)
+	writeFile(t, filepath.Join(cairnHome, "event-profiles", "example.token"), "synthetic", 0o600)
+	t.Setenv("CAIRN_HOME", cairnHome)
+	home := f.clientHome(t, "codex")
+	preview := mustConnect(t, "preview", "--client", "codex", "--home", home, "--profile", "example", "--repo", "example/repo")
+	writeFile(t, f.manifest.Binary, "rebuilt in place", 0o700)
+	_, err := connectRun(t, "apply", "--state-dir", filepath.Join(cairnHome, "connect"), "--plan", field(t, preview, "plan", "plan_id").(string))
+	requireCode(t, err, "CONFLICT")
+	if _, err := os.Lstat(filepath.Join(home, "config.toml")); !os.IsNotExist(err) {
+		t.Fatal("a refused apply created the client file")
 	}
 }

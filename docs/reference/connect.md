@@ -73,8 +73,23 @@ for a new preview. The write sequence:
 3. Replace the target with `rename`. A missing original is created with `link`,
    which never replaces a file that appeared in the meantime.
 
-A private backup of the original bytes stays in the state directory. Applying
-the same entry again writes nothing and reports `changed: false`.
+A private backup of the original bytes stays in the state directory.
+
+Applying the same entry again writes nothing and reports `changed: false`:
+
+- If a receipt in this state directory installed those exact bytes, apply
+  reports `already_installed` and prints that receipt's verify and undo
+  commands. It writes no new receipt, so the original undo is kept.
+- If the entry was already present for another reason, apply records a
+  `present_unmanaged` receipt. It can be verified, but undo has nothing to
+  restore.
+
+The entry launches the resolved path of the `cairn` that ran preview, never a
+path taken from the manifest. Preview hashes that file: it must be a regular
+file owned by you or root that others cannot write. With `--practice`, the hash
+must equal the manifest's `binary_sha256`. The manifest's `binary` path is
+hashed for comparison but never executed. Apply refuses with `CONFLICT` if the
+executable's digest changed after preview.
 
 The edit keeps every other byte:
 
@@ -136,10 +151,28 @@ Verify has five stages. Each one passes, fails, stays `unverified`, or is
 | Stage | What passes it |
 | --- | --- |
 | generated | The entry generated now equals the applied one, and its allowlist names only served tools. |
-| applied | The file holds the applied bytes and entry, and no checked layer shadows it. |
-| server_responding | This command launches the installed command over stdio, gets exactly the memory tool set, and `cairn_client_info` reports the API available. For a practice root the API revision must equal the manifest's `api_build`. This is a probe, not a client. |
-| client_seen | Client evidence: a Claude Code transcript from the recall home's `projects` directory. It must hold one session that started after the challenge opened, in the recall project, whose prompts did not contain the record ID or value, with successful `mcp__cairn__` tool results. |
-| exact_recall | The answer's record ID, version and value all match, the record still has that version, and the client's own `cairn_pull` result holds the whole body of that version. |
+| applied | The file holds the applied entry, either installed by this receipt or recorded as present. No checked layer shadows it. The installed command's executable is re-hashed before anything launches it and must still match. |
+| server_responding | This command launches the installed command over stdio, gets exactly the memory tool set, and `cairn_client_info` reports the API available. For a practice root, the facade and API must both report a clean stamped build (`vcs_modified: false`) whose revision equals the manifest's `api_build`. This is a probe, not a client. |
+| client_seen | Client evidence: a Claude Code transcript from the recall home's `projects` directory. See the rules below. |
+| exact_recall | The answer's record ID, version and value all match, the record still has that version, and the linked `cairn_pull` result holds the whole body of that version. |
+
+Evidence rules. The transcript is refused, never credited, if anything is
+ambiguous:
+
+- Every `user` and `assistant` entry has a valid timestamp no earlier than the
+  challenge and no earlier than the previous entry, the same session ID,
+  `cwd` equal to the recall project, and `message.role` equal to its type.
+- Other entry types may not carry a message, the record ID or the value.
+- Assistant messages may carry only `text`, `thinking`, `redacted_thinking`
+  and `tool_use` blocks. User messages may carry only `text`, `image` and
+  `tool_result` blocks.
+- Tool call IDs are unique. Each result follows exactly one earlier call.
+- The record ID or value may enter the session only through a Cairn tool
+  result. A user block of any type, another tool's result, or assistant text
+  or tool input before Cairn returned the value all count as leaks.
+- At least one successful `cairn_search` is required. A later successful
+  `cairn_pull` must use exactly a `pull_arguments` object that the search
+  returned. Only that linked pull can show the whole record.
 
 `--stage open --seed cli` needs a recall-role practice receipt whose first three
 stages pass. It saves three records through the practice's own profiles:
@@ -157,7 +190,7 @@ for a new session of the recall client: the project and a public tag only.
 | Problem | Stage that fails |
 | --- | --- |
 | Missing or group-readable token file, unready practice run, stopped API | server_responding |
-| Session that started before the challenge, prompt that carried the answer, session in another directory | client_seen |
+| Session that started before the challenge, prompt or other tool that carried the answer, session in another directory or without `cwd`, incoherent roles or tool blocks, pull without its search | client_seen |
 | Made-up value | exact_recall (value mismatch) |
 | Local-only decoy | exact_recall (destination) |
 | Other collection | exact_recall (collection) |
@@ -203,5 +236,6 @@ Connect state lives in `ROOT/connect` (owner-only, immutable records). With
 - Plugin enablement is not resolved.
 - Codex project trust is not checked; a project layer is reported whether or
   not the project is trusted.
-- An API without a build revision fails `server_responding` against a practice
-  manifest.
+- A facade or API without a clean build revision fails `server_responding`
+  against a practice manifest. Builds made in a git worktree may carry no
+  revision; build from a regular clone.

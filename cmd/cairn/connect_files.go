@@ -433,3 +433,45 @@ func removeJournaledTemp(journal connectTempJournal) error {
 	}
 	return os.Remove(journal.Temp)
 }
+
+// verifyBinaryFile resolves an executable path and hashes the file it names.
+// The resolved file must be a regular file owned by the current user or root
+// that others cannot write; it is read without following a final link and
+// checked to be the inspected file. Nothing is executed.
+func verifyBinaryFile(label, path string) (string, string, error) {
+	if !filepath.IsAbs(path) {
+		return "", "", invalid(label + " must be an absolute path")
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", "", invalid(label + ": " + err.Error())
+	}
+	if err := connectCleanAbsolute(label, resolved); err != nil {
+		return "", "", err
+	}
+	info, err := os.Lstat(resolved)
+	if err != nil {
+		return "", "", invalid(label + ": " + err.Error())
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || (stat.Uid != uint32(os.Geteuid()) && stat.Uid != 0) || info.Mode().Perm()&0o022 != 0 {
+		return "", "", invalid(label + " " + resolved + " must be a regular file owned by the current user or root that others cannot write")
+	}
+	data, err := readInspectedFile(label, resolved, stat, 1<<30)
+	if err != nil {
+		return "", "", err
+	}
+	return resolved, sha256Hex(data), nil
+}
+
+// withoutCairnEnv drops every inherited CAIRN_* variable, so a launched
+// facade or status command uses only its explicit arguments.
+func withoutCairnEnv(environ []string) []string {
+	kept := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		if !strings.HasPrefix(entry, "CAIRN_") {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
+}

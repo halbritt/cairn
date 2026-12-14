@@ -33,8 +33,13 @@ apply, verify and undo. Preview reads the selected client file and writes an
 owner-only plan with a redacted minimal diff, shadowing and duplicate findings
 and a repair for each blocking finding. Apply changes only that file, and only
 when it still holds the previewed bytes; it keeps a private backup. A second
-apply of the same entry changes zero bytes. Undo restores the backup only while
-the file still holds the bytes that apply installed.
+apply of the same entry changes zero bytes and reports the receipt that
+installed it, whose verify and undo commands stay valid. Undo restores the
+backup only while the file still holds the bytes that apply installed.
+
+The entry launches the resolved, hashed cairn that ran preview. With
+--practice it must be the manifest's binary (same SHA-256); the manifest path
+itself is never executed.
 
 Supported targets:
   codex   user scope, DIR/config.toml for CODEX_HOME=DIR (--home is required;
@@ -102,6 +107,7 @@ type connectPlan struct {
 	Allowlist   []string         `json:"allowlist"`
 	ServedTools []string         `json:"served_tools"`
 	Command     []string         `json:"command"`
+	Executable  string           `json:"executable_sha256"`
 	EntrySHA256 string           `json:"entry_sha256"`
 	Before      connectFileState `json:"before"`
 	After       connectFileState `json:"after"`
@@ -124,6 +130,7 @@ type connectReceipt struct {
 	Allowlist   []string         `json:"allowlist"`
 	ServedTools []string         `json:"served_tools"`
 	Command     []string         `json:"command"`
+	Executable  string           `json:"executable_sha256"`
 	EntrySHA256 string           `json:"entry_sha256"`
 	Before      connectFileState `json:"before"`
 	After       connectFileState `json:"after"`
@@ -198,8 +205,11 @@ type connectResolved struct {
 	Allowlist []string
 	Served    []string
 	Command   []string
-	Entry     string
-	Expected  map[string]any
+	// ExecutableSHA256 is the digest of the resolved executable the entry
+	// launches; for a practice root it equals the manifest's binary_sha256.
+	ExecutableSHA256 string
+	Entry            string
+	Expected         map[string]any
 }
 
 func resolveConnect(ctx context.Context, in connectInputs) (connectResolved, error) {
@@ -211,6 +221,7 @@ func resolveConnect(ctx context.Context, in connectInputs) (connectResolved, err
 // the server_responding stage instead of here.
 func resolveConnectReady(ctx context.Context, in connectInputs, ready bool) (connectResolved, error) {
 	r := connectResolved{Inputs: in}
+	practiceBinarySHA256 := ""
 	switch in.Client {
 	case "codex", "claude":
 	case "":
@@ -273,6 +284,7 @@ func resolveConnectReady(ctx context.Context, in connectInputs, ready bool) (con
 			Socket: manifest.Socket, TokenFile: profile.TokenFile, PracticeID: manifest.PracticeID, APIBuild: manifest.APIBuild}
 		r.StateDir = filepath.Join(root, "connect")
 		runLabel = manifest.PracticeID
+		practiceBinarySHA256 = manifest.BinarySHA256
 	case in.Profile != "":
 		if in.Role != "" {
 			return r, invalid("--role applies only with --practice")
@@ -344,6 +356,13 @@ func resolveConnectReady(ctx context.Context, in connectInputs, ready bool) (con
 	executable, err := connectExecutable()
 	if err != nil {
 		return r, installationError("Cairn executable", err)
+	}
+	executable, r.ExecutableSHA256, err = verifyBinaryFile("Cairn executable", executable)
+	if err != nil {
+		return r, err
+	}
+	if r.Source.Kind == "practice" && r.ExecutableSHA256 != practiceBinarySHA256 {
+		return r, invalid("this cairn executable is not the practice binary (its digest differs from the manifest's binary_sha256); run connect with the practice package's cairn")
 	}
 	if r.Command, err = o.command(executable); err != nil {
 		return r, err
@@ -448,7 +467,7 @@ func connectPreview(ctx context.Context, args []string) (any, error) {
 	}
 	plan := connectPlan{Schema: connectPlanSchema, PlanID: newConnectID(), CreatedAt: time.Now().UTC(), StateDir: r.StateDir,
 		Client: in.Client, Home: r.Inputs.Home, Project: r.Inputs.Project, Target: r.Target, Source: r.Source, Tools: r.Inputs.Tools,
-		Allowlist: r.Allowlist, ServedTools: r.Served, Command: r.Command, EntrySHA256: sha256Hex([]byte(r.Entry)), Before: before.state(),
+		Allowlist: r.Allowlist, ServedTools: r.Served, Command: r.Command, Executable: r.ExecutableSHA256, EntrySHA256: sha256Hex([]byte(r.Entry)), Before: before.state(),
 		After: clientTarget{Data: after, SHA256: sha256Hex(after), Mode: modeAfter(before)}.state(), Changed: string(after) != string(before.Data) || before.Absent,
 		Findings: findings, Diff: redactedDiff(before.Data, after)}
 	if blocks := blockingFindings(findings); len(blocks) > 0 {
@@ -555,7 +574,7 @@ func connectApply(ctx context.Context, args []string) (any, error) {
 		return nil, err
 	}
 	if r.StateDir != stateDir || r.Target != plan.Target || r.Source != plan.Source || !slices.Equal(r.Command, plan.Command) ||
-		!slices.Equal(r.Allowlist, plan.Allowlist) || sha256Hex([]byte(r.Entry)) != plan.EntrySHA256 {
+		!slices.Equal(r.Allowlist, plan.Allowlist) || r.ExecutableSHA256 != plan.Executable || sha256Hex([]byte(r.Entry)) != plan.EntrySHA256 {
 		return nil, connectConflict("the plan no longer matches the current inputs (executable, practice root or profile changed); preview again")
 	}
 	before, after, findings, err := r.planFor()
@@ -571,11 +590,14 @@ func connectApply(ctx context.Context, args []string) (any, error) {
 	if blocks := blockingFindings(findings); len(blocks) > 0 {
 		return nil, blockedError(blocks)
 	}
+	if !plan.Changed {
+		return repeatApply(stateDir, plan)
+	}
 	receipt := connectReceipt{Schema: connectReceiptSchema, ReceiptID: newConnectID(), PlanID: plan.PlanID, AppliedAt: time.Now().UTC(),
 		Client: plan.Client, Home: plan.Home, Project: plan.Project, Target: plan.Target, Source: plan.Source, Tools: plan.Tools,
-		Allowlist: plan.Allowlist, ServedTools: plan.ServedTools, Command: plan.Command, EntrySHA256: plan.EntrySHA256,
+		Allowlist: plan.Allowlist, ServedTools: plan.ServedTools, Command: plan.Command, Executable: plan.Executable, EntrySHA256: plan.EntrySHA256,
 		Before: plan.Before, After: plan.After, Changed: plan.Changed}
-	if plan.Changed && !before.Absent {
+	if !before.Absent {
 		backup, _ := connectStatePath(stateDir, "backups", receipt.ReceiptID, ".orig")
 		if err := writeConnectBackup(backup, before.Data); err != nil {
 			return nil, err
@@ -589,18 +611,53 @@ func connectApply(ctx context.Context, args []string) (any, error) {
 	if err := writeConnectStateFile(receiptPath, receipt); err != nil {
 		return nil, err
 	}
-	if plan.Changed {
-		if err := installClientTarget(stateDir, r.Label, r.Base, before, after, receipt.ReceiptID); err != nil {
-			return map[string]any{"receipt": receipt, "state": "not_installed"}, err
+	if err := installClientTarget(stateDir, r.Label, r.Base, before, after, receipt.ReceiptID); err != nil {
+		return map[string]any{"receipt": receipt, "state": "not_installed"}, err
+	}
+	return applyResult(stateDir, receipt, true, "installed"), nil
+}
+
+func applyResult(stateDir string, receipt connectReceipt, changed bool, state string) map[string]any {
+	next := []string{
+		"restart or start a fresh session of the selected client from this home; already running sessions keep their old configuration",
+		"cairn connect verify --state-dir " + stateDir + " --receipt " + receipt.ReceiptID + " --stage probe",
+	}
+	if receipt.Changed {
+		next = append(next, "undo: cairn connect undo --state-dir "+stateDir+" --receipt "+receipt.ReceiptID)
+	} else {
+		next = append(next, "undo: nothing to restore; connect did not write this entry")
+	}
+	return map[string]any{"receipt": receipt, "changed": changed, "state": state, "next": next}
+}
+
+// repeatApply handles a plan whose file already holds the generated entry. It
+// writes nothing. When a receipt in this state directory installed exactly
+// these bytes, that receipt stays the one to verify and undo. Otherwise the
+// entry was put there by something else: a no-change receipt records it for
+// verification, with nothing for undo to restore.
+func repeatApply(stateDir string, plan connectPlan) (any, error) {
+	receipts, err := listConnectReceipts(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, existing := range receipts {
+		if !existing.Changed || existing.Target != plan.Target || existing.After != plan.After || existing.EntrySHA256 != plan.EntrySHA256 ||
+			existing.Source != plan.Source || existing.Executable != plan.Executable || !slices.Equal(existing.Command, plan.Command) {
+			continue
+		}
+		if state, _, err := receiptState(stateDir, existing); err == nil && state == "installed" {
+			return applyResult(stateDir, existing, false, "already_installed"), nil
 		}
 	}
-	result := map[string]any{"receipt": receipt, "changed": plan.Changed, "state": "installed",
-		"next": []string{
-			"restart or start a fresh session of the selected client from this home; already running sessions keep their old configuration",
-			"cairn connect verify --state-dir " + stateDir + " --receipt " + receipt.ReceiptID + " --stage probe",
-			"undo: cairn connect undo --state-dir " + stateDir + " --receipt " + receipt.ReceiptID,
-		}}
-	return result, nil
+	receipt := connectReceipt{Schema: connectReceiptSchema, ReceiptID: newConnectID(), PlanID: plan.PlanID, AppliedAt: time.Now().UTC(),
+		Client: plan.Client, Home: plan.Home, Project: plan.Project, Target: plan.Target, Source: plan.Source, Tools: plan.Tools,
+		Allowlist: plan.Allowlist, ServedTools: plan.ServedTools, Command: plan.Command, Executable: plan.Executable, EntrySHA256: plan.EntrySHA256,
+		Before: plan.Before, After: plan.After, Changed: false}
+	path, _ := connectStatePath(stateDir, "receipts", receipt.ReceiptID, ".json")
+	if err := writeConnectStateFile(path, receipt); err != nil {
+		return nil, err
+	}
+	return applyResult(stateDir, receipt, false, "present_unmanaged"), nil
 }
 
 func writeConnectBackup(path string, data []byte) error {
@@ -633,13 +690,18 @@ func receiptState(stateDir string, receipt connectReceipt) (string, clientTarget
 	if _, err := os.Lstat(undone); err == nil {
 		return "undone", clientTarget{}, nil
 	}
-	if !receipt.Changed {
-		return "no_change", clientTarget{}, nil
-	}
 	base, label := receiptBase(receipt)
 	current, err := inspectClientTarget(label, base, receipt.Target)
 	if err != nil {
 		return "unknown", current, err
+	}
+	if !receipt.Changed {
+		// Connect wrote nothing for this receipt; it only records an entry
+		// that was already present.
+		if current.state() == receipt.After {
+			return "present_unmanaged", current, nil
+		}
+		return "no_change", current, nil
 	}
 	switch current.state() {
 	case receipt.After:
@@ -740,7 +802,7 @@ func undoReceipt(stateDir string, receipt connectReceipt) connectUndoResult {
 	case err != nil:
 		result.Result, result.Repair = "refused", err.Error()
 		return result
-	case state == "undone" || state == "no_change" || state == "not_installed":
+	case state == "undone" || state == "no_change" || state == "present_unmanaged" || state == "not_installed":
 		result.Result = state
 		return result
 	case state == "changed_since_apply":

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -12,7 +11,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -208,7 +206,8 @@ func probeStages(ctx context.Context, stateDir string, receipt connectReceipt, r
 	case err != nil:
 		report.set("generated", stageFail, err.Error(), again)
 		return
-	case r.StateDir != stateDir || r.Source != receipt.Source || !slices.Equal(r.Command, receipt.Command) || !slices.Equal(r.Allowlist, receipt.Allowlist) || sha256Hex([]byte(r.Entry)) != receipt.EntrySHA256:
+	case r.StateDir != stateDir || r.Source != receipt.Source || !slices.Equal(r.Command, receipt.Command) || !slices.Equal(r.Allowlist, receipt.Allowlist) ||
+		r.ExecutableSHA256 != receipt.Executable || sha256Hex([]byte(r.Entry)) != receipt.EntrySHA256:
 		report.set("generated", stageFail, "the entry generated now differs from the applied one (executable, profile or practice root changed)", again)
 		return
 	case !slices.Equal(r.Served, mcpMemoryToolNames) || !subset(r.Allowlist, r.Served):
@@ -218,7 +217,7 @@ func probeStages(ctx context.Context, stateDir string, receipt connectReceipt, r
 	report.set("generated", stagePass, fmt.Sprintf("memory facade entry for %s; allowlist %s", receipt.Client, describeAllowlist(receipt.Allowlist)), "")
 
 	state, current, err := receiptState(stateDir, receipt)
-	if err != nil || state != "installed" {
+	if err != nil || (state != "installed" && state != "present_unmanaged") {
 		detail := "the client file does not hold the applied bytes (state " + state + ")"
 		if err != nil {
 			detail = err.Error()
@@ -235,6 +234,16 @@ func probeStages(ctx context.Context, stateDir string, receipt connectReceipt, r
 	}
 	if err != nil || !slices.Equal(command, receipt.Command) || !slices.Equal(allowlist, receipt.Allowlist) {
 		report.set("applied", stageFail, "the installed cairn entry differs from the receipt", "preview and apply again")
+		return
+	}
+	// The installed command must still name the exact verified bytes; it is
+	// hashed here, before anything launches it.
+	if resolved, digest, err := verifyBinaryFile("installed command", command[0]); err != nil || resolved != command[0] || digest != receipt.Executable {
+		detail := "the installed command's executable no longer has the verified digest"
+		if err != nil {
+			detail = err.Error()
+		}
+		report.set("applied", stageFail, detail, "preview and apply again with the intended cairn")
 		return
 	}
 	var findings []connectFinding
@@ -262,7 +271,7 @@ func probeStages(ctx context.Context, stateDir string, receipt connectReceipt, r
 		report.set("server_responding", stageFail, err.Error(), "chmod 600 the profile token file or create the profile again")
 		return
 	}
-	served, info, err := probeFacade(ctx, command)
+	served, info, err := connectProbe(ctx, command)
 	if err != nil {
 		report.set("server_responding", stageFail, err.Error(), "check the token file, socket and API with cairn agent --token-file TOKEN --socket SOCKET version")
 		return
@@ -276,13 +285,11 @@ func probeStages(ctx context.Context, stateDir string, receipt connectReceipt, r
 		report.set("server_responding", stageFail, "the facade started but the API is "+info.API.State+" ("+info.API.Diagnostic+")", "check the token file permissions and that the API is serving")
 		return
 	}
-	if receipt.Source.APIBuild != "" && info.API.Build.Revision == "" {
-		report.set("server_responding", stageFail, "the API reports no build revision, so it cannot be matched to the practice manifest", "run the practice API from a stamped build")
-		return
-	}
-	if receipt.Source.APIBuild != "" && info.API.Build.Revision != receipt.Source.APIBuild {
-		report.set("server_responding", stageFail, "the API build "+info.API.Build.Revision+" differs from the practice manifest's "+receipt.Source.APIBuild, "restart the practice run with its own binary")
-		return
+	if receipt.Source.Kind == "practice" {
+		if problem := practiceBuildProblem(info, receipt.Source.APIBuild); problem != "" {
+			report.set("server_responding", stageFail, problem, "restart the practice run and connect with the practice package's clean stamped cairn")
+			return
+		}
 	}
 	report.Grants = grantsFor(receipt, served)
 	report.set("server_responding", stagePass, "probe (not a client): the installed command served the expected tools and the API answered", "")
@@ -327,20 +334,43 @@ func sameToolSetNames(a, b []string) bool {
 	return slices.Equal(x, y)
 }
 
+// practiceBuildProblem requires both the facade and the API to report a clean
+// stamped build whose revision is the practice manifest's api_build.
+func practiceBuildProblem(info probeInfo, apiBuild string) string {
+	for _, component := range []struct {
+		name  string
+		build probeBuild
+	}{{"facade", info.Facade.Build}, {"API", info.API.Build}} {
+		switch {
+		case component.build.Revision == "":
+			return "the " + component.name + " reports no build revision, so it cannot be matched to the practice manifest"
+		case component.build.Modified == nil || *component.build.Modified:
+			return "the " + component.name + " build is not a clean stamped build (vcs_modified is not false)"
+		case component.build.Revision != apiBuild:
+			return "the " + component.name + " build " + component.build.Revision + " differs from the practice manifest's " + apiBuild
+		}
+	}
+	return ""
+}
+
+type probeBuild struct {
+	Revision string `json:"vcs_revision"`
+	Modified *bool  `json:"vcs_modified"`
+}
+
 type probeInfo struct {
 	Facade struct {
-		Build struct {
-			Revision string `json:"vcs_revision"`
-		} `json:"build"`
+		Build probeBuild `json:"build"`
 	} `json:"facade"`
 	API struct {
-		State      string `json:"state"`
-		Diagnostic string `json:"diagnostic"`
-		Build      struct {
-			Revision string `json:"vcs_revision"`
-		} `json:"build"`
+		State      string     `json:"state"`
+		Diagnostic string     `json:"diagnostic"`
+		Build      probeBuild `json:"build"`
 	} `json:"api"`
 }
+
+// connectProbe is probeFacade; tests replace it to return chosen build facts.
+var connectProbe = probeFacade
 
 // probeFacade launches the installed command over stdio, lists its tools and
 // calls cairn_client_info. It makes no search, so it leaves no receipt.
@@ -349,7 +379,7 @@ func probeFacade(ctx context.Context, command []string) ([]string, probeInfo, er
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.Command(command[0], command[1:]...)
-	cmd.Env = withoutEnv(os.Environ(), connectOperationalEnv...)
+	cmd.Env = withoutCairnEnv(os.Environ())
 	var stderr bytes.Buffer
 	cmd.Stderr = &limitedBuffer{buffer: &stderr, limit: 64 << 10}
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "cairn-connect-probe", Version: "1"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd, TerminateDuration: 2 * time.Second}, nil)
@@ -626,210 +656,4 @@ func classifyAnswer(challenge connectChallenge, answer connectAnswer, evidence c
 		return "exact_recall", stageUnverified, "the answer matches all three withheld fields, but no client evidence shows a whole pull of that version", "rerun check with --client-evidence TRANSCRIPT"
 	}
 	return "exact_recall", stagePass, "record ID, version and value match, and the client's own pull returned the whole body", ""
-}
-
-type clientEvidenceSummary struct {
-	SessionID   string
-	ToolResults int
-	WholePull   bool
-}
-
-func claudeProjectsDir(home string) string {
-	if user, err := os.UserHomeDir(); err == nil && filepath.Clean(user) == home {
-		return filepath.Join(home, ".claude", "projects")
-	}
-	return filepath.Join(home, "projects")
-}
-
-// clientEvidence checks a Claude Code transcript from the recall home: one
-// session that started after the challenge opened, in the recall project,
-// whose prompts did not carry the answer, with successful Cairn tool results.
-// A whole pull is a cairn_pull result holding the challenge record's exact
-// version and complete body.
-func clientEvidence(receipt connectReceipt, challenge connectChallenge, answer connectAnswer, path string) (clientEvidenceSummary, error) {
-	var summary clientEvidenceSummary
-	if path == "" || receipt.Client != "claude" {
-		return summary, errors.New("no supported client evidence")
-	}
-	absolute, err := connectAbsolute("--client-evidence", path)
-	if err != nil {
-		return summary, err
-	}
-	if !within(claudeProjectsDir(receipt.Home), absolute) {
-		return summary, errors.New("the transcript is not inside the recall home's projects directory " + claudeProjectsDir(receipt.Home))
-	}
-	if err := connectNoSymlinkPath("--client-evidence", absolute); err != nil {
-		return summary, err
-	}
-	info, err := os.Lstat(absolute)
-	if err != nil {
-		return summary, err
-	}
-	stat, owned := ownedStat(info)
-	if !owned || !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 {
-		return summary, errors.New("the transcript must be a regular file owned by the current user that others cannot write")
-	}
-	data, err := readInspectedFile("client evidence", absolute, stat, 64<<20)
-	if err != nil {
-		return summary, err
-	}
-	type block struct {
-		Type      string          `json:"type"`
-		Text      string          `json:"text"`
-		ID        string          `json:"id"`
-		Name      string          `json:"name"`
-		ToolUseID string          `json:"tool_use_id"`
-		Content   json.RawMessage `json:"content"`
-		IsError   bool            `json:"is_error"`
-	}
-	type entry struct {
-		Type      string `json:"type"`
-		Timestamp string `json:"timestamp"`
-		SessionID string `json:"sessionId"`
-		Cwd       string `json:"cwd"`
-		Message   *struct {
-			Content json.RawMessage `json:"content"`
-		} `json:"message"`
-	}
-	tools := map[string]string{}
-	var first time.Time
-	sessions := map[string]bool{}
-	leak := func(text string) bool {
-		return strings.Contains(text, challenge.RecordID) || (answer.Value != "" && sha256Hex([]byte(answer.Value)) == challenge.ValueSHA256 && strings.Contains(text, answer.Value))
-	}
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	scanner.Buffer(make([]byte, 1<<20), 32<<20)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var item entry
-		if json.Unmarshal(line, &item) != nil {
-			return summary, errors.New("the transcript has a line that is not JSON")
-		}
-		if item.Type != "user" && item.Type != "assistant" {
-			continue
-		}
-		at, err := time.Parse(time.RFC3339Nano, item.Timestamp)
-		if err != nil {
-			return summary, errors.New("a transcript message has no valid timestamp")
-		}
-		if first.IsZero() || at.Before(first) {
-			first = at
-		}
-		if item.SessionID == "" {
-			return summary, errors.New("a transcript message has no session ID")
-		}
-		sessions[item.SessionID] = true
-		if item.Cwd != "" && item.Cwd != receipt.Project {
-			return summary, errors.New("the session ran in " + item.Cwd + ", not the recall project")
-		}
-		if item.Message == nil || len(item.Message.Content) == 0 {
-			continue
-		}
-		var text string
-		if json.Unmarshal(item.Message.Content, &text) == nil {
-			if item.Type == "user" && leak(text) {
-				return summary, errors.New("a user prompt in the session already contained the record ID or value")
-			}
-			continue
-		}
-		var blocks []block
-		if json.Unmarshal(item.Message.Content, &blocks) != nil {
-			continue
-		}
-		for _, b := range blocks {
-			switch b.Type {
-			case "text":
-				if item.Type == "user" && leak(b.Text) {
-					return summary, errors.New("a user prompt in the session already contained the record ID or value")
-				}
-			case "tool_use":
-				if strings.HasPrefix(b.Name, "mcp__cairn__") {
-					tools[b.ID] = strings.TrimPrefix(b.Name, "mcp__cairn__")
-				}
-			case "tool_result":
-				name, ok := tools[b.ToolUseID]
-				if !ok || b.IsError || at.Before(challenge.OpenedAt) {
-					continue
-				}
-				summary.ToolResults++
-				if name == "cairn_pull" && pullHoldsWholeRecord(b.Content, challenge) {
-					summary.WholePull = true
-				}
-			}
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return summary, err
-	}
-	switch {
-	case len(sessions) != 1:
-		return summary, fmt.Errorf("the transcript must hold exactly one session (found %d)", len(sessions))
-	case first.Before(challenge.OpenedAt):
-		return summary, errors.New("the session started before the challenge opened; use a new session")
-	case summary.ToolResults == 0:
-		return summary, errors.New("the session has no successful Cairn tool results after the challenge opened")
-	}
-	for id := range sessions {
-		summary.SessionID = id
-	}
-	return summary, nil
-}
-
-// pullHoldsWholeRecord looks for the challenge record with its exact version
-// and complete body in a cairn_pull result.
-func pullHoldsWholeRecord(content json.RawMessage, challenge connectChallenge) bool {
-	texts := []string{}
-	var single string
-	if json.Unmarshal(content, &single) == nil {
-		texts = append(texts, single)
-	} else {
-		var parts []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		if json.Unmarshal(content, &parts) == nil {
-			for _, part := range parts {
-				if part.Type == "text" {
-					texts = append(texts, part.Text)
-				}
-			}
-		}
-	}
-	for _, text := range texts {
-		var value any
-		if json.Unmarshal([]byte(text), &value) == nil && holdsRecord(value, challenge, 0) {
-			return true
-		}
-	}
-	return false
-}
-
-func holdsRecord(value any, challenge connectChallenge, depth int) bool {
-	if depth > 12 {
-		return false
-	}
-	switch typed := value.(type) {
-	case map[string]any:
-		id, _ := typed["record_id"].(string)
-		version, _ := typed["version"].(float64)
-		body, _ := typed["body"].(string)
-		if id == challenge.RecordID && int(version) == challenge.Version && sha256Hex([]byte(body)) == challenge.BodySHA256 {
-			return true
-		}
-		for _, child := range typed {
-			if holdsRecord(child, challenge, depth+1) {
-				return true
-			}
-		}
-	case []any:
-		for _, child := range typed {
-			if holdsRecord(child, challenge, depth+1) {
-				return true
-			}
-		}
-	}
-	return false
 }

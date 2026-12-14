@@ -75,6 +75,13 @@ class Run:
     def connect(self, *args: str, check: bool = True) -> dict:
         return self.cairn("connect", *args, check=check)
 
+    def cairn_with(self, binary: Path, *args: str, check: bool = True) -> dict:
+        saved, self.binary = self.binary, binary
+        try:
+            return self.cairn(*args, check=check)
+        finally:
+            self.binary = saved
+
     @property
     def state(self) -> str:
         return str(self.root / "connect")
@@ -260,6 +267,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--binary", required=True, type=Path, help="cairn executable built from this checkout")
     parser.add_argument("--keep", action="store_true", help="keep the run directory for inspection")
+    parser.add_argument("--unstamped", type=Path, help="optional cairn built without VCS stamps, to check that connect refuses it")
     options = parser.parse_args()
     binary = options.binary.resolve()
     cache = Path.home() / ".cache"
@@ -288,12 +296,36 @@ def main() -> int:
         again = run.connect("apply", "--state-dir", run.state, "--plan", repeat["plan"]["plan_id"])["data"]
         if again["changed"] or (selected / "config.toml").read_text() != text or (selected / "config.toml").stat().st_mtime_ns != before:
             fail("the second run changed bytes")
+        if again["state"] != "already_installed" or again["receipt"]["receipt_id"] != codex_receipt:
+            fail(f"the repeat apply did not keep the installing receipt: {again['state']} {again['receipt']['receipt_id']}")
+        step = next(s for s in again["next"] if s.startswith("cairn connect verify "))
+        printed = run.connect(*step.split()[2:])["data"]
+        if stages(printed) != "pass,pass,pass,not_run,not_run":
+            fail(f"the printed repeat-apply verify step: {stages(printed)}")
         ok("two Codex homes: only the selected one changed, custom entry and mode kept, repeat changed zero bytes")
+        ok("repeat apply kept the installing receipt and its printed verify step passes the probe stages")
 
         probe = run.connect("verify", "--state-dir", run.state, "--receipt", codex_receipt, "--stage", "probe")["data"]
         if stages(probe) != "pass,pass,pass,not_run,not_run" or probe["grants"]["allowlist"] is None or len(probe["grants"]["effective_tools"]) != 7:
             fail(f"Codex probe: {stages(probe)} {probe.get('grants')}")
         ok("Codex probe: generated, applied and server_responding pass; 7 of 10 served tools allowed; client stages not run")
+        if probe["facade_build"] != manifest["api_build"] or probe["api_build"] != manifest["api_build"]:
+            fail(f"probe builds: {probe['facade_build']} {probe['api_build']}")
+        ok("facade and API report the practice manifest's clean build revision")
+
+        if options.unstamped:
+            unstamped = run.cairn_with(options.unstamped.resolve(), "connect", "preview", "--client", "codex", "--home", str(other), "--practice", str(run.root), "--role", "recall", check=False)
+            if unstamped.get("ok") or "not the practice binary" not in unstamped.get("message", ""):
+                fail(f"an unstamped cairn was accepted: {unstamped}")
+            ok("connect run from an unstamped cairn is refused: not the practice binary")
+        config = selected / "config.toml"
+        original = config.read_text()
+        config.write_text(original.replace(json.dumps(str(run.binary)), json.dumps(str(Path(run.env["PATH"].split(os.pathsep)[0]) / "cairn-practice")), 1))
+        report = run.connect("verify", "--state-dir", run.state, "--receipt", codex_receipt, "--stage", "probe")["data"]
+        config.write_text(original)
+        if report["first_failing"] != "applied":
+            fail(f"hand-edited command: {stages(report)}")
+        ok("a hand-edited launch command fails at applied before anything launches")
 
         # Claude Code project scope.
         claude_home, project = private_dir(base / "claude-home"), private_dir(base / "claude-project")
@@ -333,6 +365,14 @@ def main() -> int:
         if report["first_failing"] != "client_seen":
             fail(f"stale session: {stages(report)}")
         ok("a session that started before the challenge fails at client_seen")
+
+        pull_only = projects / f"{uuid.uuid4()}.jsonl"
+        lines = transcript.read_text().splitlines()
+        write(pull_only, "\n".join(lines[:1] + lines[3:]) + "\n", 0o600)
+        report = check_answer(run, challenge, answer, pull_only)
+        if report["first_failing"] != "client_seen" or "cairn_search" not in report["stages"][3]["detail"]:
+            fail(f"pull-only evidence: {stages(report)} {report['stages'][3]}")
+        ok("evidence with the search removed (real pull result kept) fails at client_seen")
 
         report = check_answer(run, challenge, {**answer, "value": "A" * 26}, transcript)
         if report["first_failing"] != "exact_recall" or "value mismatch" not in report["stages"][4]["detail"]:

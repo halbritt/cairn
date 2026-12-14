@@ -68,7 +68,7 @@ func (m practiceManifest) profile(role string) (practiceProfile, error) {
 
 // connectOperationalEnv lists inherited targets that must not leak into a
 // practice run.
-var connectOperationalEnv = []string{"CAIRN_DATABASE_URL", "CAIRN_SOCKET", "CAIRN_TOKEN_FILE", "CAIRN_API_URL", "CAIRN_PROFILE"}
+var connectOperationalEnv = []string{"CAIRN_DATABASE_URL", "CAIRN_TEST_DATABASE_URL", "CAIRN_SOCKET", "CAIRN_TOKEN_FILE", "CAIRN_API_URL", "CAIRN_PROFILE", "CAIRN_COLLECTION", "CAIRN_REPO", "CAIRN_SESSION_ID"}
 
 func within(root, path string) bool {
 	rel, err := filepath.Rel(root, path)
@@ -160,11 +160,11 @@ func loadPracticeChecked(root string, tokens bool) (practiceManifest, error) {
 	if sha256Hex(marker) != m.MarkerSHA256 {
 		return m, connectConflict("practice marker digest does not match the manifest; the practice root was altered, inspect it with cairn-practice status")
 	}
-	binary, err := os.ReadFile(m.Binary)
+	_, digest, err := verifyBinaryFile("practice binary", m.Binary)
 	if err != nil {
-		return m, invalid("practice binary: " + err.Error())
+		return m, err
 	}
-	if sha256Hex(binary) != m.BinarySHA256 {
+	if digest != m.BinarySHA256 {
 		return m, connectConflict("practice binary digest does not match the manifest")
 	}
 	if home := os.Getenv("CAIRN_HOME"); home != "" && filepath.Clean(home) != m.CairnHome {
@@ -204,7 +204,7 @@ func practiceReady(ctx context.Context, root string, m practiceManifest) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, command, "status", "--root", root, "--json")
-	cmd.Env = withoutEnv(os.Environ(), connectOperationalEnv...)
+	cmd.Env = withoutCairnEnv(os.Environ())
 	var stdout bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buffer: &stdout, limit: 1 << 20}
 	cmd.Stderr = io.Discard
@@ -222,23 +222,6 @@ func practiceReady(ctx context.Context, root string, m practiceManifest) error {
 		return invalid("the practice run is not ready; run cairn-practice status --root " + root + " for the repair")
 	}
 	return nil
-}
-
-func withoutEnv(environ []string, names ...string) []string {
-	kept := make([]string, 0, len(environ))
-	for _, entry := range environ {
-		drop := false
-		for _, name := range names {
-			if strings.HasPrefix(entry, name+"=") {
-				drop = true
-				break
-			}
-		}
-		if !drop {
-			kept = append(kept, entry)
-		}
-	}
-	return kept
 }
 
 type limitedBuffer struct {
