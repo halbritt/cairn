@@ -28,15 +28,45 @@ Before you start, check these prerequisites. Installing them is not part of
 the two commands below:
 
 - Linux on the archive's platform, for example x86-64 for a `linux-amd64`
-  archive, with kernel 5.10 or newer.
+  archive, with kernel 5.10 or newer and pidfd support. This command must
+  succeed:
+
+  ```sh
+  python3 -c 'import os, signal; os.pidfd_open; signal.pidfd_send_signal'
+  ```
+
 - Python 3.11 or newer as `python3`.
 - PostgreSQL 16 or newer, with `pgvector` installed for that server version.
   The demo selects the server through `pg_config` on your `PATH`.
-- A regular user account. Your home directory and the directories above it
-  must not be writable by your group or other users. If your umask is `002`,
-  check any directory you create for the install with `ls -ld`.
-- No inherited `CAIRN_*`, `PGHOST`, `PGPORT`, `PGDATABASE` or `PGSERVICE`
-  variables. The demo names any it refuses.
+- A regular user account, not root.
+- Every existing directory above the install prefix and above the demo
+  store must be a real directory, not a symbolic link. It must be owned by
+  you or root, and not writable by your group or other users. A root-owned
+  directory with the sticky bit, such as `/tmp`, is also accepted. If a check
+  fails, the command names the directory and does not create the prefix or
+  the store. The installer creates missing prefix directories, and the demo
+  creates a missing `$HOME/.cache`, private to you.
+- None of these variables set to a nonempty value: `CAIRN_HOME`,
+  `CAIRN_DATABASE_URL`, `CAIRN_TEST_DATABASE_URL`, `CAIRN_SOCKET`,
+  `CAIRN_TOKEN_FILE`, `CAIRN_PROFILE`, `CAIRN_COLLECTION`, `CAIRN_REPO`,
+  `CAIRN_PG_BIN`, `PGHOST`, `PGHOSTADDR`, `PGPORT`, `PGDATABASE`,
+  `PGSERVICE` and `PGSERVICEFILE`. The demo refuses to start and names any
+  that are set. To clear them in the current shell:
+
+  ```sh
+  unset CAIRN_HOME CAIRN_DATABASE_URL CAIRN_TEST_DATABASE_URL CAIRN_SOCKET CAIRN_TOKEN_FILE CAIRN_PROFILE CAIRN_COLLECTION CAIRN_REPO CAIRN_PG_BIN PGHOST PGHOSTADDR PGPORT PGDATABASE PGSERVICE PGSERVICEFILE
+  ```
+
+- A short enough home directory. The demo store's PostgreSQL socket path is
+  `$HOME/.cache/cairn-demo-` plus 12 characters, followed by
+  `/home/socket/.s.PGSQL.5432`. The complete path must be at most 107 bytes,
+  so `$HOME` can be at most 50 bytes. Check it with:
+
+  ```sh
+  printf '%s' "$HOME" | wc -c
+  ```
+
+  If it prints more than 50, use the `--root` form of the demo shown below.
 
 Check the installer file against `installer_sha256` in the build evidence:
 
@@ -52,23 +82,39 @@ python3 /path/to/install-practice.py install /path/to/cairn-practice.tar.gz --sh
 "$HOME/.local/opt/cairn-practice/bin/cairn-practice" demo
 ```
 
+If your home directory is longer than 50 bytes, or the demo reports
+`practice root is too long for PostgreSQL Unix sockets`, give the demo a short
+store path instead. The `--root` path must be absolute and must not exist yet.
+Its parent must already exist and pass the directory checks above. This
+creates a new private directory and puts the store in a new child of it:
+
+```sh
+base="$(mktemp -d /tmp/cairn.XXXXXXXX)"
+"$HOME/.local/opt/cairn-practice/bin/cairn-practice" demo --root "$base/demo"
+rmdir "$base"
+```
+
+The demo removes `$base/demo` when it succeeds, so `rmdir` removes the empty
+directory that `mktemp` created.
+
 The installer verifies the archive digest, platform and contents, and then
 installs under `$HOME/.local/opt/cairn-practice`. It prints JSON with the
 launcher path in `command`. A repeat install of the same archive prints
 `"changed": false`.
 
-The demo runs without a model, a client or credentials. It creates a private
-store under `$HOME/.cache/cairn-demo-*` and three synthetic profiles. Then it:
+The demo needs no client, no model and no existing credentials. It creates a
+private store under `$HOME/.cache/cairn-demo-*` or at `--root`, with three
+synthetic profiles and their own disposable tokens. Then it:
 
 1. Saves a decision through one profile.
 2. Finds it and pulls the exact record and version through another profile.
 3. Sends a request and receives a reply caused by that request.
-4. Removes the store.
+4. Removes the store, including those tokens.
 
-On success it prints one JSON line with `"exact_pull": true`,
-`"verified_reply": true` and `"removed": true`, plus the decision's
-`record_id` and `version` and the request and reply event IDs. If it fails, it
-names the step and any practice path it kept for inspection.
+On success it prints one JSON object with `exact_pull`, `verified_reply` and
+`removed` all `true`. `decision.record_id` and `decision.version` identify the
+saved decision. `request_event` and `reply_event` are the event IDs. If it
+fails, it names the step and any practice path it kept for inspection.
 
 To remove the installation, run the installer again:
 
@@ -78,8 +124,10 @@ python3 /path/to/install-practice.py uninstall
 
 To keep a practice store running for a real client, see
 [keeping a practice store](reference/practice-package.md#keep-a-practice-store-for-reconnecting),
-and connect the client with [`cairn connect`](reference/connect.md). Client
-setup and model-backed recall take longer than the demo.
+and connect the client with [`cairn connect`](reference/connect.md). Timed
+demo runs cover only the scripted retrieval and reply on one prepared host.
+They do not measure client setup, model-backed recall or the time a person
+needs to follow these steps.
 
 ## Start a disposable local store
 
