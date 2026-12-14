@@ -6,6 +6,11 @@ Cairn stores decisions and tracked requests in PostgreSQL so you can save a
 decision in Claude Code and retrieve it in Codex, while choosing which models
 and tools to use and which notes to share.
 
+Cairn is a self-hosted alpha for a trusted, single-user environment.
+[Build from source](#build-from-source) to try the demo. If you already
+have a local practice archive, follow the [package quickstart](docs/quickstart.md#try-cairn-from-a-local-package).
+There’s no public package download yet.
+
 Orchard requires UTC timestamps ending in `Z`. The two timestamps in this
 scripted demo represent the same instant, but the one ending in `+02:00`
 fails Orchard’s format check. The reviewer flags the offset and sends one
@@ -22,13 +27,12 @@ reply linked to the request, even after the implementer retries it.
 
 ## Get started
 
-Cairn is a self-hosted alpha for a trusted, single-user environment.
-
 ### Try a local practice package
 
 Start with an existing local practice archive, its `install-practice.py`
-installer and the separately retained build evidence. Run these steps as a
-regular user on Linux 5.10+ with pidfd support, Python 3.11+ and
+installer and the separately retained build evidence. Keep the archive in a
+private directory. Run these steps as a regular user on Linux 5.10+ with
+pidfd support, Python 3.11+ and
 [PostgreSQL 16+ with pgvector](docs/operator/deployment.md#choose-a-postgresql-setup).
 The [package quickstart](docs/quickstart.md#try-cairn-from-a-local-package)
 lists the prerequisites and shows how to verify the installer. Use the

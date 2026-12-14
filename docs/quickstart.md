@@ -39,7 +39,7 @@ the two commands below:
 - PostgreSQL 16 or newer, with `pgvector` installed for that server version.
   The demo selects the server through `pg_config` on your `PATH`.
 - A regular user account, not root.
-- Every existing directory above the install prefix and above the demo
+- Every existing directory above the archive, the install prefix or the demo
   store must be a real directory, not a symbolic link. It must be owned by
   you or root, and not writable by your group or other users. A root-owned
   directory with the sticky bit, such as `/tmp`, is also accepted. If a check
