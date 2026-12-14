@@ -470,12 +470,14 @@ class ClientProofUnitTests(unittest.TestCase):
                 if cmd[1] == "status":
                     return {"ready": True}
                 if cmd[1:3] == ["connect", "verify"]:
+                    self.assertNotEqual(Path(cmd[cmd.index("--state-dir") + 1]).parent.name, "p")
                     return {"data": {"stages": [{"status": s} for s in ("pass", "pass", "pass", "not_run", "not_run")]}}
                 if cmd[1:3] == ["connect", "undo"]:
                     return {"data": {"refused": 0}}
                 if cmd[1:3] == ["connect", "preview"]:
                     return {"data": {"plan": {"plan_id": "p1"}}}
                 if cmd[1:3] == ["connect", "apply"]:
+                    self.assertNotEqual(Path(cmd[cmd.index("--state-dir") + 1]).parent.name, "p")
                     return {"data": {"receipt": {"receipt_id": "r1"}}}
                 raise AssertionError(f"unexpected run_json_cli: {cmd}")
 

@@ -530,7 +530,8 @@ def exercise_package_lifecycle(package_dir: Path, work_dir: Path, practice_root:
 
     release_cairn = prefix / "releases" / installed["active"] / "bin" / "cairn"
     practice_bin = Path(installed["command"])
-    state_dir = practice_root / "connect"
+    # Keep connect journal outside practice_root so cairn-practice cleanup succeeds cleanly after undo.
+    state_dir = work_dir / "pkg-connect"
     started = False
     primary_error: Exception | None = None
     try:
