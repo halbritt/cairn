@@ -30,6 +30,13 @@ prints nothing else:
   page by encoded size, so a page can hold fewer entries than `--page-size`
   asks for and a long receipt can need more than 100 pages.
 - The seal is `blake3:` followed by 64 lowercase hexadecimal characters.
+- Every page has its `schema`, `historical`, `receipt_id`,
+  `explanation_version`, `seal`, `coverage`, `candidates` and `more` fields.
+  Every entry has its `record_id`, `version`, `reason`, `rank` and scoring
+  flags, and carries `cost_bytes`, `body_sha256` and both scores as fields, even
+  when null. A missing field is refused; it is never read as a recorded zero,
+  an empty list or the end of the chain. A null `cost_bytes` is the API's
+  unknown cost. An empty receipt has one page with an empty `candidates` list.
 
 If the API refuses any page because a retained member was withdrawn or is no
 longer disclosable to you, the whole inspection is unavailable
@@ -45,7 +52,8 @@ For each evaluated record, the summary reports the recorded facts:
 | `outcome` | A grouping of the reason: `delivered` (`SELECTED`), `previewed` (`INDEXED`), `omitted_budget`, `omitted_offset`, `omitted_redundant`, `not_matched` or `excluded`. |
 | `previewed` | `yes` for a recorded preview, `delivered_in_package` for a record selected whole, otherwise `no`. |
 | `cost_bytes` | The recorded packing cost. Without a recorded cost, it is null and `cost_state` is `unknown`. This is not the cost of a later pull. |
-| `opened` | `unknown`, unless `--open` evidence binds a whole pull to this receipt. |
+| `opened` | Always `unknown`. See [Previews, opens and semantic state](#previews-opens-and-semantic-state). |
+| `content_evidence` | `supplied_body_matches_retained_digest` when a `--body` file matches this version's retained digest, otherwise `none`. |
 
 `--record` reports a record even if the receipt did not evaluate it. Such a
 record shows `evaluated: unknown`: the receipt does not say whether the record
@@ -59,7 +67,8 @@ candidates are listed; the counts always cover the whole chain.
 ## Previews, opens and semantic state
 
 Explain-pages record neither the semantic discovery state nor whether you
-opened a record. Without extra input, both are `unknown`.
+opened a record. Without extra input, semantic state is `unknown`. Opens stay
+`unknown` in all cases.
 
 `--search FILE` takes your saved `agent search` output for the receipt. It is
 accepted only when its receipt ID and seal match and it lists exactly the
@@ -69,19 +78,21 @@ digests. The summary then reports `semantic.state` from its `discovery` field:
 (degraded, lexical fallback), or `not_requested` when the search did not ask for
 semantic discovery.
 
-`--open FILE` takes a JSON object with `pull_arguments`, copied from that
-search, and `result`, your saved output of a whole `agent pull` made with
-them:
+`opened` is always `unknown`. Explain-pages record no opens, and a saved
+`agent pull` output names no receipt or handle. When two receipts preview the
+same record version, the same pulled body fits both, and nothing available here
+shows which receipt's handle the pull used. Pull arguments copied next to a
+result do not establish it either, because any handle can be copied there.
 
-```json
-{"pull_arguments":{"request_id":"...","receipt_id":"RECEIPT_UUID","handle":"..."},"result":{"schema":"cairn.response/1","ok":true,"data":{"selection":{"record":{"record_id":"...","version":1,"body":"..."}}}}}
-```
-
-It is accepted only when the pull arguments name the receipt, and the pulled
-record version is one the receipt previewed or delivered. The body must also
-match the digest the receipt retained. The record then shows
-`opened: caller_evidence`. You supply this evidence; the API does not attest
-it. A partial pull, another receipt's pull or an edited body is refused.
+`--body FILE` takes your saved output of a whole `agent pull`. It is accepted
+only when its record version was evaluated by an explained receipt with a
+retained body digest, and the body's SHA-256 equals that digest. Every receipt
+that evaluated that version then shows `content_evidence:
+supplied_body_matches_retained_digest`. This establishes only that you hold the
+body the receipt saw. It does not establish that you opened the record, or
+through which receipt. A partial pull, an edited body, another version and any
+file that is not a pull output (including a `pull_arguments` wrapper) are
+refused.
 
 ## Compare two receipts
 
@@ -99,7 +110,8 @@ side recorded a cost it reports `cost_unknown_on_one_side`, not a change. A
 record evaluated by only one receipt is `only_first` or `only_second`. The other
 receipt does not say why it was absent. `counts` totals each change and the
 unchanged records. `differences` lists changed records up to `--rows`.
-`--search` and `--open` apply to whichever receipt they name.
+`--search` applies to the receipt it names. `--body` applies to every receipt
+that evaluated the pulled version.
 
 ## Limits
 
@@ -109,7 +121,7 @@ unchanged records. `differences` lists changed records up to `--rows`.
   query, use `recompile` separately.
 - Completeness relies on the API's `more` flag on each page. The command checks
   the order, cursors and seal it can see.
-- Each `--search` and `--open` file is read up to 8 MiB. A larger file is
+- Each `--search` and `--body` file is read up to 8 MiB. A larger file is
   refused without reading the rest.
 - Receipts with expired candidate detail or unsupported explanation formats
   refuse as `explain-page` does.

@@ -27,7 +27,7 @@ import (
 
 const agentExplainHelp = `Usage: cairn agent [--token-file FILE] [--socket PATH] explain --receipt RECEIPT_ID
            [--receipt RECEIPT_ID] [--record RECORD_ID]... [--search FILE]...
-           [--open FILE]... [--page-size N] [--rows N]
+           [--body FILE]... [--page-size N] [--rows N]
 
 Summarize one historical receipt you own, or compare two. The command reads the
 receipt's complete explain-page chain with your profile and reports only what
@@ -39,9 +39,10 @@ receipt did not record is unknown.
   --record      record to report even if the receipt did not evaluate it
   --search      your saved search output for one of the receipts; adds the
                 semantic discovery state and checks the previews it lists
-  --open        open evidence for one of the receipts: a JSON object with
-                "pull_arguments" from that search and "result", the saved
-                whole-pull output
+  --body        your saved output of a whole pull; marks each evaluated
+                version whose retained digest matches its body. This shows
+                content, not which receipt the pull used, so opened stays
+                unknown
   --page-size   explain-page limit per call, 1-100 (default 100)
   --rows        most candidate or difference rows to list (default 50)
 
@@ -93,11 +94,11 @@ func agentExplain(ctx context.Context, client *localapi.Client, args []string) (
 func runAgentExplain(ctx context.Context, call explainPageCaller, args []string) (any, error) {
 	f := flag.NewFlagSet("agent explain", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	var receipts, records, searches, opens explainList
+	var receipts, records, searches, bodies explainList
 	f.Var(&receipts, "receipt", "")
 	f.Var(&records, "record", "")
 	f.Var(&searches, "search", "")
-	f.Var(&opens, "open", "")
+	f.Var(&bodies, "body", "")
 	pageSize := f.Int("page-size", 100, "")
 	rows := f.Int("rows", 50, "")
 	if err := f.Parse(args); err != nil {
@@ -142,21 +143,18 @@ func runAgentExplain(ctx context.Context, call explainPageCaller, args []string)
 		}
 		semantic[id] = state
 	}
-	opened := map[string]map[string]string{}
-	for _, path := range opens {
-		id, record, err := readExplainOpen(path, chains)
+	content := explainContent{}
+	for _, path := range bodies {
+		key, err := readExplainBody(path, chains)
 		if err != nil {
 			return nil, err
 		}
-		if opened[id] == nil {
-			opened[id] = map[string]string{}
-		}
-		opened[id][record] = "caller_evidence"
+		content[key] = true
 	}
 	if len(chains) == 1 {
-		return summarizeExplainChain(chains[0], records, semantic[chains[0].ReceiptID], opened[chains[0].ReceiptID], *rows), nil
+		return summarizeExplainChain(chains[0], records, semantic[chains[0].ReceiptID], content, *rows), nil
 	}
-	return compareExplainChains(chains, records, semantic, opened, *rows)
+	return compareExplainChains(chains, records, semantic, content, *rows)
 }
 
 // readExplainChain follows every explain-page from the start. The chain is
@@ -177,6 +175,9 @@ func readExplainChain(ctx context.Context, call explainPageCaller, receiptID str
 				return explainChain{}, &core.Error{Code: "PAYLOAD_UNAVAILABLE", Message: "receipt " + receiptID + " inspection is unavailable: a required member was withdrawn or is no longer disclosable to this profile; no partial result"}
 			}
 			return explainChain{}, err
+		}
+		if detail := explainPageShape(raw); detail != "" {
+			return incomplete(detail)
 		}
 		var page core.ExplanationPage
 		decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -228,6 +229,45 @@ func readExplainChain(ctx context.Context, call explainPageCaller, receiptID str
 	}
 }
 
+// Wire fields the API always sends. A missing field must not decode to an
+// observed zero: missing "more" would end the chain, missing "rank" would read
+// as unranked. Nullable fields must be present but may be null (unknown).
+var (
+	explainPageFields          = []string{"schema", "historical", "receipt_id", "explanation_version", "seal", "coverage", "candidates", "more"}
+	explainCandidateFields     = []string{"record_id", "version", "reason", "rank", "lexical_matches", "scope_specificity", "mandatory", "exact_text_match", "entity_match", "failure_match", "facts_present"}
+	explainCandidateNullFields = []string{"cost_bytes", "idf_score", "semantic_score", "body_sha256"}
+)
+
+// explainPageShape returns why a page lacks a required field, or "".
+func explainPageShape(raw []byte) string {
+	var page map[string]json.RawMessage
+	if json.Unmarshal(raw, &page) != nil {
+		return "a page is not a JSON object"
+	}
+	for _, key := range explainPageFields {
+		if value, ok := page[key]; !ok || string(value) == "null" {
+			return "a page has no " + key
+		}
+	}
+	var candidates []map[string]json.RawMessage
+	if json.Unmarshal(page["candidates"], &candidates) != nil {
+		return "a page's candidates are not a list of objects"
+	}
+	for _, c := range candidates {
+		for _, key := range explainCandidateFields {
+			if value, ok := c[key]; !ok || string(value) == "null" {
+				return "an entry has no " + key
+			}
+		}
+		for _, key := range explainCandidateNullFields {
+			if _, ok := c[key]; !ok {
+				return "an entry has no " + key + " field"
+			}
+		}
+	}
+	return ""
+}
+
 var explainBudgetReasons = map[string]bool{"OPTIONAL_BUDGET": true, "TOTAL_BUDGET": true, "WINDOW_BUDGET": true, "CATEGORY_BUDGET": true, "WHOLE_PULL_BUDGET": true}
 
 // explainOutcome groups a recorded reason; the reason itself is always shown.
@@ -259,21 +299,34 @@ type explainRecord struct {
 	Outcome    string  `json:"outcome"`
 	Previewed  string  `json:"previewed"`
 	Opened     string  `json:"opened"`
+	Content    string  `json:"content_evidence"`
 	CostBytes  *int    `json:"cost_bytes"`
 	CostState  string  `json:"cost_state"`
 	BodySHA256 *string `json:"body_sha256,omitempty"`
 	Note       string  `json:"note,omitempty"`
 }
 
-func explainRecordFor(chain explainChain, recordID string, opened map[string]string) explainRecord {
+// explainContent holds record versions whose retained digest matched a
+// supplied whole-pull body, keyed by explainContentKey.
+type explainContent map[string]bool
+
+func explainContentKey(recordID string, version int) string {
+	return fmt.Sprintf("%s@%d", recordID, version)
+}
+
+// explainRecordFor reports recorded facts only. opened is always unknown:
+// explain-pages record no opens, and a saved pull output names no receipt or
+// handle, so no artifact here can show which receipt a record was opened
+// through. A matching body is reported separately as content evidence.
+func explainRecordFor(chain explainChain, recordID string, content explainContent) explainRecord {
 	c, ok := chain.byRecord[recordID]
 	if !ok {
-		return explainRecord{RecordID: recordID, Evaluated: "unknown", RankState: "unknown", Outcome: "unknown", Previewed: "unknown", Opened: "unknown", CostState: "unknown",
+		return explainRecord{RecordID: recordID, Evaluated: "unknown", RankState: "unknown", Outcome: "unknown", Previewed: "unknown", Opened: "unknown", Content: "none", CostState: "unknown",
 			Note: "not in this receipt's retained evaluated set; the receipt does not say whether the record existed then or why it was not evaluated"}
 	}
 	version, rank, reason := c.Version, c.Rank, c.Reason
 	r := explainRecord{RecordID: recordID, Evaluated: "yes", Version: &version, Rank: &rank, RankState: "ranked", Reason: &reason,
-		Outcome: explainOutcome(c.Reason), Previewed: "no", Opened: "unknown", CostBytes: c.Cost, CostState: "recorded", BodySHA256: c.BodySHA256}
+		Outcome: explainOutcome(c.Reason), Previewed: "no", Opened: "unknown", Content: "none", CostBytes: c.Cost, CostState: "recorded", BodySHA256: c.BodySHA256}
 	if c.Rank == 0 {
 		r.Rank, r.RankState = nil, "unranked"
 	}
@@ -286,8 +339,8 @@ func explainRecordFor(chain explainChain, recordID string, opened map[string]str
 	if c.Cost == nil {
 		r.CostState = "unknown"
 	}
-	if opened[recordID] != "" {
-		r.Opened = opened[recordID]
+	if content[explainContentKey(c.RecordID, c.Version)] {
+		r.Content = "supplied_body_matches_retained_digest"
 	}
 	return r
 }
@@ -318,14 +371,14 @@ type explainSummary struct {
 	Ranked             int             `json:"ranked"`
 	Unranked           int             `json:"unranked"`
 	CostUnknown        int             `json:"cost_unknown"`
-	Opened             int             `json:"opened_with_evidence"`
+	ContentMatches     int             `json:"content_evidence_matches"`
 	Semantic           explainSemantic `json:"semantic"`
 }
 
-func explainSummaryOf(chain explainChain, semantic explainSemantic, opened map[string]string) explainSummary {
+func explainSummaryOf(chain explainChain, semantic explainSemantic, content explainContent) explainSummary {
 	s := explainSummary{ReceiptID: chain.ReceiptID, Seal: chain.Seal, ExplanationVersion: chain.ExplanationVersion, Coverage: chain.Coverage,
 		Chain: "complete", Pages: chain.Pages, Evaluated: len(chain.Candidates), Outcomes: map[string]int{}, Reasons: map[string]int{},
-		Opened: len(opened), Semantic: explainSemanticFor(semantic)}
+		Semantic: explainSemanticFor(semantic)}
 	for _, c := range chain.Candidates {
 		s.Outcomes[explainOutcome(c.Reason)]++
 		s.Reasons[c.Reason]++
@@ -337,6 +390,9 @@ func explainSummaryOf(chain explainChain, semantic explainSemantic, opened map[s
 		if c.Cost == nil {
 			s.CostUnknown++
 		}
+		if content[explainContentKey(c.RecordID, c.Version)] {
+			s.ContentMatches++
+		}
 	}
 	return s
 }
@@ -346,21 +402,21 @@ var explainLimits = []string{
 	"evaluated means the record is in the receipt's retained evaluated set; records skipped before evaluation are not listed and stay unknown",
 	"rank is the recorded pre-packing rank; 0 is reported as unranked, not inferred",
 	"cost_bytes is the recorded packing cost, not the cost of a later pull; unrecorded cost is unknown",
-	"opened is unknown unless --open evidence binds a whole pull to this receipt; that evidence is supplied by the caller, not attested by the API",
+	"opened is always unknown: explain pages record no opens and a saved pull names no receipt or handle; content_evidence shows only that a supplied body matches the retained digest of that version, not that this receipt opened it",
 	"the seal is reported, not verified",
 }
 
-func summarizeExplainChain(chain explainChain, records []string, semantic explainSemantic, opened map[string]string, rows int) any {
+func summarizeExplainChain(chain explainChain, records []string, semantic explainSemantic, content explainContent, rows int) any {
 	listed := []explainRecord{}
 	for i, c := range chain.Candidates {
 		if i >= rows {
 			break
 		}
-		listed = append(listed, explainRecordFor(chain, c.RecordID, opened))
+		listed = append(listed, explainRecordFor(chain, c.RecordID, content))
 	}
 	asked := []explainRecord{}
 	for _, id := range records {
-		asked = append(asked, explainRecordFor(chain, id, opened))
+		asked = append(asked, explainRecordFor(chain, id, content))
 	}
 	return struct {
 		Schema     string          `json:"schema"`
@@ -370,7 +426,7 @@ func summarizeExplainChain(chain explainChain, records []string, semantic explai
 		Candidates []explainRecord `json:"candidates"`
 		Truncated  int             `json:"candidates_not_listed"`
 		Limits     []string        `json:"limits"`
-	}{"cairn.receipt-explanation/1", true, explainSummaryOf(chain, semantic, opened), asked, listed, len(chain.Candidates) - len(listed), explainLimits}
+	}{"cairn.receipt-explanation/1", true, explainSummaryOf(chain, semantic, content), asked, listed, len(chain.Candidates) - len(listed), explainLimits}
 }
 
 type explainDifference struct {
@@ -380,7 +436,7 @@ type explainDifference struct {
 	Second   explainRecord `json:"second"`
 }
 
-func compareExplainChains(chains []explainChain, records []string, semantic map[string]explainSemantic, opened map[string]map[string]string, rows int) (any, error) {
+func compareExplainChains(chains []explainChain, records []string, semantic map[string]explainSemantic, content explainContent, rows int) (any, error) {
 	a, b := chains[0], chains[1]
 	ids := map[string]bool{}
 	for _, chain := range chains {
@@ -397,7 +453,7 @@ func compareExplainChains(chains []explainChain, records []string, semantic map[
 	differences := []explainDifference{}
 	total := 0
 	for _, id := range ordered {
-		d := explainDifferenceFor(a, b, id, opened)
+		d := explainDifferenceFor(a, b, id, content)
 		for _, change := range d.Changes {
 			counts[change]++
 		}
@@ -412,7 +468,7 @@ func compareExplainChains(chains []explainChain, records []string, semantic map[
 	}
 	asked := []explainDifference{}
 	for _, id := range records {
-		asked = append(asked, explainDifferenceFor(a, b, id, opened))
+		asked = append(asked, explainDifferenceFor(a, b, id, content))
 	}
 	return struct {
 		Schema      string              `json:"schema"`
@@ -425,15 +481,15 @@ func compareExplainChains(chains []explainChain, records []string, semantic map[
 		Truncated   int                 `json:"differences_not_listed"`
 		Limits      []string            `json:"limits"`
 	}{"cairn.receipt-comparison/1", true,
-		[]explainSummary{explainSummaryOf(a, semantic[a.ReceiptID], opened[a.ReceiptID]), explainSummaryOf(b, semantic[b.ReceiptID], opened[b.ReceiptID])},
+		[]explainSummary{explainSummaryOf(a, semantic[a.ReceiptID], content), explainSummaryOf(b, semantic[b.ReceiptID], content)},
 		a.Seal == b.Seal, counts, asked, differences, total - len(differences),
 		append([]string{"a record evaluated by only one receipt is unknown in the other: the other receipt does not say why it was absent"}, explainLimits...)}, nil
 }
 
 // explainDifferenceFor names each recorded fact that differs. A fact that one
 // side did not record is reported as unknown, never as a change.
-func explainDifferenceFor(a, b explainChain, id string, opened map[string]map[string]string) explainDifference {
-	first, second := explainRecordFor(a, id, opened[a.ReceiptID]), explainRecordFor(b, id, opened[b.ReceiptID])
+func explainDifferenceFor(a, b explainChain, id string, content explainContent) explainDifference {
+	first, second := explainRecordFor(a, id, content), explainRecordFor(b, id, content)
 	d := explainDifference{RecordID: id, Changes: []string{}, First: first, Second: second}
 	switch {
 	case first.Evaluated != "yes" && second.Evaluated != "yes":
@@ -566,56 +622,38 @@ func readExplainSearch(path string, chains []explainChain) (string, explainSeman
 	return view.ReceiptID, s, nil
 }
 
-// readExplainOpen accepts open evidence only for a whole pull made with one
-// receipt's pull arguments, returning a version that receipt previewed or
-// delivered, whose body matches the digest the receipt retained.
-func readExplainOpen(path string, chains []explainChain) (string, string, error) {
-	var evidence struct {
-		PullArguments struct {
-			ReceiptID string `json:"receipt_id"`
-			Handle    string `json:"handle"`
-		} `json:"pull_arguments"`
-		Result json.RawMessage `json:"result"`
-	}
-	if err := readExplainJSON(path, &evidence); err != nil {
-		return "", "", err
-	}
-	chain, ok := explainChainFor(chains, evidence.PullArguments.ReceiptID)
-	if !ok || evidence.PullArguments.Handle == "" {
-		return "", "", invalid(path + " does not hold pull arguments from an explained receipt")
-	}
+// readExplainBody accepts a saved whole-pull output and returns the record
+// version whose retained digest its body matches in an explained receipt. It
+// establishes content only: the output names no receipt or handle, so it is
+// never attributed to a receipt as an open.
+func readExplainBody(path string, chains []explainChain) (string, error) {
 	var result struct {
 		Span      json.RawMessage `json:"span"`
-		Selection struct {
-			Record struct {
-				RecordID string `json:"record_id"`
-				Version  int    `json:"version"`
-				Body     string `json:"body"`
+		Selection *struct {
+			Record *struct {
+				RecordID string  `json:"record_id"`
+				Version  int     `json:"version"`
+				Body     *string `json:"body"`
 			} `json:"record"`
 		} `json:"selection"`
 	}
-	if len(bytes.TrimSpace(evidence.Result)) == 0 {
-		return "", "", invalid(path + " has no pull result")
+	if err := readExplainJSON(path, &result); err != nil {
+		return "", err
 	}
-	if err := decodeExplainJSON(path+" result", evidence.Result, &result); err != nil {
-		return "", "", err
+	if result.Selection == nil || result.Selection.Record == nil || result.Selection.Record.Body == nil {
+		return "", invalid(path + " is not a saved pull output")
 	}
 	if len(result.Span) > 0 && string(result.Span) != "null" {
-		return "", "", invalid(path + " holds a partial pull; only a whole pull is open evidence")
+		return "", invalid(path + " holds a partial pull; only a whole body can match a retained digest")
 	}
 	record := result.Selection.Record
-	c, found := chain.byRecord[record.RecordID]
-	switch {
-	case !found || c.Version != record.Version:
-		return "", "", invalid(path + " pulled a record version the receipt did not evaluate")
-	case c.Reason != "INDEXED" && c.Reason != "SELECTED":
-		return "", "", invalid(path + " pulled a record the receipt did not preview or deliver")
-	case c.BodySHA256 == nil:
-		return "", "", invalid(path + ": the receipt retained no body digest to bind the pull to")
+	sum := sha256.Sum256([]byte(*record.Body))
+	digest := hex.EncodeToString(sum[:])
+	for _, chain := range chains {
+		c, found := chain.byRecord[record.RecordID]
+		if found && c.Version == record.Version && c.BodySHA256 != nil && *c.BodySHA256 == digest {
+			return explainContentKey(record.RecordID, record.Version), nil
+		}
 	}
-	sum := sha256.Sum256([]byte(record.Body))
-	if hex.EncodeToString(sum[:]) != *c.BodySHA256 {
-		return "", "", invalid(fmt.Sprintf("%s: the pulled body does not match the digest receipt %s retained", path, chain.ReceiptID))
-	}
-	return chain.ReceiptID, record.RecordID, nil
+	return "", invalid(path + ": its body matches no retained digest of an evaluated record version")
 }
