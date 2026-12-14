@@ -222,6 +222,7 @@ def run_variant(
                     arms = (cairn_arm,)
 
                 for pos, arm in enumerate(arms):
+                    host.ensure_sessions_alive()
                     task = build_task_spec(seed, case_name, pair_idx, deadline_ms=deadline_ms)
                     counter = ExecutionCounter()
                     setup_ms, steady_ms, outcome = arm.run_case(task, counter)

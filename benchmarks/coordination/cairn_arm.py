@@ -57,6 +57,8 @@ class CairnArm:
         self.consumer_to_worker = {host.sessions[w]["inbox"]: w for w in WORKERS}
 
     def run_case(self, task: TaskSpec, counter: ExecutionCounter) -> tuple[float, float, CollectedOutcome]:
+        if hasattr(self.host, "ensure_sessions_alive"):
+            self.host.ensure_sessions_alive()
         setup_t0 = time.monotonic()
         for proxy in self.host.proxies.values():
             proxy.clear_faults()

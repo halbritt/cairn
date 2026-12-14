@@ -621,6 +621,99 @@ class CoordinationBenchmarkUnitTests(unittest.TestCase):
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "untouched")
             self.assertEqual([p for p in replay_out.iterdir() if p.name.startswith("fresh-replay-")], [])
 
+    def test_session_heartbeat_refresh_expiry_and_metrics_isolation(self) -> None:
+        from benchmarks.coordination.cairn_host import WireSnapshot
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            os.chmod(tmp_path, 0o700)
+
+            for invalid in (0.0, -1.0, 90.0, 120.0):
+                with self.assertRaises(ValueError):
+                    DisposableCairnHost(
+                        binary=Path("/bin/true"),
+                        work_dir=tmp_path / f"bad-hb-{invalid}",
+                        repo="r",
+                        topic="t",
+                        roles=("worker-1",),
+                        pg_bin=tmp_path,
+                        session_heartbeat_interval_sec=invalid,
+                    )
+
+            host = DisposableCairnHost(
+                binary=Path("/bin/true"),
+                work_dir=tmp_path / "hb-host",
+                repo="r",
+                topic="t",
+                roles=("worker-1",),
+                pg_bin=tmp_path,
+                session_heartbeat_interval_sec=30.0,
+            )
+
+            class _FakeProxy:
+                def __init__(self) -> None:
+                    self.tx = 0
+
+                def snapshot_and_reset(self) -> WireSnapshot:
+                    snap = WireSnapshot(tx_bytes=self.tx, upstream_rx_bytes=self.tx, client_delivered_rx_bytes=self.tx, requests=1 if self.tx else 0, upstream_responses=1 if self.tx else 0, client_delivered_responses=1 if self.tx else 0, faults_triggered=0)
+                    self.tx = 0
+                    return snap
+
+                def clear_faults(self) -> None:
+                    pass
+
+            for role in ("sender", "worker-1"):
+                host.sessions[role] = {
+                    "agent_id": f"aid-{role}",
+                    "execution_id": f"eid-{role}",
+                    "inbox": f"agent/aid-{role}",
+                    "online": True,
+                    "stopped": False,
+                }
+                host.tokens[role] = tmp_path / f"{role}.token"
+                host.proxies[role] = _FakeProxy()  # type: ignore[assignment]
+
+            host._last_session_refresh = 100.0
+            agent_calls: list[tuple[str, str, dict | None]] = []
+            mode = {"fail": "ok"}
+
+            def fake_agent(role: str, operation: str, body: dict | None = None, *, session: dict | None = None, expected: str = "OK") -> dict:
+                agent_calls.append((role, operation, body))
+                self.assertNotEqual(operation, "agent-register")
+                self.assertEqual(operation, "agent-heartbeat")
+                host.proxies[role].tx += 128  # type: ignore[attr-defined]
+                if mode["fail"] == "identity_unknown" and role == "worker-1":
+                    raise CairnHostError("worker-1:agent-heartbeat: got status IDENTITY_UNKNOWN, expected OK")
+                if mode["fail"] == "offline" and role == "worker-1":
+                    return {"agent_id": "aid-worker-1", "execution_id": "eid-worker-1", "inbox": "agent/aid-worker-1", "online": False, "stopped": True}
+                if mode["fail"] == "wrong_exec" and role == "sender":
+                    return {"agent_id": "aid-sender", "execution_id": "new-eid-sender", "inbox": "agent/aid-sender", "online": True, "stopped": False}
+                return {"agent_id": body["agent_id"], "execution_id": body["execution_id"], "inbox": f"agent/{body['agent_id']}", "online": True, "stopped": False}
+
+            with mock.patch.object(host, "agent", side_effect=fake_agent):
+                # Before refresh interval: skips without sending traffic.
+                with mock.patch.object(cairn_host.time, "monotonic", return_value=110.0):
+                    self.assertFalse(host.ensure_sessions_alive())
+                self.assertEqual(agent_calls, [])
+
+                # Crossing 30s interval: refreshes exact identities once each and drains proxy metrics.
+                with mock.patch.object(cairn_host.time, "monotonic", return_value=131.0):
+                    self.assertTrue(host.ensure_sessions_alive())
+                self.assertEqual([(r, op) for r, op, _ in agent_calls], [("sender", "agent-heartbeat"), ("worker-1", "agent-heartbeat")])
+                self.assertEqual(host.sessions["worker-1"]["execution_id"], "eid-worker-1")
+                self.assertEqual(host.consume_phase_metrics()["tx_bytes"], 0)
+                self.assertEqual(host._last_session_refresh, 131.0)
+
+                # Fail closed on IDENTITY_UNKNOWN / expiry without retry or re-registration.
+                for fail_mode in ("identity_unknown", "offline", "wrong_exec"):
+                    mode["fail"] = fail_mode
+                    before = len(agent_calls)
+                    with mock.patch.object(cairn_host.time, "monotonic", return_value=165.0):
+                        with self.assertRaises(CairnHostError):
+                            host.ensure_sessions_alive()
+                    added = len(agent_calls) - before
+                    self.assertLessEqual(added, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

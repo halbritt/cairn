@@ -21,6 +21,7 @@ import uuid
 
 MAX_SOCKET_PATH_BYTES = 96
 RESPONSE_SCHEMA = "cairn.response/1"
+SESSION_HEARTBEAT_INTERVAL_SEC = 30.0
 
 
 class CairnHostError(RuntimeError):
@@ -469,13 +470,17 @@ class DisposableCairnHost:
         topic: str,
         roles: tuple[str, ...],
         pg_bin: Path | None = None,
+        session_heartbeat_interval_sec: float = SESSION_HEARTBEAT_INTERVAL_SEC,
     ) -> None:
+        if session_heartbeat_interval_sec <= 0 or session_heartbeat_interval_sec >= 90.0:
+            raise ValueError(f"session_heartbeat_interval_sec must be in (0, 90), got {session_heartbeat_interval_sec}")
         self.binary = Path(binary).resolve()
         self.work_dir = Path(work_dir).resolve()
         self.repo = repo
         self.topic = topic
         self.roles = roles
         self.pg_bin = pg_bin or detect_pg_bin()
+        self.session_heartbeat_interval_sec = float(session_heartbeat_interval_sec)
         self.sock_root: Path | None = None
         self.pg_data: Path | None = None
         self.server_proc: subprocess.Popen[bytes] | None = None
@@ -493,6 +498,7 @@ class DisposableCairnHost:
         self.bootstrap_client_rx_bytes = 0
         self.bootstrap_stdio_bytes = 0
         self.last_shutdown_clean = False
+        self._last_session_refresh = 0.0
 
     def _migrate(self) -> None:
         _checked([self.binary, "migrate"], "cairn migrate", env=self.env, timeout=120)
@@ -534,6 +540,7 @@ class DisposableCairnHost:
             self._migrate()
 
             identities = []
+            reg_t0 = time.monotonic()
             for role in ("sender", *self.roles):
                 token = secrets.token_urlsafe(32)
                 tok_path = home / f"{role}.token"
@@ -581,6 +588,7 @@ class DisposableCairnHost:
                 proxy.start()
                 self.proxies[role] = proxy
 
+            reg_t0 = time.monotonic()
             for role in ("sender", *self.roles):
                 reg = self.agent(
                     role,
@@ -608,6 +616,7 @@ class DisposableCairnHost:
                     session=self.sessions[role],
                 )
 
+            reg_t0 = time.monotonic()
             for role in ("sender", *self.roles):
                 worker = McpStdioWorker(
                     self.binary,
@@ -626,6 +635,7 @@ class DisposableCairnHost:
             self.bootstrap_client_rx_bytes = metrics["client_delivered_rx_bytes"]
             self.bootstrap_stdio_bytes = metrics["stdio_bytes"]
             self.bootstrap_ms = (time.monotonic() - t0) * 1000.0
+            self._last_session_refresh = reg_t0
             return self
         except BaseException:
             self.close(strict=False)
@@ -655,6 +665,36 @@ class DisposableCairnHost:
         if status != expected:
             raise CairnHostError(f"{label}: got status {status}, expected {expected}: {env}")
         return env.get("data", {}) if expected == "OK" else env
+
+    def ensure_sessions_alive(self, *, force: bool = False) -> bool:
+        """Refresh synthetic session presence outside measurements via agent-heartbeat; fail closed on loss."""
+        now = time.monotonic()
+        if not force and (now - self._last_session_refresh) < self.session_heartbeat_interval_sec:
+            return False
+        expected_roles = ("sender", *self.roles)
+        for role in expected_roles:
+            sess = self.sessions.get(role)
+            if not sess or role not in self.proxies or role not in self.tokens:
+                raise CairnHostError(f"{role}: missing synthetic session state for heartbeat refresh")
+            refreshed = self.agent(
+                role,
+                "agent-heartbeat",
+                {"agent_id": sess["agent_id"], "execution_id": sess["execution_id"]},
+            )
+            if (
+                refreshed.get("agent_id") != sess.get("agent_id")
+                or refreshed.get("execution_id") != sess.get("execution_id")
+                or refreshed.get("inbox") != sess.get("inbox")
+                or refreshed.get("stopped") is not False
+                or refreshed.get("online") is not True
+            ):
+                raise CairnHostError(
+                    f"{role}: agent-heartbeat returned invalid or offline session identity: {refreshed!r}"
+                )
+            self.sessions[role] = refreshed
+        self.consume_phase_metrics()
+        self._last_session_refresh = time.monotonic()
+        return True
 
     def consume_phase_metrics(self) -> dict[str, int]:
         tx = up_rx = cli_rx = reqs = up_resps = cli_resps = stdio = 0
