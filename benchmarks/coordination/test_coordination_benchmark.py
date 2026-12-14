@@ -11,14 +11,15 @@ import shutil
 import socket
 import socketserver
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
 from unittest import mock
 
-from benchmarks.coordination import cairn_host, runner, workload
+from benchmarks.coordination import cairn_host, replay, runner, workload
 from benchmarks.coordination.cairn_arm import CairnArm, validate_inbox_peek
-from benchmarks.coordination.cairn_host import ActorApiProxy, CairnHostError, DisposableCairnHost
+from benchmarks.coordination.cairn_host import ActorApiProxy, CairnHostError, DisposableCairnHost, McpStdioWorker
 from benchmarks.coordination.metrics import (
     RawRow,
     benchmarks_tree_sha256,
@@ -26,6 +27,7 @@ from benchmarks.coordination.metrics import (
     numeric_summary,
     summarize_rows,
     wilson_ci_95,
+    write_private_text,
 )
 from benchmarks.coordination.shell_queue_arm import ShellFileQueueArm
 from benchmarks.coordination.workload import (
@@ -354,6 +356,7 @@ class CoordinationBenchmarkUnitTests(unittest.TestCase):
             # Existing non-0700 dir must be refused WITHOUT chmodding it.
             bad_dir = tmp_path / "bad-mode"
             os.mkdir(bad_dir, 0o755)
+            os.chmod(bad_dir, 0o755)
             with self.assertRaises(ValueError):
                 ensure_private_output_dir(bad_dir, repo_root)
             self.assertEqual(bad_dir.stat().st_mode & 0o777, 0o755)
@@ -370,6 +373,7 @@ class CoordinationBenchmarkUnitTests(unittest.TestCase):
             # Preexisting work_dir refuses without touching sentinel or mode.
             sentinel_dir = tmp_path / "existing-host"
             os.mkdir(sentinel_dir, 0o755)
+            os.chmod(sentinel_dir, 0o755)
             sentinel = sentinel_dir / "sentinel.txt"
             sentinel.write_text("keep", encoding="utf-8")
             host_existing = DisposableCairnHost(binary=Path("/bin/true"), work_dir=sentinel_dir, repo="r", topic="t", roles=WORKERS, pg_bin=tmp_path)
@@ -458,6 +462,164 @@ class CoordinationBenchmarkUnitTests(unittest.TestCase):
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "do-not-delete")
             created_fresh = [p for p in out_dir.iterdir() if p.name.startswith("fresh-replay-")]
             self.assertEqual(len(created_fresh), 1)
+
+    def test_uncertain_pg_stop_timeout_and_partial_mcp_startup_unwind(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            os.chmod(tmp_path, 0o700)
+
+            # 1) pg_ctl stop TimeoutExpired leaves last_shutdown_clean=False and retains sock_root.
+            host_work = tmp_path / "pg-timeout-host"
+            host = DisposableCairnHost(binary=Path("/bin/true"), work_dir=host_work, repo="r", topic="t", roles=WORKERS, pg_bin=tmp_path)
+            self.assertFalse(host.last_shutdown_clean)
+            sock_dir = tmp_path / "sock-timeout"
+            sock_dir.mkdir(mode=0o700)
+            pg_data = host_work / "pgdata"
+            pg_data.mkdir(parents=True)
+            (pg_data / "postmaster.pid").write_text("99999\n", encoding="utf-8")
+            host.sock_root = sock_dir
+            host.pg_data = pg_data
+            host.last_shutdown_clean = True
+            with mock.patch.object(cairn_host.subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd="pg_ctl", timeout=20)):
+                with self.assertRaises(CairnHostError):
+                    host.close(strict=True)
+            self.assertFalse(host.last_shutdown_clean)
+            self.assertIsNotNone(host.sock_root)
+            self.assertTrue(sock_dir.exists())
+
+            # 2) Partial McpStdioWorker.start() failure unwinds spawned child process cleanly.
+            worker = McpStdioWorker(Path("/bin/true"), sock_dir / "missing.sock", tmp_path / "tok", "r", "sender", dict(os.environ))
+            worker.command = [sys.executable, "-c", "import time; time.sleep(60)"]
+            with mock.patch.object(worker, "_request", side_effect=CairnHostError("init failed")):
+                with self.assertRaises(CairnHostError):
+                    worker.start()
+            self.assertIsNone(worker.process)
+
+            # Host tracks worker before start(), so an external failure after Popen still closes child.
+            host2 = DisposableCairnHost(binary=Path("/bin/true"), work_dir=tmp_path / "mcp-partial-host", repo="r", topic="t", roles=("worker-1",), pg_bin=tmp_path)
+            real_popen = subprocess.Popen
+            spawned: list[subprocess.Popen[bytes]] = []
+
+            def fake_mcp_start(self_worker: McpStdioWorker) -> None:
+                proc = real_popen([sys.executable, "-c", "import time; time.sleep(60)"])
+                spawned.append(proc)
+                self_worker.process = proc
+                raise CairnHostError("post-popen abort")
+
+            def fake_start_checked(argv, label, **kwargs):
+                if label == "pg_ctl start":
+                    ((tmp_path / "mcp-partial-host") / "pgdata").mkdir(exist_ok=True)
+                    ((tmp_path / "mcp-partial-host") / "pgdata" / "postmaster.pid").write_text("99999\n", encoding="utf-8")
+                return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+            def fake_stop_pg(argv, **kwargs):
+                ((tmp_path / "mcp-partial-host") / "pgdata" / "postmaster.pid").unlink(missing_ok=True)
+                return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+            dummy_srv_sock: socket.socket | None = None
+
+            def fake_server_popen(argv, **kwargs):
+                nonlocal dummy_srv_sock
+                sock_path = Path(argv[argv.index("--socket") + 1])
+                dummy_srv_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                dummy_srv_sock.bind(str(sock_path))
+                dummy_srv_sock.listen(1)
+                proc = mock.MagicMock()
+                proc.poll.side_effect = [None, 0, 0, 0]
+                return proc
+
+            with (
+                mock.patch.object(cairn_host, "_checked", side_effect=fake_start_checked),
+                mock.patch.object(host2, "_migrate", return_value=None),
+                mock.patch.object(host2, "agent", return_value={"session": "s"}),
+                mock.patch.object(cairn_host, "ActorApiProxy") as mock_proxy_cls,
+                mock.patch.object(cairn_host.subprocess, "Popen", side_effect=fake_server_popen),
+                mock.patch.object(McpStdioWorker, "start", autospec=True, side_effect=fake_mcp_start),
+                mock.patch.object(cairn_host.subprocess, "run", side_effect=fake_stop_pg),
+            ):
+                mock_proxy_cls.return_value.start.return_value = None
+                mock_proxy_cls.return_value.listen_socket = tmp_path / "proxy.sock"
+                try:
+                    with self.assertRaises(CairnHostError):
+                        host2.start()
+                finally:
+                    if dummy_srv_sock is not None:
+                        dummy_srv_sock.close()
+                    if host2.sock_root and host2.sock_root.exists():
+                        shutil.rmtree(host2.sock_root, ignore_errors=True)
+            self.assertEqual(len(spawned), 1)
+            self.assertIsNotNone(spawned[0].poll())
+            self.assertEqual(host2.mcp_workers, {})
+
+            # 3) Outer replay & runner retain fixture_dir when DisposableCairnHost.close hits pg_ctl TimeoutExpired.
+            replay_out = tmp_path / "replay-timeout"
+            os.mkdir(replay_out, 0o700)
+            runner_out = tmp_path / "runner-timeout"
+            os.mkdir(runner_out, 0o700)
+
+            def run_with_timeout_host(*, fixture_dir: Path, host_records=None, **kwargs):
+                h = DisposableCairnHost(binary=Path("/bin/true"), work_dir=fixture_dir / "v" / "cairn", repo="r", topic="t", roles=WORKERS, pg_bin=tmp_path)
+                h.work_dir.mkdir(parents=True)
+                h.pg_data = h.work_dir / "pgdata"
+                h.pg_data.mkdir()
+                (h.pg_data / "postmaster.pid").write_text("99999\n", encoding="utf-8")
+                h.sock_root = Path(tempfile.mkdtemp(prefix="cairn-sock.", dir=str(tmp_path)))
+                if host_records is not None:
+                    host_records.append(h)
+                with mock.patch.object(cairn_host.subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd="pg_ctl", timeout=20)):
+                    h.close(strict=True)
+                return [], {}
+
+            with mock.patch.object(replay, "run_variant", side_effect=run_with_timeout_host):
+                with self.assertRaises(CairnHostError):
+                    replay.verify_replay(cairn_bin=Path("/bin/true"), pre_fix_bin=None, output_dir=replay_out, seed=1, deadline_ms=100)
+            self.assertEqual(len([p for p in replay_out.iterdir() if p.name.startswith("fresh-replay-")]), 1)
+
+            with (
+                mock.patch.object(runner, "detect_pg_bin", return_value=tmp_path),
+                mock.patch.object(runner, "collect_environment_metadata", return_value={"git_head": "h", "benchmarks_tree_sha256": "b"}),
+                mock.patch.object(runner, "run_variant", side_effect=run_with_timeout_host),
+            ):
+                with self.assertRaises(CairnHostError):
+                    runner.main(["--output-dir", str(runner_out), "--smoke", "--cairn-bin", "/bin/true"])
+            self.assertEqual(len([p for p in runner_out.iterdir() if p.name.startswith("fixtures-")]), 1)
+
+    def test_report_writers_refuse_existing_files_and_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            os.chmod(tmp_path, 0o700)
+            sentinel = tmp_path / "external_sentinel.txt"
+            sentinel.write_text("untouched", encoding="utf-8")
+
+            existing = tmp_path / "existing.txt"
+            existing.write_text("keep-file", encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                write_private_text(existing, "overwrite")
+            self.assertEqual(existing.read_text(encoding="utf-8"), "keep-file")
+
+            symlink_path = tmp_path / "symlink.txt"
+            symlink_path.symlink_to(sentinel)
+            with self.assertRaises(FileExistsError):
+                write_private_text(symlink_path, "overwrite-via-symlink")
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "untouched")
+
+            runner_out = tmp_path / "runner-clobber"
+            os.mkdir(runner_out, 0o700)
+            (runner_out / "raw_rows.jsonl").symlink_to(sentinel)
+            with mock.patch.object(runner, "run_variant", side_effect=AssertionError("must not start fixtures")):
+                with self.assertRaises(FileExistsError):
+                    runner.main(["--output-dir", str(runner_out), "--smoke", "--cairn-bin", "/bin/true"])
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "untouched")
+            self.assertEqual([p for p in runner_out.iterdir() if p.name.startswith("fixtures-")], [])
+
+            replay_out = tmp_path / "replay-clobber"
+            os.mkdir(replay_out, 0o700)
+            (replay_out / "replay_rows.jsonl").symlink_to(sentinel)
+            with mock.patch.object(replay, "run_variant", side_effect=AssertionError("must not start fixtures")):
+                with self.assertRaises(FileExistsError):
+                    replay.verify_replay(cairn_bin=Path("/bin/true"), pre_fix_bin=None, output_dir=replay_out, seed=1, deadline_ms=100)
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "untouched")
+            self.assertEqual([p for p in replay_out.iterdir() if p.name.startswith("fresh-replay-")], [])
 
 
 if __name__ == "__main__":

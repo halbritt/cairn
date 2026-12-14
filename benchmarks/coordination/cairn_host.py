@@ -366,16 +366,20 @@ class McpStdioWorker:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        init = self._request(
-            "initialize",
-            {
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "a08-benchmark", "version": "1"},
-            },
-        )
-        _require(init.get("serverInfo", {}).get("name") == "cairn", f"wrong MCP serverInfo: {init}")
-        self._send({"method": "notifications/initialized", "params": {}})
+        try:
+            init = self._request(
+                "initialize",
+                {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "a08-benchmark", "version": "1"},
+                },
+            )
+            _require(init.get("serverInfo", {}).get("name") == "cairn", f"wrong MCP serverInfo: {init}")
+            self._send({"method": "notifications/initialized", "params": {}})
+        except BaseException:
+            self.close()
+            raise
 
     def reset_stdio_bytes(self) -> int:
         val = self._stdio_bytes
@@ -444,8 +448,12 @@ class McpStdioWorker:
                 exited = False
         for stream in (self.process.stdout, self.process.stderr):
             if stream and not stream.closed:
-                stream.close()
-        self.process = None
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        if exited:
+            self.process = None
         return exited
 
 
@@ -484,12 +492,13 @@ class DisposableCairnHost:
         self.bootstrap_upstream_rx_bytes = 0
         self.bootstrap_client_rx_bytes = 0
         self.bootstrap_stdio_bytes = 0
-        self.last_shutdown_clean = True
+        self.last_shutdown_clean = False
 
     def _migrate(self) -> None:
         _checked([self.binary, "migrate"], "cairn migrate", env=self.env, timeout=120)
 
     def start(self) -> DisposableCairnHost:
+        self.last_shutdown_clean = False
         t0 = time.monotonic()
         if self.work_dir.exists() or self.work_dir.is_symlink():
             raise CairnHostError(f"refusing preexisting or symlink fixture work_dir: {self.work_dir}")
@@ -608,8 +617,8 @@ class DisposableCairnHost:
                     f"a08-{role}",
                     self.env,
                 )
-                worker.start()
                 self.mcp_workers[role] = worker
+                worker.start()
 
             metrics = self.consume_phase_metrics()
             self.bootstrap_tx_bytes = metrics["tx_bytes"]
@@ -670,45 +679,73 @@ class DisposableCairnHost:
         }
 
     def close(self, *, strict: bool = True) -> bool:
+        self.last_shutdown_clean = False
         clean = True
-        for worker in self.mcp_workers.values():
-            if not worker.close():
+        remaining_workers: dict[str, McpStdioWorker] = {}
+        for role, worker in list(self.mcp_workers.items()):
+            try:
+                if not worker.close():
+                    clean = False
+                    remaining_workers[role] = worker
+            except Exception:
                 clean = False
-        self.mcp_workers.clear()
-        for proxy in self.proxies.values():
-            proxy.stop()
+                remaining_workers[role] = worker
+        self.mcp_workers = remaining_workers
+
+        for proxy in list(self.proxies.values()):
+            try:
+                proxy.stop()
+            except Exception:
+                clean = False
         self.proxies.clear()
+
         if self.server_proc is not None:
-            if self.server_proc.poll() is None:
-                self.server_proc.terminate()
-                try:
-                    self.server_proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    self.server_proc.kill()
+            try:
+                if self.server_proc.poll() is None:
+                    self.server_proc.terminate()
                     try:
                         self.server_proc.wait(timeout=10)
                     except subprocess.TimeoutExpired:
-                        clean = False
-            if self.server_proc.poll() is None:
+                        self.server_proc.kill()
+                        try:
+                            self.server_proc.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            clean = False
+                if self.server_proc.poll() is None:
+                    clean = False
+                else:
+                    self.server_proc = None
+            except Exception:
                 clean = False
-            else:
-                self.server_proc = None
+
         if self.server_log is not None:
-            self.server_log.close()
-            self.server_log = None
-        if self.pg_data and (self.pg_data / "postmaster.pid").exists():
-            res = subprocess.run(
-                [str(self.pg_bin / "pg_ctl"), "-D", str(self.pg_data), "-m", "immediate", "-w", "stop"],
-                capture_output=True,
-                timeout=20,
-                check=False,
-            )
-            if res.returncode != 0 or (self.pg_data / "postmaster.pid").exists():
+            try:
+                self.server_log.close()
+                self.server_log = None
+            except Exception:
                 clean = False
-        self.last_shutdown_clean = clean
+
+        if self.pg_data and ((self.pg_data / "postmaster.pid").exists() or (self.pg_data / "postmaster.pid").is_symlink()):
+            try:
+                res = subprocess.run(
+                    [str(self.pg_bin / "pg_ctl"), "-D", str(self.pg_data), "-m", "immediate", "-w", "stop"],
+                    capture_output=True,
+                    timeout=20,
+                    check=False,
+                )
+                if res.returncode != 0 or (self.pg_data / "postmaster.pid").exists() or (self.pg_data / "postmaster.pid").is_symlink():
+                    clean = False
+            except Exception:
+                clean = False
+
         if clean and self.sock_root and self.sock_root.exists():
-            shutil.rmtree(self.sock_root)
-            self.sock_root = None
+            try:
+                shutil.rmtree(self.sock_root)
+                self.sock_root = None
+            except OSError:
+                clean = False
+
+        self.last_shutdown_clean = clean
         if strict and not clean:
             raise CairnHostError(
                 f"unclean Cairn/PostgreSQL shutdown; retained uncertain state at work_dir={self.work_dir} sock_root={self.sock_root}"

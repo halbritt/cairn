@@ -72,8 +72,18 @@ def ensure_private_output_dir(output_dir: Path, repo_root: Path) -> Path:
     return resolved
 
 
+def refuse_existing_output_paths(paths: tuple[Path, ...] | list[Path]) -> None:
+    """Refuse preexisting files, directories, or symlinks at report targets."""
+    for path in paths:
+        if os.path.lexists(path):
+            raise FileExistsError(f"refusing preexisting or symlink output path: {path}")
+
+
 def write_private_text(path: Path, text: str) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    if os.path.lexists(path):
+        raise FileExistsError(f"refusing preexisting or symlink output path: {path}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(text)
 

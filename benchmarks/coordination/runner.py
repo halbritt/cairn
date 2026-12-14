@@ -22,6 +22,7 @@ from benchmarks.coordination.metrics import (
     RawRow,
     collect_environment_metadata,
     ensure_private_output_dir,
+    refuse_existing_output_paths,
     summarize_rows,
     write_jsonl,
     write_private_text,
@@ -341,6 +342,7 @@ def main(argv: list[str] | None = None) -> int:
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
     out_dir = ensure_private_output_dir(args.output_dir or (cache_root() / f"run-{run_id}"), REPO_ROOT)
+    refuse_existing_output_paths((out_dir / "raw_rows.jsonl", out_dir / "summary.json", out_dir / "report.md"))
     gocache = ensure_private_output_dir(cache_root() / "go-build", REPO_ROOT)
     bin_cache = Path(tempfile.mkdtemp(prefix=f"bins-{run_id}-", dir=str(out_dir)))
     pg_bin = detect_pg_bin()
@@ -413,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
             host_setup[args.pre_fix_label] = pre_setup
     finally:
         shutil.rmtree(bin_cache, ignore_errors=True)
-        all_hosts_clean = all(h.last_shutdown_clean for h in host_records)
+        all_hosts_clean = all(getattr(h, "last_shutdown_clean", False) is True for h in host_records) and not any(fixture_dir.rglob("postmaster.pid"))
         if args.keep_fixtures:
             cleanup_status = "retained_by_flag"
         elif not all_hosts_clean:

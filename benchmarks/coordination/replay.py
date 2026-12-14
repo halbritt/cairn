@@ -19,6 +19,7 @@ from benchmarks.coordination.metrics import (
     benchmarks_tree_sha256,
     ensure_private_output_dir,
     git_head_commit,
+    refuse_existing_output_paths,
     sha256_file,
     summarize_rows,
     write_jsonl,
@@ -39,6 +40,7 @@ def verify_replay(
 ) -> dict:
     replay_id = "replay-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
     out_dir = ensure_private_output_dir(output_dir, REPO_ROOT)
+    refuse_existing_output_paths((out_dir / "replay_rows.jsonl", out_dir / "replay_summary.json"))
     pg_bin = detect_pg_bin()
     fixture_dir = Path(tempfile.mkdtemp(prefix=f"fresh-{replay_id}-", dir=str(out_dir)))
     retry_policy = RetryPolicy()
@@ -119,7 +121,7 @@ def verify_replay(
                     )
             checks.append({"check": "pre_fix_negative_control_unmatched_reproduced", "ok": True})
     finally:
-        if all(h.last_shutdown_clean for h in host_records):
+        if all(getattr(h, "last_shutdown_clean", False) is True for h in host_records) and not any(fixture_dir.rglob("postmaster.pid")):
             shutil.rmtree(fixture_dir)
             cleanup_status = "verified_removed"
         else:
@@ -158,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
 
     run_tag = uuid.uuid4().hex[:8]
     out_dir = ensure_private_output_dir(args.output_dir or (cache_root() / f"replay-{run_tag}"), REPO_ROOT)
+    refuse_existing_output_paths((out_dir / "replay_rows.jsonl", out_dir / "replay_summary.json"))
     gocache = ensure_private_output_dir(cache_root() / "go-build", REPO_ROOT)
     bin_cache = Path(tempfile.mkdtemp(prefix=f"bins-{run_tag}-", dir=str(out_dir)))
     try:
