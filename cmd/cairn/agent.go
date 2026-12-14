@@ -103,6 +103,15 @@ func buildAgentSubcommandCatalog() map[string]agentSubcommandSpec {
 			Dispatch: claudeDocumentarianStopFailure,
 		},
 		{
+			Name:        "explain",
+			Operation:   "explain-page",
+			AcceptsArgs: true,
+			Help:        func() (commandHelp, error) { return commandHelp(agentExplainHelp), nil },
+			Dispatch: func(ctx context.Context, client *localapi.Client, _ *core.AgentSessionRef, _, _ string, args []string, _ io.Reader) (any, error) {
+				return agentExplain(ctx, client, args)
+			},
+		},
+		{
 			Name:      "version",
 			Operation: "version",
 			Dispatch: func(ctx context.Context, client *localapi.Client, _ *core.AgentSessionRef, _, _ string, _ []string, _ io.Reader) (any, error) {
