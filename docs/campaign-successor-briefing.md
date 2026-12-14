@@ -39,6 +39,11 @@ per delivery and require a visible event from the delivery's consumer with
 matching causation, correlation and recipient. For a request inherited through
 a campaign handoff, a reply to an intermediate coordinator can match during
 that coordinator's recorded tenure if the caller can currently read the reply.
+The lookup follows at most 16 handoffs back from the current execution in
+this campaign and database generation. Each link must match the recorded
+agent and execution. A gap or a longer chain can leave earlier replies
+outside the briefing. If a publisher held the role more than once, the
+lookup starts with its most recent qualifying handoff.
 Grouped replies use the group's recorded accepted response for the delivery.
 `missing_visible_reply` describes this observation window. `task_outcome`
 remains `unknown`, including for a handled request and for a visible reply.
