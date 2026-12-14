@@ -15,7 +15,7 @@ cairn connect status --state-dir DIR [--repair]
 cairn connect verify --state-dir DIR --receipt RECEIPT_ID --stage probe
 cairn connect verify --state-dir DIR --receipt RECEIPT_ID --stage open --seed cli
 cairn connect verify --state-dir DIR --challenge CHALLENGE_ID --stage check \
-    --answer FILE|- [--client-evidence FILE]
+    --answer FILE|- [--client-evidence FILE] [--session-id ID] [--project DIR]
 ```
 
 Output is the usual `cairn.response/1` JSON envelope. Connect never reads a
@@ -153,26 +153,27 @@ Verify has five stages. Each one passes, fails, stays `unverified`, or is
 | generated | The entry generated now equals the applied one, and its allowlist names only served tools. |
 | applied | The file holds the applied entry, either installed by this receipt or recorded as present. No checked layer shadows it. The installed command's executable is re-hashed before anything launches it and must still match. |
 | server_responding | This command launches the installed command over stdio, gets exactly the memory tool set, and `cairn_client_info` reports the API available. For a practice root, the facade and API must both report a clean stamped build (`vcs_modified: false`) whose revision equals the manifest's `api_build`. This is a probe, not a client. |
-| client_seen | Client evidence: a Claude Code transcript from the recall home's `projects` directory. See the rules below. |
+| client_seen | Client evidence: a Claude Code transcript from the recall home's `projects` directory or a Codex rollout transcript from `CODEX_HOME/sessions/`. See the rules below. |
 | exact_recall | The answer's record ID, version and value all match, the record still has that version, and the linked `cairn_pull` result holds the whole body of that version. |
 
 Evidence rules. The transcript is refused, never credited, if anything is
 ambiguous:
 
-- Every `user` and `assistant` entry has a valid timestamp no earlier than the
-  challenge and no earlier than the previous entry, the same session ID,
-  `cwd` equal to the recall project, and `message.role` equal to its type.
-- Other entry types may not carry a message, the record ID or the value.
-- Assistant messages may carry only `text`, `thinking`, `redacted_thinking`
-  and `tool_use` blocks. User messages may carry only `text`, `image` and
-  `tool_result` blocks.
+- The check requires a pinned project (`receipt.Project` or `--project DIR` on `--stage check`); transcripts without a matching `cwd` are refused. When `--session-id` is supplied, both the parsed session ID and transcript basename (`<ID>.jsonl` for Claude, `<ID>.jsonl` or `*-<ID>.jsonl` for Codex) must match.
+- Every entry has a valid RFC3339Nano timestamp no earlier than the
+  challenge and no earlier than the previous entry, the same session ID, and a
+  single non-empty `cwd` equal to the pinned recall project.
+- For Claude, `message.role` equals the entry type; non-message entries may not carry a message, record ID, or value; assistant messages allow only `text`, `thinking`, `redacted_thinking`, and `tool_use` blocks; user messages allow only `text`, `image`, and `tool_result` blocks.
+- For Codex, the rollout needs a valid `session_meta`, `cwd`, `function_call`/`function_call_output` pairs (using direct MCP calls under `mcp__cairn`, not `code_mode`/`exec` wrappers; pass `--disable code_mode,code_mode_only` when launching verification runs if the host defaults `code_mode_only = true`). `custom_tool_call`, metadata, and non-Cairn event items carrying the record ID or value are refused.
 - Tool call IDs are unique. Each result follows exactly one earlier call.
 - The record ID or value may enter the session only through a Cairn tool
-  result. A user block of any type, another tool's result, or assistant text
-  or tool input before Cairn returned the value all count as leaks.
+  result. User/developer text or blocks, another tool's result, or assistant
+  text, reasoning, or tool input before Cairn returned the value all count as
+  leaks.
 - At least one successful `cairn_search` is required. A later successful
-  `cairn_pull` must use exactly a `pull_arguments` object that the search
+  `cairn_pull` must use an exact `pull_arguments` object that the search
   returned. Only that linked pull can show the whole record.
+- Reports record `seed_method` (`cli`) and an `evidence` provenance block (`source_kind: unauthenticated_client_transcript` when verified, `none` otherwise).
 
 `--stage open --seed cli` needs a recall-role practice receipt whose first three
 stages pass. It saves three records through the practice's own profiles:
@@ -223,12 +224,15 @@ Connect state lives in `ROOT/connect` (owner-only, immutable records). With
 
 ## Limits
 
-- Codex client evidence is not supported in v1, so Codex `client_seen` and
-  whole-pull recall stay `unverified`.
+- Codex `code_mode` (`exec`) tool wrappers are not supported by evidence parsing and fail closed; Codex client verification requires direct MCP calls (`--disable code_mode,code_mode_only` when `code_mode_only = true` is set by default).
+- Claude Code `.mcp.json` does not enforce a client-side tool allowlist (`ROLE_NOT_ENFORCED`); restrict tool access via Claude Code runtime flags or permissions.
 - Seeding through a live client A is not supported; `--seed cli` is scripted
-  and labelled as such.
-- Client evidence is a file the same Unix user can write. It is checked but
-  cannot be authenticated.
+  and labelled via `seed_method: "cli"`.
+- Client evidence is an unauthenticated JSONL file the same Unix user or a
+  scripted harness can write (`evidence.source_kind:
+  unauthenticated_client_transcript`). Coherence checks verify timestamps,
+  project/session binding, and tool outputs, but cannot certify native model
+  inference or prevent tampering by the same Unix user.
 - A recall session running as the same user could read the practice store
   outside Cairn.
 - There is a brief window between the final comparison and the rename. Clients

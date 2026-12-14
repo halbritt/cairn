@@ -305,7 +305,8 @@ func TestCodexClientEvidenceAcceptsValidRolloutsAndRefusesBypass(t *testing.T) {
 		return tline{"timestamp": ts(n), "type": kind, "payload": payload}
 	}
 	mustJSON := func(v any) string { raw, _ := json.Marshal(v); return string(raw) }
-	searchOut := mustJSON(map[string]any{"index": map[string]any{"entries": []any{map[string]any{"pull_arguments": testPullArguments}}}})
+	// Use the real facade's list-shaped index (not just index.entries).
+	searchOut := mustJSON(map[string]any{"index": []any{map[string]any{"record_id": f.challenge.RecordID, "pull_arguments": testPullArguments}}})
 	pullOut := mustJSON(map[string]any{"selection": map[string]any{"record": f.whole()}})
 
 	good := []tline{
@@ -316,12 +317,21 @@ func TestCodexClientEvidenceAcceptsValidRolloutsAndRefusesBypass(t *testing.T) {
 		line(4, "response_item", tline{"type": "function_call_output", "call_id": "c1", "output": searchOut}),
 		line(5, "response_item", tline{"type": "function_call", "call_id": "c2", "namespace": "mcp__cairn__", "name": "cairn_pull", "arguments": mustJSON(testPullArguments)}),
 		line(6, "response_item", tline{"type": "function_call_output", "call_id": "c2", "output": pullOut}),
-		line(7, "response_item", tline{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": mustJSON(f.answer)}}}),
-		line(8, "event_msg", tline{"type": "task_complete", "last_agent_message": mustJSON(f.answer)}),
+		line(7, "event_msg", tline{"type": "mcp_tool_call_end", "invocation": tline{"server": "cairn", "tool": "cairn_pull"}, "result": pullOut}),
+		line(8, "event_msg", tline{"type": "agent_reasoning", "text": "pulled " + f.answer.Value}),
+		line(9, "response_item", tline{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": mustJSON(f.answer)}}}),
+		line(10, "event_msg", tline{"type": "task_complete", "last_agent_message": mustJSON(f.answer)}),
 	}
-	summary, err := clientEvidence(f.receipt, f.challenge, f.answer, f.write(t, "rollout-good", good))
+	goodPath := f.write(t, "rollout-20261213-codex-s1", good)
+	summary, err := clientEvidenceBound(f.receipt, f.challenge, f.answer, goodPath, f.receipt.Project, "codex-s1")
 	if err != nil || !summary.WholePull || !summary.LinkedPull || summary.SessionID != "codex-s1" || summary.Searches != 1 {
 		t.Fatalf("good codex rollout: %+v %v", summary, err)
+	}
+	if _, err := clientEvidenceBound(f.receipt, f.challenge, f.answer, goodPath, "", "codex-s1"); err == nil || !strings.Contains(err.Error(), "no recall project was pinned") {
+		t.Errorf("unpinned project accepted: %v", err)
+	}
+	if _, err := clientEvidenceBound(f.receipt, f.challenge, f.answer, goodPath, f.receipt.Project, "other-session"); err == nil || !strings.Contains(err.Error(), "does not match --session-id") {
+		t.Errorf("mismatched session id accepted: %v", err)
 	}
 
 	flat := append([]tline(nil), good[:3]...)
@@ -330,7 +340,7 @@ func TestCodexClientEvidenceAcceptsValidRolloutsAndRefusesBypass(t *testing.T) {
 		line(4, "response_item", tline{"type": "function_call_output", "call_id": "c1", "output": []any{map[string]any{"type": "input_text", "text": searchOut}}}),
 		line(5, "response_item", tline{"type": "function_call", "call_id": "c2", "name": "mcp__cairn__cairn_pull", "arguments": mustJSON(testPullArguments)}),
 		line(6, "response_item", tline{"type": "function_call_output", "call_id": "c2", "output": []any{map[string]any{"type": "output_text", "text": pullOut}}}),
-		good[7],
+		good[9],
 	)
 	if summary, err := clientEvidence(f.receipt, f.challenge, f.answer, f.write(t, "rollout-flat", flat)); err != nil || !summary.WholePull {
 		t.Fatalf("flat codex rollout: %+v %v", summary, err)
@@ -343,21 +353,28 @@ func TestCodexClientEvidenceAcceptsValidRolloutsAndRefusesBypass(t *testing.T) {
 		t.Fatalf("partial codex pull: %+v %v", s, err)
 	}
 
-	for name, lines := range map[string][]tline{
-		"pull-only":    {good[0], good[2], good[5], good[6]},
-		"other-server": {good[0], good[2], line(3, "response_item", tline{"type": "function_call", "call_id": "c1", "namespace": "mcp__other", "name": "cairn_search", "arguments": "{}"}), line(4, "response_item", tline{"type": "function_call_output", "call_id": "c1", "output": searchOut})},
-		"bash-leak":    {good[0], good[2], line(3, "response_item", tline{"type": "function_call", "call_id": "b1", "name": "exec_command", "arguments": "{}"}), line(4, "response_item", tline{"type": "function_call_output", "call_id": "b1", "output": f.body})},
-		"wrong-cwd":    append([]tline{line(0, "session_meta", tline{"id": "s1", "cwd": "/tmp/other"})}, good[2:]...),
-		"early-answer": append([]tline{good[0], good[2], line(3, "event_msg", tline{"type": "agent_message", "message": f.answer.Value})}, good[3:]...),
-		"stale-entry":  append([]tline{line(0, "session_meta", tline{"id": "s1", "timestamp": f.challenge.OpenedAt.Add(-time.Second).Format(time.RFC3339Nano), "cwd": f.receipt.Project})}, good[2:]...),
+	for name, tc := range map[string]struct {
+		lines   []tline
+		wantErr string
+	}{
+		"pull-only":    {[]tline{good[0], good[2], good[5], good[6]}, "cairn_search"},
+		"other-server": {[]tline{good[0], good[2], line(3, "response_item", tline{"type": "function_call", "call_id": "c1", "namespace": "mcp__other", "name": "cairn_search", "arguments": "{}"}), line(4, "response_item", tline{"type": "function_call_output", "call_id": "c1", "output": searchOut})}, "cairn_search"},
+		"noncairn-evt": {[]tline{good[0], good[2], line(3, "event_msg", tline{"type": "mcp_tool_call_end", "invocation": tline{"server": "other", "tool": "exec"}, "result": f.body})}, "non-cairn mcp_tool_call_end"},
+		"bash-leak":    {[]tline{good[0], good[2], line(3, "response_item", tline{"type": "function_call", "call_id": "b1", "name": "exec_command", "arguments": "{}"}), line(4, "response_item", tline{"type": "function_call_output", "call_id": "b1", "output": f.body})}, "not Cairn"},
+		"missing-cwd":  {append([]tline{line(0, "session_meta", tline{"id": "s1"})}, good[2:]...), "has no cwd"},
+		"changed-cwd":  {append([]tline{good[0], line(1, "turn_context", tline{"cwd": "/tmp/other"})}, good[2:]...), "changed cwd"},
+		"wrong-cwd":    {append([]tline{line(0, "session_meta", tline{"id": "s1", "cwd": "/tmp/other"})}, good[2:]...), "not the recall project"},
+		"early-answer": {append([]tline{good[0], good[2], line(3, "event_msg", tline{"type": "agent_message", "message": f.answer.Value})}, good[3:]...), "before Cairn returned it"},
+		"stale-meta":   {append([]tline{line(0, "session_meta", tline{"id": "s1", "timestamp": f.challenge.OpenedAt.Add(-time.Second).Format(time.RFC3339Nano), "cwd": f.receipt.Project})}, good[2:]...), "precedes the challenge"},
+		"stale-entry":  {append([]tline{{"timestamp": f.challenge.OpenedAt.Add(-time.Second).Format(time.RFC3339Nano), "type": "session_meta", "payload": tline{"id": "s1", "cwd": f.receipt.Project}}}, good[2:]...), "before the challenge opened"},
 	} {
-		if _, err := clientEvidence(f.receipt, f.challenge, f.answer, f.write(t, "bad-"+name, lines)); err == nil {
-			t.Errorf("%s rollout unexpectedly accepted", name)
+		if _, err := clientEvidence(f.receipt, f.challenge, f.answer, f.write(t, "bad-"+name, tc.lines)); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("%s rollout = %v, want substring %q", name, err, tc.wantErr)
 		}
 	}
 
 	outside := filepath.Join(f.receipt.Home, "rollout-outside.jsonl")
-	raw, _ := os.ReadFile(filepath.Join(f.dir, "rollout-good.jsonl"))
+	raw, _ := os.ReadFile(goodPath)
 	os.WriteFile(outside, raw, 0o600)
 	if _, err := clientEvidence(f.receipt, f.challenge, f.answer, outside); err == nil || !strings.Contains(err.Error(), "sessions directory") {
 		t.Errorf("codex rollout outside sessions dir accepted: %v", err)

@@ -125,7 +125,7 @@ def check_live_isolation_preflight(cache_dir: Path) -> list[dict]:
             try:
                 auth = json.loads(proc.stdout or "{}")
             except json.JSONDecodeError:
-                auth = {"raw": (proc.stdout + proc.stderr).strip()}
+                auth = {}
             logged_in = bool(auth.get("loggedIn"))
             results.append({
                 "client": "claude",
@@ -133,7 +133,7 @@ def check_live_isolation_preflight(cache_dir: Path) -> list[dict]:
                 "isolated_env": "CLAUDE_CONFIG_DIR",
                 "logged_in": logged_in,
                 "status": "ready" if logged_in else "blocked_fail_closed",
-                "reason": "" if logged_in else "isolated CLAUDE_CONFIG_DIR has no auth and credential copying or mutating ~/.claude is forbidden",
+                "reason": "" if logged_in else "isolated CLAUDE_CONFIG_DIR unauthenticated; credential copying or ~/.claude mutation forbidden",
             })
 
         codex_bin = shutil.which("codex")
@@ -151,7 +151,7 @@ def check_live_isolation_preflight(cache_dir: Path) -> list[dict]:
                 "isolated_env": "CODEX_HOME",
                 "logged_in": logged_in,
                 "status": "ready" if logged_in else "blocked_fail_closed",
-                "reason": "" if logged_in else f"isolated CODEX_HOME failed auth ({out or proc.returncode}) and credential copying or mutating ~/.codex is forbidden",
+                "reason": "" if logged_in else f"isolated CODEX_HOME unauthenticated (exit {proc.returncode}); credential copying or ~/.codex mutation forbidden",
             })
         return results
     finally:
@@ -405,11 +405,18 @@ def check_answer_cli(
     challenge_id: str,
     answer: dict,
     evidence: Path | None,
+    *,
+    session_id: str | None = None,
+    project: Path | None = None,
 ) -> dict:
     ans_path = write_private(tmp_dir / f"ans-{uuid.uuid4().hex[:8]}.json", json.dumps(answer))
     args = [str(cairn_bin), "connect", "verify", "--state-dir", str(state_dir), "--challenge", challenge_id, "--stage", "check", "--answer", str(ans_path)]
     if evidence is not None:
         args += ["--client-evidence", str(evidence)]
+    if session_id:
+        args += ["--session-id", session_id]
+    if project is not None:
+        args += ["--project", str(project)]
     return run_json_cli(args, env)["data"]
 
 
@@ -488,40 +495,44 @@ def assert_negative_controls(
     writer = write_claude_transcript if client == "claude" else write_codex_rollout
     notes: list[str] = []
 
-    def make_ev(name: str, steps: list[dict], *, start: datetime | None = None, cwd: Path | None = None, ans: dict | None = None) -> Path:
+    def make_ev(name: str, steps: list[dict], *, start: datetime | None = None, cwd: Path | str | None = None, ans: dict | None = None, sid: str | None = None) -> Path:
+        use_sid = sid or f"{client}-{name}"
+        fname = f"rollout-{use_sid}.jsonl" if client == "codex" else f"{use_sid}.jsonl"
         return writer(
-            evidence_dir / f"{name}.jsonl",
-            project=cwd or project or fallback_cwd,
-            session_id=f"{client}-{name}",
+            evidence_dir / fname,
+            project=project or fallback_cwd if cwd is None else cwd,
+            session_id=use_sid,
             prompt=prompt,
             steps=steps,
             answer=ans or good_answer,
             start=start or datetime.now(timezone.utc),
         )
 
+    check_proj = None if project is not None else fallback_cwd
+
     # 1. Pasted triple with no evidence -> unverified, not connected.
     r_none = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, good_answer, None)
-    if stages_csv(r_none) != "pass,pass,pass,unverified,unverified" or r_none["connected"]:
-        raise ProofError(f"{client} no-evidence gave {stages_csv(r_none)}")
-    notes.append(f"{client} pasted-triple no-evidence -> unverified")
+    if stages_csv(r_none) != "pass,pass,pass,unverified,unverified" or r_none["connected"] or r_none.get("evidence", {}).get("source_kind") != "none":
+        raise ProofError(f"{client} no-evidence gave {stages_csv(r_none)}: {r_none}")
+    notes.append(f"{client} pasted-triple no-evidence -> unverified (source_kind=none)")
 
     # 2. Partial pull (missing whole body) -> exact_recall unverified, not connected.
     _, partial_steps, _ = scripted_mcp_steps(command, env, tag, mode="partial")
-    r_partial = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, good_answer, make_ev("partial", partial_steps))
+    r_partial = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, good_answer, make_ev("partial", partial_steps), project=check_proj)
     if r_partial["stages"][4]["status"] != "unverified" or r_partial["connected"]:
         raise ProofError(f"{client} partial pull gave {stages_csv(r_partial)}")
     notes.append(f"{client} partial-pull -> exact_recall unverified")
 
     # 3. Pull-only (no search step) -> client_seen fail.
     _, pull_only_steps, _ = scripted_mcp_steps(command, env, tag, mode="pull_only")
-    r_po = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, good_answer, make_ev("pullonly", pull_only_steps))
+    r_po = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, good_answer, make_ev("pullonly", pull_only_steps), project=check_proj)
     if r_po.get("first_failing") != "client_seen":
         raise ProofError(f"{client} pull-only gave {stages_csv(r_po)}")
     notes.append(f"{client} pull-only -> fail@client_seen")
 
     # 4. Non-Cairn Bash/exec leak -> client_seen fail.
     _, leak_steps, _ = scripted_mcp_steps(command, env, tag, mode="bash_leak")
-    r_leak = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, good_answer, make_ev("leak", leak_steps))
+    r_leak = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, good_answer, make_ev("leak", leak_steps), project=check_proj)
     if r_leak.get("first_failing") != "client_seen":
         raise ProofError(f"{client} bash-leak gave {stages_csv(r_leak)}")
     notes.append(f"{client} non-cairn leak -> fail@client_seen")
@@ -529,24 +540,42 @@ def assert_negative_controls(
     # 5. Stale timestamp before challenge opened -> client_seen fail.
     _, full_steps, _ = scripted_mcp_steps(command, env, tag, mode="full")
     stale_time = datetime.now(timezone.utc) - timedelta(hours=1)
-    r_stale = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, good_answer, make_ev("stale", full_steps, start=stale_time))
+    r_stale = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, good_answer, make_ev("stale", full_steps, start=stale_time), project=check_proj)
     if r_stale.get("first_failing") != "client_seen":
         raise ProofError(f"{client} stale session gave {stages_csv(r_stale)}")
     notes.append(f"{client} stale-session -> fail@client_seen")
 
-    # 6. Wrong project cwd -> client_seen fail (when receipt pins a project).
-    if project is not None:
-        r_cwd = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, good_answer, make_ev("wrongcwd", full_steps, cwd=tmp_dir / "other-proj"))
-        if r_cwd.get("first_failing") != "client_seen":
-            raise ProofError(f"{client} wrong-cwd gave {stages_csv(r_cwd)}")
-        notes.append(f"{client} wrong-cwd -> fail@client_seen")
+    # 6. Wrong project cwd -> client_seen fail.
+    r_cwd = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, good_answer, make_ev("wrongcwd", full_steps, cwd=tmp_dir / "other-proj"), project=check_proj)
+    if r_cwd.get("first_failing") != "client_seen":
+        raise ProofError(f"{client} wrong-cwd gave {stages_csv(r_cwd)}")
+    notes.append(f"{client} wrong-cwd -> fail@client_seen")
 
-    # 7. Wrong-collection decoy answer -> exact_recall fail (collection).
+    # 7. Missing cwd -> client_seen fail.
+    r_nocwd = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, good_answer, make_ev("nocwd", full_steps, cwd=""), project=check_proj)
+    if r_nocwd.get("first_failing") != "client_seen" or "no cwd" not in r_nocwd["stages"][3]["detail"]:
+        raise ProofError(f"{client} missing-cwd gave {r_nocwd['stages'][3]}")
+    notes.append(f"{client} missing-cwd -> fail@client_seen")
+
+    # 8. Mismatched --session-id -> client_seen fail.
+    r_sid = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, good_answer, good_evidence, session_id=str(uuid.uuid4()), project=check_proj)
+    if r_sid.get("first_failing") != "client_seen":
+        raise ProofError(f"{client} mismatched session-id gave {r_sid['stages'][3]}")
+    notes.append(f"{client} session-mismatch -> fail@client_seen")
+
+    # 9. Receipt without pinned project checked without --project -> fail closed.
+    if project is None:
+        r_unpinned = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, good_answer, good_evidence, project=None)
+        if r_unpinned.get("first_failing") != "client_seen" or "no recall project was pinned" not in r_unpinned["stages"][3]["detail"]:
+            raise ProofError(f"{client} unpinned project gave {r_unpinned['stages'][3]}")
+        notes.append(f"{client} unpinned-project -> fail@client_seen")
+
+    # 10. Wrong-collection decoy answer -> exact_recall fail (collection).
     decoy_cmd = list(command)
     decoy_cmd[decoy_cmd.index("--token-file") + 1] = manifest["profiles"]["decoy"]["token_file"]
     decoy_cmd[decoy_cmd.index("--repo") + 1] = "practice/p1-decoy"
     decoy_ans, _, _ = scripted_mcp_steps(decoy_cmd, env, tag, mode="full")
-    r_decoy = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, decoy_ans, good_evidence)
+    r_decoy = check_answer_cli(cairn_bin, state_dir, env, tmp_dir, challenge_id, decoy_ans, good_evidence, project=check_proj)
     if r_decoy.get("first_failing") != "exact_recall" or "collection" not in r_decoy["stages"][4]["detail"]:
         raise ProofError(f"{client} wrong-collection decoy gave {stages_csv(r_decoy)}: {r_decoy['stages'][4]}")
     notes.append(f"{client} collection-decoy -> fail@exact_recall")
@@ -717,6 +746,8 @@ def verify_client_setup(
     ev_dir = home / "sessions" / "2026" / "12" / "13" if client == "codex" else home / "projects" / "practice"
     ev_dir.mkdir(parents=True, exist_ok=True)
     writer = write_codex_rollout if client == "codex" else write_claude_transcript
+    check_proj = None if project is not None else practice.base
+    bound_proj = project or practice.base
     last_challenge, last_ans, last_ev = "", {}, Path()
     for round_no in (1, 2):
         opened = practice.cairn("connect", "verify", "--state-dir", str(practice.state), "--receipt", receipt_id, "--stage", "open", "--seed", "cli")["data"]
@@ -724,19 +755,27 @@ def verify_client_setup(
         tag = re.search(r"check ([A-Z2-7]{8})", opened["recall_question"]).group(1)
         ans, steps, _ = scripted_mcp_steps(cmd, practice.env, tag, mode="full")
         last_ans = ans
+        sid = str(uuid.uuid4())
+        ev_name = f"rollout-{sid}.jsonl" if client == "codex" else f"{sid}.jsonl"
         last_ev = writer(
-            ev_dir / f"{client}-r{round_no}-{uuid.uuid4().hex[:6]}.jsonl",
-            project=project or practice.base,
-            session_id=f"{client}-r{round_no}",
+            ev_dir / ev_name,
+            project=bound_proj,
+            session_id=sid,
             prompt=opened["recall_question"],
             steps=steps,
             answer=ans,
             start=datetime.now(timezone.utc),
         )
-        rep = check_answer_cli(practice.binary, practice.state, practice.env, practice.base, last_challenge, ans, last_ev)
+        rep = check_answer_cli(
+            practice.binary, practice.state, practice.env, practice.base,
+            last_challenge, ans, last_ev, session_id=sid, project=check_proj,
+        )
         if stages_csv(rep) != "pass,pass,pass,pass,pass" or not rep["connected"]:
             raise ProofError(f"{client} round {round_no} check failed: {stages_csv(rep)} {rep}")
-        notes.append(f"{client} round {round_no} scripted check: pass,pass,pass,pass,pass")
+        ev_meta = rep.get("evidence") or {}
+        if rep.get("seed_method") != "cli" or ev_meta.get("source_kind") != "unauthenticated_client_transcript" or ev_meta.get("session_id") != sid or ev_meta.get("pinned_project") != str(bound_proj):
+            raise ProofError(f"{client} round {round_no} missing expected provenance: {rep}")
+        notes.append(f"{client} round {round_no} scripted check: pass,pass,pass,pass,pass (seed=cli, source_kind={ev_meta['source_kind']})")
 
     notes.extend(assert_negative_controls(
         practice.binary, practice.state, practice.env, practice.base,
@@ -884,7 +923,17 @@ def main() -> int:
     os.umask(0o077)
     cache = Path.home() / ".cache"
     cache.mkdir(mode=0o700, exist_ok=True)
-    report: dict[str, object] = {"checks": [], "live": []}
+    report: dict[str, object] = {
+        "provenance": {
+            "run_mode": "scripted_stdio_mcp_not_native_client" if args.binary else "package_smoke_only",
+            "seed_method": "cli",
+            "evidence_origin": "synthetic_harness_transcript",
+            "native_client_proof": "not_run",
+        },
+        "unverified_native_stages": ["native_codex_recall_and_write", "native_claude_recall_and_write"],
+        "checks": [],
+        "live": [],
+    }
 
     if args.package_dir:
         pkg_base = Path(tempfile.mkdtemp(prefix="cp-pkg-", dir=cache))
@@ -903,7 +952,10 @@ def main() -> int:
         live = check_live_isolation_preflight(cache)
         report["live"] = live
         if any(item["status"] != "ready" for item in live):
+            report["provenance"]["native_client_proof"] = "blocked_fail_closed"  # type: ignore[index]
             exit_code = 2
+        else:
+            report["provenance"]["native_client_proof"] = "preflight_ready_not_run"  # type: ignore[index]
 
     print(json.dumps(report, indent=2))
     return exit_code

@@ -22,7 +22,7 @@ args = ["keep-me"]
 [mcp_servers.cairn]
 command = "/absolute/path/to/cairn"
 args = ["mcp", "--socket", "/absolute/path/to/api.sock", "--token-file", "/absolute/path/to/token", "--repo", "/canonical/collection", "--codex-thread", "--client-harness", "codex"]
-enabled_tools = ["cairn_search", "cairn_pull", "cairn_history", "cairn_assessments", "cairn_client_info", "cairn_event_status", "cairn_inbox"]
+enabled_tools = ["cairn_search", "cairn_pull", "cairn_pull_evidence", "cairn_prepare_note", "cairn_history", "cairn_assessments", "cairn_client_info"]
 required = false
 startup_timeout_sec = 15
 ```
@@ -93,15 +93,16 @@ Verify the installation with `cairn connect verify`:
 
 ```text
 cairn connect verify --state-dir "$CAIRN_HOME/connect" --receipt RECEIPT_ID --stage probe
-cairn connect verify --state-dir "$CAIRN_HOME/connect" --receipt RECEIPT_ID --stage open
-cairn connect verify --state-dir "$CAIRN_HOME/connect" --challenge CHALLENGE_ID --stage check --answer answer.json --client-evidence "$HOME/.codex/sessions/2026/12/13/rollout.jsonl"
+cairn connect verify --state-dir "$CAIRN_HOME/connect" --receipt RECEIPT_ID --stage open --seed cli
+cairn connect verify --state-dir "$CAIRN_HOME/connect" --challenge CHALLENGE_ID --stage check --answer answer.json --client-evidence "$HOME/.codex/sessions/2026/12/13/rollout-SESSION_ID.jsonl" --project "$PWD" --session-id SESSION_ID
 ```
 
-`verify` reports five stages (`generated`, `applied`, `server_responding`, `client_seen`, `exact_recall`) and stops at `first_failing`:
+`verify` reports five stages (`generated`, `applied`, `server_responding`, `client_seen`, `exact_recall`), `seed_method`, and an `evidence` provenance block, and stops at `first_failing`:
 
 - `probe` launches the installed command directly to check `generated`, `applied`, and `server_responding`, and reports the active `enabled_tools` allowlist.
-- `check` requires both the recalled answer triple and `--client-evidence` from a fresh Codex rollout JSONL inside `CODEX_HOME/sessions/` showing `cairn_search` followed by a linked whole-body `cairn_pull`. Without evidence, `client_seen` and `exact_recall` report `unverified`.
-- Local JSONL evidence checks session coherence for that user account; it is not cryptographically authenticated against tampering by the same Unix user. Isolated live checks require `CODEX_HOME` authentication without copying `~/.codex` credentials.
+- `check` requires the recalled answer triple, `--client-evidence` from a fresh Codex rollout JSONL inside `CODEX_HOME/sessions/`, and a pinned project (`--project` on preview or check) matching the rollout `cwd`. Pass `--session-id` to bind the verified session ID and filename. Without evidence, `client_seen` and `exact_recall` report `unverified`.
+- Codex evidence checks direct `mcp_servers.cairn` `function_call`/`function_call_output` rollout items and refuses `code_mode` (`exec`) wrappers. On hosts that enable `code_mode_only = true`, pass `--disable code_mode,code_mode_only` when launching verification runs so direct Cairn tool calls appear in the rollout.
+- Local JSONL evidence checks coherence for a same-user writable file (`evidence.source_kind: unauthenticated_client_transcript`); a scripted harness or local file edit satisfies `verify --stage check` without certifying native model inference. Isolated live checks require `CODEX_HOME` authentication without copying `~/.codex` credentials.
 - To inspect unresolved installs or clean up verified leftover temporary files: `cairn connect status --state-dir "$CAIRN_HOME/connect" --repair`.
 - To revert atomically and reinstall cleanly later: `cairn connect undo --state-dir "$CAIRN_HOME/connect" --receipt RECEIPT_ID` (if `config.toml` was hand-edited afterward, undo refuses with a manual repair message).
 

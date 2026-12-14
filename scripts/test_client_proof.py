@@ -71,7 +71,7 @@ class ClientProofUnitTests(unittest.TestCase):
                 seen_envs.append(dict(env or {}))
                 if cmd[0].endswith("claude"):
                     return mock.Mock(returncode=0, stdout=json.dumps({"loggedIn": False, "authMethod": "none"}), stderr="")
-                return mock.Mock(returncode=1, stdout="", stderr="Not logged in")
+                return mock.Mock(returncode=1, stdout="", stderr="SECRET_RAW_DO_NOT_EMIT")
 
             with mock.patch("check_client_proof.shutil.which", side_effect=lambda name: f"/usr/bin/{name}"), \
                  mock.patch("check_client_proof.subprocess.run", side_effect=fake_run):
@@ -80,6 +80,7 @@ class ClientProofUnitTests(unittest.TestCase):
 
         self.assertEqual(len(results), 2)
         self.assertTrue(all(r["status"] == "blocked_fail_closed" and not r["logged_in"] for r in results))
+        self.assertNotIn("SECRET_RAW_DO_NOT_EMIT", json.dumps(results))
         self.assertIn("CLAUDE_CONFIG_DIR", seen_envs[0])
         self.assertIn("CODEX_HOME", seen_envs[1])
 
@@ -108,6 +109,41 @@ class ClientProofUnitTests(unittest.TestCase):
             self.assertEqual(cx_rows[0]["type"], "session_meta")
             self.assertEqual(cx_rows[3]["payload"]["namespace"], "mcp__cairn")
             self.assertEqual(cx_rows[-1]["type"], "event_msg")
+
+    def test_list_index_and_codex_readonly_docs_match_connect(self) -> None:
+        tag = "ABCDEF23"
+        val = "Z" * 26
+        body = f"Practice connection check {tag}.\n\nDecision for practice check {tag}: the practice value is {val}.\n"
+        pull_args = {"receipt_id": "rx1", "handle": "h1"}
+        search_payload = {"index": [{"record_id": "r1", "pull_arguments": pull_args}]}
+        pull_payload = {"selection": {"record": {"record_id": "r1", "version": 2, "body": body}}}
+
+        class FakeMCP:
+            def __init__(self, command, env):
+                self.meta_seen = []
+
+            def request(self, method, params):
+                return {"result": {"tools": [{"name": "cairn_search"}, {"name": "cairn_pull"}]}}
+
+            def call(self, name, arguments, meta=None):
+                self.meta_seen.append((name, meta))
+                obj = search_payload if name == "cairn_search" else pull_payload
+                return json.dumps(obj), obj
+
+            def close(self):
+                pass
+
+        with mock.patch("check_client_proof.MCP", FakeMCP):
+            ans, steps, _ = proof.scripted_mcp_steps(["cairn", "mcp", "--codex-thread"], {}, tag, mode="full")
+        self.assertEqual(ans, {"record_id": "r1", "version": 2, "value": val})
+        self.assertEqual(steps[1]["input"], pull_args)
+
+        repo_root = Path(__file__).resolve().parent.parent
+        codex_doc = (repo_root / "docs" / "mcp" / "codex.md").read_text(encoding="utf-8")
+        want_tools = '["cairn_search", "cairn_pull", "cairn_pull_evidence", "cairn_prepare_note", "cairn_history", "cairn_assessments", "cairn_client_info"]'
+        self.assertIn(want_tools, codex_doc)
+        self.assertNotIn("cairn_event_status", codex_doc)
+        self.assertNotIn("cairn_inbox", codex_doc)
 
 
 if __name__ == "__main__":

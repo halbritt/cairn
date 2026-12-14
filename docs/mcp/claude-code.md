@@ -48,7 +48,7 @@ cairn connect preview \
 cairn connect apply --state-dir "$CAIRN_HOME/connect" --plan PLAN_ID
 ```
 
-For a practice root instead of a live profile, replace `--profile` and `--repo` with `--practice PRACTICE_ROOT --role recall`. Repeat `preview` + `apply` leaves `.mcp.json` untouched (`changed: false`). Start a fresh Claude Code session from the connected project before verifying; already-running sessions keep their old server list.
+For a practice root instead of a live profile, replace `--profile` and `--repo` with `--practice PRACTICE_ROOT --role recall`. If `CLAUDE_CONFIG_DIR` is set instead of using `~/.claude`, pass `--home "$CLAUDE_CONFIG_DIR"` to `preview` and inspect session transcripts under `$CLAUDE_CONFIG_DIR/projects/` instead of `$HOME/.claude/projects/`. Repeat `preview` + `apply` leaves `.mcp.json` untouched (`changed: false`). Start a fresh Claude Code session from the connected project before verifying; already-running sessions keep their old server list.
 
 ## Install the native Windows plugin
 
@@ -116,15 +116,15 @@ Verify the installation with `cairn connect verify`:
 
 ```text
 cairn connect verify --state-dir "$CAIRN_HOME/connect" --receipt RECEIPT_ID --stage probe
-cairn connect verify --state-dir "$CAIRN_HOME/connect" --receipt RECEIPT_ID --stage open
-cairn connect verify --state-dir "$CAIRN_HOME/connect" --challenge CHALLENGE_ID --stage check --answer answer.json --client-evidence "$HOME/.claude/projects/PROJECT/SESSION.jsonl"
+cairn connect verify --state-dir "$CAIRN_HOME/connect" --receipt RECEIPT_ID --stage open --seed cli
+cairn connect verify --state-dir "$CAIRN_HOME/connect" --challenge CHALLENGE_ID --stage check --answer answer.json --client-evidence "$HOME/.claude/projects/PROJECT/SESSION_ID.jsonl" --session-id SESSION_ID
 ```
 
-`verify` reports five stages (`generated`, `applied`, `server_responding`, `client_seen`, `exact_recall`) and stops at `first_failing`:
+`verify` reports five stages (`generated`, `applied`, `server_responding`, `client_seen`, `exact_recall`), `seed_method`, and an `evidence` provenance block, and stops at `first_failing`:
 
 - `probe` launches the installed command directly to check `generated`, `applied`, and `server_responding`.
-- `check` requires both the recalled answer triple and `--client-evidence` from a fresh Claude Code session JSONL under the recall home (`cairn_search` followed by a linked whole-body `cairn_pull`). Without evidence, `client_seen` and `exact_recall` report `unverified`.
-- Local JSONL evidence proves session coherence for that user account; it is not cryptographically authenticated against tampering by the same Unix user. Isolated live checks require `CLAUDE_CONFIG_DIR` authentication without copying `~/.claude` credentials.
+- `check` requires both the recalled answer triple and `--client-evidence` from a fresh Claude Code session JSONL under the recall home (`$HOME/.claude/projects/` or `$CLAUDE_CONFIG_DIR/projects/` when `--home "$CLAUDE_CONFIG_DIR"` was used). Pass `--session-id` to bind the verified `sessionId` and `<SESSION_ID>.jsonl` filename. Without evidence, `client_seen` and `exact_recall` report `unverified`.
+- Local JSONL evidence checks coherence for a same-user writable file (`evidence.source_kind: unauthenticated_client_transcript`); it is not cryptographically authenticated and does not by itself distinguish a scripted harness file from native model inference. Isolated live checks require `CLAUDE_CONFIG_DIR` authentication without copying `~/.claude` credentials.
 - To inspect unresolved installs or clean up verified leftover temporary files: `cairn connect status --state-dir "$CAIRN_HOME/connect" --repair`.
 - To revert atomically and reinstall cleanly later: `cairn connect undo --state-dir "$CAIRN_HOME/connect" --receipt RECEIPT_ID` (if the target was hand-edited afterward, undo refuses with a manual repair message).
 

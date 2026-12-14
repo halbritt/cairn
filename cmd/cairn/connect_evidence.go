@@ -24,6 +24,7 @@ import (
 
 type clientEvidenceSummary struct {
 	SessionID   string
+	Project     string
 	ToolResults int
 	Searches    int
 	LinkedPull  bool
@@ -81,9 +82,27 @@ func readEvidenceFile(receipt connectReceipt, path string) ([]byte, error) {
 }
 
 func clientEvidence(receipt connectReceipt, challenge connectChallenge, answer connectAnswer, path string) (clientEvidenceSummary, error) {
+	return clientEvidenceBound(receipt, challenge, answer, path, receipt.Project, "")
+}
+
+func evidenceMatchesSessionFile(client, path, sessionID string) bool {
+	base := filepath.Base(path)
+	if base == sessionID+".jsonl" {
+		return true
+	}
+	return client == "codex" && strings.HasSuffix(base, "-"+sessionID+".jsonl")
+}
+
+func clientEvidenceBound(receipt connectReceipt, challenge connectChallenge, answer connectAnswer, path, expectedProject, expectedSessionID string) (clientEvidenceSummary, error) {
 	var summary clientEvidenceSummary
 	if path == "" || (receipt.Client != "claude" && receipt.Client != "codex") {
 		return summary, errors.New("no supported client evidence")
+	}
+	if expectedProject == "" {
+		return summary, errors.New("no recall project was pinned on the receipt or --project")
+	}
+	if expectedSessionID != "" && !evidenceMatchesSessionFile(receipt.Client, path, expectedSessionID) {
+		return summary, errors.New("transcript file name does not match --session-id " + expectedSessionID)
 	}
 	data, err := readEvidenceFile(receipt, path)
 	if err != nil {
@@ -96,8 +115,22 @@ func clientEvidence(receipt connectReceipt, challenge connectChallenge, answer c
 	holdsID := func(raw []byte) bool { return bytes.Contains(raw, []byte(challenge.RecordID)) }
 	holdsValue := func(raw []byte) bool { return value != "" && bytes.Contains(raw, []byte(value)) }
 	if receipt.Client == "codex" {
-		return codexClientEvidence(receipt, challenge, data, holdsID, holdsValue)
+		summary, err = codexClientEvidence(challenge, data, expectedProject, holdsID, holdsValue)
+	} else {
+		summary, err = claudeClientEvidence(challenge, data, expectedProject, holdsID, holdsValue)
 	}
+	if err != nil {
+		return summary, err
+	}
+	if expectedSessionID != "" && summary.SessionID != expectedSessionID {
+		return summary, errors.New("transcript session ID " + summary.SessionID + " does not match --session-id " + expectedSessionID)
+	}
+	summary.Project = expectedProject
+	return summary, nil
+}
+
+func claudeClientEvidence(challenge connectChallenge, data []byte, expectedProject string, holdsID, holdsValue func([]byte) bool) (clientEvidenceSummary, error) {
+	var summary clientEvidenceSummary
 	calls := map[string]*evidenceCall{}
 	var pullArguments []any
 	var session string
@@ -145,7 +178,7 @@ func clientEvidence(receipt connectReceipt, challenge connectChallenge, answer c
 			return summary, errors.New(where + "the transcript must hold exactly one session")
 		case item.Cwd == "":
 			return summary, errors.New(where + "message has no cwd")
-		case item.Cwd != receipt.Project:
+		case item.Cwd != expectedProject:
 			return summary, errors.New(where + "the session ran in " + item.Cwd + ", not the recall project")
 		}
 		last, session = at, item.SessionID
@@ -501,14 +534,27 @@ func codexCheckMessageBlocks(where, role string, content json.RawMessage, summar
 	return nil
 }
 
-func codexClientEvidence(receipt connectReceipt, challenge connectChallenge, data []byte, holdsID, holdsValue func([]byte) bool) (clientEvidenceSummary, error) {
+func codexClientEvidence(challenge connectChallenge, data []byte, expectedProject string, holdsID, holdsValue func([]byte) bool) (clientEvidenceSummary, error) {
 	var summary clientEvidenceSummary
 	calls := map[string]*evidenceCall{}
 	var pullArguments []any
-	var session string
+	var session, sessionCwd string
 	var last time.Time
 	var hasMeta, sawCwd bool
 	messages := 0
+	checkCwd := func(where, cwd string) error {
+		if cwd == "" {
+			return nil
+		}
+		if sessionCwd != "" && cwd != sessionCwd {
+			return errors.New(where + "the rollout transcript changed cwd")
+		}
+		if cwd != expectedProject {
+			return errors.New(where + "the session ran in " + cwd + ", not the recall project")
+		}
+		sessionCwd, sawCwd = cwd, true
+		return nil
+	}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 1<<20), 32<<20)
 	for line := 1; scanner.Scan(); line++ {
@@ -565,11 +611,8 @@ func codexClientEvidence(receipt connectReceipt, challenge connectChallenge, dat
 			if session != "" && sid != session {
 				return summary, errors.New(where + "the transcript must hold exactly one session")
 			}
-			if meta.Cwd != "" {
-				if receipt.Project != "" && meta.Cwd != receipt.Project {
-					return summary, errors.New(where + "the session ran in " + meta.Cwd + ", not the recall project")
-				}
-				sawCwd = true
+			if err := checkCwd(where, meta.Cwd); err != nil {
+				return summary, err
 			}
 			session, hasMeta = sid, true
 		case "turn_context":
@@ -582,11 +625,8 @@ func codexClientEvidence(receipt connectReceipt, challenge connectChallenge, dat
 			if holdsID(entry.Payload) || holdsValue(entry.Payload) {
 				return summary, errors.New(where + "turn_context contains the record ID or value")
 			}
-			if ctx.Cwd != "" {
-				if receipt.Project != "" && ctx.Cwd != receipt.Project {
-					return summary, errors.New(where + "the session ran in " + ctx.Cwd + ", not the recall project")
-				}
-				sawCwd = true
+			if err := checkCwd(where, ctx.Cwd); err != nil {
+				return summary, err
 			}
 		default:
 			if err := codexEntryEvidence(where, entry.Type, entry.Payload, at, challenge, calls, &summary, &pullArguments, &messages, holdsID, holdsValue); err != nil {
@@ -600,8 +640,8 @@ func codexClientEvidence(receipt connectReceipt, challenge connectChallenge, dat
 	switch {
 	case !hasMeta:
 		return summary, errors.New("the rollout transcript has no session_meta")
-	case receipt.Project != "" && !sawCwd:
-		return summary, errors.New("the rollout transcript has no cwd matching the recall project")
+	case !sawCwd:
+		return summary, errors.New("the rollout transcript has no cwd")
 	case messages == 0:
 		return summary, errors.New("the transcript holds no messages")
 	case summary.Searches == 0:
@@ -617,15 +657,31 @@ func codexEntryEvidence(where, entryType string, payload json.RawMessage, at tim
 	switch entryType {
 	case "event_msg":
 		var evt struct {
-			Type string `json:"type"`
+			Type       string `json:"type"`
+			Server     string `json:"server"`
+			Invocation struct {
+				Server string `json:"server"`
+			} `json:"invocation"`
 		}
 		if json.Unmarshal(payload, &evt) != nil || evt.Type == "" {
 			return errors.New(where + "invalid event_msg payload")
 		}
 		switch evt.Type {
-		case "agent_message", "task_complete":
+		case "agent_message", "task_complete", "agent_reasoning":
 			if earlyAnswer(payload, *summary, holdsID, holdsValue) {
 				return errors.New(where + "an event message stated the record ID or value before Cairn returned it")
+			}
+		case "mcp_tool_call_end":
+			server := evt.Invocation.Server
+			if server == "" {
+				server = evt.Server
+			}
+			if server == "cairn" {
+				if earlyAnswer(payload, *summary, holdsID, holdsValue) {
+					return errors.New(where + "an event message stated the record ID or value before Cairn returned it")
+				}
+			} else if holdsID(payload) || holdsValue(payload) {
+				return errors.New(where + "a non-cairn mcp_tool_call_end contains the record ID or value")
 			}
 		default:
 			if holdsID(payload) || holdsValue(payload) {

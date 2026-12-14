@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -51,17 +52,28 @@ type connectGrants struct {
 	Basis          string   `json:"basis"`
 }
 
+type connectEvidenceProvenance struct {
+	SourceKind     string `json:"source_kind"`
+	TranscriptFile string `json:"transcript_file,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
+	PinnedSession  string `json:"pinned_session,omitempty"`
+	PinnedProject  string `json:"pinned_project,omitempty"`
+	Note           string `json:"note"`
+}
+
 type connectReport struct {
-	Schema       string         `json:"schema"`
-	ReceiptID    string         `json:"receipt_id"`
-	ChallengeID  string         `json:"challenge_id,omitempty"`
-	Stages       []connectStage `json:"stages"`
-	FirstFailing string         `json:"first_failing,omitempty"`
-	Connected    bool           `json:"connected"`
-	Grants       *connectGrants `json:"grants,omitempty"`
-	FacadeBuild  string         `json:"facade_build,omitempty"`
-	APIBuild     string         `json:"api_build,omitempty"`
-	Limits       []string       `json:"limits"`
+	Schema       string                     `json:"schema"`
+	ReceiptID    string                     `json:"receipt_id"`
+	ChallengeID  string                     `json:"challenge_id,omitempty"`
+	SeedMethod   string                     `json:"seed_method,omitempty"`
+	Evidence     *connectEvidenceProvenance `json:"evidence,omitempty"`
+	Stages       []connectStage             `json:"stages"`
+	FirstFailing string                     `json:"first_failing,omitempty"`
+	Connected    bool                       `json:"connected"`
+	Grants       *connectGrants             `json:"grants,omitempty"`
+	FacadeBuild  string                     `json:"facade_build,omitempty"`
+	APIBuild     string                     `json:"api_build,omitempty"`
+	Limits       []string                   `json:"limits"`
 }
 
 type connectDecoy struct {
@@ -96,7 +108,7 @@ func newReport(receiptID string) *connectReport {
 func connectLimits() []string {
 	return []string{
 		"the probe launches the installed command from this process; it proves the server answers, not that a client connected",
-		"client evidence is a file the same Unix user can write; it is checked for freshness, session, directory and exact tool results but cannot be authenticated",
+		"client evidence is an unauthenticated JSONL file the same Unix user or a scripted harness can write; coherence checks cannot distinguish synthetic files from native inference",
 		"Claude Code enforces no client-side tool allowlist in .mcp.json (ROLE_NOT_ENFORCED); Codex uses enabled_tools in config.toml",
 		"the recall session runs as the same Unix user and could read the practice store outside Cairn",
 	}
@@ -144,6 +156,8 @@ func connectVerify(ctx context.Context, args []string, input io.Reader) (any, er
 	seed := f.String("seed", "", "how open seeds the decision: cli (scripted through the seed profile)")
 	answer := f.String("answer", "", "file holding the recall session's JSON answer, or - for stdin")
 	evidence := f.String("client-evidence", "", "Claude Code session or Codex rollout transcript (JSONL) from the recall home")
+	sessionID := f.String("session-id", "", "optional session identifier to bind to the transcript filename and metadata on --stage check")
+	project := f.String("project", "", "project directory used by the recall session when omitted from the receipt on --stage check")
 	if help, err := parseConnectFlags(f, args); help || err != nil {
 		if help {
 			return commandHelp(connectHelp), nil
@@ -156,7 +170,7 @@ func connectVerify(ctx context.Context, args []string, input io.Reader) (any, er
 	}
 	switch *stage {
 	case "probe":
-		if *challengeID != "" || *seed != "" || *answer != "" || *evidence != "" {
+		if *challengeID != "" || *seed != "" || *answer != "" || *evidence != "" || *sessionID != "" || *project != "" {
 			return nil, invalid("--stage probe takes only --state-dir and --receipt")
 		}
 		receipt, err := loadConnectReceipt(stateDir, *receiptID)
@@ -168,7 +182,7 @@ func connectVerify(ctx context.Context, args []string, input io.Reader) (any, er
 		report.finish()
 		return report, nil
 	case "open":
-		if *challengeID != "" || *answer != "" || *evidence != "" {
+		if *challengeID != "" || *answer != "" || *evidence != "" || *sessionID != "" || *project != "" {
 			return nil, invalid("--stage open takes --state-dir, --receipt and --seed")
 		}
 		if *seed != "cli" {
@@ -181,9 +195,9 @@ func connectVerify(ctx context.Context, args []string, input io.Reader) (any, er
 		return openChallenge(ctx, stateDir, receipt)
 	case "check":
 		if *receiptID != "" || *seed != "" {
-			return nil, invalid("--stage check takes --state-dir, --challenge, --answer and optional --client-evidence")
+			return nil, invalid("--stage check takes --state-dir, --challenge, --answer and optional --client-evidence, --session-id, --project")
 		}
-		return checkChallenge(ctx, stateDir, *challengeID, *answer, *evidence, input)
+		return checkChallenge(ctx, stateDir, *challengeID, *answer, *evidence, *sessionID, *project, input)
 	}
 	return nil, invalid("--stage must be probe, open or check")
 }
@@ -569,7 +583,7 @@ func readConnectAnswer(path string, input io.Reader) (connectAnswer, error) {
 	return answer, nil
 }
 
-func checkChallenge(ctx context.Context, stateDir, challengeID, answerPath, evidencePath string, input io.Reader) (any, error) {
+func checkChallenge(ctx context.Context, stateDir, challengeID, answerPath, evidencePath, sessionID, projectFlag string, input io.Reader) (any, error) {
 	var challenge connectChallenge
 	path, err := connectStatePath(stateDir, "challenges", challengeID, ".json")
 	if err != nil {
@@ -589,14 +603,39 @@ func checkChallenge(ctx context.Context, stateDir, challengeID, answerPath, evid
 	if err != nil {
 		return nil, err
 	}
+	expectedProject := receipt.Project
+	if projectFlag != "" {
+		cleanProject, err := connectAbsolute("--project", projectFlag)
+		if err != nil {
+			return nil, err
+		}
+		if receipt.Project != "" && receipt.Project != cleanProject {
+			return nil, invalid("--project " + cleanProject + " differs from receipt project " + receipt.Project)
+		}
+		expectedProject = cleanProject
+	}
 	report := newReport(receipt.ReceiptID)
 	report.ChallengeID = challengeID
+	report.SeedMethod = challenge.Seed
 	probeStages(ctx, stateDir, receipt, report)
 	if !report.passedThrough("server_responding") {
 		report.finish()
 		return report, nil
 	}
-	evidence, evidenceErr := clientEvidence(receipt, challenge, answer, evidencePath)
+	evidence, evidenceErr := clientEvidenceBound(receipt, challenge, answer, evidencePath, expectedProject, sessionID)
+	provenance := &connectEvidenceProvenance{
+		SourceKind:    "none",
+		PinnedSession: sessionID,
+		PinnedProject: expectedProject,
+		Note:          "no client transcript supplied; client_seen and exact_recall remain unverified",
+	}
+	if evidencePath != "" {
+		provenance.SourceKind = "unauthenticated_client_transcript"
+		provenance.TranscriptFile = filepath.Base(evidencePath)
+		provenance.SessionID = evidence.SessionID
+		provenance.Note = "parsed local user-owned JSONL transcript; file is same-user writable and does not by itself certify native model inference"
+	}
+	report.Evidence = provenance
 	switch {
 	case evidencePath == "":
 		report.set("client_seen", stageUnverified, "no client evidence was supplied; the answer text and server records cannot show that the client itself called Cairn", "rerun check with --client-evidence TRANSCRIPT from the recall session")
@@ -605,11 +644,7 @@ func checkChallenge(ctx context.Context, stateDir, challengeID, answerPath, evid
 	case evidenceErr != nil:
 		report.set("client_seen", stageFail, evidenceErr.Error(), "open a new challenge and use a new session of the recall client")
 	default:
-		where := "in the recall home"
-		if receipt.Project != "" {
-			where = "in " + receipt.Project
-		}
-		report.set("client_seen", stagePass, fmt.Sprintf("session started after the challenge opened, %s; %d successful cairn tool results", where, evidence.ToolResults), "")
+		report.set("client_seen", stagePass, fmt.Sprintf("session started after the challenge opened, in %s; %d successful cairn tool results", expectedProject, evidence.ToolResults), "")
 	}
 	report.set(recallStatus(ctx, receipt, challenge, answer, evidence, evidencePath != "" && evidenceErr == nil))
 	report.finish()
