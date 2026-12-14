@@ -27,7 +27,7 @@ func TestLedgerCLIAndCampaignSendWithoutJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var lastPath string
+	var lastPath, lastAgent, lastExecution string
 	var lastBody map[string]any
 	srcRecID := uuid.NewString()
 	evID := uuid.NewString()
@@ -41,6 +41,8 @@ func TestLedgerCLIAndCampaignSendWithoutJournal(t *testing.T) {
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		lastPath = r.URL.Path
+		lastAgent = r.Header.Get("Cairn-Agent-ID")
+		lastExecution = r.Header.Get("Cairn-Execution-ID")
 		lastBody = nil
 		_ = json.Unmarshal(raw, &lastBody)
 		w.Header().Set("Content-Type", "application/json")
@@ -52,6 +54,8 @@ func TestLedgerCLIAndCampaignSendWithoutJournal(t *testing.T) {
 			ok(core.CampaignLedgerSnapshot{Schema: core.CampaignLedgerSchema, Campaign: core.TeamCampaign{Repo: "repo", Campaign: "alpha"}})
 		case "/v1/ledger-item-set":
 			ok(core.CampaignLedgerItem{Repo: "repo", Campaign: "alpha", Kind: "assignment", ItemKey: "slice-1", Status: "planned", Revision: 1})
+		case "/v1/ledger-successor-briefing":
+			ok(core.CampaignSuccessorBriefing{Campaign: "alpha", Complete: true})
 		case "/v1/ledger-sync-context":
 			ok(core.SyncCampaignContextResult{Repo: "repo", Campaign: "alpha", Principal: "agent/root", DerivedContextSummary: "campaign alpha [root]"})
 		case "/v1/ledger-publish":
@@ -113,6 +117,12 @@ func TestLedgerCLIAndCampaignSendWithoutJournal(t *testing.T) {
 	sessStr := uuid.NewString() + ":" + uuid.NewString()
 	if _, err := run(ctx, []string{"ledger", "sync-context", "--socket", sock, "--token-file", tok, "--session", sessStr, "--repo", "repo", "--campaign", "alpha"}, strings.NewReader("")); err != nil || lastPath != "/v1/ledger-sync-context" {
 		t.Fatalf("ledger sync-context failed: path=%s err=%v", lastPath, err)
+	}
+	agentID, executionID, _ := strings.Cut(sessStr, ":")
+	if _, err := run(ctx, []string{"ledger", "successor-briefing", "--socket", sock, "--token-file", tok,
+		"--session", sessStr, "--campaign", "alpha", "--budget", "1024", "--cursor", "page-token"}, strings.NewReader("")); err != nil || lastPath != "/v1/ledger-successor-briefing" || lastBody["campaign"] != "alpha" ||
+		lastBody["budget"] != float64(1024) || lastBody["cursor"] != "page-token" || lastAgent != agentID || lastExecution != executionID {
+		t.Fatalf("ledger successor-briefing: path=%s body=%+v session=%s:%s err=%v", lastPath, lastBody, lastAgent, lastExecution, err)
 	}
 	// 4. ledger publish
 	if _, err := run(ctx, []string{"ledger", "publish", "--socket", sock, "--token-file", tok, "--repo", "repo", "--campaign", "alpha", "--op-key", "op-pub-1", "--to", "agent/w1", "--kind", "request", "--version", "1", "--item-key", "slice-1", srcRecID}, strings.NewReader("")); err != nil || lastPath != "/v1/ledger-publish" || lastBody["op_key"] != "op-pub-1" {

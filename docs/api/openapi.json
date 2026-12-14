@@ -1977,6 +1977,225 @@
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.CampaignAckRequest"
       },
+      "core.CampaignBriefingCoverage": {
+        "properties": {
+          "deliveries_per_request": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "ledger": {
+            "type": "string"
+          },
+          "ledger_links": {
+            "type": "boolean"
+          },
+          "recent_requests": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "replies_per_delivery": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deliveries_per_request",
+          "ledger",
+          "ledger_links",
+          "recent_requests",
+          "replies_per_delivery"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.CampaignBriefingCoverage"
+      },
+      "core.CampaignBriefingDelivery": {
+        "properties": {
+          "completed_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "delivery_id": {
+            "type": "string"
+          },
+          "reply_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reply_event_id": {
+            "type": "string"
+          },
+          "reply_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecordVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "delivery_id",
+          "state"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.CampaignBriefingDelivery"
+      },
+      "core.CampaignBriefingItem": {
+        "properties": {
+          "age_seconds": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "changed_since_review": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "delivery_id": {
+            "type": "string"
+          },
+          "due_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.CampaignBriefingRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecordVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "result_role": {
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecordVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "age_seconds",
+          "id",
+          "kind",
+          "updated_at"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.CampaignBriefingItem"
+      },
+      "core.CampaignBriefingRequest": {
+        "properties": {
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/core.CampaignBriefingDelivery"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "deliveries_more": {
+            "type": "boolean"
+          },
+          "expect_by": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "missing_visible_reply": {
+            "type": "boolean"
+          },
+          "published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "task_outcome": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "deliveries",
+          "deliveries_more",
+          "missing_visible_reply",
+          "published_at",
+          "task_outcome"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.CampaignBriefingRequest"
+      },
       "core.CampaignCompleteRequest": {
         "properties": {
           "body": {
@@ -5458,6 +5677,109 @@
         ],
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.CampaignStartTransition"
+      },
+      "core.CampaignSuccessorBriefing": {
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "campaign": {
+            "type": "string"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/core.CampaignBriefingCoverage"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/core.CampaignBriefingItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "minimum_next_page_bytes": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "as_of",
+          "campaign",
+          "complete",
+          "coverage",
+          "items",
+          "schema"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.CampaignSuccessorBriefing"
+      },
+      "core.CampaignSuccessorBriefingRequest": {
+        "properties": {
+          "budget": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "campaign": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "campaign"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.CampaignSuccessorBriefingRequest"
+      },
+      "core.CampaignSuccessorBriefingRequest.accepted": {
+        "additionalProperties": false,
+        "properties": {
+          "budget": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "campaign": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.CampaignSuccessorBriefingRequest"
       },
       "core.CancelWaitRequest": {
         "properties": {
@@ -44040,6 +44362,166 @@
         "x-cairn-request-limit-bytes": 524288,
         "x-cairn-requires-local-destination": false,
         "x-cairn-retry": "idempotent",
+        "x-cairn-session-headers": "optional",
+        "x-cairn-source": "campaign_ledger.go"
+      }
+    },
+    "/v1/ledger-successor-briefing": {
+      "post": {
+        "operationId": "ledger-successor-briefing",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentID"
+          },
+          {
+            "$ref": "#/components/parameters/ExecutionID"
+          },
+          {
+            "$ref": "#/components/parameters/Protocol"
+          },
+          {
+            "$ref": "#/components/parameters/RelayProtocol"
+          },
+          {
+            "$ref": "#/components/parameters/ClientDiagnostics"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "budget": {
+                        "maximum": 9223372036854775807,
+                        "minimum": -9223372036854775808,
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "cairn_protocol": {
+                        "description": "Reserved client minimum protocol guard; requires canonical decimal integer syntax, verified and removed before decoding. Older servers refuse it as an unknown field.",
+                        "maximum": 9999,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "campaign": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "cursor": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "repo": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": "object",
+                    "x-go-type": "github.com/halbritt/cairn/core.CampaignSuccessorBriefingRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "description": "Exactly one JSON value. Accepted input: unknown fields are refused; absent and null fields decode as zero values; keys match case-insensitively (encoding/json). Send the canonical shape.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "admission": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/core.CampaignSuccessorBriefing"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "const": true
+                    },
+                    "protocol": {
+                      "$ref": "#/components/schemas/localapi.ProtocolRange"
+                    },
+                    "refusal_id": {
+                      "type": "string"
+                    },
+                    "schema": {
+                      "const": "cairn.response/1"
+                    },
+                    "status": {
+                      "const": "OK"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "ok",
+                    "protocol",
+                    "schema",
+                    "status"
+                  ],
+                  "type": "object",
+                  "x-go-type": "github.com/halbritt/cairn/localapi.response"
+                }
+              }
+            },
+            "description": "Success envelope"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-cairn-canonical-request": {
+          "$ref": "#/components/schemas/core.CampaignSuccessorBriefingRequest"
+        },
+        "x-cairn-go-types": {
+          "request": "github.com/halbritt/cairn/core.CampaignSuccessorBriefingRequest",
+          "response": "github.com/halbritt/cairn/core.CampaignSuccessorBriefing"
+        },
+        "x-cairn-local-roles": [
+          "agent",
+          "observer"
+        ],
+        "x-cairn-remote": "denied",
+        "x-cairn-remote-roles": [],
+        "x-cairn-request-limit-bytes": 131072,
+        "x-cairn-requires-local-destination": false,
+        "x-cairn-retry": "read",
         "x-cairn-session-headers": "optional",
         "x-cairn-source": "campaign_ledger.go"
       }

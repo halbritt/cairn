@@ -27,6 +27,7 @@ Subcommands:
   cairn ledger send --campaign NAME --op-key KEY (--to PRINCIPAL | --topic TOPIC | --pool POOL [--workspace PATH --harness NAME --model NAME --capability CAP]) --kind EVENT_KIND --stdin [--plain] [--shareable] [--source-kind NOTE_KIND] [--summary TEXT] [--blocker] [--action none|review|decide] [--supersedes KEY] [--causation-id UUID] [--correlation-id UUID] [--expect-by RFC3339] [--expect-next-by RFC3339] [--item-key KEY] [--item-kind KIND] [--item-status STATUS]
   cairn ledger complete --campaign NAME --op-key KEY [--lease LEASE_UUID] --stdin [--shareable] [--source-kind NOTE_KIND] [--reply-to PRINCIPAL] [--causation-id UUID] [--correlation-id UUID] [--summary TEXT] [--item-key KEY] [--item-status STATUS] [--item-result-role deliverable|evidence] DELIVERY_UUID
   cairn ledger ack --campaign NAME --op-key KEY [--lease LEASE_UUID] [--disposition handled|ignored|failed] [--code CODE] [--item-key KEY] [--item-kind KIND] [--item-status STATUS] DELIVERY_UUID
+  cairn ledger successor-briefing --campaign NAME --session AGENT_UUID:EXECUTION_UUID [--budget BYTES] [--cursor CURSOR]
   cairn ledger handoff-check --campaign NAME
   cairn ledger compact --campaign NAME [--request-id UUID]
   cairn ledger handoff --campaign NAME [--if-needed] (--to-session AGENT_UUID:EXECUTION_UUID | --to-agent-id UUID --to-execution-id UUID | --new-binding BINDING --new-native-session NATIVE_ID [--workspace PATH --harness NAME --project NAME --model NAME --delivery-mode existing-session|fresh-worker]) [--shareable] [--reason TEXT] [--note TEXT] [--request-id UUID]
@@ -102,9 +103,12 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 		return commandHelp(ledgerHelp), nil
 	}
 	subcommand := args[0]
+	if subcommand == "successor-briefing" {
+		return ledgerSuccessorBriefingCommand(ctx, args[1:], client, callerSession)
+	}
 	allowedSub, validSub := ledgerSubcommandAllowedFlags[subcommand]
 	if !validSub {
-		return nil, invalid("unknown ledger subcommand; expected get, set, sync-context, delta, history, publish, send, complete, ack, handoff-check, compact, or handoff")
+		return nil, invalid("unknown ledger subcommand; expected get, set, sync-context, delta, history, publish, send, complete, ack, handoff-check, compact, successor-briefing, or handoff")
 	}
 	f := flags("ledger " + subcommand)
 	connection := registerLedgerConnectionFlags(f)
