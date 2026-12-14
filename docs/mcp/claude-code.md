@@ -1,9 +1,54 @@
 # Use Cairn in Claude Code
 
 If Cairn is already installed in your Claude Code session,
-[verify the connection](overview.md#verify-the-connection). To set it up, use
-the [connection variables](overview.md#choose-your-client) for your installation
-and choose labels for the task.
+[verify the connection](overview.md#verify-the-connection). To connect a
+project safely without writing files blindly, use `cairn connect` or copy one of
+the least-privilege project entries below.
+
+## Copyable project entry and guided connect
+
+For project scope, Claude Code reads `.mcp.json` in the project directory. `cairn connect` previews the exact redacted diff before modifying `.mcp.json`, refuses to touch unrelated servers, makes zero byte changes on repeat runs, and records a backup so `undo` restores your original file byte for byte.
+
+Clean `.mcp.json` (or merge `"cairn"` into `"mcpServers"` alongside existing entries such as `"other"`):
+
+```json
+{
+  "mcpServers": {
+    "other": {
+      "command": "echo",
+      "args": ["keep-me"]
+    },
+    "cairn": {
+      "command": "/absolute/path/to/cairn",
+      "args": [
+        "mcp",
+        "--socket", "/absolute/path/to/api.sock",
+        "--token-file", "/absolute/path/to/token",
+        "--repo", "/canonical/collection",
+        "--task", "connect",
+        "--run", "claude",
+        "--client-harness", "claude"
+      ]
+    }
+  }
+}
+```
+
+Least-privilege defaults and warnings:
+
+- `cairn connect` configures memory tools only (`--tools memory` or `--tools read-only`; `--tools messaging` and `--tools documentarian` are refused by default).
+- `.mcp.json` has no client-side tool allowlist (`ROLE_NOT_ENFORCED`); all 10 served memory tools remain callable unless you restrict them with Claude Code's tool permissions.
+
+Preview, inspect the redacted diff, apply with consent, and restart Claude Code (see [connect reference](../reference/connect.md)):
+
+```text
+cairn connect preview \
+  --client claude --home "$HOME" --project "$PWD" \
+  --profile PROFILE_NAME --repo "$CAIRN_COLLECTION"
+cairn connect apply --state-dir "$CAIRN_HOME/connect" --plan PLAN_ID
+```
+
+For a practice root instead of a live profile, replace `--profile` and `--repo` with `--practice PRACTICE_ROOT --role recall`. Repeat `preview` + `apply` leaves `.mcp.json` untouched (`changed: false`). Start a fresh Claude Code session from the connected project before verifying; already-running sessions keep their old server list.
 
 ## Install the native Windows plugin
 
@@ -67,7 +112,23 @@ scope. See `cairn claude-config --help` for the full generator options.
 
 ## Check a fresh session
 
-Use the [read and write checks](overview.md#verify-the-connection) in the
+Verify the installation with `cairn connect verify`:
+
+```text
+cairn connect verify --state-dir "$CAIRN_HOME/connect" --receipt RECEIPT_ID --stage probe
+cairn connect verify --state-dir "$CAIRN_HOME/connect" --receipt RECEIPT_ID --stage open
+cairn connect verify --state-dir "$CAIRN_HOME/connect" --challenge CHALLENGE_ID --stage check --answer answer.json --client-evidence "$HOME/.claude/projects/PROJECT/SESSION.jsonl"
+```
+
+`verify` reports five stages (`generated`, `applied`, `server_responding`, `client_seen`, `exact_recall`) and stops at `first_failing`:
+
+- `probe` launches the installed command directly to check `generated`, `applied`, and `server_responding`.
+- `check` requires both the recalled answer triple and `--client-evidence` from a fresh Claude Code session JSONL under the recall home (`cairn_search` followed by a linked whole-body `cairn_pull`). Without evidence, `client_seen` and `exact_recall` report `unverified`.
+- Local JSONL evidence proves session coherence for that user account; it is not cryptographically authenticated against tampering by the same Unix user. Isolated live checks require `CLAUDE_CONFIG_DIR` authentication without copying `~/.claude` credentials.
+- To inspect unresolved installs or clean up verified leftover temporary files: `cairn connect status --state-dir "$CAIRN_HOME/connect" --repair`.
+- To revert atomically and reinstall cleanly later: `cairn connect undo --state-dir "$CAIRN_HOME/connect" --receipt RECEIPT_ID` (if the target was hand-edited afterward, undo refuses with a manual repair message).
+
+You can also run the [read and write checks](overview.md#verify-the-connection) in the
 session you launched. Follow Claude Code's permission prompts when they
 appear. Fixed task/run labels group retrievals until you change them.
 The `--client-harness claude` label identifies the launcher in

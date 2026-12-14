@@ -1,8 +1,47 @@
 # Use Cairn in Codex
 
 If Cairn is already installed in your Codex session,
-[verify the connection](overview.md#verify-the-connection). To set it up,
-generate an MCP entry and add it to your Codex configuration.
+[verify the connection](overview.md#verify-the-connection). To connect a Codex
+home safely without rewriting custom settings, use `cairn connect` or copy one
+of the least-privilege `[mcp_servers.cairn]` entries below.
+
+## Copyable config entry and guided connect
+
+For Codex, Cairn adds one `[mcp_servers.cairn]` table to `$CODEX_HOME/config.toml` (typically `~/.codex/config.toml`). `cairn connect` splices that table textually so comments, unrelated entries like `[mcp_servers.other]`, and root TOML keys stay intact, writes zero bytes on repeat runs, and saves a backup for atomic `undo`.
+
+Clean `config.toml` (or append `[mcp_servers.cairn]` after any existing root keys and custom servers):
+
+```toml
+# Existing settings and servers stay untouched.
+model = "gpt-5"
+
+[mcp_servers.other]
+command = "echo"
+args = ["keep-me"]
+
+[mcp_servers.cairn]
+command = "/absolute/path/to/cairn"
+args = ["mcp", "--socket", "/absolute/path/to/api.sock", "--token-file", "/absolute/path/to/token", "--repo", "/canonical/collection", "--codex-thread", "--client-harness", "codex"]
+enabled_tools = ["cairn_search", "cairn_pull", "cairn_history", "cairn_assessments", "cairn_client_info", "cairn_event_status", "cairn_inbox"]
+required = false
+startup_timeout_sec = 15
+```
+
+Least-privilege defaults:
+
+- With `--practice ... --role recall`, `cairn connect` defaults to `--tools read-only`, pinning `enabled_tools` to the 7 read-only tools above (`--tools memory` allows all 10 served memory tools).
+- Messaging/documentarian (`--tools messaging`, `--tools documentarian`) remain disabled by default and are refused by `connect`; use `cairn codex-config` manually if explicitly desired.
+
+Preview, inspect the redacted diff, apply with consent, and start a fresh Codex session (see [connect reference](../reference/connect.md)):
+
+```text
+cairn connect preview \
+  --client codex --home "$HOME/.codex" \
+  --profile PROFILE_NAME --repo "$CAIRN_COLLECTION"
+cairn connect apply --state-dir "$CAIRN_HOME/connect" --plan PLAN_ID
+```
+
+For a practice root, replace `--profile` and `--repo` with `--practice PRACTICE_ROOT --role recall` (pass `--tools memory` only if write/ack tools are needed). Repeat `preview` + `apply` leaves `config.toml` untouched (`changed: false`). Start a fresh Codex session from the connected home so the new server entry loads.
 
 ## Native Windows plugin
 
@@ -49,6 +88,22 @@ two modes. Missing native thread metadata is refused in thread mode. These label
 organize retrieval and are not authenticated execution identities.
 
 ## Check a fresh session
+
+Verify the installation with `cairn connect verify`:
+
+```text
+cairn connect verify --state-dir "$CAIRN_HOME/connect" --receipt RECEIPT_ID --stage probe
+cairn connect verify --state-dir "$CAIRN_HOME/connect" --receipt RECEIPT_ID --stage open
+cairn connect verify --state-dir "$CAIRN_HOME/connect" --challenge CHALLENGE_ID --stage check --answer answer.json --client-evidence "$HOME/.codex/sessions/2026/12/13/rollout.jsonl"
+```
+
+`verify` reports five stages (`generated`, `applied`, `server_responding`, `client_seen`, `exact_recall`) and stops at `first_failing`:
+
+- `probe` launches the installed command directly to check `generated`, `applied`, and `server_responding`, and reports the active `enabled_tools` allowlist.
+- `check` requires both the recalled answer triple and `--client-evidence` from a fresh Codex rollout JSONL inside `CODEX_HOME/sessions/` showing `cairn_search` followed by a linked whole-body `cairn_pull`. Without evidence, `client_seen` and `exact_recall` report `unverified`.
+- Local JSONL evidence checks session coherence for that user account; it is not cryptographically authenticated against tampering by the same Unix user. Isolated live checks require `CODEX_HOME` authentication without copying `~/.codex` credentials.
+- To inspect unresolved installs or clean up verified leftover temporary files: `cairn connect status --state-dir "$CAIRN_HOME/connect" --repair`.
+- To revert atomically and reinstall cleanly later: `cairn connect undo --state-dir "$CAIRN_HOME/connect" --receipt RECEIPT_ID` (if `config.toml` was hand-edited afterward, undo refuses with a manual repair message).
 
 Start a fresh Codex session and follow the
 [read and write checks](overview.md#verify-the-connection).

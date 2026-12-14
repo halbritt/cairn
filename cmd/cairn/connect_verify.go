@@ -97,7 +97,7 @@ func connectLimits() []string {
 	return []string{
 		"the probe launches the installed command from this process; it proves the server answers, not that a client connected",
 		"client evidence is a file the same Unix user can write; it is checked for freshness, session, directory and exact tool results but cannot be authenticated",
-		"Codex session evidence is not supported in v1, so Codex client_seen and whole-pull recall stay unverified",
+		"Claude Code enforces no client-side tool allowlist in .mcp.json (ROLE_NOT_ENFORCED); Codex uses enabled_tools in config.toml",
 		"the recall session runs as the same Unix user and could read the practice store outside Cairn",
 	}
 }
@@ -143,7 +143,7 @@ func connectVerify(ctx context.Context, args []string, input io.Reader) (any, er
 	stage := f.String("stage", "", "probe, open or check")
 	seed := f.String("seed", "", "how open seeds the decision: cli (scripted through the seed profile)")
 	answer := f.String("answer", "", "file holding the recall session's JSON answer, or - for stdin")
-	evidence := f.String("client-evidence", "", "Claude Code session transcript (JSONL) from the recall home")
+	evidence := f.String("client-evidence", "", "Claude Code session or Codex rollout transcript (JSONL) from the recall home")
 	if help, err := parseConnectFlags(f, args); help || err != nil {
 		if help {
 			return commandHelp(connectHelp), nil
@@ -600,12 +600,16 @@ func checkChallenge(ctx context.Context, stateDir, challengeID, answerPath, evid
 	switch {
 	case evidencePath == "":
 		report.set("client_seen", stageUnverified, "no client evidence was supplied; the answer text and server records cannot show that the client itself called Cairn", "rerun check with --client-evidence TRANSCRIPT from the recall session")
-	case receipt.Client != "claude":
-		report.set("client_seen", stageUnverified, "client evidence for "+receipt.Client+" is not supported in v1", "")
+	case receipt.Client != "claude" && receipt.Client != "codex":
+		report.set("client_seen", stageUnverified, "client evidence for "+receipt.Client+" is not supported", "")
 	case evidenceErr != nil:
 		report.set("client_seen", stageFail, evidenceErr.Error(), "open a new challenge and use a new session of the recall client")
 	default:
-		report.set("client_seen", stagePass, fmt.Sprintf("session started after the challenge opened, in %s; %d successful cairn tool results", receipt.Project, evidence.ToolResults), "")
+		where := "in the recall home"
+		if receipt.Project != "" {
+			where = "in " + receipt.Project
+		}
+		report.set("client_seen", stagePass, fmt.Sprintf("session started after the challenge opened, %s; %d successful cairn tool results", where, evidence.ToolResults), "")
 	}
 	report.set(recallStatus(ctx, receipt, challenge, answer, evidence, evidencePath != "" && evidenceErr == nil))
 	report.finish()

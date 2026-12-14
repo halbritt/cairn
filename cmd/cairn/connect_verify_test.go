@@ -203,10 +203,10 @@ func TestClientEvidenceAcceptsOnlyACoherentFreshSessionWithALinkedWholePull(t *t
 	if _, err := clientEvidence(f.receipt, f.challenge, f.answer, goodPath); err == nil {
 		t.Error("world-writable transcript accepted")
 	}
-	codex := f.receipt
-	codex.Client = "codex"
-	if _, err := clientEvidence(codex, f.challenge, f.answer, goodPath); err == nil {
-		t.Error("Codex evidence accepted in v1")
+	other := f.receipt
+	other.Client = "other"
+	if _, err := clientEvidence(other, f.challenge, f.answer, goodPath); err == nil {
+		t.Error("unsupported client evidence accepted")
 	}
 }
 
@@ -289,5 +289,77 @@ func TestWithoutCairnEnvDropsEveryInheritedTarget(t *testing.T) {
 	kept := withoutCairnEnv([]string{"HOME=/h", "CAIRN_COLLECTION=x", "CAIRN_REPO=y", "CAIRN_TEST_DATABASE_URL=z", "CAIRN_SOCKET=s", "PATH=/bin", "XCAIRN_KEEP=1"})
 	if strings.Join(kept, " ") != "HOME=/h PATH=/bin XCAIRN_KEEP=1" {
 		t.Fatalf("kept %v", kept)
+	}
+}
+
+func TestCodexClientEvidenceAcceptsValidRolloutsAndRefusesBypass(t *testing.T) {
+	f := newEvidenceFixture(t)
+	f.receipt.Client = "codex"
+	f.dir = filepath.Join(f.receipt.Home, "sessions", "2026", "12", "13")
+	if err := os.MkdirAll(f.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	after := f.challenge.OpenedAt.Add(time.Minute)
+	ts := func(n int) string { return after.Add(time.Duration(n) * time.Second).Format(time.RFC3339Nano) }
+	line := func(n int, kind string, payload any) tline {
+		return tline{"timestamp": ts(n), "type": kind, "payload": payload}
+	}
+	mustJSON := func(v any) string { raw, _ := json.Marshal(v); return string(raw) }
+	searchOut := mustJSON(map[string]any{"index": map[string]any{"entries": []any{map[string]any{"pull_arguments": testPullArguments}}}})
+	pullOut := mustJSON(map[string]any{"selection": map[string]any{"record": f.whole()}})
+
+	good := []tline{
+		line(0, "session_meta", tline{"id": "codex-s1", "timestamp": ts(0), "cwd": f.receipt.Project}),
+		line(1, "turn_context", tline{"cwd": f.receipt.Project}),
+		line(2, "response_item", tline{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "Look up TAG12345 via Cairn."}}}),
+		line(3, "response_item", tline{"type": "function_call", "call_id": "c1", "namespace": "mcp__cairn", "name": "cairn_search", "arguments": mustJSON(map[string]any{"query": "TAG12345"})}),
+		line(4, "response_item", tline{"type": "function_call_output", "call_id": "c1", "output": searchOut}),
+		line(5, "response_item", tline{"type": "function_call", "call_id": "c2", "namespace": "mcp__cairn__", "name": "cairn_pull", "arguments": mustJSON(testPullArguments)}),
+		line(6, "response_item", tline{"type": "function_call_output", "call_id": "c2", "output": pullOut}),
+		line(7, "response_item", tline{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": mustJSON(f.answer)}}}),
+		line(8, "event_msg", tline{"type": "task_complete", "last_agent_message": mustJSON(f.answer)}),
+	}
+	summary, err := clientEvidence(f.receipt, f.challenge, f.answer, f.write(t, "rollout-good", good))
+	if err != nil || !summary.WholePull || !summary.LinkedPull || summary.SessionID != "codex-s1" || summary.Searches != 1 {
+		t.Fatalf("good codex rollout: %+v %v", summary, err)
+	}
+
+	flat := append([]tline(nil), good[:3]...)
+	flat = append(flat,
+		line(3, "response_item", tline{"type": "function_call", "call_id": "c1", "name": "mcp__cairn__cairn_search", "arguments": mustJSON(map[string]any{"query": "TAG12345"})}),
+		line(4, "response_item", tline{"type": "function_call_output", "call_id": "c1", "output": []any{map[string]any{"type": "input_text", "text": searchOut}}}),
+		line(5, "response_item", tline{"type": "function_call", "call_id": "c2", "name": "mcp__cairn__cairn_pull", "arguments": mustJSON(testPullArguments)}),
+		line(6, "response_item", tline{"type": "function_call_output", "call_id": "c2", "output": []any{map[string]any{"type": "output_text", "text": pullOut}}}),
+		good[7],
+	)
+	if summary, err := clientEvidence(f.receipt, f.challenge, f.answer, f.write(t, "rollout-flat", flat)); err != nil || !summary.WholePull {
+		t.Fatalf("flat codex rollout: %+v %v", summary, err)
+	}
+
+	partialOut := mustJSON(map[string]any{"selection": map[string]any{"record": map[string]any{"record_id": f.challenge.RecordID, "version": 2, "body": "partial"}}})
+	partial := append([]tline(nil), good[:6]...)
+	partial = append(partial, line(6, "response_item", tline{"type": "function_call_output", "call_id": "c2", "output": partialOut}))
+	if s, err := clientEvidence(f.receipt, f.challenge, f.answer, f.write(t, "rollout-partial", partial)); err != nil || s.WholePull {
+		t.Fatalf("partial codex pull: %+v %v", s, err)
+	}
+
+	for name, lines := range map[string][]tline{
+		"pull-only":    {good[0], good[2], good[5], good[6]},
+		"other-server": {good[0], good[2], line(3, "response_item", tline{"type": "function_call", "call_id": "c1", "namespace": "mcp__other", "name": "cairn_search", "arguments": "{}"}), line(4, "response_item", tline{"type": "function_call_output", "call_id": "c1", "output": searchOut})},
+		"bash-leak":    {good[0], good[2], line(3, "response_item", tline{"type": "function_call", "call_id": "b1", "name": "exec_command", "arguments": "{}"}), line(4, "response_item", tline{"type": "function_call_output", "call_id": "b1", "output": f.body})},
+		"wrong-cwd":    append([]tline{line(0, "session_meta", tline{"id": "s1", "cwd": "/tmp/other"})}, good[2:]...),
+		"early-answer": append([]tline{good[0], good[2], line(3, "event_msg", tline{"type": "agent_message", "message": f.answer.Value})}, good[3:]...),
+		"stale-entry":  append([]tline{line(0, "session_meta", tline{"id": "s1", "timestamp": f.challenge.OpenedAt.Add(-time.Second).Format(time.RFC3339Nano), "cwd": f.receipt.Project})}, good[2:]...),
+	} {
+		if _, err := clientEvidence(f.receipt, f.challenge, f.answer, f.write(t, "bad-"+name, lines)); err == nil {
+			t.Errorf("%s rollout unexpectedly accepted", name)
+		}
+	}
+
+	outside := filepath.Join(f.receipt.Home, "rollout-outside.jsonl")
+	raw, _ := os.ReadFile(filepath.Join(f.dir, "rollout-good.jsonl"))
+	os.WriteFile(outside, raw, 0o600)
+	if _, err := clientEvidence(f.receipt, f.challenge, f.answer, outside); err == nil || !strings.Contains(err.Error(), "sessions directory") {
+		t.Errorf("codex rollout outside sessions dir accepted: %v", err)
 	}
 }

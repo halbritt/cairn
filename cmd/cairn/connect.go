@@ -60,9 +60,10 @@ so. The facade serves the memory tools in both cases.
 Verify reports five stages separately: generated, applied, server_responding,
 client_seen and exact_recall. The probe launches the installed command itself;
 it proves the server answers, never that a client connected. client_seen and
-whole-pull recall need client evidence (a Claude Code session transcript from
-the recall home); without it those stages are reported unverified. A pasted
-answer, a scope label or server records alone never establish them.
+whole-pull recall need client evidence (a Claude Code session or Codex rollout
+transcript from the recall home); without it those stages are reported
+unverified. A pasted answer, a scope label or server records alone never
+establish them.
 
 State lives in the practice root's connect directory, or CAIRN_HOME/connect
 for --profile. Connect never reads a token, restarts a client, or edits global
