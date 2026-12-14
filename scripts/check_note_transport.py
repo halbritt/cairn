@@ -143,7 +143,7 @@ def check_opencode_session(opencode, output, connection, binary, environment):
     cases.append(('filtered-search', 'cairn_search', dict(query=marker, kinds=['decision'])))
     cases.append(('retained-history', 'cairn_history', dict(record_id=seed['record_id'], version=1)))
     cases.append(('adapter-kinds', 'cairn_search', dict(query=marker, kinds='decision')))
-    report = check(opencode, output, connection=connection, extra_cases=cases)
+    report = check(opencode, output, connection=connection, extra_cases=cases, fixture_root=output.parent)
     results = {name: json.loads(report['results'][name]) for name, _, _ in cases if not name.startswith('adapter-')}
     assert results['replace-note']['version'] == 2 and results['replace-note'] == results['replace-retry']
     assert operator(binary, environment, 'get', record_id=replace_seed['record_id'])['body'] == 'Selected fixture for corrected-session large edits'

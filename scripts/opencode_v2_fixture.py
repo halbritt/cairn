@@ -1,0 +1,203 @@
+"""Run a native OpenCode V2 project against a private scripted provider."""
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import uuid
+
+
+def native_opencode(binary=None):
+    selected = binary or os.environ.get("CAIRN_OPENCODE_TEST_BINARY") or "opencode"
+    found = shutil.which(selected)
+    if not found:
+        raise RuntimeError(f"OpenCode V2 executable required: {selected}")
+    version = subprocess.run([found, "--version"], check=True, capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, timeout=10).stdout.strip()
+    if not version.removeprefix("opencode ").removeprefix("v").startswith("2."):
+        raise RuntimeError(f"OpenCode V2 required, found {version!r} at {found}")
+    return str(Path(found).resolve())
+
+
+def zod_package():
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    directory = os.environ.get("CAIRN_OPENCODE_ZOD_DIR")
+    package = Path(directory) if directory else config / "opencode/node_modules/zod"
+    if not (package / "package.json").is_file():
+        raise RuntimeError("Set CAIRN_OPENCODE_ZOD_DIR to an existing Zod 4 package directory (offline fixture)")
+    if not json.loads((package / "package.json").read_text())["version"].startswith("4."):
+        raise RuntimeError("OpenCode V2 fixtures require Zod 4")
+    return package
+
+
+class NativeOpenCode:
+    def __init__(self, binary, root, work, permissions, *, binds=()):
+        self.binary = binary
+        self.root = root
+        self.work = work
+        self.binds = binds
+        self.environment = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(work / "home"),
+            "XDG_CONFIG_HOME": str(work / "config"),
+            "XDG_CACHE_HOME": str(work / "cache"),
+            "XDG_DATA_HOME": str(work / "data"),
+            "XDG_STATE_HOME": str(work / "state"),
+            "OPENCODE_CONFIG": str(work / "opencode.json"),
+            "OPENCODE_DISABLE_AUTOUPDATE": "true",
+            "OPENCODE_DISABLE_MODELS_FETCH": "true",
+            "OPENCODE_DISABLE_FILEWATCHER": "true",
+        }
+        for folder in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+            Path(self.environment[folder]).mkdir(parents=True, exist_ok=True)
+        plugins = work / ".opencode/plugins"
+        plugins.mkdir(parents=True, exist_ok=True)
+        adapter = Path(__file__).resolve().parents[1] / "integrations/opencode/native-v2.ts"
+        shutil.copyfile(adapter, plugins / "cairn-native-v2.ts")
+        modules = work / ".opencode/node_modules"
+        modules.mkdir(exist_ok=True)
+        if not (modules / "zod").exists():
+            shutil.copytree(zod_package(), modules / "zod")
+        self.permissions = permissions
+
+    def run(self, calls, *, extra_env=None, unadvertised=()):
+        from fixture_sandbox import sandbox_command
+
+        script = Path(__file__).resolve()
+        mounts = [(self.binary, self.binary, "ro"), (str(script), "/fixture.py", "ro"), *self.binds]
+        env = {**self.environment, **(extra_env or {})}
+        command = sandbox_command(self.root, self.work.relative_to(self.root), mounts, env,
+                                  ["/usr/bin/python3", "/fixture.py", self.binary], include_home_go=False)
+        command.insert(1, "--unshare-net")
+        request = {"calls": calls, "permissions": self.permissions, "unadvertised": list(unadvertised)}
+        result = subprocess.run(command, input=json.dumps(request), capture_output=True, text=True, timeout=65)
+        if result.returncode:
+            raise AssertionError(result.stderr or result.stdout)
+        return json.loads(result.stdout)
+
+    def invoke(self, name, args, expect_error=None, *, extra_env=None, advertised=True):
+        call_id = "call_" + uuid.uuid4().hex
+        response = self.run([(call_id, name, args)], extra_env=extra_env,
+                            unadvertised=() if advertised else (name,))
+        state = response["results"][call_id]
+        if expect_error is not None:
+            assert state["status"] == "error" and expect_error in state["error"], (name, state)
+            return state["error"]
+        assert state["status"] == "completed", (name, state)
+        output = state["output"]
+        meta = state.get("metadata", {}).get("metadata", {})
+        if meta.get("truncated"):
+            path = Path(meta["outputPath"]).resolve()
+            assert path.is_relative_to(Path(self.environment["XDG_DATA_HOME"]).resolve()), path
+            output = path.read_text()
+        return json.loads(output)
+
+
+def run_isolated(binary, request):
+    calls = deque(request["calls"])
+    declared = {}
+    unadvertised = set(request.get("unadvertised", ()))
+    errors = []
+    final_messages = []
+    requests = 0
+
+    def fill(value, messages):
+        if isinstance(value, dict):
+            if set(value) == {"$tool_result"}:
+                call_id, *path = value["$tool_result"]
+                message = next(m for m in messages if m.get("tool_call_id") == call_id)
+                result = json.loads(message["content"])
+                for key in path:
+                    result = result[key]
+                return result
+            return {key: fill(item, messages) for key, item in value.items()}
+        return value
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            nonlocal requests
+            requests += 1
+            length = int(self.headers.get("Content-Length", 0))
+            if self.path != "/v1/chat/completions" or not 0 < length <= 8 * 1024 * 1024:
+                errors.append(f"Unexpected fixture path {self.path}")
+                self.send_error(400)
+                return
+            payload = json.loads(self.rfile.read(length))
+            if requests > len(request["calls"]) + 2:
+                errors.append("Scripted provider request budget exhausted")
+                self.send_error(429)
+                return
+            tools = {tool["function"]["name"]: tool["function"] for tool in payload.get("tools", [])}
+            if not declared:
+                declared.update(tools)
+            final_messages[:] = payload["messages"]
+            if tools and calls:
+                call_id, name, args = calls.popleft()
+                if (name in tools) != (name not in unadvertised):
+                    errors.append(f"Unexpected availability of native tool {name} in {sorted(tools)}")
+                try:
+                    args = fill(args, final_messages)
+                except (KeyError, StopIteration, TypeError, ValueError, IndexError) as exc:
+                    errors.append(f"Unable to resolve arguments for scripted call {call_id}: {exc}")
+                    self.send_error(400)
+                    return
+                delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": call_id, "type": "function",
+                         "function": {"name": name, "arguments": json.dumps(args)}}]}
+                reason = "tool_calls"
+            else:
+                delta, reason = {"role": "assistant", "content": "Fixture complete."}, "stop"
+            chunks = [{"id": "fixture", "object": "chat.completion.chunk", "created": 1, "model": "probe",
+                       "choices": [{"index": 0, "delta": part, "finish_reason": finish}]}
+                      for part, finish in [(delta, None), ({}, reason)]]
+            data = ("".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
+        Path(os.environ["OPENCODE_CONFIG"]).write_text(json.dumps({
+            "model": "fixture/probe",
+            "provider": {"fixture": {"npm": "@ai-sdk/openai-compatible", "name": "Scripted fixture",
+                         "options": {"baseURL": f"http://127.0.0.1:{server.server_port}/v1", "apiKey": "synthetic"},
+                         "models": {"probe": {"name": "Probe", "tool_call": True,
+                                              "limit": {"context": 128000, "output": 1000}}}}},
+            "permission": request["permissions"],
+        }))
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        try:
+            command = [binary, "run", "--standalone", "--format", "json", "--agent", "build",
+                       "--model", "fixture/probe", "--title", "Cairn native fixture", "--print-logs"]
+            with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as events_file:
+                proc = subprocess.run(command + ["Run the scripted fixture."], stdin=subprocess.DEVNULL,
+                                      stdout=events_file, stderr=subprocess.PIPE, text=True, timeout=58)
+                events_file.seek(0)
+                stdout = events_file.read()
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+
+    # JSONL uses LF; literal Unicode separators can occur inside a JSON string.
+    events = [json.loads(line) for line in stdout.split("\n") if line.strip()]
+    results = {event["part"]["id"]: event["part"]["state"] for event in events if event["type"] == "tool_use"}
+    expected = {call[0] for call in request["calls"]}
+    if proc.returncode or calls or errors or results.keys() != expected:
+        raise AssertionError((errors, list(calls), sorted(results), proc.stderr, stdout))
+    sessions = {event["sessionID"] for event in events if "sessionID" in event}
+    assert len(sessions) == 1, sessions
+    return {"session": sessions.pop(), "results": results, "declared": declared, "messages": final_messages,
+            "requests": requests}
+
+
+if __name__ == "__main__":
+    print(json.dumps(run_isolated(sys.argv[1], json.load(sys.stdin))))

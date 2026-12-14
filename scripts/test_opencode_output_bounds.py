@@ -1,6 +1,5 @@
 """Verify OpenCode TypeScript adapter bounded outputs, spooling, stderr/exit-code capture, and opt-outs."""
 import json
-import os
 from pathlib import Path
 import stat
 import subprocess
@@ -8,7 +7,8 @@ import tempfile
 import unittest
 import uuid
 
-from test_opencode_tool_parity import built_cairn, native_opencode, seed_opencode_plugin_deps
+from opencode_v2_fixture import NativeOpenCode, native_opencode
+from test_opencode_tool_parity import built_cairn
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -53,8 +53,6 @@ class OpenCodeOutputBoundsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.opencode = native_opencode()
-        if not cls.opencode:
-            raise unittest.SkipTest("opencode binary is not installed on PATH")
         cls._tmp = tempfile.TemporaryDirectory(prefix="cairn-opencode-bounds-")
         cls.root = Path(cls._tmp.name)
         cls.cairn_bin = built_cairn()
@@ -162,61 +160,13 @@ class OpenCodeOutputBoundsTests(unittest.TestCase):
         state_path = self.root / "state.json"
         state_path.write_text(json.dumps(state), encoding="utf-8")
 
-        config = {
-            "model": "fixture/probe",
-            "provider": {"fixture": {
-                "npm": "@ai-sdk/openai-compatible", "name": "Bounds fixture",
-                "options": {"baseURL": "http://127.0.0.1:1/v1", "apiKey": "unused"},
-                "models": {"probe": {"name": "Probe"}},
-            }},
-            "permission": {
-                "*": "deny",
-                **{f"cairn_{n}": "allow" for n in (
-                    "assessments", "pull_evidence", "agents", "event_status", "history", "search"
-                )},
-            },
-        }
-        config_path = work / "opencode.json"
-        config_path.write_text(json.dumps(config), encoding="utf-8")
-
-        env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
-        for key, folder in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"),
-                            ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state")]:
-            d = work / folder
-            d.mkdir(exist_ok=True)
-            env[key] = str(d)
-        seed_opencode_plugin_deps(work / "config/opencode", work / ".opencode")
-        env.update(
-            OPENCODE_CONFIG=str(config_path),
-            OPENCODE_DISABLE_AUTOUPDATE="true",
-            OPENCODE_DISABLE_MODELS_FETCH="true",
-            OPENCODE_DISABLE_DEFAULT_PLUGINS="true",
-        )
+        names = ("assessments", "pull_evidence", "agents", "event_status", "history", "search")
+        fixture = NativeOpenCode(self.opencode, self.root, work,
+                                 {"*": "deny", **{f"cairn_{name}": "allow" for name in names}})
+        env = fixture.environment
 
         def invoke(name, args, expect_error=None, extra_env=None):
-            run_env = dict(env)
-            if extra_env:
-                run_env.update(extra_env)
-            # OpenCode debug can exit before its final pipe writes drain. Files
-            # retain the complete adapter output for the byte-bound assertions.
-            with (
-                tempfile.TemporaryFile(mode="w+", encoding="utf-8") as out,
-                tempfile.TemporaryFile(mode="w+", encoding="utf-8") as err,
-            ):
-                proc = subprocess.run(
-                    [self.opencode, "debug", "agent", "build", "--pure", "--tool", "cairn_" + name,
-                     "--params", json.dumps(args)],
-                    cwd=work, env=run_env, stdout=out, stderr=err, timeout=60,
-                )
-                out.seek(0)
-                err.seek(0)
-                stdout, stderr = out.read(), err.read()
-            if expect_error is not None:
-                self.assertNotEqual(proc.returncode, 0, stdout)
-                self.assertIn(expect_error, stderr + stdout)
-                return stderr + stdout
-            self.assertEqual(proc.returncode, 0, stderr)
-            return json.loads(json.loads(stdout)["result"]["output"])
+            return fixture.invoke("cairn_" + name, args, expect_error, extra_env=extra_env)
 
         # 1. Bounded tools return excerpt + 0600 full_output_path under XDG_STATE_HOME.
         for name, args, snippet in [

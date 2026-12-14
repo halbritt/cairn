@@ -250,11 +250,9 @@ OpenCode has two separate routes. Configure one per project.
   `scripts/check_skill_profiles.py` checks it with the other MCP routes.
   The `--memory-only` permission map must be exactly `"*": "deny"`,
   `"cairn_cairn_search": "allow"` and `"cairn_cairn_pull": "allow"`.
-- `cairn opencode-install` installs a native file-based adapter
-  (`.opencode/tools/cairn.ts`) that runs the `cairn agent` CLI. It is a
-  separate implementation, not this facade, and the MCP checks do not cover
-  it. Its descriptions follow `CAIRN_OPENCODE_TOOL_PROFILE` (`full` or
-  `compact/1`), not `--tool-profile`.
+- The [native V2 plugin](../opencode-tools.md#install-in-a-project) loads the
+  installed `tools/cairn.ts` adapter and runs the `cairn agent` CLI. It has its
+  own runtime checks and uses `CAIRN_OPENCODE_TOOL_PROFILE` (`full` or `compact/1`).
 
 The current adapter source provides `cairn_search`, `cairn_pull`,
 `cairn_pull_evidence`, `cairn_remember`, `cairn_prepare_note`, `cairn_edit`,
@@ -267,9 +265,8 @@ does not accept `semantic_query` or `window_budget_bytes`, and its `cairn_send`
 does not accept `campaign`; the adapter refuses them with `INVALID_REQUEST`.
 Use the MCP entry with `--messaging` for the `cairn-coordinator` skill, which
 needs `cairn_campaign`. `scripts/test_opencode_tool_parity.py` records these
-differences and compares shared top-level argument names; its behavior tests
-need an OpenCode V1 binary. This list describes the current source. It does not
-claim that the native adapter behaves the same as the facade.
+differences, compares shared top-level argument names, and runs native behavior
+through standalone OpenCode V2 with scripted loopback completions.
 
 ### ChatGPT inbox events
 

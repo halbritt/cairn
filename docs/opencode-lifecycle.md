@@ -1,6 +1,11 @@
-# Ambient memory in OpenCode
+# Historical ambient memory in OpenCode V1
 
-The optional native plugin uses Cairn's shared lifecycle engine for selective
+The lifecycle plugin described here uses the deprecated OpenCode V1 hook
+interface. Its Node fixture exercises the historical plugin contract. The
+[current OpenCode V2 tool plugin](opencode-tools.md) provides explicit native
+tools. A V2 ambient lifecycle plugin is outside its coverage.
+
+The V1 plugin uses Cairn's shared lifecycle engine for selective
 retrieval, separate durable notes, named workstreams and unchanged-capture
 suppression. Install it beside the existing native Cairn tools by staging a
 lifecycle generation and publishing its OpenCode plugin rows; see

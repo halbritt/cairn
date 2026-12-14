@@ -1,13 +1,16 @@
-// Install as .opencode/tools/cairn.ts; connection settings belong in .opencode/cairn.json.
-import { tool, type ToolContext } from "@opencode-ai/plugin"
+// Installed as tools/cairn.ts alongside the Cairn connection settings.
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
-import type { ZodRawShape } from "zod"
+import { z, type ZodRawShape } from "zod"
 
-const z = tool.schema
+type ToolContext = {
+  sessionID: string
+  abort: AbortSignal
+  ask(request: { permission: string; patterns: string[]; always: string[]; metadata: Record<string, unknown> }): Promise<void>
+}
 const toolProfile = process.env.CAIRN_OPENCODE_TOOL_PROFILE ?? "compact/1"
 if (toolProfile !== "full" && toolProfile !== "compact/1") {
   throw new Error("CAIRN_OPENCODE_TOOL_PROFILE must be full or compact/1")
@@ -15,14 +18,17 @@ if (toolProfile !== "full" && toolProfile !== "compact/1") {
 const profiledDescription = (full: string, compact: string) =>
   toolProfile === "compact/1" ? compact : full
 
-function validatedTool<Args extends ZodRawShape>(definition: Parameters<typeof tool<Args>>[0]) {
+function validatedTool<Args extends ZodRawShape>(definition: {
+  args: Args
+  description: string
+  execute(args: z.output<z.ZodObject<Args>>, context: ToolContext): Promise<string>
+}) {
   const schema = z.object(definition.args).strict()
-  return tool({ ...definition, async execute(args, context) {
-    // OpenCode's model-facing schema does not validate the execution arguments.
+  return { ...definition, async execute(args: unknown, context: ToolContext) {
     const parsed = schema.safeParse(args)
     if (!parsed.success) throw new Error("INVALID_REQUEST: invalid arguments for Cairn tool")
     return definition.execute(parsed.data, context)
-  } })
+  } }
 }
 
 const contextFields = {

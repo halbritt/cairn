@@ -25,13 +25,14 @@ the seven session inbox tools (`cairn_agents`, `cairn_send`, `cairn_inbox`,
 resolve `self` from `context.sessionID`.
 The target directory must already exist. Identical reruns are safe; differing
 existing files require explicit `--replace` after you inspect them. The adapter
-still needs the Cairn API service.
+needs the Cairn API service. Follow the [V2 plugin installation instructions](../opencode-tools.md#install-in-a-project)
+to add its entry and Zod 4 dependency. OpenCode V1 is deprecated.
 
 Native sessions supply retrieval labels by default. `--task TASK` selects a
 shared task; optional `--run RUN` requires that task. The collection identity
-stays fixed even when the working project changes. `--recent-files` also installs
-a plugin for session-local file hints; these are optional retrieval hints, not
-proof of a file's contents.
+stays fixed even when the working project changes. The optional
+[V2 recent-file plugin](../recent-file-hints.md) supplies session-local hints as
+relevance metadata.
 
 ## Use MCP instead
 
@@ -68,5 +69,5 @@ permission settings cover the tools for the route you chose.
 
 See the [native adapter contract](../opencode-tools.md) for names and behavior,
 the [MCP overview](overview.md) for the alternate route, and
-[OpenCode lifecycle integration](../opencode-lifecycle.md) for optional automatic
-recall and capture.
+[historical OpenCode V1 lifecycle integration](../opencode-lifecycle.md) for
+the prior automatic recall and capture setup.

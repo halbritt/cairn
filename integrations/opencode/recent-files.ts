@@ -6,7 +6,7 @@ const maxFiles = 16
 const maxSessions = 128
 const lifetime = 15 * 60 * 1000
 
-const plugin: Plugin = async ({ worktree }) => {
+export function createRecentFileHooks(worktree: string) {
   // Instance-local, session-separated, and never persisted. Expiration is checked
   // on hook activity; an idle instance retains only this bounded map until exit.
   const sessions = new Map<string, Map<string, number>>()
@@ -17,7 +17,8 @@ const plugin: Plugin = async ({ worktree }) => {
     }
   }
   return {
-    "tool.execute.after": async (input, output) => {
+    "tool.execute.after": async (input: { tool: string; sessionID: string; args?: Record<string, unknown> },
+      output?: { metadata?: { display?: { type?: string; path?: unknown } } }) => {
       if (!["read", "edit", "write", "grep", "glob"].includes(input.tool)) return
       const now = Date.now()
       prune(now)
@@ -41,10 +42,10 @@ const plugin: Plugin = async ({ worktree }) => {
       sessions.set(id, files)
       while (sessions.size > maxSessions) sessions.delete(sessions.keys().next().value!)
     },
-    "tool.execute.before": async (input, output) => {
+    "tool.execute.before": async (input: { tool: string; sessionID: string }, output: { args: unknown }) => {
       if (input.tool !== "cairn_search") return
       prune(Date.now())
-      const args = output.args
+      const args = output.args as Record<string, unknown> | undefined
       // Explicit arguments, retained requests and later pages must not acquire
       // new intent as the agent reads more files. [] explicitly disables hints.
       if (!args || typeof args !== "object" || args.entities !== undefined || args.browse ||
@@ -55,4 +56,5 @@ const plugin: Plugin = async ({ worktree }) => {
   }
 }
 
+const plugin: Plugin = async ({ worktree }) => createRecentFileHooks(worktree)
 export default plugin

@@ -428,6 +428,9 @@ publication.
 
 ### Staged OpenCode adapters
 
+This section describes the deprecated OpenCode V1 hook interface. Current V2
+native tool checks use the [standalone tool fixture](../opencode-tools.md#verify).
+
 OpenCode plugins run each callback's exact argv from the `commands` field of
 their configuration. With every selected profile unbound, start and prompt
 recall use the receipt-checked ordinary Go consumer in `agent_tools` and
@@ -563,7 +566,8 @@ launchers across every member sharing a binding or watcher directory:
 
 ### Disposable native OpenCode check
 
-`scripts/check_r04_native_opencode.py` extends the adapter checks to an explicit,
+The historical R04 lifecycle verification targets the V1 hook interface.
+`scripts/check_r04_native_opencode.py` extends those checks to an explicit,
 independently pinned OpenCode executable. Run it inside
 `scripts/test_hybrid_runtime_operations.py`, binding only that selected executable
 as a read-only asset. For example, replace the two pin placeholders with the

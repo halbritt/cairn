@@ -100,7 +100,7 @@ def check_capture(binary, environment, invoke, settings_path, settings, output):
         for value in ('', '*', 'session'):
             invoke('remember', dict(request, scope=value), 'INVALID_REQUEST')
         invoke('remember', dict(request, task_id='invented'), 'INVALID_REQUEST')
-        # Defaults derive labels from the actual capturing session. Each debug
+        # Defaults derive labels from the actual capturing session. Each fixture
         # invocation starts another session, so inspect saved scope through the
         # operator, then configure those exact labels for an ordinary pull.
         settings_path.write_text(json.dumps(settings))

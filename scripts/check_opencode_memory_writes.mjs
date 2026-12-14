@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url"
 
 const binary = resolve(process.argv[2])
 const modules = process.argv[3] ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "opencode/node_modules")
-await access(join(modules, "@opencode-ai/plugin/package.json"))
+await access(join(modules, "zod/package.json"))
 const root = await mkdtemp(join(tmpdir(), "cairn-opencode-writes-"))
 const socket = join(root, "api.sock"), tokenFile = join(root, "profile.token")
 const repo = "/fixture/source", token = randomUUID(), holder = "agent/" + randomUUID()

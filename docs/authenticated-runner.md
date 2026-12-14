@@ -46,8 +46,8 @@ provider identity. The API profile must also be configured `hosted`. The wrapper
 the compiled destination against the declared run destination before launch;
 it cannot turn a local-profile package into hosted input. Both `cairn run` and
 `cairn agent run` default `--carrier` to `stdin` (unlike `cairn agent start`,
-which defaults to `argv`). For OpenCode 1.18.21, keep `--carrier stdin` to
-preserve literal JSON; `--carrier argv` adds quotes and escapes.
+which defaults to `argv`). The historical OpenCode V1 1.18.21 check verified
+literal JSON through `--carrier stdin` and found added quotes and escapes with argv.
 [Observed index mode](observed-index.md) supplies bounded previews with
 ordinary-profile pulls; body compilation remains the default.
 

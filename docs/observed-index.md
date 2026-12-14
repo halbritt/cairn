@@ -37,8 +37,8 @@ to the child; they do not implicitly become the retrieval query. Both fresh and
 retained runs support this. The [saved-task contract](authenticated-runner.md#read-a-saved-task)
 describes file validation, path resolution and initial delivery limits.
 
-Use stdin for OpenCode 1.18.21 to preserve literal JSON. Other commands may use
-`--carrier argv`, which appends one literal argument. The child receives the
+Literal JSON delivery through stdin was verified on historical OpenCode V1
+1.18.21. `--carrier argv` appends one literal argument. The child receives the
 same index presentation as explicit `agent start`: full mandatory `selected`
 context, bounded previews, source identities and complete `pull_arguments`.
 The observer records process completion and delivery/output digests. Ordinary

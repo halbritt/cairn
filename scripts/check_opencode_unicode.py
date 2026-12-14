@@ -33,9 +33,9 @@ def check(invoke, opencode, output, settings_path, settings):
         ('unicode-recovered', 'cairn_search', dict(request_id=request, query=valid,
                                                  context={'binding_id': valid})),
     ]
-    report = check_session(opencode, output, connection=settings, extra_cases=cases)
+    report = check_session(opencode, output, connection=settings, extra_cases=cases, fixture_root=output.parent)
     assert 'INVALID_REQUEST: CLI arguments require well-formed Unicode' in report['results']['unicode-invalid']
     recovered = json.loads(report['results']['unicode-recovered'])
     assert recovered['context']['binding_id'] == valid and recovered['request_id'] == request
     assert recovered['query'] == 'sha256:' + hashlib.sha256(valid.encode()).hexdigest()
-    print('Native debug and scripted normal session refuse lossy Unicode, preserve valid text and reuse refused search IDs')
+    print('Native V2 tool and scripted normal session refuse lossy Unicode, preserve valid text and reuse refused search IDs')

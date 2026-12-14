@@ -8,18 +8,18 @@ cairn_edit, force on cairn_pull), so every difference must be listed below with
 its reason. Only top-level names are compared, not nested shapes or bounds.
 
 The static tests need no host. The behavior tests drive the installed adapter
-through OpenCode V1's `debug agent` with a scripted CLI: no model, API or database.
+through OpenCode V2 with a scripted loopback provider and Cairn CLI.
 """
 import atexit
 import json
-import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
 import uuid
+
+from opencode_v2_fixture import NativeOpenCode, native_opencode
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -90,25 +90,6 @@ print(json.dumps({"schema": "cairn.response/1", "ok": True, "status": "OK", "dat
 _BUILT_CAIRN = {}
 
 
-def native_opencode():
-    """Locate the native V1 tool runner without changing the host installation."""
-    selected = os.environ.get("CAIRN_OPENCODE_TEST_BINARY")
-    binary = shutil.which(selected or "opencode")
-    if not binary:
-        if selected:
-            raise RuntimeError(f"CAIRN_OPENCODE_TEST_BINARY is not executable: {selected}")
-        return None
-    probe = subprocess.run([binary, "debug", "agent", "--help"], stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=10)
-    help_text = probe.stdout + probe.stderr
-    if probe.returncode != 0 or "--pure" not in help_text or "--tool" not in help_text:
-        raise RuntimeError(
-            f"{binary} does not expose the OpenCode V1 debug agent tool runner. "
-            "Set CAIRN_OPENCODE_TEST_BINARY to a compatible OpenCode V1 executable."
-        )
-    return binary
-
-
 def built_cairn():
     """Build ./cmd/cairn once per test process and return the binary's path.
 
@@ -124,62 +105,6 @@ def built_cairn():
                        cwd=REPO_ROOT, check=True, timeout=300, stdin=subprocess.DEVNULL)
         _BUILT_CAIRN["binary"] = binary
     return _BUILT_CAIRN["binary"]
-
-
-def seed_opencode_plugin_deps(*targets):
-    """Reuse host-installed @opencode-ai/plugin deps in isolated test dirs.
-
-    OpenCode runs an in-process Arborist install of @opencode-ai/plugin into
-    both $XDG_CONFIG_HOME/opencode and $PWD/.opencode whenever either lacks
-    node_modules or a matching package-lock.json. Seeding from the host's
-    already-installed config keeps test state disposable while avoiding cold
-    network npm installs that exceed fixture timeouts under load.
-    """
-    candidates = []
-    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    if xdg:
-        candidates.append(Path(xdg) / "opencode")
-    candidates.append(Path.home() / ".config/opencode")
-    source = None
-    for cand in candidates:
-        nm = cand / "node_modules"
-        pkg = cand / "package.json"
-        lock = cand / "package-lock.json"
-        if not (nm / "@opencode-ai/plugin").is_dir() or not pkg.is_file() or not lock.is_file():
-            continue
-        try:
-            pkg_data = json.loads(pkg.read_text(encoding="utf-8"))
-            lock_data = json.loads(lock.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        needed = {"@opencode-ai/plugin"}
-        for field in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
-            needed.update((pkg_data.get(field) or {}).keys())
-        root_lock = (lock_data.get("packages") or {}).get("") or {}
-        locked = set()
-        for field in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
-            locked.update((root_lock.get(field) or {}).keys())
-        if not needed <= locked:
-            continue
-        # npm's relative .bin links remain valid inside a private copy.
-        # A linked development package can point outside the installed tree.
-        modules_root = nm.resolve()
-        if any(link.readlink().is_absolute() or not link.resolve().is_relative_to(modules_root)
-               for link in nm.rglob("*") if link.is_symlink()):
-            continue
-        source = cand
-        break
-    if source is None:
-        return False
-    for target in targets:
-        target = Path(target)
-        target.mkdir(parents=True, exist_ok=True)
-        dest_nm = target / "node_modules"
-        if not dest_nm.exists() and not dest_nm.is_symlink():
-            shutil.copytree(source / "node_modules", dest_nm, symlinks=True)
-        shutil.copy2(source / "package.json", target / "package.json")
-        shutil.copy2(source / "package-lock.json", target / "package-lock.json")
-    return True
 
 
 def _go_sources(directory):
@@ -405,8 +330,6 @@ class OpenCodeToolBehaviorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.opencode = native_opencode()
-        if not cls.opencode:
-            raise unittest.SkipTest("opencode binary is not installed on PATH")
         cls._tmp = tempfile.TemporaryDirectory(prefix="cairn-opencode-parity-")
         cls.root = Path(cls._tmp.name)
         cls.cairn_bin = built_cairn()
@@ -433,38 +356,15 @@ class OpenCodeToolBehaviorTests(unittest.TestCase):
         recorded = self.root / "call.json"
         settings["executable"] = str(fake_cli)
         settings_path.write_text(json.dumps(settings), encoding="utf-8")
-        config_path = work / "opencode.json"
-        config_path.write_text(json.dumps({
-            "model": "fixture/probe",
-            "provider": {"fixture": {
-                "npm": "@ai-sdk/openai-compatible", "name": "Edit fixture",
-                "options": {"baseURL": "http://127.0.0.1:1/v1", "apiKey": "unused"},
-                "models": {"probe": {"name": "Probe"}}}},
-            "permission": {"*": "deny", tool: "allow"},
-        }), encoding="utf-8")
-        env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
-        for key, folder in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"),
-                            ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state")]:
-            directory = work / folder
-            directory.mkdir()
-            env[key] = str(directory)
-        seed_opencode_plugin_deps(work / "config/opencode", work / ".opencode")
-        env.update(OPENCODE_CONFIG=str(config_path), OPENCODE_DISABLE_AUTOUPDATE="true",
-                   OPENCODE_DISABLE_MODELS_FETCH="true", OPENCODE_DISABLE_DEFAULT_PLUGINS="true")
+        fixture = NativeOpenCode(self.opencode, self.root, work, {"*": "deny", tool: "allow"})
 
         def invoke(args, expect_error=None):
             recorded.unlink(missing_ok=True)
-            proc = subprocess.run(
-                [self.opencode, "debug", "agent", "build", "--pure", "--tool", tool,
-                 "--params", json.dumps(args)],
-                cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            output = fixture.invoke(tool, args, expect_error)
             if expect_error is not None:
-                self.assertNotEqual(proc.returncode, 0, proc.stdout)
-                self.assertIn(expect_error, proc.stderr + proc.stdout)
                 self.assertFalse(recorded.exists(), "a refused call reached the CLI: " + json.dumps(args))
                 return None
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            return json.loads(json.loads(proc.stdout)["result"]["output"])
+            return output
 
         return invoke, recorded, settings
 

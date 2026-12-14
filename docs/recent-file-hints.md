@@ -15,26 +15,15 @@ or make a retrieved note authoritative.
 
 ## Install and disable
 
-Add `--recent-files` to the full [project installation command](opencode-tools.md#install-in-a-project):
+After installing the [native V2 tools](opencode-tools.md#install-in-a-project),
+copy `integrations/opencode/recent-files.ts` to `.opencode/tools/cairn-recent-files.ts`
+and `integrations/opencode/recent-files-v2.ts` to `.opencode/plugins/cairn-recent-files.ts`.
+The V2 entry replaces the historical plugin installed by `--recent-files`.
+Inspect any existing file before replacing it and start a fresh OpenCode
+session. The CLI/API must support [explicit entity retrieval](entity-search.md).
 
-```sh
-cairn opencode-install --project "$PWD" \
-  --socket /absolute/path/to/api.sock \
-  --token-file /absolute/path/to/hosted-agent.token \
-  --repo /absolute/path/to/canonical/repository \
-  --recent-files
-```
-
-This writes `.opencode/plugins/cairn-recent-files.ts` alongside the ordinary
-adapter and settings. Inspect differing files and use `--replace` for upgrades;
-all selected destinations are checked before writes. Start a fresh OpenCode
-session. Installation preserves host permissions and does not contact Cairn or a
-model. The CLI/API must support [explicit entity retrieval](entity-search.md);
-the plugin adds no database migration.
-
-Omitting `--recent-files` preserves the usual two-file installation and leaves
-any existing plugin untouched. To disable it, remove that exact plugin file and
-start a fresh session. For one search, use `entities: []`.
+To disable automatic hints, remove `.opencode/plugins/cairn-recent-files.ts`
+and start a fresh session. For one search, use `entities: []`.
 
 ## Search and continuation
 

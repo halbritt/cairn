@@ -36,9 +36,9 @@ configuration or propagate its labels automatically. Existing
 OpenCode configuration selects the model; you can pass its normal flags after
 `--`. Cairn does not edit model settings or tool permissions.
 
-Use stdin for OpenCode 1.18.21. Its argv path adds quotes and escapes quotation
-marks, including those in the index JSON. The native stdin check verifies intact
-delivery. `--carrier argv` is the default for commands that preserve their final
+Use `--carrier stdin` for this OpenCode invocation. In the historical OpenCode
+V1 1.18.21 check, argv added quotes and escaped quotation marks in index JSON.
+The stdin check on that version verified intact delivery. `--carrier argv` is the default for commands that preserve their final
 argument. In argv mode, the original stdin is inherited; in stdin mode, the
 prepared memory/task input replaces it. Do not supply a second task argument to
 OpenCode when you want the prepared input to be its complete initial message.

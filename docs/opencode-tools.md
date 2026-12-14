@@ -5,12 +5,11 @@ search, body/evidence pulls and ordinary note maintenance through
 the existing authenticated Cairn CLI. Search defaults to OpenCode's `context.sessionID`;
 the MCP alternative continues to require explicit task/run configuration.
 
-Verified with OpenCode 1.18.21. Its
-[custom-tool interface](https://opencode.ai/docs/custom-tools/) supplies session
-context. Its pinned
-[MCP adapter](https://github.com/anomalyco/opencode/blob/v1.18.21/packages/opencode/src/mcp/catalog.ts#L38)
-does not send that context in MCP tool-call metadata. Do not use `--codex-thread`
-with OpenCode or substitute a process ID for a session ID.
+OpenCode V2 uses the [native plugin entry](../integrations/opencode/native-v2.ts)
+to supply its real session ID and repository permission check. The scripted
+fixture exercises OpenCode 2.5.1. OpenCode V1 is deprecated. Its 1.18.21
+custom-tool and [MCP transport results](https://github.com/anomalyco/opencode/blob/v1.18.21/packages/opencode/src/mcp/catalog.ts#L38)
+describe that version only. Use the native V2 route for session-derived scope.
 
 ## Install in a project
 
@@ -52,8 +51,13 @@ the lifecycle plugins separately. Use the upgraded CLI to refresh its adapter.
 
 The installer does not edit `opencode.json`/`opencode.jsonc` or tool permissions, add
 credentials, edit Git exclusions, or start a harness. Keep the connection file
-out of Git and start a fresh OpenCode session to load the installed tools. Upgrade
-the API separately when a new tool feature requires it.
+out of Git. For V2, place `integrations/opencode/native-v2.ts` from the matching
+Cairn checkout at `.opencode/plugins/cairn-native-v2.ts`. Put an installed Zod 4
+package at `.opencode/node_modules/zod` or make it resolvable from `.opencode`.
+For `--config-dir`, use that directory as the root for `plugins`, `tools`, and
+`node_modules`. The CLI installs the adapter and connection settings. The V2
+plugin entry is installed as a separate step. Start a fresh OpenCode session to
+load the plugin. Upgrade the API separately when a tool feature requires it.
 
 Use `--tokens` to set the default memory input room per tool result (default
 16,000, range 256–1,000,000), `--max-tokens` to set the ceiling for explicit
@@ -65,11 +69,9 @@ Use `--tokens` to set the default memory input room per tool result (default
 the existing declared context settings; the API validates them on retrieval.
 Use optional `--task` and `--run` for [declared task scope](#continue-a-task-across-sessions).
 
-Optional `--recent-files` also installs a plugin that turns recent successful
-file reads into hints for fresh searches. See [recent file hints](recent-file-hints.md)
-for explicit overrides, retry/page handling, retention and disabling it. Omission
-leaves any existing plugin untouched. Search results expose `query_entities`;
-copy it into `entities` on retries and later pages.
+See [recent file hints](recent-file-hints.md) for the optional V2 plugin,
+explicit overrides, retry/page handling, retention and removal. Search results
+expose `query_entities`. Copy it into `entities` on retries and later pages.
 
 The installed connection file has this shape and can also be maintained manually:
 
@@ -91,10 +93,9 @@ hosted profile for a hosted model; do not substitute operator/observer credentia
 or a local-destination token. The CLI verifies token custody and the API owns
 principal, role, repository authorization and destination filtering.
 
-OpenCode loads `@opencode-ai/plugin` for the TypeScript tool definition. The
-verified host supplied version 1.18.21. No separate Bun executable is needed for
-the tool; OpenCode runs it. On updates, copy the new adapter together with the
-matching Cairn CLI. Search refuses a CLI result without structured pull arguments.
+OpenCode V2 supplies `@opencode/plugin` to the plugin and runs its TypeScript.
+On updates, refresh the plugin entry and adapter together with the matching
+Cairn CLI. Search refuses a CLI result without structured pull arguments.
 
 The names are `cairn_search`, `cairn_pull`, `cairn_pull_evidence`,
 `cairn_prepare_note`, `cairn_remember`, `cairn_edit`, `cairn_history`, `cairn_assessments` and
@@ -371,8 +372,18 @@ become empty search results.
 
 ## Verify
 
-The opt-in native checks use a disposable PostgreSQL database and actual OpenCode
-custom-tool execution, with a model catalog fixture that has no usable endpoint:
+The native behavior suites require OpenCode V2, Python 3, Linux Bubblewrap,
+the Cairn Go build prerequisites and an existing Zod 4 package. They use
+standalone OpenCode in a private network namespace and send scripted responses
+over loopback. `CAIRN_OPENCODE_ZOD_DIR` selects an offline package directory
+when Zod is outside the OpenCode configuration's `node_modules`.
+
+```sh
+env -u CAIRN_OPENCODE_TEST_BINARY python3 -B -m unittest discover \
+  -v -s scripts -p 'test_opencode_*.py'
+```
+
+The opt-in disposable API exercise uses the same native V2 fixture.
 
 ```sh
 CAIRN_OPENCODE_TOOLS_BINARY=/absolute/path/to/opencode make test-integration
@@ -381,9 +392,9 @@ CAIRN_OPENCODE_TOOLS_BINARY=/absolute/path/to/opencode make test-integration
 This variable enables no-model custom-tool checks. It is separate from the older
 `CAIRN_OPENCODE_BINARY` model probe. Tests cover session scope, default local
 capture, exact body/evidence pulls, capped/reserved retrieval and preparation,
-retries, edits, stale handles, hosted filtering
-and permission/repository refusals, including malformed capture arguments. Remove the installed tool file to undo this integration; keep
-ordinary memory records and the existing MCP/CLI alternatives.
+retries, edits, stale handles, hosted filtering and permission/repository
+refusals, including malformed capture arguments. Remove
+`plugins/cairn-native-v2.ts` and restart OpenCode to disable the V2 tools.
 
 `cairn_pull` also accepts `span: {offset: 0, length: 4096}` for a partial A/B
 note, plus optional `opening_bytes` (0–768, requires `span`; 0 or omission uses
@@ -410,12 +421,12 @@ full object and use a new request UUID for each range. Selected bytes and their
 checksum appear separately in `span`; see the
 [evidence expansion contract](index-and-pull.md#index-and-expansion-contract).
 
-To check the separate normal-session argument path on OpenCode 1.18.21:
+To check normal-session defaults and argument handling in V2, use a new output
+directory.
 
 ```sh
 python3 scripts/check_opencode_defaults.py \
-  --opencode /absolute/path/to/opencode \
-  --output /tmp/cairn-opencode-defaults-check
+  --output "$HOME/.cache/cairn-opencode-defaults-check"
 ```
 
 The output directory must be new. This uses a scripted loopback completion

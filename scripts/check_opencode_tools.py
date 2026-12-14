@@ -1,4 +1,4 @@
-"""Opt-in native custom-tool checks; no model calls, only a disposable Cairn API."""
+"""Opt-in native V2 tool checks against scripted completions and a disposable Cairn API."""
 import json
 from pathlib import Path
 import subprocess
@@ -16,6 +16,7 @@ from check_native_assessments import check as check_assessments
 from check_recent_file_session import check as check_recent_files
 from check_opencode_retrieval import check_presentation as check_retrieval_presentation, check_store as check_retrieval_store
 from check_opencode_scope import check as check_scope, check_capture
+from opencode_v2_fixture import NativeOpenCode, native_opencode
 
 
 def check_search_budget(invoke, settings_path, settings, root):
@@ -95,6 +96,7 @@ def check_search_budget(invoke, settings_path, settings, root):
 
 
 def check(binary, root, environment, opencode, claim, support):
+    opencode = native_opencode(opencode)
     check_recent_files(binary, root, environment, opencode)
     work = root / 'opencode-tools'
     work.mkdir()
@@ -105,54 +107,28 @@ def check(binary, root, environment, opencode, claim, support):
     assert json.loads(installed.stdout)['ok'] is True
     settings_path = work / '.opencode/cairn.json'
     settings = json.loads(settings_path.read_text())
-    # Native tool debugging needs a model catalog entry, but never invokes it.
-    config = dict(model='fixture/probe', provider={'fixture': {
-        'npm': '@ai-sdk/openai-compatible', 'name': 'No-model fixture',
-        'options': {'baseURL': 'http://127.0.0.1:1/v1', 'apiKey': 'unused'},
-        'models': {'probe': {'name': 'Probe'}}}}, permission={'*': 'deny'})
-    for name in ('search', 'prepare_note', 'pull', 'pull_evidence', 'remember', 'edit', 'history', 'assess', 'assessments'):
-        config['permission']['cairn_' + name] = 'allow'
-    config_path = work / 'opencode.json'
-    config_path.write_text(json.dumps(config))
-    env = {key: environment[key] for key in ('PATH', 'LANG') if key in environment}
-    for key, folder in [('HOME', 'home'), ('XDG_CONFIG_HOME', 'config'),
-                        ('XDG_CACHE_HOME', 'cache'), ('XDG_DATA_HOME', 'data'), ('XDG_STATE_HOME', 'state')]:
-        directory = work / folder
-        directory.mkdir()
-        env[key] = str(directory)
-    env.update(OPENCODE_CONFIG=str(config_path), OPENCODE_DISABLE_AUTOUPDATE='true',
-               OPENCODE_DISABLE_MODELS_FETCH='true', OPENCODE_DISABLE_DEFAULT_PLUGINS='true', CAIRN_DATABASE_URL='host=/absent-native-tool-db dbname=denied')
+    names = ('search', 'prepare_note', 'pull', 'pull_evidence', 'remember', 'edit', 'history', 'assess', 'assessments')
+    permissions = {'*': 'deny', **{'cairn_' + name: 'allow' for name in names}}
+    binary_path = str(Path(binary).resolve())
+    mounts = [] if Path(binary_path).is_relative_to(root) else [(binary_path, binary_path, 'ro')]
+    fixture = NativeOpenCode(opencode, root, work, permissions, binds=mounts)
 
     def invoke(name, args, error=None):
-        result = subprocess.run([opencode, 'debug', 'agent', 'build', '--pure', '--tool', 'cairn_' + name,
-                                 '--params', json.dumps(args)], cwd=work, env=env, capture_output=True,
-                                text=True, timeout=60)
-        if error:
-            assert result.returncode != 0 and error in result.stderr + result.stdout, (name, result.stderr, result.stdout)
-            return
-        assert result.returncode == 0, (name, result.stderr, result.stdout)
-        tool_result = json.loads(result.stdout)['result']
-        output = tool_result['output']
-        if tool_result.get('metadata', {}).get('truncated'):
-            # OpenCode retains large tool responses in its own output artifact.
-            # The test reads only that isolated fixture's reported full output.
-            path = Path(tool_result['metadata']['outputPath']).resolve()
-            assert path.is_relative_to(Path(env['XDG_DATA_HOME']).resolve())
-            output = path.read_text()
-        return json.loads(output)
+        name = 'cairn_' + name
+        advertised = permissions[name] != 'deny'
+        return fixture.invoke(name, args, error, advertised=advertised,
+                              extra_env={'CAIRN_DATABASE_URL': 'host=/absent-native-tool-db dbname=denied'})
 
     check_search_budget(invoke, settings_path, settings, root)
-    modules = next(p for p in (settings_path.parent / 'node_modules', Path(env['XDG_CONFIG_HOME']) / 'opencode/node_modules')
-                   if (p / '@opencode-ai/plugin/package.json').is_file())
+    modules = settings_path.parent / 'node_modules'
     subprocess.run(['node', Path(__file__).with_name('check_opencode_memory_writes.mjs'), binary, modules],
-                   env=env, check=True, timeout=60)
+                   env=environment, check=True, timeout=60)
     check_retrieval_presentation(invoke, settings_path, settings, root)
     check_retrieval_store(invoke, binary, environment, settings_path, settings)
     check_scope(binary, environment, invoke, settings_path, settings, root / 'opencode-scope.json')
     check_capture(binary, environment, invoke, settings_path, settings, root / 'opencode-capture-scope.json')
     check_unicode(invoke, opencode, root / 'opencode-unicode', settings_path, settings)
-    # Large debug input produced incomplete stdout; normal-session capture is
-    # checked below. Seed this output-budget fixture through the operator CLI.
+    # Seed this output-budget fixture through the disposable operator CLI.
     large_history = operator(binary, environment, 'create', dict(request_id=str(uuid.uuid4()), draft=dict(
         kind='note', body='z' * 65536, scope=dict(repo='fixture:socket', task_id='*', run_id='*'),
         sensitivity='shareable', claim_type='self')))
@@ -341,15 +317,14 @@ def check(binary, root, environment, opencode, claim, support):
     invoke('search', dict(query=marker), 'AUTHORITY_DENIED')
     invoke('history', dict(record_id=record['record_id']), 'AUTHORITY_DENIED')
     settings_path.write_text(json.dumps(settings))
-    config['permission']['cairn_search'] = 'deny'
-    config['permission']['cairn_history'] = 'deny'
-    config['permission']['cairn_assessments'] = 'deny'
-    config['permission']['cairn_assess'] = 'deny'
-    config_path.write_text(json.dumps(config))
-    invoke('search', dict(query=marker), 'disabled')
-    invoke('history', dict(record_id=record['record_id']), 'disabled')
-    invoke('assessments', dict(receipt_id=assessment_receipt), 'disabled')
+    permissions['cairn_search'] = 'deny'
+    permissions['cairn_history'] = 'deny'
+    permissions['cairn_assessments'] = 'deny'
+    permissions['cairn_assess'] = 'deny'
+    invoke('search', dict(query=marker), 'No tool named')
+    invoke('history', dict(record_id=record['record_id']), 'No tool named')
+    invoke('assessments', dict(receipt_id=assessment_receipt), 'No tool named')
     invoke('assess', dict(receipt_id=assessment_receipt, request_id=str(uuid.uuid4()), expected_version=2,
                          task_outcome='unknown', failure_domain='unknown', failure_kind='',
-                         method='permission-check/1', evidence_ids=[], reason='This review must not be written.'), 'disabled')
+                         method='permission-check/1', evidence_ids=[], reason='This review must not be written.'), 'No tool named')
     print('Native OpenCode session scope, validated capture/edit, exact body/evidence pulls, retries, hosted filtering and permission/refusal paths pass without model calls')

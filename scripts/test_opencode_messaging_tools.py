@@ -1,13 +1,13 @@
 """Verify opt-in OpenCode session messaging tools (`opencode-install --messaging`)."""
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 import uuid
 
-from test_opencode_tool_parity import built_cairn, native_opencode, seed_opencode_plugin_deps
+from opencode_v2_fixture import NativeOpenCode, native_opencode
+from test_opencode_tool_parity import built_cairn
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -22,19 +22,6 @@ MEMORY_TOOLS = (
 
 def uuidv5_sha1(namespace_uuid: str, purpose: str) -> str:
     return str(uuid.uuid5(uuid.UUID(namespace_uuid), purpose))
-
-
-def isolated_opencode_env(work, config_path):
-    env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
-    for key, folder in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"),
-                        ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state")]:
-        directory = work / folder
-        directory.mkdir()
-        env[key] = str(directory)
-    seed_opencode_plugin_deps(work / "config/opencode", work / ".opencode")
-    return dict(env, OPENCODE_CONFIG=str(config_path), OPENCODE_DISABLE_AUTOUPDATE="true",
-                OPENCODE_DISABLE_MODELS_FETCH="true", OPENCODE_DISABLE_DEFAULT_PLUGINS="true",
-                CAIRN_OPENCODE_TOOL_PROFILE="compact/1")
 
 
 FAKE_CAIRN_CLI = r'''#!/usr/bin/python3
@@ -184,8 +171,6 @@ class OpenCodeMessagingToolsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.opencode = native_opencode()
-        if not cls.opencode:
-            raise unittest.SkipTest("opencode binary is not installed on PATH")
         cls._tmp = tempfile.TemporaryDirectory(prefix="cairn-opencode-msg-test-")
         cls.root = Path(cls._tmp.name)
         cls.cairn_bin = built_cairn()
@@ -212,15 +197,7 @@ class OpenCodeMessagingToolsTests(unittest.TestCase):
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
         settings["executable"] = str(fake_cli)
         settings_path.write_text(json.dumps(settings), encoding="utf-8")
-        config_path = work / "opencode.json"
-        config_path.write_text(json.dumps({
-            "model": "fixture/probe",
-            "provider": {"fixture": {"npm": "@ai-sdk/openai-compatible", "name": "Completion fixture",
-                         "options": {"baseURL": "http://127.0.0.1:1/v1", "apiKey": "unused"},
-                         "models": {"probe": {"name": "Probe"}}}},
-            "permission": {"*": "deny", "cairn_complete": "allow"},
-        }), encoding="utf-8")
-        env = isolated_opencode_env(work, config_path)
+        fixture = NativeOpenCode(self.opencode, self.root, work, {"*": "deny", "cairn_complete": "allow"})
 
         def uid():
             return str(uuid.uuid4())
@@ -278,13 +255,7 @@ class OpenCodeMessagingToolsTests(unittest.TestCase):
 
         def invoke(args):
             calls_path.unlink(missing_ok=True)
-            proc = subprocess.run(
-                [self.opencode, "debug", "agent", "build", "--pure", "--tool", "cairn_complete",
-                 "--params", json.dumps(args)], cwd=work, env=env, stdin=subprocess.DEVNULL,
-                capture_output=True, text=True, timeout=60,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
-            output = json.loads(json.loads(proc.stdout)["result"]["output"])
+            output = fixture.invoke("cairn_complete", args)
             calls = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
             expect_reply = args.get("reply", True)
             self.assertEqual([call["op"] for call in calls],
@@ -370,21 +341,12 @@ class OpenCodeMessagingToolsTests(unittest.TestCase):
 
         for profile in ("compact/1", "full"):
             with self.subTest(profile=profile):
-                proc = subprocess.run(
-                    ["node", "--input-type=module", "--eval",
-                     "import {pathToFileURL} from 'node:url'; "
-                     "console.log((await import(pathToFileURL(process.argv[1]).href)).complete.description)",
-                     str(work / ".opencode/tools/cairn.ts")], cwd=work, stdin=subprocess.DEVNULL,
-                    env=dict(env, CAIRN_OPENCODE_TOOL_PROFILE=profile), capture_output=True, text=True, timeout=15,
-                )
-                self.assertEqual(proc.returncode, 0, proc.stderr)
+                result = fixture.run([], extra_env={"CAIRN_OPENCODE_TOOL_PROFILE": profile})
+                description = result["declared"]["cairn_complete"]["description"]
                 for text in ("reply_pending", "transient failures or lost receipts", "identical", "publication conflict"):
-                    self.assertIn(text, proc.stdout)
+                    self.assertIn(text, description)
 
     def test_messaging_tools_end_to_end_and_compact_profile(self):
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        import threading
-
         work = self.root / "work"
         work.mkdir()
         installed = subprocess.run(
@@ -478,78 +440,13 @@ class OpenCodeMessagingToolsTests(unittest.TestCase):
             ("ack-notice", "cairn_ack", {"request_id": ack_req, "delivery_id": delivery_id, "lease_id": lease_id}),
             ("inspect-ev", "cairn_event_status", {"event_id": "cairn:" + request_event}),
         ]
-        captured_requests = []
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_args):
-                pass
-
-            def do_POST(self):
-                size = int(self.headers.get("Content-Length", "0"))
-                req = json.loads(self.rfile.read(size))
-                captured_requests.append(req)
-                tool_reqs = [r for r in captured_requests if r.get("tools")]
-                if not req.get("tools"):
-                    delta, finish = {"role": "assistant", "content": "Messaging check"}, "stop"
-                elif len(tool_reqs) <= len(scripted_calls):
-                    cid, tname, targs = scripted_calls[len(tool_reqs) - 1]
-                    delta = {"role": "assistant", "tool_calls": [{
-                        "index": 0, "id": cid, "type": "function",
-                        "function": {"name": tname, "arguments": json.dumps(targs)},
-                    }]}
-                    finish = "tool_calls"
-                else:
-                    delta, finish = {"role": "assistant", "content": "Done."}, "stop"
-                chunks = [
-                    {"id": "f", "object": "chat.completion.chunk", "created": 1, "model": "probe",
-                     "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
-                    {"id": "f", "object": "chat.completion.chunk", "created": 1, "model": "probe",
-                     "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
-                ]
-                payload = ("".join("data: " + json.dumps(c) + "\n\n" for c in chunks) + "data: [DONE]\n\n").encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        config = {
-            "model": "fixture/probe",
-            "provider": {"fixture": {
-                "npm": "@ai-sdk/openai-compatible", "name": "Scripted fixture",
-                "options": {"baseURL": f"http://127.0.0.1:{server.server_port}/v1", "apiKey": "unused"},
-                "models": {"probe": {"name": "Probe", "limit": {"context": 32000, "output": 1000}}},
-            }},
-            "permission": {
-                "*": "deny",
-                **{f"cairn_{name}": "allow" for name in (*MEMORY_TOOLS, *MESSAGING_TOOLS)},
-            },
-        }
-        config_path = work / "opencode.json"
-        config_path.write_text(json.dumps(config), encoding="utf-8")
-        env = isolated_opencode_env(work, config_path)
-        thread.start()
-        try:
-            proc = subprocess.run(
-                [self.opencode, "run", "--format", "json", "--model", "fixture/probe", "Run scripted check."],
-                # With an open pipe on stdin, `opencode run` waits on it until the timeout.
-                cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45,
-            )
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=5)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-
-        tool_reqs = [r for r in captured_requests if r.get("tools")]
-        self.assertTrue(tool_reqs, f"no tool declarations reached the loopback fixture: {proc.stderr or proc.stdout}")
-        declared_names = {t["function"]["name"] for t in tool_reqs[0]["tools"] if t["function"]["name"].startswith("cairn_")}
-        self.assertEqual(declared_names, {f"cairn_{n}" for n in (*MEMORY_TOOLS, *MESSAGING_TOOLS)})
-
-        final_messages = tool_reqs[-1]["messages"]
-        tool_outputs = {m["tool_call_id"]: m["content"] for m in final_messages if m.get("role") == "tool"}
+        allowed = {f"cairn_{name}" for name in (*MEMORY_TOOLS, *MESSAGING_TOOLS)}
+        fixture = NativeOpenCode(self.opencode, self.root, work,
+                                 {"*": "deny", **{name: "allow" for name in sorted(allowed)}},
+                                 binds=[(str(self.cairn_bin), str(self.cairn_bin), "ro")])
+        result = fixture.run(scripted_calls)
+        self.assertEqual(set(result["declared"]), allowed)
+        tool_outputs = {key: state.get("output", state.get("error")) for key, state in result["results"].items()}
         self.assertIn("IDENTITY_UNKNOWN", str(tool_outputs["unknown-self"]))
         self.assertIn("RECIPIENT_STOPPED", str(tool_outputs["stopped-send"]))
         self.assertIn("none, review, or decide", str(tool_outputs["notice-no-action"]))
