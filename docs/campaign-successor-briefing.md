@@ -53,6 +53,20 @@ and verifies the visible snapshot on each page. If the projection changes,
 including after a withdrawal, restart without a cursor. Source ages can advance
 between pages.
 
-This operation is read-only. The request observation helper in
-`core/campaign_successor_evidence.go` is the reuse point for C11's later
-authorized roster and recovery preview.
+## Inspect a missing grouped reply
+
+For a grouped request, copy the request item's `event_id` into the
+[recovery preview](response-groups.md#preview-recovery). Use the same
+coordinator session and profile.
+
+```sh
+cairn response-group-recovery --profile PROFILE --agent-id AGENT_UUID \
+  --execution-id EXECUTION_UUID EVENT_UUID
+```
+
+Match the briefing's `request.deliveries[].delivery_id` to the preview's
+`members[].delivery_id`. The preview checks current group access separately.
+A recipient can see a delivery without permission to inspect the roster.
+A missing reply leaves the work outcome unknown. Check for late replies,
+publication repairs and existing successors before considering a reissue.
+Both commands are read-only and each takes a fresh snapshot.

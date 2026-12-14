@@ -443,3 +443,64 @@ func TestCampaignSuccessorBriefingCoverageWindows(t *testing.T) {
 		t.Fatalf("linked request outside the recent window was omitted: requests=%d, oldest present=%v", len(linked), linked[oldest.EventID] != nil)
 	}
 }
+
+func TestCampaignSuccessorBriefingToRecoveryPreview(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	root := f.register(nativeAgent{Binding: "preview-brief-root"})
+	next := f.register(nativeAgent{Binding: "preview-brief-next"})
+	worker := f.register(nativeAgent{Binding: "preview-brief-worker"})
+	rootView, nextView := f.view(sessionRef(root)), f.view(sessionRef(next))
+	const campaign = "brief-preview"
+	if _, err := rootView.SetTeamCampaign(ctx, SetTeamCampaignRequest{
+		RequestID: uuid.NewString(), Campaign: campaign, RootAgent: root.Inbox, Sensitivity: "shareable",
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rootView.SetTeamMember(ctx, SetTeamMemberRequest{
+		RequestID: uuid.NewString(), Campaign: campaign, Member: worker.Inbox, Lead: root.Inbox, Role: "worker",
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	request, err := rootView.CampaignSend(ctx, CampaignSendRequest{
+		Campaign: campaign, OpKey: "preview", Body: "Check original request", Shareable: true,
+		Publication: PublishEventRequest{
+			Kind: "request", Summary: "Pending check", Destination: EventDestination{Type: "agent", Name: worker.Inbox},
+			ResponseGroup: &ResponseGroupSpec{Deadline: time.Now().Add(time.Hour), PartialPolicy: "all"},
+		},
+	}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := sessionRef(next)
+	if _, err = rootView.HandoffCampaignCoordinator(ctx, HandoffCampaignCoordinatorRequest{
+		RequestID: uuid.NewString(), Campaign: campaign, Successor: &ref,
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	page, err := nextView.CampaignSuccessorBriefing(ctx, CampaignSuccessorBriefingRequest{Campaign: campaign}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range page.Items {
+		if item.Request == nil || item.EventID != request.Event.EventID {
+			continue
+		}
+		if len(item.Request.Deliveries) != 1 || !item.Request.MissingVisibleReply {
+			t.Fatalf("unexpected pending request: %+v", item.Request)
+		}
+		query := ResponseGroupQuery{EventID: item.EventID}
+		preview, err := nextView.PreviewResponseGroupRecovery(ctx, query, f.dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slot := recoveryTestSlot(t, preview, item.Request.Deliveries[0].DeliveryID)
+		if slot.Status != "unanswered" || slot.TaskOutcome != "unknown" || slot.Recovery != nil {
+			t.Fatalf("pending work must not authorize recovery: %+v", slot)
+		}
+		_, err = f.view(sessionRef(worker)).PreviewResponseGroupRecovery(ctx, query, f.dest)
+		requireCode(t, err, "NOT_FOUND")
+		return
+	}
+	t.Fatal("inherited group absent from briefing")
+}
