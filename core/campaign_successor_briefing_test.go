@@ -126,15 +126,47 @@ func TestCampaignSuccessorBriefingAfterTwoTransfers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, pair := range [][2]AgentInstance{{root, second}, {second, third}} {
-		ref := sessionRef(pair[1])
-		result, err := f.view(sessionRef(pair[0])).HandoffCampaignCoordinator(ctx, HandoffCampaignCoordinatorRequest{
+	ordinary, err := rootView.CampaignSend(ctx, CampaignSendRequest{
+		Campaign: campaign, OpKey: "intermediate-request", Body: "Ordinary request for a coordinator reply", Shareable: true,
+		Publication: PublishEventRequest{
+			Kind: "request", Destination: EventDestination{Type: "agent", Name: worker.Inbox}, CorrelationID: uuid.NewString(),
+		},
+	}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishIntermediate := func(op string) CampaignSendResult {
+		t.Helper()
+		out, err := workerView.CampaignSend(ctx, CampaignSendRequest{
+			Campaign: campaign, OpKey: op, Body: "Ordinary reply to the intermediate inbox", Shareable: true,
+			Publication: PublishEventRequest{
+				Kind: "response", Destination: EventDestination{Type: "agent", Name: second.Inbox},
+				CausationID: ordinary.Event.EventID, CorrelationID: ordinary.Event.CorrelationID,
+			},
+		}, f.dest)
+		if err != nil || out.Event.Destination.Name != second.Inbox {
+			t.Fatalf("publish to the intermediate inbox: %+v %v", out, err)
+		}
+		return out
+	}
+	// This earlier event has the same causal identity but predates the recipient's
+	// coordinator tenure. It too will be transferred and readable by the final root.
+	preTenure := publishIntermediate("pre-tenure-reply")
+
+	handoff := func(from, to AgentInstance, moved int) {
+		t.Helper()
+		ref := sessionRef(to)
+		result, err := f.view(sessionRef(from)).HandoffCampaignCoordinator(ctx, HandoffCampaignCoordinatorRequest{
 			RequestID: uuid.NewString(), Campaign: campaign, Successor: &ref,
 		}, f.dest)
-		if err != nil || !result.Performed || result.TransferredDeliveries != 1 {
+		if err != nil || !result.Performed || result.TransferredDeliveries != moved {
 			t.Fatalf("handoff: %+v %v", result, err)
 		}
 	}
+	handoff(root, second, 1)
+	intermediateReply := publishIntermediate("valid-intermediate-reply")
+	handoff(second, third, 3)
+
 	req := CampaignSuccessorBriefingRequest{Campaign: campaign}
 	_, err = workerView.CampaignSuccessorBriefing(ctx, req, f.dest)
 	requireCode(t, err, "AUTHORITY_DENIED")
@@ -143,10 +175,10 @@ func TestCampaignSuccessorBriefingAfterTwoTransfers(t *testing.T) {
 	}
 	thirdView := f.view(sessionRef(third))
 	page, err := thirdView.CampaignSuccessorBriefing(ctx, req, f.dest)
-	if err != nil || !page.Complete || len(page.Items) != 6 {
+	if err != nil || !page.Complete || len(page.Items) != 7 {
 		t.Fatalf("briefing: %+v %v", page, err)
 	}
-	kinds := []string{"hold", "decision", "assignment", "request", "reviewed_brief", "request"}
+	kinds := []string{"hold", "decision", "assignment", "request", "reviewed_brief", "request", "request"}
 	for i, kind := range kinds {
 		if page.Items[i].Kind != kind || page.Items[i].UpdatedAt.IsZero() || page.Items[i].AgeSeconds < 0 {
 			t.Fatalf("offset %d should be %s with source age: %+v", i, kind, page.Items[i])
@@ -167,11 +199,24 @@ func TestCampaignSuccessorBriefingAfterTwoTransfers(t *testing.T) {
 	if brief.Source == nil || brief.Source.RecordID != review.Brief.RecordID || brief.Source.Version != 2 {
 		t.Fatalf("exact reviewed version: %+v", brief)
 	}
-	resolvedReply := page.Items[5]
+	resolvedReply := page.Items[6]
 	if resolvedReply.EventID != grouped.Event.EventID || resolvedReply.ChangedSinceReview == nil || !*resolvedReply.ChangedSinceReview ||
 		resolvedReply.Request == nil || resolvedReply.Request.MissingVisibleReply || len(resolvedReply.Request.Deliveries) != 1 ||
 		resolvedReply.Request.Deliveries[0].ReplyID != groupReply.Event.EventID {
 		t.Fatalf("recorded group reply did not follow the transferred delivery: %+v %+v", resolvedReply, resolvedReply.Request)
+	}
+
+	for _, sentReply := range []CampaignSendResult{preTenure, intermediateReply} {
+		status, err := thirdView.AgentEventStatus(ctx, EventStatusRequest{EventID: sentReply.Event.EventID}, f.dest)
+		if err != nil || len(status.Deliveries) != 1 || status.Deliveries[0].Consumer != third.Inbox {
+			t.Fatalf("intermediate reply did not transfer into the final inbox: %+v %v", status, err)
+		}
+	}
+	ordinaryItem := page.Items[5]
+	if ordinaryItem.EventID != ordinary.Event.EventID || ordinaryItem.Request == nil || ordinaryItem.Request.MissingVisibleReply ||
+		len(ordinaryItem.Request.Deliveries) != 1 || ordinaryItem.Request.Deliveries[0].ReplyID != intermediateReply.Event.EventID ||
+		ordinaryItem.Request.Deliveries[0].ReplySource == nil || *ordinaryItem.Request.Deliveries[0].ReplySource != intermediateReply.Source {
+		t.Fatalf("ordinary reply during the intermediate tenure did not resolve the request: %+v %+v", ordinaryItem, ordinaryItem.Request)
 	}
 
 	encoded, err := json.Marshal(page)
@@ -310,4 +355,91 @@ func TestCampaignSuccessorBriefingRechecksEventGrant(t *testing.T) {
 	_, err = rootView.CampaignSuccessorBriefing(ctx, cursorReq, f.dest)
 	requireCode(t, err, "STALE_CURSOR")
 	readWithoutGrant()
+}
+
+func TestCampaignSuccessorBriefingCoverageWindows(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	root := f.register(nativeAgent{Binding: "bounds-root"})
+	worker := f.register(nativeAgent{Binding: "bounds-worker"})
+	view := f.view(sessionRef(root))
+	const campaign = "briefing-bounds"
+	if _, err := view.SetTeamCampaign(ctx, SetTeamCampaignRequest{
+		RequestID: uuid.NewString(), Campaign: campaign, RootAgent: root.Inbox, Sensitivity: "shareable",
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := view.SetTeamMember(ctx, SetTeamMemberRequest{
+		RequestID: uuid.NewString(), Campaign: campaign, Member: worker.Inbox, Lead: root.Inbox, Role: "worker",
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	const topic = "briefing-bounds-test"
+	const fanout = 18
+	for range fanout {
+		subscriber := testStore(t, Channel{Repo: f.repo, Principal: "bounds-" + uuid.NewString()})
+		if _, err := subscriber.SetSubscription(ctx, SubscriptionRequest{
+			RequestID: uuid.NewString(), Topic: topic, Active: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish := func(to EventDestination) AgentEvent {
+		t.Helper()
+		event, err := view.PublishEvent(ctx, PublishEventRequest{
+			RequestID: uuid.NewString(), Campaign: campaign, Kind: "request", Destination: to,
+			Ref: RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version},
+		}, f.dest)
+		if err != nil || event.Campaign != campaign {
+			t.Fatalf("publish campaign request: %+v %v", event, err)
+		}
+		return event
+	}
+	oldest := publish(EventDestination{Type: "agent", Name: worker.Inbox})
+	for range 256 {
+		publish(EventDestination{Type: "agent", Name: worker.Inbox})
+	}
+	latest := publish(EventDestination{Type: "topic", Name: topic})
+
+	read := func() map[string]*CampaignBriefingRequest {
+		t.Helper()
+		req := CampaignSuccessorBriefingRequest{Campaign: campaign, Budget: CampaignSuccessorBriefingMaxBudget}
+		requests := map[string]*CampaignBriefingRequest{}
+		for range 16 {
+			page, err := view.CampaignSuccessorBriefing(ctx, req, f.dest)
+			if err != nil || len(page.Items) == 0 {
+				t.Fatalf("briefing coverage page: %+v %v", page, err)
+			}
+			for _, item := range page.Items {
+				if item.Request != nil {
+					if requests[item.EventID] != nil {
+						t.Fatalf("repeated request %s across pages", item.EventID)
+					}
+					requests[item.EventID] = item.Request
+				}
+			}
+			if page.Complete {
+				return requests
+			}
+			req.Cursor = page.NextCursor
+		}
+		t.Fatal("coverage scan did not finish")
+		return nil
+	}
+	recent := read()
+	got := recent[latest.EventID]
+	if len(recent) != 256 || recent[oldest.EventID] != nil || got == nil ||
+		len(got.Deliveries) != 16 || !got.DeliveriesMore {
+		t.Fatalf("requests=%d, oldest present=%v, latest observation=%+v", len(recent), recent[oldest.EventID] != nil, got)
+	}
+	if _, err := view.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{
+		RequestID: uuid.NewString(), Campaign: campaign, Kind: "assignment", ItemKey: "oldest",
+		Status: "planned", Owner: root.Inbox, Summary: "Pin the oldest request", EventID: oldest.EventID,
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	linked := read()
+	if len(linked) != 257 || linked[oldest.EventID] == nil {
+		t.Fatalf("linked request outside the recent window was omitted: requests=%d, oldest present=%v", len(linked), linked[oldest.EventID] != nil)
+	}
 }

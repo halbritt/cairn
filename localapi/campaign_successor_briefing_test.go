@@ -1,15 +1,20 @@
 package localapi_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/halbritt/cairn/core"
+	"github.com/halbritt/cairn/localapi"
 )
 
 func TestCampaignSuccessorBriefingAPI(t *testing.T) {
@@ -78,5 +83,76 @@ func TestCampaignSuccessorBriefingAPI(t *testing.T) {
 	}
 	if err := json.Unmarshal(envelope.Data, &page); err != nil || !page.Complete || len(page.Items) != 1 || page.Items[0].Kind != "hold" {
 		t.Fatalf("continued page %+v: %v", page, err)
+	}
+}
+
+func TestCampaignSuccessorBriefingAPIRemainsLocalToHost(t *testing.T) {
+	h := newHandoffHost(t, "local-fixture")
+	ctx := context.Background()
+	machine := "remote-briefing"
+	principal := "machine:" + machine + "/agent"
+	token := "briefing-remote-" + uuid.NewString()
+	digest := sha256.Sum256([]byte(token))
+	server, err := localapi.New(ctx, os.Getenv("CAIRN_TEST_DATABASE_URL"), []localapi.Identity{{
+		TokenSHA256: hex.EncodeToString(digest[:]), Principal: principal, Repo: h.repo,
+		Role: "agent", Destination: "hosted", Remote: true, MachineID: machine,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Close)
+	if err := server.SetLocalMachineID("briefing-central"); err != nil {
+		t.Fatal(err)
+	}
+	post := func(handler http.Handler, op string, payload any, session *core.AgentSessionRef) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/v1/"+op, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		if session != nil {
+			req.Header.Set("Cairn-Agent-ID", session.AgentID)
+			req.Header.Set("Cairn-Execution-ID", session.ExecutionID)
+		}
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		return out
+	}
+	remote := server.RemoteHandler()
+	registered := post(remote, "agent-register", core.RegisterAgentRequest{
+		RequestID: uuid.NewString(), Binding: "briefing", NativeSessionID: "remote-coordinator",
+		Metadata: core.AgentMetadata{Harness: "codex", Project: "cairn", Workspace: "/work/cairn", State: "idle", DeliveryMode: "existing-session"},
+	}, nil)
+	var envelope statusEnvelope
+	var agent core.AgentInstance
+	if registered.Code != http.StatusOK || json.Unmarshal(registered.Body.Bytes(), &envelope) != nil ||
+		json.Unmarshal(envelope.Data, &agent) != nil {
+		t.Fatalf("remote session registration: HTTP %d %s", registered.Code, registered.Body)
+	}
+	session := core.AgentSessionRef{AgentID: agent.AgentID, ExecutionID: agent.ExecutionID}
+	coordinator, err := h.openStore(t, principal).ForAgentSession(session, hostedDestination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const campaign = "remote-bound"
+	if _, err := coordinator.SetTeamCampaign(ctx, core.SetTeamCampaignRequest{
+		RequestID: uuid.NewString(), Campaign: campaign, RootAgent: agent.Inbox, Sensitivity: "shareable",
+	}, hostedDestination); err != nil {
+		t.Fatal(err)
+	}
+	delta := post(remote, "ledger-delta", core.CampaignLedgerDeltaRequest{Campaign: campaign}, &session)
+	if delta.Code != http.StatusOK {
+		t.Fatalf("authorized remote coordinator could not read ledger delta: HTTP %d %s", delta.Code, delta.Body)
+	}
+	for _, handler := range []http.Handler{server, remote} {
+		for _, ref := range []*core.AgentSessionRef{nil, &session} {
+			response := post(handler, "ledger-successor-briefing", core.CampaignSuccessorBriefingRequest{Campaign: campaign}, ref)
+			if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil || response.Code != http.StatusForbidden ||
+				envelope.Status != "AUTHORITY_DENIED" || envelope.Message != "operation is unavailable to remote machine profiles" {
+				t.Fatalf("remote briefing: HTTP %d %s %v", response.Code, response.Body, err)
+			}
+		}
 	}
 }

@@ -1,7 +1,9 @@
 # Campaign successor briefing
 
 An active coordinator can read one campaign under the current execution's
-existing session and event permissions.
+existing session and event permissions. This command uses the local Cairn Unix
+socket. Remote machine profiles receive `AUTHORITY_DENIED` even with a bound
+coordinator session.
 
 ```sh
 cairn ledger successor-briefing --profile PROFILE --campaign NAME \
@@ -34,10 +36,12 @@ rechecks event and delivery authority separately from ledger scope for each
 link. Request observations examine up to 16 authorized deliveries, declaring
 when more are visible. Ordinary replies examine up to 16 matching candidates
 per delivery and require a visible event from the delivery's consumer with
-matching causation, correlation and recipient. Grouped replies use the group's
-recorded accepted response for the delivery. `missing_visible_reply` describes
-this observation window. `task_outcome` remains `unknown`, including for a
-handled request and for a visible reply.
+matching causation, correlation and recipient. For a request inherited through
+a campaign handoff, a reply to an intermediate coordinator can match during
+that coordinator's recorded tenure if the caller can currently read the reply.
+Grouped replies use the group's recorded accepted response for the delivery.
+`missing_visible_reply` describes this observation window. `task_outcome`
+remains `unknown`, including for a handled request and for a visible reply.
 
 The 512–32768 byte budget covers the API response. A partial page includes
 `next_cursor`. Pass it back with the same campaign and current session. An empty

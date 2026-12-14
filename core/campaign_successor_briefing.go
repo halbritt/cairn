@@ -215,11 +215,16 @@ func (s *Store) successorBriefingRows(ctx context.Context, tx pgx.Tx, camp TeamC
 		rows = append(rows, briefingRow{tier, item})
 	}
 
+	handoffs, err := s.briefingHandoffsTx(ctx, tx, camp)
+	if err != nil {
+		return nil, err
+	}
+
 	for _, event := range events {
 		if event.Kind != "request" {
 			continue
 		}
-		item, err := s.briefingRequestItem(ctx, tx, event, camp, dest)
+		item, err := s.briefingRequestItem(ctx, tx, event, camp, dest, handoffs)
 		if err != nil {
 			return nil, err
 		}
