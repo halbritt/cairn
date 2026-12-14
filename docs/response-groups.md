@@ -165,7 +165,7 @@ takes one snapshot of the original roster, ordered by delivery ID.
 | --- | --- |
 | `answered` | The group counted a reply and its exact evidence is readable. |
 | `superseded` | A recorded reissue links the original delivery to a replacement. The replacement event ID is returned under its own current event permissions. |
-| `late` | A readable first reply was recorded after closure or the deadline. |
+| `late` | The most recent readable late reply is shown. It arrived after closure or the deadline. |
 | `unavailable` | A relevant result or the request source cannot be read under current permissions. |
 | `failed` | The delivery is failed and the snapshot has none of the preceding slot classifications. |
 | `unanswered` | The roster slot has no counted or late reply available to this view. |
