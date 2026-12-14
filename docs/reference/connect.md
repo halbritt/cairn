@@ -7,7 +7,7 @@ generated file or a server probe is never mistaken for a connected client.
 
 ```text
 cairn connect preview --client codex|claude --home DIR [--project DIR]
-    (--practice ROOT --role seed|recall | --profile NAME --repo COLLECTION)
+    (--practice ROOT --role seed|recall | --profile NAME --collection NAME)
     [--tools memory|read-only]
 cairn connect apply  --state-dir DIR --plan PLAN_ID
 cairn connect undo   --state-dir DIR (--receipt RECEIPT_ID | --all)

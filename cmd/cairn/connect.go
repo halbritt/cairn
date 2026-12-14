@@ -18,7 +18,7 @@ import (
 
 const connectHelp = `Usage:
   cairn connect preview --client codex|claude --home DIR [--project DIR]
-      (--practice ROOT --role seed|recall | --profile NAME --repo COLLECTION)
+      (--practice ROOT --role seed|recall | --profile NAME --collection NAME)
       [--tools memory|read-only]
   cairn connect apply --state-dir DIR --plan PLAN_ID
   cairn connect undo --state-dir DIR (--receipt RECEIPT_ID | --all)
@@ -266,7 +266,7 @@ func resolveConnectReady(ctx context.Context, in connectInputs, ready bool) (con
 		}
 		r.Inputs.Practice = root
 		if in.Repo != "" {
-			return r, invalid("--repo comes from the practice manifest; omit it with --practice")
+			return r, invalid("--collection comes from the practice manifest; omit it with --practice")
 		}
 		manifest, err := loadPracticeChecked(root, ready)
 		if err != nil {
@@ -294,7 +294,7 @@ func resolveConnectReady(ctx context.Context, in connectInputs, ready bool) (con
 			return r, invalid("--profile must be a local profile name")
 		}
 		if strings.TrimSpace(in.Repo) == "" {
-			return r, invalid("--repo (the profile's collection) is required with --profile")
+			return r, invalid("--collection (the one the profile was created with) is required with --profile")
 		}
 		cairnHome, err := dataDirectory()
 		if err != nil {
@@ -313,7 +313,7 @@ func resolveConnectReady(ctx context.Context, in connectInputs, ready bool) (con
 		r.StateDir = filepath.Join(cairnHome, "connect")
 		runLabel = in.Client
 	default:
-		return r, invalid("choose a practice root (--practice ROOT --role seed|recall) or a profile (--profile NAME --repo COLLECTION)")
+		return r, invalid("choose a practice root (--practice ROOT --role seed|recall) or a profile (--profile NAME --collection NAME)")
 	}
 	switch in.Tools {
 	case "":
@@ -450,12 +450,16 @@ func connectPreview(ctx context.Context, args []string) (any, error) {
 	f.StringVar(&in.Practice, "practice", "", "retained practice root (cairn.practice/1)")
 	f.StringVar(&in.Role, "role", "", "practice role: seed or recall")
 	f.StringVar(&in.Profile, "profile", "", "local profile name under CAIRN_HOME")
-	f.StringVar(&in.Repo, "repo", "", "the profile's collection (with --profile)")
+	collectionName := collectionFlag(f, "the collection the profile was created with (with --profile)")
 	f.StringVar(&in.Tools, "tools", "", "memory or read-only (default memory; read-only for the recall role)")
 	if help, err := parseConnectFlags(f, args); help || err != nil {
 		if help {
 			return commandHelp(connectHelp), nil
 		}
+		return nil, err
+	}
+	var err error
+	if in.Repo, err = collectionName(); err != nil {
 		return nil, err
 	}
 	r, err := resolveConnect(ctx, in)

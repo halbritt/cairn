@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -698,6 +699,30 @@ func TestConnectBindsTheEntryToTheResolvedVerifiedExecutable(t *testing.T) {
 	os.Chmod(f.manifest.Binary, 0o770)
 	if _, err := connectRun(t, "preview", "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall"); err == nil {
 		t.Error("group-writable practice binary accepted")
+	}
+}
+
+func TestConnectProfileModeCollectionFlagAndRepoAlias(t *testing.T) {
+	f := newPracticeFixture(t)
+	cairnHome := filepath.Join(f.base, "cairn-home")
+	mkdirMode(t, cairnHome, 0o700)
+	mkdirMode(t, filepath.Join(cairnHome, "event-profiles"), 0o700)
+	writeFile(t, filepath.Join(cairnHome, "event-profiles", "example.token"), "synthetic", 0o600)
+	t.Setenv("CAIRN_HOME", cairnHome)
+	base := []string{"preview", "--client", "codex", "--home", f.clientHome(t, "codex"), "--profile", "example"}
+	for _, name := range []string{"--collection", "--repo"} {
+		preview := mustConnect(t, slices.Concat(base, []string{name, "orchard"})...)
+		if got := field(t, preview, "plan", "source", "collection"); got != "orchard" {
+			t.Errorf("%s planned collection %v", name, got)
+		}
+	}
+	for want, args := range map[string][]string{
+		"conflicting --repo and --collection values": {"--collection", "orchard", "--repo", "other"},
+		"--collection (the one":                      nil,
+	} {
+		if _, err := connectRun(t, slices.Concat(base, args)...); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("wanted %q, got %v", want, err)
+		}
 	}
 }
 

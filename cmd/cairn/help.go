@@ -6,7 +6,7 @@ const help = `Cairn: local memory and coordination for agents
 
 Start here
   store init                           Start a private local PostgreSQL store
-  profile create --name NAME --repo REPO
+  profile create --name NAME --collection NAME
                                        Create a local API credential
   serve                                Serve the authenticated Unix API
   agent --profile NAME OPERATION       Use the API as an agent

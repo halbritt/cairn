@@ -14,9 +14,11 @@ import (
 
 const profileHelp = `Cairn local API profiles (local operator)
 
-  profile create --name NAME --repo REPO [--destination local|hosted] [--campaign-launcher]
+  profile create --name NAME --collection NAME [--destination local|hosted] [--campaign-launcher]
 
-Create or confirm an agent profile in CAIRN_HOME. The destination defaults to
+Create or confirm an agent profile in CAIRN_HOME. The collection is the name
+of the project or group whose notes this profile reads and writes. It is a
+label, not a path; --repo is an alias. The destination defaults to
 hosted. Choose local for a client that keeps Cairn results on this host.
 Add --campaign-launcher only for a dedicated local host launcher profile
 (hosted destination only); never grant it to ordinary agent profiles.
@@ -44,7 +46,7 @@ func profileCommand(args []string) (any, error) {
 	}
 	f := flags("profile create")
 	name := f.String("name", "", "local profile name")
-	repo := f.String("repo", "", "exact collection name")
+	collectionName := collectionFlag(f, "project or group whose notes this profile shares; a name, not a path")
 	destination := f.String("destination", "hosted", "delivery destination (local or hosted)")
 	campaignLauncher := f.Bool("campaign-launcher", false, "authorize this dedicated local profile to register and drive headless campaign launchers")
 	if err := f.Parse(args[1:]); err != nil {
@@ -53,8 +55,12 @@ func profileCommand(args []string) (any, error) {
 	if f.NArg() != 0 || !agentProfileName.MatchString(*name) {
 		return nil, invalid("profile create requires --name matching [a-z][a-z0-9-]{0,63} and no positional arguments")
 	}
-	if !collection.ValidName(*repo) {
-		return nil, invalid("--repo must name an exact collection (1-256 UTF-8 bytes, no wildcard, controls, or surrounding whitespace)")
+	repo, err := collectionName()
+	if err != nil {
+		return nil, err
+	}
+	if !collection.ValidName(repo) {
+		return nil, invalid("--collection must name an exact collection (1-256 UTF-8 bytes, no wildcard, controls, or surrounding whitespace)")
 	}
 	if *destination != "local" && *destination != "hosted" {
 		return nil, invalid("--destination must be local or hosted")
@@ -62,7 +68,7 @@ func profileCommand(args []string) (any, error) {
 	if *campaignLauncher && *destination != "hosted" {
 		return nil, invalid("--campaign-launcher requires --destination hosted")
 	}
-	identity := localapi.Identity{Principal: "agent/" + *name, Repo: *repo, Role: "agent", Destination: *destination, CampaignLauncher: *campaignLauncher}
+	identity := localapi.Identity{Principal: "agent/" + *name, Repo: repo, Role: "agent", Destination: *destination, CampaignLauncher: *campaignLauncher}
 	return provisionProfile(*name, identity)
 }
 

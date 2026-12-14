@@ -51,7 +51,7 @@ read eligible local content (see [configuration](configuration.md)). See the
 [profile recipe](../quickstart.md#create-an-agent-profile).
 
 ```sh
-"$HOME/.local/bin/cairn" profile create --name NAME --repo COLLECTION
+"$HOME/.local/bin/cairn" profile create --name NAME --collection COLLECTION
 "$HOME/.local/bin/cairn" serve
 ```
 

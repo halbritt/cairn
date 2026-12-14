@@ -75,6 +75,32 @@ func TestProfileCreatesPrivateCredentialsAndPreservesExistingIdentity(t *testing
 	}
 }
 
+func TestProfileCollectionFlagAndRepoAliasNameTheSameCollection(t *testing.T) {
+	t.Setenv("CAIRN_HOME", filepath.Join(t.TempDir(), "cairn"))
+	create := []string{"create", "--name", "example"}
+	result, err := profileCommand(append(create, "--collection", "orchard"))
+	if err != nil || !result.(profileCreation).Created || result.(profileCreation).Repo != "orchard" {
+		t.Fatalf("--collection did not create the profile: %+v %v", result, err)
+	}
+	for name, args := range map[string][]string{
+		"alias":     {"--repo", "orchard"},
+		"same-both": {"--repo", "orchard", "--collection", "orchard"},
+	} {
+		result, err := profileCommand(append(create, args...))
+		if err != nil || result.(profileCreation).Created {
+			t.Errorf("%s did not confirm the existing profile: %+v %v", name, result, err)
+		}
+	}
+	for want, args := range map[string][]string{
+		"conflicting --repo and --collection values": {"--repo", "orchard", "--collection", "other"},
+		"--collection must name":                     nil,
+	} {
+		if _, err := profileCommand(append(create, args...)); core.Code(err) != "INVALID_REQUEST" || !strings.Contains(err.Error(), want) {
+			t.Errorf("wanted %q, got %v", want, err)
+		}
+	}
+}
+
 func TestProfileConcurrentCreatesRetainEveryIdentity(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "cairn")
 	t.Setenv("CAIRN_HOME", home)

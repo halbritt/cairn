@@ -448,7 +448,8 @@ SUBCOMMAND_CONTRACTS = {
     }.items()},
 
     ("profile", "create"): {
-        "required_flags": {"name", "repo"},
+        "required_flags": {"name", "collection"},
+        "flag_aliases": {"repo": "collection"},
         "min_args": 0,
         "max_args": 0,
         "stdin_policy": "forbidden",
@@ -723,7 +724,8 @@ def run_tier2_cli(repo_root, schema=None, verbose=False):
 
                     # 2. Required Flags
                     req_flags = contract.get("required_flags", set())
-                    missing_flags = req_flags - set(flags)
+                    aliases = contract.get("flag_aliases", {})
+                    missing_flags = req_flags - {aliases.get(f, f) for f in flags}
                     if missing_flags:
                         syntax_violations.append({
                             "file": rel_path,

@@ -9,6 +9,12 @@ installation with `cairn version`; use
 See [build identity](docs/build-identity.md) for unstamped builds and MCP
 processes.
 
+## 2026-12-14
+
+- `cairn profile create` and `cairn connect preview` accept `--collection`
+  for the name that groups a project's notes. `--repo` still works there as
+  an alias, and two different values are refused.
+
 ## 2026-12-12
 
 - [Memories in Swarm view](docs/swarm-view.md#memories) lets you browse

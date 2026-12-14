@@ -37,11 +37,11 @@ Preview, inspect the redacted diff, apply with consent, and start a fresh Codex 
 ```text
 cairn connect preview \
   --client codex --home "$HOME/.codex" \
-  --profile PROFILE_NAME --repo "$CAIRN_COLLECTION"
+  --profile PROFILE_NAME --collection "$CAIRN_COLLECTION"
 cairn connect apply --state-dir "$CAIRN_HOME/connect" --plan PLAN_ID
 ```
 
-For a practice root, replace `--profile` and `--repo` with `--practice PRACTICE_ROOT --role recall` (pass `--tools memory` only if write/ack tools are needed). Repeat `preview` + `apply` leaves `config.toml` untouched (`changed: false`). Start a fresh Codex session from the connected home so the new server entry loads.
+For a practice root, replace `--profile` and `--collection` with `--practice PRACTICE_ROOT --role recall` (pass `--tools memory` only if write/ack tools are needed). Repeat `preview` + `apply` leaves `config.toml` untouched (`changed: false`). Start a fresh Codex session from the connected home so the new server entry loads.
 
 ## Native Windows plugin
 

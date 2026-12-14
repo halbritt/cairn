@@ -39,8 +39,13 @@ stops it and keeps the data. For an existing PostgreSQL database, use the
 [external database setup](../operator/deployment.md#choose-a-postgresql-setup).
 
 ```sh
-cairn profile create --name example --repo /path/to/collection
+cairn profile create --name example --collection orchard
 ```
+
+The collection is the name of the project or group whose notes the profile
+reads and writes. It is a label, not a path. Profiles with the same collection
+share notes. `--repo` is an alias here and in `cairn connect preview`; other
+commands may accept only `--repo`.
 
 Provisioning creates an agent identity in `identities.json` and a private token
 in `event-profiles/`. Repeating the same command confirms the existing profile.

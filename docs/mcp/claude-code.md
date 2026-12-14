@@ -44,11 +44,11 @@ Preview, inspect the redacted diff, apply with consent, and restart Claude Code 
 ```text
 cairn connect preview \
   --client claude --home "$HOME" --project "$PWD" \
-  --profile PROFILE_NAME --repo "$CAIRN_COLLECTION"
+  --profile PROFILE_NAME --collection "$CAIRN_COLLECTION"
 cairn connect apply --state-dir "$CAIRN_HOME/connect" --plan PLAN_ID
 ```
 
-For a practice root instead of a live profile, replace `--profile` and `--repo` with `--practice PRACTICE_ROOT --role recall`. If `CLAUDE_CONFIG_DIR` is set instead of using `~/.claude`, pass `--home "$CLAUDE_CONFIG_DIR"` to `preview` and inspect session transcripts under `$CLAUDE_CONFIG_DIR/projects/` instead of `$HOME/.claude/projects/`. Repeat `preview` + `apply` leaves `.mcp.json` untouched (`changed: false`). Start a fresh Claude Code session from the connected project before verifying; already-running sessions keep their old server list.
+For a practice root instead of a live profile, replace `--profile` and `--collection` with `--practice PRACTICE_ROOT --role recall`. If `CLAUDE_CONFIG_DIR` is set instead of using `~/.claude`, pass `--home "$CLAUDE_CONFIG_DIR"` to `preview` and inspect session transcripts under `$CLAUDE_CONFIG_DIR/projects/` instead of `$HOME/.claude/projects/`. Repeat `preview` + `apply` leaves `.mcp.json` untouched (`changed: false`). Start a fresh Claude Code session from the connected project before verifying; already-running sessions keep their old server list.
 
 ## Install the native Windows plugin
 

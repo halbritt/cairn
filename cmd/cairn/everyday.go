@@ -28,6 +28,24 @@ func flags(name string) *flag.FlagSet {
 	return f
 }
 
+// collectionFlag registers --collection and its older spelling --repo. Call
+// the result after Parse; it refuses two different values.
+func collectionFlag(f *flag.FlagSet, usage string) func() (string, error) {
+	collection := f.String("collection", "", usage)
+	repo := f.String("repo", "", "alias for --collection")
+	return func() (string, error) {
+		provided := map[string]bool{}
+		f.Visit(func(opt *flag.Flag) { provided[opt.Name] = true })
+		if provided["repo"] && provided["collection"] && *repo != *collection {
+			return "", invalid("conflicting --repo and --collection values")
+		}
+		if provided["repo"] {
+			return *repo, nil
+		}
+		return *collection, nil
+	}
+}
+
 // generatedUUIDFlag keeps the runtime default while describing it without
 // printing a different UUID every time help is rendered.
 func generatedUUIDFlag(f *flag.FlagSet, name, usage string) *string {
