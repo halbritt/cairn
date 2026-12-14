@@ -24,6 +24,19 @@ def _compact_json(obj: dict) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"))
 
 
+def validate_inbox_peek(peek: object) -> int:
+    """Validate SessionInboxPending response fields and return total queued count."""
+    if not isinstance(peek, dict):
+        raise ValueError(f"inbox peek response must be dict, got {type(peek).__name__}")
+    total = 0
+    for key in ("requests", "notices", "responses"):
+        val = peek.get(key)
+        if not isinstance(val, int) or isinstance(val, bool) or val < 0:
+            raise ValueError(f"inbox peek missing valid integer {key!r}: {peek}")
+        total += val
+    return total
+
+
 class CairnArm:
     """Coordination arm driven over real `cairn serve`, `cairn mcp`, and `cairn` CLI.
 
@@ -96,8 +109,10 @@ class CairnArm:
         publication_repairs = 0
         reexecutions = 0
         sibling_reexecutions = 0
+        sibling_extra_queued = 0
+        injected_wait_ms = 0.0
         repaired_legacy_refs: dict[str, dict] = {}
-        notes: dict[str, object] = {"group_event_id": group_event_id}
+        notes: dict[str, object] = {"group_event_id": group_event_id, "byte_boundary": "proxy_observed_http_unix"}
 
         def _run_worker(worker_id: str) -> None:
             nonlocal completions_reused, payload_bytes
@@ -155,7 +170,8 @@ class CairnArm:
             if worker_id == TARGET_FAULT_WORKER and task.case_name in ("dropped_reply_before_send", "lost_publication_ack"):
                 mode = "before_publish" if task.case_name == "dropped_reply_before_send" else "after_commit"
                 self.host.proxies[worker_id].arm_fault("/v1/event-publish", mode)
-                first, _ = mcp.call_tool(
+                attempt = 1
+                res, _ = mcp.call_tool(
                     "complete",
                     request_id=req_id,
                     delivery_id=delivery["delivery_id"],
@@ -163,11 +179,12 @@ class CairnArm:
                     summary=summary,
                     body=ans_json,
                 )
-                assert isinstance(first, dict)
-                notes["first_reply_pending"] = bool(first.get("reply_pending"))
-                if first.get("reply_pending") and self.retry_policy.max_reply_attempts >= 2:
+                assert isinstance(res, dict)
+                notes["first_reply_pending"] = bool(res.get("reply_pending"))
+                while res.get("reply_pending") and attempt < self.retry_policy.max_reply_attempts:
+                    attempt += 1
                     completions_reused += 1
-                    retry_res, _ = mcp.call_tool(
+                    res, _ = mcp.call_tool(
                         "complete",
                         request_id=req_id,
                         delivery_id=delivery["delivery_id"],
@@ -175,8 +192,8 @@ class CairnArm:
                         summary=summary,
                         body=ans_json,
                     )
-                    assert isinstance(retry_res, dict)
-                    notes["retry_reply_event_id"] = retry_res.get("reply_event_id")
+                    assert isinstance(res, dict)
+                    notes["retry_reply_event_id"] = res.get("reply_event_id")
                 return
 
             done, _ = mcp.call_tool(
@@ -204,9 +221,11 @@ class CairnArm:
         if task.case_name == "post_deadline_response":
             for sib in SURVIVING_SIBLINGS:
                 _run_worker(sib)
-            delay_s = deadline_dt.timestamp() - time.time() + 0.12
+            delay_s = deadline_dt.timestamp() - time.time() + (task.deadline_overshoot_ms / 1000.0)
             if delay_s > 0:
+                wt0 = time.monotonic()
                 time.sleep(delay_s)
+                injected_wait_ms = (time.monotonic() - wt0) * 1000.0
             _run_worker(TARGET_FAULT_WORKER)
         else:
             for w in WORKERS:
@@ -265,10 +284,33 @@ class CairnArm:
             if member.get("delivery_state") == "failed":
                 failed_workers.append(w_id)
 
+        def _drain_sender_inbox(target_event_id: str | None = None) -> dict | None:
+            sender_mcp = self.host.mcp_workers.get("sender")
+            if sender_mcp is None:
+                return None
+            matched: dict | None = None
+            for _ in range(32):
+                item, _ = sender_mcp.call_tool("inbox")
+                if not isinstance(item, dict) or not item.get("delivery"):
+                    break
+                deliv = item["delivery"]
+                sender_mcp.call_tool(
+                    "ack",
+                    request_id=seeded_uuid(task.seed, task.case_name, task.pair_index, "sender_ack", deliv["delivery_id"]),
+                    delivery_id=deliv["delivery_id"],
+                    lease_id=deliv["lease_id"],
+                    disposition="handled",
+                )
+                if target_event_id and deliv.get("event_id") == target_event_id:
+                    matched = item
+            return matched
+
         if task.case_name == "failed_worker_recovery" and self.retry_policy.reissue_failed_worker:
             for member in group_status.get("members", []):
                 if member.get("delivery_state") != "failed":
                     continue
+                if reexecutions >= self.retry_policy.max_worker_reexecutions:
+                    break
                 failed_w = self.consumer_to_worker[member["consumer"]]
                 if failed_w in SURVIVING_SIBLINGS:
                     sibling_reexecutions += 1
@@ -284,11 +326,10 @@ class CairnArm:
                 )
                 reexecutions += 1
                 notes["reissue_event_id"] = reissued["event_id"]
-                # Verify surviving siblings received no extra inbox work from targeted reissue.
+                # Verify surviving siblings received no extra queued inbox work (distinct from reexecution).
                 for sib in SURVIVING_SIBLINGS:
                     peek, _ = self.host.mcp_workers[sib].call_tool("inbox", peek=True)
-                    if isinstance(peek, dict) and peek.get("pending", 0) > 0:
-                        sibling_reexecutions += 1
+                    sibling_extra_queued += validate_inbox_peek(peek)
 
                 mcp = self.host.mcp_workers[failed_w]
                 re_claim, _ = mcp.call_tool("inbox")
@@ -300,28 +341,80 @@ class CairnArm:
                 assert re_ans is not None
                 re_ans_json = _compact_json(re_ans)
                 payload_bytes += len(re_ans_json.encode("utf-8"))
+                re_req_id = seeded_uuid(task.seed, task.case_name, task.pair_index, failed_w, "reissue_complete")
+                re_attempt = 1
                 re_done, _ = mcp.call_tool(
                     "complete",
-                    request_id=seeded_uuid(task.seed, task.case_name, task.pair_index, failed_w, "reissue_complete"),
+                    request_id=re_req_id,
                     delivery_id=re_deliv["delivery_id"],
                     lease_id=re_deliv["lease_id"],
                     summary=f"{failed_w} recovered result",
                     body=re_ans_json,
                 )
                 assert isinstance(re_done, dict)
-                re_ref = re_done["delivery"]["result"]
-                hist = self.host.agent(
-                    "sender",
-                    "history",
-                    {"record_id": re_ref["record_id"], "repo": self.host.repo, "version": re_ref["version"]},
-                    session=sender_sess,
+                while re_done.get("reply_pending") and re_attempt < self.retry_policy.max_reply_attempts:
+                    re_attempt += 1
+                    completions_reused += 1
+                    re_done, _ = mcp.call_tool(
+                        "complete",
+                        request_id=re_req_id,
+                        delivery_id=re_deliv["delivery_id"],
+                        lease_id=re_deliv["lease_id"],
+                        summary=f"{failed_w} recovered result",
+                        body=re_ans_json,
+                    )
+                    assert isinstance(re_done, dict)
+
+                re_reply_id = re_done.get("reply_event_id")
+                if re_done.get("reply_pending") or not re_reply_id:
+                    notes["recovery_refused_reason"] = "reply_pending_or_missing"
+                    continue
+
+                # event-reissue is operator-published; after the worker's completion reply
+                # succeeds, deliver a causal response to the original group sender as well
+                # and verify sender actually receives both sibling and recovery replies.
+                expected_ref = re_done["delivery"].get("result")
+                if not expected_ref:
+                    notes["recovery_refused_reason"] = "missing_result_ref"
+                    continue
+                notify_res, notify_err = mcp.call_tool(
+                    "send",
+                    allow_error=True,
+                    request_id=seeded_uuid(task.seed, task.case_name, task.pair_index, failed_w, "reissue_sender_reply"),
+                    to=sender_agent_id,
+                    kind="response",
+                    summary=f"{failed_w} recovered causal reply",
+                    source=expected_ref,
+                    causation_id=reissued["event_id"],
+                    correlation_id=reissued.get("correlation_id"),
                 )
-                versions = hist.get("versions", [])
-                if versions and versions[0].get("body"):
-                    # Verify sender actually received/matches via group+reissue when siblings preserved.
-                    if group_status.get("responded", 0) == len(SURVIVING_SIBLINGS) and len(answers) == len(SURVIVING_SIBLINGS):
-                        answers[failed_w] = json.loads(versions[0]["body"])
-                        recovered_workers.append(failed_w)
+                sender_reply_id = notify_res.get("event_id") if (not notify_err and isinstance(notify_res, dict)) else None
+                if not sender_reply_id:
+                    notes["recovery_refused_reason"] = "sender_reply_publish_failed"
+                    continue
+
+                observed_item = _drain_sender_inbox(sender_reply_id)
+                if not observed_item:
+                    notes["recovery_refused_reason"] = "sender_did_not_receive_reply"
+                    continue
+                obs_deliv = observed_item["delivery"]
+                expected_from = self.host.sessions[failed_w]["inbox"]
+                if (
+                    obs_deliv.get("kind") != "response"
+                    or obs_deliv.get("from") != expected_from
+                    or obs_deliv.get("causation_id") != reissued["event_id"]
+                    or obs_deliv.get("correlation_id") != reissued.get("correlation_id")
+                    or obs_deliv.get("source") != expected_ref
+                    or not observed_item.get("body")
+                ):
+                    notes["recovery_refused_reason"] = "sender_reply_identity_or_result_mismatch"
+                    continue
+
+                notes["reissue_reply_event_id"] = re_reply_id
+                notes["sender_recovery_reply_event_id"] = sender_reply_id
+                if group_status.get("responded", 0) == len(SURVIVING_SIBLINGS) and len(answers) == len(SURVIVING_SIBLINGS):
+                    answers[failed_w] = json.loads(observed_item["body"])
+                    recovered_workers.append(failed_w)
 
         observations = group_status.get("observations", [])
         dup_obs = sum(1 for ob in observations if ob.get("disposition") == "duplicate")
@@ -337,8 +430,11 @@ class CairnArm:
         else:
             group_state = group_status.get("state", "unknown")
 
-        tx, rx, reqs, resps, stdio_bytes = self.host.consume_phase_metrics()
+        metrics = self.host.consume_phase_metrics()
         steady_ms = (time.monotonic() - t0) * 1000.0
+        # Keep sender inbox drained cleanly across consecutive benchmark pairs without billing post-pair cleanup to steady_state_ms.
+        _drain_sender_inbox(None)
+        self.host.consume_phase_metrics()
         return (
             setup_ms,
             steady_ms,
@@ -356,11 +452,17 @@ class CairnArm:
                 publication_repairs=publication_repairs,
                 reexecutions=reexecutions,
                 sibling_reexecutions=sibling_reexecutions,
-                messages_sent=reqs,
-                messages_received=resps,
-                wire_bytes_tx=tx,
-                wire_bytes_rx=rx,
-                mcp_stdio_bytes=stdio_bytes,
+                sibling_extra_queued=sibling_extra_queued,
+                injected_wait_ms=injected_wait_ms,
+                messages_sent=metrics["requests"],
+                messages_received=metrics["client_delivered_responses"],
+                upstream_responses=metrics["upstream_responses"],
+                client_delivered_responses=metrics["client_delivered_responses"],
+                wire_bytes_tx=metrics["tx_bytes"],
+                wire_bytes_rx=metrics["upstream_rx_bytes"],
+                upstream_rx_bytes=metrics["upstream_rx_bytes"],
+                client_delivered_rx_bytes=metrics["client_delivered_rx_bytes"],
+                mcp_stdio_bytes=metrics["stdio_bytes"],
                 payload_bytes=payload_bytes,
                 setup_wire_bytes=0,
                 notes=notes,

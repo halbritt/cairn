@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 
 if __package__ in (None, ""):
@@ -45,8 +46,8 @@ def cache_root() -> Path:
 
 def build_cairn_binary(repo_root: Path, dest_bin: Path, *, git_ref: str | None = None, gocache: Path) -> Path:
     """Build Cairn binary from working checkout or a clean git archive ref using GOPROXY=off."""
-    dest_bin.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    gocache.mkdir(parents=True, mode=0o700, exist_ok=True)
+    ensure_private_output_dir(dest_bin.parent, repo_root)
+    ensure_private_output_dir(gocache, repo_root)
     env = dict(os.environ, GOPROXY="off", GOCACHE=str(gocache))
 
     if git_ref is None:
@@ -58,10 +59,8 @@ def build_cairn_binary(repo_root: Path, dest_bin: Path, *, git_ref: str | None =
         )
         return dest_bin
 
-    src_dir = dest_bin.parent / f"src-{git_ref}"
-    if src_dir.exists():
-        shutil.rmtree(src_dir)
-    src_dir.mkdir(parents=True, mode=0o700)
+    # Never interpolate raw git_ref into filesystem paths.
+    src_dir = Path(tempfile.mkdtemp(prefix="a08-src-", dir=str(dest_bin.parent)))
     try:
         archive = subprocess.run(
             ["git", "-C", str(repo_root), "archive", "--format=tar", git_ref],
@@ -128,11 +127,14 @@ def _record_row(
         correlation_id=task.correlation_id,
         setup_ms=round(setup_ms, 3),
         steady_state_ms=round(steady_ms, 3),
+        injected_wait_ms=round(outcome.injected_wait_ms, 3),
         passed=verdict.passed,
         group_state=outcome.group_state,
         valid_results=verdict.valid_results,
         invalid_count=verdict.invalid_count,
         missing_count=verdict.missing_count,
+        expected_late_count=verdict.expected_late_count,
+        missing_from_group=verdict.missing_from_group,
         siblings_preserved=verdict.siblings_preserved,
         work_invocations_total=counter.total,
         work_invocations_by_worker=counter.by_worker(),
@@ -141,15 +143,21 @@ def _record_row(
         duplicate_executions=verdict.duplicate_executions,
         reexecutions=verdict.reexecutions,
         sibling_reexecutions=outcome.sibling_reexecutions,
+        sibling_extra_queued=outcome.sibling_extra_queued,
         publication_repairs=verdict.publication_repairs,
         duplicate_observations=outcome.duplicate_observations,
         late_observations=outcome.late_observations,
         unmatched_observations=outcome.unmatched_observations,
         messages_sent=outcome.messages_sent,
         messages_received=outcome.messages_received,
+        upstream_responses=outcome.upstream_responses,
+        client_delivered_responses=outcome.client_delivered_responses,
         wire_bytes_tx=outcome.wire_bytes_tx,
         wire_bytes_rx=outcome.wire_bytes_rx,
+        upstream_rx_bytes=outcome.upstream_rx_bytes,
+        client_delivered_rx_bytes=outcome.client_delivered_rx_bytes,
         wire_bytes_total=outcome.wire_bytes_tx + outcome.wire_bytes_rx,
+        wire_bytes_boundary=str(outcome.notes.get("byte_boundary", "unknown")),
         mcp_stdio_bytes=outcome.mcp_stdio_bytes,
         payload_bytes=outcome.payload_bytes,
         setup_wire_bytes=outcome.setup_wire_bytes,
@@ -172,27 +180,33 @@ def run_variant(
     deadline_ms: int,
     retry_policy: RetryPolicy,
     include_baseline: bool,
+    host_records: list[DisposableCairnHost] | None = None,
 ) -> tuple[list[RawRow], dict]:
     rows: list[RawRow] = []
     repo_name = f"fixture:a08:{binary_variant}:{seed}:{run_id}"
     topic_name = f"a08-{binary_variant}-{seed}"
-    host_dir = fixture_dir / f"cairn-{binary_variant}"
-    queue_dir = fixture_dir / f"queue-{binary_variant}"
+    variant_dir = Path(tempfile.mkdtemp(prefix="variant-", dir=str(fixture_dir)))
+    host_dir = variant_dir / "cairn"
+    queue_dir = variant_dir / "queue"
 
-    with DisposableCairnHost(
+    host = DisposableCairnHost(
         binary=cairn_bin,
         work_dir=host_dir,
         repo=repo_name,
         topic=topic_name,
         roles=("worker-1", "worker-2", "worker-3", "worker-4"),
         pg_bin=pg_bin,
-    ) as host:
+    )
+    if host_records is not None:
+        host_records.append(host)
+    with host:
         cairn_arm = CairnArm(host, retry_policy=retry_policy)
         queue_arm = ShellFileQueueArm(queue_dir, retry_policy=retry_policy)
         host_setup = {
             "bootstrap_ms": round(host.bootstrap_ms, 3),
             "bootstrap_tx_bytes": host.bootstrap_tx_bytes,
-            "bootstrap_rx_bytes": host.bootstrap_rx_bytes,
+            "bootstrap_upstream_rx_bytes": host.bootstrap_upstream_rx_bytes,
+            "bootstrap_client_rx_bytes": host.bootstrap_client_rx_bytes,
             "bootstrap_stdio_bytes": host.bootstrap_stdio_bytes,
         }
 
@@ -227,6 +241,7 @@ def run_variant(
                             verdict=verdict,
                         )
                     )
+    host_setup["shutdown_clean"] = host.last_shutdown_clean
     return rows, host_setup
 
 
@@ -265,16 +280,16 @@ def render_report(payload: dict) -> str:
         "# A08 Coordination Recovery Benchmark Run",
         "",
         f"- Benchmark: `{BENCHMARK_VERSION}`",
-        f"- Git HEAD: `{env['git_head']}`",
+        f"- Git HEAD: `{env['git_head']}` (`benchmarks_tree_sha256`: `{env['benchmarks_tree_sha256']}`)",
         f"- Seed: `{env['seed']}`, Measured pairs: `{env['pairs']}`, Warmup pairs: `{env['warmup_pairs']}`, Order: `{env['order']}`",
         f"- Candidate SHA-256: `{env['cairn_bin_sha256']}`",
-        f"- Pre-fix SHA-256: `{env['pre_fix_bin_sha256']}`",
+        f"- Pre-fix SHA-256: `{env['pre_fix_bin_sha256']}` (`pre_fix_ref`: `{env.get('pre_fix_ref')}`)",
         f"- Note: {env['bytes_disclaimer']}",
         "",
         "## Results by Arm and Case",
         "",
-        "| Variant | Arm | Case | Passed | p50 ms | p95 ms | Reused | Dup Exec | Repair | Reexec | Missing p50 | Unmatched p50 | Wire B p50 |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Variant | Arm | Case | Passed | p50 ms | p95 ms | Reused | Dup Exec | Repair | Reexec | Missing Exp p50 | Late Exp p50 | Unmatched p50 | Boundary | Observed B p50 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for row in payload["summary"]["by_case"]:
         lines.append(
@@ -282,8 +297,8 @@ def render_report(payload: dict) -> str:
             f"{row['passed']}/{row['n']} | {row['steady_state_ms']['p50']} | {row['steady_state_ms']['p95']} | "
             f"{row['completions_reused']['p50']} | {row['duplicate_executions']['p50']} | "
             f"{row['publication_repairs']['p50']} | {row['reexecutions']['p50']} | "
-            f"{row['missing_count']['p50']} | {row['unmatched_observations']['p50']} | "
-            f"{row['wire_bytes_total']['p50']} |"
+            f"{row['missing_count']['p50']} | {row['expected_late_count']['p50']} | {row['unmatched_observations']['p50']} | "
+            f"{row['wire_bytes_boundary']} | {row['wire_bytes_total']['p50']} |"
         )
     if payload.get("pre_fix_vs_candidate"):
         lines.extend(["", "## Pre-fix vs Candidate (Cairn Arm)", "", "| Case | Pre-fix Passed | Candidate Passed | Pre-fix Unmatched p50 | Candidate Unmatched p50 |", "| --- | --- | --- | --- | --- |"])
@@ -326,37 +341,40 @@ def main(argv: list[str] | None = None) -> int:
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
     out_dir = ensure_private_output_dir(args.output_dir or (cache_root() / f"run-{run_id}"), REPO_ROOT)
-    gocache = cache_root() / "go-build"
-    bin_cache = cache_root() / "bins" / run_id
+    gocache = ensure_private_output_dir(cache_root() / "go-build", REPO_ROOT)
+    bin_cache = Path(tempfile.mkdtemp(prefix=f"bins-{run_id}-", dir=str(out_dir)))
     pg_bin = detect_pg_bin()
     retry_policy = RetryPolicy()
 
-    cand_bin = Path(args.cairn_bin).resolve() if args.cairn_bin else build_cairn_binary(REPO_ROOT, bin_cache / "cairn-candidate", gocache=gocache)
-    pre_bin: Path | None = None
-    if args.pre_fix_bin:
-        pre_bin = Path(args.pre_fix_bin).resolve()
-    elif args.pre_fix_ref:
-        pre_bin = build_cairn_binary(REPO_ROOT, bin_cache / f"cairn-{args.pre_fix_ref}", git_ref=args.pre_fix_ref, gocache=gocache)
-
-    env_meta = collect_environment_metadata(
-        repo_root=REPO_ROOT,
-        cairn_bin=cand_bin,
-        pg_bin_dir=pg_bin,
-        pre_fix_bin=pre_bin,
-        seed=args.seed,
-        pairs=pairs,
-        warmup=warmup,
-        order="alternating_ab_ba",
-        commands=[sys.executable, *sys.argv],
-        retry_policy=retry_policy.to_dict(),
-    )
-    env_meta["pre_fix_pairs"] = pre_fix_pairs if pre_bin is not None else 0
-
-    fixture_dir = out_dir / "fixtures"
-    fixture_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    fixture_dir = Path(tempfile.mkdtemp(prefix=f"fixtures-{run_id}-", dir=str(out_dir)))
     rows: list[RawRow] = []
     host_setup: dict[str, dict] = {}
+    host_records: list[DisposableCairnHost] = []
+    cleanup_status = "not_cleaned"
     try:
+        cand_bin = Path(args.cairn_bin).resolve() if args.cairn_bin else build_cairn_binary(REPO_ROOT, bin_cache / "cairn-candidate", gocache=gocache)
+        pre_bin: Path | None = None
+        if args.pre_fix_bin:
+            pre_bin = Path(args.pre_fix_bin).resolve()
+        elif args.pre_fix_ref:
+            pre_bin = build_cairn_binary(REPO_ROOT, bin_cache / "cairn-pre-fix", git_ref=args.pre_fix_ref, gocache=gocache)
+
+        env_meta = collect_environment_metadata(
+            repo_root=REPO_ROOT,
+            cairn_bin=cand_bin,
+            pg_bin_dir=pg_bin,
+            pre_fix_bin=pre_bin,
+            seed=args.seed,
+            pairs=pairs,
+            warmup=warmup,
+            order="alternating_ab_ba",
+            commands=[sys.executable, *sys.argv],
+            retry_policy=retry_policy.to_dict(),
+            source_ref=str(args.cairn_bin) if args.cairn_bin else "HEAD",
+            pre_fix_ref=str(args.pre_fix_bin) if args.pre_fix_bin else args.pre_fix_ref,
+        )
+        env_meta["pre_fix_pairs"] = pre_fix_pairs if pre_bin is not None else 0
+
         cand_rows, cand_setup = run_variant(
             run_id=run_id,
             binary_variant="candidate",
@@ -370,6 +388,7 @@ def main(argv: list[str] | None = None) -> int:
             deadline_ms=args.deadline_ms,
             retry_policy=retry_policy,
             include_baseline=True,
+            host_records=host_records,
         )
         rows.extend(cand_rows)
         host_setup["candidate"] = cand_setup
@@ -388,19 +407,27 @@ def main(argv: list[str] | None = None) -> int:
                 deadline_ms=args.deadline_ms,
                 retry_policy=retry_policy,
                 include_baseline=False,
+                host_records=host_records,
             )
             rows.extend(pre_rows)
             host_setup[args.pre_fix_label] = pre_setup
     finally:
-        if not args.keep_fixtures:
-            shutil.rmtree(fixture_dir, ignore_errors=True)
-            shutil.rmtree(bin_cache, ignore_errors=True)
+        shutil.rmtree(bin_cache, ignore_errors=True)
+        all_hosts_clean = all(h.last_shutdown_clean for h in host_records)
+        if args.keep_fixtures:
+            cleanup_status = "retained_by_flag"
+        elif not all_hosts_clean:
+            cleanup_status = "retained_uncertain_shutdown"
+        else:
+            shutil.rmtree(fixture_dir)
+            cleanup_status = "verified_removed"
 
     summary = summarize_rows(rows)
     pre_vs_cand = build_pre_fix_comparison(summary, args.pre_fix_label) if pre_bin is not None else []
     payload = {
         "benchmark_version": BENCHMARK_VERSION,
         "run_id": run_id,
+        "cleanup_status": cleanup_status,
         "environment": env_meta,
         "arm_disclosures": arm_disclosures(),
         "host_setup": host_setup,

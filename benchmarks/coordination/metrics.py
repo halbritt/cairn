@@ -30,16 +30,45 @@ def sha256_file(path: Path | None) -> str | None:
     return digest.hexdigest()
 
 
+def _verify_owner_only_dir(path: Path) -> None:
+    if not path.is_dir() or path.is_symlink():
+        raise ValueError(f"owner-only non-symlink directory required: {path}")
+    st = path.stat()
+    if st.st_uid != os.getuid() or (st.st_mode & 0o777) != 0o700:
+        raise ValueError(f"directory must already be owner-only (0700): {path}")
+
+
 def ensure_private_output_dir(output_dir: Path, repo_root: Path) -> Path:
-    """Resolve and create a 0700 private output directory guaranteed outside the git checkout."""
-    resolved = output_dir.expanduser().resolve()
+    """Resolve and verify or create a 0700 private output directory outside the git checkout.
+
+    Never deletes, overwrites, or chmods preexisting directories.
+    """
+    expanded = output_dir.expanduser()
+    if expanded.is_symlink():
+        raise ValueError(f"refusing symlink output directory: {expanded}")
+    resolved = expanded.resolve()
     repo_resolved = repo_root.resolve()
     if resolved == repo_resolved or repo_resolved in resolved.parents:
         raise ValueError(
             f"refusing to write raw benchmark outputs inside git checkout ({resolved}); use a private ~/.cache directory"
         )
-    resolved.mkdir(parents=True, mode=0o700, exist_ok=True)
-    os.chmod(resolved, 0o700)
+    if resolved.exists():
+        _verify_owner_only_dir(resolved)
+        return resolved
+    missing: list[Path] = []
+    cur = resolved
+    while not cur.exists():
+        if cur.is_symlink():
+            raise ValueError(f"refusing symlink ancestor: {cur}")
+        missing.append(cur)
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    if not cur.is_dir() or cur.is_symlink():
+        raise ValueError(f"invalid parent directory: {cur}")
+    for child in reversed(missing):
+        os.mkdir(child, 0o700)
     return resolved
 
 
@@ -89,6 +118,20 @@ def _cmd_version(argv: list[str]) -> str:
     return "unknown"
 
 
+def benchmarks_tree_sha256(repo_root: Path) -> str:
+    """Deterministic digest of benchmarks/coordination source files even outside a .git checkout."""
+    bench_dir = repo_root / "benchmarks" / "coordination"
+    digest = hashlib.sha256()
+    if not bench_dir.is_dir():
+        return "missing"
+    for p in sorted(bench_dir.iterdir()):
+        if p.is_file() and p.suffix in (".py", ".md"):
+            digest.update(p.name.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(hashlib.sha256(p.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def git_head_commit(repo_root: Path) -> str:
     try:
         res = subprocess.run(
@@ -102,7 +145,7 @@ def git_head_commit(repo_root: Path) -> str:
             return res.stdout.strip()
     except (OSError, subprocess.SubprocessError):
         pass
-    return "unknown"
+    return "archive_without_git"
 
 
 def collect_environment_metadata(
@@ -118,11 +161,16 @@ def collect_environment_metadata(
     commands: list[str],
     retry_policy: dict,
     candidate_label: str = "candidate",
+    source_ref: str | None = None,
+    pre_fix_ref: str | None = None,
 ) -> dict:
     psql_path = str(pg_bin_dir / "psql") if pg_bin_dir else "psql"
     return {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "git_head": git_head_commit(repo_root),
+        "source_ref": source_ref,
+        "pre_fix_ref": pre_fix_ref,
+        "benchmarks_tree_sha256": benchmarks_tree_sha256(repo_root),
         "candidate_label": candidate_label,
         "cairn_bin_sha256": sha256_file(cairn_bin),
         "pre_fix_bin_sha256": sha256_file(pre_fix_bin),
@@ -156,11 +204,14 @@ class RawRow:
     correlation_id: str
     setup_ms: float
     steady_state_ms: float
+    injected_wait_ms: float
     passed: bool
     group_state: str
     valid_results: int
     invalid_count: int
     missing_count: int
+    expected_late_count: int
+    missing_from_group: int
     siblings_preserved: int
     work_invocations_total: int
     work_invocations_by_worker: dict[str, int]
@@ -169,15 +220,21 @@ class RawRow:
     duplicate_executions: int
     reexecutions: int
     sibling_reexecutions: int
+    sibling_extra_queued: int
     publication_repairs: int
     duplicate_observations: int
     late_observations: int
     unmatched_observations: int
     messages_sent: int
     messages_received: int
+    upstream_responses: int
+    client_delivered_responses: int
     wire_bytes_tx: int
     wire_bytes_rx: int
+    upstream_rx_bytes: int
+    client_delivered_rx_bytes: int
     wire_bytes_total: int
+    wire_bytes_boundary: str
     mcp_stdio_bytes: int
     payload_bytes: int
     setup_wire_bytes: int
@@ -263,20 +320,30 @@ def summarize_rows(rows: list[RawRow]) -> dict:
                 "failure_reasons": failure_reasons,
                 "setup_ms": numeric_summary(r.setup_ms for r in items),
                 "steady_state_ms": numeric_summary(r.steady_state_ms for r in items),
+                "injected_wait_ms": numeric_summary(r.injected_wait_ms for r in items),
                 "work_invocations_total": numeric_summary(r.work_invocations_total for r in items),
                 "completions_reused": numeric_summary(r.completions_reused for r in items),
                 "duplicate_executions": numeric_summary(r.duplicate_executions for r in items),
                 "reexecutions": numeric_summary(r.reexecutions for r in items),
+                "sibling_reexecutions": numeric_summary(r.sibling_reexecutions for r in items),
+                "sibling_extra_queued": numeric_summary(r.sibling_extra_queued for r in items),
                 "publication_repairs": numeric_summary(r.publication_repairs for r in items),
                 "siblings_preserved": numeric_summary(r.siblings_preserved for r in items),
                 "invalid_count": numeric_summary(r.invalid_count for r in items),
                 "missing_count": numeric_summary(r.missing_count for r in items),
+                "expected_late_count": numeric_summary(r.expected_late_count for r in items),
+                "missing_from_group": numeric_summary(r.missing_from_group for r in items),
                 "duplicate_observations": numeric_summary(r.duplicate_observations for r in items),
                 "late_observations": numeric_summary(r.late_observations for r in items),
                 "unmatched_observations": numeric_summary(r.unmatched_observations for r in items),
                 "messages_sent": numeric_summary(r.messages_sent for r in items),
                 "messages_received": numeric_summary(r.messages_received for r in items),
+                "upstream_responses": numeric_summary(r.upstream_responses for r in items),
+                "client_delivered_responses": numeric_summary(r.client_delivered_responses for r in items),
+                "wire_bytes_boundary": items[0].wire_bytes_boundary if items else "unknown",
                 "wire_bytes_total": numeric_summary(r.wire_bytes_total for r in items),
+                "upstream_rx_bytes": numeric_summary(r.upstream_rx_bytes for r in items),
+                "client_delivered_rx_bytes": numeric_summary(r.client_delivered_rx_bytes for r in items),
                 "mcp_stdio_bytes": numeric_summary(r.mcp_stdio_bytes for r in items),
                 "payload_bytes": numeric_summary(r.payload_bytes for r in items),
                 "setup_wire_bytes": numeric_summary(r.setup_wire_bytes for r in items),

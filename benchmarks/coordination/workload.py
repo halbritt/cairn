@@ -76,6 +76,7 @@ class TaskSpec:
     job_id: str
     correlation_id: str
     deadline_ms: int
+    deadline_overshoot_ms: int
     shards: dict[str, WorkerShard]
 
     def request_body(self) -> str:
@@ -95,7 +96,14 @@ class TaskSpec:
         return json.dumps(data, sort_keys=True, separators=(",", ":"))
 
 
-def build_task_spec(seed: int, case_name: str, pair_index: int, *, deadline_ms: int = 600) -> TaskSpec:
+def build_task_spec(
+    seed: int,
+    case_name: str,
+    pair_index: int,
+    *,
+    deadline_ms: int = 600,
+    deadline_overshoot_ms: int = 80,
+) -> TaskSpec:
     """Construct an identical deterministic four-worker task for one (seed, case, pair)."""
     if case_name not in CASES:
         raise ValueError(f"unknown benchmark case: {case_name}")
@@ -117,12 +125,13 @@ def build_task_spec(seed: int, case_name: str, pair_index: int, *, deadline_ms: 
         job_id=job_id,
         correlation_id=correlation_id,
         deadline_ms=effective_deadline,
+        deadline_overshoot_ms=deadline_overshoot_ms,
         shards=shards,
     )
 
 
-def compute_worker_answer(task: TaskSpec, worker_id: str) -> dict:
-    """Deterministic expected worker result payload independent of coordination transport."""
+def worker_compute_answer(task: TaskSpec, worker_id: str) -> dict:
+    """Worker-side shard computation (decoupled from independent oracle)."""
     shard = task.shards[worker_id]
     total = sum(shard.values)
     weighted = sum((i + 1) * v for i, v in enumerate(shard.values))
@@ -176,7 +185,30 @@ def run_scripted_worker_task(
     counter.record(worker_id, reason)
     if should_fail:
         return False, None
-    return True, compute_worker_answer(task, worker_id)
+    return True, worker_compute_answer(task, worker_id)
+
+
+def oracle_reference_answer(task: TaskSpec, worker_id: str) -> dict:
+    """Independent reference oracle computed from the canonical serialized request."""
+    req = json.loads(task.request_body())
+    shard_obj = req["shards"][worker_id]
+    vals = [int(v) for v in shard_obj["values"]]
+    total = 0
+    weighted = 0
+    for idx, val in enumerate(vals, start=1):
+        total += val
+        weighted += idx * val
+    raw = "|".join([req["job_id"], req["correlation_id"], worker_id, shard_obj["nonce"], str(total), str(weighted)])
+    checksum = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+    return {
+        "schema": "a08.result/1",
+        "job_id": req["job_id"],
+        "worker_id": worker_id,
+        "nonce": shard_obj["nonce"],
+        "sum": total,
+        "weighted": weighted,
+        "checksum": checksum,
+    }
 
 
 @dataclass(frozen=True)
@@ -196,10 +228,16 @@ class CollectedOutcome:
     publication_repairs: int
     reexecutions: int
     sibling_reexecutions: int
+    sibling_extra_queued: int
+    injected_wait_ms: float
     messages_sent: int
     messages_received: int
+    upstream_responses: int
+    client_delivered_responses: int
     wire_bytes_tx: int
     wire_bytes_rx: int
+    upstream_rx_bytes: int
+    client_delivered_rx_bytes: int
     mcp_stdio_bytes: int
     payload_bytes: int
     setup_wire_bytes: int
@@ -212,6 +250,8 @@ class OracleVerdict:
     valid_results: int
     invalid_count: int
     missing_count: int
+    expected_late_count: int
+    missing_from_group: int
     siblings_preserved: int
     intended_executions: int
     duplicate_executions: int
@@ -226,13 +266,13 @@ def evaluate_with_oracle(
     counter: ExecutionCounter,
     outcome: CollectedOutcome,
 ) -> OracleVerdict:
-    """Independently check recovered worker results and recovery invariants against oracle."""
+    """Independently check recovered worker results and observed execution counters against oracle."""
     reasons: list[str] = []
     valid_workers: set[str] = set()
     invalid_count = 0
 
     for worker_id in WORKERS:
-        expected = compute_worker_answer(task, worker_id)
+        expected = oracle_reference_answer(task, worker_id)
         observed = outcome.answers.get(worker_id)
         if observed is None:
             continue
@@ -250,6 +290,7 @@ def evaluate_with_oracle(
         expected_valid = set(SURVIVING_SIBLINGS)
         expected_state = "partial"
         intended_executions = 4
+        expected_late_count = 1
         if TARGET_FAULT_WORKER in valid_workers:
             invalid_count += 1
             reasons.append("late_worker_counted_as_valid")
@@ -259,8 +300,10 @@ def evaluate_with_oracle(
         expected_valid = set(WORKERS)
         expected_state = "collected" if task.case_name != "failed_worker_recovery" else "recovered"
         intended_executions = 5 if task.case_name == "failed_worker_recovery" else 4
+        expected_late_count = 0
 
     missing_count = sum(1 for w in expected_valid if w not in valid_workers)
+    missing_from_group = len(WORKERS) - len(valid_workers)
     if missing_count > 0:
         reasons.append(f"missing_valid_results:{missing_count}")
 
@@ -270,24 +313,46 @@ def evaluate_with_oracle(
     if task.case_name == "duplicate_response" and outcome.duplicate_observations < 1:
         reasons.append("duplicate_not_observed")
 
+    if outcome.sibling_extra_queued > 0:
+        reasons.append(f"sibling_extra_queued:{outcome.sibling_extra_queued}")
+    if outcome.sibling_reexecutions > 0:
+        reasons.append(f"sibling_reexecutions:{outcome.sibling_reexecutions}")
+
+    # Enforce per-worker observed execution counts from the out-of-band counter across ALL scenarios.
+    for sib in SURVIVING_SIBLINGS:
+        sib_cnt = counter.count(sib)
+        if sib_cnt < 1:
+            reasons.append(f"worker_not_executed:{sib}")
+        elif sib_cnt > 1:
+            reasons.append(f"duplicate_worker_execution:{sib}={sib_cnt}")
+
+    target_cnt = counter.count(TARGET_FAULT_WORKER)
     if task.case_name == "failed_worker_recovery":
         if outcome.reexecutions != 1:
             reasons.append(f"reexecutions:{outcome.reexecutions}!=1")
         if outcome.publication_repairs != 0:
             reasons.append(f"unexpected_publication_repairs:{outcome.publication_repairs}")
-        if outcome.sibling_reexecutions != 0:
-            reasons.append(f"sibling_reexecutions:{outcome.sibling_reexecutions}")
-        for sib in SURVIVING_SIBLINGS:
-            if counter.count(sib) != 1:
-                reasons.append(f"sibling_exec_count:{sib}={counter.count(sib)}")
-
-    if task.case_name == "publication_repair_no_rerun":
+        if target_cnt < 1:
+            reasons.append(f"worker_not_executed:{TARGET_FAULT_WORKER}")
+        elif target_cnt != 2:
+            reasons.append(f"target_reexec_count:{TARGET_FAULT_WORKER}={target_cnt}!=2")
+    elif task.case_name == "publication_repair_no_rerun":
         if outcome.publication_repairs != 1:
             reasons.append(f"publication_repairs:{outcome.publication_repairs}!=1")
         if outcome.reexecutions != 0:
             reasons.append(f"reexecution_during_repair:{outcome.reexecutions}")
-        if counter.count(TARGET_FAULT_WORKER) != 1:
-            reasons.append(f"repaired_worker_reran:{counter.count(TARGET_FAULT_WORKER)}")
+        if target_cnt < 1:
+            reasons.append(f"worker_not_executed:{TARGET_FAULT_WORKER}")
+        elif target_cnt != 1:
+            reasons.append(f"repaired_worker_reran:{target_cnt}")
+    elif task.case_name in ("dropped_reply_before_send", "lost_publication_ack"):
+        if target_cnt < 1:
+            reasons.append(f"worker_not_executed:{TARGET_FAULT_WORKER}")
+    else:
+        if target_cnt < 1:
+            reasons.append(f"worker_not_executed:{TARGET_FAULT_WORKER}")
+        elif target_cnt != 1:
+            reasons.append(f"unexpected_target_rerun:{TARGET_FAULT_WORKER}={target_cnt}")
 
     if task.case_name == "publication_repair_no_rerun":
         if outcome.unmatched_observations != 1:
@@ -301,6 +366,8 @@ def evaluate_with_oracle(
         valid_results=len(valid_workers),
         invalid_count=invalid_count,
         missing_count=missing_count,
+        expected_late_count=expected_late_count,
+        missing_from_group=missing_from_group,
         siblings_preserved=siblings_preserved,
         intended_executions=intended_executions,
         duplicate_executions=duplicate_executions,

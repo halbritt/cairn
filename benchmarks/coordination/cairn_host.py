@@ -156,9 +156,11 @@ def _read_http_message(sock: socket.socket, buf: bytearray) -> tuple[bytes, str,
 @dataclass
 class WireSnapshot:
     tx_bytes: int
-    rx_bytes: int
+    upstream_rx_bytes: int
+    client_delivered_rx_bytes: int
     requests: int
-    responses: int
+    upstream_responses: int
+    client_delivered_responses: int
     faults_triggered: int
 
 
@@ -171,9 +173,11 @@ class ActorApiProxy:
         self._lock = threading.Lock()
         self._armed_fault: tuple[str, str] | None = None
         self._tx_bytes = 0
-        self._rx_bytes = 0
+        self._upstream_rx_bytes = 0
+        self._client_delivered_rx_bytes = 0
         self._requests = 0
-        self._responses = 0
+        self._upstream_responses = 0
+        self._client_delivered_responses = 0
         self._faults_triggered = 0
         self._stop = threading.Event()
         self._srv_sock: socket.socket | None = None
@@ -204,15 +208,19 @@ class ActorApiProxy:
         with self._lock:
             snap = WireSnapshot(
                 tx_bytes=self._tx_bytes,
-                rx_bytes=self._rx_bytes,
+                upstream_rx_bytes=self._upstream_rx_bytes,
+                client_delivered_rx_bytes=self._client_delivered_rx_bytes,
                 requests=self._requests,
-                responses=self._responses,
+                upstream_responses=self._upstream_responses,
+                client_delivered_responses=self._client_delivered_responses,
                 faults_triggered=self._faults_triggered,
             )
             self._tx_bytes = 0
-            self._rx_bytes = 0
+            self._upstream_rx_bytes = 0
+            self._client_delivered_rx_bytes = 0
             self._requests = 0
-            self._responses = 0
+            self._upstream_responses = 0
+            self._client_delivered_responses = 0
             self._faults_triggered = 0
             return snap
 
@@ -264,9 +272,9 @@ class ActorApiProxy:
                     )
                     with self._lock:
                         self._tx_bytes += len(req_raw)
-                        self._rx_bytes += len(resp_raw)
+                        self._client_delivered_rx_bytes += len(resp_raw)
                         self._requests += 1
-                        self._responses += 1
+                        self._client_delivered_responses += 1
                     client.sendall(resp_raw)
                     break
 
@@ -278,13 +286,16 @@ class ActorApiProxy:
                 resp_raw, _, up_conn_hdr, _ = _read_http_message(upstream, u_buf)
                 with self._lock:
                     self._tx_bytes += len(req_raw)
-                    self._rx_bytes += len(resp_raw)
+                    self._upstream_rx_bytes += len(resp_raw)
                     self._requests += 1
-                    self._responses += 1
+                    self._upstream_responses += 1
                 if fault == "after_commit":
                     # Upstream committed the HTTP request; drop ack before client receives it.
                     break
                 client.sendall(resp_raw)
+                with self._lock:
+                    self._client_delivered_rx_bytes += len(resp_raw)
+                    self._client_delivered_responses += 1
                 if client_conn_hdr == "close" or up_conn_hdr == "close":
                     break
         except (OSError, EOFError):
@@ -414,9 +425,10 @@ class McpStdioWorker:
         except ValueError:
             return text, is_err
 
-    def close(self) -> None:
+    def close(self) -> bool:
         if self.process is None:
-            return
+            return True
+        exited = True
         try:
             if self.process.stdin and not self.process.stdin.closed:
                 self.process.stdin.close()
@@ -426,11 +438,15 @@ class McpStdioWorker:
             self.process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             self.process.kill()
-            self.process.wait(timeout=5)
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                exited = False
         for stream in (self.process.stdout, self.process.stderr):
             if stream and not stream.closed:
                 stream.close()
         self.process = None
+        return exited
 
 
 class DisposableCairnHost:
@@ -465,133 +481,146 @@ class DisposableCairnHost:
         self.dsn = ""
         self.bootstrap_ms = 0.0
         self.bootstrap_tx_bytes = 0
-        self.bootstrap_rx_bytes = 0
+        self.bootstrap_upstream_rx_bytes = 0
+        self.bootstrap_client_rx_bytes = 0
         self.bootstrap_stdio_bytes = 0
+        self.last_shutdown_clean = True
+
+    def _migrate(self) -> None:
+        _checked([self.binary, "migrate"], "cairn migrate", env=self.env, timeout=120)
 
     def start(self) -> DisposableCairnHost:
         t0 = time.monotonic()
-        self.work_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
-        os.chmod(self.work_dir, 0o700)
-        _private_dir(self.work_dir)
-        self.sock_root = Path(tempfile.mkdtemp(prefix="cairn-sock.", dir="/tmp"))
-        os.chmod(self.sock_root, 0o700)
-        pg_sock = self.sock_root / "pg"
-        api_sock_dir = self.sock_root / "api"
-        pg_sock.mkdir(mode=0o700)
-        api_sock_dir.mkdir(mode=0o700)
+        if self.work_dir.exists() or self.work_dir.is_symlink():
+            raise CairnHostError(f"refusing preexisting or symlink fixture work_dir: {self.work_dir}")
+        _private_dir(self.work_dir.parent)
+        os.mkdir(self.work_dir, 0o700)
+        try:
+            self.sock_root = Path(tempfile.mkdtemp(prefix="cairn-sock.", dir="/tmp"))
+            os.chmod(self.sock_root, 0o700)
+            pg_sock = self.sock_root / "pg"
+            api_sock_dir = self.sock_root / "api"
+            pg_sock.mkdir(mode=0o700)
+            api_sock_dir.mkdir(mode=0o700)
 
-        self.pg_data = self.work_dir / "pgdata"
-        pg_log = self.work_dir / "postgres.log"
-        _checked(
-            [self.pg_bin / "initdb", "-D", self.pg_data, "--auth-local=trust", "--auth-host=reject", "--no-locale", "-E", "UTF8"],
-            "initdb",
-            timeout=30,
-        )
-        _checked(
-            [self.pg_bin / "pg_ctl", "-D", self.pg_data, "-l", pg_log, "-o", f"-F -k {pg_sock} -c listen_addresses=''", "-w", "start"],
-            "pg_ctl start",
-            timeout=30,
-        )
-        db_name = "cairn_a08_bench"
-        _checked([self.pg_bin / "createdb", "-h", pg_sock, db_name], "createdb", timeout=20)
-        self.dsn = f"host={pg_sock} dbname={db_name} sslmode=disable"
-
-        home = self.work_dir / "home"
-        home.mkdir(mode=0o700)
-        self.env = dict(os.environ, CAIRN_HOME=str(home), CAIRN_DATABASE_URL=self.dsn, CAIRN_TEST_DATABASE_URL=self.dsn)
-        _checked([self.binary, "migrate"], "cairn migrate", env=self.env, timeout=120)
-
-        identities = []
-        for role in ("sender", *self.roles):
-            token = secrets.token_urlsafe(32)
-            tok_path = home / f"{role}.token"
-            _write_private(tok_path, token)
-            principal = f"agent/a08-{role}-{uuid.uuid4()}"
-            self.tokens[role] = tok_path
-            self.principals[role] = principal
-            identities.append(
-                {
-                    "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
-                    "principal": principal,
-                    "repo": self.repo,
-                    "role": "agent",
-                    "destination": "hosted",
-                }
+            self.pg_data = self.work_dir / "pgdata"
+            pg_log = self.work_dir / "postgres.log"
+            _checked(
+                [self.pg_bin / "initdb", "-D", self.pg_data, "--auth-local=trust", "--auth-host=reject", "--no-locale", "-E", "UTF8"],
+                "initdb",
+                timeout=30,
             )
-        _write_private(home / "identities.json", json.dumps(identities))
+            _checked(
+                [self.pg_bin / "pg_ctl", "-D", self.pg_data, "-l", pg_log, "-o", f"-F -k {pg_sock} -c listen_addresses=''", "-w", "start"],
+                "pg_ctl start",
+                timeout=30,
+            )
+            db_name = "cairn_a08_bench"
+            _checked([self.pg_bin / "createdb", "-h", pg_sock, db_name], "createdb", timeout=20)
+            self.dsn = f"host={pg_sock} dbname={db_name} sslmode=disable"
 
-        real_sock = api_sock_dir / "serve.sock"
-        self.server_log = open(self.work_dir / "serve.log", "ab")
-        self.server_proc = subprocess.Popen(
-            [str(self.binary), "serve", "--socket", str(real_sock)],
-            env=self.env,
-            stdout=self.server_log,
-            stderr=self.server_log,
-        )
-        deadline = time.monotonic() + 15.0
-        while time.monotonic() < deadline:
-            if self.server_proc.poll() is not None:
-                raise CairnHostError(f"cairn serve exited early ({self.server_proc.returncode})")
-            if real_sock.exists():
-                try:
-                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-                        probe.settimeout(0.2)
-                        probe.connect(str(real_sock))
-                    break
-                except OSError:
-                    pass
-            time.sleep(0.02)
-        else:
-            raise CairnHostError("cairn serve did not become ready")
+            home = self.work_dir / "home"
+            home.mkdir(mode=0o700)
+            self.env = dict(os.environ, CAIRN_HOME=str(home), CAIRN_DATABASE_URL=self.dsn, CAIRN_TEST_DATABASE_URL=self.dsn)
+            self._migrate()
 
-        for idx, role in enumerate(("sender", *self.roles)):
-            proxy = ActorApiProxy(api_sock_dir / f"p{idx}.sock", real_sock)
-            proxy.start()
-            self.proxies[role] = proxy
+            identities = []
+            for role in ("sender", *self.roles):
+                token = secrets.token_urlsafe(32)
+                tok_path = home / f"{role}.token"
+                _write_private(tok_path, token)
+                principal = f"agent/a08-{role}-{uuid.uuid4()}"
+                self.tokens[role] = tok_path
+                self.principals[role] = principal
+                identities.append(
+                    {
+                        "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+                        "principal": principal,
+                        "repo": self.repo,
+                        "role": "agent",
+                        "destination": "hosted",
+                    }
+                )
+            _write_private(home / "identities.json", json.dumps(identities))
 
-        for role in ("sender", *self.roles):
-            reg = self.agent(
-                role,
-                "agent-register",
-                {
-                    "request_id": str(uuid.uuid4()),
-                    "binding": "a08-benchmark",
-                    "native_session_id": f"a08-{role}",
-                    "metadata": {
-                        "harness": "codex",
-                        "project": "cairn-a08",
-                        "workspace": str(self.work_dir),
-                        "state": "idle",
-                        "delivery_mode": "existing-session",
+            real_sock = api_sock_dir / "serve.sock"
+            self.server_log = open(self.work_dir / "serve.log", "ab")
+            self.server_proc = subprocess.Popen(
+                [str(self.binary), "serve", "--socket", str(real_sock)],
+                env=self.env,
+                stdout=self.server_log,
+                stderr=self.server_log,
+            )
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                if self.server_proc.poll() is not None:
+                    raise CairnHostError(f"cairn serve exited early ({self.server_proc.returncode})")
+                if real_sock.exists():
+                    try:
+                        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                            probe.settimeout(0.2)
+                            probe.connect(str(real_sock))
+                        break
+                    except OSError:
+                        pass
+                time.sleep(0.02)
+            else:
+                raise CairnHostError("cairn serve did not become ready")
+
+            for idx, role in enumerate(("sender", *self.roles)):
+                proxy = ActorApiProxy(api_sock_dir / f"p{idx}.sock", real_sock)
+                proxy.start()
+                self.proxies[role] = proxy
+
+            for role in ("sender", *self.roles):
+                reg = self.agent(
+                    role,
+                    "agent-register",
+                    {
+                        "request_id": str(uuid.uuid4()),
+                        "binding": "a08-benchmark",
+                        "native_session_id": f"a08-{role}",
+                        "metadata": {
+                            "harness": "codex",
+                            "project": "cairn-a08",
+                            "workspace": str(self.work_dir),
+                            "state": "idle",
+                            "delivery_mode": "existing-session",
+                        },
                     },
-                },
-            )
-            self.sessions[role] = reg
+                )
+                self.sessions[role] = reg
 
-        for role in self.roles:
-            self.agent(
-                role,
-                "event-subscribe",
-                {"request_id": str(uuid.uuid4()), "repo": self.repo, "topic": self.topic, "active": True},
-                session=self.sessions[role],
-            )
-            worker = McpStdioWorker(
-                self.binary,
-                self.proxies[role].listen_socket,
-                self.tokens[role],
-                self.repo,
-                f"a08-{role}",
-                self.env,
-            )
-            worker.start()
-            self.mcp_workers[role] = worker
+            for role in self.roles:
+                self.agent(
+                    role,
+                    "event-subscribe",
+                    {"request_id": str(uuid.uuid4()), "repo": self.repo, "topic": self.topic, "active": True},
+                    session=self.sessions[role],
+                )
 
-        b_tx, b_rx, _, _, b_stdio = self.consume_phase_metrics()
-        self.bootstrap_tx_bytes = b_tx
-        self.bootstrap_rx_bytes = b_rx
-        self.bootstrap_stdio_bytes = b_stdio
-        self.bootstrap_ms = (time.monotonic() - t0) * 1000.0
-        return self
+            for role in ("sender", *self.roles):
+                worker = McpStdioWorker(
+                    self.binary,
+                    self.proxies[role].listen_socket,
+                    self.tokens[role],
+                    self.repo,
+                    f"a08-{role}",
+                    self.env,
+                )
+                worker.start()
+                self.mcp_workers[role] = worker
+
+            metrics = self.consume_phase_metrics()
+            self.bootstrap_tx_bytes = metrics["tx_bytes"]
+            self.bootstrap_upstream_rx_bytes = metrics["upstream_rx_bytes"]
+            self.bootstrap_client_rx_bytes = metrics["client_delivered_rx_bytes"]
+            self.bootstrap_stdio_bytes = metrics["stdio_bytes"]
+            self.bootstrap_ms = (time.monotonic() - t0) * 1000.0
+            return self
+        except BaseException:
+            self.close(strict=False)
+            raise
 
     def agent(self, role: str, operation: str, body: dict | None = None, *, session: dict | None = None, expected: str = "OK") -> dict:
         argv = [str(self.binary), "agent", "--socket", str(self.proxies[role].listen_socket), "--token-file", str(self.tokens[role])]
@@ -618,21 +647,33 @@ class DisposableCairnHost:
             raise CairnHostError(f"{label}: got status {status}, expected {expected}: {env}")
         return env.get("data", {}) if expected == "OK" else env
 
-    def consume_phase_metrics(self) -> tuple[int, int, int, int, int]:
-        tx = rx = reqs = resps = stdio = 0
+    def consume_phase_metrics(self) -> dict[str, int]:
+        tx = up_rx = cli_rx = reqs = up_resps = cli_resps = stdio = 0
         for proxy in self.proxies.values():
             snap = proxy.snapshot_and_reset()
             tx += snap.tx_bytes
-            rx += snap.rx_bytes
+            up_rx += snap.upstream_rx_bytes
+            cli_rx += snap.client_delivered_rx_bytes
             reqs += snap.requests
-            resps += snap.responses
+            up_resps += snap.upstream_responses
+            cli_resps += snap.client_delivered_responses
         for worker in self.mcp_workers.values():
             stdio += worker.reset_stdio_bytes()
-        return tx, rx, reqs, resps, stdio
+        return {
+            "tx_bytes": tx,
+            "upstream_rx_bytes": up_rx,
+            "client_delivered_rx_bytes": cli_rx,
+            "requests": reqs,
+            "upstream_responses": up_resps,
+            "client_delivered_responses": cli_resps,
+            "stdio_bytes": stdio,
+        }
 
-    def close(self) -> None:
+    def close(self, *, strict: bool = True) -> bool:
+        clean = True
         for worker in self.mcp_workers.values():
-            worker.close()
+            if not worker.close():
+                clean = False
         self.mcp_workers.clear()
         for proxy in self.proxies.values():
             proxy.stop()
@@ -644,20 +685,39 @@ class DisposableCairnHost:
                     self.server_proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     self.server_proc.kill()
-                    self.server_proc.wait(timeout=10)
-            self.server_proc = None
+                    try:
+                        self.server_proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        clean = False
+            if self.server_proc.poll() is None:
+                clean = False
+            else:
+                self.server_proc = None
         if self.server_log is not None:
             self.server_log.close()
             self.server_log = None
         if self.pg_data and (self.pg_data / "postmaster.pid").exists():
-            subprocess.run([str(self.pg_bin / "pg_ctl"), "-D", str(self.pg_data), "-m", "immediate", "-w", "stop"], capture_output=True, timeout=20, check=False)
-        if self.sock_root and self.sock_root.exists():
-            shutil.rmtree(self.sock_root, ignore_errors=True)
+            res = subprocess.run(
+                [str(self.pg_bin / "pg_ctl"), "-D", str(self.pg_data), "-m", "immediate", "-w", "stop"],
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            if res.returncode != 0 or (self.pg_data / "postmaster.pid").exists():
+                clean = False
+        self.last_shutdown_clean = clean
+        if clean and self.sock_root and self.sock_root.exists():
+            shutil.rmtree(self.sock_root)
             self.sock_root = None
+        if strict and not clean:
+            raise CairnHostError(
+                f"unclean Cairn/PostgreSQL shutdown; retained uncertain state at work_dir={self.work_dir} sock_root={self.sock_root}"
+            )
+        return clean
 
     def __enter__(self) -> DisposableCairnHost:
         return self.start()
 
-    def __exit__(self, *exc: object) -> bool:
-        self.close()
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> bool:
+        self.close(strict=(exc_type is None))
         return False

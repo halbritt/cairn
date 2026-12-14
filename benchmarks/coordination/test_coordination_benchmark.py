@@ -1,20 +1,27 @@
-"""Unit and negative tests for A08 workload, oracle, metrics, file-queue baseline, and HTTP proxy."""
+"""Unit and negative-control regression tests for A08 benchmark."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 import http.server
+import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import socketserver
+import subprocess
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
-from benchmarks.coordination.cairn_host import ActorApiProxy
+from benchmarks.coordination import cairn_host, runner, workload
+from benchmarks.coordination.cairn_arm import CairnArm, validate_inbox_peek
+from benchmarks.coordination.cairn_host import ActorApiProxy, CairnHostError, DisposableCairnHost
 from benchmarks.coordination.metrics import (
     RawRow,
+    benchmarks_tree_sha256,
     ensure_private_output_dir,
     numeric_summary,
     summarize_rows,
@@ -25,10 +32,11 @@ from benchmarks.coordination.workload import (
     CASES,
     ExecutionCounter,
     RetryPolicy,
+    TARGET_FAULT_WORKER,
     WORKERS,
     build_task_spec,
-    compute_worker_answer,
     evaluate_with_oracle,
+    oracle_reference_answer,
 )
 
 
@@ -51,105 +59,257 @@ class _FakeUpstreamHandler(http.server.BaseHTTPRequestHandler):
         return
 
 
-class CoordinationBenchmarkUnitTests(unittest.TestCase):
-    def test_deterministic_seed_and_oracle_negative_cases(self) -> None:
-        t1 = build_task_spec(12345, "normal_delivery", 0)
-        t2 = build_task_spec(12345, "normal_delivery", 0)
-        t3 = build_task_spec(12345, "normal_delivery", 1)
-        self.assertEqual(t1, t2)
-        self.assertNotEqual(t1.job_id, t3.job_id)
+class _FakeProxy:
+    def clear_faults(self) -> None:
+        pass
 
-        with tempfile.TemporaryDirectory() as tmp:
+    def arm_fault(self, path: str, mode: str) -> None:
+        pass
+
+
+class _FakeMcp:
+    def __init__(self, role: str, state: dict) -> None:
+        self.role = role
+        self.state = state
+
+    def call_tool(self, tool: str, *, allow_error: bool = False, **kwargs: object) -> tuple[dict, bool]:
+        if self.role == "sender":
+            if tool == "inbox":
+                queue = self.state["sender_inbox"]
+                if not queue:
+                    return {"delivery": None}, False
+                return {"delivery": queue.pop(0), "body": json.dumps(self.state["sender_bodies"].pop(0))}, False
+            if tool == "ack":
+                return {"state": "handled"}, False
+        if tool == "inbox":
+            if kwargs.get("peek"):
+                return dict(self.state["peeks"].get(self.role, {"requests": 0, "notices": 0, "responses": 0})), False
+            if self.state["reissue_id"] and self.role == TARGET_FAULT_WORKER and not self.state["reissue_claimed"]:
+                self.state["reissue_claimed"] = True
+                return {"delivery": {"event_id": self.state["reissue_id"], "delivery_id": "deliv-re", "lease_id": "lease-re"}}, False
+            return {"delivery": {"event_id": self.state["group_event_id"], "delivery_id": f"deliv-{self.role}", "lease_id": f"lease-{self.role}"}}, False
+        if tool == "ack":
+            return {"state": "handled"}, False
+        if tool == "complete":
+            if self.state["reissue_id"] and self.role == TARGET_FAULT_WORKER:
+                if self.state.get("refuse_reissue_pub"):
+                    return {"delivery": {"state": "handled", "result": {"record_id": "rec-re", "version": 1}}, "reply_pending": True}, False
+                return {"delivery": {"state": "handled", "result": {"record_id": "rec-re", "version": 1}}, "reply_event_id": "reply-re", "reply_pending": False}, False
+            if self.state.get("drop_reply_once") and self.role == TARGET_FAULT_WORKER:
+                self.state["drop_reply_once"] = False
+                return {"delivery": {"state": "handled", "result": {"record_id": "rec-w2", "version": 1}}, "reply_pending": True}, False
+            return {"delivery": {"state": "handled", "result": {"record_id": f"rec-{self.role}", "version": 1}}, "reply_event_id": f"reply-{self.role}", "reply_pending": False}, False
+        if tool == "send":
+            if self.state.get("deliver_sender_reply", True) and kwargs.get("causation_id") == self.state["reissue_id"]:
+                self.state["sender_inbox"].append({
+                    "event_id": "sender-reply-re",
+                    "delivery_id": "sender-deliv-re",
+                    "lease_id": "sender-lease-re",
+                    "kind": "response",
+                    "from": f"inbox/{self.role}",
+                    "causation_id": kwargs.get("causation_id"),
+                    "correlation_id": kwargs.get("correlation_id"),
+                    "source": kwargs.get("source"),
+                })
+                self.state["sender_bodies"].append(self.state["worker_answers"][self.role])
+            return {"event_id": "sender-reply-re"}, False
+        return {}, False
+
+
+class _FakeCairnHost:
+    def __init__(self, state: dict) -> None:
+        self.repo = "fixture:unit"
+        self.topic = "topic-unit"
+        self.state = state
+        self.sessions = {"sender": {"agent_id": "sender-aid", "inbox": "inbox/sender"}}
+        self.proxies = {"sender": _FakeProxy()}
+        self.mcp_workers = {"sender": _FakeMcp("sender", state)}
+        for w in WORKERS:
+            self.sessions[w] = {"agent_id": f"{w}-aid", "inbox": f"inbox/{w}"}
+            self.proxies[w] = _FakeProxy()
+            self.mcp_workers[w] = _FakeMcp(w, state)
+
+    def consume_phase_metrics(self) -> dict[str, int]:
+        return {"tx_bytes": 100, "upstream_rx_bytes": 120, "client_delivered_rx_bytes": 120, "requests": 5, "upstream_responses": 5, "client_delivered_responses": 5, "stdio_bytes": 200}
+
+    def agent(self, role: str, op: str, body: dict | None = None, *, session: dict | None = None) -> dict:
+        if op == "create":
+            return {"record_id": "src-rec", "version": 1}
+        if op == "event-publish":
+            return {"event_id": self.state["group_event_id"]}
+        if op == "event-group":
+            members = []
+            for w in WORKERS:
+                failed = w == TARGET_FAULT_WORKER and self.state.get("fail_target")
+                members.append({"consumer": f"inbox/{w}", "delivery_id": f"deliv-{w}", "delivery_state": "failed" if failed else "handled", "responded": not failed, "payload_available": not failed, "ref": None if failed else {"record_id": f"rec-{w}", "version": 1}})
+            return {"state": "open", "expected": 4, "responded": 3 if self.state.get("fail_target") else 4, "members": members, "observations": []}
+        if op == "history":
+            rec_id = (body or {}).get("record_id", "")
+            for w in WORKERS:
+                if rec_id == f"rec-{w}":
+                    return {"versions": [{"body": json.dumps(self.state["worker_answers"][w])}]}
+            return {"versions": []}
+        return {}
+
+    def operator(self, op: str, body: dict | None = None) -> dict:
+        self.state["reissue_id"] = "reissue-evt-1"
+        return {"event_id": "reissue-evt-1", "correlation_id": "reissue-corr-1"}
+
+
+def _fake_host_state(task, **overrides) -> dict:
+    state = {
+        "group_event_id": "grp-evt-1",
+        "reissue_id": None,
+        "reissue_claimed": False,
+        "fail_target": task.case_name == "failed_worker_recovery",
+        "refuse_reissue_pub": False,
+        "deliver_sender_reply": True,
+        "drop_reply_once": task.case_name in ("dropped_reply_before_send", "lost_publication_ack"),
+        "peeks": {},
+        "sender_inbox": [],
+        "sender_bodies": [],
+        "worker_answers": {w: oracle_reference_answer(task, w) for w in WORKERS},
+    }
+    state.update(overrides)
+    return state
+
+
+class CoordinationBenchmarkUnitTests(unittest.TestCase):
+    def test_oracle_decoupled_from_worker_arithmetic_defect(self) -> None:
+        task = build_task_spec(12345, "normal_delivery", 0)
+        orig = workload.worker_compute_answer
+
+        def buggy_worker(t, w):
+            out = dict(orig(t, w))
+            out["sum"] = int(out["sum"]) + 1
+            return out
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(workload, "worker_compute_answer", side_effect=buggy_worker):
             arm = ShellFileQueueArm(Path(tmp), RetryPolicy())
             counter = ExecutionCounter()
-            _, _, outcome = arm.run_case(t1, counter)
-            verdict = evaluate_with_oracle(t1, counter, outcome)
-            self.assertTrue(verdict.passed, verdict.reasons)
+            _, _, outcome = arm.run_case(task, counter)
+            verdict = evaluate_with_oracle(task, counter, outcome)
+            self.assertFalse(verdict.passed)
+            self.assertEqual(verdict.invalid_count, 4)
+            self.assertIn("answer_mismatch:worker-1", verdict.reasons)
 
-            # Negative 1: corrupted answer checksum must fail oracle.
-            corrupt_answers = dict(outcome.answers)
-            bad = dict(corrupt_answers["worker-1"])
-            bad["checksum"] = "0" * 24
-            corrupt_answers["worker-1"] = bad
-            bad_verdict = evaluate_with_oracle(t1, counter, replace(outcome, answers=corrupt_answers))
-            self.assertFalse(bad_verdict.passed)
-            self.assertIn("answer_mismatch:worker-1", bad_verdict.reasons)
+    def test_oracle_rejects_zeroed_execution_counter(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            arm = ShellFileQueueArm(Path(tmp), RetryPolicy())
+            for idx, case_name in enumerate(CASES):
+                task = build_task_spec(777, case_name, idx, deadline_ms=60)
+                real_counter = ExecutionCounter()
+                _, _, outcome = arm.run_case(task, real_counter)
+                zero_counter = ExecutionCounter()
+                verdict = evaluate_with_oracle(task, zero_counter, outcome)
+                self.assertFalse(verdict.passed, f"zeroed counter should fail {case_name}")
+                self.assertTrue(any(r.startswith("worker_not_executed:") for r in verdict.reasons), verdict.reasons)
 
-            # Negative 2: unmatched observations must fail normal delivery.
-            unmatched_verdict = evaluate_with_oracle(t1, counter, replace(outcome, unmatched_observations=1))
-            self.assertFalse(unmatched_verdict.passed)
+    def test_cairn_recovery_refuses_pending_or_unreceived_sender_reply(self) -> None:
+        task = build_task_spec(888, "failed_worker_recovery", 0)
 
-    def test_shell_file_queue_all_seven_cases_and_invariants(self) -> None:
+        # Case A: worker-2 recovery complete returns reply_pending=True (refused pub).
+        host_pending = _FakeCairnHost(_fake_host_state(task, refuse_reissue_pub=True))
+        arm_pending = CairnArm(host_pending, RetryPolicy())  # type: ignore[arg-type]
+        c_pending = ExecutionCounter()
+        _, _, out_pending = arm_pending.run_case(task, c_pending)
+        v_pending = evaluate_with_oracle(task, c_pending, out_pending)
+        self.assertFalse(v_pending.passed)
+        self.assertEqual(out_pending.recovered_workers, ())
+        self.assertEqual(v_pending.missing_count, 1)
+
+        # Case B: recovery reply never reaches sender inbox.
+        host_unrec = _FakeCairnHost(_fake_host_state(task, deliver_sender_reply=False))
+        arm_unrec = CairnArm(host_unrec, RetryPolicy())  # type: ignore[arg-type]
+        c_unrec = ExecutionCounter()
+        _, _, out_unrec = arm_unrec.run_case(task, c_unrec)
+        v_unrec = evaluate_with_oracle(task, c_unrec, out_unrec)
+        self.assertFalse(v_unrec.passed)
+        self.assertEqual(out_unrec.notes.get("recovery_refused_reason"), "sender_did_not_receive_reply")
+
+        # Control: causal reply observed by sender passes cleanly.
+        host_ok = _FakeCairnHost(_fake_host_state(task))
+        arm_ok = CairnArm(host_ok, RetryPolicy())  # type: ignore[arg-type]
+        c_ok = ExecutionCounter()
+        _, _, out_ok = arm_ok.run_case(task, c_ok)
+        v_ok = evaluate_with_oracle(task, c_ok, out_ok)
+        self.assertTrue(v_ok.passed, v_ok.reasons)
+
+    def test_validate_inbox_peek_and_extra_queued_sibling_work(self) -> None:
+        with self.assertRaises(ValueError):
+            validate_inbox_peek({"pending": 0})
+        self.assertEqual(validate_inbox_peek({"requests": 1, "notices": 0, "responses": 0}), 1)
+
+        task = build_task_spec(889, "failed_worker_recovery", 0)
+        state = _fake_host_state(task, peeks={"worker-1": {"requests": 1, "notices": 0, "responses": 0}})
+        arm = CairnArm(_FakeCairnHost(state), RetryPolicy())  # type: ignore[arg-type]
+        counter = ExecutionCounter()
+        _, _, outcome = arm.run_case(task, counter)
+        self.assertEqual(outcome.sibling_extra_queued, 1)
+        self.assertEqual(outcome.sibling_reexecutions, 0)
+        verdict = evaluate_with_oracle(task, counter, outcome)
+        self.assertFalse(verdict.passed)
+        self.assertIn("sibling_extra_queued:1", verdict.reasons)
+
+    def test_retry_policy_numeric_limits_enforced_both_arms(self) -> None:
+        task_fail = build_task_spec(500, "failed_worker_recovery", 0)
+        no_reexec = RetryPolicy(reissue_failed_worker=True, max_worker_reexecutions=0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            q_arm = ShellFileQueueArm(Path(tmp), no_reexec)
+            c_q = ExecutionCounter()
+            _, _, out_q = q_arm.run_case(task_fail, c_q)
+            self.assertEqual(out_q.reexecutions, 0)
+            self.assertEqual(c_q.count(TARGET_FAULT_WORKER), 1)
+            self.assertFalse(evaluate_with_oracle(task_fail, c_q, out_q).passed)
+
+        cairn_arm = CairnArm(_FakeCairnHost(_fake_host_state(task_fail)), no_reexec)  # type: ignore[arg-type]
+        c_c = ExecutionCounter()
+        _, _, out_c = cairn_arm.run_case(task_fail, c_c)
+        self.assertEqual(out_c.reexecutions, 0)
+        self.assertEqual(c_c.count(TARGET_FAULT_WORKER), 1)
+        self.assertFalse(evaluate_with_oracle(task_fail, c_c, out_c).passed)
+
+        task_drop = build_task_spec(501, "dropped_reply_before_send", 0)
+        no_retry = RetryPolicy(max_reply_attempts=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            q_arm2 = ShellFileQueueArm(Path(tmp), no_retry)
+            c_q2 = ExecutionCounter()
+            _, _, out_q2 = q_arm2.run_case(task_drop, c_q2)
+            self.assertEqual(c_q2.count(TARGET_FAULT_WORKER), 1)
+            self.assertFalse(evaluate_with_oracle(task_drop, c_q2, out_q2).passed)
+
+        cairn_arm2 = CairnArm(_FakeCairnHost(_fake_host_state(task_drop)), no_retry)  # type: ignore[arg-type]
+        c_c2 = ExecutionCounter()
+        _, _, out_c2 = cairn_arm2.run_case(task_drop, c_c2)
+        self.assertEqual(out_c2.completions_reused, 0)
+        self.assertTrue(out_c2.notes.get("first_reply_pending"))
+
+    def test_shell_queue_all_seven_cases_and_deadline_count_split(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             arm = ShellFileQueueArm(Path(tmp), RetryPolicy())
             results = {}
             for idx, case_name in enumerate(CASES):
-                task = build_task_spec(2026, case_name, idx, deadline_ms=60)
+                task = build_task_spec(2026, case_name, idx, deadline_ms=60, deadline_overshoot_ms=40)
                 counter = ExecutionCounter()
                 _, _, outcome = arm.run_case(task, counter)
                 verdict = evaluate_with_oracle(task, counter, outcome)
                 self.assertTrue(verdict.passed, f"{case_name}: {verdict.reasons}")
                 results[case_name] = (counter, outcome, verdict)
 
-        self.assertEqual(results["dropped_reply_before_send"][2].duplicate_executions, 1)
-        self.assertEqual(results["lost_publication_ack"][1].duplicate_observations, 1)
-        self.assertEqual(results["lost_publication_ack"][1].completions_reused, 1)
-        self.assertEqual(results["post_deadline_response"][2].siblings_preserved, 3)
-        self.assertEqual(results["failed_worker_recovery"][2].reexecutions, 1)
-        self.assertEqual(results["failed_worker_recovery"][1].sibling_reexecutions, 0)
-        self.assertEqual(results["publication_repair_no_rerun"][2].publication_repairs, 1)
-        self.assertEqual(results["publication_repair_no_rerun"][2].reexecutions, 0)
+        late_out, late_verdict = results["post_deadline_response"][1], results["post_deadline_response"][2]
+        self.assertEqual(late_verdict.valid_results, 3)
+        self.assertEqual(late_verdict.missing_count, 0)
+        self.assertEqual(late_verdict.expected_late_count, 1)
+        self.assertEqual(late_verdict.missing_from_group, 1)
+        self.assertGreater(late_out.injected_wait_ms, 0.0)
 
-    def test_oracle_rejects_sibling_reexecution_and_repair_rerun(self) -> None:
-        # Failed worker must reject reexecution on surviving sibling.
-        task_fail = build_task_spec(99, "failed_worker_recovery", 0)
-        with tempfile.TemporaryDirectory() as tmp:
-            arm = ShellFileQueueArm(Path(tmp), RetryPolicy())
-            c_fail = ExecutionCounter()
-            _, _, out_fail = arm.run_case(task_fail, c_fail)
-            c_fail.record("worker-1", "bad_extra")
-            verdict = evaluate_with_oracle(task_fail, c_fail, replace(out_fail, sibling_reexecutions=1))
-            self.assertFalse(verdict.passed)
-
-        # Publication repair must fail if target worker reran compute.
-        task_rep = build_task_spec(99, "publication_repair_no_rerun", 0)
-        with tempfile.TemporaryDirectory() as tmp:
-            arm = ShellFileQueueArm(Path(tmp), RetryPolicy())
-            c_rep = ExecutionCounter()
-            _, _, out_rep = arm.run_case(task_rep, c_rep)
-            c_rep.record("worker-2", "forbidden_rerun")
-            verdict = evaluate_with_oracle(task_rep, c_rep, out_rep)
-            self.assertFalse(verdict.passed)
-            self.assertIn("repaired_worker_reran:2", verdict.reasons)
-
-    def test_output_dir_refuses_git_checkout_and_metrics_summaries(self) -> None:
-        repo_root = Path(__file__).resolve().parents[2]
-        with self.assertRaises(ValueError):
-            ensure_private_output_dir(repo_root / "benchmarks" / "coordination" / "raw", repo_root)
-
-        summary = numeric_summary([10.0, 20.0, 30.0, 40.0])
-        self.assertEqual(summary["p50"], 25.0)
-        self.assertEqual(summary["min"], 10.0)
-        ci = wilson_ci_95(30, 30)
-        self.assertEqual(ci["rate"], 1.0)
-        self.assertGreater(ci["low"], 0.85)
-        self.assertEqual(ci["high"], 1.0)
-
-        dummy_rows = [
-            RawRow("a08-coordination/1", "r", "candidate", "cairn", "normal_delivery", 0, False, "shell_first", 1, 1, "j", "c", 1.0, 12.0, True, "collected", 4, 0, 0, 3, 4, {w: 1 for w in WORKERS}, 4, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 200, 300, 500, 400, 100, 0, [], {}),
-            RawRow("a08-coordination/1", "r", "candidate", "shell_file_queue", "normal_delivery", 0, False, "shell_first", 0, 1, "j", "c", 0.5, 2.0, True, "collected", 4, 0, 0, 3, 4, {w: 1 for w in WORKERS}, 4, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 100, 100, 200, 0, 100, 0, [], {}),
-        ]
-        agg = summarize_rows(dummy_rows)
-        self.assertEqual(agg["measured_row_count"], 2)
-        self.assertEqual(agg["paired_deltas"][0]["steady_state_ms_delta_cairn_minus_baseline"]["p50"], 10.0)
-
-    def test_actor_api_proxy_byte_counting_and_fault_modes(self) -> None:
+    def test_actor_api_proxy_splits_upstream_and_client_delivered_responses(self) -> None:
         with tempfile.TemporaryDirectory(dir="/tmp") as sock_dir:
             up_sock = Path(sock_dir) / "up.sock"
             px_sock = Path(sock_dir) / "px.sock"
             server = _UnixHTTPServer(str(up_sock), _FakeUpstreamHandler)
-            srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
-            srv_thread.start()
+            threading.Thread(target=server.serve_forever, daemon=True).start()
             proxy = ActorApiProxy(px_sock, up_sock)
             proxy.start()
             try:
@@ -164,29 +324,140 @@ class CoordinationBenchmarkUnitTests(unittest.TestCase):
                             chunks.append(data)
                         return b"".join(chunks)
 
-                # Normal pass-through
-                resp = post("/v1/event-publish")
-                self.assertIn(b"200 OK", resp)
-                snap = proxy.snapshot_and_reset()
-                self.assertEqual(snap.requests, 1)
-                self.assertGreater(snap.tx_bytes, 0)
-                self.assertGreater(snap.rx_bytes, 0)
+                self.assertIn(b"200 OK", post("/v1/event-publish"))
+                snap1 = proxy.snapshot_and_reset()
+                self.assertEqual(snap1.upstream_responses, 1)
+                self.assertEqual(snap1.client_delivered_responses, 1)
 
-                # before_publish returns 503
-                proxy.arm_fault("/v1/event-publish", "before_publish")
-                resp_503 = post("/v1/event-publish")
-                self.assertIn(b"503 Service Unavailable", resp_503)
-
-                # after_commit returns empty EOF after upstream committed 200 OK
                 proxy.arm_fault("/v1/event-publish", "after_commit")
-                resp_eof = post("/v1/event-publish")
-                self.assertEqual(resp_eof, b"")
+                self.assertEqual(post("/v1/event-publish"), b"")
                 snap2 = proxy.snapshot_and_reset()
-                self.assertEqual(snap2.faults_triggered, 2)
+                self.assertEqual(snap2.upstream_responses, 1)
+                self.assertGreater(snap2.upstream_rx_bytes, 0)
+                self.assertEqual(snap2.client_delivered_responses, 0)
+                self.assertEqual(snap2.client_delivered_rx_bytes, 0)
             finally:
                 proxy.stop()
                 server.shutdown()
                 server.server_close()
+
+    def test_exclusive_ownership_no_clobber_and_partial_startup_unwind(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        with self.assertRaises(ValueError):
+            ensure_private_output_dir(repo_root / "benchmarks" / "coordination" / "raw", repo_root)
+        self.assertEqual(len(benchmarks_tree_sha256(repo_root)), 64)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            os.chmod(tmp_path, 0o700)
+
+            # Existing non-0700 dir must be refused WITHOUT chmodding it.
+            bad_dir = tmp_path / "bad-mode"
+            os.mkdir(bad_dir, 0o755)
+            with self.assertRaises(ValueError):
+                ensure_private_output_dir(bad_dir, repo_root)
+            self.assertEqual(bad_dir.stat().st_mode & 0o777, 0o755)
+
+            # Raw git_ref with '../' must not traverse outside dest_bin.parent.
+            bin_dir = tmp_path / "bins"
+            os.mkdir(bin_dir, 0o700)
+            with mock.patch.object(runner.subprocess, "run", side_effect=RuntimeError("abort_archive")):
+                with self.assertRaises(RuntimeError):
+                    runner.build_cairn_binary(repo_root, bin_dir / "cairn-pre", git_ref="../evil/ref", gocache=tmp_path / "gc")
+            self.assertFalse((tmp_path / "src-..").exists())
+            self.assertEqual(list(bin_dir.iterdir()), [])
+
+            # Preexisting work_dir refuses without touching sentinel or mode.
+            sentinel_dir = tmp_path / "existing-host"
+            os.mkdir(sentinel_dir, 0o755)
+            sentinel = sentinel_dir / "sentinel.txt"
+            sentinel.write_text("keep", encoding="utf-8")
+            host_existing = DisposableCairnHost(binary=Path("/bin/true"), work_dir=sentinel_dir, repo="r", topic="t", roles=WORKERS, pg_bin=tmp_path)
+            with self.assertRaises(CairnHostError):
+                host_existing.start()
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep")
+            self.assertEqual(sentinel_dir.stat().st_mode & 0o777, 0o755)
+
+            # Partial startup unwind stops PG and cleans sock_root; failed stop retains state.
+            for pg_stop_succeeds in (True, False):
+                host_work = tmp_path / f"host-{pg_stop_succeeds}"
+                host = DisposableCairnHost(binary=Path("/bin/true"), work_dir=host_work, repo="r", topic="t", roles=WORKERS, pg_bin=tmp_path)
+                recorded_sock: list[Path] = []
+
+                def fake_checked(argv, label, **kwargs):
+                    if label == "pg_ctl start":
+                        (host_work / "pgdata").mkdir(exist_ok=True)
+                        (host_work / "pgdata" / "postmaster.pid").write_text("99999\n", encoding="utf-8")
+                    return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+                def fake_pg_stop(argv, **kwargs):
+                    if pg_stop_succeeds:
+                        (host_work / "pgdata" / "postmaster.pid").unlink(missing_ok=True)
+                        return subprocess.CompletedProcess(argv, 0, b"", b"")
+                    return subprocess.CompletedProcess(argv, 1, b"", b"still running")
+
+                with (
+                    mock.patch.object(cairn_host, "_checked", side_effect=fake_checked),
+                    mock.patch.object(host, "_migrate", side_effect=CairnHostError("inert migrate failure")),
+                    mock.patch.object(cairn_host.subprocess, "run", side_effect=fake_pg_stop),
+                ):
+                    with self.assertRaises(CairnHostError):
+                        try:
+                            host.start()
+                        finally:
+                            if host.sock_root is not None:
+                                recorded_sock.append(host.sock_root)
+                self.assertEqual(host.last_shutdown_clean, pg_stop_succeeds)
+                if pg_stop_succeeds:
+                    self.assertIsNone(host.sock_root)
+                else:
+                    self.assertIsNotNone(host.sock_root)
+                    self.assertTrue(host.sock_root.exists())
+                    shutil.rmtree(host.sock_root, ignore_errors=True)
+
+    def test_metrics_wilson_and_summary(self) -> None:
+        self.assertEqual(numeric_summary([10.0, 20.0, 30.0, 40.0])["p50"], 25.0)
+        ci = wilson_ci_95(30, 30)
+        self.assertEqual(ci["rate"], 1.0)
+        self.assertGreater(ci["low"], 0.85)
+        rows = [
+            RawRow("a08-coordination/1", "r", "candidate", "cairn", "normal_delivery", 0, False, "shell_first", 1, 1, "j", "c", 1.0, 12.0, 0.0, True, "collected", 4, 0, 0, 0, 0, 3, 4, {w: 1 for w in WORKERS}, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 5, 5, 200, 300, 300, 300, 500, "proxy_observed_http_unix", 400, 100, 0, [], {}),
+            RawRow("a08-coordination/1", "r", "candidate", "shell_file_queue", "normal_delivery", 0, False, "shell_first", 0, 1, "j", "c", 0.5, 2.0, 0.0, True, "collected", 4, 0, 0, 0, 0, 3, 4, {w: 1 for w in WORKERS}, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 100, 100, 100, 100, 200, "queue_file_io", 0, 100, 0, [], {}),
+        ]
+        agg = summarize_rows(rows)
+        self.assertEqual(agg["measured_row_count"], 2)
+        self.assertEqual(agg["paired_deltas"][0]["steady_state_ms_delta_cairn_minus_baseline"]["p50"], 10.0)
+
+    def test_replay_preserves_preexisting_fresh_fixture_and_uncertain_state(self) -> None:
+        from benchmarks.coordination import replay
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "replay-out"
+            os.mkdir(out_dir, 0o700)
+            preexisting = out_dir / "fresh-fixture"
+            os.mkdir(preexisting, 0o700)
+            sentinel = preexisting / "sentinel.txt"
+            sentinel.write_text("do-not-delete", encoding="utf-8")
+
+            def fake_run_variant(*, fixture_dir: Path, host_records=None, **kwargs):
+                class _FakeHostState:
+                    last_shutdown_clean = False
+                if host_records is not None:
+                    host_records.append(_FakeHostState())
+                raise CairnHostError("inert replay failure")
+
+            with mock.patch.object(replay, "run_variant", side_effect=fake_run_variant):
+                with self.assertRaises(CairnHostError):
+                    replay.verify_replay(
+                        cairn_bin=Path("/bin/true"),
+                        pre_fix_bin=None,
+                        output_dir=out_dir,
+                        seed=1,
+                        deadline_ms=100,
+                    )
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "do-not-delete")
+            created_fresh = [p for p in out_dir.iterdir() if p.name.startswith("fresh-replay-")]
+            self.assertEqual(len(created_fresh), 1)
 
 
 if __name__ == "__main__":

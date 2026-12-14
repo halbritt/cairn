@@ -71,6 +71,9 @@ class ShellFileQueueArm:
         self.retry_policy = retry_policy or RetryPolicy()
 
     def _init_dirs(self, run_dir: Path) -> dict[str, Path]:
+        if not self.root.exists():
+            os.mkdir(self.root, 0o700)
+        os.mkdir(run_dir, 0o700)
         dirs = {
             "tmp": run_dir / "tmp",
             "replies": run_dir / "replies",
@@ -78,11 +81,12 @@ class ShellFileQueueArm:
             "failed": run_dir / "failed",
         }
         for d in dirs.values():
-            d.mkdir(parents=True, mode=0o700, exist_ok=True)
+            os.mkdir(d, 0o700)
         for sub in ("inbox", "claims", "results"):
+            sub_dir = run_dir / sub
+            os.mkdir(sub_dir, 0o700)
             for w in WORKERS:
-                p = run_dir / sub / w
-                p.mkdir(parents=True, mode=0o700, exist_ok=True)
+                os.mkdir(sub_dir / w, 0o700)
         return dirs
 
     def run_case(self, task: TaskSpec, counter: ExecutionCounter) -> tuple[float, float, CollectedOutcome]:
@@ -113,6 +117,8 @@ class ShellFileQueueArm:
         publication_repairs = 0
         reexecutions = 0
         sibling_reexecutions = 0
+        sibling_extra_queued = 0
+        injected_wait_ms = 0.0
         dropped_ack_workers: set[str] = set()
 
         def _claim_and_deliver(worker_id: str, reason: str, attempt: int, *,
@@ -257,9 +263,11 @@ class ShellFileQueueArm:
                 )
 
         if task.case_name == "post_deadline_response":
-            remaining_ns = deadline_ns - time.time_ns() + 15_000_000
+            remaining_ns = deadline_ns - time.time_ns() + task.deadline_overshoot_ms * 1_000_000
             if remaining_ns > 0:
+                wt0 = time.monotonic()
                 time.sleep(remaining_ns / 1_000_000_000.0)
+                injected_wait_ms = (time.monotonic() - wt0) * 1000.0
             _claim_and_deliver(TARGET_FAULT_WORKER, "late_delivery", 1)
 
         # 3. Coordinator reads replies + applies recovery (re-execution vs publication repair).
@@ -288,12 +296,14 @@ class ShellFileQueueArm:
         failed_workers: list[str] = []
         recovered_workers: list[str] = []
 
-        if task.case_name == "failed_worker_recovery" and self.retry_policy.reissue_failed_worker:
+        if task.case_name == "failed_worker_recovery":
             for fail_path in sorted(dirs["failed"].glob(f"{task.job_id}_*.json")):
                 fmsg, n_rx = _read_json(fail_path)
                 qc.rx(n_rx)
                 failed_w = fmsg["worker_id"]
                 failed_workers.append(failed_w)
+                if not (self.retry_policy.reissue_failed_worker and reexecutions < self.retry_policy.max_worker_reexecutions):
+                    continue
                 if failed_w in SURVIVING_SIBLINGS:
                     sibling_reexecutions += 1
                 reexecutions += 1
@@ -308,6 +318,8 @@ class ShellFileQueueArm:
                 qc.tx(n_tx)
                 _claim_and_deliver(failed_w, "reissue", 2)
                 recovered_workers.append(failed_w)
+            for sib in SURVIVING_SIBLINGS:
+                sibling_extra_queued += sum(1 for _ in (run_dir / "inbox" / sib).glob("*.json"))
             answers, dup_obs, late_obs, unmatched_obs = _scan_replies()
 
         if task.case_name == "publication_repair_no_rerun" and self.retry_policy.repair_unmatched_publication:
@@ -357,13 +369,19 @@ class ShellFileQueueArm:
                 publication_repairs=publication_repairs,
                 reexecutions=reexecutions,
                 sibling_reexecutions=sibling_reexecutions,
+                sibling_extra_queued=sibling_extra_queued,
+                injected_wait_ms=injected_wait_ms,
                 messages_sent=qc.messages_sent,
                 messages_received=qc.messages_received,
+                upstream_responses=qc.messages_received,
+                client_delivered_responses=qc.messages_received,
                 wire_bytes_tx=qc.wire_bytes_tx,
                 wire_bytes_rx=qc.wire_bytes_rx,
+                upstream_rx_bytes=qc.wire_bytes_rx,
+                client_delivered_rx_bytes=qc.wire_bytes_rx,
                 mcp_stdio_bytes=0,
                 payload_bytes=qc.payload_bytes,
                 setup_wire_bytes=0,
-                notes={"run_dir": str(run_dir)},
+                notes={"run_dir": str(run_dir), "byte_boundary": "queue_file_io"},
             ),
         )
