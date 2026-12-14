@@ -530,8 +530,7 @@ def exercise_package_lifecycle(package_dir: Path, work_dir: Path, practice_root:
 
     release_cairn = prefix / "releases" / installed["active"] / "bin" / "cairn"
     practice_bin = Path(installed["command"])
-    # Keep connect journal outside practice_root so cairn-practice cleanup succeeds cleanly after undo.
-    state_dir = work_dir / "pkg-connect"
+    state_dir = practice_root / "connect"
     started = False
     primary_error: Exception | None = None
     try:
@@ -556,6 +555,8 @@ def exercise_package_lifecycle(package_dir: Path, work_dir: Path, practice_root:
         undo = run_json_cli([str(release_cairn), "connect", "undo", "--state-dir", str(state_dir), "--all"], env)["data"]
         if undo["refused"] != 0 or (codex_home / "config.toml").read_text() != CUSTOM_CODEX:
             raise ProofError(f"packaged undo failed: {undo}")
+        if state_dir.exists():
+            state_dir.rename(work_dir / "resolved-client-journal")
         checks.append("packaged cairn connect Codex apply/probe/undo passed")
     except Exception as exc:
         primary_error = exc

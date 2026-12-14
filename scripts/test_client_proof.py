@@ -449,6 +449,7 @@ class ClientProofUnitTests(unittest.TestCase):
                     return mock.Mock(returncode=0, stdout=json.dumps({"active": "rel1", "command": str(prefix / "bin" / "cairn-practice")}), stderr="")
                 if cmd[0].endswith("cairn-practice") and cmd[1] == "cleanup":
                     root = Path(cmd[cmd.index("--root") + 1])
+                    self.assertFalse((root / "connect").exists(), "resolved connect journal must move out before cleanup")
                     if root.exists():
                         import shutil as _sh
                         _sh.rmtree(root)
@@ -470,14 +471,14 @@ class ClientProofUnitTests(unittest.TestCase):
                 if cmd[1] == "status":
                     return {"ready": True}
                 if cmd[1:3] == ["connect", "verify"]:
-                    self.assertNotEqual(Path(cmd[cmd.index("--state-dir") + 1]).parent.name, "p")
                     return {"data": {"stages": [{"status": s} for s in ("pass", "pass", "pass", "not_run", "not_run")]}}
                 if cmd[1:3] == ["connect", "undo"]:
                     return {"data": {"refused": 0}}
                 if cmd[1:3] == ["connect", "preview"]:
+                    root = Path(cmd[cmd.index("--practice") + 1])
+                    (root / "connect").mkdir(parents=True, exist_ok=True)
                     return {"data": {"plan": {"plan_id": "p1"}}}
                 if cmd[1:3] == ["connect", "apply"]:
-                    self.assertNotEqual(Path(cmd[cmd.index("--state-dir") + 1]).parent.name, "p")
                     return {"data": {"receipt": {"receipt_id": "r1"}}}
                 raise AssertionError(f"unexpected run_json_cli: {cmd}")
 
