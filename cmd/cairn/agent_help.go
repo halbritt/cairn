@@ -39,6 +39,7 @@ Everyday operations:
   version      Identify the CLI and running API builds
   clients      List the client implementations this API process observed for your own principal (--help)
   refusal-stats List volatile per-process refusal counts for your own principal (--help)
+  explain      Summarize one owned historical receipt, or compare two (--help)
 
 JSON operations (one request on stdin):
   agent-register, agent-context, agent-heartbeat, agent-leave, agent-directory, agent-resolve

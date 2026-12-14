@@ -198,6 +198,11 @@ establish measured usefulness on real incidents.
 
 ## Inspect retained candidate decisions
 
+Use [`cairn agent explain`](reference/receipt-explain.md) to summarize one
+receipt or compare two that you own. The command reads every page and
+reports recorded ranks, omission reasons and packing costs without running
+the search again.
+
 `cairn agent ... explain-page` reads bounded diagnostic metadata for a receipt
 owned by the authenticated profile. Save the JSON below as
 `candidate-request.json`, replacing `RECEIPT_UUID` with that receipt's ID:
