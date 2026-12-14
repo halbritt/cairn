@@ -39,8 +39,8 @@ receipt did not record is unknown.
   --record      record to report even if the receipt did not evaluate it
   --search      your saved search output for one of the receipts; adds the
                 semantic discovery state and checks the previews it lists
-  --body        your saved output of a whole pull; marks each evaluated
-                version whose retained digest matches its body. This shows
+  --body        your saved output of a whole pull; marks a version in each
+                receipt whose own retained digest matches its body. This shows
                 content, not which receipt the pull used, so opened stays
                 unknown
   --page-size   explain-page limit per call, 1-100 (default 100)
@@ -145,11 +145,14 @@ func runAgentExplain(ctx context.Context, call explainPageCaller, args []string)
 	}
 	content := explainContent{}
 	for _, path := range bodies {
-		key, err := readExplainBody(path, chains)
+		key, digest, err := readExplainBody(path, chains)
 		if err != nil {
 			return nil, err
 		}
-		content[key] = true
+		if content[key] == nil {
+			content[key] = map[string]bool{}
+		}
+		content[key][digest] = true
 	}
 	if len(chains) == 1 {
 		return summarizeExplainChain(chains[0], records, semantic[chains[0].ReceiptID], content, *rows), nil
@@ -306,9 +309,17 @@ type explainRecord struct {
 	Note       string  `json:"note,omitempty"`
 }
 
-// explainContent holds record versions whose retained digest matched a
-// supplied whole-pull body, keyed by explainContentKey.
-type explainContent map[string]bool
+// explainContent holds the SHA-256 of each supplied whole-pull body, keyed by
+// explainContentKey. A body is evidence for one receipt's candidate only when
+// that receipt retained a digest and it equals the body's: see matches.
+type explainContent map[string]map[string]bool
+
+// matches is the one predicate every row, difference and summary uses. It is
+// per candidate, so a body matching receipt A's digest never marks receipt B's
+// entry for the same version when B retained no digest or a different one.
+func (content explainContent) matches(c core.CandidateReference) bool {
+	return c.BodySHA256 != nil && content[explainContentKey(c.RecordID, c.Version)][*c.BodySHA256]
+}
 
 func explainContentKey(recordID string, version int) string {
 	return fmt.Sprintf("%s@%d", recordID, version)
@@ -339,7 +350,7 @@ func explainRecordFor(chain explainChain, recordID string, content explainConten
 	if c.Cost == nil {
 		r.CostState = "unknown"
 	}
-	if content[explainContentKey(c.RecordID, c.Version)] {
+	if content.matches(c) {
 		r.Content = "supplied_body_matches_retained_digest"
 	}
 	return r
@@ -390,7 +401,7 @@ func explainSummaryOf(chain explainChain, semantic explainSemantic, content expl
 		if c.Cost == nil {
 			s.CostUnknown++
 		}
-		if content[explainContentKey(c.RecordID, c.Version)] {
+		if content.matches(c) {
 			s.ContentMatches++
 		}
 	}
@@ -622,11 +633,13 @@ func readExplainSearch(path string, chains []explainChain) (string, explainSeman
 	return view.ReceiptID, s, nil
 }
 
-// readExplainBody accepts a saved whole-pull output and returns the record
-// version whose retained digest its body matches in an explained receipt. It
-// establishes content only: the output names no receipt or handle, so it is
-// never attributed to a receipt as an open.
-func readExplainBody(path string, chains []explainChain) (string, error) {
+// readExplainBody accepts a saved whole-pull output and returns its record
+// version key and body SHA-256. At least one explained receipt must have
+// evaluated that version and retained the same digest, or the file is
+// refused. Which receipts it counts for is decided per candidate by
+// explainContent.matches. It establishes content only: the output names no
+// receipt or handle, so it is never attributed to a receipt as an open.
+func readExplainBody(path string, chains []explainChain) (string, string, error) {
 	var result struct {
 		Span      json.RawMessage `json:"span"`
 		Selection *struct {
@@ -638,22 +651,22 @@ func readExplainBody(path string, chains []explainChain) (string, error) {
 		} `json:"selection"`
 	}
 	if err := readExplainJSON(path, &result); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if result.Selection == nil || result.Selection.Record == nil || result.Selection.Record.Body == nil {
-		return "", invalid(path + " is not a saved pull output")
+		return "", "", invalid(path + " is not a saved pull output")
 	}
 	if len(result.Span) > 0 && string(result.Span) != "null" {
-		return "", invalid(path + " holds a partial pull; only a whole body can match a retained digest")
+		return "", "", invalid(path + " holds a partial pull; only a whole body can match a retained digest")
 	}
 	record := result.Selection.Record
 	sum := sha256.Sum256([]byte(*record.Body))
-	digest := hex.EncodeToString(sum[:])
+	key, digest := explainContentKey(record.RecordID, record.Version), hex.EncodeToString(sum[:])
+	supplied := explainContent{key: {digest: true}}
 	for _, chain := range chains {
-		c, found := chain.byRecord[record.RecordID]
-		if found && c.Version == record.Version && c.BodySHA256 != nil && *c.BodySHA256 == digest {
-			return explainContentKey(record.RecordID, record.Version), nil
+		if c, found := chain.byRecord[record.RecordID]; found && supplied.matches(c) {
+			return key, digest, nil
 		}
 	}
-	return "", invalid(path + ": its body matches no retained digest of an evaluated record version")
+	return "", "", invalid(path + ": its body matches no retained digest of an evaluated record version")
 }

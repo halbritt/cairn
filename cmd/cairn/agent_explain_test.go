@@ -613,3 +613,82 @@ func TestExplainAcceptsAnEmptyReceipt(t *testing.T) {
 		t.Fatalf("record in an empty receipt = %v", got)
 	}
 }
+
+// Review e7e65185: receipt A retained a digest for a version and receipt B
+// retained none (or a different one) for the same version. A body matching A
+// must mark only A, in every row, difference and summary, in either order.
+func TestExplainBodyEvidenceIsBoundToEachReceiptsDigest(t *testing.T) {
+	inA := explainCandidate(1, 3, 1, "INDEXED", explainCost(420))
+	body := writeExplainFile(t, explainPullOutput(inA.RecordID, 3, "body "+inA.RecordID, nil))
+	other := explainDigest("another body")
+	for _, bDigest := range []struct {
+		name   string
+		digest *string
+	}{{"missing", nil}, {"unequal", &other}} {
+		inB := inA
+		inB.Rank, inB.BodySHA256 = 2, bDigest.digest // rank differs, so the record is also a listed difference
+		receipts := func() map[string]*fakeExplainReceipt {
+			return map[string]*fakeExplainReceipt{
+				explainReceiptA: {seal: explainSeal('a'), candidates: []core.CandidateReference{inA}},
+				explainReceiptB: {seal: explainSeal('b'), candidates: []core.CandidateReference{inB}},
+			}
+		}
+		for _, order := range [][2]string{{explainReceiptA, explainReceiptB}, {explainReceiptB, explainReceiptA}} {
+			name := bDigest.name + " A-first"
+			if order[0] == explainReceiptB {
+				name = bDigest.name + " B-first"
+			}
+			t.Run(name, func(t *testing.T) {
+				result, err := runExplain(t, receipts(), "--receipt", order[0], "--receipt", order[1], "--record", inA.RecordID, "--body", body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := map[string]string{"first": "none", "second": "none"}
+				aSide := "first"
+				if order[0] == explainReceiptB {
+					aSide = "second"
+				}
+				want[aSide] = "supplied_body_matches_retained_digest"
+				focus := explainRecordOf(t, result, "records", 0)
+				listed := explainRecordOf(t, result, "differences", 0)
+				for side, value := range want {
+					for label, row := range map[string]map[string]any{"records": focus, "differences": listed} {
+						got := row[side].(map[string]any)
+						if got["content_evidence"] != value || got["opened"] != "unknown" {
+							t.Errorf("%s %s: %v", label, side, got)
+						}
+					}
+				}
+				for _, summary := range result["receipts"].([]any) {
+					s := summary.(map[string]any)
+					wantCount := float64(0)
+					if s["receipt_id"] == explainReceiptA {
+						wantCount = 1
+					}
+					if s["content_evidence_matches"] != wantCount {
+						t.Errorf("summary %v counted %v, want %v", s["receipt_id"], s["content_evidence_matches"], wantCount)
+					}
+				}
+			})
+		}
+		// Alone, B has no matching retained digest: the body is refused.
+		if _, err := runExplain(t, receipts(), "--receipt", explainReceiptB, "--body", body); core.Code(err) != "INVALID_REQUEST" || !strings.Contains(err.Error(), "matches no retained digest") {
+			t.Errorf("standalone B (%s): %v", bDigest.name, err)
+		}
+	}
+	// Positive: when both receipts retained the same digest, both are marked
+	// and both summaries count it.
+	both := map[string]*fakeExplainReceipt{
+		explainReceiptA: {seal: explainSeal('a'), candidates: []core.CandidateReference{inA}},
+		explainReceiptB: {seal: explainSeal('b'), candidates: []core.CandidateReference{inA}},
+	}
+	result, err := runExplain(t, both, "--receipt", explainReceiptB, "--receipt", explainReceiptA, "--body", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, summary := range result["receipts"].([]any) {
+		if s := summary.(map[string]any); s["content_evidence_matches"] != float64(1) {
+			t.Errorf("shared digest: summary %v counted %v", s["receipt_id"], s["content_evidence_matches"])
+		}
+	}
+}

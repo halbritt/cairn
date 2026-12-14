@@ -86,9 +86,12 @@ result do not establish it either, because any handle can be copied there.
 
 `--body FILE` takes your saved output of a whole `agent pull`. It is accepted
 only when its record version was evaluated by an explained receipt with a
-retained body digest, and the body's SHA-256 equals that digest. Every receipt
-that evaluated that version then shows `content_evidence:
-supplied_body_matches_retained_digest`. This establishes only that you hold the
+retained body digest, and the body's SHA-256 equals that digest. Each receipt
+is checked on its own: a receipt shows `content_evidence:
+supplied_body_matches_retained_digest` for that version, and counts it in
+`content_evidence_matches`, only when it retained a digest and that digest
+equals the body's. A receipt that evaluated the same version but retained no
+digest, or a different one, shows `none`. This establishes only that you hold the
 body the receipt saw. It does not establish that you opened the record, or
 through which receipt. A partial pull, an edited body, another version and any
 file that is not a pull output (including a `pull_arguments` wrapper) are
@@ -110,8 +113,8 @@ side recorded a cost it reports `cost_unknown_on_one_side`, not a change. A
 record evaluated by only one receipt is `only_first` or `only_second`. The other
 receipt does not say why it was absent. `counts` totals each change and the
 unchanged records. `differences` lists changed records up to `--rows`.
-`--search` applies to the receipt it names. `--body` applies to every receipt
-that evaluated the pulled version.
+`--search` applies to the receipt it names. `--body` applies to each receipt
+whose own retained digest for the pulled version equals the body's.
 
 ## Limits
 
