@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -220,14 +221,52 @@ def write_private(path: Path, text: str, mode: int = 0o600) -> Path:
     return path
 
 
+def sanitize_error_detail(text: str, *, keep_paths: tuple[Path, ...] = (), limit: int = 240) -> str:
+    """Redact credentials, tokens, and user home prefixes from diagnostic text."""
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    # Replace home directory prefix except inside explicit retained fixture paths.
+    preserved: dict[str, str] = {}
+    for idx, p in enumerate(keep_paths):
+        token = f"__KEEP_PATH_{idx}__"
+        s = str(p)
+        if s and s in cleaned:
+            preserved[token] = s
+            cleaned = cleaned.replace(s, token)
+    home_str = str(Path.home())
+    if home_str:
+        cleaned = cleaned.replace(home_str, "~")
+    for token, original in preserved.items():
+        cleaned = cleaned.replace(token, original)
+    patterns = (
+        (r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]"),
+        (r"(?i)\b(?:CAIRN|ANTHROPIC|OPENAI|OPENROUTER)[A-Z0-9_]*=\S+", "[REDACTED_ENV]"),
+        (r"(?i)\b(?:token|secret|password|api[_-]?key|authorization)\s*[:=]\s*\S+", "[REDACTED]"),
+        (r"\b(?:sk|tok|cairn)_[A-Za-z0-9._-]{4,}", "[REDACTED_TOKEN]"),
+    )
+    for pat, repl in patterns:
+        cleaned = re.sub(pat, repl, cleaned)
+    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+    summary = " | ".join(lines[-3:])
+    if len(summary) > limit:
+        summary = "..." + summary[-(limit - 3):]
+    return summary
+
+
 def run_json_cli(cmd: list[str], env: dict[str, str], *, stdin: str = "", check: bool = True, require_ok: bool = True) -> dict:
     proc = subprocess.run(cmd, input=stdin, text=True, capture_output=True, env=env, check=False)
     try:
         payload = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
-        raise ProofError(f"{' '.join(cmd)} invalid JSON ({proc.returncode}): {proc.stdout}\n{proc.stderr}") from exc
+        detail = sanitize_error_detail(proc.stderr or proc.stdout)
+        raise ProofError(f"{' '.join(cmd)} invalid JSON ({proc.returncode})" + (f": {detail}" if detail else "")) from exc
     if check and (proc.returncode != 0 or (require_ok and not payload.get("ok"))):
-        raise ProofError(f"{' '.join(cmd)} failed ({proc.returncode}): {payload}")
+        code = str(payload.get("code") or "").strip()
+        msg = str(payload.get("error") or payload.get("message") or "").strip()
+        raw_detail = f"{code}: {msg}".strip(": ") if (code or msg) else (proc.stderr or "")
+        detail = sanitize_error_detail(raw_detail)
+        raise ProofError(f"{' '.join(cmd)} failed ({proc.returncode})" + (f": {detail}" if detail else ""))
     return payload
 
 
@@ -420,6 +459,59 @@ def check_answer_cli(
     return run_json_cli(args, env)["data"]
 
 
+def cleanup_packaged_practice(
+    practice_bin: Path,
+    practice_root: Path,
+    installer: Path,
+    prefix: Path,
+    env: dict[str, str],
+    *,
+    cleanup_needed: bool,
+) -> str:
+    """Run checked cairn-practice cleanup, retain recovery prefix/root on failure, and uninstall when clean."""
+    if cleanup_needed or practice_root.exists():
+        proc = subprocess.run(
+            [str(practice_bin), "cleanup", "--root", str(practice_root), "--json"],
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        detail = sanitize_error_detail(proc.stderr or proc.stdout, keep_paths=(practice_root, prefix))
+        if proc.returncode != 0:
+            raise ProofError(
+                f"packaged cairn-practice cleanup failed (exit {proc.returncode}); "
+                f"retained prefix {prefix} and practice state {practice_root}"
+                + (f": {detail}" if detail else "")
+            )
+        try:
+            payload = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise ProofError(
+                f"packaged cairn-practice cleanup returned invalid JSON; "
+                f"retained prefix {prefix} and practice state {practice_root}"
+            ) from exc
+        if not (payload.get("removed") is True or payload.get("state") == "absent") or practice_root.exists():
+            raise ProofError(
+                f"packaged cairn-practice cleanup left practice root behind ({payload.get('state', 'unknown')}); "
+                f"retained prefix {prefix} and practice state {practice_root}"
+            )
+    uninst = subprocess.run(
+        [sys.executable, "-B", str(installer), "uninstall", "--prefix", str(prefix)],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if uninst.returncode != 0:
+        u_detail = sanitize_error_detail(uninst.stderr or uninst.stdout, keep_paths=(prefix,))
+        raise ProofError(
+            f"install-practice.py uninstall failed (exit {uninst.returncode}); retained prefix {prefix}"
+            + (f": {u_detail}" if u_detail else "")
+        )
+    return "uninstalled C16 package prefix cleanly"
+
+
 def exercise_package_lifecycle(package_dir: Path, work_dir: Path, practice_root: Path) -> list[str]:
     """Install C16 package via install-practice.py, start/status/stop/cleanup short root, and uninstall."""
     archive, digest, installer = find_package_archive(package_dir)
@@ -431,7 +523,8 @@ def exercise_package_lifecycle(package_dir: Path, work_dir: Path, practice_root:
     install_cmd = [sys.executable, "-B", str(installer), "install", "--prefix", str(prefix), str(archive), "--sha256", digest]
     proc = subprocess.run(install_cmd, check=False, env=env, capture_output=True, text=True)
     if proc.returncode != 0:
-        raise ProofError(f"install-practice.py failed ({proc.returncode}): {proc.stdout}\n{proc.stderr}")
+        detail = sanitize_error_detail(proc.stderr or proc.stdout, keep_paths=(prefix,))
+        raise ProofError(f"install-practice.py failed ({proc.returncode})" + (f": {detail}" if detail else ""))
     installed = json.loads(proc.stdout)
     checks.append(f"installed {archive.name} into private prefix")
 
@@ -439,9 +532,10 @@ def exercise_package_lifecycle(package_dir: Path, work_dir: Path, practice_root:
     practice_bin = Path(installed["command"])
     state_dir = practice_root / "connect"
     started = False
+    primary_error: Exception | None = None
     try:
-        start_res = run_json_cli([str(practice_bin), "start", "--root", str(practice_root), "--json"], env, require_ok=False)
         started = True
+        start_res = run_json_cli([str(practice_bin), "start", "--root", str(practice_root), "--json"], env, require_ok=False)
         manifest = json.loads((practice_root / "practice.json").read_text(encoding="utf-8"))
         sock = Path(manifest["socket"])
         if not start_res.get("ready") or len(str(sock).encode("utf-8")) > MAX_SOCKET_PATH_BYTES:
@@ -462,13 +556,31 @@ def exercise_package_lifecycle(package_dir: Path, work_dir: Path, practice_root:
         if undo["refused"] != 0 or (codex_home / "config.toml").read_text() != CUSTOM_CODEX:
             raise ProofError(f"packaged undo failed: {undo}")
         checks.append("packaged cairn connect Codex apply/probe/undo passed")
+    except Exception as exc:
+        primary_error = exc
+        raise
     finally:
-        if started or practice_root.exists():
-            subprocess.run([str(practice_bin), "cleanup", "--root", str(practice_root), "--json"], env=env, check=False, capture_output=True)
-        uninst = subprocess.run([sys.executable, "-B", str(installer), "uninstall", "--prefix", str(prefix)], env=env, check=False, capture_output=True, text=True)
-        if uninst.returncode != 0:
-            raise ProofError(f"install-practice.py uninstall failed ({uninst.returncode}): {uninst.stdout}\n{uninst.stderr}")
-        checks.append("uninstalled C16 package prefix cleanly")
+        cleanup_error: Exception | None = None
+        try:
+            checks.append(
+                cleanup_packaged_practice(
+                    practice_bin,
+                    practice_root,
+                    installer,
+                    prefix,
+                    env,
+                    cleanup_needed=started,
+                )
+            )
+        except Exception as exc:
+            cleanup_error = exc
+        if cleanup_error is not None:
+            if primary_error is not None:
+                raise ProofError(
+                    f"{sanitize_error_detail(str(primary_error), keep_paths=(practice_root, prefix))}; "
+                    f"additionally, {cleanup_error}"
+                ) from primary_error
+            raise cleanup_error
     return checks
 
 
@@ -600,6 +712,7 @@ class SyntheticPractice:
             self.env.pop(key, None)
         self.serve: subprocess.Popen | None = None
         self.serve_log = base / "serve.log"
+        self.store_started = False
 
     def cairn(self, *args: str, stdin: str = "", check: bool = True) -> dict:
         return run_json_cli([str(self.binary), *args], self.env, stdin=stdin, check=check)
@@ -618,26 +731,149 @@ class SyntheticPractice:
         deadline = _time.time() + 60
         while _time.time() < deadline:
             if self.serve.poll() is not None:
-                raise ProofError("cairn serve exited: " + self.serve_log.read_text(encoding="utf-8")[-600:])
+                detail = sanitize_error_detail(self.serve_log.read_text(encoding="utf-8")[-600:], keep_paths=(self.base, self.home))
+                raise ProofError("cairn serve exited" + (f": {detail}" if detail else ""))
             if (self.home / "api.sock").exists() and self.cairn("agent", "--profile", "practice-seed", "version", check=False).get("ok"):
                 return
             _time.sleep(0.25)
         raise ProofError("practice API did not become ready")
 
+    def _verify_api_socket_dead(self) -> None:
+        sock = self.home / "api.sock"
+        if not sock.exists():
+            return
+        try:
+            mode = sock.lstat().st_mode
+        except OSError:
+            return
+        if not stat.S_ISSOCK(mode):
+            return
+        try:
+            with socket.socket(socket.AF_UNIX) as peer:
+                peer.settimeout(1.0)
+                peer.connect(str(sock))
+        except OSError:
+            return
+        raise ProofError(f"owned practice API socket {sock} is still accepting connections")
+
     def stop_api(self) -> None:
-        if self.serve and self.serve.poll() is None:
-            import signal as _signal
-            os.killpg(self.serve.pid, _signal.SIGTERM)
+        proc = self.serve
+        if proc is None:
+            return
+        pid = proc.pid
+        try:
+            if proc.poll() is None:
+                import signal as _signal
+                try:
+                    os.killpg(pid, _signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(pid, _signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired as exc:
+                        raise ProofError(f"owned practice API process {pid} did not exit after SIGKILL") from exc
+            if proc.poll() is None:
+                raise ProofError(f"owned practice API process {pid} remains alive after stop")
+        finally:
+            if proc.poll() is not None:
+                self.serve = None
+        self._verify_api_socket_dead()
+
+    def _store_touched(self) -> bool:
+        if self.store_started:
+            return True
+        if (self.home / "data").exists() or (self.home / "socket").exists() or (self.home / "lifecycle.lock").exists():
+            return True
+        if self.home.exists() and any(self.home.glob(".cairn-init-*")):
+            return True
+        return False
+
+    def _read_postmaster_pid(self) -> int | None:
+        pid_path = self.home / "data" / "postmaster.pid"
+        if not pid_path.exists():
+            return None
+        try:
+            first_line = pid_path.read_text(encoding="utf-8").splitlines()[0].strip()
+        except (OSError, IndexError):
+            return None
+        return int(first_line) if first_line.isdigit() else None
+
+    @staticmethod
+    def _pid_alive(pid: int) -> bool:
+        if pid <= 1:
+            return False
+        if Path("/proc").is_dir():
+            return (Path("/proc") / str(pid)).exists()
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+    def stop_store(self) -> None:
+        pid_before = self._read_postmaster_pid()
+        stop_res = self.cairn("store", "stop")
+        stop_data = stop_res.get("data") or {}
+        stop_state = stop_data.get("state")
+        if stop_state not in ("stopped", "uninitialized"):
+            raise ProofError(f"store stop reported unexpected state {stop_state!r}")
+        status_res = self.cairn("store", "status")
+        status_data = status_res.get("data") or {}
+        status_state = status_data.get("state")
+        if status_state not in ("stopped", "uninitialized"):
+            raise ProofError(f"store status reported {status_state!r} after store stop")
+        pid_path = self.home / "data" / "postmaster.pid"
+        if pid_path.exists():
+            leftover_pid = self._read_postmaster_pid()
+            if leftover_pid is not None and self._pid_alive(leftover_pid):
+                raise ProofError(f"managed PostgreSQL postmaster PID {leftover_pid} is still alive after store stop")
+            raise ProofError("managed PostgreSQL postmaster.pid remains after store stop (uncertain/crashed store state)")
+        sock_dir = self.home / "socket"
+        if sock_dir.exists() and any(sock_dir.glob(".s.PGSQL.*.lock")):
+            raise ProofError("managed PostgreSQL socket lock remains after store stop")
+        if pid_before is not None and (Path("/proc") / str(pid_before)).is_dir():
+            proc_dir = Path("/proc") / str(pid_before)
             try:
-                self.serve.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                os.killpg(self.serve.pid, _signal.SIGKILL)
-                self.serve.wait()
-        self.serve = None
+                cwd = proc_dir / "cwd"
+                if cwd.exists() and os.path.samefile(cwd, self.home / "data"):
+                    raise ProofError(f"owned PostgreSQL process {pid_before} is still running in {self.home / 'data'}")
+            except OSError:
+                pass
+
+    def shutdown(self) -> None:
+        errors: list[str] = []
+        try:
+            self.stop_api()
+        except Exception as exc:
+            errors.append(f"API stop: {sanitize_error_detail(str(exc), keep_paths=(self.base, self.home))}")
+        try:
+            self._verify_api_socket_dead()
+        except Exception as exc:
+            errors.append(f"API socket: {sanitize_error_detail(str(exc), keep_paths=(self.base, self.home))}")
+        if self._store_touched():
+            try:
+                self.stop_store()
+            except Exception as exc:
+                errors.append(f"store stop: {sanitize_error_detail(str(exc), keep_paths=(self.base, self.home))}")
+        if errors:
+            raise ProofError(
+                f"synthetic practice shutdown failed; retained {self.base} for inspection: "
+                + "; ".join(errors)
+            )
 
     def init(self) -> dict:
         self.root.mkdir(mode=0o700)
         self.cairn("store", "init")
+        self.store_started = True
         self.home.chmod(0o700)
         profiles = {}
         for role, repo in (("seed", "practice/p1"), ("recall", "practice/p1"), ("decoy", "practice/p1-decoy")):
@@ -793,10 +1029,9 @@ def exercise_dual_client_proof(binary: Path, cache_dir: Path) -> list[str]:
     os.chmod(base, 0o700)
     practice = SyntheticPractice(binary, base)
     notes: list[str] = []
-    store_started = False
+    primary_error: Exception | None = None
     try:
         manifest = practice.init()
-        store_started = True
         notes.append(f"synthetic short practice initialized ({len(str(practice.home / 'api.sock'))}-byte socket)")
 
         # Least-privilege: --tools messaging is refused cleanly.
@@ -903,12 +1138,38 @@ def exercise_dual_client_proof(binary: Path, cache_dir: Path) -> list[str]:
         if stages_csv(re_probe) != "pass,pass,pass,not_run,not_run":
             raise ProofError(f"reinstall probe failed: {re_probe}")
         notes.append("undo --all + clean/custom restore + reinstall verified")
-        return notes
+    except Exception as exc:
+        primary_error = exc
+        raise
     finally:
-        practice.stop_api()
-        if store_started or (practice.home / "data").exists():
-            practice.cairn("--home", str(practice.home), "store", "stop", check=False)
-        shutil.rmtree(base, ignore_errors=True)
+        shutdown_error: Exception | None = None
+        try:
+            practice.shutdown()
+        except Exception as exc:
+            shutdown_error = exc
+        if shutdown_error is None:
+            shutil.rmtree(base)
+        elif primary_error is not None:
+            raise ProofError(
+                f"{sanitize_error_detail(str(primary_error), keep_paths=(base,))}; "
+                f"additionally, {shutdown_error}"
+            ) from primary_error
+        else:
+            raise shutdown_error
+    return notes
+
+
+def exercise_package_run(package_dir: Path, cache_dir: Path) -> list[str]:
+    """Run packaged lifecycle inside a disposable root and remove the root only after clean cleanup+uninstall."""
+    pkg_base = Path(tempfile.mkdtemp(prefix="cp-pkg-", dir=cache_dir))
+    os.chmod(pkg_base, 0o700)
+    short_root = unused_short_practice_root(pkg_base)
+    prefix = pkg_base / "pkg-prefix"
+    try:
+        return exercise_package_lifecycle(package_dir, pkg_base, short_root)
+    finally:
+        if not short_root.exists() and not prefix.exists():
+            shutil.rmtree(pkg_base)
 
 
 def main() -> int:
@@ -935,17 +1196,15 @@ def main() -> int:
         "live": [],
     }
 
-    if args.package_dir:
-        pkg_base = Path(tempfile.mkdtemp(prefix="cp-pkg-", dir=cache))
-        os.chmod(pkg_base, 0o700)
-        try:
-            short_root = unused_short_practice_root(pkg_base)
-            report["checks"].extend(exercise_package_lifecycle(args.package_dir.resolve(), pkg_base, short_root))
-        finally:
-            shutil.rmtree(pkg_base, ignore_errors=True)
+    try:
+        if args.package_dir:
+            report["checks"].extend(exercise_package_run(args.package_dir.resolve(), cache))
 
-    if args.binary:
-        report["checks"].extend(exercise_dual_client_proof(args.binary.resolve(), cache))
+        if args.binary:
+            report["checks"].extend(exercise_dual_client_proof(args.binary.resolve(), cache))
+    except ProofError as exc:
+        print(f"check_client_proof: {exc}", file=sys.stderr)
+        return 1
 
     exit_code = 0
     if args.live:
