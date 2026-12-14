@@ -239,3 +239,6 @@ Connect state lives in `ROOT/connect` (owner-only, immutable records). With
 - A facade or API without a clean build revision fails `server_responding`
   against a practice manifest. Builds made in a git worktree may carry no
   revision; build from a regular clone.
+- Preview refuses a `cairn` executable that is group- or world-writable. Under
+  umask 002, `go build` makes group-writable files; run `chmod go-w` on the
+  binary.
