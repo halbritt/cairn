@@ -453,7 +453,11 @@ with `VERSION_CONFLICT`.
 A request in your inbox can also be answered with a decision instead of a
 message. In the reply form, choose **A decision**, then `accept`, `revise` or
 `defer`, and optionally a one-line reason of up to 280 characters. A
-`revise` decision needs a reason. The reply detail's `reply.decision` names
+`revise` decision needs a reason. Characters are Unicode code points, so an
+emoji counts once. The form shows the count as you type. It never shortens
+the reason: an over-long reason is refused at review, unchanged. A reason
+has no control characters and no line or paragraph separator (U+2028,
+U+2029). The store applies the same rules. The reply detail's `reply.decision` names
 the request event, its revision (the record version the request carries) and
 the allowed choices. The page shows these values, and the store checks them
 again on every send.
