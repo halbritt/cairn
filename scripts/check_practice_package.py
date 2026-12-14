@@ -12,10 +12,12 @@ import select
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import uuid
 
 
@@ -77,6 +79,112 @@ def workspace(cache):
         raise
     else:
         shutil.rmtree(scratch)
+
+
+def process_exit(pidfd, timeout_ms=5000):
+    poll = select.poll()
+    poll.register(pidfd, select.POLLIN)
+    return bool(poll.poll(timeout_ms))
+
+
+def verified_postmaster(root):
+    data = root / "home/data"
+    owner = json.loads((root / "owner.json").read_text())
+    pidfile = (data / "postmaster.pid").read_text().splitlines()
+    pid = int(pidfile[0])
+    proc = Path("/proc") / str(pid)
+    require(owner["root"] == str(root) and pid > 1 and pidfile[1] == str(data) and proc.stat().st_uid == os.getuid()
+            and (proc / "cwd").samefile(data) and (proc / "exe").samefile(Path(owner["pg_bin"]) / "postgres"),
+            "refused to signal a process outside the disposable practice")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(2)
+        client.connect(str(root / "home/socket/.s.PGSQL.5432"))
+        peer, uid, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    require((peer, uid) == (pid, os.getuid()), "fixture postmaster does not own its private socket")
+    return pid
+
+
+def kill_verified_postmaster(root):
+    pid = verified_postmaster(root)
+    with os.fdopen(os.pidfd_open(pid), "rb") as pidfd:
+        require(verified_postmaster(root) == pid, "practice postmaster identity changed")
+        signal.pidfd_send_signal(pidfd.fileno(), signal.SIGKILL)
+        require(process_exit(pidfd.fileno()), "fixture postmaster did not exit")
+    pg_socket = root / "home/socket/.s.PGSQL.5432"
+    until = time.monotonic() + 10
+    while time.monotonic() < until:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(0.1)
+            try:
+                client.connect(str(pg_socket))
+            except ConnectionRefusedError:
+                return
+            except TimeoutError:
+                pass
+        time.sleep(0.05)
+    raise AssertionError("fixture socket still has a listener after its postmaster died")
+
+
+def signal_during_start(launcher, scratch, root, env, signum, pg_bin):
+    barrier = scratch / ("barrier-" + signum.name)
+    barrier.mkdir(mode=0o700)
+    shim = barrier / "bin"
+    shim.mkdir(mode=0o700)
+    for name in ("initdb", "postgres", "pg_config"):
+        (shim / name).symlink_to(pg_bin / name)
+    wrapper = shim / "pg_ctl"
+    reached = barrier / "reached"
+    release = barrier / "release"
+    wrapper.write_text(f"""#!/usr/bin/python3
+import os, subprocess, sys, time
+from pathlib import Path
+
+real = {str(pg_bin / "pg_ctl")!r}
+args = sys.argv[1:]
+if args[:2] != ["-D", "data"] or args[-1:] != ["start"]:
+    os.execv(real, [real, *args])
+result = subprocess.run([real, *args], timeout=40)
+if result.returncode:
+    sys.exit(result.returncode)
+Path({str(reached)!r}).write_text(str(os.getpid()))
+deadline = time.monotonic() + 25
+while not Path({str(release)!r}).exists():
+    if time.monotonic() > deadline:
+        sys.exit("fixture release deadline expired")
+    time.sleep(0.03)
+""")
+    wrapper.chmod(0o700)
+    with subprocess.Popen([launcher, "start", "--root", root, "--pg-bin", shim], cwd=scratch,
+                          env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          stdin=subprocess.DEVNULL) as parent:
+        try:
+            until = time.monotonic() + 40
+            while not (reached.exists() and reached.stat().st_size):
+                if parent.poll() is not None:
+                    stdout, stderr = parent.communicate()
+                    raise AssertionError(("startup exited before the PostgreSQL wait barrier", stdout, stderr))
+                if time.monotonic() >= until:
+                    raise AssertionError("startup did not reach its PostgreSQL wait barrier")
+                time.sleep(0.03)
+            pg_pid = verified_postmaster(root)
+            wrapper_pid = int(reached.read_text())
+            with os.fdopen(os.pidfd_open(parent.pid), "rb") as parent_fd, \
+                 os.fdopen(os.pidfd_open(pg_pid), "rb") as pg_fd, \
+                 os.fdopen(os.pidfd_open(wrapper_pid), "rb") as wrapper_fd:
+                signal.pidfd_send_signal(parent_fd.fileno(), signum)
+                release.touch()
+                stdout, stderr = parent.communicate(timeout=45)
+                require(parent.returncode != 0 and f"interrupted by {signum.name}" in stderr,
+                        (signum.name, parent.returncode, stdout, stderr))
+                require(process_exit(pg_fd.fileno()) and process_exit(wrapper_fd.fileno())
+                        and not (root / "home/data/postmaster.pid").exists()
+                        and not (root / "home/socket/.s.PGSQL.5432").exists()
+                        and not (root / "home/api.sock").exists(),
+                        "interrupted startup left a PostgreSQL or API process unaccounted for")
+        finally:
+            release.touch(exist_ok=True)
+            if parent.poll() is None:
+                parent.communicate(timeout=55)
 
 
 def main():
@@ -256,6 +364,66 @@ def main():
             require(practice("reconnect", root)["ready"], "stale API socket could not be recovered")
             practice("stop", root)
 
+            # Real PostgreSQL crash, affecting only the verified fixture above.
+            require(practice("reconnect", root)["ready"], "crash test requires a ready practice")
+            other_pid = verified_postmaster(other)
+            verified_api = json.loads(receipt_path.read_text())["pid"]
+            require(Path(f"/proc/{verified_api}/exe").samefile(manifest["binary"]), "unexpected practice API before crash")
+            pg_pidfile = root / "home/data/postmaster.pid"
+            pg_lock = root / "home/socket/.s.PGSQL.5432.lock"
+            pid_bytes, lock_bytes = pg_pidfile.read_bytes(), pg_lock.read_bytes()
+            with os.fdopen(os.pidfd_open(verified_api), "rb") as api_fd:
+                kill_verified_postmaster(root)
+                require(practice("status", root)["store"] == "crashed", "dead sealed postmaster was not classified as crashed")
+                require(not process_exit(api_fd.fileno(), 0), "status unexpectedly stopped the verified API")
+                try:
+                    pg_lock.write_bytes(lock_bytes + b"foreign line\n")
+                    practice("reconnect", root, refused="stale PostgreSQL socket lock differs")
+                finally:
+                    pg_lock.write_bytes(lock_bytes)
+                pg_socket = root / "home/socket/.s.PGSQL.5432"
+                stale_socket = pg_socket.with_name(".fixture-stale-postgres-socket")
+                pg_socket.rename(stale_socket)
+                try:
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as unrelated_listener:
+                        unrelated_listener.bind(str(pg_socket))
+                        unrelated_listener.listen()
+                        practice("reconnect", root, refused="unverified or live PostgreSQL socket")
+                finally:
+                    pg_socket.unlink(missing_ok=True)
+                    stale_socket.rename(pg_socket)
+                require(practice("stop", root)["store"] == "crashed" and process_exit(api_fd.fileno()),
+                        "stop did not terminate the independently verified API")
+            practice("cleanup", root, refused="before deleting the practice")
+            require(pg_pidfile.read_bytes() == pid_bytes and pg_lock.read_bytes() == lock_bytes,
+                    "crash handling removed or rewrote PostgreSQL lock artifacts")
+            require(practice("reconnect", root)["ready"] and manifest_path.read_bytes() == raw,
+                    "PostgreSQL crash recovery changed the retained practice")
+            resumed = agent(manifest, "recall", "history", history)["data"]["versions"][0]
+            require(resumed["body"] == decision and resumed["version"] == saved["version"],
+                    "the exact retained decision did not survive PostgreSQL recovery")
+            require(verified_postmaster(other) == other_pid and practice("status", other)["ready"],
+                    "crash or recovery touched the unrelated PostgreSQL store")
+            practice("stop", root)
+            other_pidfile = (other / "home/data/postmaster.pid").read_text().splitlines()
+            other_pidfile[1] = str(root / "home/data")
+            pg_pidfile.write_text("\n".join(other_pidfile) + "\n")
+            try:
+                practice("stop", root, refused="PostgreSQL PID identity is foreign or reused")
+                require(verified_postmaster(other) == other_pid, "foreign postmaster was signalled")
+            finally:
+                pg_pidfile.unlink()
+
+            pg_bin = Path(json.loads(marker.read_text())["pg_bin"])
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                interrupted_root = scratch / signum.name.lower()
+                roots.append(interrupted_root)
+                signal_during_start(launcher, scratch, interrupted_root, env, signum, pg_bin)
+                require(practice("status", interrupted_root)["store"] == "stopped",
+                        "interrupt did not retain independently verifiable stopped state")
+                require(practice("reconnect", interrupted_root)["ready"], "interrupted practice could not reconnect")
+                require(practice("cleanup", interrupted_root)["removed"], "interrupted practice could not be removed")
+
             with subprocess.Popen(["sleep", "60"], env=env) as foreign:
                 try:
                     foreign_stat = Path(f"/proc/{foreign.pid}/stat").read_text()
@@ -267,8 +435,8 @@ def main():
                     require(foreign.poll() is None, "foreign process was signalled")
                     receipt_path.write_bytes(stale)
                     pg_pidfile = root / "home/data/postmaster.pid"
-                    pg_pidfile.write_text(f"{foreign.pid}\n{root / 'home/data'}\n0\n5432\n../socket\n")
-                    practice("stop", root, refused="PostgreSQL PID identity is foreign or stale")
+                    pg_pidfile.write_text(f"{foreign.pid}\n{root / 'home/data'}\n{int(time.time())}\n5432\n../socket\n")
+                    practice("stop", root, refused="PostgreSQL PID identity is foreign or reused")
                     require(foreign.poll() is None, "foreign PostgreSQL PID was signalled")
                     pg_pidfile.unlink()
                 finally:
@@ -287,6 +455,7 @@ def main():
             require(uninstall["removed"] and not prefix.exists(), "uninstall left files")
             print("PASS offline install, integrity controls, unchanged reinstall, upgrade, rollback and uninstall")
             print("PASS scripted exact pull/reply, retained reconnect/reset, target isolation, signal recovery and guarded cleanup")
+            print("PASS sealed postmaster crash/reconnect with exact records and parent-only SIGINT/SIGTERM during startup")
         finally:
             # If a test fails after owning a practice, try the public cleanup
             # while its launcher exists. Keep uncertain evidence outside the tree.

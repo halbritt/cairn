@@ -82,14 +82,36 @@ refuses, preserve the journal and resolve the client changes first. The
 practice command does not interpret or delete client receipts.
 
 A stale API socket can be retried when it matches the recorded socket identity
-and the owning process has ended. If the ownership marker, PostgreSQL seal,
-process identity or socket differs, the command preserves the root. Inspect
-`ROOT/api.log`, `ROOT/home/postgres.log` and the recorded process identities.
-For a partial first initialization with no seal, confirm whether the dedicated
-cluster is still running before attempting any manual stop or removal. Use an
-unused practice root while the retained state is being investigated. The
-checks protect against accidental path and process mix-ups. An operator with
-write access to the same account can still modify its private files.
+and the owning process has ended. A sealed PostgreSQL store reports
+`"store": "crashed"` when the recorded postmaster has exited and the private
+socket has no listener. Run `cairn-practice stop --root ROOT` to stop the
+verified API while preserving the store. Run
+`cairn-practice reconnect --root ROOT` to let PostgreSQL validate and replace
+its own stale locks and recover the existing records. Cleanup and reset require
+successful recovery and a clean stop before deleting data.
+
+A reused or foreign PID, mismatched lock, live socket or altered seal causes a
+refusal. Preserve the files and inspect `ROOT/api.log`,
+`ROOT/home/postgres.log` and the recorded process identities. If native
+PostgreSQL recovery refuses, wait for any surviving process or unreaped
+postmaster to exit before retrying. Leave ownership and lock files in place
+while their provenance is uncertain.
+
+A parent-only interrupt during managed store startup waits for the bounded
+store operation and its seal. The command stops the verified services and
+exits unsuccessfully. Use `reconnect --root ROOT` to continue. An uncatchable
+kill during first initialization can still leave unsealed data. Confirm
+whether its dedicated cluster is running before attempting manual recovery or
+removal. Use an unused practice root while inspecting uncertain state.
+
+Stop retained practices before uninstalling when you need the launcher to
+remain available for their lifecycle. Reinstall the package to operate an
+existing practice after uninstall. A killed install can leave a staging
+directory under `releases/`. Retry install first and inspect an inactive
+staging directory before removing it. Run client rollback and practice cleanup
+serially. They do not share a lock. The checks protect against accidental path
+and process mix-ups. An operator with write access to the same account can
+still modify its private files.
 
 ## Build and qualify a local artifact
 

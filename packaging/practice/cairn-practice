@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -25,6 +26,7 @@ import uuid
 ROLES = ("seed", "recall", "decoy")
 OWNER_SCHEMA = "cairn.practice-owner/1"
 PRACTICE_SCHEMA = "cairn.practice/1"
+INTERRUPT_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 HASH = re.compile(r"[0-9a-f]{64}")
 REVISION = re.compile(r"[0-9a-f]{40}")
 TARGET_ENV = (
@@ -219,6 +221,7 @@ def socket_peer(path):
         try:
             peer.connect(str(path))
         except ConnectionRefusedError:
+            require(before == socket_info(path), "practice socket changed during the probe")
             return None
         pid, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     require(uid == os.getuid() and before == socket_info(path), "practice socket changed or has a foreign owner")
@@ -230,6 +233,8 @@ class Practice:
         self.root = root
         self.home = root / "home"
         self.socket = self.home / "api.sock"
+        self.pg_socket = self.home / "socket/.s.PGSQL.5432"
+        self.pg_lock = self.pg_socket.with_name(self.pg_socket.name + ".lock")
         self.data = self.home / "data"
         self.binary = root / "bin/cairn"
         self.marker = root / "owner.json"
@@ -334,29 +339,49 @@ class Practice:
         require(read_json(self.store_stamp) == self.config_seal(), "sealed PostgreSQL configuration differs")
         pid_path = self.data / "postmaster.pid"
         if not present(pid_path):
-            require(not present(self.home / "socket/.s.PGSQL.5432")
-                    and not present(self.home / "socket/.s.PGSQL.5432.lock"), "unowned PostgreSQL socket or lock")
+            require(not present(self.pg_socket) and not present(self.pg_lock), "unowned PostgreSQL socket or lock")
             return "stopped"
-        lines = read_file(pid_path, 2048).decode().splitlines()
+        raw = read_file(pid_path, 2048)
+        lines = raw.decode().splitlines()
         require(len(lines) >= 5 and lines[0].isdigit() and int(lines[0]) > 1 and lines[1] == str(self.data)
-                and lines[3] == "5432", "foreign or malformed PostgreSQL PID file")
+                and lines[2].isdigit() and int(lines[2]) > 0 and lines[3] == "5432"
+                and os.path.normpath(self.data / lines[4]) == str(self.pg_socket.parent),
+                "foreign or malformed PostgreSQL PID file")
         pid = int(lines[0])
-        proc = Path("/proc") / str(pid)
         ticks = stamp(pid)
-        require(ticks is not None and proc.stat().st_uid == os.getuid()
+        if ticks is None:
+            self.check_crash_artifacts(pid, pid_path, raw, lines)
+            return "crashed"
+        proc = Path("/proc") / str(pid)
+        require(proc.stat().st_uid == os.getuid()
                 and os.path.samefile(proc / "cwd", self.data)
                 and os.path.samefile(proc / "exe", Path(self.owner["pg_bin"]) / "postgres"),
-                "PostgreSQL PID identity is foreign or stale")
+                "PostgreSQL PID identity is foreign or reused")
         seconds = next(int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines() if line.startswith("btime "))
         require(abs(seconds + ticks / os.sysconf("SC_CLK_TCK") - int(lines[2])) <= 5,
                 "PostgreSQL PID start time differs")
-        peer = self.home / "socket/.s.PGSQL.5432"
         # The kernel reports the Unix listener's original creator PID.
-        require(socket_peer(peer) == pid, "PostgreSQL socket belongs to another process")
+        require(socket_peer(self.pg_socket) == pid, "PostgreSQL socket belongs to another process")
         state = self.cli("store", "status")
         require(state["state"] == "running" and state["directory"] == str(self.home)
                 and state["socket"] == str(self.home / "socket"), "managed store status differs")
         return "running"
+
+    def check_crash_artifacts(self, pid, pid_path, raw, lines):
+        # A dead PID alone does not establish ownership of a socket or its lock.
+        # PostgreSQL validates and replaces its own stale files on restart.
+        lock = read_file(self.pg_lock, 2048) if present(self.pg_lock) else None
+        if lock is not None:
+            require(lock.decode().splitlines() == lines[:5], "stale PostgreSQL socket lock differs from its PID file")
+        if present(self.pg_socket):
+            require(lock is not None and socket_peer(self.pg_socket) is None,
+                    "unverified or live PostgreSQL socket after postmaster exit")
+        require(stamp(pid) is None and raw == read_file(pid_path, 2048)
+                and (not present(self.pg_lock) if lock is None else lock == read_file(self.pg_lock, 2048)),
+                "PostgreSQL crash artifacts changed during verification")
+
+    def reconnect_command(self):
+        return shlex.join(["cairn-practice", "reconnect", "--root", str(self.root)])
 
     def api_receipt(self):
         if not present(self.api_stamp):
@@ -450,6 +475,8 @@ class Practice:
         if store is None:
             out["store"] = self.check_postgres()
         _, pid = self.api_receipt()
+        if out["store"] == "crashed":
+            out["recover"] = self.reconnect_command()
         if pid is None or not present(self.socket) or out["store"] != "running" or not present(self.path):
             return out
         self.check_profiles(complete=True)
@@ -473,13 +500,29 @@ class Practice:
         require(str(selected) == self.owner["pg_bin"], "PostgreSQL tool path differs from the practice marker")
         status = self.check_postgres()
         if status != "running":
-            require(not present(self.home / "socket/.s.PGSQL.5432")
-                    and not present(self.home / "socket/.s.PGSQL.5432.lock"), "unowned PostgreSQL socket or lock")
-            started = self.cli("store", "init")
-            require(started["state"] == "running" and started["directory"] == str(self.home)
-                    and started["socket"] == str(self.home / "socket"), "managed store initialization returned foreign paths")
-            if status == "uninitialized":
-                write_json(self.store_stamp, self.config_seal(), initial=True)
+            if status == "crashed":
+                require(self.check_postgres() == "crashed", "PostgreSQL state changed before restart")
+            else:
+                require(not present(self.pg_socket) and not present(self.pg_lock), "unowned PostgreSQL socket or lock")
+            try:
+                with finish_store_operation():
+                    started = self.cli("store", "init")
+                    require(started["state"] == "running" and started["directory"] == str(self.home)
+                            and started["socket"] == str(self.home / "socket"),
+                            "managed store initialization returned foreign paths")
+                    if status == "uninitialized":
+                        write_json(self.store_stamp, self.config_seal(), initial=True)
+            except PracticeInterrupted:
+                # The managed call has returned and any new cluster is sealed.
+                # Stop only after the same process and scope checks as public stop.
+                self.stop()
+                raise
+            except (ValueError, OSError, subprocess.SubprocessError) as error:
+                if status == "crashed":
+                    raise ValueError(f"{error}. PostgreSQL recovery did not complete. Preserve its lock files "
+                                     f"and inspect {self.home / 'postgres.log'}. Retry {self.reconnect_command()} "
+                                     "after the recorded postmaster and private socket listener have exited") from error
+                raise
         require(self.check_postgres() == "running", "private store is not ready")
         for role in ROLES:
             collection = self.collection + ("-decoy" if role == "decoy" else "")
@@ -512,10 +555,15 @@ class Practice:
         self.remove_dead_socket(receipt)
         if store == "running":
             require(self.check_postgres() == "running", "managed store changed before stop")
-            stopped = self.cli("store", "stop")
-            require(stopped["state"] == "stopped", "managed store did not stop")
-        require(self.check_postgres() != "running", "managed store remains running")
-        return {"ready": False, "root": str(self.root), "state": "stopped"}
+            with finish_store_operation():
+                stopped = self.cli("store", "stop")
+                require(stopped["state"] == "stopped", "managed store did not stop")
+        store = self.check_postgres()
+        require(store != "running", "managed store remains running")
+        result = {"ready": False, "root": str(self.root), "state": "stopped", "store": store}
+        if store == "crashed":
+            result["recover"] = self.reconnect_command()
+        return result
 
     def check_client_journal(self):
         connect = self.root / "connect"
@@ -526,7 +574,9 @@ class Practice:
 
     def cleanup(self):
         self.check_client_journal()
-        self.stop()
+        stopped = self.stop()
+        require(stopped["store"] != "crashed",
+                f"recover PostgreSQL with {self.reconnect_command()} before deleting the practice")
         safe_tree(self.root)
         self.check_client_journal()
         info = self.root.lstat()
@@ -585,8 +635,32 @@ def scripted_demo(practice):
             "reply_event": sent[1]["event_id"], "verified_reply": True}
 
 
+class PracticeInterrupted(Exception):
+    def __init__(self, signum):
+        super().__init__(f"interrupted by {signal.Signals(signum).name}")
+
+
 def interrupted(signum, _frame):
-    raise InterruptedError(f"interrupted by signal {signum}")
+    raise PracticeInterrupted(signum)
+
+
+@contextmanager
+def finish_store_operation():
+    # Do not let a parent-only interrupt kill the command while it is
+    # starting/stopping a daemon, or disappear in selectors' EINTR handling.
+    pending = []
+
+    def defer(signum, _frame):
+        pending.append(signum)
+
+    handlers = {signum: signal.signal(signum, defer) for signum in INTERRUPT_SIGNALS}
+    try:
+        yield
+    finally:
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
+    if pending:
+        raise PracticeInterrupted(pending[0])
 
 
 def main():
@@ -606,7 +680,7 @@ def main():
             and hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"),
             "use a regular account on Linux with Python 3.11+ and pidfd support")
     os.umask(0o077)
-    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    for signum in INTERRUPT_SIGNALS:
         signal.signal(signum, interrupted)
     reject_inherited_targets()
     if args.root is None:
@@ -651,7 +725,7 @@ def main():
             with practice.locked() as fd:
                 output = practice.start(fd, args.pg_bin)
         print(json.dumps(output, sort_keys=True))
-    except (OSError, ValueError, KeyError, TypeError, StopIteration, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, StopIteration, PracticeInterrupted, subprocess.SubprocessError) as error:
         if action == "status":
             print(json.dumps({"ready": False, "root": str(root), "error": str(error)}, sort_keys=True))
         raise ValueError(f"{error}. Inspect retained practice state at {root}") from error
@@ -660,5 +734,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, PracticeInterrupted, subprocess.SubprocessError) as error:
         sys.exit(f"cairn-practice: {error}")
