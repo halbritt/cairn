@@ -21,6 +21,7 @@ import (
 	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/localapi"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sys/unix"
 )
 
 func testHistoryVersionPayload(version int, repo, taskID, writer, body string, withBody bool) core.HistoricalVersion {
@@ -102,6 +103,44 @@ func TestHistoryDiffHelpAndInputValidation(t *testing.T) {
 	}
 }
 
+func TestHistoryDiffTerminalAndRedirectedInput(t *testing.T) {
+	args := []string{"--record", uuid.NewString(), "--from", "1", "--to", "2"}
+	for _, input := range []string{strings.Repeat(" ", 64) + "{}", strings.Repeat(" ", int(localapi.RequestBodyLimit("history"))+1)} {
+		if _, err := parseHistoryDiffRequest(args, strings.NewReader(input)); core.Code(err) != "INVALID_REQUEST" {
+			t.Errorf("accepted mixed or oversized input of %d bytes: %v", len(input), err)
+		}
+	}
+	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer master.Close()
+	fd := int(master.Fd())
+	if err := unix.IoctlSetPointerInt(fd, unix.TIOCSPTLCK, 0); err != nil {
+		t.Fatal(err)
+	}
+	n, err := unix.IoctlGetInt(fd, unix.TIOCGPTN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tty, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDONLY|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	done := make(chan error, 1)
+	go func() { _, err := parseHistoryDiffRequest(args, tty); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		master.Close()
+		t.Fatal("history-diff waited for terminal input with complete flags")
+	}
+}
+
 func TestHistoryDiffDoubleSequenceMidReadWithdrawalAndBounds(t *testing.T) {
 	id := uuid.NewString()
 	repo := "/repo/a"
@@ -150,6 +189,8 @@ func TestHistoryDiffDoubleSequenceMidReadWithdrawalAndBounds(t *testing.T) {
 			m := v1Meta
 			if mode == "withdraw-recheck-a" {
 				m.PayloadAvailable = false
+			} else if mode == "witness-changed" {
+				m.Witness = "changed"
 			} else if mode == "recheck-unexpected-body" {
 				b := v1Body
 				m.Body = &b
@@ -201,7 +242,7 @@ func TestHistoryDiffDoubleSequenceMidReadWithdrawalAndBounds(t *testing.T) {
 	}
 
 	// 3. Uniform refusal on every injected mid-read withdrawal, envelope, cross-repo, or tampering case.
-	for _, tc := range []string{"withdraw-recheck-a", "tombstone-recheck-b", "digest-changed-b", "missing-recheck-b", "recheck-unexpected-body", "envelope", "cross-repo", "corrupt-sha"} {
+	for _, tc := range []string{"witness-changed", "withdraw-recheck-a", "tombstone-recheck-b", "digest-changed-b", "missing-recheck-b", "recheck-unexpected-body", "envelope", "cross-repo", "corrupt-sha"} {
 		mode, callNum = tc, 0
 		res, err = run(context.Background(), append(append([]string{}, args...), "history-diff", "--record", id, "--from", "1", "--to", "2"), strings.NewReader(""))
 		assertUniformDiffRefusal(t, res, err)
@@ -213,6 +254,21 @@ func TestHistoryDiffDoubleSequenceMidReadWithdrawalAndBounds(t *testing.T) {
 	if res != nil || core.Code(err) != "BUDGET_REFUSED" {
 		t.Fatalf("tiny budget expected BUDGET_REFUSED, got res=%v err=%v", res, err)
 	}
+	mode = "unchanged"
+	for _, n := range []int{historyDiffMaxLinesPerSide, historyDiffMaxLinesPerSide + 1} {
+		v1Body = strings.Repeat("a\n", n-1) + "a"
+		v1Full = testHistoryVersionPayload(1, repo, "task-a", "writer-a", v1Body, true)
+		v1Meta = testHistoryVersionPayload(1, repo, "task-a", "writer-a", v1Body, false)
+		res, err = run(context.Background(), append(append([]string{}, args...), "history-diff", id, "1", "2"), strings.NewReader(""))
+		if n == historyDiffMaxLinesPerSide {
+			if err != nil || res.(historyDiffResult).TextChanged {
+				t.Fatalf("unchanged at limit: %v", err)
+			}
+		} else if res != nil || core.Code(err) != "BUDGET_REFUSED" {
+			t.Fatalf("unchanged above line limit: %v", err)
+		}
+	}
+
 }
 
 func TestHistoryDiffWorkBoundsRefuseHugeLineOrEditCount(t *testing.T) {

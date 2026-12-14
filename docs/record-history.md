@@ -149,17 +149,20 @@ cairn agent --token-file /path/to/ordinary-agent.token history-diff \
   --record RECORD_UUID --from 1 --to 2
 ```
 
-You can also pass one JSON object on stdin (`{"record_id":"RECORD_UUID","from_version":1,"to_version":2,"repo":"REPOSITORY","max_bytes":131072}`). Do not combine flags with stdin JSON.
+You can also pass one JSON object on stdin (`{"record_id":"RECORD_UUID","from_version":1,"to_version":2,"repo":"REPOSITORY","max_bytes":131072}`). When you supply arguments, the command leaves interactive terminal input alone.
+It rejects redirected JSON alongside arguments and checks redirected input
+up to the same byte limit as a history request.
 
 Guarantees and constraints:
 
 - **Separate snapshots with recheck:** `history-diff` performs two exact
   authenticated `history` calls (one per requested version) followed by a
   metadata-only recheck of both versions (`before_version = v + 1, limit = 1`).
-  Because each `history` call runs in its own `RepeatableRead` snapshot rather
-  than one multi-version transaction, output marks `separate_snapshots: true`.
-  Any change in availability, digest, byte length, writer, or timestamp
-  between read and recheck aborts without emitting partial data.
+  Each call uses its own `RepeatableRead` snapshot, so output marks
+  `separate_snapshots: true`. A difference in availability, digest, byte
+  length, writer, witness, class, kind or timestamp at recheck aborts the
+  comparison without partial output. Changes after a version's recheck
+  can escape detection, even while the other version is being checked.
 - **No replacement, winner, or conflict inference:** output reports only the
   two versions' metadata (`version`, `class`, `kind`, `written_at`,
   `observed_writer`, `witness`, `body_sha256`, `body_bytes`), current record
@@ -168,13 +171,15 @@ Guarantees and constraints:
   both versions share the same text, such as superseded copies). It never calls
   supersession, conflict, or replacement lookups, and leaves the current-only
   browser untouched.
-- **Uniform refusal and scope boundaries:** forgotten records, excluded or
+- **Uniform refusal for settled access decisions.** Forgotten records, excluded or
   missing sides, wrong repositories, hosted requests against local records,
   cross-repository version mismatches, and UUID-scoped coordination envelopes
   (`coordination/<UUID>` or `coordination-result/<UUID>`) fail with one uniform
   `NOT_FOUND` (`"version pair unavailable"`) without leaking any body, digest,
-  byte count, hint, or existence signal.
-- **Bounded work and output:** line count per side (max 4,096), edit distance
+  byte count, hint, or existence signal. A concurrent store change can
+  instead produce a storage error, still without partial output.
+- **Bounded work and output:** line count per side (max 4,096, including
+  a final empty line after a newline, even for identical bodies), edit distance
   (max 2,048), and serialized JSON envelope size (default 131,072 bytes via
   `--max-bytes`, floor 512, ceiling 262,144) refuse with `BUDGET_REFUSED`
   instead of truncating output.

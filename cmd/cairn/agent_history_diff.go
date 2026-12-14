@@ -9,6 +9,7 @@ import (
 	"flag"
 	"io"
 	"math"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/localapi"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -163,9 +165,20 @@ func ensureEmptyStdinWhenArgsProvided(input io.Reader) error {
 	if input == nil {
 		return nil
 	}
-	extra, err := io.ReadAll(io.LimitReader(input, 64))
+	// A terminal has no EOF until the user supplies one. Redirected input
+	// still needs validation even when it starts with whitespace.
+	if file, ok := input.(*os.File); ok {
+		if _, err := unix.IoctlGetTermios(int(file.Fd()), unix.TCGETS); err == nil {
+			return nil
+		}
+	}
+	limit := localapi.RequestBodyLimit("history")
+	extra, err := io.ReadAll(io.LimitReader(input, limit+1))
 	if err != nil {
 		return err
+	}
+	if int64(len(extra)) > limit {
+		return invalid("request exceeds byte limit")
 	}
 	if len(strings.TrimSpace(string(extra))) > 0 {
 		return invalid("cannot combine CLI flags with JSON stdin input")
@@ -253,7 +266,8 @@ func recheckHistoryVersion(ctx context.Context, client *localapi.Client, recordI
 	if err != nil {
 		return core.RecordHistory{}, err
 	}
-	if v.BodySHA256 != prior.BodySHA256 || v.BodyBytes != prior.BodyBytes || v.WrittenAt != prior.WrittenAt || v.ObservedWriter != prior.ObservedWriter || v.Class != prior.Class || v.Kind != prior.Kind {
+	if v.BodySHA256 != prior.BodySHA256 || v.BodyBytes != prior.BodyBytes || v.WrittenAt != prior.WrittenAt || v.ObservedWriter != prior.ObservedWriter ||
+		v.Witness != prior.Witness || v.Class != prior.Class || v.Kind != prior.Kind {
 		return core.RecordHistory{}, historyDiffUnavailable()
 	}
 	return res, nil
@@ -307,13 +321,13 @@ func agentHistoryDiff(ctx context.Context, client *localapi.Client, args []strin
 		To:                historyDiffSideFrom(verB),
 		Hunks:             []historyDiffHunk{},
 	}
+	hunks, err := buildBoundedLineDiff(*verA.Body, *verB.Body)
+	if err != nil {
+		return nil, err
+	}
 	if *verA.Body == *verB.Body {
 		result.Note = "no text change"
 	} else {
-		hunks, err := buildBoundedLineDiff(*verA.Body, *verB.Body)
-		if err != nil {
-			return nil, err
-		}
 		result.TextChanged = true
 		result.Hunks = hunks
 	}
@@ -336,9 +350,6 @@ func splitDiffLines(text string) []string {
 }
 
 func boundedMyersOps(a, b []string) ([]historyDiffLine, error) {
-	if len(a) > historyDiffMaxLinesPerSide || len(b) > historyDiffMaxLinesPerSide {
-		return nil, historyDiffBudgetRefused("history-diff exceeds per-version line limit")
-	}
 	prefix := 0
 	for prefix < len(a) && prefix < len(b) && a[prefix] == b[prefix] {
 		prefix++
@@ -432,6 +443,14 @@ func boundedMyersOps(a, b []string) ([]historyDiffLine, error) {
 }
 
 func buildBoundedLineDiff(fromBody, toBody string) ([]historyDiffHunk, error) {
+	// A trailing newline creates a final empty line in splitDiffLines.
+	// Check before allocating the slices, including for equal versions.
+	if strings.Count(fromBody, "\n") >= historyDiffMaxLinesPerSide || strings.Count(toBody, "\n") >= historyDiffMaxLinesPerSide {
+		return nil, historyDiffBudgetRefused("history-diff exceeds per-version line limit")
+	}
+	if fromBody == toBody {
+		return nil, nil
+	}
 	ops, err := boundedMyersOps(splitDiffLines(fromBody), splitDiffLines(toBody))
 	if err != nil {
 		return nil, err
