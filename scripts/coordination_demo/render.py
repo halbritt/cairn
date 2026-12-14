@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -70,6 +71,12 @@ def validate(outcomes: dict) -> dict:
     need(check["passed"] is False and check["want"] != check["got"], "check must record the caught failure")
     need(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", check["want"]) is not None, "check want")
     need(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d", check["got"]) is not None, "check got")
+    try:
+        expected = datetime.fromisoformat(check["want"].replace("Z", "+00:00"))
+        actual = datetime.fromisoformat(check["got"])
+    except ValueError as exc:
+        raise OutcomeError("outcomes refused: invalid timestamp") from exc
+    need(actual == expected, "timestamps must represent the same instant")
     need(outcomes["reply"] == {"outcome": "changes_required", "caused_by_request": True, "request_handled": True,
                                "deliveries": 1, "received": 1, "acknowledged": True}, "reply")
     return outcomes
@@ -169,19 +176,25 @@ def check_pins() -> None:
         raise SystemExit("unpinned tools; output would not be reproducible:\n  " + "\n  ".join(problems))
 
 
+def format_check(o: dict) -> str:
+    c = o["check"]
+    return ("Orchard requires UTC timestamps ending in Z. "
+            f"{c['got']} and {c['want']} represent the same instant, "
+            "but only the second matches the required format.")
+
+
 def alt_text(o: dict) -> str:
     total = sum(hold for _, hold, _ in FRAMES) / 100
-    c = o["check"]
     return (f"Animated terminal, about {round(total)} seconds, with scripted roles and synthetic data. "
-            f"A scripted implementer sends a review request for Orchard commit {o['fixture']['candidate_commit']} through Cairn. "
-            f"A scripted reviewer claims it and runs its own UTC check, which fails: it wanted {c['want']} and got {c['got']}. "
-            f"The reviewer completes the request with changes_required and publishes a reply. "
-            f"The implementer receives exactly one reply, caused by its request, and acknowledges it. "
+            f"The implementer requests a review of Orchard commit {o['fixture']['candidate_commit']} through Cairn. "
+            "The reviewer receives one request despite a retry and checks the export independently. "
+            f"{format_check(o)} "
+            "The implementer receives and acknowledges one changes_required reply linked to the request. "
             f"Cairn source {o['source_revision'][:8]}.")
 
 
 def transcript(o: dict, lines: list[list[tuple[str, str]]]) -> str:
-    body = [TITLE, ""] + [plain(line) for line in lines] + ["", FOOTER, "",
+    body = [TITLE, ""] + [plain(line) for line in lines] + ["", FOOTER, "", format_check(o), "",
             f"Cairn source revision: {o['source_revision']}",
             "Roles are scripted shell steps, not live agents. Values are synthetic.",
             "Not real time: setup is cut and each step is held for a fixed reading time.",

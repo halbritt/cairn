@@ -16,6 +16,20 @@ Cairn is a self-hosted alpha for a trusted, single-user environment. It
 stores records in PostgreSQL and works through the CLI, a local API and
 the Model Context Protocol (MCP). You choose which models and tools do the work.
 
+Orchard requires UTC timestamps ending in `Z`. The two timestamps in this
+scripted demo represent the same instant, but the one ending in `+02:00`
+fails Orchard’s format check. The reviewer flags the offset and sends one
+reply linked to the request, even after the implementer retries it.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/coordination-demo/coordination-demo.png">
+  <img src="docs/images/coordination-demo/coordination-demo.gif" width="600" alt="A scripted reviewer requests changes because Orchard requires a UTC timestamp ending in Z. One request arrives after a retry and one linked reply returns.">
+</picture>
+
+[Plain-text transcript](docs/images/coordination-demo/transcript.txt) ·
+[Still image](docs/images/coordination-demo/coordination-demo.png) ·
+[How the demo was recorded](docs/images/coordination-demo/README.md)
+
 ## Pick up where you left off
 
 A **collection** holds the notes your connected agents can share. In a

@@ -29,6 +29,8 @@ class OutcomeTests(unittest.TestCase):
         tampered = {
             "live role": lambda o: o["roles"].update(reviewer="live"),
             "check passed": lambda o: o["check"].update(passed=True),
+            "different instant": lambda o: o["check"].update(got="2026-07-01T21:31:00+02:00"),
+            "invalid time": lambda o: o["check"].update(got="2026-07-01T25:30:00+02:00"),
             "two replies": lambda o: o["reply"].update(received=2),
             "reply not caused": lambda o: o["reply"].update(caused_by_request=False),
             "short revision": lambda o: o.update(source_revision="ed8ce4a1"),

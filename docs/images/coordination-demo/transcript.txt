@@ -21,6 +21,8 @@ $ cairn inbox next
 
 scripted roles · synthetic data · not real time
 
+Orchard requires UTC timestamps ending in Z. 2026-07-01T21:30:00+02:00 and 2026-07-01T19:30:00Z represent the same instant, but only the second matches the required format.
+
 Cairn source revision: ed8ce4a17cb5ed7901e63762415137cc165c7558
 Roles are scripted shell steps, not live agents. Values are synthetic.
 Not real time: setup is cut and each step is held for a fixed reading time.

@@ -1,9 +1,11 @@
 # Coordination demo
 
-A short terminal recording of one Cairn coordination round. A scripted
-implementer sends a review request, and a scripted reviewer catches a seeded
-time-zone defect with an independent check. The reviewer then replies, and the
-implementer receives exactly one reply caused by the request.
+Orchard requires UTC timestamps ending in `Z`. The export shows
+`21:30:00+02:00`, the same instant as `19:30:00Z`. The reviewer requests
+changes because the export uses an offset instead of the required `Z`.
+
+In this scripted demo, the implementer retries the review request. Cairn
+delivers it once, and the implementer receives one reply linked to the request.
 
 | File | Purpose |
 | --- | --- |
@@ -16,13 +18,14 @@ implementer receives exactly one reply caused by the request.
 
 ## Alt text
 
-Animated terminal, about 19 seconds, with scripted roles and synthetic data. A
-scripted implementer sends a review request for Orchard commit c7a4f7a through
-Cairn. A scripted reviewer claims it and runs its own UTC check, which fails: it
-wanted 2026-07-01T19:30:00Z and got 2026-07-01T21:30:00+02:00. The reviewer
-completes the request with changes_required and publishes a reply. The
-implementer receives exactly one reply, caused by its request, and acknowledges
-it. Cairn source ed8ce4a1.
+Animated terminal, about 19 seconds, with scripted roles and synthetic data.
+The implementer requests a review of Orchard commit c7a4f7a through Cairn.
+The reviewer receives one request despite a retry and checks the export
+independently. Orchard requires UTC timestamps ending in Z.
+2026-07-01T21:30:00+02:00 and 2026-07-01T19:30:00Z represent the same
+instant, but only the second matches the required format. The implementer
+receives and acknowledges one changes_required reply linked to the request.
+Cairn source ed8ce4a1.
 
 To embed it, with the static frame for readers who reduce motion:
 
