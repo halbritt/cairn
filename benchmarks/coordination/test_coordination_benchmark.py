@@ -306,6 +306,37 @@ class CoordinationBenchmarkUnitTests(unittest.TestCase):
         self.assertEqual(late_verdict.missing_from_group, 1)
         self.assertGreater(late_out.injected_wait_ms, 0.0)
 
+    def test_phase_snapshot_cannot_split_a_forwarded_response(self) -> None:
+        request = (b"request", "POST /test HTTP/1.1", "close", {})
+        response = (b"response", "HTTP/1.1 200 OK", "close", {})
+        for fault in (None, "before_publish"):
+            for fail_write in (False, True):
+                with self.subTest(fault=fault, fail_write=fail_write):
+                    proxy = ActorApiProxy(Path("unused"), Path("unused"))
+                    if fault:
+                        proxy.arm_fault("/test", fault)
+                    client = mock.Mock()
+
+                    def during_send(data: bytes) -> None:
+                        # Simulate the reader reaching the snapshot boundary
+                        # before the proxy thread returns from sendall.
+                        self.assertTrue(proxy._lock.locked())
+                        if fail_write:
+                            raise BrokenPipeError
+
+                    client.sendall.side_effect = during_send
+                    with mock.patch.object(cairn_host, "_read_http_message", side_effect=[request, response]), \
+                            mock.patch.object(socket, "socket"):
+                        proxy._serve_client(client)
+                    client.sendall.assert_called_once()
+                    snap = proxy.snapshot_and_reset()
+                    self.assertEqual(snap.requests, 1)
+                    self.assertEqual(snap.upstream_responses, int(fault is None))
+                    self.assertEqual(snap.client_delivered_responses, int(not fail_write))
+                    size = len(client.sendall.call_args.args[0])
+                    self.assertEqual(snap.client_delivered_rx_bytes, 0 if fail_write else size)
+                    self.assertEqual(proxy.snapshot_and_reset().client_delivered_responses, 0)
+
     def test_actor_api_proxy_splits_upstream_and_client_delivered_responses(self) -> None:
         with tempfile.TemporaryDirectory(dir="/tmp") as sock_dir:
             up_sock = Path(sock_dir) / "up.sock"
@@ -621,6 +652,42 @@ class CoordinationBenchmarkUnitTests(unittest.TestCase):
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "untouched")
             self.assertEqual([p for p in replay_out.iterdir() if p.name.startswith("fresh-replay-")], [])
 
+    def test_first_registration_and_staggered_refresh_bound_arm_start(self) -> None:
+        host = DisposableCairnHost(
+            binary=Path("/bin/true"), work_dir=Path("unused"), repo="r",
+            topic="t", roles=("worker-1",), pg_bin=Path("unused"),
+        )
+        for role in ("sender", "worker-1"):
+            host.tokens[role] = Path("unused")
+            host.proxies[role] = ActorApiProxy(Path("unused"), Path("unused"))
+        now = 100.0
+        stagger = 10.0
+
+        def agent(role: str, operation: str, *args, **kwargs) -> dict:
+            nonlocal now
+            if operation == "event-subscribe":
+                now += 25.0
+            if operation == "agent-heartbeat" and role == "worker-1":
+                now += stagger
+            return {"agent_id": role, "execution_id": role, "inbox": role,
+                    "online": True, "stopped": False}
+
+        with mock.patch.object(host, "agent", side_effect=agent), \
+                mock.patch.object(cairn_host.time, "monotonic", side_effect=lambda: now), \
+                mock.patch.object(cairn_host, "McpStdioWorker") as worker:
+            worker.return_value.reset_stdio_bytes.return_value = 0
+            host._start_sessions()
+            now += 6.0
+            self.assertTrue(host.ensure_sessions_alive())  # 31 s since registration
+            self.assertEqual(now, 141.0)
+            now += 21.0
+            self.assertTrue(host.ensure_sessions_alive())  # 31 s since first heartbeat
+            now += 21.0
+            stagger = 68.0
+            with self.assertRaisesRegex(CairnHostError, "heartbeat batch too slow"):
+                host.ensure_sessions_alive()
+            self.assertEqual(host._last_session_refresh, 162.0)
+
     def test_session_heartbeat_refresh_expiry_and_metrics_isolation(self) -> None:
         from benchmarks.coordination.cairn_host import WireSnapshot
 
@@ -628,7 +695,7 @@ class CoordinationBenchmarkUnitTests(unittest.TestCase):
             tmp_path = Path(tmp)
             os.chmod(tmp_path, 0o700)
 
-            for invalid in (0.0, -1.0, 90.0, 120.0):
+            for invalid in (0.0, -1.0, 90.0, 120.0, float("nan")):
                 with self.assertRaises(ValueError):
                     DisposableCairnHost(
                         binary=Path("/bin/true"),

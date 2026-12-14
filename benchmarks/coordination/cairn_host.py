@@ -273,10 +273,10 @@ class ActorApiProxy:
                     )
                     with self._lock:
                         self._tx_bytes += len(req_raw)
-                        self._client_delivered_rx_bytes += len(resp_raw)
                         self._requests += 1
+                        client.sendall(resp_raw)
+                        self._client_delivered_rx_bytes += len(resp_raw)
                         self._client_delivered_responses += 1
-                    client.sendall(resp_raw)
                     break
 
                 if upstream is None:
@@ -290,11 +290,12 @@ class ActorApiProxy:
                     self._upstream_rx_bytes += len(resp_raw)
                     self._requests += 1
                     self._upstream_responses += 1
-                if fault == "after_commit":
-                    # Upstream committed the HTTP request; drop ack before client receives it.
-                    break
-                client.sendall(resp_raw)
-                with self._lock:
+                    if fault == "after_commit":
+                        # Upstream committed the HTTP request; drop ack before client receives it.
+                        break
+                    # The peer can finish its phase before sendall returns. Keep
+                    # the bounded send and both counters in one snapshot epoch.
+                    client.sendall(resp_raw)
                     self._client_delivered_rx_bytes += len(resp_raw)
                     self._client_delivered_responses += 1
                 if client_conn_hdr == "close" or up_conn_hdr == "close":
@@ -472,7 +473,7 @@ class DisposableCairnHost:
         pg_bin: Path | None = None,
         session_heartbeat_interval_sec: float = SESSION_HEARTBEAT_INTERVAL_SEC,
     ) -> None:
-        if session_heartbeat_interval_sec <= 0 or session_heartbeat_interval_sec >= 90.0:
+        if not 0 < session_heartbeat_interval_sec < 90.0:
             raise ValueError(f"session_heartbeat_interval_sec must be in (0, 90), got {session_heartbeat_interval_sec}")
         self.binary = Path(binary).resolve()
         self.work_dir = Path(work_dir).resolve()
@@ -540,7 +541,6 @@ class DisposableCairnHost:
             self._migrate()
 
             identities = []
-            reg_t0 = time.monotonic()
             for role in ("sender", *self.roles):
                 token = secrets.token_urlsafe(32)
                 tok_path = home / f"{role}.token"
@@ -588,58 +588,60 @@ class DisposableCairnHost:
                 proxy.start()
                 self.proxies[role] = proxy
 
-            reg_t0 = time.monotonic()
-            for role in ("sender", *self.roles):
-                reg = self.agent(
-                    role,
-                    "agent-register",
-                    {
-                        "request_id": str(uuid.uuid4()),
-                        "binding": "a08-benchmark",
-                        "native_session_id": f"a08-{role}",
-                        "metadata": {
-                            "harness": "codex",
-                            "project": "cairn-a08",
-                            "workspace": str(self.work_dir),
-                            "state": "idle",
-                            "delivery_mode": "existing-session",
-                        },
-                    },
-                )
-                self.sessions[role] = reg
-
-            for role in self.roles:
-                self.agent(
-                    role,
-                    "event-subscribe",
-                    {"request_id": str(uuid.uuid4()), "repo": self.repo, "topic": self.topic, "active": True},
-                    session=self.sessions[role],
-                )
-
-            reg_t0 = time.monotonic()
-            for role in ("sender", *self.roles):
-                worker = McpStdioWorker(
-                    self.binary,
-                    self.proxies[role].listen_socket,
-                    self.tokens[role],
-                    self.repo,
-                    f"a08-{role}",
-                    self.env,
-                )
-                self.mcp_workers[role] = worker
-                worker.start()
-
+            self._start_sessions()
             metrics = self.consume_phase_metrics()
             self.bootstrap_tx_bytes = metrics["tx_bytes"]
             self.bootstrap_upstream_rx_bytes = metrics["upstream_rx_bytes"]
             self.bootstrap_client_rx_bytes = metrics["client_delivered_rx_bytes"]
             self.bootstrap_stdio_bytes = metrics["stdio_bytes"]
             self.bootstrap_ms = (time.monotonic() - t0) * 1000.0
-            self._last_session_refresh = reg_t0
             return self
         except BaseException:
             self.close(strict=False)
             raise
+
+    def _start_sessions(self) -> None:
+        # Include registration, subscriptions and MCP startup in the age of
+        # the oldest identity when the first arm checks freshness.
+        self._last_session_refresh = time.monotonic()
+        for role in ("sender", *self.roles):
+            reg = self.agent(
+                role,
+                "agent-register",
+                {
+                    "request_id": str(uuid.uuid4()),
+                    "binding": "a08-benchmark",
+                    "native_session_id": f"a08-{role}",
+                    "metadata": {
+                        "harness": "codex",
+                        "project": "cairn-a08",
+                        "workspace": str(self.work_dir),
+                        "state": "idle",
+                        "delivery_mode": "existing-session",
+                    },
+                },
+            )
+            self.sessions[role] = reg
+
+        for role in self.roles:
+            self.agent(
+                role,
+                "event-subscribe",
+                {"request_id": str(uuid.uuid4()), "repo": self.repo, "topic": self.topic, "active": True},
+                session=self.sessions[role],
+            )
+
+        for role in ("sender", *self.roles):
+            worker = McpStdioWorker(
+                self.binary,
+                self.proxies[role].listen_socket,
+                self.tokens[role],
+                self.repo,
+                f"a08-{role}",
+                self.env,
+            )
+            self.mcp_workers[role] = worker
+            worker.start()
 
     def agent(self, role: str, operation: str, body: dict | None = None, *, session: dict | None = None, expected: str = "OK") -> dict:
         argv = [str(self.binary), "agent", "--socket", str(self.proxies[role].listen_socket), "--token-file", str(self.tokens[role])]
@@ -669,7 +671,10 @@ class DisposableCairnHost:
     def ensure_sessions_alive(self, *, force: bool = False) -> bool:
         """Refresh synthetic session presence outside measurements via agent-heartbeat; fail closed on loss."""
         now = time.monotonic()
-        if not force and (now - self._last_session_refresh) < self.session_heartbeat_interval_sec:
+        # Never allow a longer configured cadence to consume the 60 s
+        # margin required at arm start under the 90 s presence TTL.
+        max_age = min(self.session_heartbeat_interval_sec, SESSION_HEARTBEAT_INTERVAL_SEC)
+        if not force and now - self._last_session_refresh < max_age:
             return False
         expected_roles = ("sender", *self.roles)
         for role in expected_roles:
@@ -693,7 +698,9 @@ class DisposableCairnHost:
                 )
             self.sessions[role] = refreshed
         self.consume_phase_metrics()
-        self._last_session_refresh = time.monotonic()
+        if time.monotonic() - now >= max_age:
+            raise CairnHostError("heartbeat batch too slow to start a measured arm")
+        self._last_session_refresh = now
         return True
 
     def consume_phase_metrics(self) -> dict[str, int]:
