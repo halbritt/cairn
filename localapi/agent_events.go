@@ -14,6 +14,7 @@ var agentEventOperations = []OperationSpec{
 	bindDestination(OperationSpec{Name: "event-closures", SourceFile: "agent_events.go", RemoteAllowed: true, RetryClass: "read"}, (*core.Store).ClosureReservations),
 	bindDestination(OperationSpec{Name: "event-close-replies", SourceFile: "agent_events.go", RemoteAllowed: true, RetryClass: "request-id"}, (*core.Store).CloseReplyObligations),
 	bindDestination(OperationSpec{Name: "event-group", SourceFile: "agent_events.go", RemoteAllowed: true, RetryClass: "read"}, (*core.Store).ResponseGroup),
+	bindDestination(OperationSpec{Name: "event-group-recovery", SourceFile: "agent_events.go", RetryClass: "read"}, (*core.Store).PreviewResponseGroupRecovery),
 	bindDestination(OperationSpec{Name: "event-groups", SourceFile: "agent_events.go", RemoteAllowed: true, RetryClass: "read"}, (*core.Store).ResponseGroups),
 	bindDestination(OperationSpec{Name: "worker-register", SourceFile: "agent_events.go", RemoteAllowed: false, RetryClass: "request-id"}, (*core.Store).RegisterWorkerSlot),
 	bindDestination(OperationSpec{Name: "worker-heartbeat", SourceFile: "agent_events.go", RemoteAllowed: false, RetryClass: "idempotent"}, (*core.Store).HeartbeatWorker),

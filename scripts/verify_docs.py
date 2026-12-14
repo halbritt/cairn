@@ -284,7 +284,7 @@ def discover_cli_schema(repo_root):
         "rebuild-restore", "verify-restore", "resume-restore", "fence-restore",
         "invalidate-handles", "semantic-requeue", "verify-checkpoint", "publish", "inbox", "ack",
         "complete", "retry", "renew", "subscribe", "unsubscribe", "subscriptions",
-        "events", "event-status", "event-stats", "notice-flush", "notice-pending", "response-group",
+        "events", "event-status", "event-stats", "notice-flush", "notice-pending", "response-group", "response-group-recovery", "event-group-recovery",
         "response-groups", "work-cancel", "request-control-sweep", "checkpoint-overdue-sweep", "coordination-review",
         "event-reissue", "native-hold-release", "stopped-inbox-expire", "delivery-alerts",
         "session-successor-authorize", "session-successor-revoke", "event-schedule",

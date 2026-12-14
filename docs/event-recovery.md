@@ -79,6 +79,37 @@ not an independent verification by this view. Exit zero never creates acceptance
 The view excludes source bodies and lease/completion tokens. Use the source
 reference or receipt's normal inspection path when the review needs more detail.
 
+## Preview response-group recovery
+
+Use [the read-only response-group preview](response-groups.md#preview-recovery)
+before reviewing a grouped delivery. It retains the original delivery ID,
+the group's state, and readable links to exact evidence. An expired group can
+still read as open and overdue until the scheduler records closure.
+
+- `reissue_after_review` identifies the original delivery and collection for
+  `event-reissue`. The slot is failed with an eligible source at read time and
+  has no known active attempt, selected result, recorded reply evidence, or
+  successor. The operator still reviews prior effects and provides a reason,
+  explicit acknowledgment and a fresh operation UUID. Current runtime and
+  admission checks run when the operator separately requests the write.
+- `publication_only` identifies a handled delivery whose existing selected
+  result matches a readable unmatched reply in a still-open group. The
+  preview supplies the original member, intended recipient, causation and
+  correlation IDs, and exact result version for a separately reviewed
+  response publication. This uses the existing member's publication
+  authority and leaves the committed delivery result intact.
+- `review_publication` identifies a handled delivery with readable selected
+  work but without a confirmed matching publication defect. Inspect the
+  prior attempt before choosing a retry of the existing publication or a
+  separately reviewed repair.
+
+Read again before acting. A new visible reply or recorded successor can change
+the roster revision and remove a candidate. Expired or closed groups do not
+offer publication repair. Any later original reply is recorded under the original
+group's rules. A successful reissue belongs to a distinct request, and the
+existing one-successor constraint prevents a second reissue for the same delivery.
+The preview reads these facts without acquiring a reservation or applying an operation.
+
 ## Reissue a failed request
 
 Review prior effects and stop/reconcile any retained host attempt first. Reissue

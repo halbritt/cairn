@@ -42,6 +42,7 @@ var eventCommandOperations = map[string]string{
 	"event-admission-preview": "event-admission-preview",
 	"event-stats":             "event-metrics",
 	"response-group":          "event-group",
+	"response-group-recovery": "event-group-recovery",
 	"response-groups":         "event-groups",
 	"closures":                "event-closures",
 	"close-replies":           "event-close-replies",

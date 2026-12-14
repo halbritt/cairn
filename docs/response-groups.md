@@ -150,6 +150,44 @@ not rewrite the historical fact that a response arrived, reopen a group, or impl
 that the payload is still readable. Inspect current availability before using a
 result; `collected` is not a content-validity or task-acceptance assertion.
 
+## Preview recovery
+
+```sh
+cairn response-group-recovery --profile NAME --limit 50 EVENT_UUID
+```
+
+Use the publisher's profile and session, or a successor session with current
+authority over the original group event. The local API operation is
+`event-group-recovery`. It accepts `event_id`, `after` and `limit`. The read
+takes one snapshot of the original roster, ordered by delivery ID.
+
+| Slot status | Recorded evidence |
+| --- | --- |
+| `answered` | The group counted a reply and its exact evidence is readable. |
+| `superseded` | A recorded reissue links the original delivery to a replacement. The replacement event ID is returned under its own current event permissions. |
+| `late` | A readable first reply was recorded after closure or the deadline. |
+| `unavailable` | A relevant result or the request source cannot be read under current permissions. |
+| `failed` | The delivery is failed and the snapshot has none of the preceding slot classifications. |
+| `unanswered` | The roster slot has no counted or late reply available to this view. |
+
+These classifications concern delivery and reply evidence. The reported work
+outcome remains `unknown`, including for a counted reply or a handled delivery.
+The original group event ID and original delivery IDs are the join keys for
+the campaign successor briefing. A replacement has its own event and replies.
+Late original evidence stays on the original slot when it also has a replacement.
+
+`observations` pages readable events in ordinary publisher and recipient scope,
+including duplicate and unmatched responses. Follow `next_observation_after`
+while `observations_more` is true. The default limit is 50 and the maximum is
+100. Each page includes the complete frozen roster of at most 100 slots,
+independent of the observation cursor. Slot evidence links also honor current
+event-specific succession and exact-version access. `roster_revision` compares
+the visible slot and recovery projection across reads. The observation cursor
+orders recorded events and does not snapshot subsequent pages.
+
+For operation selection and safeguards, see
+[preview response-group recovery](event-recovery.md#preview-response-group-recovery).
+
 ## Restore and rollout
 
 All publication paths acquire the restore generation lock before the collection

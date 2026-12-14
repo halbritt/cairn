@@ -180,6 +180,27 @@ func scanResponseGroup(row pgx.Row) (ResponseGroupSummary, error) {
 	return g, err
 }
 
+func (s *Store) readOwnedResponseGroupTx(ctx context.Context, tx pgx.Tx, eventID string, dest Destination) (ResponseGroupSummary, error) {
+	const where = ` FROM cairn.agent_response_group g JOIN cairn.agent_event e USING(event_id)
+	WHERE g.event_id=$1 AND (e.sensitivity='shareable' OR $3) AND ($4='' OR e.repo=$4) AND `
+	group, err := scanResponseGroup(tx.QueryRow(ctx, `SELECT `+responseGroupColumns+where+`e.publisher=$2`,
+		eventID, s.channel.Principal, dest.AllowLocal, s.channel.Repo))
+	if errors.Is(err, pgx.ErrNoRows) && s.session != nil {
+		preds, grantErr := s.successorAuthorizedPredecessorsTx(ctx, tx, eventID, dest.AllowLocal)
+		if grantErr != nil {
+			return group, grantErr
+		}
+		if len(preds) > 0 {
+			group, err = scanResponseGroup(tx.QueryRow(ctx, `SELECT `+responseGroupColumns+where+`e.publisher=ANY($2)`,
+				eventID, preds, dest.AllowLocal, s.channel.Repo))
+		}
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return group, failure("NOT_FOUND", "owned response group not found")
+	}
+	return group, err
+}
+
 func (s *Store) ResponseGroup(ctx context.Context, req ResponseGroupQuery, dest Destination) (ResponseGroupStatus, error) {
 	out := ResponseGroupStatus{Members: []ResponseGroupMember{}, Observations: []ResponseObservation{}}
 	if err := validEventDestination(dest); err != nil {
@@ -197,19 +218,7 @@ func (s *Store) ResponseGroup(ctx context.Context, req ResponseGroupQuery, dest 
 		return out, err
 	}
 	defer tx.Rollback(ctx)
-	out.ResponseGroupSummary, err = scanResponseGroup(tx.QueryRow(ctx, `SELECT `+responseGroupColumns+` FROM cairn.agent_response_group g JOIN cairn.agent_event e USING(event_id) WHERE g.event_id=$1 AND e.publisher=$2 AND (e.sensitivity='shareable' OR $3) AND ($4='' OR e.repo=$4)`, req.EventID, s.channel.Principal, dest.AllowLocal, s.channel.Repo))
-	if errors.Is(err, pgx.ErrNoRows) && s.session != nil {
-		preds, pErr := s.successorAuthorizedPredecessorsTx(ctx, tx, req.EventID, dest.AllowLocal)
-		if pErr != nil {
-			return out, pErr
-		}
-		if len(preds) > 0 {
-			out.ResponseGroupSummary, err = scanResponseGroup(tx.QueryRow(ctx, `SELECT `+responseGroupColumns+` FROM cairn.agent_response_group g JOIN cairn.agent_event e USING(event_id) WHERE g.event_id=$1 AND e.publisher=ANY($2) AND (e.sensitivity='shareable' OR $3) AND ($4='' OR e.repo=$4)`, req.EventID, preds, dest.AllowLocal, s.channel.Repo))
-		}
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return out, failure("NOT_FOUND", "owned response group not found")
-	}
+	out.ResponseGroupSummary, err = s.readOwnedResponseGroupTx(ctx, tx, req.EventID, dest)
 	if err != nil {
 		return out, err
 	}

@@ -52,6 +52,7 @@ Retry an uncertain mutation with identical arguments and the same request UUID.
   event-pressure [--after-recipient PRINCIPAL] [--limit N] (own inbox only)
   event-admission-preview (--to PRINCIPAL | --topic TOPIC) (observe-only forecast)
   response-group [--after POSITION] [--limit N] EVENT_UUID
+  response-group-recovery [--after POSITION] [--limit N] EVENT_UUID
   response-groups [--state open|collected|partial|incomplete] [--after POSITION] [--limit N]
   closures [--state reserved|delivered|released] [--obligation KIND] [--after-reservation UUID] [--limit N]
       reply and wait-notice reservations whose recipient is your inbox; counts are absent until reconciled
@@ -69,7 +70,7 @@ Ignored/failed dispositions require unsupported_kind, source_unavailable or proc
 
 func isEventCommand(command string) bool {
 	switch command {
-	case "closures", "close-replies", "event-fanout", "event-pressure", "event-admission-preview", "publish", "notice-flush", "notice-pending", "inbox", "ack", "complete", "retry", "renew", "subscribe", "unsubscribe", "subscriptions", "events", "event-status", "event-stats", "response-group", "response-groups":
+	case "closures", "close-replies", "event-fanout", "event-pressure", "event-admission-preview", "publish", "notice-flush", "notice-pending", "inbox", "ack", "complete", "retry", "renew", "subscribe", "unsubscribe", "subscriptions", "events", "event-status", "event-stats", "response-group", "response-group-recovery", "response-groups":
 		return true
 	}
 	return false
@@ -190,7 +191,7 @@ func eventCommand(ctx context.Context, command string, args []string, input io.R
 		allowed += "after-delivery limit "
 	case "event-stats":
 		allowed += "repo agent "
-	case "response-group":
+	case "response-group", "response-group-recovery":
 		allowed += "after limit "
 	case "response-groups":
 		allowed += "repo state after limit "
@@ -238,7 +239,7 @@ func eventCommand(ctx context.Context, command string, args []string, input io.R
 	operation := ""
 	expect := 0
 	switch command {
-	case "publish", "notice-flush", "ack", "complete", "retry", "renew", "event-status", "response-group":
+	case "publish", "notice-flush", "ack", "complete", "retry", "renew", "event-status", "response-group", "response-group-recovery":
 		expect = 1
 	}
 	if command == "close-replies" {
@@ -557,8 +558,8 @@ func eventCommand(ctx context.Context, command string, args []string, input io.R
 	case "event-status":
 		operation = "event-inspect"
 		req = core.EventStatusRequest{EventID: f.Arg(0), After: *afterDelivery, Limit: *limit}
-	case "response-group":
-		operation = "event-group"
+	case "response-group", "response-group-recovery":
+		operation = eventCommandOperations[command]
 		eventID := strings.TrimPrefix(strings.TrimSpace(f.Arg(0)), "cairn:")
 		if eventID == "" {
 			return nil, invalid("EVENT_UUID is required")

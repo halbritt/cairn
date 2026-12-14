@@ -18372,6 +18372,281 @@
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.ResponseGroupQuery"
       },
+      "core.ResponseGroupRecoveryAction": {
+        "properties": {
+          "delivery_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "publication": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.ResponseGroupReplyRepair"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repo": {
+            "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecordVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.ResponseGroupRecoveryAction"
+      },
+      "core.ResponseGroupRecoveryEvidence": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/core.RecordVersionRef"
+          }
+        },
+        "required": [
+          "created_at",
+          "event_id",
+          "source"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.ResponseGroupRecoveryEvidence"
+      },
+      "core.ResponseGroupRecoveryPreview": {
+        "properties": {
+          "closed_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "correlation_id": {
+            "type": "string"
+          },
+          "deadline": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/core.ResponseGroupRecoverySlot"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_observation_after": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "observations": {
+            "items": {
+              "$ref": "#/components/schemas/core.ResponseObservation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "observations_more": {
+            "type": "boolean"
+          },
+          "overdue": {
+            "type": "boolean"
+          },
+          "request_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecordVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "roster_revision": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "correlation_id",
+          "deadline",
+          "event_id",
+          "members",
+          "observations",
+          "observations_more",
+          "overdue",
+          "roster_revision",
+          "schema",
+          "state"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.ResponseGroupRecoveryPreview"
+      },
+      "core.ResponseGroupRecoverySlot": {
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.ResponseGroupRecoveryEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "consumer": {
+            "type": "string"
+          },
+          "delivery_id": {
+            "type": "string"
+          },
+          "delivery_state": {
+            "type": "string"
+          },
+          "late_reply": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.ResponseGroupRecoveryEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recovery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.ResponseGroupRecoveryAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reported_task_outcome": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "successor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.ResponseGroupRecoverySuccessor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unmatched_reply": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.ResponseGroupRecoveryEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "consumer",
+          "delivery_id",
+          "delivery_state",
+          "reported_task_outcome",
+          "status"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.ResponseGroupRecoverySlot"
+      },
+      "core.ResponseGroupRecoverySuccessor": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "event_id"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.ResponseGroupRecoverySuccessor"
+      },
+      "core.ResponseGroupReplyRepair": {
+        "properties": {
+          "causation_id": {
+            "type": "string"
+          },
+          "correlation_id": {
+            "type": "string"
+          },
+          "destination": {
+            "$ref": "#/components/schemas/core.EventDestination"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/core.RecordVersionRef"
+          }
+        },
+        "required": [
+          "causation_id",
+          "correlation_id",
+          "destination",
+          "kind",
+          "publisher",
+          "source"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.ResponseGroupReplyRepair"
+      },
       "core.ResponseGroupSpec": {
         "properties": {
           "deadline": {
@@ -36631,6 +36906,162 @@
         "x-cairn-remote-roles": [
           "agent"
         ],
+        "x-cairn-request-limit-bytes": 131072,
+        "x-cairn-requires-local-destination": false,
+        "x-cairn-retry": "read",
+        "x-cairn-session-headers": "optional",
+        "x-cairn-source": "agent_events.go"
+      }
+    },
+    "/v1/event-group-recovery": {
+      "post": {
+        "operationId": "event-group-recovery",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentID"
+          },
+          {
+            "$ref": "#/components/parameters/ExecutionID"
+          },
+          {
+            "$ref": "#/components/parameters/Protocol"
+          },
+          {
+            "$ref": "#/components/parameters/RelayProtocol"
+          },
+          {
+            "$ref": "#/components/parameters/ClientDiagnostics"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "after": {
+                        "maximum": 9223372036854775807,
+                        "minimum": -9223372036854775808,
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "cairn_protocol": {
+                        "description": "Reserved client minimum protocol guard; requires canonical decimal integer syntax, verified and removed before decoding. Older servers refuse it as an unknown field.",
+                        "maximum": 9999,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "event_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "limit": {
+                        "maximum": 9223372036854775807,
+                        "minimum": -9223372036854775808,
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": "object",
+                    "x-go-type": "github.com/halbritt/cairn/core.ResponseGroupQuery"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "description": "Exactly one JSON value. Accepted input: unknown fields are refused; absent and null fields decode as zero values; keys match case-insensitively (encoding/json). Send the canonical shape.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "admission": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.EventAdmissionRefusal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "conflict": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/core.VersionConflictDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/core.ResponseGroupRecoveryPreview"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "const": true
+                    },
+                    "protocol": {
+                      "$ref": "#/components/schemas/localapi.ProtocolRange"
+                    },
+                    "refusal_id": {
+                      "type": "string"
+                    },
+                    "schema": {
+                      "const": "cairn.response/1"
+                    },
+                    "status": {
+                      "const": "OK"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "ok",
+                    "protocol",
+                    "schema",
+                    "status"
+                  ],
+                  "type": "object",
+                  "x-go-type": "github.com/halbritt/cairn/localapi.response"
+                }
+              }
+            },
+            "description": "Success envelope"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-cairn-canonical-request": {
+          "$ref": "#/components/schemas/core.ResponseGroupQuery"
+        },
+        "x-cairn-go-types": {
+          "request": "github.com/halbritt/cairn/core.ResponseGroupQuery",
+          "response": "github.com/halbritt/cairn/core.ResponseGroupRecoveryPreview"
+        },
+        "x-cairn-local-roles": [
+          "agent",
+          "observer"
+        ],
+        "x-cairn-remote": "denied",
+        "x-cairn-remote-roles": [],
         "x-cairn-request-limit-bytes": 131072,
         "x-cairn-requires-local-destination": false,
         "x-cairn-retry": "read",
