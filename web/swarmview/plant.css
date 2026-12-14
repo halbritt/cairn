@@ -1400,6 +1400,10 @@ a[data-agent] {
   gap: 8px;
   min-height: 44px;
 }
+.need-reply .desk-over-limit {
+  color: #b42318;
+  font-weight: 600;
+}
 .need-reply input[type=radio] {
   width: auto;
   margin: 0;

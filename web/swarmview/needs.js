@@ -1500,6 +1500,9 @@ function factoryAttention({ el, node, set, age, time, state }) {
       send.disabled = false;
     }
   }
+  // A one-line decision reason: no control characters (C0, DEL, C1) and no
+  // Unicode line or paragraph separator. The store applies the same rule.
+  const lineBreak = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
   function openReply() {
     closeReply();
     clearNotice();
@@ -1559,9 +1562,27 @@ function factoryAttention({ el, node, set, age, time, state }) {
       const reasonWrap = node("label", "", "Reason (one line; required to revise)");
       decide.reason = node("input");
       decide.reason.id = "desk-decision-reason";
-      decide.reason.maxLength = offer.reason_limit;
+      // No maxLength: it counts UTF-16 units and would cut text silently.
+      // The store counts code points; the page counts them the same way
+      // and says so as the operator types, without shortening anything.
+      const count = node("p", "desk-meta");
+      count.id = "desk-decision-reason-count";
+      count.setAttribute("aria-live", "polite");
+      const showCount = () => {
+        const used = [...decide.reason.value].length;
+        const over = used - offer.reason_limit;
+        count.textContent = over > 0
+          ? used + " of " + offer.reason_limit + " characters: shorten by " + over + " before review."
+          : used + " of " + offer.reason_limit + " characters.";
+        count.classList.toggle("desk-over-limit", over > 0);
+        decide.reason.setAttribute("aria-invalid", String(over > 0 || lineBreak.test(decide.reason.value)));
+      };
+      decide.reason.addEventListener("input", showCount);
+      decide.reason.setAttribute("aria-describedby", count.id);
       reasonWrap.append(decide.reason);
-      choices.append(reasonWrap, node("p", "desk-meta",
+      decide.showCount = showCount;
+      showCount();
+      choices.append(reasonWrap, count, node("p", "desk-meta",
         "A decision is recorded as evidence for the requester. It starts no action and grants no authority."));
       decide.fieldset = choices;
       form.append(choices);
@@ -1662,7 +1683,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
           set(status, "Choose " + offer.choices.join(", ") + ".");
           return;
         }
-        if (reason !== reason.trim() || /[\u0000-\u001f\u007f-\u009f]/.test(reason)) {
+        if (reason !== reason.trim() || lineBreak.test(reason)) {
           set(status, "Write the reason as one line without leading or trailing spaces.");
           return;
         }
@@ -1734,6 +1755,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
         showMode();
         for (const radio of decide.radios) radio.checked = radio.value === pending.decision.choice;
         decide.reason.value = pending.decision.reason || "";
+        decide.showCount();
       } else {
         summary.value = pending.summary;
         body.value = pending.draft;

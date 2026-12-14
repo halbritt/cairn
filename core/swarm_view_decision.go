@@ -36,6 +36,15 @@ const SwarmDecisionReasonLimit = 280
 // revision is not the delivery's.
 const SwarmDecisionMismatch = "the decision is for another request or revision; read the request again"
 
+// swarmDecisionLineBreak reports a rune that cannot appear in a one-line
+// reason: a control character (C0, DEL, C1) or a Unicode line or paragraph
+// separator (U+2028, U+2029). The page applies the same rule.
+func swarmDecisionLineBreak(r rune) bool {
+	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+}
+
+// The reason limit counts Unicode code points, here and on the page (not
+// UTF-16 units, so a supplementary character counts once).
 func validateSwarmDecision(d *SwarmDecision) error {
 	if !slices.Contains(SwarmDecisionChoices, d.Choice) {
 		return failure("INVALID_REQUEST", "a decision is one of "+strings.Join(SwarmDecisionChoices, ", "))
@@ -43,7 +52,7 @@ func validateSwarmDecision(d *SwarmDecision) error {
 	if !utf8.ValidString(d.Reason) {
 		return failure("INVALID_REQUEST", "a decision reason must be UTF-8 text")
 	}
-	if strings.IndexFunc(d.Reason, func(r rune) bool { return unicode.IsControl(r) }) >= 0 {
+	if strings.IndexFunc(d.Reason, swarmDecisionLineBreak) >= 0 {
 		return failure("INVALID_REQUEST", "a decision reason is one line of text")
 	}
 	if d.Reason != strings.TrimSpace(d.Reason) {

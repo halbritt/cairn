@@ -2060,7 +2060,40 @@ def inspect_scoped_decision(seed, page, url):
     keyboard_press(form.get_by_role("button", name="Review instruction"))
     page.locator("#desk-reply-status").get_by_text("Give a reason to ask for a revision.").wait_for()
     keyboard_check(form.locator("#desk-choice-accept"))
-    form.locator("#desk-decision-reason").focus()
+    # Review c09-3800: the limit counts code points with visible feedback and
+    # never shortens text; U+2028 and U+2029 are refused as line breaks.
+    reason = form.locator("#desk-decision-reason")
+    count = form.locator("#desk-decision-reason-count")
+    status = page.locator("#desk-reply-status")
+    code_points = "e => [...e.value].length"
+    reason.focus()
+    page.keyboard.insert_text("\U0001F680" * 150)
+    assert reason.evaluate(code_points) == 150, reason.evaluate(code_points)
+    count.get_by_text("150 of 280 characters.", exact=True).wait_for()
+    page.keyboard.insert_text("\U0001F680" * 131)
+    assert reason.evaluate(code_points) == 281
+    count.get_by_text("281 of 280 characters: shorten by 1 before review.", exact=True).wait_for()
+    assert reason.get_attribute("aria-invalid") == "true"
+    keyboard_press(form.get_by_role("button", name="Review instruction"))
+    status.get_by_text("Shorten the reason to 280 characters.", exact=True).wait_for()
+    assert reason.evaluate(code_points) == 281, "the page shortened the reason"
+    reason.focus()
+    page.keyboard.press("Backspace")
+    assert reason.evaluate(code_points) == 280
+    count.get_by_text("280 of 280 characters.", exact=True).wait_for()
+    assert reason.get_attribute("aria-invalid") == "false"
+    for separator in ("\u2028", "\u2029"):
+        reason.focus()
+        page.keyboard.press("Control+A")
+        page.keyboard.press("Backspace")
+        page.keyboard.insert_text("first" + separator + "second")
+        assert reason.get_attribute("aria-invalid") == "true"
+        keyboard_press(form.get_by_role("button", name="Review instruction"))
+        status.get_by_text("Write the reason as one line without leading or trailing spaces.", exact=True).wait_for()
+        assert page.locator("#desk-confirm-reply").count() == 0
+    reason.focus()
+    page.keyboard.press("Control+A")
+    page.keyboard.press("Backspace")
     page.keyboard.type("Plan matches the agreed scope.")
     keyboard_press(form.get_by_role("button", name="Review instruction"))
     send = page.locator("#desk-confirm-reply:enabled")
@@ -2105,6 +2138,11 @@ def inspect_scoped_decision(seed, page, url):
         "stale revision": (dict(sent, request_id=uid(), decision=dict(sent["decision"], revision=sent["decision"]["revision"] + 1)), 409, "another request or revision"),
         "out of set": (dict(sent, request_id=uid(), decision=dict(sent["decision"], choice="approve")), 400, "a decision is one of accept, revise, defer"),
         "conflicting retry": (dict(sent, decision=dict(sent["decision"], choice="defer")), 409, ""),
+        "line separator": (dict(sent, request_id=uid(), decision=dict(sent["decision"], reason="first\u2028second")), 400, "one line"),
+        "paragraph separator": (dict(sent, request_id=uid(), decision=dict(sent["decision"], reason="first\u2029second")), 400, "one line"),
+        "281 rockets": (dict(sent, request_id=uid(), decision=dict(sent["decision"], reason="\U0001F680" * 281)), 400, "at most 280 characters"),
+        # 280 supplementary characters pass validation; the request already has its decision.
+        "280 rockets": (dict(sent, request_id=uid(), decision=dict(sent["decision"], reason="\U0001F680" * 280)), 409, "Already replied"),
         "second decision": (dict(sent, request_id=uid()), 409, "Already replied"),
     }
     for name, (body, status, words) in cases.items():

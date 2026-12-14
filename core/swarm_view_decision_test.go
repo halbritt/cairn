@@ -175,3 +175,58 @@ func TestSwarmDecisionReplyText(t *testing.T) {
 		t.Fatal("a reason of exactly the limit in characters", err)
 	}
 }
+
+// Review c09-3800: the reason limit counts code points, so supplementary
+// characters (4 UTF-8 bytes, 2 UTF-16 units) reach exactly 280; and a reason
+// is one line, so U+2028 and U+2029 are refused wherever they appear.
+func TestSwarmDecisionReasonBoundaries(t *testing.T) {
+	decision := func(reason string) SwarmDecision {
+		return SwarmDecision{Choice: "defer", Reason: reason, RequestEventID: "00000000-0000-4000-8000-000000000001", Revision: 1}
+	}
+	accepted := map[string]string{
+		"280 rockets":           strings.Repeat("🚀", SwarmDecisionReasonLimit),
+		"279 rockets and an a":  strings.Repeat("🚀", SwarmDecisionReasonLimit-1) + "a",
+		"280 ASCII":             strings.Repeat("a", SwarmDecisionReasonLimit),
+		"inner space":           "two words",
+		"no-break space inside": "a b",
+	}
+	for name, reason := range accepted {
+		d := decision(reason)
+		if err := validateSwarmDecision(&d); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	refused := map[string]string{
+		"281 rockets":              strings.Repeat("🚀", SwarmDecisionReasonLimit+1),
+		"280 rockets and an a":     strings.Repeat("🚀", SwarmDecisionReasonLimit) + "a",
+		"internal line separator":  "first second",
+		"internal para separator":  "first second",
+		"leading line separator":   " reason",
+		"trailing para separator":  "reason ",
+		"only a separator":         " ",
+		"internal newline":         "first\nsecond",
+		"internal carriage return": "first\rsecond",
+		"internal tab":             "first\tsecond",
+		"internal next line (C1)":  "first\u0085second",
+		"internal delete":          "first\u007fsecond",
+		"separator at the limit":   strings.Repeat("a", SwarmDecisionReasonLimit-1) + " ",
+		"invalid UTF-8":            "a\xffb",
+		"leading no-break space":   " reason",
+	}
+	for name, reason := range refused {
+		d := decision(reason)
+		if err := validateSwarmDecision(&d); Code(err) != "INVALID_REQUEST" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, r := range []rune{' ', ' ', '\n', '\u0085'} {
+		if !swarmDecisionLineBreak(r) {
+			t.Errorf("%U is not refused", r)
+		}
+	}
+	for _, r := range []rune{' ', ' ', '🚀', 'é'} {
+		if swarmDecisionLineBreak(r) {
+			t.Errorf("%U is refused", r)
+		}
+	}
+}
