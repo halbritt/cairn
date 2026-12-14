@@ -17,22 +17,21 @@ cairn opencode-install --project "$PWD" \
   --repo "$CAIRN_COLLECTION"
 ```
 
-The installer writes `.opencode/tools/cairn.ts` and `.opencode/cairn.json` (or
-`cairn.json` and `tools/cairn.ts` directly inside `--config-dir DIRECTORY` for a
-user-scope OpenCode configuration directory). Add `--messaging` to also install
+The offline installer writes `plugins/cairn-native-v2.ts`, `tools/cairn.ts`
+and `cairn.json` in `.opencode`. Use `--config-dir DIRECTORY` for an existing
+user-scope OpenCode configuration directory. Add `--messaging` to also install
 the seven session inbox tools (`cairn_agents`, `cairn_send`, `cairn_inbox`,
 `cairn_ack`, `cairn_complete`, `cairn_renew`, `cairn_event_status`), which
 resolve `self` from `context.sessionID`.
 The target directory must already exist. Identical reruns are safe; differing
 existing files require explicit `--replace` after you inspect them. The adapter
-needs the Cairn API service. Follow the [V2 plugin installation instructions](../opencode-tools.md#install-in-a-project)
-to add its entry and Zod 4 dependency. OpenCode V1 is deprecated.
+needs the Cairn API service and a local Zod 4 package. OpenCode V1 is deprecated.
+See [V2 installation, migration, and removal](../opencode-tools.md#install-in-a-project).
 
 Native sessions supply retrieval labels by default. `--task TASK` selects a
 shared task; optional `--run RUN` requires that task. The collection identity
-stays fixed even when the working project changes. The optional
-[V2 recent-file plugin](../recent-file-hints.md) supplies session-local hints as
-relevance metadata.
+stays fixed even when the working project changes. Add `--recent-files` for
+optional [session-local retrieval hints](../recent-file-hints.md).
 
 ## Use MCP instead
 

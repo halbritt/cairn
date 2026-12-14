@@ -6,8 +6,7 @@ import tempfile
 import unittest
 import uuid
 
-from opencode_v2_fixture import NativeOpenCode, native_opencode
-from test_opencode_tool_parity import built_cairn
+from opencode_v2_fixture import NativeOpenCode, built_cairn, native_opencode
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

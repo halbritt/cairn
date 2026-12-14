@@ -10,7 +10,6 @@ its reason. Only top-level names are compared, not nested shapes or bounds.
 The static tests need no host. The behavior tests drive the installed adapter
 through OpenCode V2 with a scripted loopback provider and Cairn CLI.
 """
-import atexit
 import json
 from pathlib import Path
 import re
@@ -19,7 +18,7 @@ import tempfile
 import unittest
 import uuid
 
-from opencode_v2_fixture import NativeOpenCode, native_opencode
+from opencode_v2_fixture import NativeOpenCode, built_cairn, native_opencode
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -85,26 +84,6 @@ else:
     data = {"record_id": request["record_id"], "version": request["expected_version"] + 1}
 print(json.dumps({"schema": "cairn.response/1", "ok": True, "status": "OK", "data": data}))
 '''
-
-
-_BUILT_CAIRN = {}
-
-
-def built_cairn():
-    """Build ./cmd/cairn once per test process and return the binary's path.
-
-    The OpenCode host suites (this module, test_opencode_messaging_tools and
-    test_opencode_output_bounds) only run the binary; each still installs into
-    its own directory, so they share one build instead of linking three.
-    """
-    if "binary" not in _BUILT_CAIRN:
-        directory = tempfile.TemporaryDirectory(prefix="cairn-opencode-bin-")
-        atexit.register(directory.cleanup)
-        binary = Path(directory.name) / "cairn"
-        subprocess.run(["go", "build", "-o", str(binary), "./cmd/cairn"],
-                       cwd=REPO_ROOT, check=True, timeout=300, stdin=subprocess.DEVNULL)
-        _BUILT_CAIRN["binary"] = binary
-    return _BUILT_CAIRN["binary"]
 
 
 def _go_sources(directory):

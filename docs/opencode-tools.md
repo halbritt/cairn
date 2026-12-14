@@ -13,9 +13,9 @@ describe that version only. Use the native V2 route for session-derived scope.
 
 ## Install in a project
 
-Install the current Cairn CLI at a stable path and provision an ordinary API
-profile for the intended repository and destination. From an existing target
-project, run:
+Use an OpenCode V2 executable, a Cairn CLI at a stable path, and an ordinary API
+profile for the intended repository and destination. From an existing project,
+run the offline installer.
 
 ```sh
 cairn opencode-install --project "$PWD" \
@@ -24,40 +24,40 @@ cairn opencode-install --project "$PWD" \
   --repo /absolute/path/to/canonical/repository
 ```
 
-Pass `--config-dir DIRECTORY` instead of `--project` to write `cairn.json` and
-`tools/cairn.ts` directly inside an existing OpenCode configuration directory
-(rather than `PROJECT/.opencode/`). `--project` and `--config-dir` are mutually
-exclusive. The binary embeds its matching adapter. The command writes
-`.opencode/tools/cairn.ts` and `.opencode/cairn.json` (or `tools/cairn.ts` and
-`cairn.json` under `--config-dir`), both owner-only, without
-requiring a source checkout. Connection paths are made absolute relative to the
-invoking directory, and the executable path names the binary running the command.
-The repository identity stays exactly as supplied. No token bytes are read and
-no API, database, model or package service is contacted during installation.
+The CLI embeds the V2 entry `plugins/cairn-native-v2.ts` and the adapter
+`tools/cairn.ts`. It writes both alongside `cairn.json` in `PROJECT/.opencode`.
+Pass `--config-dir DIRECTORY` in place of `--project` to use an existing OpenCode
+configuration directory as that root. A packaged Cairn binary installs the same
+files without a source checkout. Connection paths become absolute relative to
+the invoking directory. The installer preserves the repository identity you
+supply and records the path of the executable running the command.
 
-Identical reruns leave files untouched. If either file's contents differ, the command
-refuses before writing either file; inspect the differences and repeat the full
-command with `--replace` for an intentional upgrade or reconfiguration. That
-replaces differing Cairn files and tightens their permissions to `0600`. Symlink
-destinations are refused. Each file replacement is atomic, but the pair is not a
-filesystem transaction: after an I/O failure, rerun the same command to finish.
-Successful output lists both paths, content hashes and written/unchanged states.
-An `INSTALL_FAILED` response identifies a filesystem failure and exits 7.
+Before launching OpenCode, ensure the installation root contains a complete
+**Zod 4** package at `node_modules/zod`, including `index.js` and the package's
+other files. Zod 4.1.8 was used in the offline checks. For an offline setup,
+copy an already available, unpacked Zod 4 package directory into that location
+if it is absent. The plugin loads that local file directly. Dependency
+provisioning, credentials and OpenCode policy belong to the operator. The
+installer contacts no services and leaves existing permissions and OpenCode
+configuration in place. Keep `cairn.json` out of Git.
 
-For an existing install, preserve the options in its connection file, including
-`--messaging` when `messaging` is true. That option embeds the messaging tools
-alongside the memory tools in the same `tools/cairn.ts` file. Hook staging updates
-the lifecycle plugins separately. Use the upgraded CLI to refresh its adapter.
+The installer preflights all selected files. Inspect differing files and rerun
+the same command with `--replace` to upgrade them. Files are owner-only (`0600`),
+symlink destinations are refused, and identical reruns preserve file timestamps.
+The command reports each path, SHA-256 and written or unchanged state. Each
+file replacement is atomic. After partial I/O failure, rerun the same command to
+finish. `INSTALL_FAILED` identifies a filesystem failure and exits 7.
 
-The installer does not edit `opencode.json`/`opencode.jsonc` or tool permissions, add
-credentials, edit Git exclusions, or start a harness. Keep the connection file
-out of Git. For V2, place `integrations/opencode/native-v2.ts` from the matching
-Cairn checkout at `.opencode/plugins/cairn-native-v2.ts`. Put an installed Zod 4
-package at `.opencode/node_modules/zod` or make it resolvable from `.opencode`.
-For `--config-dir`, use that directory as the root for `plugins`, `tools`, and
-`node_modules`. The CLI installs the adapter and connection settings. The V2
-plugin entry is installed as a separate step. Start a fresh OpenCode session to
-load the plugin. Upgrade the API separately when a tool feature requires it.
+For a V1 migration, preserve your connection and scope flags, including
+`--messaging` if it was enabled, and run the upgraded CLI with `--replace` after
+inspection. Include `--recent-files` to replace a previously installed recent-file
+plugin with the V2 entry. Existing lifecycle hooks have a separate migration
+boundary. Start a fresh OpenCode V2 session after installation or upgrade.
+
+To remove the V2 tools, remove `plugins/cairn-native-v2.ts`, `tools/cairn.ts`
+and `cairn.json` from the chosen installation root, then start a fresh session.
+If installed, remove the [optional recent-file files](recent-file-hints.md#install-and-disable)
+as well. Keep the Zod package if another plugin uses it.
 
 Use `--tokens` to set the default memory input room per tool result (default
 16,000, range 256–1,000,000), `--max-tokens` to set the ceiling for explicit
@@ -389,12 +389,20 @@ The opt-in disposable API exercise uses the same native V2 fixture.
 CAIRN_OPENCODE_TOOLS_BINARY=/absolute/path/to/opencode make test-integration
 ```
 
-This variable enables no-model custom-tool checks. It is separate from the older
-`CAIRN_OPENCODE_BINARY` model probe. Tests cover session scope, default local
-capture, exact body/evidence pulls, capped/reserved retrieval and preparation,
-retries, edits, stale handles, hosted filtering and permission/repository
-refusals, including malformed capture arguments. Remove
-`plugins/cairn-native-v2.ts` and restart OpenCode to disable the V2 tools.
+`CAIRN_OPENCODE_TOOLS_BINARY` enables the scripted native-tool checks.
+Coverage includes session scope, default local capture, exact body and evidence
+pulls, retrieval budgets, retries, edits, stale handles, hosted filtering and
+permission and repository refusals.
+
+To verify the literal installer output of an existing CLI binary with a short
+disposable PostgreSQL check, run the focused smoke. It exercises a project
+install, a user configuration install with messaging, recent-file hints and
+permission refusals over scripted V2 loopback.
+
+```sh
+python3 -B scripts/check_recent_file_session.py \
+  --cairn /absolute/path/to/cairn --report "$HOME/.cache/opencode-install-proof.json"
+```
 
 `cairn_pull` also accepts `span: {offset: 0, length: 4096}` for a partial A/B
 note, plus optional `opening_bytes` (0–768, requires `span`; 0 or omission uses

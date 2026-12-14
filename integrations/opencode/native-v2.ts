@@ -1,5 +1,5 @@
 import { define } from "@opencode/plugin/promise/plugin"
-import { z } from "zod"
+import { z } from "../node_modules/zod/index.js"
 import * as adapter from "../tools/cairn"
 
 export default define({

@@ -333,8 +333,8 @@ describes the separate failure contract.
   - `--semantic-rust-config FILE`: Rust worker configuration (`rank`, `stream` or `embed`).
   - `--semantic-idle-timeout DURATION`: Idle worker shutdown timeout.
   - The command flags take any executable implementing the worker protocol, such as a staged Rust launcher.
-- `cairn opencode-install`: Installs Cairn OpenCode adapter with support for:
-  - `--project DIR` / `--config-dir DIR`, `--socket PATH`, `--token-file FILE`, `--repo COLLECTION`: Target and connection flags (`--replace` updates differing adapter files).
+- `cairn opencode-install` installs the native OpenCode V2 plugin, adapter and connection file offline. OpenCode loads an existing local Zod 4 package at runtime.
+  - `--project DIR` / `--config-dir DIR`, `--socket PATH`, `--token-file FILE`, `--repo COLLECTION` select the target and connection. `--replace` updates differing selected files.
   - `--tokens N`, `--max-tokens N`, `--output-max-bytes N`: Per-turn, explicit upper-bound, and bounded non-strict output limits.
   - `--task TASK` and `--run RUN`: Scoped execution context.
   - `--recent-files` and `--messaging`: Optional recent-file hints and session inbox tools.

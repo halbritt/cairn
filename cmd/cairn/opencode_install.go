@@ -47,14 +47,14 @@ func installationError(path string, err error) error {
 	return &core.Error{Code: "INSTALL_FAILED", Message: fmt.Sprintf("install %s: %v", path, err), Cause: err}
 }
 
-// installOpenCode writes Cairn's adapter, connection file and optional plugin. It does not
+// installOpenCode writes Cairn's V2 plugin, adapter, connection file and optional hints. It does not
 // read credentials, contact the API, or change OpenCode's tool permissions.
 func installOpenCode(args []string, executable string) (openCodeInstallation, error) {
 	result := openCodeInstallation{Files: []installedFile{}}
 	f := flags("opencode-install")
-	project := f.String("project", ".", "existing target project directory")
-	configDir := f.String("config-dir", "", "existing OpenCode configuration directory (instead of --project)")
-	replace := f.Bool("replace", false, "replace differing Cairn adapter and connection files")
+	project := f.String("project", ".", "existing project directory (V2 needs local Zod 4 under .opencode/node_modules/zod)")
+	configDir := f.String("config-dir", "", "existing OpenCode V2 configuration directory instead of --project (uses its node_modules/zod)")
+	replace := f.Bool("replace", false, "replace differing files selected by this Cairn installation")
 	recentFiles := f.Bool("recent-files", false, "install optional session-local recent-file search hints")
 	settings := openCodeSettings{Executable: executable}
 	f.StringVar(&settings.Socket, "socket", "", "Cairn Unix socket (required)")
@@ -150,10 +150,7 @@ func installOpenCode(args []string, executable string) (openCodeInstallation, er
 	}
 	tools := filepath.Join(directory, "tools")
 	plugins := filepath.Join(directory, "plugins")
-	directories := []string{directory, tools}
-	if *recentFiles {
-		directories = append(directories, plugins)
-	}
+	directories := []string{directory, tools, plugins}
 	for _, path := range directories {
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -174,20 +171,21 @@ func installOpenCode(args []string, executable string) (openCodeInstallation, er
 	if settings.Messaging {
 		adapterBody = opencode.MessagingAdapter()
 	}
-	files := []struct {
+	type installTarget struct {
 		path string
 		body []byte
 		same bool
-	}{
+	}
+	files := []installTarget{
 		{path: filepath.Join(directory, "cairn.json"), body: append(config, '\n')},
 		{path: filepath.Join(tools, "cairn.ts"), body: []byte(adapterBody)},
+		{path: filepath.Join(plugins, "cairn-native-v2.ts"), body: []byte(opencode.NativePlugin())},
 	}
 	if *recentFiles {
-		files = append(files, struct {
-			path string
-			body []byte
-			same bool
-		}{path: filepath.Join(plugins, "cairn-recent-files.ts"), body: []byte(opencode.RecentFiles())})
+		files = append(files,
+			installTarget{path: filepath.Join(tools, "cairn-recent-files.ts"), body: []byte(opencode.RecentFiles())},
+			installTarget{path: filepath.Join(plugins, "cairn-recent-files.ts"), body: []byte(opencode.RecentFilesPlugin())},
+		)
 	}
 	// Check every destination before changing any file. Existing customizations
 	// require an explicit replacement; identical reruns are safe.
@@ -210,7 +208,7 @@ func installOpenCode(args []string, executable string) (openCodeInstallation, er
 		if !bytes.Equal(old, file.body) && !*replace {
 			return result, invalid(file.path + " differs; inspect it and use --replace to replace selected Cairn files")
 		}
-		file.same = bytes.Equal(old, file.body) && info.Mode().Perm() == 0600
+		file.same = bytes.Equal(old, file.body) && info.Mode() == 0600
 	}
 	for _, path := range directories {
 		if err = os.MkdirAll(path, 0700); err != nil {

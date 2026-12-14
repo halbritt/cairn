@@ -85,7 +85,7 @@ const setupHelp = `Cairn setup commands
     --semantic-rust-config FILE | --no-semantic-rust] [--semantic-idle-timeout DURATION]
   version | agent --profile NAME version
   mcp --help | codex-config --help | claude-config --help | opencode-config --help
-  opencode-install --help (install OpenCode adapter and connection configuration)
+  opencode-install --help (install OpenCode V2 plugins and connection configuration offline)
   connect --help (preview, apply, verify or undo one Codex or Claude Code entry)
   claude-channel --help (local MCP stdio channel bridge)
   clients --help (observed client declarations for your own principal)

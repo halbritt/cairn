@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
-import { z, type ZodRawShape } from "zod"
+import { z, type ZodRawShape } from "../node_modules/zod/index.js"
 
 type ToolContext = {
   sessionID: string

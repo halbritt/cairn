@@ -84,7 +84,7 @@ func TestOpenCodeInstallWorksOfflineAndPreservesHostPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := value.(openCodeInstallation)
-	if len(result.Files) != 2 {
+	if len(result.Files) != 3 {
 		t.Fatal(result)
 	}
 	for _, file := range result.Files {
@@ -114,6 +114,13 @@ func TestOpenCodeInstallWorksOfflineAndPreservesHostPolicy(t *testing.T) {
 	if err != nil || string(adapter) != opencode.Adapter() {
 		t.Fatal("installed adapter differs from the binary's source", err)
 	}
+	plugin, err := os.ReadFile(filepath.Join(project, ".opencode/plugins/cairn-native-v2.ts"))
+	if err != nil || string(plugin) != opencode.NativePlugin() {
+		t.Fatal("installed V2 plugin differs from the binary's source", err)
+	}
+	if _, err := os.Lstat(filepath.Join(project, ".opencode/node_modules")); !os.IsNotExist(err) {
+		t.Fatalf("offline install attempted to provision dependencies: %v", err)
+	}
 	retained, err := os.ReadFile(filepath.Join(project, "opencode.json"))
 	if err != nil || string(retained) != string(policy) {
 		t.Fatal("host policy changed", err)
@@ -130,39 +137,50 @@ func TestOpenCodeInstallWorksOfflineAndPreservesHostPolicy(t *testing.T) {
 	}
 }
 
-func TestOpenCodeInstallChecksBothFilesBeforeReplacement(t *testing.T) {
-	project := t.TempDir()
-	dir := filepath.Join(project, ".opencode/tools")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	adapter := filepath.Join(dir, "cairn.ts")
-	if err := os.WriteFile(adapter, []byte("custom adapter"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	args := installArgs(project)
-	_, err := installOpenCode(args, "/cairn")
-	if core.Code(err) != "INVALID_REQUEST" || !strings.Contains(err.Error(), "--replace") {
-		t.Fatalf("differing file was not refused: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(project, ".opencode/cairn.json")); !os.IsNotExist(err) {
-		t.Fatal("configuration written before detecting adapter conflict", err)
-	}
-	old, err := os.ReadFile(adapter)
-	if err != nil || string(old) != "custom adapter" {
-		t.Fatal("custom adapter changed on refused install", err)
-	}
-	if _, err := installOpenCode(append(args, "--replace"), "/cairn"); err != nil {
-		t.Fatal(err)
-	}
-	current, err := os.ReadFile(adapter)
-	if err != nil || string(current) != opencode.Adapter() {
-		t.Fatal("explicit replacement did not install bundled adapter", err)
+func TestOpenCodeInstallChecksAllFilesBeforeReplacement(t *testing.T) {
+	files := []string{"cairn.json", "tools/cairn.ts", "plugins/cairn-native-v2.ts", "tools/cairn-recent-files.ts", "plugins/cairn-recent-files.ts"}
+	for _, conflict := range files {
+		t.Run(conflict, func(t *testing.T) {
+			project := t.TempDir()
+			root := filepath.Join(project, ".opencode")
+			path := filepath.Join(root, conflict)
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("custom file"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			args := append(installArgs(project), "--recent-files")
+			_, err := installOpenCode(args, "/cairn")
+			if core.Code(err) != "INVALID_REQUEST" || !strings.Contains(err.Error(), "--replace") {
+				t.Fatalf("differing file was not refused: %v", err)
+			}
+			old, err := os.ReadFile(path)
+			if err != nil || string(old) != "custom file" {
+				t.Fatal("custom file changed on refused install", err)
+			}
+			for _, other := range files {
+				if other == conflict {
+					continue
+				}
+				if _, err := os.Lstat(filepath.Join(root, other)); !os.IsNotExist(err) {
+					t.Fatalf("installation wrote %s before detecting conflict: %v", other, err)
+				}
+			}
+			result, err := installOpenCode(append(args, "--replace"), "/cairn")
+			if err != nil || len(result.Files) != len(files) {
+				t.Fatal("explicit replacement did not install all five files", result, err)
+			}
+			info, err := os.Stat(path)
+			if err != nil || info.Mode() != 0600 {
+				t.Fatal("explicit replacement did not restore owner-only mode", err)
+			}
+		})
 	}
 }
 
 func TestOpenCodeInstallRefusesSymlinkDestinations(t *testing.T) {
-	for _, target := range []string{".opencode", ".opencode/tools", ".opencode/cairn.json", ".opencode/tools/cairn.ts"} {
+	for _, target := range []string{".opencode", ".opencode/tools", ".opencode/plugins", ".opencode/cairn.json", ".opencode/tools/cairn.ts", ".opencode/plugins/cairn-native-v2.ts"} {
 		t.Run(target, func(t *testing.T) {
 			project, outside := t.TempDir(), t.TempDir()
 			path := filepath.Join(project, target)
@@ -205,16 +223,23 @@ func TestOpenCodeInstallRecentFilesIsOptIn(t *testing.T) {
 	if _, err := installOpenCode(args, "/cairn"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Dir(plugin)); !os.IsNotExist(err) {
-		t.Fatal("default installation created plugin directory", err)
+	helper := filepath.Join(project, ".opencode/tools/cairn-recent-files.ts")
+	for _, path := range []string{plugin, helper} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("default installation wrote optional asset", path, err)
+		}
 	}
 	result, err := installOpenCode(append(args, "--recent-files"), "/cairn")
-	if err != nil || len(result.Files) != 3 {
+	if err != nil || len(result.Files) != 5 {
 		t.Fatal("opt-in plugin installation failed", result, err)
 	}
 	content, err := os.ReadFile(plugin)
-	if err != nil || len(content) == 0 {
-		t.Fatal("plugin missing", err)
+	if err != nil || string(content) != opencode.RecentFilesPlugin() {
+		t.Fatal("V2 recent-files plugin missing", err)
+	}
+	helperBody, err := os.ReadFile(helper)
+	if err != nil || string(helperBody) != opencode.RecentFiles() {
+		t.Fatal("recent-files helper missing", err)
 	}
 	if err := os.WriteFile(plugin, []byte("custom plugin"), 0600); err != nil {
 		t.Fatal(err)
@@ -236,7 +261,7 @@ func TestOpenCodeInstallRecentFilesIsOptIn(t *testing.T) {
 }
 
 func TestOpenCodeInstallRecentFilesRefusesPluginSymlinks(t *testing.T) {
-	for _, target := range []string{".opencode/plugins", ".opencode/plugins/cairn-recent-files.ts"} {
+	for _, target := range []string{".opencode/tools/cairn-recent-files.ts", ".opencode/plugins/cairn-recent-files.ts"} {
 		t.Run(target, func(t *testing.T) {
 			project, outside := t.TempDir(), t.TempDir()
 			path := filepath.Join(project, target)
@@ -294,6 +319,9 @@ func TestOpenCodeInstallMessagingAndConfigDir(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(userConfig, "tools/cairn.ts")); err != nil {
 		t.Fatalf("config-dir tools/cairn.ts missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(userConfig, "plugins/cairn-native-v2.ts")); err != nil {
+		t.Fatalf("config-dir plugins/cairn-native-v2.ts missing: %v", err)
 	}
 }
 

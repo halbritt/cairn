@@ -9,8 +9,10 @@ Use the current client's Cairn tools. Tool names may have a server prefix.
 The configured collection may serve several projects. Include the actual
 project in searches and notes. If tools are missing, check the connection
 or use an already configured Cairn CLI profile. Never display its token.
-Use OpenCode V2 for current native Cairn tools. The V2 plugin and the Cairn
-MCP entry are distinct installations. OpenCode V1 is deprecated.
+Use OpenCode V2 for current native Cairn tools. `cairn opencode-install` installs
+the native files offline. The plugin needs Zod 4 in the installation's
+`node_modules/zod`. The Cairn MCP entry is a separate installation.
+OpenCode V1 is deprecated.
 
 ## Recall and resume
 

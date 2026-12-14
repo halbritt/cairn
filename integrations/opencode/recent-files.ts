@@ -1,5 +1,4 @@
-// Optional .opencode/plugins/cairn-recent-files.ts. Observes names, never contents.
-import type { Plugin } from "@opencode-ai/plugin"
+// Session-local file observations shared by the V2 plugin and the hook contract tests.
 import { isAbsolute, relative, sep } from "node:path"
 
 const maxFiles = 16
@@ -55,6 +54,3 @@ export function createRecentFileHooks(worktree: string) {
     },
   }
 }
-
-const plugin: Plugin = async ({ worktree }) => createRecentFileHooks(worktree)
-export default plugin

@@ -3,13 +3,13 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import shutil
+import subprocess
 
-from opencode_v2_fixture import NativeOpenCode, native_opencode
+from opencode_v2_fixture import NativeOpenCode, built_cairn, native_opencode
 
 
 TOOL = '''import { define } from "@opencode/plugin/promise/plugin"
-import { z } from "zod"
+import { z } from "../node_modules/zod/index.js"
 
 export default define({ id: "cairn.fixture.defaults", async setup(api) {
   await api.tool.transform(registry => {
@@ -28,17 +28,25 @@ export default define({ id: "cairn.fixture.defaults", async setup(api) {
 '''
 
 
-def check(opencode, output, *, connection=None, extra_cases=(), fixture_root=None):
+def check(opencode, output, *, connection=None, extra_cases=(), fixture_root=None, cairn=None):
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     work = output / 'workspace'
-    tool_dir = work / '.opencode/tools'
-    tool_dir.mkdir(parents=True)
-    adapter = Path(__file__).resolve().parents[1] / 'integrations/opencode/cairn.ts'
-    shutil.copyfile(adapter, tool_dir / 'cairn.ts')
-    if connection is not None:
-        settings = work / '.opencode/cairn.json'
-        settings.write_text(json.dumps(connection))
-        settings.chmod(0o600)
+    work.mkdir()
+    settings = connection or dict(executable=cairn or built_cairn(), socket=work / 'absent.sock',
+                                  token_file=work / 'absent.token', repo='fixture:opencode-defaults')
+    executable = str(Path(settings['executable']).resolve())
+    command = [executable, 'opencode-install', '--project', str(work), '--socket', str(settings['socket']),
+               '--token-file', str(settings['token_file']), '--repo', settings['repo']]
+    for option, key in [('tokens', 'tokens'), ('max-tokens', 'max_tokens'), ('output-max-bytes', 'output_max_bytes'),
+                        ('task', 'task_id'), ('run', 'run_id')]:
+        if key in settings:
+            command.extend(['--' + option, str(settings[key])])
+    for key, value in settings.get('context', {}).items():
+        command.extend(['--' + key.replace('_', '-'), value])
+    if settings.get('messaging'):
+        command.append('--messaging')
+    subprocess.run(command, check=True, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+    adapter = work / '.opencode/tools/cairn.ts'
     cases = [
         ('declared-omitted', 'defaults_declared', {'body': 'selected lesson'}),
         ('declared-explicit', 'defaults_declared', {'body': 'selected lesson', 'kind': 'lesson'}),
@@ -59,11 +67,7 @@ def check(opencode, output, *, connection=None, extra_cases=(), fixture_root=Non
     cases.extend(extra_cases)
     permissions = {'*': 'deny', **{name: 'allow' for _, name, _ in cases}}
     root = fixture_root or output
-    binds = []
-    if connection is not None:
-        executable = str(Path(connection['executable']).resolve())
-        if not Path(executable).is_relative_to(root):
-            binds.append((executable, executable, 'ro'))
+    binds = [] if Path(executable).is_relative_to(root) else [(executable, executable, 'ro')]
     fixture = NativeOpenCode(opencode, root, work, permissions, binds=binds)
     (work / '.opencode/plugins/defaults.ts').write_text(TOOL)
     run = fixture.run(cases)
@@ -96,6 +100,7 @@ def check(opencode, output, *, connection=None, extra_cases=(), fixture_root=Non
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--opencode', default='opencode')
+    parser.add_argument('--cairn', type=lambda value: Path(value).resolve())
     parser.add_argument('--output', type=lambda value: Path(value).resolve(), required=True)
     args = parser.parse_args()
-    print(json.dumps(check(native_opencode(args.opencode), args.output), indent=2))
+    print(json.dumps(check(native_opencode(args.opencode), args.output, cairn=args.cairn), indent=2))

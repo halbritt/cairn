@@ -15,15 +15,17 @@ or make a retrieved note authoritative.
 
 ## Install and disable
 
-After installing the [native V2 tools](opencode-tools.md#install-in-a-project),
-copy `integrations/opencode/recent-files.ts` to `.opencode/tools/cairn-recent-files.ts`
-and `integrations/opencode/recent-files-v2.ts` to `.opencode/plugins/cairn-recent-files.ts`.
-The V2 entry replaces the historical plugin installed by `--recent-files`.
-Inspect any existing file before replacing it and start a fresh OpenCode
-session. The CLI/API must support [explicit entity retrieval](entity-search.md).
+Add `--recent-files` to the full [native V2 installation command](opencode-tools.md#install-in-a-project).
+The CLI installs `plugins/cairn-recent-files.ts` and `tools/cairn-recent-files.ts`
+under `.opencode` or the chosen `--config-dir`. For an existing V1 recent-file
+plugin, inspect the old file and use `--recent-files --replace` to migrate it.
+Start a fresh OpenCode V2 session. The CLI/API must support
+[explicit entity retrieval](entity-search.md).
 
-To disable automatic hints, remove `.opencode/plugins/cairn-recent-files.ts`
-and start a fresh session. For one search, use `entities: []`.
+To remove automatic hints, delete those two recent-file files from the chosen
+installation root and start a fresh session. Omitting `--recent-files` on a
+later installation preserves existing recent-file files. For one search, use
+`entities: []`.
 
 ## Search and continuation
 

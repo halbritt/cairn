@@ -1,8 +1,8 @@
 // Run with Node 24+. Exercises the shipped plugin without a host or model.
 import assert from "node:assert/strict"
-import plugin from "../integrations/opencode/recent-files.ts"
+import { createRecentFileHooks } from "../integrations/opencode/recent-files.ts"
 
-const hooks = await plugin({ worktree: "/work" })
+const hooks = createRecentFileHooks("/work")
 const read = (path, sessionID = "one", type = "file") => hooks["tool.execute.after"](
   { tool: "read", sessionID }, { metadata: { display: { type, path } } })
 const search = async (args = {}, sessionID = "one", tool = "cairn_search") => {

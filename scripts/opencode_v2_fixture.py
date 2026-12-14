@@ -1,6 +1,7 @@
 """Run a native OpenCode V2 project against a private scripted provider."""
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import atexit
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,23 @@ import sys
 import tempfile
 import threading
 import uuid
+
+
+_CAIRN_BUILD = None
+
+
+def built_cairn():
+    """Build the host CLI once per test process and share it across private fixtures."""
+    global _CAIRN_BUILD
+    if _CAIRN_BUILD is None:
+        directory = tempfile.TemporaryDirectory(prefix="cairn-opencode-bin-")
+        atexit.register(directory.cleanup)
+        binary = Path(directory.name) / "cairn"
+        repo = Path(__file__).resolve().parents[1]
+        subprocess.run(["go", "build", "-o", str(binary), "./cmd/cairn"], cwd=repo, check=True,
+                       timeout=300, stdin=subprocess.DEVNULL)
+        _CAIRN_BUILD = binary
+    return _CAIRN_BUILD
 
 
 def native_opencode(binary=None):
@@ -36,7 +54,7 @@ def zod_package():
 
 
 class NativeOpenCode:
-    def __init__(self, binary, root, work, permissions, *, binds=()):
+    def __init__(self, binary, root, work, permissions, *, binds=(), user_config=False):
         self.binary = binary
         self.root = root
         self.work = work
@@ -55,12 +73,9 @@ class NativeOpenCode:
         }
         for folder in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
             Path(self.environment[folder]).mkdir(parents=True, exist_ok=True)
-        plugins = work / ".opencode/plugins"
-        plugins.mkdir(parents=True, exist_ok=True)
-        adapter = Path(__file__).resolve().parents[1] / "integrations/opencode/native-v2.ts"
-        shutil.copyfile(adapter, plugins / "cairn-native-v2.ts")
-        modules = work / ".opencode/node_modules"
-        modules.mkdir(exist_ok=True)
+        target = work / ("config/opencode" if user_config else ".opencode")
+        modules = target / "node_modules"
+        modules.mkdir(parents=True, exist_ok=True)
         if not (modules / "zod").exists():
             shutil.copytree(zod_package(), modules / "zod")
         self.permissions = permissions

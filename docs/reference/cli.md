@@ -199,9 +199,10 @@ Collection policy and diagnostics require the operator path documented in
 
 ## Configure integrations
 
-`claude-config`, `codex-config`, and `opencode-config` generate configuration;
-`opencode-install` installs the native adapter. Start with the relevant
-[integration guide](../mcp/overview.md) and its prerequisites.
+`claude-config`, `codex-config`, and `opencode-config` generate MCP configuration.
+`opencode-install` installs Cairn's native OpenCode V2 files offline. See the
+[OpenCode prerequisites](../opencode-tools.md#install-in-a-project) and the
+[integration guides](../mcp/overview.md).
 
 A generic MCP process with explicit task/run scope is:
 
