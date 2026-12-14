@@ -1,0 +1,34 @@
+{
+  "schema": "cairn.coordination-demo/1",
+  "source_revision": "ed8ce4a17cb5ed7901e63762415137cc165c7558",
+  "roles": {
+    "implementer": "scripted",
+    "reviewer": "scripted"
+  },
+  "fixture": {
+    "synthetic": true,
+    "candidate_commit": "c7a4f7a"
+  },
+  "request": {
+    "summary": "Review Orchard commit c7a4f7a",
+    "deliveries": 1,
+    "retry_same_event": true
+  },
+  "claim": {
+    "commit": "c7a4f7a"
+  },
+  "check": {
+    "input": "2026-07-01 12:30 -07:00",
+    "want": "2026-07-01T19:30:00Z",
+    "got": "2026-07-01T21:30:00+02:00",
+    "passed": false
+  },
+  "reply": {
+    "outcome": "changes_required",
+    "caused_by_request": true,
+    "request_handled": true,
+    "deliveries": 1,
+    "received": 1,
+    "acknowledged": true
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schema": "cairn.coordination-demo-pins/1",
+  "enforced": {
+    "rsvg-convert": "rsvg-convert version 2.61.3",
+    "magick": "Version: ImageMagick 7.1.2-18 Q16 x86_64 23822 https://imagemagick.org",
+    "font_regular": {
+      "pattern": "DejaVu Sans Mono",
+      "sha256": "a54dca07c76d6289e717e75e0a58c0128f6d7269ef3faf76417c9d7d3bba37ab"
+    },
+    "font_bold": {
+      "pattern": "DejaVu Sans Mono:bold",
+      "sha256": "2d67eed9b325ee2e69f906ce4f3f6264d5105230a13352c8494daad4f17b12c8"
+    }
+  },
+  "recorded": {
+    "packages": "librsvg2-bin 2.61.3+dfsg-3ubuntu0.1, imagemagick 8:7.1.2.18+dfsg1-1, fonts-dejavu-mono 2.37-8build1, ffmpeg 7:8.0.1-3ubuntu2 (ffprobe, verification only)",
+    "python": "Python 3.14.4 (output does not depend on it)",
+    "host": "Ubuntu 26.04"
+  }
+}

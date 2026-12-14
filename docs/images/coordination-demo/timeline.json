@@ -1,0 +1,69 @@
+{
+  "schema": "cairn.coordination-demo-timeline/1",
+  "width": 600,
+  "height": 568,
+  "real_time": false,
+  "cuts": [
+    "store init, profile, server start, agent registration and fixture commits are not shown",
+    "the request retry, event-status checks and the empty-inbox check run but are summarized as counts"
+  ],
+  "speed": "each frame is held for a fixed reading time; holds do not reflect command durations",
+  "frames": [
+    {
+      "lines_shown": 2,
+      "hold_centiseconds": 150,
+      "adds": "source revision and labels; store setup, registration and fixture commits are cut"
+    },
+    {
+      "lines_shown": 4,
+      "hold_centiseconds": 100,
+      "adds": "implementer sends the request"
+    },
+    {
+      "lines_shown": 6,
+      "hold_centiseconds": 170,
+      "adds": "request summary and delivery count"
+    },
+    {
+      "lines_shown": 8,
+      "hold_centiseconds": 100,
+      "adds": "reviewer claims the request"
+    },
+    {
+      "lines_shown": 9,
+      "hold_centiseconds": 120,
+      "adds": "claimed commit"
+    },
+    {
+      "lines_shown": 10,
+      "hold_centiseconds": 100,
+      "adds": "reviewer's independent check"
+    },
+    {
+      "lines_shown": 12,
+      "hold_centiseconds": 260,
+      "adds": "the check fails"
+    },
+    {
+      "lines_shown": 13,
+      "hold_centiseconds": 150,
+      "adds": "reviewer completes the request"
+    },
+    {
+      "lines_shown": 14,
+      "hold_centiseconds": 100,
+      "adds": "reviewer publishes the reply"
+    },
+    {
+      "lines_shown": 16,
+      "hold_centiseconds": 100,
+      "adds": "implementer reads its inbox"
+    },
+    {
+      "lines_shown": 18,
+      "hold_centiseconds": 520,
+      "adds": "one reply, caused by the request; final hold"
+    }
+  ],
+  "total_centiseconds": 1870
+}
