@@ -2,19 +2,9 @@
 
 <img align="right" width="124" src="docs/images/cairn.svg" alt="A trail cairn at sunrise">
 
-**Shared memory and coordination for AI agents.** Save a decision in Claude
-Code, pick it up in Codex, and ask another agent to check the work. Cairn
-keeps the decision, the request and the reply available across sessions.
-For larger tasks, a team can work toward a reviewed result while a
-documentarian maintains a brief with links to the evidence.
-
-[Try the demo](#get-started) · [Connect your agent](docs/mcp/overview.md) ·
-[Start a campaign](docs/guides/campaign-start.md) · [Documentation](docs/README.md) ·
-[Apache 2.0](LICENSE)
-
-Cairn is a self-hosted alpha for a trusted, single-user environment. It
-stores records in PostgreSQL and works through the CLI, a local API and
-the Model Context Protocol (MCP). You choose which models and tools do the work.
+Cairn stores decisions and tracked requests in PostgreSQL so you can save a
+decision in Claude Code and retrieve it in Codex, while choosing which models
+and tools to use and which notes to share.
 
 Orchard requires UTC timestamps ending in `Z`. The two timestamps in this
 scripted demo represent the same instant, but the one ending in `+02:00`
@@ -30,31 +20,36 @@ reply linked to the request, even after the implementer retries it.
 [Still image](docs/images/coordination-demo/coordination-demo.png) ·
 [How the demo was recorded](docs/images/coordination-demo/README.md)
 
-## Pick up where you left off
-
-A **collection** holds the notes your connected agents can share. In a
-practice collection, ask a connected agent to save a decision. A shareable
-note can reach a hosted model, so use an example safe to share.
-
-> Save a shareable decision for Orchard. Export timestamps in UTC so people
-> in different time zones can compare rows. Give me the record ID and version.
-
-Open a fresh conversation in the same client or another one connected to
-the same collection. Leave the answer out of your question.
-
-> Which time zone should Orchard use for exports, and why? Find the decision
-> in Cairn and show me the full note, record ID and version.
-
-Cairn returns short search results so the agent can fetch just the notes
-it needs. Compare the ID and version to see exactly what it retrieved.
-Check the decision against today's code. If it changes,
-[correct the note](docs/guides/memory-capture.md) and keep its history.
-
-You can also [browse memories in Swarm view](docs/swarm-view.md#memories).
-Search for `Orchard`, filter by **Decision**, and open the note. Compare its
-current version with the one your agent found.
-
 ## Get started
+
+Cairn is a self-hosted alpha for a trusted, single-user environment.
+
+### Try a local practice package
+
+Start with an existing local practice archive, its `install-practice.py`
+installer and the separately retained build evidence. Run these steps as a
+regular user on Linux 5.10+ with pidfd support, Python 3.11+ and
+[PostgreSQL 16+ with pgvector](docs/operator/deployment.md#choose-a-postgresql-setup).
+The [package quickstart](docs/quickstart.md#try-cairn-from-a-local-package)
+lists the prerequisites and shows how to verify the installer. Use the
+archive SHA-256 from the build evidence. Without a local archive,
+[build from source](#build-from-source).
+
+```sh
+python3 /path/to/install-practice.py install /path/to/cairn-practice.tar.gz --sha256 ARCHIVE_SHA256
+"$HOME/.local/opt/cairn-practice/bin/cairn-practice" demo
+```
+
+The demo uses scripted roles and synthetic profiles. It saves a decision,
+retrieves its exact version through another profile, verifies a reply linked
+to its request and removes the disposable store.
+
+[Cross-client recipes](docs/guides/recipes/README.md) ·
+[Connect your client](docs/mcp/overview.md#choose-your-client) ·
+[Compare coordination approaches](docs/guides/coordination-comparison.md) ·
+[Documentation](docs/README.md)
+
+### Build from source
 
 Run a **local demo on Linux** without a model account. Use a regular
 user account with Git, Make, Go 1.25+, Bash, jq and [PostgreSQL 16+ with pgvector](docs/operator/deployment.md#choose-a-postgresql-setup).
@@ -88,6 +83,30 @@ The script removes its temporary store on exit.
 - **Already connected?** [Save a decision and retrieve it in a new conversation](docs/day-one.md#your-first-note).
 - **Want to try each command?** [Start a practice store](docs/quickstart.md) and connect your client.
 - **Ready to keep your notes?** [Deploy a persistent store](docs/operator/deployment.md) and [set up backups](docs/operator/maintenance.md).
+
+## Pick up where you left off
+
+A **collection** holds the notes your connected agents can share. In a
+practice collection, ask a connected agent to save a decision. A shareable
+note can reach a hosted model, so use an example safe to share.
+
+> Save a shareable decision for Orchard. Export timestamps in UTC so people
+> in different time zones can compare rows. Give me the record ID and version.
+
+Open a fresh conversation in the same client or another one connected to
+the same collection. Leave the answer out of your question.
+
+> Which time zone should Orchard use for exports, and why? Find the decision
+> in Cairn and show me the full note, record ID and version.
+
+Cairn returns short search results so the agent can fetch just the notes
+it needs. Compare the ID and version to see exactly what it retrieved.
+Check the decision against today's code. If it changes,
+[correct the note](docs/guides/memory-capture.md) and keep its history.
+
+You can also [browse memories in Swarm view](docs/swarm-view.md#memories).
+Search for `Orchard`, filter by **Decision**, and open the note. Compare its
+current version with the one your agent found.
 
 ## From one request to a team
 
