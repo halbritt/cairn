@@ -20,7 +20,7 @@ Cairn lets one agent find a note that another agent saved last week, and lets ag
 
 **Your way of working.** Use Cairn for one lookup a week or for a team of agents on a large goal. It leaves your models, worktrees, issue tracker and process to you. Once it's installed as a background service, you use it by talking to your agents.
 
-Cairn works with Claude Code, Codex, OpenCode, Agy, Hermes and Muse over MCP, a CLI or a local HTTP API. It's an alpha for one person on a Linux host.
+Cairn works with Claude Code, Codex, OpenCode, Agy, Hermes and Muse over MCP, a CLI or a local HTTP API. Your notes are stored on your own Linux machine. Agents on [your other machines](docs/multi-machine.md) can use them too, and there are [plugins for Windows](docs/mcp/claude-code.md#install-the-native-windows-plugin).
 
 [Get started](#get-started) · [Connect your agent](#connect-your-agent) · [Why PostgreSQL?](#why-postgresql) · [Limits](#status-and-limits) · [Documentation](docs/README.md)
 
@@ -53,23 +53,26 @@ This sets up a store you keep, then connects Claude Code and Codex to the same n
 ```sh
 install -D -m 0755 bin/cairn ~/.local/bin/cairn
 cairn store init
-cairn profile create --name claude --repo "$HOME/notes"
-cairn profile create --name codex --repo "$HOME/notes"
+cairn profile create --name claude --repo orchard
+cairn profile create --name codex --repo orchard
 cairn serve
 ```
 
-Each client gets its own profile, so every note shows which one saved it. `$HOME/notes` is a label for your **collection**, the group of notes these profiles share. It doesn't have to be a real directory, because the notes are in PostgreSQL.
+- `--name` is the client. Each one gets its own profile, so every note shows which client saved it.
+- `--repo` is the project the notes belong to, here one called `orchard`. It's a name you choose, not a path or a Git repository, and Cairn stores it with every note. The rest of the docs call it a **collection**.
+
+A profile can only read and write notes under its own `--repo` name. Claude Code and Codex share notes here because both profiles say `orchard`. To share notes across all your projects, use one name for everything.
 
 Leave `cairn serve` running. In a second terminal, go to your project and preview a connection for each client you use:
 
 ```sh
 cairn connect preview --client claude --home "$HOME" --project "$PWD" \
-  --profile claude --repo "$HOME/notes"
+  --profile claude --repo orchard
 cairn connect preview --client codex --home "$HOME/.codex" \
-  --profile codex --repo "$HOME/notes"
+  --profile codex --repo orchard
 ```
 
-Each preview shows the change to that client's configuration and prints a `cairn connect apply` command. Run that command to make the change. Claude Code is connected in this project only, and Codex in every project. If a preview refuses because a path is group-writable, which is Ubuntu's default for new files, run `chmod g-w` on the path it names and try again.
+Each preview shows the change to that client's configuration and prints a `cairn connect apply` command. Run that command to make the change. Claude Code is connected in this project only. Codex is connected in every project, so anything it saves elsewhere also goes under `orchard`. If a preview refuses because a path is group-writable, which is Ubuntu's default for new files, run `chmod g-w` on the path it names and try again.
 
 Start a new Claude Code session in the project and say:
 
@@ -125,7 +128,8 @@ You install the PostgreSQL and `pgvector` packages. `cairn store init` creates a
 
 - **No proof that memory makes agents better.** We haven't measured an improvement in their work and don't claim one. The design aims to do no harm: short previews, [size limits on what a search returns](docs/index-and-pull.md), and a record of who saved each note and how it changed.
 - **Notes can be wrong.** Cairn records which profile or session saved a note. It can't tell you the note is true, so agents should check it against the current code.
-- **Alpha, built from source.** There are no tagged releases or binary downloads. It expects a Linux host with a single trusted user.
+- **Alpha, with no releases yet.** You build from `main`, and commands can still change. Before you update, read the [changelog](CHANGELOG.md) and [back up your store](docs/operator/maintenance.md).
+- **Made for one person's agents.** Anything running under your Linux account can reach your notes, and there are no separate accounts for teammates.
 
 [Capabilities and limits](docs/implementation-status.md) has the details for each client. [Compare coordination approaches](docs/guides/coordination-comparison.md) sets Cairn beside `tmux` scripts, LangGraph and Ruflo.
 
