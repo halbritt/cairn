@@ -1,29 +1,21 @@
-"""Fast checks for the coordination demo renderer and verifier."""
+"""Fast checks for the coordination demo SVG renderer and verifier."""
 
 import copy
 import json
-import struct
-import unittest
 from pathlib import Path
+import unittest
 
 import render
 import verify
 
 ASSETS = Path(__file__).resolve().parent.parent.parent / "docs" / "images" / "coordination-demo"
-OUTCOMES = json.loads((ASSETS / "outcomes.json").read_text())
-
-
-def gif(*extensions: bytes, delay: int = 50, trailer: bytes = b"\x3b") -> bytes:
-    head = b"GIF89a" + struct.pack("<HHBBB", 1, 1, 0x80, 0, 0) + b"\x00\x00\x00\xff\xff\xff"
-    gce = b"\x21\xf9\x04\x00" + struct.pack("<H", delay) + b"\x00\x00"
-    image = b"\x2c" + struct.pack("<HHHHB", 0, 0, 1, 1, 0) + b"\x02\x02\x44\x01\x00"
-    return head + b"".join(extensions) + gce + image + trailer
+OUTCOMES = json.loads((ASSETS / "outcomes.json").read_text(encoding="utf-8"))
 
 
 class OutcomeTests(unittest.TestCase):
     def test_committed_outcomes_are_valid(self):
         render.validate(copy.deepcopy(OUTCOMES))
-        self.assertEqual(len(render.build_lines(OUTCOMES)), 18)
+        self.assertEqual(len(render.build_lines(OUTCOMES)), 16)
 
     def test_unverified_or_relabeled_outcomes_are_refused(self):
         tampered = {
@@ -43,24 +35,38 @@ class OutcomeTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(render.OutcomeError):
                 render.validate(outcomes)
 
-    def test_every_line_fits_the_mobile_width(self):
+    def test_every_line_fits_the_width_budget(self):
         for line in render.build_lines(OUTCOMES):
             self.assertLessEqual(len(render.plain(line)), render.MAX_COLUMNS)
 
 
-class GifTests(unittest.TestCase):
-    def test_parses_delays_and_loop(self):
-        loop = b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00"
-        info = verify.parse_gif(gif(loop, delay=150))
-        self.assertEqual((info["frames"], info["delays"], info["loops"]), (1, [150], True))
+class SvgSecurityTests(unittest.TestCase):
+    def test_parses_valid_rendered_svg(self):
+        lines = render.build_lines(OUTCOMES)
+        svg_bytes = render.render_animated_svg(OUTCOMES, lines).encode("utf-8")
+        info = verify.parse_svg(svg_bytes)
+        self.assertEqual((info["width"], info["height"]), (render.WIDTH, render.HEIGHT))
+        self.assertTrue(15.0 <= info["duration_seconds"] <= 20.0)
+        self.assertGreaterEqual(info["keyframes"], 8)
 
-    def test_refuses_comments_and_trailing_bytes(self):
-        with self.assertRaisesRegex(verify.VerifyError, "comment"):
-            verify.parse_gif(gif(b"\x21\xfe\x05/home\x00"))
-        with self.assertRaisesRegex(verify.VerifyError, "application"):
-            verify.parse_gif(gif(b"\x21\xff\x0bXMP DataXMP\x01x\x00"))
-        with self.assertRaisesRegex(verify.VerifyError, "after the GIF trailer"):
-            verify.parse_gif(gif(trailer=b"\x3bextra"))
+    def test_refuses_scripts_external_urls_and_missing_reduced_motion(self):
+        bad_script = b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><script>alert(1)</script></svg>'
+        with self.assertRaisesRegex(verify.VerifyError, "script"):
+            verify.parse_svg(bad_script)
+
+        bad_url = (
+            b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
+            b'<style>@import "https://evil.example/f.css";</style></svg>'
+        )
+        with self.assertRaisesRegex(verify.VerifyError, "external"):
+            verify.parse_svg(bad_url)
+
+        no_rm = (
+            b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
+            b'<style>.step-1 { animation: reveal-1 18.00s infinite; } @keyframes reveal-1 { 0% { opacity: 0; } }</style></svg>'
+        )
+        with self.assertRaisesRegex(verify.VerifyError, "prefers-reduced-motion"):
+            verify.parse_svg(no_rm)
 
 
 class SanitizationTests(unittest.TestCase):
@@ -76,14 +82,9 @@ class SanitizationTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertTrue(any(label in f for f in verify.sanitization_findings("x", data)))
 
-    def test_committed_assets_are_clean(self):
-        for path in sorted(ASSETS.iterdir()):
-            binary = path.suffix in (".gif", ".png")
-            self.assertEqual(verify.sanitization_findings(path.name, path.read_bytes(), binary), [], path.name)
-
-    def test_binaries_still_get_long_patterns(self):
-        findings = verify.sanitization_findings("x.gif", b"\x00/home/someone\x00~/", binary=True)
-        self.assertEqual(findings, ["x.gif: home path"])
+    def test_committed_assets_verify_cleanly(self):
+        report = verify.verify(ASSETS, rerender=True)
+        self.assertTrue(any("re-render reproduced" in line for line in report))
 
 
 if __name__ == "__main__":

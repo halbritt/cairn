@@ -1,62 +1,27 @@
 # Cairn
 
-<img align="right" width="124" src="docs/images/cairn.svg" alt="A trail cairn at sunrise">
+<img align="right" width="116" src="docs/images/cairn.svg" alt="A trail cairn at sunrise">
 
-Cairn stores decisions and tracked requests in PostgreSQL so you can save a
-decision in Claude Code and retrieve it in Codex, while choosing which models
-and tools to use and which notes to share.
+**PostgreSQL-backed memory and coordination kernel for AI coding agents.**
+Coordinate Claude Code, Codex, OpenCode, Agy, Hermes, and Muse across sessions and isolated worktrees—without SDK lock-in, full-context RAG dumps, or fragile prompt wrappers.
 
-Cairn is a self-hosted alpha for a trusted, single-user environment.
-[Build from source](#build-from-source) to try the demo. If you already
-have a local practice archive, follow the [package quickstart](docs/quickstart.md#try-cairn-from-a-local-package).
-There’s no public package download yet.
+Cairn stores and delivers; it does not take over your stack. Keep your existing CLI harnesses, git worktrees, and issue tracker while Cairn enforces versioned decisions, bounded index-and-pull retrieval, idempotent causal inboxes, and multi-role review campaigns over the CLI, an authenticated local HTTP API, and standard MCP.
 
-Orchard requires UTC timestamps ending in `Z`. The two timestamps in this
-scripted demo represent the same instant, but the one ending in `+02:00`
-fails Orchard’s format check. The reviewer flags the offset and sends one
-reply linked to the request, even after the implementer retries it.
+[Get started](#get-started) · [Cross-client recipes](#reference-recipes) · [Why Cairn?](#why-cairn) · [Connect your agent](docs/mcp/overview.md#choose-your-client) · [Swarm View](docs/swarm-view.md) · [Documentation](docs/README.md) · [Apache 2.0](LICENSE)
 
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/coordination-demo/coordination-demo.png">
-  <img src="docs/images/coordination-demo/coordination-demo.gif" width="600" alt="A scripted reviewer requests changes because Orchard requires a UTC timestamp ending in Z. One request arrives after a retry and one linked reply returns.">
-</picture>
+In the sample `Orchard` export service below, architecture rules require UTC timestamps ending in `Z`. An implementer session requests review of commit `c7a4f7a` (and retries after an uncertain send); Cairn delivers the request once, an independent reviewer in a separate worktree catches a `+02:00` offset defect, and one causally linked verdict returns:
 
-[Plain-text transcript](docs/images/coordination-demo/transcript.txt) ·
-[Still image](docs/images/coordination-demo/coordination-demo.png) ·
-[How the demo was recorded](docs/images/coordination-demo/README.md)
+<img src="docs/images/coordination-demo/coordination-demo.svg" width="740" alt="Animated terminal, about 18 seconds, captured from scripted CLI roles on synthetic data. An implementer session requests a review of Orchard commit c7a4f7a through Cairn. The independent reviewer receives one request despite a retry, checks the pinned commit, and catches an offset timestamp defect. Orchard requires UTC timestamps ending in Z. 2026-07-01T21:30:00+02:00 and 2026-07-01T19:30:00Z represent the same instant, but only the second matches the required format. The implementer receives and acknowledges one changes_required reply causally linked to the request. Cairn source ed8ce4a1.">
+
+<sub>[Plain-text transcript](docs/images/coordination-demo/transcript.txt) · [How this was recorded](docs/images/coordination-demo/README.md) — captured against a disposable Cairn PostgreSQL store using scripted CLI roles and synthetic fixture data (no live model calls).</sub>
+
+---
 
 ## Get started
 
-### Try a local practice package
-
-Start with an existing local practice archive, its `install-practice.py`
-installer and the separately retained build evidence. Keep the archive in a
-private directory. Run these steps as a regular user on Linux 5.10+ with
-pidfd support, Python 3.11+ and
-[PostgreSQL 16+ with pgvector](docs/operator/deployment.md#choose-a-postgresql-setup).
-The [package quickstart](docs/quickstart.md#try-cairn-from-a-local-package)
-lists the prerequisites and shows how to verify the installer. Use the
-archive SHA-256 from the build evidence. Without a local archive,
-[build from source](#build-from-source).
-
-```sh
-python3 /path/to/install-practice.py install /path/to/cairn-practice.tar.gz --sha256 ARCHIVE_SHA256
-"$HOME/.local/opt/cairn-practice/bin/cairn-practice" demo
-```
-
-The demo uses scripted roles and synthetic profiles. It saves a decision,
-retrieves its exact version through another profile, verifies a reply linked
-to its request and removes the disposable store.
-
-[Cross-client recipes](docs/guides/recipes/README.md) ·
-[Connect your client](docs/mcp/overview.md#choose-your-client) ·
-[Compare coordination approaches](docs/guides/coordination-comparison.md) ·
-[Documentation](docs/README.md)
-
 ### Build from source
 
-Run a **local demo on Linux** without a model account. Use a regular
-user account with Git, Make, Go 1.25+, Bash, jq and [PostgreSQL 16+ with pgvector](docs/operator/deployment.md#choose-a-postgresql-setup).
+Run a **self-contained five-session campaign on Linux** without a model API key. Use a regular user account with Git, Make, Go 1.25+, Bash, `jq`, and [PostgreSQL 16+ with `pgvector`](docs/operator/deployment.md#choose-a-postgresql-setup):
 
 ```sh
 git clone https://github.com/halbritt/cairn.git
@@ -65,10 +30,7 @@ make build
 bash examples/first-campaign.sh
 ```
 
-The [example](examples/first-campaign.sh) starts a temporary database and
-API. One script plays five sessions. It saves the Orchard decision, checks
-that the same version comes back, and previews a team. You’ll see the
-four roles and their session IDs, followed by `ready` when the team enrolls.
+[`examples/first-campaign.sh`](examples/first-campaign.sh) initializes a temporary PostgreSQL cluster and local API, saves an architectural decision, verifies exact-version retrieval, staffs a four-role campaign (`lead`, `builder`, `reviewer`, `documentarian`), compiles a cited brief, returns the result to the `chief`, and removes the temporary store on exit:
 
 ```text
 Documentarian brief v1: Use UTC for export timestamps.
@@ -78,114 +40,88 @@ Use UTC for export timestamps.
 Team closed.
 ```
 
-The reviewer points to the saved decision. The **documentarian** cites
-that proposal in the brief. The requester reads back the exact brief version
-the lead returned. The answers are scripted. No model performs a review.
-The script removes its temporary store on exit.
+- **Connecting from Windows?** Bridge native [Claude Code](docs/mcp/claude-code.md#install-the-native-windows-plugin) or [Codex](docs/mcp/codex.md#native-windows-plugin) to a Linux or WSL2 Cairn host over OpenSSH while keeping tokens on the host.
+- **Connecting an existing client?** Use [`cairn connect`](docs/reference/connect.md) (`preview` → `apply` → `verify` → `undo`) or follow the [MCP client guides](docs/mcp/overview.md#choose-your-client).
+- **Installing from a locally built archive?** Follow the [practice package quickstart](docs/quickstart.md#try-cairn-from-a-local-package) (no public binary download is published yet).
+- **Deploying a persistent store?** See [deployment](docs/operator/deployment.md) and [store maintenance & backups](docs/operator/maintenance.md).
 
-- **On Windows?** Connect [Codex](docs/mcp/codex.md#native-windows-plugin) or [Claude Code](docs/mcp/claude-code.md#install-the-native-windows-plugin) to a Cairn host over SSH.
-- **Already connected?** [Save a decision and retrieve it in a new conversation](docs/day-one.md#your-first-note).
-- **Want to try each command?** [Start a practice store](docs/quickstart.md) and connect your client.
-- **Ready to keep your notes?** [Deploy a persistent store](docs/operator/deployment.md) and [set up backups](docs/operator/maintenance.md).
+---
 
-## Pick up where you left off
+## Reference recipes
 
-A **collection** holds the notes your connected agents can share. In a
-practice collection, ask a connected agent to save a decision. A shareable
-note can reach a hosted model, so use an example safe to share.
+Start with two concrete multi-client workflows in [`docs/guides/recipes/`](docs/guides/recipes/README.md). Each pairs a step-by-step live client guide with a runnable local verification script that exercises stdio MCP, negative access controls, and disposable cleanup:
 
-> Save a shareable decision for Orchard. Export timestamps in UTC so people
-> in different time zones can compare rows. Give me the record ID and version.
+| Workflow | Harnesses & surface | Failure mode caught | Local verification script |
+| --- | --- | --- | --- |
+| **[Save decision in Claude Code → recall in Codex](docs/guides/recipes/claude-decision-to-codex-recall.md)** | `cairn mcp` memory profile (`compact/1` search, `compact/2` tools) | Wrong-collection `--repo` isolation (`AUTHORITY_DENIED` vs. exact version pull) | `bash examples/recipes/01-decision-recall.sh` |
+| **[Implement in Claude Code → verify in Codex](docs/guides/recipes/claude-implementer-to-codex-reviewer.md)** | `cairn mcp --messaging` across separate Git worktrees | Stale commit mismatch + seeded UTC offset bug caught at pinned SHA | `bash examples/recipes/02-worktree-review.sh` |
 
-Open a fresh conversation in the same client or another one connected to
-the same collection. Leave the answer out of your question.
+---
 
-> Which time zone should Orchard use for exports, and why? Find the decision
-> in Cairn and show me the full note, record ID and version.
+## Why Cairn?
 
-Cairn returns short search results so the agent can fetch just the notes
-it needs. Compare the ID and version to see exactly what it retrieved.
-Check the decision against today's code. If it changes,
-[correct the note](docs/guides/memory-capture.md) and keep its history.
+Most multi-agent setups force a choice between brittle shell glue, rewriting your workflow inside a Python graph SDK, or handing process control to a meta-harness whose state lives in memory. Cairn acts strictly as the **persistence and coordination kernel** underneath the tools you already run:
 
-You can also [browse memories in Swarm view](docs/swarm-view.md#memories).
-Search for `Orchard`, filter by **Decision**, and open the note. Compare its
-current version with the one your agent found.
+| Axis | Raw Bash / `tmux` | SDK Graphs (e.g. LangGraph) | CLI Meta-Harnesses (e.g. Ruflo) | Cairn |
+| --- | --- | --- | --- | --- |
+| **Execution owner** | Wrapper script | Python `Pregel` runtime (`invoke` / `stream`) | Node coordinator spawning `claude -p` / `codex exec` | **Your interactive client or host launcher** (Cairn never spawns or hijacks panes) |
+| **Default durability** | Ephemeral pane scrollback & ad hoc files | `checkpointer=None` unless an explicit saver is wired | In-memory worker/message maps cleared on shutdown; prompted CLI notes | **PostgreSQL 16+ transactions** for versioned records, leases, receipts, and replies |
+| **Context budget control** | Manual file / log dumps | Application-managed state objects | Full stream capture + prompted summaries | **`160 B` index pointers**, version-bound pulls, **`4 KiB` compact inbox**, **`300s` notice digests**, and [per-window byte budgets](docs/recall-window.md) |
+| **Retry & overload recovery** | Manual lockfiles; lost pipe leaves state unknown | Resumed nodes re-execute from start of step | Failed batch cancels or skips unlaunched workers | **Idempotent `request_id`s**, completion reuse without re-execution, and deadlock-free [closure reservations](docs/closure-reservations.md) |
+| **Harness coupling** | Terminal text I/O | Python SDK lock-in | `.claude/` & `.codex/` wrapper conventions | **Standard MCP, Unix-socket HTTP API, and CLI** across 6+ harnesses |
 
-## From one request to a team
+See [Compare agent coordination approaches](docs/guides/coordination-comparison.md) for source-pinned behavioral comparisons and fault-recovery traces.
 
-For a second opinion, [send a request](docs/guides/session-coordination.md)
-to one registered agent. Cairn stores the request in a durable inbox.
-Track delivery and follow the reply back to the exact request version.
+---
 
-For a change that needs implementation and independent review, ask a
-registered agent to [preview a campaign](docs/guides/campaign-start.md#4-preview-the-team).
+## From one note to a staffed campaign
 
-> Check whether Orchard exports UTC timestamps. Show me the proposed team
-> first. I want a reproducible test, an independent review and a brief
-> explaining any gaps.
+### 1. Bounded shared memory (`index` → `pull`)
 
-The requesting session is the **chief**. It stays outside the four default
-roles and receives the result. Cairn matches your staffing preferences
-against available sessions and launcher slots. A preview reserves nothing.
-Start with the preview's snapshot ID to prevent an unexpected roster change.
+A **collection** holds notes your authorized clients share. Notes are **local-only by default**; mark a note `--shareable` only when it is safe to reach a hosted model, and keep credentials or private sessions out of shared notes.
 
-| Role | What to ask each role to deliver in a live campaign |
+1. In one client, record an architectural decision:
+   > Save a shareable decision for Orchard: export timestamps in UTC (`Z`) so rows from different time zones compare cleanly. Show the record ID and version.
+2. In a fresh session (or a different harness connected to the same collection), ask without giving away the answer:
+   > Which time zone format does Orchard require for exports, and why? Search Cairn and pull the exact decision record and version.
+
+Search returns [`160`-byte previews and version-bound handles](docs/index-and-pull.md) rather than dumping full documents into your prompt. Pulls recheck current eligibility and debit a [shared context-window byte allowance](docs/recall-window.md). When a decision evolves, [revise or supersede it](docs/guides/memory-capture.md) while keeping full [version history](docs/record-history.md).
+
+### 2. Durable requests and staffed campaigns
+
+For a quick second opinion, [send a durable request](docs/guides/session-coordination.md) to one registered agent inbox and track its causally linked reply against the exact request version.
+
+For larger changes requiring implementation, independent verification, and curated documentation, ask a registered **chief** session to [preview and start a campaign](docs/guides/campaign-start.md#4-preview-the-team) fenced by its roster snapshot ID:
+
+| Campaign role | Store-enforced responsibility |
 | --- | --- |
-| Lead | A plan, assignments and a decision on whether the work meets the request |
-| Builder | A test that exports timestamps from two time zones and compares the rows |
-| Independent reviewer | A second check of the test, its output and any missed cases |
-| [Documentarian](docs/guides/campaign-documentarian.md) | A versioned brief with decisions, open questions and links to evidence, plus reusable project notes |
+| **Lead** | Owns the plan, holds, assignments, and final acceptance decision |
+| **Builder** | Implements changes and reproducible tests in its own workspace |
+| **Independent reviewer** | Verifies exact candidate commits and test output in an isolated session |
+| **[Documentarian](docs/guides/campaign-documentarian.md)** | Intercepts worker repository-wide memory writes as proposals ([write routing](docs/memory-write-routing.md)) and maintains one evidence-cited campaign brief |
+| **[Dispatch](docs/guides/campaign-dispatch.md)** *(optional)* | Brokers operational worker traffic under a Lead mandate; completions land in `review` for Lead acceptance |
 
-An optional [dispatcher](docs/guides/campaign-dispatch.md) can route work
-between the lead, builder and reviewer. Keep the start ID to
-[check progress](docs/guides/campaign-start.md#7-follow-progress) after reconnecting.
+Open [Swarm View](docs/swarm-view.md) (`cairn swarm serve`) over loopback or Tailscale Serve to inspect live **Plant**, **Line**, **Station**, **Needs you**, **Capacity**, and **Memories** screens without adding a single byte to any agent's prompt.
 
-With [Swarm View](docs/swarm-view.md) running, open the campaign's **Line**.
-The ledger shows live assignments and blockers. The dated brief shows
-what the documentarian has reviewed so far. The lead reports the result
-with its record ID and version, then closes the team when the work is done.
+---
 
 ## Connect your tools
 
-Use the [CLI](docs/reference/cli.md), [local API](docs/local-api.md) or
-[MCP](docs/mcp/overview.md). Client guides cover [Claude Code](docs/mcp/claude-code.md),
-[Codex](docs/mcp/codex.md), [OpenCode](docs/mcp/opencode.md),
-[Agy and Hermes](docs/mcp/agy-hermes.md) and [Muse](docs/mcp/muse.md).
+Use the [CLI](docs/reference/cli.md), [local HTTP API](docs/local-api.md), or [MCP facade](docs/mcp/overview.md). Dedicated client guides cover [Claude Code](docs/mcp/claude-code.md), [Codex](docs/mcp/codex.md), [OpenCode](docs/mcp/opencode.md), [Agy and Hermes](docs/mcp/agy-hermes.md), and [Muse](docs/mcp/muse.md).
 
-The optional [Cairn and Cairn Coordinator skills](docs/day-one.md#give-your-agent-the-skills)
-teach agents to recall decisions, handle inboxes and delegate work.
-Start with memory alone. Campaigns need messaging, a registered chief and
-available sessions or [headless launcher slots](docs/guides/campaign-start.md#2-configure-a-headless-launcher).
-Live workers can consume model quota. Automatic recall and inbox delivery
-vary by client and require [additional setup](docs/implementation-status.md#agent-integrations).
-See the [lifecycle guide](docs/operator/lifecycle-staging.md) for hook installation.
+- **Skills:** Optional [Cairn and Cairn Coordinator skills](docs/day-one.md#give-your-agent-the-skills) teach agents when to search, pull, handle inboxes, and delegate work.
+- **Lifecycle hooks & compact delivery:** Automatic session recall, [compact native inboxes (`4,096 B` cap, `300s` FYI digests, `action: none` auto-settle)](docs/compact-inbox.md), and [worker wakeups](docs/agent-wakeups.md) vary by client and are staged explicitly via the [lifecycle guide](docs/operator/lifecycle-staging.md).
 
-## How memory works
+---
 
-- **Find the right context.** [Search](docs/guides/memory-search.md) by text,
-  file or symbol. Optional local semantic search can find related wording.
-  A context budget limits how much comes back.
-- **Choose what to share.** A [profile](docs/operator/configuration.md)
-  controls access to a collection. Notes are local-only by default. Mark
-  a note shareable to make it eligible for hosted clients. Keep credentials
-  and private material out of shared notes.
-- **Trace a change.** [Inspect earlier versions](docs/record-history.md) to
-  see who recorded a decision and how it changed. A saved note can be wrong
-  or out of date, even when its source is known.
+## Status, limits, and contributing
 
-## Contribute
+Cairn is a self-hosted, untagged alpha targeting a trusted single-user Linux host with PostgreSQL 16+ (`pgvector`). See [capabilities and limits](docs/implementation-status.md) for current schema floors and client surfaces. Saved notes and inbox messages remain fallible claims: retrieval receipts and delivery acknowledgments record what Cairn exposed or settled, not independent proof of code correctness or general model quality gains.
 
-Try the example in your environment, improve a client guide, or add a
-test for a failure you can reproduce. To [report a problem](https://github.com/halbritt/cairn/issues),
-include your OS, the output of `./bin/cairn version`, the command you ran,
-what you expected and what happened. Remove credentials, private paths
-and conversation content before sharing.
+To contribute or report an issue:
 
-Start with the [contributing guide](docs/developer/contributing.md),
-[architecture](docs/developer/architecture.md) and [testing guide](docs/developer/testing.md).
-Run `make check` locally. Store changes also need `make test-integration`
-with disposable PostgreSQL clusters.
+- Read the [architecture overview](docs/developer/architecture.md), [contributing guide](docs/developer/contributing.md), and [testing guide](docs/developer/testing.md).
+- Run `make check` and `python3 -B scripts/verify_docs.py` locally (Cairn uses local validation rather than GitHub Actions CI). Store changes also require `make test-integration` against disposable PostgreSQL clusters.
+- When [reporting a problem](https://github.com/halbritt/cairn/issues), include your OS, `./bin/cairn version`, the command run, expected vs. actual behavior, and strip all credentials, private paths, and session transcripts.
 
-[Roadmap](docs/roadmap.md) · [Changelog](CHANGELOG.md) ·
-[Design decisions](docs/decisions/README.md) · [License](LICENSE)
+[Roadmap](docs/roadmap.md) · [Capabilities & limits](docs/implementation-status.md) · [Design decisions](docs/decisions/README.md) · [Changelog](CHANGELOG.md) · [License](LICENSE)

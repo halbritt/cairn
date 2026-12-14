@@ -1,29 +1,24 @@
-Cairn · request → check → reply
+cairn · cross-session commit review (orchard)
 
-source ed8ce4a1 · synthetic · scripted roles
+implementer · worktree/impl
+$ cairn agent send --kind request --summary "Review Orchard commit c7a4f7a"
+  ✓ published once after retry · deliveries: 1
 
-IMPLEMENTER (scripted)
-$ cairn agent send --kind request
-  Review Orchard commit c7a4f7a
-  deliveries: 1 (after a retry)
-REVIEWER (scripted)
+reviewer · worktree/review
 $ cairn inbox next
-  claimed review of c7a4f7a
-» independent UTC check (own value)
-  want 2026-07-01T19:30:00Z
-  got  2026-07-01T21:30:00+02:00   FAIL
-$ cairn complete  → changes_required
-$ cairn publish --kind response
-IMPLEMENTER (scripted)
-$ cairn inbox next
-  reply: changes_required, caused by request
-  replies counted: 1 · acknowledged
+  ✓ claimed request · detached HEAD at c7a4f7a
+$ python3 check_utc_export.py
+  want  2026-07-01T19:30:00Z
+  got   2026-07-01T21:30:00+02:00   ✗ FAIL (offset != UTC Z)
+$ cairn complete --shareable && cairn publish --kind response
+  ✓ recorded changes_required · linked causal reply
 
-scripted roles · synthetic data · not real time
+implementer · worktree/impl
+$ cairn inbox next
+  ✓ reply: changes_required · causation verified · 1 delivery · acked
 
 Orchard requires UTC timestamps ending in Z. 2026-07-01T21:30:00+02:00 and 2026-07-01T19:30:00Z represent the same instant, but only the second matches the required format.
 
 Cairn source revision: ed8ce4a17cb5ed7901e63762415137cc165c7558
-Roles are scripted shell steps, not live agents. Values are synthetic.
-Not real time: setup is cut and each step is held for a fixed reading time.
-The recording makes no timing claim.
+Roles are scripted CLI steps run against a disposable PostgreSQL store, not live model sessions.
+Fixture values are synthetic. Frame holds are paced for reading and make no timing claim.
