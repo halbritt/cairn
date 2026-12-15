@@ -14,13 +14,13 @@ Cairn lets one agent find a note that another agent saved last week, and lets ag
 
 **Memory.** Agents save decisions, findings and handoffs as notes. Any later session, in the same tool or a different one, can find them. It sees short previews first and opens only the notes it needs. Each note records when it was saved and which profile or session saved it, and keeps its earlier versions.
 
-**Search.** You can search with a half-remembered description, like "that thing where an agent fixed the missing rows". Keyword search is built in. To search by meaning, an optional Rust worker runs a small embedding model offline on your CPU, and `pgvector` stores the vectors in PostgreSQL next to your notes. That part takes [extra setup](#remember-things).
+**Search.** You can search with a half-remembered description, like "that thing where an agent fixed the missing rows". Keyword search is built in. To search by meaning, an optional Rust worker runs a small embedding model offline on your CPU, and `pgvector` stores the vectors in PostgreSQL next to your notes. That part takes [extra setup](docs/semantic-package.md).
 
 **Messaging.** Each session you register gets an inbox. A request waits there until the other agent picks it up, and any reply it sends is linked to the request.
 
 **Your way of working.** Use Cairn for one lookup a week or for a team of agents on a large goal. It leaves your models, worktrees, issue tracker and process to you. Once it's installed as a background service, you use it by talking to your agents.
 
-Cairn works with Claude Code, Codex, OpenCode, Agy, Hermes and Muse over MCP, a CLI or a local HTTP API. Your notes are stored on your own Linux machine. Agents on [your other machines](docs/multi-machine.md) can use them too, and there are [plugins for Windows](docs/mcp/claude-code.md#install-the-native-windows-plugin).
+Cairn works with Claude Code, Codex, OpenCode, Antigravity (Agy), Hermes and Muse over MCP, a CLI or a local HTTP API. Your notes are stored on your own Linux machine. Agents on [your other machines](docs/multi-machine.md) can use them too, and there are [plugins for Windows](docs/mcp/overview.md#choose-your-client).
 
 [Get started](#get-started) · [Connect your agent](#connect-your-agent) · [Why PostgreSQL?](#why-postgresql) · [Limits](#status-and-limits) · [Documentation](docs/README.md)
 
@@ -67,12 +67,12 @@ Leave `cairn serve` running. In a second terminal, go to your project and previe
 
 ```sh
 cairn connect preview --client claude --home "$HOME" --project "$PWD" \
-  --profile claude --collection orchard
+  --profile claude --collection orchard | jq
 cairn connect preview --client codex --home "$HOME/.codex" \
-  --profile codex --collection orchard
+  --profile codex --collection orchard | jq
 ```
 
-Each preview shows the change to that client's configuration and prints a `cairn connect apply` command. Run that command to make the change. Claude Code is connected in this project only. Codex is connected in every project, so anything it saves elsewhere also goes under `orchard`. If a preview refuses because a path is group-writable, which is Ubuntu's default for new files, run `chmod g-w` on the path it names and try again.
+Each preview prints JSON with the configuration diff and, in `data.next`, a `cairn connect apply` command. Run that command to make the change. Claude Code is connected in this project only. Codex is connected in every project, so anything it saves elsewhere also goes under `orchard`. If a preview refuses because a file or directory is group-writable (Ubuntu's default `umask 002`), run `chmod g-w` on the path it names and try again.
 
 Start a new Claude Code session in the project and say:
 
@@ -82,7 +82,7 @@ Then open Codex and ask:
 
 > Check Cairn for the time zone Orchard exports use. Tell me why, and who saved the note.
 
-There are guides for [Claude Code](docs/mcp/claude-code.md), [Codex](docs/mcp/codex.md), [OpenCode](docs/mcp/opencode.md), [Agy and Hermes](docs/mcp/agy-hermes.md), [Muse](docs/mcp/muse.md) and [native Windows clients](docs/mcp/codex.md#native-windows-plugin). To run Cairn in the background, [install the systemd units](docs/operator/deployment.md#run-under-systemd-user-services). After that, what's left for you is [backups and upgrades](docs/operator/maintenance.md).
+There are guides for [Claude Code](docs/mcp/claude-code.md), [Codex](docs/mcp/codex.md), [OpenCode](docs/mcp/opencode.md), [Agy and Hermes](docs/mcp/agy-hermes.md), [Muse](docs/mcp/muse.md) and [native Windows clients](docs/mcp/overview.md#choose-your-client). To run Cairn in the background, [install the systemd units](docs/operator/deployment.md#run-under-systemd-user-services). After that, what's left for you is [backups and upgrades](docs/operator/maintenance.md).
 
 ## Use a little or a lot
 
