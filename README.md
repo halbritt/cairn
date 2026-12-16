@@ -14,7 +14,7 @@ Cairn lets one agent find a note that another agent saved last week, and lets ag
 
 **Memory.** Agents save decisions, findings and handoffs as notes. Any later session, in the same tool or a different one, can find them. It sees short previews first and opens only the notes it needs. Each note records when it was saved and which profile or session saved it, and keeps its earlier versions.
 
-**Search.** You can search with a half-remembered description, like "that thing where an agent fixed the missing rows". Keyword search is built in. To search by meaning, an optional Rust worker runs a small embedding model offline on your CPU, and `pgvector` stores the vectors in PostgreSQL next to your notes. That part takes [extra setup](docs/semantic-package.md).
+**Search.** You can search with a half-remembered description, like "that thing where an agent fixed the missing rows". Keyword search is built in. To search by meaning, an optional Rust worker runs a small embedding model offline on your CPU, and `pgvector` stores the vectors in PostgreSQL next to your notes. That part takes [extra setup](#remember-things).
 
 **Messaging.** Each session you register gets an inbox. A request waits there until the other agent picks it up, and any reply it sends is linked to the request.
 
