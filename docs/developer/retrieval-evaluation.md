@@ -191,6 +191,32 @@ long (HTTP 400) is split in two and both halves are scored, so no text is
 truncated. Equal scores keep the original order. A note with an empty body
 is not sent and ranks last among the reranked notes.
 
+`--passages` sends less than the whole note, chosen only from what a live
+search has: the passages stored for the note in one embedding setup (their
+spans and vectors, `--setup` given exactly once) and that setup's vector of
+the question, at the setup's width. Each stored passage is ranked by its
+dot product with the question vector, highest first; equal products keep
+the passage stored earlier. The first passage is therefore the span the
+dense channel reports for the note.
+
+| Mode | What is sent for a note |
+|---|---|
+| `windows` (default) | The whole note in windows, as above. |
+| `best:N` | The note's N best stored passages (all, if it has fewer), each as its own document, byte for byte as stored. The note's score is the highest of them. |
+| `head+best` | One document: the note's first `--head-bytes` bytes (default 300), cut back to just after whitespace within a fifth of that, else to a UTF-8 boundary; then a newline, `…` and a newline; then the best stored passage. When the best passage starts inside the head, the body from its start to the later of the head's and the passage's end. When that document would not be shorter than the note, the whole note. |
+
+The query is the same `--query-template` text in every mode. A note or
+question without a vector in the setup stops the run (embed first). A
+document the server refuses is split in two, as in window mode. The label
+pins the mode, N, the head size, the setup's name and its model identity;
+another mode or setup needs another label. `score --rerank` and
+`assess --rerank` use the cached scores as before.
+
+```sh
+cairn-retrieval-eval rerank --label qwen3-rr-best1 --endpoint http://127.0.0.1:8087/v1 \
+  --model Qwen3-Reranker-0.6B --setup qwen3-q8 --passages best:1
+```
+
 A reranker label is pinned like an embedding label: its model name,
 template and windows, the requested model's `/models` entry, the model name
 the server reports and the scores of a fixed synthetic probe are recorded

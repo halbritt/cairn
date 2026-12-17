@@ -627,6 +627,12 @@ func addReranked(data, label, depths string, corpus *Corpus, questions []Questio
 			}
 			identity := map[string]string{"reranker": label, "reranker_model": cache.Config.Model, "rerank_depth": strconv.Itoa(k),
 				"rerank_window_bytes": strconv.Itoa(cache.Config.WindowBytes), "rerank_server_models_sha256": cache.Config.ServerModels}
+			if p := cache.Config.Passages; p != "" {
+				identity["rerank_passages"], identity["rerank_passage_setup"] = p, cache.Config.PassageSetup
+				if cache.Config.HeadBytes > 0 {
+					identity["rerank_head_bytes"] = strconv.Itoa(cache.Config.HeadBytes)
+				}
+			}
 			for key, v := range sys.identity {
 				identity[key] = v
 			}

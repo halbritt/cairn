@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -48,6 +49,13 @@ type RerankConfig struct {
 	ReportedModel string             `json:"reported_model"`
 	Probe         map[string]float64 `json:"probe_scores"`
 	Endpoint      string             `json:"endpoint"` // private data directory only
+	// Passages selects what is sent for a note: "" (whole notes in
+	// windows), "best:N" or "head+best"; see passageSelector. The other
+	// modes pin the setup whose passage vectors choose the passages.
+	Passages        string            `json:"passages,omitempty"`
+	HeadBytes       int               `json:"head_bytes,omitempty"`
+	PassageSetup    string            `json:"passage_setup,omitempty"`
+	PassageIdentity map[string]string `json:"passage_setup_identity,omitempty"`
 }
 
 const rerankSchema = "cairn.retrieval-eval.rerank/1"
@@ -169,6 +177,9 @@ func (c *RerankCache) Rerank(corpus *Corpus, question string, ranked []string, k
 type Reranker struct {
 	E      *Endpoint
 	Config RerankConfig
+	// passages chooses the documents of a note in the passage modes; nil
+	// sends whole notes in windows.
+	passages *passageSelector
 }
 
 type rerankRequest = embeddings.RerankRequest
@@ -238,18 +249,41 @@ func (r *Reranker) pin(ctx context.Context) error {
 	return nil
 }
 
+// rerankWindow is one document sent for a note: a span of its body, or
+// composed text (head+best).
+type rerankWindow struct {
+	note  int
+	span  [2]int
+	text  string
+	depth int
+}
+
+func (w rerankWindow) doc(body string) string {
+	if w.text != "" {
+		return w.text
+	}
+	return body[w.span[0] : w.span[0]+w.span[1]]
+}
+
 // scoreNotes scores the notes for one question, each by its best window,
 // and returns the score lines. Refused windows are split.
 func (r *Reranker) scoreNotes(ctx context.Context, question string, notes []*Note, batch int) ([]rerankLine, int, error) {
-	type window struct {
-		note  int
-		span  [2]int
-		depth int
-	}
+	type window = rerankWindow
 	windows := []window{}
 	for i, n := range notes {
+		if r.passages != nil {
+			ws, err := r.passages.windows(question, n)
+			if err != nil {
+				return nil, 0, err
+			}
+			for _, w := range ws {
+				w.note = i
+				windows = append(windows, w)
+			}
+			continue
+		}
 		for _, s := range SplitPassages(n.Body, r.Config.WindowBytes, r.Config.StrideBytes, 0) {
-			windows = append(windows, window{i, s, 0})
+			windows = append(windows, window{note: i, span: s})
 		}
 	}
 	// A note with an empty body has no window and is not sent; it keeps
@@ -264,7 +298,7 @@ func (r *Reranker) scoreNotes(ctx context.Context, question string, notes []*Not
 	run = func(group []window) error {
 		docs := make([]string, len(group))
 		for i, w := range group {
-			docs[i] = notes[w.note].Body[w.span[0] : w.span[0]+w.span[1]]
+			docs[i] = w.doc(notes[w.note].Body)
 		}
 		scores, err := r.Scores(ctx, question, docs)
 		if err == nil {
@@ -286,16 +320,26 @@ func (r *Reranker) scoreNotes(ctx context.Context, question string, notes []*Not
 			return nil
 		}
 		w := group[0]
+		body := notes[w.note].Body
+		if w.text != "" {
+			// A composed document is split as text.
+			body, w.span = w.text, [2]int{0, len(w.text)}
+		}
 		if w.depth >= 8 || w.span[1] < 64 {
 			return fmt.Errorf("rerank window of %d bytes refused after %d splits: %w", w.span[1], w.depth, err)
 		}
-		body := notes[w.note].Body
 		mid := embeddings.BackToBoundary(body, w.span[0], w.span[0]+w.span[1]/2, w.span[1]/4)
 		splits++
-		if err := run([]window{{w.note, [2]int{w.span[0], mid - w.span[0]}, w.depth + 1}}); err != nil {
-			return err
+		halves := []window{{note: w.note, span: [2]int{w.span[0], mid - w.span[0]}, depth: w.depth + 1}, {note: w.note, span: [2]int{mid, w.span[0] + w.span[1] - mid}, depth: w.depth + 1}}
+		for _, h := range halves {
+			if w.text != "" {
+				h.text = body[h.span[0] : h.span[0]+h.span[1]]
+			}
+			if err := run([]window{h}); err != nil {
+				return err
+			}
 		}
-		return run([]window{{w.note, [2]int{mid, w.span[0] + w.span[1] - mid}, w.depth + 1}})
+		return nil
 	}
 	for start := 0; start < len(windows); start += batch {
 		if err := run(windows[start:min(start+batch, len(windows))]); err != nil {
@@ -362,8 +406,13 @@ func runRerank(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 	endpoint := fs.String("endpoint", "", "base URL of a rerank server, for example http://127.0.0.1:8087/v1")
 	model := fs.String("model", "", "model name sent in requests")
 	queryTemplate := fs.String("query-template", "{query}", "query template; {query} is replaced")
-	window := fs.Int("window-bytes", defaultRerankWindow, "longest note window sent at once, in bytes")
-	stride := fs.Int("stride-bytes", defaultRerankStride, "distance between window starts in a long note")
+	window := fs.Int("window-bytes", defaultRerankWindow, "windows mode: longest note window sent at once, in bytes")
+	stride := fs.Int("stride-bytes", defaultRerankStride, "windows mode: distance between window starts in a long note")
+	passages := fs.String("passages", "windows", "what is sent for each note: "+
+		"windows (the whole note, in windows of --window-bytes; the note takes its best window's score); "+
+		"best:N (the note's N best stored passages of the one --setup, ranked by dot product with that setup's question vector, earlier passage first on ties, each sent alone as stored; the note takes the highest score); "+
+		"head+best (one document: the first --head-bytes bytes cut back to whitespace, then \"\\n…\\n\", then the best stored passage; the body from its start through the passage's end when the passage starts inside the head; the whole note when that is not shorter)")
+	headBytes := fs.Int("head-bytes", 300, "head+best: bytes of the note's start sent before its best passage")
 	depth := fs.Int("depth", 50, "notes taken from each ranking")
 	batch := fs.Int("batch", 32, "windows per request")
 	timeout := fs.Duration("timeout", 10*time.Minute, "per-request timeout")
@@ -384,6 +433,16 @@ func runRerank(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 	if *batch < 1 {
 		return errors.New("--batch must be at least 1")
 	}
+	mode, bestN, err := parsePassages(*passages)
+	if err != nil {
+		return err
+	}
+	if mode == "head+best" && *headBytes < 1 {
+		return errors.New("--head-bytes must be at least 1")
+	}
+	if mode != "" && len(setups) != 1 {
+		return errPassageSetup
+	}
 	if err := ensurePrivateDir(rerankDir(*data)); err != nil {
 		return err
 	}
@@ -396,11 +455,30 @@ func runRerank(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		return err
 	}
 	cfg := RerankConfig{Schema: rerankSchema, Label: *label, Model: *model, QueryTemplate: strings.ReplaceAll(*queryTemplate, `\n`, "\n"), WindowBytes: *window, StrideBytes: *stride, Endpoint: *endpoint}
+	loaded := []Setup{}
+	for _, spec := range setups {
+		s, err := loadSetup(ctx, *data, spec, questions, *worker, allow)
+		if err != nil {
+			return err
+		}
+		loaded = append(loaded, s)
+	}
+	var selector *passageSelector
+	if mode != "" {
+		// Windows are not used; the passages come from the setup.
+		cfg.WindowBytes, cfg.StrideBytes = 0, 0
+		cfg.Passages, cfg.PassageSetup, cfg.PassageIdentity = mode, loaded[0].Name(), passageIdentity(loaded[0])
+		selector = &passageSelector{setup: loaded[0].Name(), v: loaded[0].view(), best: bestN}
+		if mode == "head+best" {
+			cfg.HeadBytes, selector.head = *headBytes, *headBytes
+		}
+	}
 	cache, err := LoadRerankCache(*data, *label)
 	switch {
 	case err == nil:
 		old := cache.Config
-		if old.Model != cfg.Model || old.QueryTemplate != cfg.QueryTemplate || old.WindowBytes != cfg.WindowBytes || old.StrideBytes != cfg.StrideBytes {
+		if old.Model != cfg.Model || old.QueryTemplate != cfg.QueryTemplate || old.WindowBytes != cfg.WindowBytes || old.StrideBytes != cfg.StrideBytes ||
+			old.Passages != cfg.Passages || old.HeadBytes != cfg.HeadBytes || old.PassageSetup != cfg.PassageSetup || !maps.Equal(old.PassageIdentity, cfg.PassageIdentity) {
 			return fmt.Errorf("reranker %s was started with other settings; choose another --label", *label)
 		}
 		cfg.Probe, cfg.ServerModels, cfg.ReportedModel = old.Probe, old.ServerModels, old.ReportedModel
@@ -413,7 +491,7 @@ func runRerank(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 	if err != nil {
 		return err
 	}
-	r := &Reranker{E: e, Config: cfg}
+	r := &Reranker{E: e, Config: cfg, passages: selector}
 	if err := r.pin(ctx); err != nil {
 		return err
 	}
@@ -422,11 +500,7 @@ func runRerank(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		return err
 	}
 	systems := []system{{name: "keyword", channel: "keyword"}}
-	for _, spec := range setups {
-		s, err := loadSetup(ctx, *data, spec, questions, *worker, allow)
-		if err != nil {
-			return err
-		}
+	for _, s := range loaded {
 		v := s.view()
 		systems = append(systems, system{name: s.Name() + "/dense", channel: "dense", setup: s.Name(), view: v}, system{name: s.Name() + "/hybrid", channel: "hybrid", setup: s.Name(), view: v})
 	}
