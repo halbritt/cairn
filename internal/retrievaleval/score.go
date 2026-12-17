@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -31,17 +30,41 @@ type SystemResult struct {
 	Name     string                         `json:"name"`
 	Channel  string                         `json:"channel"`
 	Setup    string                         `json:"setup,omitempty"`
+	Covered  int                            `json:"notes_covered"`
 	Metrics  map[string]Interval            `json:"metrics"`
 	ByGroup  map[string]map[string]Interval `json:"by_group"`
 	Identity map[string]string              `json:"identity,omitempty"`
 }
 
-type PoolBias struct {
-	Source        string  `json:"pool_source"`
-	System        string  `json:"system"`
-	UniqueAnswers int     `json:"relevant_notes_only_this_source_found"`
-	NDCGWith      float64 `json:"ndcg@10_with_its_labels"`
-	NDCGWithout   float64 `json:"ndcg@10_without_them"`
+// PoolHoldout is one leave-one-source-out check: the relevant bodies that
+// only this pool source found are removed and every system is rescored.
+type PoolHoldout struct {
+	Source      string              `json:"pool_source"`
+	Removed     int                 `json:"relevant_bodies_only_this_source_found"`
+	Systems     []HoldoutSystem     `json:"systems"`
+	Comparisons []HoldoutComparison `json:"comparisons"`
+}
+
+// HoldoutSystem is one system's nDCG@10 with and without the held-out
+// labels; Change is the paired per-question change (without minus with).
+type HoldoutSystem struct {
+	System      string   `json:"system"`
+	NDCGWith    float64  `json:"ndcg@10_with"`
+	NDCGWithout float64  `json:"ndcg@10_without"`
+	Change      Interval `json:"paired_change"`
+}
+
+// HoldoutComparison repeats an nDCG@10 comparison without the held-out
+// labels. Changed is set when the sign of the difference or the verdict
+// changes.
+type HoldoutComparison struct {
+	A              string  `json:"a"`
+	B              string  `json:"b"`
+	With           float64 `json:"difference_with"`
+	Without        float64 `json:"difference_without"`
+	VerdictWith    string  `json:"verdict_with"`
+	VerdictWithout string  `json:"verdict_without"`
+	Changed        bool    `json:"sign_or_verdict_changes"`
 }
 
 type Results struct {
@@ -53,7 +76,7 @@ type Results struct {
 	Labels      map[string]int `json:"labels"`
 	Systems     []SystemResult `json:"systems"`
 	Comparisons []Comparison   `json:"comparisons"`
-	PoolBias    []PoolBias     `json:"pool_bias,omitempty"`
+	PoolBias    []PoolHoldout  `json:"pool_bias,omitempty"`
 	Method      map[string]any `json:"method"`
 }
 
@@ -88,10 +111,12 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	if err != nil {
 		return err
 	}
-	labels, err := ResolveLabels(qrels)
+	resolved, err := ResolveLabels(qrels)
 	if err != nil {
 		return err
 	}
+	canon := corpus.Canonical
+	labels := resolved.ByBody(canon)
 	scored, counts := scoredQuestions(questions, labels)
 	if len(scored) == 0 {
 		return errors.New("no labelled questions to score")
@@ -101,17 +126,19 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	for _, c := range strings.Split(*channels, ",") {
 		want[strings.TrimSpace(c)] = true
 	}
+	covered := map[string]int{"keyword": len(corpus.Notes)}
 	for _, spec := range setups {
 		s, err := loadSetup(ctx, *data, spec, questions, *worker)
 		if err != nil {
 			return err
 		}
-		if cov := s.Vectors.Coverage(corpus); cov < len(corpus.Notes) {
-			fmt.Fprintf(stderr, "warning: setup %s covers %d of %d notes; missing notes are absent from its dense channel\n", s.Name(), cov, len(corpus.Notes))
+		cov := s.Vectors.Coverage(corpus)
+		if cov < len(corpus.Notes) {
+			fmt.Fprintf(stderr, "warning: setup %s covers %d of %d notes; its comparisons get no verdict until embed finishes\n", s.Name(), cov, len(corpus.Notes))
 		}
 		identity := map[string]string{}
 		for k, v := range s.Vectors.Identity {
-			if k != "endpoint" {
+			if !privateIdentity[k] {
 				identity[k] = v
 			}
 		}
@@ -123,6 +150,7 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 		for _, ch := range []string{"dense", "hybrid"} {
 			if want[ch] {
 				systems = append(systems, system{name: s.Name() + "/" + ch, channel: ch, setup: s.Name(), view: view, identity: identity})
+				covered[s.Name()+"/"+ch] = cov
 			}
 		}
 	}
@@ -130,29 +158,17 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	if err != nil {
 		return err
 	}
-	rankings, err := rankAll(ctx, corpus, records, systems, scored, *parallel, stderr)
+	raw, err := rankAll(ctx, corpus, records, systems, scored, *parallel, stderr)
 	if err != nil {
 		return err
 	}
-	sameBody := func(a, b string) bool {
-		na, nb := corpus.ByID[a], corpus.ByID[b]
-		return na != nil && nb != nil && na.BodySHA256 == nb.BodySHA256
-	}
-	perSystem := func(l *Labels) map[string][]QuestionScores {
-		m := map[string][]QuestionScores{}
-		for _, sys := range systems {
-			for i, q := range scored {
-				m[sys.name] = append(m[sys.name], ScoreRanking(rankings[sys.name][i], l, q, sameBody))
-			}
-		}
-		return m
-	}
+	rankings := distinctRankings(raw, canon)
+	perSystem := func(l *Labels) map[string][]QuestionScores { return scoreAll(rankings, l, scored, canon) }
 	scores := perSystem(labels)
 	res := Results{Schema: ResultsSchema, CreatedAt: time.Now().UTC(), SnapshotID: corpus.Meta.ID, Notes: len(corpus.Notes), Questions: counts, Labels: labelCounts(qrels, labels),
-		Method: map[string]any{"depth": 10, "answer_grade": 2, "ndcg_gain": "2^grade-1", "interval": "95% percentile bootstrap over questions", "test": "paired sign-flip randomization, two-sided",
-			"resamples": *resamples, "seed": *seed, "mde": "2.8 x sd(paired differences) / sqrt(n): 80% power, alpha 0.05", "unjudged": "counted as not relevant; see judged@10"}}
+		Method: scoreMethod(*resamples, *seed, *margin)}
 	for si, sys := range systems {
-		r := SystemResult{Name: sys.name, Channel: sys.channel, Setup: sys.setup, Metrics: map[string]Interval{}, ByGroup: map[string]map[string]Interval{}, Identity: sys.identity}
+		r := SystemResult{Name: sys.name, Channel: sys.channel, Setup: sys.setup, Covered: covered[sys.name], Metrics: map[string]Interval{}, ByGroup: map[string]map[string]Interval{}, Identity: sys.identity}
 		for mi, m := range AllMetrics {
 			r.Metrics[m] = Bootstrap(column(scores[sys.name], m), *resamples, *seed+uint64(si*31+mi))
 			for _, g := range []string{"stratum:known-item", "stratum:real", "style:identifier", "style:wording"} {
@@ -170,12 +186,25 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 		}
 		res.Systems = append(res.Systems, r)
 	}
-	for _, pair := range comparisonPairs(systems) {
+	compare := func(pair [2]string, m string, mi int, sc map[string][]QuestionScores) Comparison {
+		c := Compare(pair[0], pair[1], m, column(sc[pair[0]], m), column(sc[pair[1]], m), *resamples, *seed+uint64(mi), *margin)
+		// A setup that has not embedded every note gets no verdict.
+		for _, name := range pair {
+			if covered[name] < len(corpus.Notes) {
+				c.Verdict = fmt.Sprintf("no verdict: %s covers %d of %d notes", name, covered[name], len(corpus.Notes))
+			}
+		}
+		return c
+	}
+	pairs := comparisonPairs(systems)
+	for _, pair := range pairs {
 		for mi, m := range []string{MetricNDCG, MetricSuccess, MetricMRR, MetricTarget} {
-			res.Comparisons = append(res.Comparisons, Compare(pair[0], pair[1], m, column(scores[pair[0]], m), column(scores[pair[1]], m), *resamples, *seed+uint64(mi), *margin))
+			res.Comparisons = append(res.Comparisons, compare(pair, m, mi, scores))
 		}
 	}
-	res.PoolBias, err = poolBias(*data, systems, scored, qrels, perSystem)
+	res.PoolBias, err = poolBias(*data, corpus, systems, scored, labels, scores, perSystem, func(pair [2]string, sc map[string][]QuestionScores) Comparison {
+		return compare(pair, MetricNDCG, 0, sc)
+	}, pairs, *resamples, *seed)
 	if err != nil {
 		return err
 	}
@@ -194,6 +223,45 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	WriteMarkdown(stdout, res)
 	fmt.Fprintf(stdout, "\nResults JSON (content-free): %s\n", *out)
 	return nil
+}
+
+// distinctRankings maps every ranking to canonical bodies, dropping later
+// copies: copies of a body are one result and one answer.
+func distinctRankings(raw map[string][][]string, canon func(string) string) map[string][][]string {
+	out := map[string][][]string{}
+	for name, lists := range raw {
+		for _, r := range lists {
+			out[name] = append(out[name], DistinctBodies(r, canon))
+		}
+	}
+	return out
+}
+
+// scoreAll scores body-keyed rankings against body-keyed labels.
+func scoreAll(rankings map[string][][]string, labels *Labels, questions []Question, canon func(string) string) map[string][]QuestionScores {
+	m := map[string][]QuestionScores{}
+	for name, lists := range rankings {
+		for i, q := range questions {
+			m[name] = append(m[name], ScoreRanking(lists[i], labels, canonicalQuestion(q, canon)))
+		}
+	}
+	return m
+}
+
+// scoreMethod records how the numbers were made, for the results file.
+func scoreMethod(resamples int, seed uint64, margin float64) map[string]any {
+	return map[string]any{
+		"depth": 10, "answer_grade": 2, "ndcg_gain": "2^grade-1",
+		"bodies":    "rankings, labels, targets, judged coverage and pool provenance are keyed by canonical body; later copies of a body are dropped from a ranking",
+		"ranking":   "Cairn's candidate order before the response budget step (an agent's page can omit entries for size)",
+		"dense":     "exact search over every passage; in-memory float32 dot product of unit vectors, where production uses pgvector cosine distance; scores are rounded to 1e-6 and ties broken by record ID in both",
+		"interval":  "95% percentile bootstrap over questions",
+		"test":      "paired sign-flip randomization, two-sided; assumes independent questions and, with no true difference, differences symmetric about zero",
+		"verdict":   "better: p < 0.05; equivalent: both the bootstrap interval and the interval with " + strconv.Itoa(EquivalencePseudoPairs) + " pseudo-question pairs at +1 and -1 lie inside the margin; a setup that does not cover every note gets no verdict",
+		"mde":       "normal approximation 2.8 x sd(paired differences) / sqrt(n), 80% power at alpha 0.05; not reported when fewer than " + strconv.Itoa(MinChangedForMDE) + " questions differ",
+		"unjudged":  "counted as not relevant; see judged@10 (undefined for an empty ranking)",
+		"resamples": resamples, "seed": seed, "margin": margin,
+	}
 }
 
 func column(s []QuestionScores, m string) []float64 {
@@ -276,13 +344,30 @@ func loadSetup(ctx context.Context, data, spec string, questions []Question, wor
 				return Setup{}, err
 			}
 			defer w.Close()
+			id, err := w.Identity(ctx)
+			if err != nil {
+				return Setup{}, err
+			}
+			if id.ModelSHA256 != v.Identity["model_sha256"] || id.Algorithm != v.Identity["algorithm"] || strconv.Itoa(id.Dimensions) != v.Identity["dimensions"] {
+				return Setup{}, fmt.Errorf("setup %s was built with worker model %s (%s); the configured worker is %s (%s)", label, v.Identity["model_sha256"], v.Identity["algorithm"], id.ModelSHA256, id.Algorithm)
+			}
 			embedder = workerQueries{w}
 		case "endpoint":
 			var p Preset
 			if err := jsonUnmarshalString(v.Identity["preset"], &p); err != nil {
 				return Setup{}, err
 			}
-			embedder = endpointQueries{&Endpoint{Base: v.Identity["endpoint"], Model: v.Identity["model_requested"], Client: defaultHTTPClient(), Retries: 3}, p}
+			// The cached address gets the same loopback check as a new one,
+			// and the probes prove the same model is still serving.
+			e, err := NewEndpoint(v.Identity["endpoint"], v.Identity["model_requested"], 10*time.Minute)
+			if err != nil {
+				return Setup{}, fmt.Errorf("setup %s: %w", label, err)
+			}
+			_, queryPin, err := pinEndpoint(ctx, e, p, v)
+			if err != nil {
+				return Setup{}, fmt.Errorf("setup %s: %w", label, err)
+			}
+			embedder = endpointQueries{e, p, queryPin}
 		default:
 			return Setup{}, fmt.Errorf("setup %s lacks question vectors", label)
 		}
@@ -378,67 +463,87 @@ func comparisonPairs(systems []system) [][2]string {
 
 // poolBias is the leave-one-source-out check: for each pool source family
 // (keyword search, one embedding setup's dense and hybrid rankings, BM25,
-// ...), drop the relevant labels that only that family found and rescore.
-// A large drop for the matching system means the labels favour the system
-// that found them.
-func poolBias(data string, systems []system, questions []Question, qrels []Qrel, rescore func(*Labels) map[string][]QuestionScores) ([]PoolBias, error) {
-	pool, err := LoadPool(data)
-	if err != nil || pool == nil {
+// ...), drop the relevant bodies that only that family found and rescore
+// every system and every nDCG@10 comparison. A system that gains or a
+// comparison that changes sign or verdict shows that the labels favour
+// whatever found them.
+func poolBias(data string, c *Corpus, systems []system, questions []Question, labels *Labels, base map[string][]QuestionScores,
+	rescore func(*Labels) map[string][]QuestionScores, compare func([2]string, map[string][]QuestionScores) Comparison, pairs [][2]string, resamples int, seed uint64) ([]PoolHoldout, error) {
+	families, err := poolFamilies(data, c)
+	if err != nil || families == nil {
 		return nil, err
 	}
-	familiesOf := map[[2]string]map[string]bool{}
 	all := map[string]bool{}
-	for _, p := range pool {
-		for _, c := range p.Candidates {
-			key := [2]string{p.QuestionID, c.RecordID}
-			familiesOf[key] = map[string]bool{}
-			for _, s := range c.Sources {
-				f := poolFamily(s)
-				familiesOf[key][f] = true
-				all[f] = true
-			}
+	for _, fam := range families {
+		for f := range fam {
+			all[f] = true
 		}
 	}
-	full, err := ResolveLabels(qrels)
-	if err != nil {
-		return nil, err
-	}
-	base := rescore(full)
 	names := []string{}
 	for f := range all {
 		names = append(names, f)
 	}
 	sort.Strings(names)
-	out := []PoolBias{}
+	scoredIDs := map[string]bool{}
+	for _, q := range questions {
+		scoredIDs[q.ID] = true
+	}
+	before := map[[2]string]Comparison{}
+	for _, pair := range pairs {
+		before[pair] = compare(pair, base)
+	}
+	out := []PoolHoldout{}
 	for _, family := range names {
-		matching := []string{}
-		for _, sys := range systems {
-			if poolFamilySystem(family, sys) {
-				matching = append(matching, sys.name)
-			}
-		}
-		if len(matching) == 0 {
-			continue
-		}
-		kept := []Qrel{}
 		removed := map[[2]string]bool{}
-		for _, q := range qrels {
-			key := [2]string{q.QuestionID, q.RecordID}
-			fam := familiesOf[key]
-			if g, _ := full.Grade(q.QuestionID, q.RecordID); g >= 1 && len(fam) == 1 && fam[family] {
-				removed[key] = true
+		for q, m := range labels.grades {
+			if !scoredIDs[q] {
 				continue
 			}
-			kept = append(kept, q)
+			for id, g := range m {
+				fam := families[[2]string{q, id}]
+				if g >= 1 && len(fam) == 1 && fam[family] {
+					removed[[2]string{q, id}] = true
+				}
+			}
 		}
-		reduced, err := ResolveLabels(kept)
-		if err != nil {
-			return nil, err
+		after := rescore(labels.Without(removed))
+		h := PoolHoldout{Source: family, Removed: len(removed)}
+		for si, sys := range systems {
+			with, without := column(base[sys.name], MetricNDCG), column(after[sys.name], MetricNDCG)
+			change := make([]float64, len(with))
+			for i := range with {
+				change[i] = without[i] - with[i]
+			}
+			h.Systems = append(h.Systems, HoldoutSystem{System: sys.name, NDCGWith: mean(with), NDCGWithout: mean(without), Change: Bootstrap(change, resamples, seed+uint64(si))})
 		}
-		after := rescore(reduced)
-		for _, name := range matching {
-			out = append(out, PoolBias{Source: family, System: name, UniqueAnswers: len(removed),
-				NDCGWith: mean(column(base[name], MetricNDCG)), NDCGWithout: mean(column(after[name], MetricNDCG))})
+		for _, pair := range pairs {
+			w, wo := before[pair], compare(pair, after)
+			h.Comparisons = append(h.Comparisons, HoldoutComparison{A: pair[0], B: pair[1], With: w.Difference.Mean, Without: wo.Difference.Mean,
+				VerdictWith: w.Verdict, VerdictWithout: wo.Verdict, Changed: w.Verdict != wo.Verdict || w.Difference.Mean*wo.Difference.Mean < 0})
+		}
+		out = append(out, h)
+	}
+	return out, nil
+}
+
+// poolFamilies maps each pooled (question, canonical body) pair to the
+// source families that put it in the pool, from pool.jsonl and the
+// provenance that unjudged adds for setups judged later.
+func poolFamilies(data string, c *Corpus) (map[[2]string]map[string]bool, error) {
+	pool, err := LoadPool(data)
+	if err != nil || pool == nil {
+		return nil, err
+	}
+	out := map[[2]string]map[string]bool{}
+	for _, p := range pool {
+		for _, cand := range p.Candidates {
+			key := [2]string{p.QuestionID, c.Canonical(cand.RecordID)}
+			if out[key] == nil {
+				out[key] = map[string]bool{}
+			}
+			for _, src := range cand.Sources {
+				out[key][poolFamily(src)] = true
+			}
 		}
 	}
 	return out, nil
@@ -453,16 +558,6 @@ func poolFamily(source string) string {
 		}
 	}
 	return source
-}
-
-func poolFamilySystem(family string, sys system) bool {
-	if family == "keyword" {
-		return sys.channel == "keyword" || sys.channel == "hybrid"
-	}
-	if label, ok := strings.CutPrefix(family, "setup:"); ok {
-		return sys.setup == label
-	}
-	return false
 }
 
 func writeRankings(data string, systems []system, questions []Question, rankings map[string][][]string) error {
@@ -517,19 +612,48 @@ func WriteMarkdown(w io.Writer, r Results) {
 		fmt.Fprintf(w, "| %s | %s |\n", s.Name, strings.Join(cells, " | "))
 	}
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Paired comparisons, A minus B. MDE: smallest true difference this set detects with 80% power.")
+	fmt.Fprintln(w, "Paired comparisons, A minus B. MDE: approximate smallest true difference this set detects with 80% power (normal approximation; n/a when fewer than 10 questions differ). Decide on nDCG@10.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "| A | B | metric | difference [95% CI] | p | MDE | questions differing (A better) | verdict |\n|---|---|---|---|---|---|---|---|")
 	for _, c := range r.Comparisons {
-		fmt.Fprintf(w, "| %s | %s | %s | %+.3f [%+.3f, %+.3f] | %.4f | %.3f | %d (%d) | %s |\n", c.A, c.B, c.Metric, c.Difference.Mean, c.Difference.Low, c.Difference.High, c.PValue, c.MDE, c.Changed, c.Improved, c.Verdict)
+		mde := "n/a"
+		if c.MDE != nil {
+			mde = fmt.Sprintf("%.3f", *c.MDE)
+		}
+		fmt.Fprintf(w, "| %s | %s | %s | %+.3f [%+.3f, %+.3f] | %.4f | %s | %d (%d) | %s |\n", c.A, c.B, c.Metric, c.Difference.Mean, c.Difference.Low, c.Difference.High, c.PValue, mde, c.Changed, c.Improved, c.Verdict)
 	}
 	if len(r.PoolBias) > 0 {
 		fmt.Fprintln(w)
-		fmt.Fprintln(w, "Pool bias check: relevant notes that only one pool source found are removed and the system rescored.")
+		fmt.Fprintln(w, "Pool bias check: for each pool source, the relevant bodies only it found are removed and every system is rescored. Cells: nDCG@10 change, without minus with.")
 		fmt.Fprintln(w)
-		fmt.Fprintln(w, "| pool source | system | relevant notes only it found | nDCG@10 with | without |\n|---|---|---|---|---|")
+		names := []string{}
+		for _, s := range r.PoolBias[0].Systems {
+			names = append(names, s.System)
+		}
+		fmt.Fprintf(w, "| held-out source | bodies removed | %s |\n|---|---|%s\n", strings.Join(names, " | "), strings.Repeat("---|", len(names)))
+		changed := []string{}
 		for _, b := range r.PoolBias {
-			fmt.Fprintf(w, "| %s | %s | %d | %.3f | %.3f |\n", b.Source, b.System, b.UniqueAnswers, b.NDCGWith, b.NDCGWithout)
+			cells := []string{}
+			for _, s := range b.Systems {
+				cells = append(cells, fmt.Sprintf("%+.3f", s.NDCGWithout-s.NDCGWith))
+			}
+			fmt.Fprintf(w, "| %s | %d | %s |\n", b.Source, b.Removed, strings.Join(cells, " | "))
+			for _, c := range b.Comparisons {
+				if c.Changed {
+					changed = append(changed, fmt.Sprintf("| %s | %s | %s | %+.3f (%s) | %+.3f (%s) |", b.Source, c.A, c.B, c.With, c.VerdictWith, c.Without, c.VerdictWithout))
+				}
+			}
+		}
+		fmt.Fprintln(w)
+		if len(changed) == 0 {
+			fmt.Fprintln(w, "No nDCG@10 comparison changes sign or verdict when any one source's labels are removed.")
+		} else {
+			fmt.Fprintln(w, "nDCG@10 comparisons whose sign or verdict changes when a source's labels are removed:")
+			fmt.Fprintln(w)
+			fmt.Fprintln(w, "| held-out source | A | B | A-B with (verdict) | without (verdict) |\n|---|---|---|---|---|")
+			for _, line := range changed {
+				fmt.Fprintln(w, line)
+			}
 		}
 	}
 }
@@ -540,7 +664,5 @@ func fmtInterval(i Interval) string {
 	}
 	return fmt.Sprintf("%.3f [%.3f, %.3f]", i.Mean, i.Low, i.High)
 }
-
-func defaultHTTPClient() *http.Client { return &http.Client{Timeout: 10 * time.Minute} }
 
 func jsonUnmarshalString(s string, v any) error { return json.Unmarshal([]byte(s), v) }

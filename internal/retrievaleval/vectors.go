@@ -24,6 +24,9 @@ type VectorSet struct {
 	Docs       map[string]*VectorDoc
 	// Queries maps question text to its unit vector at full width.
 	Queries map[string][]float32
+	// Probes are fixed texts embedded when the set was started; every later
+	// run must reproduce them (see checkProbes).
+	Probes map[string][]float32
 }
 
 type VectorDoc struct {

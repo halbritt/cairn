@@ -57,8 +57,9 @@ func (p Preset) query(q string) string    { return strings.ReplaceAll(p.QueryTem
 func (p Preset) document(t string) string { return strings.ReplaceAll(p.DocumentTemplate, "{text}", t) }
 
 // SplitPassages covers body with overlapping byte windows that end at
-// whitespace where possible and always at UTF-8 boundaries. A body that
-// would need more than maxPassages windows gets a wider stride.
+// whitespace where possible and always at UTF-8 boundaries. Every byte that
+// is not whitespace lies in at least one window. A body that would need more
+// than maxPassages windows gets a wider stride and window.
 func SplitPassages(body string, window, stride, maxPassages int) [][2]int {
 	n := len(body)
 	if n == 0 {
@@ -90,7 +91,9 @@ func SplitPassages(body string, window, stride, maxPassages int) [][2]int {
 		if next >= end {
 			next = end
 		}
-		next = forwardToWordStart(body, next, stride/5)
+		// Moving forward to a word start must not pass this window's end,
+		// or the bytes between would belong to no passage.
+		next = min(forwardToWordStart(body, next, stride/5), end)
 		if next <= start {
 			next = end
 		}
@@ -137,7 +140,8 @@ func forwardToWordStart(body string, at, slack int) int {
 }
 
 // Endpoint is an OpenAI-style embeddings client: POST {base}/embeddings with
-// {"model","input":[...]} returning {"data":[{"index","embedding"}]}.
+// {"model","input":[...]} returning {"data":[{"index","embedding"}]}. Build
+// it with NewEndpoint, which keeps note text on the loopback interface.
 type Endpoint struct {
 	Base    string
 	Model   string
@@ -191,6 +195,9 @@ func (e *Endpoint) Embed(ctx context.Context, inputs []string) ([][]float32, err
 		}
 		resp, err := e.Client.Do(req)
 		if err != nil {
+			if errors.Is(err, errRedirect) {
+				return nil, err
+			}
 			lastErr = err
 			continue
 		}
@@ -254,10 +261,37 @@ type embedStats struct {
 	passages int
 }
 
-// embedPassages embeds passages in batches. When the server refuses a
-// batch, each passage is retried alone; a passage refused alone is split at
-// whitespace near its middle and both halves are embedded instead.
-func embedPassages(ctx context.Context, e *Endpoint, p Preset, bodies map[string]string, jobs []passageJob, batch int, stats *embedStats) (map[string][][2]int, map[string][][]float32, error) {
+// batchPin is a probe text sent first in every request. A request whose
+// probe vector differs from the one recorded when the set was started is
+// refused, so no batch can come from another model or setting, even if the
+// server is swapped during a run.
+type batchPin struct {
+	text string
+	want []float32
+}
+
+// embed sends the probe with the inputs and checks it and every width.
+func (b *batchPin) embed(ctx context.Context, e *Endpoint, inputs []string) ([][]float32, error) {
+	out, err := e.Embed(ctx, append([]string{b.text}, inputs...))
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range out {
+		if len(v) != len(b.want) {
+			return nil, fmt.Errorf("the endpoint returned %d dimensions; this set has %d", len(v), len(b.want))
+		}
+	}
+	if c := dot(normalized(out[0]), b.want); c < ProbeMinCosine {
+		return nil, fmt.Errorf("the endpoint's probe vector differs from the one recorded when this set was started (cosine %.6f < %.4f): a different model, quantization or setting is serving", c, ProbeMinCosine)
+	}
+	return out[1:], nil
+}
+
+// embedPassages embeds passages in batches, each pinned by the probe. When
+// the server refuses a batch, each passage is retried alone; a passage
+// refused alone is split at whitespace near its middle and both halves are
+// embedded instead.
+func embedPassages(ctx context.Context, e *Endpoint, pin *batchPin, p Preset, bodies map[string]string, jobs []passageJob, batch int, stats *embedStats) (map[string][][2]int, map[string][][]float32, error) {
 	spans := map[string][][2]int{}
 	vectors := map[string][][]float32{}
 	var run func([]passageJob) error
@@ -266,7 +300,7 @@ func embedPassages(ctx context.Context, e *Endpoint, p Preset, bodies map[string
 		for i, j := range group {
 			inputs[i] = p.document(bodies[j.doc][j.span[0] : j.span[0]+j.span[1]])
 		}
-		out, err := e.Embed(ctx, inputs)
+		out, err := pin.embed(ctx, e, inputs)
 		if err == nil {
 			for i, j := range group {
 				spans[j.doc] = append(spans[j.doc], j.span)
@@ -332,12 +366,13 @@ type QueryEmbedder interface {
 }
 
 type endpointQueries struct {
-	e *Endpoint
-	p Preset
+	e   *Endpoint
+	p   Preset
+	pin *batchPin
 }
 
 func (q endpointQueries) Query(ctx context.Context, text string) ([]float32, error) {
-	out, err := q.e.Embed(ctx, []string{q.p.query(text)})
+	out, err := q.pin.embed(ctx, q.e, []string{q.p.query(text)})
 	if err != nil {
 		return nil, err
 	}
@@ -419,7 +454,10 @@ func runEmbed(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	if *model == "" {
 		*model = preset.Model
 	}
-	e := &Endpoint{Base: *endpoint, Model: *model, Client: &http.Client{Timeout: *timeout}, Retries: 3}
+	e, err := NewEndpoint(*endpoint, *model, *timeout)
+	if err != nil {
+		return err
+	}
 	if *apiKeyEnv != "" {
 		e.APIKey = strings.TrimSpace(os.Getenv(*apiKeyEnv))
 	}

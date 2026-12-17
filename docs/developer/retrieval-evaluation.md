@@ -68,6 +68,19 @@ silently.
 cairn-retrieval-eval embed --label qwen3-q8 --endpoint http://127.0.0.1:8090/v1 --preset qwen3-0.6b
 ```
 
+The endpoint must be an explicit loopback IP address (`127.0.0.1` or
+`[::1]`); host names, including `localhost`, are refused. The client ignores
+proxy settings, connects to loopback addresses only and does not follow
+redirects, so note text cannot be sent to another host. A cached endpoint is
+checked the same way when `score` adds missing question vectors.
+
+One label holds vectors from one model and one setting. When a set is
+started, `embed` records the server's reported models (from `/models`, if it
+has one) and the vectors of fixed probe texts. Every request carries a probe;
+a run or a resume whose probe vectors differ (cosine below 0.9999), whose
+width differs or whose server reports another loaded model stops, and no
+vector from that server is kept.
+
 A preset sets the query and document templates, the passage window and the
 vector width:
 
@@ -79,6 +92,9 @@ vector width:
 `--query-template`, `--document-template`, `--window-bytes` and
 `--stride-bytes` override the preset. Use a new label for each variant. `embed`
 saves progress every two minutes; run the same command again to resume.
+Byte windows overlap, and every byte of text falls in at least one passage.
+Cairn's own worker splits in model tokens with overlapping windows and has
+no gap either.
 
 To score today's worker, embed with its configuration. It copies the stored
 passage vectors from the snapshot, embeds the questions with the worker and
@@ -98,12 +114,30 @@ cairn-retrieval-eval score --setup bge-small-worker --setup qwen3-q8 --setup qwe
 renormalized, without a second embedding run. Each setup is scored as dense
 and as hybrid; keyword search is always included. Keyword and hybrid ranking
 use the same Go ranking code as the store (`core.RankOffline`), so the ranking
-matches a repository-scope index search over the same notes.
+matches a repository-scope index search over the same notes, with two
+differences:
+
+- The ranking is Cairn's candidate order before the response budget step.
+  An agent's results page can leave out entries that do not fit its size
+  budget; the evaluation scores the order, not the page.
+- Dense search is exact, over every passage, in memory: a float32 dot
+  product of unit vectors. Production computes pgvector cosine distance.
+  Both round scores to millionths and break ties by record ID, so only
+  near-ties can order differently.
+
+A setup that has not embedded every snapshot note is scored, but its
+comparisons get no verdict.
 
 ## Metrics and verdicts
 
 Labels grade each judged note for a question: 2 answers it, 1 is related, 0 is
 not relevant. Notes without a label count as not relevant.
+
+Notes with identical bodies count as one note. Rankings, labels, known-item
+targets, judged coverage and pool provenance are all keyed by body, and a
+later copy of a body is dropped from a ranking, as Cairn drops redundant
+bodies from its results. A setup is neither rewarded for showing a body twice
+nor penalized for showing it once.
 
 | Metric | Meaning |
 | --- | --- |
@@ -112,17 +146,25 @@ not relevant. Notes without a label count as not relevant.
 | `recall@10` | Share of answering notes in the first 10, out of at most 10 |
 | `mrr@10` | Reciprocal rank of the first answering note |
 | `target@10` | For known-item questions, the source note is in the first 10 |
-| `judged@10` | Share of the first 10 that carry a label (coverage, not quality) |
+| `judged@10` | Share of the first 10 that carry a label (coverage, not quality); undefined for an empty ranking |
 
 Each mean has a 95% percentile bootstrap interval over questions. Each paired
 comparison reports the mean difference with its interval, a two-sided paired
-sign-flip randomization p-value and the minimum detectable difference (MDE):
-`2.8 × sd(paired differences) / sqrt(n)`, the smallest true difference this set
-detects with 80% power at alpha 0.05. The verdict is one of:
+sign-flip randomization p-value and the minimum detectable difference (MDE).
+The sign-flip test assumes questions are independent and, when two setups do
+not differ, that each question's difference is as likely to be positive as
+negative. The MDE is a normal approximation,
+`2.8 × sd(paired differences) / sqrt(n)`, of the smallest true difference
+this set detects with 80% power at alpha 0.05; it is not reported when fewer
+than 10 questions differ. The verdict is one of:
 
 - `A better` or `B better`: the randomization test gives p < 0.05.
-- `equivalent within the margin`: the whole interval lies inside
-  `±--margin` (default 0.03).
+- `equivalent within the margin`: the bootstrap interval lies inside
+  `±--margin` (default 0.03), and so does the interval after adding two
+  pseudo-questions at +1 and two at −1, the largest possible differences.
+  Without that padding, two tied questions were enough for "equivalent". With
+  it, a true difference at the margin that comes from a few questions
+  improving fully is called equivalent at most about 4.5% of the time.
 - `not separable with this set`: neither; the set is too small or too noisy
   to tell the setups apart at this difference.
 
@@ -165,13 +207,17 @@ cairn-retrieval-eval agree -a j1 -b j2 --resolve j3
 ```
 
 `score` reports a pool bias check: for each pool source family (keyword
-search, one embedding setup's dense and hybrid rankings), it removes the
-relevant notes only that family found and rescores. The drop for the
-family's own system estimates how much a setup that was not in the pool loses
-to unjudged notes.
+search, one embedding setup's dense and hybrid rankings, BM25, ...), it
+removes the relevant notes only that family found and rescores every system
+and every nDCG@10 comparison. The drop for the family's own system estimates
+how much a setup that was not in the pool loses to unjudged notes; a gain for
+another system, or a comparison whose sign or verdict changes, shows how much
+the labels favour whoever found them.
 
 When a new setup ranks notes that were never judged, its `judged@10` falls.
-Judge those notes with the same protocol before you trust a difference:
+Judge those notes with the same protocol before you trust a difference.
+`unjudged` also records, in `pool-supplement.jsonl`, which systems put each
+note in their first 10, so the pool bias check covers the new setup:
 
 ```sh
 cairn-retrieval-eval unjudged --setup qwen3-q8

@@ -82,11 +82,12 @@ func TestEndpointSplitsRefusedPassagesAndKeepsOrder(t *testing.T) {
 	var calls atomic.Int64
 	srv := fakeServer(t, 300, &calls)
 	defer srv.Close()
-	e := &Endpoint{Base: srv.URL + "/v1", Model: "m", Client: srv.Client()}
+	e := testEndpoint(t, srv.URL+"/v1")
+	pin, _ := testPins(t, e, Presets["bge-small"])
 	body := strings.Repeat("word ", 200) // 1000 bytes
 	jobs := []passageJob{{doc: "d", span: [2]int{0, len(body)}}}
 	stats := &embedStats{}
-	spans, vectors, err := embedPassages(context.Background(), e, Presets["bge-small"], map[string]string{"d": body}, jobs, 4, stats)
+	spans, vectors, err := embedPassages(context.Background(), e, pin, Presets["bge-small"], map[string]string{"d": body}, jobs, 4, stats)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,8 +110,13 @@ func TestEndpointSplitsRefusedPassagesAndKeepsOrder(t *testing.T) {
 }
 
 func TestEndpointTransportFailureIsNotSplit(t *testing.T) {
-	e := &Endpoint{Base: "http://127.0.0.1:1/v1", Client: &http.Client{Timeout: time.Second}}
-	_, _, err := embedPassages(context.Background(), e, Presets["bge-small"], map[string]string{"d": "text here"}, []passageJob{{doc: "d", span: [2]int{0, 9}}}, 4, &embedStats{})
+	e, err := NewEndpoint("http://127.0.0.1:1/v1", "", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Retries = 0
+	pin := &batchPin{text: "probe", want: make([]float32, 8)}
+	_, _, err = embedPassages(context.Background(), e, pin, Presets["bge-small"], map[string]string{"d": "text here"}, []passageJob{{doc: "d", span: [2]int{0, 9}}}, 4, &embedStats{})
 	if err == nil || strings.Contains(err.Error(), "refused after") {
 		t.Fatalf("transport failure should stop without splitting: %v", err)
 	}
@@ -139,7 +145,7 @@ func TestEmbedWithEndpointResumesAndEmbedsQueries(t *testing.T) {
 	})
 	qs := []Question{{ID: "q1", Query: "storage worker restart", Stratum: "known-item"}}
 	path := filepath.Join(t.TempDir(), "v.gob")
-	e := &Endpoint{Base: srv.URL + "/v1", Model: "m", Client: srv.Client()}
+	e := testEndpoint(t, srv.URL+"/v1")
 	var out, errs strings.Builder
 	if err := embedWithEndpoint(context.Background(), c, qs, e, Presets["bge-small"], "fake", path, 8, 2, &out, &errs); err != nil {
 		t.Fatal(err)
@@ -158,8 +164,10 @@ func TestEmbedWithEndpointResumesAndEmbedsQueries(t *testing.T) {
 	if err := embedWithEndpoint(context.Background(), c, qs, e, Presets["bge-small"], "fake", path, 8, 2, &out, &errs); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != before {
-		t.Fatalf("complete set re-embedded: %d more calls", calls.Load()-before)
+	// A complete set only rechecks the server: one GET /models and one
+	// request per probe.
+	if got, pin := calls.Load()-before, int64(1+2*len(probeTexts)); got != pin {
+		t.Fatalf("complete set re-embedded: %d more calls, want %d pin checks", got, pin)
 	}
 	other := Presets["bge-small"]
 	other.WindowBytes = 100
@@ -179,19 +187,19 @@ func TestScoreRankingMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := Question{ID: "q", Targets: []string{"a"}}
-	none := func(string, string) bool { return false }
-	s := ScoreRanking([]string{"c", "a", "x", "b"}, labels, q, none)
+	s := ScoreRanking([]string{"c", "a", "x", "b"}, labels, q)
 	idealDCG := 3 + 3/math.Log2(3) + 1/math.Log2(4)
 	dcg := 3/math.Log2(3) + 1/math.Log2(5)
 	if math.Abs(s[MetricNDCG]-dcg/idealDCG) > 1e-9 || s[MetricSuccess] != 1 || s[MetricMRR] != 0.5 || s[MetricRecall] != 0.5 || s[MetricTarget] != 1 || s[MetricJudged] != 0.75 {
 		t.Fatalf("metrics: %v", s)
 	}
-	miss := ScoreRanking([]string{"x", "y"}, labels, q, func(a, b string) bool { return a == "y" && b == "a" })
-	if miss[MetricSuccess] != 0 || miss[MetricTarget] != 1 {
-		t.Fatalf("an identical-body target should count for target@10 only: %v", miss)
-	}
-	if !math.IsNaN(ScoreRanking(nil, labels, Question{ID: "q"}, none)[MetricTarget]) {
+	empty := ScoreRanking(nil, labels, Question{ID: "q"})
+	if !math.IsNaN(empty[MetricTarget]) {
 		t.Fatal("target@10 defined without a target")
+	}
+	// An empty ranking has no judged results to report coverage for.
+	if !math.IsNaN(empty[MetricJudged]) {
+		t.Fatalf("empty ranking reports judged@10 %v", empty[MetricJudged])
 	}
 }
 
@@ -232,7 +240,7 @@ func TestCompareVerdicts(t *testing.T) {
 	if c := Compare("A", "B", MetricNDCG, same, base, 2000, 1, 0.03); c.Verdict != "equivalent within the margin" {
 		t.Fatalf("identical systems: %+v", c)
 	}
-	if c := Compare("A", "B", MetricNDCG, noisy, base, 2000, 1, 0.03); c.Verdict != "not separable with this set" || c.MDE < 0.05 {
+	if c := Compare("A", "B", MetricNDCG, noisy, base, 2000, 1, 0.03); c.Verdict != "not separable with this set" || c.MDE == nil || *c.MDE < 0.05 {
 		t.Fatalf("noise only: %+v", c)
 	}
 }
@@ -291,11 +299,7 @@ func TestCompareJudgesKappa(t *testing.T) {
 }
 
 func TestPoolFamilies(t *testing.T) {
-	hybrid := system{name: "x/hybrid", channel: "hybrid", setup: "x"}
 	if poolFamily("dense:x") != "setup:x" || poolFamily("hybrid:x") != "setup:x" || poolFamily("bm25") != "bm25" {
 		t.Fatal("pool families")
-	}
-	if !poolFamilySystem("setup:x", hybrid) || poolFamilySystem("setup:y", hybrid) || !poolFamilySystem("keyword", hybrid) || poolFamilySystem("bm25", hybrid) {
-		t.Fatal("pool family to system mapping")
 	}
 }

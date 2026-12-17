@@ -22,10 +22,14 @@ var AllMetrics = []string{MetricNDCG, MetricSuccess, MetricRecall, MetricMRR, Me
 // for questions without a known-item target.
 type QuestionScores map[string]float64
 
-// ScoreRanking computes the metrics for one ranked list. Grade-2 notes
+// ScoreRanking computes the metrics for one ranked list. The ranking,
+// labels and targets must already be keyed by canonical body (see
+// DistinctBodies, Labels.ByBody and canonicalQuestion), so copies of a body
+// count once in the ranking and once in the ideal ordering. Grade-2 notes
 // count as answers; nDCG uses gains 2^grade-1 against the ideal ordering of
-// every judged relevant note. Unjudged notes count as not relevant.
-func ScoreRanking(ranked []string, labels *Labels, q Question, sameBody func(a, b string) bool) QuestionScores {
+// every judged relevant body. Unjudged notes count as not relevant.
+// judged@10 is undefined (NaN) for an empty ranking.
+func ScoreRanking(ranked []string, labels *Labels, q Question) QuestionScores {
 	const k = 10
 	top := ranked[:min(k, len(ranked))]
 	answers := labels.Relevant(q.ID, 2)
@@ -72,7 +76,7 @@ func ScoreRanking(ranked []string, labels *Labels, q Question, sameBody func(a, 
 	if first > 0 {
 		s[MetricMRR] = 1 / float64(first)
 	}
-	s[MetricJudged] = 1
+	s[MetricJudged] = math.NaN()
 	if len(top) > 0 {
 		s[MetricJudged] = float64(judged) / float64(len(top))
 	}
@@ -81,7 +85,7 @@ func ScoreRanking(ranked []string, labels *Labels, q Question, sameBody func(a, 
 		hit := false
 		for _, id := range top {
 			for _, t := range q.Targets {
-				hit = hit || id == t || sameBody(id, t)
+				hit = hit || id == t
 			}
 		}
 		s[MetricTarget] = b2f(hit)
@@ -133,16 +137,40 @@ type Comparison struct {
 	Metric     string   `json:"metric"`
 	Difference Interval `json:"difference"`
 	PValue     float64  `json:"p_value"`
-	// MDE is the smallest true difference this set would detect with 80%
-	// power at two-sided alpha 0.05, given the observed paired spread.
-	MDE      float64 `json:"minimum_detectable_difference"`
-	Margin   float64 `json:"equivalence_margin"`
-	Verdict  string  `json:"verdict"`
-	Changed  int     `json:"questions_that_differ"`
-	Improved int     `json:"questions_a_better"`
+	// MDE approximates the smallest true difference this set would detect
+	// with 80% power at two-sided alpha 0.05: 2.8 x sd / sqrt(n), a normal
+	// approximation from the observed paired spread. It is null when fewer
+	// than MinChangedForMDE questions differ, where that approximation
+	// means nothing (two ties give zero).
+	MDE *float64 `json:"minimum_detectable_difference"`
+	// EquivalenceInterval is the bootstrap interval after adding
+	// EquivalencePseudoPairs questions at +1 and at -1, the largest possible
+	// differences. Equivalence needs it, and the plain interval, inside
+	// the margin; a few observed questions cannot rule out rare large
+	// differences, and this keeps "equivalent" honest when outcomes are
+	// sparse.
+	EquivalenceInterval Interval `json:"equivalence_interval"`
+	Margin              float64  `json:"equivalence_margin"`
+	Verdict             string   `json:"verdict"`
+	Changed             int      `json:"questions_that_differ"`
+	Improved            int      `json:"questions_a_better"`
 }
 
+// MinChangedForMDE is the fewest differing questions for which an MDE is
+// reported.
+const MinChangedForMDE = 10
+
+// EquivalencePseudoPairs is the number of +1/-1 pseudo-question pairs added
+// before the equivalence check. With two pairs, a sparse true difference
+// exactly at the margin (a share of questions improving by the full scale)
+// is called equivalent at most about 4.5% of the time for 2 to 800
+// questions; with none, two ties alone were "equivalent".
+const EquivalencePseudoPairs = 2
+
 // Compare runs a paired bootstrap and a paired sign-flip randomization test.
+// The sign-flip test assumes questions are independent and, if the setups
+// do not differ, that each question's difference is as likely to be
+// positive as negative.
 func Compare(a, b string, metric string, x, y []float64, resamples int, seed uint64, margin float64) Comparison {
 	d := []float64{}
 	for i := range x {
@@ -181,13 +209,22 @@ func Compare(a, b string, metric string, x, y []float64, resamples int, seed uin
 		}
 	}
 	c.PValue = float64(extreme+1) / float64(resamples+1)
-	c.MDE = 2.8 * stddev(d) / math.Sqrt(float64(n))
+	if c.Changed >= MinChangedForMDE {
+		mde := 2.8 * stddev(d) / math.Sqrt(float64(n))
+		c.MDE = &mde
+	}
+	padded := append([]float64{}, d...)
+	for range EquivalencePseudoPairs {
+		padded = append(padded, 1, -1)
+	}
+	c.EquivalenceInterval = Bootstrap(padded, resamples, seed^0xe9)
+	inside := func(i Interval) bool { return i.Low >= -margin && i.High <= margin }
 	switch {
 	case c.PValue < 0.05 && mean(d) > 0:
 		c.Verdict = a + " better"
 	case c.PValue < 0.05 && mean(d) < 0:
 		c.Verdict = b + " better"
-	case c.Difference.Low >= -margin && c.Difference.High <= margin:
+	case inside(c.Difference) && inside(c.EquivalenceInterval):
 		c.Verdict = "equivalent within the margin"
 	default:
 		c.Verdict = "not separable with this set"

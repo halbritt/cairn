@@ -13,7 +13,13 @@ import (
 	"strings"
 )
 
-const poolFile = "pool.jsonl"
+const (
+	poolFile = "pool.jsonl"
+	// poolSupplementFile records which systems put each (question, note)
+	// pair in their top results after the pool was built (unjudged writes
+	// it), so the pool bias check sees setups judged later.
+	poolSupplementFile = "pool-supplement.jsonl"
+)
 
 type PoolCandidate struct {
 	RecordID string   `json:"record_id"`
@@ -25,13 +31,75 @@ type PoolEntry struct {
 	Candidates []PoolCandidate `json:"candidates"`
 }
 
-// LoadPool returns nil when no pool has been built.
+// PoolDepth is how many results of each ranker the pool and its
+// supplement record.
+const PoolDepth = 10
+
+// LoadPool returns the pool and its supplement, or nil when no pool has
+// been built.
 func LoadPool(data string) ([]PoolEntry, error) {
 	path := filepath.Join(data, poolFile)
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return nil, nil
 	}
+	pool, err := readJSONL[PoolEntry](path)
+	if err != nil {
+		return nil, err
+	}
+	extra, err := loadPoolSupplement(data)
+	return append(pool, extra...), err
+}
+
+func loadPoolSupplement(data string) ([]PoolEntry, error) {
+	path := filepath.Join(data, poolSupplementFile)
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return nil, nil
+	}
 	return readJSONL[PoolEntry](path)
+}
+
+// addPoolSupplement merges sources into the supplement file.
+func addPoolSupplement(data string, add map[[2]string]map[string]bool) error {
+	old, err := loadPoolSupplement(data)
+	if err != nil {
+		return err
+	}
+	merged := map[[2]string]map[string]bool{}
+	for _, e := range old {
+		for _, c := range e.Candidates {
+			key := [2]string{e.QuestionID, c.RecordID}
+			if merged[key] == nil {
+				merged[key] = map[string]bool{}
+			}
+			for _, s := range c.Sources {
+				merged[key][s] = true
+			}
+		}
+	}
+	for key, sources := range add {
+		if merged[key] == nil {
+			merged[key] = map[string]bool{}
+		}
+		for s := range sources {
+			merged[key][s] = true
+		}
+	}
+	byQuestion := map[string][]PoolCandidate{}
+	for key, sources := range merged {
+		c := PoolCandidate{RecordID: key[1]}
+		for s := range sources {
+			c.Sources = append(c.Sources, s)
+		}
+		sort.Strings(c.Sources)
+		byQuestion[key[0]] = append(byQuestion[key[0]], c)
+	}
+	entries := []PoolEntry{}
+	for q, cands := range byQuestion {
+		sort.Slice(cands, func(i, j int) bool { return cands[i].RecordID < cands[j].RecordID })
+		entries = append(entries, PoolEntry{QuestionID: q, Candidates: cands})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].QuestionID < entries[j].QuestionID })
+	return writeJSONL(filepath.Join(data, poolSupplementFile), entries)
 }
 
 var shingleWord = regexp.MustCompile(`\w+`)
@@ -112,7 +180,7 @@ func (d *nearDuplicates) of(target string, threshold float64) []string {
 func runPool(ctx context.Context, fs *flag.FlagSet, data *string, rest []string, stdout, stderr io.Writer) error {
 	var setups listFlag
 	fs.Var(&setups, "setup", "embedding setup whose dense and hybrid rankings join the pool (repeatable)")
-	depth := fs.Int("depth", 10, "notes taken from each ranker")
+	depth := fs.Int("depth", PoolDepth, "notes taken from each ranker")
 	altDepth := fs.Int("alt-depth", 5, "notes taken from BM25 for each reformulation")
 	threshold := fs.Float64("duplicate-threshold", 0.5, "shingle Jaccard similarity that makes a note a near-duplicate of a target")
 	worker := fs.String("worker-config", "", "today's worker, to embed questions a worker setup lacks")
@@ -149,6 +217,7 @@ func runPool(ctx context.Context, fs *flag.FlagSet, data *string, rest []string,
 		}
 		sources := map[string]map[string]bool{}
 		add := func(source string, ids []string, n int) {
+			ids = DistinctBodies(ids, corpus.Canonical)
 			for _, id := range ids[:min(n, len(ids))] {
 				if sources[id] == nil {
 					sources[id] = map[string]bool{}

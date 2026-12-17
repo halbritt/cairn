@@ -403,10 +403,12 @@ func runUnjudged(ctx context.Context, fs *flag.FlagSet, data *string, rest []str
 	if err != nil {
 		return err
 	}
-	labels, err := ResolveLabels(qrels)
+	resolved, err := ResolveLabels(qrels)
 	if err != nil {
 		return err
 	}
+	canon := corpus.Canonical
+	labels := resolved.ByBody(canon)
 	systems := []system{{name: "keyword", channel: "keyword"}}
 	for _, spec := range setups {
 		s, err := loadSetup(ctx, *data, spec, questions, *worker)
@@ -414,7 +416,7 @@ func runUnjudged(ctx context.Context, fs *flag.FlagSet, data *string, rest []str
 			return err
 		}
 		v := s.view()
-		systems = append(systems, system{name: s.Name() + "/dense", channel: "dense", view: v}, system{name: s.Name() + "/hybrid", channel: "hybrid", view: v})
+		systems = append(systems, system{name: s.Name() + "/dense", channel: "dense", setup: s.Name(), view: v}, system{name: s.Name() + "/hybrid", channel: "hybrid", setup: s.Name(), view: v})
 	}
 	active := []Question{}
 	for _, q := range questions {
@@ -430,11 +432,26 @@ func runUnjudged(ctx context.Context, fs *flag.FlagSet, data *string, rest []str
 	if err != nil {
 		return err
 	}
+	// Work by canonical body, as score does: a body judged through any copy
+	// is judged. Record which system put each pair in its top results, so
+	// the pool bias check covers these setups too.
 	seen := map[[2]string]bool{}
 	pairs := []packetPair{}
+	provenance := map[[2]string]map[string]bool{}
 	for _, s := range systems {
+		source := s.channel
+		if s.setup != "" {
+			source = s.channel + ":" + s.setup
+		}
 		for i, q := range active {
-			r := rankings[s.name][i]
+			r := DistinctBodies(rankings[s.name][i], canon)
+			for _, id := range r[:min(PoolDepth, len(r))] {
+				key := [2]string{q.ID, id}
+				if provenance[key] == nil {
+					provenance[key] = map[string]bool{}
+				}
+				provenance[key][source] = true
+			}
 			for _, id := range r[:min(*depth, len(r))] {
 				key := [2]string{q.ID, id}
 				if _, ok := labels.Grade(q.ID, id); !ok && !seen[key] {
@@ -443,6 +460,9 @@ func runUnjudged(ctx context.Context, fs *flag.FlagSet, data *string, rest []str
 				}
 			}
 		}
+	}
+	if err := addPoolSupplement(*data, provenance); err != nil {
+		return err
 	}
 	if *out == "" {
 		if err := ensurePrivateDir(filepath.Join(*data, "judging")); err != nil {

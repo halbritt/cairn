@@ -47,6 +47,10 @@ func embedWithEndpoint(ctx context.Context, corpus *Corpus, questions []Question
 		}
 	}
 	set.Identity["endpoint"] = e.Base // private file only; never reported
+	docPin, queryPin, err := pinEndpoint(ctx, e, p, set)
+	if err != nil {
+		return err
+	}
 	pending := []Note{}
 	for _, n := range corpus.Notes {
 		if d := set.Docs[n.RecordID]; d == nil || d.Version != n.Version || d.BodySHA256 != n.BodySHA256 {
@@ -77,9 +81,9 @@ func embedWithEndpoint(ctx context.Context, corpus *Corpus, questions []Question
 						jobs = append(jobs, passageJob{doc: n.RecordID, span: s})
 					}
 				}
-				spans, vectors, err := embedPassages(ctx, e, p, bodies, jobs, batch, stats)
+				spans, vectors, err := embedPassages(ctx, e, docPin, p, bodies, jobs, batch, stats)
 				mu.Lock()
-				if err != nil {
+				if err != nil || firstErr != nil {
 					if firstErr == nil {
 						firstErr = err
 					}
@@ -87,9 +91,6 @@ func embedWithEndpoint(ctx context.Context, corpus *Corpus, questions []Question
 					continue
 				}
 				for _, n := range chunk {
-					if set.Dimensions == 0 && len(vectors[n.RecordID]) > 0 {
-						set.Dimensions = len(vectors[n.RecordID][0])
-					}
 					set.Docs[n.RecordID] = &VectorDoc{Version: n.Version, BodySHA256: n.BodySHA256, Spans: spans[n.RecordID], Vectors: vectors[n.RecordID]}
 				}
 				done += len(chunk)
@@ -121,7 +122,8 @@ func embedWithEndpoint(ctx context.Context, corpus *Corpus, questions []Question
 		set.Identity["model_reported"] = e.reportedModel
 	}
 	e.mu.Unlock()
-	set.Identity["oversize_splits"] = strconv.Itoa(stats.splits)
+	splits, _ := strconv.Atoi(set.Identity["oversize_splits"])
+	set.Identity["oversize_splits"] = strconv.Itoa(splits + stats.splits)
 	if err := set.Save(path); err != nil {
 		return err
 	}
@@ -131,7 +133,7 @@ func embedWithEndpoint(ctx context.Context, corpus *Corpus, questions []Question
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err := embedQueries(ctx, set, endpointQueries{e, p}, questions); err != nil {
+	if err := embedQueries(ctx, set, endpointQueries{e, p, queryPin}, questions); err != nil {
 		return err
 	}
 	if err := set.Save(path); err != nil {
@@ -139,6 +141,25 @@ func embedWithEndpoint(ctx context.Context, corpus *Corpus, questions []Question
 	}
 	fmt.Fprintf(stdout, "%s: %d/%d notes, %d dimensions, %d queries; %d passages embedded this run (%d oversize splits) in %s\n", label, set.Coverage(corpus), len(corpus.Notes), set.Dimensions, len(set.Queries), stats.passages, stats.splits, time.Since(start).Round(time.Second))
 	return nil
+}
+
+// pinEndpoint checks, before any batch, that the endpoint serves the model
+// and settings this set was started with (or records them for a new set),
+// and returns the probes that pin every later request.
+func pinEndpoint(ctx context.Context, e *Endpoint, p Preset, set *VectorSet) (*batchPin, *batchPin, error) {
+	if err := pinServer(ctx, e, set); err != nil {
+		return nil, nil, err
+	}
+	c, err := checkProbes(ctx, e, p, set)
+	if err != nil {
+		return nil, nil, err
+	}
+	if old, err := strconv.ParseFloat(set.Identity["probe_min_cosine"], 64); err == nil {
+		c = math.Min(c, old)
+	}
+	set.Identity["probe_min_cosine"] = strconv.FormatFloat(c, 'f', 6, 64)
+	set.Identity["dimensions"] = strconv.Itoa(set.Dimensions)
+	return &batchPin{p.document(probeTexts[0]), set.Probes["document:0"]}, &batchPin{p.query(probeTexts[0]), set.Probes["query:0"]}, nil
 }
 
 func embedQueries(ctx context.Context, set *VectorSet, q QueryEmbedder, questions []Question) error {

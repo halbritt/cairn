@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -59,6 +60,9 @@ type Corpus struct {
 	Meta  SnapshotMeta
 	Notes []Note
 	ByID  map[string]*Note
+
+	canonOnce sync.Once
+	canon     map[string]string
 }
 
 // Eligible notes match what an agent's repository-scoped search can rank:
