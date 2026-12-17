@@ -14,20 +14,12 @@ import (
 	"github.com/halbritt/cairn/artifacts"
 	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/internal/buildinfo"
+	"github.com/halbritt/cairn/internal/statefile"
 	"github.com/halbritt/cairn/localapi"
 )
 
-func invalid(message string) error { return &core.Error{Code: "INVALID_REQUEST", Message: message} }
-func dataDirectory() (string, error) {
-	if configured := os.Getenv("CAIRN_HOME"); configured != "" {
-		return filepath.Abs(configured)
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".local", "share", "cairn"), nil
-}
+func invalid(message string) error   { return &core.Error{Code: "INVALID_REQUEST", Message: message} }
+func dataDirectory() (string, error) { return statefile.DataDir() }
 func databaseURL() (string, error) {
 	if dsn := os.Getenv("CAIRN_DATABASE_URL"); dsn != "" {
 		return dsn, nil

@@ -158,6 +158,33 @@ func TestStoreUpdateRefusesAccessCollectionAndDestinationWidening(t *testing.T) 
 	}
 }
 
+func TestStoreUpdateRefusesIdentityAndEndpointChanges(t *testing.T) {
+	dir := filepath.Join(privateTestDir(t), "installations")
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := testRecordFixture()
+	if err := store.Create(rec); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, mutate := range map[string]func(*Record){
+		"id":         func(r *Record) { r.ID = "codex-000000" },
+		"harness":    func(r *Record) { r.Harness = HarnessClaude },
+		"home":       func(r *Record) { r.Home = "/srv/homes/other" },
+		"socket":     func(r *Record) { r.Connection.Socket = "/srv/other/api.sock" },
+		"token_file": func(r *Record) { r.Connection.TokenFile = "/srv/other/messaging.token" },
+	} {
+		if _, err := store.Update(rec.ID, func(r *Record) error {
+			mutate(r)
+			return nil
+		}); err == nil {
+			t.Fatalf("Update must refuse changing %s", name)
+		}
+	}
+}
+
 func TestStoreRefusesUnsafePermissionsSymlinksAndMismatch(t *testing.T) {
 	base := privateTestDir(t)
 	dir := filepath.Join(base, "installations")
@@ -235,44 +262,51 @@ func TestStoreRefusesUnsafePermissionsSymlinksAndMismatch(t *testing.T) {
 	}
 }
 
-func TestDefaultStoreIsolatedByCAIRNHOMEAndXDG(t *testing.T) {
-	xdg := privateTestDir(t)
+func TestDefaultStoreUsesCairnHomeOrDefaultShareDir(t *testing.T) {
+	fakeHome := privateTestDir(t)
+	defaultDir := filepath.Join(fakeHome, ".local", "share", "cairn")
+	t.Setenv("HOME", fakeHome)
 	t.Setenv("CAIRN_HOME", "")
-	t.Setenv("XDG_CONFIG_HOME", xdg)
-	got, err := DefaultConfigDir()
-	if err != nil || got != filepath.Join(xdg, "cairn") {
-		t.Fatalf("DefaultConfigDir with XDG_CONFIG_HOME: got=%q err=%v", got, err)
-	}
 
-	home1 := privateTestDir(t)
-	home2 := privateTestDir(t)
-	t.Setenv("CAIRN_HOME", home1)
-	s1, err := DefaultStore()
+	unsetCfg, err := DefaultConfigDir()
+	if err != nil || unsetCfg != defaultDir {
+		t.Fatalf("DefaultConfigDir with unset CAIRN_HOME: got=%q want=%q err=%v", unsetCfg, defaultDir, err)
+	}
+	unsetStore, err := DefaultStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	rec := testRecordFixture()
-	if err := s1.Create(rec); err != nil {
+	if err := unsetStore.Create(rec); err != nil {
 		t.Fatal(err)
 	}
 
-	t.Setenv("CAIRN_HOME", home2)
+	t.Setenv("CAIRN_HOME", defaultDir)
+	explicitCfg, err := DefaultConfigDir()
+	if err != nil || explicitCfg != unsetCfg {
+		t.Fatalf("explicit default CAIRN_HOME differed from unset: got=%q want=%q err=%v", explicitCfg, unsetCfg, err)
+	}
+	explicitStore, err := DefaultStore()
+	if err != nil || explicitStore.Dir != unsetStore.Dir {
+		t.Fatalf("explicit default store differed from unset: got=%v want=%q err=%v", explicitStore, unsetStore.Dir, err)
+	}
+	if _, err := explicitStore.Load(rec.ID); err != nil {
+		t.Fatalf("explicit default CAIRN_HOME could not load record written with CAIRN_HOME unset: %v", err)
+	}
+
+	secondHome := privateTestDir(t)
+	t.Setenv("CAIRN_HOME", secondHome)
 	s2, err := DefaultStore()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s1.Dir == s2.Dir {
-		t.Fatalf("two CAIRN_HOME directories must not share store dir %q", s1.Dir)
+	if s2.Dir == unsetStore.Dir {
+		t.Fatalf("second CAIRN_HOME must not share store dir %q", s2.Dir)
 	}
 	if list, err := s2.List(); err != nil || len(list) != 0 {
 		t.Fatalf("second CAIRN_HOME shared records with first: list=%+v err=%v", list, err)
 	}
 	if _, err := s2.Load(rec.ID); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("second CAIRN_HOME loaded first's record: %v", err)
-	}
-
-	t.Setenv("CAIRN_HOME", "relative/cairn")
-	if _, err := DefaultConfigDir(); err == nil {
-		t.Fatal("relative CAIRN_HOME must be refused")
 	}
 }

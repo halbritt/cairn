@@ -169,11 +169,6 @@ func ValidBindingName(name string) bool {
 // IsActive reports whether hooks and tools are permitted to operate.
 func (r Record) IsActive() bool { return r.State == StateActive }
 
-// MessagingEnabled reports whether the installation is active with messaging access and inbox role.
-func (r Record) MessagingEnabled() bool {
-	return r.IsActive() && r.Access == AccessMessaging && r.Roles.Inbox
-}
-
 // Validate checks every field and invariant of an installation record.
 func (r Record) Validate() error {
 	if r.Schema != RecordSchema {

@@ -63,7 +63,7 @@ func TestRecordValidAndRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DecodeRecord(%s): %v", h, err)
 		}
-		if got.ID != rec.ID || got.Harness != h || !got.IsActive() || !got.MessagingEnabled() {
+		if got.ID != rec.ID || got.Harness != h || !got.IsActive() {
 			t.Fatalf("round-trip mismatch for %s: %+v", h, got)
 		}
 	}
@@ -130,8 +130,8 @@ func TestRecordHelpersAndAccessWidening(t *testing.T) {
 	rec := testRecordFixture()
 	for _, st := range []State{StatePending, StateOff} {
 		rec.State = st
-		if rec.IsActive() || rec.MessagingEnabled() {
-			t.Fatalf("state %s must not be active or allow messaging", st)
+		if rec.IsActive() {
+			t.Fatalf("state %s must not be active", st)
 		}
 	}
 

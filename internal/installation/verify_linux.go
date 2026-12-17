@@ -191,21 +191,6 @@ func inspectGeneration(ctx context.Context, manifest Pin, coordIndex int, bound 
 		memPin = &p
 	}
 
-	coordRaw, err := readVerifiedMember(coordPin)
-	if err != nil {
-		return Generation{}, AdoptedProfileInfo{}, err
-	}
-	var memRaw []byte
-	if memPin != nil {
-		memRaw, err = readVerifiedMember(*memPin)
-		if err != nil {
-			return Generation{}, AdoptedProfileInfo{}, err
-		}
-	}
-	if err := ValidateProfilePair(memRaw, coordRaw, bound, bindingPin.Path); err != nil {
-		return Generation{}, AdoptedProfileInfo{}, err
-	}
-
 	launchers, err := verifyGenerationLaunchers(anchors, receiptPin, binPin, memPin, coordPin, coordIndex, bound)
 	if err != nil {
 		return Generation{}, AdoptedProfileInfo{}, err
@@ -230,6 +215,18 @@ func inspectGeneration(ctx context.Context, manifest Pin, coordIndex int, bound 
 			!equalPinPtr(want.Launchers.Coordination2, gen.Launchers.Coordination2) ||
 			!equalPinPtr(want.Launchers.Coordination15, gen.Launchers.Coordination15) {
 			return Generation{}, AdoptedProfileInfo{}, errors.New("generation launcher pins do not match this generation")
+		}
+		return gen, AdoptedProfileInfo{}, nil
+	}
+	coordRaw, err := readVerifiedMember(coordPin)
+	if err != nil {
+		return Generation{}, AdoptedProfileInfo{}, err
+	}
+	var memRaw []byte
+	if memPin != nil {
+		memRaw, err = readVerifiedMember(*memPin)
+		if err != nil {
+			return Generation{}, AdoptedProfileInfo{}, err
 		}
 	}
 	info, err := profileInfoFromBytes(coordRaw, memRaw, bound)

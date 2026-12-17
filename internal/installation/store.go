@@ -15,29 +15,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// DefaultConfigDir returns Cairn's record configuration base directory
-// ($CAIRN_HOME when set, else $XDG_CONFIG_HOME/cairn or ~/.config/cairn).
+// DefaultConfigDir returns Cairn's record base directory ($CAIRN_HOME when set,
+// else ~/.local/share/cairn), matching cmd/cairn's dataDirectory.
 func DefaultConfigDir() (string, error) {
-	if cairnHome := os.Getenv("CAIRN_HOME"); cairnHome != "" {
-		if !canonicalPath(cairnHome) {
-			return "", errors.New("CAIRN_HOME must be a canonical absolute UTF-8 path")
-		}
-		return cairnHome, nil
-	}
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		if !canonicalPath(xdg) {
-			return "", errors.New("XDG_CONFIG_HOME must be a canonical absolute UTF-8 path")
-		}
-		return filepath.Join(xdg, "cairn"), nil
-	}
-	home, err := os.UserHomeDir()
+	dir, err := statefile.DataDir()
 	if err != nil {
 		return "", err
 	}
-	if !canonicalPath(home) {
-		return "", errors.New("user home directory must be a canonical absolute UTF-8 path")
+	if !canonicalPath(dir) {
+		return "", errors.New("cairn home directory must be a canonical absolute UTF-8 path")
 	}
-	return filepath.Join(home, ".config", "cairn"), nil
+	return dir, nil
 }
 
 // Store manages owner-only installation records under a single directory.
@@ -138,8 +126,9 @@ func (s *Store) Update(id string, fn func(*Record) error) (Record, error) {
 	if err := fn(&next); err != nil {
 		return Record{}, err
 	}
-	if next.ID != id {
-		return Record{}, errors.New("installation update cannot change id")
+	if next.ID != existing.ID || next.Harness != existing.Harness || next.Home != existing.Home ||
+		next.Connection.Socket != existing.Connection.Socket || next.Connection.TokenFile != existing.Connection.TokenFile {
+		return Record{}, errors.New("installation update cannot change id, harness, home, socket, or token_file")
 	}
 	if err := CheckAccessNotWidened(
 		existing.Access, next.Access,

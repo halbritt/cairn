@@ -242,6 +242,19 @@ func (s File[T]) writeAtomic(value T) error {
 	return replaceBytes(s.Path, raw, s.TempPattern, s.ioCalls())
 }
 
+// DataDir returns Cairn's home directory ($CAIRN_HOME when set, else
+// ~/.local/share/cairn).
+func DataDir() (string, error) {
+	if configured := os.Getenv("CAIRN_HOME"); configured != "" {
+		return filepath.Abs(configured)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "share", "cairn"), nil
+}
+
 // Replace persists already encoded caller-owned bytes with the same durable
 // boundary as File.Update. The caller must hold its operation's existing lock.
 func Replace(path string, raw []byte) error {
