@@ -1,0 +1,167 @@
+package embeddings
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var (
+	ErrDestination = errors.New("embedding destination is not authorized")
+	ErrRedirect    = errors.New("embedding server answered with a redirect")
+)
+
+// Destination identifies an HTTP endpoint and its pinned IP or local socket.
+// An owner can inspect a TCP destination before granting access.
+type Destination struct {
+	Endpoint string
+	IP       netip.Addr
+	Socket   string
+}
+
+type Permission string
+
+const (
+	OwnerMachine Permission = "owner-machine"
+	AllowPrivate Permission = "allow-private"
+)
+
+// Grant records an operator decision from trusted configuration. OwnerMachine
+// names the host and IP once. AllowPrivate grants the exact URL and IP.
+// Both permissions allow note text and queries.
+type Grant struct {
+	Destination Destination
+	Permission  Permission
+}
+
+// ResolveDestination canonicalizes a base URL or full embeddings URL and
+// selects one address. Resolution sends no text to the embeddings endpoint.
+func ResolveDestination(ctx context.Context, endpoint string) (Destination, error) {
+	return resolveDestination(ctx, endpoint, net.DefaultResolver.LookupNetIP)
+}
+
+func resolveDestination(ctx context.Context, endpoint string, lookup func(context.Context, string, string) ([]netip.Addr, error)) (Destination, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
+		return Destination{}, fmt.Errorf("%w: expected an HTTP(S) embeddings URL without credentials, query or fragment", ErrDestination)
+	}
+	switch p := strings.TrimRight(u.Path, "/"); {
+	case p == "":
+		u.Path = "/v1/embeddings"
+	case path.Clean(p) != p:
+		return Destination{}, fmt.Errorf("%w: invalid endpoint path", ErrDestination)
+	case strings.HasSuffix(p, "/v1"):
+		u.Path = p + "/embeddings"
+	case strings.HasSuffix(p, "/v1/embeddings"):
+		u.Path = p
+	default:
+		return Destination{}, fmt.Errorf("%w: expected an endpoint ending in /v1 or /v1/embeddings", ErrDestination)
+	}
+
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
+	portNumber, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || portNumber == 0 {
+		return Destination{}, fmt.Errorf("%w: invalid port", ErrDestination)
+	}
+	host := strings.ToLower(u.Hostname())
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		ips, err := lookup(ctx, "ip", host)
+		if err != nil {
+			return Destination{}, fmt.Errorf("resolve embedding destination: %w", err)
+		}
+		if len(ips) == 0 {
+			return Destination{}, fmt.Errorf("%w: no address resolved", ErrDestination)
+		}
+		ip = ips[0]
+	}
+	ip = ip.Unmap()
+	if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() || ip.Zone() != "" {
+		return Destination{}, fmt.Errorf("%w: invalid address", ErrDestination)
+	}
+	u.Host = net.JoinHostPort(host, strconv.FormatUint(portNumber, 10))
+	return Destination{Endpoint: u.String(), IP: ip}, nil
+}
+
+func socketDestination(socket string) (Destination, error) {
+	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket || strings.ContainsRune(socket, 0) {
+		return Destination{}, fmt.Errorf("%w: expected a clean absolute Unix socket path", ErrDestination)
+	}
+	return Destination{Endpoint: "http://localhost:80/v1/embeddings", Socket: socket}, nil
+}
+
+func destinationClient(d Destination, grants []Grant, timeout time.Duration) (*http.Client, error) {
+	u, err := url.Parse(d.Endpoint)
+	if err != nil {
+		return nil, ErrDestination
+	}
+	if d.Socket == "" && !authorized(d, u.Hostname(), grants) {
+		return nil, ErrDestination
+	}
+
+	target := net.JoinHostPort(d.IP.String(), u.Port())
+	dialer := &net.Dialer{Timeout: timeout}
+	transport := &http.Transport{
+		// An explicit transport with no Proxy function ignores proxy env.
+		DialContext: func(ctx context.Context, network, authority string) (net.Conn, error) {
+			if authority != u.Host {
+				return nil, ErrDestination
+			}
+			if d.Socket != "" {
+				return dialer.DialContext(ctx, "unix", d.Socket)
+			}
+			return dialer.DialContext(ctx, network, target)
+		},
+		IdleConnTimeout:        90 * time.Second,
+		TLSHandshakeTimeout:    timeout,
+		MaxIdleConnsPerHost:    2,
+		MaxResponseHeaderBytes: 64 << 10,
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return ErrRedirect
+		},
+	}, nil
+}
+
+func authorized(d Destination, host string, grants []Grant) bool {
+	literal, _ := netip.ParseAddr(host)
+	if d.IP.IsLoopback() && (literal.Unmap() == d.IP || host == "localhost" || host == "localhost.") {
+		return true
+	}
+	for _, grant := range grants {
+		if grant.Destination.IP != d.IP {
+			continue
+		}
+		switch grant.Permission {
+		case AllowPrivate:
+			if grant.Destination == d {
+				return true
+			}
+		case OwnerMachine:
+			u, err := url.Parse(grant.Destination.Endpoint)
+			if err == nil && u.Hostname() == host {
+				return true
+			}
+		}
+	}
+	return false
+}

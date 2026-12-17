@@ -1,7 +1,6 @@
 package retrievaleval
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,9 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/halbritt/cairn/internal/embeddings"
 	"github.com/halbritt/cairn/semantic"
 )
 
@@ -77,28 +75,7 @@ func SplitPassages(body string, window, stride, maxPassages int) [][2]int {
 			window = stride
 		}
 	}
-	spans := [][2]int{}
-	start := 0
-	for {
-		end := start + window
-		if end >= n {
-			spans = append(spans, [2]int{start, n - start})
-			break
-		}
-		end = backToBoundary(body, start, end, window/5)
-		spans = append(spans, [2]int{start, end - start})
-		next := start + stride
-		if next >= end {
-			next = end
-		}
-		// Moving forward to a word start must not pass this window's end,
-		// or the bytes between would belong to no passage.
-		next = min(forwardToWordStart(body, next, stride/5), end)
-		if next <= start {
-			next = end
-		}
-		start = next
-	}
+	spans := embeddings.SplitWindows(body, window, stride)
 	out := spans[:0]
 	for _, s := range spans {
 		if s[1] > 0 && strings.TrimSpace(body[s[0]:s[0]+s[1]]) != "" {
@@ -109,34 +86,6 @@ func SplitPassages(body string, window, stride, maxPassages int) [][2]int {
 		return [][2]int{{0, n}}
 	}
 	return out
-}
-
-// backToBoundary moves end back to just after whitespace within slack bytes,
-// else to a rune start.
-func backToBoundary(body string, start, end, slack int) int {
-	for i := end; i > end-slack && i > start+1; i-- {
-		if r, _ := utf8.DecodeLastRuneInString(body[:i]); unicode.IsSpace(r) {
-			return i
-		}
-	}
-	for end > start+1 && !utf8.RuneStart(body[end]) {
-		end--
-	}
-	return end
-}
-
-func forwardToWordStart(body string, at, slack int) int {
-	for at < len(body) && !utf8.RuneStart(body[at]) {
-		at++
-	}
-	for i := at; i < at+slack && i < len(body); {
-		r, size := utf8.DecodeRuneInString(body[i:])
-		if unicode.IsSpace(r) {
-			return i + size
-		}
-		i += size
-	}
-	return at
 }
 
 // Endpoint is an OpenAI-style embeddings client: POST {base}/embeddings with
@@ -153,18 +102,7 @@ type Endpoint struct {
 	reportedModel string
 }
 
-type embeddingRequest struct {
-	Model string   `json:"model,omitempty"`
-	Input []string `json:"input"`
-}
-
-type embeddingResponse struct {
-	Model string `json:"model"`
-	Data  []struct {
-		Index     int       `json:"index"`
-		Embedding []float32 `json:"embedding"`
-	} `json:"data"`
-}
+type embeddingRequest = embeddings.Request
 
 // errInputRefused marks a server refusal of the inputs themselves (4xx or a
 // 500 that names the input), which splitting may cure; transport failures
@@ -187,31 +125,17 @@ func (e *Endpoint) embedReport(ctx context.Context, inputs []string) ([][]float3
 	if err != nil {
 		return nil, "", err
 	}
-	var parsed embeddingResponse
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, "", fmt.Errorf("decode embeddings: %w", err)
+	out, model, err := embeddings.DecodeResponse(raw, len(inputs))
+	if err != nil {
+		return nil, "", err
 	}
-	if len(parsed.Data) != len(inputs) {
-		return nil, "", fmt.Errorf("endpoint returned %d embeddings for %d inputs", len(parsed.Data), len(inputs))
-	}
-	out := make([][]float32, len(inputs))
-	for _, d := range parsed.Data {
-		if d.Index < 0 || d.Index >= len(inputs) || out[d.Index] != nil || len(d.Embedding) == 0 {
-			return nil, "", fmt.Errorf("endpoint returned an invalid embedding index")
-		}
-		out[d.Index] = d.Embedding
-	}
-	for _, v := range out {
-		if len(v) != len(out[0]) {
-			return nil, "", fmt.Errorf("endpoint returned embeddings of different widths")
-		}
-	}
+
 	e.mu.Lock()
-	if parsed.Model != "" {
-		e.reportedModel = parsed.Model
+	if model != "" {
+		e.reportedModel = model
 	}
 	e.mu.Unlock()
-	return out, parsed.Model, nil
+	return out, model, nil
 }
 
 // post sends one JSON request to {base}{path}. A refusal of the input
@@ -228,15 +152,7 @@ func (e *Endpoint) post(ctx context.Context, path string, body []byte) ([]byte, 
 			case <-time.After(time.Duration(attempt*attempt) * time.Second):
 			}
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(e.Base, "/")+path, bytes.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if e.APIKey != "" {
-			req.Header.Set("Authorization", "Bearer "+e.APIKey)
-		}
-		resp, err := e.Client.Do(req)
+		raw, status, err := embeddings.PostJSON(ctx, e.Client, strings.TrimRight(e.Base, "/")+path, e.APIKey, body, 512<<20)
 		if err != nil {
 			if errors.Is(err, errRedirect) {
 				return nil, err
@@ -244,22 +160,17 @@ func (e *Endpoint) post(ctx context.Context, path string, body []byte) ([]byte, 
 			lastErr = err
 			continue
 		}
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 512<<20))
-		resp.Body.Close()
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
+
+		if status != http.StatusOK {
 			msg := strings.ToLower(string(raw))
-			switch resp.StatusCode {
+			switch status {
 			case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed:
-				return nil, fmt.Errorf("HTTP %d from %s: %.200s", resp.StatusCode, e.Base, raw)
+				return nil, fmt.Errorf("HTTP %d from %s: %.200s", status, e.Base, raw)
 			}
-			if resp.StatusCode/100 == 4 || strings.Contains(msg, "too large") || strings.Contains(msg, "too long") || strings.Contains(msg, "context") || strings.Contains(msg, "token") || strings.Contains(msg, "batch size") {
-				return nil, fmt.Errorf("%w: HTTP %d: %.200s", errInputRefused, resp.StatusCode, raw)
+			if status/100 == 4 || strings.Contains(msg, "too large") || strings.Contains(msg, "too long") || strings.Contains(msg, "context") || strings.Contains(msg, "token") || strings.Contains(msg, "batch size") {
+				return nil, fmt.Errorf("%w: HTTP %d: %.200s", errInputRefused, status, raw)
 			}
-			lastErr = fmt.Errorf("HTTP %d: %.200s", resp.StatusCode, raw)
+			lastErr = fmt.Errorf("HTTP %d: %.200s", status, raw)
 			continue
 		}
 		return raw, nil
@@ -354,7 +265,7 @@ func embedPassages(ctx context.Context, e *Endpoint, pin *batchPin, p Preset, bo
 			return fmt.Errorf("passage of %d bytes refused after %d splits: %w", j.span[1], j.depth, err)
 		}
 		body := bodies[j.doc]
-		mid := backToBoundary(body, j.span[0], j.span[0]+j.span[1]/2, j.span[1]/4)
+		mid := embeddings.BackToBoundary(body, j.span[0], j.span[0]+j.span[1]/2, j.span[1]/4)
 		stats.mu.Lock()
 		stats.splits++
 		stats.mu.Unlock()

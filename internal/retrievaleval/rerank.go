@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/halbritt/cairn/internal/embeddings"
 )
 
 // Reranking reorders the first k notes of a ranking by a cross-encoder's
@@ -319,7 +321,7 @@ func (r *Reranker) scoreNotes(ctx context.Context, question string, notes []*Not
 			return fmt.Errorf("rerank window of %d bytes refused after %d splits: %w", w.span[1], w.depth, err)
 		}
 		body := notes[w.note].Body
-		mid := backToBoundary(body, w.span[0], w.span[0]+w.span[1]/2, w.span[1]/4)
+		mid := embeddings.BackToBoundary(body, w.span[0], w.span[0]+w.span[1]/2, w.span[1]/4)
 		splits++
 		if err := run([]window{{w.note, [2]int{w.span[0], mid - w.span[0]}, w.depth + 1}}); err != nil {
 			return err

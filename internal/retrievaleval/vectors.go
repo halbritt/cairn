@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/halbritt/cairn/internal/embeddings"
 )
 
 const VectorSchema = "cairn.retrieval-eval.vectors/1"
@@ -102,21 +104,7 @@ func (v *VectorSet) Coverage(c *Corpus) int {
 	return n
 }
 
-func normalized(v []float32) []float32 {
-	sum := 0.0
-	for _, x := range v {
-		sum += float64(x) * float64(x)
-	}
-	out := make([]float32, len(v))
-	if sum == 0 {
-		return out
-	}
-	scale := 1 / math.Sqrt(sum)
-	for i, x := range v {
-		out[i] = float32(float64(x) * scale)
-	}
-	return out
-}
+func normalized(v []float32) []float32 { return embeddings.Normalize(v) }
 
 // truncate keeps the leading dimensions (Matryoshka) and renormalizes.
 func truncate(v []float32, dims int) []float32 {
