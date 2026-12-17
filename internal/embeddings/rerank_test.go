@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -96,4 +97,60 @@ func TestRerankRedirect(t *testing.T) {
 		t.Fatalf("redirect error=%v, forwards=%d", err, forwarded.Load())
 	}
 	assertWarning(t, err, RerankServer, Failed)
+}
+
+// The scored setup: long notes go in 6,000-byte windows with a 5,000-byte
+// stride, at most 16 windows per request, and take their best window's
+// score; a refused window is split rather than failing the call.
+func TestRerankScoresWindowsAndSplitsRefusals(t *testing.T) {
+	var requests [][]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req RerankRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Query != "kite" || req.TopN != len(req.Documents) {
+			t.Errorf("request %+v, %v", req, err)
+		}
+		requests = append(requests, req.Documents)
+		results := []string{}
+		for i, doc := range req.Documents {
+			if len(doc) > 5000 && strings.Contains(doc, "refuse") {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"error":{"message":"input is too large to process. increase the physical batch size"}}`)
+				return
+			}
+			score := 0.1
+			if strings.Contains(doc, "KITE") {
+				score = 0.9
+			}
+			results = append(results, fmt.Sprintf(`{"index":%d,"relevance_score":%g}`, i, score))
+		}
+		fmt.Fprintf(w, `{"results":[%s]}`, strings.Join(results, ","))
+	}))
+	defer server.Close()
+	r, err := OpenReranker(t.Context(), EndpointConfig{Endpoint: server.URL + "/v1/rerank"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	long := strings.Repeat("word ", 2000) + "KITE " + strings.Repeat("word ", 400)
+	notes := []string{"short note", long, "", strings.Repeat("refuse ", 900)}
+	for range 14 {
+		notes = append(notes, "filler")
+	}
+	scores, err := r.Scores(t.Context(), "kite", notes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scores[0] != 0.1 || scores[1] != 0.9 || scores[2] != -math.MaxFloat64 || scores[3] != 0.1 {
+		t.Fatalf("scores = %v", scores[:4])
+	}
+	if len(requests[0]) != 16 || len(requests[0][1]) > 6000 || len(requests[0][2]) > 6000 {
+		t.Fatalf("first request has %d windows", len(requests[0]))
+	}
+	for _, docs := range requests {
+		for _, doc := range docs {
+			if doc == "" || doc == long {
+				t.Fatal("sent an empty note or a long note whole")
+			}
+		}
+	}
 }

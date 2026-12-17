@@ -54,6 +54,16 @@ func ResolveDestination(ctx context.Context, endpoint string) (Destination, erro
 	return resolveDestination(ctx, endpoint, resource, net.DefaultResolver.LookupNetIP)
 }
 
+// ResolveServer is ResolveDestination for a known server, so a reranker's
+// base URL selects the rerank path.
+func ResolveServer(ctx context.Context, endpoint string, server Server) (Destination, error) {
+	resource := "embeddings"
+	if server == RerankServer {
+		resource = "rerank"
+	}
+	return resolveDestination(ctx, endpoint, resource, net.DefaultResolver.LookupNetIP)
+}
+
 func resolveDestination(ctx context.Context, endpoint, resource string, lookup func(context.Context, string, string) ([]netip.Addr, error)) (Destination, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
