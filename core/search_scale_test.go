@@ -63,13 +63,26 @@ func seedScaleNotesWith(t testing.TB, s *Store, repo string, n int, seed uint64,
 	ctx := context.Background()
 	rng := rand.New(rand.NewPCG(seed, 1114))
 	zipf := rand.NewZipf(rng, 1.07, 2, uint64(len(scaleVocabulary)-1))
-	ids := make([]string, n)
-	records := make([][]any, n)
-	versions := make([][]any, n)
+	ids, bodies := make([]string, n), make([]string, n)
 	for i := range n {
-		ids[i] = uuid.NewString()
-		records[i] = []any{ids[i], 1, "shareable"}
-		versions[i] = []any{ids[i], 1, "note", prefix + scaleBody(rng, zipf), repo, "*", "*", "self", "A"}
+		ids[i], bodies[i] = uuid.NewString(), prefix+scaleBody(rng, zipf)
+	}
+	seedNotes(t, s, repo, ids, bodies)
+	if _, err := s.pool.Exec(ctx, `ANALYZE cairn.memory_record; ANALYZE cairn.record_version`); err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+// seedNotes inserts active shareable repository-wide notes in one transaction,
+// so they share one written_at.
+func seedNotes(t testing.TB, s *Store, repo string, ids, bodies []string) {
+	t.Helper()
+	ctx := context.Background()
+	records, versions := make([][]any, len(ids)), make([][]any, len(ids))
+	for i, id := range ids {
+		records[i] = []any{id, 1, "shareable"}
+		versions[i] = []any{id, 1, "note", bodies[i], repo, "*", "*", "self", "A"}
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -88,10 +101,6 @@ func seedScaleNotesWith(t testing.TB, s *Store, repo string, n int, seed uint64,
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.pool.Exec(ctx, `ANALYZE cairn.memory_record; ANALYZE cairn.record_version`); err != nil {
-		t.Fatal(err)
-	}
-	return ids
 }
 
 func scaleSizes(t *testing.T) []int {

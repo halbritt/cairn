@@ -69,12 +69,13 @@ func (s *Store) scopedScanLimit() int {
 // of the bound goes to the ordinary (A) records the destination may see, most
 // specific scope first, then most recently written. Records a destination may
 // not see take no room and are not counted, so neither the window, its count
-// nor a refusal discloses a local optional record. The kept records (exact
-// references and, for rechecks, the delivered records) are evaluated as well,
-// so a pull by record ID still reaches an older note and an unrelated newer
-// note cannot make a delivered one stale. Last, the visible counterparts of
-// open conflicts are added, so a window never splits a dispute. Only visible
-// privileged records beyond the bound still refuse.
+// nor a refusal discloses a local optional record. The kept records the
+// destination may see (exact references and, for rechecks, the delivered
+// records) are evaluated as well, so a pull by record ID still reaches an
+// older note and an unrelated newer note cannot make a delivered one stale. Last, the visible counterparts of open conflicts
+// with visible evaluated records are added, those of kept records first, so a
+// window never splits a dispute. Only visible privileged records beyond the
+// bound still refuse.
 func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, dest Destination, keep []string) ([]string, int, error) {
 	limit := s.scopedScanLimit()
 	rows, err := tx.Query(ctx, `SELECT m.record_id::text`+scopedRecords+` ORDER BY m.record_id LIMIT $4`, scope.Repo, scope.TaskID, scope.RunID, limit+1)
@@ -172,25 +173,64 @@ func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, 
 		}
 		return added, rows.Err()
 	}
+	// Only records the destination may see seed anything below: a hosted
+	// search that names a local record by ID must behave as for an unknown ID.
+	disclosed := make(map[string]bool, len(ids))
+	for _, id := range privileged {
+		disclosed[id] = true
+	}
+	for _, id := range ids[len(ids)-window:] {
+		disclosed[id] = true
+	}
 	if len(keep) > 0 {
-		kept, err := add(` AND m.record_id=ANY($5::uuid[]) ORDER BY m.record_id`, len(keep), keep)
+		kept, err := add(` AND ($4 OR m.sensitivity='shareable') AND m.record_id=ANY($5::uuid[]) ORDER BY m.record_id`, len(keep), keep)
 		if err != nil {
 			return nil, 0, err
+		}
+		for _, id := range kept {
+			disclosed[id] = true
 		}
 		ids = append(ids, kept...)
 	}
 	// Advisory qualification omits a group whole unless every position is
 	// evaluated, so close the window over open conflicts. A qualifying
-	// component has at most 16 members, so 16 rounds connect it.
-	frontier, spare := ids, maxConflictCounterparts
-	for round := 0; round < 16 && len(frontier) > 0 && spare > 0; round++ {
-		frontier, err = add(` AND ($4 OR m.sensitivity='shareable') AND m.record_id IN (SELECT o.record_id FROM cairn.conflict_member c JOIN cairn.conflict_group g USING(conflict_id) JOIN cairn.conflict_member o USING(conflict_id)
+	// component has at most 16 members, so 16 rounds connect it. The kept
+	// records go first, so unrelated disputes cannot use up the allowance
+	// before the counterparts of a requested or delivered record.
+	spare := maxConflictCounterparts
+	counterparts := func(frontier []string) error {
+		for round := 0; round < 16 && len(frontier) > 0 && spare > 0; round++ {
+			var err error
+			frontier, err = add(` AND ($4 OR m.sensitivity='shareable') AND m.record_id IN (SELECT o.record_id FROM cairn.conflict_member c JOIN cairn.conflict_group g USING(conflict_id) JOIN cairn.conflict_member o USING(conflict_id)
  WHERE g.resolved_event IS NULL AND c.record_id=ANY($5::uuid[])) ORDER BY m.record_id`, spare, frontier)
-		if err != nil {
-			return nil, 0, err
+			if err != nil {
+				return err
+			}
+			spare -= len(frontier)
+			ids = append(ids, frontier...)
+			for _, id := range frontier {
+				disclosed[id] = true
+			}
 		}
-		spare -= len(frontier)
-		ids = append(ids, frontier...)
+		return nil
+	}
+	var seeds []string
+	for _, id := range keep {
+		if disclosed[id] && !slices.Contains(seeds, id) {
+			seeds = append(seeds, id)
+		}
+	}
+	if err = counterparts(seeds); err != nil {
+		return nil, 0, err
+	}
+	seeds = seeds[:0]
+	for _, id := range ids {
+		if disclosed[id] {
+			seeds = append(seeds, id)
+		}
+	}
+	if err = counterparts(seeds); err != nil {
+		return nil, 0, err
 	}
 	slices.Sort(ids)
 	return ids, unscanned, nil

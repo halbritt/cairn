@@ -523,3 +523,136 @@ func TestFailureMatchesCoverEveryScannedRecord(t *testing.T) {
 		t.Fatalf("failure-match replay: %v", err)
 	}
 }
+
+// A hosted search that names a local record by ID, or evaluates a local
+// required instruction, must behave as if that record did not exist: its
+// visible conflict counterparts must not enter the window or change the
+// SCAN_LIMIT count.
+func TestHostedScanLocalRecordsSeedNothing(t *testing.T) {
+	ctx := context.Background()
+	s, root := testOperator(t)
+	repo := uuid.NewString()
+	create := func(body, sensitivity string) string {
+		t.Helper()
+		d := projectNote(repo)
+		d.Body, d.Sensitivity = body, sensitivity
+		r, err := s.Create(ctx, CreateRequest{uuid.NewString(), d})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.RecordID
+	}
+	dispute := func(a, b string) {
+		t.Helper()
+		if _, err := s.Dispute(ctx, DisputeRequest{uuid.NewString(), []string{a, b}, "These positions disagree"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Oldest first; the window of three holds the newest three.
+	counterpart := create("needlequartz visible counterpart", "shareable")
+	private := create("needlequartz private position", "local")
+	dispute(private, counterpart)
+	d := projectNote(repo)
+	d.Kind, d.Body, d.Sensitivity, d.Pins = "instruction", "Always keep the private check.", "local", &Applicability{TaskClass: "elsewhere"}
+	instruction, err := s.Issue(ctx, IssueRequest{RequestID: uuid.NewString(), Draft: d, GrantID: root.ID, Mandatory: true, PolicyKey: "private-check", Reason: "Required context"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := create("needlequartz second visible counterpart", "shareable")
+	dispute(instruction.RecordID, second)
+	var newer []string
+	for i := range 3 {
+		newer = append(newer, create(fmt.Sprintf("filler newer %d", i), "shareable"))
+	}
+	s.scanLimit = 3
+	hosted := Destination{"hosted", false}
+	scope := Scope{repo, "task", "run"}
+	window := sortedIDs(newer...)
+	refs := func(id string) IndexRefsResult {
+		t.Helper()
+		result, err := s.IndexRefs(ctx, CompileRequest{RequestID: uuid.NewString(), Scope: scope, Purpose: "context", AvailableTokens: 32000, Context: &ContextPins{TaskClass: "here"}, ExactRefs: []RecordVersionRef{{id, 1}}}, hosted)
+		if err != nil || len(result.Statuses) != 1 || result.Statuses[0].Status != "unavailable" {
+			t.Fatalf("hosted reference: %+v %v", result.Statuses, err)
+		}
+		return result
+	}
+	for label, result := range map[string]IndexRefsResult{"local note": refs(private), "unknown note": refs(uuid.NewString())} {
+		if got := result.Index.Package.Semantic.Omitted["SCAN_LIMIT"]; got != 2 {
+			t.Fatalf("%s reference: SCAN_LIMIT %d, want 2", label, got)
+		}
+		if got := retainedCandidateIDs(t, s, result.Index.Package.ReceiptID); !slices.Equal(got, window) {
+			t.Fatalf("%s reference window\n got %v\nwant %v", label, got, window)
+		}
+	}
+	index, err := s.Index(ctx, CompileRequest{RequestID: uuid.NewString(), Scope: scope, Query: "needlequartz", Purpose: "context", AvailableTokens: 32000, Context: &ContextPins{TaskClass: "here"}}, hosted)
+	if err != nil || index.Package.Semantic.Omitted["SCAN_LIMIT"] != 2 {
+		t.Fatalf("hosted search: %+v %v", index.Package.Semantic.Omitted, err)
+	}
+	if got := retainedCandidateIDs(t, s, index.Package.ReceiptID); !slices.Equal(got, window) {
+		t.Fatalf("hosted search window\n got %v\nwant %v", got, window)
+	}
+}
+
+// The counterpart allowance serves the records a request names or a receipt
+// delivered before any other: more than 1,000 unrelated disputes whose
+// counterparts sort first must not split a requested or delivered dispute.
+func TestKeptRecordsTakeConflictCounterpartsFirst(t *testing.T) {
+	ctx := context.Background()
+	s, _ := testOperator(t)
+	repo := uuid.NewString()
+	var positions []string
+	for _, body := range []string{"needlequartz first position", "needlequartz second position"} {
+		d := projectNote(repo)
+		d.Body, d.Sensitivity = body, "shareable"
+		r, err := s.Create(ctx, CreateRequest{uuid.NewString(), d})
+		if err != nil {
+			t.Fatal(err)
+		}
+		positions = append(positions, r.RecordID)
+	}
+	if _, err := s.Dispute(ctx, DisputeRequest{uuid.NewString(), positions, "These positions disagree"}); err != nil {
+		t.Fatal(err)
+	}
+	hosted := Destination{"hosted", false}
+	scope := Scope{repo, "task", "run"}
+	// Delivered while the scope is small.
+	index, err := s.Index(ctx, CompileRequest{RequestID: uuid.NewString(), Scope: scope, Query: "needlequartz", Purpose: "context", AvailableTokens: 32000, AdvisoryConflicts: true}, hosted)
+	if err != nil || len(index.Handles) != 2 {
+		t.Fatalf("delivery: %+v %v", index.Package.Semantic.Index, err)
+	}
+	// 1,001 old notes whose IDs sort before every random UUID, then 1,001
+	// newer notes that fill the window, each disputing one old note.
+	far, near := make([]string, 1001), make([]string, 1001)
+	for i := range far {
+		far[i] = fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1)
+		near[i] = uuid.NewString()
+	}
+	if slices.Max(far) >= min(positions[0], positions[1]) {
+		t.Fatal("fixture IDs do not sort before the disputed positions")
+	}
+	bodies := make([]string, len(far))
+	for i := range bodies {
+		bodies[i] = fmt.Sprintf("filler crowd %d", i)
+	}
+	seedNotes(t, s, repo, far, bodies)
+	seedNotes(t, s, repo, near, bodies)
+	if _, err = s.pool.Exec(ctx, `WITH pairs AS (SELECT gen_random_uuid() id,n,f FROM unnest($2::uuid[],$3::uuid[]) AS p(n,f)),
+ groups AS (INSERT INTO cairn.conflict_group(conflict_id,repo,reason,opened_by) SELECT id,$1,'Unrelated fixture dispute','agent:scale-fixture' FROM pairs)
+ INSERT INTO cairn.conflict_member(conflict_id,record_id,version) SELECT id,n,1 FROM pairs UNION ALL SELECT id,f,1 FROM pairs`, repo, near, far); err != nil {
+		t.Fatal(err)
+	}
+	s.scanLimit = 1001
+	for _, handle := range index.Handles {
+		expanded, err := s.Expand(ctx, ExpandRequest{RequestID: uuid.NewString(), ReceiptID: index.Package.ReceiptID, Handle: handle.Handle}, hosted)
+		if err != nil || len(expanded.Competing) != 1 {
+			t.Fatalf("pull of a delivered disputed position: %+v %v", expanded, err)
+		}
+	}
+	refs, err := s.IndexRefs(ctx, CompileRequest{RequestID: uuid.NewString(), Scope: scope, Purpose: "context", AvailableTokens: 32000, AdvisoryConflicts: true, ExactRefs: []RecordVersionRef{{positions[0], 1}}}, hosted)
+	if err != nil || len(refs.Statuses) != 1 || refs.Statuses[0].Status != "included" {
+		t.Fatalf("requested disputed position: %+v %v", refs.Statuses, err)
+	}
+	if retained := retainedCandidateIDs(t, s, refs.Index.Package.ReceiptID); !slices.Contains(retained, positions[1]) {
+		t.Fatal("the requested position's counterpart was not evaluated")
+	}
+}

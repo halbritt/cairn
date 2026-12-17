@@ -272,15 +272,20 @@ that applies refuses with `POLICY_UNENFORCEABLE` as in a smaller scope.
 
 Some notes outside the window are evaluated as well:
 
-- Exact references, such as `index-refs` requests, so a pull by record ID still
-  reaches an older note.
-- The visible notes on the other side of an open conflict with an evaluated
-  note, so a window never splits an advisory conflict group. A search adds at
-  most 1,000 of them.
+- Exact references that the destination may see, such as `index-refs`
+  requests, so a pull by record ID still reaches an older note.
 - In a pull or launch check, the notes that the receipt returned. A newer,
   unrelated note therefore does not make them stale. The pull still fails with
   `STALE_HANDLE`, and the launch check with `STALE_PACKAGE`, when a returned
   note, its competing positions or the required instructions changed.
+- The visible notes on the other side of an open conflict with an evaluated
+  note that the destination may see, so a window never splits an advisory
+  conflict group. A search adds at most 1,000 of them. The counterparts of the
+  exact references and returned notes come first, so unrelated conflicts cannot
+  use up the allowance before them.
+
+A hosted search that names a local note by record ID therefore evaluates the
+same notes as one that names an unknown ID.
 
 Word rarity, search by meaning, failure-signature matches and page offsets use
 only the evaluated notes. The search refuses with `BUDGET_REFUSED` only when the

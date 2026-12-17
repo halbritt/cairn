@@ -17,7 +17,7 @@ processes.
   fail with `BUDGET_REFUSED`. A scope of up to 15,000 notes is now evaluated
   whole, with about 60% less server CPU per note. A larger scope evaluates its
   privileged notes and the newest, most specific ordinary notes up to that
-  limit, plus any exact references and the other sides of their open
+  limit, plus any visible exact references and the other sides of their open
   conflicts, and counts the rest in `omitted.SCAN_LIMIT`. Pulls and launch
   checks also evaluate the notes their receipt returned. Page offsets and
   failure-signature matching no longer stop at 10,000. See
