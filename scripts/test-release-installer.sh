@@ -23,6 +23,11 @@ cat > "$scratch/bin/curl" <<'CURL'
 #!/bin/sh
 set -eu
 test "${NETWORK_FAILURE:-0}" = 0 || exit 7
+case " $* " in
+    *" --max-time "*) exit 28 ;;
+    *" --connect-timeout 15 --speed-limit 1024 --speed-time 60 "*) ;;
+    *) exit 2 ;;
+esac
 case "$*" in
     *"--proto =https --proto-redir =https"*) ;;
     *) exit 2 ;;

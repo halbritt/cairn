@@ -9,8 +9,9 @@
     }
 
     download() {
+        # Allow slow links to finish the model archive, but stop stalled transfers.
         curl -q --proto '=https' --proto-redir '=https' --fail --silent \
-            --show-error --location --connect-timeout 15 --max-time 180 \
+            --show-error --location --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
             --output "$2" "$1"
     }
 
