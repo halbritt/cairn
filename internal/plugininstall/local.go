@@ -75,7 +75,11 @@ func nativeStage(p publication, step func(string) error, run func(string) error)
 func (p publication) plugin(name string) string { return filepath.Join(p.root, "plugins", name) }
 
 func (p publication) directory(name, destination string) packageDir {
-	return packageDir{Path: destination, Source: p.plugin(name), SHA256: p.packages[name].SHA256}
+	d := packageDir{Path: destination, Source: p.plugin(name), SHA256: p.packages[name].SHA256}
+	if p.kind == "agy" || p.kind == "hermes" {
+		d.StageRoot = filepath.Dir(filepath.Dir(destination))
+	}
+	return d
 }
 
 // Read the profile selected by the shipped legacy installer. A retained
@@ -83,7 +87,7 @@ func (p publication) directory(name, destination string) packageDir {
 func (l *legacy) hookProfile(path, event, want string, argv []string) error {
 	role, profile, err := legacyHook(hookRow{Type: "command", Command: displayArgv(argv)})
 	if err != nil || role == "" || want != "" && role != want {
-		return fmt.Errorf("%s %s: unrecognized Cairn hook", path, event)
+		return fmt.Errorf("%s: commands.%s is not a supported Cairn command; select the original launcher and its profile", path, event)
 	}
 	slot := &l.coord
 	if role == "memory" {
@@ -96,7 +100,7 @@ func (l *legacy) hookProfile(path, event, want string, argv []string) error {
 		}
 	}
 	if *slot != "" && *slot != profile {
-		return fmt.Errorf("%s: conflicting Cairn %s profiles", path, role)
+		return fmt.Errorf("%s: commands.%s selects a different %s profile; point the commands at one profile before switching", path, event, role)
 	}
 	*slot = profile
 	return nil
@@ -146,7 +150,7 @@ func (l *legacy) mcpJSON(path string, container []string, settings map[string]js
 			l.blockers = append(l.blockers, fmt.Sprintf("%s %v %s", path, container, name))
 			continue
 		}
-		l.server(fields, path)
+		l.server(fields, path+" "+strings.Join(append(slices.Clone(container), name), "."))
 		l.edits = append(l.edits, entry{Path: path, Key: append(slices.Clone(container), name), Before: servers[name]})
 	}
 	return nil
@@ -169,7 +173,7 @@ func eachProject(project, home string, inspect func(string) error) error {
 }
 
 // Legacy source adapters select Go commands in dedicated JSON files.
-func (l *legacy) commandConfig(path, role string) error {
+func (l *legacy) commandConfig(path, role string, commandOnly bool) error {
 	var config struct {
 		Commands map[string][]string
 		Engine   string `json:"engine_config"`
@@ -181,17 +185,22 @@ func (l *legacy) commandConfig(path, role string) error {
 		}
 		return err
 	}
-	for event, argv := range config.Commands {
-		if err := l.hookProfile(path, event, role, argv); err != nil {
+	for _, event := range slices.Sorted(maps.Keys(config.Commands)) {
+		if err := l.hookProfile(path, event, role, config.Commands[event]); err != nil {
 			return err
 		}
 	}
-	selected, explicit := l.memory, config.Engine
+	selected, explicit, field := l.memory, config.Engine, "engine_config"
 	if role == "coordination" {
-		selected, explicit = l.coord, config.Config
+		selected, explicit, field = l.coord, config.Config, "config"
 	}
-	if selected == "" || explicit != "" && explicit != selected {
-		return fmt.Errorf("%s: legacy Cairn commands do not select one identifiable %s profile", path, role)
+	if len(config.Commands) == 0 || selected == "" {
+		return fmt.Errorf("%s: commands has no %s profile; restore the legacy launcher configuration", path, role)
+	}
+	// stage_lifecycle_hooks.py carries the previous settings forward and
+	// replaces commands with receipt-pinned argv. OpenCode reads only commands.
+	if !commandOnly && explicit != "" && explicit != selected {
+		return fmt.Errorf("%s: %s disagrees with commands; restore the profile selected by the legacy launcher", path, field)
 	}
 	return nil
 }

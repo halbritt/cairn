@@ -214,11 +214,32 @@ func (m muse) packagePlan(ctx context.Context, p publication, step func(string) 
 				return fmt.Errorf("Muse cached package %s differs from the rendered package", name)
 			}
 			entries = append(entries, entry{Path: m.registry(), Key: []string{"plugins", id}, After: reg[id], Added: true, Default: []byte("{\"version\":1}\n")})
-			dirs = append(dirs, p.directory(name, filepath.Join(m.home, info.Cache)))
+			dirs = append(dirs, m.pruneCache(p.directory(name, filepath.Join(m.home, info.Cache))))
 		}
 		return nil
 	})
 	return
+}
+
+func (m muse) manualSwitch() bool { return false }
+
+func (m muse) splitPlan(entries []entry, dirs []packageDir, old legacy) ([]entry, []packageDir, []entry, []packageDir) {
+	if slices.ContainsFunc(old.edits, func(e entry) bool { return e.Path == m.registry() }) {
+		// Keep the legacy bundle's skill visible pending approval. Publish
+		// the replacement skill when the legacy registration is removed.
+		return entries[:1], dirs, entries[1:], nil
+	}
+	return entries, dirs, nil, nil
+}
+
+func (m muse) pruneCache(d packageDir) packageDir {
+	for dir := filepath.Dir(d.Path); dir != filepath.Dir(filepath.Dir(m.home)); dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		d.Prune = append(d.Prune, dir)
+	}
+	return d
 }
 
 func (m muse) approval(ctx context.Context, p publication) (string, error) {
@@ -320,6 +341,9 @@ func (m muse) planSkillUpdate(ctx context.Context, p publication, swap skillSwap
 		return nil, err
 	}
 	old := reg["cairn-skill"]
+	if old == nil && p.state == installation.StatePending {
+		return nil, errors.New("switch the pending Muse installation, then rerun install to refresh its skill")
+	}
 	var update *museSkillUpdate
 	err = nativeStage(p, step, func(stage string) error {
 		if err := step("muse plugins install cairn-skill in disposable account"); err != nil {
@@ -354,6 +378,8 @@ func (m muse) planSkillUpdate(ctx context.Context, p publication, swap skillSwap
 			return err
 		}
 		previous := j.Dirs[at]
+		next = m.pruneCache(next)
+		next.Prune = append(next.Prune, previous.Prune...)
 		previous.SHA256 = j.Skill.Old
 		update = &museSkillUpdate{Registry: m.registry(), Before: old, After: reg["cairn-skill"], Old: previous, Next: next}
 		return nil

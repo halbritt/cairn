@@ -3,19 +3,22 @@
 package plugininstall
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"net/url"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/halbritt/cairn/internal/installation"
 )
 
-type openCode struct{ home string }
+type openCode struct {
+	home  string
+	store *installation.Store
+}
 
 var oldOpenCodePaths = []string{
 	"plugins/cairn.js", "plugins/cairn.ts", "plugins/cairn-native-v2.ts",
@@ -65,7 +68,7 @@ func (o openCode) locate(project string) (legacy, error) {
 	for _, item := range []struct{ name, role string }{
 		{"cairn-lifecycle.json", "memory"}, {"cairn-coordination.json", "coordination"},
 	} {
-		if err := l.commandConfig(filepath.Join(o.home, item.name), item.role); err != nil {
+		if err := l.commandConfig(filepath.Join(o.home, item.name), item.role, true); err != nil {
 			return l, err
 		}
 	}
@@ -73,14 +76,17 @@ func (o openCode) locate(project string) (legacy, error) {
 		l.blockers = append(l.blockers, o.home+" (legacy OpenCode plugin files have no identifiable Cairn connection)")
 	}
 	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
-		if err := l.openCodeSettings(filepath.Join(o.home, name), true); err != nil {
+		if err := o.inspectSettings(&l, filepath.Join(o.home, name), true); err != nil {
 			return l, err
 		}
 	}
 	for _, env := range []string{"OPENCODE_CONFIG", "CAIRN_LIFECYCLE_CONFIG", "CAIRN_COORDINATION_CONFIG"} {
 		if value := os.Getenv(env); value != "" {
 			if env == "OPENCODE_CONFIG" {
-				if err := l.openCodeSettings(value, false); err != nil {
+				if filepath.Dir(value) == o.home && (filepath.Base(value) == "opencode.json" || filepath.Base(value) == "opencode.jsonc") {
+					continue
+				}
+				if err := o.inspectSettings(&l, value, false); err != nil {
 					return l, err
 				}
 			} else if len(l.paths) != 0 {
@@ -104,7 +110,7 @@ func (o openCode) locate(project string) (legacy, error) {
 			}
 		}
 		for _, name := range []string{"opencode.json", "opencode.jsonc"} {
-			if err := l.openCodeSettings(filepath.Join(dir, name), false); err != nil {
+			if err := o.inspectSettings(&l, filepath.Join(dir, name), false); err != nil {
 				return err
 			}
 		}
@@ -113,7 +119,7 @@ func (o openCode) locate(project string) (legacy, error) {
 	return l, err
 }
 
-func (l *legacy) openCodeSettings(path string, remove bool) error {
+func (o openCode) inspectSettings(l *legacy, path string, remove bool) error {
 	settings, err := optionalObject(path)
 	if err != nil {
 		// JSONC is supported by OpenCode. Leave unrelated commented config
@@ -123,13 +129,27 @@ func (l *legacy) openCodeSettings(path string, remove bool) error {
 			return readErr
 		}
 		if strings.Contains(string(f.Bytes), "cairn") {
-			l.blockers = append(l.blockers, path+" (unrecognized Cairn settings)")
+			l.blockers = append(l.blockers, path+" mcp or plugins: convert Cairn registrations to JSON before switching")
 		}
 		return nil
 	}
 	for _, key := range []string{"plugin", "plugins"} {
-		if strings.Contains(string(settings[key]), "cairn") {
-			l.blockers = append(l.blockers, path+" "+key+" (additional Cairn plugin registration)")
+		var entries []json.RawMessage
+		if settings[key] != nil && json.Unmarshal(settings[key], &entries) != nil {
+			if remove || strings.Contains(string(settings[key]), "cairn") {
+				l.blockers = append(l.blockers, path+" "+key+": use a JSON list for plugin registrations")
+			}
+			continue
+		}
+		for _, entry := range entries {
+			if !strings.Contains(string(entry), "cairn") {
+				continue
+			}
+			var directory string
+			if remove && key == "plugins" && json.Unmarshal(entry, &directory) == nil && o.ownsPackage(directory) {
+				continue
+			}
+			l.blockers = append(l.blockers, path+" "+key+": remove the additional Cairn plugin registration before switching")
 		}
 	}
 	if mcp := settings["mcp"]; mcp != nil {
@@ -149,27 +169,37 @@ func (l *legacy) openCodeSettings(path string, remove bool) error {
 			}
 		}
 		if len(l.edits) == before && strings.Contains(string(mcp), "cairn") {
-			l.blockers = append(l.blockers, path+" mcp (unrecognized Cairn server registration)")
+			l.blockers = append(l.blockers, path+" mcp: use a supported local Cairn MCP registration or remove it before switching")
 		}
 	}
 	return nil
 }
 
+func (o openCode) ownsPackage(path string) bool {
+	if o.store == nil || !filepath.IsAbs(path) {
+		return false
+	}
+	root := filepath.Dir(filepath.Dir(path))
+	if filepath.Dir(root) != filepath.Join(o.store.Dir, "packages") {
+		return false
+	}
+	switch filepath.Base(path) {
+	case "cairn", "cairn-skill":
+	default:
+		return false
+	}
+	rec, err := o.store.Load(filepath.Base(root))
+	return err == nil && rec.Harness == installation.HarnessOpenCode && rec.Home == o.home && rec.State != installation.StateOff
+}
+
+func (o openCode) settingsPath() string { return filepath.Join(o.home, "opencode.json") }
+
 func (o openCode) packagePlan(_ context.Context, p publication, _ func(string) error) ([]entry, []packageDir, error) {
-	adapter, err := readFile(filepath.Join(p.plugin("cairn"), "plugin.js"))
-	if err != nil {
-		return nil, nil, err
+	if _, err := optionalObject(o.settingsPath()); err != nil {
+		return nil, nil, fmt.Errorf("%s plugins: use JSON before installing the OpenCode packages: %w", o.settingsPath(), err)
 	}
-	if !bytes.Contains(adapter.Bytes, []byte("config?.mcpCommand")) || !bytes.Contains(adapter.Bytes, []byte("config?.hookCommand")) {
-		return nil, nil, errors.New("the embedded OpenCode adapter lacks the installation package contract (CAIRN-1122)")
-	}
-	var routes []entry
-	for _, name := range []string{"cairn", "cairn-skill"} {
-		module := (&url.URL{Scheme: "file", Path: filepath.Join(p.plugin(name), "plugin.js")}).String()
-		entryFile := filepath.Join(o.home, "plugins", p.id+"-"+name+".js")
-		routes = append(routes, entry{Path: entryFile, After: append(append([]byte("export { default } from "), quoted(module)...), '\n'), OwnedFile: true, Added: true})
-	}
-	return routes, nil, nil
+	paths := []string{p.plugin("cairn"), p.plugin("cairn-skill")}
+	return []entry{{Path: o.settingsPath(), Key: []string{"plugins"}, After: jsonBytes(paths), Added: true, Array: true}}, nil, nil
 }
 
 func (o openCode) manualSwitch() bool { return false }
@@ -190,22 +220,21 @@ func (o openCode) approval(_ context.Context, p publication) (string, error) {
 		}
 	}
 	if p.state == installation.StateActive {
-		routes, _, err := o.packagePlan(context.Background(), p, nil)
-		if err != nil {
-			return "", err
-		}
-		for _, route := range routes {
-			f, err := readFile(route.Path)
-			if err != nil {
-				return "", err
-			}
-			if f.Bytes == nil {
+		var config struct{ Plugins []json.RawMessage }
+		if err := readJSONObject(o.settingsPath(), &config); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
 				return "disabled", nil
 			}
-			if !bytes.Equal(f.Bytes, route.After) {
-				return "changed", nil
+			return "", err
+		}
+		for _, name := range []string{"cairn", "cairn-skill"} {
+			if !slices.ContainsFunc(config.Plugins, func(value json.RawMessage) bool {
+				return jsonEqual(value, quoted(p.plugin(name)))
+			}) {
+				return "disabled", nil
 			}
 		}
 	}
+
 	return "no approval required", nil
 }

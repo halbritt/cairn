@@ -16,6 +16,7 @@ import (
 // file. Rename preserves its contents and mode without including them in the journal.
 type legacyPath struct {
 	Path, SHA256 string
+	Link         bool `json:",omitempty"`
 }
 
 func pathDigest(path string) (string, error) {
@@ -45,8 +46,16 @@ func (l *legacy) retain(path string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	l.paths = append(l.paths, legacyPath{path, hash})
+	l.paths = append(l.paths, legacyPath{Path: path, SHA256: hash})
 	return nil
+}
+
+func (p legacyPath) digest(path string) (string, error) {
+	if p.Link {
+		value, err := os.Readlink(path)
+		return digest([]byte(value)), err
+	}
+	return pathDigest(path)
 }
 
 func (p legacyPath) backup(t Target, id string) (string, error) {
@@ -70,8 +79,8 @@ func (p legacyPath) move(t Target, id string, forward, apply bool) error {
 	if !forward {
 		from, to = to, from
 	}
-	hash, err := pathDigest(from)
-	other, otherErr := pathDigest(to)
+	hash, err := p.digest(from)
+	other, otherErr := p.digest(to)
 	if errors.Is(err, os.ErrNotExist) && otherErr == nil && other == p.SHA256 {
 		return nil
 	}
@@ -106,7 +115,7 @@ func (p legacyPath) restored(t Target, id string) bool {
 	if !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
-	hash, err := pathDigest(p.Path)
+	hash, err := p.digest(p.Path)
 	return err == nil && hash == p.SHA256
 }
 
@@ -117,7 +126,7 @@ func (p legacyPath) checkRestore(t Target, id string, deferred []packageDir) err
 	}
 	for _, d := range deferred {
 		if d.Path == p.Path {
-			hash, err := pathDigest(saved)
+			hash, err := p.digest(saved)
 			if err == nil && hash == p.SHA256 {
 				return nil // the validated new package still occupies this path
 			}

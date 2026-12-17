@@ -25,7 +25,8 @@ type entry struct {
 	Splice        []byte
 	AfterDigest   string
 	Added         bool
-	OwnedFile     bool
+	Array         bool
+	CreatedArray  bool
 	YAML          bool
 	YAMLBlank     int
 	AbsentFile    bool
@@ -35,9 +36,6 @@ type entry struct {
 }
 
 func (e entry) label() string {
-	if e.OwnedFile {
-		return e.Path
-	}
 	if len(e.Key) == 0 {
 		if e.Added {
 			table, _, _ := addedTable(e)
@@ -92,20 +90,11 @@ func splice(raw []byte, start, end int, next []byte) []byte {
 }
 
 func (e *entry) apply(raw []byte, forward, replay bool) ([]byte, error) {
+	if e.Array {
+		return e.applyArray(raw, forward, replay)
+	}
 	if e.YAML {
 		return e.applyYAML(raw, forward, replay)
-	}
-	if e.OwnedFile {
-		if forward {
-			if raw == nil || replay && bytes.Equal(raw, e.After) {
-				return e.After, nil
-			}
-			return nil, errors.New("plugin entry file already exists")
-		}
-		if raw == nil || bytes.Equal(raw, e.After) {
-			return nil, nil
-		}
-		return nil, errors.New("plugin entry file was edited")
 	}
 	if e.Added {
 		return e.applyAddition(raw, forward, replay)
@@ -185,21 +174,58 @@ func (e *entry) apply(raw []byte, forward, replay bool) ([]byte, error) {
 }
 
 func (e entry) applyHook(raw []byte, forward, replay bool) ([]byte, error) {
-	from, to := e.Before, e.After
-	if !forward {
-		from, to = to, from
-	}
 	start, end, err := jsonLookup(raw, e.Key)
-	if err == nil && start >= 0 && jsonEqual(raw[start:end], from) {
-		return splice(raw, start, end, to), nil
+	found := err == nil && start >= 0
+	if !forward {
+		if found && jsonEqual(raw[start:end], e.After) {
+			raw = splice(raw, start, end, e.Before)
+		} else {
+			raw, err = e.restoreHook(raw)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return e.removeMarkerCopies(raw)
 	}
-	if forward && replay && err == nil && start >= 0 && jsonEqual(raw[start:end], to) {
+	if found && jsonEqual(raw[start:end], e.Before) {
+		return splice(raw, start, end, e.After), nil
+	}
+	if replay && found && jsonEqual(raw[start:end], e.After) {
 		return raw, nil
 	}
-	if !forward {
-		return e.restoreHook(raw)
-	}
 	return nil, errors.New("selected hook was edited")
+}
+
+func (e entry) removeMarkerCopies(raw []byte) ([]byte, error) {
+	var root struct {
+		Hooks map[string][]hookGroup `json:"hooks"`
+	}
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return nil, err
+	}
+	for event, groups := range root.Hooks {
+		for g := range groups {
+			key := []string{"hooks", event, strconv.Itoa(g), "hooks"}
+			start, end, err := jsonLookup(raw, key)
+			if err != nil {
+				return nil, err
+			}
+			if start < 0 {
+				continue
+			}
+			items, err := configedit.JSONArrayValues(raw, start, end)
+			if err != nil {
+				return nil, err
+			}
+			for i := len(items) - 1; i >= 0; i-- {
+				if jsonEqual(raw[items[i][0]:items[i][1]], e.After) {
+					raw = removeJSONValue(raw, items, i)
+					items = slices.Delete(items, i, i+1)
+				}
+			}
+		}
+	}
+	return raw, nil
 }
 
 // Restore a removed marker without shifting or overwriting another hook's slot.

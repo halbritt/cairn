@@ -219,13 +219,13 @@ func (l *legacy) server(fields map[string]any, path string) {
 		ok = fields["args"] == nil || ok
 	}
 	if !ok || len(args) == 0 || args[0] != "mcp" || !strings.HasPrefix(filepath.Base(command), "cairn") {
-		block("unrecognized Cairn MCP registration")
+		block("command or args: use a Cairn MCP command with literal connection arguments")
 		return
 	}
-	allowedFields := []string{"command", "args", "type", "env", "enabled_tools", "enabled", "startup_timeout_sec", "required", "timeout", "connect_timeout", "codemode"}
+	allowedFields := []string{"command", "args", "type", "env", "enabled_tools", "enabled", "startup_timeout_sec", "required", "timeout", "connect_timeout", "codemode", "disabled"}
 	for field := range fields {
 		if !slices.Contains(allowedFields, field) {
-			block("Cairn MCP registration has settings the plugin cannot preserve")
+			block(fmt.Sprintf("%s is unsupported; remove the override or keep the current MCP registration", field))
 			return
 		}
 	}
@@ -233,9 +233,11 @@ func (l *legacy) server(fields map[string]any, path string) {
 		block("Cairn MCP registration uses environment overrides")
 		return
 	}
-	if fields["enabled"] == false || fields["required"] == true || fields["codemode"] == true {
-		block("Cairn MCP registration has an explicit enabled or required policy")
-		return
+	for _, field := range []string{"disabled", "enabled", "required", "codemode"} {
+		if config, present := fields[field]; present && config != (field == "enabled") {
+			block(field + " has a nondefault value; remove the override or keep the current MCP registration")
+			return
+		}
 	}
 	conn := installation.Connection{
 		Socket: substrFlag(args, "--socket"), TokenFile: substrFlag(args, "--token-file"),

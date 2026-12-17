@@ -65,6 +65,9 @@ func JSONObjectMembers(data []byte, start, end int) ([]JSONMember, int, error) {
 func IsJSONSpace(b byte) bool { return b == ' ' || b == '\t' || b == '\n' || b == '\r' }
 
 func StringList(value any) ([]string, bool) {
+	if items, ok := value.([]string); ok {
+		return items, true
+	}
 	items, ok := value.([]any)
 	if !ok {
 		return nil, false

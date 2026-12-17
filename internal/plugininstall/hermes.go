@@ -3,7 +3,6 @@
 package plugininstall
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -93,7 +92,7 @@ func (h hermes) locate(_ string) (legacy, error) {
 		{"cairn-lifecycle.json", "memory"}, {"cairn-coordination.json", "coordination"},
 	} {
 		path := filepath.Join(h.home, item.name)
-		if err := l.commandConfig(path, item.role); err != nil {
+		if err := l.commandConfig(path, item.role, false); err != nil {
 			return l, err
 		}
 		if err := l.retain(path); err != nil {
@@ -114,6 +113,10 @@ func (h hermes) locate(_ string) (legacy, error) {
 	for _, name := range []string{"cairn", "cairn-coordinator"} {
 		relative := filepath.Join("skills", name)
 		dir := filepath.Join(h.home, relative)
+		if link, err := os.Readlink(dir); err == nil {
+			l.paths = append(l.paths, legacyPath{Path: dir, SHA256: digest([]byte(link)), Link: true})
+			continue
+		}
 		files, err := readPackage(dir)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -216,6 +219,13 @@ func (h hermes) approval(_ context.Context, p publication) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if p.state == installation.StateActive {
+		for _, name := range append([]string{"cairn-skill"}, hermesRuntime...) {
+			if err := p.directory(name, h.plugin(name)).check(true); err != nil {
+				return "changed", nil
+			}
+		}
+	}
 	want := []string{"cairn-skill", "cairn-controls"}
 	if p.roles.Inbox {
 		want = append(want, "cairn-coordination")
@@ -231,18 +241,16 @@ func (h hermes) approval(_ context.Context, p publication) (string, error) {
 	if (p.roles.Recall || p.roles.Capture) && settings.Memory.Provider != "cairn" {
 		return "waiting for approval", nil
 	}
-	if p.state == installation.StateActive {
-		for _, name := range append([]string{"cairn-skill"}, hermesRuntime...) {
-			if err := p.directory(name, h.plugin(name)).check(true); err != nil {
-				return "changed", nil
-			}
-		}
-	}
+
 	return "approved", nil
 }
 
-func hermesBytecode(path string) bool {
-	return strings.HasPrefix(path, "__pycache__/") && strings.HasSuffix(path, ".pyc") &&
-		(bytes.HasPrefix([]byte(filepath.Base(path)), []byte("__init__.cpython-")) ||
-			bytes.HasPrefix([]byte(filepath.Base(path)), []byte("controls.cpython-")))
+// CPython writes tagged bytecode under __pycache__ beside its inputs.
+func pythonBytecodeSource(path string) string {
+	dir := filepath.Dir(path)
+	name, tag, ok := strings.Cut(filepath.Base(path), ".cpython-")
+	if filepath.Base(dir) != "__pycache__" || !ok || !strings.HasSuffix(tag, ".pyc") {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(dir), name+".py")
 }

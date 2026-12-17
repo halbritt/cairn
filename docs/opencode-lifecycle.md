@@ -41,8 +41,10 @@ not change OpenCode's task model.
 The [plugin renderer](../internal/pluginpkg/README.md) builds a `cairn`
 package directory: `plugin.js`, its entry point `package.js`, `cairn.json` and
 a `package.json` whose `exports` names `package.js`. OpenCode 2 loads a plugin
-directory through `exports` and ignores `main`. Name the package's absolute
-directory in the `plugins` list of an OpenCode configuration file.
+directory through `exports` and ignores `main`. The Cairn installer adds the
+absolute directories of `cairn` and `cairn-skill` to the `plugins` list in
+`opencode.json`. Undo removes those paths and preserves the other entries in
+their current order.
 `cairn.json` holds `mcpCommand` and `hookCommand`, each an argument vector that
 starts with an absolute path, and `collection`, the Cairn collection that the
 native adapter also uses for its permission requests.

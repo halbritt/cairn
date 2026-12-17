@@ -56,7 +56,7 @@ func (s Service) selectHarness(kind installation.Harness, home string) (harness,
 	case installation.HarnessAgy:
 		return agy{home}, nil
 	case installation.HarnessOpenCode:
-		return openCode{home}, nil
+		return openCode{home: home, store: s.Store}, nil
 	case installation.HarnessHermes:
 		return hermes{home}, nil
 	default:
@@ -216,9 +216,27 @@ func (s Service) withAccount(t Target, work func(harness, installation.Record, j
 	})
 }
 
+func (s Service) checkHookStore(t Target) error {
+	if t.Harness != installation.HarnessMuse {
+		return nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	want := filepath.Join(home, ".local", "share", "cairn", "installations")
+	if s.Store.Dir != want {
+		return fmt.Errorf("Muse hooks receive only HOME and PATH and cannot use this CAIRN_HOME; unset CAIRN_HOME and use the default store %s", want)
+	}
+	return nil
+}
+
 func (s Service) Install(ctx context.Context, opts InstallOptions) (result InstallResult, err error) {
 	opts.Target, err = opts.Target.canonical()
 	if err != nil {
+		return result, err
+	}
+	if err := s.checkHookStore(opts.Target); err != nil {
 		return result, err
 	}
 	err = s.withAccount(opts.Target, func(h harness, rec installation.Record, j journal, save func(journal) error) (err error) {
@@ -268,6 +286,13 @@ func (s Service) Install(ctx context.Context, opts InstallOptions) (result Insta
 			return err
 		}
 		j = journal{Schema: transactionSchema, ID: id, Target: opts.Target, Source: src, Program: opts.LifecycleBinary, Operation: "install", Step: "stage generation"}
+		if a, ok := h.(agy); ok {
+			j.AgyDisabled, err = a.disabledPackages()
+			if err != nil {
+				return err
+			}
+			j.AgyRecorded = true
+		}
 		if err := save(j); err != nil {
 			return err
 		}
@@ -475,6 +500,9 @@ func (s Service) prepare(ctx context.Context, rec *installation.Record, opts Ins
 	if err != nil {
 		return err
 	}
+	if rec.Harness == installation.HarnessAgy && coord.Binding != "" && filepath.Base(coord.StateDir) != coord.Binding {
+		return fmt.Errorf("%s state_dir: use a state root containing a directory named %q, the selected binding", old.coord, coord.Binding)
+	}
 	if old.wrapper && coordRaw == nil {
 		return errors.New("cairn-messaging-mcp uses an implicit connection without a selected coordination profile")
 	}
@@ -574,6 +602,9 @@ func (s Service) prepare(ctx context.Context, rec *installation.Record, opts Ins
 	if rec.Binding == "" {
 		rec.Binding = rec.ID
 		rec.StateDir = filepath.Join(dir, "coordination")
+		if rec.Harness == installation.HarnessAgy {
+			rec.StateDir = filepath.Join(filepath.Dir(s.Store.Dir), "coordination", "state", rec.Binding)
+		}
 	}
 	if rec.Access != installation.AccessReadOnly {
 		rec.Roles.Recall = old.recall || len(old.edits)+len(old.paths) == 0

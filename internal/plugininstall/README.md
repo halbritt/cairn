@@ -16,9 +16,9 @@ the installer reports the location and keeps the original route.
 | --- | --- |
 | Claude Code | `CLAUDE_CONFIG_DIR` or `~/.claude`. Hook approval is automatic in the client. |
 | Codex | `CODEX_HOME` or `~/.codex`. Open `/hooks` in the selected account, review Cairn's hooks and approve them. |
-| Muse | The `muse` directory under `XDG_DATA_HOME`. Use the account's corresponding `XDG_CONFIG_HOME`. Run the `muse plugins approve` command printed by Cairn and use a trusted workspace. When migrating the legacy `cairn` bundle, Cairn gives the new runtime its own native ID so its approval can be reviewed separately. |
+| Muse | The `muse` directory under `XDG_DATA_HOME`. Use the account's corresponding `XDG_CONFIG_HOME`. Run the `muse plugins approve` command printed by Cairn and use a trusted workspace. When migrating the legacy `cairn` bundle, Cairn gives the new runtime its own native ID so its approval can be reviewed separately. The skill moves at switch. Muse hooks use the default Cairn store under `~/.local/share/cairn`. |
 | Antigravity | `ANTIGRAVITY_CLI_CONFIG_DIR` or `~/.gemini/config`. No separate approval. The replacement hooks are published at switch if a legacy route exists. |
-| OpenCode 2 | `OPENCODE_CONFIG_DIR` or `opencode` under `XDG_CONFIG_HOME`. No separate approval. Switch retires the old adapters and connection files before registering the new modules. Restart the selected client or server to load them. |
+| OpenCode 2 | `OPENCODE_CONFIG_DIR` or `opencode` under `XDG_CONFIG_HOME`. No separate approval. Switch retires the old adapters and connection files and registers the absolute package directories in `opencode.json` under `plugins`. Restart the selected client or server to load them. |
 | Hermes | `HERMES_HOME` or `~/.hermes`. Enable `cairn-skill` and `cairn-controls` in this profile. Select `memory.provider: cairn` for recall and capture, and enable `cairn-coordination` for messaging. Cairn refuses to replace another memory provider. For a migration where the old profile lacks the coordination plugin, add `cairn-coordination` to `plugins.enabled` before switching. |
 
 Install prints the hook commands and the account's approval instructions.
@@ -58,7 +58,7 @@ steps.
 The hook preflight calls `cairn-lifecycle hook --installation ID --event
 SessionStart --check` directly. Antigravity uses `PreInvocation`. The check must validate the installation and selected
 profile even while pending, perform no dispatch or writes, and print exactly
-`cairn.installation-check/1 ID` followed by a newline on success. The packaged
+`cairn.installation-check/1 ID` followed by a newline on success. When the check fails, Cairn reports its standard error. The packaged
 hooks still guard against a missing executable.
 
 Rerun install to refresh the skill or upgrade an unbound checked generation.

@@ -3,6 +3,7 @@
 package plugininstall
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -24,6 +25,14 @@ func newAdapterFixture(t *testing.T, kind installation.Harness, real bool) fixtu
 	}
 	if kind == installation.HarnessMuse {
 		f.Opts.Home = filepath.Join(os.Getenv("XDG_DATA_HOME"), "muse")
+		data := filepath.Join(f.Root, ".local", "share", "cairn")
+		store, err := installation.NewStore(filepath.Join(data, "installations"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Svc.Store = store
+		t.Setenv("CAIRN_HOME", "")
+		put(t, filepath.Join(data, "event-profiles", "fixture.token"), "fixture-only")
 	}
 	assets := f.Opts.Assets.(fstest.MapFS)
 	for _, name := range []string{"__init__.py", "commands.py", "controls.py", "commands-plugin.yaml", "coordination.py"} {
@@ -34,13 +43,10 @@ func newAdapterFixture(t *testing.T, kind installation.Harness, real bool) fixtu
 		}
 		assets[path] = &fstest.MapFile{Data: body}
 	}
-	assets["integrations/opencode/plugin.js"] = &fstest.MapFile{Data: []byte(`
-// Fixture of the package contract supplied by CAIRN-1122.
-export default { id: "cairn", async setup(ctx) {
-  const config = JSON.parse((await import("node:fs")).readFileSync(new URL("./cairn.json", import.meta.url)))
-  if (!config?.mcpCommand || !config?.hookCommand || !config?.collection) throw new Error("missing package configuration")
-} }
-`)}
+	// Only the package export selects the packaged route.
+	assets["integrations/opencode/plugin.js"] = &fstest.MapFile{Data: []byte(`export default { id: "legacy" }; export const packaged = {id: "cairn"};`)}
+	assets["integrations/opencode/package.js"] = &fstest.MapFile{Data: []byte(`export { packaged as default } from "./plugin.js";`)}
+
 	if !real && kind != installation.HarnessOpenCode {
 		bin := filepath.Join(f.Root, "clients", string(kind))
 		put(t, bin, adapterClient)
@@ -90,8 +96,8 @@ else:
 `
 
 func mcpArgs(f fixture, messaging bool) []string {
-	args := []string{"mcp", "--socket", filepath.Join(f.Root, "cairn-data", "api.sock"),
-		"--token-file", filepath.Join(f.Root, "cairn-data", "event-profiles", "fixture.token"), "--repo", f.Opts.Collection}
+	args := []string{"mcp", "--socket", filepath.Join(filepath.Dir(f.Svc.Store.Dir), "api.sock"),
+		"--token-file", filepath.Join(filepath.Dir(f.Svc.Store.Dir), "event-profiles", "fixture.token"), "--repo", f.Opts.Collection}
 	if messaging {
 		args = append(args, "--messaging")
 	}
@@ -321,18 +327,31 @@ func TestPluginAgyUndoKeepsLaterSettings(t *testing.T) {
 func TestPluginOpenCodeRecoversInterruptedCutover(t *testing.T) {
 	f := newAdapterFixture(t, installation.HarnessOpenCode, false)
 	old := installAdapterLegacy(t, f, false)
+	settings := filepath.Join(f.Opts.Home, "opencode.json")
+	put(t, settings, "{\"plugins\":[\"unchanged\"]}")
+	old[settings] = fileText(t, settings)
 	result, err := f.Svc.Install(t.Context(), f.Opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Persist the switch intent and move one of the three legacy files,
-	// as if the process had exited immediately after rename(2).
+	// Interrupt after publishing the package list but before committing
+	// the active record. The next operation must undo the cutover.
 	if err := f.Svc.withAccount(f.Opts.Target, func(_ harness, _ installation.Record, j journal, save func(journal) error) error {
 		j.Operation, j.Step, j.Cutover, j.Moved = "switch", "replace legacy entries", true, j.Source.Files
+		j.Edits = j.Routes
+		changes, err := planEntries(j.Edits, true, false)
+		if err != nil {
+			return err
+		}
 		if err := save(j); err != nil {
 			return err
 		}
-		return j.Moved[0].move(j.Target, j.ID, true, true)
+		for _, path := range j.Moved {
+			if err := path.move(j.Target, j.ID, true, true); err != nil {
+				return err
+			}
+		}
+		return publishEntries(j.ID, changes)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -398,5 +417,270 @@ func TestPluginAgyFreshActivationChecksPreInvocation(t *testing.T) {
 	result, err := f.Svc.Install(t.Context(), f.Opts)
 	if err != nil || result.State != installation.StateActive || result.Capture {
 		t.Fatalf("unexpected result for fresh Antigravity install: %+v %v", result, err)
+	}
+	record, err := f.Svc.Store.Load(result.ID)
+	if err != nil || filepath.Base(record.StateDir) != record.Binding {
+		t.Fatalf("wrong Agy state directory: %s %v", record.StateDir, err)
+	}
+
+}
+
+func TestPluginHermesSwitchIgnoresBytecodeAndRestoresSkillLink(t *testing.T) {
+	for _, feature := range []string{"bytecode", "skill symlink"} {
+		t.Run(feature, func(t *testing.T) {
+			f := newAdapterFixture(t, installation.HarnessHermes, false)
+			installAdapterLegacy(t, f, false)
+			legacyDir := filepath.Join(f.Opts.Home, "plugins", "cairn-controls")
+			cache := filepath.Join(legacyDir, "__pycache__", "__init__.cpython-313.pyc")
+			link := filepath.Join(f.Opts.Home, "skills", "cairn-coordinator")
+			if feature == "skill symlink" {
+				put(t, filepath.Join(f.Opts.Home, "external-skill", "SKILL.md"), "untouched\n")
+				if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("../external-skill", link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := f.Svc.Install(t.Context(), f.Opts); err != nil {
+				t.Fatal(err)
+			}
+			if feature == "bytecode" {
+				put(t, cache, "old generated cache")
+			}
+			if _, err := f.Svc.Switch(t.Context(), f.Opts.Target); err != nil {
+				t.Fatal(err)
+			}
+			if feature == "bytecode" {
+				put(t, cache, "new generated cache")
+			} else if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("old skill link still published: %v", err)
+			}
+			if _, err := f.Svc.Undo(t.Context(), f.Opts.Target); err != nil {
+				t.Fatal(err)
+			}
+			if feature == "bytecode" {
+				if got := fileText(t, cache); got != "old generated cache" {
+					t.Fatalf("wrong cache restored: %q", got)
+				}
+			} else {
+				target, err := os.Readlink(link)
+				if err != nil || target != "../external-skill" || fileText(t, filepath.Join(f.Opts.Home, "external-skill", "SKILL.md")) != "untouched\n" {
+					t.Fatalf("wrong skill link after undo: %q %v", target, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPluginOpenCodeMigratesMCPAndRegistersPackageDirectories(t *testing.T) {
+	for _, variant := range []struct {
+		name                          string
+		messaging, servers, laterEdit bool
+	}{
+		{"plain", false, false, false},
+		{"messaging", true, true, true},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			f := newAdapterFixture(t, installation.HarnessOpenCode, false)
+			command := append([]string{f.Opts.CairnBinary}, mcpArgs(f, variant.messaging)...)
+			mcp := map[string]any{"cairn": map[string]any{"type": "local", "command": command},
+				"other": map[string]any{"type": "local", "command": []string{"other"}}}
+			if variant.servers {
+				mcp = map[string]any{"servers": mcp}
+			}
+			path := filepath.Join(f.Opts.Home, "opencode.json")
+			putJSON(t, path, map[string]any{"mcp": mcp, "plugins": []string{"before", "after"}})
+			before := fileText(t, path)
+			result, err := f.Svc.Install(t.Context(), f.Opts)
+			want := installation.AccessMemory
+			if variant.messaging {
+				want = installation.AccessMessaging
+			}
+			if err != nil || result.Access != want || result.State != installation.StatePending || fileText(t, path) != before {
+				t.Fatalf("install changed or misread the legacy config: %+v %v", result, err)
+			}
+			active, err := f.Svc.Switch(t.Context(), f.Opts.Target)
+			if err != nil || active.Approval != "no approval required" {
+				t.Fatalf("switch did not activate package directories: %+v %v", active, err)
+			}
+			var edited map[string]json.RawMessage
+			if err := readJSONObject(path, &edited); err != nil {
+				t.Fatal(err)
+			}
+			runtime := filepath.Join(f.Svc.packageDir(result.ID), "plugins", "cairn")
+			skill := filepath.Join(f.Svc.packageDir(result.ID), "plugins", "cairn-skill")
+			plugins := []string{"before", "after", runtime, skill}
+			if !jsonEqual(edited["plugins"], jsonBytes(plugins)) || strings.Contains(string(edited["mcp"]), `"cairn"`) {
+				t.Fatalf("wrong active OpenCode config: %s", fileText(t, path))
+			}
+			for dir, want := range map[string]string{runtime: "./package.js", skill: "./plugin.js"} {
+				var manifest struct{ Exports map[string]string }
+				if err := readJSONObject(filepath.Join(dir, "package.json"), &manifest); err != nil || manifest.Exports["."] != want {
+					t.Fatalf("wrong package export in %s: %+v %v", filepath.Base(dir), manifest, err)
+				}
+			}
+			if entries, _ := filepath.Glob(filepath.Join(f.Opts.Home, "plugins", result.ID+"-*.js")); len(entries) != 0 {
+				t.Fatalf("unexpected generated OpenCode route files: %v", entries)
+			}
+			if variant.laterEdit {
+				edited["plugins"] = jsonBytes([]string{runtime, "after", skill, "later", "before"})
+				putJSON(t, path, edited)
+			}
+			if _, err := f.Svc.Undo(t.Context(), f.Opts.Target); err != nil {
+				t.Fatal(err)
+			}
+			if !variant.laterEdit {
+				if fileText(t, path) != before {
+					t.Fatal("undo did not restore the original config byte for byte")
+				}
+				return
+			}
+			if err := readJSONObject(path, &edited); err != nil ||
+				!jsonEqual(edited["plugins"], jsonBytes([]string{"after", "later", "before"})) ||
+				!jsonEqual(edited["mcp"], jsonBytes(mcp)) {
+				t.Fatalf("undo lost the legacy MCP entry or reordered other plugins: %+v %v", edited, err)
+			}
+		})
+	}
+}
+
+func TestPluginOpenCodeUsesCheckedCommandsOverLegacyEngineMetadata(t *testing.T) {
+	f := newAdapterFixture(t, installation.HarnessOpenCode, false)
+	args := mcpArgs(f, false)
+	pinned := filepath.Join(f.Root, "checked", "memory.json")
+	putJSON(t, pinned, map[string]any{"harness": "opencode", "cairn": f.Opts.CairnBinary, "socket": args[2], "token_file": args[4],
+		"repo": f.Opts.Collection, "state_dir": filepath.Join(f.Root, "memory")})
+	launcher := filepath.Join(f.Root, "launch", "fixture", "inbox")
+	put(t, launcher, "#!/bin/sh\nexec "+displayArgv([]string{f.Opts.LifecycleBinary, "memory", "--receipt", filepath.Join(f.Root, "receipt.json"), "--config", pinned})+" -- \"$@\"\n")
+	settings := filepath.Join(f.Opts.Home, "cairn-lifecycle.json")
+	putJSON(t, settings, map[string]any{"engine_config": filepath.Join(f.Root, "old", "memory.json"),
+		"commands": map[string][]string{"UserPromptSubmit": {launcher}}})
+	if _, err := f.Svc.Install(t.Context(), f.Opts); err != nil {
+		t.Fatal(err)
+	}
+	before := fileText(t, settings)
+	if _, err := f.Svc.Switch(t.Context(), f.Opts.Target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Svc.Undo(t.Context(), f.Opts.Target); err != nil || fileText(t, settings) != before {
+		t.Fatalf("could not restore checked launch settings: %v", err)
+	}
+
+	putJSON(t, settings, map[string]any{"commands": map[string][]string{
+		"UserPromptSubmit": {launcher},
+		"SessionStart":     {f.Opts.LifecycleBinary, "memory", "--config", filepath.Join(f.Root, "other.json")},
+	}})
+	if _, err := f.Svc.Install(t.Context(), f.Opts); err == nil || !strings.Contains(err.Error(), settings) || !strings.Contains(err.Error(), "commands.") {
+		t.Fatalf("expected actionable conflicting launcher error: %v", err)
+	}
+}
+
+func TestPluginAgyDefaultDisabledFieldRoundTrips(t *testing.T) {
+	f := newAdapterFixture(t, installation.HarnessAgy, false)
+	path := filepath.Join(f.Opts.Home, "mcp_config.json")
+	putJSON(t, path, map[string]any{"mcpServers": map[string]any{"cairn": map[string]any{
+		"disabled": false, "command": f.Opts.CairnBinary, "args": mcpArgs(f, false),
+	}}})
+	before := fileText(t, path)
+	if _, err := f.Svc.Install(t.Context(), f.Opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Svc.Switch(t.Context(), f.Opts.Target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Svc.Undo(t.Context(), f.Opts.Target); err != nil || fileText(t, path) != before {
+		t.Fatalf("undo did not restore disabled:false: %v", err)
+	}
+}
+
+func TestPluginMusePendingSkillAndCacheCleanup(t *testing.T) {
+	t.Run("migration", func(t *testing.T) {
+		f := newAdapterFixture(t, installation.HarnessMuse, false)
+		installAdapterLegacy(t, f, false)
+		if _, err := f.Svc.Install(t.Context(), f.Opts); err != nil {
+			t.Fatal(err)
+		}
+		registry := (muse{f.Opts.Home}).registry()
+		pending, err := museEntries(registry)
+		if err != nil || pending["cairn"] == nil || pending["cairn-skill"] != nil {
+			t.Fatalf("pending migration registered the replacement skill early: %+v %v", pending, err)
+		}
+		t.Setenv("PLUGIN_FIXTURE_MUSE_APPROVED", "1")
+		if _, err := f.Svc.Switch(t.Context(), f.Opts.Target); err != nil {
+			t.Fatal(err)
+		}
+		active, err := museEntries(registry)
+		if err != nil || active["cairn"] != nil || active["cairn-skill"] == nil {
+			t.Fatalf("switch did not publish exactly one skill: %+v %v", active, err)
+		}
+	})
+	t.Run("fresh", func(t *testing.T) {
+		f := newAdapterFixture(t, installation.HarnessMuse, false)
+		if _, err := f.Svc.Install(t.Context(), f.Opts); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Svc.Undo(t.Context(), f.Opts.Target); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Dir(f.Opts.Home)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("undo left newly created Muse data directories: %v", err)
+		}
+	})
+	t.Run("custom store", func(t *testing.T) {
+		f := newAdapterFixture(t, installation.HarnessMuse, false)
+		store, err := installation.NewStore(filepath.Join(f.Root, "custom", "installations"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Svc.Store = store
+		if _, err := f.Svc.Install(t.Context(), f.Opts); err == nil || !strings.Contains(err.Error(), "unset CAIRN_HOME") {
+			t.Fatalf("expected a Muse store refusal: %v", err)
+		}
+	})
+}
+
+func TestPluginAgyUndoClearsNewDisableFlag(t *testing.T) {
+	f := newAdapterFixture(t, installation.HarnessAgy, false)
+	path := filepath.Join(f.Opts.Home, "config.json")
+	put(t, path, `{"plugins":{"cairn-skill":{"enabled":false}}}`)
+	if _, err := f.Svc.Install(t.Context(), f.Opts); err != nil {
+		t.Fatal(err)
+	}
+	put(t, path, `{"plugins":{"cairn-skill":{"enabled":false},"cairn":{"enabled":false,"other":1}}}`)
+	if _, err := f.Svc.Undo(t.Context(), f.Opts.Target); err != nil {
+		t.Fatal(err)
+	}
+	expected := `{"plugins":{"cairn-skill":{"enabled":false},"cairn":{"other":1}}}`
+	if got := fileText(t, path); !jsonEqual([]byte(got), []byte(expected)) {
+		t.Fatalf("wrong Antigravity settings after undo: %s", got)
+	}
+}
+
+func TestPluginUndoRemovesDuplicatePlaceholder(t *testing.T) {
+	original := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"cairn-lifecycle memory"}]}]}}`)
+	e := entry{Key: []string{"hooks", "SessionStart", "0", "hooks", "0"},
+		Before: []byte(`{"type":"command","command":"cairn-lifecycle memory"}`),
+		After:  []byte(`{"type":"command","command":": # retired Cairn hook test"}`), HookGroup: []byte("{}")}
+	switched, err := e.apply(original, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duped, err := insertJSONValue(switched, e.Key[:4], 1, e.After)
+	if err != nil {
+		t.Fatal(err)
+	}
+	undone, err := e.apply(duped, false, false)
+	if err != nil || string(undone) != string(original) {
+		t.Fatalf("undo left a duplicated marker: %s %v", undone, err)
+	}
+}
+
+func TestPluginHookCheckReportsStderr(t *testing.T) {
+	f := newAdapterFixture(t, installation.HarnessAgy, false)
+	put(t, f.Opts.LifecycleBinary, "#!/bin/sh\necho 'state_dir must end with the binding' >&2\nexit 1\n")
+	if err := checkHook(t.Context(), f.Opts.LifecycleBinary, "agy-test", installation.HarnessAgy); err == nil ||
+		!strings.Contains(err.Error(), "state_dir must end with the binding") {
+		t.Fatalf("check failure lost its diagnostic: %v", err)
 	}
 }

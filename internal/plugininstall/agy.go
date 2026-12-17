@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/halbritt/cairn/internal/installation"
@@ -144,20 +145,51 @@ func (a agy) splitPlan(e []entry, dirs []packageDir, old legacy) ([]entry, []pac
 	return e, dirs, nil, nil
 }
 
-func (a agy) approval(_ context.Context, p publication) (string, error) {
+func (a agy) settingsPath() string { return filepath.Join(a.home, "config.json") }
+
+var agyPackages = []string{"cairn", "cairn-skill"}
+
+func (a agy) disabledPackages() ([]string, error) {
 	var config struct {
 		Plugins map[string]struct{ Enabled *bool }
 	}
-	if err := readJSONObject(filepath.Join(a.home, "config.json"), &config); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := readJSONObject(a.settingsPath(), &config); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var disabled []string
+	for _, name := range agyPackages {
+		if v := config.Plugins[name].Enabled; v != nil && !*v {
+			disabled = append(disabled, name)
+		}
+	}
+	return disabled, nil
+}
+
+func (a agy) undoDisabledPackages(original []string) ([]fileChange, error) {
+	disabled, err := a.disabledPackages()
+	if err != nil {
+		return nil, err
+	}
+	var edits []entry
+	for _, name := range disabled {
+		if !slices.Contains(original, name) {
+			edits = append(edits, entry{Path: a.settingsPath(), Key: []string{"plugins", name, "enabled"}, Before: []byte("false")})
+		}
+	}
+	return planEntries(edits, true, false)
+}
+
+func (a agy) approval(_ context.Context, p publication) (string, error) {
+	disabled, err := a.disabledPackages()
+	if err != nil {
 		return "", err
 	}
-	for _, name := range []string{"cairn", "cairn-skill"} {
-		if v := config.Plugins[name].Enabled; v != nil && !*v {
-			return "disabled", nil
-		}
-		if p.state == installation.StateActive {
-			d := p.directory(name, a.plugin(name))
-			if err := d.check(true); err != nil {
+	if len(disabled) > 0 {
+		return "disabled", nil
+	}
+	if p.state == installation.StateActive {
+		for _, name := range agyPackages {
+			if err := p.directory(name, a.plugin(name)).check(true); err != nil {
 				return "changed", nil
 			}
 		}

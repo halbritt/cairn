@@ -171,6 +171,7 @@ func quoted(s string) []byte { raw, _ := json.Marshal(s); return raw }
 type packageDir struct {
 	Path, Source, SHA256 string
 	Prune                []string
+	StageRoot            string
 }
 
 func (d packageDir) check(present bool) error {
@@ -194,7 +195,11 @@ func (d packageDir) check(present bool) error {
 // before the first change, so a harness may publish any number together.
 func (d packageDir) apply(present bool) error {
 	parent := filepath.Dir(d.Path)
-	stage := filepath.Join(parent, ".cairn-publish-"+digest([]byte(d.Path))[:16])
+	stageRoot := d.StageRoot
+	if stageRoot == "" {
+		stageRoot = parent
+	}
+	stage := filepath.Join(stageRoot, ".cairn-publish-"+digest([]byte(d.Path))[:16])
 	if err := os.RemoveAll(stage); err != nil {
 		return err
 	}
@@ -218,6 +223,9 @@ func (d packageDir) apply(present bool) error {
 	}
 	if digestFiles(files) != d.SHA256 {
 		return fmt.Errorf("%s: staged package was edited", d.Source)
+	}
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(stage, 0700); err != nil {
 		return err
@@ -253,14 +261,15 @@ func readPackage(dir string) (pluginpkg.Files, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("%s: package is not a directory", dir)
 	}
-	_, hermesMarker := os.Stat(filepath.Join(dir, "installation.json"))
 	files := pluginpkg.Files{}
 	err = fs.WalkDir(os.DirFS(dir), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		if hermesMarker == nil && hermesBytecode(path) {
-			return nil
+		if source := pythonBytecodeSource(path); source != "" && d.Type().IsRegular() {
+			if info, err := os.Lstat(filepath.Join(dir, source)); err == nil && info.Mode().IsRegular() {
+				return nil
+			}
 		}
 		f, err := readFile(filepath.Join(dir, filepath.FromSlash(path)))
 		if err == nil {

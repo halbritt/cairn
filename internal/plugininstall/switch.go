@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/halbritt/cairn/internal/installation"
@@ -34,21 +35,23 @@ type source struct {
 const transactionSchema = "cairn.plugin-transaction/2"
 
 type journal struct {
-	Schema    string        `json:"schema,omitempty"`
-	ID        string        `json:"id"`
-	Target    Target        `json:"target"`
-	Source    source        `json:"source"`
-	Program   string        `json:"hook_program"`
-	Edits     []entry       `json:"legacy_edits,omitempty"`
-	Native    []entry       `json:"native_entries,omitempty"`
-	Dirs      []packageDir  `json:"package_directories,omitempty"`
-	Deferred  []packageDir  `json:"deferred_directories,omitempty"`
-	Routes    []entry       `json:"deferred_entries,omitempty"`
-	Moved     []legacyPath  `json:"saved_paths,omitempty"`
-	Cutover   bool          `json:"cutover,omitempty"`
-	Operation string        `json:"operation,omitempty"`
-	Skill     *skillRefresh `json:"skill_refresh,omitempty"`
-	Step      string        `json:"step,omitempty"`
+	Schema      string        `json:"schema,omitempty"`
+	ID          string        `json:"id"`
+	Target      Target        `json:"target"`
+	Source      source        `json:"source"`
+	Program     string        `json:"hook_program"`
+	Edits       []entry       `json:"legacy_edits,omitempty"`
+	Native      []entry       `json:"native_entries,omitempty"`
+	Dirs        []packageDir  `json:"package_directories,omitempty"`
+	Deferred    []packageDir  `json:"deferred_directories,omitempty"`
+	Routes      []entry       `json:"deferred_entries,omitempty"`
+	Moved       []legacyPath  `json:"saved_paths,omitempty"`
+	AgyDisabled []string      `json:"agy_disabled,omitempty"`
+	AgyRecorded bool          `json:"agy_flags_recorded,omitempty"`
+	Cutover     bool          `json:"cutover,omitempty"`
+	Operation   string        `json:"operation,omitempty"`
+	Skill       *skillRefresh `json:"skill_refresh,omitempty"`
+	Step        string        `json:"step,omitempty"`
 }
 
 func legacySource(l legacy) (source, error) {
@@ -153,13 +156,7 @@ func (s Service) recover(j journal, rec installation.Record, save func(journal) 
 		removePackages = true
 
 	case "switch":
-		// Active is committed after all paths and registrations are published.
-		// Pending means to roll back the cutover before retrying.
-		if !forward {
-			if err := removeCutover(j, rec); err != nil {
-				return j, rec, err
-			}
-		}
+		// A pending installation rolls back both registrations and directories.
 	default:
 		return j, rec, errors.New("unknown interrupted plugin operation")
 	}
@@ -176,13 +173,13 @@ func (s Service) recover(j journal, rec installation.Record, save func(journal) 
 	if err != nil {
 		return j, rec, err
 	}
-	if j.Operation == "undo" && removePackages {
+	if err := publishEntries(j.ID, changes); err != nil {
+		return j, rec, err
+	}
+	if !forward && (j.Operation == "switch" || j.Operation == "undo") {
 		if err := removeCutover(j, rec); err != nil {
 			return j, rec, err
 		}
-	}
-	if err := publishEntries(j.ID, changes); err != nil {
-		return j, rec, err
 	}
 	if removePackages {
 		for _, d := range j.Dirs {
@@ -214,13 +211,6 @@ func removeCutover(j journal, rec installation.Record) error {
 	if !j.Cutover {
 		// Pending installs never applied their deferred plan.
 		return nil
-	}
-	changes, err := planEntries(j.Routes, false, true)
-	if err != nil {
-		return err
-	}
-	if err := publishEntries(j.ID, changes); err != nil {
-		return err
 	}
 	for _, d := range j.Deferred {
 		// On a retried undo the original directory may already be back.
@@ -281,6 +271,12 @@ func checkHook(ctx context.Context, program, id string, kinds ...installation.Ha
 	cmd := exec.CommandContext(ctx, program, "hook", "--installation", id, "--event", event, "--check")
 	reply, err := cmd.Output()
 	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			if reason := strings.TrimSpace(string(exit.Stderr)); reason != "" {
+				return fmt.Errorf("hook installation check for %s using %s failed: %s: %w", id, program, reason, errors.Join(err, ctx.Err()))
+			}
+		}
 		return fmt.Errorf("hook installation check for %s using %s failed: %w", id, program, errors.Join(err, ctx.Err()))
 	}
 	if string(reply) != "cairn.installation-check/1 "+id+"\n" {
@@ -304,6 +300,9 @@ func (s Service) generation(ctx context.Context, gen *installation.Generation) e
 func (s Service) Switch(ctx context.Context, t Target) (result Status, err error) {
 	t, err = t.canonical()
 	if err != nil {
+		return result, err
+	}
+	if err := s.checkHookStore(t); err != nil {
 		return result, err
 	}
 	err = s.withAccount(t, func(h harness, rec installation.Record, j journal, save func(journal) error) error {
@@ -348,12 +347,8 @@ func (s Service) Switch(ctx context.Context, t Target) (result Status, err error
 		if err := checkHook(ctx, j.Program, rec.ID, rec.Harness); err != nil {
 			return err
 		}
-		j.Edits, j.Moved, j.Cutover, j.Operation, j.Step = old.edits, old.paths, true, "switch", "replace legacy entries"
+		j.Edits, j.Moved, j.Cutover, j.Operation, j.Step = append(old.edits, j.Routes...), old.paths, true, "switch", "replace legacy entries"
 		changes, err := planEntries(j.Edits, true, false)
-		if err != nil {
-			return err
-		}
-		routes, err := planEntries(j.Routes, true, false)
 		if err != nil {
 			return err
 		}
@@ -379,9 +374,6 @@ func (s Service) Switch(ctx context.Context, t Target) (result Status, err error
 					return err
 				}
 			}
-			if err := publishEntries(j.ID, changes); err != nil {
-				return err
-			}
 			for _, d := range j.Deferred {
 				if err := d.check(false); err != nil {
 					return err
@@ -390,7 +382,7 @@ func (s Service) Switch(ctx context.Context, t Target) (result Status, err error
 					return err
 				}
 			}
-			return publishEntries(j.ID, routes)
+			return publishEntries(j.ID, changes)
 		}
 		if err := cutover(); err != nil {
 			_, _, recoverErr := s.recover(j, rec, save)
@@ -438,6 +430,13 @@ func undoPlan(j journal, rec installation.Record, replay bool) ([]fileChange, er
 			}
 			break
 		}
+	}
+	if rec.Harness == installation.HarnessAgy && j.AgyRecorded {
+		flags, err := (agy{rec.Home}).undoDisabledPackages(j.AgyDisabled)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, flags...)
 	}
 	return changes, nil
 }
