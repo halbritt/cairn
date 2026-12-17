@@ -8,6 +8,7 @@ through opencode_plugin_harness.mjs.
 """
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -34,7 +35,7 @@ with (root / "lock").open("a") as lock:
     calls = root / "calls.jsonl"
     records = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
     with calls.open("a") as log:
-        log.write(json.dumps({"key": key, "event": event}) + "\n")
+        log.write(json.dumps({"key": key, "event": event, "argv": sys.argv[2:]}) + "\n")
 # Replies for one session ("role:Event@session") take precedence over replies for every session.
 configured = json.loads((root / "replies.json").read_text())
 session = key + "@" + event.get("session_id", "")
@@ -343,17 +344,11 @@ class PluginHooks(unittest.TestCase):
         return calls(self.hooks, key)
 
     def drive(self, body, **options):
-        options = {"plugin": str(PLUGIN), "directory": str(self.work), **options}
-        driver = self.root / "driver.mjs"
-        driver.write_text(DRIVER % {"harness": json.dumps(HARNESS.as_uri()), "log": json.dumps(str(self.hooks / "calls.jsonl")),
-                                    "options": json.dumps(options), "body": body})
-        env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG") if key in os.environ}
-        env.update(CAIRN_LIFECYCLE_CONFIG=str(self.configs["cairn-lifecycle.json"]),
-                   CAIRN_COORDINATION_CONFIG=str(self.configs["cairn-coordination.json"]))
-        result = subprocess.run(["node", str(driver)], cwd=self.root, env=env, capture_output=True, text=True,
-                                timeout=60, stdin=subprocess.DEVNULL)
-        if result.returncode:
-            self.fail(result.stderr or result.stdout)
+        failure = run_driver(self.root, self.hooks, body, {"plugin": str(PLUGIN), "directory": str(self.work), **options},
+                             {"CAIRN_LIFECYCLE_CONFIG": str(self.configs["cairn-lifecycle.json"]),
+                              "CAIRN_COORDINATION_CONFIG": str(self.configs["cairn-coordination.json"])})
+        if failure:
+            self.fail(failure)
 
     def test_failed_or_interrupted_turn_settles_its_inbox_reminder(self):
         # TurnEnd asks for an outcome that the model can no longer give. Ending the turn
@@ -710,11 +705,546 @@ await h.cleanup()
 assert.deepEqual(calls("coordination:SessionEnd").map(e => [e.session_id, e.turn_id]), [["ses_a", "msg_a"]])
 """)
 
-class PackageRoute(unittest.TestCase):
-    def test_package_route(self):
-        test = Path(__file__).resolve().parents[1] / "integrations/opencode/package-route.test.mjs"
-        done = subprocess.run(["node", "--test", str(test)], capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+RENDERED = Path(__file__).resolve().parents[1] / "internal/pluginpkg/testdata/opencode/plugins/cairn"
+COLLECTION = "fixture:opencode-package"
+
+
+def server_tools():
+    """The tools Cairn's MCP server registers, read from its source."""
+    source = Path(__file__).resolve().parents[1] / "mcpapi"
+    names = set()
+    for path in source.glob("*.go"):
+        if not path.name.endswith("_test.go"):
+            names.update(re.findall(r'Name: +"(cairn_[a-z_]+)"', path.read_text()))
+    return sorted(names)
+
+
+# A stand-in for Cairn's tool server: it offers every Cairn tool and one more, records
+# each call and returns the request ID it was given, or a fixed one.
+SERVER = r'''
+import json, sys
+from pathlib import Path
+log = Path(__file__).with_name("server.jsonl")
+names = json.loads(Path(__file__).with_name("server-tools.json").read_text())
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    method = message.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "cairn-fixture", "version": "0"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": name, "description": "Fixture tool.", "inputSchema": {"type": "object"}}
+                            for name in names]}
+    elif method == "tools/call":
+        params = message["params"]
+        arguments = params.get("arguments") or {}
+        with log.open("a") as sink:
+            sink.write(json.dumps({"name": params["name"], "arguments": arguments}) + "\n")
+        reply = {"tool": params["name"], "request_id": arguments.get("request_id") or "fixture-request"}
+        result = {"content": [{"type": "text", "text": json.dumps(reply)}]}
+    else:
+        print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32601, "message": "unknown"}}), flush=True)
+        continue
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+'''
+
+# Records OpenCode's permission events, to compare what each route asks.
+PERMISSION_LOG = r'''
+import { appendFileSync } from "node:fs"
+const log = %s
+export default {
+  id: "fixture.permission-log",
+  async setup(ctx) {
+    const events = ctx.event.subscribe({ types: ["permission.asked", "permission.replied"] })[Symbol.asyncIterator]()
+    void (async () => {
+      for (let next = await events.next(); !next.done; next = await events.next())
+        appendFileSync(log, JSON.stringify(next.value) + "\n")
+    })().catch(() => {})
+  },
+}
+'''
+
+# Loads the package through a host whose API is damaged in one way.
+FAULTY_HOST = r'''
+import { readFileSync } from "node:fs"
+const fault = readFileSync(%s, "utf8").trim()
+const { default: plugin } = await import(%s)
+const wrap = (target, overrides) => new Proxy(target, { get: (t, key) => key in overrides ? overrides[key] : Reflect.get(t, key) })
+export default {
+  id: "fixture.faulty-host",
+  async setup(ctx) {
+    const faults = {
+      // The permission API is there but has no assert.
+      "no-assert": () => wrap(ctx, { permission: { list: ctx.permission.list, get: ctx.permission.get } }),
+      // The permission hook cannot be registered.
+      "hook-refused": () => wrap(ctx, { tool: wrap(ctx.tool, { hook: async (name, callback) => {
+        if (name === "execute.before") throw new Error("injected refusal")
+        return ctx.tool.hook(name, callback)
+      } }) }),
+      // The permission hook is registered, then the registration reports a failure.
+      "hook-throws": () => wrap(ctx, { tool: wrap(ctx.tool, { hook: async (name, callback) => {
+        await ctx.tool.hook(name, callback)
+        if (name === "execute.before") throw new Error("injected after registering the hook")
+      } }) }),
+      // The server is registered, then the registration reports a failure.
+      "transform-throws": () => wrap(ctx, { mcp: wrap(ctx.mcp, { transform: async callback => {
+        await ctx.mcp.transform(callback)
+        throw new Error("injected after registering the server")
+      } }) }),
+      // The permission check itself fails.
+      "assert-breaks": () => wrap(ctx, { permission: wrap(ctx.permission, {
+        assert: async () => { throw new TypeError("injected permission fault") } }) }),
+    }
+    return plugin.setup(faults[fault]())
+  },
+}
+'''
+
+
+def install_package(root, hooks, collection=COLLECTION):
+    """Install plugin.js as the rendered package: beside cairn.json and the renderer's package.json."""
+    package = root / "package"
+    package.mkdir()
+    shutil.copyfile(PLUGIN, package / "plugin.js")
+    shutil.copyfile(RENDERED / "package.json", package / "package.json")
+    (hooks / "server.py").write_text(SERVER)
+    (hooks / "server-tools.json").write_text(json.dumps(server_tools() + ["cairn_evil"]))
+    (package / "cairn.json").write_text(json.dumps({
+        "mcpCommand": ["/usr/bin/python3", str(hooks / "server.py")],
+        "hookCommand": ["/usr/bin/python3", str(hooks / "hook.py"), "package"],
+        "collection": collection}))
+    return package
+
+
+def run_driver(root, hooks, body, options, env=None):
+    """Run a scripted-host driver; returns its error output when it fails."""
+    driver = root / "driver.mjs"
+    driver.write_text(DRIVER % {"harness": json.dumps(HARNESS.as_uri()), "log": json.dumps(str(hooks / "calls.jsonl")),
+                                "options": json.dumps(options), "body": body})
+    environment = {key: os.environ[key] for key in ("PATH", "HOME", "LANG") if key in os.environ}
+    environment.update(env or {})
+    result = subprocess.run(["node", str(driver)], cwd=root, env=environment, capture_output=True, text=True,
+                            timeout=60, stdin=subprocess.DEVNULL)
+    return (result.stderr or result.stdout) if result.returncode else None
+
+
+class PackageHooks(unittest.TestCase):
+    """The package route in the scripted host: one hook event per moment, the permission check, hints."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="cairn-opencode-package-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.hooks, self.configs = install_stub_hooks(self.root)
+        self.package = install_package(self.root, self.hooks)
+
+    def replies(self, replies):
+        (self.hooks / "replies.json").write_text(json.dumps(replies))
+
+    def drive(self, body, plugin=None, env=None):
+        failure = run_driver(self.root, self.hooks, body,
+                             {"plugin": str(plugin or self.package / "plugin.js"), "directory": str(self.work)}, env)
+        if failure:
+            self.fail(failure)
+
+    def test_each_moment_sends_one_hook_event(self):
+        self.replies({"package:TurnStart": [context("BANNER-AND-RECALL")],
+                      "package:PostToolUse": [context("CUE"), {}],
+                      "package:UserPromptSubmit": [context("STEER-RECALL")]})
+        self.drive("""
+h.prompt("ses_a", "msg_a", "work")
+assert.deepEqual(await h.step("ses_a", true), ["BANNER-AND-RECALL"])
+const done = (tool, input, extra = {}) => h.tool({ sessionID: "ses_a", tool, input, status: "completed", ...extra })
+await done("read", { path: "x.txt" }, { result: { output: { type: "text" } } })
+await h.tool({ sessionID: "ses_a", tool: "read", input: { path: "y.txt" }, status: "error", error: { message: "no y.txt" } })
+await done("bash", { command: "true" })
+h.prompt("ses_a", "msg_b", "steer", "steer")
+// The cue of the finished tools comes first, then the recall for the steered prompt.
+assert.deepEqual(await h.step("ses_a", false), ["CUE\\n\\nSTEER-RECALL"])
+assert.deepEqual(await h.step("ses_a", false), [])
+await h.idle("ses_a")
+await until(() => calls("package:Stop").length === 1, "capture")
+h.emit("session.deleted", "ses_a")
+await until(() => calls("package:SessionEnd").length === 1, "leave")
+await h.cleanup()
+const all = records(log).filter(r => r.event)
+// Every call names its event once, on the command line and in its input.
+for (const r of all) assert.deepEqual([r.key, r.argv], ["package:" + r.event.hook_event_name, ["--event", r.event.hook_event_name]])
+assert.deepEqual(all.map(r => r.key.slice(8)), ["TurnStart", "PostToolUse", "PostToolUseFailure", "PostToolUse",
+  "UserPromptSubmit", "TurnEnd", "Stop", "SessionEnd"])
+const [start, read, failed, other, steer, end, stop, leave] = all.map(r => r.event)
+assert.equal(start.turn_id, "msg_a")
+assert.equal(typeof start.host_pid, "number")
+assert.deepEqual(start.recall, { hook_event_name: "SessionStart", source: "startup", prompt: "work" })
+assert.deepEqual([read.turn_id, read.tool_name, read.tool_input], ["msg_a", "Read", { file_path: %s }])
+assert.deepEqual([failed.turn_id, failed.error], ["msg_a", "no y.txt"])
+assert.deepEqual([other.turn_id, other.tool_name], ["msg_a", undefined])
+assert.deepEqual([steer.prompt, steer.turn_id, steer.recall], ["steer", undefined, undefined])
+assert.equal(end.turn_id, "msg_a")
+assert(Array.isArray(stop.messages), JSON.stringify(stop))
+assert.deepEqual([leave.session_id, leave.turn_id], ["ses_a", undefined])
+""" % json.dumps(str(self.work / "x.txt")))
+
+    def test_compaction_inside_a_turn_refreshes_a_documentarian_with_its_recall(self):
+        self.replies({"package:TurnStart@ses_doc": [{"cairn": {"documentarian_member": True}}, context("REFRESHED")],
+                      "package:SessionStart": [context("AFTER-COMPACTION")]})
+        self.drive("""
+for (const id of ["ses_doc", "ses_plain"]) {
+  h.prompt(id, "msg_" + id, "work")
+  await h.step(id, true)
+  await h.compaction(id)
+}
+assert.deepEqual(await h.step("ses_doc", false), ["REFRESHED"])
+assert.deepEqual(await h.step("ses_plain", false), ["AFTER-COMPACTION"])
+await until(() => calls("package:PreCompact").length === 2, "captures before compaction")
+await h.cleanup()
+const refresh = calls("package:TurnStart").filter(e => e.session_id === "ses_doc")[1]
+assert.deepEqual([refresh.turn_id, refresh.source, refresh.documentarian_refresh, refresh.recall],
+  ["msg_ses_doc", "compact", "1", { hook_event_name: "SessionStart", source: "compact", prompt: "work" }])
+assert(refresh.compaction_marker)
+assert.equal(calls("package:TurnStart").filter(e => e.session_id === "ses_plain").length, 1)
+const alone = calls("package:SessionStart")
+assert.deepEqual(alone.map(e => [e.session_id, e.source]), [["ses_plain", "compact"]])
+""")
+
+    def test_permission_check_follows_the_server_and_refuses_unknown_tools(self):
+        self.drive("""
+const tool = (name, namespace = "cairn") => ({ sessionID: "ses_a", id: "call_" + name, messageID: "msg_a", agent: "build",
+  tool: namespace + "_" + name, info: { name, options: namespace ? { namespace } : {} }, input: {} })
+assert.deepEqual(h.host.servers.cairn, { type: "local", command: ["/usr/bin/python3", %s], codemode: false })
+await h.before(tool("cairn_history"))
+assert.deepEqual(h.host.asserts, [{ action: "cairn_history", resources: [%s], save: [%s], metadata: {}, sessionID: "ses_a",
+  agent: "build", source: { type: "tool", messageID: "msg_a", id: "call_cairn_history" } }])
+h.host.deny.push("cairn_pull")
+await assert.rejects(h.before(tool("cairn_pull")), /Permission denied: cairn_pull/)
+await assert.rejects(h.before(tool("cairn_evil")), /Cairn refused cairn_evil/)
+await assert.rejects(h.before(tool("read")), /Cairn refused read/)
+// Tools of other servers and native tools are left to their own checks.
+await h.before(tool("cairn_pull", "other"))
+await h.before({ ...tool("cairn_pull", ""), tool: "cairn_pull", info: { name: "cairn_pull" } })
+assert.deepEqual(h.host.asserts.map(a => a.action), ["cairn_history", "cairn_pull"])
+// A permission fault refuses the tool and warns once.
+h.host.deny = undefined
+await assert.rejects(h.before(tool("cairn_history")))
+await assert.rejects(h.before(tool("cairn_history")))
+assert.equal(h.warnings.filter(w => w.includes("permission check failed")).length, 1, h.warnings.join("\\n"))
+await h.cleanup()
+""" % (json.dumps(str(self.hooks / "server.py")), json.dumps(COLLECTION), json.dumps(COLLECTION)))
+
+    def test_search_hints_stay_with_their_request_and_session(self):
+        self.drive("""
+let n = 0
+const search = (sessionID, input) => ({ sessionID, id: "call_" + ++n, messageID: "m", agent: "build", tool: "cairn_cairn_search",
+  info: { name: "cairn_search", options: { namespace: "cairn" } }, input })
+const run = async (sessionID, input, outcome = { request_id: "req_" + n }) => {
+  const event = search(sessionID, input)
+  await h.before(event)
+  await h.tool({ ...event, status: outcome ? "completed" : "error", result: { output: JSON.stringify(outcome ?? {}) } })
+  return event.input.entities?.map(e => e.name)
+}
+const read = (sessionID, path) => h.tool({ sessionID, tool: "read", input: { path }, status: "completed", result: { output: { type: "text" } } })
+await read("ses_a", "a.go")
+assert.deepEqual(await run("ses_a", { query: "q" }, { request_id: "r1" }), ["a.go"])
+await read("ses_a", "b.go")
+await read("ses_b", "z.go")
+// A retry or a later page repeats the hints of the search it belongs to.
+assert.deepEqual(await run("ses_a", { query: "q", request_id: "r1" }), ["a.go"])
+assert.deepEqual(await run("ses_a", { query: "q", offset: 10 }), ["a.go"])
+// Another session cannot use or change them, even with the same request ID or a failed search.
+assert.equal(await run("ses_b", { query: "q", request_id: "r1" }), undefined)
+assert.deepEqual(await run("ses_b", { query: "q" }, null), ["z.go"])
+assert.deepEqual(await run("ses_a", { query: "q", offset: 20 }), ["a.go"])
+// Explicit entities always win; browsing and an unknown request get none.
+assert.deepEqual(await run("ses_a", { query: "q", entities: [] }), [])
+assert.equal(await run("ses_a", { browse: true }), undefined)
+assert.equal(await run("ses_a", { query: "q", request_id: "unknown" }), undefined)
+// That first page without hints is now the one later pages follow.
+assert.equal(await run("ses_a", { query: "q", offset: 10 }), undefined)
+assert.deepEqual(await run("ses_a", { query: "q" }, { request_id: "r2" }), ["a.go", "b.go"])
+assert.deepEqual(await run("ses_a", { offset: 10, query: "q" }), ["a.go", "b.go"])
+// Memory stays bounded: once evicted, a retry or later page runs without hints.
+await read("ses_c", "c.go")
+for (let i = 0; i < 300; i++) await run("ses_c", { query: "other " + i })
+assert.equal(await run("ses_a", { query: "q", request_id: "r2" }), undefined)
+assert.equal(await run("ses_a", { query: "q", offset: 10 }), undefined)
+for (const a of h.host.asserts) assert.deepEqual([a.action, a.resources, a.save], ["cairn_search", [%s], [%s]])
+await h.cleanup()
+""" % (json.dumps(COLLECTION), json.dumps(COLLECTION)))
+
+    def test_unusable_package_configuration_turns_cairn_off_with_one_warning(self):
+        config = json.loads((self.package / "cairn.json").read_text())
+        for broken in ["{", json.dumps({**config, "collection": "*"}),
+                       json.dumps({**config, "hookCommand": ["python3", "hook.py"]}),
+                       json.dumps({key: value for key, value in config.items() if key != "mcpCommand"})]:
+            with self.subTest(broken=broken[:40]):
+                (self.package / "cairn.json").write_text(broken)
+                # The staged configurations are present too; they are not used instead.
+                self.drive("""
+assert.deepEqual(h.warnings.filter(w => w.startsWith("Cairn")).length, 1, h.warnings.join("\\n"))
+assert(h.warnings[0].includes("are off because cairn.json"), h.warnings[0])
+assert.deepEqual([Object.keys(h.hooks), Object.keys(h.host.servers)], [[], []])
+assert.equal(h.cleanup, undefined)
+""", env={"CAIRN_LIFECYCLE_CONFIG": self.write_config("cairn-lifecycle.json")})
+
+    def write_config(self, name):
+        path = self.root / name
+        path.write_text(json.dumps(self.configs[name]))
+        return str(path)
+
+    def test_staged_copies_ignore_the_package_and_reload_alike(self):
+        # A staged copy beside a cairn.json still serves only its own role, the same way after a reload.
+        staged = self.package / "cairn-lifecycle.js"
+        shutil.copyfile(PLUGIN, staged)
+        self.drive("""
+const before = [Object.getOwnPropertyNames(globalThis), Object.getOwnPropertySymbols(globalThis).map(String)]
+const turn = async (session) => {
+  h.prompt(session, "msg_" + session, "work")
+  await h.step(session, true)
+  await h.idle(session)
+  await until(() => calls("memory:SessionEnd").some(e => e.session_id === session), "capture")
+}
+await turn("ses_a")
+await h.cleanup()
+h.restore()
+const again = await start(%s)
+try {
+  again.prompt("ses_b", "msg_b", "work")
+  await again.step("ses_b", true)
+  await again.idle("ses_b")
+  await until(() => calls("memory:SessionEnd").some(e => e.session_id === "ses_b"), "capture after reload")
+  await again.cleanup()
+} finally { again.restore() }
+const keys = session => records(log).filter(r => r.event?.session_id === session).map(r => r.key)
+assert.deepEqual(keys("ses_a"), ["memory:SessionStart", "memory:SessionEnd"])
+assert.deepEqual(keys("ses_b"), keys("ses_a"))
+assert.deepEqual([h.host.servers, h.warnings], [{}, []])
+assert.deepEqual([Object.getOwnPropertyNames(globalThis), Object.getOwnPropertySymbols(globalThis).map(String)], before)
+""" % json.dumps({"plugin": str(staged), "directory": str(self.work)}), plugin=staged,
+            env={"CAIRN_LIFECYCLE_CONFIG": self.write_config("cairn-lifecycle.json")})
+
+    def test_staged_copies_loaded_beside_the_package_are_named_once(self):
+        self.drive("""
+h.host.plugins = ["cairn.opencode", "cairn.opencode.memory", "cairn.opencode.coordination"]
+for (const id of ["ses_a", "ses_b"]) {
+  h.prompt(id, "msg_" + id, "work")
+  await h.step(id, true)
+}
+await until(() => h.warnings.length, "warning")
+assert.equal(h.warnings.length, 1, h.warnings.join("\\n"))
+assert(h.warnings[0].includes("staged Cairn plugins"), h.warnings[0])
+await h.cleanup()
+""")
+
+    def test_missing_hook_command_is_named_once(self):
+        config = json.loads((self.package / "cairn.json").read_text())
+        (self.package / "cairn.json").write_text(json.dumps({**config, "hookCommand": [str(self.root / "absent-hook")]}))
+        self.drive("""
+for (const id of ["ses_a", "ses_b"]) {
+  h.prompt(id, "msg_" + id, "work")
+  assert.deepEqual(await h.step(id, true), [])
+  await h.idle(id)
+}
+await h.cleanup()
+assert.equal(h.warnings.length, 1, h.warnings.join("\\n"))
+assert(h.warnings[0].includes("the hook command is missing"), h.warnings[0])
+""")
+
+    def test_server_tools_match_the_permission_table(self):
+        source = PLUGIN.read_text()
+        table = re.search(r"const SERVER_TOOLS = new Set\(\[(.*?)\]\)", source, re.S).group(1)
+        self.assertEqual(sorted(re.findall(r'"(cairn_[a-z_]+)"', table)), server_tools())
+
+
+class PackageOpenCode(unittest.TestCase):
+    """The package in the real OpenCode 2 program, loaded from its directory as the install command loads it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.binary = native_opencode()
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="cairn-opencode-package-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.work = self.root / "work"
+        (self.work / ".git").mkdir(parents=True)
+        (self.work / "notes.txt").write_text("fixture notes\n")
+        (self.work / "other.txt").write_text("other notes\n")
+        self.hooks, self.configs = install_stub_hooks(self.root)
+        self.package = install_package(self.root, self.hooks)
+        self.opencode = NativeOpenCode(self.binary, self.root, self.work, {"*": "allow"})
+        plugins = self.work / ".opencode/plugins"
+        plugins.mkdir(parents=True, exist_ok=True)
+        self.permissions = self.hooks / "permissions.jsonl"
+        (plugins / "fixture-permissions.js").write_text(PERMISSION_LOG % json.dumps(str(self.permissions)))
+
+    def load_package(self, package=None):
+        """Name the package directory in the user configuration, as the install command does."""
+        config = Path(self.opencode.environment["XDG_CONFIG_HOME"]) / "opencode"
+        config.mkdir(parents=True, exist_ok=True)
+        (config / "opencode.json").write_text(json.dumps({"plugins": [str(package or self.package)]}))
+
+    def replies(self, replies):
+        (self.hooks / "replies.json").write_text(json.dumps(replies))
+
+    def server_calls(self):
+        path = self.hooks / "server.jsonl"
+        calls = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        path.unlink(missing_ok=True)
+        return calls
+
+    def asked(self):
+        path = self.permissions
+        events = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        path.unlink(missing_ok=True)
+        return events
+
+    def warnings(self, turn):
+        return [line[line.index("Cairn: "):] for line in turn["logs"].splitlines() if "Cairn: " in line]
+
+    def test_each_event_runs_one_hook_call(self):
+        self.load_package()
+        self.replies({"package:TurnStart": [context("BANNER-AND-RECALL")],
+                      "package:PostToolUse": [context("WAITING-WORK-CUE"), {}],
+                      "package:TurnEnd": [{"decision": "block", "reason": "INBOX-DELIVERY"}, {}]})
+        notes = str(self.work / "notes.txt")
+        turn = self.opencode.run([("call_read", "read", {"path": notes}),
+                                  ("call_missing", "read", {"path": str(self.work / "missing.txt")}),
+                                  ("call_agents", "cairn_cairn_agents", {})])
+        self.assertEqual([turn["results"][c]["status"] for c in ("call_read", "call_missing", "call_agents")],
+                         ["completed", "error", "completed"])
+        texts = OpenCodePlugin.user_texts(self, turn["messages"])
+        self.assertEqual(texts[:2], ["BANNER-AND-RECALL", PROMPT])
+        self.assertIn("WAITING-WORK-CUE", texts)
+        self.assertEqual(texts[-1], "INBOX-DELIVERY")
+        rows = [r for r in records(self.hooks) if "event" in r]
+        for row in rows:
+            event = row["event"]["hook_event_name"]
+            self.assertEqual((row["key"], row["argv"]), ("package:" + event, ["--event", event]))
+        events = [row["key"].removeprefix("package:") for row in rows]
+        self.assertEqual(events[:4], ["TurnStart", "PostToolUse", "PostToolUseFailure", "PostToolUse"])
+        self.assertEqual(sorted(events[4:]), ["SessionEnd", "Stop", "TurnEnd", "TurnEnd"])
+        start = rows[0]["event"]
+        self.assertEqual((start["session_id"], start["model"], start["turn_id"]),
+                         (turn["session"], "fixture/probe", rows[1]["event"]["turn_id"]))
+        self.assertEqual(start["recall"], {"hook_event_name": "SessionStart", "source": "startup", "prompt": PROMPT})
+        self.assertEqual((rows[1]["event"]["tool_name"], rows[1]["event"]["tool_input"]), ("Read", {"file_path": notes}))
+        self.assertIn("missing.txt", rows[2]["event"]["error"])
+        self.assertNotIn("tool_name", rows[3]["event"])
+        stop, = [row["event"] for row in rows if row["key"] == "package:Stop"]
+        self.assertEqual(stop["messages"][0], {"role": "user", "text": PROMPT})
+        self.assertEqual([call["name"] for call in self.server_calls()], ["cairn_agents"])
+        self.assertEqual(self.warnings(turn), [])
+
+    def test_rules_decide_each_tool_and_unknown_tools_are_refused(self):
+        self.load_package()
+        self.opencode.permissions = {"*": "allow", "cairn_search": "ask", "cairn_pull": "deny",
+                                     "cairn_history": {"*": "allow", COLLECTION: "deny"},
+                                     "cairn_remember": {"*": "deny", COLLECTION: "allow"}}
+        calls = [("call_search", "cairn_cairn_search", {"query": "fixture"}),
+                 ("call_pull", "cairn_cairn_pull", {}),
+                 ("call_history", "cairn_cairn_history", {}),
+                 ("call_remember", "cairn_cairn_remember", {}),
+                 ("call_agents", "cairn_cairn_agents", {}),
+                 ("call_evil", "cairn_cairn_evil", {}),
+                 ("call_alias", "cairn_search", {}),
+                 ("call_spelled", "Cairn_Cairn_Pull", {})]
+        unadvertised = ("cairn_search", "Cairn_Cairn_Pull")
+        # A run that cannot ask the user refuses an ask rule; --auto approves it.
+        for auto, ran in [(False, ["cairn_remember", "cairn_agents"]), (True, ["cairn_search", "cairn_remember", "cairn_agents"])]:
+            with self.subTest(auto=auto):
+                turn = self.opencode.run(calls, unadvertised=unadvertised, auto=auto)
+                status = {call: state["status"] for call, state in turn["results"].items()}
+                self.assertEqual({call for call, value in status.items() if value == "completed"},
+                                 {"call_" + name.removeprefix("cairn_") for name in ran}, turn["results"])
+                self.assertIn("Cairn refused cairn_evil", turn["results"]["call_evil"]["error"])
+                self.assertEqual(sorted(call["name"] for call in self.server_calls()), sorted(ran))
+                asked = [event["data"]["action"] for event in self.asked() if event["type"] == "permission.asked"]
+                self.assertEqual(asked, ["cairn_search"])
+                self.assertEqual(self.warnings(turn), [])
+
+    def test_package_asks_with_the_native_adapter_request(self):
+        # Today's native adapter, installed beside the package with the same collection.
+        settings = self.work / ".opencode"
+        (settings / "tools").mkdir(exist_ok=True)
+        source = PLUGIN.parent
+        shutil.copyfile(source / "cairn.ts", settings / "tools/cairn.ts")
+        shutil.copyfile(source / "native-v2.ts", settings / "plugins/cairn-native-v2.ts")
+        (settings / "cairn.json").write_text(json.dumps({"executable": "/bin/false", "socket": str(self.root / "absent.sock"),
+                                                         "token_file": str(self.root / "absent.token"), "repo": COLLECTION}))
+        self.load_package()
+        self.opencode.permissions = {"*": "allow", "cairn_search": "ask"}
+        turn = self.opencode.run([("call_native", "cairn_search", {"query": "fixture"}),
+                                  ("call_package", "cairn_cairn_search", {"query": "fixture"})])
+        self.assertEqual({state["status"] for state in turn["results"].values()}, {"error"})
+        self.assertEqual(self.server_calls(), [])
+        # OpenCode records the same request from both, apart from its own and the call's IDs.
+        asked = {event["data"]["source"]["id"]: event["data"] for event in self.asked() if event["type"] == "permission.asked"}
+        self.assertEqual(sorted(asked), ["call_native", "call_package"])
+        anonymous = lambda request: {**request, "id": None, "source": {**request["source"], "messageID": None, "id": None}}
+        self.assertEqual(anonymous(asked["call_package"]), anonymous(asked["call_native"]))
+        self.assertEqual({key: asked["call_package"][key] for key in ("action", "resources", "save", "metadata")},
+                         {"action": "cairn_search", "resources": [COLLECTION], "save": [COLLECTION], "metadata": {}})
+
+    def test_setup_faults_never_leave_a_tool_unchecked(self):
+        fault = self.hooks / "fault"
+        (self.work / ".opencode/plugins/faulty-host.js").write_text(
+            FAULTY_HOST % (json.dumps(str(fault)), json.dumps((self.package / "plugin.js").as_uri())))
+        self.opencode.permissions = {"*": "allow", "cairn_pull": "deny"}
+        scripted = [("call_search", "cairn_cairn_search", {"query": "fixture"}), ("call_pull", "cairn_cairn_pull", {}),
+                    ("call_evil", "cairn_cairn_evil", {})]
+        unavailable = "tools are off because this OpenCode has no permission check that the plugin can use"
+        not_installed = "tools are off because the permission check could not be installed: injected "
+        for name, warning, registered, ran in [
+                ("no-assert", unavailable, False, []),
+                ("hook-refused", not_installed + "refusal", False, []),
+                ("hook-throws", not_installed + "after registering the hook", False, []),
+                ("transform-throws", "tools may be missing because the tool server was not registered: injected after "
+                 "registering the server", True, ["cairn_search"]),
+                ("assert-breaks", "tools are refused because the permission check failed: injected permission fault", True, [])]:
+            with self.subTest(fault=name):
+                fault.write_text(name)
+                # Without a working check the server's tools are not offered at all.
+                turn = self.opencode.run(scripted, unadvertised=[] if registered else [call[1] for call in scripted])
+                self.assertEqual(self.warnings(turn), ["Cairn: " + warning])
+                self.assertEqual([call["name"] for call in self.server_calls()], ran)
+                completed = [call for call, state in turn["results"].items() if state["status"] == "completed"]
+                self.assertEqual(completed, ["call_search"] if ran else [])
+                # Recall, capture and inbox delivery keep working.
+                self.assertTrue(calls(self.hooks, "package:TurnStart"))
+                (self.hooks / "calls.jsonl").unlink()
+
+    def test_search_hints_follow_their_request(self):
+        self.load_package()
+        notes, other = str(self.work / "notes.txt"), str(self.work / "other.txt")
+        self.opencode.run([("call_read", "read", {"path": notes}),
+                           ("call_first", "cairn_cairn_search", {"query": "fixture"}),
+                           ("call_other", "read", {"path": other}),
+                           ("call_retry", "cairn_cairn_search", {"query": "fixture", "request_id": "fixture-request"}),
+                           ("call_page", "cairn_cairn_search", {"query": "fixture", "offset": 10}),
+                           ("call_fresh", "cairn_cairn_search", {"query": "fixture"}),
+                           ("call_explicit", "cairn_cairn_search", {"query": "fixture", "entities": []})])
+        sent = [call["arguments"].get("entities") for call in self.server_calls()]
+        first = [{"kind": "file", "name": "notes.txt"}]
+        self.assertEqual(sent, [first, first, first, first + [{"kind": "file", "name": "other.txt"}], []])
+
+    def test_staged_copies_still_loaded_are_named_once(self):
+        self.load_package()
+        plugins = self.work / ".opencode/plugins"
+        for name in ("cairn-lifecycle.ts", "cairn-coordination.ts"):
+            shutil.copyfile(PLUGIN, plugins / name)
+        for name, config in self.configs.items():
+            (self.work / ".opencode" / name).write_text(json.dumps(config))
+        turn = self.opencode.run([])
+        self.assertEqual(len(self.warnings(turn)), 1, self.warnings(turn))
+        self.assertIn("staged Cairn plugins", self.warnings(turn)[0])
+        # Each route still runs; the staged copies behave as before.
+        keys = {r["key"] for r in records(self.hooks) if "event" in r}
+        self.assertTrue({"package:TurnStart", "coordination:TurnStart", "memory:SessionStart"} <= keys, keys)
 
 
 class OpenCodePluginWithGo(InstalledTools, unittest.TestCase):

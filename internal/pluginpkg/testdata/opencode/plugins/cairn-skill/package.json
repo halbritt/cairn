@@ -1,4 +1,7 @@
 {
+  "exports": {
+    ".": "./plugin.js"
+  },
   "main": "./plugin.js",
   "name": "cairn-skill",
   "type": "module",

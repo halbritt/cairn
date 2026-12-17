@@ -13,7 +13,8 @@ export async function start({ plugin, directory, project = directory, sessions =
   const toolHooks = {}
   const synthetics = []
   const warnings = []
-  const host = { failSynthetic: false, contextDelay: 0 }
+  // deny: actions the permission check refuses; plugins: IDs that plugin.list reports.
+  const host = { failSynthetic: false, contextDelay: 0, asserts: [], deny: [], servers: {}, plugins: [] }
   const queued = []
   let wake
   let ended = false
@@ -43,8 +44,17 @@ export async function start({ plugin, directory, project = directory, sessions =
         synthetics.push(input)
       },
     },
-    tool: { hook: (name, callback) => { toolHooks[name] = callback } },
+    tool: { hook: (name, callback) => { (toolHooks[name] ??= []).push(callback) } },
     event: { subscribe: () => ({ [Symbol.asyncIterator]: () => iterator }) },
+    permission: {
+      assert: async request => {
+        host.asserts.push(request)
+        if (host.deny.includes(request.action))
+          throw Object.assign(new Error("Permission denied: " + request.action), { _tag: "Tool.Error" })
+      },
+    },
+    mcp: { transform: async callback => callback({ set: (name, server) => { host.servers[name] = server } }) },
+    plugin: { list: async () => ({ data: host.plugins.map(id => ({ id })) }) },
   }
   const warn = console.warn
   console.warn = (...args) => warnings.push(args.join(" "))
@@ -62,7 +72,13 @@ export async function start({ plugin, directory, project = directory, sessions =
     },
     idle: sessionID => hooks["experimental.idle"]({ sessionID, background: [] }),
     compaction: sessionID => hooks.compaction({ sessionID }),
-    tool: event => toolHooks["execute.after"](event),
+    // Each registered tool hook in order; a refusal from execute.before propagates.
+    async before(event) {
+      for (const callback of toolHooks["execute.before"] ?? []) await callback(event)
+    },
+    async tool(event) {
+      for (const callback of toolHooks["execute.after"] ?? []) await callback(event)
+    },
     emit(type, sessionID) {
       queued.push({ type, data: { sessionID } })
       wake?.()

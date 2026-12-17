@@ -235,7 +235,6 @@ type searchEntry = indexview.Entry
 type searchResult struct {
 	core.SemanticPackage
 	Preparation      *notePreparation   `json:"preparation,omitempty"`
-	QueryEntities    []core.EntityRef   `json:"query_entities,omitempty"`
 	Schema           string             `json:"schema"`
 	Index            []searchEntry      `json:"index"`
 	SourceSchema     string             `json:"source_schema"`
@@ -253,7 +252,6 @@ type searchResult struct {
 type compactSearchResult struct {
 	Schema            string                 `json:"schema"`
 	Status            string                 `json:"status"`
-	QueryEntities     []core.EntityRef       `json:"query_entities,omitempty"`
 	Selected          []core.Selection       `json:"selected"`
 	Index             []searchEntry          `json:"index"`
 	Omitted           map[string]int         `json:"omitted"`
@@ -426,7 +424,6 @@ func searchView(index core.IndexResult, args searchArgs, presentation string, pr
 	if err == nil && presentation == "compact/1" {
 		return compactSearchResult{
 			Schema: "cairn.mcp-search-compact/1", Status: view.Status,
-			QueryEntities: args.Entities,
 			Selected: view.Selected, Index: view.Index, Omitted: view.Omitted,
 			Discovery: view.Discovery, Page: view.Page, Browse: view.Browse,
 			AdvisoryConflicts: view.AdvisoryConflicts, Kinds: view.Kinds, Context: view.Context,
@@ -437,7 +434,6 @@ func searchView(index core.IndexResult, args searchArgs, presentation string, pr
 			CreditsRemaining: view.CreditsRemaining, BytesRemaining: view.BytesRemaining, Window: view.Window,
 		}, memoryRoom, nil
 	}
-	view.QueryEntities = args.Entities
 	return view, memoryRoom, err
 }
 

@@ -85,10 +85,13 @@ class NativeOpenCode:
             shutil.copytree(zod_package(), modules / "zod")
         self.permissions = permissions
 
-    def run(self, calls, *, extra_env=None, unadvertised=(), extra_requests=0):
-        """Run one turn; extra_requests allows model requests beyond the scripted calls and final reply."""
-        return self._run({"calls": calls, "unadvertised": list(unadvertised), "extra_requests": extra_requests},
-                         extra_env, 65)
+    def run(self, calls, *, extra_env=None, unadvertised=(), extra_requests=0, auto=False):
+        """Run one turn; extra_requests allows model requests beyond the scripted calls and final reply.
+
+        auto passes --auto, which approves permission requests that no rule denies.
+        """
+        return self._run({"calls": calls, "unadvertised": list(unadvertised), "extra_requests": extra_requests,
+                          "auto": auto}, extra_env, 65)
 
     def run_sessions(self, rounds):
         """Run several native turns through one private server.
@@ -248,7 +251,8 @@ def run_isolated(binary, request):
     def run_turn(turn_calls):
         start_turn(turn_calls, request.get("extra_requests", 0))
         command = [binary, "run", "--standalone", "--format", "json", "--agent", "build",
-                   "--model", "fixture/probe", "--print-logs", "--title", "Cairn native fixture"]
+                   "--model", "fixture/probe", "--print-logs", "--title", "Cairn native fixture",
+                   *(["--auto"] if request.get("auto") else [])]
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as events_file:
             proc = subprocess.run(command + ["Run the scripted fixture."], stdin=subprocess.DEVNULL,
                                   stdout=events_file, stderr=subprocess.PIPE, text=True, timeout=58)
@@ -262,7 +266,7 @@ def run_isolated(binary, request):
             raise AssertionError((errors, list(calls), sorted(results), proc.stderr, stdout))
         sessions = {event["sessionID"] for event in events if "sessionID" in event}
         assert len(sessions) == 1, sessions
-        return finish_turn(turn_calls, sessions.pop(), results)
+        return {**finish_turn(turn_calls, sessions.pop(), results), "logs": proc.stderr}
 
     def run_server_turn(turn_calls, url, env, session, compact=False):
         # Explicit session operations keep the server and its plugin instance alive across turns.

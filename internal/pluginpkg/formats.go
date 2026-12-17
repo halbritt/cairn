@@ -127,8 +127,11 @@ func renderOpenCode(source fs.FS, opts Options, runtime, skills Files, names, mc
 	runtime["plugin.js"] = adapter
 	runtime.jsonFile("cairn.json", object{"mcpCommand": mcp, "hookCommand": hook, "collection": opts.Collection})
 	manifest := harnesses["opencode"].manifest
+	// OpenCode 2 resolves a plugin directory through package.json exports and
+	// ignores main; main stays for other package tools.
 	for name, files := range (Packages{RuntimeName: runtime, SkillName: skills}) {
-		files.jsonFile(manifest, object{"name": name, "version": linuxVersion, "type": "module", "main": "./plugin.js"})
+		files.jsonFile(manifest, object{"name": name, "version": linuxVersion, "type": "module", "main": "./plugin.js",
+			"exports": object{".": "./plugin.js"}})
 	}
 
 	encodedNames, err := json.Marshal(names)

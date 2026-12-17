@@ -31,48 +31,93 @@ name another configuration file. `scripts/install-agent-coordination.py
 OpenCode reads plugins when its server starts. Restart the OpenCode service
 (or the standalone process) after installation or update.
 
-## Package install
-
-The rendered `cairn` package installs `plugin.js` with one configuration file
-beside it, `cairn.json` (see
-[the renderer](../internal/pluginpkg/README.md)). It holds two argument
-vectors: `mcpCommand` (the tool server command, run as given) and
-`hookCommand` (the hook command, with `"--event", EVENT` appended per hook
-invocation). Each vector starts with an absolute executable path. A third
-field, `collection`, names the Cairn collection, the same resource the native
-adapter asserts. The same file serves both roles. When `cairn.json` is present
-and valid it is the only configuration. When it is missing, or present but
-invalid, the plugin warns about the invalid file and falls back to the staged
-two-file route above, so old installations keep working until they switch; with
-neither configuration usable no hooks are registered. A missing hook
-executable skips the event silently instead of warning on every hook.
-
-When the package and the staged route are both installed, exactly one serves
-each session: a valid package claims both roles and the staged copies stand
-down, while a missing or invalid `cairn.json` leaves the first staged route
-to load each role. The claim is checked inside the Go call, so queued work
-keeps its order and only the duplicate call is skipped.
-
-The package route also registers its tool server: `mcpCommand` as the `cairn`
-MCP server with code mode off. The server is registered only after its
-permission check is installed: without the check the user gets no Cairn tools
-and one warning, while recall and capture keep working. Before a tool that
-server offers runs (OpenCode names it `<server>_cairn_<tool>`), the plugin asks
-OpenCode's permission system under the explicit table's adapter action, with
-the calling agent's rules and the collection resource attached, so saved
-approvals still match. A tool of that server that is not in the table is
-refused instead of checked, and the check follows the registered server when
-it is renamed rather than matching a name prefix. Native adapter tools keep
-asserting in their own execute, so each Cairn call is checked exactly once. A
-refusal propagates so OpenCode blocks the tool; other registration failures
-only warn, like every other registration.
-
 Unbound OpenCode memory runs the checked Go launcher. Bound OpenCode memory has
 no Go route and staging refuses it; use unbound memory profiles. The capture
 selector uses installed Claude with its existing provider credentials; it does
 not change OpenCode's task model.
 
+## Installed package
+
+The [plugin renderer](../internal/pluginpkg/README.md) builds a `cairn`
+package directory: `plugin.js`, `cairn.json` and a `package.json` whose
+`exports` names `plugin.js`. OpenCode 2 loads a plugin directory through
+`exports` and ignores `main`. Name the package's absolute directory in the
+`plugins` list of an OpenCode configuration file. `cairn.json` holds
+`mcpCommand` and `hookCommand`, each an argument vector that starts with an
+absolute path, and `collection`, the Cairn collection that the native adapter
+also uses for its permission requests.
+
+The file name selects the route. Copies named `cairn-lifecycle*` or
+`cairn-coordination*` are the staged route above and never read `cairn.json`.
+Any other copy uses the package route when `cairn.json` is beside it. If that
+file cannot be read or is incomplete, the plugin logs one warning and turns
+recall, capture, inbox delivery and tools off; it does not fall back to the
+staged files. Without `cairn.json` it behaves as the staged route. The install
+command removes the staged copies before it activates the package. If staged
+copies are still loaded, the package logs one warning at the first step, and
+both routes run.
+
+On the package route each event below starts one call of
+`hookCommand --event EVENT`. The hook command runs memory and coordination for
+that event itself and returns one reply. The input is the same JSON as on the
+staged route, with `host_pid` on every event.
+
+| OpenCode hook | Event | The hook command runs |
+| --- | --- | --- |
+| `experimental.step`, first step of a turn | `TurnStart` | Coordination turn start with `turn_id` and `model` (and `source: "compact"` with `compaction_marker` after compaction). When recall is due, `recall` holds its input: `{hook_event_name: "SessionStart", source, prompt}` or `{hook_event_name: "UserPromptSubmit", prompt}`. One reply carries both contexts, inbox first. |
+| `experimental.step`, after compaction inside a documentarian's turn | `TurnStart` | The editorial refresh (`documentarian_refresh: "1"`, `source: "compact"`, `compaction_marker`) and the `recall` that is due. |
+| `experimental.step`, other steps that need recall (steered prompt, compaction) | `SessionStart` or `UserPromptSubmit` | Recall only. |
+| `tool.execute.after`, completed | `PostToolUse` | File hint from `tool_name` and `tool_input` (`Read`, `Edit`, `Write`), when present. With `turn_id`, the waiting-work cue, which the next step of the turn adds. |
+| `tool.execute.after`, failed | `PostToolUseFailure` | Error text for memory. |
+| `experimental.idle`; execution failed or interrupted | `TurnEnd` | Coordination turn end, as on the staged route, including the second `TurnEnd` that settles an undelivered reminder. |
+| After a turn that does not continue | `Stop` | Capture of `messages` (memory `SessionEnd` on the staged route). |
+| `session.compaction` | `PreCompact` | Capture of `messages`. |
+| `session.deleted`, server stop | `SessionEnd` | Leaving the session; no capture. |
+
+These calls share one queue per session, so two never overlap for a session;
+captures keep their own queue. A recall that waited more than 20 seconds
+behind earlier calls is dropped from its call and a warning is logged. The time
+limit is 150 seconds for `Stop` and `PreCompact` and 30 seconds for the
+others. `Stop`, `PreCompact` and `SessionEnd` run in their own process group.
+If the hook command is missing, the plugin logs one warning and skips the
+events.
+
+### Cairn tools
+
+The package registers `mcpCommand` as the MCP server `cairn`, with code mode
+off. OpenCode names its tools `cairn_<tool>`, for example `cairn_cairn_search`,
+and marks each with the server's namespace. Before such a tool runs, the
+plugin sends OpenCode's permission system the request that the native adapter
+sends: the action is the tool's own name (`cairn_search`), the resource and the
+scope of a saved approval are the collection, and the session, agent, message
+and call are attached. Deny, ask and allow rules written for the native adapter
+therefore keep their meaning, including rules for the collection resource. A
+non-interactive `opencode run` rejects an ask rule unless it runs with
+`--auto`. A tool of the server that is not one of the 23 Cairn tools is
+refused under any name, and a spelling that is not a tool's exact name does not
+run.
+
+The permission check is installed before the server is registered. If OpenCode
+has no `permission.assert`, `tool.hook` or `mcp.transform`, or the check cannot
+be installed, the server is not registered and one warning says why. If the
+check fails later, the tool is refused and one warning is logged.
+
+### Recent-file search hints
+
+The package adds recent-file hints to its own search tool, as the
+[optional recent-files plugin](recent-file-hints.md) does for the native tool.
+It notes the files of successful `read`, `edit`, `write`, `grep` and `glob`
+results per session (16 files, 128 sessions, 15 minutes), in memory only. A
+fresh search without `entities` gets them; explicit `entities`, including `[]`,
+are left as they are, and browsing gets none. A retry with a request ID, or a
+later page of the same search, gets the hints of the successful search it
+repeats in the same session. When that search is no longer remembered (256
+searches, 15 minutes), or it belongs to another session, the call runs without
+hints. The staged route adds no hints.
+
 ## What runs when
+
+On the staged route:
 
 | OpenCode hook | Go event | Effect |
 | --- | --- | --- |
@@ -124,33 +169,13 @@ or the server is stopping), it sends `TurnEnd` again for the same turn. Cairn
 then settles the open inbox delivery, as it does when a Claude Stop hook
 blocks twice, and the next turn starts without a turn mismatch.
 
-## Recent-file search hints
-
-On the package route the plugin observes successful file-tool results
-(`read`, `edit`, `write`, `grep`, `glob`) and adds repository-relative hints
-to a fresh search through the package server's search tool only, like the
-[optional recent-files plugin](recent-file-hints.md). The staged route
-registers no hint hooks and behaves exactly as before, and the native
-`cairn_search` spelling keeps its own path with no automatic hints. Explicit
-`entities` (including `[]`) always win. The exact entities sent for one
-session's search are kept under the request the server returned: a retry or
-later page with the same ID and session repeats those hints even after more
-files are read. A retry from another session, an unknown ID, or a page whose
-hints were evicted runs without hints instead of reusing another search's.
-The plugin learns the sealed hints from a package search result, preferring
-what was sent over what the reply echoes, so the documented "copy
-`query_entities` into `entities`" remains a compatible fallback. Observation
-is per session (16 files, 128 sessions, 15-minute expiry), in-memory only,
-and independent of recall.
-
 ## Failure handling
 
 A Cairn failure never blocks or fails the OpenCode session. Each hook
 registration and each handler is guarded separately, so one failure leaves the
-other hooks working. The permit handler stays unguarded on purpose so a
-refusal reaches OpenCode and blocks the tool. A Go call that fails, times out
-or returns invalid JSON logs a warning that starts with `Cairn:` and adds
-nothing. Time limits are 13
+other hooks working. The package's permission check is the exception: it
+refuses a tool on purpose. A Go call that fails, times out or returns invalid JSON
+logs a warning that starts with `Cairn:` and adds nothing. Time limits are 13
 seconds for recall and file hints, 150 seconds for capture, 15 seconds for
 `TurnStart` and `TurnEnd`, 1 second for the waiting-work cue and 2 seconds for
 leaving (coordination `SessionEnd`). Recall waits at most 20 seconds behind
@@ -190,21 +215,15 @@ OpenCode.
   cancellation (`opencode_cancel_enabled`) has no effect with OpenCode 2.
 - `experimental.step`, `experimental.idle` and `experimental.model.resolve` are
   experimental OpenCode hooks and can change.
-- The plugin itself adds no MCP tools. OpenCode sends the same session ID to
-  MCP servers on each tool call, in `params._meta["ai.opencode/sessionID"]`,
-  and `cairn mcp --client-harness opencode` reads it (see
-  [session identity](reference/mcp-tools.md#session-identity)).
+- On the staged route the plugin adds no MCP tools. OpenCode sends the same
+  session ID to MCP servers on each tool call, in
+  `params._meta["ai.opencode/sessionID"]`, and `cairn mcp --client-harness
+  opencode` reads it (see [session identity](reference/mcp-tools.md#session-identity)).
+- On the package route a failed tool is reported as `PostToolUseFailure`,
+  which is for memory, so its waiting-work cue comes with the next completed
+  tool or the turn end.
 
 ## Tests
-
-`node integrations/opencode/package-route.test.mjs` checks the package route
-(`cairn.json` beside the plugin, staged fallback, invalid or missing
-collection, silent skip), the tool server registration with code mode off
-only after its permission check, the explicit permission table with the
-collection resource and refusal of unlisted tools, one route serving each
-session across valid, damaged and missing `cairn.json`, session-bound hint
-stability with eviction, package-only hints, and guarded registrations, with
-no store or model. `PACKAGE_ROUTE_ONLY=7,8` runs just those blocks.
 
 `scripts/test_opencode_plugin.py` runs the plugin in the real OpenCode 2
 binary with a scripted model in a network-isolated sandbox. One group uses stub
@@ -220,3 +239,14 @@ reach: failed, interrupted and deleted sessions, undelivered reminders, a
 server stop during a turn end, many subagents, sessions in two directories,
 malformed configuration, the documentarian refresh after compaction inside a
 turn, and steered and queued prompts.
+
+`PackageHooks` drives the package route in the scripted host: one event per
+moment, the documentarian refresh, the permission request and refusals,
+search hints across retries, pages, sessions and eviction, an unusable
+`cairn.json`, a missing hook command, staged copies beside `cairn.json` and
+after a reload, and the table against the tools that `mcpapi` registers.
+`PackageOpenCode` loads the package directory in the real OpenCode 2 program
+with a stub hook command and a stub tool server. It checks one hook call per
+event, deny, ask and allow rules with `--auto` and without, the same
+permission request as the native adapter, the five setup faults, search hints
+and the warning for staged copies.

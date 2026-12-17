@@ -35,11 +35,13 @@ handing off the save. Its timeout covers the handoff and any synchronous inbox
 reply required by the event. Codex Stop stays synchronous for inbox replies.
 
 OpenCode's adapter is copied byte for byte and loaded as the package entry
-point. CAIRN-1122's adapter still reads its separate legacy lifecycle and
-coordination files. Piece E must teach it to read the single `cairn.json` file
-next to `plugin.js`. The file is a JSON object with these two arrays of
-strings. In each array the first element is an absolute executable path and
-the remaining elements are individual arguments.
+point. OpenCode 2 finds the entry of a plugin directory through `exports` in
+`package.json` and ignores `main`, so both packages declare
+`"exports": {".": "./plugin.js"}`. The adapter reads the single `cairn.json`
+file next to `plugin.js` (see [OpenCode lifecycle](../../docs/opencode-lifecycle.md#installed-package)).
+The file is a JSON object with two arrays of strings and the collection. In
+each array the first element is an absolute executable path and the remaining
+elements are individual arguments.
 
 ```json
 {
@@ -54,8 +56,8 @@ same resource the native adapter asserts, so saved approvals still match. It
 holds 1-256 UTF-8 bytes once trimmed, with no wildcard, NUL or surrogates.
 
 The adapter runs `mcpCommand` as given and appends `"--event", EVENT` to
-`hookCommand` for each hook invocation. It should silently skip an event if the
-hook executable is absent. Install the runtime and skill packages through
+`hookCommand` for each hook invocation. If the hook executable is absent it
+warns once and skips the events. Install the runtime and skill packages through
 their own package roots.
 
 For local Claude Code and Codex installations, call
