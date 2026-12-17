@@ -610,7 +610,7 @@ func TestToolsUseAuthenticatedStore(t *testing.T) {
 	if err = json.Unmarshal(invoke("cairn_search", map[string]any{"query": "socketguide", "offset": 1, "semantic": true}, ""), &searchPage); err != nil || searchPage.Page == nil || searchPage.Page.Offset != 1 || searchPage.Page.NextOffset != nil || len(searchPage.Index) != 0 || searchPage.Discovery.State != "unavailable" || !reflect.DeepEqual(searchPage.Selected, view.Selected) {
 		t.Fatalf("MCP ranked fallback end page: %+v %v", searchPage, err)
 	}
-	for _, invalid := range []map[string]any{{"query": "socketguide", "offset": -1}, {"browse": true, "offset": -1}, {"browse": true, "offset": 10001}} {
+	for _, invalid := range []map[string]any{{"query": "socketguide", "offset": -1}, {"browse": true, "offset": -1}, {"browse": true, "offset": 100001}} {
 		invoke("cairn_search", invalid, "offset must")
 	}
 	var expanded core.Expansion

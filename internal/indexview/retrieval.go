@@ -155,8 +155,8 @@ func PrepareSearch(in SearchInput) (PreparedSearch, error) {
 	if (in.Browse && (in.Query != "" || in.ErrorSignature != "" || len(in.Entities) > 0)) || (!in.Browse && strings.TrimSpace(in.Query) == "" && in.ErrorSignature == "" && len(in.Entities) == 0) {
 		return PreparedSearch{}, invalid("search requires a query, entities, error_signature_sha256, or browse=true without search hints")
 	}
-	if in.Offset != nil && (*in.Offset < 0 || *in.Offset > 10000) {
-		return PreparedSearch{}, invalid("offset must be 0-10000")
+	if in.Offset != nil && (*in.Offset < 0 || *in.Offset > core.MaxIndexOffset) {
+		return PreparedSearch{}, invalid(fmt.Sprintf("offset must be 0-%d", core.MaxIndexOffset))
 	}
 	var browseOffset, pageOffset *int
 	if in.Browse {

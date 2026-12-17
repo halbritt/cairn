@@ -164,7 +164,7 @@ func (s SchemaSpec) MatchesIndexedPackage(p SemanticPackage) bool {
 func (s SchemaSpec) ValidateRecompileContract(p SemanticPackage, req RecompileRequest) error {
 	if s.RequiresBrowse || (s.SupportsBrowse && p.Browse != nil) {
 		page := p.Browse
-		if p.Mode != "index" || req.Query != "" || page == nil || page.Offset < 0 || page.Offset > 10000 {
+		if p.Mode != "index" || req.Query != "" || page == nil || page.Offset < 0 || page.Offset > MaxIndexOffset {
 			return failure("INTEGRITY_FAILURE", "historical browse page is invalid")
 		}
 	} else if p.Browse != nil {
@@ -205,7 +205,7 @@ func (s SchemaSpec) ValidateRecompileContract(p SemanticPackage, req RecompileRe
 	pagedSchema := s.RequiresPage || (s.SupportsPage && p.Page != nil)
 	page := p.Page
 	if pagedSchema {
-		if p.Mode != "index" || p.Purpose != "context" || (strings.TrimSpace(req.Query) == "" && !signatureSchema && !entityIntent) || p.Browse != nil || page == nil || page.Offset < 0 || page.Offset > 10000 {
+		if p.Mode != "index" || p.Purpose != "context" || (strings.TrimSpace(req.Query) == "" && !signatureSchema && !entityIntent) || p.Browse != nil || page == nil || page.Offset < 0 || page.Offset > MaxIndexOffset {
 			return failure("INTEGRITY_FAILURE", "historical search page is invalid")
 		}
 	} else if page != nil {

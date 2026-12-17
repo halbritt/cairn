@@ -242,12 +242,12 @@ def check(binary, root, environment, opencode, claim, support):
     assert ranked_page['page'] == dict(offset=0) and ranked_page['source_schema'] == 'cairn.semantic/17'
     assert [e['record_id'] for e in ranked_page['index']] == [e['record_id'] for e in first['index']]
     assert invoke('pull', ranked_page['index'][0]['pull_arguments'])['selection']['record']['body'] == capture['body']
-    ranked_end = invoke('search', dict(query=marker, offset=10000, semantic=True))
-    assert ranked_end['page'] == dict(offset=10000) and ranked_end['index'] == []
+    ranked_end = invoke('search', dict(query=marker, offset=100000, semantic=True))
+    assert ranked_end['page'] == dict(offset=100000) and ranked_end['index'] == []
     assert ranked_end['discovery']['state'] == 'unavailable'
-    end_page = invoke('search', dict(browse=True, offset=10000))
-    assert end_page['browse'] == dict(offset=10000) and end_page['index'] == []
-    for args in ({'query': marker, 'offset': -1}, {'browse': True, 'offset': -1}, {'browse': True, 'offset': '1'}):
+    end_page = invoke('search', dict(browse=True, offset=100000))
+    assert end_page['browse'] == dict(offset=100000) and end_page['index'] == []
+    for args in ({'query': marker, 'offset': -1}, {'browse': True, 'offset': -1}, {'browse': True, 'offset': 100001}, {'browse': True, 'offset': '1'}):
         invoke('search', args, 'INVALID_REQUEST')
     pull = first['index'][0]['pull_arguments']
     expanded = invoke('pull', pull)

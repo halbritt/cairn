@@ -505,7 +505,9 @@ func (s *Store) prepareExpansion(ctx context.Context, tx pgx.Tx, req ExpandReque
 		return err
 	}
 	evaluations := map[string]*CandidateEvaluation{}
-	_, candidates, err := s.collectCandidates(ctx, tx, CompileRequest{AdvisoryConflicts: original.AdvisoryConflicts, ExactRefs: original.ExactRefs, Context: original.Context, Scope: original.Scope, Purpose: original.Purpose, AvailableTokens: original.AvailableTokens}, dest, evaluations)
+	// Keep the pulled record in a degraded scan window, so a newer unrelated
+	// note cannot make it stale; the window adds its competing positions.
+	_, candidates, err := s.collectCandidates(ctx, tx, CompileRequest{AdvisoryConflicts: original.AdvisoryConflicts, ExactRefs: original.ExactRefs, Context: original.Context, Scope: original.Scope, Purpose: original.Purpose, AvailableTokens: original.AvailableTokens, retain: []string{id}}, dest, evaluations)
 	if err != nil {
 		return err
 	}

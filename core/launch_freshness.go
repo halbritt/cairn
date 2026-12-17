@@ -15,11 +15,20 @@ func (s *Store) receiptSelectionCurrent(ctx context.Context, tx pgx.Tx, id strin
 		return err
 	}
 	original := pkg.Semantic
-	// Exact references keep their records in a degraded scan window, as for a pull.
+	// Keep every delivered record in a degraded scan window, as for a pull, so
+	// a newer unrelated note cannot make the package stale. The window adds
+	// their competing positions; required instructions are always evaluated.
+	retain := make([]string, 0, len(original.Selected)+len(original.Index))
+	for _, entry := range original.Selected {
+		retain = append(retain, entry.Record.RecordID)
+	}
+	for _, entry := range original.Index {
+		retain = append(retain, entry.RecordID)
+	}
 	_, candidates, err := s.collectCandidates(ctx, tx, CompileRequest{
 		Context: original.Context, Scope: original.Scope, Purpose: original.Purpose,
 		AvailableTokens: original.AvailableTokens, AdvisoryConflicts: original.AdvisoryConflicts,
-		ExactRefs: original.ExactRefs,
+		ExactRefs: original.ExactRefs, retain: retain,
 	}, original.Destination, map[string]*CandidateEvaluation{})
 	if err != nil {
 		return err

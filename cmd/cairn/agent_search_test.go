@@ -248,7 +248,7 @@ func TestAgentSearchKeepsContextAndPairsPullCommands(t *testing.T) {
 			t.Fatalf("search page offset lost: %+v", req)
 		}
 	}
-	for _, tail := range [][]string{{"--semantic", "--browse"}, {}, {" "}, {"--browse", "unexpected query"}, {"--browse=false"}, {"--browse", "--offset", "-1"}, {"--browse", "--offset", "10001"}} {
+	for _, tail := range [][]string{{"--semantic", "--browse"}, {}, {" "}, {"--browse", "unexpected query"}, {"--browse=false"}, {"--browse", "--offset", "-1"}, {"--browse", "--offset", "100001"}} {
 		_, err := run(context.Background(), append(append([]string{}, base...), tail...), strings.NewReader(""))
 		if core.Code(err) != "INVALID_REQUEST" {
 			t.Fatalf("invalid query/browse combination %q: %v", tail, err)

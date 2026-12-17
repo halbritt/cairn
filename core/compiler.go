@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -46,6 +47,9 @@ type CompileRequest struct {
 	// discovery (CAIRN-1062). Eligibility, mandatory and conflict policy
 	// still apply; a ref whose current version moved is never substituted.
 	ExactRefs []RecordVersionRef `json:"exact_refs,omitempty"`
+	// retain lists records a freshness recheck keeps in a degraded scan
+	// window: the ones its receipt delivered. It is never request input.
+	retain []string
 }
 
 // Destination comes from trusted host configuration, never request JSON.
@@ -170,11 +174,11 @@ func (s *Store) Compile(ctx context.Context, req CompileRequest, destination Des
 		}
 		req.ExactRefs = normalized
 	}
-	if req.BrowseOffset != nil && (req.Mode != "index" || req.Query != "" || *req.BrowseOffset < 0 || *req.BrowseOffset > 10000) {
-		return Package{}, failure("INVALID_REQUEST", "browse_offset requires an empty-query index and an offset from 0 to 10000")
+	if req.BrowseOffset != nil && (req.Mode != "index" || req.Query != "" || *req.BrowseOffset < 0 || *req.BrowseOffset > MaxIndexOffset) {
+		return Package{}, failure("INVALID_REQUEST", fmt.Sprintf("browse_offset requires an empty-query index and an offset from 0 to %d", MaxIndexOffset))
 	}
-	if req.PageOffset != nil && (req.Mode != "index" || req.Purpose != "context" || (strings.TrimSpace(req.Query) == "" && req.ErrorSignature == "" && len(req.Entities) == 0) || req.BrowseOffset != nil || *req.PageOffset < 0 || *req.PageOffset > 10000) {
-		return Package{}, failure("INVALID_REQUEST", "page_offset requires a context index query, entity hints or failure signature and an offset from 0 to 10000, without browsing")
+	if req.PageOffset != nil && (req.Mode != "index" || req.Purpose != "context" || (strings.TrimSpace(req.Query) == "" && req.ErrorSignature == "" && len(req.Entities) == 0) || req.BrowseOffset != nil || *req.PageOffset < 0 || *req.PageOffset > MaxIndexOffset) {
+		return Package{}, failure("INVALID_REQUEST", fmt.Sprintf("page_offset requires a context index query, entity hints or failure signature and an offset from 0 to %d, without browsing", MaxIndexOffset))
 	}
 	if err := req.Context.validate(); err != nil {
 		return Package{}, err
@@ -453,7 +457,11 @@ func (s *Store) collectCandidates(ctx context.Context, tx pgx.Tx, req CompileReq
 		p.PolicyRevision = policy
 		p.OptionalLimit = min(req.AvailableTokens*policy.Rules.OptionalPercent/100, policy.Rules.OptionalMaxTokens)
 	}
-	ids, unscanned, err := s.scopedCandidateIDs(ctx, tx, req.Scope, dest, req.ExactRefs)
+	keep := slices.Clone(req.retain)
+	for _, ref := range req.ExactRefs {
+		keep = append(keep, ref.RecordID)
+	}
+	ids, unscanned, err := s.scopedCandidateIDs(ctx, tx, req.Scope, dest, keep)
 	if err != nil {
 		return p, nil, err
 	}
@@ -473,7 +481,7 @@ func (s *Store) collectCandidates(ctx context.Context, tx pgx.Tx, req CompileReq
 	if allowDisputes {
 		pool = map[string]candidate{}
 	}
-	matches, err := currentFailureMatches(ctx, tx, req, dest)
+	matches, err := currentFailureMatches(ctx, tx, req, dest, ids)
 	if err != nil {
 		return p, nil, err
 	}

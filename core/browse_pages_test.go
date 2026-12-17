@@ -84,7 +84,7 @@ func TestBrowsePagesReachOlderNotesWithoutSkippingMandatoryContext(t *testing.T)
 	if len(seen) != len(want) || pages < 2 {
 		t.Fatalf("older notes unreachable: pages=%d reached=%d want=%d", pages, len(seen), len(want))
 	}
-	offset = 10000
+	offset = MaxIndexOffset
 	last, err := op.Index(ctx, CompileRequest{Kinds: []string{"note"}, RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Purpose: "context", AvailableTokens: 10000, BrowseOffset: &offset}, Destination{"hosted", false})
 	if err != nil || len(last.Package.Semantic.Index) != 0 || len(last.Package.Semantic.Selected) != 1 || last.Package.Semantic.Browse.NextOffset != nil || last.Package.Semantic.Omitted["BROWSE_OFFSET"] != len(want) {
 		t.Fatalf("end page or private-note count: %+v %v", last, err)
@@ -95,7 +95,7 @@ func TestBrowseOffsetRequiresBoundedEmptyQueryIndex(t *testing.T) {
 	for _, test := range []struct {
 		mode, query string
 		offset      int
-	}{{"", "", 0}, {"index", "query", 0}, {"index", " ", 0}, {"index", "", -1}, {"index", "", 10001}} {
+	}{{"", "", 0}, {"index", "query", 0}, {"index", " ", 0}, {"index", "", -1}, {"index", "", MaxIndexOffset + 1}} {
 		// Invalid intent is rejected before store access.
 		_, err := (*Store)(nil).Compile(context.Background(), CompileRequest{Mode: test.mode, Query: test.query, BrowseOffset: &test.offset}, Destination{})
 		requireCode(t, err, "INVALID_REQUEST")

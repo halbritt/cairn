@@ -166,7 +166,7 @@ func checkSearchPages(t *testing.T, semantic bool) {
 func TestSearchPageRejectsInvalidIntentBeforeStoreAccess(t *testing.T) {
 	for _, raw := range []string{
 		`{"mode":"index","purpose":"context","query":"q","page_offset":-1}`,
-		`{"mode":"index","purpose":"context","query":"q","page_offset":10001}`,
+		`{"mode":"index","purpose":"context","query":"q","page_offset":100001}`,
 		`{"mode":"index","purpose":"context","query":" ","page_offset":0}`,
 		`{"mode":"index","purpose":"consequential","query":"q","page_offset":0}`,
 		`{"mode":"index","purpose":"context","query":"q","page_offset":0,"browse_offset":0}`,

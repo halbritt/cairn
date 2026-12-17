@@ -261,19 +261,32 @@ receipt retains a candidate reference for each evaluated note that its
 destination may see. Up to 15,000 notes in scope, every note is evaluated.
 
 A larger scope does not refuse. The search evaluates every privileged note
-(class B or C, such as promoted claims and instructions), then fills the rest
-of the 15,000 with the ordinary notes that the destination may see: notes of the
-task and run first, then the most recently written. `omitted.SCAN_LIMIT` counts
-the visible ordinary notes that were not evaluated. The key is present only
-when that count is above zero. Notes that a hosted destination may not see take
-no room and are not counted. Exact references, such as `index-refs` requests,
-are evaluated as well, so a pull by record ID still reaches an older note.
-Word rarity, search by meaning and page offsets use only the evaluated notes.
-A pull or launch check selects the window again.
-If newer notes have pushed a returned note out of it, the pull fails with
-`STALE_HANDLE` and the launch check with `STALE_PACKAGE`; search again. The
-search refuses with `BUDGET_REFUSED` only when the scope holds more than 15,000
-privileged notes.
+(class B or C, such as promoted claims and instructions) that its destination
+may see, then fills the rest of the 15,000 with the ordinary notes that the
+destination may see: notes of the task and run first, then the most recently
+written. `omitted.SCAN_LIMIT` counts the visible ordinary notes that were not
+evaluated. The key is present only when that count is above zero. Notes that a
+hosted destination may not see take no room, are not counted and do not change
+its result. A hosted search still evaluates local required instructions, so one
+that applies refuses with `POLICY_UNENFORCEABLE` as in a smaller scope.
+
+Some notes outside the window are evaluated as well:
+
+- Exact references, such as `index-refs` requests, so a pull by record ID still
+  reaches an older note.
+- The visible notes on the other side of an open conflict with an evaluated
+  note, so a window never splits an advisory conflict group. A search adds at
+  most 1,000 of them.
+- In a pull or launch check, the notes that the receipt returned. A newer,
+  unrelated note therefore does not make them stale. The pull still fails with
+  `STALE_HANDLE`, and the launch check with `STALE_PACKAGE`, when a returned
+  note, its competing positions or the required instructions changed.
+
+Word rarity, search by meaning, failure-signature matches and page offsets use
+only the evaluated notes. The search refuses with `BUDGET_REFUSED` only when the
+scope holds more than 15,000 privileged notes that the destination may see. A
+hosted search refuses with `POLICY_UNENFORCEABLE` when the scope holds more than
+15,000 local required instructions, because it cannot evaluate them all.
 
 Search time grows in proportion to the notes evaluated. The limit keeps a search
 close to its time before CAIRN-1114; lifecycle hooks allow each further search
@@ -296,11 +309,18 @@ To measure a host, run `TestSearchScaleLatency` in `core/search_scale_test.go`
 against a disposable database with `CAIRN_SEARCH_SCALE_NOTES` set to the scope
 sizes.
 
-Receipts hold at most 100,000 candidates, so a later release can raise the
-limit without making these receipts unreadable. Releases before CAIRN-1114
-refused every search, pull and launch check in a scope above 10,000 notes. They
-cannot inspect or reconstruct a receipt with more than 10,000 candidates, and
-cannot reconstruct a receipt that counts `SCAN_LIMIT`.
+Receipts hold at most 100,000 candidates, and browse and ranked page offsets go
+up to 100,000. A later release can therefore raise the limit to 98,968, which
+leaves room for exact references and conflict notes, without making these
+receipts unreadable. Releases before CAIRN-1114 refused every search, pull and
+launch check in a scope above 10,000 notes. Going back to one also limits what
+it can read of the receipts that this release wrote:
+
+- It refuses every read of a receipt that records more than 10,000 skipped
+  inspection units (`memory_budget.skipped_units`), including pulls.
+- It cannot inspect or reconstruct a receipt with more than 10,000 candidates.
+- It cannot reconstruct a receipt whose page offset is above 10,000 or that
+  counts `SCAN_LIMIT`.
 
 ## Previews and expansion limits
 

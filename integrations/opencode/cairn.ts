@@ -379,7 +379,7 @@ const searchFields = {
   query: z.string().optional().describe(profiledDescription("Words describing the memory needed. ASCII double quotes prefer exact case-sensitive text in a note; other lexical matches remain available.", "Query text; ASCII quotes prefer exact substring.")),
   semantic: z.boolean().optional().describe(profiledDescription("Optional semantic discovery for vocabulary mismatch; no browsing. Similarity is not confidence. Unavailable backends return labelled lexical fallback.", "Semantic discovery for vocabulary gaps; needs query.")),
   browse: z.boolean().optional(),
-  offset: z.number().int().min(0).max(10000).optional().describe(profiledDescription("Set 0 to start ranked pagination, then pass page.next_offset with the same query, semantic mode, kinds and scope. Browsing uses browse.next_offset. Pages read current state and each has its own budget.", "Page offset; repeat query, filters, context, semantic mode.")),
+  offset: z.number().int().min(0).max(100000).optional().describe(profiledDescription("Set 0 to start ranked pagination, then pass page.next_offset with the same query, semantic mode, kinds and scope. Browsing uses browse.next_offset. Pages read current state and each has its own budget.", "Page offset; repeat query, filters, context, semantic mode.")),
   request_id: z.string().uuid().optional(),
 }
 const searchArgumentSchema = z.object(searchFields)

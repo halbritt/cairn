@@ -54,6 +54,12 @@ func scaleBody(rng *rand.Rand, zipf *rand.Zipf) string {
 // barriers and semantic jobs as for an ordinary create.
 func seedScaleNotes(t testing.TB, s *Store, repo string, n int, seed uint64) []string {
 	t.Helper()
+	return seedScaleNotesWith(t, s, repo, n, seed, "")
+}
+
+// seedScaleNotesWith starts every body with prefix.
+func seedScaleNotesWith(t testing.TB, s *Store, repo string, n int, seed uint64, prefix string) []string {
+	t.Helper()
 	ctx := context.Background()
 	rng := rand.New(rand.NewPCG(seed, 1114))
 	zipf := rand.NewZipf(rng, 1.07, 2, uint64(len(scaleVocabulary)-1))
@@ -63,7 +69,7 @@ func seedScaleNotes(t testing.TB, s *Store, repo string, n int, seed uint64) []s
 	for i := range n {
 		ids[i] = uuid.NewString()
 		records[i] = []any{ids[i], 1, "shareable"}
-		versions[i] = []any{ids[i], 1, "note", scaleBody(rng, zipf), repo, "*", "*", "self", "A"}
+		versions[i] = []any{ids[i], 1, "note", prefix + scaleBody(rng, zipf), repo, "*", "*", "self", "A"}
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

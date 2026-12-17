@@ -26,9 +26,11 @@ func failureReason(reason string, matched bool) string {
 	return reason
 }
 
-func currentFailureMatches(ctx context.Context, tx pgx.Tx, req CompileRequest, dest Destination) (map[string]*FailureMatch, error) {
+// currentFailureMatches finds the reviewed lessons among the records one
+// compile evaluates, so it is bounded by that scan rather than truncated.
+func currentFailureMatches(ctx context.Context, tx pgx.Tx, req CompileRequest, dest Destination, ids []string) (map[string]*FailureMatch, error) {
 	matches := map[string]*FailureMatch{}
-	if req.ErrorSignature == "" {
+	if req.ErrorSignature == "" || len(ids) == 0 {
 		return matches, nil
 	}
 	// Source execution labels describe the old task. Lesson scope and pins govern
@@ -39,10 +41,10 @@ func currentFailureMatches(ctx context.Context, tx pgx.Tx, req CompileRequest, d
  JOIN cairn.record_version v ON v.record_id=m.record_id AND v.version=m.current_version
  WHERE p.repo=$1 AND p.detail->>'error_signature_sha256'=$2 AND p.disposition='converted' AND r.disposition='converted'
  AND ($5::boolean OR r.signature_shareable)
- AND v.repo=$1 AND v.task_id IN ('*',$3) AND v.run_id IN ('*',$4) AND m.lifecycle='active'
+ AND v.repo=$1 AND v.task_id IN ('*',$3) AND v.run_id IN ('*',$4) AND m.lifecycle='active' AND r.result_record=ANY($6::uuid[])
  AND p.failure_version=(SELECT max(version) FROM cairn.run_assessment WHERE receipt_id=p.failure_receipt)
  AND (p.recovery_receipt IS NULL OR p.recovery_version=(SELECT max(version) FROM cairn.run_assessment WHERE receipt_id=p.recovery_receipt))
- ORDER BY r.result_record,p.proposal_id LIMIT 10000`, req.Scope.Repo, req.ErrorSignature, req.Scope.TaskID, req.Scope.RunID, dest.AllowLocal)
+ ORDER BY r.result_record,p.proposal_id`, req.Scope.Repo, req.ErrorSignature, req.Scope.TaskID, req.Scope.RunID, dest.AllowLocal, ids)
 	if err != nil {
 		return nil, err
 	}

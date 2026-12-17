@@ -10,11 +10,17 @@ import (
 
 // MaxScopedCandidates bounds every count derived from the records one compile
 // evaluates: the IDF cohort, the indexed passage search input, a receipt's
-// retained candidates and their ranks, and inspection skips. Releases before
-// CAIRN-1114 bounded them at 10,000, so every receipt they sealed stays within
-// these bounds and replays unchanged. A later release can raise ScopedScanLimit
-// up to this bound and this release still inspects and replays its receipts.
+// retained candidates and their ranks, page offsets and inspection skips.
+// Releases before CAIRN-1114 bounded them at 10,000, so every receipt they
+// sealed stays within these bounds and replays unchanged. A later release can
+// raise ScopedScanLimit up to MaxScopedCandidates-scanHeadroom and this release
+// still inspects and replays its receipts.
 const MaxScopedCandidates = 100_000
+
+// MaxIndexOffset bounds browse and ranked page offsets. A page offset counts
+// allocation units among one compile's candidates, so every next_offset a
+// search returns is within it.
+const MaxIndexOffset = MaxScopedCandidates
 
 // ScopedScanLimit is how many records one compile evaluates. A scope within it
 // is evaluated whole. Search time grows with the records evaluated, so the
@@ -22,6 +28,16 @@ const MaxScopedCandidates = 100_000
 // gives the measurements); a larger scope degrades as scopedCandidateIDs
 // describes instead of refusing.
 const ScopedScanLimit = 15_000
+
+// maxConflictCounterparts bounds the open-conflict counterparts a degraded
+// window adds back. Past it a group can be split, and advisory qualification
+// then omits the whole group as before.
+const maxConflictCounterparts = 1_000
+
+// scanHeadroom is the room MaxScopedCandidates keeps beyond the scan limit for
+// the records a degraded window adds back: exact references and conflict
+// counterparts.
+const scanHeadroom = maxExactRefs + maxConflictCounterparts
 
 // ScanLimitReason counts visible ordinary records a degraded scan did not
 // evaluate. It appears only in packages whose scope exceeded the limit.
@@ -37,7 +53,7 @@ const scopedRecords = ` FROM cairn.memory_record m JOIN cairn.record_version v O
 
 func (s *Store) scopedScanLimit() int {
 	if s.scanLimit > 0 {
-		return min(s.scanLimit, MaxScopedCandidates)
+		return min(s.scanLimit, MaxScopedCandidates-scanHeadroom)
 	}
 	return ScopedScanLimit
 }
@@ -46,16 +62,20 @@ func (s *Store) scopedScanLimit() int {
 // evaluates, in record ID order, and how many visible ordinary records it left
 // unevaluated. Within the bound every scoped record is evaluated, as before.
 //
-// Beyond it, search degrades instead of refusing: every privileged (B or C)
-// record is still evaluated, so required instructions and authority checks
-// are unchanged. The rest of the bound goes to the ordinary (A) records the
-// destination may see, most specific scope first, then most recently written.
-// Records a destination may not see never become retained candidates, so they
-// take no room and are not counted: a hosted window and its count disclose no
-// local record. Exact references (at most 32) are evaluated as well, so a
-// pull by record ID still reaches an older note. Only privileged records
-// beyond the bound still refuse.
-func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, dest Destination, exact []RecordVersionRef) ([]string, int, error) {
+// Beyond it, search degrades instead of refusing. Every privileged (B or C)
+// record the destination may see is still evaluated, so required instructions
+// and authority checks are unchanged; for a hosted destination, local required
+// instructions are evaluated as well, so their policy still refuses. The rest
+// of the bound goes to the ordinary (A) records the destination may see, most
+// specific scope first, then most recently written. Records a destination may
+// not see take no room and are not counted, so neither the window, its count
+// nor a refusal discloses a local optional record. The kept records (exact
+// references and, for rechecks, the delivered records) are evaluated as well,
+// so a pull by record ID still reaches an older note and an unrelated newer
+// note cannot make a delivered one stale. Last, the visible counterparts of
+// open conflicts are added, so a window never splits a dispute. Only visible
+// privileged records beyond the bound still refuse.
+func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, dest Destination, keep []string) ([]string, int, error) {
 	limit := s.scopedScanLimit()
 	rows, err := tx.Query(ctx, `SELECT m.record_id::text`+scopedRecords+` ORDER BY m.record_id LIMIT $4`, scope.Repo, scope.TaskID, scope.RunID, limit+1)
 	if err != nil {
@@ -65,34 +85,37 @@ func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, 
 	if err != nil || len(ids) <= limit {
 		return ids, 0, err
 	}
-	rows, err = tx.Query(ctx, `SELECT m.record_id::text,$5 OR m.sensitivity='shareable'`+scopedRecords+` AND m.class<>'A' ORDER BY m.record_id LIMIT $4`, scope.Repo, scope.TaskID, scope.RunID, limit+1, dest.AllowLocal)
+	collect := func(sql string, args ...any) ([]string, error) {
+		rows, err := tx.Query(ctx, `SELECT m.record_id::text`+scopedRecords+sql, append([]any{scope.Repo, scope.TaskID, scope.RunID}, args...)...)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	privileged, err := collect(` AND m.class<>'A' AND ($4 OR m.sensitivity='shareable') ORDER BY m.record_id LIMIT $5`, dest.AllowLocal, limit+1)
 	if err != nil {
-		return nil, 0, err
-	}
-	privileged := []string{}
-	room := limit
-	for rows.Next() {
-		var id string
-		var disclosed bool
-		if err = rows.Scan(&id, &disclosed); err != nil {
-			rows.Close()
-			return nil, 0, err
-		}
-		privileged = append(privileged, id)
-		// Only records this destination may see become retained candidates.
-		if disclosed {
-			room--
-		}
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
 		return nil, 0, err
 	}
 	if len(privileged) > limit {
 		return nil, 0, failure("BUDGET_REFUSED", "privileged records in scope exceed the bounded scan; narrow task scope")
 	}
-	visible := 0
-	window := []string{}
+	ids = privileged
+	if !dest.AllowLocal {
+		// A hosted search cannot satisfy an applicable local required
+		// instruction, so collectCandidates must still see each one. They take
+		// no window room. More than the bound cannot be evaluated: refuse
+		// rather than skip required policy.
+		required, err := collect(` AND m.class='C' AND m.sensitivity='local' AND EXISTS(SELECT FROM cairn.record_authority a WHERE (a.record_id,a.version)=(v.record_id,v.version) AND a.mandatory) ORDER BY m.record_id LIMIT $4`, limit+1)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(required) > limit {
+			return nil, 0, failure("POLICY_UNENFORCEABLE", "required local instructions exceed the bounded scan; destination cannot satisfy required policy")
+		}
+		ids = append(ids, required...)
+	}
+	visible, window := 0, 0
+	room := limit - len(privileged)
 	if room == 0 {
 		err = tx.QueryRow(ctx, `SELECT count(*)`+scopedRecords+` AND m.class='A' AND ($4 OR m.sensitivity='shareable')`, scope.Repo, scope.TaskID, scope.RunID, dest.AllowLocal).Scan(&visible)
 		if err != nil {
@@ -110,42 +133,64 @@ func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, 
 				rows.Close()
 				return nil, 0, err
 			}
-			window = append(window, id)
+			ids = append(ids, id)
+			window++
 		}
 		rows.Close()
 		if err = rows.Err(); err != nil {
 			return nil, 0, err
 		}
 	}
-	unscanned := visible - len(window)
-	ids = append(privileged, window...)
-	if len(exact) > 0 {
-		refs := make([]string, len(exact))
-		for i, ref := range exact {
-			refs[i] = ref.RecordID
-		}
-		rows, err = tx.Query(ctx, `SELECT m.record_id::text,m.class='A' AND ($5 OR m.sensitivity='shareable')`+scopedRecords+` AND m.record_id::text=ANY($4)`, scope.Repo, scope.TaskID, scope.RunID, refs, dest.AllowLocal)
+	unscanned := visible - window
+	evaluated := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		evaluated[id] = true
+	}
+	// add returns up to most selected records not yet evaluated and marks them
+	// evaluated. Each visible ordinary one leaves the unscanned count.
+	add := func(sql string, most int, args ...any) ([]string, error) {
+		rows, err := tx.Query(ctx, `SELECT m.record_id::text,m.class='A' AND ($4 OR m.sensitivity='shareable')`+scopedRecords+sql, append([]any{scope.Repo, scope.TaskID, scope.RunID, dest.AllowLocal}, args...)...)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
-		for rows.Next() {
+		defer rows.Close()
+		added := []string{}
+		for len(added) < most && rows.Next() {
 			var id string
 			var visibleOrdinary bool
 			if err = rows.Scan(&id, &visibleOrdinary); err != nil {
-				rows.Close()
-				return nil, 0, err
+				return nil, err
 			}
-			if !slices.Contains(ids, id) {
-				ids = append(ids, id)
-				if visibleOrdinary {
-					unscanned--
-				}
+			if evaluated[id] {
+				continue
+			}
+			evaluated[id] = true
+			added = append(added, id)
+			if visibleOrdinary {
+				unscanned--
 			}
 		}
-		rows.Close()
-		if err = rows.Err(); err != nil {
+		return added, rows.Err()
+	}
+	if len(keep) > 0 {
+		kept, err := add(` AND m.record_id=ANY($5::uuid[]) ORDER BY m.record_id`, len(keep), keep)
+		if err != nil {
 			return nil, 0, err
 		}
+		ids = append(ids, kept...)
+	}
+	// Advisory qualification omits a group whole unless every position is
+	// evaluated, so close the window over open conflicts. A qualifying
+	// component has at most 16 members, so 16 rounds connect it.
+	frontier, spare := ids, maxConflictCounterparts
+	for round := 0; round < 16 && len(frontier) > 0 && spare > 0; round++ {
+		frontier, err = add(` AND ($4 OR m.sensitivity='shareable') AND m.record_id IN (SELECT o.record_id FROM cairn.conflict_member c JOIN cairn.conflict_group g USING(conflict_id) JOIN cairn.conflict_member o USING(conflict_id)
+ WHERE g.resolved_event IS NULL AND c.record_id=ANY($5::uuid[])) ORDER BY m.record_id`, spare, frontier)
+		if err != nil {
+			return nil, 0, err
+		}
+		spare -= len(frontier)
+		ids = append(ids, frontier...)
 	}
 	slices.Sort(ids)
 	return ids, unscanned, nil
