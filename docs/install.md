@@ -30,12 +30,52 @@ before running the installer. The same command works on both Ubuntu versions.
 sudo apt-get update && sudo apt-get install python3 binutils bubblewrap
 ```
 
-Worker qualification runs with `bwrap --unshare-all`. If qualification reports
-`Operation not permitted` when it creates a namespace, check the host's
-AppArmor policy and the container's seccomp policy. Run the install in an
-environment whose policy permits the required unprivileged namespaces.
+### Allow bubblewrap user namespaces on Ubuntu
+
+On Ubuntu 24.04 and later, the x86-64 installer needs `bwrap` to create
+unprivileged user namespaces. Qualification uses `bwrap --unshare-all`. Run this
+namespace probe as the same regular user who will install Cairn. Success is a
+zero exit status. The installer also checks that bubblewrap can make the mounts
+needed for qualification.
+
+```sh
+/usr/bin/bwrap --unshare-all --ro-bind / / -- /usr/bin/true
+```
+
+If the probe fails with a namespace permission error on an Ubuntu host, ask an
+administrator to check AppArmor denials for `/usr/bin/bwrap`. Ubuntu's
+`bwrap-userns-restrict` profile gives that executable the access it needs to
+set up its sandbox, then confines the sandboxed process. Keep the system-wide
+user namespace restriction enabled. Reconcile any other AppArmor profile
+already attached to the same executable before loading Ubuntu's profile.
 [Ubuntu AppArmor](https://documentation.ubuntu.com/security/security-features/privilege-restriction/apparmor/)
-· [Docker seccomp](https://docs.docker.com/engine/security/seccomp/)
+· [Ubuntu's bubblewrap profile](https://documentation.ubuntu.com/release-notes/25.04/#apparmor-profile-for-bwrap)
+
+On updated Ubuntu 24.04, the `apparmor-profiles` package includes the profile
+in `/usr/share/apparmor/extra-profiles`. If the profile is absent from
+`/etc/apparmor.d`, an administrator can make it available at boot and
+load it now. [Ubuntu 24.04 package file list](https://packages.ubuntu.com/noble-updates/all/apparmor-profiles/filelist)
+
+```sh
+sudo apt-get update && sudo apt-get install apparmor-profiles
+test -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict &&
+  sudo ln -sT /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
+    /etc/apparmor.d/bwrap-userns-restrict &&
+  sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+On Ubuntu 26.04, the `apparmor` package supplies
+`/etc/apparmor.d/bwrap-userns-restrict`. After resolving any conflicting
+attachment, an administrator can reload this profile with the
+`apparmor_parser -r` command above. Run the probe again as your regular user
+before retrying the installer.
+[Ubuntu 26.04 package file list](https://packages.ubuntu.com/resolute/all/apparmor/filelist)
+· [Loading AppArmor profiles](https://ubuntu.com/server/docs/how-to/security/apparmor/#using-apparmor)
+
+Inside Docker, seccomp can independently block the namespace operations.
+If the container policy blocks the probe, use a host or container environment
+whose policy permits the operation.
+[Docker seccomp](https://docs.docker.com/engine/security/seccomp/)
 
 ## Install
 

@@ -19,6 +19,12 @@ a client without a Go toolchain. On x86-64, the installer also qualifies and
 activates the existing local worker for search by meaning. The ARM64 release
 provides keyword search.
 
+On Ubuntu 24.04 and later, x86-64 installation requires bubblewrap to create
+unprivileged user namespaces. The
+[Ubuntu namespace setup](docs/install.md#allow-bubblewrap-user-namespaces-on-ubuntu)
+gives the probe and the steps to load Ubuntu's profile for `/usr/bin/bwrap`
+while keeping the system-wide restriction enabled.
+
 ## 2026-12-14
 
 - `cairn profile create` and `cairn connect preview` accept `--collection`
