@@ -2,6 +2,7 @@ package embeddings
 
 import (
 	"context"
+	"errors"
 	"math"
 	"path"
 	"strings"
@@ -13,46 +14,121 @@ type Model struct {
 	Name       string
 	Dimensions int
 	Probes     [][]float32
+	// FormatName retains the default text forms across verified renames.
+	// A nil value uses Name, including for observations saved by older clients.
+	FormatName *string
 }
 
-// CheckResult carries a usable observation even when Warning reports a change.
+// CheckResult carries a usable observation alongside any warnings.
 type CheckResult struct {
-	Model   Model
-	Warning *Warning
+	Model    Model
+	Warnings []*Warning
 }
 
-// Check discovers the current model from an embeddings reply. Compare it
-// with the generation's saved observation, or pass nil for a first check.
+// Check discovers the current model and checks for silent passage truncation.
+// Compare with the generation's saved observation, or pass nil at startup.
 func (c *Client) Check(ctx context.Context, previous *Model) (CheckResult, error) {
 	ctx, cancel := c.operation(ctx, queryTimeout)
 	defer cancel()
-	const (
-		first  = "A paper kite caught the wind."
-		second = "The kettle whistles when the water boils."
-		third  = "Copper conducts electricity."
-	)
-	vectors, current, err := c.embed(ctx, []string{first, second, third}, false)
+	current, err := c.observe(ctx)
 	if err != nil {
 		return CheckResult{}, err
 	}
-	current.Probes = vectors
 	result := CheckResult{Model: current}
-	if previous == nil {
-		return result, nil
+	formatName := current.Name
+	if previous != nil {
+		if previous.differs(current) {
+			result.Warnings = append(result.Warnings, &Warning{Server: Embedder, Reason: ModelChanged})
+		} else {
+			formatName = previous.formatName()
+			if current.Name == "" {
+				result.Model.Name = previous.Name
+			}
+		}
 	}
-	changed := previous.Dimensions != current.Dimensions ||
-		(current.Name != "" && current.Name != previous.Name)
-	if len(previous.Probes) > 0 {
-		changed = changed || probesDiffer(previous.Probes, vectors)
-	}
-	if changed {
-		result.Warning = &Warning{Server: Embedder, Reason: ModelChanged}
-	} else if current.Name == "" {
-		// An unnamed reply can continue to use the previously observed format
-		// when its dimensions and probes agree.
-		result.Model.Name = previous.Name
+	result.Model.FormatName = &formatName
+	if warning := c.checkTruncation(ctx, result.Model); warning != nil {
+		result.Warnings = append(result.Warnings, warning)
 	}
 	return result, nil
+}
+
+func (c *Client) observe(ctx context.Context) (Model, error) {
+	vectors, current, err := c.embed(ctx, []string{
+		"A paper kite caught the wind.",
+		"The kettle whistles when the water boils.",
+		"Copper conducts electricity.",
+	})
+	current.Probes = vectors
+	return current, err
+}
+
+func (m Model) differs(current Model) bool {
+	if m.Dimensions != current.Dimensions {
+		return true
+	}
+	if len(m.Probes) == 0 {
+		return current.Name != "" && current.Name != m.Name
+	}
+	return probesDiffer(m.Probes, current.Probes)
+}
+
+func (c *Client) checkTruncation(ctx context.Context, model Model) *Warning {
+	prep := c.Preparation(model)
+	const head, otherHead = "A kettle boils water. ", "A fox stalks a mouse. "
+	const tail, otherTail = " A violet blooms in spring.", " A rocket carries a camera."
+	const filler = "7 ; + = "
+	padding := strings.Repeat(filler, prep.WindowBytes/len(filler)+1)
+	middle := padding[:prep.WindowBytes-len(head)-len(tail)]
+	probes := []string{head + middle + tail, otherHead + middle + tail, head + middle + otherTail}
+	for i, body := range probes {
+		probes[i] = strings.ReplaceAll(prep.DocumentTemplate, "{document}", body)
+	}
+	vectors, actual, err := c.embed(ctx, probes)
+	if errors.Is(err, ErrInputTooLong) {
+		return nil // Explicit refusals are handled by the index splitter.
+	}
+	if err != nil {
+		var warning *Warning
+		if errors.As(err, &warning) {
+			return warning
+		}
+		return c.warn(Failed, "passage truncation check did not finish")
+	}
+	if actual.Name != "" && actual.Name != model.Name || actual.Dimensions != model.Dimensions {
+		return c.warn(Failed, "model changed during the passage truncation check")
+	}
+	if cosine(vectors[0], vectors[1]) >= 0.999999 || cosine(vectors[0], vectors[2]) >= 0.999999 {
+		return &Warning{Server: Embedder, Reason: Truncation}
+	}
+	return nil
+}
+
+// Preparation is a comparable value to store with a generation. Change
+// Version whenever the splitting or formatting algorithm changes.
+type Preparation struct {
+	Version, WindowBytes, StrideBytes int
+	QueryTemplate, DocumentTemplate   string
+}
+
+func (m Model) formatName() string {
+	if m.FormatName != nil {
+		return *m.FormatName
+	}
+	return m.Name
+}
+
+func (c *Client) Preparation(model Model) Preparation {
+	query, document := modelPrefixes(model.formatName())
+	p := Preparation{Version: 1, WindowBytes: 480, StrideBytes: 360,
+		QueryTemplate: query + "{query}", DocumentTemplate: document + "{document}"}
+	if c.queryTemplate != "" {
+		p.QueryTemplate = c.queryTemplate
+	}
+	if c.documentTemplate != "" {
+		p.DocumentTemplate = c.documentTemplate
+	}
+	return p
 }
 
 func probesDiffer(old, current [][]float32) bool {

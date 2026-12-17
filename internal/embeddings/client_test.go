@@ -78,66 +78,90 @@ func assertWarning(t *testing.T, err error, server Server, reason Reason) {
 	if server == RerankServer {
 		fallback = "Keep the original result order."
 	}
-	if reason != ModelChanged && !strings.Contains(w.Error(), fallback) {
+	if reason != ModelChanged && reason != Truncation && !strings.Contains(w.Error(), fallback) {
 		t.Errorf("warning missing fallback: %v", w)
 	}
 }
 
-func TestCheckDiscoversAndReportsModelChange(t *testing.T) {
+func TestCheckAndOrdinaryReplyUseProbesForNameChanges(t *testing.T) {
+	const oldName = "/example/old/Qwen3-Embedding-0.6B-Q8_0.gguf"
+	const newName = "/example/new/Qwen3-Embedding-0.6B-F16.gguf"
+	cases := []struct {
+		name       string
+		width      int
+		drift      float32
+		realChange bool
+	}{
+		{oldName, 3, 0, false},
+		{newName, 3, 0.04, false},
+		{"renamed-embedder", 3, 0.04, false},
+		{"", 3, 0.04, false},
+		{newName, 3, 1, true},
+		{oldName, 7, 0, true},
+		{oldName, 3, 1, true},
+	}
 	var stage atomic.Int32
 	c := testClient(t, func(w http.ResponseWriter, _ *http.Request, inputs []string) {
-		name := "invented-embedder"
-		width, drift := 3, false
-		switch stage.Load() {
-		case 1:
-			drift = true
-		case 2:
-			name = "another-invented-embedder"
-		case 3:
-			width = 7
-		case 4:
-			name = ""
-		case 5:
-			name, drift = "", true
-		}
+		tc := cases[stage.Load()]
 		vectors := make([][]float32, len(inputs))
 		for i := range vectors {
-			vectors[i] = axis(width, i%width)
-			if drift {
-				vectors[i][(i+1)%width] = 0.01
-			}
-			if stage.Load() == 6 {
-				vectors[i][i%width] = -1
-			}
+			vectors[i] = axis(tc.width, i)
+			vectors[i][(i+1)%tc.width] = tc.drift
 		}
-		writeVectors(w, name, vectors)
+		writeVectors(w, tc.name, vectors)
 	}, 0)
 	first, err := c.Check(t.Context(), nil)
-	if err != nil || first.Warning != nil || first.Model.Name != "invented-embedder" || first.Model.Dimensions != 3 || len(first.Model.Probes) != 3 {
+	if err != nil || len(first.Warnings) != 0 || first.Model.Name != oldName || first.Model.Dimensions != 3 || len(first.Model.Probes) != 3 {
 		t.Fatalf("first check = %+v, %v", first, err)
 	}
-	for i, wantChange := range []bool{false, true, true, false, false, true} {
-		stage.Store(int32(i + 1))
+	for i, tc := range cases {
+		stage.Store(int32(i))
 		next, err := c.Check(t.Context(), &first.Model)
-		if err != nil || (next.Warning != nil) != wantChange {
-			t.Fatalf("stage %d: check = %+v, %v", i+1, next, err)
+		if err != nil || (len(next.Warnings) != 0) != tc.realChange {
+			t.Fatalf("case %d: check = %+v, %v", i, next, err)
 		}
-		if wantChange {
-			assertWarning(t, next.Warning, Embedder, ModelChanged)
+		wantName := tc.name
+		if wantName == "" {
+			wantName = oldName
 		}
-		if i == 2 && next.Model.Dimensions != 7 {
-			t.Fatalf("new model width = %d", next.Model.Dimensions)
+		if next.Model.Name != wantName || next.Model.Dimensions != tc.width {
+			t.Fatalf("case %d: observed model = %+v", i, next.Model)
 		}
-		if i == 2 {
-			if out, err := c.Query(t.Context(), next.Model, "Where is the kite?"); err != nil || len(out) != 7 {
-				t.Fatalf("query with new model = %v, %v", out, err)
-			}
-			out, err := c.Query(t.Context(), first.Model, "Where is the kite?")
+		if tc.realChange {
+			assertWarning(t, next.Warnings[0], Embedder, ModelChanged)
+		}
+		if !tc.realChange && c.Preparation(next.Model) != c.Preparation(first.Model) {
+			t.Fatal("renaming the same model changed text preparation")
+		}
+		// A same-name, same-width swap is detectable only by Check.
+		expectReplyWarning := tc.realChange && (tc.name != oldName || tc.width != first.Model.Dimensions)
+		query, err := c.Query(t.Context(), first.Model, "Where is the kite?")
+		index, indexErr := c.Index(t.Context(), first.Model, []string{"The kite is in a tree."})
+		if expectReplyWarning {
 			assertWarning(t, err, Embedder, ModelChanged)
-			if out != nil {
-				t.Fatal("returned a vector for the old generation")
+			assertWarning(t, indexErr, Embedder, ModelChanged)
+			if query != nil || index != nil {
+				t.Fatal("returned vectors for the old generation")
 			}
+		} else if err != nil || indexErr != nil || len(query) != tc.width || len(index) != 1 {
+			t.Fatalf("case %d: query=%v, %v; index=%v, %v", i, query, err, index, indexErr)
 		}
+	}
+}
+
+func TestNameVerificationRequiresProbeFromReplyModel(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, _ *http.Request, inputs []string) {
+		if len(inputs) == 1 {
+			writeVectors(w, "replacement", [][]float32{{1, 0, 0}})
+			return
+		}
+		writeVectors(w, "original", [][]float32{axis(3, 0), axis(3, 1), axis(3, 2)})
+	}, 0)
+	model := Model{Name: "original", Dimensions: 3, Probes: [][]float32{axis(3, 0), axis(3, 1), axis(3, 2)}}
+	v, err := c.Query(t.Context(), model, "Where is the kite?")
+	assertWarning(t, err, Embedder, Failed)
+	if v != nil {
+		t.Fatal("accepted a reply verified against a different server model")
 	}
 }
 
@@ -174,7 +198,7 @@ func TestQueryUsesReportedFormatAndOverride(t *testing.T) {
 	}
 }
 
-func TestIndexSplitsAndRetainsEveryByte(t *testing.T) {
+func TestIndexSplitsAndRetainsNonWhitespace(t *testing.T) {
 	var batches atomic.Int32
 	c := testClient(t, func(w http.ResponseWriter, _ *http.Request, inputs []string) {
 		if len(inputs) > batchSize {
@@ -188,6 +212,9 @@ func TestIndexSplitsAndRetainsEveryByte(t *testing.T) {
 			if !utf8.ValidString(input) || strings.ContainsRune(input, utf8.RuneError) {
 				t.Errorf("invalid passage: %q", input)
 			}
+			if strings.TrimSpace(input) == "" {
+				t.Errorf("sent a whitespace-only passage")
+			}
 			if len(input) > 5 {
 				w.WriteHeader(400)
 				fmt.Fprint(w, `{"error":{"type":"exceed_context_size_error"}}`)
@@ -197,12 +224,12 @@ func TestIndexSplitsAndRetainsEveryByte(t *testing.T) {
 		}
 		writeVectors(w, "", vectors)
 	}, 0)
-	notes := []string{"😀aa", strings.Repeat(" abcあ😀é \n", 105), "     ", "", "xyz"}
+	notes := []string{"😀aa", strings.Repeat(" abcあ😀é \n", 105), strings.Repeat(" \u2003", 180), "", strings.Repeat(" ", 600) + "xyz"}
 	out, err := c.Index(t.Context(), Model{Dimensions: 256}, notes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out) != len(notes) || batches.Load() == 0 || len(out[3]) != 0 {
+	if len(out) != len(notes) || batches.Load() == 0 || len(out[2]) != 0 || len(out[3]) != 0 {
 		t.Fatalf("bad note grouping: %d results, %d batches", len(out), batches.Load())
 	}
 	for i, v := range out {
@@ -210,13 +237,13 @@ func TestIndexSplitsAndRetainsEveryByte(t *testing.T) {
 		last := -1
 		for _, span := range v {
 			end := span.Offset + span.Length
-			if span.Offset < last || span.Offset > covered || span.Length > 5 || !utf8.ValidString(notes[i][span.Offset:end]) ||
+			if span.Offset < last || (span.Offset > covered && strings.TrimSpace(notes[i][covered:span.Offset]) != "") || span.Length > 5 || !utf8.ValidString(notes[i][span.Offset:end]) ||
 				span.Vector[notes[i][span.Offset]] != 1 {
 				t.Fatalf("corrupt or misordered span in note %d: %d:%d", i, span.Offset, end)
 			}
 			last, covered = span.Offset, max(covered, end)
 		}
-		if covered != len(notes[i]) {
+		if strings.TrimSpace(notes[i][covered:]) != "" {
 			t.Fatalf("note %d coverage %d, want %d", i, covered, len(notes[i]))
 		}
 	}
@@ -238,20 +265,33 @@ func TestIndexCannotSplitOneRune(t *testing.T) {
 func TestQueryBypassesActiveIndexAndBlocksNextBatch(t *testing.T) {
 	indexStarted := make(chan struct{})
 	indexRelease := make(chan struct{})
-	queryStarted := make(chan struct{})
+	queryStarted := make(chan struct{}, querySlots+1)
+	checkStarted := make(chan struct{})
+	checkRelease := make(chan struct{})
 	queryRelease := make(chan struct{})
-	events := make(chan string, 8)
+	events := make(chan string, querySlots+4)
 	var indexCalls atomic.Int32
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request, inputs []string) {
-		if inputs[0] == "where is the kite?" {
+		switch inputs[0] {
+		case "A paper kite caught the wind.":
+			close(checkStarted)
+			select {
+			case <-checkRelease:
+			case <-r.Context().Done():
+				return
+			}
+		case "where is the kite?":
 			events <- "query"
-			close(queryStarted)
+			queryStarted <- struct{}{}
 			select {
 			case <-queryRelease:
 			case <-r.Context().Done():
 				return
 			}
-		} else {
+		default:
+			if len(inputs[0]) > 100 {
+				break // The truncation probe is independent of both lanes.
+			}
 			events <- "index"
 			if indexCalls.Add(1) == 1 {
 				close(indexStarted)
@@ -279,29 +319,48 @@ func TestQueryBypassesActiveIndexAndBlocksNextBatch(t *testing.T) {
 		}
 	}
 
-	indexed, queried := make(chan error, 1), make(chan error, 1)
+	indexed, queried, checked := make(chan error, 1), make(chan error, querySlots+1), make(chan error, 1)
 	go func() {
 		_, err := c.Index(ctx, Model{Dimensions: 8}, []string{"one", "two", "three", "four", "five"})
 		indexed <- err
 	}()
 	wait(indexStarted)
 	go func() {
-		_, err := c.Query(ctx, Model{Dimensions: 8}, "where is the kite?")
-		queried <- err
+		_, err := c.Check(ctx, nil)
+		checked <- err
 	}()
-	wait(queryStarted)
+	wait(checkStarted)
+	startQuery := func() {
+		go func() {
+			_, err := c.Query(ctx, Model{Dimensions: 8}, "where is the kite?")
+			queried <- err
+		}()
+	}
+	for range querySlots {
+		startQuery()
+	}
+	for range querySlots {
+		wait(queryStarted)
+	}
+	startQuery()
 	close(indexRelease)
-	// The active query holds admission even after the first batch finishes.
-	if first, second := <-events, <-events; first != "index" || second != "query" {
-		t.Fatalf("unexpected order: %s, %s", first, second)
+	if first := <-events; first != "index" {
+		t.Fatalf("first request = %s", first)
+	}
+	for range querySlots {
+		if next := <-events; next != "query" {
+			t.Fatalf("index bypassed an active query: %s", next)
+		}
 	}
 	select {
 	case event := <-events:
-		t.Fatalf("sent %s while query was active", event)
+		t.Fatalf("sent %s while all query slots were occupied", event)
 	case <-time.After(30 * time.Millisecond):
 	}
 	close(queryRelease)
-	for _, done := range []<-chan error{queried, indexed} {
+	close(checkRelease)
+	waitDone := func(done <-chan error) {
+		t.Helper()
 		select {
 		case err := <-done:
 			if err != nil {
@@ -311,6 +370,11 @@ func TestQueryBypassesActiveIndexAndBlocksNextBatch(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 	}
+	for range querySlots + 1 {
+		waitDone(queried)
+	}
+	waitDone(indexed)
+	waitDone(checked)
 	if indexCalls.Load() != 2 {
 		t.Fatalf("expected 2 indexing batches, got %d", indexCalls.Load())
 	}
@@ -363,4 +427,162 @@ func TestEmbeddingWarningsAndRecovery(t *testing.T) {
 	defer c.Close()
 	_, err = c.Check(t.Context(), nil)
 	assertWarning(t, err, Embedder, Down)
+}
+
+func TestCheckWarnsAboutSilentTruncation(t *testing.T) {
+	for _, mode := range []string{"intact", "drops start", "drops end", "refuses long inputs"} {
+		t.Run(mode, func(t *testing.T) {
+			var sawLong atomic.Bool
+			c := testClient(t, func(w http.ResponseWriter, _ *http.Request, inputs []string) {
+				vectors := make([][]float32, len(inputs))
+				if len(inputs[0]) > 100 {
+					sawLong.Store(true)
+					if len(inputs) != 3 || len(inputs[0]) != len(inputs[1]) || len(inputs[0]) != len(inputs[2]) {
+						t.Errorf("expected equally long inputs to compare")
+						w.WriteHeader(400)
+						return
+					}
+					cut := len(inputs[0]) / 2
+					if inputs[0][:cut] == inputs[1][:cut] || inputs[0][cut:] != inputs[1][cut:] ||
+						inputs[0][:cut] != inputs[2][:cut] || inputs[0][cut:] == inputs[2][cut:] {
+						t.Error("expected differences confined to the start or to the end")
+					}
+					if mode == "refuses long inputs" {
+						w.WriteHeader(http.StatusRequestEntityTooLarge)
+						return
+					}
+					for i := range inputs {
+						switch mode {
+						case "drops start":
+							inputs[i] = inputs[i][cut:]
+						case "drops end":
+							inputs[i] = inputs[i][:cut]
+						}
+					}
+				}
+				seen := map[string]int{}
+				for i, input := range inputs {
+					component, ok := seen[input]
+					if !ok {
+						component = len(seen)
+						seen[input] = component
+					}
+					vectors[i] = axis(3, component)
+				}
+				writeVectors(w, "synthetic-model", vectors)
+			}, 0)
+			result, err := c.Check(t.Context(), nil)
+			if err != nil || !sawLong.Load() || result.Model.Dimensions != 3 {
+				t.Fatalf("check=%+v, err=%v", result, err)
+			}
+			if mode == "drops start" || mode == "drops end" {
+				if len(result.Warnings) != 1 {
+					t.Fatalf("warnings = %v", result.Warnings)
+				}
+				assertWarning(t, result.Warnings[0], Embedder, Truncation)
+			} else if len(result.Warnings) != 0 {
+				t.Fatalf("warnings = %v", result.Warnings)
+			}
+			if _, err := c.Query(t.Context(), result.Model, "Where is the kite?"); err != nil {
+				t.Fatalf("check refused to let the model serve queries: %v", err)
+			}
+		})
+	}
+}
+
+func TestDocumentTemplateAndModelSelector(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.Model != "request-model" {
+			t.Errorf("request model = %q", req.Model)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if calls.Add(1) == 3 && !reflect.DeepEqual(req.Input, []string{"<doc> The kite is in a tree. </doc>"}) {
+			t.Errorf("index input = %q", req.Input)
+		}
+		vectors := make([][]float32, len(req.Input))
+		for i := range vectors {
+			vectors[i] = axis(3, i)
+		}
+		writeVectors(w, "observed-model", vectors)
+	}))
+	defer server.Close()
+	cfg := Config{EndpointConfig: EndpointConfig{Endpoint: server.URL, Model: "request-model"},
+		DocumentTemplate: "<doc>{document}</doc>"}
+	c, err := Open(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	check, err := c.Check(t.Context(), nil)
+	if err != nil || check.Model.Name != "observed-model" {
+		t.Fatalf("check=%+v err=%v", check, err)
+	}
+	const text = " The kite is in a tree. "
+	indexed, err := c.Index(t.Context(), check.Model, []string{"\u2003\n ", text})
+	if err != nil || len(indexed) != 2 || len(indexed[0]) != 0 || len(indexed[1]) != 1 ||
+		indexed[1][0].Offset != 0 || indexed[1][0].Length != len(text) || calls.Load() != 3 {
+		t.Fatalf("index=%+v err=%v requests=%d", indexed, err, calls.Load())
+	}
+	before := c.Preparation(check.Model)
+	if before.Version == 0 || before.WindowBytes != 480 || before.StrideBytes != 360 ||
+		before.QueryTemplate != "{query}" || before.DocumentTemplate != cfg.DocumentTemplate {
+		t.Fatalf("preparation = %+v", before)
+	}
+	for _, override := range []Config{
+		{EndpointConfig: cfg.EndpointConfig, DocumentTemplate: "{document}"},
+		{EndpointConfig: cfg.EndpointConfig, DocumentTemplate: cfg.DocumentTemplate, QueryTemplate: "Find: {query}"},
+	} {
+		other, err := Open(t.Context(), override)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := other.Preparation(check.Model)
+		other.Close()
+		if before == after {
+			t.Fatalf("changed forms retained the same preparation: %+v", after)
+		}
+	}
+}
+
+func TestCheckAfterRecoveryDetectsSameNameAndWidthReplacement(t *testing.T) {
+	var state atomic.Int32
+	c := testClient(t, func(w http.ResponseWriter, _ *http.Request, inputs []string) {
+		s := state.Load()
+		if s == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		vectors := make([][]float32, len(inputs))
+		for i := range vectors {
+			vectors[i] = axis(3, i)
+			if s == 2 {
+				vectors[i][i] = -1
+			}
+		}
+		writeVectors(w, "stable-server-name", vectors)
+	}, 0)
+	before, err := c.Check(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Store(1)
+	_, err = c.Check(t.Context(), &before.Model)
+	assertWarning(t, err, Embedder, Unavailable)
+	state.Store(2)
+	after, err := c.Check(t.Context(), &before.Model)
+	if err != nil || len(after.Warnings) != 1 {
+		t.Fatalf("check after recovery = %+v, %v", after, err)
+	}
+	assertWarning(t, after.Warnings[0], Embedder, ModelChanged)
+	periodic, err := c.Check(t.Context(), &after.Model)
+	if err != nil || len(periodic.Warnings) != 0 {
+		t.Fatalf("unchanged periodic check = %+v, %v", periodic, err)
+	}
 }

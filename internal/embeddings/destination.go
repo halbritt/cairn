@@ -31,13 +31,14 @@ type Destination struct {
 type Permission string
 
 const (
+	LocalMachine Permission = "local-machine"
 	OwnerMachine Permission = "owner-machine"
 	AllowPrivate Permission = "allow-private"
 )
 
 // Grant records an operator decision from trusted configuration. OwnerMachine
-// names the host and IP once. AllowPrivate grants the exact URL and IP.
-// Both permissions allow note text and queries.
+// names the host, including when it resolves to a new address. AllowPrivate
+// grants only the exact URL and address. LocalMachine is assigned by the client.
 type Grant struct {
 	Destination Destination
 	Permission  Permission
@@ -110,13 +111,14 @@ func socketDestination(socket, resource string) (Destination, error) {
 	return Destination{Endpoint: "http://localhost:80/v1/" + resource, Socket: socket}, nil
 }
 
-func destinationClient(d Destination, grants []Grant, timeout time.Duration) (*http.Client, error) {
+func destinationClient(d Destination, grants []Grant, timeout time.Duration) (*http.Client, Permission, error) {
 	u, err := url.Parse(d.Endpoint)
 	if err != nil {
-		return nil, ErrDestination
+		return nil, "", ErrDestination
 	}
-	if d.Socket == "" && !authorized(d, u.Hostname(), grants) {
-		return nil, ErrDestination
+	permission := destinationPermission(d, u.Hostname(), grants)
+	if permission == "" {
+		return nil, "", fmt.Errorf("%w: destination requires an owner hostname or a grant for the exact URL and address", ErrDestination)
 	}
 
 	target := net.JoinHostPort(d.IP.String(), u.Port())
@@ -134,7 +136,7 @@ func destinationClient(d Destination, grants []Grant, timeout time.Duration) (*h
 		},
 		IdleConnTimeout:        90 * time.Second,
 		TLSHandshakeTimeout:    timeout,
-		MaxIdleConnsPerHost:    2,
+		MaxIdleConnsPerHost:    querySlots + 2,
 		MaxResponseHeaderBytes: 64 << 10,
 	}
 	return &http.Client{
@@ -143,29 +145,27 @@ func destinationClient(d Destination, grants []Grant, timeout time.Duration) (*h
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return ErrRedirect
 		},
-	}, nil
+	}, permission, nil
 }
 
-func authorized(d Destination, host string, grants []Grant) bool {
+func destinationPermission(d Destination, host string, grants []Grant) Permission {
 	literal, _ := netip.ParseAddr(host)
-	if d.IP.IsLoopback() && (literal.Unmap() == d.IP || host == "localhost" || host == "localhost.") {
-		return true
+	if d.Socket != "" || d.IP.IsLoopback() && (literal.Unmap() == d.IP || host == "localhost" || host == "localhost.") {
+		return LocalMachine
 	}
+	var permission Permission
 	for _, grant := range grants {
-		if grant.Destination.IP != d.IP {
-			continue
-		}
 		switch grant.Permission {
 		case AllowPrivate:
 			if grant.Destination == d {
-				return true
+				permission = AllowPrivate
 			}
 		case OwnerMachine:
 			u, err := url.Parse(grant.Destination.Endpoint)
-			if err == nil && u.Hostname() == host {
-				return true
+			if err == nil && strings.EqualFold(u.Hostname(), host) {
+				return OwnerMachine
 			}
 		}
 	}
-	return false
+	return permission
 }

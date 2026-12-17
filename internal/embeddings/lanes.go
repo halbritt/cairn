@@ -5,13 +5,15 @@ import (
 	"sync"
 )
 
-// One request per lane. A waiting or active query prevents admission of
-// another indexing batch. An active indexing request never holds the query lane.
+const querySlots = 4
+
+// Queries have their own slots. Indexing admits one batch when no queries are
+// active or waiting. Background checks use neither lane.
 type lanes struct {
 	mu      sync.Mutex
 	changed chan struct{}
 	queries int
-	query   bool
+	active  int
 	index   bool
 }
 
@@ -22,8 +24,8 @@ func (l *lanes) acquire(ctx context.Context, query bool) (func(), error) {
 		l.queries++
 	}
 	for ctx.Err() == nil {
-		if query && !l.query {
-			l.query = true
+		if query && l.active < querySlots {
+			l.active++
 			return func() { l.release(true) }, nil
 		}
 		if !query && !l.index && l.queries == 0 {
@@ -49,7 +51,7 @@ func (l *lanes) release(query bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if query {
-		l.query = false
+		l.active--
 		l.queries--
 	} else {
 		l.index = false

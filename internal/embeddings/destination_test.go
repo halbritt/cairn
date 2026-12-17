@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -43,25 +44,31 @@ func TestDestinationPinsDNSAndRejectsProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if client, err := destinationClient(d, nil, time.Second); client != nil || !errors.Is(err, ErrDestination) {
+	if client, _, err := destinationClient(d, nil, time.Second); client != nil || !errors.Is(err, ErrDestination) {
 		t.Fatalf("an arbitrary name inherited loopback permission: %v", err)
 	}
 	grant := []Grant{{Destination: d, Permission: OwnerMachine}}
-	client, err := destinationClient(d, grant, time.Second)
-	if err != nil {
-		t.Fatal(err)
+	client, used, err := destinationClient(d, grant, time.Second)
+	if err != nil || used != OwnerMachine {
+		t.Fatalf("owner permission=%q, err=%v", used, err)
 	}
 	defer client.CloseIdleConnections()
 
-	// This synthetic address is intentionally different from the granted
-	// destination. No request should try to reach it.
+	// An owner grant follows the hostname when a new connection resolves it.
+	// The existing client retains its original address.
 	ip = netip.AddrFrom4([4]byte{192, 0, 2, 1})
 	changed, err := resolveDestination(t.Context(), endpoint, "embeddings", lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if client, err := destinationClient(changed, grant, time.Second); client != nil || !errors.Is(err, ErrDestination) {
-		t.Fatalf("changed DNS inherited permission: %v", err)
+	owner, used, err := destinationClient(changed, grant, time.Second)
+	if err != nil || used != OwnerMachine {
+		t.Fatalf("owner permission after DNS change=%q, err=%v", used, err)
+	}
+	owner.CloseIdleConnections()
+	grant[0].Permission = AllowPrivate
+	if client, _, err := destinationClient(changed, grant, time.Second); client != nil || !errors.Is(err, ErrDestination) {
+		t.Fatalf("changed DNS inherited third-party permission: %v", err)
 	}
 	_, status, err := PostJSON(t.Context(), client, d.Endpoint, "", []byte(`{"input":["synthetic note"]}`), 1024)
 	if err != nil || status != 200 || received.Load() != 1 || proxied.Load() != 0 {
@@ -78,21 +85,21 @@ func TestDestinationRequiresAnExactGrant(t *testing.T) {
 	}
 	for _, permission := range []Permission{OwnerMachine, AllowPrivate, "unknown"} {
 		grants := []Grant{{Destination: d, Permission: permission}}
-		client, err := destinationClient(d, grants, time.Second)
+		client, used, err := destinationClient(d, grants, time.Second)
 		if permission == "unknown" {
 			if client != nil || !errors.Is(err, ErrDestination) {
 				t.Fatalf("an unknown permission was accepted: %v", err)
 			}
 			continue
 		}
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || used != permission {
+			t.Fatalf("permission=%q, want %q, err=%v", used, permission, err)
 		}
 		client.CloseIdleConnections()
 		if permission == OwnerMachine {
-			ownerClient, err := destinationClient(Destination{Endpoint: (&url.URL{Scheme: "http", Host: net.JoinHostPort(ip.String(), "81"), Path: "/second/v1/embeddings"}).String(), IP: ip}, grants, time.Second)
-			if err != nil {
-				t.Fatalf("owner machine grant did not cover an explicitly configured endpoint: %v", err)
+			ownerClient, ownerPermission, err := destinationClient(Destination{Endpoint: (&url.URL{Scheme: "http", Host: net.JoinHostPort(ip.String(), "81"), Path: "/second/v1/embeddings"}).String(), IP: ip}, grants, time.Second)
+			if err != nil || ownerPermission != OwnerMachine {
+				t.Fatalf("owner permission=%q, err=%v", ownerPermission, err)
 			}
 			ownerClient.CloseIdleConnections()
 			continue
@@ -108,14 +115,16 @@ func TestDestinationRequiresAnExactGrant(t *testing.T) {
 			}
 			change(u)
 			changed := Destination{Endpoint: u.String(), IP: ip}
-			if other, err := destinationClient(changed, grants, time.Second); other != nil || !errors.Is(err, ErrDestination) {
+			if other, _, err := destinationClient(changed, grants, time.Second); other != nil || !errors.Is(err, ErrDestination) {
 				t.Fatalf("%s inherited permission: %v", changed.Endpoint, err)
 			}
 		}
 	}
-	if client, err := Open(t.Context(), Config{EndpointConfig: EndpointConfig{Endpoint: base}}); client != nil || !errors.Is(err, ErrDestination) {
+	client, err := Open(t.Context(), Config{EndpointConfig: EndpointConfig{Endpoint: base}})
+	if client != nil || !errors.Is(err, ErrDestination) || !strings.Contains(err.Error(), "exact URL and address") {
 		t.Fatalf("ungranted endpoint: %v", err)
 	}
+	assertWarning(t, err, Embedder, Unauthorized)
 }
 
 func TestRedirectNeverReceivesText(t *testing.T) {
@@ -177,8 +186,8 @@ func TestLocalUnixSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	if client.Destination().Socket != socket {
-		t.Fatalf("socket destination was not recorded")
+	if client.Destination().Socket != socket || client.Permission() != LocalMachine {
+		t.Fatalf("socket destination or local permission was not recorded")
 	}
 	if _, err := client.Query(t.Context(), Model{Dimensions: 2}, "local synthetic query"); err != nil {
 		t.Fatal(err)
@@ -198,9 +207,11 @@ func TestRerankGrantKeepsDestinationScope(t *testing.T) {
 	}
 	cfg := EndpointConfig{Endpoint: base}
 	cfg.Grants = []Grant{{Destination: embedding, Permission: AllowPrivate}}
-	if r, err := OpenReranker(t.Context(), cfg); r != nil || !errors.Is(err, ErrDestination) {
+	ungranted, err := OpenReranker(t.Context(), cfg)
+	if ungranted != nil || !errors.Is(err, ErrDestination) {
 		t.Fatalf("reranker inherited embedding permission: %v", err)
 	}
+	assertWarning(t, err, RerankServer, Unauthorized)
 	for _, grant := range []Grant{
 		{Destination: rerank, Permission: AllowPrivate},
 		{Destination: embedding, Permission: OwnerMachine},
@@ -211,8 +222,8 @@ func TestRerankGrantKeepsDestinationScope(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.Close()
-		if r.Destination() != rerank {
-			t.Fatalf("rerank destination = %v, want %v", r.Destination(), rerank)
+		if r.Destination() != rerank || r.Permission() != grant.Permission {
+			t.Fatalf("rerank destination=%v, permission=%q", r.Destination(), r.Permission())
 		}
 	}
 }

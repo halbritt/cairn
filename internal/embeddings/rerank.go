@@ -35,7 +35,7 @@ func (r *Reranker) Rerank(ctx context.Context, query string, docs []string) ([]i
 	}
 	ctx, cancel := r.operation(ctx, queryTimeout)
 	defer cancel()
-	raw, err := r.post(ctx, RerankRequest{Query: query, Documents: docs, TopN: len(docs)})
+	raw, err := r.post(ctx, RerankRequest{Model: r.model, Query: query, Documents: docs, TopN: len(docs)})
 	if err != nil {
 		return nil, err
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -32,6 +33,7 @@ func (c *Client) Index(ctx context.Context, model Model, notes []string) ([][]Pa
 	defer finish()
 	result := make([][]Passage, len(notes))
 	batch := make([]indexJob, 0, batchSize)
+	prep := c.Preparation(model)
 	for i, note := range notes {
 		if err := ctx.Err(); err != nil {
 			return nil, c.contextError(err)
@@ -39,11 +41,14 @@ func (c *Client) Index(ctx context.Context, model Model, notes []string) ([][]Pa
 		if !utf8.ValidString(note) {
 			return nil, fmt.Errorf("note %d is not valid UTF-8", i)
 		}
-		spans := SplitWindows(note, 480, 360)
+		spans := SplitWindows(note, prep.WindowBytes, prep.StrideBytes)
 		for _, span := range spans {
+			if strings.TrimSpace(note[span[0]:span[0]+span[1]]) == "" {
+				continue
+			}
 			batch = append(batch, indexJob{note: i, span: span})
 			if len(batch) == batchSize {
-				if err := c.indexBatch(ctx, model, notes, batch, result); err != nil {
+				if err := c.indexBatch(ctx, model, prep.DocumentTemplate, notes, batch, result); err != nil {
 					return nil, err
 				}
 				batch = batch[:0]
@@ -51,7 +56,7 @@ func (c *Client) Index(ctx context.Context, model Model, notes []string) ([][]Pa
 		}
 	}
 	if len(batch) > 0 {
-		if err := c.indexBatch(ctx, model, notes, batch, result); err != nil {
+		if err := c.indexBatch(ctx, model, prep.DocumentTemplate, notes, batch, result); err != nil {
 			return nil, err
 		}
 	}
@@ -64,21 +69,20 @@ func (c *Client) Index(ctx context.Context, model Model, notes []string) ([][]Pa
 	return result, nil
 }
 
-func (c *Client) indexBatch(ctx context.Context, model Model, notes []string, jobs []indexJob, result [][]Passage) error {
-	_, prefix := modelPrefixes(model.Name)
+func (c *Client) indexBatch(ctx context.Context, model Model, template string, notes []string, jobs []indexJob, result [][]Passage) error {
 	inputs := make([]string, len(jobs))
 	for i, j := range jobs {
-		inputs[i] = prefix + notes[j.note][j.span[0]:j.span[0]+j.span[1]]
+		inputs[i] = strings.ReplaceAll(template, "{document}", notes[j.note][j.span[0]:j.span[0]+j.span[1]])
 	}
-	vectors, actual, err := c.embed(ctx, inputs, true)
+	vectors, err := c.embedForModel(ctx, model, inputs, false)
 
 	if errors.Is(err, ErrInputTooLong) {
 		if len(jobs) > 1 {
 			mid := len(jobs) / 2
-			if err := c.indexBatch(ctx, model, notes, jobs[:mid], result); err != nil {
+			if err := c.indexBatch(ctx, model, template, notes, jobs[:mid], result); err != nil {
 				return err
 			}
-			return c.indexBatch(ctx, model, notes, jobs[mid:], result)
+			return c.indexBatch(ctx, model, template, notes, jobs[mid:], result)
 		}
 		j := jobs[0]
 		start, length := j.span[0], j.span[1]
@@ -94,16 +98,17 @@ func (c *Client) indexBatch(ctx context.Context, model Model, notes []string, jo
 			{note: j.note, span: [2]int{mid, start + length - mid}}}
 		// Embed the smaller spans directly rather than resending the refused input.
 		for _, half := range halves {
-			if err := c.indexBatch(ctx, model, notes, []indexJob{half}, result); err != nil {
+			start, length := half.span[0], half.span[1]
+			if strings.TrimSpace(notes[half.note][start:start+length]) == "" {
+				continue
+			}
+			if err := c.indexBatch(ctx, model, template, notes, []indexJob{half}, result); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	if err != nil {
-		return err
-	}
-	if err := matchModel(model, actual); err != nil {
 		return err
 	}
 	for i, j := range jobs {

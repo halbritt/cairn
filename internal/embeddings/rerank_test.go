@@ -19,13 +19,13 @@ func TestRerankStableOrder(t *testing.T) {
 		var req RerankRequest
 		err := json.NewDecoder(r.Body).Decode(&req)
 		if err != nil || r.Method != http.MethodPost || r.URL.Path != "/v1/rerank" ||
-			req.Model != "" || req.Query != "Where is the kite?" || req.TopN != len(docs) || !reflect.DeepEqual(req.Documents, docs) {
+			req.Model != "request-reranker" || req.Query != "Where is the kite?" || req.TopN != len(docs) || !reflect.DeepEqual(req.Documents, docs) {
 			t.Errorf("unexpected rerank request: %+v, %v", req, err)
 		}
 		fmt.Fprint(w, `{"results":[{"index":2,"relevance_score":0.75},{"index":0,"relevance_score":-0.1},{"index":1,"relevance_score":0.75}]}`)
 	}))
 	defer server.Close()
-	r, err := OpenReranker(t.Context(), EndpointConfig{Endpoint: server.URL + "/v1"})
+	r, err := OpenReranker(t.Context(), EndpointConfig{Endpoint: server.URL + "/v1", Model: "request-reranker"})
 	if err != nil {
 		t.Fatal(err)
 	}

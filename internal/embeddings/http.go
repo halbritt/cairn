@@ -26,6 +26,8 @@ const (
 	Unavailable  Reason = "unavailable"
 	ModelChanged Reason = "model_changed"
 	InputTooLong Reason = "input_too_long"
+	Unauthorized Reason = "unauthorized_destination"
+	Truncation   Reason = "suspected_truncation"
 )
 
 // Warning gives callers a stable server and reason for search, status and logs.
@@ -45,6 +47,9 @@ func (w *Warning) Error() string {
 	if w.Reason == ModelChanged {
 		return "Embedding model changed. Rebuild the index and use keyword search meanwhile."
 	}
+	if w.Reason == Truncation {
+		return "Embedder may be silently truncating passages."
+	}
 	fallback := "Use keyword search."
 	if w.Server == RerankServer {
 		fallback = "Keep the original result order."
@@ -54,8 +59,9 @@ func (w *Warning) Error() string {
 
 type endpoint struct {
 	destination Destination
+	permission  Permission
 	http        *http.Client
-	key         string
+	key, model  string
 	server      Server
 	lifetime    context.Context
 	close       context.CancelFunc
@@ -68,6 +74,7 @@ func openEndpoint(ctx context.Context, cfg EndpointConfig, server Server) (*endp
 	}
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
+	e := &endpoint{server: server, key: cfg.APIKey, model: cfg.Model}
 	var d Destination
 	var err error
 	switch {
@@ -76,27 +83,32 @@ func openEndpoint(ctx context.Context, cfg EndpointConfig, server Server) (*endp
 	case cfg.Endpoint == "":
 		d, err = socketDestination(cfg.Socket, resource)
 	default:
-		return nil, fmt.Errorf("%w: supply only one of an endpoint and a Unix socket", ErrDestination)
+		err = fmt.Errorf("%w: supply only one of an endpoint and a Unix socket", ErrDestination)
 	}
 	if err != nil {
 		if errors.Is(err, ErrDestination) {
-			return nil, err
+			return nil, e.destinationWarning(err.Error())
 		}
-		return nil, (&endpoint{server: server}).transportError(err)
+		return nil, e.transportError(err)
 	}
 	timeout := cfg.RequestTimeout
 	if timeout <= 0 {
 		timeout = 45 * time.Second
 	}
-	client, err := destinationClient(d, cfg.Grants, timeout)
+	client, permission, err := destinationClient(d, cfg.Grants, timeout)
 	if err != nil {
-		return nil, err
+		return nil, e.destinationWarning(err.Error())
 	}
-	lifetime, stop := context.WithCancel(context.Background())
-	return &endpoint{destination: d, http: client, key: cfg.APIKey, server: server, lifetime: lifetime, close: stop}, nil
+	e.destination, e.http, e.permission = d, client, permission
+	e.lifetime, e.close = context.WithCancel(context.Background())
+	return e, nil
 }
 
 func (e *endpoint) Destination() Destination { return e.destination }
+
+// Permission reports the authority used to open this client. Local-only
+// notes can be sent to LocalMachine and OwnerMachine destinations.
+func (e *endpoint) Permission() Permission { return e.permission }
 
 // Close cancels active calls and releases idle HTTP connections.
 func (e *endpoint) Close() {
@@ -125,6 +137,12 @@ func (e *endpoint) warn(reason Reason, detail string) *Warning {
 	return &Warning{Server: e.server, Reason: reason, detail: detail}
 }
 
+func (e *endpoint) destinationWarning(detail string) *Warning {
+	warning := e.warn(Unauthorized, detail)
+	warning.cause = ErrDestination
+	return warning
+}
+
 func (e *endpoint) contextError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		warning := e.warn(Slow, "timed out")
@@ -146,9 +164,7 @@ func (e *endpoint) transportError(err error) error {
 		warning.cause = ErrRedirect
 		return warning
 	case errors.Is(err, ErrDestination):
-		warning := e.warn(Failed, "destination was blocked")
-		warning.cause = ErrDestination
-		return warning
+		return e.destinationWarning("destination was blocked")
 	case errors.As(err, &timeout) && timeout.Timeout():
 		return e.contextError(context.DeadlineExceeded)
 	case errors.As(err, &dns), errors.As(err, &network) && network.Op == "dial":
