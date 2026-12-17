@@ -32,6 +32,16 @@ and task-scoped notes it leaves out and records the counts in
 go build -o "$HOME/.local/bin/cairn-retrieval-eval" ./cmd/cairn-retrieval-eval
 ```
 
+Build from a checkout so Go stamps the commit into the binary. Every results
+JSON and assessment report records that revision and whether the tree had
+uncommitted changes (`tool`). Go does not stamp a build in a linked git
+worktree; there, pass the commit yourself:
+
+```sh
+go build -ldflags "-X github.com/halbritt/cairn/internal/retrievaleval.Revision=$(git rev-parse HEAD)$(git diff --quiet HEAD || echo -modified)" \
+  -o "$HOME/.local/bin/cairn-retrieval-eval" ./cmd/cairn-retrieval-eval
+```
+
 ## Commands
 
 | Command | Purpose |
@@ -45,6 +55,7 @@ go build -o "$HOME/.local/bin/cairn-retrieval-eval" ./cmd/cairn-retrieval-eval
 | `agree` | Measure agreement between two judging passes and record adjudicated labels |
 | `rerank` | Score ranked notes with a `/v1/rerank` server and cache the scores |
 | `score` | Rank, score and compare setups |
+| `assess` | Judge a setup's new results with a hosted model, compare it with the current setup and write a verdict, unattended |
 
 Run `cairn-retrieval-eval COMMAND -h` for the flags of one command.
 
@@ -181,6 +192,88 @@ resume; it scores only the notes it lacks and keeps the recorded pin.
 Reranked rankings bring notes from deeper in the first-stage ranking into
 the first 10, so run `unjudged --rerank LABEL` and judge those notes before
 comparing; until then those comparisons get no verdict.
+
+`score --compare A,B` adds a comparison between two scored systems, for
+example a reranked setup against the current setup's plain ranking.
+
+### Assess a setup unattended
+
+`assess` replaces the manual `unjudged`, `packets`, judging, `ingest` and
+`score` steps for one question: is this setup better than the current one?
+
+```sh
+cairn-retrieval-eval assess --setup qwen3-q8 --baseline bge-small-worker
+cairn-retrieval-eval assess --setup qwen3-q8 --rerank qwen3-rerank --rerank-depth 20
+```
+
+It runs these steps and needs no person:
+
+1. Checks that both setups have a model pin and cover every note. If not,
+   it stops before any other step and reports no verdict.
+2. Ranks every question with the deciding ranking of both setups:
+   hybrid (what agents get) by default, or `--channel dense`. With
+   `--rerank`, the candidate's ranking is reranked from cached scores (run
+   `rerank` first).
+3. Lists the notes in either first 10 that have no label and grades them
+   with a hosted judge, at most `--batch-pairs` (100) pairs per call. Each
+   call also carries `--known` (6) pairs that already have labels, mixed in
+   blind. A call whose reply misses a candidate, or grades a known pair two
+   grades away from its label, is rejected. The judge's grades are saved
+   after each accepted call as the labels of judge `assess:NAME`.
+4. Scores the comparison by a rule fixed before the run and writes a
+   short report.
+
+The verdict is one of `better`, `worse`, `no meaningful difference` and
+`not enough evidence`, with the nDCG@10 difference, its 95% interval, the
+p-value and the smallest detectable difference. The rule is the one in
+[Metrics and verdicts](#metrics-and-verdicts) applied to the deciding
+comparison. The report gives `no verdict` and the reason when a setup lacks
+a pin or full coverage, when a note in either first 10 is still unjudged,
+or when judging stopped.
+
+Judges come from `judges.json` in the data directory, in order of
+preference. The file stays private because its commands depend on your
+machine and subscriptions:
+
+```json
+{"judges": [
+  {"name": "claude-judge", "vendor": "anthropic", "stdin": true,
+   "argv": ["claude", "-p", "--model", "MODEL", "--tools", "", "--strict-mcp-config",
+            "--setting-sources", "", "--no-session-persistence", "--output-format", "text"]}
+]}
+```
+
+`argv` may use `{prompt_file}`, `{output_file}` (the answer is then read
+from that file instead of standard output) and `{workdir}`. Each call runs
+in a new empty directory. The environment is stripped of API keys, tokens,
+provider and Cairn variables, and any prefixes listed in `drop_env` (for
+example your agent harness's session variables), so a judge uses its
+subscription login, cannot use a paid API key, and cannot act as the
+calling agent. Configure every judge without tools, memory or MCP
+servers where its command allows it: a judge must not be able to search
+your notes. Leave out a command that cannot run without them.
+
+The judge that starts a comparison grades all of it. When it is out of
+quota (its failed output mentions quota or rate limits) or fails twice,
+`assess` continues with the next judge and the report says so. The known
+pairs give each judge's exact agreement and mean difference from the
+existing labels, so a stricter judge on one setup's new notes shows up. The
+report also rescores the comparison twice: with the new labels one grade
+higher on the share of known pairs the judges graded below their label, and
+one grade lower on the share they graded above it. A verdict that changes
+under either becomes `not enough evidence`, because it depends on how
+strict the new judge is. When every judge is out of quota, `assess` stops,
+keeps the grades it has, and reports no verdict; the same command later
+continues where it stopped.
+
+`--plan` counts the pairs to judge and stops before any call. `assess`
+waits while the 1-minute load average is above `--max-load` (default:
+twice the number of CPUs; run it under `nice -n 19` as well), holds a lock so that two runs do not overlap, and only
+reads the snapshot and vector files: it has no database or service access
+and never changes the live search setup. The report goes to
+`assess/CANDIDATE--vs--BASELINE/report.md` and `report.json` (no note or
+question text), each judge call to `calls/` in that directory, and one line
+per run to `assess/ledger.jsonl`.
 
 ## Metrics and verdicts
 

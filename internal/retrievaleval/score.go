@@ -9,6 +9,8 @@ import (
 	"io"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,6 +84,41 @@ type Results struct {
 	Comparisons []Comparison   `json:"comparisons"`
 	PoolBias    []PoolHoldout  `json:"pool_bias,omitempty"`
 	Method      map[string]any `json:"method"`
+	// Tool is the source revision this binary was built from, so a result
+	// can be traced to its code.
+	Tool map[string]string `json:"tool"`
+}
+
+// Revision can be set at build time with
+// -ldflags "-X github.com/halbritt/cairn/internal/retrievaleval.Revision=..."
+// where Go cannot stamp the commit itself (it does not in a linked git
+// worktree, whose .git is a file).
+var Revision string
+
+// toolStamp reads the version-control stamp Go builds into the binary
+// (revision, whether the tree had uncommitted changes), or Revision. A
+// build without either says so.
+func toolStamp() map[string]string {
+	out := map[string]string{"revision": "unknown (built without version-control stamp)"}
+	if Revision != "" {
+		out["revision"] = Revision
+	}
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return out
+	}
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			out["revision"] = s.Value
+		case "vcs.modified":
+			out["modified"] = s.Value
+		case "vcs.time":
+			out["commit_time"] = s.Value
+		}
+	}
+	out["go"] = info.GoVersion
+	return out
 }
 
 type system struct {
@@ -108,6 +145,9 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	addAllowHost(fs, &allow)
 	rerankLabel := fs.String("rerank", "", "also score every ranking reranked by this reranker label (scores cached by the rerank command; no server needed)")
 	rerankDepths := fs.String("rerank-depth", "20,50", "comma-separated numbers of leading results to rerank")
+	var extra listFlag
+	fs.Var(&extra, "compare", "also compare system A with system B, given as A,B (repeatable), for example X/hybrid+rerank@20,Y/hybrid")
+	rankingsOut := fs.String("rankings", "", "write per-question rankings here (default DATA/runs/latest-rankings.jsonl)")
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
@@ -194,7 +234,7 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	perSystem := func(l *Labels) map[string][]QuestionScores { return scoreAll(rankings, l, scored, canon) }
 	scores := perSystem(labels)
 	res := Results{Schema: ResultsSchema, CreatedAt: time.Now().UTC(), SnapshotID: corpus.Meta.ID, Notes: len(corpus.Notes), Questions: counts, Labels: labelCounts(qrels, labels),
-		Method: scoreMethod(*resamples, *seed, *margin)}
+		Method: scoreMethod(*resamples, *seed, *margin), Tool: toolStamp()}
 	unjudged := unjudgedTop10(rankings, labels, scored)
 	for si, sys := range systems {
 		r := SystemResult{Name: sys.name, Channel: sys.channel, Setup: sys.setup, Covered: covered[sys.name], Unjudged: unjudged[sys.name][0], UnjudgedQuestions: unjudged[sys.name][1],
@@ -239,6 +279,18 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 		byName[s.name] = s
 	}
 	pairs := comparisonPairs(systems)
+	for _, spec := range extra {
+		a, b, ok := strings.Cut(spec, ",")
+		if _, okA := byName[a]; !ok || !okA {
+			return fmt.Errorf("--compare %q: want A,B naming two scored systems", spec)
+		}
+		if _, okB := byName[b]; !okB || a == b {
+			return fmt.Errorf("--compare %q: want A,B naming two scored systems", spec)
+		}
+		if !slices.Contains(pairs, [2]string{a, b}) {
+			pairs = append(pairs, [2]string{a, b})
+		}
+	}
 	for _, pair := range pairs {
 		for mi, m := range []string{MetricNDCG, MetricSuccess, MetricMRR, MetricTarget} {
 			c := compare(pair, m, mi, scores)
@@ -257,7 +309,7 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	if err != nil {
 		return err
 	}
-	if err := writeRankings(*data, systems, scored, rankings); err != nil {
+	if err := writeRankings(*data, *rankingsOut, systems, scored, rankings); err != nil {
 		return err
 	}
 	if *out == "" {
@@ -686,10 +738,13 @@ func poolFamily(source string) string {
 	return source
 }
 
-func writeRankings(data string, systems []system, questions []Question, rankings map[string][][]string) error {
-	dir := filepath.Join(data, "runs")
-	if err := ensurePrivateDir(dir); err != nil {
-		return err
+func writeRankings(data, path string, systems []system, questions []Question, rankings map[string][][]string) error {
+	if path == "" {
+		dir := filepath.Join(data, "runs")
+		if err := ensurePrivateDir(dir); err != nil {
+			return err
+		}
+		path = filepath.Join(dir, "latest-rankings.jsonl")
 	}
 	type row struct {
 		Question string   `json:"question_id"`
@@ -703,7 +758,7 @@ func writeRankings(data string, systems []system, questions []Question, rankings
 			rows = append(rows, row{q.ID, s.name, r[:min(len(r), 20)]})
 		}
 	}
-	return writeJSONL(filepath.Join(dir, "latest-rankings.jsonl"), rows)
+	return writeJSONL(path, rows)
 }
 
 // WriteMarkdown prints the results for people.

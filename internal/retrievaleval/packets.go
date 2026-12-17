@@ -302,6 +302,11 @@ func runIngest(fs *flag.FlagSet, data *string, rest []string, stdout io.Writer) 
 	if err := readJSON(filepath.Join(*dir, "manifest.json"), &manifest); err != nil {
 		return err
 	}
+	lock, err := lockFile(filepath.Join(*data, ".labels.lock"), true)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	existing, err := LoadQrels(*data)
 	if err != nil {
 		return err

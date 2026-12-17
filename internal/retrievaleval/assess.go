@@ -1,0 +1,1007 @@
+package retrievaleval
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// AssessSchema identifies the content-free assessment report.
+const AssessSchema = "cairn.retrieval-eval.assess/1"
+
+// assessJudgePrefix marks the labels assess adds: "assess:JUDGE".
+const assessJudgePrefix = "assess:"
+
+// AssessReport is the outcome of one assess run. It holds setup and judge
+// names, counts and scores, and no note or question text.
+type AssessReport struct {
+	Schema    string    `json:"schema"`
+	CreatedAt time.Time `json:"created_at"`
+	Candidate string    `json:"candidate_system"`
+	Baseline  string    `json:"baseline_system"`
+	// Verdict is one of: better, worse, no meaningful difference, not
+	// enough evidence, no verdict.
+	Verdict    string              `json:"verdict"`
+	Reason     string              `json:"reason"`
+	Rule       string              `json:"rule"`
+	Comparison *Comparison         `json:"comparison,omitempty"`
+	Systems    map[string]Interval `json:"ndcg@10,omitempty"`
+	// Sensitivity rescores the deciding comparison with the labels this
+	// command added raised by one grade on the share of known pairs the
+	// judges graded below their label, and lowered on the share they
+	// graded above: what the verdict would be if the new judge were that
+	// much stricter or looser than the original judges.
+	Sensitivity map[string]Comparison `json:"judge_sensitivity,omitempty"`
+	Judges      []JudgeUse            `json:"judges"`
+	Fallbacks   []string              `json:"fallbacks,omitempty"`
+	Pairs       map[string]int        `json:"pairs"`
+	Calls       int                   `json:"judge_calls"`
+	Seconds     map[string]float64    `json:"seconds"`
+	Tool        map[string]string     `json:"tool"`
+	NotCovered  []string              `json:"not_covered"`
+}
+
+// JudgeUse summarizes one judge's calls for this comparison, with its
+// grades on the already-labelled pairs mixed into each call.
+type JudgeUse struct {
+	Name     string `json:"name"`
+	Vendor   string `json:"vendor"`
+	Accepted int    `json:"calls_accepted"`
+	Rejected int    `json:"calls_rejected"`
+	Pairs    int    `json:"pairs_graded"`
+	// Known pairs: count, exact agreement with the existing labels, and
+	// the mean of (this judge's grade minus the existing grade).
+	Known        int     `json:"known_pairs"`
+	KnownExact   int     `json:"known_exact"`
+	KnownMeanDif float64 `json:"known_mean_difference"`
+}
+
+type knownPair struct {
+	packetPair
+	Want int  `json:"want"`
+	Got  *int `json:"got,omitempty"`
+}
+
+// assessBatch is one judge call, kept in the private run directory.
+type assessBatch struct {
+	Seq         int           `json:"seq"`
+	Judge       string        `json:"judge"`
+	Vendor      string        `json:"vendor"`
+	Status      string        `json:"status"` // accepted, rejected, quota, failed
+	Reason      string        `json:"reason,omitempty"`
+	Pairs       []packetPair  `json:"pairs"`
+	Known       []knownPair   `json:"known"`
+	Answers     []judgeAnswer `json:"answers,omitempty"`
+	Seconds     float64       `json:"seconds"`
+	PromptBytes int           `json:"prompt_bytes"`
+}
+
+type assessor struct {
+	data, dir   string
+	corpus      *Corpus
+	questions   map[string]Question
+	judges      []JudgeCommand
+	current     int
+	exhausted   map[string]bool
+	report      *AssessReport
+	noteBytes   int
+	batchPairs  int
+	packetBytes int
+	known       int
+	maxLoad     float64
+	stderr      io.Writer
+}
+
+func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []string, stdout, stderr io.Writer) error {
+	setup := fs.String("setup", "", "candidate embedding setup LABEL or LABEL@DIMS (vectors/LABEL.gob from embed)")
+	baseline := fs.String("baseline", "bge-small-worker", "the current setup to compare with")
+	channel := fs.String("channel", "hybrid", "deciding ranking: hybrid (what agents get) or dense")
+	rerankLabel := fs.String("rerank", "", "rerank the candidate's ranking with this reranker label (scores cached by the rerank command)")
+	rerankDepth := fs.Int("rerank-depth", 20, "leading results the reranker reorders")
+	judgeNames := fs.String("judges", "", "judges to use, in order of preference (default: the order in judges.json)")
+	judgesPath := fs.String("judges-config", "", "judge commands (default DATA/judges.json)")
+	batchPairs := fs.Int("batch-pairs", 100, "new pairs per judge call")
+	packetBytes := fs.Int("packet-bytes", 400000, "largest prompt in bytes")
+	noteBytes := fs.Int("note-bytes", 3000, "notes longer than this are cut for judges")
+	known := fs.Int("known", 6, "already-labelled pairs mixed into each call to check the judge")
+	plan := fs.Bool("plan", false, "count what would be judged and stop before calling any judge")
+	maxLoad := fs.Float64("max-load", float64(2*runtime.NumCPU()), "wait while the 1-minute load average is above this (0: never wait)")
+	worker := fs.String("worker-config", "", "today's worker configuration, to embed questions a worker setup lacks")
+	resamples := fs.Int("resamples", 10000, "bootstrap and randomization resamples")
+	margin := fs.Float64("margin", 0.03, "equivalence margin")
+	seed := fs.Uint64("seed", 1124, "random seed")
+	var allow Destinations
+	addAllowHost(fs, &allow)
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	switch {
+	case *setup == "":
+		return errors.New("assess needs --setup")
+	case *channel != "hybrid" && *channel != "dense":
+		return errors.New("--channel must be hybrid or dense")
+	case *resamples < MinResamples:
+		return fmt.Errorf("--resamples must be at least %d", MinResamples)
+	case *margin <= 0 || *margin > MaxMargin:
+		return fmt.Errorf("--margin must be above 0 and at most %.2f", MaxMargin)
+	case *batchPairs < 1 || *known < 0 || *noteBytes < 200:
+		return errors.New("--batch-pairs must be at least 1, --known at least 0 and --note-bytes at least 200")
+	case *rerankLabel != "" && (*rerankDepth < 2 || *rerankDepth > RankDepth):
+		return fmt.Errorf("--rerank-depth must be from 2 to %d", RankDepth)
+	}
+	candName := *setup + "/" + *channel
+	if *rerankLabel != "" {
+		candName += fmt.Sprintf("+rerank@%d", *rerankDepth)
+	}
+	baseName := *baseline + "/" + *channel
+	if candName == baseName {
+		return errors.New("the candidate is the baseline; embed the candidate under another label")
+	}
+	if err := ensurePrivateDir(filepath.Join(*data, "assess")); err != nil {
+		return err
+	}
+	lock, err := lockFile(filepath.Join(*data, "assess", "lock"), false)
+	if err != nil {
+		return errors.New("another assess run holds the lock; wait for it to finish")
+	}
+	defer lock.Close()
+	dir := filepath.Join(*data, "assess", strings.NewReplacer("/", "_", " ", "_").Replace(candName+"--vs--"+baseName))
+	if err := ensurePrivateDir(filepath.Join(dir, "calls")); err != nil {
+		return err
+	}
+	start := time.Now()
+	rep := &AssessReport{Schema: AssessSchema, CreatedAt: start.UTC(), Candidate: candName, Baseline: baseName, Pairs: map[string]int{}, Seconds: map[string]float64{},
+		Tool: toolStamp(), Rule: assessRule(*resamples, *seed, *margin), NotCovered: assessNotCovered()}
+	finish := func(verdict, reason string) error {
+		rep.Verdict, rep.Reason = verdict, reason
+		rep.Seconds["total"] = time.Since(start).Seconds()
+		if err := summarizeCalls(dir, rep); err != nil {
+			return err
+		}
+		return writeAssessReport(*data, dir, rep, stdout)
+	}
+	phase := func(name string, t time.Time) { rep.Seconds[name] += time.Since(t).Seconds() }
+
+	// 1. Load and check both setups before any expensive step.
+	t := time.Now()
+	corpus, err := LoadCorpus(filepath.Join(*data, "snapshot"))
+	if err != nil {
+		return err
+	}
+	questions, err := LoadQuestions(*data, corpus)
+	if err != nil {
+		return err
+	}
+	canon := corpus.Canonical
+	setups := map[string]Setup{}
+	for _, spec := range []string{*baseline, *setup} {
+		s, err := loadSetup(ctx, *data, spec, questions, *worker, allow)
+		if err != nil {
+			return finish("no verdict", fmt.Sprintf("setup %s could not be loaded: %v", spec, err))
+		}
+		if !Pinned(s.Vectors) {
+			return finish("no verdict", fmt.Sprintf("setup %s has no model pin; embed it again under a new label", spec))
+		}
+		if cov := s.Vectors.Coverage(corpus); cov < len(corpus.Notes) {
+			return finish("no verdict", fmt.Sprintf("setup %s covers %d of %d notes; finish embed first", spec, cov, len(corpus.Notes)))
+		}
+		setups[spec] = s
+	}
+	phase("load", t)
+
+	// 2. Rank every active question with both deciding systems.
+	if err := waitForLoad(ctx, *maxLoad, stderr); err != nil {
+		return err
+	}
+	t = time.Now()
+	active := []Question{}
+	byID := map[string]Question{}
+	for _, q := range questions {
+		if q.Excluded == "" {
+			active = append(active, q)
+			byID[q.ID] = q
+		}
+	}
+	base, cand := setups[*baseline], setups[*setup]
+	systems := []system{
+		{name: baseName, channel: *channel, setup: base.Name(), view: base.view()},
+		{name: *setup + "/" + *channel, channel: *channel, setup: cand.Name(), view: cand.view()},
+	}
+	records, err := offlineIndex(corpus)
+	if err != nil {
+		return err
+	}
+	raw, err := rankAll(ctx, corpus, records, systems, active, 2, stderr)
+	if err != nil {
+		return err
+	}
+	rankings := distinctRankings(raw, canon)
+	if *rerankLabel != "" {
+		if _, err := addReranked(*data, *rerankLabel, strconv.Itoa(*rerankDepth), corpus, active, systems[1:], rankings, nil); err != nil {
+			return finish("no verdict", fmt.Sprintf("%v; run rerank --label %s --setup %s --depth %d first", err, *rerankLabel, *setup, *rerankDepth))
+		}
+	}
+	phase("rank", t)
+
+	// 3. Judge the notes in either top 10 that carry no label.
+	a := &assessor{data: *data, dir: dir, corpus: corpus, questions: byID, report: rep, noteBytes: *noteBytes, batchPairs: *batchPairs,
+		packetBytes: *packetBytes, known: *known, maxLoad: *maxLoad, stderr: stderr, exhausted: map[string]bool{}}
+	sources := map[string]string{candName: *channel + ":" + cand.Name(), baseName: *channel + ":" + base.Name()}
+	if *rerankLabel != "" {
+		sources[candName] = "rerank:" + *rerankLabel
+	}
+	pairs, err := a.unjudged(rankings, active, sources)
+	if err != nil {
+		return err
+	}
+	rep.Pairs["to_judge"] = len(pairs)
+	if *plan {
+		return finish("no verdict", fmt.Sprintf("plan only: %d pairs to judge in about %d calls", len(pairs), (len(pairs)+*batchPairs-1) / *batchPairs))
+	}
+	t = time.Now()
+	var judgeErr error
+	if len(pairs) > 0 {
+		path := *judgesPath
+		if path == "" {
+			path = filepath.Join(*data, judgesFile)
+		}
+		if a.judges, err = selectJudges(path, *judgeNames); err != nil {
+			return finish("no verdict", err.Error())
+		}
+		judgeErr = a.judgeAll(ctx, pairs)
+		if ctx.Err() != nil {
+			phase("judge", t)
+			return errors.Join(finish("no verdict", "interrupted while judging; run the same command again to continue"), ctx.Err())
+		}
+	}
+	phase("judge", t)
+
+	// 4. Score the deciding comparison by the rule fixed above.
+	t = time.Now()
+	qrels, err := LoadQrels(*data)
+	if err != nil {
+		return err
+	}
+	labels, err := ResolveLabels(qrels)
+	if err != nil {
+		return err
+	}
+	byBody := labels.ByBody(canon)
+	scored, _ := scoredQuestions(questions, byBody)
+	index := map[string]int{}
+	for i, q := range active {
+		index[q.ID] = i
+	}
+	pick := func(name string) [][]string {
+		out := [][]string{}
+		for _, q := range scored {
+			out = append(out, rankings[name][index[q.ID]])
+		}
+		return out
+	}
+	decide := map[string][][]string{candName: pick(candName), baseName: pick(baseName)}
+	compareWith := func(l *Labels) Comparison {
+		sc := scoreAll(decide, l, scored, canon)
+		return Compare(candName, baseName, MetricNDCG, column(sc[candName], MetricNDCG), column(sc[baseName], MetricNDCG), *resamples, *seed, *margin)
+	}
+	c := compareWith(byBody)
+	rep.Comparison = &c
+	sc := scoreAll(decide, byBody, scored, canon)
+	rep.Systems = map[string]Interval{}
+	for i, name := range []string{candName, baseName} {
+		rep.Systems[name] = Bootstrap(column(sc[name], MetricNDCG), *resamples, *seed+uint64(i+1))
+	}
+	lower, higher, err := knownShares(dir)
+	if err != nil {
+		return err
+	}
+	rep.Sensitivity = map[string]Comparison{}
+	for _, s := range []struct {
+		shift int
+		share float64
+		what  string
+	}{{1, lower, "below"}, {-1, higher, "above"}} {
+		shifted, err := shiftAssessLabels(qrels, s.shift, s.share)
+		if err != nil {
+			return err
+		}
+		key := fmt.Sprintf("new labels one grade %s on %.0f%% of pairs (the share of known pairs graded %s their label)",
+			map[int]string{1: "higher", -1: "lower"}[s.shift], 100*s.share, s.what)
+		rep.Sensitivity[key] = compareWith(shifted.ByBody(canon))
+	}
+	phase("score", t)
+	left := unjudgedTop10(decide, byBody, scored)
+	missing := left[candName][0] + left[baseName][0]
+	rep.Pairs["still_unjudged"] = missing
+	switch {
+	case judgeErr != nil:
+		return finish("no verdict", fmt.Sprintf("judging stopped: %v; %d pairs still unjudged; what was judged is kept, and the same command continues", judgeErr, missing))
+	case missing > 0:
+		return finish("no verdict", fmt.Sprintf("%d notes in the two top 10s are still unjudged", missing))
+	}
+	verdict, reason := assessVerdict(c, candName, baseName, *margin)
+	return finish(judgeRobust(verdict, reason, rep.Sensitivity, candName, baseName, *margin))
+}
+
+// judgeRobust keeps a verdict only if every judge-sensitivity rescoring
+// gives the same one; otherwise the evidence is not enough.
+func judgeRobust(verdict, reason string, sensitivity map[string]Comparison, cand, base string, margin float64) (string, string) {
+	keys := []string{}
+	for k := range sensitivity {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if v, _ := assessVerdict(sensitivity[k], cand, base, margin); v != verdict && verdict != "not enough evidence" {
+			return "not enough evidence", fmt.Sprintf("the result depends on the new judge's grades: %s; with %s the verdict would be %s", reason, k, v)
+		}
+	}
+	return verdict, reason
+}
+
+// knownShares returns, over every accepted call of this comparison, the
+// share of known pairs graded below and above their existing label. With
+// new labels but no known pairs, both are 1: the worst case.
+func knownShares(dir string) (lower, higher float64, err error) {
+	calls, err := loadCalls(dir)
+	if err != nil {
+		return 0, 0, err
+	}
+	n, lo, hi, graded := 0, 0, 0, 0
+	for _, c := range calls {
+		if c.Status != "accepted" {
+			continue
+		}
+		graded += len(c.Answers)
+		for _, k := range c.Known {
+			if k.Got == nil {
+				continue
+			}
+			n++
+			if *k.Got < k.Want {
+				lo++
+			}
+			if *k.Got > k.Want {
+				hi++
+			}
+		}
+	}
+	switch {
+	case n > 0:
+		return float64(lo) / float64(n), float64(hi) / float64(n), nil
+	case graded > 0:
+		return 1, 1, nil
+	}
+	return 0, 0, nil
+}
+
+// assessVerdict maps the comparison onto the four verdicts.
+func assessVerdict(c Comparison, cand, base string, margin float64) (string, string) {
+	mde := "n/a"
+	if c.MDE != nil {
+		mde = fmt.Sprintf("%.3f", *c.MDE)
+	}
+	stats := fmt.Sprintf("nDCG@10 difference %+.3f [%+.3f, %+.3f] over %d questions, p = %.4f, smallest detectable difference %s",
+		c.Difference.Mean, c.Difference.Low, c.Difference.High, c.Difference.N, c.PValue, mde)
+	switch c.Verdict {
+	case cand + " better":
+		return "better", fmt.Sprintf("%s; confidence: a difference this large would occur by chance with probability %.4f", stats, c.PValue)
+	case base + " better":
+		return "worse", fmt.Sprintf("%s; confidence: a difference this large would occur by chance with probability %.4f", stats, c.PValue)
+	case "equivalent within the margin":
+		return "no meaningful difference", fmt.Sprintf("%s; confidence: the 95%% interval, also with two worst-case questions added each way, lies inside ±%.2f", stats, margin)
+	case "too few questions", "not separable with this set":
+		return "not enough evidence", stats + "; neither a difference nor equivalence is shown"
+	}
+	return "no verdict", c.Verdict
+}
+
+func assessRule(resamples int, seed uint64, margin float64) string {
+	return fmt.Sprintf("Fixed before the run. Decide on nDCG@10 of the candidate minus the baseline over every scored question "+
+		"(paired sign-flip test and bootstrap, %d resamples, seed %d). better: p < 0.05 and the difference above 0. worse: p < 0.05 and below 0. "+
+		"no meaningful difference: at least %d questions, and the 95%% interval inside ±%.2f, also after adding two questions at +1 and two at -1. "+
+		"not enough evidence: otherwise, or when the verdict changes after the labels this run added are raised one grade on the share of known pairs the judges graded below their label, or lowered on the share they graded above. "+
+		"no verdict: a setup without a model pin or full coverage, a note in either top 10 left unjudged, or judging stopped.",
+		resamples, seed, MinEquivalenceQuestions, margin)
+}
+
+func assessNotCovered() []string {
+	return []string{
+		"private and task-scoped notes (the snapshot holds shareable notes only)",
+		"questions other than the fixed labelled set (no fresh questions yet)",
+		"rankings other than the deciding one (dense or hybrid, as chosen)",
+		"new labels come from the hosted judges named here; existing labels from the original judges stay, and the known pairs and the sensitivity rows show how far the two may differ",
+	}
+}
+
+// unjudged lists the unlabelled (question, note) pairs in the first 10 of
+// the named systems, and records their provenance so the pool check covers
+// these rankings too.
+func (a *assessor) unjudged(rankings map[string][][]string, active []Question, sources map[string]string) ([]packetPair, error) {
+	qrels, err := LoadQrels(a.data)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := ResolveLabels(qrels)
+	if err != nil {
+		return nil, err
+	}
+	labels := resolved.ByBody(a.corpus.Canonical)
+	seen := map[[2]string]bool{}
+	out := []packetPair{}
+	provenance := map[[2]string]map[string]bool{}
+	names := []string{}
+	for name := range sources {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		source := sources[name]
+		for i, q := range active {
+			r := rankings[name][i]
+			for _, id := range r[:min(PoolDepth, len(r))] {
+				key := [2]string{q.ID, id}
+				if provenance[key] == nil {
+					provenance[key] = map[string]bool{}
+				}
+				provenance[key][source] = true
+				if _, ok := labels.Grade(q.ID, id); !ok && !seen[key] {
+					seen[key] = true
+					out = append(out, packetPair{Question: q.ID, Record: id})
+				}
+			}
+		}
+	}
+	return out, addPoolSupplement(a.data, provenance)
+}
+
+func selectJudges(path, names string) ([]JudgeCommand, error) {
+	cfg, err := LoadJudgeConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	if names == "" {
+		return cfg.Judges, nil
+	}
+	out := []JudgeCommand{}
+	for _, n := range strings.Split(names, ",") {
+		found := false
+		for _, j := range cfg.Judges {
+			if j.Name == strings.TrimSpace(n) {
+				out = append(out, j)
+				found = true
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("judge %q is not in %s", n, path)
+		}
+	}
+	return out, nil
+}
+
+// judgeAll grades the pairs in calls of up to batchPairs pairs. The judge
+// that started this comparison keeps grading it; another is used only when
+// that one is out of quota or keeps failing, and the report says so. Each
+// accepted call's grades are saved at once, so an interrupted run loses at
+// most the call in flight.
+func (a *assessor) judgeAll(ctx context.Context, pairs []packetPair) error {
+	if prev := a.lastJudge(); prev != "" {
+		for i, j := range a.judges {
+			if j.Name == prev {
+				a.current = i
+			}
+		}
+	}
+	orig, err := a.originalLabels()
+	if err != nil {
+		return err
+	}
+	for _, batch := range a.batches(pairs) {
+		failures := 0
+		for {
+			if a.current >= len(a.judges) {
+				return errAllJudgesUnavailable
+			}
+			if err := waitForLoad(ctx, a.maxLoad, a.stderr); err != nil {
+				return err
+			}
+			j := a.judges[a.current]
+			b := assessBatch{Judge: j.Name, Vendor: j.Vendor, Pairs: batch, Known: a.knownPairs(batch, orig)}
+			prompt, labels := a.prompt(b)
+			b.PromptBytes = len(prompt)
+			fmt.Fprintf(a.stderr, "judging %d pairs with %s\n", len(batch), j.Name)
+			call := callJudge(ctx, j, prompt, a.dir)
+			b.Seconds = call.Seconds
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			reason := ""
+			switch {
+			case call.Quota:
+				b.Status, reason = "quota", call.Err.Error()
+			case call.Err != nil:
+				b.Status, reason = "failed", call.Err.Error()
+			default:
+				reason = a.check(&b, labels, parseJudgeReply(call.Output))
+				b.Status = "accepted"
+				if reason != "" {
+					b.Status = "rejected"
+				}
+			}
+			b.Reason = reason
+			if err := a.saveCall(&b); err != nil {
+				return err
+			}
+			if b.Status == "accepted" {
+				if err := a.ingest(b); err != nil {
+					return err
+				}
+				break
+			}
+			failures++
+			if b.Status == "quota" || failures >= 2 {
+				next := a.current + 1
+				msg := fmt.Sprintf("%s %s (%s)", j.Name, map[bool]string{true: "is out of quota", false: "failed twice"}[b.Status == "quota"], firstLine(reason))
+				if next < len(a.judges) {
+					msg += "; continued with " + a.judges[next].Name
+				}
+				a.report.Fallbacks = append(a.report.Fallbacks, msg)
+				a.current, failures = next, 0
+			}
+		}
+	}
+	return nil
+}
+
+func firstLine(s string) string {
+	s, _, _ = strings.Cut(s, "\n")
+	if len(s) > 160 {
+		s = s[:160]
+	}
+	return s
+}
+
+// batches groups pairs by question into calls of at most batchPairs pairs
+// and about packetBytes bytes.
+func (a *assessor) batches(pairs []packetPair) [][]packetPair {
+	byQ := map[string][]packetPair{}
+	order := []string{}
+	for _, p := range pairs {
+		if byQ[p.Question] == nil {
+			order = append(order, p.Question)
+		}
+		byQ[p.Question] = append(byQ[p.Question], p)
+	}
+	sort.Strings(order)
+	out := [][]packetPair{}
+	cur, bytes := []packetPair{}, 0
+	for _, q := range order {
+		size := 0
+		for _, p := range byQ[q] {
+			size += min(len(a.corpus.ByID[p.Record].Body), a.noteBytes) + 200
+		}
+		if len(cur) > 0 && (len(cur)+len(byQ[q]) > a.batchPairs || bytes+size > a.packetBytes) {
+			out = append(out, cur)
+			cur, bytes = []packetPair{}, 0
+		}
+		cur = append(cur, byQ[q]...)
+		bytes += size
+	}
+	if len(cur) > 0 {
+		out = append(out, cur)
+	}
+	return out
+}
+
+// originalLabels are the labels from before assess, by body: the known
+// pairs that check each judge come from them.
+func (a *assessor) originalLabels() (*Labels, error) {
+	qrels, err := LoadQrels(a.data)
+	if err != nil {
+		return nil, err
+	}
+	kept := []Qrel{}
+	for _, q := range qrels {
+		if !strings.HasPrefix(q.Judge, assessJudgePrefix) {
+			kept = append(kept, q)
+		}
+	}
+	l, err := ResolveLabels(kept)
+	if err != nil {
+		return nil, err
+	}
+	return l.ByBody(a.corpus.Canonical), nil
+}
+
+// knownPairs picks already-labelled pairs of the batch's questions, spread
+// over grades 2, 0 and 1, in a fixed pseudo-random order.
+func (a *assessor) knownPairs(batch []packetPair, orig *Labels) []knownPair {
+	if a.known == 0 {
+		return nil
+	}
+	inBatch := map[[2]string]bool{}
+	qs := []string{}
+	for _, p := range batch {
+		if !inBatch[[2]string{p.Question, ""}] {
+			inBatch[[2]string{p.Question, ""}] = true
+			qs = append(qs, p.Question)
+		}
+		inBatch[[2]string{p.Question, p.Record}] = true
+	}
+	buckets := map[int][]knownPair{}
+	for _, q := range qs {
+		for id, g := range orig.grades[q] {
+			if !inBatch[[2]string{q, id}] && a.corpus.ByID[id] != nil {
+				buckets[g] = append(buckets[g], knownPair{packetPair: packetPair{Question: q, Record: id}, Want: g})
+			}
+		}
+	}
+	for g := range buckets {
+		b := buckets[g]
+		sort.Slice(b, func(i, j int) bool {
+			return shuffleKey(b[i].Question+"\x00known", b[i].Record) < shuffleKey(b[j].Question+"\x00known", b[j].Record)
+		})
+	}
+	out := []knownPair{}
+	for len(out) < a.known {
+		added := false
+		for _, g := range []int{2, 0, 1} {
+			if len(out) < a.known && len(buckets[g]) > 0 {
+				out = append(out, buckets[g][0])
+				buckets[g] = buckets[g][1:]
+				added = true
+			}
+		}
+		if !added {
+			break
+		}
+	}
+	return out
+}
+
+// prompt writes the judging prompt for a batch: the grading guide, then
+// each question with its new and known candidates mixed in a fixed random
+// order under opaque labels. It returns the label of every candidate.
+func (a *assessor) prompt(b assessBatch) (string, map[[2]string]string) {
+	cands := map[string][]string{}
+	order := []string{}
+	for _, p := range b.Pairs {
+		if cands[p.Question] == nil {
+			order = append(order, p.Question)
+		}
+		cands[p.Question] = append(cands[p.Question], p.Record)
+	}
+	for _, k := range b.Known {
+		cands[k.Question] = append(cands[k.Question], k.Record)
+	}
+	labels := map[[2]string]string{}
+	var s strings.Builder
+	s.WriteString(hostedInstructions())
+	s.WriteString("\n")
+	total := 0
+	for _, qid := range order {
+		q := a.questions[qid]
+		recs := cands[qid]
+		sort.Slice(recs, func(i, j int) bool { return shuffleKey(qid, recs[i]) < shuffleKey(qid, recs[j]) })
+		terms := map[string]bool{}
+		for _, t := range bm25Terms(q.Query + " " + q.Need + " " + strings.Join(q.Reformulations, " ")) {
+			terms[t] = true
+		}
+		fmt.Fprintf(&s, "## Question %s\n\nSearch: %s\n", qid, q.Query)
+		if q.Need != "" {
+			fmt.Fprintf(&s, "Need: %s\n", q.Need)
+		}
+		s.WriteString("\n")
+		used := map[string]bool{}
+		for _, id := range recs {
+			n := a.corpus.ByID[id]
+			label := fmt.Sprintf("%08x", shuffleKey(qid+"\x00label", id)>>32)
+			if used[label] {
+				label = fmt.Sprintf("%016x", shuffleKey(qid+"\x00label", id))
+			}
+			used[label] = true
+			labels[[2]string{qid, id}] = label
+			text, _ := excerpt(n.Body, terms, a.noteBytes)
+			fmt.Fprintf(&s, "### Candidate %s (%s, saved %s)\n\n<note>\n%s\n</note>\n\n", label, n.Kind, n.WrittenAt.Format("2006-01-02"), text)
+			total++
+		}
+	}
+	fmt.Fprintf(&s, "Reply now with exactly %d JSON lines, one for each candidate above.\n", total)
+	return s.String(), labels
+}
+
+// check validates a reply: every candidate answered exactly once with a
+// grade from 0 to 2, and no already-labelled pair graded two grades away
+// from its label (a sign of a broken call: shifted, lenient or careless).
+// It fills the answers and the known grades, and returns why the call is
+// rejected, or "".
+func (a *assessor) check(b *assessBatch, labels map[[2]string]string, answers []judgeAnswer) string {
+	byLabel := map[[2]string]judgeAnswer{}
+	for _, ans := range answers {
+		key := [2]string{ans.Q, ans.ID}
+		if _, dup := byLabel[key]; dup || ans.Grade == nil || *ans.Grade < 0 || *ans.Grade > 2 {
+			return fmt.Sprintf("answer for %s/%s is repeated or has no valid grade", ans.Q, ans.ID)
+		}
+		byLabel[key] = ans
+	}
+	want := len(b.Pairs) + len(b.Known)
+	if len(byLabel) != want {
+		return fmt.Sprintf("%d valid answers for %d candidates", len(byLabel), want)
+	}
+	b.Answers = nil
+	for _, p := range b.Pairs {
+		ans, ok := byLabel[[2]string{p.Question, labels[[2]string{p.Question, p.Record}]}]
+		if !ok {
+			return "a candidate has no answer"
+		}
+		ans.ID = p.Record
+		b.Answers = append(b.Answers, ans)
+	}
+	far := 0
+	for i, k := range b.Known {
+		ans, ok := byLabel[[2]string{k.Question, labels[[2]string{k.Question, k.Record}]}]
+		if !ok {
+			return "a candidate has no answer"
+		}
+		g := *ans.Grade
+		b.Known[i].Got = &g
+		if g-k.Want == 2 || k.Want-g == 2 {
+			far++
+		}
+	}
+	if far > 0 {
+		return fmt.Sprintf("%d of %d already-labelled pairs graded two grades away from their label", far, len(b.Known))
+	}
+	return ""
+}
+
+func (a *assessor) saveCall(b *assessBatch) error {
+	matches, _ := filepath.Glob(filepath.Join(a.dir, "calls", "*.json"))
+	b.Seq = len(matches) + 1
+	return writeJSON(filepath.Join(a.dir, "calls", fmt.Sprintf("%04d-%s.json", b.Seq, b.Judge)), b)
+}
+
+// lastJudge is the judge of this comparison's latest accepted call.
+func (a *assessor) lastJudge() string {
+	calls, _ := loadCalls(a.dir)
+	for i := len(calls) - 1; i >= 0; i-- {
+		if calls[i].Status == "accepted" {
+			return calls[i].Judge
+		}
+	}
+	return ""
+}
+
+func loadCalls(dir string) ([]assessBatch, error) {
+	matches, err := filepath.Glob(filepath.Join(dir, "calls", "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(matches)
+	out := []assessBatch{}
+	for _, m := range matches {
+		var b assessBatch
+		if err := readJSON(m, &b); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+// ingest adds an accepted call's grades to the labels as "assess:JUDGE".
+func (a *assessor) ingest(b assessBatch) error {
+	lock, err := lockFile(filepath.Join(a.data, ".labels.lock"), true)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	qrels, err := LoadQrels(a.data)
+	if err != nil {
+		return err
+	}
+	for _, ans := range b.Answers {
+		qrels = append(qrels, Qrel{QuestionID: ans.Q, RecordID: ans.ID, Grade: *ans.Grade, Judge: assessJudgePrefix + b.Judge, Reason: ans.Why})
+	}
+	if _, err := ResolveLabels(qrels); err != nil {
+		return err
+	}
+	return writeJSONL(filepath.Join(a.data, qrelsFile), qrels)
+}
+
+// shiftAssessLabels returns the labels with the assess grades of a fixed
+// pseudo-random share of pairs moved by shift, within 0..2.
+func shiftAssessLabels(qrels []Qrel, shift int, share float64) (*Labels, error) {
+	out := make([]Qrel, len(qrels))
+	for i, q := range qrels {
+		pick := float64(shuffleKey(q.QuestionID+"\x00shift", q.RecordID)>>11)/(1<<53) < share
+		if strings.HasPrefix(q.Judge, assessJudgePrefix) && pick {
+			q.Grade = max(0, min(2, q.Grade+shift))
+		}
+		out[i] = q
+	}
+	return ResolveLabels(out)
+}
+
+// summarizeCalls fills the judge summary from every call recorded for this
+// comparison, including earlier interrupted runs.
+func summarizeCalls(dir string, rep *AssessReport) error {
+	calls, err := loadCalls(dir)
+	if err != nil {
+		return err
+	}
+	byName := map[string]*JudgeUse{}
+	order := []string{}
+	for _, c := range calls {
+		u := byName[c.Judge]
+		if u == nil {
+			u = &JudgeUse{Name: c.Judge, Vendor: c.Vendor}
+			byName[c.Judge] = u
+			order = append(order, c.Judge)
+		}
+		if c.Status != "accepted" {
+			u.Rejected++
+			continue
+		}
+		u.Accepted++
+		u.Pairs += len(c.Answers)
+		for _, k := range c.Known {
+			if k.Got == nil {
+				continue
+			}
+			u.Known++
+			if *k.Got == k.Want {
+				u.KnownExact++
+			}
+			u.KnownMeanDif += float64(*k.Got - k.Want)
+		}
+	}
+	rep.Judges = nil
+	rep.Calls = len(calls)
+	for _, n := range order {
+		u := byName[n]
+		if u.Known > 0 {
+			u.KnownMeanDif /= float64(u.Known)
+		}
+		rep.Judges = append(rep.Judges, *u)
+	}
+	return nil
+}
+
+func writeAssessReport(data, dir string, rep *AssessReport, stdout io.Writer) error {
+	if err := writeJSON(filepath.Join(dir, "report.json"), rep); err != nil {
+		return err
+	}
+	var md strings.Builder
+	writeAssessMarkdown(&md, rep)
+	if err := os.WriteFile(filepath.Join(dir, "report.md"), []byte(md.String()), 0o600); err != nil {
+		return err
+	}
+	type ledgerLine struct {
+		Time      time.Time `json:"time"`
+		Candidate string    `json:"candidate"`
+		Baseline  string    `json:"baseline"`
+		Verdict   string    `json:"verdict"`
+		Reason    string    `json:"reason"`
+		Calls     int       `json:"judge_calls"`
+		Revision  string    `json:"revision"`
+	}
+	f, err := os.OpenFile(filepath.Join(data, "assess", "ledger.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	line, _ := json.Marshal(ledgerLine{rep.CreatedAt, rep.Candidate, rep.Baseline, rep.Verdict, rep.Reason, rep.Calls, rep.Tool["revision"]})
+	_, werr := f.Write(append(line, '\n'))
+	if err := errors.Join(werr, f.Close()); err != nil {
+		return err
+	}
+	fmt.Fprint(stdout, md.String())
+	fmt.Fprintf(stdout, "\nReport: %s\n", filepath.Join(dir, "report.md"))
+	return nil
+}
+
+func writeAssessMarkdown(w io.Writer, r *AssessReport) {
+	fmt.Fprintf(w, "# Retrieval assessment: %s against %s\n\n", r.Candidate, r.Baseline)
+	fmt.Fprintf(w, "Verdict: **%s**. %s.\n\n", r.Verdict, r.Reason)
+	if len(r.Systems) > 0 {
+		fmt.Fprintln(w, "| system | nDCG@10 [95% interval] |\n|---|---|")
+		for _, name := range []string{r.Candidate, r.Baseline} {
+			iv := r.Systems[name]
+			fmt.Fprintf(w, "| %s | %.3f [%.3f, %.3f] |\n", name, iv.Mean, iv.Low, iv.High)
+		}
+		fmt.Fprintln(w)
+	}
+	fmt.Fprintf(w, "Judging: %d pairs needed a grade in this run; %d still unjudged.\n", r.Pairs["to_judge"], r.Pairs["still_unjudged"])
+	for _, j := range r.Judges {
+		fmt.Fprintf(w, "- %s (%s): %d calls accepted, %d rejected, %d pairs graded; on %d already-labelled pairs it agreed exactly %d times, mean difference %+.2f grades from the existing labels.\n",
+			j.Name, j.Vendor, j.Accepted, j.Rejected, j.Pairs, j.Known, j.KnownExact, j.KnownMeanDif)
+	}
+	if len(r.Judges) > 1 {
+		fmt.Fprintln(w, "- More than one judge graded this comparison; compare their known-pair rows before trusting a small difference.")
+	}
+	for _, f := range r.Fallbacks {
+		fmt.Fprintf(w, "- Fallback: %s.\n", f)
+	}
+	if len(r.Sensitivity) > 0 {
+		keys := []string{}
+		for k := range r.Sensitivity {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		fmt.Fprintln(w, "\nJudge sensitivity (deciding comparison rescored):")
+		for _, k := range keys {
+			c := r.Sensitivity[k]
+			v, _ := assessVerdict(c, r.Candidate, r.Baseline, 0)
+			fmt.Fprintf(w, "- %s: %+.3f [%+.3f, %+.3f], p = %.4f (%s)\n", k, c.Difference.Mean, c.Difference.Low, c.Difference.High, c.PValue, v)
+		}
+	}
+	secs := []string{}
+	for _, k := range []string{"load", "rank", "judge", "score"} {
+		if v, ok := r.Seconds[k]; ok {
+			secs = append(secs, fmt.Sprintf("%s %.1f", k, v/60))
+		}
+	}
+	fmt.Fprintf(w, "\nCost of this run: %.1f minutes (%s). Judge calls for this comparison, all runs: %d.\n", r.Seconds["total"]/60, strings.Join(secs, ", "), r.Calls)
+	fmt.Fprintf(w, "Code: revision %s", r.Tool["revision"])
+	if m := r.Tool["modified"]; m != "" {
+		fmt.Fprintf(w, ", uncommitted changes: %s", m)
+	}
+	fmt.Fprintln(w, ".")
+	fmt.Fprintf(w, "\nRule: %s\n\nNot covered: %s.\n", r.Rule, strings.Join(r.NotCovered, "; "))
+}
+
+// waitForLoad gives way to other work: it waits while the 1-minute load
+// average is above max.
+func waitForLoad(ctx context.Context, max float64, w io.Writer) error {
+	if max <= 0 {
+		return nil
+	}
+	for said := false; ; said = true {
+		b, err := os.ReadFile("/proc/loadavg")
+		if err != nil {
+			return nil
+		}
+		f, err := strconv.ParseFloat(strings.Fields(string(b))[0], 64)
+		if err != nil || f <= max || math.IsNaN(f) {
+			return nil
+		}
+		if !said {
+			fmt.Fprintf(w, "load %.1f is above %.1f; waiting\n", f, max)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(30 * time.Second):
+		}
+	}
+}
+
+// lockFile takes an exclusive lock on path; with block false it fails at
+// once if another process holds it.
+func lockFile(path string, block bool) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	how := syscall.LOCK_EX
+	if !block {
+		how |= syscall.LOCK_NB
+	}
+	if err := syscall.Flock(int(f.Fd()), how); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
