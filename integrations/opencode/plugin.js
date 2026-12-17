@@ -22,7 +22,9 @@ const ENV = { memory: "CAIRN_LIFECYCLE_CONFIG", coordination: "CAIRN_COORDINATIO
 const DETACHED = new Set(["PreCompact", "SessionEnd"])
 const MAX_REPLY = 1024 * 1024
 const RECALL_WAIT_MS = 20000 // a model step waits this long for earlier memory work, then skips recall
-const MAX_SESSIONS = 128
+const MAX_SESSIONS = 128 // owner sessions, least recently used first out
+const MAX_CHILDREN = 1024 // subagent sessions remembered so they are not looked up again
+const SHUTDOWN_WAIT_MS = 2000 // end-of-turn work the server stop waits for
 const MAX_CONTINUATIONS = 3 // inbox continuations admitted at one turn's end
 const DIALOGUE_MESSAGES = 64
 const DIALOGUE_BYTES = 24000
@@ -87,6 +89,8 @@ export default {
     const prompts = new Map() // session ID -> prompts not yet delivered to the model
     const queues = new Map() // session ID -> tail of serialized memory work
     const models = new Map() // session ID -> model of its last primary request
+    const children = new Set() // subagent session IDs
+    const ending = new Set() // end-of-turn work in progress
     let closing = false
 
     // The one place that runs the Go lifecycle program. It resolves to the
@@ -115,12 +119,16 @@ export default {
         } catch (error) {
           return finish(undefined, "could not start: " + (error?.message ?? error))
         }
-        timer = setTimeout(() => { child.kill("SIGTERM"); finish(undefined, "timed out") }, EVENTS[role][event] * 1000)
+        // A detached command leads its own process group; stop the whole group.
+        const stop = () => {
+          try { DETACHED.has(event) ? process.kill(-child.pid, "SIGTERM") : child.kill("SIGTERM") } catch {}
+        }
+        timer = setTimeout(() => { stop(); finish(undefined, "timed out") }, EVENTS[role][event] * 1000)
         child.stdout.setEncoding("utf8")
         child.stderr.setEncoding("utf8")
         child.stdout.on("data", chunk => {
           stdout += chunk
-          if (stdout.length > MAX_REPLY) { child.kill("SIGTERM"); finish(undefined, "reply too large") }
+          if (stdout.length > MAX_REPLY) { stop(); finish(undefined, "reply too large") }
         })
         child.stderr.on("data", chunk => { if (stderr.length < 4096) stderr += chunk })
         child.on("error", error => finish(undefined, "could not start: " + error.message))
@@ -148,16 +156,39 @@ export default {
       return false
     }
 
-    // Owner-facing sessions only: subagent sessions get no Cairn context.
+    // Keep the most recently used entries of a Map or Set.
+    function touch(store, key, value) {
+      store.delete(key)
+      store instanceof Set ? store.add(key) : store.set(key, value)
+      while (store.size > (store === children ? MAX_CHILDREN : MAX_SESSIONS)) store.delete(store.keys().next().value)
+    }
+
+    // Owner-facing sessions only: subagent sessions get no Cairn context and are
+    // remembered apart, so many subagents cannot push out an active session.
     function session(id) {
-      if (!sessions.has(id)) {
-        sessions.set(id, ctx.session.get({ sessionID: id }).then(info => info?.parentID ? undefined : {
-          cwd: info?.location?.directory ?? directory, started: false, compacted: false, lastPrompt: "",
-          turn: undefined, marker: undefined, editorial: false, cue: false, continuations: 0, registered: false,
-        }, error => { sessions.delete(id); throw error }))
-        while (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value)
+      if (children.has(id)) return Promise.resolve(undefined)
+      let state = sessions.get(id)
+      if (!state) {
+        state = ctx.session.get({ sessionID: id }).then(info => {
+          if (!info?.parentID) return {
+            cwd: info?.location?.directory ?? directory, started: false, compacted: false, lastPrompt: "",
+            turn: undefined, marker: undefined, editorial: false, cue: false, continuations: 0, registered: false,
+          }
+          if (sessions.get(id) === state) sessions.delete(id)
+          prompts.delete(id)
+          touch(children, id)
+          return undefined
+        }, error => { if (sessions.get(id) === state) sessions.delete(id); throw error })
       }
-      return sessions.get(id)
+      touch(sessions, id, state)
+      return state
+    }
+
+    // A session this plugin already follows, without looking up a new one.
+    function known(id) {
+      const state = sessions.get(id)
+      if (state) touch(sessions, id, state)
+      return state?.catch(() => undefined) ?? Promise.resolve(undefined)
     }
 
     // A session without its own model runs on a default that is resolved after this step,
@@ -229,21 +260,30 @@ export default {
     async function turnEnd(id, state, continuing) {
       const turn = state.turn
       if (!turn || !commands.coordination) return false
-      const reply = await cairn("coordination", "TurnEnd", id, { cwd: state.cwd, turn_id: turn })
+      const fields = { cwd: state.cwd, turn_id: turn }
+      const reply = await cairn("coordination", "TurnEnd", id, fields)
       const reason = reply?.decision === "block" && typeof reply.reason === "string" ? reply.reason.trim() : ""
-      if (continuing && reason && state.continuations < MAX_CONTINUATIONS && !closing) {
-        // Like a Claude Stop hook that blocks: the item arrives in this execution.
-        state.continuations++
-        await ctx.session.synthetic({ sessionID: id, text: reason, description: "Cairn inbox" })
-        return true
+      if (reason && continuing && state.continuations < MAX_CONTINUATIONS && !closing) {
+        try {
+          // Like a Claude Stop hook that blocks: the item arrives in this execution.
+          await ctx.session.synthetic({ sessionID: id, text: reason, description: "Cairn inbox" })
+          state.continuations++
+          return true
+        } catch (error) {
+          warn("could not deliver the inbox reminder", error)
+        }
       }
+      // The reminder cannot reach the model: the execution failed or stopped, or the
+      // continuations are used up. Ending the turn again settles the delivery (Cairn
+      // records processing_failed) instead of holding it against the next turn.
+      if (reason) await cairn("coordination", "TurnEnd", id, fields)
       if (state.turn === turn) state.turn = undefined
       return false
     }
 
-    async function ended(id, state, continuing) {
+    async function endTurn(id, state, continuing) {
       if (await turnEnd(id, state, continuing)) return
-      if (!commands.memory || !state.started || closing) return
+      if (!commands.memory || !state.started) return
       // Read the dialogue now and capture in the background; the session does not wait for
       // the capture. A one-shot `opencode run` stops soon after, so take the snapshot first.
       const snapshot = dialogue(id)
@@ -251,13 +291,20 @@ export default {
       void capture(id, state, "SessionEnd", snapshot)
     }
 
+    // The server stop waits for end-of-turn work that has started.
+    function ended(id, state, continuing) {
+      const work = endTurn(id, state, continuing)
+      ending.add(work)
+      void work.catch(() => {}).finally(() => ending.delete(work))
+      return work
+    }
+
     const handlers = {
       prompt: async event => {
+        if (children.has(event.sessionID)) return
         const pending = prompts.get(event.sessionID) ?? []
         pending.push({ id: event.messageID, text: event.prompt?.text ?? "", delivery: event.delivery })
-        prompts.delete(event.sessionID)
-        prompts.set(event.sessionID, pending.slice(-16))
-        while (prompts.size > MAX_SESSIONS) prompts.delete(prompts.keys().next().value)
+        touch(prompts, event.sessionID, pending.slice(-16))
       },
 
       // Before each model step. Context added here is stored in the session
@@ -268,7 +315,9 @@ export default {
         if (!state || closing) return
         const pending = prompts.get(id) ?? []
         const ready = pending.filter(p => event.first || p.delivery === "steer")
-        prompts.set(id, pending.filter(p => !ready.includes(p)))
+        const waiting = pending.filter(p => !ready.includes(p))
+        if (waiting.length) touch(prompts, id, waiting)
+        else prompts.delete(id)
         const parts = []
         if (commands.coordination) {
           if (event.first || !state.turn) {
@@ -312,15 +361,13 @@ export default {
 
       // The session would go idle. An inbox item returned here continues the execution.
       idle: async event => {
-        const state = await sessions.get(event.sessionID)
+        const state = await known(event.sessionID)
         if (state && !closing) await ended(event.sessionID, state, true)
       },
 
       model: async event => {
         if (event.kind !== "primary" || !event.model) return
-        models.delete(event.sessionID)
-        models.set(event.sessionID, `${event.model.providerID}/${event.model.id}`)
-        while (models.size > MAX_SESSIONS) models.delete(models.keys().next().value)
+        if (await session(event.sessionID)) touch(models, event.sessionID, `${event.model.providerID}/${event.model.id}`)
       },
 
       compaction: async event => {
@@ -336,7 +383,7 @@ export default {
       },
 
       tool: async event => {
-        const state = await sessions.get(event.sessionID)
+        const state = await known(event.sessionID)
         if (!state || closing) return
         if (state.turn) state.cue = true
         if (!commands.memory) return
@@ -364,15 +411,16 @@ export default {
         const id = event?.data?.sessionID
         if (!id) return
         if (event.type === "session.deleted") {
-          const state = await sessions.get(id)?.catch(() => undefined)
+          const state = await known(id)
           sessions.delete(id)
           prompts.delete(id)
           models.delete(id)
+          children.delete(id)
           if (state?.registered) await cairn("coordination", "SessionEnd", id, { cwd: state.cwd, turn_id: state.turn })
           return
         }
         // The idle hook does not run after an interrupted or failed execution.
-        const state = await sessions.get(id)?.catch(() => undefined)
+        const state = await known(id)
         if (state && !closing) await ended(id, state, false)
       },
     }
@@ -410,9 +458,11 @@ export default {
     return async () => {
       closing = true
       try { await events?.return?.() } catch {}
-      // A one-shot `opencode run` gives its server a few seconds to stop, so leave and finish captures together.
-      const known = await Promise.all([...sessions].map(([id, state]) => state.then(value => [id, value], () => [id, undefined])))
-      await Promise.all([...queues.values(), ...known.filter(([, state]) => state?.registered)
+      // A one-shot `opencode run` gives its server a few seconds to stop. Let turn ends that
+      // have started finish (they queue captures), then leave and finish captures together.
+      await Promise.race([Promise.allSettled([...ending]), delay(SHUTDOWN_WAIT_MS)])
+      const followed = await Promise.all([...sessions].map(([id, state]) => state.then(value => [id, value], () => [id, undefined])))
+      await Promise.all([...queues.values(), ...followed.filter(([, state]) => state?.registered)
         .map(([id, state]) => cairn("coordination", "SessionEnd", id, { cwd: state.cwd, turn_id: state.turn }))])
       sessions.clear()
       prompts.clear()

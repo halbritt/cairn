@@ -47,7 +47,7 @@ not change OpenCode's task model.
 | `tool.execute.after` | memory `PostToolUse` or `PostToolUseFailure` | File hints from `read`, `edit` and `write`; error text from failed tools (4,096 characters at most). |
 | `session.compaction` | memory `PreCompact` | Capture before the history is summarized. The next step runs `SessionStart` with source `compact` and starts a coordination turn with a new compaction marker (or refreshes a documentarian's editorial context inside a turn). |
 | `experimental.idle` | coordination `TurnEnd`, then memory `SessionEnd` | A `TurnEnd` reply with `decision: block` adds its reason as a visible "Cairn inbox" message, which continues the same execution (three times per turn at most). Otherwise the plugin captures the turn's dialogue. |
-| `session.execution.failed` or `.interrupted` | coordination `TurnEnd`, then memory `SessionEnd` | The idle hook does not run after these. |
+| `session.execution.failed` or `.interrupted` | coordination `TurnEnd`, then memory `SessionEnd` | The idle hook does not run after these. A `decision: block` reply cannot continue a stopped execution. |
 | `session.deleted`, server stop | coordination `SessionEnd` | Leaves the session. |
 
 Every Go call goes through one function in the plugin. It sends the hook event
@@ -63,8 +63,15 @@ in Claude Code. It has no description, so the transcript does not show it.
 Capture reads up to 64 recent user and assistant messages (text only, without
 Cairn context or compaction summaries) and bounds the dialogue to 24,000 UTF-8
 bytes, newest first. The Go engine suppresses duplicate capture of unchanged
-dialogue. Subagent sessions get no Cairn context. At most 128 sessions are
-tracked per server process.
+dialogue. Subagent sessions get no Cairn context and are remembered apart
+from the sessions they serve. At most 128 sessions are tracked per server
+process; the least recently used one is forgotten first.
+
+When the plugin cannot deliver a `TurnEnd` reminder (the execution failed or
+was interrupted, three continuations were used, OpenCode refused the message,
+or the server is stopping), it sends `TurnEnd` again for the same turn. Cairn
+then settles the open inbox delivery, as it does when a Claude Stop hook
+blocks twice, and the next turn starts without a turn mismatch.
 
 ## Failure handling
 
@@ -78,11 +85,12 @@ leaving (coordination `SessionEnd`). Memory work for a session runs one call at 
 at most 20 seconds behind earlier memory work for the same session and is then
 skipped. Replies are limited to 1 MiB.
 
-Capture and leaving run in their own process group. A one-shot `opencode
-run` stops its server a few seconds after the turn, and OpenCode stops the
-server's process group with it. The plugin's cleanup waits for pending captures
-while the server stops; a capture that is still running when the server exits
-continues on its own.
+Capture and leaving run in their own process group, and a time limit stops
+that whole group. A one-shot `opencode run` stops its server a few seconds
+after the turn, and OpenCode stops the server's process group with it. When the
+server stops, the plugin's cleanup waits up to 2 seconds for turn ends that have
+started, then leaves and waits for pending captures. A capture that is still
+running when the server exits continues on its own.
 
 ## Turn it off
 
@@ -106,17 +114,24 @@ OpenCode.
   cancellation (`opencode_cancel_enabled`) has no effect with OpenCode 2.
 - `experimental.step`, `experimental.idle` and `experimental.model.resolve` are
   experimental OpenCode hooks and can change.
-- OpenCode sends the same session ID to MCP servers on each tool call, in
-  `params._meta["ai.opencode/sessionID"]`. Cairn's MCP server does not read it
-  yet, so MCP tools cannot find the session that these hooks register.
+- The plugin itself adds no MCP tools. OpenCode sends the same session ID to
+  MCP servers on each tool call, in `params._meta["ai.opencode/sessionID"]`,
+  and `cairn mcp --client-harness opencode` reads it (see
+  [session identity](reference/mcp-tools.md#session-identity)).
 
 ## Tests
 
 `scripts/test_opencode_plugin.py` runs the plugin in the real OpenCode 2
 binary with a scripted model in a network-isolated sandbox. One group uses stub
 hook commands to check each event, the context order, inbox continuations,
-failures, `.cairn-no-memory`, later turns, compaction, the staged two-file
-layout and the MCP session ID. Another stages a Go-only lifecycle generation
-with the real Go launchers and a synthetic Cairn API, and checks registration,
-the identity banner, recall, the waiting-work cue, file hints, capture after
-each turn and leaving.
+failures, `.cairn-no-memory`, later turns, compaction, two sessions on one
+server, the process-group stop, the staged two-file layout and the MCP session
+ID. Another stages a Go-only lifecycle generation with the real Go launchers
+and a synthetic Cairn API, and checks registration, the identity banner,
+recall, the waiting-work cue, file hints, capture after each turn and leaving.
+A third group (`PluginHooks`) loads the plugin in Node.js with a scripted host
+(`scripts/opencode_plugin_harness.mjs`) for states a scripted model cannot
+reach: failed, interrupted and deleted sessions, undelivered reminders, a
+server stop during a turn end, many subagents, sessions in two directories,
+malformed configuration, the documentarian refresh after compaction inside a
+turn, and steered and queued prompts.

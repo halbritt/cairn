@@ -72,6 +72,6 @@ the [MCP overview](overview.md) for the alternate route, and
 and inbox delivery.
 
 OpenCode 2 names the session on every MCP tool call, in
-`params._meta["ai.opencode/sessionID"]`. Cairn's MCP server does not read that
-field yet, so MCP messaging tools cannot find the session that the lifecycle
-plugin registers.
+`params._meta["ai.opencode/sessionID"]`, the same ID that the lifecycle plugin
+registers. `cairn mcp --client-harness opencode` reads it (see
+[session identity](../reference/mcp-tools.md#session-identity)).

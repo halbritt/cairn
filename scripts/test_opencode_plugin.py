@@ -1,12 +1,17 @@
-"""Run the Cairn OpenCode 2 plugin in the real OpenCode binary.
+"""Run the Cairn OpenCode 2 plugin in the real OpenCode binary and in a scripted host.
 
-A scripted model drives each session. Stub hook commands stand in for the Go
-lifecycle program, record the events the plugin sends, and return replies in
-the Go hook format. Requires an OpenCode 2 executable (see opencode_v2_fixture).
+A scripted model drives each real session. Stub hook commands stand in for the
+Go lifecycle program, record the events the plugin sends, and return replies in
+the Go hook format. The real-binary classes require an OpenCode 2 executable
+(see opencode_v2_fixture); PluginHooks drives the hooks directly with Node.js
+through opencode_plugin_harness.mjs.
 """
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -27,16 +32,26 @@ key = role + ":" + event["hook_event_name"]
 with (root / "lock").open("a") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     calls = root / "calls.jsonl"
-    seen = sum(1 for line in calls.read_text().splitlines() if json.loads(line)["key"] == key) if calls.exists() else 0
+    seen = sum(1 for line in calls.read_text().splitlines()
+               if json.loads(line)["key"] == key and "event" in json.loads(line)) if calls.exists() else 0
     with calls.open("a") as log:
         log.write(json.dumps({"key": key, "event": event}) + "\n")
 replies = json.loads((root / "replies.json").read_text()).get(key, [{}])
 reply = replies[min(seen, len(replies) - 1)]
+if "$grandchild" in reply:
+    # A descendant that records SIGTERM, to show whether a stop reaches the whole group.
+    import subprocess
+    subprocess.Popen(["/bin/sh", "-c", 'echo $$ > "$0.pid"; trap "echo TERM >> \\"$0\\"; exit 0" TERM; sleep 30 & wait',
+                      str(root / reply["$grandchild"])])
 time.sleep(reply.get("$sleep", 0))
 if "$exit" in reply:
     sys.stdout.write(reply.get("$stdout", ""))
     sys.exit(reply["$exit"])
-print(json.dumps(reply))
+print(json.dumps(reply), flush=True)
+with (root / "lock").open("a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    with (root / "calls.jsonl").open("a") as log:
+        log.write(json.dumps({"key": key, "done": True}) + "\n")
 '''
 
 MCP = r'''
@@ -69,6 +84,45 @@ def context(text):
     return {"hookSpecificOutput": {"additionalContext": text}}
 
 
+def records(hooks):
+    path = hooks / "calls.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def calls(hooks, key=None):
+    return [r["event"] for r in records(hooks) if "event" in r and (key is None or r["key"] == key)]
+
+
+def install_stub_hooks(root):
+    """Write the stub hook command and configurations naming it for every event of both roles."""
+    hooks = root / "hooks"
+    hooks.mkdir()
+    (hooks / "hook.py").write_text(HOOK)
+    (hooks / "replies.json").write_text("{}")
+    command = lambda role: ["/usr/bin/python3", str(hooks / "hook.py"), role]
+    configs = {}
+    for name, role, events in [
+        ("cairn-lifecycle.json", "memory",
+         ["SessionStart", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PreCompact", "SessionEnd"]),
+        ("cairn-coordination.json", "coordination", ["TurnStart", "TurnEnd", "PostToolUse", "SessionEnd"]),
+    ]:
+        configs[name] = {"commands": {event: command(role) for event in events}}
+    return hooks, configs
+
+
+def stop_grandchild(marker):
+    """Stop a stub descendant on this host that a test expected to be stopped already.
+
+    Only for descendants started outside the sandbox: its process IDs are private.
+    """
+    try:
+        pid = int(marker.with_name(marker.name + ".pid").read_text())
+        if str(marker).encode() in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
+            os.kill(pid, signal.SIGKILL)
+    except (FileNotFoundError, ValueError, ProcessLookupError):
+        pass
+
+
 class OpenCodePlugin(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -81,33 +135,22 @@ class OpenCodePlugin(unittest.TestCase):
         self.work = self.root / "work"
         (self.work / ".git").mkdir(parents=True)
         (self.work / "notes.txt").write_text("fixture notes\n")
-        self.hooks = self.root / "hooks"
-        self.hooks.mkdir()
-        (self.hooks / "hook.py").write_text(HOOK)
+        self.hooks, configs = install_stub_hooks(self.root)
         settings = self.work / ".opencode"
         (settings / "plugins").mkdir(parents=True)
         shutil.copyfile(PLUGIN, settings / "plugins/cairn.js")
-        command = lambda role: ["/usr/bin/python3", str(self.hooks / "hook.py"), role]
-        for name, role, events in [
-            ("cairn-lifecycle.json", "memory",
-             ["SessionStart", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PreCompact", "SessionEnd"]),
-            ("cairn-coordination.json", "coordination", ["TurnStart", "TurnEnd", "PostToolUse", "SessionEnd"]),
-        ]:
-            (settings / name).write_text(json.dumps({"commands": {event: command(role) for event in events}}))
-        self.replies({})
+        for name, config in configs.items():
+            (settings / name).write_text(json.dumps(config))
         self.opencode = NativeOpenCode(self.binary, self.root, self.work, {"*": "allow"})
 
     def replies(self, replies):
         (self.hooks / "replies.json").write_text(json.dumps(replies))
 
     def calls(self, key=None):
-        path = self.hooks / "calls.jsonl"
-        records = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-        return [r["event"] for r in records if key is None or r["key"] == key]
+        return calls(self.hooks, key)
 
     def keys(self):
-        path = self.hooks / "calls.jsonl"
-        return [json.loads(line)["key"] for line in path.read_text().splitlines()] if path.exists() else []
+        return [r["key"] for r in records(self.hooks) if "event" in r]
 
     def user_texts(self, messages):
         return [m["content"] if isinstance(m["content"], str) else "".join(p.get("text", "") for p in m["content"])
@@ -165,9 +208,10 @@ class OpenCodePlugin(unittest.TestCase):
         self.assertEqual(turn["results"]["call_read"]["status"], "completed")
         texts = self.user_texts(turn["messages"])
         self.assertEqual(texts[0], PROMPT)
-        # A repeating inbox item continues the turn a bounded number of times.
+        # A repeating inbox item continues the turn a bounded number of times; then the
+        # plugin ends the turn once more so Cairn settles the delivery.
         self.assertEqual(texts.count("AGAIN"), 3)
-        self.assertEqual(len(self.calls("coordination:TurnEnd")), 4)
+        self.assertEqual(len(self.calls("coordination:TurnEnd")), 5)
 
     def test_no_memory_marker_keeps_inbox_delivery(self):
         (self.work / ".cairn-no-memory").write_text("")
@@ -217,6 +261,26 @@ class OpenCodePlugin(unittest.TestCase):
                                   "coordination:PostToolUse": 1, "coordination:TurnEnd": 1, "memory:SessionEnd": 1,
                                   "coordination:SessionEnd": 1})
 
+    def test_two_sessions_on_one_server_keep_their_own_turns(self):
+        first, second = self.opencode.run_sessions([{"calls": []}, {"calls": []}])
+        sessions = [first["session"], second["session"]]
+        self.assertNotEqual(*sessions)
+        for key in ("coordination:TurnStart", "memory:SessionStart", "coordination:TurnEnd", "memory:SessionEnd",
+                    "coordination:SessionEnd"):
+            self.assertEqual(sorted(e["session_id"] for e in self.calls(key)), sorted(sessions), key)
+        self.assertEqual([e["source"] for e in self.calls("memory:SessionStart")], ["startup", "startup"])
+        starts = {e["session_id"]: e["turn_id"] for e in self.calls("coordination:TurnStart")}
+        self.assertEqual({e["session_id"]: e["turn_id"] for e in self.calls("coordination:TurnEnd")}, starts)
+        self.assertEqual(len(set(starts.values())), 2)
+
+    def test_timed_out_leave_stops_its_process_group(self):
+        # OpenCode runs the plugin under Bun; the stop must reach the descendants too.
+        # The sandbox's private process namespace ends any that remain.
+        marker = self.hooks / "grandchild"
+        self.replies({"coordination:SessionEnd": [{"$grandchild": marker.name, "$sleep": 10}]})
+        self.opencode.run([])
+        self.assertEqual(marker.read_text(), "TERM\n")
+
     def test_mcp_tool_calls_name_the_session_the_hooks_register(self):
         # Cairn's MCP server can find the registered session from this field.
         server = self.hooks / "mcp.py"
@@ -231,6 +295,257 @@ class OpenCodePlugin(unittest.TestCase):
         self.assertEqual(meta["ai.opencode/sessionID"], turn["session"])
         self.assertEqual(start["session_id"], turn["session"])
 
+
+HARNESS = Path(__file__).resolve().with_name("opencode_plugin_harness.mjs")
+DRIVER = """import assert from "node:assert/strict"
+import { existsSync, readFileSync } from "node:fs"
+import { start, records, until } from %(harness)s
+const log = %(log)s
+const calls = key => records(log).filter(r => r.event && (!key || r.key === key)).map(r => r.event)
+const order = () => records(log).map(r => (r.done ? "done " : "") + r.key)
+const h = await start(%(options)s)
+try {
+%(body)s
+} finally {
+  h.restore()
+}
+"""
+
+
+class PluginHooks(unittest.TestCase):
+    """Drive the plugin's hooks directly in Node.js with a scripted OpenCode host."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="cairn-opencode-hooks-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.hooks, configs = install_stub_hooks(self.root)
+        self.configs = {}
+        for name, config in configs.items():
+            self.configs[name] = self.root / name
+            self.configs[name].write_text(json.dumps(config))
+
+    def replies(self, replies):
+        (self.hooks / "replies.json").write_text(json.dumps(replies))
+
+    def calls(self, key=None):
+        return calls(self.hooks, key)
+
+    def drive(self, body, **options):
+        options = {"plugin": str(PLUGIN), "directory": str(self.work), **options}
+        driver = self.root / "driver.mjs"
+        driver.write_text(DRIVER % {"harness": json.dumps(HARNESS.as_uri()), "log": json.dumps(str(self.hooks / "calls.jsonl")),
+                                    "options": json.dumps(options), "body": body})
+        env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG") if key in os.environ}
+        env.update(CAIRN_LIFECYCLE_CONFIG=str(self.configs["cairn-lifecycle.json"]),
+                   CAIRN_COORDINATION_CONFIG=str(self.configs["cairn-coordination.json"]))
+        result = subprocess.run(["node", str(driver)], cwd=self.root, env=env, capture_output=True, text=True,
+                                timeout=60, stdin=subprocess.DEVNULL)
+        if result.returncode:
+            self.fail(result.stderr or result.stdout)
+
+    def test_failed_or_interrupted_turn_settles_its_inbox_reminder(self):
+        # TurnEnd asks for an outcome that the model can no longer give. Ending the turn
+        # again lets Cairn settle the delivery, so the next turn is not refused.
+        self.replies({"coordination:TurnEnd": [{"decision": "block", "reason": "REMINDER"}, {},
+                                               {"decision": "block", "reason": "REMINDER"}, {}]})
+        self.drive("""
+for (const [id, type] of [["ses_a", "session.execution.interrupted"], ["ses_b", "session.execution.failed"]]) {
+  h.prompt(id, "msg_" + id, "work")
+  await h.step(id, true)
+  h.emit(type, id)
+  await until(() => calls("memory:SessionEnd").some(e => e.session_id === id), "capture for " + id)
+  assert.deepEqual(calls("coordination:TurnEnd").filter(e => e.session_id === id).map(e => e.turn_id),
+                   ["msg_" + id, "msg_" + id])
+  h.prompt(id, "next_" + id, "more")
+  await h.step(id, true)
+  assert.equal(calls("coordination:TurnStart").at(-1).turn_id, "next_" + id)
+}
+assert.equal(h.synthetics.length, 0)
+await h.cleanup()
+""")
+
+    def test_capped_or_refused_continuation_settles_its_inbox_reminder(self):
+        self.replies({"coordination:TurnEnd": [{"decision": "block", "reason": "AGAIN"}]})
+        self.drive("""
+h.prompt("ses_a", "msg_a", "work")
+await h.step("ses_a", true)
+for (let i = 0; i < 4; i++) await h.idle("ses_a")
+assert.equal(h.synthetics.length, 3)
+assert.deepEqual(calls("coordination:TurnEnd").map(e => e.turn_id), Array(5).fill("msg_a"))
+h.host.failSynthetic = true
+h.prompt("ses_b", "msg_b", "work")
+await h.step("ses_b", true)
+await h.idle("ses_b")
+assert.deepEqual(calls("coordination:TurnEnd").slice(5).map(e => e.turn_id), ["msg_b", "msg_b"])
+assert(h.warnings.some(w => w.includes("could not deliver the inbox reminder")), h.warnings.join("\\n"))
+await until(() => calls("memory:SessionEnd").some(e => e.session_id === "ses_b"), "capture after the refused reminder")
+h.prompt("ses_b", "msg_c", "next")
+await h.step("ses_b", true)
+assert.equal(calls("coordination:TurnStart").at(-1).turn_id, "msg_c")
+await h.cleanup()
+""")
+
+    def test_stop_waits_for_a_turn_end_in_progress(self):
+        self.replies({"coordination:TurnEnd": [{"$sleep": 1}]})
+        self.drive("""
+h.prompt("ses_a", "msg_a", "work")
+await h.step("ses_a", true)
+h.emit("session.execution.failed", "ses_a")
+await until(() => calls("coordination:TurnEnd").length === 1, "turn end")
+await h.cleanup()
+const seen = order()
+assert(seen.includes("done memory:SessionEnd"), seen.join("\\n"))
+assert(seen.indexOf("done coordination:TurnEnd") < seen.indexOf("coordination:SessionEnd"), seen.join("\\n"))
+""")
+
+    def test_timed_out_detached_command_stops_its_process_group(self):
+        marker = self.hooks / "grandchild"
+        self.addCleanup(stop_grandchild, marker)
+        self.replies({"coordination:SessionEnd": [{"$grandchild": marker.name, "$sleep": 10}]})
+        self.drive("""
+const marker = %s
+h.prompt("ses_a", "msg_a", "work")
+await h.step("ses_a", true)
+const started = Date.now()
+await h.cleanup()
+assert(Date.now() - started < 5000)
+await until(() => existsSync(marker) && readFileSync(marker, "utf8") === "TERM\\n", "the descendant to stop", 3000)
+assert(h.warnings.some(w => w.includes("coordination SessionEnd timed out")), h.warnings.join("\\n"))
+""" % json.dumps(str(marker)))
+
+    def test_many_subagents_do_not_push_out_an_active_session(self):
+        self.drive("""
+const children = async (from, to) => {
+  for (let i = from; i < to; i++) {
+    const id = "ses_child" + i
+    h.sessions[id] = { parentID: "ses_a" }
+    await h.prompt(id, "msg_child" + i, "child work")
+    await h.hooks["experimental.model.resolve"]({ sessionID: id, kind: "primary", model: { providerID: "fixture", id: "child" } })
+    await h.step(id, true)
+    await h.tool({ sessionID: id, tool: "read", input: { path: "x.txt" }, status: "completed",
+                   result: { output: { type: "text" } } })
+    await h.idle(id)
+  }
+}
+await h.prompt("ses_a", "msg_a", "owner work")
+await h.step("ses_a", true)
+await h.hooks["experimental.model.resolve"]({ sessionID: "ses_a", kind: "primary", model: { providerID: "fixture", id: "owner" } })
+await children(0, 200)
+await h.prompt("ses_a", "msg_b", "owner next", "queue")
+await children(200, 400)
+await h.idle("ses_a")
+await h.step("ses_a", true)
+assert(calls().every(e => e.session_id === "ses_a"), "subagent sessions reached Cairn")
+assert.deepEqual(calls("coordination:TurnStart").map(e => [e.turn_id, e.model]), [["msg_a", ""], ["msg_b", "fixture/owner"]])
+assert.deepEqual(calls("coordination:TurnEnd").map(e => e.turn_id), ["msg_a"])
+assert.deepEqual(calls("memory:SessionStart").map(e => e.prompt), ["owner work"])
+assert.deepEqual(calls("memory:UserPromptSubmit").map(e => e.prompt), ["owner next"])
+await h.cleanup()
+""", sessions={})
+
+    def test_sessions_in_two_directories_keep_their_own_state(self):
+        left, right = self.work / "left", self.work / "right"
+        left.mkdir()
+        right.mkdir()
+        (right / ".cairn-no-memory").write_text("")
+        self.drive("""
+await h.prompt("ses_l", "msg_l", "left work")
+await h.prompt("ses_r", "msg_r", "right work")
+await h.step("ses_l", true)
+await h.step("ses_r", true)
+for (const id of ["ses_l", "ses_r"])
+  await h.tool({ sessionID: id, tool: "read", input: { path: "x.txt" }, status: "completed",
+                 result: { output: { type: "text" } } })
+await h.idle("ses_r")
+await h.idle("ses_l")
+await until(() => calls("memory:SessionEnd").length === 1, "capture")
+await h.cleanup()
+const by = key => Object.fromEntries(calls(key).map(e => [e.session_id, e]))
+assert.deepEqual(Object.values(by("coordination:TurnStart")).map(e => [e.session_id, e.cwd, e.turn_id]),
+                 [["ses_l", %(left)s, "msg_l"], ["ses_r", %(right)s, "msg_r"]])
+assert.deepEqual(calls("coordination:TurnEnd").map(e => [e.session_id, e.turn_id]), [["ses_r", "msg_r"], ["ses_l", "msg_l"]])
+assert.deepEqual(calls("memory:PostToolUse").map(e => [e.session_id, e.tool_input.file_path]),
+                 [["ses_l", %(left)s + "/x.txt"]])
+assert(calls().filter(e => e.session_id === "ses_r").every(e => !("messages" in e) && !("tool_input" in e)))
+assert.deepEqual(calls("memory:SessionStart").map(e => e.session_id), ["ses_l"])
+assert.deepEqual(calls("coordination:SessionEnd").map(e => e.session_id).sort(), ["ses_l", "ses_r"])
+""" % {"left": json.dumps(str(left)), "right": json.dumps(str(right))},
+            sessions={"ses_l": {"location": {"directory": str(left)}}, "ses_r": {"location": {"directory": str(right)}}})
+
+    def test_malformed_configuration_disables_only_that_role(self):
+        self.configs["cairn-coordination.json"].write_text("{not json")
+        lifecycle = json.loads(self.configs["cairn-lifecycle.json"].read_text())
+        commands = lifecycle["commands"]
+        lifecycle.update(python="/usr/bin/python3", script=str(self.hooks / "hook.py"))
+        commands.update(SessionStart=[1, 2], UserPromptSubmit="python3", SessionEnd=[], PreCompact=["", "x"])
+        self.configs["cairn-lifecycle.json"].write_text(json.dumps(lifecycle))
+        self.drive("""
+await h.prompt("ses_a", "msg_a", "work")
+assert.deepEqual(await h.step("ses_a", true), [])
+await h.tool({ sessionID: "ses_a", tool: "read", input: { path: "x.txt" }, status: "completed",
+               result: { output: { type: "text" } } })
+await h.compaction("ses_a")
+await h.idle("ses_a")
+await h.cleanup()
+assert.deepEqual(calls().map(e => e.hook_event_name), ["PostToolUse"])
+assert(h.warnings.some(w => w.includes("coordination configuration unreadable")), h.warnings.join("\\n"))
+""")
+
+    def test_documentarian_context_is_refreshed_after_compaction_inside_a_turn(self):
+        self.replies({"coordination:TurnStart": [
+            {"hookSpecificOutput": {"additionalContext": "control"}, "cairn": {"documentarian_member": True}},
+            context("editorial two"), context("editorial three"), context("not a member")]})
+        self.drive("""
+await h.prompt("ses_a", "msg_a", "work")
+assert.deepEqual(await h.step("ses_a", true), ["control"])
+await h.compaction("ses_a")
+assert.deepEqual(await h.step("ses_a", false), ["editorial two"])
+await h.compaction("ses_a")
+assert.deepEqual(await h.step("ses_a", false), ["editorial three"])
+assert.deepEqual(await h.step("ses_a", false), [])
+await h.prompt("ses_b", "msg_b", "work")
+assert.deepEqual(await h.step("ses_b", true), ["not a member"])
+await h.compaction("ses_b")
+assert.deepEqual(await h.step("ses_b", false), [])
+await h.cleanup()
+const starts = calls("coordination:TurnStart")
+assert.deepEqual(starts.map(e => [e.session_id, e.turn_id, e.documentarian_refresh ?? null, e.source ?? null]),
+  [["ses_a", "msg_a", null, null], ["ses_a", "msg_a", "1", "compact"], ["ses_a", "msg_a", "1", "compact"],
+   ["ses_b", "msg_b", null, null]])
+assert(starts[1].compaction_marker && starts[2].compaction_marker && starts[1].compaction_marker !== starts[2].compaction_marker)
+assert.deepEqual(calls("memory:SessionStart").map(e => e.source), ["startup", "compact", "compact", "startup", "compact"])
+assert.equal(calls("memory:PreCompact").length, 3)
+""")
+
+    def test_steered_prompt_gets_recall_and_queued_prompt_waits_for_its_turn(self):
+        self.drive("""
+await h.prompt("ses_a", "msg_a", "first")
+await h.step("ses_a", true)
+await h.prompt("ses_a", "msg_b", "steered", "steer")
+await h.step("ses_a", false)
+await h.prompt("ses_a", "msg_c", "queued", "queue")
+await h.step("ses_a", false)
+await h.idle("ses_a")
+await h.step("ses_a", true)
+await h.cleanup()
+const memory = calls().filter(e => ["SessionStart", "UserPromptSubmit"].includes(e.hook_event_name))
+assert.deepEqual(memory.map(e => [e.hook_event_name, e.prompt]),
+                 [["SessionStart", "first"], ["UserPromptSubmit", "steered"], ["UserPromptSubmit", "queued"]])
+assert.deepEqual(calls("coordination:TurnStart").map(e => e.turn_id), ["msg_a", "msg_c"])
+""")
+
+    def test_deleted_session_leaves_once(self):
+        self.drive("""
+await h.prompt("ses_a", "msg_a", "work")
+await h.step("ses_a", true)
+h.emit("session.deleted", "ses_a")
+await until(() => calls("coordination:SessionEnd").length === 1, "leave")
+await h.cleanup()
+assert.deepEqual(calls("coordination:SessionEnd").map(e => [e.session_id, e.turn_id]), [["ses_a", "msg_a"]])
+""")
 
 class OpenCodePluginWithGo(InstalledTools, unittest.TestCase):
     """The staged Go lifecycle generation behind the plugin, with a synthetic Cairn API."""

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import threading
+import traceback
 import uuid
 
 from check_native_inbox import inbox_tool_step, chat_stream
@@ -20,6 +21,12 @@ def check(binary, root, config, api_call):
     work.mkdir()
     config = dict(config, harness='opencode', binding='opencode-native', process_names=[])
     installed = installer.install(root / 'engine', work / '.opencode', config)
+    lifecycle = installer.resolve_cairn_lifecycle(config['cairn'])
+
+    def watch():
+        # One pass of the Go presence watcher over this installation.
+        subprocess.run([lifecycle, 'coordination', 'watch', '--config-dir', str(Path(installed).parent), '--once'],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, check=True)
     env = {k: os.environ[k] for k in ('PATH', 'LANG') if k in os.environ}
     for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'TMPDIR'):
         path = root / key.lower()
@@ -50,11 +57,15 @@ def check(binary, root, config, api_call):
                 if active_event and request.get('tools'):
                     path = next(p for p in (root / 'engine/state/opencode-native/inbox').glob('*.json')
                                 if json.loads(p.read_text())['event_id'] == active_event['event_id'])
-                    assert str(path) in json.dumps(request['messages'])
-                    delta, finish = inbox_tool_step(request, json.loads(path.read_text()), 'Native OpenCode selected request', 'bash')
+                    context = json.loads(path.read_text())
+                    # A compact delivery names its handle instead of the context file.
+                    marker = context.get('compact_handle') or str(path)
+                    assert marker in json.dumps(request['messages']), 'the inbox delivery did not reach the model'
+                    # OpenCode 2 names its shell tool `shell`; the `bash` permission still selects it.
+                    delta, finish = inbox_tool_step(request, context, 'Native OpenCode selected request', 'shell')
                 body = chat_stream(delta, finish)
-            except (AssertionError, ValueError, KeyError, StopIteration) as exc:
-                failures.append(repr(exc))
+            except (AssertionError, ValueError, KeyError, StopIteration):
+                failures.append(traceback.format_exc(limit=-1))
                 self.send_error(500)
                 return
             self.send_response(200)
@@ -80,8 +91,9 @@ def check(binary, root, config, api_call):
         (root / 'stderr.log').write_text(result.stderr)
         assert result.returncode == 0 and not failures, (result.returncode, failures, result.stderr[-2000:])
         assert any('Cairn session agent-' in json.dumps(r.get('messages')) for r in requests), 'no identity reached the provider'
-        installer.engine.watch_once(installer.engine.load_config(installed))
-        entries = installer.engine.call(config, 'agent-directory', dict(repo=config['repo'], harness='opencode', include_offline=True))['agents']
+        watch()
+        # The installed configuration uses bob's token.
+        entries = api_call('bob', 'agents', 'list', '--harness', 'opencode', '--include-offline')['agents']
         entry = next(a for a in entries if a['metadata']['workspace'] == str(work))
         assert entry['native_session_id'].startswith('ses_') and not entry['online']
         assert entry['metadata']['observed_model'] == 'fixture/probe'
@@ -95,9 +107,9 @@ def check(binary, root, config, api_call):
         (root / 'resumed.stdout.jsonl').write_text(resumed.stdout)
         (root / 'resumed.stderr.log').write_text(resumed.stderr)
         assert resumed.returncode == 0 and not failures, (resumed.returncode, failures)
-        installer.engine.watch_once(installer.engine.load_config(installed))
+        watch()
         assert api_call('alice', 'event-status', active_event['event_id'])['deliveries'][0]['state'] == 'handled'
-        print('Installed OpenCode resumes its UUID inbox, reads selected source and completes through native Bash')
+        print('Installed OpenCode resumes its UUID inbox, reads selected source and completes through its native shell')
     finally:
         server.shutdown()
         server.server_close()
