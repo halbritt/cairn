@@ -10,7 +10,7 @@ installation with `cairn version`; use
 See [build identity](docs/build-identity.md) for unstamped builds and MCP
 processes.
 
-## 2026-12-17
+## v0.1.2
 
 - On x86-64, the [curl installer](docs/install.md#if-search-by-meaning-is-off)
   installs Cairn with keyword search when a search-by-meaning prerequisite is
