@@ -5,16 +5,21 @@ import (
 	"sync"
 )
 
-const querySlots = 4
+const (
+	querySlots           = 4
+	queriesPerIndexBatch = 16
+)
 
-// Queries have their own slots. Indexing admits one batch when no queries are
-// active or waiting. Background checks use neither lane.
+// Queries have their own slots. Indexing admits one batch when the search
+// queue is idle or enough searches have completed. Background checks use
+// neither lane.
 type lanes struct {
-	mu      sync.Mutex
-	changed chan struct{}
-	queries int
-	active  int
-	index   bool
+	mu        sync.Mutex
+	changed   chan struct{}
+	queries   int
+	active    int
+	completed int
+	index     bool
 }
 
 func (l *lanes) acquire(ctx context.Context, query bool) (func(), error) {
@@ -28,8 +33,9 @@ func (l *lanes) acquire(ctx context.Context, query bool) (func(), error) {
 			l.active++
 			return func() { l.release(true) }, nil
 		}
-		if !query && !l.index && l.queries == 0 {
+		if !query && !l.index && (l.queries == 0 || l.completed >= queriesPerIndexBatch) {
 			l.index = true
+			l.completed = 0
 			return func() { l.release(false) }, nil
 		}
 		changed := l.changed
@@ -53,6 +59,7 @@ func (l *lanes) release(query bool) {
 	if query {
 		l.active--
 		l.queries--
+		l.completed = min(l.completed+1, queriesPerIndexBatch)
 	} else {
 		l.index = false
 	}

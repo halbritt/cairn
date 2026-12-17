@@ -6,7 +6,10 @@ import (
 	"math"
 	"path"
 	"strings"
+	"time"
 )
+
+const checkTimeout = 15 * time.Second
 
 // Model is a server observation to save with an index generation.
 // Probes are embeddings of fixed, public sentences in native dimensions.
@@ -28,16 +31,18 @@ type CheckResult struct {
 // Check discovers the current model and checks for silent passage truncation.
 // Compare with the generation's saved observation, or pass nil at startup.
 func (c *Client) Check(ctx context.Context, previous *Model) (CheckResult, error) {
-	ctx, cancel := c.operation(ctx, queryTimeout)
+	ctx, cancel := c.operation(ctx, checkTimeout)
 	defer cancel()
 	current, err := c.observe(ctx)
+	changed := previous != nil && previous.differs(current)
+	c.retireRename(current, changed || err != nil)
 	if err != nil {
 		return CheckResult{}, err
 	}
 	result := CheckResult{Model: current}
 	formatName := current.Name
 	if previous != nil {
-		if previous.differs(current) {
+		if changed {
 			result.Warnings = append(result.Warnings, &Warning{Server: Embedder, Reason: ModelChanged})
 		} else {
 			formatName = previous.formatName()
@@ -77,7 +82,7 @@ func (c *Client) checkTruncation(ctx context.Context, model Model) *Warning {
 	prep := c.Preparation(model)
 	const head, otherHead = "A kettle boils water. ", "A fox stalks a mouse. "
 	const tail, otherTail = " A violet blooms in spring.", " A rocket carries a camera."
-	const filler = "7 ; + = "
+	const filler = "1;2+3=4^5/6|7%8!9?0:"
 	padding := strings.Repeat(filler, prep.WindowBytes/len(filler)+1)
 	middle := padding[:prep.WindowBytes-len(head)-len(tail)]
 	probes := []string{head + middle + tail, otherHead + middle + tail, head + middle + otherTail}
@@ -96,6 +101,7 @@ func (c *Client) checkTruncation(ctx context.Context, model Model) *Warning {
 		return c.warn(Failed, "passage truncation check did not finish")
 	}
 	if actual.Name != "" && actual.Name != model.Name || actual.Dimensions != model.Dimensions {
+		c.retireRename(actual, true)
 		return c.warn(Failed, "model changed during the passage truncation check")
 	}
 	if cosine(vectors[0], vectors[1]) >= 0.999999 || cosine(vectors[0], vectors[2]) >= 0.999999 {

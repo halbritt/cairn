@@ -1,7 +1,8 @@
 // Package embeddings connects to already running embedding and reranking servers.
-// Call Client.Check at startup, after an unreachable server returns, and
-// periodically while running. A replacement with the same name and dimensions
-// is detectable only by checking its probe vectors.
+// Call Client.Check at startup and periodically while running. Reopen the
+// client after an unreachable server returns, then call Check. The server
+// address is resolved only at Open. A replacement with the same name and
+// dimensions is detectable only by checking its probe vectors.
 package embeddings
 
 import (
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -35,6 +37,16 @@ type Client struct {
 	*endpoint
 	queryTemplate, documentTemplate string
 	lanes                           lanes
+	renameMu                        sync.Mutex
+	rename                          *renameProbe
+}
+
+type renameProbe struct {
+	name       string
+	dimensions int
+	done       chan struct{}
+	model      Model
+	err        error
 }
 
 // Open resolves and authorizes the destination. Check observes its model.
@@ -110,26 +122,71 @@ func (c *Client) embed(ctx context.Context, inputs []string) ([][]float32, Model
 	return vectors, Model{Name: name, Dimensions: len(vectors[0])}, nil
 }
 
-// Verify a name change against the generation's probes before accepting the
-// data reply. The probe response must describe the same model as that reply.
+// Share verification for the current reported identity. A different identity
+// retires the old observation even when it matches the caller's model.
 func (c *Client) matchModel(ctx context.Context, expected, actual Model) error {
+	c.renameMu.Lock()
+	p := c.rename
+	switched := p != nil && (p.name != actual.Name || p.dimensions != actual.Dimensions)
+	if switched {
+		c.rename, p = nil, nil
+	}
 	if actual.Dimensions != expected.Dimensions {
+		c.renameMu.Unlock()
 		return &Warning{Server: Embedder, Reason: ModelChanged}
 	}
-	if actual.Name == "" || actual.Name == expected.Name {
+	if actual.Name == "" || (actual.Name == expected.Name && p == nil && !switched) {
+		c.renameMu.Unlock()
 		return nil
 	}
-	current, err := c.observe(ctx)
-	if err != nil {
-		return err
+	if p == nil {
+		p = &renameProbe{name: actual.Name, dimensions: actual.Dimensions, done: make(chan struct{})}
+		c.rename = p
+		c.renameMu.Unlock()
+
+		current, err := c.observe(ctx)
+		if err == nil && (current.Name != p.name || current.Dimensions != p.dimensions) {
+			err = c.warn(Failed, "model changed while verifying a reply")
+		}
+		c.renameMu.Lock()
+		p.model, p.err = current, err
+		if err != nil && c.rename == p {
+			c.rename = nil
+		}
+		close(p.done)
+		c.renameMu.Unlock()
+	} else {
+		c.renameMu.Unlock()
+		select {
+		case <-p.done:
+		case <-ctx.Done():
+			return c.contextError(ctx.Err())
+		}
 	}
-	if current.Name != actual.Name || current.Dimensions != actual.Dimensions {
+
+	c.renameMu.Lock()
+	defer c.renameMu.Unlock()
+	if p.err != nil {
+		return p.err
+	}
+	if c.rename != p {
 		return c.warn(Failed, "model changed while verifying a reply")
 	}
-	if expected.differs(current) {
+	if expected.differs(p.model) {
 		return &Warning{Server: Embedder, Reason: ModelChanged}
 	}
 	return nil
+}
+
+// Fresh background probes can invalidate an alias even when its name and
+// dimensions are unchanged. A superseded in-flight probe cannot restore it.
+func (c *Client) retireRename(current Model, changed bool) {
+	c.renameMu.Lock()
+	defer c.renameMu.Unlock()
+	if p := c.rename; p != nil && (changed || p.name != current.Name ||
+		p.dimensions != current.Dimensions || len(p.model.Probes) > 0 && p.model.differs(current)) {
+		c.rename = nil
+	}
 }
 
 func inputTooLong(status int, body []byte) bool {
