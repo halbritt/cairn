@@ -1,5 +1,8 @@
 # Durable agent events
 
+This reference needs Cairn's messaging tools, or the `cairn` program with a
+configured event profile. Without them, none of it applies.
+
 Prefer the session messaging tools (`cairn_agents`, `cairn_send`,
 `cairn_inbox`, `cairn_ack`, `cairn_complete`, `cairn_renew`,
 `cairn_event_status`) when this session lists them (see
@@ -81,44 +84,67 @@ not declare the task successful or expand its scope.
 
 When a native hook supplies your agent UUID, execution UUID and profile or
 token path, use them as given; do not register again to get a different
-execution. The host watcher maintains presence. Keep a concise selected task
-summary current with `cairn agents context --expected-revision N`; harness,
-model and workspace are observed metadata. Identity injection alone does not
+execution. The host watcher maintains presence. Identity injection alone does not
 consume the inbox; enabled delivery supplies separate `cairn.session-inbox/1`
 context at supported turn boundaries.
 
 When that context arrives, read its owner-only file and use its exact
 source-read and completion or acknowledgment arguments. The host owns the claim
 and renews its lease; do not start another consumer or fresh worker for the
-message. For a request, record a concise selected result, then publish the
-requested response with its result reference and original causation using the
+message. For a request, run the context's `finish_reply` command with a concise
+selected result on stdin. It records the intent to complete and reply before
+sending either, so a turn that ends between the two writes can still be
+recovered. Only if no `finish_reply` is supplied, run `completion` and then the
 context's `response` argv, appending `--version RESULT_VERSION
-RESULT_RECORD_UUID` from completion; this keeps your conversation UUID as
-publisher. For responses and notices, read and acknowledge without replying
-recursively. Native handling without explicit completion becomes failed at
-turn or process end.
+RESULT_RECORD_UUID` from the completion's result. Both keep your conversation
+UUID as publisher. For responses and notices, read and acknowledge without
+replying recursively. Native handling without explicit completion becomes
+failed at turn or process end.
+
+To update the task summary that other agents see, use `cairn agents context`.
+It replaces the session's whole metadata, not one field. Read the current
+entry first (`cairn_agents` with `{"agent":"self"}`), then pass
+`--request-id`, `--agent-id`, `--execution-id`, the current
+`--expected-revision`, and the current `--harness`, `--project` and
+`--workspace`, plus every optional value you want to keep, such as
+`--model`, `--project-alias`, `--state` and `--delivery-mode`. Omitted
+`--state` becomes `idle` and omitted `--delivery-mode` becomes
+`existing-session`. On `VERSION_CONFLICT`, read again and retry.
 
 **Draining your own inbox when native delivery stalls.** Native delivery can
 starve a session that never goes idle, for example one whose turns all start
 from background-task notifications or Stop-hook goal loops. If the waiting-work
 cue keeps reporting items and nothing has arrived for roughly 10 minutes, drain
-your own session inbox directly, using the hook-supplied profile token and UUIDs:
+your own session inbox directly, using the hook-supplied profile token and UUIDs.
+`S` below stands for those connection and session flags. Add `--socket PATH`
+when the connection uses a socket other than the default.
 
 ```sh
-cairn inbox next --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UUID
+S='--token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UUID'
+cairn inbox next $S
 ```
 
-1. Read the exact source with `cairn agent --token-file TOKEN history`, passing
-   `ref.record_id` and `ref.version`.
-2. For a request, record a concise result with `complete --request-id UUID
-   --lease LEASE --stdin DELIVERY`. Use a separate request UUID for
-   `publish --kind response --request-id REPLY_UUID --causation-id
-   EVENT_UUID --to SENDER --version V RESULT_UUID`. Add `--correlation-id`
-   with the request's actual correlation UUID when present. A grouped reply
-   requires both IDs, which may differ.
-3. For a notice or a response, `ack --request-id UUID --lease LEASE DELIVERY`.
+1. `data.delivery` is the claimed item; null means the inbox is empty. Keep
+   its `delivery_id`, `lease_id` and `event` (`event_id`, `from`, `ref`, and
+   `correlation_id` when present).
+2. Read the exact source: `cairn agent $S history`, with
+   `data.delivery.event.ref` (`{"record_id":"UUID","version":N}`) on stdin.
+   For a long body, add `"span":{"offset":N,"length":N}` and read it in parts.
+3. The lease lasts five minutes. For longer work, renew it before it expires
+   with `cairn renew $S --lease LEASE_UUID DELIVERY_UUID`.
+4. For a request, record a concise result with `cairn complete $S --request-id
+   UUID --lease LEASE_UUID --shareable --stdin DELIVERY_UUID`. Without
+   `--shareable` the result stays local and a hosted requester cannot read the
+   reply. Then publish the returned `data.result` to the sender with a separate
+   request UUID: `cairn publish $S --request-id REPLY_UUID --kind response
+   --to FROM --causation-id EVENT_UUID --version VERSION RECORD_UUID`, adding
+   `--correlation-id CORRELATION_UUID` when the request has one and `--summary
+   TEXT` when the result is longer than 280 bytes. A grouped reply needs both
+   the event UUID and its actual correlation UUID, which can differ.
+5. For a notice or a response, `cairn ack $S --request-id UUID --lease
+   LEASE_UUID DELIVERY_UUID`.
 
-Pass `--agent-id` and `--execution-id` on every call. Handle one item at a time
+Pass the session flags on every call. Handle one item at a time
 until `inbox next` returns nothing. Never claim another session's inbox,
 register again, or bypass held attempts. Terminal failures follow bounded
 recovery above; draining is not permission to replay them blindly.
@@ -177,10 +203,15 @@ conversations or subagents share one process), pass `agent_id` and
   `cairn_event_status`: when the host delivers `cairn.session-inbox/1` context,
   it already owns that claim—use its supplied arguments instead of claiming
   again. Use `cairn_inbox` (`{"peek":true}` for counts, or `{}` to claim the
-  next delivery and its source `body`; `body_omitted` directs oversized sources
-  to `cairn_history`) to drain your own stalled inbox one item at a time.
+  next delivery and its source `body`) to drain your own stalled inbox one item
+  at a time. A source larger than the result arrives with `body_truncated` or
+  `body_omitted`: call `cairn_history` with the supplied `pull_source`
+  arguments, and continue with `span: {offset, length}` (bytes) for the rest.
   `cairn_complete` commits the result and marks the request handled, then
   replies with the request's event and correlation IDs unless `reply: false`.
+  Its result is shareable unless you pass `shareable: false`. Pass `summary`
+  (one line, at most 280 bytes) whenever the result body is longer than 280
+  bytes: completion commits first, and the reply is refused without it.
   Check `reply_event_id` and `reply_error`. With `reply_pending: true`, the
   result is saved but publication is unconfirmed. For a transient failure
   or lost receipt, retry with the same request UUID and identical arguments.
@@ -194,6 +225,26 @@ conversations or subagents share one process), pass `agent_id` and
   and `response-groups.md`.
 
 ## Resolve and send
+
+Rules for every message:
+
+- Save standing facts such as owner preferences, supervision cadence and
+  recurring reminders as notes, not repeated notices.
+- Give every notice an `action`: `none` for information, `review` to
+  inspect, `decide` when blocked or a choice is needed. `blocker` cannot
+  combine with `action: none`.
+- Any event whose body or referenced record is longer than 280 bytes needs a
+  single-line `summary` (`--summary`) of at most 280 bytes. Keep the details
+  in the body.
+- Use `supersedes` with a topic key on repeated status notices, and send to
+  narrow recipients such as `agent-N` or `role/CAMPAIGN/root`, or scoped
+  topic subscriptions (`--direct-reports-only`, `--subtree-only`,
+  `--actions`, `--blockers`), instead of broad topics.
+- Write bodies as plain prose that the recipient can act on without this
+  conversation, and do not repeat envelope fields such as kind, recipient,
+  action or summary. Where both sides already use Cairn's compact `cd1`
+  format, `cairn cd1 validate` checks a body; give a fresh or unprimed
+  recipient plain prose (`plain: true` on `cairn_complete`).
 
 For a new, dedicated one-off assignment, save its source with an explicit task
 scope before publishing it. Allocate and retain separate request UUIDs for the
@@ -376,6 +427,27 @@ settle, advance). They are full launcher paths ending in `inbox compact ...`;
 current hooks were published: an older session accepts the command but still
 gets full contexts (its delivery commands name an older rollout directory).
 `--clear-session-options` undoes it. Docs: `compact-inbox.md`.
+
+## Bring sessions together
+
+When asked to bring existing agents together, find the sessions already
+working on the same or related projects, and use the shared objective from
+the conversation. If it is unclear which work to bring together, ask the
+user to name the project or objective.
+
+1. Find the sessions with `cairn_agents` or `cairn agents list`. Start with
+   any agents the user named. Look across projects, workspaces and machines,
+   and use current task summaries to find overlapping work.
+2. Contact the matching sessions through Cairn. Confirm what each agent
+   owns, what evidence it has, and where it needs another member's help.
+3. Follow the [campaign workflow](#campaigns-hierarchy-routing-and-hosted-ledger).
+   Reuse an existing campaign when one fits. Record the shared objective,
+   the lead and each confirmed member's role. Connect existing assignments
+   through scoped requests and replies so members share results without
+   duplicating work.
+4. Give the user the campaign name, the confirmed agents and roles, and any
+   outstanding invitations. If no matching sessions are available, report
+   what you found.
 
 ## Pools and automatic workers
 

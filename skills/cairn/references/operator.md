@@ -1,5 +1,8 @@
 # Cairn operator commands
 
+This reference needs Cairn's messaging tools and the `cairn` program on the
+machine that runs Cairn's coordination store.
+
 These local operator commands read JSON on stdin and use the local coordination
 store, not an agent API profile. Handling or exit zero does not establish task
 acceptance. Account recovery does not itself replay failed work or reset its retry

@@ -35,11 +35,21 @@ does not run the Go or Python test suites.
 `skills/cairn` is the source of the Cairn skill for every harness and install
 route, including Windows, where only the memory tools exist. Copy the folder
 unchanged; do not edit a copy.
-`check_skill_text.py` fails when its Markdown names a harness, a tool-name
-prefix, a machine path, an address or another skill; links or points outside
-the folder or to a missing heading; names a tool Cairn does not serve; or, in
-`SKILL.md`, names a messaging tool or links to a messaging reference before the
-section says it needs the messaging tools.
+`check_skill_text.py` fails when:
+
+- the front matter holds anything but one `name: cairn` and one single-line
+  `description`;
+- the Markdown names a harness, a tool-name prefix, a machine path, an address
+  or another skill, or a tool Cairn does not serve;
+- an inline, reference-style or angle-bracket link goes to anything but an
+  https URL or a file and heading inside the folder, or a reference label has
+  no definition;
+- a file is not reachable through links from `SKILL.md`;
+- a messaging tool, or a link to a reference that needs them, comes before the
+  text says it needs the messaging tools. The guard is an explicit phrase such
+  as "needs Cairn's messaging tools", earlier in the same `SKILL.md` section or
+  paragraph. A reference file with the guard in its introduction is guarded as
+  a whole.
 
 `make test` runs Go first, then runs the Python unittest files six at a
 time. To run just the Python suite, use `make test-python`. For a serial

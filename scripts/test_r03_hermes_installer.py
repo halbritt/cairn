@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -97,6 +98,64 @@ class MessagingInstallTests(unittest.TestCase):
             path = f'skills/cairn/references/{name}'
             self.assertEqual((self.home / path).read_bytes(), (ROOT / path).read_bytes())
             self.assertEqual(manifest['files'][path], hashlib.sha256((ROOT / path).read_bytes()).hexdigest())
+
+    def newer_bundled_skill(self):
+        skill = self.home.parent / 'newer/skills/cairn'
+        (skill / 'references').mkdir(parents=True, exist_ok=True)
+        (skill / 'SKILL.md').write_text('Newer bundled skill.')
+        (skill / 'references/events.md').write_text('Newer events.')
+        return patch.object(installer, 'BUNDLED_SKILL', skill / 'SKILL.md')
+
+    def test_reinstall_upgrades_an_unedited_bundled_copy(self):
+        self.install(use_default=True)
+        with self.newer_bundled_skill():
+            self.install(use_default=True)
+        self.assertEqual((self.home / 'skills/cairn/SKILL.md').read_text(), 'Newer bundled skill.')
+        self.assertEqual((self.home / 'skills/cairn/references/events.md').read_text(), 'Newer events.')
+        self.assertEqual(json.loads((self.home / 'cairn/installed.json').read_text())['skill_source'], 'bundled')
+
+    def test_reinstall_keeps_edited_or_custom_skills(self):
+        target = self.home / 'skills/cairn/SKILL.md'
+        reference = self.home / 'skills/cairn/references/events.md'
+        self.install(use_default=True)
+        reference.write_text('My own notes.')
+        with self.newer_bundled_skill():
+            self.install(use_default=True)
+        self.assertEqual(target.read_bytes(), (ROOT / 'skills/cairn/SKILL.md').read_bytes())
+        self.assertEqual(reference.read_text(), 'My own notes.')
+        self.install()
+        with self.newer_bundled_skill():
+            self.install(use_default=True)
+        self.assertEqual(target.read_bytes(), self.skill.read_bytes())
+        self.assertEqual(json.loads((self.home / 'cairn/installed.json').read_text())['skill_source'], 'other')
+
+    def test_reinstall_upgrades_a_copy_from_before_the_source_was_recorded(self):
+        target = self.home / 'skills/cairn/SKILL.md'
+        target.parent.mkdir(parents=True)
+        target.write_text('Earlier bundled skill.')
+        earlier = hashlib.sha256(b'Earlier bundled skill.').hexdigest()
+        (self.home / 'cairn').mkdir()
+        (self.home / 'cairn/installed.json').write_text(json.dumps(
+            {'schema': 'cairn.hermes-install/2', 'files': {'skills/cairn/SKILL.md': earlier}}))
+        with patch.object(installer, 'EARLIER_BUNDLED_SKILLS', frozenset((earlier,))):
+            self.install(use_default=True)
+        self.assertEqual(target.read_bytes(), (ROOT / 'skills/cairn/SKILL.md').read_bytes())
+        self.assertTrue((self.home / 'skills/cairn/references/events.md').is_file())
+        target.write_text('Earlier bundled skill, edited.')
+        with patch.object(installer, 'EARLIER_BUNDLED_SKILLS', frozenset((earlier,))):
+            self.install(use_default=True)
+        self.assertEqual(target.read_text(), 'Earlier bundled skill, edited.')
+
+    def test_earlier_bundled_hashes_match_the_repository_history(self):
+        try:
+            commits = subprocess.run(['git', '-C', str(ROOT), 'log', '--format=%H', '105125fd^..HEAD', '--',
+                                      'skills/cairn/SKILL.md'], capture_output=True, text=True, check=True).stdout.split()
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest('no Git history for skills/cairn/SKILL.md')
+        shipped = {hashlib.sha256(subprocess.run(['git', '-C', str(ROOT), 'show', f'{commit}:skills/cairn/SKILL.md'],
+                                                 capture_output=True, check=True).stdout).hexdigest()
+                   for commit in commits}
+        self.assertLessEqual(installer.EARLIER_BUNDLED_SKILLS, shipped)
 
     def test_fresh_install_defaults_to_memory_only(self):
         args = self.install()

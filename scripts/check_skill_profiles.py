@@ -41,6 +41,7 @@ PROFILES = (None, 'compact/1', 'full')
 # must be classified here before the check passes.
 DOCUMENTS = {
     'skills/cairn/SKILL.md': ('memory', 'messaging', ('codex', 'claude', 'opencode', 'muse')),
+    'skills/cairn/references/handoffs.md': ('memory', 'memory', ('codex', 'claude', 'opencode', 'muse')),
     'skills/cairn/references/events.md': ('messaging', 'messaging', ('codex', 'claude', 'opencode', 'muse')),
     'skills/cairn/references/operator.md': ('messaging', 'messaging', ('codex', 'claude', 'opencode', 'muse')),
     'skills/cairn-coordinator/SKILL.md': ('messaging', 'messaging', ('codex', 'claude', 'opencode', 'muse')),

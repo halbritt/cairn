@@ -13,6 +13,16 @@ import tempfile
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+BUNDLED_SKILL = ROOT / 'skills/cairn/SKILL.md'
+# SHA-256 of each skills/cairn/SKILL.md this repository shipped before
+# installed.json recorded the skill's source. A profile skill with one of
+# these hashes is an unedited earlier bundled copy.
+EARLIER_BUNDLED_SKILLS = frozenset((
+    '95f16c604d612339a4e3a69304b1d5429d7df6a567400823a3ba0a8d08019048',
+    'fd717fc2b7d691f0b5dffb39ca22a6e62519beb9d2013733714be5814f67d326',
+    'e9d40c8a479cd25586244811485d53852a6aea62edcafba464f79b283239623b',
+    '7c3bdc4df1189517704921376e487c090a426c3770778f7c2fe072d3b1dd6e6b',
+))
 HERMES_MEMORY_EVENTS = ('SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'SessionEnd')
 RETIRED_BUNDLE_FILES = (
     'lifecycle-bundle.json', 'lifecycle_bundle.py', 'memory.py', 'coordination.py',
@@ -145,6 +155,31 @@ def selected_memory(selection, stager):
         commands.update({event: list(argv) for event in events})
     return dict(commands=commands, engine_config=receipt['memory_config']['path'],
                 lifecycle_selection=selection, receipt=inspected['receipt'], binary=receipt['binary'])
+
+
+def default_skill(home):
+    """Choose the skill to install when none is named.
+
+    An unedited copy that this installer put there is upgraded to the bundled
+    skill. Any other profile skill is the user's and stays.
+    """
+    existing = home / 'skills/cairn/SKILL.md'
+    if not existing.is_file():
+        return BUNDLED_SKILL
+    try:
+        record = json.loads((home / 'cairn/installed.json').read_text())
+    except (OSError, ValueError):
+        record = {}
+    files = record.get('files') if isinstance(record, dict) else None
+    files = files if isinstance(files, dict) else {}
+    def unchanged(name):
+        path = home / name
+        return path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == files.get(name)
+    if record.get('skill_source') == 'bundled' and files.get('skills/cairn/SKILL.md'):
+        ours = all(unchanged(name) for name in files if name.startswith('skills/cairn/'))
+    else:
+        ours = hashlib.sha256(existing.read_bytes()).hexdigest() in EARLIER_BUNDLED_SKILLS
+    return BUNDLED_SKILL if ours else existing
 
 
 def mcp_messaging_enabled(args):
@@ -290,6 +325,7 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
         'schema': 'cairn.hermes-install/2',
         'source_revision': revision, 'source_modified': modified,
         'selected_memory': selected,
+        'skill_source': 'bundled' if skill.resolve() == BUNDLED_SKILL.resolve() else 'other',
         'lifecycle_binary': lifecycle_bin,
         'files': {str(p.relative_to(home)): hashlib.sha256(p.read_bytes()).hexdigest()
                   for p in (plugin / '__init__.py', plugin / 'controls.py',
@@ -303,7 +339,8 @@ def main():
     parser.add_argument('--hermes-home', type=Path, default=home / '.hermes')
     parser.add_argument('--native-config', type=Path, default=home / '.config/opencode/cairn.json')
     parser.add_argument('--claude', default=shutil.which('claude'))
-    parser.add_argument('--skill', type=Path, help='skill file to install (default: keep the profile skill or install the bundled one)')
+    parser.add_argument('--skill', type=Path, help='skill file to install (default: the bundled skill, '
+                        'unless the profile has a skill that this installer did not put there unchanged)')
     parser.add_argument('--model')
     parser.add_argument('--preview-model')
     parser.add_argument('--recall-model')
@@ -325,8 +362,7 @@ def main():
         settings = home / '.claude/settings.json'
         model = json.loads(settings.read_text()).get('model') if settings.exists() else None
     if args.skill is None:
-        existing = args.hermes_home / 'skills/cairn/SKILL.md'
-        args.skill = existing if existing.is_file() else ROOT / 'skills/cairn/SKILL.md'
+        args.skill = default_skill(args.hermes_home)
     install(args.hermes_home.resolve(), json.loads(args.native_config.read_text()),
             str(Path(args.claude).absolute()) if args.claude else None,
             args.skill, model, args.preview_model, args.recall_model, args.recall_mode,

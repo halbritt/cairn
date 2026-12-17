@@ -17,8 +17,12 @@ Use the Python environment belonging to Hermes (it supplies PyYAML):
 
 Defaults use `~/.hermes`, the existing hosted connection in
 `~/.config/opencode/cairn.json` and the installed Claude binary and model.
-The installer keeps the profile's existing Cairn skill or installs the
-[bundled skill](../skills/cairn/SKILL.md) on a fresh profile.
+The installer installs the [bundled skill](../skills/cairn/SKILL.md) and its
+`references/` files. It replaces a profile skill only when that skill is an
+unedited copy the installer put there: the files still match the hashes in
+`cairn/installed.json` and its `skill_source` is `bundled`, or `SKILL.md` matches
+a bundled version shipped before that field existed. A skill you edited or
+installed with `--skill` stays.
 Override `--hermes-home` for
 each separate profile, `--native-config` for another existing hosted profile, or
 `--skill`, `--claude` and `--model` for their installed locations. The collection's
@@ -63,8 +67,8 @@ runs `cairn-lifecycle memory --config` with the profile's `cairn/engine.json`.
 Start fresh CLI processes and restart the affected gateway service to load it.
 `cairn/installed.json` (schema `cairn.hermes-install/2`) records the source
 revision, whether the checkout was modified, the `cairn-lifecycle` path or the
-selected generation, and hashes of the installed provider, commands plugin and
-skill files.
+selected generation, hashes of the installed provider, commands plugin and
+skill files, and `skill_source` (`bundled` or `other`).
 
 For uninstall, remove `mcp_servers.cairn` and `memory.provider` (when it is `cairn`)
 from the current configuration, remove `cairn-controls` from `plugins.enabled`,
