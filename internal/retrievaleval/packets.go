@@ -387,7 +387,11 @@ func runUnjudged(ctx context.Context, fs *flag.FlagSet, data *string, rest []str
 	fs.Var(&setups, "setup", "embedding setup LABEL or LABEL@DIMS (repeatable)")
 	depth := fs.Int("depth", 10, "rank depth to check")
 	worker := fs.String("worker-config", "", "today's worker, to embed questions a worker setup lacks")
+	var allow Destinations
+	addAllowHost(fs, &allow)
 	out := fs.String("out", "", "write pairs here (default DATA/judging/unjudged.jsonl)")
+	rerankLabel := fs.String("rerank", "", "also check rankings reranked by this reranker label")
+	rerankDepths := fs.String("rerank-depth", "20,50", "comma-separated numbers of leading results to rerank")
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
@@ -411,7 +415,7 @@ func runUnjudged(ctx context.Context, fs *flag.FlagSet, data *string, rest []str
 	labels := resolved.ByBody(canon)
 	systems := []system{{name: "keyword", channel: "keyword"}}
 	for _, spec := range setups {
-		s, err := loadSetup(ctx, *data, spec, questions, *worker)
+		s, err := loadSetup(ctx, *data, spec, questions, *worker, allow)
 		if err != nil {
 			return err
 		}
@@ -428,9 +432,15 @@ func runUnjudged(ctx context.Context, fs *flag.FlagSet, data *string, rest []str
 	if err != nil {
 		return err
 	}
-	rankings, err := rankAll(ctx, corpus, records, systems, active, 2, stderr)
+	raw, err := rankAll(ctx, corpus, records, systems, active, 2, stderr)
 	if err != nil {
 		return err
+	}
+	rankings := distinctRankings(raw, canon)
+	if *rerankLabel != "" {
+		if systems, err = addReranked(*data, *rerankLabel, *rerankDepths, corpus, active, systems, rankings, nil); err != nil {
+			return err
+		}
 	}
 	// Work by canonical body, as score does: a body judged through any copy
 	// is judged. Record which system put each pair in its top results, so
@@ -443,8 +453,11 @@ func runUnjudged(ctx context.Context, fs *flag.FlagSet, data *string, rest []str
 		if s.setup != "" {
 			source = s.channel + ":" + s.setup
 		}
+		if s.rerank > 0 {
+			source = "rerank:" + *rerankLabel
+		}
 		for i, q := range active {
-			r := DistinctBodies(rankings[s.name][i], canon)
+			r := rankings[s.name][i]
 			for _, id := range r[:min(PoolDepth, len(r))] {
 				key := [2]string{q.ID, id}
 				if provenance[key] == nil {

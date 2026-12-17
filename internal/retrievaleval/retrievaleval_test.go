@@ -110,7 +110,7 @@ func TestEndpointSplitsRefusedPassagesAndKeepsOrder(t *testing.T) {
 }
 
 func TestEndpointTransportFailureIsNotSplit(t *testing.T) {
-	e, err := NewEndpoint("http://127.0.0.1:1/v1", "", time.Second)
+	e, err := NewEndpoint("http://127.0.0.1:1/v1", "", time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

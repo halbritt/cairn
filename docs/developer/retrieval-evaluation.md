@@ -43,6 +43,7 @@ go build -o "$HOME/.local/bin/cairn-retrieval-eval" ./cmd/cairn-retrieval-eval
 | `ingest` | Validate judge answers and add them to the labels |
 | `unjudged` | List top-ranked notes of new setups that have no label |
 | `agree` | Measure agreement between two judging passes and record adjudicated labels |
+| `rerank` | Score ranked notes with a `/v1/rerank` server and cache the scores |
 | `score` | Rank, score and compare setups |
 
 Run `cairn-retrieval-eval COMMAND -h` for the flags of one command.
@@ -69,10 +70,14 @@ cairn-retrieval-eval embed --label qwen3-q8 --endpoint http://127.0.0.1:8090/v1 
 ```
 
 The endpoint must be an explicit loopback IP address (`127.0.0.1` or
-`[::1]`); host names, including `localhost`, are refused. The client ignores
-proxy settings, connects to loopback addresses only and does not follow
-redirects, so note text cannot be sent to another host. A cached endpoint is
-checked the same way when `score` adds missing question vectors.
+`[::1]`); host names, including `localhost`, are refused. To use a server on
+another of your own machines, name its exact address with
+`--allow-host IP:PORT`; every other address stays refused. The flag applies
+to one command line only: `score`, `pool`, `unjudged` and `rerank` need it
+again before they send text to that address. The client ignores proxy
+settings, connects only to loopback addresses and the named ones, and does
+not follow redirects. A cached endpoint is checked the same way when `score`
+adds missing question vectors.
 
 One label holds vectors from one model and one setting. When a set is
 started, `embed` records the requested model's own entry in the server's
@@ -138,6 +143,42 @@ differences:
 
 A setup that has not embedded every snapshot note is scored, but its
 comparisons get no verdict.
+
+### Rerank
+
+`rerank` scores, with a cross-encoder served at `/v1/rerank`, every note
+that keyword search and the named setups put in their first `--depth`
+results (default 50), and caches the scores in the data directory.
+`score --rerank LABEL` then adds, for every system, the ranking whose first
+20 and first 50 results (`--rerank-depth`) are reordered by those scores,
+and compares each with the ranking it reorders. Scoring reads only the
+cache; it needs no server.
+
+```sh
+cairn-retrieval-eval rerank --label qwen3-rerank --endpoint http://127.0.0.1:8087/v1 \
+  --model Qwen3-Reranker-0.6B --setup bge-small-worker
+cairn-retrieval-eval score --setup bge-small-worker --rerank qwen3-rerank
+```
+
+The reranker reads a query and one piece of a note at a time. A note that
+fits its input is sent whole. A longer note is cut into overlapping windows
+of 6000 bytes, 5000 bytes apart (`--window-bytes`, `--stride-bytes`), and
+the note takes the score of its best window: the passage that matches the
+query best, as judged by the reranker itself. 6000 bytes is about 1500
+tokens of prose and about 3000 of dense identifiers, inside a 4096-token
+budget for query and passage together. A window the server refuses as too
+long (HTTP 400) is split in two and both halves are scored, so no text is
+truncated. Equal scores keep the original order.
+
+A reranker label is pinned like an embedding label: its model name,
+template and windows, the requested model's `/models` entry, the model name
+the server reports and the scores of a fixed synthetic probe are recorded
+when it starts. Every response must report that model name. The probe is
+checked again after every question (scores within 5%, same order), and a
+question's scores are kept only if it still matches. Run `rerank` again to resume; it scores only the notes it lacks.
+Reranked rankings bring notes from deeper in the first-stage ranking into
+the first 10, so run `unjudged --rerank LABEL` and judge those notes before
+comparing.
 
 ## Metrics and verdicts
 

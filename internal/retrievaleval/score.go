@@ -84,6 +84,10 @@ type system struct {
 	name, channel, setup string
 	view                 *VectorSet
 	identity             map[string]string
+	// base and rerank are set for a reranked system: base's ranking with
+	// its first rerank entries reordered by a reranker.
+	base   string
+	rerank int
 }
 
 func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string, stdout, stderr io.Writer) error {
@@ -96,6 +100,10 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	seed := fs.Uint64("seed", 1124, "random seed")
 	out := fs.String("out", "", "write content-free results JSON here (default DATA/results/TIME.json)")
 	parallel := fs.Int("parallel", 2, "questions ranked concurrently")
+	var allow Destinations
+	addAllowHost(fs, &allow)
+	rerankLabel := fs.String("rerank", "", "also score every ranking reranked by this reranker label (scores cached by the rerank command; no server needed)")
+	rerankDepths := fs.String("rerank-depth", "20,50", "comma-separated numbers of leading results to rerank")
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
@@ -135,7 +143,7 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	covered := map[string]int{"keyword": len(corpus.Notes)}
 	unpinned := map[string]bool{}
 	for _, spec := range setups {
-		s, err := loadSetup(ctx, *data, spec, questions, *worker)
+		s, err := loadSetup(ctx, *data, spec, questions, *worker, allow)
 		if err != nil {
 			return err
 		}
@@ -174,6 +182,11 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 		return err
 	}
 	rankings := distinctRankings(raw, canon)
+	if *rerankLabel != "" {
+		if systems, err = addReranked(*data, *rerankLabel, *rerankDepths, corpus, scored, systems, rankings, covered); err != nil {
+			return err
+		}
+	}
 	perSystem := func(l *Labels) map[string][]QuestionScores { return scoreAll(rankings, l, scored, canon) }
 	scores := perSystem(labels)
 	res := Results{Schema: ResultsSchema, CreatedAt: time.Now().UTC(), SnapshotID: corpus.Meta.ID, Notes: len(corpus.Notes), Questions: counts, Labels: labelCounts(qrels, labels),
@@ -324,7 +337,7 @@ func labelCounts(qrels []Qrel, labels *Labels) map[string]int {
 	return out
 }
 
-func loadSetup(ctx context.Context, data, spec string, questions []Question, workerConfig string) (Setup, error) {
+func loadSetup(ctx context.Context, data, spec string, questions []Question, workerConfig string, allow Destinations) (Setup, error) {
 	label, dims := spec, 0
 	if at := strings.LastIndex(spec, "@"); at > 0 {
 		n, err := strconv.Atoi(spec[at+1:])
@@ -374,7 +387,7 @@ func loadSetup(ctx context.Context, data, spec string, questions []Question, wor
 			}
 			// The cached address gets the same loopback check as a new one,
 			// and the probes prove the same model is still serving.
-			e, err := NewEndpoint(v.Identity["endpoint"], v.Identity["model_requested"], 10*time.Minute)
+			e, err := NewEndpoint(v.Identity["endpoint"], v.Identity["model_requested"], 10*time.Minute, allow)
 			if err != nil {
 				return Setup{}, fmt.Errorf("setup %s: %w", label, err)
 			}
@@ -457,23 +470,65 @@ func rankAll(ctx context.Context, c *Corpus, records *core.OfflineIndex, systems
 	return out, ctx.Err()
 }
 
-// comparisonPairs compares setups within each channel, and each setup's
-// hybrid search with keyword search.
+// comparisonPairs compares setups within each channel, each setup's dense
+// and hybrid search with keyword search, and each reranked ranking with
+// the ranking it reorders.
 func comparisonPairs(systems []system) [][2]string {
 	pairs := [][2]string{}
 	for i, a := range systems {
 		for _, b := range systems[i+1:] {
-			if a.channel == b.channel && a.channel != "keyword" {
+			if a.channel == b.channel && a.channel != "keyword" && a.rerank == 0 && b.rerank == 0 {
 				pairs = append(pairs, [2]string{b.name, a.name})
 			}
 		}
 	}
 	for _, s := range systems {
-		if s.channel == "dense" || s.channel == "hybrid" {
+		if (s.channel == "dense" || s.channel == "hybrid") && s.rerank == 0 {
 			pairs = append(pairs, [2]string{s.name, "keyword"})
 		}
 	}
+	for _, s := range systems {
+		if s.rerank > 0 {
+			pairs = append(pairs, [2]string{s.name, s.base})
+		}
+	}
 	return pairs
+}
+
+// addReranked adds, for every system and depth, the ranking whose first
+// depth entries are reordered by the reranker's cached scores.
+func addReranked(data, label, depths string, corpus *Corpus, questions []Question, systems []system, rankings map[string][][]string, covered map[string]int) ([]system, error) {
+	cache, err := LoadRerankCache(data, label)
+	if err != nil {
+		return nil, fmt.Errorf("reranker %s: %w (run the rerank command first)", label, err)
+	}
+	ks, err := parseDepths(depths)
+	if err != nil {
+		return nil, err
+	}
+	out := append([]system{}, systems...)
+	for _, sys := range systems {
+		for _, k := range ks {
+			name := fmt.Sprintf("%s+rerank@%d", sys.name, k)
+			for i, q := range questions {
+				r, err := cache.Rerank(corpus, q.Query, rankings[sys.name][i], k)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", name, err)
+				}
+				rankings[name] = append(rankings[name], r)
+			}
+			identity := map[string]string{"reranker": label, "reranker_model": cache.Config.Model, "rerank_depth": strconv.Itoa(k),
+				"rerank_window_bytes": strconv.Itoa(cache.Config.WindowBytes), "rerank_server_models_sha256": cache.Config.ServerModels}
+			for key, v := range sys.identity {
+				identity[key] = v
+			}
+			out = append(out, system{name: name, channel: sys.channel, setup: sys.setup, identity: identity, base: sys.name, rerank: k})
+			if covered != nil {
+				covered[name] = covered[sys.name]
+			}
+		}
+	}
+	return out, nil
 }
 
 // poolBias is the leave-one-source-out check: for each pool source family

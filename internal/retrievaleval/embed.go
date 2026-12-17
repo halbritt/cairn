@@ -428,7 +428,7 @@ func openWorker(ctx context.Context, configPath string) (*semantic.CommandEmbedd
 
 func runEmbed(ctx context.Context, fs *flag.FlagSet, data *string, rest []string, stdout, stderr io.Writer) error {
 	label := fs.String("label", "", "name of this embedding setup (vectors/LABEL.gob)")
-	endpoint := fs.String("endpoint", "", "OpenAI-style base URL, for example http://127.0.0.1:8090/v1")
+	endpoint := fs.String("endpoint", "", "OpenAI-style base URL on a loopback IP, for example http://127.0.0.1:8090/v1 (another host needs --allow-host)")
 	model := fs.String("model", "", "model name sent in requests (default: preset model)")
 	apiKeyEnv := fs.String("api-key-env", "", "environment variable holding a bearer token, if the server needs one")
 	presetName := fs.String("preset", "", "model preset: bge-small or qwen3-0.6b")
@@ -441,6 +441,8 @@ func runEmbed(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	timeout := fs.Duration("timeout", 10*time.Minute, "per-request timeout")
 	worker := fs.String("worker-config", "", "use today's Rust worker (semantic-rust-embed.json) for queries and the snapshot's stored passages for notes")
 	verify := fs.Int("verify-docs", 20, "with --worker-config: re-embed this many stored notes to confirm the worker matches the stored index")
+	var allow Destinations
+	addAllowHost(fs, &allow)
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
@@ -481,7 +483,7 @@ func runEmbed(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	if *model == "" {
 		*model = preset.Model
 	}
-	e, err := NewEndpoint(*endpoint, *model, *timeout)
+	e, err := NewEndpoint(*endpoint, *model, *timeout, allow)
 	if err != nil {
 		return err
 	}

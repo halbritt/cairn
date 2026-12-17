@@ -22,7 +22,7 @@ import (
 
 func testEndpoint(t *testing.T, base string) *Endpoint {
 	t.Helper()
-	e, err := NewEndpoint(base, "m", 30*time.Second)
+	e, err := NewEndpoint(base, "m", 30*time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestLoadSetupChecksCachedEndpoint(t *testing.T) {
 	v.Identity["endpoint"] = strings.Replace(srv.URL, "127.0.0.1", "localhost", 1) + "/v1"
 	writeEndpointSet(t, data, "byname", v)
 	before := srv.calls.Load()
-	if _, err := loadSetup(context.Background(), data, "byname", more, ""); err == nil || !strings.Contains(err.Error(), "loopback") {
+	if _, err := loadSetup(context.Background(), data, "byname", more, "", nil); err == nil || !strings.Contains(err.Error(), "loopback") {
 		t.Fatalf("cached host name accepted: %v", err)
 	}
 	if srv.calls.Load() != before {
@@ -188,14 +188,14 @@ func TestLoadSetupChecksCachedEndpoint(t *testing.T) {
 
 	// A swapped model cannot add question vectors to an existing set.
 	srv.variant.Store(1)
-	if _, err := loadSetup(context.Background(), data, "fake", more, ""); err == nil || !strings.Contains(err.Error(), "differ") {
+	if _, err := loadSetup(context.Background(), data, "fake", more, "", nil); err == nil || !strings.Contains(err.Error(), "differ") {
 		t.Fatalf("question vectors from another model accepted: %v", err)
 	}
 	if v, _ := LoadVectors(path); len(v.Queries) != 1 {
 		t.Fatalf("set changed after a refused model: %d queries", len(v.Queries))
 	}
 	srv.variant.Store(0)
-	s, err := loadSetup(context.Background(), data, "fake", more, "")
+	s, err := loadSetup(context.Background(), data, "fake", more, "", nil)
 	if err != nil || len(s.Vectors.Queries) != 2 {
 		t.Fatalf("same model could not add a question: %v", err)
 	}

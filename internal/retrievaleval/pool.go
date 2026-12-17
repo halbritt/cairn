@@ -184,6 +184,8 @@ func runPool(ctx context.Context, fs *flag.FlagSet, data *string, rest []string,
 	altDepth := fs.Int("alt-depth", 5, "notes taken from BM25 for each reformulation")
 	threshold := fs.Float64("duplicate-threshold", 0.5, "shingle Jaccard similarity that makes a note a near-duplicate of a target")
 	worker := fs.String("worker-config", "", "today's worker, to embed questions a worker setup lacks")
+	var allow Destinations
+	addAllowHost(fs, &allow)
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
@@ -197,7 +199,7 @@ func runPool(ctx context.Context, fs *flag.FlagSet, data *string, rest []string,
 	}
 	loaded := []Setup{}
 	for _, spec := range setups {
-		s, err := loadSetup(ctx, *data, spec, questions, *worker)
+		s, err := loadSetup(ctx, *data, spec, questions, *worker, allow)
 		if err != nil {
 			return err
 		}

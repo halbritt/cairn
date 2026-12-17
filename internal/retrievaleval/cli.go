@@ -22,6 +22,7 @@ Commands:
   ingest     add judge answers to the relevance labels
   unjudged   list top-ranked notes a system returned that have no label
   agree      measure agreement between two judging passes; adjudicate
+  rerank     score ranked notes with a /v1/rerank server and cache the scores
 
 Every command takes --data DIR (default $CAIRN_EVAL_DIR or
 $XDG_DATA_HOME/cairn-embeddings-eval). The directory holds note text and
@@ -86,6 +87,8 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runUnjudged(ctx, fs, data, rest, stdout, stderr)
 	case "agree":
 		return runAgree(fs, data, rest, stdout)
+	case "rerank":
+		return runRerank(ctx, fs, data, rest, stdout, stderr)
 	}
 	fmt.Fprint(stderr, usage)
 	return fmt.Errorf("unknown command %q", cmd)

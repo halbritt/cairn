@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"math"
@@ -21,10 +22,65 @@ import (
 // only to the loopback address that was checked.
 var errRedirect = errors.New("embedding endpoint answered with a redirect; redirects are not followed")
 
+// Destinations lists the non-loopback addresses the operator allowed on the
+// command line with --allow-host IP:PORT, each naming one of the operator's
+// own machines. Note text goes to loopback addresses and to these exact
+// addresses only. The zero value allows loopback only.
+type Destinations map[string]bool
+
+func (d *Destinations) String() string {
+	out := []string{}
+	for a := range *d {
+		out = append(out, a)
+	}
+	return strings.Join(out, ",")
+}
+
+// Set accepts one IP:PORT; host names are refused so the address that is
+// checked is the address that is dialled.
+func (d *Destinations) Set(v string) error {
+	host, port, err := net.SplitHostPort(v)
+	if err != nil || port == "" || port == "0" {
+		return fmt.Errorf("--allow-host %q: want IP:PORT, for example 192.0.2.10:8080", v)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return fmt.Errorf("--allow-host %q: the host must be an IP address, not a name", v)
+	}
+	if *d == nil {
+		*d = Destinations{}
+	}
+	(*d)[net.JoinHostPort(ip.String(), port)] = true
+	return nil
+}
+
+// allows reports whether a dial address (IP:PORT) may receive note text.
+func (d Destinations) allows(addr string) bool {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || d[net.JoinHostPort(ip.String(), port)]
+}
+
+// addAllowHost registers the --allow-host flag.
+func addAllowHost(fs *flag.FlagSet, d *Destinations) {
+	fs.Var(d, "allow-host", "also allow this exact IP:PORT, one of your own machines, to receive note text (repeatable; default: loopback only)")
+}
+
 // CheckLoopbackURL accepts only an http or https URL whose host is an
 // explicit loopback IP address (127.0.0.0/8 or ::1). Note text must not
 // leave this machine, so host names, including "localhost", are refused.
-func CheckLoopbackURL(base string) error {
+func CheckLoopbackURL(base string) error { return CheckURL(base, nil) }
+
+// CheckURL accepts an http or https URL whose host is an explicit loopback
+// IP address or an IP:PORT the operator allowed. Host names, including
+// "localhost", are refused.
+func CheckURL(base string, allow Destinations) error {
 	u, err := url.Parse(base)
 	if err != nil {
 		return fmt.Errorf("endpoint %q: %w", base, err)
@@ -35,26 +91,29 @@ func CheckLoopbackURL(base string) error {
 	if u.User != nil {
 		return fmt.Errorf("endpoint %q: credentials in the URL are not accepted; use --api-key-env", base)
 	}
-	ip := net.ParseIP(u.Hostname())
-	if ip == nil || !ip.IsLoopback() {
-		return fmt.Errorf("endpoint %q: the host must be a loopback IP address such as 127.0.0.1 or [::1]; note text must stay on this machine", base)
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
 	}
-	return nil
+	if ip := net.ParseIP(u.Hostname()); ip != nil && allow.allows(net.JoinHostPort(ip.String(), port)) {
+		return nil
+	}
+	return fmt.Errorf("endpoint %q: the host must be a loopback IP address such as 127.0.0.1 or [::1], or an IP:PORT named with --allow-host", base)
 }
 
 // loopbackClient never follows redirects, ignores proxy settings and dials
 // loopback addresses only.
-func loopbackClient(timeout time.Duration) *http.Client {
+func loopbackClient(timeout time.Duration) *http.Client { return destinationClient(timeout, nil) }
+
+// destinationClient never follows redirects, ignores proxy settings and
+// dials loopback addresses and the allowed addresses only.
+func destinationClient(timeout time.Duration, allow Destinations) *http.Client {
 	dialer := &net.Dialer{Timeout: 30 * time.Second}
 	transport := &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, _, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-				return nil, fmt.Errorf("refusing to connect to non-loopback address %s", addr)
+			if !allow.allows(addr) {
+				return nil, fmt.Errorf("refusing to connect to %s: not loopback and not allowed with --allow-host", addr)
 			}
 			return dialer.DialContext(ctx, network, addr)
 		},
@@ -72,12 +131,13 @@ func loopbackClient(timeout time.Duration) *http.Client {
 }
 
 // NewEndpoint is the only way to build an endpoint client: it checks the
-// address and uses a client that keeps note text on the loopback interface.
-func NewEndpoint(base, model string, timeout time.Duration) (*Endpoint, error) {
-	if err := CheckLoopbackURL(base); err != nil {
+// address and uses a client that sends note text only to loopback addresses
+// and to the addresses in allow.
+func NewEndpoint(base, model string, timeout time.Duration, allow Destinations) (*Endpoint, error) {
+	if err := CheckURL(base, allow); err != nil {
 		return nil, err
 	}
-	return &Endpoint{Base: base, Model: model, Client: loopbackClient(timeout), Retries: 3}, nil
+	return &Endpoint{Base: base, Model: model, Client: destinationClient(timeout, allow), Retries: 3}, nil
 }
 
 // serverModel summarizes, from GET {base}/models, the stable fields of the
