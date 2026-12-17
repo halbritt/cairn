@@ -1,8 +1,8 @@
 # Identify the installed binaries
 
-The [changelog](../CHANGELOG.md) summarizes development changes and upgrade
-requirements. Cairn currently has no numbered release tags; the build revision
-identifies the source used for an installation.
+The [changelog](../CHANGELOG.md) summarizes releases, development changes and
+upgrade requirements. The build revision identifies the source used for an
+installation. See [install and upgrade](install.md) for tagged builds.
 
 When saved guidance names an option that the current installation does not
 recognize, inspect the executable versions before changing the guidance:

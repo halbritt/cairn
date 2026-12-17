@@ -11,7 +11,9 @@ administrator gave you connection details but your client has no tools yet,
 API socket path, token-file path, and provisioned collection name. The
 collection is the value passed as `--repo`, which can serve several projects.
 
-To try Cairn without building it, use a local practice package and
+To set up a store you keep, use the [release installer](install.md) and
+[connect your agent](../README.md#connect-your-agent). For a disposable
+demo, use a local practice package and
 [run the scripted demo](#try-cairn-from-a-local-package). To build from
 source instead, [start a disposable local store](#start-a-disposable-local-store),
 then save and retrieve a sample note. Use that store to test writes from your
@@ -19,7 +21,7 @@ client.
 
 ## Try Cairn from a local package
 
-Cairn is not distributed as a download yet. You need a practice archive, its
+This demo uses a practice archive, its
 `install-practice.py` installer and the separately retained build evidence
 from someone who built them locally. See
 [building a local artifact](reference/practice-package.md#build-and-qualify-a-local-artifact).

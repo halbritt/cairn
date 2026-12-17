@@ -26,32 +26,33 @@ Cairn works with Claude Code, Codex, OpenCode, Antigravity (Agy), Hermes and Mus
 
 ## Get started
 
-You need Linux, Git, Make, Go 1.25+, Bash, `jq`, Python 3.11+ and the [PostgreSQL 16+ and `pgvector` packages](docs/operator/deployment.md#choose-a-postgresql-setup). Cairn starts its own private database, so there's no server to configure. The demo needs no model account or API key.
+Install the latest tagged release on Linux x86-64 or ARM64.
+
+```sh
+curl -fsSL https://github.com/halbritt/cairn/releases/latest/download/install.sh | sh
+```
+
+The download becomes available when the first release is published. You need PostgreSQL 16 or newer with `pgvector` for the selected PostgreSQL version. Follow the installer's package instructions, then [connect your agent](#connect-your-agent). See [install and upgrade](docs/install.md) for version selection and installation paths.
+
+### Build from source
+
+Use this path to try an unreleased change or the scripted demo. You need Linux, Git, Make and Go 1.25 or newer.
 
 ```sh
 git clone https://github.com/halbritt/cairn.git
 cd cairn
 make build
-bash examples/recipes/01-decision-recall.sh
+install -D -m 0755 bin/cairn "$HOME/.local/bin/cairn"
 ```
 
-The last command takes a few seconds. It starts a temporary store, generates Claude Code and Codex configurations, saves a decision through the first and reads the same version back through the second. Look for two lines that start like this, with the same ID in both:
-
-```text
-Scripted Claude-config stdio MCP saved eb2e587e-dd84-4d15-9308-dd9938d21f8b v1
-Scripted fresh Codex-config stdio MCP pulled exact match: eb2e587e-dd84-4d15-9308-dd9938d21f8b v1
-```
-
-A script plays both clients, so no model runs. The store is deleted at the end. The next section connects real sessions.
-
-For the team version, run `bash examples/first-campaign.sh`. One script plays five sessions that form a team and return a scripted result.
+With Bash, `jq`, Python 3.11 or newer, PostgreSQL and `pgvector` installed, run `bash examples/recipes/01-decision-recall.sh` from the checkout. It creates a disposable store, saves a decision through a scripted Claude Code client and finds the same decision through a scripted Codex client. Look for the same record ID and version on the `saved` and `pulled exact match` lines. The script removes its store after the demo and uses no model account. The [first campaign example](docs/day-one.md#run-the-local-example) also exercises coordination.
 
 ## Connect your agent
 
-This sets up a store you keep, then connects Claude Code and Codex to the same notes. Run it from the Cairn checkout, with `~/.local/bin` on your `PATH`:
+This sets up a store you keep, then connects Claude Code and Codex to the same notes. Run these commands as your regular Linux user. Use your own binary directory in the first line if you set `CAIRN_INSTALL_DIR`.
 
 ```sh
-install -D -m 0755 bin/cairn ~/.local/bin/cairn
+export PATH="$HOME/.local/bin:$PATH"
 cairn store init
 cairn profile create --name claude --collection orchard
 cairn profile create --name codex --collection orchard
@@ -63,7 +64,7 @@ cairn serve
 
 A profile can only read and write notes in its own collection. Claude Code and Codex share notes here because both profiles say `orchard`. To share notes across all your projects, use one name for everything.
 
-Leave `cairn serve` running. In a second terminal, go to your project and preview a connection for each client you use:
+Leave `cairn serve` running. In a second terminal, make sure the same binary directory is on your `PATH`, go to your project and preview a connection for each client you use. The examples use `jq` to format the JSON.
 
 ```sh
 cairn connect preview --client claude --home "$HOME" --project "$PWD" \
@@ -128,14 +129,14 @@ You install the PostgreSQL and `pgvector` packages. `cairn store init` creates a
 
 - **No proof that memory makes agents better.** We haven't measured an improvement in their work and don't claim one. The design aims to do no harm: short previews, [size limits on what a search returns](docs/index-and-pull.md), and a record of who saved each note and how it changed.
 - **Notes can be wrong.** Cairn records which profile or session saved a note. It can't tell you the note is true, so agents should check it against the current code.
-- **Alpha, with no releases yet.** You build from `main`, and commands can still change. Before you update, read the [changelog](CHANGELOG.md) and [back up your store](docs/operator/maintenance.md).
+- **Early development.** Commands can still change. Before updating, read the [changelog](CHANGELOG.md) and follow the [upgrade steps](docs/install.md#upgrade).
 - **Made for one person's agents.** Anything running under your Linux account can reach your notes, and there are no separate accounts for teammates.
 
 [Capabilities and limits](docs/implementation-status.md) has the details for each client. [Compare coordination approaches](docs/guides/coordination-comparison.md) sets Cairn beside `tmux` scripts, LangGraph and Ruflo.
 
 ## Contribute
 
-[Report a problem](https://github.com/halbritt/cairn/issues) with your OS, the output of `./bin/cairn version`, the command you ran, and what you expected. Remove credentials, private paths and session transcripts first.
+[Report a problem](https://github.com/halbritt/cairn/issues) with your OS, the output of `cairn version`, the command you ran, and what you expected. Remove credentials, private paths and session transcripts first.
 
 To change the code, start with the [contributing guide](docs/developer/contributing.md), [architecture](docs/developer/architecture.md) and [testing guide](docs/developer/testing.md). Run `make check` before you send a change. Store changes also need `make test-integration`.
 

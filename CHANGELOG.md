@@ -1,13 +1,21 @@
 # Changelog
 
-Cairn is an untagged local alpha. Entries below summarize user-visible development
-changes by source-commit date; they are not numbered releases. Git history holds the complete chronology.
+Tagged releases have version headings. Dated entries summarize earlier
+development changes by source-commit date. Git history holds the complete
+chronology.
 
 Installed binaries change independently from this source history. Check an
 installation with `cairn version`; use
 `cairn agent --token-file TOKEN_FILE version` to compare the client and running API.
 See [build identity](docs/build-identity.md) for unstamped builds and MCP
 processes.
+
+## v0.1.0
+
+The first tagged release adds [installation and upgrades with curl](docs/install.md).
+The installer selects a Linux x86-64 or ARM64 archive and verifies its SHA-256
+checksum before installing. You can start a private PostgreSQL store and connect
+a client without a Go toolchain.
 
 ## 2026-12-14
 

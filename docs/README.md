@@ -1,7 +1,8 @@
 # Cairn documentation
 
 Cairn preserves knowledge across agent sessions and coordinates work between
-agents. Start with [Your first day with Cairn](day-one.md) for a first
+agents. See [install and upgrade](install.md) for tagged builds. Start with
+[Your first day with Cairn](day-one.md) for a first
 note, a working example and optional agent skills. The [quickstart](quickstart.md)
 walks through local setup one command at a time.
 
