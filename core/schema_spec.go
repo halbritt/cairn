@@ -312,7 +312,12 @@ func scoreCandidateLexical(record Record, lexicon rankingLexicon) (map[string]bo
 // scoreCandidateLexicalBase also returns the body's rankingTerms set, which
 // later lexicons of the same request can reuse instead of re-tokenizing.
 func scoreCandidateLexicalBase(record Record, lexicon rankingLexicon) (map[string]bool, map[string]bool, int, int) {
-	base := rankingTerms(record.Body, lexicon.ranking)
+	return scoreCandidateLexicalFrom(record, lexicon, rankingTerms(record.Body, lexicon.ranking))
+}
+
+// scoreCandidateLexicalFrom scores a body whose rankingTerms at the lexicon's
+// generation are already known. base is shared and never written.
+func scoreCandidateLexicalFrom(record Record, lexicon rankingLexicon, base map[string]bool) (map[string]bool, map[string]bool, int, int) {
 	words := lexicon.bodyTermsFrom(record.Body, base)
 	score := 0
 	for word := range lexicon.terms {

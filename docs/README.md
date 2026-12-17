@@ -59,7 +59,8 @@ and enable bounded event admission.
 [Architecture](developer/architecture.md) explains the components and trust model.
 [Contributing](developer/contributing.md), [testing](developer/testing.md), and
 [documentation](developer/documentation.md) describe how to make and validate a
-change. The [glossary](../GLOSSARY.md) explains the design vocabulary.
+change. [Retrieval evaluation](developer/retrieval-evaluation.md) measures
+whether a search or embedding change finds the right notes. The [glossary](../GLOSSARY.md) explains the design vocabulary.
 
 Lifecycle staging and native fixture references:
 [retained installed lifecycle packages](developer/retained-lifecycle-package.md),
