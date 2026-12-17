@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -196,8 +197,21 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 	for _, id := range written.Saved {
 		last.Get("records").Items = append(last.Get("records").Items, value.Text(id))
 	}
+	var shown []string
 	if len(written.Saved) != 0 {
-		return display.SystemMessage("Cairn selected memories saved: "+strings.Join(written.Saved, ", "), display.DefaultMaxBytes), nil
+		shown = append(shown, "Cairn selected memories saved: "+strings.Join(written.Saved, ", "))
+	}
+	// A note dropped for its title is reported, not silently lost.
+	if len(written.Dropped) != 0 {
+		dropped := array()
+		for _, reason := range written.Dropped {
+			dropped.Items = append(dropped.Items, value.Text(reason))
+		}
+		last.Set("dropped", dropped)
+		shown = append(shown, fmt.Sprintf("Cairn dropped %d selected note(s): %s", len(written.Dropped), strings.Join(written.Dropped, "; ")))
+	}
+	if len(shown) != 0 {
+		return display.SystemMessage(strings.Join(shown, ". "), display.DefaultMaxBytes), nil
 	}
 	return value.Mapping(), nil
 }

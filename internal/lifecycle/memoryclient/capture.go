@@ -43,10 +43,13 @@ type CaptureInput struct {
 }
 
 // CaptureResult retains confirmed progress when a later write fails. Workstream
-// is absent until the final note save, including a no-op, succeeds.
+// is absent until the final note save, including a no-op, succeeds. Dropped
+// names, without their text, the selected notes left out because their title
+// broke a rule and could not be repaired safely.
 type CaptureResult struct {
 	Saved      []string
 	Workstream *string
+	Dropped    []string
 }
 
 type captureError struct {
@@ -75,6 +78,8 @@ type captureWrite struct {
 	kind     string
 	previous *CaptureRecord
 	noop     bool
+	// repaired marks a title that Cairn changed to meet the title rules.
+	repaired bool
 	// workstream marks the checkpoint of the recoverable workstream. It uses
 	// the lifecycle checkpoint operation, which campaign curation never routes.
 	workstream bool
@@ -84,11 +89,11 @@ type captureWrite struct {
 // record. Validation may perform Checkpoint lookups. Confirmed writes remain in
 // the result if a later write fails; the caller owns any frontend state commit.
 func (c *Client) CommitCaptureSelection(ctx context.Context, input CaptureInput) (CaptureResult, error) {
-	writes, err := c.capturePlan(ctx, input)
+	writes, dropped, err := c.capturePlan(ctx, input)
 	if err != nil {
 		return CaptureResult{}, err
 	}
-	result := CaptureResult{Saved: []string{}}
+	result := CaptureResult{Saved: []string{}, Dropped: dropped}
 	var refused error
 	for _, write := range writes {
 		identity, err := c.commitCaptureWrite(ctx, write)
@@ -121,41 +126,57 @@ func captureCode(err error) string {
 	return ""
 }
 
-func (c *Client) capturePlan(ctx context.Context, input CaptureInput) ([]captureWrite, error) {
+// capturePlan validates the selection. A note whose title Cairn had to
+// repair is dropped, alone, when the repaired title would collide with
+// another note; the other notes and the checkpoint are still saved.
+func (c *Client) capturePlan(ctx context.Context, input CaptureInput) ([]captureWrite, []string, error) {
 	if !captureInputUnicode(input) || !utf8.ValidString(c.scope.Repo) {
-		return nil, ErrCaptureDomain
+		return nil, nil, ErrCaptureDomain
 	}
 	selection, err := parseCaptureSelection(input.Selection)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	known := make(map[string]CaptureRecord, len(input.Candidates))
 	for _, record := range input.Candidates {
 		known[record.RecordID] = record
 	}
 	var writes []captureWrite
-	used := make(map[string]bool)
+	dropped := []string{}
+	used := make(map[string]bool) // key -> its title was repaired
 	for _, raw := range selection.notes {
-		write, key, err := c.captureDurable(ctx, input.ProjectBase, raw, known)
+		write, key, drop, err := c.captureDurable(ctx, input.ProjectBase, raw, known)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if used[key] {
-			return nil, captureRefusal("memory selection repeated a topic")
+		if drop != "" {
+			dropped = append(dropped, drop)
+			continue
 		}
-		used[key] = true
+		if repaired, seen := used[key]; seen {
+			if !repaired && !write.repaired {
+				return nil, nil, captureRefusal("memory selection repeated a topic")
+			}
+			dropped = append(dropped, "a repaired note title repeated another selected note")
+			continue
+		}
+		used[key] = write.repaired
 		writes = append(writes, write)
 	}
 	if selection.checkpoint != nil {
-		write, err := c.captureWorkstream(ctx, input, selection)
+		write, drop, err := c.captureWorkstream(ctx, input, selection)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		writes = append(writes, write)
+		if drop != "" {
+			dropped = append(dropped, drop)
+		} else {
+			writes = append(writes, write)
+		}
 	} else if !captureNull(selection.topic) {
-		return nil, captureRefusal("workstream requires a checkpoint")
+		return nil, nil, captureRefusal("workstream requires a checkpoint")
 	}
-	return writes, nil
+	return writes, dropped, nil
 }
 
 func captureInputUnicode(input CaptureInput) bool {
@@ -229,54 +250,73 @@ func parseCaptureSelection(raw json.RawMessage) (captureSelection, error) {
 	return selection, nil
 }
 
-func (c *Client) captureDurable(ctx context.Context, project string, raw json.RawMessage, known map[string]CaptureRecord) (captureWrite, string, error) {
+// captureDurable returns the note's write and topic key, or a reason to drop
+// only this note.
+func (c *Client) captureDurable(ctx context.Context, project string, raw json.RawMessage, known map[string]CaptureRecord) (captureWrite, string, string, error) {
 	note, valid := captureObject(raw)
 	if !valid || len(note) != 4 || note["record_id"] == nil || note["kind"] == nil || note["title"] == nil || note["body"] == nil {
-		return captureWrite{}, "", captureRefusal("memory selection returned an invalid reusable note")
+		return captureWrite{}, "", "", captureRefusal("memory selection returned an invalid reusable note")
 	}
 	kind, kindOK := captureText(note["kind"])
 	title, titleOK := captureText(note["title"])
 	body, bodyOK := captureText(note["body"])
 	if !kindOK || (kind != "decision" && kind != "preference" && kind != "lesson" && kind != "procedure") ||
 		!bodyOK || !captureValidBody(body) || !titleOK {
-		return captureWrite{}, "", captureRefusal("memory selection returned invalid note fields")
+		return captureWrite{}, "", "", captureRefusal("memory selection returned invalid note fields")
 	}
 	write := captureWrite{body: body, kind: kind}
 	if !captureNull(note["record_id"]) {
 		identity, valid := captureText(note["record_id"])
 		old, supplied := known[identity]
 		if !valid || !supplied || old.Kind != kind {
-			return write, "", captureRefusal("memory selection referenced an unsupplied record")
+			return write, "", "", captureRefusal("memory selection referenced an unsupplied record")
 		}
 		write.previous, write.noop = &old, old.Body == body
-		return write, identity, nil
+		return write, identity, "", nil
 	}
 	if !captureValidTitle(title) {
-		return write, "", captureRefusal("memory selection returned an invalid topic title")
+		repaired, ok := captureRepairTitle(title)
+		if !ok {
+			return write, "", "a note title could not be repaired", nil
+		}
+		title, write.repaired = repaired, true
 	}
 	title = captureClip(project) + ": " + captureStrip(title)
 	write.body = title + "\n\n" + captureStrip(body)
 	if !captureValidBody(write.body) {
-		return write, "", captureRefusal("memory selection returned invalid note fields")
+		return write, "", "", captureRefusal("memory selection returned invalid note fields")
 	}
 	found, oldBody, err := c.captureLookupBody(ctx, title)
 	if err != nil {
-		return write, "", err
+		return write, "", "", err
 	}
 	if found && oldBody != write.body {
-		return write, "", captureRefusal("matching topic needs reconciliation; use an explicit memory edit")
+		if write.repaired {
+			return write, "", "a repaired note title matched a different existing note", nil
+		}
+		return write, "", "", captureRefusal("matching topic needs reconciliation; use an explicit memory edit")
 	}
 	write.noop = found
-	return write, title, nil
+	return write, title, "", nil
 }
 
-func (c *Client) captureWorkstream(ctx context.Context, input CaptureInput, selection captureSelection) (captureWrite, error) {
+// captureWorkstream returns the checkpoint's write, or a reason to drop only
+// the checkpoint.
+func (c *Client) captureWorkstream(ctx context.Context, input CaptureInput, selection captureSelection) (captureWrite, string, error) {
 	topic, valid := captureText(selection.topic)
 	if input.ExplicitWorkstream != "" && (!valid || topic != input.ExplicitWorkstream) {
-		return captureWrite{}, captureRefusal("selection changed the explicitly chosen workstream")
+		return captureWrite{}, "", captureRefusal("selection changed the explicitly chosen workstream")
 	}
-	if !valid || !captureValidTitle(topic) {
-		return captureWrite{}, captureRefusal("memory selection returned an invalid workstream topic")
+	if !valid || input.ExplicitWorkstream != "" && !captureValidTitle(topic) {
+		return captureWrite{}, "", captureRefusal("memory selection returned an invalid workstream topic")
+	}
+	repaired := false
+	if !captureValidTitle(topic) {
+		var ok bool
+		if topic, ok = captureRepairTitle(topic); !ok {
+			return captureWrite{}, "the workstream topic could not be repaired", nil
+		}
+		repaired = true
 	}
 	title := "Handoff: " + captureClip(strings.ReplaceAll(input.ProjectBase, "\"", "")) + " / " + captureStrip(topic)
 	write := captureWrite{kind: "note", body: title + "\n\n", workstream: true}
@@ -296,22 +336,25 @@ func (c *Client) captureWorkstream(ctx context.Context, input CaptureInput, sele
 		write.previous = &old
 	}
 	if selection.state == "complete" && write.previous == nil {
-		return write, captureRefusal("completion requires a supplied existing handoff")
+		return write, "", captureRefusal("completion requires a supplied existing handoff")
 	}
 	if write.previous != nil {
 		write.noop = write.previous.Body == write.body
-		return write, nil
+		return write, "", nil
 	}
 	found, oldBody, err := c.captureLookupBody(ctx, title)
 	if err != nil {
-		return write, err
+		return write, "", err
 	}
 	if found && oldBody != write.body {
-		return write, captureRefusal("matching workstream needs reconciliation; use an explicit handoff edit")
+		if repaired {
+			return write, "a repaired workstream topic matched a different existing handoff", nil
+		}
+		return write, "", captureRefusal("matching workstream needs reconciliation; use an explicit handoff edit")
 	}
 	// A lookup can prove an exact no-op, but cannot supply a mutation target.
 	write.noop = found
-	return write, nil
+	return write, "", nil
 }
 
 func (c *Client) captureLookupBody(ctx context.Context, title string) (bool, string, error) {
@@ -423,6 +466,32 @@ func captureValidBody(body string) bool { return captureStrip(body) != "" && len
 
 func captureValidTitle(title string) bool {
 	return captureStrip(title) != "" && len(title) <= 90 && !strings.ContainsAny(title, "\n\r\"\x00")
+}
+
+// captureRepairTitle makes a selected title meet the title rules when that
+// keeps its meaning: double quotes become single quotes, line breaks become
+// spaces, outer space is removed, and a title over 90 bytes is cut at the
+// last space within them, or at a character boundary when no space is near.
+// The same title always gives the same repair, so a later selection of it
+// finds the note again. A title with a NUL, or none left, is not repaired.
+func captureRepairTitle(title string) (string, bool) {
+	if strings.IndexByte(title, 0) >= 0 {
+		return "", false
+	}
+	title = strings.ReplaceAll(title, "\"", "'")
+	title = strings.Join(strings.FieldsFunc(title, func(r rune) bool { return r == '\n' || r == '\r' }), " ")
+	title = captureStrip(title)
+	if len(title) > 90 {
+		cut := 90
+		for cut > 0 && !utf8.RuneStart(title[cut]) {
+			cut--
+		}
+		if space := strings.LastIndexByte(title[:cut], ' '); space >= 45 {
+			cut = space
+		}
+		title = captureStrip(title[:cut])
+	}
+	return title, captureValidTitle(title)
 }
 
 func captureClip(text string) string {

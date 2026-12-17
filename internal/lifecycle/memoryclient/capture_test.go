@@ -237,19 +237,78 @@ func TestCaptureSelectionValidation(t *testing.T) {
 			t.Fatalf("existing body was changed: %q", body)
 		}
 	})
-	t.Run("TopicTitleOriginalBytesAndForbiddenCharacters", func(t *testing.T) {
-		for _, title := range []string{strings.Repeat("é", 45), strings.Repeat("é", 46), strings.Repeat(" ", 90) + "T", "T\n", "T\r", `T"`, "\u001c\u001f"} {
+	t.Run("TopicTitleRepairedOrDroppedAlone", func(t *testing.T) {
+		// A title that breaks a rule costs at most its own note: the other
+		// note and the checkpoint of the same selection are still saved.
+		for _, tc := range []struct{ title, want string }{
+			{strings.Repeat("é", 45), strings.Repeat("é", 45)},
+			{strings.Repeat("é", 46), strings.Repeat("é", 45)},
+			{strings.Repeat(" ", 90) + "T", "T"},
+			{"T\n", "T"},
+			{"T\r", "T"},
+			{`T"`, "T'"},
+			{"A\r\nB \"x\"", "A B 'x'"},
+			{strings.Repeat("alpha beta ", 10), strings.TrimSpace(strings.Repeat("alpha beta ", 8))},
+			{strings.Repeat("x", 10) + " " + strings.Repeat("y", 100), strings.Repeat("x", 10) + " " + strings.Repeat("y", 79)},
+			{"\u001c\u001f", ""},
+			{"T\x00", ""},
+		} {
 			api, seen := captureAPI(t, nil, nil)
 			c := client(t, api, memoryclient.Options{Scope: scope})
-			input := memoryclient.CaptureInput{ProjectBase: "p", Selection: captureSelection(t, nil, nil, captureNote(nil, "lesson", title, "body"))}
-			if title == strings.Repeat("é", 45) {
-				if _, err := c.CommitCaptureSelection(context.Background(), input); err != nil {
-					t.Fatal(err)
+			input := memoryclient.CaptureInput{ProjectBase: "p", Selection: captureSelection(t, "cp", "W",
+				captureNote(nil, "lesson", tc.title, "body"), captureNote(nil, "decision", "Other", "kept"))}
+			result, err := c.CommitCaptureSelection(context.Background(), input)
+			if err != nil || result.Workstream == nil || *result.Workstream != "Handoff: p / W" {
+				t.Fatalf("title %q: %+v %v", tc.title, result, err)
+			}
+			var bodies []string
+			for _, call := range seen.snapshot() {
+				if call.operation == "create" {
+					bodies = append(bodies, decode(t, call.body).(map[string]any)["draft"].(map[string]any)["body"].(string))
 				}
-				captureOps(t, seen, "version", "index", "create")
-			} else {
-				captureRefused(t, c, input, "memory selection returned an invalid topic title")
-				captureOps(t, seen)
+			}
+			want := []string{"p: Other\n\nkept", "Handoff: p / W\n\ncp"}
+			dropped := []string{"a note title could not be repaired"}
+			if tc.want != "" {
+				want, dropped = append([]string{"p: " + tc.want + "\n\nbody"}, want...), []string{}
+			}
+			if !reflect.DeepEqual(bodies, want) || !reflect.DeepEqual(result.Dropped, dropped) {
+				t.Fatalf("title %q: saved %q dropped %q", tc.title, bodies, result.Dropped)
+			}
+		}
+	})
+	t.Run("RepairedTitleCollisionDropsOnlyThatNote", func(t *testing.T) {
+		api, seen := captureAPI(t, map[string]string{"p: Old'": "p: Old'\n\nother text"}, nil)
+		c := client(t, api, memoryclient.Options{Scope: scope})
+		input := memoryclient.CaptureInput{ProjectBase: "p", Selection: captureSelection(t, nil, nil,
+			captureNote(nil, "lesson", `Old"`, "new text"), captureNote(nil, "lesson", "Same", "a"), captureNote(nil, "decision", "Same\n", "b"))}
+		result, err := c.CommitCaptureSelection(context.Background(), input)
+		if err != nil || len(result.Saved) != 1 || !reflect.DeepEqual(result.Dropped, []string{
+			"a repaired note title matched a different existing note", "a repaired note title repeated another selected note"}) {
+			t.Fatalf("%+v %v", result, err)
+		}
+		captureOps(t, seen, "version", "index", "expand", "version", "index", "version", "index", "create")
+		// An unrepaired title keeps the existing refusals.
+		input.Selection = captureSelection(t, nil, nil, captureNote(nil, "lesson", "Old'", "new text"))
+		captureRefused(t, c, input, "matching topic needs reconciliation; use an explicit memory edit")
+	})
+	t.Run("WorkstreamTopicRepairedOrDroppedAlone", func(t *testing.T) {
+		for _, tc := range []struct{ topic, want string }{{`Fix "x"`, "Handoff: p / Fix 'x'"}, {"\u001c", ""}} {
+			api, _ := captureAPI(t, nil, nil)
+			c := client(t, api, memoryclient.Options{Scope: scope})
+			input := memoryclient.CaptureInput{ProjectBase: "p", Selection: captureSelection(t, "cp", tc.topic, captureNote(nil, "decision", "Other", "kept"))}
+			result, err := c.CommitCaptureSelection(context.Background(), input)
+			if err != nil || len(result.Saved) != map[bool]int{true: 1, false: 2}[tc.want == ""] {
+				t.Fatalf("topic %q: %+v %v", tc.topic, result, err)
+			}
+			if tc.want == "" {
+				if result.Workstream != nil || !reflect.DeepEqual(result.Dropped, []string{"the workstream topic could not be repaired"}) {
+					t.Fatalf("topic %q: %+v", tc.topic, result)
+				}
+				continue
+			}
+			if result.Workstream == nil || *result.Workstream != tc.want || len(result.Dropped) != 0 {
+				t.Fatalf("topic %q: %+v", tc.topic, result)
 			}
 		}
 	})
@@ -484,10 +543,12 @@ func TestCaptureSelectionReconciliation(t *testing.T) {
 			captureRefused(t, c, memoryclient.CaptureInput{Selection: captureSelection(t, "cp", topic), ExplicitWorkstream: "chosen"},
 				"selection changed the explicitly chosen workstream")
 		}
-		for _, explicit := range []string{"", "bad\n"} {
-			captureRefused(t, c, memoryclient.CaptureInput{Selection: captureSelection(t, "cp", "bad\n"), ExplicitWorkstream: explicit},
-				"memory selection returned an invalid workstream topic")
-		}
+		// An explicitly chosen topic is never repaired, and a topic that is
+		// not text has nothing to repair.
+		captureRefused(t, c, memoryclient.CaptureInput{Selection: captureSelection(t, "cp", "bad\n"), ExplicitWorkstream: "bad\n"},
+			"memory selection returned an invalid workstream topic")
+		captureRefused(t, c, memoryclient.CaptureInput{Selection: captureSelection(t, "cp", false)},
+			"memory selection returned an invalid workstream topic")
 		captureOps(t, seen)
 	})
 	t.Run("NullCheckpointRejectsWorkstream", func(t *testing.T) {

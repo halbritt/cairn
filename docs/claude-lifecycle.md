@@ -633,6 +633,12 @@ also capture in the hook.
 - Checkpoints are at most 4,500 body bytes plus their title. Identical selected
   bodies do not create revisions. Request IDs remain stable for an identical
   selected write; a changed model selection is new intent.
+- A note title or workstream topic must be one line under 90 bytes without
+  double quotes. A selected title that breaks this is repaired: double quotes
+  become single quotes, line breaks become spaces, and a longer title is cut at
+  a word. A title that cannot be repaired, or whose repair would match a
+  different note, drops only that note; the hook's message and the session's
+  `last_capture` record name what was dropped, and the rest is saved.
 - Missing services, timeouts, malformed selections and refused writes report a
   labelled hook failure without preventing the user's task or claiming a save.
   Use native tools or an explicit handoff when capture fails. A stale optional
