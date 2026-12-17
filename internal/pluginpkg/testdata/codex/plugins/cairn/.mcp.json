@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "cairn": {
+      "args": [
+        "mcp",
+        "--installation",
+        "codex-3f9a2c"
+      ],
+      "command": "/opt/cairn/bin/cairn"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "main": "./plugin.js",
+  "name": "cairn-skill",
+  "type": "module",
+  "version": "1.0.0"
+}

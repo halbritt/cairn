@@ -2,6 +2,8 @@
 
 Use shared Cairn memory in native Windows Antigravity (Desktop or CLI). The plugin connects using your Windows OpenSSH host alias `cairn-mcp`. Configure this alias for a verified host key and a dedicated identity whose public key runs a fixed `cairn mcp` command on the Cairn host. The token stays on that host. If Windows Claude Code or Codex already uses the Cairn plugin, Antigravity can reuse the same SSH alias.
 
+The plugin ships the shared `cairn` skill and exposes memory tools over SSH.
+
 From a local checkout of the Cairn repository, install in PowerShell:
 
 With Antigravity CLI (`agy`):

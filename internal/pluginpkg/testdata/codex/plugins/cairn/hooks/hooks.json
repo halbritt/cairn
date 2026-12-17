@@ -1,0 +1,72 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'PostToolUse'",
+            "timeout": 16,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "command": "exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'PreCompact'",
+            "timeout": 155,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "command": "exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'SessionEnd'",
+            "timeout": 4,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "additionalContextLimit": 12000,
+            "command": "exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'SessionStart'",
+            "timeout": 30,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'Stop'",
+            "timeout": 170,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "additionalContextLimit": 12000,
+            "command": "exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'UserPromptSubmit'",
+            "timeout": 30,
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "capabilities": {
+    "commands": [],
+    "hooks": [
+      {
+        "command": [
+          "/opt/cairn/bin/cairn-lifecycle",
+          "hook",
+          "--installation",
+          "muse-3f9a2c",
+          "--event",
+          "SessionStart"
+        ],
+        "event": "SessionStart",
+        "id": "sessionstart",
+        "timeoutMs": 30000
+      },
+      {
+        "command": [
+          "/opt/cairn/bin/cairn-lifecycle",
+          "hook",
+          "--installation",
+          "muse-3f9a2c",
+          "--event",
+          "UserPromptSubmit"
+        ],
+        "event": "UserPromptSubmit",
+        "id": "userpromptsubmit",
+        "timeoutMs": 30000
+      },
+      {
+        "command": [
+          "/opt/cairn/bin/cairn-lifecycle",
+          "hook",
+          "--installation",
+          "muse-3f9a2c",
+          "--event",
+          "PreCompact"
+        ],
+        "event": "PreCompact",
+        "id": "precompact",
+        "timeoutMs": 155000
+      },
+      {
+        "command": [
+          "/opt/cairn/bin/cairn-lifecycle",
+          "hook",
+          "--installation",
+          "muse-3f9a2c",
+          "--event",
+          "Stop"
+        ],
+        "event": "Stop",
+        "id": "stop",
+        "timeoutMs": 17000
+      },
+      {
+        "command": [
+          "/opt/cairn/bin/cairn-lifecycle",
+          "hook",
+          "--installation",
+          "muse-3f9a2c",
+          "--event",
+          "SessionEnd"
+        ],
+        "event": "SessionEnd",
+        "id": "sessionend",
+        "timeoutMs": 155000
+      }
+    ],
+    "mcpServers": [
+      {
+        "command": [
+          "/opt/cairn/bin/cairn",
+          "mcp",
+          "--installation",
+          "muse-3f9a2c"
+        ],
+        "id": "cairn",
+        "transport": "stdio"
+      }
+    ],
+    "reminders": [],
+    "skills": []
+  },
+  "compat": {
+    "manifestDir": ".muse-plugin",
+    "source": "native"
+  },
+  "description": "Shared memory and messaging for coding agents through Cairn.",
+  "displayName": "Cairn",
+  "name": "cairn",
+  "schemaVersion": 1,
+  "version": "1.0.0"
+}

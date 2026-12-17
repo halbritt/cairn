@@ -1,0 +1,32 @@
+{
+  "interface": {
+    "displayName": "Cairn"
+  },
+  "name": "cairn-local",
+  "plugins": [
+    {
+      "category": "Productivity",
+      "name": "cairn",
+      "policy": {
+        "authentication": "ON_INSTALL",
+        "installation": "AVAILABLE"
+      },
+      "source": {
+        "path": "./plugins/cairn",
+        "source": "local"
+      }
+    },
+    {
+      "category": "Productivity",
+      "name": "cairn-skill",
+      "policy": {
+        "authentication": "ON_INSTALL",
+        "installation": "AVAILABLE"
+      },
+      "source": {
+        "path": "./plugins/cairn-skill",
+        "source": "local"
+      }
+    }
+  ]
+}

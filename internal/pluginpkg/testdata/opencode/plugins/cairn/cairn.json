@@ -1,0 +1,14 @@
+{
+  "hookCommand": [
+    "/opt/cairn/bin/cairn-lifecycle",
+    "hook",
+    "--installation",
+    "opencode-3f9a2c"
+  ],
+  "mcpCommand": [
+    "/opt/cairn/bin/cairn",
+    "mcp",
+    "--installation",
+    "opencode-3f9a2c"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "description": "Instructions for using Cairn shared memory and messaging.",
+  "interface": {
+    "category": "Productivity",
+    "displayName": "Cairn Skill",
+    "shortDescription": "Instructions for using Cairn shared memory and messaging."
+  },
+  "name": "cairn-skill",
+  "skills": "./skills/",
+  "version": "1.0.0"
+}

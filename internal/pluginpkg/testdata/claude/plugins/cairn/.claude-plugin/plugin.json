@@ -1,0 +1,8 @@
+{
+  "author": {
+    "name": "Cairn maintainers"
+  },
+  "description": "Shared memory and messaging for coding agents through Cairn.",
+  "name": "cairn",
+  "version": "1.0.0"
+}

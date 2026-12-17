@@ -1,0 +1,147 @@
+package pluginpkg
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"path"
+	"strings"
+)
+
+func renderShellPackages(harness string, runtime, skills Files, mcp, hook []string) {
+	format := harnesses[harness]
+	runtimeManifest := metadata(RuntimeName, linuxVersion, runtimeDescription)
+	skillManifest := metadata(SkillName, linuxVersion, skillDescription)
+	switch harness {
+	case "claude":
+		runtimeManifest["author"] = object{"name": maintainer}
+		skillManifest["author"] = object{"name": maintainer}
+	case "codex":
+		runtimeManifest["mcpServers"] = "./" + format.mcp
+		runtimeManifest["interface"] = codexInterface("Cairn", runtimeDescription)
+		skillManifest["skills"] = "./skills/"
+		skillManifest["interface"] = codexInterface("Cairn Skill", skillDescription)
+	case "agy":
+		runtimeManifest["displayName"] = "Cairn"
+		skillManifest["displayName"] = "Cairn Skill"
+	}
+	runtime.jsonFile(format.manifest, runtimeManifest)
+	skills.jsonFile(format.manifest, skillManifest)
+	runtime.jsonFile(format.mcp, withServer(mcpServer(mcp)))
+
+	events := object{}
+	for _, event := range format.events {
+		argv := hookArgv(hook, event)
+		handler := object{"type": "command", "command": shellCommand(argv), "timeout": event.seconds}
+		if harness == "codex" && (event.name == "SessionStart" || event.name == "UserPromptSubmit") {
+			handler["additionalContextLimit"] = 12000
+		}
+		if harness == "agy" {
+			events[event.name] = []object{handler}
+		} else {
+			events[event.name] = []object{{"hooks": []object{handler}}}
+		}
+	}
+	if harness == "agy" {
+		runtime.jsonFile("hooks.json", object{RuntimeName: events})
+	} else {
+		runtime.jsonFile("hooks/hooks.json", object{"hooks": events})
+	}
+}
+
+func codexInterface(displayName, description string) object {
+	return object{"displayName": displayName, "shortDescription": description, "category": "Productivity"}
+}
+
+func hookArgv(prefix []string, event hookEvent) []string {
+	return append(append([]string{}, prefix...), "--event", event.name)
+}
+
+func shellCommand(argv []string) string {
+	words := make([]string, len(argv))
+	for i, arg := range argv {
+		words[i] = "'" + strings.ReplaceAll(arg, "'", "'\"'\"'") + "'"
+	}
+	return "exec " + strings.Join(words, " ")
+}
+
+func renderMuse(runtime, skills Files, names, mcp, hook []string) {
+	hooks := []object{}
+	for _, event := range harnesses["muse"].events {
+		hooks = append(hooks, object{
+			"id": strings.ToLower(event.name), "event": event.name,
+			"command": hookArgv(hook, event), "timeoutMs": event.seconds * 1000,
+		})
+	}
+	museSkills := []object{}
+	for _, name := range names {
+		museSkills = append(museSkills, object{"id": name, "path": path.Join("skills", name, "SKILL.md"), "enabledDefault": true})
+	}
+	manifest := harnesses["muse"].manifest
+	runtime.jsonFile(manifest, museManifest(RuntimeName, "Cairn", runtimeDescription, []object{}, hooks,
+		[]object{{"id": serverName, "transport": "stdio", "command": mcp}}))
+	skills.jsonFile(manifest, museManifest(SkillName, "Cairn Skill", skillDescription, museSkills, []object{}, []object{}))
+}
+
+func museManifest(name, displayName, description string, skills, hooks, servers []object) object {
+	manifest := metadata(name, linuxVersion, description)
+	manifest["schemaVersion"] = 1
+	manifest["displayName"] = displayName
+	manifest["compat"] = object{"source": "native", "manifestDir": ".muse-plugin"}
+	manifest["capabilities"] = object{
+		"skills": skills, "commands": []object{}, "reminders": []object{}, "hooks": hooks, "mcpServers": servers,
+	}
+	return manifest
+}
+
+func renderHermes(skills Files, mcp []string) {
+	format := harnesses["hermes"]
+	manifest := metadata(SkillName, linuxVersion, skillDescription)
+	manifest["$schema"] = portableSchema + "plugin.schema.json"
+	skills.jsonFile(format.manifest, manifest)
+	server := mcpServer(mcp)
+	server["type"] = "stdio"
+	config := withServer(server)
+	config["$schema"] = portableSchema + "mcp.schema.json"
+	skills.jsonFile(format.mcp, config)
+}
+
+func renderOpenCode(source fs.FS, runtime, skills Files, names, mcp, hook []string) error {
+	adapter, err := fs.ReadFile(source, openCodeAdapterSource)
+	if err != nil {
+		return fmt.Errorf("copy OpenCode adapter: %w", err)
+	}
+	if len(adapter) == 0 {
+		return fmt.Errorf("OpenCode adapter is empty")
+	}
+	runtime["plugin.js"] = adapter
+	runtime.jsonFile("cairn.json", object{"mcpCommand": mcp, "hookCommand": hook})
+	manifest := harnesses["opencode"].manifest
+	for name, files := range (Packages{RuntimeName: runtime, SkillName: skills}) {
+		files.jsonFile(manifest, object{"name": name, "version": linuxVersion, "type": "module", "main": "./plugin.js"})
+	}
+
+	encodedNames, err := json.Marshal(names)
+	if err != nil {
+		return err
+	}
+	skills["plugin.js"] = []byte(fmt.Sprintf(openCodeSkill, encodedNames))
+	return nil
+}
+
+const openCodeSkill = `import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+
+export default { id: "cairn-skill", async setup(ctx) {
+  await ctx.skill.transform(event => {
+    for (const name of %s) {
+      const path = fileURLToPath(new URL("./skills/" + name + "/SKILL.md", import.meta.url))
+      const text = readFileSync(path, "utf8")
+      const [, front, body] = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/)
+      const description = front.match(/^description:[ \t]+(.+)$/m)[1].trim()
+      event.add({ id: name, name, path, content: body.trim(),
+        description: description.startsWith('"') ? JSON.parse(description) : description })
+    }
+  })
+} }
+`

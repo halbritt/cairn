@@ -1,0 +1,29 @@
+{
+  "capabilities": {
+    "commands": [],
+    "hooks": [],
+    "mcpServers": [],
+    "reminders": [],
+    "skills": [
+      {
+        "enabledDefault": true,
+        "id": "cairn",
+        "path": "skills/cairn/SKILL.md"
+      },
+      {
+        "enabledDefault": true,
+        "id": "cairn-coordinator",
+        "path": "skills/cairn-coordinator/SKILL.md"
+      }
+    ]
+  },
+  "compat": {
+    "manifestDir": ".muse-plugin",
+    "source": "native"
+  },
+  "description": "Instructions for using Cairn shared memory and messaging.",
+  "displayName": "Cairn Skill",
+  "name": "cairn-skill",
+  "schemaVersion": 1,
+  "version": "1.0.0"
+}

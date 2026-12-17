@@ -1,0 +1,25 @@
+{
+  "cairn": {
+    "PreInvocation": [
+      {
+        "command": "exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'agy-3f9a2c' '--event' 'PreInvocation'",
+        "timeout": 30,
+        "type": "command"
+      }
+    ],
+    "SessionStart": [
+      {
+        "command": "exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'agy-3f9a2c' '--event' 'SessionStart'",
+        "timeout": 15,
+        "type": "command"
+      }
+    ],
+    "Stop": [
+      {
+        "command": "exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'agy-3f9a2c' '--event' 'Stop'",
+        "timeout": 170,
+        "type": "command"
+      }
+    ]
+  }
+}

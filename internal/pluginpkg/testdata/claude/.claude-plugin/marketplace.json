@@ -1,0 +1,21 @@
+{
+  "metadata": {
+    "description": "Claude Code integrations for Cairn shared memory."
+  },
+  "name": "cairn-local",
+  "owner": {
+    "name": "Cairn maintainers"
+  },
+  "plugins": [
+    {
+      "description": "Shared memory and messaging for coding agents through Cairn.",
+      "name": "cairn",
+      "source": "./plugins/cairn"
+    },
+    {
+      "description": "Instructions for using Cairn shared memory and messaging.",
+      "name": "cairn-skill",
+      "source": "./plugins/cairn-skill"
+    }
+  ]
+}

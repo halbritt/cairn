@@ -48,13 +48,23 @@ DOCUMENTS = {
     'integrations/muse/skills/cairn/SKILL.md': ('memory', 'messaging', ('muse',)),
     'integrations/muse/skills/cairn/references/events.md': ('messaging', 'messaging', ('muse',)),
     'integrations/muse/README.md': ('memory', 'messaging', ('muse',)),
-    'plugins/cairn-windows/skills/memory/SKILL.md': ('memory', 'memory', ('windows-claude',)),
     'plugins/cairn-windows/README.md': ('memory', 'memory', ('windows-claude',)),
-    'plugins/cairn-codex-windows/skills/memory/SKILL.md': ('memory', 'memory', ('windows-codex',)),
     'plugins/cairn-codex-windows/README.md': ('memory', 'memory', ('windows-codex',)),
-    'plugins/cairn-antigravity-windows/skills/cairn-memory/SKILL.md': ('memory', 'memory', ('windows-antigravity',)),
     'plugins/cairn-antigravity-windows/README.md': ('memory', 'memory', ('windows-antigravity',)),
 }
+
+# The Windows renderer copies the guarded shared skill and all its references.
+# Its remote facade offers memory, with guarded messaging sections in the text.
+SHARED_SKILL_DOCUMENTS = {
+    document: optional for document, (_, optional, _) in DOCUMENTS.items()
+    if document.startswith('skills/cairn/')
+}
+for directory, client in (('cairn-windows', 'windows-claude'),
+                          ('cairn-codex-windows', 'windows-codex'),
+                          ('cairn-antigravity-windows', 'windows-antigravity')):
+    for document, optional in SHARED_SKILL_DOCUMENTS.items():
+        DOCUMENTS[f'plugins/{directory}/{document}'] = ('memory', optional, (client,))
+
 # A tool name, not a shell variable such as $cairn_run or cairn_run=$(...).
 REFERENCE = re.compile(r'(?<![$\w])(cairn_[a-z_]+)\b(?!\s*=)')
 
@@ -101,7 +111,8 @@ def references(root=REPO, documents=DOCUMENTS):
     """Return (path, line, tool) for each tool reference in a shipped document."""
     found = []
     shipped = sorted({*root.glob('skills/*/SKILL.md'), *root.glob('skills/*/references/*.md'),
-                      *root.glob('plugins/*/skills/*/SKILL.md'), *root.glob('plugins/*/README.md'),
+                      *root.glob('plugins/*/skills/*/SKILL.md'), *root.glob('plugins/*/skills/*/references/*.md'),
+                      *root.glob('plugins/*/README.md'),
                       *root.glob('integrations/*/skills/*/SKILL.md'), *root.glob('integrations/*/skills/*/references/*.md'),
                       *root.glob('integrations/muse/README.md')})
     for path in shipped:
@@ -429,7 +440,7 @@ def check_negative_cases(binary, root, env, base, outputs, found):
     must_fail('argv without the dropped flag', lambda: check_argv('dropped', dropped, ['--messaging', '--documentarian'], None))
     must_fail('unknown skill tool', lambda: check_references([('skills/cairn/SKILL.md', 1, 'cairn_bogus')]))
     must_fail('skill tool outside its profile',
-              lambda: check_references([('plugins/cairn-windows/skills/memory/SKILL.md', 1, 'cairn_inbox')]))
+              lambda: check_references([('plugins/cairn-windows/skills/cairn/SKILL.md', 1, 'cairn_dispatch_status')]))
     with tempfile.TemporaryDirectory(prefix='cairn-skill-profile-') as scratch:
         skill = Path(scratch) / 'skills/new/SKILL.md'
         skill.parent.mkdir(parents=True)

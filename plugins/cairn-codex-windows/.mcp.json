@@ -1,16 +1,20 @@
 {
   "mcpServers": {
     "cairn": {
-      "command": "ssh.exe",
       "args": [
         "-T",
-        "-o", "BatchMode=yes",
-        "-o", "StrictHostKeyChecking=yes",
-        "-o", "IdentitiesOnly=yes",
-        "-o", "ClearAllForwardings=yes",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "ClearAllForwardings=yes",
         "cairn-mcp",
         "false"
-      ]
+      ],
+      "command": "ssh.exe"
     }
   }
 }

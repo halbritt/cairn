@@ -1,16 +1,16 @@
 {
-  "name": "cairn-windows",
-  "displayName": "Cairn for Windows",
-  "version": "1.0.0",
-  "description": "Search, read, save, and correct shared Cairn memory from native Windows Antigravity.",
-  "logo": "assets/logo.svg",
   "author": {
     "name": "Cairn maintainers"
   },
+  "description": "Search, read, save, and correct shared Cairn memory from native Windows Antigravity.",
+  "displayName": "Cairn for Windows",
+  "logo": "assets/logo.svg",
+  "name": "cairn-windows",
   "repository": "https://github.com/halbritt/cairn",
   "suggestedPrompts": [
     "Check Cairn connection status and report the active collection",
     "Search Cairn memory for decisions or notes related to this project",
     "Save this finding to shared Cairn memory"
-  ]
+  ],
+  "version": "1.1.0"
 }

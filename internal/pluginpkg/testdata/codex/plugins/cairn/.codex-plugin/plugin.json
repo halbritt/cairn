@@ -1,0 +1,11 @@
+{
+  "description": "Shared memory and messaging for coding agents through Cairn.",
+  "interface": {
+    "category": "Productivity",
+    "displayName": "Cairn",
+    "shortDescription": "Shared memory and messaging for coding agents through Cairn."
+  },
+  "mcpServers": "./.mcp.json",
+  "name": "cairn",
+  "version": "1.0.0"
+}

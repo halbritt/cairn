@@ -1,0 +1,6 @@
+{
+  "description": "Instructions for using Cairn shared memory and messaging.",
+  "displayName": "Cairn Skill",
+  "name": "cairn-skill",
+  "version": "1.0.0"
+}

@@ -1,0 +1,6 @@
+{
+  "description": "Shared memory and messaging for coding agents through Cairn.",
+  "displayName": "Cairn",
+  "name": "cairn",
+  "version": "1.0.0"
+}

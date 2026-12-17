@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "cairn": {
+      "args": [
+        "mcp",
+        "--installation",
+        "hermes-3f9a2c"
+      ],
+      "command": "/opt/cairn/bin/cairn",
+      "type": "stdio"
+    }
+  }
+}

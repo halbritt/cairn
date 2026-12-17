@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "description": "Instructions for using Cairn shared memory and messaging.",
+  "name": "cairn-skill",
+  "version": "1.0.0"
+}
