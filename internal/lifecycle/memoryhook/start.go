@@ -130,10 +130,14 @@ func RunStart(ctx context.Context, config, event *value.Value, bound bool, direc
 func runMemory(ctx context.Context, config, event *value.Value, bound bool, directory string, environment []string, ordinary bool, checkedBound *binding.MemoryInvocation, coordinators ...*value.Value) (result Result) {
 	hookStarted := time.Now()
 	trace := map[string]any{"phase": "handle", "bound": bound}
+	warnCapture := false
 	defer func() {
 		if recover() != nil {
 			result = Result{Stderr: "Cairn lifecycle diagnostic: phase=handle error_class=UnexpectedError\n", ExitCode: 1}
 			trace["outcome"] = "unexpected"
+		}
+		if warnCapture {
+			result = withCaptureWarning(ctx, config, result)
 		}
 		if result.Stderr != "" {
 			if line, _, ok := strings.Cut(result.Stderr, "\n"); ok {
@@ -232,8 +236,12 @@ func runMemory(ctx context.Context, config, event *value.Value, bound bool, dire
 		}
 		return runCapture(ctx, config, event, directory, env, hookStarted, trace)
 	}
-	if ordinary && value.SameText(event.Get("hook_event_name"), "SessionStart") {
+	// Every session start of a checked entry, including the bound Codex
+	// agent-tools route, starts a worker for waiting jobs and warns about
+	// saves that failed.
+	if value.SameText(event.Get("hook_event_name"), "SessionStart") && captureWorkerArgv(ctx) != nil {
 		sweepCaptureQueue(ctx, config, environment)
+		warnCapture = true
 	}
 	if ordinary && toolObservationEvent(event) {
 		return runToolObservation(ctx, config, event, directory, trace)

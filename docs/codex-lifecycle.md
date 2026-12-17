@@ -36,8 +36,9 @@ sessions without delaying the turn. With a receipt-checked launcher, Stop and
 PreCompact only queue the capture, and the worker that selects outlives the
 session, as described under
 [background capture](claude-lifecycle.md#background-capture). Quick turns
-share one selection. Exit capture is still not guaranteed: dialogue after the
-last Stop can be lost. PreCompact can add one selection alongside Stop. The engine records the rollout
+share one selection, and a save that finally fails is warned about at the next
+session start. Exit capture is still not guaranteed: dialogue after the last
+Stop, or a last Stop with fewer than six new messages, can be lost. PreCompact can add one selection alongside Stop. The engine records the rollout
 path and the byte offset of the newest message in the snapshot capture actually
 considered. Offsets in the append-only rollout stay distinct when the assistant
 repeats identical text. They also keep working after the bounded excerpt

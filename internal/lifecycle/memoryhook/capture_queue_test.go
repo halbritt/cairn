@@ -16,15 +16,16 @@ import (
 )
 
 type queueFixture struct {
-	t        *testing.T
-	dir      string
-	config   *value.Value
-	queue    string
-	work     string
-	spawned  int
-	mu       sync.Mutex
-	ran      []string
-	workerCt context.Context
+	units, owners []string
+	t             *testing.T
+	dir           string
+	config        *value.Value
+	queue         string
+	work          string
+	spawned       int
+	mu            sync.Mutex
+	ran           []string
+	workerCt      context.Context
 }
 
 func newQueueFixture(t *testing.T, harness string) *queueFixture {
@@ -51,17 +52,19 @@ func newQueueFixture(t *testing.T, harness string) *queueFixture {
 	f.workerCt = WithCaptureWorker(context.Background(), []string{"/bin/false", "--", "--capture-worker"})
 	spawn, runner, idle := spawnCaptureWorker, captureJobRunner, captureWorkerIdle
 	t.Cleanup(func() { spawnCaptureWorker, captureJobRunner, captureWorkerIdle = spawn, runner, idle })
-	spawnCaptureWorker = func([]string, []string, string) error {
+	spawnCaptureWorker = func(_, environment []string, unit, owner string) error {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.spawned++
+		f.units = append(f.units, unit)
+		f.owners = append(f.owners, owner)
 		return nil
 	}
-	captureJobRunner = func(_ context.Context, _ *value.Value, job *captureJob) captureJobOutcome {
+	captureJobRunner = func(_ context.Context, _ *value.Value, job *captureJob, _ func() error) (captureJobOutcome, string) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.ran = append(f.ran, job.Session)
-		return captureJobDone
+		return captureJobDone, ""
 	}
 	return f
 }
@@ -97,7 +100,7 @@ func (f *queueFixture) enqueueAt(event *value.Value, now time.Time) {
 	}
 	id, _, _ := captureInstallation(f.config)
 	job := captureJob{Schema: captureJobSchema, Installation: id, Harness: text(f.config.Get("harness")), Session: text(event.Get("session_id")), Event: raw, Directory: f.work, Environment: map[string]string{"HOME": "/home/fixture"}}
-	if err := enqueueCaptureJob(f.queue, job, now); err != nil {
+	if err := enqueueCaptureJob(f.queue, job, now, time.Second); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -177,23 +180,17 @@ func TestQueuedJobHoldsNoDialogueOrCredential(t *testing.T) {
 	}
 }
 
-// A capture runs in the hook as before when a job could not carry what the
-// selector needs, or when nothing could start a worker.
+// The hook handles events without a transcript to read, supplied messages,
+// other harnesses and unchecked entries itself, as before; none of them
+// writes a job or starts a worker.
 func TestCaptureStaysInTheHookWhenItCannotQueue(t *testing.T) {
 	f := newQueueFixture(t, "claude")
-	for name, environment := range map[string][]string{
-		"api key":        append([]string{"ANTHROPIC_API_KEY=k"}, queueEnvironment...),
-		"oauth token":    append([]string{"CLAUDE_CODE_OAUTH_TOKEN=t"}, queueEnvironment...),
-		"proxy password": append([]string{"https_proxy=http://user:pass@proxy.invalid"}, queueEnvironment...),
-	} {
-		if _, ok := f.queueEvent(f.event("SessionEnd", "s"), environment); ok {
-			t.Fatalf("%s: queued", name)
-		}
-	}
 	messages := f.event("SessionEnd", "s")
 	messages.Set("messages", array())
 	noTranscript := f.event("SessionEnd", "s").Without("transcript_path")
-	for name, event := range map[string]*value.Value{"supplied messages": messages, "no transcript": noTranscript} {
+	missing := f.event("SessionEnd", "s")
+	missing.Set("transcript_path", value.Text(filepath.Join(f.dir, "absent.jsonl")))
+	for name, event := range map[string]*value.Value{"supplied messages": messages, "no transcript": noTranscript, "transcript not written": missing} {
 		if _, ok := f.queueEvent(event, queueEnvironment); ok {
 			t.Fatalf("%s: queued", name)
 		}
@@ -248,7 +245,7 @@ func TestQuickStopsMergeIntoOneSave(t *testing.T) {
 func TestNewerEventDuringARunIsKept(t *testing.T) {
 	f := newQueueFixture(t, "claude")
 	f.enqueueAt(f.event("PreCompact", "s"), time.Now())
-	captureJobRunner = func(_ context.Context, _ *value.Value, job *captureJob) captureJobOutcome {
+	captureJobRunner = func(_ context.Context, _ *value.Value, job *captureJob, _ func() error) (captureJobOutcome, string) {
 		f.mu.Lock()
 		f.ran = append(f.ran, job.Session)
 		first := len(f.ran) == 1
@@ -256,7 +253,7 @@ func TestNewerEventDuringARunIsKept(t *testing.T) {
 		if first {
 			f.enqueueAt(f.event("SessionEnd", "s"), time.Now())
 		}
-		return captureJobDone
+		return captureJobDone, ""
 	}
 	f.runWorker(time.Now().Add(time.Minute))
 	if got := f.runs(); len(got) != 2 {
@@ -301,12 +298,12 @@ func TestConcurrentWorkersRunEachJobOnce(t *testing.T) {
 	for _, session := range []string{"a", "b", "c", "d", "e"} {
 		f.enqueueAt(f.event("SessionEnd", session), time.Now())
 	}
-	captureJobRunner = func(_ context.Context, _ *value.Value, job *captureJob) captureJobOutcome {
+	captureJobRunner = func(_ context.Context, _ *value.Value, job *captureJob, _ func() error) (captureJobOutcome, string) {
 		time.Sleep(20 * time.Millisecond)
 		f.mu.Lock()
 		f.ran = append(f.ran, job.Session)
 		f.mu.Unlock()
-		return captureJobDone
+		return captureJobDone, ""
 	}
 	var wg sync.WaitGroup
 	for range 4 {
@@ -334,8 +331,12 @@ func TestCaptureWorkerHelperProcess(t *testing.T) {
 	if tryWorkerLock(queue) == nil {
 		os.Exit(3)
 	}
-	if _, job, _ := claimCaptureJob(queue, time.Now()); job == nil {
+	path, job, _, _ := claimCaptureJob(queue, time.Now(), "")
+	if job == nil {
 		os.Exit(4)
+	}
+	if os.Getenv("CAIRN_TEST_CAPTURE_STORING") != "" && markCaptureStoring(queue, path, job) != nil {
+		os.Exit(5)
 	}
 	time.Sleep(time.Minute)
 }
@@ -384,18 +385,24 @@ func TestJobStoppedBeforeTheSelectorIsRetried(t *testing.T) {
 	f := newQueueFixture(t, "claude")
 	f.enqueueAt(f.event("SessionEnd", "s"), time.Now())
 	now := time.Now()
-	path, job, _ := claimCaptureJob(f.queue, now)
-	settleCaptureJob(f.queue, path, job, captureJobRetry, now)
+	path, job, _, _ := claimCaptureJob(f.queue, now, "")
+	if problem := settleCaptureJob(f.queue, path, job, captureJobRetry, "another capture held the session", now); problem != nil {
+		t.Fatalf("first retry reported %+v", problem)
+	}
 	kept := f.job("s")
-	if kept == nil || kept.Attempts != 1 || !kept.ReadyAt.After(now) || kept.LastError != "lock_busy" {
+	if kept == nil || kept.Attempts != 1 || !kept.ReadyAt.After(now) || kept.LastError != "another capture held the session" {
 		t.Fatalf("retry %+v", kept)
 	}
+	var problem *captureProblem
 	for range captureJobAttempts - 1 {
-		path, job, _ = claimCaptureJob(f.queue, now.Add(time.Hour))
-		settleCaptureJob(f.queue, path, job, captureJobRetry, now)
+		path, job, _, _ = claimCaptureJob(f.queue, now.Add(time.Hour), "")
+		problem = settleCaptureJob(f.queue, path, job, captureJobRetry, "another capture held the session", now)
 	}
 	if f.job("s") != nil {
 		t.Fatal("retried beyond the attempt limit")
+	}
+	if problem == nil || problem.Session != "s" || !strings.Contains(problem.Reason, "another capture held the session") {
+		t.Fatalf("a job that used its attempts was dropped without a problem: %+v", problem)
 	}
 }
 
@@ -440,11 +447,24 @@ func TestSessionStartSweepStartsAWorkerForWaitingJobs(t *testing.T) {
 // the ones left.
 func TestWorkerAtItsLimitStartsASuccessor(t *testing.T) {
 	f := newQueueFixture(t, "claude")
-	f.enqueueAt(f.event("SessionEnd", "s"), time.Now())
-	f.runWorker(time.Now().Add(-time.Second))
-	if got := f.runs(); len(got) != 0 || f.spawned != 1 {
+	f.runAcrossTheLimit()
+	if got := f.runs(); len(got) != 1 || f.spawned != 1 {
 		t.Fatalf("runs %v, spawned %d", got, f.spawned)
 	}
+}
+
+// runAcrossTheLimit runs a worker whose first job takes it past its claim
+// limit with a second job waiting.
+func (f *queueFixture) runAcrossTheLimit() {
+	f.enqueueAt(f.event("SessionEnd", "s"), time.Now().Add(-time.Second))
+	f.enqueueAt(f.event("SessionEnd", "t"), time.Now())
+	runner := captureJobRunner
+	captureJobRunner = func(ctx context.Context, config *value.Value, job *captureJob, storing func() error) (captureJobOutcome, string) {
+		time.Sleep(100 * time.Millisecond)
+		return runner(ctx, config, job, storing)
+	}
+	defer func() { captureJobRunner = runner }()
+	f.runWorker(time.Now().Add(50 * time.Millisecond))
 }
 
 // The hook counts a compaction when it queues it; the worker neither compares

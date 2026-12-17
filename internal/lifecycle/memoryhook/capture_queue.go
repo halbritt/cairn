@@ -13,6 +13,10 @@ package memoryhook
 // and then looks once more. Either the hook finds the lock free and starts a
 // worker, or the worker's last look finds the job, so no job waits for a
 // later session.
+//
+// A hook never waits long and never saves in its own time: when it cannot
+// queue a job it skips that save and warns. Every save that finally fails is
+// recorded for the warning at the next session start (capture_problems.go).
 
 import (
 	"context"
@@ -23,12 +27,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/halbritt/cairn/internal/lifecycle/display"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 	"github.com/halbritt/cairn/internal/statefile"
 )
@@ -49,6 +55,13 @@ const (
 	captureJobExpiry    = 7 * 24 * time.Hour
 	captureJobAttempts  = 3
 	captureWorkerPoll   = time.Second
+	// The longest a hook waits for queue.lock or its session's lock.
+	captureHookWait = 250 * time.Millisecond
+	// A worker's longest wait for queue.lock while it settles a job.
+	captureWorkerWait = 5 * time.Second
+	// captureOwnerEnv names the job a worker was started for. Only that
+	// worker inherited the job's credentials, so only it runs that job.
+	captureOwnerEnv = "CAIRN_CAPTURE_OWNER"
 )
 
 // Named values a job passes to its selector. They choose the account, the
@@ -60,10 +73,14 @@ var captureJobNames = []string{"HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG
 	"AWS_DEFAULT_REGION", "CLOUD_ML_REGION", "ANTHROPIC_VERTEX_PROJECT_ID", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE",
 	"SSL_CERT_DIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "no_proxy", "all_proxy"}
 
-// A selector that authenticates through one of these keeps running in the
-// hook: a job never records a credential.
+// Credentials never enter a job. A hook that has one starts a worker of its
+// own that inherits the value; the job records only the name.
 var captureCredentialNames = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
 	"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "GOOGLE_APPLICATION_CREDENTIALS"}
+
+// URL values that can hold a user, a password or a token. With one of those
+// parts the value is handled as a credential.
+var captureURLNames = []string{"ANTHROPIC_BASE_URL", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"}
 
 // Event members a job keeps. Prompts, messages and replies stay out: the
 // worker reads the dialogue from the transcript.
@@ -78,19 +95,31 @@ type captureJob struct {
 	Event        json.RawMessage   `json:"event"`
 	Directory    string            `json:"directory"`
 	Environment  map[string]string `json:"environment"`
-	Generation   int64             `json:"generation"`
-	QueuedAt     time.Time         `json:"queued_at"`
-	ReadyAt      time.Time         `json:"ready_at"`
-	Attempts     int               `json:"attempts"`
-	LastError    string            `json:"last_error,omitempty"`
+	// Credentials names the values the selector needs from the worker that
+	// the job's own hook started; Owner names that worker.
+	Credentials []string  `json:"credentials,omitempty"`
+	Owner       string    `json:"owner,omitempty"`
+	Generation  int64     `json:"generation"`
+	QueuedAt    time.Time `json:"queued_at"`
+	ReadyAt     time.Time `json:"ready_at"`
+	Attempts    int       `json:"attempts"`
+	LastError   string    `json:"last_error,omitempty"`
+	// Storing is the generation whose notes a worker began to store. A job
+	// found in that state was stopped while storing, and is not selected
+	// again: a second selection could store a second, different set.
+	Storing int64 `json:"storing,omitempty"`
 }
 
 type captureWorkerKey struct{}
 type captureJobKey struct{}
 
 // queuedCapture is the job a worker is running: its selector gets the job's
-// named values instead of the worker's own environment.
-type queuedCapture struct{ environment []string }
+// named values instead of the worker's own environment, and storing records
+// that the save has begun before the first note is stored.
+type queuedCapture struct {
+	environment []string
+	storing     func() error
+}
 
 // WithCaptureWorker gives a receipt-checked hook the argv that starts a
 // worker for its installation: the same checked launch with the worker tail.
@@ -133,7 +162,18 @@ func captureInstallation(config *value.Value) (string, string, error) {
 	return id, filepath.Join(dir, "capture-queue", id), nil
 }
 
-func captureJobEnvironment(environment []string) (map[string]string, bool) {
+func captureJobAllowed(name string) bool {
+	return contains(captureJobNames, name) || strings.HasPrefix(name, "LC_")
+}
+
+func captureSecretValue(name, v string) bool {
+	return contains(captureURLNames, name) && strings.ContainsAny(v, "@?")
+}
+
+// captureJobEnvironment splits a hook's environment into the named values a
+// job records and the names of credentials, which only an inherited
+// environment carries.
+func captureJobEnvironment(environment []string) (map[string]string, []string) {
 	all := map[string]string{}
 	for _, entry := range environment {
 		if k, v, ok := strings.Cut(entry, "="); ok {
@@ -142,21 +182,52 @@ func captureJobEnvironment(environment []string) (map[string]string, bool) {
 			}
 		}
 	}
+	named := map[string]string{}
+	var secret []string
 	for _, name := range captureCredentialNames {
 		if all[name] != "" {
-			return nil, false
+			secret = append(secret, name)
 		}
 	}
-	named := map[string]string{}
 	for k, v := range all {
-		if contains(captureJobNames, k) || strings.HasPrefix(k, "LC_") {
-			if strings.HasSuffix(strings.ToLower(k), "_proxy") && strings.Contains(v, "@") {
-				return nil, false // a proxy URL with a user part may hold a password
-			}
-			named[k] = v
+		if !captureJobAllowed(k) {
+			continue
+		}
+		if captureSecretValue(k, v) {
+			secret = append(secret, k)
+			continue
+		}
+		named[k] = v
+	}
+	sort.Strings(secret)
+	return named, secret
+}
+
+// validCaptureJob accepts only what a hook of this installation writes.
+func validCaptureJob(job *captureJob, installation string) bool {
+	if job.Schema != captureJobSchema || job.Installation != installation || job.Harness != "claude" && job.Harness != "codex" ||
+		job.Session == "" || !filepath.IsAbs(job.Directory) {
+		return false
+	}
+	for k, v := range job.Environment {
+		if !captureJobAllowed(k) || captureSecretValue(k, v) || strings.ContainsRune(v, 0) {
+			return false
 		}
 	}
-	return named, true
+	for _, k := range job.Credentials {
+		if !contains(captureCredentialNames, k) && !contains(captureURLNames, k) {
+			return false
+		}
+	}
+	if len(job.Credentials) != 0 && job.Owner == "" {
+		return false
+	}
+	event, err := value.DecodeBytes(job.Event, 0)
+	if err != nil || event.Kind != value.Object || text(event.Get("session_id")) != job.Session ||
+		captureEventRank(text(event.Get("hook_event_name"))) < 0 || !filepath.IsAbs(text(event.Get("transcript_path"))) {
+		return false
+	}
+	return true
 }
 
 func captureEventRank(name string) int {
@@ -165,14 +236,18 @@ func captureEventRank(name string) int {
 		return 2
 	case "PreCompact":
 		return 1
+	case "Stop":
+		return 0
 	}
-	return 0
+	return -1
 }
 
 // queueCapture hands a Claude Code or Codex capture to the installation's
-// worker. It reports false when the capture must run in the hook as before:
-// outside a checked entry, in a worker, for other harnesses, for supplied
-// messages, without a transcript, or with a credential in the environment.
+// worker and replies at once. It reports false where the hook handles the
+// event itself, as before, without a selector call: outside a checked entry,
+// in a worker, for other harnesses, for supplied messages, and without a
+// transcript to read. When it cannot write the job it skips that save and
+// warns rather than wait or select in the hook.
 func queueCapture(ctx context.Context, config, event *value.Value, directory string, environment []string, trace map[string]any) (Result, bool) {
 	argv := captureWorkerArgv(ctx)
 	harness := text(config.Get("harness"))
@@ -189,11 +264,6 @@ func queueCapture(ctx context.Context, config, event *value.Value, directory str
 	if transcript == nil || transcript.Kind != value.String || len(transcript.String) == 0 || session == nil || session.Kind != value.String || len(session.String) == 0 || !validText(session) {
 		return Result{}, false
 	}
-	named, ok := captureJobEnvironment(environment)
-	if !ok {
-		trace["capture_queue"] = "credential_environment"
-		return Result{}, false
-	}
 	installation, queue, err := captureInstallation(config)
 	if err != nil {
 		return Result{}, false
@@ -203,6 +273,11 @@ func queueCapture(ctx context.Context, config, event *value.Value, directory str
 		return Result{}, false
 	}
 	if path, err = resolved(path, directory); err != nil {
+		return Result{}, false
+	}
+	// A transcript that does not exist holds no dialogue; the hook handles
+	// that at once, as before.
+	if _, err = os.Stat(path); err != nil {
 		return Result{}, false
 	}
 	kept := value.Mapping()
@@ -216,18 +291,34 @@ func queueCapture(ctx context.Context, config, event *value.Value, directory str
 	if err != nil {
 		return Result{}, false
 	}
+	named, credentials := captureJobEnvironment(environment)
+	job := captureJob{Schema: captureJobSchema, Installation: installation, Harness: harness, Session: text(session), Event: raw,
+		Directory: directory, Environment: named, Credentials: credentials}
+	if len(credentials) != 0 {
+		job.Owner = captureRandom(8)
+	}
 	name := text(event.Get("hook_event_name"))
 	if name == "PreCompact" && !captureMarkCompaction(ctx, config, text(session)) {
-		return Result{}, false
+		trace["capture_queue"] = "compaction_not_counted"
 	}
-	job := captureJob{Schema: captureJobSchema, Installation: installation, Harness: harness, Session: text(session), Event: raw, Directory: directory, Environment: named}
-	if err = enqueueCaptureJob(queue, job, time.Now()); err != nil {
-		trace["capture_queue"] = "write_failed"
-		return Result{}, false
+	if err = enqueueCaptureJob(queue, job, time.Now(), captureHookWait); err != nil {
+		reason := "the capture queue could not be written"
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			reason = "the capture queue stayed busy"
+		}
+		trace["outcome"] = "capture_skipped"
+		trace["capture_queue"] = "skipped"
+		where := recordCaptureProblem(config, captureProblemFor(&job, reason))
+		message := "Cairn skipped saving this session's notes: " + reason + "."
+		if where != "" {
+			message += " Details: " + where
+		}
+		out, _ := encoded(display.SystemMessage(message, display.DefaultMaxBytes), false)
+		return Result{Stdout: string(out) + "\n"}, true
 	}
 	trace["outcome"] = "queued"
 	trace["capture_queue"] = "queued"
-	if !startCaptureWorker(queue, argv, environment) {
+	if !startCaptureWorker(queue, argv, environment, job.Owner) {
 		trace["capture_queue"] = "worker_not_started"
 	}
 	return Result{Stdout: "{}\n"}, true
@@ -241,7 +332,7 @@ func captureMarkCompaction(ctx context.Context, config *value.Value, session str
 		return false
 	}
 	path := filepath.Join(dir, session+".json")
-	return statefile.LegacyLock(ctx, filepath.Join(dir, session+".lock"), 2*time.Second, func() error {
+	return statefile.LegacyLock(ctx, filepath.Join(dir, session+".lock"), captureHookWait, func() error {
 		state, err := captureState(path)
 		if err != nil {
 			return err
@@ -267,34 +358,54 @@ func readCaptureJob(path string) (*captureJob, error) {
 	return &job, nil
 }
 
+// captureSync makes a written file or directory durable; tests replace it.
+var captureSync = func(f *os.File) error { return f.Sync() }
+
+// writeCaptureJob replaces a job so that a crash leaves the old or the new
+// record, never a torn one, and the new one survives once it returns.
 func writeCaptureJob(path string, job *captureJob) error {
 	raw, err := json.Marshal(job)
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".job-")
+	return captureWriteFile(path, ".job-", raw)
+}
+
+func captureWriteFile(path, prefix string, raw []byte) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, prefix)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err = f.Write(raw); err != nil {
-		f.Close()
+	if _, err = f.Write(raw); err == nil {
+		err = captureSync(f)
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
 		return err
 	}
-	if err = f.Close(); err != nil {
+	if err = os.Rename(f.Name(), path); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return captureSync(d)
 }
 
 // enqueueCaptureJob writes or merges the session's job. A newer event of the
 // same session replaces the waiting one's values and keeps the stronger
 // event name, so one save covers both.
-func enqueueCaptureJob(queue string, job captureJob, now time.Time) error {
+func enqueueCaptureJob(queue string, job captureJob, now time.Time, wait time.Duration) error {
 	if err := os.MkdirAll(queue, 0o700); err != nil {
 		return err
 	}
-	return withQueueLock(queue, func() error {
+	return withQueueLock(queue, wait, func() error {
 		path := captureJobPath(queue, job.Session)
 		job.Generation, job.QueuedAt = 1, now
 		event, err := value.DecodeBytes(job.Event, 0)
@@ -303,7 +414,7 @@ func enqueueCaptureJob(queue string, job captureJob, now time.Time) error {
 		}
 		name := text(event.Get("hook_event_name"))
 		if old, err := readCaptureJob(path); err == nil && old.Installation == job.Installation && old.Session == job.Session {
-			job.Generation, job.QueuedAt = old.Generation+1, old.QueuedAt
+			job.Generation, job.QueuedAt, job.Storing = old.Generation+1, old.QueuedAt, old.Storing
 			if previous, err := value.DecodeBytes(old.Event, 0); err == nil && captureEventRank(text(previous.Get("hook_event_name"))) > captureEventRank(name) {
 				name = text(previous.Get("hook_event_name"))
 				event.Set("hook_event_name", value.Text(name))
@@ -323,8 +434,8 @@ func enqueueCaptureJob(queue string, job captureJob, now time.Time) error {
 	})
 }
 
-func withQueueLock(queue string, run func() error) error {
-	return lockFile(context.Background(), filepath.Join(queue, "queue.lock"), 5*time.Second, run)
+func withQueueLock(queue string, wait time.Duration, run func() error) error {
+	return lockFile(context.Background(), filepath.Join(queue, "queue.lock"), wait, run)
 }
 
 func lockFile(ctx context.Context, path string, wait time.Duration, run func() error) error {
@@ -366,14 +477,35 @@ func tryWorkerLock(queue string) *os.File {
 }
 
 // startCaptureWorker starts a worker unless one is running. A running worker
-// looks for jobs again after it releases worker.lock.
-func startCaptureWorker(queue string, argv, environment []string) bool {
-	lock := tryWorkerLock(queue)
-	if lock == nil {
-		return true
+// looks for jobs again after it releases worker.lock. A job with an owner
+// gets its own worker, which inherits the hook's credentials and waits for
+// worker.lock.
+func startCaptureWorker(queue string, argv, environment []string, owner string) bool {
+	if owner == "" {
+		lock := tryWorkerLock(queue)
+		if lock == nil {
+			return true
+		}
+		lock.Close()
 	}
-	lock.Close()
-	return spawnCaptureWorker(argv, environment, filepath.Base(queue)) == nil
+	return spawnCaptureWorker(argv, environment, captureWorkerUnit(filepath.Base(queue), owner == ""), owner) == nil
+}
+
+// captureWorkerUnit names a worker's scope. The installation's shared worker
+// has one fixed name, so hooks that start it together start it once; a
+// worker for an owned job, and a successor, get their own.
+func captureWorkerUnit(installation string, shared bool) string {
+	unit := "cairn-capture-" + installation[:min(12, len(installation))]
+	if !shared {
+		unit += "-" + captureRandom(4)
+	}
+	return unit
+}
+
+func captureRandom(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // sweepCaptureQueue starts a worker for jobs that an ended session left,
@@ -385,44 +517,22 @@ func sweepCaptureQueue(ctx context.Context, config *value.Value, environment []s
 		return
 	}
 	if _, queue, err := captureInstallation(config); err == nil && len(captureJobFiles(queue)) > 0 {
-		startCaptureWorker(queue, argv, environment)
+		startCaptureWorker(queue, argv, environment, "")
 	}
 }
 
-// spawnCaptureWorker runs the worker as a transient systemd user service, so
-// it outlives the harness and its terminal, and otherwise as a process in its
-// own session. No value is put on a command line: the service starts with
-// the user manager's environment and the process with the named values.
-var spawnCaptureWorker = func(argv, environment []string, installation string) error {
-	named, _ := captureJobEnvironment(environment)
-	if named == nil {
-		named = map[string]string{}
-		for _, entry := range environment {
-			if k, v, ok := strings.Cut(entry, "="); ok && (k == "HOME" || k == "PATH" || k == "XDG_RUNTIME_DIR") {
-				named[k] = v
-			}
-		}
-	}
-	var env []string
-	for k, v := range named {
-		env = append(env, k+"="+v)
-	}
-	if lookupEnvironment(environment, "XDG_RUNTIME_DIR") != "" {
+// spawnCaptureWorker starts a worker detached from the hook. With the user's
+// systemd manager it runs in a transient scope of its own, so it outlives
+// the harness and its terminal; otherwise it is a process in its own
+// session. Either way it inherits only the named values, the owner's
+// credentials and the bus address; no value is put on a command line.
+var spawnCaptureWorker = func(argv, environment []string, unit, owner string) error {
+	env := captureWorkerEnvironment(environment, owner)
+	command := argv
+	if captureUserManager(environment) {
 		if systemd, err := exec.LookPath("systemd-run"); err == nil {
-			suffix := make([]byte, 4)
-			_, _ = rand.Read(suffix)
-			// It only asks the user manager to start the unit, so a session
-			// start that sweeps is not held up for long.
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			command := exec.CommandContext(ctx, systemd, append([]string{"--user", "--no-block", "--collect", "--quiet",
-				"--unit=cairn-capture-" + installation[:min(12, len(installation))] + "-" + hex.EncodeToString(suffix),
-				"--property=RuntimeMaxSec=" + strconv.Itoa(int(CaptureWorkerDeadline/time.Second)),
-				"--property=StandardOutput=null", "--"}, argv...)...)
-			command.Env = environment
-			if command.Run() == nil {
-				return nil
-			}
+			command = append([]string{systemd, "--user", "--scope", "--collect", "--quiet", "--unit=" + unit,
+				"--property=RuntimeMaxSec=" + strconv.Itoa(int(CaptureWorkerDeadline/time.Second)), "--"}, argv...)
 		}
 	}
 	null, err := os.Open(os.DevNull)
@@ -430,14 +540,49 @@ var spawnCaptureWorker = func(argv, environment []string, installation string) e
 		return err
 	}
 	defer null.Close()
-	command := exec.Command(argv[0], argv[1:]...)
-	command.Env, command.Dir = env, "/"
-	command.Stdin, command.Stdout, command.Stderr = null, null, null
-	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err = command.Start(); err != nil {
+	process := exec.Command(command[0], command[1:]...)
+	process.Env, process.Dir = env, "/"
+	process.Stdin, process.Stdout, process.Stderr = null, null, null
+	process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err = process.Start(); err != nil {
 		return err
 	}
-	return command.Process.Release()
+	return process.Process.Release()
+}
+
+// captureWorkerEnvironment is what a worker inherits from the hook or worker
+// that starts it: the named values and the bus address, and for an owned
+// job the owner and its credentials.
+func captureWorkerEnvironment(environment []string, owner string) []string {
+	named, secret := captureJobEnvironment(environment)
+	var env []string
+	for k, v := range named {
+		env = append(env, k+"="+v)
+	}
+	if owner != "" {
+		env = append(env, captureOwnerEnv+"="+owner)
+		for _, name := range secret {
+			env = append(env, name+"="+lookupEnvironment(environment, name))
+		}
+	}
+	if bus := lookupEnvironment(environment, "DBUS_SESSION_BUS_ADDRESS"); bus != "" {
+		env = append(env, "DBUS_SESSION_BUS_ADDRESS="+bus)
+	}
+	sort.Strings(env)
+	return env
+}
+
+// captureUserManager reports a reachable user bus for systemd-run --user.
+func captureUserManager(environment []string) bool {
+	if bus := lookupEnvironment(environment, "DBUS_SESSION_BUS_ADDRESS"); bus != "" {
+		return true
+	}
+	runtime := lookupEnvironment(environment, "XDG_RUNTIME_DIR")
+	if runtime == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(runtime, "bus"))
+	return err == nil && info.Mode()&os.ModeSocket != 0
 }
 
 func lookupEnvironment(environment []string, name string) string {
@@ -463,14 +608,55 @@ func captureJobFiles(queue string) []string {
 	return out
 }
 
+// captureRunnable counts the jobs this worker can run now or once they are
+// ready: valid jobs without an owner, and the job it was started for.
+func captureRunnable(queue, owner string) int {
+	n := 0
+	now := time.Now()
+	for _, file := range captureJobFiles(queue) {
+		job, err := readCaptureJob(file)
+		if state, _ := captureJobState(job, err, filepath.Base(queue), owner, now); state == "ready" || state == "wait" {
+			n++
+		}
+	}
+	return n
+}
+
+// captureJobState says what a worker does with a job: "drop" it with the
+// reason, "skip" another worker's job, "wait" until it is ready, or run it
+// when "ready".
+func captureJobState(job *captureJob, err error, installation, owner string, now time.Time) (string, string) {
+	switch {
+	case err != nil || !validCaptureJob(job, installation):
+		return "drop", "its job record was not valid"
+	case now.Sub(job.QueuedAt) > captureJobExpiry:
+		return "drop", "it waited more than a week for a worker"
+	case job.Storing != 0 && job.Storing == job.Generation:
+		return "drop", "its worker stopped while storing the notes, so some may be saved; it was not selected again"
+	case job.Attempts >= captureJobAttempts:
+		return "drop", "its worker stopped before finishing, " + strconv.Itoa(job.Attempts) + " times"
+	case job.Owner != "" && job.Owner != owner:
+		if now.After(job.ReadyAt.Add(CaptureWorkerDeadline + 5*time.Minute)) {
+			return "drop", "the worker started with its credentials stopped before running it"
+		}
+		return "skip", ""
+	// No job waits longer than the Stop limit, even if the clock went back
+	// after it was written.
+	case job.ReadyAt.After(now) && !job.ReadyAt.After(now.Add(captureStopMaxDelay)):
+		return "wait", ""
+	}
+	return "ready", ""
+}
+
 type captureJobOutcome int
 
 const (
-	captureJobDone  captureJobOutcome = iota // saved, nothing to save, or refused
+	captureJobDone  captureJobOutcome = iota // saved, nothing to save, or failed
 	captureJobRetry                          // stopped before the selector ran
 )
 
-// captureJobRunner runs one admitted job; tests replace it.
+// captureJobRunner runs one admitted job and reports why it failed, if it
+// did; tests replace it.
 var captureJobRunner = runCaptureJob
 
 // captureWorkerIdle runs when a worker has found nothing to do and is about
@@ -487,8 +673,22 @@ func RunCaptureWorker(ctx context.Context, config *value.Value) {
 }
 
 func captureWorkerLoop(ctx context.Context, config *value.Value, queue string, claimUntil time.Time) {
+	owner := os.Getenv(captureOwnerEnv)
 	lock := tryWorkerLock(queue)
+	// The worker of an owned job waits its turn: no other worker can run it.
+	for lock == nil && owner != "" && captureRunnableOwned(queue, owner) && time.Now().Before(claimUntil) && ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case <-time.After(200 * time.Millisecond):
+		}
+		lock = tryWorkerLock(queue)
+	}
 	if lock == nil {
+		if owner != "" && !time.Now().Before(claimUntil) && captureRunnableOwned(queue, owner) {
+			if argv := captureWorkerArgv(ctx); argv != nil {
+				_ = spawnCaptureWorker(argv, os.Environ(), captureWorkerUnit(filepath.Base(queue), false), owner)
+			}
+		}
 		return
 	}
 	defer func() {
@@ -496,21 +696,33 @@ func captureWorkerLoop(ctx context.Context, config *value.Value, queue string, c
 			lock.Close()
 		}
 	}()
+	progressed := false
 	for ctx.Err() == nil {
 		if !time.Now().Before(claimUntil) {
 			lock.Close()
 			lock = nil
-			if len(captureJobFiles(queue)) > 0 {
+			// A worker that ran nothing, as when its queue cannot be
+			// written, starts no successor.
+			if progressed && captureRunnable(queue, owner) > 0 {
 				if argv := captureWorkerArgv(ctx); argv != nil {
-					_ = spawnCaptureWorker(argv, os.Environ(), filepath.Base(queue))
+					_ = spawnCaptureWorker(argv, os.Environ(), captureWorkerUnit(filepath.Base(queue), false), owner)
 				}
 			}
 			return
 		}
-		path, job, waiting := claimCaptureJob(queue, time.Now())
+		path, job, waiting, problems := claimCaptureJob(queue, time.Now(), owner)
+		for _, problem := range problems {
+			recordCaptureProblem(config, problem)
+		}
 		if job != nil {
-			outcome := captureJobRunner(ctx, config, job)
-			settleCaptureJob(queue, path, job, outcome, time.Now())
+			progressed = true
+			storing := func() error { return markCaptureStoring(queue, path, job) }
+			outcome, reason := captureJobRunner(ctx, config, job, storing)
+			if problem := settleCaptureJob(queue, path, job, outcome, reason, time.Now()); problem != nil {
+				recordCaptureProblem(config, *problem)
+			} else if outcome == captureJobDone && reason != "" {
+				recordCaptureProblem(config, captureProblemFor(job, reason))
+			}
 			continue
 		}
 		if waiting {
@@ -523,7 +735,7 @@ func captureWorkerLoop(ctx context.Context, config *value.Value, queue string, c
 		captureWorkerIdle()
 		lock.Close()
 		lock = nil
-		if len(captureJobFiles(queue)) == 0 {
+		if captureRunnable(queue, owner) == 0 {
 			return
 		}
 		if lock = tryWorkerLock(queue); lock == nil {
@@ -532,14 +744,32 @@ func captureWorkerLoop(ctx context.Context, config *value.Value, queue string, c
 	}
 }
 
-// claimCaptureJob takes the job that has been ready longest and counts the
-// attempt before it runs, so a job that kills its worker is not retried for
-// ever. waiting reports jobs that are not ready yet.
-func claimCaptureJob(queue string, now time.Time) (string, *captureJob, bool) {
+func captureRunnableOwned(queue, owner string) bool {
+	for _, file := range captureJobFiles(queue) {
+		if job, err := readCaptureJob(file); err == nil && job.Owner == owner {
+			return true
+		}
+	}
+	return false
+}
+
+// claimCaptureJob takes the job that has been ready longest and records the
+// attempt durably before it runs, so a job that kills its worker is not
+// retried for ever; an attempt that cannot be recorded is not run. waiting
+// reports jobs that are not ready yet. Jobs that can no longer be run are
+// removed and returned as problems.
+func claimCaptureJob(queue string, now time.Time, owner string) (string, *captureJob, bool, []captureProblem) {
 	var path string
 	var claimed *captureJob
+	var problems []captureProblem
 	waiting := false
-	_ = withQueueLock(queue, func() error {
+	installation := filepath.Base(queue)
+	drop := func(file string, job *captureJob, reason string) {
+		if os.Remove(file) == nil {
+			problems = append(problems, captureProblemFor(job, reason))
+		}
+	}
+	err := withQueueLock(queue, captureWorkerWait, func() error {
 		type ready struct {
 			path string
 			job  *captureJob
@@ -547,69 +777,182 @@ func claimCaptureJob(queue string, now time.Time) (string, *captureJob, bool) {
 		var candidates []ready
 		for _, file := range captureJobFiles(queue) {
 			job, err := readCaptureJob(file)
-			if err != nil || now.Sub(job.QueuedAt) > captureJobExpiry || job.Attempts >= captureJobAttempts {
-				_ = os.Remove(file)
-				continue
-			}
-			// No job waits longer than the Stop limit, even if the clock
-			// went back after it was written.
-			if job.ReadyAt.After(now) && !job.ReadyAt.After(now.Add(captureStopMaxDelay)) {
+			switch state, reason := captureJobState(job, err, installation, owner, now); state {
+			case "drop":
+				drop(file, job, reason)
+			case "wait":
 				waiting = true
-				continue
+			case "ready":
+				candidates = append(candidates, ready{file, job})
 			}
-			candidates = append(candidates, ready{file, job})
 		}
 		if len(candidates) == 0 {
 			return nil
 		}
 		sort.Slice(candidates, func(i, j int) bool { return candidates[i].job.ReadyAt.Before(candidates[j].job.ReadyAt) })
-		path, claimed = candidates[0].path, candidates[0].job
-		claimed.Attempts++
-		return writeCaptureJob(path, claimed)
+		candidate := candidates[0]
+		candidate.job.Attempts++
+		if err := writeCaptureJob(candidate.path, candidate.job); err != nil {
+			return err
+		}
+		path, claimed = candidate.path, candidate.job
+		return nil
 	})
-	if claimed == nil {
-		return "", nil, waiting
+	// A claim that could not be recorded is not run; the worker waits and
+	// tries again until its claim time ends.
+	if err != nil {
+		waiting = true
 	}
-	return path, claimed, true
+	if claimed == nil {
+		return "", nil, waiting, problems
+	}
+	return path, claimed, true, problems
 }
 
-// settleCaptureJob removes a finished job unless a newer event replaced it
-// while it ran; that one runs next and saves the newer dialogue.
-func settleCaptureJob(queue, path string, ran *captureJob, outcome captureJobOutcome, now time.Time) {
-	_ = withQueueLock(queue, func() error {
+// markCaptureStoring records, durably, that the claimed generation's notes
+// are about to be stored. A newer generation queued meanwhile is not marked:
+// it holds dialogue the running selection has not seen.
+func markCaptureStoring(queue, path string, ran *captureJob) error {
+	return withQueueLock(queue, captureWorkerWait, func() error {
 		current, err := readCaptureJob(path)
-		if err != nil || current.Generation != ran.Generation {
-			return nil
+		if err != nil {
+			return err
 		}
-		if outcome == captureJobDone || current.Attempts >= captureJobAttempts {
-			return os.Remove(path)
-		}
-		current.ReadyAt = now.Add(time.Duration(current.Attempts) * 10 * time.Second)
-		current.LastError = "lock_busy"
+		current.Storing = ran.Generation
 		return writeCaptureJob(path, current)
 	})
 }
 
+// settleCaptureJob removes a finished job unless a newer event replaced it
+// while it ran; that one runs next and saves the newer dialogue. A retried
+// job that has used its attempts is removed and returned as a problem.
+func settleCaptureJob(queue, path string, ran *captureJob, outcome captureJobOutcome, reason string, now time.Time) *captureProblem {
+	var problem *captureProblem
+	_ = withQueueLock(queue, captureWorkerWait, func() error {
+		current, err := readCaptureJob(path)
+		if err != nil || current.Generation != ran.Generation {
+			return nil
+		}
+		if outcome == captureJobDone {
+			return os.Remove(path)
+		}
+		if current.Attempts >= captureJobAttempts {
+			if err = os.Remove(path); err == nil {
+				p := captureProblemFor(current, "it was tried "+strconv.Itoa(current.Attempts)+" times: "+reason)
+				problem = &p
+			}
+			return err
+		}
+		current.ReadyAt = now.Add(time.Duration(current.Attempts) * 10 * time.Second)
+		current.LastError = reason
+		return writeCaptureJob(path, current)
+	})
+	return problem
+}
+
 // runCaptureJob admits and runs one job as its hook would have, with the
-// job's directory and named values.
-func runCaptureJob(ctx context.Context, config *value.Value, job *captureJob) captureJobOutcome {
+// job's directory and named values, and the credentials its worker
+// inherited. It reports why the save failed, if it did.
+func runCaptureJob(ctx context.Context, config *value.Value, job *captureJob, storing func() error) (captureJobOutcome, string) {
 	event, err := value.DecodeBytes(job.Event, 0)
 	if err != nil || event.Kind != value.Object {
-		return captureJobDone
+		return captureJobDone, "its job record was not valid"
 	}
-	var environment []string
-	for k, v := range job.Environment {
-		environment = append(environment, k+"="+v)
+	switch captureTranscriptState(text(event.Get("transcript_path")), job.Session) {
+	case "gone":
+		return captureJobDone, "its transcript is gone"
+	case "foreign":
+		return captureJobDone, "its transcript belongs to another session"
+	case "partial":
+		// The harness is still writing its last record. The final attempt
+		// reads what is there, and reports the failure if that fails.
+		if job.Attempts < captureJobAttempts {
+			return captureJobRetry, "the transcript's last record was incomplete"
+		}
 	}
-	sort.Strings(environment)
+	environment := captureSelectorEnvironment(job)
 	jobCtx, cancel := context.WithTimeout(ctx, captureJobBudget)
 	defer cancel()
-	jobCtx = context.WithValue(jobCtx, captureJobKey{}, &queuedCapture{environment: environment})
+	jobCtx = context.WithValue(jobCtx, captureJobKey{}, &queuedCapture{environment: environment, storing: storing})
 	// The hook already passed the session's activation; the binding governs
 	// recall and inbox context, which a capture does not produce.
 	result := runMemory(jobCtx, config.Without("inbox_recall_binding"), event, false, job.Directory, environment, true, nil)
 	if result.ExitCode != 0 && result.Trace["stage"] == "lock_attempt" {
-		return captureJobRetry
+		return captureJobRetry, "another capture held the session"
 	}
-	return captureJobDone
+	if result.ExitCode != 0 {
+		return captureJobDone, captureFailureReason(result.Stderr)
+	}
+	if dropped, ok := result.Trace["dropped"].([]string); ok && len(dropped) != 0 {
+		return captureJobDone, "it saved the other notes but dropped " + strconv.Itoa(len(dropped)) + ": " + strings.Join(dropped, "; ")
+	}
+	return captureJobDone, ""
+}
+
+// captureSelectorEnvironment is a job's named values and, for an owned job,
+// the credentials its worker inherited.
+func captureSelectorEnvironment(job *captureJob) []string {
+	var environment []string
+	for k, v := range job.Environment {
+		environment = append(environment, k+"="+v)
+	}
+	for _, name := range job.Credentials {
+		environment = append(environment, name+"="+os.Getenv(name))
+	}
+	sort.Strings(environment)
+	return environment
+}
+
+// captureFailureReason keeps the labelled message of a failed capture.
+func captureFailureReason(stderr string) string {
+	for _, line := range strings.Split(stderr, "\n") {
+		if message, ok := strings.CutPrefix(line, "Cairn lifecycle: "); ok {
+			return strings.TrimSuffix(message, "; use native tools or an explicit handoff.")
+		}
+	}
+	if _, class, ok := strings.Cut(strings.SplitN(stderr, "\n", 2)[0], "error_class="); ok {
+		return "the capture failed (" + class + ")"
+	}
+	return "the capture failed"
+}
+
+var captureUUID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+// captureTranscriptState checks a job's transcript before it is read: gone,
+// still being written ("partial"), or plainly another session's
+// ("foreign"): named for another session, as Claude Code and Codex name
+// theirs, or opening with another Codex session's record.
+func captureTranscriptState(path, session string) string {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "gone"
+	}
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if id := captureUUID.FindAllString(filepath.Base(path), -1); len(id) != 0 && captureUUID.MatchString(session) && strings.HasSuffix(path, ".jsonl") && id[len(id)-1] != session {
+		return "foreign"
+	}
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return ""
+	}
+	last := make([]byte, 1)
+	if _, err = f.ReadAt(last, info.Size()-1); err == nil && last[0] != '\n' {
+		return "partial"
+	}
+	head := make([]byte, min(info.Size(), 1<<20))
+	n, _ := f.ReadAt(head, 0)
+	line, _, _ := strings.Cut(string(head[:n]), "\n")
+	var first struct {
+		Type    string `json:"type"`
+		Payload struct {
+			ID *string `json:"id"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal([]byte(line), &first) == nil && first.Type == "session_meta" && first.Payload.ID != nil && *first.Payload.ID != session {
+		return "foreign"
+	}
+	return ""
 }

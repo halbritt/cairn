@@ -250,6 +250,13 @@ func runCapture(ctx context.Context, config, event *value.Value, directory strin
 				if err != nil {
 					return err
 				}
+				if dropped := state.Get("last_capture").Get("dropped"); dropped != nil && dropped.Kind == value.Array {
+					var reasons []string
+					for _, reason := range dropped.Items {
+						reasons = append(reasons, text(reason))
+					}
+					trace["dropped"] = reasons
+				}
 				if value.SameText(event.Get("hook_event_name"), "PreCompact") && queuedRun(ctx) == nil {
 					state.Set("compaction_epoch", integer(number(state.Get("compaction_epoch"))+1))
 				}

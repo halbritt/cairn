@@ -491,28 +491,45 @@ transcript, selects and saves. Claude Code exits without waiting for capture.
   as `ANTHROPIC_BASE_URL` or `AWS_PROFILE`, certificate paths and proxy
   settings. It never holds a prompt, dialogue, a reply or a credential. A
   session has one job; a newer event replaces the waiting values and keeps the
-  stronger event, so one selection covers both.
-- When the user's systemd manager is reachable, the worker is a transient user
-  service named `cairn-capture-*`, which outlives the terminal. Otherwise it
-  is a process in its own session, which ends with the terminal's scope if
-  that scope is stopped. No value is passed on a command line.
+  stronger event, so one selection covers both. Job writes and claims are
+  synced to disk before they count.
+- A credential (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+  `CLAUDE_CODE_OAUTH_TOKEN`, an AWS key, `GOOGLE_APPLICATION_CREDENTIALS`, or a
+  provider or proxy URL with a user, password or query) stays out of the job,
+  which records only its name. The hook starts a worker of the job's own that
+  inherits the value; only that worker runs the job.
+- When the user's systemd manager is reachable, a worker runs in a transient
+  scope of its own, `cairn-capture-*`, which outlives the terminal. Hooks that
+  start the installation's worker together name the same scope, so one starts.
+  Otherwise the worker is a process in its own session, which ends with the
+  terminal's scope if that scope is stopped. No value is passed on a command
+  line.
 - The worker runs jobs one at a time and admits each again: a
-  `.cairn-no-memory` marker added after the hook drops the job. Selection gets
-  at least 120 seconds, or `selector_timeout_ms` when that is longer.
+  `.cairn-no-memory` marker added after the hook drops the job. It accepts only
+  jobs that a hook of its installation writes. Selection gets at least 120
+  seconds, or `selector_timeout_ms` when that is longer.
 - `PreCompact` counts the compaction in the hook, so recall after compaction
   offers notes again before the queued capture finishes.
-- A session start starts a worker when jobs wait and none runs, so jobs of an
-  ended session do not wait for that session. A job that stopped before
-  selection because another capture held its session is tried up to three
-  times; a failed selection is not repeated, as before. Jobs older than a week
-  are dropped.
+- Every session start of a checked entry starts a worker when jobs wait and
+  none runs, so jobs of an ended session do not wait for that session.
+- A job stopped before selection, because another capture held its session or
+  the transcript's last record was still being written, is tried up to three
+  times. A failed selection is not repeated, as before. A worker stopped while
+  it stored notes leaves the job marked, and the job is not selected again,
+  because a second selection could store a different set.
 
-The capture runs in the hook as before when a job could not carry what its
-selector needs: when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
-`CLAUDE_CODE_OAUTH_TOKEN`, an AWS key or `GOOGLE_APPLICATION_CREDENTIALS` is
-set, when a proxy URL names a user, or when the event has no transcript. The
-unchecked `memory --config` entry, and events that supply their own dialogue,
-also capture in the hook.
+The hook never waits long and never selects in its own time. When it cannot
+write the job within a quarter of a second, or at all, it skips that save and
+its reply says so. When there is no transcript to read, or the event supplies
+its own dialogue, the hook handles the event at once without a selector, as
+before; the unchecked `memory --config` entry also captures in the hook.
+
+A save that finally fails is not silent. The skipped save, a failed or
+stopped selection, a transcript that is gone or belongs to another session, a
+dropped note, and a job that waited more than a week are each recorded under
+`<state_dir>/capture-problems/<installation>/` with the reason. The next
+session start of the same installation shows one short warning that names the
+record, or the directory when there are several, and marks them shown.
 
 ## Bounds and failures
 

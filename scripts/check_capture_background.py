@@ -9,8 +9,14 @@ records each call and sleeps; it never calls a provider. The probe shows:
   selected note afterwards;
 - the selector gets the hook's named values and nothing else from it;
 - quick Codex Stops make one selector call;
-- with a systemd user manager, the worker is a transient user service that
-  survives the end of the hook's own scope (as when a terminal closes).
+- with a systemd user manager, the worker runs in a transient scope of its
+  own that survives the end of the hook's own scope (as when a terminal
+  closes);
+- a credential reaches the selector through the worker's inherited
+  environment and never enters the job;
+- a broken note title is repaired, an unusable one drops only that note, and
+  that drop and a failed selection are each warned about once, at the next
+  session start, with where the reason is.
 
 Without a user manager the worker runs as a process in its own session, and
 the systemd checks are reported as skipped.
@@ -41,11 +47,20 @@ with open(calls, "a") as out:
     out.write(json.dumps(dict(marker=marker, started=started, finished=time.time(),
         messages=len(excerpt["messages"]), event=excerpt["event"],
         claude_config_dir=os.environ.get("CLAUDE_CONFIG_DIR"),
+        api_key_inherited=os.environ.get("ANTHROPIC_API_KEY") == "fixture-api-key-value",
         leaked=sorted(k for k in os.environ if k.startswith("PROBE_")))) + "\n")
+if marker == "FAILSEL":
+    print(json.dumps(dict(type="result", is_error=True, result="fixture selection failure")))
+    sys.exit(0)
+memories = [dict(record_id=None, kind="lesson", title="Background capture " + marker,
+                 body=marker + " fixture lesson saved by the background capture worker.")]
+if marker == "TITLES":
+    memories = [dict(record_id=None, kind="lesson", title='Quoted "TITLES" title',
+                     body="TITLES fixture lesson with a repaired title."),
+                dict(record_id=None, kind="decision", title="\x1c",
+                     body="TITLESDROP fixture lesson whose title cannot be repaired.")]
 print(json.dumps(dict(type="result", is_error=False, structured_output=dict(
-    checkpoint=None, workstream=None, checkpoint_state=None,
-    memories=[dict(record_id=None, kind="lesson", title="Background capture " + marker,
-                   body=marker + " fixture lesson saved by the background capture worker.")]))))
+    checkpoint=None, workstream=None, checkpoint_state=None, memories=memories))))
 ''' % SLEEP
 
 
@@ -197,8 +212,8 @@ def check(binary):
         if managed:
             units = subprocess.run(["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend",
                                     "cairn-capture-*"], env=host.env, capture_output=True, text=True, timeout=10)
-            require(units.returncode == 0 and "cairn-capture-" in units.stdout,
-                    f"no transient worker service: {units.stdout} {units.stderr}")
+            require(units.returncode == 0 and "cairn-capture-" in units.stdout and ".scope" in units.stdout,
+                    f"no transient worker scope: {units.stdout} {units.stderr}")
         require(saved("CODEXSTOPS") == 0, "the debounced job ran before the quiet time")
         wait_saved("CODEXSTOPS")
         codex_calls = [c for c in selector_calls()[before:] if c["marker"] == "CODEXSTOPS"]
@@ -232,23 +247,81 @@ def check(binary):
                            capture_output=True, timeout=30)
             runner.wait(timeout=30)
 
+        # The unbound entries' session start needs no inbox state, so the
+        # session-start checks use them.
+        unbound_launcher, unbound_state = stage("claude", unbound=True)
+
+        def session_start(env):
+            start = dict(hook_event_name="SessionStart", session_id=str(uuid.uuid4()), cwd=str(work),
+                         source="startup", transcript_path=str(work / "next.jsonl"))
+            result = subprocess.run([launchers["claude-unbound"]["memory_launcher"]], input=json.dumps(start),
+                                    capture_output=True, text=True, env=env, cwd=work, timeout=60)
+            require(result.returncode == 0, f"SessionStart: {result.stdout} {result.stderr}")
+            return json.loads(result.stdout or "{}").get("systemMessage", "")
+
+        def end(marker, env):
+            session = str(uuid.uuid4())
+            transcript = work / f"{session}.jsonl"
+            claude_transcript(transcript, marker, 4)
+            return hook(unbound_launcher, dict(hook_event_name="SessionEnd", session_id=session,
+                        transcript_path=str(transcript), cwd=str(work), reason="prompt_input_exit"), env)
+
+        def wait_idle(state, limit=60):
+            deadline = time.monotonic() + limit
+            while queued(state) and time.monotonic() < deadline:
+                time.sleep(0.5)
+            require(not queued(state), f"jobs left: {queued(state)}")
+
+        # A credential reaches the selector only through the worker's
+        # inherited environment.
+        key_env = dict(claude_env if managed else process_env, ANTHROPIC_API_KEY="fixture-api-key-value")
+        elapsed, _ = end("APIKEY", key_env)
+        require(elapsed < SLEEP, f"a hook with a credential took {elapsed:.1f}s")
+        job = json.loads(next((unbound_state / "capture-queue").glob("*/*.json")).read_text())
+        require("fixture-api-key-value" not in json.dumps(job) and job.get("credentials") == ["ANTHROPIC_API_KEY"],
+                f"credential job {job}")
+        wait_saved("APIKEY")
+        require([c["api_key_inherited"] for c in selector_calls() if c["marker"] == "APIKEY"] == [True],
+                "the selector did not get the hook's credential")
+        wait_idle(unbound_state)
+        results["credential"] = dict(hook_seconds=round(elapsed, 2), in_job=False, reached_selector=True,
+                                     worker="scope" if managed else "process")
+
+        # A broken title is repaired; an unusable one drops only its note,
+        # and the next session start says so once.
+        end("TITLES", process_env)
+        wait_saved("TITLES")
+        wait_idle(unbound_state)
+        body = sql("SELECT body FROM cairn.record_version WHERE body LIKE '%TITLES fixture lesson%'")
+        require(body.startswith("work: Quoted 'TITLES' title"), f"repaired note {body!r}")
+        require(int(sql("SELECT count(*) FROM cairn.record_version WHERE body LIKE '%TITLESDROP%'")) == 0,
+                "the note with an unusable title was saved")
+        warning = session_start(process_env)
+        require("dropped 1" in warning and "capture-problems" in warning, f"warning {warning!r}")
+        require(session_start(process_env) == "", "warned twice")
+        # A failed selection is warned about at the next session start.
+        end("FAILSEL", process_env)
+        deadline = time.monotonic() + 60
+        while (not [c for c in selector_calls() if c["marker"] == "FAILSEL"] or queued(unbound_state)) \
+                and time.monotonic() < deadline:
+            time.sleep(0.5)
+        time.sleep(1)
+        warning = session_start(process_env)
+        require("selection failed" in warning and "capture-problems" in warning, f"warning {warning!r}")
+        results["warnings"] = dict(title_repaired=True, dropped_note_warned=True, failed_selection_warned=True,
+                                   warned_once=True)
+
         if managed:
-            # A worker started as a user service outlives the hook's scope.
+            # A worker in a scope of its own outlives the hook's scope.
             scope_end("SCOPEKILL", True, claude_launcher)
             wait_saved("SCOPEKILL")
             # A worker started as a process dies with that scope. Its job
-            # stays queued, and the next session start runs it. This uses
-            # the unbound entries, whose session start needs no inbox state.
-            unbound_launcher, unbound_state = stage("claude", unbound=True)
+            # stays queued, and the next session start runs it.
             scope_end("SCOPEPROC", False, unbound_launcher)
             time.sleep(SLEEP + 2)
             require(saved("SCOPEPROC") == 0 and queued(unbound_state),
                     "the process worker outlived its scope, so this check shows nothing")
-            start = dict(hook_event_name="SessionStart", session_id=str(uuid.uuid4()), cwd=str(work),
-                         source="startup", transcript_path=str(work / "next.jsonl"))
-            result = subprocess.run([launchers["claude-unbound"]["memory_launcher"]], input=json.dumps(start),
-                                    capture_output=True, text=True, env=process_env, cwd=work, timeout=60)
-            require(result.returncode == 0, f"SessionStart: {result.stdout} {result.stderr}")
+            session_start(process_env)
             wait_saved("SCOPEPROC")
             require(not queued(unbound_state), f"jobs left: {queued(unbound_state)}")
             results["scope_end"] = dict(systemd_worker="saved after the scope stopped",

@@ -168,6 +168,13 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 		return nil, err
 	}
 	input.Selection = selection
+	// A queued capture records that its save began before it stores
+	// anything, so a worker stopped from here on is not selected again.
+	if run := queuedRun(ctx); run != nil && run.storing != nil {
+		if err := run.storing(); err != nil {
+			return nil, fail("capture could not record that its save began; nothing was saved")
+		}
+	}
 	written, err := client.CommitCaptureSelection(ctx, input)
 	if written.Workstream != nil {
 		state.Set("workstream", value.Text(*written.Workstream))
