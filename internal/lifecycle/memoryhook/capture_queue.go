@@ -794,9 +794,12 @@ func captureWorkerLoop(ctx context.Context, config *value.Value, queue string, c
 			lock.Close()
 		}
 	}()
-	progressed := false
+	// A worker claims at least once after it takes worker.lock, so the
+	// worker of an owned job that got the lock as its claim time ended still
+	// runs that job; it alone has the job's credentials.
+	progressed, claimed := false, false
 	for ctx.Err() == nil {
-		if !time.Now().Before(claimUntil) {
+		if claimed && !time.Now().Before(claimUntil) {
 			lock.Close()
 			lock = nil
 			// A worker that ran nothing, as when its queue cannot be
@@ -811,6 +814,7 @@ func captureWorkerLoop(ctx context.Context, config *value.Value, queue string, c
 			}
 			return
 		}
+		claimed = true
 		path, job, waiting, problems, broken := claimCaptureJob(queue, time.Now(), owner)
 		for _, problem := range problems {
 			recordCaptureProblem(config, problem)

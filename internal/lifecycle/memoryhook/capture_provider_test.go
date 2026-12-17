@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -132,6 +134,45 @@ func TestWorkerSelectorLeavesNoProcessBehind(t *testing.T) {
 				t.Fatalf("%s: descendant %d still runs", tc.name, pid)
 			}
 			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// A worker signals its selector's process group only while the selector is
+// unreaped. Once it is reaped, its PID, which is the group's ID, may already
+// belong to an unrelated process group.
+func TestSelectorGroupIsSignalledOnlyBeforeReaping(t *testing.T) {
+	signal := captureSignalGroup
+	t.Cleanup(func() { captureSignalGroup = signal })
+	for _, tc := range []struct{ name, script string }{
+		{"exit", `printf done; exit 0`},
+		{"timeout", `exec /bin/sleep 60`},
+	} {
+		var mu sync.Mutex
+		var states []string
+		captureSignalGroup = func(pid int) {
+			state := "reaped"
+			if raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil {
+				_, rest, _ := strings.Cut(string(raw), ") ")
+				state, _, _ = strings.Cut(rest, " ")
+			}
+			mu.Lock()
+			states = append(states, state)
+			mu.Unlock()
+			signal(pid)
+		}
+		ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), captureJobKey{}, &queuedCapture{}), time.Second)
+		out, _, err := captureCommand(ctx, "/bin/sh", []string{"-c", tc.script}, nil, nil, t.TempDir(), value.Mapping())
+		cancel()
+		if (tc.name == "exit" && (err != nil || string(out) != "done")) || (tc.name == "timeout" && !captureTimedOut(err)) {
+			t.Fatalf("%s: %q %v", tc.name, out, err)
+		}
+		mu.Lock()
+		got := slices.Clone(states)
+		mu.Unlock()
+		t.Logf("%s: group signals with the selector in states %v", tc.name, got)
+		if len(got) == 0 || slices.Contains(got, "reaped") {
+			t.Fatalf("%s: the group was signalled with the selector in states %v", tc.name, got)
 		}
 	}
 }

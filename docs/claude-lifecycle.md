@@ -512,9 +512,12 @@ transcript, selects and saves. Claude Code exits without waiting for capture.
   that tried records that, and the next session start warns and tries again.
 - The selector runs in a process group of its own. Every process left in that
   group ends when the selector exits or its time runs out, so nothing outlives
-  the worker's selection. A worker that reaches its limit starts a successor
-  for the jobs left; the successor inherits credentials only while the job it
-  needs them for is still waiting.
+  the worker's selection. The group is signalled only before the selector is
+  reaped, while its ID cannot belong to another group. A worker that reaches
+  its limit starts a successor for the jobs left; the successor inherits
+  credentials only while the job it needs them for is still waiting. A worker
+  claims at least once after it gets `worker.lock`, so the worker started for
+  a job with credentials runs it even when it got the lock as its time ended.
 - A worker whose queue directory is gone, or whose `queue.lock` or
   `worker.lock` cannot be taken for a reason other than another holder,
   stops at once instead of waiting out its claim time. When the queue is

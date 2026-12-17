@@ -11,9 +11,12 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 )
@@ -216,6 +219,8 @@ type capturePipeResult struct {
 // In a capture worker the selector leads a process group of its own, and
 // every process left in that group ends when the selector exits or its
 // deadline passes; a hook cleans up only its direct child, as Source does.
+// The group is signalled only while the selector is unreaped, so its PID,
+// which is the group's ID, cannot belong to another process group yet.
 func captureCommand(ctx context.Context, executable string, argv []string, input []byte, env []string, directory string, observed *value.Value) (output []byte, status int, resultErr error) {
 	started := time.Now()
 	observed.Set("outcome", value.Text("incomplete"))
@@ -229,9 +234,13 @@ func captureCommand(ctx context.Context, executable string, argv []string, input
 	}
 	var command *exec.Cmd
 	group := queuedRun(ctx) != nil
+	var reaping sync.Mutex
+	reaped := false
 	endGroup := func() {
-		if group && command != nil && command.Process != nil {
-			_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+		reaping.Lock()
+		defer reaping.Unlock()
+		if group && !reaped && command != nil && command.Process != nil {
+			captureSignalGroup(command.Process.Pid)
 		}
 	}
 	var waited chan error
@@ -342,7 +351,27 @@ func captureCommand(ctx context.Context, executable string, argv []string, input
 	go read("stdout", outR)
 	go read("stderr", errR)
 	waited = make(chan error, 1)
-	go func() { waited <- command.Wait() }()
+	go func() {
+		if group {
+			// The exited selector stays a zombie until it is reaped, so its
+			// group is ended before that. A wait that fails leaves the group
+			// alone.
+			exited := captureWaitExited(command.Process.Pid) == nil
+			reaping.Lock()
+			if exited {
+				captureSignalGroup(command.Process.Pid)
+			}
+			reaped = true
+			if exited {
+				err := command.Wait()
+				reaping.Unlock()
+				waited <- err
+				return
+			}
+			reaping.Unlock()
+		}
+		waited <- command.Wait()
+	}()
 	var waitErr error
 	for exited := false; livePipes > 0 || !exited; {
 		select {
@@ -350,9 +379,9 @@ func captureCommand(ctx context.Context, executable string, argv []string, input
 			observed.Set("outcome", value.Text("timeout"))
 			return nil, 0, &hookError{class: "HookError", message: "command timed out; memory operation not confirmed", code: "TIMEOUT"}
 		case waitErr = <-waited:
+			// Its output is complete; what it left behind in its group has
+			// ended and held only pipes.
 			exited, waited = true, nil
-			// Its output is complete; what it left behind holds only pipes.
-			endGroup()
 		case result := <-results:
 			livePipes--
 			observePipe(result)
@@ -399,4 +428,17 @@ func captureMetric(v *value.Value, limit float64) (float64, bool) {
 		n, _ = strconv.ParseFloat(v.Integer, 64)
 	}
 	return n, !math.IsNaN(n) && !math.IsInf(n, 0) && n >= 0 && n <= limit
+}
+
+// captureSignalGroup ends a selector's process group.
+var captureSignalGroup = func(pid int) { _ = syscall.Kill(-pid, syscall.SIGKILL) }
+
+// captureWaitExited waits until a child has exited without reaping it.
+func captureWaitExited(pid int) error {
+	for {
+		var info unix.Siginfo
+		if err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOWAIT, nil); err != unix.EINTR {
+			return err
+		}
+	}
 }

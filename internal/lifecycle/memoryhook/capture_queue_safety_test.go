@@ -718,3 +718,21 @@ func TestHeldQueueLocksAreWaitedFor(t *testing.T) {
 		t.Fatalf("held queue.lock: job %v waiting %v broken %v", job, waiting, broken)
 	}
 }
+
+// The worker of an owned job that takes worker.lock as its claim time ends
+// still runs that job: no other worker has its credentials, and without a
+// run or a successor the job would only be dropped later.
+func TestOwnedWorkerThatGetsTheLockLateStillRunsItsJob(t *testing.T) {
+	f := newQueueFixture(t, "claude")
+	f.enqueueAt(f.event("SessionEnd", "owned"), time.Now().Add(-time.Second))
+	job := f.job("owned")
+	job.Owner, job.Credentials = "0123456789abcdef", []string{"ANTHROPIC_API_KEY"}
+	if err := writeCaptureJob(captureJobPath(f.queue, "owned"), job); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(captureOwnerEnv, job.Owner)
+	f.runWorker(time.Now())
+	if got := f.runs(); !slices.Equal(got, []string{"owned"}) || f.spawned != 0 || f.job("owned") != nil {
+		t.Fatalf("runs %v, successors %d, job left %v", got, f.spawned, f.job("owned") != nil)
+	}
+}
