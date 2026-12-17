@@ -118,12 +118,17 @@ class CairnProvider(MemoryProvider):
         commands = self.config.get('commands') if type(self.config) is dict else None
         return isinstance(commands, dict) and 'SessionStart' in commands
 
+    @staticmethod
+    def config_path(home):
+        installed = Path(__file__).with_name('installation.json')
+        return installed if installed.is_file() else home / 'cairn-lifecycle.json'
+
     def is_available(self):
-        return (get_hermes_home() / 'cairn-lifecycle.json').is_file()
+        return self.config_path(get_hermes_home()).is_file()
 
     def initialize(self, session_id, **kwargs):
         self.home = Path(kwargs['hermes_home'])
-        self.config = json.loads((self.home / 'cairn-lifecycle.json').read_text())
+        self.config = json.loads(self.config_path(self.home).read_text())
         self.session_id = session_id
         self.session_ids.append(session_id)
         self.platform = kwargs.get('platform', 'cli')
@@ -210,6 +215,8 @@ class CairnProvider(MemoryProvider):
     def invoke(self, event, **fields):
         if not self.active():
             return None
+        if self.config.get('id') and event not in self.config.get('commands', {}):
+            return None
         started = time.monotonic()
         try:
             payload = dict(hook_event_name=event, session_id=self.session_id, cwd=self.cwd())
@@ -217,6 +224,8 @@ class CairnProvider(MemoryProvider):
             if self.binding:
                 payload.update(self.binding)
             command, timeout = self.engine_command(event)
+            if self.config.get('id'):
+                payload['hook_event_name'] = command[-1]
             process = run_engine(command, payload, timeout=timeout)
             if process.returncode:
                 raise RuntimeError('memory operation failed; selected save or retrieval not confirmed')

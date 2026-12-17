@@ -1236,7 +1236,9 @@ func TestPluginUndoRestoresDeletedMarker(t *testing.T) {
 			group := hooks["SessionStart"][0]
 			group["hooks"] = json.RawMessage(`[{"type":"command","command":"echo changed by user"}]`)
 			if removeGroup {
-				group["matcher"] = json.RawMessage(`"resume"`)
+				// A foreign group with the same selector moves into the
+				// vacated slot. Its hooks must stay in a separate group.
+				group["matcher"] = json.RawMessage(`"startup"`)
 			}
 			root["hooks"], _ = json.Marshal(hooks)
 			putJSON(t, paths[1], root)
@@ -1253,6 +1255,11 @@ func TestPluginUndoRestoresDeletedMarker(t *testing.T) {
 			for _, group := range hooks["SessionStart"] {
 				restored = restored || string(group["matcher"]) == `"startup"` && strings.Contains(string(group["hooks"]), "coordination hook --config")
 				foreign = foreign || strings.Contains(string(group["hooks"]), "echo changed by user")
+			}
+			if removeGroup && (len(hooks["SessionStart"]) != 2 ||
+				!strings.Contains(string(hooks["SessionStart"][0]["hooks"]), "coordination hook --config") ||
+				!strings.Contains(string(hooks["SessionStart"][1]["hooks"]), "echo changed by user")) {
+				t.Fatalf("restored hook group did not retain its position: %s", root["hooks"])
 			}
 			if !restored || !foreign {
 				t.Fatalf("undo did not preserve the selector or foreign hook: %s", root["hooks"])

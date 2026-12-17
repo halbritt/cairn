@@ -22,6 +22,7 @@ import (
 	"github.com/halbritt/cairn/internal/configedit"
 	"github.com/halbritt/cairn/internal/installation"
 	"github.com/halbritt/cairn/internal/pluginpkg"
+	"github.com/halbritt/cairn/internal/statefile"
 	"golang.org/x/sys/unix"
 )
 
@@ -31,6 +32,9 @@ type nativeClient struct {
 
 type publication struct {
 	id, root string
+	kind     installation.Harness
+	state    installation.State
+	roles    installation.Roles
 	packages map[string]installation.Package
 }
 
@@ -189,8 +193,16 @@ func (d packageDir) check(present bool) error {
 // Changes only selected directories. Its caller persists the entire plan
 // before the first change, so a harness may publish any number together.
 func (d packageDir) apply(present bool) error {
+	parent := filepath.Dir(d.Path)
+	stage := filepath.Join(parent, ".cairn-publish-"+digest([]byte(d.Path))[:16])
+	if err := os.RemoveAll(stage); err != nil {
+		return err
+	}
 	if !present {
 		if err := os.RemoveAll(d.Path); err != nil {
+			return err
+		}
+		if err := statefile.SyncDir(parent); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		for _, dir := range d.Prune {
@@ -207,11 +219,18 @@ func (d packageDir) apply(present bool) error {
 	if digestFiles(files) != d.SHA256 {
 		return fmt.Errorf("%s: staged package was edited", d.Source)
 	}
-	if err := os.MkdirAll(d.Path, 0700); err != nil {
+	if err := os.MkdirAll(stage, 0700); err != nil {
 		return err
 	}
-	return writeTree(d.Path, files)
+	if err := writeTree(stage, files); err != nil {
+		return err
+	}
+	if err := unix.Renameat2(unix.AT_FDCWD, stage, unix.AT_FDCWD, d.Path, unix.RENAME_NOREPLACE); err != nil {
+		return err
+	}
+	return statefile.SyncDir(parent)
 }
+
 func digest(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
@@ -227,10 +246,21 @@ func digestFiles(files pluginpkg.Files) string {
 }
 
 func readPackage(dir string) (pluginpkg.Files, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s: package is not a directory", dir)
+	}
+	_, hermesMarker := os.Stat(filepath.Join(dir, "installation.json"))
 	files := pluginpkg.Files{}
-	err := fs.WalkDir(os.DirFS(dir), ".", func(path string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(os.DirFS(dir), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
+		}
+		if hermesMarker == nil && hermesBytecode(path) {
+			return nil
 		}
 		f, err := readFile(filepath.Join(dir, filepath.FromSlash(path)))
 		if err == nil {
@@ -249,7 +279,11 @@ func writePackages(p publication, catalog pluginpkg.Files, packages pluginpkg.Pa
 		var m struct {
 			Version string `json:"version"`
 		}
-		if err := jsonObject(files[manifest], &m); err != nil {
+		meta := files[manifest]
+		if p.kind == installation.HarnessHermes && name != pluginpkg.SkillName {
+			meta = files["installation.json"]
+		}
+		if err := jsonObject(meta, &m); err != nil {
 			return fmt.Errorf("%s package manifest: %w", name, err)
 		}
 		entry := installation.Package{Version: m.Version, SHA256: digestFiles(files)}
@@ -278,7 +312,51 @@ func writeTree(root string, files pluginpkg.Files) error {
 }
 
 func (p publication) hooks() (map[string]string, error) {
-	path := filepath.Join(p.root, "plugins", "cairn", "hooks", "hooks.json")
+	runtime := filepath.Join(p.root, "plugins", "cairn")
+	switch p.kind {
+	case installation.HarnessMuse:
+		var manifest museManifest
+		if err := readJSONObject(filepath.Join(runtime, ".muse-plugin", "plugin.json"), &manifest); err != nil {
+			return nil, err
+		}
+		commands := map[string]string{}
+		for _, hook := range manifest.Capabilities.Hooks {
+			commands[hook.ID] = displayArgv(hook.Command)
+		}
+		return commands, nil
+	case installation.HarnessAgy:
+		var namespaces map[string]map[string][]hookRow
+		if err := readJSONObject(filepath.Join(runtime, "hooks.json"), &namespaces); err != nil {
+			return nil, err
+		}
+		commands := map[string]string{}
+		for event, rows := range namespaces["cairn"] {
+			if len(rows) != 1 {
+				return nil, fmt.Errorf("unexpected Antigravity hook list for %s", event)
+			}
+			commands[event] = rows[0].Command
+		}
+		return commands, nil
+	case installation.HarnessOpenCode:
+		var config struct{ HookCommand []string }
+		if err := readJSONObject(filepath.Join(runtime, "cairn.json"), &config); err != nil {
+			return nil, err
+		}
+		return map[string]string{"dispatch": displayArgv(config.HookCommand)}, nil
+	case installation.HarnessHermes:
+		commands := map[string]string{}
+		for _, name := range []string{"cairn", "cairn-coordination"} {
+			var config struct{ Commands map[string][]string }
+			if err := readJSONObject(filepath.Join(p.root, "plugins", name, "installation.json"), &config); err != nil {
+				return nil, err
+			}
+			for event, argv := range config.Commands {
+				commands[event] = displayArgv(argv)
+			}
+		}
+		return commands, nil
+	}
+	path := filepath.Join(runtime, "hooks", "hooks.json")
 	f, err := readFile(path)
 	if err != nil {
 		return nil, err
@@ -314,6 +392,7 @@ type skillSwap struct{ Path, Temp string }
 type skillRefresh struct {
 	Old, New string
 	Swaps    []skillSwap
+	Muse     *museSkillUpdate
 }
 
 func (r skillRefresh) recover(want string) error {
@@ -357,7 +436,7 @@ func (s Service) refreshSkill(ctx context.Context, opts InstallOptions, rec inst
 	}
 	files, err := pluginpkg.Render(opts.Assets, pluginpkg.Options{
 		Harness: string(rec.Harness), InstallationID: rec.ID, Access: string(rec.Access),
-		CairnPath: opts.CairnBinary, LifecyclePath: opts.LifecycleBinary,
+		CairnPath: opts.CairnBinary, LifecyclePath: opts.LifecycleBinary, Collection: rec.Connection.Collection,
 	})
 	if err != nil {
 		return err
@@ -396,6 +475,25 @@ func (s Service) refreshSkill(ctx context.Context, opts InstallOptions, rec inst
 			return err
 		}
 		if err := writeTree(item.Temp, next); err != nil {
+			return err
+		}
+	}
+	if m, ok := h.(muse); ok {
+		step := func(description string) error { j.Step = description; return save(j) }
+		update, err := m.planSkillUpdate(ctx, p, refresh.Swaps[0], j, sum, step)
+		if err != nil {
+			return err
+		}
+		refresh.Muse = update
+		if err := step("publish Muse skill cache and registration"); err != nil {
+			return err
+		}
+		next := update.Next
+		next.Source = refresh.Swaps[0].Temp
+		if err := next.apply(true); err != nil {
+			return err
+		}
+		if err := update.registration(j.ID, true); err != nil {
 			return err
 		}
 	}

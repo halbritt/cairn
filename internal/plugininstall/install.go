@@ -21,6 +21,19 @@ import (
 	"github.com/halbritt/cairn/internal/statefile"
 )
 
+type accountRenderer interface {
+	render(InstallOptions, installation.Record, legacy, pluginpkg.Packages) error
+}
+
+type cutoverAdapter interface {
+	manualSwitch() bool
+	splitPlan([]entry, []packageDir, legacy) (early []entry, earlyDirs []packageDir, late []entry, lateDirs []packageDir)
+}
+
+type accountInstructions interface {
+	instructionsFor(publication) string
+}
+
 type harness interface {
 	locate(project string) (legacy, error)
 	skillRoots(publication) []string
@@ -38,8 +51,16 @@ func (s Service) selectHarness(kind installation.Harness, home string) (harness,
 		return h, nil
 	case installation.HarnessCodex:
 		return newCodex(home), nil
+	case installation.HarnessMuse:
+		return muse{home}, nil
+	case installation.HarnessAgy:
+		return agy{home}, nil
+	case installation.HarnessOpenCode:
+		return openCode{home}, nil
+	case installation.HarnessHermes:
+		return hermes{home}, nil
 	default:
-		return nil, fmt.Errorf("plugin command supports claude and codex, got %q", kind)
+		return nil, fmt.Errorf("unsupported plugin harness %q", kind)
 	}
 }
 
@@ -98,6 +119,20 @@ func DefaultHome(kind installation.Harness) (string, error) {
 		env, sub = "CLAUDE_CONFIG_DIR", ".claude"
 	case installation.HarnessCodex:
 		env, sub = "CODEX_HOME", ".codex"
+	case installation.HarnessMuse:
+		if dir := os.Getenv("XDG_DATA_HOME"); dir != "" {
+			return filepath.Join(dir, "muse"), nil
+		}
+		sub = ".local/share/muse"
+	case installation.HarnessAgy:
+		env, sub = "ANTIGRAVITY_CLI_CONFIG_DIR", ".gemini/config"
+	case installation.HarnessOpenCode:
+		env, sub = "OPENCODE_CONFIG_DIR", ".config/opencode"
+		if os.Getenv(env) == "" && os.Getenv("XDG_CONFIG_HOME") != "" {
+			return filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "opencode"), nil
+		}
+	case installation.HarnessHermes:
+		env, sub = "HERMES_HOME", ".hermes"
 	default:
 		return "", fmt.Errorf("unsupported harness %q", kind)
 	}
@@ -135,6 +170,9 @@ func (t Target) canonical() (Target, error) {
 	if resolved == "/" {
 		return t, errors.New("the harness home must be an account directory")
 	}
+	if t.Harness == installation.HarnessMuse && filepath.Base(resolved) != "muse" {
+		resolved = filepath.Join(resolved, "muse")
+	}
 	t.Home = resolved
 	return t, nil
 }
@@ -151,7 +189,7 @@ func (s Service) accountFile(t Target) statefile.File[journal] {
 func (s Service) packageDir(id string) string { return filepath.Join(s.Store.Dir, "packages", id) }
 
 func (s Service) publication(r installation.Record) publication {
-	return publication{id: r.ID, root: s.packageDir(r.ID), packages: r.Packages}
+	return publication{id: r.ID, root: s.packageDir(r.ID), kind: r.Harness, state: r.State, roles: r.Roles, packages: r.Packages}
 }
 
 func (s Service) withAccount(t Target, work func(harness, installation.Record, journal, func(journal) error) error) error {
@@ -248,16 +286,24 @@ func (s Service) Install(ctx context.Context, opts InstallOptions) (result Insta
 		p := s.publication(rec)
 		p.packages = make(map[string]installation.Package)
 		files, err := pluginpkg.Render(opts.Assets, pluginpkg.Options{Harness: string(rec.Harness), InstallationID: id,
-			Access: string(rec.Access), CairnPath: opts.CairnBinary, LifecyclePath: opts.LifecycleBinary})
+			Access: string(rec.Access), Collection: rec.Connection.Collection, CairnPath: opts.CairnBinary, LifecyclePath: opts.LifecycleBinary})
 		if err != nil {
 			return err
 		}
-		catalog, err := pluginpkg.RenderMarketplace(string(rec.Harness), id)
-		if err != nil {
-			return err
+		catalog := pluginpkg.Files{}
+		if rec.Harness == installation.HarnessClaude || rec.Harness == installation.HarnessCodex {
+			catalog, err = pluginpkg.RenderMarketplace(string(rec.Harness), id)
+			if err != nil {
+				return err
+			}
+		}
+		if renderer, ok := h.(accountRenderer); ok {
+			if err := renderer.render(opts, rec, old, files); err != nil {
+				return err
+			}
 		}
 		step := func(description string) error { j.Step = description; return save(j) }
-		if err := step("render marketplace"); err != nil {
+		if err := step("render packages"); err != nil {
 			return err
 		}
 		if err := privateDir(p.cwd()); err != nil {
@@ -270,6 +316,11 @@ func (s Service) Install(ctx context.Context, opts InstallOptions) (result Insta
 		native, dirs, err := h.packagePlan(ctx, p, step)
 		if err != nil {
 			return err
+		}
+		pending := len(old.edits)+len(old.paths) > 0
+		if adapter, ok := h.(cutoverAdapter); ok {
+			pending = pending || adapter.manualSwitch()
+			native, dirs, j.Routes, j.Deferred = adapter.splitPlan(native, dirs, old)
 		}
 		changes, err := planEntries(native, true, false)
 		if err != nil {
@@ -295,7 +346,12 @@ func (s Service) Install(ctx context.Context, opts InstallOptions) (result Insta
 		if err := publishEntries(j.ID, changes); err != nil {
 			return err
 		}
-		if len(old.edits) == 0 {
+		if !pending {
+			if rec.Harness != installation.HarnessClaude && rec.Harness != installation.HarnessCodex {
+				if err := checkHook(ctx, j.Program, id, rec.Harness); err != nil {
+					return err
+				}
+			}
 			rec, err = s.Store.Update(id, func(next *installation.Record) error { next.State = installation.StateActive; return nil })
 			if err != nil {
 				return err
@@ -357,7 +413,11 @@ func (s Service) installResult(ctx context.Context, h harness, rec installation.
 	if err != nil {
 		return InstallResult{}, err
 	}
-	result := InstallResult{Status: s.status(ctx, h, rec), Instructions: h.instructions()}
+	instructions := h.instructions()
+	if a, ok := h.(accountInstructions); ok {
+		instructions = a.instructionsFor(p)
+	}
+	result := InstallResult{Status: s.status(ctx, h, rec), Instructions: instructions}
 	for _, command := range commands {
 		result.HookCommands = append(result.HookCommands, command)
 	}
@@ -516,10 +576,10 @@ func (s Service) prepare(ctx context.Context, rec *installation.Record, opts Ins
 		rec.StateDir = filepath.Join(dir, "coordination")
 	}
 	if rec.Access != installation.AccessReadOnly {
-		rec.Roles.Recall = old.recall || len(old.edits) == 0
-		rec.Roles.Inbox = rec.Access == installation.AccessMessaging
-		rec.Roles.Capture = (memRaw == nil && len(old.edits) == 0 && opts.ClaudeCLI != "") ||
-			(old.capture && mem.Claude != "")
+		rec.Roles.Recall = old.recall || len(old.edits)+len(old.paths) == 0
+		rec.Roles.Inbox = rec.Access == installation.AccessMessaging && (coordRaw != nil || len(old.edits)+len(old.paths) == 0 || old.wrapper)
+		rec.Roles.Capture = rec.Harness != installation.HarnessAgy &&
+			((memRaw == nil && len(old.edits)+len(old.paths) == 0 && opts.ClaudeCLI != "") || (old.capture && mem.Claude != ""))
 	}
 	memoryState := mem.StateDir
 	if memoryState == "" {

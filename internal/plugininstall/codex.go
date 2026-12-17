@@ -519,9 +519,13 @@ func removeCodexPluginTrust(path string, raw []byte, id string) ([]byte, error) 
 	}
 	hooks, _ := config["hooks"].(map[string]any)
 	state, _ := hooks["state"].(map[string]any)
+	trimTail := false
 	for _, key := range slices.Sorted(maps.Keys(state)) {
 		if !strings.HasPrefix(key, "cairn@"+id+":hooks/hooks.json:") {
 			continue
+		}
+		for _, span := range configedit.TOMLSubtree(raw, "hooks", "state", key) {
+			trimTail = trimTail || len(bytes.TrimSpace(raw[span[1]:])) == 0
 		}
 		raw, err = removeNativeTable(path, raw, config, "hooks", "state", key)
 		if err != nil {
@@ -531,6 +535,15 @@ func removeCodexPluginTrust(path string, raw []byte, id string) ([]byte, error) 
 		config, err = decodeTOML(path, raw)
 		if err != nil {
 			return nil, err
+		}
+	}
+	if trimTail {
+		end := len(bytes.TrimRight(raw, " \t\r\n"))
+		if end == 0 {
+			return nil, nil
+		}
+		if i := bytes.IndexByte(raw[end:], '\n'); i >= 0 {
+			raw = raw[:end+i+1]
 		}
 	}
 	return raw, nil

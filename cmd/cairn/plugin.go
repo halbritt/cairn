@@ -21,7 +21,7 @@ const pluginHelp = `Usage:
   cairn plugin switch HARNESS [--home DIR]
   cairn plugin undo HARNESS [--home DIR]
 
-HARNESS is claude or codex. Install uses a hosted profile or the existing
+HARNESS is claude, codex, muse, agy, opencode, or hermes. Install uses a hosted profile or the existing
 Cairn connection. For Codex, review the installed hooks yourself in /hooks.
 Switch keeps the old route until the installed hooks are ready. Undo restores
 the previous generation or restores the saved settings and turns the record off.
@@ -51,8 +51,8 @@ func pluginCommand(ctx context.Context, args []string, assets fs.FS) (_ any, err
 		if len(args) == 2 && isHelpFlag(args[1]) {
 			return commandHelp(pluginHelp), nil
 		}
-		if len(args) < 2 || (args[1] != "codex" && args[1] != "claude") {
-			return nil, invalid("plugin " + action + " requires harness claude or codex")
+		if len(args) < 2 || !installation.ValidHarness(installation.Harness(args[1])) {
+			return nil, invalid("plugin " + action + " requires a supported harness")
 		}
 		opts.Harness = installation.Harness(args[1])
 		f.StringVar(&opts.Home, "home", "", "selected harness account directory")

@@ -86,6 +86,9 @@ func writeFile(id, path string, before, after snapshot) error {
 		return recheck()
 	}
 	if after.Bytes != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return err
+		}
 		return statefile.ReplaceUsing(path, temp, after.Bytes, after.Mode, recheck)
 	}
 	if err := recheck(); err != nil {

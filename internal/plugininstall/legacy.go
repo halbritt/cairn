@@ -21,6 +21,7 @@ import (
 type legacy struct {
 	wrapper  bool
 	edits    []entry
+	paths    []legacyPath
 	servers  []installation.Connection
 	access   installation.Access
 	memory   string
@@ -52,6 +53,10 @@ func (l *legacy) hooks(root map[string]json.RawMessage, path string) (bool, erro
 			var hooks []json.RawMessage
 			if err := json.Unmarshal(group["hooks"], &hooks); err != nil {
 				return false, fmt.Errorf("%s: invalid hook list", path)
+			}
+			peers := make([]string, 0, len(hooks))
+			for _, row := range hooks {
+				peers = append(peers, hookIdentity(row))
 			}
 			for i, raw := range hooks {
 				var row hookRow
@@ -88,12 +93,19 @@ func (l *legacy) hooks(root map[string]json.RawMessage, path string) (bool, erro
 				selector := maps.Clone(group)
 				delete(selector, "hooks")
 				groupJSON, _ := json.Marshal(selector)
-				l.edits = append(l.edits, entry{Path: path, Key: key, Before: raw, After: marker, HookGroup: groupJSON})
+				l.edits = append(l.edits, entry{Path: path, Key: key, Before: raw, After: marker, HookGroup: groupJSON, HookPeers: peers})
 				changed = true
 			}
 		}
 	}
 	return changed, nil
+}
+
+func hookIdentity(raw json.RawMessage) string {
+	var row map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &row)
+	body, _ := json.Marshal(row)
+	return digest(body)
 }
 
 func mentionsCairn(command string) bool {
@@ -210,7 +222,7 @@ func (l *legacy) server(fields map[string]any, path string) {
 		block("unrecognized Cairn MCP registration")
 		return
 	}
-	allowedFields := []string{"command", "args", "type", "env", "enabled_tools", "enabled", "startup_timeout_sec", "required"}
+	allowedFields := []string{"command", "args", "type", "env", "enabled_tools", "enabled", "startup_timeout_sec", "required", "timeout", "connect_timeout", "codemode"}
 	for field := range fields {
 		if !slices.Contains(allowedFields, field) {
 			block("Cairn MCP registration has settings the plugin cannot preserve")
@@ -221,7 +233,7 @@ func (l *legacy) server(fields map[string]any, path string) {
 		block("Cairn MCP registration uses environment overrides")
 		return
 	}
-	if fields["enabled"] == false || fields["required"] == true {
+	if fields["enabled"] == false || fields["required"] == true || fields["codemode"] == true {
 		block("Cairn MCP registration has an explicit enabled or required policy")
 		return
 	}

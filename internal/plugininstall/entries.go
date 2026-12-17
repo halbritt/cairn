@@ -25,12 +25,19 @@ type entry struct {
 	Splice        []byte
 	AfterDigest   string
 	Added         bool
+	OwnedFile     bool
+	YAML          bool
+	YAMLBlank     int
 	AbsentFile    bool
 	Default       []byte
 	HookGroup     json.RawMessage `json:",omitempty"`
+	HookPeers     []string        `json:",omitempty"`
 }
 
 func (e entry) label() string {
+	if e.OwnedFile {
+		return e.Path
+	}
 	if len(e.Key) == 0 {
 		if e.Added {
 			table, _, _ := addedTable(e)
@@ -85,6 +92,21 @@ func splice(raw []byte, start, end int, next []byte) []byte {
 }
 
 func (e *entry) apply(raw []byte, forward, replay bool) ([]byte, error) {
+	if e.YAML {
+		return e.applyYAML(raw, forward, replay)
+	}
+	if e.OwnedFile {
+		if forward {
+			if raw == nil || replay && bytes.Equal(raw, e.After) {
+				return e.After, nil
+			}
+			return nil, errors.New("plugin entry file already exists")
+		}
+		if raw == nil || bytes.Equal(raw, e.After) {
+			return nil, nil
+		}
+		return nil, errors.New("plugin entry file was edited")
+	}
 	if e.Added {
 		return e.applyAddition(raw, forward, replay)
 	}
@@ -110,7 +132,7 @@ func (e *entry) apply(raw []byte, forward, replay bool) ([]byte, error) {
 			return nil, errors.New("the containing configuration entry was removed")
 		}
 		// A native rewrite may omit an empty mcpServers object.
-		container := entry{Key: e.Key[:len(e.Key)-1], Before: []byte(`{}`), Splice: []byte(`"mcpServers":{}`)}
+		container := entry{Key: e.Key[:len(e.Key)-1], Before: []byte(`{}`), Splice: append(quoted(e.Key[len(e.Key)-2]), []byte(":{}")...)}
 		withParent, err := container.apply(raw, false, true)
 		if err != nil {
 			return nil, err
@@ -184,6 +206,7 @@ func (e entry) applyHook(raw []byte, forward, replay bool) ([]byte, error) {
 func (e entry) restoreHook(raw []byte) ([]byte, error) {
 	event := e.Key[1]
 	groupIndex, _ := strconv.Atoi(e.Key[2])
+	rowIndex, _ := strconv.Atoi(e.Key[4])
 	var root struct {
 		Hooks map[string][]hookGroup `json:"hooks"`
 	}
@@ -198,12 +221,11 @@ func (e entry) restoreHook(raw []byte) ([]byte, error) {
 		if err := json.Unmarshal(group["hooks"], &rows); err != nil {
 			return nil, err
 		}
-		matchesGroup := g == groupIndex
-		if e.HookGroup != nil {
-			delete(group, "hooks")
-			selector, _ := json.Marshal(group)
-			matchesGroup = jsonEqual(selector, e.HookGroup)
-		}
+		delete(group, "hooks")
+		selector, _ := json.Marshal(group)
+		matchesGroup := jsonEqual(selector, e.HookGroup) && slices.ContainsFunc(rows, func(row json.RawMessage) bool {
+			return slices.Contains(e.HookPeers, hookIdentity(row))
+		})
 		if matchesGroup && (selected < 0 || g == groupIndex) {
 			selected = g
 		}
@@ -222,10 +244,7 @@ func (e entry) restoreHook(raw []byte) ([]byte, error) {
 		return raw, nil
 	}
 	if selected >= 0 {
-		return appendJSONValue(raw, []string{"hooks", event, strconv.Itoa(selected), "hooks"}, e.Before)
-	}
-	if e.HookGroup == nil {
-		return nil, errors.New("the original hook group is unavailable in this installation's journal")
+		return insertJSONValue(raw, []string{"hooks", event, strconv.Itoa(selected), "hooks"}, rowIndex, e.Before)
 	}
 	var group hookGroup
 	if err := json.Unmarshal(e.HookGroup, &group); err != nil {
@@ -234,7 +253,7 @@ func (e entry) restoreHook(raw []byte) ([]byte, error) {
 	group["hooks"] = append(append([]byte{'['}, e.Before...), ']')
 	newGroup, _ := json.Marshal(group)
 	if groups != nil {
-		return appendJSONValue(raw, []string{"hooks", event}, newGroup)
+		return insertJSONValue(raw, []string{"hooks", event}, groupIndex, newGroup)
 	}
 	// Inserting the missing event (or its containing hooks object) keeps
 	// all unrelated JSON members byte-for-byte.
@@ -242,7 +261,7 @@ func (e entry) restoreHook(raw []byte) ([]byte, error) {
 	return add.applyAddition(raw, true, true)
 }
 
-func appendJSONValue(raw []byte, key []string, value []byte) ([]byte, error) {
+func insertJSONValue(raw []byte, key []string, index int, value []byte) ([]byte, error) {
 	start, end, err := jsonLookup(raw, key)
 	if err != nil {
 		return nil, err
@@ -253,6 +272,10 @@ func appendJSONValue(raw []byte, key []string, value []byte) ([]byte, error) {
 	items, err := configedit.JSONArrayValues(raw, start, end)
 	if err != nil {
 		return nil, err
+	}
+	if index < len(items) {
+		at := items[index][0]
+		return splice(raw, at, at, append(bytes.Clone(value), ',')), nil
 	}
 	at := end - 1
 	if len(items) != 0 {
@@ -413,8 +436,7 @@ func (e *entry) applyAddition(raw []byte, forward, replay bool) ([]byte, error) 
 			return nil, err
 		}
 	}
-	// Older journals record the inserted member (including any new parent)
-	// in Splice. Prune only an empty object that this addition created.
+	// Prune only an empty object that this addition created.
 	if len(e.Key) == 2 && len(e.Splice) != 0 {
 		inserted := []byte("{" + strings.TrimPrefix(string(e.Splice), ",") + "}")
 		if parent, _, _ := jsonLookup(inserted, e.Key[:1]); parent >= 0 {

@@ -6,12 +6,12 @@ import (
 	"io/fs"
 )
 
-//go:embed skills/cairn skills/cairn-coordinator integrations/opencode/plugin.js
+//go:embed skills/cairn skills/cairn-coordinator integrations/opencode/plugin.js integrations/hermes/__init__.py integrations/hermes/commands.py integrations/hermes/commands-plugin.yaml integrations/hermes/controls.py integrations/hermes/coordination.py
 var pluginAssets embed.FS
 
 // PluginAssets returns an fs.FS containing the embedded plugin renderer inputs
 // under their repository paths: skills/cairn, skills/cairn-coordinator and
-// integrations/opencode/plugin.js.
+// the OpenCode and Hermes adapters under integrations/.
 func PluginAssets() fs.FS {
 	return pluginAssets
 }

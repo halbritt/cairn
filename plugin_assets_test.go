@@ -55,6 +55,11 @@ func TestPluginAssetsMatchGitTracked(t *testing.T) {
 		"skills/cairn",
 		"skills/cairn-coordinator",
 		"integrations/opencode/plugin.js",
+		"integrations/hermes/__init__.py",
+		"integrations/hermes/commands.py",
+		"integrations/hermes/commands-plugin.yaml",
+		"integrations/hermes/controls.py",
+		"integrations/hermes/coordination.py",
 	).Output()
 	if err != nil {
 		t.Fatalf("git ls-files failed: %v", err)

@@ -92,7 +92,10 @@ async def admit_gateway_wake(ctx, runner, key, expected, client_id, text):
 
 def register(ctx):
     home = get_hermes_home()
-    config = json.loads((home / 'cairn-coordination.json').read_text())
+    installed = Path(__file__).with_name('installation.json')
+    config = json.loads((installed if installed.is_file() else home / 'cairn-coordination.json').read_text())
+    if installed.is_file() and not config.get('commands'):
+        return
     sessions = {}
     wake_history_file = home / f'cairn-wake-history-{os.getpid()}.json'
     wake_history = {}
@@ -111,6 +114,8 @@ def register(ctx):
             raise ValueError('Invalid selected coordination command')
         commands = config.get('commands')
         argv = commands.get(event) if type(commands) is dict else None
+        if installed.is_file() and argv is None:
+            return '', False
         if type(argv) is not list or not argv or any(type(value) is not str or not value or '\0' in value for value in argv):
             raise ValueError('Invalid selected coordination command')
         cwd = (get_session_cwd(task_id) or get_session_cwd(session_id)

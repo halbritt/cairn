@@ -221,7 +221,8 @@ func (r Record) Validate() error {
 		}
 	}
 	for name, pkg := range r.Packages {
-		if name != "cairn" && name != "cairn-skill" {
+		hermesCompanion := r.Harness == HarnessHermes && (name == "cairn-controls" || name == "cairn-coordination")
+		if name != "cairn" && name != "cairn-skill" && !hermesCompanion {
 			return fmt.Errorf("unknown package %q", name)
 		}
 		if err := pkg.Validate(); err != nil {

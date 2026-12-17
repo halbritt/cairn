@@ -1,4 +1,4 @@
-# Cairn plugins for Claude Code and Codex
+# Cairn plugin installation
 
 `cairn plugin install HARNESS` selects one account through `--home DIR` or
 the harness's usual configuration directory. An existing Cairn connection is
@@ -6,17 +6,24 @@ reused when detected. For a new connection pass `--profile HOSTED_PROFILE`
 and `--collection COLLECTION`. The profile must already exist. The CLI gets the
 skills from the embedded filesystem supplied by CAIRN-1132.
 
-Install prepares the marketplace through the native client in a private staging
-account. It publishes the resulting Cairn registration entries and verified
-package directories to the selected account. Existing project connections stay
-with `cairn connect`. The installer refuses a project-specific Cairn entry, an
-unrecognized legacy hook, or a Claude permission rule whose legacy tool names
-would lose their effect on the plugin. It reports the location and rule.
+Install prepares native registrations in a disposable account when the client
+has a local installer. The selected account receives the Cairn entries and
+verified package files. Existing project connections stay with `cairn connect`.
+If a legacy hook, connection, or permission rule cannot be carried over safely,
+the installer reports the location and keeps the original route.
 
-Install prints the exact commands the hooks will run. For Codex, open the
-selected account and review Cairn's hooks in `/hooks`. Claude Code has no
-separate hook approval step. `cairn plugin status` shows hook approval, generation,
-program availability, and the command to rerun for an interrupted operation.
+| Harness | Account and approval |
+| --- | --- |
+| Claude Code | `CLAUDE_CONFIG_DIR` or `~/.claude`. Hook approval is automatic in the client. |
+| Codex | `CODEX_HOME` or `~/.codex`. Open `/hooks` in the selected account, review Cairn's hooks and approve them. |
+| Muse | The `muse` directory under `XDG_DATA_HOME`. Use the account's corresponding `XDG_CONFIG_HOME`. Run the `muse plugins approve` command printed by Cairn and use a trusted workspace. When migrating the legacy `cairn` bundle, Cairn gives the new runtime its own native ID so its approval can be reviewed separately. |
+| Antigravity | `ANTIGRAVITY_CLI_CONFIG_DIR` or `~/.gemini/config`. No separate approval. The replacement hooks are published at switch if a legacy route exists. |
+| OpenCode 2 | `OPENCODE_CONFIG_DIR` or `opencode` under `XDG_CONFIG_HOME`. No separate approval. Switch retires the old adapters and connection files before registering the new modules. Restart the selected client or server to load them. |
+| Hermes | `HERMES_HOME` or `~/.hermes`. Enable `cairn-skill` and `cairn-controls` in this profile. Select `memory.provider: cairn` for recall and capture, and enable `cairn-coordination` for messaging. Cairn refuses to replace another memory provider. For a migration where the old profile lacks the coordination plugin, add `cairn-coordination` to `plugins.enabled` before switching. |
+
+Install prints the hook commands and the account's approval instructions.
+`cairn plugin status` shows approval, generation, program availability, and
+the command to rerun after an interruption.
 
 ```sh
 cairn plugin switch codex --home "$CODEX_HOME"
@@ -31,8 +38,10 @@ after switching or undoing. Open sessions may still have old launchers loaded.
 
 Undo reinstates an available previous checked generation when the plugin
 remains usable. Otherwise it turns the installation off, restores the original
-Cairn entries, and removes
-the native entries and package directories it installed. Unrelated client
+Cairn entries, and removes the packages it installed. OpenCode's legacy files
+and Hermes's three Python plugins are moved and restored as a journaled group.
+Retained copies live outside native plugin discovery directories.
+The journal stores settings entries, fingerprints and rename paths. Unrelated client
 edits survive. Undo also works after the native client disables or removes the
 plugin, or removes a Cairn hook marker. It refuses when restoring the old
 route would overwrite a conflicting user entry. Status points a stranded
@@ -47,7 +56,7 @@ approvals intact. The private journal contains the owned entries and recovery
 steps.
 
 The hook preflight calls `cairn-lifecycle hook --installation ID --event
-SessionStart --check` directly. It must validate the installation and selected
+SessionStart --check` directly. Antigravity uses `PreInvocation`. The check must validate the installation and selected
 profile even while pending, perform no dispatch or writes, and print exactly
 `cairn.installation-check/1 ID` followed by a newline on success. The packaged
 hooks still guard against a missing executable.
@@ -56,16 +65,19 @@ Rerun install to refresh the skill or upgrade an unbound checked generation.
 A bound generation continues to use its adopted receipt and image. When
 capture is enabled, it sends a conversation excerpt to the Claude
 command-line program. Idle wake requires the existing watcher and the
-Claude channel flag or Codex launcher.
+Claude channel flag, Codex launcher, Antigravity terminal launcher, or Hermes coordination plugin. Muse has no idle wake.
 
 ## Tests
 
 ```sh
 go test ./internal/plugininstall ./cmd/cairn -run '^TestPlugin' -count=1
-CAIRN_TEST_PLUGIN_NATIVE=1 go test ./internal/plugininstall -run '^TestPlugin(NativeClients|CodexHookPositions|UndoReportsRestoredCodexApprovals|UndoAfterClientDisablesOrRemovesPlugin)$' -count=1
+CAIRN_TEST_PLUGIN_NATIVE=1 go test ./internal/plugininstall -run '^TestPlugin(NativeClients|ExtendedNativeClients|CodexHookPositions|UndoReportsRestoredCodexApprovals|UndoAfterClientDisablesOrRemovesPlugin)$' -count=1
 CAIRN_TEST_PLUGIN_LIFECYCLE=1 go test ./internal/plugininstall -run '^TestPluginLifecycleInstall$' -count=1
 ```
 
-The native tests use disposable homes and compare Codex hook approval keys and
-hashes without approving any hooks. The lifecycle test uses the normal checked
-stager and requires a host where filesystem-root custody checks pass.
+The native tests use disposable homes. The extended fixtures use real Muse,
+Antigravity and Hermes commands and a stand-in lifecycle executable. They
+simulate a user approving Muse capabilities and enabling the Hermes skill.
+The OpenCode transaction fixture uses a stand-in package adapter. The
+lifecycle test uses the checked stager and requires a host where filesystem-root
+custody checks pass.

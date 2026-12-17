@@ -5,6 +5,7 @@ package plugininstall
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -20,6 +21,7 @@ import (
 )
 
 type source struct {
+	Files   []legacyPath              `json:"files,omitempty"`
 	Paths   []string                  `json:"paths"`
 	Servers []installation.Connection `json:"servers"`
 	Access  installation.Access       `json:"access"`
@@ -40,15 +42,24 @@ type journal struct {
 	Edits     []entry       `json:"legacy_edits,omitempty"`
 	Native    []entry       `json:"native_entries,omitempty"`
 	Dirs      []packageDir  `json:"package_directories,omitempty"`
+	Deferred  []packageDir  `json:"deferred_directories,omitempty"`
+	Routes    []entry       `json:"deferred_entries,omitempty"`
+	Moved     []legacyPath  `json:"saved_paths,omitempty"`
+	Cutover   bool          `json:"cutover,omitempty"`
 	Operation string        `json:"operation,omitempty"`
 	Skill     *skillRefresh `json:"skill_refresh,omitempty"`
 	Step      string        `json:"step,omitempty"`
 }
 
 func legacySource(l legacy) (source, error) {
-	s := source{Servers: l.servers, Access: l.access, Recall: l.recall, Capture: l.capture}
+	s := source{Files: l.paths, Servers: l.servers, Access: l.access, Recall: l.recall, Capture: l.capture}
 	for _, edit := range l.edits {
-		s.Paths = append(s.Paths, edit.label())
+		var decoded any
+		body := edit.Before
+		if json.Unmarshal(body, &decoded) == nil {
+			body = jsonBytes(decoded)
+		}
+		s.Paths = append(s.Paths, edit.label()+":"+digest(body))
 	}
 	slices.Sort(s.Paths)
 	slices.SortFunc(s.Servers, func(a, b installation.Connection) int {
@@ -104,9 +115,29 @@ func (s Service) recover(j journal, rec installation.Record, save func(journal) 
 		if j.Skill == nil {
 			return j, rec, errors.New("missing skill refresh plan")
 		}
-		if err := j.Skill.recover(rec.Packages["cairn-skill"].SHA256); err != nil {
+		want := rec.Packages["cairn-skill"].SHA256
+		if want != j.Skill.Old && want != j.Skill.New {
+			return j, rec, errors.New("skill refresh and installation record disagree")
+		}
+		if j.Skill.Muse != nil {
+			if err := j.Skill.Muse.finish(j.ID, want == j.Skill.New, &j); err != nil {
+				return j, rec, err
+			}
+		}
+		if err := os.RemoveAll(filepath.Join(filepath.Dir(s.packageDir(j.ID)), "."+j.ID+"-native")); err != nil {
 			return j, rec, err
 		}
+		if err := j.Skill.recover(want); err != nil {
+			return j, rec, err
+		}
+		for _, dirs := range [][]packageDir{j.Dirs, j.Deferred} {
+			for i := range dirs {
+				if filepath.Base(dirs[i].Source) == "cairn-skill" {
+					dirs[i].SHA256 = want
+				}
+			}
+		}
+
 		j.Skill, j.Operation, j.Step = nil, "", ""
 		return j, rec, save(j)
 	case "install":
@@ -115,9 +146,20 @@ func (s Service) recover(j journal, rec installation.Record, save func(journal) 
 		entries = j.Native
 		removePackages = !forward
 	case "undo":
-		removePackages = rec.State == installation.StateOff
+		if rec.State != installation.StateOff {
+			j.Operation, j.Step = "", ""
+			return j, rec, save(j)
+		}
+		removePackages = true
 
 	case "switch":
+		// Active is committed after all paths and registrations are published.
+		// Pending means to roll back the cutover before retrying.
+		if !forward {
+			if err := removeCutover(j, rec); err != nil {
+				return j, rec, err
+			}
+		}
 	default:
 		return j, rec, errors.New("unknown interrupted plugin operation")
 	}
@@ -134,6 +176,11 @@ func (s Service) recover(j journal, rec installation.Record, save func(journal) 
 	if err != nil {
 		return j, rec, err
 	}
+	if j.Operation == "undo" && removePackages {
+		if err := removeCutover(j, rec); err != nil {
+			return j, rec, err
+		}
+	}
 	if err := publishEntries(j.ID, changes); err != nil {
 		return j, rec, err
 	}
@@ -148,7 +195,7 @@ func (s Service) recover(j journal, rec installation.Record, save func(journal) 
 				return j, rec, err
 			}
 		}
-		j.Native, j.Dirs = nil, nil
+		j.Native, j.Dirs, j.Deferred, j.Routes = nil, nil, nil, nil
 	}
 	if j.Operation == "install" && removePackages {
 		if err := s.discard(j.ID); err != nil {
@@ -157,10 +204,55 @@ func (s Service) recover(j journal, rec installation.Record, save func(journal) 
 		return journal{}, installation.Record{}, save(journal{})
 	}
 	if !forward {
-		j.Edits = nil
+		j.Edits, j.Moved, j.Cutover = nil, nil, false
 	}
 	j.Operation, j.Step = "", ""
 	return j, rec, save(j)
+}
+
+func removeCutover(j journal, rec installation.Record) error {
+	if !j.Cutover {
+		// Pending installs never applied their deferred plan.
+		return nil
+	}
+	changes, err := planEntries(j.Routes, false, true)
+	if err != nil {
+		return err
+	}
+	if err := publishEntries(j.ID, changes); err != nil {
+		return err
+	}
+	for _, d := range j.Deferred {
+		// On a retried undo the original directory may already be back.
+		if slices.ContainsFunc(j.Moved, func(p legacyPath) bool {
+			return p.Path == d.Path && p.restored(j.Target, j.ID)
+		}) {
+			continue
+		}
+		if err := checkUndoPackage(d, rec); err != nil {
+			return err
+		}
+		if err := d.apply(false); err != nil {
+			return err
+		}
+	}
+	for _, path := range j.Moved {
+		if err := path.move(j.Target, j.ID, false, true); err != nil {
+			return err
+		}
+	}
+	for _, path := range j.Moved {
+		saved, err := path.backup(j.Target, j.ID)
+		if err != nil {
+			return err
+		}
+		for dir := filepath.Dir(saved); dir != j.Target.Home; dir = filepath.Dir(dir) {
+			if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+				break // another restored path may still need this directory
+			}
+		}
+	}
+	return nil
 }
 
 func hookExecutable(path string) error {
@@ -176,13 +268,17 @@ func hookExecutable(path string) error {
 
 // checkHook is the sole caller of the CAIRN-1128 non-mutating probe. Pending
 // installations must be checkable without delivering recall, capture or inbox.
-func checkHook(ctx context.Context, program, id string) error {
+func checkHook(ctx context.Context, program, id string, kinds ...installation.Harness) error {
 	if err := hookExecutable(program); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, program, "hook", "--installation", id, "--event", "SessionStart", "--check")
+	event := "SessionStart"
+	if len(kinds) != 0 && kinds[0] == installation.HarnessAgy {
+		event = "PreInvocation"
+	}
+	cmd := exec.CommandContext(ctx, program, "hook", "--installation", id, "--event", event, "--check")
 	reply, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("hook installation check for %s using %s failed: %w", id, program, errors.Join(err, ctx.Err()))
@@ -232,7 +328,11 @@ func (s Service) Switch(ctx context.Context, t Target) (result Status, err error
 			return err
 		}
 		if approval != "approved" && approval != "no approval required" {
-			return fmt.Errorf("Cairn hooks are %s. %s", approval, h.instructions())
+			instruction := h.instructions()
+			if a, ok := h.(accountInstructions); ok {
+				instruction = a.instructionsFor(s.publication(rec))
+			}
+			return fmt.Errorf("Cairn hooks are %s. %s", approval, instruction)
 		}
 		if rec.IsActive() {
 			result = s.status(ctx, h, rec)
@@ -245,18 +345,54 @@ func (s Service) Switch(ctx context.Context, t Target) (result Status, err error
 		if !reflect.DeepEqual(selection, j.Source) {
 			return errors.New("old Cairn entries or profiles changed after install. Restore the selected settings before switching")
 		}
-		if err := checkHook(ctx, j.Program, rec.ID); err != nil {
+		if err := checkHook(ctx, j.Program, rec.ID, rec.Harness); err != nil {
 			return err
 		}
-		j.Edits, j.Operation, j.Step = old.edits, "switch", "replace legacy entries"
+		j.Edits, j.Moved, j.Cutover, j.Operation, j.Step = old.edits, old.paths, true, "switch", "replace legacy entries"
 		changes, err := planEntries(j.Edits, true, false)
 		if err != nil {
 			return err
 		}
+		routes, err := planEntries(j.Routes, true, false)
+		if err != nil {
+			return err
+		}
+		for _, path := range j.Moved {
+			if err := path.move(j.Target, j.ID, true, false); err != nil {
+				return err
+			}
+		}
+		for _, d := range j.Deferred {
+			if slices.ContainsFunc(j.Moved, func(path legacyPath) bool { return d.Path == path.Path }) {
+				continue // the legacy directory occupies this path until cutover
+			}
+			if err := d.check(false); err != nil {
+				return err
+			}
+		}
 		if err := save(j); err != nil {
 			return err
 		}
-		if err := publishEntries(j.ID, changes); err != nil {
+		cutover := func() error {
+			for _, path := range j.Moved {
+				if err := path.move(j.Target, j.ID, true, true); err != nil {
+					return err
+				}
+			}
+			if err := publishEntries(j.ID, changes); err != nil {
+				return err
+			}
+			for _, d := range j.Deferred {
+				if err := d.check(false); err != nil {
+					return err
+				}
+				if err := d.apply(true); err != nil {
+					return err
+				}
+			}
+			return publishEntries(j.ID, routes)
+		}
+		if err := cutover(); err != nil {
 			_, _, recoverErr := s.recover(j, rec, save)
 			return errors.Join(err, recoverErr)
 		}
@@ -352,7 +488,7 @@ func shouldRollbackGeneration(ctx context.Context, h harness, p publication, j j
 	if rec.Previous == nil {
 		return false
 	}
-	if !rec.IsActive() || len(j.Edits) == 0 {
+	if !rec.IsActive() || len(j.Edits)+len(j.Moved) == 0 {
 		return true
 	}
 	// When the native runtime was removed or disabled, a generation
@@ -399,6 +535,21 @@ func (s Service) Undo(ctx context.Context, t Target) (result Status, err error) 
 		for _, d := range j.Dirs {
 			if err := checkUndoPackage(d, rec); err != nil {
 				return err
+			}
+		}
+		if rec.IsActive() {
+			for _, d := range j.Deferred {
+				if err := checkUndoPackage(d, rec); err != nil {
+					return err
+				}
+			}
+			if _, err := planEntries(j.Routes, false, false); err != nil {
+				return err
+			}
+			for _, path := range j.Moved {
+				if err := path.checkRestore(j.Target, j.ID, j.Deferred); err != nil {
+					return err
+				}
 			}
 		}
 		j.Operation, j.Step = "undo", "restore legacy entries and remove packages"
@@ -493,6 +644,9 @@ func (s Service) status(ctx context.Context, h harness, rec installation.Record)
 	}
 	old, err := h.locate(s.Project)
 	if err == nil {
+		for _, path := range old.paths {
+			status.Legacy = append(status.Legacy, path.Path)
+		}
 		for _, edit := range old.edits {
 			status.Legacy = append(status.Legacy, edit.Path)
 		}
@@ -505,8 +659,16 @@ func (s Service) status(ctx context.Context, h harness, rec installation.Record)
 	}
 	if status.Recovery == "" {
 		switch {
+		case rec.State == installation.StatePending:
+			if status.Approval == "approved" || status.Approval == "no approval required" {
+				status.Recovery = fmt.Sprintf("Run cairn plugin switch %s --home %q when ready to activate.", rec.Harness, rec.Home)
+			} else if a, ok := h.(accountInstructions); ok {
+				status.Recovery = a.instructionsFor(s.publication(rec))
+			} else {
+				status.Recovery = h.instructions()
+			}
 		case rec.IsActive() && (status.Approval == "disabled" || status.Approval == "changed"):
-			if len(journal.Edits) > 0 {
+			if len(journal.Edits)+len(journal.Moved) > 0 {
 				status.Recovery = fmt.Sprintf("Cairn plugin hooks are %s. Run cairn plugin undo %s --home %q to restore the legacy route.", status.Approval, rec.Harness, rec.Home)
 			} else {
 				status.Recovery = fmt.Sprintf("Cairn plugin hooks are %s. Run cairn plugin undo %s --home %q, then reinstall Cairn for this account.", status.Approval, rec.Harness, rec.Home)
