@@ -27,7 +27,7 @@ each separate profile, `--native-config` for another existing hosted profile, or
 The installer copies the provider (`__init__.py` and `controls.py`) into
 `plugins/cairn`, removes files left there by the retired Python engine, writes
 `cairn-lifecycle.json` and `cairn/engine.json`, and installs
-`skills/cairn/SKILL.md`. It also installs and enables the `cairn-controls`
+`skills/cairn/SKILL.md` with the skill's `references/` files. It also installs and enables the `cairn-controls`
 commands plugin.
 It adds `mcp_servers.cairn` and `memory.provider: cairn`, retaining other settings.
 The MCP launch passes `--client-harness hermes`, so [observed clients](client-observations.md)

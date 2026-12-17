@@ -88,6 +88,16 @@ class MessagingInstallTests(unittest.TestCase):
         self.install()
         self.assertEqual(target.read_bytes(), self.skill.read_bytes())
 
+    def test_bundled_skill_installs_its_references(self):
+        self.install(use_default=True)
+        names = sorted(p.name for p in (ROOT / 'skills/cairn/references').glob('*.md'))
+        self.assertIn('events.md', names)
+        manifest = json.loads((self.home / 'cairn/installed.json').read_text())
+        for name in names:
+            path = f'skills/cairn/references/{name}'
+            self.assertEqual((self.home / path).read_bytes(), (ROOT / path).read_bytes())
+            self.assertEqual(manifest['files'][path], hashlib.sha256((ROOT / path).read_bytes()).hexdigest())
+
     def test_fresh_install_defaults_to_memory_only(self):
         args = self.install()
         self.assertEqual(args[0], 'mcp')

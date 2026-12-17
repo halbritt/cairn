@@ -23,10 +23,23 @@ before landing changes.
 | OpenCode adapter | Node checks and affected integration fixtures |
 | Release installer (`install.sh`) | `mise run test:installer` (`sh scripts/test-release-installer.sh`) and `shellcheck install.sh` |
 | Documentation | `python3 scripts/verify_docs.py` plus manual source/example review |
+| Cairn skill | `python3 -B scripts/check_skill_text.py` (part of `make check`) |
 
 `make check` runs Go vet, generated API contract comparison, Go formatting checks,
-pinned design-source validation, and `python3 -B scripts/verify_docs.py` (all
-four documentation tiers). It does not run the Go or Python test suites.
+pinned design-source validation, `python3 -B scripts/verify_docs.py` (all
+four documentation tiers), and `python3 -B scripts/check_skill_text.py`. It
+does not run the Go or Python test suites.
+
+### Cairn skill text
+
+`skills/cairn` is the source of the Cairn skill for every harness and install
+route, including Windows, where only the memory tools exist. Copy the folder
+unchanged; do not edit a copy.
+`check_skill_text.py` fails when its Markdown names a harness, a tool-name
+prefix, a machine path, an address or another skill; links or points outside
+the folder or to a missing heading; names a tool Cairn does not serve; or, in
+`SKILL.md`, names a messaging tool or links to a messaging reference before the
+section says it needs the messaging tools.
 
 `make test` runs Go first, then runs the Python unittest files six at a
 time. To run just the Python suite, use `make test-python`. For a serial

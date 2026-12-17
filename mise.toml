@@ -66,5 +66,5 @@ description = "Run the release curl installer checks against fixture release ass
 run = "mise run host:exec -- --timeout 10m -- sh scripts/test-release-installer.sh"
 
 [tasks.check]
-description = "Run go vet, API contract check, gofmt check, and pinned design-source verification (make check)"
+description = "Run go vet, API contract check, gofmt check, pinned design-source verification, and the skill text check (make check)"
 run = "mise run host:exec -- make check"

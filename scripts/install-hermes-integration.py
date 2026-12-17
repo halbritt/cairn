@@ -180,6 +180,9 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
         raise ValueError('Hermes already has an external memory provider; integration would replace it')
     # Validate inputs before changing the active profile.
     skill_body = skill.read_bytes()
+    # A skill folder's references sit beside SKILL.md and are installed with it.
+    references = ({path.name: path.read_bytes() for path in sorted((skill.parent / 'references').glob('*.md'))}
+                  if skill.name == 'SKILL.md' else {})
     mcp_servers = config.setdefault('mcp_servers', {})
     existing = mcp_servers.get('cairn')
     messaging = messaging or (isinstance(existing, dict) and mcp_messaging_enabled(existing.get('args')))
@@ -249,6 +252,9 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
     target = skill_dir / 'SKILL.md'
     if skill.resolve() != target.resolve():
         target.write_bytes(skill_body)
+        for name, body in references.items():
+            (skill_dir / 'references').mkdir(exist_ok=True)
+            (skill_dir / 'references' / name).write_bytes(body)
     # Hermes shares one MCP connection within a profile. These are profile labels,
     # while automatic lifecycle operations use the actual Hermes session ID.
     label = 'hermes/profile/' + hashlib.sha256(str(home).encode()).hexdigest()[:16]
@@ -258,7 +264,7 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
         'mcp', '--socket', native['socket'], '--token-file', native['token_file'], '--repo', native['repo'],
         '--task', label, '--run', label, '--search-view', 'compact/1', '--tool-profile', 'compact/2',
         '--client-harness', 'hermes']
-    skill_files = [target]
+    skill_files = [target, *(skill_dir / 'references' / name for name in references)]
     if messaging:
         args.append('--messaging')
         if not coordinator.exists():
