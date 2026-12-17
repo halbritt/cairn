@@ -515,6 +515,11 @@ transcript, selects and saves. Claude Code exits without waiting for capture.
   the worker's selection. A worker that reaches its limit starts a successor
   for the jobs left; the successor inherits credentials only while the job it
   needs them for is still waiting.
+- A worker whose queue directory is gone, or whose `queue.lock` or
+  `worker.lock` cannot be taken for a reason other than another holder,
+  stops at once instead of waiting out its claim time. When the queue is
+  still there, its jobs stay and the worker records why they did not run; a
+  hook that finds `worker.lock` unusable records that no worker started.
 - The worker runs jobs one at a time and admits each again: a
   `.cairn-no-memory` marker added after the hook drops the job. It accepts only
   jobs that a hook of its installation writes. Selection gets at least 120
@@ -537,7 +542,7 @@ before, and waits for its session's lock no longer than a quarter of a second;
 the unchecked `memory --config` entry also captures in the hook.
 
 A save that finally fails is not silent. The skipped save, a worker that did
-not start, a failed or stopped selection, a transcript that is gone or belongs
+not start or could not lock its queue, a failed or stopped selection, a transcript that is gone or belongs
 to another session, a dropped note, and a job that waited more than a week are
 each recorded under
 `<state_dir>/capture-problems/<installation>/` with the reason. The next

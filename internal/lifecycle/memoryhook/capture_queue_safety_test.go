@@ -161,7 +161,7 @@ func TestJobWritesAreSyncedAndUnrecordedAttemptsNotRun(t *testing.T) {
 		t.Fatalf("enqueue synced %v", synced)
 	}
 	synced = nil
-	path, job, _, _ := claimCaptureJob(f.queue, time.Now(), "")
+	path, job, _, _, _ := claimCaptureJob(f.queue, time.Now(), "")
 	if job == nil || len(synced) != 2 {
 		t.Fatalf("claim synced %v", synced)
 	}
@@ -177,7 +177,7 @@ func TestJobWritesAreSyncedAndUnrecordedAttemptsNotRun(t *testing.T) {
 	}
 	defer os.Chmod(f.queue, 0o700)
 	for range 4 {
-		if _, job, _, _ := claimCaptureJob(f.queue, time.Now(), ""); job != nil {
+		if _, job, _, _, _ := claimCaptureJob(f.queue, time.Now(), ""); job != nil {
 			t.Fatal("ran an attempt that was not recorded")
 		}
 	}
@@ -213,7 +213,7 @@ func TestWorkerStoppedWhileStoringIsNotSelectedAgain(t *testing.T) {
 	}
 	// The mark covers only the generation being stored.
 	f.enqueueAt(f.event("SessionEnd", "n"), time.Now())
-	path, job, _, _ := claimCaptureJob(f.queue, time.Now(), "")
+	path, job, _, _, _ := claimCaptureJob(f.queue, time.Now(), "")
 	if err := markCaptureStoring(f.queue, path, job); err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +406,7 @@ func TestHalfWrittenTranscriptIsRetriedAndAGoneOneWarns(t *testing.T) {
 	}
 	f.enqueueAt(event, time.Now())
 	captureJobRunner = runCaptureJob
-	path, job, _, _ := claimCaptureJob(f.queue, time.Now(), "")
+	path, job, _, _, _ := claimCaptureJob(f.queue, time.Now(), "")
 	outcome, reason := runCaptureJob(context.Background(), f.config, job, nil)
 	if outcome != captureJobRetry || !strings.Contains(reason, "incomplete") {
 		t.Fatalf("half-written transcript: %v %q", outcome, reason)
@@ -613,5 +613,108 @@ func TestCaptureLeftInTheHookWaitsBriefly(t *testing.T) {
 	end := value.Mapping(value.Field("hook_event_name", value.Text("SessionEnd")), value.Field("session_id", value.Text("s")))
 	if wait := captureCommitWait(f.workerCt, hermes, end, time.Now()); wait < 4*time.Second {
 		t.Fatalf("hermes waits %v", wait)
+	}
+}
+
+// A worker whose queue is gone, or whose queue.lock or worker.lock fails for
+// a reason other than another holder, stops at once instead of polling until
+// its claim time ends. A queue that is still there keeps its jobs and records
+// why they did not run, so the next session start warns.
+func TestWorkerStopsWhenItsQueueLockIsBroken(t *testing.T) {
+	for _, cause := range []string{"queue gone", "queue.lock unusable", "worker.lock unusable", "worker.lock unusable after idle"} {
+		f := newQueueFixture(t, "claude")
+		f.enqueueAt(f.event("SessionEnd", "first"), time.Now().Add(-time.Second))
+		f.enqueueAt(f.event("SessionEnd", "second"), time.Now())
+		runner := captureJobRunner
+		captureJobRunner = func(ctx context.Context, config *value.Value, job *captureJob, storing func() error) (captureJobOutcome, string) {
+			outcome, reason := runner(ctx, config, job, storing)
+			switch cause {
+			case "queue gone":
+				if err := os.RemoveAll(f.queue); err != nil {
+					t.Fatal(err)
+				}
+			case "queue.lock unusable":
+				lock := filepath.Join(f.queue, "queue.lock")
+				if err := os.Remove(lock); err != nil || os.Mkdir(lock, 0o700) != nil {
+					t.Fatal("queue.lock not replaced")
+				}
+			}
+			return outcome, reason
+		}
+		wantRuns, waiting := []string{"first"}, "second"
+		if cause == "worker.lock unusable after idle" {
+			// A job queued while the worker idles is taken by retaking
+			// worker.lock, which fails.
+			captureWorkerIdle = func() {
+				f.enqueueAt(f.event("SessionEnd", "late"), time.Now())
+				lock := filepath.Join(f.queue, "worker.lock")
+				if err := os.Remove(lock); err != nil || os.Mkdir(lock, 0o700) != nil {
+					t.Fatal("worker.lock not replaced")
+				}
+			}
+			wantRuns, waiting = []string{"first", "second"}, "late"
+		}
+		if cause == "worker.lock unusable" {
+			// The worker of an owned job waits for worker.lock; a hook
+			// starts no worker for an unowned job when worker.lock is unusable.
+			job := f.job("first")
+			job.Owner = "0123456789abcdef"
+			if err := writeCaptureJob(captureJobPath(f.queue, "first"), job); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(captureOwnerEnv, job.Owner)
+			if err := os.Mkdir(filepath.Join(f.queue, "worker.lock"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if startCaptureWorker(f.queue, nil, nil, "") == nil || f.spawned != 0 {
+				t.Fatal("a worker started, or none was reported missing, with worker.lock unusable")
+			}
+			wantRuns = nil
+		}
+		started := time.Now()
+		f.runWorker(started.Add(15 * time.Second))
+		if elapsed := time.Since(started); elapsed > 3*time.Second {
+			t.Fatalf("%s: the worker polled for %v", cause, elapsed)
+		}
+		if got := f.runs(); !slices.Equal(got, wantRuns) {
+			t.Fatalf("%s: runs %v", cause, got)
+		}
+		problems := f.problems()
+		if cause == "queue gone" {
+			if len(problems) != 0 {
+				t.Fatalf("%s: problems %+v", cause, problems)
+			}
+			continue
+		}
+		if len(problems) != 1 || !strings.Contains(problems[0].Reason, "could not lock the capture queue") {
+			t.Fatalf("%s: problems %+v", cause, problems)
+		}
+		if f.job(waiting) == nil {
+			t.Fatalf("%s: a waiting job was lost", cause)
+		}
+	}
+}
+
+// A lock that another process holds is still waited for: only a lock that
+// cannot be taken at all stops the worker.
+func TestHeldQueueLocksAreWaitedFor(t *testing.T) {
+	f := newQueueFixture(t, "claude")
+	f.enqueueAt(f.event("SessionEnd", "s"), time.Now())
+	worker := tryWorkerLock(f.queue)
+	if lock, err := takeWorkerLock(f.queue); lock != nil || err != nil {
+		t.Fatalf("held worker.lock: %v %v", lock, err)
+	}
+	worker.Close()
+	held, err := os.OpenFile(filepath.Join(f.queue, "queue.lock"), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if err = syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	_, job, waiting, _, broken := claimCaptureJob(f.queue, time.Now(), "")
+	if job != nil || !waiting || broken {
+		t.Fatalf("held queue.lock: job %v waiting %v broken %v", job, waiting, broken)
 	}
 }

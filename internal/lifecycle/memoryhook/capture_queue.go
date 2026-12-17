@@ -446,7 +446,7 @@ func withQueueLock(queue string, wait time.Duration, run func() error) error {
 func lockFile(ctx context.Context, path string, wait time.Duration, run func() error) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
-		return err
+		return &captureLockError{err}
 	}
 	defer f.Close()
 	limit := time.Now().Add(wait)
@@ -457,7 +457,7 @@ func lockFile(ctx context.Context, path string, wait time.Duration, run func() e
 			return run()
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) || !time.Now().Before(limit) {
-			return err
+			return &captureLockError{err}
 		}
 		select {
 		case <-ctx.Done():
@@ -467,17 +467,41 @@ func lockFile(ctx context.Context, path string, wait time.Duration, run func() e
 	}
 }
 
-// tryWorkerLock takes worker.lock without waiting; nil means another worker
-// holds it. The kernel releases it however the worker ends.
-func tryWorkerLock(queue string) *os.File {
+// captureLockError is a queue lock that was not taken. It wraps
+// syscall.EWOULDBLOCK when another process held the lock.
+type captureLockError struct{ err error }
+
+func (e *captureLockError) Error() string { return "capture queue lock: " + e.err.Error() }
+func (e *captureLockError) Unwrap() error { return e.err }
+
+// captureLockBroken says a lock was not taken for a reason other than
+// another holder, as when its queue directory is gone. Waiting cannot help.
+func captureLockBroken(err error) bool {
+	var lock *captureLockError
+	return errors.As(err, &lock) && !errors.Is(err, syscall.EWOULDBLOCK)
+}
+
+// takeWorkerLock takes worker.lock without waiting. A nil file and a nil
+// error mean another worker holds it; an error means the lock cannot be
+// taken at all. The kernel releases it however the worker ends.
+func takeWorkerLock(queue string) (*os.File, error) {
 	f, err := os.OpenFile(filepath.Join(queue, "worker.lock"), os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
-		return nil
+		return nil, &captureLockError{err}
 	}
-	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, nil
+		}
+		return nil, &captureLockError{err}
 	}
+	return f, nil
+}
+
+// tryWorkerLock takes worker.lock without waiting; nil means it was not taken.
+func tryWorkerLock(queue string) *os.File {
+	f, _ := takeWorkerLock(queue)
 	return f
 }
 
@@ -487,7 +511,10 @@ func tryWorkerLock(queue string) *os.File {
 // worker.lock. It reports an error only when no worker started.
 func startCaptureWorker(queue string, argv, environment []string, owner string) error {
 	if owner == "" {
-		lock := tryWorkerLock(queue)
+		lock, err := takeWorkerLock(queue)
+		if err != nil {
+			return err
+		}
 		if lock == nil {
 			return nil
 		}
@@ -501,6 +528,7 @@ func startCaptureWorker(queue string, argv, environment []string, owner string) 
 const (
 	captureNotStarted        = "its background worker did not start; the next session start tries again"
 	captureWaitingNotStarted = "a background worker did not start for the saves that are waiting; the next session start tries again"
+	captureQueueUnusable     = "its worker could not lock the capture queue, so the saves waiting there did not run; the next session start tries again"
 )
 
 // captureWorkerUnit names a worker's scope. Every worker gets a scope of its
@@ -733,14 +761,27 @@ func RunCaptureWorker(ctx context.Context, config *value.Value) {
 
 func captureWorkerLoop(ctx context.Context, config *value.Value, queue string, claimUntil time.Time) {
 	owner := os.Getenv(captureOwnerEnv)
-	lock := tryWorkerLock(queue)
+	// A queue that is gone, or whose lock fails for a reason other than
+	// another holder, runs nothing more, so the worker stops at once instead
+	// of polling it until its claim time ends. A queue that is still there
+	// keeps its jobs, and the next session start warns and tries again.
+	unusable := func() {
+		if _, err := os.Lstat(queue); err == nil {
+			recordCaptureProblem(config, captureProblemFor(nil, captureQueueUnusable))
+		}
+	}
+	lock, err := takeWorkerLock(queue)
 	// The worker of an owned job waits its turn: no other worker can run it.
-	for lock == nil && owner != "" && captureRunnableOwned(queue, owner) && time.Now().Before(claimUntil) && ctx.Err() == nil {
+	for lock == nil && err == nil && owner != "" && captureRunnableOwned(queue, owner) && time.Now().Before(claimUntil) && ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 		case <-time.After(200 * time.Millisecond):
 		}
-		lock = tryWorkerLock(queue)
+		lock, err = takeWorkerLock(queue)
+	}
+	if err != nil {
+		unusable()
+		return
 	}
 	if lock == nil {
 		if owner != "" && !time.Now().Before(claimUntil) && captureRunnableOwned(queue, owner) {
@@ -770,9 +811,13 @@ func captureWorkerLoop(ctx context.Context, config *value.Value, queue string, c
 			}
 			return
 		}
-		path, job, waiting, problems := claimCaptureJob(queue, time.Now(), owner)
+		path, job, waiting, problems, broken := claimCaptureJob(queue, time.Now(), owner)
 		for _, problem := range problems {
 			recordCaptureProblem(config, problem)
+		}
+		if broken {
+			unusable()
+			return
 		}
 		if job != nil {
 			progressed = true
@@ -798,7 +843,10 @@ func captureWorkerLoop(ctx context.Context, config *value.Value, queue string, c
 		if captureRunnable(queue, owner) == 0 {
 			return
 		}
-		if lock = tryWorkerLock(queue); lock == nil {
+		if lock, err = takeWorkerLock(queue); lock == nil {
+			if err != nil {
+				unusable()
+			}
 			return
 		}
 	}
@@ -828,8 +876,9 @@ func captureRunnableOwned(queue, owner string) bool {
 // attempt durably before it runs, so a job that kills its worker is not
 // retried for ever; an attempt that cannot be recorded is not run. waiting
 // reports jobs that are not ready yet. Jobs that can no longer be run are
-// removed and returned as problems.
-func claimCaptureJob(queue string, now time.Time, owner string) (string, *captureJob, bool, []captureProblem) {
+// removed and returned as problems. The last result reports a queue lock
+// that failed for a reason other than another holder.
+func claimCaptureJob(queue string, now time.Time, owner string) (string, *captureJob, bool, []captureProblem, bool) {
 	var path string
 	var claimed *captureJob
 	var problems []captureProblem
@@ -869,15 +918,20 @@ func claimCaptureJob(queue string, now time.Time, owner string) (string, *captur
 		path, claimed = candidate.path, candidate.job
 		return nil
 	})
+	// A queue lock that cannot be taken except by waiting for its holder
+	// ends the worker.
+	if captureLockBroken(err) {
+		return "", nil, false, problems, true
+	}
 	// A claim that could not be recorded is not run; the worker waits and
 	// tries again until its claim time ends.
 	if err != nil {
 		waiting = true
 	}
 	if claimed == nil {
-		return "", nil, waiting, problems
+		return "", nil, waiting, problems, false
 	}
-	return path, claimed, true, problems
+	return path, claimed, true, problems, false
 }
 
 // markCaptureStoring records, durably, that the claimed generation's notes

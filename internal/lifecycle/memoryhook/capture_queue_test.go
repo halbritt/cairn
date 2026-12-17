@@ -331,7 +331,7 @@ func TestCaptureWorkerHelperProcess(t *testing.T) {
 	if tryWorkerLock(queue) == nil {
 		os.Exit(3)
 	}
-	path, job, _, _ := claimCaptureJob(queue, time.Now(), "")
+	path, job, _, _, _ := claimCaptureJob(queue, time.Now(), "")
 	if job == nil {
 		os.Exit(4)
 	}
@@ -385,7 +385,7 @@ func TestJobStoppedBeforeTheSelectorIsRetried(t *testing.T) {
 	f := newQueueFixture(t, "claude")
 	f.enqueueAt(f.event("SessionEnd", "s"), time.Now())
 	now := time.Now()
-	path, job, _, _ := claimCaptureJob(f.queue, now, "")
+	path, job, _, _, _ := claimCaptureJob(f.queue, now, "")
 	if problem := settleCaptureJob(f.queue, path, job, captureJobRetry, "another capture held the session", now); problem != nil {
 		t.Fatalf("first retry reported %+v", problem)
 	}
@@ -395,7 +395,7 @@ func TestJobStoppedBeforeTheSelectorIsRetried(t *testing.T) {
 	}
 	var problem *captureProblem
 	for range captureJobAttempts - 1 {
-		path, job, _, _ = claimCaptureJob(f.queue, now.Add(time.Hour), "")
+		path, job, _, _, _ = claimCaptureJob(f.queue, now.Add(time.Hour), "")
 		problem = settleCaptureJob(f.queue, path, job, captureJobRetry, "another capture held the session", now)
 	}
 	if f.job("s") != nil {
