@@ -16,7 +16,10 @@ records each call and sleeps; it never calls a provider. The probe shows:
   environment and never enters the job;
 - a broken note title is repaired, an unusable one drops only that note, and
   that drop and a failed selection are each warned about once, at the next
-  session start, with where the reason is.
+  session start, with where the reason is;
+- a process the selector leaves in its group ends with the selection, and one
+  that leaves the group and keeps its worker's scope alive does not stop the
+  next worker from starting.
 
 Without a user manager the worker runs as a process in its own session, and
 the systemd checks are reported as skipped.
@@ -52,6 +55,13 @@ with open(calls, "a") as out:
 if marker == "FAILSEL":
     print(json.dumps(dict(type="result", is_error=True, result="fixture selection failure")))
     sys.exit(0)
+if marker == "LINGER":
+    import subprocess
+    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    grouped = subprocess.Popen(["sleep", "300"], **quiet)
+    escaped = subprocess.Popen(["sleep", "300"], start_new_session=True, **quiet)
+    with open(os.path.join(os.path.dirname(calls), "linger-pids.json"), "w") as out:
+        json.dump(dict(grouped=grouped.pid, escaped=escaped.pid), out)
 memories = [dict(record_id=None, kind="lesson", title="Background capture " + marker,
                  body=marker + " fixture lesson saved by the background capture worker.")]
 if marker == "TITLES":
@@ -326,6 +336,47 @@ def check(binary):
             require(not queued(unbound_state), f"jobs left: {queued(unbound_state)}")
             results["scope_end"] = dict(systemd_worker="saved after the scope stopped",
                                         process_worker="killed with the scope; next session start saved it")
+
+            def bound_end(marker):
+                session = str(uuid.uuid4())
+                transcript = work / f"{session}.jsonl"
+                claude_transcript(transcript, marker, 4)
+                return hook(claude_launcher, dict(hook_event_name="SessionEnd", session_id=session,
+                            transcript_path=str(transcript), cwd=str(work), reason="prompt_input_exit"), claude_env)
+
+            def running(pid):
+                try:
+                    stat = Path(f"/proc/{pid}/stat").read_text()
+                except FileNotFoundError:
+                    return False
+                return stat.rsplit(") ", 1)[1][:1] != "Z"
+
+            # The selector leaves one process in its group and one outside it.
+            bound_end("LINGER")
+            wait_saved("LINGER")
+            pids = json.loads((selector_dir / "linger-pids.json").read_text())
+            try:
+                deadline = time.monotonic() + 10
+                while running(pids["grouped"]) and time.monotonic() < deadline:
+                    time.sleep(0.2)
+                require(not running(pids["grouped"]), "a process in the selector's group outlived the selection")
+                require(running(pids["escaped"]), "the process outside the group ended, so this check shows nothing")
+                held = Path(f"/proc/{pids['escaped']}/cgroup").read_text().strip().rsplit("/", 1)[-1]
+                require(held.startswith("cairn-capture-") and held.endswith(".scope"), f"escaped process in {held}")
+                # Its scope is still alive; the next save still starts a worker.
+                elapsed, _ = bound_end("AFTERLINGER")
+                wait_saved("AFTERLINGER")
+                active = subprocess.run(["systemctl", "--user", "is-active", held], env=host.env,
+                                        capture_output=True, text=True, timeout=10).stdout.strip()
+                require(active == "active", f"the leftover scope {held} was {active}, so this check shows nothing")
+            finally:
+                for pid in pids.values():
+                    try:
+                        os.kill(pid, 9)
+                    except ProcessLookupError:
+                        pass
+            results["leftovers"] = dict(group_process_ended=True, held_scope_active=True,
+                                        next_save_saved=True, next_hook_seconds=round(elapsed, 2))
         else:
             results["scope_end"] = "skipped: no systemd user manager"
         print(json.dumps(results, sort_keys=True))

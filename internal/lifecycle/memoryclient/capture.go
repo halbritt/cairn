@@ -143,7 +143,7 @@ func (c *Client) capturePlan(ctx context.Context, input CaptureInput) ([]capture
 	}
 	var writes []captureWrite
 	dropped := []string{}
-	used := make(map[string]bool) // key -> its title was repaired
+	used := make(map[string]int) // key -> index of its write
 	for _, raw := range selection.notes {
 		write, key, drop, err := c.captureDurable(ctx, input.ProjectBase, raw, known)
 		if err != nil {
@@ -153,14 +153,20 @@ func (c *Client) capturePlan(ctx context.Context, input CaptureInput) ([]capture
 			dropped = append(dropped, drop)
 			continue
 		}
-		if repaired, seen := used[key]; seen {
-			if !repaired && !write.repaired {
+		if at, seen := used[key]; seen {
+			earlier := writes[at]
+			if !earlier.repaired && !write.repaired {
 				return nil, nil, captureRefusal("memory selection repeated a topic")
+			}
+			// A note whose title needed no repair keeps its title, whichever
+			// note came first.
+			if earlier.repaired && !write.repaired {
+				writes[at] = write
 			}
 			dropped = append(dropped, "a repaired note title repeated another selected note")
 			continue
 		}
-		used[key] = write.repaired
+		used[key] = len(writes)
 		writes = append(writes, write)
 	}
 	if selection.checkpoint != nil {
@@ -339,6 +345,12 @@ func (c *Client) captureWorkstream(ctx context.Context, input CaptureInput, sele
 		return write, "", captureRefusal("completion requires a supplied existing handoff")
 	}
 	if write.previous != nil {
+		// A repaired topic may continue the session's own workstream, but
+		// it must not replace another workstream's handoff.
+		own := input.Previous != nil && input.Previous.RecordID != "" && write.previous.RecordID == input.Previous.RecordID
+		if repaired && !own && write.previous.Body != write.body {
+			return write, "a repaired workstream topic matched a different existing handoff", nil
+		}
 		write.noop = write.previous.Body == write.body
 		return write, "", nil
 	}

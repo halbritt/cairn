@@ -213,6 +213,9 @@ type capturePipeResult struct {
 
 // Explicit file pipes let the deadline cover children that retain a pipe after
 // the direct selector exits. Each reader retains at most the cap plus one byte.
+// In a capture worker the selector leads a process group of its own, and
+// every process left in that group ends when the selector exits or its
+// deadline passes; a hook cleans up only its direct child, as Source does.
 func captureCommand(ctx context.Context, executable string, argv []string, input []byte, env []string, directory string, observed *value.Value) (output []byte, status int, resultErr error) {
 	started := time.Now()
 	observed.Set("outcome", value.Text("incomplete"))
@@ -225,6 +228,12 @@ func captureCommand(ctx context.Context, executable string, argv []string, input
 		return r, w, err
 	}
 	var command *exec.Cmd
+	group := queuedRun(ctx) != nil
+	endGroup := func() {
+		if group && command != nil && command.Process != nil {
+			_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+		}
+	}
 	var waited chan error
 	var results chan capturePipeResult
 	livePipes := 0
@@ -236,6 +245,7 @@ func captureCommand(ctx context.Context, executable string, argv []string, input
 		}
 	}
 	defer func() {
+		endGroup()
 		if command != nil && command.Process != nil && waited != nil {
 			_ = command.Process.Kill() // Source cleans up only its direct child.
 			<-waited
@@ -287,6 +297,9 @@ func captureCommand(ctx context.Context, executable string, argv []string, input
 	command = exec.Command(executable, argv...)
 	command.Dir, command.Env = directory, env
 	command.Stdin, command.Stdout, command.Stderr = inR, outW, errW
+	if group {
+		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
 	if err = command.Start(); err != nil {
 		return startFailure()
 	}
@@ -338,6 +351,8 @@ func captureCommand(ctx context.Context, executable string, argv []string, input
 			return nil, 0, &hookError{class: "HookError", message: "command timed out; memory operation not confirmed", code: "TIMEOUT"}
 		case waitErr = <-waited:
 			exited, waited = true, nil
+			// Its output is complete; what it left behind holds only pipes.
+			endGroup()
 		case result := <-results:
 			livePipes--
 			observePipe(result)

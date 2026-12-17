@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -113,8 +114,7 @@ func TestCredentialsReachOnlyTheJobsOwnWorker(t *testing.T) {
 	if !slices.Equal(job.Credentials, []string{"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "https_proxy"}) || job.Owner == "" {
 		t.Fatalf("credentials %v owner %q", job.Credentials, job.Owner)
 	}
-	shared := captureWorkerUnit(filepath.Base(f.queue), true)
-	if f.spawned != 1 || f.owners[0] != job.Owner || f.units[0] == shared {
+	if f.spawned != 1 || f.owners[0] != job.Owner {
 		t.Fatalf("spawned %d owners %v units %v", f.spawned, f.owners, f.units)
 	}
 	inherited := captureWorkerEnvironment(environment, job.Owner)
@@ -300,28 +300,98 @@ func TestBoundCodexSessionStartSweeps(t *testing.T) {
 	}
 }
 
-// 4. Hooks that start the installation's worker together name the same
-// scope, so the user manager starts one; a successor gets its own name.
-func TestHooksStartedTogetherNameOneWorker(t *testing.T) {
+// 4. Every worker gets a scope of its own, so a scope that outlives its
+// worker cannot keep a later worker from starting; worker.lock keeps one
+// worker running, and a hook starts none while a worker holds it.
+func TestEveryWorkerGetsItsOwnScope(t *testing.T) {
 	f := newQueueFixture(t, "claude")
 	for _, session := range []string{"a", "b", "c", "d"} {
 		if _, ok := f.queueEvent(f.event("SessionEnd", session), queueEnvironment); !ok {
 			t.Fatal("not queued")
 		}
 	}
-	shared := captureWorkerUnit(filepath.Base(f.queue), true)
-	if f.spawned != 4 || shared != "cairn-capture-"+filepath.Base(f.queue)[:12] {
-		t.Fatalf("spawned %d, unit %s", f.spawned, shared)
-	}
+	prefix := "cairn-capture-" + filepath.Base(f.queue)[:12] + "-"
+	seen := map[string]bool{}
 	for _, unit := range f.units {
-		if unit != shared {
+		if !strings.HasPrefix(unit, prefix) || len(unit) != len(prefix)+8 || seen[unit] {
 			t.Fatalf("units %v", f.units)
 		}
+		seen[unit] = true
+	}
+	if f.spawned != 4 {
+		t.Fatalf("spawned %d", f.spawned)
+	}
+	lock := tryWorkerLock(f.queue)
+	if lock == nil {
+		t.Fatal("worker.lock held")
+	}
+	defer lock.Close()
+	if _, ok := f.queueEvent(f.event("SessionEnd", "e"), queueEnvironment); !ok || f.spawned != 4 {
+		t.Fatalf("started a worker while one held worker.lock: %d", f.spawned)
 	}
 	g := newQueueFixture(t, "claude")
 	g.runAcrossTheLimit()
-	if shared = captureWorkerUnit(filepath.Base(g.queue), true); g.spawned != 1 || g.units[0] == shared || !strings.HasPrefix(g.units[0], shared+"-") {
+	if g.spawned != 1 || !strings.HasPrefix(g.units[0], "cairn-capture-"+filepath.Base(g.queue)[:12]+"-") {
 		t.Fatalf("successor units %v", g.units)
+	}
+}
+
+// A successor inherits the owner, and with it the credentials, only while
+// the owner's job is still waiting.
+func TestSuccessorInheritsCredentialsOnlyForItsOwnJob(t *testing.T) {
+	for _, ownedFirst := range []bool{true, false} {
+		f := newQueueFixture(t, "claude")
+		first, second := "owned", "other"
+		if !ownedFirst {
+			first, second = second, first
+		}
+		f.enqueueAt(f.event("SessionEnd", first), time.Now().Add(-time.Second))
+		f.enqueueAt(f.event("SessionEnd", second), time.Now())
+		job := f.job("owned")
+		job.Owner, job.Credentials = "0123456789abcdef", []string{"ANTHROPIC_API_KEY"}
+		if err := writeCaptureJob(captureJobPath(f.queue, "owned"), job); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(captureOwnerEnv, job.Owner)
+		f.runAcrossTheLimit()
+		want := ""
+		if !ownedFirst {
+			want = job.Owner
+		}
+		if got := f.runs(); len(got) != 1 || got[0] != first || f.spawned != 1 || f.owners[0] != want {
+			t.Fatalf("owned first %v: runs %v, successor owners %q", ownedFirst, got, f.owners)
+		}
+	}
+}
+
+// A worker that cannot start is noticed: the hook, the session-start sweep
+// and a worker at its limit record it, and the next session start warns.
+func TestWorkerThatCannotStartIsNoticed(t *testing.T) {
+	f := newQueueFixture(t, "codex")
+	f.config.Set("recall_mode", value.Text("agent_tools"))
+	spawnCaptureWorker = func(_, _ []string, _, _ string) error { return errCaptureNotStarted }
+	result, ok := f.queueEvent(f.event("PreCompact", "s"), queueEnvironment)
+	if !ok || result.Stdout != "{}\n" || f.job("s") == nil {
+		t.Fatalf("not queued: %v %+v", ok, result)
+	}
+	if problems := f.problems(); len(problems) != 1 || problems[0].Session != "s" || problems[0].Reason != captureNotStarted {
+		t.Fatalf("problems %+v", problems)
+	}
+	start := value.Mapping(value.Field("hook_event_name", value.Text("SessionStart")),
+		value.Field("session_id", value.Text("019b0000-0000-7000-8000-000000000002")), value.Field("cwd", value.Text(f.work)))
+	runMemory(f.workerCt, f.config, start, true, f.work, queueEnvironment, false, nil)
+	if problems := f.problems(); len(problems) != 2 || problems[1].Reason != captureWaitingNotStarted {
+		t.Fatalf("problems %+v", problems)
+	}
+	got := withCaptureWarning(context.Background(), f.config, Result{Stdout: "{}\n"})
+	if message := systemMessage(t, got.Stdout); !strings.Contains(message, "2 times") {
+		t.Fatalf("session start warning %q", got.Stdout)
+	}
+	g := newQueueFixture(t, "claude")
+	spawnCaptureWorker = func(_, _ []string, _, _ string) error { return errCaptureNotStarted }
+	g.runAcrossTheLimit()
+	if problems := g.problems(); len(problems) != 1 || problems[0].Reason != captureWaitingNotStarted {
+		t.Fatalf("successor problems %+v", problems)
 	}
 }
 
@@ -428,5 +498,120 @@ func TestUnwritableQueueDoesNotKeepAWorkerBusy(t *testing.T) {
 		if valid && (claims > 0 || elapsed < 1500*time.Millisecond) {
 			t.Fatalf("worker left after %v with %d synced claims", elapsed, claims)
 		}
+	}
+}
+
+// TestCaptureStartHelperProcess is a launched worker: "report" runs a worker
+// with an empty queue and records whether the start descriptor and its name
+// are gone, "exit" ends without a report, and "slow" runs without one.
+func TestCaptureStartHelperProcess(t *testing.T) {
+	args := flag.Args()
+	if len(args) != 3 || args[0] != "capture-start-helper" {
+		t.Skip("helper process")
+	}
+	switch args[1] {
+	case "report":
+		dir := filepath.Dir(args[2])
+		RunCaptureWorker(context.Background(), value.Mapping(value.Field("harness", value.Text("claude")),
+			value.Field("repo", value.Text("fixture")), value.Field("state_dir", value.Text(filepath.Join(dir, "state"))),
+			value.Field("socket", value.Text(filepath.Join(dir, "api.sock"))), value.Field("token_file", value.Text(filepath.Join(dir, "token")))))
+		_, err := os.Stat("/proc/self/fd/3")
+		state := "kept"
+		if errors.Is(err, os.ErrNotExist) && os.Getenv(captureStartedEnv) == "" {
+			state = "closed"
+		}
+		_ = os.WriteFile(args[2], []byte(state), 0o600)
+		time.Sleep(2 * time.Second)
+	case "slow":
+		time.Sleep(2 * time.Second)
+	}
+	os.Exit(0)
+}
+
+func captureStartHelper(mode, marker string) []string {
+	return []string{os.Args[0], "-test.run=^TestCaptureStartHelperProcess$", "--", "capture-start-helper", mode, marker}
+}
+
+// A started worker reports at once and keeps the descriptor from its
+// selector; a launch that ends without the report did not start a worker;
+// one still starting when the wait ends is left to run.
+func TestLaunchedWorkerReportsThatItStarted(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "marker")
+	began := time.Now()
+	if err := launchCaptureWorker(captureStartHelper("report", marker), nil, 20*time.Second); err != nil || time.Since(began) > 10*time.Second {
+		t.Fatalf("report: %v after %v", err, time.Since(began))
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for raw, _ := os.ReadFile(marker); string(raw) != "closed"; raw, _ = os.ReadFile(marker) {
+		if time.Now().After(deadline) {
+			t.Fatalf("descriptor after the report: %q", raw)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := launchCaptureWorker(captureStartHelper("exit", marker), nil, 20*time.Second); !errors.Is(err, errCaptureNotStarted) {
+		t.Fatalf("exit without a report: %v", err)
+	}
+	if err := launchCaptureWorker([]string{filepath.Join(t.TempDir(), "absent")}, nil, time.Second); err == nil {
+		t.Fatal("a missing program started")
+	}
+	began = time.Now()
+	if err := launchCaptureWorker(captureStartHelper("slow", marker), nil, 300*time.Millisecond); err != nil || time.Since(began) > 1500*time.Millisecond {
+		t.Fatalf("slow start: %v after %v", err, time.Since(began))
+	}
+}
+
+// When the user's manager does not start the scope, the worker runs as an
+// ordinary process; when it does, the worker runs in the scope.
+func TestWorkerStartsWithoutAScopeTheManagerRefuses(t *testing.T) {
+	for _, refuse := range []bool{true, false} {
+		bin := t.TempDir()
+		script := "#!/bin/sh\ntouch \"$(dirname \"$0\")/invoked\"\n"
+		if refuse {
+			script += "exit 1\n"
+		} else {
+			script += "while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n"
+		}
+		if err := os.WriteFile(filepath.Join(bin, "systemd-run"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		marker := filepath.Join(t.TempDir(), "marker")
+		environment := []string{"HOME=/home/fixture", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus"}
+		if err := spawnCaptureWorker(captureStartHelper("report", marker), environment, "cairn-capture-test", ""); err != nil {
+			t.Fatalf("refuse %v: %v", refuse, err)
+		}
+		if _, err := os.Stat(filepath.Join(bin, "invoked")); err != nil {
+			t.Fatalf("refuse %v: the scope was not asked for: %v", refuse, err)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for _, err := os.Stat(marker); err != nil; _, err = os.Stat(marker) {
+			if time.Now().After(deadline) {
+				t.Fatalf("refuse %v: no worker ran", refuse)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// A capture that stays in a hook where captures are queued, as one without
+// a transcript, waits for its session's lock no longer than the hook waits
+// for the queue; elsewhere the wait is as before.
+func TestCaptureLeftInTheHookWaitsBriefly(t *testing.T) {
+	f := newQueueFixture(t, "codex")
+	stop := value.Mapping(value.Field("hook_event_name", value.Text("Stop")), value.Field("session_id", value.Text("s")))
+	if wait := captureCommitWait(f.workerCt, f.config, stop, time.Now()); wait > captureHookWait {
+		t.Fatalf("hook waits %v", wait)
+	}
+	worker := context.WithValue(f.workerCt, captureJobKey{}, &queuedCapture{})
+	for name, ctx := range map[string]context.Context{"worker": worker, "unqueued route": context.Background()} {
+		if wait := captureCommitWait(ctx, f.config, stop, time.Now()); wait < 4*time.Second {
+			t.Fatalf("%s waits %v", name, wait)
+		}
+	}
+	hermes := clone(f.config)
+	hermes.Set("harness", value.Text("hermes"))
+	end := value.Mapping(value.Field("hook_event_name", value.Text("SessionEnd")), value.Field("session_id", value.Text("s")))
+	if wait := captureCommitWait(f.workerCt, hermes, end, time.Now()); wait < 4*time.Second {
+		t.Fatalf("hermes waits %v", wait)
 	}
 }

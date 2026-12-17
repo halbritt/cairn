@@ -36,7 +36,7 @@ func TestCaptureDeadlineCoversPipeRetainedAfterDirectChildExit(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "pipe-holder")
 	// The direct selector exits, but a descendant retains its output pipes.
-	// The fixture owns and cleans that descendant; production mirrors Source's
+	// The fixture owns and cleans that descendant; a hook mirrors Source's
 	// direct-child cleanup, without inventing process-group ownership.
 	t.Cleanup(func() {
 		raw, err := os.ReadFile(marker)
@@ -85,5 +85,53 @@ func TestCaptureTimeoutRetainsPartialOutputAccounting(t *testing.T) {
 	}
 	if captureOffset(observed.Get("returncode")) != -int64(syscall.SIGKILL) {
 		t.Fatalf("timed-out direct child was not reaped: %#v", observed)
+	}
+}
+
+// In a worker, the selector's descendants end with it: on a normal exit the
+// call finishes without waiting for a descendant that holds its pipes, and
+// on a timeout the descendant ends too.
+func TestWorkerSelectorLeavesNoProcessBehind(t *testing.T) {
+	gone := func(pid int) bool {
+		raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		_, rest, _ := strings.Cut(string(raw), ") ")
+		return strings.HasPrefix(rest, "Z")
+	}
+	for _, tc := range []struct{ name, script string }{
+		{"exit", `/bin/sleep 60 & printf '%s' "$!" > "$MARKER"; printf done; exit 0`},
+		{"timeout", `/bin/sleep 60 & printf '%s' "$!" > "$MARKER"; exec /bin/sleep 60`},
+	} {
+		dir := t.TempDir()
+		marker := filepath.Join(dir, "descendant")
+		ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), captureJobKey{}, &queuedCapture{}), 2*time.Second)
+		observed := value.Mapping()
+		started := time.Now()
+		out, status, err := captureCommand(ctx, "/bin/sh", []string{"-c", tc.script}, nil, []string{"MARKER=" + marker}, dir, observed)
+		cancel()
+		if tc.name == "exit" && (err != nil || status != 0 || string(out) != "done" || time.Since(started) > 1500*time.Millisecond) {
+			t.Fatalf("exit: %q %d %v after %v", out, status, err, time.Since(started))
+		}
+		if tc.name == "timeout" && !captureTimedOut(err) {
+			t.Fatalf("timeout: %v", err)
+		}
+		raw, err := os.ReadFile(marker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for !gone(pid) {
+			if time.Now().After(deadline) {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+				t.Fatalf("%s: descendant %d still runs", tc.name, pid)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
 	}
 }

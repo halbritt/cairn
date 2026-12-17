@@ -272,17 +272,8 @@ func runCapture(ctx context.Context, config, event *value.Value, directory strin
 				}
 			}
 		}
-		wait := time.Duration(0)
-		name, harness := text(event.Get("hook_event_name")), text(config.Get("harness"))
-		known := harness == "codex" && contains([]string{"Stop", "PreCompact"}, name) || contains([]string{"claude", "hermes", "opencode"}, harness) && contains([]string{"PreCompact", "SessionEnd"}, name)
-		if known {
-			wait = min(5*time.Second, time.Until(started.Add(145*time.Second)))
-			if end, ok := ctx.Deadline(); ok {
-				wait = min(wait, time.Until(end.Add(-5*time.Second)))
-			}
-		}
 		commitEntered := false
-		err = captureCommitLock(ctx, lockPath, wait, func() error {
+		err = captureCommitLock(ctx, lockPath, captureCommitWait(ctx, config, event, started), func() error {
 			commitEntered = true
 			current, e := captureState(path)
 			if e != nil {
@@ -346,6 +337,27 @@ func runCapture(ctx context.Context, config, event *value.Value, directory strin
 		return boundary(err)
 	}
 	return Result{Stdout: string(raw) + "\n"}
+}
+
+// captureCommitWait is how long a capture waits for its session's lock to
+// commit its state.
+func captureCommitWait(ctx context.Context, config, event *value.Value, started time.Time) time.Duration {
+	wait := time.Duration(0)
+	name, harness := text(event.Get("hook_event_name")), text(config.Get("harness"))
+	known := harness == "codex" && contains([]string{"Stop", "PreCompact"}, name) || contains([]string{"claude", "hermes", "opencode"}, harness) && contains([]string{"PreCompact", "SessionEnd"}, name)
+	if known {
+		wait = min(5*time.Second, time.Until(started.Add(145*time.Second)))
+		if end, ok := ctx.Deadline(); ok {
+			wait = min(wait, time.Until(end.Add(-5*time.Second)))
+		}
+	}
+	// Where Claude Code and Codex captures are queued, one left in the hook
+	// has no transcript to read; it waits no longer than the hook waits for
+	// the queue.
+	if captureWorkerArgv(ctx) != nil && queuedRun(ctx) == nil && (harness == "claude" || harness == "codex") {
+		wait = min(wait, captureHookWait)
+	}
+	return wait
 }
 
 // Capture's final commit has Source's 50 ms cadence and never tries again after

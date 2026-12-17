@@ -499,11 +499,22 @@ transcript, selects and saves. Claude Code exits without waiting for capture.
   which records only its name. The hook starts a worker of the job's own that
   inherits the value; only that worker runs the job.
 - When the user's systemd manager is reachable, a worker runs in a transient
-  scope of its own, `cairn-capture-*`, which outlives the terminal. Hooks that
-  start the installation's worker together name the same scope, so one starts.
-  Otherwise the worker is a process in its own session, which ends with the
-  terminal's scope if that scope is stopped. No value is passed on a command
-  line.
+  scope of its own, `cairn-capture-<installation>-<random>`, which outlives the
+  terminal. Every worker gets its own scope name, so a scope that a leftover
+  process keeps alive cannot stop a later worker from starting; `worker.lock`
+  keeps one worker running per installation, and a hook starts none while one
+  runs. When the manager does not start the scope, or is not reachable, the
+  worker is a process in its own session, which ends with the terminal's scope
+  if that scope is stopped. No value is passed on a command line.
+- A new worker reports that it started on a descriptor the hook passes it.
+  The hook waits up to a quarter of a second for that report. A worker that
+  ended without it did not start; the hook, the session start or the worker
+  that tried records that, and the next session start warns and tries again.
+- The selector runs in a process group of its own. Every process left in that
+  group ends when the selector exits or its time runs out, so nothing outlives
+  the worker's selection. A worker that reaches its limit starts a successor
+  for the jobs left; the successor inherits credentials only while the job it
+  needs them for is still waiting.
 - The worker runs jobs one at a time and admits each again: a
   `.cairn-no-memory` marker added after the hook drops the job. It accepts only
   jobs that a hook of its installation writes. Selection gets at least 120
@@ -522,11 +533,13 @@ The hook never waits long and never selects in its own time. When it cannot
 write the job within a quarter of a second, or at all, it skips that save and
 its reply says so. When there is no transcript to read, or the event supplies
 its own dialogue, the hook handles the event at once without a selector, as
-before; the unchecked `memory --config` entry also captures in the hook.
+before, and waits for its session's lock no longer than a quarter of a second;
+the unchecked `memory --config` entry also captures in the hook.
 
-A save that finally fails is not silent. The skipped save, a failed or
-stopped selection, a transcript that is gone or belongs to another session, a
-dropped note, and a job that waited more than a week are each recorded under
+A save that finally fails is not silent. The skipped save, a worker that did
+not start, a failed or stopped selection, a transcript that is gone or belongs
+to another session, a dropped note, and a job that waited more than a week are
+each recorded under
 `<state_dir>/capture-problems/<installation>/` with the reason. The next
 session start of the same installation shows one short warning that names the
 record, or the directory when there are several, and marks them shown.
@@ -654,8 +667,12 @@ record, or the directory when there are several, and marks them shown.
   double quotes. A selected title that breaks this is repaired: double quotes
   become single quotes, line breaks become spaces, and a longer title is cut at
   a word. A title that cannot be repaired, or whose repair would match a
-  different note, drops only that note; the hook's message and the session's
-  `last_capture` record name what was dropped, and the rest is saved.
+  different note, drops only that note; when a repaired title matches another
+  selected note's valid title, the repaired note is the one dropped. A repaired
+  workstream topic may continue the session's own workstream, but one that
+  matches another workstream's handoff drops the checkpoint instead of
+  replacing that handoff. The hook's message and the session's `last_capture`
+  record name what was dropped, and the rest is saved.
 - Missing services, timeouts, malformed selections and refused writes report a
   labelled hook failure without preventing the user's task or claiming a save.
   Use native tools or an explicit handoff when capture fails. A stale optional

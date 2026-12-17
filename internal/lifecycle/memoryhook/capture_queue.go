@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -62,6 +63,9 @@ const (
 	// captureOwnerEnv names the job a worker was started for. Only that
 	// worker inherited the job's credentials, so only it runs that job.
 	captureOwnerEnv = "CAIRN_CAPTURE_OWNER"
+	// captureStartedEnv names the descriptor on which a new worker reports
+	// that it started, so the hook or worker that starts it can tell.
+	captureStartedEnv = "CAIRN_CAPTURE_STARTED"
 )
 
 // Named values a job passes to its selector. They choose the account, the
@@ -318,8 +322,9 @@ func queueCapture(ctx context.Context, config, event *value.Value, directory str
 	}
 	trace["outcome"] = "queued"
 	trace["capture_queue"] = "queued"
-	if !startCaptureWorker(queue, argv, environment, job.Owner) {
+	if startCaptureWorker(queue, argv, environment, job.Owner) != nil {
 		trace["capture_queue"] = "worker_not_started"
+		recordCaptureProblem(config, captureProblemFor(&job, captureNotStarted))
 	}
 	return Result{Stdout: "{}\n"}, true
 }
@@ -479,27 +484,30 @@ func tryWorkerLock(queue string) *os.File {
 // startCaptureWorker starts a worker unless one is running. A running worker
 // looks for jobs again after it releases worker.lock. A job with an owner
 // gets its own worker, which inherits the hook's credentials and waits for
-// worker.lock.
-func startCaptureWorker(queue string, argv, environment []string, owner string) bool {
+// worker.lock. It reports an error only when no worker started.
+func startCaptureWorker(queue string, argv, environment []string, owner string) error {
 	if owner == "" {
 		lock := tryWorkerLock(queue)
 		if lock == nil {
-			return true
+			return nil
 		}
 		lock.Close()
 	}
-	return spawnCaptureWorker(argv, environment, captureWorkerUnit(filepath.Base(queue), owner == ""), owner) == nil
+	return spawnCaptureWorker(argv, environment, captureWorkerUnit(filepath.Base(queue)), owner)
 }
 
-// captureWorkerUnit names a worker's scope. The installation's shared worker
-// has one fixed name, so hooks that start it together start it once; a
-// worker for an owned job, and a successor, get their own.
-func captureWorkerUnit(installation string, shared bool) string {
-	unit := "cairn-capture-" + installation[:min(12, len(installation))]
-	if !shared {
-		unit += "-" + captureRandom(4)
-	}
-	return unit
+// The reason recorded when no worker started for a job; the next session
+// start of the installation tries again.
+const (
+	captureNotStarted        = "its background worker did not start; the next session start tries again"
+	captureWaitingNotStarted = "a background worker did not start for the saves that are waiting; the next session start tries again"
+)
+
+// captureWorkerUnit names a worker's scope. Every worker gets a scope of its
+// own, so a scope that outlives its worker cannot stop a later one from
+// starting; worker.lock keeps one worker running per installation.
+func captureWorkerUnit(installation string) string {
+	return "cairn-capture-" + installation[:min(12, len(installation))] + "-" + captureRandom(4)
 }
 
 func captureRandom(n int) string {
@@ -517,37 +525,87 @@ func sweepCaptureQueue(ctx context.Context, config *value.Value, environment []s
 		return
 	}
 	if _, queue, err := captureInstallation(config); err == nil && len(captureJobFiles(queue)) > 0 {
-		startCaptureWorker(queue, argv, environment, "")
+		if startCaptureWorker(queue, argv, environment, "") != nil {
+			recordCaptureProblem(config, captureProblemFor(nil, captureWaitingNotStarted))
+		}
 	}
 }
 
 // spawnCaptureWorker starts a worker detached from the hook. With the user's
 // systemd manager it runs in a transient scope of its own, so it outlives
-// the harness and its terminal; otherwise it is a process in its own
-// session. Either way it inherits only the named values, the owner's
-// credentials and the bus address; no value is put on a command line.
+// the harness and its terminal; otherwise, or when the manager does not
+// start the scope, it is a process in its own session. Either way it
+// inherits only the named values, the owner's credentials and the bus
+// address; no value is put on a command line. It reports an error when the
+// worker ended without reporting that it started.
 var spawnCaptureWorker = func(argv, environment []string, unit, owner string) error {
 	env := captureWorkerEnvironment(environment, owner)
-	command := argv
 	if captureUserManager(environment) {
 		if systemd, err := exec.LookPath("systemd-run"); err == nil {
-			command = append([]string{systemd, "--user", "--scope", "--collect", "--quiet", "--unit=" + unit,
+			scoped := append([]string{systemd, "--user", "--scope", "--collect", "--quiet", "--unit=" + unit,
 				"--property=RuntimeMaxSec=" + strconv.Itoa(int(CaptureWorkerDeadline/time.Second)), "--"}, argv...)
+			if launchCaptureWorker(scoped, env, captureHookWait) == nil {
+				return nil
+			}
 		}
 	}
+	return launchCaptureWorker(argv, env, captureHookWait)
+}
+
+var errCaptureNotStarted = errors.New("the capture worker ended before it started")
+
+// launchCaptureWorker starts command and waits up to wait for the worker's
+// report that it started. A launch that ends without that report did not
+// start a worker; one still starting when the wait ends is left to run.
+func launchCaptureWorker(command, env []string, wait time.Duration) error {
 	null, err := os.Open(os.DevNull)
 	if err != nil {
 		return err
 	}
 	defer null.Close()
-	process := exec.Command(command[0], command[1:]...)
-	process.Env, process.Dir = env, "/"
-	process.Stdin, process.Stdout, process.Stderr = null, null, null
-	process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err = process.Start(); err != nil {
+	report, started, err := os.Pipe()
+	if err != nil {
 		return err
 	}
-	return process.Process.Release()
+	defer report.Close()
+	process := exec.Command(command[0], command[1:]...)
+	process.Env, process.Dir = append(slices.Clip(env), captureStartedEnv+"=3"), "/"
+	process.Stdin, process.Stdout, process.Stderr = null, null, null
+	process.ExtraFiles = []*os.File{started}
+	process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	err = process.Start()
+	started.Close()
+	if err != nil {
+		return err
+	}
+	defer process.Process.Release()
+	reported := make(chan bool, 1)
+	go func() {
+		n, _ := report.Read(make([]byte, 1))
+		reported <- n == 1
+	}()
+	select {
+	case ok := <-reported:
+		if !ok {
+			return errCaptureNotStarted
+		}
+	case <-time.After(wait):
+	}
+	return nil
+}
+
+// reportCaptureStarted tells the hook or worker that started this worker
+// that it runs, and keeps the descriptor from its selector.
+func reportCaptureStarted() {
+	if os.Getenv(captureStartedEnv) != "3" {
+		return
+	}
+	os.Unsetenv(captureStartedEnv)
+	f := os.NewFile(3, "capture-started")
+	if info, err := f.Stat(); err == nil && info.Mode()&os.ModeNamedPipe != 0 {
+		_, _ = f.Write([]byte{1})
+	}
+	f.Close()
 }
 
 // captureWorkerEnvironment is what a worker inherits from the hook or worker
@@ -665,6 +723,7 @@ var captureWorkerIdle = func() {}
 
 // RunCaptureWorker runs the installation's waiting jobs one at a time.
 func RunCaptureWorker(ctx context.Context, config *value.Value) {
+	reportCaptureStarted()
 	_, queue, err := captureInstallation(config)
 	if err != nil {
 		return
@@ -685,9 +744,7 @@ func captureWorkerLoop(ctx context.Context, config *value.Value, queue string, c
 	}
 	if lock == nil {
 		if owner != "" && !time.Now().Before(claimUntil) && captureRunnableOwned(queue, owner) {
-			if argv := captureWorkerArgv(ctx); argv != nil {
-				_ = spawnCaptureWorker(argv, os.Environ(), captureWorkerUnit(filepath.Base(queue), false), owner)
-			}
+			captureSuccessor(ctx, config, queue, owner)
 		}
 		return
 	}
@@ -702,11 +759,14 @@ func captureWorkerLoop(ctx context.Context, config *value.Value, queue string, c
 			lock.Close()
 			lock = nil
 			// A worker that ran nothing, as when its queue cannot be
-			// written, starts no successor.
-			if progressed && captureRunnable(queue, owner) > 0 {
-				if argv := captureWorkerArgv(ctx); argv != nil {
-					_ = spawnCaptureWorker(argv, os.Environ(), captureWorkerUnit(filepath.Base(queue), false), owner)
-				}
+			// written, starts no successor. Once its own job is done, the
+			// successor gets neither its owner nor its credentials.
+			successor := owner
+			if successor != "" && !captureRunnableOwned(queue, owner) {
+				successor = ""
+			}
+			if progressed && captureRunnable(queue, successor) > 0 {
+				captureSuccessor(ctx, config, queue, successor)
 			}
 			return
 		}
@@ -741,6 +801,17 @@ func captureWorkerLoop(ctx context.Context, config *value.Value, queue string, c
 		if lock = tryWorkerLock(queue); lock == nil {
 			return
 		}
+	}
+}
+
+// captureSuccessor starts a worker for the jobs a worker leaves at its limit.
+func captureSuccessor(ctx context.Context, config *value.Value, queue, owner string) {
+	argv := captureWorkerArgv(ctx)
+	if argv == nil {
+		return
+	}
+	if spawnCaptureWorker(argv, os.Environ(), captureWorkerUnit(filepath.Base(queue)), owner) != nil {
+		recordCaptureProblem(config, captureProblemFor(nil, captureWaitingNotStarted))
 	}
 }
 

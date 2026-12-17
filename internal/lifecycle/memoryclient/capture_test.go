@@ -291,6 +291,24 @@ func TestCaptureSelectionValidation(t *testing.T) {
 		// An unrepaired title keeps the existing refusals.
 		input.Selection = captureSelection(t, nil, nil, captureNote(nil, "lesson", "Old'", "new text"))
 		captureRefused(t, c, input, "matching topic needs reconciliation; use an explicit memory edit")
+		// A note whose title needed no repair keeps its title when a
+		// repaired title took it first; the repaired note is dropped.
+		api, seen = captureAPI(t, nil, nil)
+		c = client(t, api, memoryclient.Options{Scope: scope})
+		input.Selection = captureSelection(t, nil, nil, captureNote(nil, "decision", "Same\n", "repaired"), captureNote(nil, "lesson", "Same", "valid"))
+		result, err = c.CommitCaptureSelection(context.Background(), input)
+		if err != nil || len(result.Saved) != 1 || !reflect.DeepEqual(result.Dropped, []string{"a repaired note title repeated another selected note"}) {
+			t.Fatalf("%+v %v", result, err)
+		}
+		var bodies []string
+		for _, call := range seen.snapshot() {
+			if call.operation == "create" {
+				bodies = append(bodies, decode(t, call.body).(map[string]any)["draft"].(map[string]any)["body"].(string))
+			}
+		}
+		if !reflect.DeepEqual(bodies, []string{"p: Same\n\nvalid"}) {
+			t.Fatalf("saved %q", bodies)
+		}
 	})
 	t.Run("WorkstreamTopicRepairedOrDroppedAlone", func(t *testing.T) {
 		for _, tc := range []struct{ topic, want string }{{`Fix "x"`, "Handoff: p / Fix 'x'"}, {"\u001c", ""}} {
@@ -309,6 +327,43 @@ func TestCaptureSelectionValidation(t *testing.T) {
 			}
 			if result.Workstream == nil || *result.Workstream != tc.want || len(result.Dropped) != 0 {
 				t.Fatalf("topic %q: %+v", tc.topic, result)
+			}
+		}
+		// A repaired topic that names a supplied handoff of another
+		// workstream leaves that handoff alone; one that names the session's
+		// own workstream continues it.
+		other := memoryclient.CaptureRecord{RecordID: "other", Version: 3, Kind: "note", Body: "Handoff: p / Fix 'x'\n\nanother session's state"}
+		for _, tc := range []struct {
+			name     string
+			previous *memoryclient.CaptureRecord
+			want     []string
+		}{
+			{"another workstream", nil, nil},
+			{"another session's handoff, own previous elsewhere", &memoryclient.CaptureRecord{RecordID: "mine", Version: 1, Kind: "note", Body: "Handoff: p / Mine\n\nx"}, nil},
+			{"own workstream", &other, []string{"revise"}},
+		} {
+			api, seen := captureAPI(t, nil, nil)
+			c := client(t, api, memoryclient.Options{Scope: scope})
+			input := memoryclient.CaptureInput{ProjectBase: "p", Selection: captureSelection(t, "cp", `Fix "x"`, captureNote(nil, "decision", "Other", "kept")),
+				Handoffs: []memoryclient.CaptureRecord{other}, Previous: tc.previous}
+			result, err := c.CommitCaptureSelection(context.Background(), input)
+			if err != nil || len(result.Saved) != 1+len(tc.want) {
+				t.Fatalf("%s: %+v %v", tc.name, result, err)
+			}
+			var writes []string
+			for _, call := range seen.snapshot() {
+				if call.operation == "revise" || call.operation == "create" && strings.Contains(string(call.body), "Handoff") {
+					writes = append(writes, call.operation)
+				}
+			}
+			if !reflect.DeepEqual(writes, tc.want) {
+				t.Fatalf("%s: handoff writes %v", tc.name, writes)
+			}
+			if tc.want == nil && (result.Workstream != nil || !reflect.DeepEqual(result.Dropped, []string{"a repaired workstream topic matched a different existing handoff"})) {
+				t.Fatalf("%s: %+v", tc.name, result)
+			}
+			if tc.want != nil && (result.Workstream == nil || len(result.Dropped) != 0) {
+				t.Fatalf("%s: %+v", tc.name, result)
 			}
 		}
 	})
