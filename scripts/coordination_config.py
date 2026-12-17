@@ -429,6 +429,7 @@ def stage_bound_go_lifecycle(stager, lifecycle_binary, install_root, mem, coord)
         memory_config=Path(receipt["memory_config"]["path"]),
         coord=coord_cfg,
         memory=mem_cfg,
+        selection=staged,
     )
 
 

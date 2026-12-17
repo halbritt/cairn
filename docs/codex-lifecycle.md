@@ -38,7 +38,10 @@ session, as described under
 [background capture](claude-lifecycle.md#background-capture). Quick turns
 share one selection, and a save that finally fails is warned about at the next
 session start. Exit capture is still not guaranteed: dialogue after the last
-Stop, or a last Stop with fewer than six new messages, can be lost. PreCompact can add one selection alongside Stop. The engine records the rollout
+Stop, or a last Stop with fewer than six new messages, can be lost. The Codex
+app-server runs the async Stop hook, but `codex exec` did not run it in Codex
+0.177.3, so a non-interactive `codex exec` session is captured only at
+PreCompact. PreCompact can add one selection alongside Stop. The engine records the rollout
 path and the byte offset of the newest message in the snapshot capture actually
 considered. Offsets in the append-only rollout stay distinct when the assistant
 repeats identical text. They also keep working after the bounded excerpt

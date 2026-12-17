@@ -205,6 +205,25 @@ For receipt-checked coordination in a disposable native Agy CLI, use the
 PreInvocation/Stop selection, same-conversation continuity, receipt refusals
 and reversal with raw kernel evidence.
 
+For [background capture](../claude-lifecycle.md#background-capture) in the real
+clients, run `scripts/check_capture_background_native.py` through the
+integration runner with `CAIRN_CLAUDE_BINARY`, `CAIRN_CODEX_BINARY` or both:
+
+```sh
+CAIRN_TEST_ONLY=check_capture_background_native \
+  CAIRN_CLAUDE_BINARY="$(command -v claude)" CAIRN_CODEX_BINARY="$(command -v codex)" \
+  make test-integration
+```
+
+It stages a bound generation, renders its hooks into a disposable account and
+runs Claude Code in print mode and Codex through its app-server against
+loopback model stand-ins and a stand-in selector, with no account or
+credential. It checks that each client exits without waiting for selection,
+that the note is stored after the exit, and that the next session start after a
+failed selection warns once and the start after that does not. Workers run in
+the user's systemd manager, as installed workers do. Without either variable,
+the check reports both clients as skipped.
+
 ### Shared Go lifecycle primitives
 
 The Go CLI's state-file wrapper and Claude channel bridge use the shared
