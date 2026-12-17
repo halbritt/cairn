@@ -76,6 +76,11 @@ type JudgeUse struct {
 	KnownMeanDif float64 `json:"known_mean_difference"`
 	LowerShare   float64 `json:"known_graded_lower_share"`
 	HigherShare  float64 `json:"known_graded_higher_share"`
+	// SharesNote says when a share is estimated or unmeasured.
+	SharesNote string `json:"shares_note,omitempty"`
+	// Unmeasured is set when the judge has no known pairs: its shares are
+	// unknown and the sensitivity rows do not cover it.
+	Unmeasured bool `json:"unmeasured,omitempty"`
 }
 
 type knownPair struct {
@@ -175,6 +180,15 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		return errors.New("another assess run holds the lock; wait for it to finish")
 	}
 	defer lock.Close()
+	// Refuse a snapshot with notes that must not reach a hosted model
+	// before creating anything.
+	corpus, err := LoadCorpus(filepath.Join(*data, "snapshot"))
+	if err != nil {
+		return err
+	}
+	if err := corpus.CheckShareable(); err != nil {
+		return fmt.Errorf("assess sends note text to hosted judges and refuses this snapshot: %w", err)
+	}
 	runDir := func(cand string) string {
 		return filepath.Join(*data, "assess", strings.NewReplacer("/", "_", " ", "_").Replace(cand+"--vs--"+baseName))
 	}
@@ -194,15 +208,16 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 	// No other assess run holds the lock, so no call is in flight: remove
 	// what interrupted calls and older versions left behind, and settle a
 	// call whose grades were being saved.
-	others, _ := filepath.Glob(filepath.Join(*data, "assess", "*"))
+	others, err := dirNames(filepath.Join(*data, "assess"), func(_ string, isDir bool) bool { return isDir })
+	if err != nil {
+		return err
+	}
 	for _, d := range others {
-		if info, err := os.Stat(d); err == nil && info.IsDir() {
-			if err := removeJudgeLeftovers(d); err != nil {
-				return err
-			}
-			if err := settlePendingCalls(*data, d); err != nil {
-				return err
-			}
+		if err := removeJudgeLeftovers(d); err != nil {
+			return err
+		}
+		if err := settlePendingCalls(*data, d); err != nil {
+			return err
 		}
 	}
 	start := time.Now()
@@ -222,13 +237,6 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 
 	// 1. Load and check both setups before any expensive step.
 	t := time.Now()
-	corpus, err := LoadCorpus(filepath.Join(*data, "snapshot"))
-	if err != nil {
-		return err
-	}
-	if err := corpus.CheckShareable(); err != nil {
-		return fmt.Errorf("assess sends note text to hosted judges and refuses this snapshot: %w", err)
-	}
 	questions, err := LoadQuestions(*data, corpus)
 	if err != nil {
 		return err
@@ -364,7 +372,8 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		return err
 	}
 	rep.Sensitivity = map[string]Comparison{}
-	for key, shifts := range sensitivityCases(rep.Judges) {
+	cases, tooMany := sensitivityCases(rep.Judges)
+	for key, shifts := range cases {
 		shifted, err := shiftAssessLabels(qrels, shifts)
 		if err != nil {
 			return err
@@ -378,6 +387,8 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 	switch {
 	case judgeErr != nil:
 		return finish("no verdict", fmt.Sprintf("judging stopped: %v; %d pairs still unjudged; what was judged is kept, and the same command continues", judgeErr, missing))
+	case tooMany != nil:
+		return finish("no verdict", tooMany.Error())
 	case missing > 0:
 		return finish("no verdict", fmt.Sprintf("%d notes in the two top 10s are still unjudged", missing))
 	}
@@ -463,9 +474,9 @@ func assessRule(resamples int, seed uint64, margin float64) string {
 	return fmt.Sprintf("Fixed before the run. Decide on nDCG@10 of the candidate minus the baseline over every scored question "+
 		"(paired sign-flip test and bootstrap, %d resamples, seed %d). better: p < 0.05 and the difference above 0. worse: p < 0.05 and below 0. "+
 		"no meaningful difference: at least %d questions, and the 95%% interval inside ±%.2f, also after adding two questions at +1 and two at -1. "+
-		"not enough evidence: otherwise, or when the verdict changes after the grades of the hosted judges the comparison uses are moved one grade, each judge up on the share of its known pairs (over all runs) it graded below their label or down on the share it graded above, in every combination of judges and directions. "+
-		"no verdict: a setup without a model pin or full coverage, a note in either top 10 left unjudged, or judging stopped.",
-		resamples, seed, MinEquivalenceQuestions, margin)
+		"not enough evidence: otherwise, or when the verdict changes after the grades of the hosted judges the comparison uses are moved one grade, each judge up on the share of its known pairs (over all runs) it graded below their label or down on the share it graded above, in every combination of judges and directions (a direction no known pair could show is estimated from all of that judge's known pairs; a judge without known pairs is reported unmeasured). "+
+		"no verdict: a setup without a model pin or full coverage, a note in either top 10 left unjudged, judging stopped, or more than %d judges with measured disagreement.",
+		resamples, seed, MinEquivalenceQuestions, margin, maxSensitivityJudges)
 }
 
 func assessNotCovered() []string {
@@ -701,11 +712,38 @@ func (a *assessor) knownPairs(batch []packetPair, orig *Labels) []knownPair {
 		inBatch[[2]string{p.Question, p.Record}] = true
 	}
 	buckets := map[int][]knownPair{}
-	for _, q := range qs {
+	fill := func(q string) {
 		for id, g := range orig.grades[q] {
 			if !inBatch[[2]string{q, id}] && a.corpus.ByID[id] != nil {
 				buckets[g] = append(buckets[g], knownPair{packetPair: packetPair{Question: q, Record: id}, Want: g})
 			}
+		}
+	}
+	for _, q := range qs {
+		fill(q)
+	}
+	// Each call must be able to show a judge grading lower (a pair labelled
+	// above 0) and higher (a pair labelled below 2). When the batch's own
+	// questions cannot, borrow one labelled question that can, chosen in a
+	// fixed pseudo-random order.
+	if a.known >= 2 && (len(buckets[2])+len(buckets[1]) == 0 || len(buckets[0])+len(buckets[1]) == 0) {
+		borrow, best := "", uint64(0)
+		for q, m := range orig.grades {
+			if _, ok := a.questions[q]; !ok || inBatch[[2]string{q, ""}] {
+				continue
+			}
+			up, down := false, false
+			for id, g := range m {
+				if a.corpus.ByID[id] != nil {
+					up, down = up || g > 0, down || g < 2
+				}
+			}
+			if k := shuffleKey(qs[0]+"\x00borrow", q); up && down && (borrow == "" || k < best) {
+				borrow, best = q, k
+			}
+		}
+		if borrow != "" {
+			fill(borrow)
 		}
 	}
 	for g := range buckets {
@@ -744,6 +782,9 @@ func (a *assessor) prompt(b assessBatch) (string, map[[2]string]string) {
 		cands[p.Question] = append(cands[p.Question], p.Record)
 	}
 	for _, k := range b.Known {
+		if cands[k.Question] == nil {
+			order = append(order, k.Question)
+		}
 		cands[k.Question] = append(cands[k.Question], k.Record)
 	}
 	labels := map[[2]string]string{}
@@ -853,7 +894,10 @@ func (a *assessor) check(b *assessBatch, labels map[[2]string]string, answers []
 
 // saveCall records a call; with pending, under a name loadCalls skips.
 func (a *assessor) saveCall(b *assessBatch, pending bool) (string, error) {
-	matches, _ := filepath.Glob(filepath.Join(a.dir, "calls", "*.json"))
+	matches, err := dirNames(filepath.Join(a.dir, "calls"), func(n string, _ bool) bool { return strings.HasSuffix(n, ".json") })
+	if err != nil {
+		return "", err
+	}
 	b.Seq = len(matches) + 1
 	path := filepath.Join(a.dir, "calls", fmt.Sprintf("%04d-%s.json", b.Seq, b.Judge))
 	if pending {
@@ -862,14 +906,35 @@ func (a *assessor) saveCall(b *assessBatch, pending bool) (string, error) {
 	return path, writeJSON(path, b)
 }
 
+// dirNames lists the entries of dir that match, in name order. Unlike
+// filepath.Glob it takes the directory path literally, so a setup name
+// with glob characters cannot hide a run's files. A missing directory has
+// no entries.
+func dirNames(dir string, match func(name string, isDir bool) bool) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	out := []string{}
+	for _, e := range entries {
+		if match(e.Name(), e.IsDir()) {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+	return out, nil
+}
+
 // settlePendingCalls finishes the record of an accepted call whose grades
 // were being saved when a run stopped: kept if all its grades are in the
 // labels, removed otherwise (the pairs are then still unjudged and are
 // judged again).
 func settlePendingCalls(data, dir string) error {
-	matches, _ := filepath.Glob(filepath.Join(dir, "calls", "*.json.pending"))
-	if len(matches) == 0 {
-		return nil
+	matches, err := dirNames(filepath.Join(dir, "calls"), func(n string, _ bool) bool { return strings.HasSuffix(n, ".json.pending") })
+	if err != nil || len(matches) == 0 {
+		return err
 	}
 	qrels, err := LoadQrels(data)
 	if err != nil {
@@ -956,11 +1021,10 @@ func (a *assessor) lastJudge() string {
 }
 
 func loadCalls(dir string) ([]assessBatch, error) {
-	matches, err := filepath.Glob(filepath.Join(dir, "calls", "*.json"))
+	matches, err := dirNames(filepath.Join(dir, "calls"), func(n string, _ bool) bool { return strings.HasSuffix(n, ".json") })
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(matches)
 	out := []assessBatch{}
 	for _, m := range matches {
 		var b assessBatch
@@ -1015,18 +1079,27 @@ func shiftAssessLabels(qrels []Qrel, shifts map[string]gradeShift) (*Labels, err
 	return ResolveLabels(out)
 }
 
-// sensitivityCases moves every judge whose grades the comparison uses up
-// by its lower share or down by its higher share, in every combination.
-func sensitivityCases(judges []JudgeUse) map[string]map[string]gradeShift {
+// maxSensitivityJudges bounds the judges the sensitivity check combines:
+// the cases double with each judge.
+const maxSensitivityJudges = 4
+
+// sensitivityCases moves every judge whose grades the comparison uses and
+// whose known pairs show disagreement up by its lower share or down by its
+// higher share, in every combination. With more such judges than
+// maxSensitivityJudges it returns an error: the verdict is then withheld.
+func sensitivityCases(judges []JudgeUse) (map[string]map[string]gradeShift, error) {
 	used := []JudgeUse{}
 	for _, j := range judges {
-		if j.LabelsUsed > 0 {
+		if j.LabelsUsed > 0 && !j.Unmeasured && (j.LowerShare > 0 || j.HigherShare > 0) {
 			used = append(used, j)
 		}
 	}
 	cases := map[string]map[string]gradeShift{}
 	if len(used) == 0 {
-		return cases
+		return cases, nil
+	}
+	if len(used) > maxSensitivityJudges {
+		return nil, fmt.Errorf("%d hosted judges whose known pairs show disagreement grade this comparison; the check of how far their strictness could move the verdict covers at most %d", len(used), maxSensitivityJudges)
 	}
 	for mask := 0; mask < 1<<len(used); mask++ {
 		shifts := map[string]gradeShift{}
@@ -1042,7 +1115,7 @@ func sensitivityCases(judges []JudgeUse) map[string]map[string]gradeShift {
 		}
 		cases[strings.Join(parts, ", ")] = shifts
 	}
-	return cases
+	return cases, nil
 }
 
 // summarizeJudges lists every hosted judge that graded calls for this
@@ -1089,9 +1162,12 @@ func summarizeJudges(data, dir string, qrels []Qrel, scored []Question, rep *Ass
 	}
 	type tally struct{ known, exact, dif, lower, lowerOf, higher, higherOf int }
 	tallies := map[string]*tally{}
-	runs, _ := filepath.Glob(filepath.Join(data, "assess", "*", "calls"))
+	runs, err := dirNames(filepath.Join(data, "assess"), func(_ string, isDir bool) bool { return isDir })
+	if err != nil {
+		return err
+	}
 	for _, r := range runs {
-		all, err := loadCalls(filepath.Dir(r))
+		all, err := loadCalls(r)
 		if err != nil {
 			return err
 		}
@@ -1137,20 +1213,31 @@ func summarizeJudges(data, dir string, qrels []Qrel, scored []Question, rep *Ass
 	sort.Strings(names)
 	for _, n := range names {
 		u := byName[n]
-		// Without known pairs, assume the worst: every grade could be off.
-		u.LowerShare, u.HigherShare = 1, 1
-		if t := tallies[n]; t != nil {
-			u.Known, u.KnownExact = t.known, t.exact
-			if t.known > 0 {
-				u.KnownMeanDif = float64(t.dif) / float64(t.known)
-			}
-			if t.lowerOf > 0 {
-				u.LowerShare = float64(t.lower) / float64(t.lowerOf)
-			}
-			if t.higherOf > 0 {
-				u.HigherShare = float64(t.higher) / float64(t.higherOf)
-			}
+		t := tallies[n]
+		if t == nil || t.known == 0 {
+			u.Unmeasured = true
+			u.SharesNote = "unmeasured: no known pairs, so the sensitivity rows do not cover this judge"
+			rep.Judges = append(rep.Judges, *u)
+			continue
 		}
+		u.Known, u.KnownExact = t.known, t.exact
+		u.KnownMeanDif = float64(t.dif) / float64(t.known)
+		// A direction no known pair could show is estimated from the
+		// disagreement over all known pairs.
+		all := float64(t.lower+t.higher) / float64(t.known)
+		u.LowerShare, u.HigherShare = all, all
+		notes := []string{}
+		if t.lowerOf > 0 {
+			u.LowerShare = float64(t.lower) / float64(t.lowerOf)
+		} else {
+			notes = append(notes, "no known pair was labelled above 0, so the graded-lower share is estimated from all known pairs")
+		}
+		if t.higherOf > 0 {
+			u.HigherShare = float64(t.higher) / float64(t.higherOf)
+		} else {
+			notes = append(notes, "no known pair was labelled below 2, so the graded-higher share is estimated from all known pairs")
+		}
+		u.SharesNote = strings.Join(notes, "; ")
 		rep.Judges = append(rep.Judges, *u)
 	}
 	return nil
@@ -1210,6 +1297,9 @@ func writeAssessMarkdown(w io.Writer, r *AssessReport) {
 	for _, j := range r.Judges {
 		fmt.Fprintf(w, "- %s (%s): %d calls accepted and %d rejected for this comparison, %d pairs graded; %d of its grades score this comparison. Over all its runs, on %d already-labelled pairs it agreed exactly %d times, mean difference %+.2f grades, %.0f%% graded lower and %.0f%% higher than their label.\n",
 			j.Name, valueOr(j.Vendor, "vendor unknown"), j.Accepted, j.Rejected, j.Pairs, j.LabelsUsed, j.Known, j.KnownExact, j.KnownMeanDif, 100*j.LowerShare, 100*j.HigherShare)
+		if j.SharesNote != "" {
+			fmt.Fprintf(w, "  Note: %s.\n", j.SharesNote)
+		}
 	}
 	for _, f := range r.Fallbacks {
 		fmt.Fprintf(w, "- Fallback: %s.\n", f)

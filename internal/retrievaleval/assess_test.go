@@ -222,7 +222,8 @@ func TestAssessJudgesNewResultsAndDecides(t *testing.T) {
 	if got := assessLabels(t, data)["assess:fake-a"]; got != 20 {
 		t.Fatalf("%d labels added", got)
 	}
-	if len(rep.Sensitivity) != 2 || rep.Comparison == nil || rep.Comparison.Difference.N != 20 {
+	// The judge agreed on every known pair, so there is nothing to shift.
+	if len(rep.Sensitivity) != 0 || rep.Comparison == nil || rep.Comparison.Difference.N != 20 {
 		t.Fatalf("comparison %+v sensitivity %+v", rep.Comparison, rep.Sensitivity)
 	}
 	for _, want := range []string{"Verdict: **better**", "fake-a (vendor-a)", "Rule: Fixed before the run", "Not covered:"} {
@@ -287,8 +288,9 @@ func TestAssessRefusesNotesThatAreNotShareable(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) || len(assessLabels(t, data)) != 1 {
 			t.Fatalf("want refusal %q, got %v\n%s", tc.want, err, out)
 		}
-		if m, _ := filepath.Glob(filepath.Join(data, "assess", "*", "calls", "*")); len(m) != 0 {
-			t.Fatalf("a judge was called: %v", m)
+		// Nothing is created before the refusal.
+		if m, _ := filepath.Glob(filepath.Join(data, "assess", "*")); len(m) != 1 || filepath.Base(m[0]) != "lock" {
+			t.Fatalf("assess created %v before refusing", m)
 		}
 	}
 }
@@ -427,7 +429,7 @@ func TestJudgeSensitivityRule(t *testing.T) {
 	write("this", assessBatch{Seq: 1, Judge: "a", Vendor: "va", Status: "accepted", Answers: []judgeAnswer{{}}, Known: []knownPair{{Want: 2, Got: g(1)}, {Want: 0, Got: g(0)}, {Want: 1, Got: g(1)}, {Want: 0, Got: g(1)}}})
 	write("this", assessBatch{Seq: 2, Judge: "a", Vendor: "va", Status: "rejected", Known: []knownPair{{Want: 2, Got: g(0)}}})
 	write("earlier", assessBatch{Seq: 1, Judge: "a", Vendor: "va", Status: "accepted", Known: []knownPair{{Want: 2, Got: g(2)}, {Want: 1, Got: g(1)}}})
-	write("earlier", assessBatch{Seq: 1, Judge: "b", Vendor: "vb", Status: "accepted", Known: []knownPair{{Want: 2, Got: g(2)}}})
+	write("earlier", assessBatch{Seq: 1, Judge: "b", Vendor: "vb", Status: "accepted", Known: []knownPair{{Want: 2, Got: g(2)}, {Want: 2, Got: g(1)}}})
 	qrels := []Qrel{}
 	for i := range 400 {
 		qrels = append(qrels, Qrel{QuestionID: "q", RecordID: fmt.Sprint(i), Grade: 0, Judge: "assess:a"},
@@ -449,12 +451,14 @@ func TestJudgeSensitivityRule(t *testing.T) {
 	if ja.Name != "a" || ja.Accepted != 1 || ja.Rejected != 1 || ja.Known != 6 || ja.LabelsUsed != 400 || ja.LowerShare != 0.25 || ja.HigherShare != 0.25 {
 		t.Fatalf("judge a %+v", ja)
 	}
-	// b graded no call of this comparison, but its labels score it.
-	if jb.Name != "b" || jb.Vendor != "vb" || jb.Accepted != 0 || jb.LabelsUsed != 399 || jb.LowerShare != 0 || jb.HigherShare != 1 {
+	// b graded no call of this comparison, but its labels score it. No
+	// known pair of b could show it grading higher, so that share is
+	// estimated from all its known pairs (1 of 2 off), not assumed.
+	if jb.Name != "b" || jb.Vendor != "vb" || jb.Accepted != 0 || jb.LabelsUsed != 399 || jb.LowerShare != 0.5 || jb.HigherShare != 0.5 || !strings.Contains(jb.SharesNote, "estimated") {
 		t.Fatalf("judge b %+v", jb)
 	}
-	cases := sensitivityCases(rep.Judges)
-	if len(cases) != 4 {
+	cases, err := sensitivityCases(rep.Judges)
+	if err != nil || len(cases) != 4 {
 		t.Fatalf("want every combination of two judges and two directions: %v", cases)
 	}
 	// About that share of a judge's labels move, in the case's direction;
@@ -468,7 +472,7 @@ func TestJudgeSensitivityRule(t *testing.T) {
 		if shifts["a"].Step == 1 && (raised < 70 || raised > 130) || shifts["a"].Step == -1 && raised != 0 || len(l.Relevant("p", 1)) != 0 {
 			t.Fatalf("judge a shift %+v moved %d of 400", shifts["a"], raised)
 		}
-		if lowered := 400 - len(l.Relevant("r", 1)); shifts["b"].Step == -1 && lowered != 399 || shifts["b"].Step == 1 && lowered != 0 {
+		if lowered := 400 - len(l.Relevant("r", 1)); shifts["b"].Step == -1 && (lowered < 150 || lowered > 250) || shifts["b"].Step == 1 && lowered != 0 {
 			t.Fatalf("judge b shift %+v lowered %d", shifts["b"], lowered)
 		}
 	}
@@ -581,5 +585,105 @@ func TestPoolSupplementWritersDoNotLoseEntries(t *testing.T) {
 	sup, err := loadPoolSupplement(data)
 	if err != nil || len(sup) != 1 || len(sup[0].Candidates) != 8 {
 		t.Fatalf("%v %+v", err, sup)
+	}
+}
+
+func TestJudgeSharesAreMeasuredNotAssumed(t *testing.T) {
+	data := t.TempDir()
+	g := func(n int) *int { return &n }
+	dir := filepath.Join(data, "assess", "run", "calls")
+	ensurePrivateDir(dir)
+	// Every known pair is labelled 2 and graded 2: no error either way.
+	known := []knownPair{}
+	for range 12 {
+		known = append(known, knownPair{Want: 2, Got: g(2)})
+	}
+	writeJSON(filepath.Join(dir, "0001-a.json"), assessBatch{Seq: 1, Judge: "a", Status: "accepted", Known: known})
+	writeJSON(filepath.Join(dir, "0002-b.json"), assessBatch{Seq: 2, Judge: "b", Status: "accepted"})
+	qrels := []Qrel{{QuestionID: "q", RecordID: "n", Grade: 1, Judge: "assess:a"}, {QuestionID: "q", RecordID: "m", Grade: 1, Judge: "assess:b"}}
+	rep := &AssessReport{}
+	if err := summarizeJudges(data, filepath.Join(data, "assess", "run"), qrels, []Question{{ID: "q"}}, rep); err != nil {
+		t.Fatal(err)
+	}
+	a, b := rep.Judges[0], rep.Judges[1]
+	if a.LowerShare != 0 || a.HigherShare != 0 || a.Unmeasured {
+		t.Fatalf("an untested direction was assumed wrong: %+v", a)
+	}
+	if !b.Unmeasured || !strings.Contains(b.SharesNote, "unmeasured") {
+		t.Fatalf("a judge without known pairs is not reported unmeasured: %+v", b)
+	}
+	// Neither moves anything, so there is nothing to rescore.
+	if cases, err := sensitivityCases(rep.Judges); err != nil || len(cases) != 0 {
+		t.Fatalf("cases %v %v", cases, err)
+	}
+}
+
+func TestSensitivityCasesAreBounded(t *testing.T) {
+	judges := []JudgeUse{}
+	for i := range 70 {
+		judges = append(judges, JudgeUse{Name: fmt.Sprintf("j%02d", i), LabelsUsed: 5})
+	}
+	// Judges with no measured shift are skipped.
+	for i := range 3 {
+		judges[i].LowerShare = 0.1
+	}
+	cases, err := sensitivityCases(judges)
+	if err != nil || len(cases) != 8 {
+		t.Fatalf("%d cases, %v", len(cases), err)
+	}
+	for i := range 70 {
+		judges[i].HigherShare = 0.1
+	}
+	if _, err := sensitivityCases(judges); err == nil || !strings.Contains(err.Error(), "70 hosted judges") {
+		t.Fatalf("70 measured judges: %v", err)
+	}
+}
+
+func TestKnownPairsCanShowBothDirections(t *testing.T) {
+	// q1's labels are all 2; q2 has a 0 and a 2.
+	bodies := map[string]string{"a": "x", "b": "y", "c": "z", "d": "w", "e": "v"}
+	c := testCorpus(t, bodies)
+	orig, _ := ResolveLabels([]Qrel{{QuestionID: "q1", RecordID: "a", Grade: 2, Judge: "j1"}, {QuestionID: "q1", RecordID: "b", Grade: 2, Judge: "j1"},
+		{QuestionID: "q2", RecordID: "c", Grade: 0, Judge: "j1"}, {QuestionID: "q2", RecordID: "d", Grade: 2, Judge: "j1"}})
+	a := &assessor{corpus: c, known: 4, noteBytes: 3000, questions: map[string]Question{"q1": {ID: "q1", Query: "one"}, "q2": {ID: "q2", Query: "two"}}}
+	batch := assessBatch{Pairs: []packetPair{{Question: "q1", Record: "e"}}}
+	batch.Known = a.knownPairs(batch.Pairs, orig)
+	down, up := false, false
+	for _, k := range batch.Known {
+		down, up = down || k.Want > 0, up || k.Want < 2
+	}
+	if !down || !up {
+		t.Fatalf("known pairs cannot show both directions: %+v", batch.Known)
+	}
+	prompt, labels := a.prompt(batch)
+	if !strings.Contains(prompt, "## Question q2") || len(labels) != 1+len(batch.Known) {
+		t.Fatalf("the borrowed question is not shown:\n%s", prompt)
+	}
+}
+
+func TestRunFilesWithGlobCharactersInTheirPath(t *testing.T) {
+	data := t.TempDir()
+	run := filepath.Join(data, "assess", "set[1]_hybrid--vs--b_hybrid")
+	ensurePrivateDir(filepath.Join(run, "calls"))
+	os.WriteFile(filepath.Join(run, "prompt.md"), []byte("note text"), 0o600)
+	writeJSON(filepath.Join(run, "calls", "0001-a.json"), assessBatch{Seq: 1, Judge: "a", Status: "accepted"})
+	if err := removeJudgeLeftovers(run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(run, "prompt.md")); !os.IsNotExist(err) {
+		t.Fatal("prompt file kept")
+	}
+	if calls, err := loadCalls(run); err != nil || len(calls) != 1 {
+		t.Fatalf("calls %v %v", calls, err)
+	}
+}
+
+func TestCheckScopeRefusesAPublicDataDirectory(t *testing.T) {
+	data := t.TempDir()
+	os.Chmod(data, 0o755)
+	var out strings.Builder
+	err := Main(context.Background(), []string{"snapshot", "--data", data, "--check-scope", "--dsn", "host=/nonexistent"}, &out, &out)
+	if err == nil || !strings.Contains(err.Error(), "chmod 700") {
+		t.Fatalf("%v", err)
 	}
 }

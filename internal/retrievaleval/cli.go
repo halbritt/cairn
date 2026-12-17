@@ -68,6 +68,9 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			if *dsn == "" {
 				return errors.New("snapshot --check-scope needs --dsn")
 			}
+			if err := ensurePrivateDir(*data); err != nil {
+				return err
+			}
 			bad, err := CheckScope(ctx, *dsn, filepath.Join(*data, "snapshot"), *pause)
 			if err != nil {
 				return err

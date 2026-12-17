@@ -210,12 +210,15 @@ func callJudge(ctx context.Context, j JudgeCommand, prompt, dir string) judgeCal
 // removeJudgeLeftovers deletes prompt and output files that an interrupted
 // call, or a run of an older version, left in a run directory.
 func removeJudgeLeftovers(dir string) error {
+	left, err := dirNames(dir, func(n string, _ bool) bool {
+		return n == "prompt.md" || n == "output.txt" || strings.HasPrefix(n, "judge-io-") || strings.HasPrefix(n, "judge-work-")
+	})
+	if err != nil {
+		return err
+	}
 	var errs []error
-	for _, pattern := range []string{"prompt.md", "output.txt", "judge-io-*", "judge-work-*"} {
-		matches, _ := filepath.Glob(filepath.Join(dir, pattern))
-		for _, m := range matches {
-			errs = append(errs, os.RemoveAll(m))
-		}
+	for _, m := range left {
+		errs = append(errs, os.RemoveAll(m))
 	}
 	return errors.Join(errs...)
 }

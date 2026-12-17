@@ -277,12 +277,18 @@ comparison's questions, from this run or any earlier one, with its
 agreement on the known pairs of all its accepted calls in every run: exact
 agreement, mean difference, and the share it graded lower (of pairs
 labelled above 0) and higher (of pairs labelled below 2) than the existing
-label. A judge without known pairs counts as 100% both ways. The
-comparison is then rescored with each such judge's grades moved one grade
-up on its lower share or down on its higher share, in every combination of
-judges and directions. A verdict that changes in any of them becomes `not
-enough evidence`: it depends on how strict a judge is, for example when a
-stricter judge graded one setup's new notes. When every judge is out of quota, `assess` stops,
+label. Each call's known pairs include a pair that could show each
+direction, borrowing one labelled question when the call's own questions
+cannot. A direction that no known pair could show is estimated from the
+judge's disagreement over all its known pairs, and the report says so; a
+judge with no known pairs at all is reported as unmeasured and is not
+shifted. The comparison is then rescored with the grades of each judge
+whose shares are above 0 moved one grade up on its lower share or down on
+its higher share, in every combination of judges and directions. A verdict
+that changes in any of them becomes `not enough evidence`: it depends on
+how strict a judge is, for example when a stricter judge graded one
+setup's new notes. With more than four such judges the report gives no
+verdict, because the combinations double with each judge. When every judge is out of quota, `assess` stops,
 keeps the grades it has, and reports no verdict; the same command later
 continues where it stopped.
 
