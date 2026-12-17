@@ -38,6 +38,9 @@ type hookEvent struct {
 }
 
 // Native hook budgets cover inbox replies, recall and handing off capture.
+// Measured limits for Muse and Antigravity are in docs/reference/harness-hook.md;
+// recall+inbox events need 35 s (13 s recall + 15 s inbox + startup/reply margin)
+// and single-role or leave/interrupt events need 20 s.
 // The OpenCode adapter and Hermes Python plugins own their code events.
 var harnesses = map[string]struct {
 	displayName string
@@ -47,17 +50,34 @@ var harnesses = map[string]struct {
 	events      []hookEvent
 }{
 	"claude": {"Claude Code", ".claude-plugin/plugin.json", ".mcp.json", "cairn-windows",
-		[]hookEvent{{"SessionStart", 30}, {"UserPromptSubmit", 30}, {"PostToolUse", 16},
-			{"PostToolUseFailure", 15}, {"PreCompact", 3}, {"Stop", 20}, {"SessionEnd", 3}}},
+		[]hookEvent{{"SessionStart", 35}, {"UserPromptSubmit", 35}, {"PostToolUse", 20},
+			{"PostToolUseFailure", 20}, {"PreCompact", 20}, {"Stop", 20}, {"SessionEnd", 20}}},
 	"codex": {"Codex", ".codex-plugin/plugin.json", ".mcp.json", "cairn-codex-windows",
-		[]hookEvent{{"SessionStart", 30}, {"UserPromptSubmit", 30}, {"PostToolUse", 16},
-			{"PreCompact", 3}, {"Stop", 20}, {"SessionEnd", 3}, {"Interrupt", 2}}},
+		[]hookEvent{{"SessionStart", 35}, {"UserPromptSubmit", 35}, {"PostToolUse", 20},
+			{"PreCompact", 20}, {"Stop", 20}, {"SessionEnd", 20}, {"Interrupt", 20}}},
 	"muse": {"Muse", ".muse-plugin/plugin.json", "", "",
-		[]hookEvent{{"SessionStart", 30}, {"UserPromptSubmit", 30}, {"PreCompact", 3}, {"Stop", 20}, {"SessionEnd", 3}}},
+		[]hookEvent{{"SessionStart", 35}, {"UserPromptSubmit", 35}, {"PreCompact", 20}, {"Stop", 20}, {"SessionEnd", 20}}},
 	"agy": {"Antigravity", "plugin.json", "mcp_config.json", "cairn-antigravity-windows",
-		[]hookEvent{{"SessionStart", 15}, {"PreInvocation", 30}, {"Stop", 20}}},
+		[]hookEvent{{"SessionStart", 20}, {"PreInvocation", 35}, {"Stop", 20}}},
 	"opencode": {"OpenCode", "package.json", "", "", nil},
 	"hermes":   {"Hermes", "plugin.json", "mcp.json", "", nil},
+}
+
+// NativeTimeouts returns the package-declared hook timeouts in seconds, keyed
+// by harness and native event name.
+func NativeTimeouts() map[string]map[string]int {
+	out := make(map[string]map[string]int, len(harnesses))
+	for harness, spec := range harnesses {
+		if len(spec.events) == 0 {
+			continue
+		}
+		events := make(map[string]int, len(spec.events))
+		for _, ev := range spec.events {
+			events[ev.name] = ev.seconds
+		}
+		out[harness] = events
+	}
+	return out
 }
 
 var identifier = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)

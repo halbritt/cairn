@@ -5,7 +5,7 @@
         "hooks": [
           {
             "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'claude-3f9a2c' '--event' 'PostToolUse'",
-            "timeout": 16,
+            "timeout": 20,
             "type": "command"
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'claude-3f9a2c' '--event' 'PostToolUseFailure'",
-            "timeout": 15,
+            "timeout": 20,
             "type": "command"
           }
         ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'claude-3f9a2c' '--event' 'PreCompact'",
-            "timeout": 3,
+            "timeout": 20,
             "type": "command"
           }
         ]
@@ -38,7 +38,7 @@
         "hooks": [
           {
             "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'claude-3f9a2c' '--event' 'SessionEnd'",
-            "timeout": 3,
+            "timeout": 20,
             "type": "command"
           }
         ]
@@ -49,7 +49,7 @@
         "hooks": [
           {
             "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'claude-3f9a2c' '--event' 'SessionStart'",
-            "timeout": 30,
+            "timeout": 35,
             "type": "command"
           }
         ]
@@ -71,7 +71,7 @@
         "hooks": [
           {
             "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'claude-3f9a2c' '--event' 'UserPromptSubmit'",
-            "timeout": 30,
+            "timeout": 35,
             "type": "command"
           }
         ]

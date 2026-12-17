@@ -1,9 +1,11 @@
 // Package harnesshook is the one lifecycle entry for every harness. A plugin
-// package declares one command per native hook event and passes the harness
-// name, the event name and the native payload here. Run translates the
-// payload to the shared lifecycle shape and runs the receipt-checked
-// coordination and memory launchers that the installer selected for that
-// event, and returns one native reply with the inbox text before recall.
+// package declares one command per native hook event and passes an
+// installation ID (or, on the staged route, the harness name), the event name
+// and the native payload here. Run translates the payload to the shared
+// lifecycle shape and runs the receipt-checked coordination and memory
+// launchers that the installation record or the staged selection names for
+// that event, and returns one native reply with the inbox text before recall.
+// installation.go holds the installation route.
 //
 // Run adds no authority of its own. Every effect happens in the checked
 // launchers, which verify the pinned image, configuration and binding before
@@ -35,21 +37,21 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/halbritt/cairn/internal/installation"
+	"github.com/halbritt/cairn/internal/pluginpkg"
 )
 
 const maxInput = 1 << 20
 
 // NativeTimeouts are the timeouts, in seconds, that the packages declare for
-// each hook command. One invocation keeps nativeMargin of it for process start
-// and exit and spends the rest. Other harnesses and events get
-// defaultNativeTimeout. Muse 1.4.28 and Antigravity 1.6.0 were measured to
-// honour these declarations, except that Muse ends a SessionEnd hook about
-// half a second after it starts, whatever the declaration; the SessionEnd
-// leave is a single short coordination call.
-var NativeTimeouts = map[string]map[string]int{
-	"muse": {"SessionStart": 35, "UserPromptSubmit": 35, "Stop": 20, "SessionEnd": 20},
-	"agy":  {"SessionStart": 20, "PreInvocation": 35, "Stop": 20},
-}
+// each hook command, shared directly with internal/pluginpkg. One invocation
+// keeps nativeMargin of it for process start and exit and spends the rest.
+// Unlisted harnesses and events get defaultNativeTimeout. Muse 1.4.28 and
+// Antigravity 1.6.0 were measured to honour these declarations, except that Muse
+// ends a SessionEnd hook about half a second after it starts, whatever the
+// declaration; the SessionEnd leave is a single short coordination call.
+var NativeTimeouts = pluginpkg.NativeTimeouts()
 
 const (
 	defaultNativeTimeout = 30
@@ -91,8 +93,13 @@ type Options struct {
 	// Event is the native event name the package declared for this command.
 	Event string
 	// Selection is the installer's selection for this harness home. Nil turns
-	// every role off.
+	// every role off unless Installation is set.
 	Selection *Selection
+	// Installation is the record that `hook --installation` loaded. When it
+	// is set, Run dispatches from the record alone: Harness comes from the
+	// record and Selection is never read, so there is no fallback to a
+	// selection file or to another installation.
+	Installation *installation.Record
 	// Budget is the time this invocation may take. Zero takes the package's
 	// native timeout less a margin. A context deadline also applies.
 	Budget time.Duration
@@ -116,6 +123,10 @@ type Result struct {
 func Run(ctx context.Context, opts Options, input io.Reader, out, diagnostic io.Writer) (code int) {
 	if opts.Start.IsZero() {
 		opts.Start = time.Now()
+	}
+	if opts.Installation != nil {
+		// The record names the harness; the caller cannot override it.
+		opts.Harness = string(opts.Installation.Harness)
 	}
 	result := Result{Reply: map[string]any{}}
 	var blocked []byte
@@ -154,6 +165,9 @@ func handle(ctx context.Context, opts Options, input io.Reader, diagnostic io.Wr
 	if err != nil {
 		fmt.Fprintf(diagnostic, "Cairn hook: host event: %v\n", err)
 		return empty, nil
+	}
+	if opts.Installation != nil {
+		return handleInstallation(ctx, opts, raw, deadline, diagnostic)
 	}
 	selection := opts.Selection
 	if selection == nil {

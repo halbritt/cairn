@@ -1011,7 +1011,7 @@ func classifyCairnHookCommand(command string) string {
 		return ""
 	}
 	for i := 0; i+1 < len(tokens); i++ {
-		if tokens[i] == "hook" && tokens[i+1] == "--config" {
+		if tokens[i] == "hook" && (tokens[i+1] == "--config" || tokens[i+1] == "--installation" || strings.HasPrefix(tokens[i+1], "--installation=")) {
 			return "coordination"
 		}
 	}

@@ -17,7 +17,7 @@
         ],
         "event": "SessionStart",
         "id": "sessionstart",
-        "timeoutMs": 30000
+        "timeoutMs": 35000
       },
       {
         "command": [
@@ -34,7 +34,7 @@
         ],
         "event": "UserPromptSubmit",
         "id": "userpromptsubmit",
-        "timeoutMs": 30000
+        "timeoutMs": 35000
       },
       {
         "command": [
@@ -51,7 +51,7 @@
         ],
         "event": "PreCompact",
         "id": "precompact",
-        "timeoutMs": 3000
+        "timeoutMs": 20000
       },
       {
         "command": [
@@ -85,7 +85,7 @@
         ],
         "event": "SessionEnd",
         "id": "sessionend",
-        "timeoutMs": 3000
+        "timeoutMs": 20000
       }
     ],
     "mcpServers": [

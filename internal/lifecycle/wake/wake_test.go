@@ -2501,3 +2501,89 @@ func TestCodexQueueRefusalsLimitsAndInspect(t *testing.T) {
 		t.Fatalf("InspectHooks(-32601) = (%#v, %v)", hUnobs, errUnobs)
 	}
 }
+
+func TestClassifyCairnHookCommandRecognizesInstallationHooks(t *testing.T) {
+	cases := []struct {
+		name string
+		cmd  string
+		want string
+	}{
+		{
+			name: "legacy config hook",
+			cmd:  "/opt/cairn/inbox hook --config /opt/cairn/coordination-0.json",
+			want: "coordination",
+		},
+		{
+			name: "pluginpkg guarded installation command",
+			cmd:  "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'UserPromptSubmit'",
+			want: "coordination",
+		},
+		{
+			name: "direct equals installation command",
+			cmd:  "/opt/cairn/bin/cairn-lifecycle hook --installation=codex-3f9a2c --event Interrupt",
+			want: "coordination",
+		},
+		{
+			name: "unrelated hook",
+			cmd:  "/home/user/.local/bin/git-stop-hygiene-hook",
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		if got := classifyCairnHookCommand(tc.cmd); got != tc.want {
+			t.Fatalf("%s: classifyCairnHookCommand(%q) = %q, want %q", tc.name, tc.cmd, got, tc.want)
+		}
+	}
+
+	ready := evaluateCodexHooksList(map[string]any{
+		"data": []any{map[string]any{
+			"cwd": "/work", "warnings": []any{}, "errors": []any{},
+			"hooks": []any{
+				map[string]any{
+					"eventName":   "userPromptSubmit",
+					"command":     "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'UserPromptSubmit'",
+					"enabled":     true,
+					"trustStatus": "trusted",
+				},
+				map[string]any{
+					"eventName":   "stop",
+					"command":     "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'Stop'",
+					"enabled":     true,
+					"trustStatus": "trusted",
+				},
+				map[string]any{
+					"eventName":   "Interrupt",
+					"command":     "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'Interrupt'",
+					"enabled":     true,
+					"trustStatus": "trusted",
+				},
+			},
+		}},
+	}, nil)
+	if ready.Status != "ready" {
+		t.Fatalf("expected ready for trusted installation hooks, got %#v", ready)
+	}
+
+	untrusted := evaluateCodexHooksList(map[string]any{
+		"data": []any{map[string]any{
+			"cwd": "/work", "warnings": []any{}, "errors": []any{},
+			"hooks": []any{
+				map[string]any{
+					"eventName":   "userPromptSubmit",
+					"command":     "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'UserPromptSubmit'",
+					"enabled":     true,
+					"trustStatus": "trusted",
+				},
+				map[string]any{
+					"eventName":   "stop",
+					"command":     "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'Stop'",
+					"enabled":     true,
+					"trustStatus": "untrusted",
+				},
+			},
+		}},
+	}, nil)
+	if untrusted.Status != "untrusted" || !slices.Equal(untrusted.UntrustedEvents, []string{"stop"}) {
+		t.Fatalf("expected untrusted stop for untrusted installation hook, got %#v", untrusted)
+	}
+}

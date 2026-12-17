@@ -225,6 +225,11 @@ allowance (`256`–`1000000`, `0` disables), and `--documentarian` (with
 `--messaging`) adds the five campaign editorial and dispatch tools. Neither
 option grants access or changes note authority.
 
+An installed plugin starts `cairn mcp --installation ID` instead. The
+installation record then sets the socket, token file, collection, harness and
+access, no other flag is accepted, and the tools are those the record's access
+allows; see [the installation route](harness-hook.md#mcp).
+
 ## Operate the service
 
 | Task | Starting point |

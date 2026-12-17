@@ -53,6 +53,20 @@ type AdoptedProfileInfo struct {
 	CaptureEnabled bool
 	ClaudeCLI      string
 	Bound          bool
+	// Memory is the memory profile's own connection, empty when the
+	// generation has none. Callers compare it with the coordination
+	// connection above so that recall cannot use another socket, token or
+	// collection.
+	Memory ProfileConnection
+}
+
+// ProfileConnection is the connection one lifecycle profile names.
+type ProfileConnection struct {
+	Harness    Harness
+	ConfigHome string
+	Socket     string
+	TokenFile  string
+	Collection string
 }
 
 // BuildUnboundProfiles renders memory.json (or nil when MemoryAbsent) and
@@ -291,6 +305,13 @@ func profileInfoFromBytes(coordRaw, memRaw []byte, bound bool) (AdoptedProfileIn
 		Bound:          bound,
 	}
 	if memVal != nil {
+		info.Memory = ProfileConnection{
+			Harness:    Harness(textVal(memVal.Get("harness"))),
+			ConfigHome: textVal(memVal.Get("config_home")),
+			Socket:     textVal(memVal.Get("socket")),
+			TokenFile:  textVal(memVal.Get("token_file")),
+			Collection: textVal(memVal.Get("repo")),
+		}
 		info.MemoryStateDir = textVal(memVal.Get("state_dir"))
 		info.RecallMode = textVal(memVal.Get("recall_mode"))
 		info.ClaudeCLI = textVal(memVal.Get("claude"))

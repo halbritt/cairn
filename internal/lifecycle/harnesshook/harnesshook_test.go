@@ -474,8 +474,8 @@ func TestPackageTimeoutsMatchBudgets(t *testing.T) {
 	if err := json.Unmarshal(raw, &muse); err != nil {
 		t.Fatal(err)
 	}
-	if len(muse.Capabilities.Hooks) != len(NativeTimeouts["muse"]) {
-		t.Fatalf("Muse declares %d hooks", len(muse.Capabilities.Hooks))
+	if len(muse.Capabilities.Hooks) != len(NativeTimeouts["muse"])-1 {
+		t.Fatalf("Muse declares %d hooks, want %d (PreCompact unmeasured)", len(muse.Capabilities.Hooks), len(NativeTimeouts["muse"])-1)
 	}
 	for _, hook := range muse.Capabilities.Hooks {
 		if hook.TimeoutMs != NativeTimeouts["muse"][hook.Event]*1000 {

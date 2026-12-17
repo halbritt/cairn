@@ -5,7 +5,7 @@
         "hooks": [
           {
             "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'Interrupt'",
-            "timeout": 2,
+            "timeout": 20,
             "type": "command"
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'PostToolUse'",
-            "timeout": 16,
+            "timeout": 20,
             "type": "command"
           }
         ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'PreCompact'",
-            "timeout": 3,
+            "timeout": 20,
             "type": "command"
           }
         ]
@@ -38,7 +38,7 @@
         "hooks": [
           {
             "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'SessionEnd'",
-            "timeout": 3,
+            "timeout": 20,
             "type": "command"
           }
         ]
@@ -50,7 +50,7 @@
           {
             "additionalContextLimit": 12000,
             "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'SessionStart'",
-            "timeout": 30,
+            "timeout": 35,
             "type": "command"
           }
         ]
@@ -73,7 +73,7 @@
           {
             "additionalContextLimit": 12000,
             "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'UserPromptSubmit'",
-            "timeout": 30,
+            "timeout": 35,
             "type": "command"
           }
         ]

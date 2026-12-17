@@ -1,7 +1,15 @@
 # Shared harness hook entry
 
-`cairn-lifecycle hook` is one lifecycle entry for every harness. A plugin
-package declares one command per native hook event:
+`cairn-lifecycle hook` is one lifecycle entry for every harness. An installed
+plugin package declares one command per native hook event and names its
+installation record:
+
+```sh
+cairn-lifecycle hook --installation ID --event EVENT
+```
+
+The staged route, for harness homes that a staging script set up, names the
+harness and reads a hook selection instead. It is unchanged:
 
 ```sh
 cairn-lifecycle hook --harness claude|codex|muse|agy|opencode|hermes --event EVENT [--selection PATH]
@@ -10,14 +18,15 @@ cairn-lifecycle hook --harness claude|codex|muse|agy|opencode|hermes --event EVE
 The native payload arrives on stdin and the native reply leaves on stdout. The
 Go function behind it is `harnesshook.Run` in
 [`internal/lifecycle/harnesshook`](../../internal/lifecycle/harnesshook/harnesshook.go);
-another command, such as a future `cairn plugin hook`, can call it with the
-same options.
+`harnesshook.RunArgs` parses the command line. The installation route is in
+[`installation.go`](../../internal/lifecycle/harnesshook/installation.go) and
+is described under [Installation route](#installation-route).
 
 ## What it runs
 
-The entry has no authority of its own. It reads a hook selection that the
-installer wrote for this harness home and runs the receipt-checked launchers
-that the selection names. Those are the same launchers the staged hooks of the
+The entry has no authority of its own. It reads the installation record, or
+on the staged route the hook selection that the installer wrote for this
+harness home, and runs the receipt-checked launchers that it names. Those are the same launchers the staged hooks of the
 other harnesses use: `memory` for recall and `coordination ... hook --config
 PATH` for inbox handling. Each one verifies its pinned image, configuration,
 binding and launcher before it acts, and each keeps its own deadline (13
@@ -80,9 +89,14 @@ disposable home with an echo or loopback stub model, so no account was used:
   at the declared timeout: at about 35 s with 35 s declared and at about 300 s
   with 300 s declared, so it applies no lower limit to them.
 
-A package that declares other timeouts must give this entry the same numbers
-(`NativeTimeouts` in the package source), or a slow recall can be cut before
-inbox handling runs.
+The package timeouts come from one table, `pluginpkg.NativeTimeouts()` in
+[`internal/pluginpkg`](../../internal/pluginpkg/render.go). The packages
+declare them and `harnesshook.NativeTimeouts` budgets with the same table, so
+the two cannot drift. Muse and Antigravity are measured above. For Claude Code
+and Codex the table declares 35 s for `SessionStart` and `UserPromptSubmit`,
+which run recall and inbox handling, and 20 s for the other events, which run
+at most one of them; these are declarations, not measured limits. Events the
+table does not list, and harnesses without a package timeout, get 30 s.
 
 ### Repeated callbacks
 
@@ -128,7 +142,110 @@ the reason on stderr. A launcher's deliberate required-context refusal is
 passed through: status 2 at `UserPromptSubmit`, or a `{"continue":false}`
 reply. Antigravity has no blocking status, so its hook always stays open.
 
-## Hook selection
+## Installation route
+
+`hook --installation ID --event EVENT` takes everything from one
+installation record (`cairn.installation/1`, see
+[`internal/installation`](../../internal/installation/record.go)) in
+`$CAIRN_HOME/installations/`, or `~/.local/share/cairn/installations/` when
+`CAIRN_HOME` is unset. It never reads a hook selection, another installation
+or a default profile, and `--harness` and `--selection` are refused with it.
+
+For one event the entry:
+
+1. Loads the record. A missing or damaged record, or one that is `pending` or
+   `off`, gives `{}` and exit status 0, with the reason and what to do on
+   stderr. The harness keeps working without recall or inbox handling.
+2. Verifies the installation as `--check` does (below). Any failure gives
+   `{}` and the reason on stderr, before any search or inbox call.
+3. Runs the event's steps from the record's generation, with the roles the
+   record turns on: inbox handling with the checked coordination launcher
+   (`hook --config PATH`, plus `--event EVENT` for Antigravity only, as
+   staged), and recall with the checked 13-second memory launcher. On an
+   unbound generation recall runs first and inbox handling last, as on the
+   staged route. On a bound generation (`inbox_recall_binding`) inbox handling
+   runs first. When it delivered an inbox item with its own recall
+   (`cairn.inbox-recall/1`), the entry stops there, so the item's recall
+   grant is the only one.
+4. Joins the replies, inbox first, and fits a Codex reply to 12,000 encoded
+   bytes. Optional recall goes first: the recall loses its candidates (index
+   entries, candidate bodies and expanded bodies). An ambient recall that then
+   selects nothing is dropped, as the memory launcher renders it, and so is any
+   recall without required context that still does not fit. Inbox text is
+   never cut. Required context, a selected note or a block that
+   restores earlier context, that still does not fit refuses the event as the
+   memory launcher does: exit status 2 at `UserPromptSubmit`,
+   `{"continue":false}` elsewhere.
+
+The events and their steps follow the staged tables
+(`scripts/stage_lifecycle_hooks.py` and `HARNESS_HOOK_ROWS` in
+`scripts/coordination_config.py`). Any other event is refused.
+
+| Harness | Recall | Inbox, 15 s | Inbox, 2 s | Capture events |
+| --- | --- | --- | --- | --- |
+| Claude Code | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | `SessionStart`, `UserPromptSubmit`, `Stop` | `PostToolUse`, `SessionEnd` | `PreCompact`, `SessionEnd` |
+| Codex | `SessionStart`, `UserPromptSubmit` | `SessionStart`, `UserPromptSubmit`, `Stop` | `PostToolUse`, `SessionEnd`, `Interrupt` | `PreCompact`, `Stop` |
+| Muse | `SessionStart`, `UserPromptSubmit` | `SessionStart`, `UserPromptSubmit`, `Stop` | `SessionEnd` | `PreCompact`, `SessionEnd` |
+| Antigravity | `SessionStart`, `PreInvocation` at `invocationNum` 0 | `PreInvocation`, `Stop` | none | none |
+| OpenCode | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, and `PreToolUse` with `recall_mode` `agent_tools` | `TurnStart`, `TurnEnd`, `ToolStart`, `ToolEnd` | `PostToolUse`, `SessionEnd` | `PreCompact`, `SessionEnd` |
+| Hermes | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | `TurnStart`, `TurnEnd`, `ProviderObservation` | `SessionEnd` | `PreCompact`, `SessionEnd` |
+
+A bound generation adopted without a 2-second launcher skips the 2-second
+steps and says so on stderr. Muse and Antigravity payloads are translated as
+on the staged route; the others pass through unchanged. The entry does not
+write Muse's `sessions/` mark: the installed Muse package runs
+`cairn mcp --installation`, which takes the session from `MUSE_SESSION_ID`
+and never registers one itself.
+
+No event saves notes. For a capture event of an installation whose capture
+role is on, the entry calls `handOffCapture` with the native payload; it does
+nothing yet. Note saving (CAIRN-1139) connects there.
+
+### Installation check (`--check`)
+
+`cairn-lifecycle hook --installation ID --event EVENT --check` verifies an
+installation in any state, `pending` included, and runs nothing. It writes no
+file and calls no API. It checks that:
+
+- the record is intact and `EVENT` is one of its harness's events;
+- each file the generation pins (program, manifest, receipt, binding,
+  settings and launchers) is present, owned by the user, writable by no one
+  else and has its pinned digest;
+- the generation passes the receipt checks the launchers apply;
+- both profiles name the record's harness, harness home, socket, token file
+  and collection, and the coordination profile its binding and state
+  directory;
+- recall has memory settings, a recall launcher and a hosted destination, and
+  the inbox has an inbox launcher.
+
+On success it prints exactly `cairn.installation-check/1 ID` and a newline,
+with nothing on stderr, and exits 0. Otherwise it exits 1 with one reason on
+stderr that names the file or setting and what to do, for example:
+
+```text
+Cairn hook check: installation codex-3f9a2c: the staged receipt /path/receipt.json was changed after staging (digest mismatch); run 'cairn plugin install codex' to stage a new generation
+```
+
+### MCP
+
+The packages start the MCP server with `cairn mcp --installation ID`. It takes
+the socket, token file, collection and harness label from the record and
+accepts no other flag. Its tools are a list per access level, so a tool added
+later is offered to no installation until it is named here:
+
+- `read-only`: `cairn_search`, `cairn_pull`, `cairn_pull_evidence`,
+  `cairn_prepare_note`, `cairn_history`, `cairn_assessments` and
+  `cairn_client_info`;
+- `memory`: those and `cairn_remember`, `cairn_edit` and `cairn_assess`;
+- `messaging`: those and the session inbox tools.
+
+Other tools are neither listed nor callable. Codex groups searches by thread;
+the other harnesses get one task and run per process. Antigravity finds its
+session under the parent of the record's `state_dir`, which must end in the
+binding name. A missing, damaged, `pending` or `off` record serves no tools and
+says why on stderr.
+
+## Hook selection (staged route)
 
 Without `--selection`, the entry reads
 `$CAIRN_LIFECYCLE_CONFIG_DIR/<harness>/hook-selection.json`, else

@@ -3,14 +3,14 @@
     "PreInvocation": [
       {
         "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'agy-3f9a2c' '--event' 'PreInvocation'",
-        "timeout": 30,
+        "timeout": 35,
         "type": "command"
       }
     ],
     "SessionStart": [
       {
         "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'agy-3f9a2c' '--event' 'SessionStart'",
-        "timeout": 15,
+        "timeout": 20,
         "type": "command"
       }
     ],
