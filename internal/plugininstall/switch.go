@@ -47,6 +47,7 @@ type journal struct {
 	Routes      []entry       `json:"deferred_entries,omitempty"`
 	Moved       []legacyPath  `json:"saved_paths,omitempty"`
 	AgyDisabled []string      `json:"agy_disabled,omitempty"`
+	AgyObjects  []string      `json:"agy_existing_plugin_objects"`
 	AgyRecorded bool          `json:"agy_flags_recorded,omitempty"`
 	Cutover     bool          `json:"cutover,omitempty"`
 	Operation   string        `json:"operation,omitempty"`
@@ -187,6 +188,9 @@ func (s Service) recover(j journal, rec installation.Record, save func(journal) 
 				if err := checkUndoPackage(d, rec); err != nil {
 					return j, rec, err
 				}
+			}
+			if j.Operation == "undo" {
+				d.Prune = append(slices.Clone(d.DataPrune), d.Prune...)
 			}
 			if err := d.apply(false); err != nil {
 				return j, rec, err
@@ -357,7 +361,11 @@ func (s Service) Switch(ctx context.Context, t Target) (result Status, err error
 				return err
 			}
 		}
-		for _, d := range j.Deferred {
+		for i := range j.Deferred {
+			d := &j.Deferred[i]
+			if rec.Harness == installation.HarnessAgy {
+				d.Prune = missingDirectories(filepath.Dir(d.Path), j.Target.Home)
+			}
 			if slices.ContainsFunc(j.Moved, func(path legacyPath) bool { return d.Path == path.Path }) {
 				continue // the legacy directory occupies this path until cutover
 			}
@@ -414,17 +422,41 @@ func (s Service) Switch(ctx context.Context, t Target) (result Status, err error
 }
 
 func undoPlan(j journal, rec installation.Record, replay bool) ([]fileChange, error) {
-	changes, err := planEntries(append(slices.Clone(j.Native), j.Edits...), false, replay)
+	entries := append(slices.Clone(j.Native), j.Edits...)
+	var codexFallback *entry
+	codexConfig := filepath.Join(rec.Home, "config.toml")
+	if rec.Harness == installation.HarnessCodex {
+		for i, edit := range entries {
+			if edit.Path != codexConfig || edit.Added || len(edit.Key) != 0 {
+				continue
+			}
+			current, err := readFile(codexConfig)
+			if err != nil {
+				return nil, err
+			}
+			if digest(current.Bytes) != edit.AfterDigest {
+				// A native rewrite lost the exact insertion point. Remove
+				// the plugin tables before placing the restored MCP table.
+				codexFallback = &edit
+				entries = slices.Delete(entries, i, i+1)
+			}
+			break
+		}
+	}
+	changes, err := planEntries(entries, false, replay)
 	if err != nil {
 		return nil, err
 	}
 	if rec.Harness == installation.HarnessCodex {
-		path := filepath.Join(rec.Home, "config.toml")
 		for i := range changes {
-			if changes[i].Path != path {
+			if changes[i].Path != codexConfig {
 				continue
 			}
-			changes[i].After.Bytes, err = removeCodexPluginTrust(path, changes[i].After.Bytes, rec.ID)
+			after := &changes[i].After
+			after.Bytes, err = removeCodexPluginTrust(codexConfig, after.Bytes, rec.ID)
+			if err == nil && codexFallback != nil {
+				after.Bytes, err = codexFallback.applyTOML(after.Bytes, false, replay)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -432,7 +464,7 @@ func undoPlan(j journal, rec installation.Record, replay bool) ([]fileChange, er
 		}
 	}
 	if rec.Harness == installation.HarnessAgy && j.AgyRecorded {
-		flags, err := (agy{rec.Home}).undoDisabledPackages(j.AgyDisabled)
+		flags, err := (agy{rec.Home}).undoDisabledPackages(j.AgyDisabled, j.AgyObjects)
 		if err != nil {
 			return nil, err
 		}

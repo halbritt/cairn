@@ -287,11 +287,17 @@ func (s Service) Install(ctx context.Context, opts InstallOptions) (result Insta
 		}
 		j = journal{Schema: transactionSchema, ID: id, Target: opts.Target, Source: src, Program: opts.LifecycleBinary, Operation: "install", Step: "stage generation"}
 		if a, ok := h.(agy); ok {
-			j.AgyDisabled, err = a.disabledPackages()
+			flags, err := a.pluginFlags()
 			if err != nil {
 				return err
 			}
-			j.AgyRecorded = true
+			j.AgyDisabled, j.AgyRecorded = flags.disabled(), true
+			j.AgyObjects = []string{}
+			for _, name := range agyPackages {
+				if _, existed := flags[name]; existed {
+					j.AgyObjects = append(j.AgyObjects, name)
+				}
+			}
 		}
 		if err := save(j); err != nil {
 			return err

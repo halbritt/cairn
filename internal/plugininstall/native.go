@@ -171,6 +171,7 @@ func quoted(s string) []byte { raw, _ := json.Marshal(s); return raw }
 type packageDir struct {
 	Path, Source, SHA256 string
 	Prune                []string
+	DataPrune            []string `json:",omitempty"`
 	StageRoot            string
 }
 
@@ -211,6 +212,13 @@ func (d packageDir) apply(present bool) error {
 			return err
 		}
 		for _, dir := range d.Prune {
+			info, err := os.Lstat(dir)
+			if errors.Is(err, os.ErrNotExist) || err == nil && !info.IsDir() {
+				continue
+			}
+			if err != nil {
+				return err
+			}
 			if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.ENOTEMPTY) {
 				return err
 			}
@@ -237,6 +245,18 @@ func (d packageDir) apply(present bool) error {
 		return err
 	}
 	return statefile.SyncDir(parent)
+}
+
+// Record only absent parents, in the order to remove them when empty.
+func missingDirectories(start, stop string) []string {
+	var dirs []string
+	for dir := start; dir != stop && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		dirs = append(dirs, dir)
+	}
+	return dirs
 }
 
 func digest(raw []byte) string {

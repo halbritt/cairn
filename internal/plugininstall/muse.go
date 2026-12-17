@@ -214,7 +214,9 @@ func (m muse) packagePlan(ctx context.Context, p publication, step func(string) 
 				return fmt.Errorf("Muse cached package %s differs from the rendered package", name)
 			}
 			entries = append(entries, entry{Path: m.registry(), Key: []string{"plugins", id}, After: reg[id], Added: true, Default: []byte("{\"version\":1}\n")})
-			dirs = append(dirs, m.pruneCache(p.directory(name, filepath.Join(m.home, info.Cache))))
+			d := m.pruneCache(p.directory(name, filepath.Join(m.home, info.Cache)))
+			d.DataPrune = missingDirectories(filepath.Join(m.home, "plugins", "data", id), filepath.Join(m.home, "plugins"))
+			dirs = append(dirs, d)
 		}
 		return nil
 	})
@@ -233,12 +235,7 @@ func (m muse) splitPlan(entries []entry, dirs []packageDir, old legacy) ([]entry
 }
 
 func (m muse) pruneCache(d packageDir) packageDir {
-	for dir := filepath.Dir(d.Path); dir != filepath.Dir(filepath.Dir(m.home)); dir = filepath.Dir(dir) {
-		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
-			break
-		}
-		d.Prune = append(d.Prune, dir)
-	}
+	d.Prune = missingDirectories(filepath.Dir(d.Path), filepath.Dir(filepath.Dir(m.home)))
 	return d
 }
 
@@ -380,6 +377,7 @@ func (m muse) planSkillUpdate(ctx context.Context, p publication, swap skillSwap
 		previous := j.Dirs[at]
 		next = m.pruneCache(next)
 		next.Prune = append(next.Prune, previous.Prune...)
+		next.DataPrune = previous.DataPrune
 		previous.SHA256 = j.Skill.Old
 		update = &museSkillUpdate{Registry: m.registry(), Before: old, After: reg["cairn-skill"], Old: previous, Next: next}
 		return nil

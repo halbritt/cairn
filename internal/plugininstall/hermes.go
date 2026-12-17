@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,7 +49,7 @@ func (h hermes) readSettings() (hermesSettings, []byte, error) {
 		err = root.Decode(&settings)
 	}
 	if err != nil {
-		return settings, nil, fmt.Errorf("%s: %w", h.settings(), err)
+		return settings, nil, fmt.Errorf("%s: repair the Hermes YAML before running install again: %w", h.settings(), err)
 	}
 	return settings, f.Bytes, nil
 }
@@ -60,14 +61,14 @@ func (h hermes) locate(_ string) (legacy, error) {
 		return l, err
 	}
 	if provider := settings.Memory.Provider; provider != "" && provider != "cairn" {
-		return l, fmt.Errorf("%s memory.provider: %q occupies the Hermes memory provider slot", h.settings(), provider)
+		return l, fmt.Errorf("%s memory.provider: %q occupies the Hermes memory provider slot; unset memory.provider or select cairn, then run install again", h.settings(), provider)
 	}
 	for name, fields := range settings.MCP {
 		if !cairnServer(name, fields) {
 			continue
 		}
 		if name != "cairn" {
-			l.blockers = append(l.blockers, h.settings()+" mcp_servers."+name)
+			l.blockers = append(l.blockers, h.settings()+" mcp_servers."+name+": remove the alternate Cairn server entry, then run install again")
 			continue
 		}
 		l.server(fields, h.settings()+" mcp_servers.cairn")
@@ -88,19 +89,8 @@ func (h hermes) locate(_ string) (legacy, error) {
 			return l, err
 		}
 	}
-	for _, item := range []struct{ name, role string }{
-		{"cairn-lifecycle.json", "memory"}, {"cairn-coordination.json", "coordination"},
-	} {
-		path := filepath.Join(h.home, item.name)
-		if err := l.commandConfig(path, item.role, false); err != nil {
-			return l, err
-		}
-		if err := l.retain(path); err != nil {
-			return l, err
-		}
-	}
 	// The legacy installer records the skills it copied. Only retire a
-	// bundled skill whose files still match that inventory.
+	// installer-owned skill whose files still match that inventory.
 	var installed struct {
 		Schema string
 		Source string `json:"skill_source"`
@@ -108,7 +98,25 @@ func (h hermes) locate(_ string) (legacy, error) {
 	}
 	inventory := filepath.Join(h.home, "cairn", "installed.json")
 	if err := readJSONObject(inventory, &installed); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return l, err
+		return l, fmt.Errorf("%s files: cannot read the Cairn inventory; repair it, or move the invalid inventory and old skill aside before running install again: %w", inventory, err)
+	}
+
+	for _, item := range []struct{ name, role string }{
+		{"cairn-lifecycle.json", "memory"}, {"cairn-coordination.json", "coordination"},
+	} {
+		path := filepath.Join(h.home, item.name)
+		var err error
+		if installed.Schema == "cairn.hermes-install/1" && item.role == "memory" {
+			err = h.readV1Memory(&l, path, installed.Files)
+		} else {
+			err = l.commandConfig(path, item.role, false)
+		}
+		if err != nil {
+			return l, err
+		}
+		if err := l.retain(path); err != nil {
+			return l, err
+		}
 	}
 	for _, name := range []string{"cairn", "cairn-coordinator"} {
 		relative := filepath.Join("skills", name)
@@ -122,15 +130,21 @@ func (h hermes) locate(_ string) (legacy, error) {
 			continue
 		}
 		if err != nil {
-			return l, err
+			return l, fmt.Errorf("%s: cannot verify the existing skill. %s %w", dir, moveHermesSkill, err)
 		}
-		if installed.Schema != "cairn.hermes-install/2" || installed.Source != "bundled" || len(files) == 0 {
-			l.blockers = append(l.blockers, dir+" (existing skill has no Cairn installer ownership)")
+		// The v1 installer copied only skills/cairn/SKILL.md and recorded
+		// its digest, before the inventory included a skill_source field.
+		v1 := installed.Schema == "cairn.hermes-install/1" && name == "cairn" &&
+			len(files) == 1 && files["SKILL.md"] != nil
+		v2 := installed.Schema == "cairn.hermes-install/2" && installed.Source == "bundled"
+		if (!v1 && !v2) || len(files) == 0 {
+			l.blockers = append(l.blockers, dir+": existing skill has no Cairn installer ownership. "+moveHermesSkill)
 			continue
 		}
-		for file, body := range files {
-			if installed.Files[filepath.Join(relative, file)] != digest(body) {
-				l.blockers = append(l.blockers, filepath.Join(dir, file)+" (existing skill differs from the bundled copy)")
+		for _, file := range slices.Sorted(maps.Keys(files)) {
+			if installed.Files[filepath.Join(relative, file)] != digest(files[file]) {
+				l.blockers = append(l.blockers, filepath.Join(dir, file)+": skill contents differ from the Cairn installer inventory. "+moveHermesSkill)
+				break
 			}
 		}
 		if err := l.retain(dir); err != nil {
@@ -138,9 +152,43 @@ func (h hermes) locate(_ string) (legacy, error) {
 		}
 	}
 	if len(l.paths) != 0 && l.memory == "" && l.coord == "" && len(l.servers) == 0 {
-		l.blockers = append(l.blockers, h.home+" (legacy Hermes plugins do not select a Cairn connection)")
+		l.blockers = append(l.blockers, h.home+": legacy Hermes plugins have no Cairn connection; restore their engine_config or mcp_servers.cairn settings, or move the old plugins aside, then run install again")
 	}
 	return l, nil
+}
+
+const moveHermesSkill = "Move or remove this skill directory because the plugin brings its own, then run install again."
+
+// Before Go launchers were required, the v1 installer pointed at the
+// inventoried Python memory script and supplied engine_config separately.
+func (h hermes) readV1Memory(l *legacy, path string, files map[string]string) error {
+	var config struct {
+		Commands json.RawMessage
+		Script   string
+		Engine   string `json:"engine_config"`
+	}
+	if err := readJSONObject(path, &config); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if len(config.Commands) > 0 && !jsonEqual(config.Commands, []byte("null")) {
+		return l.commandConfig(path, "memory", false)
+	}
+	script := filepath.Join("plugins", "cairn", "memory.py")
+	if config.Script != filepath.Join(h.home, script) {
+		return fmt.Errorf("%s script: restore the Cairn v1 memory script or remove the legacy provider before running install again", path)
+	}
+	hash, err := pathDigest(config.Script)
+	if err != nil || hash != files[script] {
+		return fmt.Errorf("%s script: %s does not match the Cairn v1 inventory; restore the recorded script before running install again", path, config.Script)
+	}
+	if !filepath.IsAbs(config.Engine) || config.Engine != filepath.Clean(config.Engine) {
+		return fmt.Errorf("%s engine_config: restore the absolute path to the legacy Cairn profile before running install again", path)
+	}
+	l.memory, l.recall, l.capture = config.Engine, true, true
+	return nil
 }
 
 func (h hermes) render(opts InstallOptions, r installation.Record, _ legacy, packages pluginpkg.Packages) error {

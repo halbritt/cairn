@@ -153,8 +153,19 @@ func (e *entry) applyTOML(raw []byte, forward, replay bool) ([]byte, error) {
 		if digest(raw) == e.AfterDigest {
 			return splice(raw, e.Offset, e.Offset, e.Before), nil
 		}
-		next := append(bytes.Clone(raw), '\n')
-		next = append(next, e.Before...)
+		// Keep the user's trailing whitespace at the end of the file.
+		// Otherwise deleted plugin-table separators pile up before Cairn.
+		at := len(bytes.TrimRight(raw, " \t\r\n"))
+		before := bytes.Clone(e.Before)
+		if at > 0 {
+			if newline := bytes.IndexByte(raw[at:], '\n'); newline >= 0 {
+				at += newline + 1
+				before = append([]byte("\n"), before...)
+			} else {
+				before = append([]byte("\n\n"), before...)
+			}
+		}
+		next := splice(raw, at, at, before)
 		parsed, err := decodeTOML(e.Path, next)
 		if err != nil {
 			return nil, err

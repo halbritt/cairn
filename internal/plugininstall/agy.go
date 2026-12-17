@@ -4,6 +4,7 @@ package plugininstall
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -28,6 +29,15 @@ func (a agy) skillRoots(p publication) []string {
 }
 func (a agy) instructions() string {
 	return "Antigravity does not require hook approval. Start a new Antigravity conversation after switching."
+}
+
+func (a agy) instructionsFor(publication) string {
+	if flags, err := a.pluginFlags(); err == nil {
+		if disabled := flags.disabled(); len(disabled) > 0 {
+			return "Enable " + strings.Join(disabled, ", ") + " in this Antigravity account, then run switch again."
+		}
+	}
+	return a.instructions()
 }
 
 func (a agy) locate(project string) (legacy, error) {
@@ -130,7 +140,9 @@ func (a agy) packagePlan(ctx context.Context, p publication, step func(string) e
 			if err != nil || digestFiles(files) != p.packages[name].SHA256 {
 				return fmt.Errorf("Antigravity installed package %s differs from the rendered package", name)
 			}
-			dirs = append(dirs, p.directory(name, a.plugin(name)))
+			d := p.directory(name, a.plugin(name))
+			d.Prune = missingDirectories(filepath.Dir(d.Path), a.home)
+			dirs = append(dirs, d)
 		}
 		return nil
 	})
@@ -149,42 +161,52 @@ func (a agy) settingsPath() string { return filepath.Join(a.home, "config.json")
 
 var agyPackages = []string{"cairn", "cairn-skill"}
 
-func (a agy) disabledPackages() ([]string, error) {
-	var config struct {
-		Plugins map[string]struct{ Enabled *bool }
-	}
+type agyPluginFlags map[string]map[string]json.RawMessage
+
+func (a agy) pluginFlags() (agyPluginFlags, error) {
+	var config struct{ Plugins agyPluginFlags }
 	if err := readJSONObject(a.settingsPath(), &config); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	return config.Plugins, nil
+}
+
+func (flags agyPluginFlags) disabled() []string {
 	var disabled []string
 	for _, name := range agyPackages {
-		if v := config.Plugins[name].Enabled; v != nil && !*v {
+		if jsonEqual(flags[name]["enabled"], []byte("false")) {
 			disabled = append(disabled, name)
 		}
 	}
-	return disabled, nil
+	return disabled
 }
 
-func (a agy) undoDisabledPackages(original []string) ([]fileChange, error) {
-	disabled, err := a.disabledPackages()
+func (a agy) undoDisabledPackages(original, objects []string) ([]fileChange, error) {
+	flags, err := a.pluginFlags()
 	if err != nil {
 		return nil, err
 	}
 	var edits []entry
-	for _, name := range disabled {
-		if !slices.Contains(original, name) {
-			edits = append(edits, entry{Path: a.settingsPath(), Key: []string{"plugins", name, "enabled"}, Before: []byte("false")})
+	for _, name := range flags.disabled() {
+		if slices.Contains(original, name) {
+			continue
 		}
+		edit := entry{Path: a.settingsPath(), Key: []string{"plugins", name, "enabled"}, Before: []byte("false")}
+		if objects != nil && !slices.Contains(objects, name) && len(flags[name]) == 1 {
+			edit.Key = edit.Key[:2]
+			edit.Before = jsonBytes(flags[name])
+		}
+		edits = append(edits, edit)
 	}
 	return planEntries(edits, true, false)
 }
 
 func (a agy) approval(_ context.Context, p publication) (string, error) {
-	disabled, err := a.disabledPackages()
+	flags, err := a.pluginFlags()
 	if err != nil {
 		return "", err
 	}
-	if len(disabled) > 0 {
+	if len(flags.disabled()) > 0 {
 		return "disabled", nil
 	}
 	if p.state == installation.StateActive {

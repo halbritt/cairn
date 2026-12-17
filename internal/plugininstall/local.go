@@ -147,7 +147,7 @@ func (l *legacy) mcpJSON(path string, container []string, settings map[string]js
 			continue
 		}
 		if !remove || name != "cairn" {
-			l.blockers = append(l.blockers, fmt.Sprintf("%s %v %s", path, container, name))
+			l.blockers = append(l.blockers, fmt.Sprintf("%s %s.%s: remove the additional Cairn server registration or move it into the selected account, then run install again", path, strings.Join(container, "."), name))
 			continue
 		}
 		l.server(fields, path+" "+strings.Join(append(slices.Clone(container), name), "."))

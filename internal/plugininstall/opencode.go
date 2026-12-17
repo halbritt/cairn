@@ -60,10 +60,10 @@ func (o openCode) locate(project string) (legacy, error) {
 			l.access = installation.AccessMessaging
 		}
 		if len(config.Context) != 0 || config.TaskID != "" || config.RunID != "" {
-			l.blockers = append(l.blockers, path+" (legacy tool connection has a task, run or context pin)")
+			l.blockers = append(l.blockers, path+" task_id, run_id or context: the package cannot carry these pins. Keep the existing route if you need them, or clear the pins and run install again")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return l, err
+		return l, fmt.Errorf("%s: repair the legacy connection JSON or move the old Cairn configuration aside before running install again: %w", path, err)
 	}
 	for _, item := range []struct{ name, role string }{
 		{"cairn-lifecycle.json", "memory"}, {"cairn-coordination.json", "coordination"},
@@ -72,13 +72,14 @@ func (o openCode) locate(project string) (legacy, error) {
 			return l, err
 		}
 	}
-	if len(l.paths) > 0 && len(l.servers) == 0 && l.memory == "" && l.coord == "" {
-		l.blockers = append(l.blockers, o.home+" (legacy OpenCode plugin files have no identifiable Cairn connection)")
-	}
+
 	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
 		if err := o.inspectSettings(&l, filepath.Join(o.home, name), true); err != nil {
 			return l, err
 		}
+	}
+	if len(l.paths) > 0 && len(l.servers) == 0 && l.memory == "" && l.coord == "" {
+		l.blockers = append(l.blockers, o.home+": legacy OpenCode files have no Cairn connection; restore cairn.json or the launcher settings, or move the old Cairn files aside, then run install again")
 	}
 	for _, env := range []string{"OPENCODE_CONFIG", "CAIRN_LIFECYCLE_CONFIG", "CAIRN_COORDINATION_CONFIG"} {
 		if value := os.Getenv(env); value != "" {
@@ -90,12 +91,12 @@ func (o openCode) locate(project string) (legacy, error) {
 					return l, err
 				}
 			} else if len(l.paths) != 0 {
-				l.blockers = append(l.blockers, env+" overrides the selected OpenCode lifecycle files")
+				l.blockers = append(l.blockers, env+" overrides the selected OpenCode lifecycle files; move the settings into the selected account and unset "+env+" before running install again")
 			}
 		}
 	}
 	if inline := os.Getenv("OPENCODE_CONFIG_CONTENT"); strings.Contains(inline, "cairn") {
-		l.blockers = append(l.blockers, "OPENCODE_CONFIG_CONTENT contains an additional Cairn configuration")
+		l.blockers = append(l.blockers, "OPENCODE_CONFIG_CONTENT contains an additional Cairn registration; move it into the selected account or remove it from the override before running install again")
 	}
 	err := eachProject(project, o.home, func(dir string) error {
 		account := filepath.Join(dir, ".opencode")
@@ -103,7 +104,7 @@ func (o openCode) locate(project string) (legacy, error) {
 			for _, name := range oldOpenCodePaths {
 				path := filepath.Join(account, name)
 				if _, err := os.Lstat(path); err == nil {
-					l.blockers = append(l.blockers, path)
+					l.blockers = append(l.blockers, path+": move or remove the project-scoped Cairn file before running install again")
 				} else if !errors.Is(err, os.ErrNotExist) {
 					return err
 				}
@@ -154,7 +155,7 @@ func (o openCode) inspectSettings(l *legacy, path string, remove bool) error {
 	}
 	if mcp := settings["mcp"]; mcp != nil {
 		if strings.Contains(string(settings["permission"]), "cairn_cairn_") {
-			l.blockers = append(l.blockers, path+" permission (legacy MCP tool names need explicit review)")
+			l.blockers = append(l.blockers, path+" permission: update the legacy cairn_cairn_ tool rules to the packaged tool names before switching, or keep the existing route")
 		}
 		before := len(l.edits)
 		if err := l.mcpJSON(path, []string{"mcp", "servers"}, settings, remove); err != nil {

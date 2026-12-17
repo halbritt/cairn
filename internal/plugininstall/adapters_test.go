@@ -684,3 +684,195 @@ func TestPluginHookCheckReportsStderr(t *testing.T) {
 		t.Fatalf("check failure lost its diagnostic: %v", err)
 	}
 }
+
+func TestPluginHermesRefusesUnownedSkillWithRemedy(t *testing.T) {
+	f := newAdapterFixture(t, installation.HarnessHermes, false)
+	dir := filepath.Join(f.Opts.Home, "skills", "cairn")
+	put(t, filepath.Join(dir, "SKILL.md"), "managed separately\n")
+	marker := filepath.Join(dir, ".managed")
+	put(t, marker, "other tool\n")
+	_, err := f.Svc.Install(t.Context(), f.Opts)
+	if err == nil || !strings.Contains(err.Error(), dir) ||
+		!strings.Contains(err.Error(), "Move or remove this skill directory because the plugin brings its own, then run install again") {
+		t.Fatalf("expected a refusal explaining how to move the existing skill: %v", err)
+	}
+	if fileText(t, marker) != "other tool\n" {
+		t.Fatal("refusal changed the user's skill marker")
+	}
+}
+
+func TestPluginHermesMigratesInventoriedV1SkillAndLauncher(t *testing.T) {
+	f := newAdapterFixture(t, installation.HarnessHermes, false)
+	old := installAdapterLegacy(t, f, false)
+	home := f.Opts.Home
+	skill := "skills/cairn/SKILL.md"
+	script := "plugins/cairn/memory.py"
+	bodies := map[string]string{skill: "legacy installed skill\n", script: "# legacy installed memory script\n"}
+	files := map[string]string{}
+	for name, body := range bodies {
+		path := filepath.Join(home, name)
+		put(t, path, body)
+		files[name] = digest([]byte(body))
+		old[path] = body
+	}
+	inventory := filepath.Join(home, "cairn", "installed.json")
+	putJSON(t, inventory, map[string]any{"schema": "cairn.hermes-install/1", "files": files})
+	old[inventory] = fileText(t, inventory)
+	engine := filepath.Join(home, "cairn", "engine.json")
+	args := mcpArgs(f, false)
+	putJSON(t, engine, map[string]any{
+		"harness": "hermes", "cairn": f.Opts.CairnBinary, "socket": args[2], "token_file": args[4],
+		"repo": f.Opts.Collection, "state_dir": filepath.Join(home, "cairn", "state"),
+	})
+	launcher := filepath.Join(home, "cairn-lifecycle.json")
+	putJSON(t, launcher, map[string]any{"engine_config": engine, "script": filepath.Join(home, script)})
+	old[launcher] = fileText(t, launcher)
+	result, err := f.Svc.Install(t.Context(), f.Opts)
+	if err != nil || !result.Recall {
+		t.Fatalf("could not adopt the v1 Hermes configuration: %+v %v", result, err)
+	}
+	if _, err := f.Svc.Switch(t.Context(), f.Opts.Target); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{skill, script} {
+		if _, err := os.Lstat(filepath.Join(home, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("legacy file %s is still published: %v", name, err)
+		}
+	}
+	if _, err := f.Svc.Undo(t.Context(), f.Opts.Target); err != nil {
+		t.Fatal(err)
+	}
+	for path, expected := range old {
+		if got := fileText(t, path); got != expected {
+			t.Fatalf("wrong restored v1 file %s: %q", path, got)
+		}
+	}
+	// An old inventory also must not claim subsequently edited content.
+	put(t, filepath.Join(home, skill), "edited after install\n")
+	if _, err := f.Svc.Install(t.Context(), f.Opts); err == nil || !strings.Contains(err.Error(), moveHermesSkill) {
+		t.Fatalf("expected to refuse an edited v1 skill with a remedy: %v", err)
+	}
+}
+
+func TestPluginMuseUndoPrunesOnlyNewEmptyPluginData(t *testing.T) {
+	for _, keep := range []string{"neither", "preexisting", "nonempty"} {
+		t.Run(keep, func(t *testing.T) {
+			f := newAdapterFixture(t, installation.HarnessMuse, false)
+			cache := filepath.Join(f.Opts.Home, "plugins", "data")
+			runtime, skill := filepath.Join(cache, "cairn"), filepath.Join(cache, "cairn-skill")
+			if keep == "preexisting" {
+				if err := os.MkdirAll(runtime, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := f.Svc.Install(t.Context(), f.Opts); err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range []string{runtime, skill} {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if keep == "nonempty" {
+				put(t, filepath.Join(runtime, "user-data"), "keep\n")
+			}
+			if _, err := f.Svc.Undo(t.Context(), f.Opts.Target); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(skill); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("new empty skill data directory remains: %v", err)
+			}
+			if keep == "neither" {
+				if _, err := os.Stat(cache); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("new empty plugin data tree remains: %v", err)
+				}
+			} else if _, err := os.Stat(runtime); err != nil {
+				t.Fatalf("undo removed %s runtime data: %v", keep, err)
+			}
+		})
+	}
+}
+
+func TestPluginAgyUndoPrunesOnlyNewEmptyPluginFoldersAndObjects(t *testing.T) {
+	for _, preexisting := range []bool{false, true} {
+		t.Run(fmt.Sprint(preexisting), func(t *testing.T) {
+			f := newAdapterFixture(t, installation.HarnessAgy, false)
+			dir := filepath.Join(f.Opts.Home, "plugins")
+			config := filepath.Join(f.Opts.Home, "config.json")
+			installAdapterLegacy(t, f, false)
+			if preexisting {
+				put(t, config, `{"plugins":{"cairn":{}}}`)
+			}
+			if _, err := f.Svc.Install(t.Context(), f.Opts); err != nil {
+				t.Fatal(err)
+			}
+			if preexisting {
+				// The native folder can predate publication even if it
+				// appeared after the packages were staged for a switch.
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := f.Svc.Switch(t.Context(), f.Opts.Target); err != nil {
+				t.Fatal(err)
+			}
+			put(t, config, `{"plugins":{"cairn":{"enabled":false},"other":{"enabled":true}}}`)
+			if _, err := f.Svc.Undo(t.Context(), f.Opts.Target); err != nil {
+				t.Fatal(err)
+			}
+			want := `{"plugins":{"other":{"enabled":true}}}`
+			if preexisting {
+				want = `{"plugins":{"cairn":{},"other":{"enabled":true}}}`
+			}
+			if got := fileText(t, config); !jsonEqual([]byte(got), []byte(want)) {
+				t.Fatalf("wrong plugin objects after undo: %s", got)
+			}
+			if _, err := os.Stat(dir); preexisting && err != nil || !preexisting && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("wrong plugin folder state after undo (preexisting=%t): %v", preexisting, err)
+			}
+		})
+	}
+}
+
+func TestPluginAgySwitchNamesDisabledSkill(t *testing.T) {
+	f := newAdapterFixture(t, installation.HarnessAgy, false)
+	installAdapterLegacy(t, f, false)
+	put(t, filepath.Join(f.Opts.Home, "config.json"), `{"plugins":{"cairn-skill":{"enabled":false}}}`)
+	if _, err := f.Svc.Install(t.Context(), f.Opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Svc.Switch(t.Context(), f.Opts.Target); err == nil ||
+		!strings.Contains(err.Error(), "Enable") || !strings.Contains(err.Error(), "cairn-skill") {
+		t.Fatalf("switch did not tell the user to enable the disabled skill: %v", err)
+	}
+}
+
+func TestPluginCodexUndoDoesNotRestoreMCPAfterBlankRun(t *testing.T) {
+	f := newFixture(t, installation.HarnessCodex, false)
+	f.useClientStub(t)
+	t.Setenv("PLUGIN_FIXTURE_APPROVAL", "trusted")
+	path := f.old(t, installation.AccessMessaging)[0]
+	result, err := f.Svc.Install(t.Context(), f.Opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Svc.Switch(t.Context(), f.Opts.Target); err != nil {
+		t.Fatal(err)
+	}
+	switched := fileText(t, path)
+	disabled := strings.Replace(switched, fmt.Sprintf("[plugins.\"cairn@%s\"]\nenabled = true", result.ID),
+		fmt.Sprintf("[plugins.\"cairn@%s\"]\nenabled = false", result.ID), 1)
+	if disabled == switched {
+		t.Fatal("could not disable the installed Codex plugin in the fixture")
+	}
+	tail := strings.Repeat("\n", 11)
+	put(t, path, disabled+tail)
+	if _, err := f.Svc.Undo(t.Context(), f.Opts.Target); err != nil {
+		t.Fatal(err)
+	}
+	got := fileText(t, path)
+	if strings.Contains(got, "\n\n\n[mcp_servers.cairn]") || !strings.Contains(got, "[mcp_servers.cairn]") ||
+		!strings.HasSuffix(got, tail) {
+		t.Fatalf("restored MCP table has wrong spacing or changed user trailing lines: %q", got)
+	}
+}
