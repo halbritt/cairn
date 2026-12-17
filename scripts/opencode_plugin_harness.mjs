@@ -8,7 +8,8 @@ import { randomUUID } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { pathToFileURL } from "node:url"
 
-export async function start({ plugin, directory, project = directory, sessions = {}, history = {} }) {
+// omit names host APIs (keys of the plugin context) that this host does not offer.
+export async function start({ plugin, directory, project = directory, sessions = {}, history = {}, omit = [] }) {
   const hooks = {}
   const toolHooks = {}
   const synthetics = []
@@ -56,6 +57,7 @@ export async function start({ plugin, directory, project = directory, sessions =
     mcp: { transform: async callback => callback({ set: (name, server) => { host.servers[name] = server } }) },
     plugin: { list: async () => ({ data: host.plugins.map(id => ({ id })) }) },
   }
+  for (const key of omit) delete ctx[key]
   const warn = console.warn
   console.warn = (...args) => warnings.push(args.join(" "))
   const loaded = await import(pathToFileURL(plugin).href + "?" + randomUUID())

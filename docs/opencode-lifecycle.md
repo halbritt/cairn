@@ -39,23 +39,22 @@ not change OpenCode's task model.
 ## Installed package
 
 The [plugin renderer](../internal/pluginpkg/README.md) builds a `cairn`
-package directory: `plugin.js`, `cairn.json` and a `package.json` whose
-`exports` names `plugin.js`. OpenCode 2 loads a plugin directory through
-`exports` and ignores `main`. Name the package's absolute directory in the
-`plugins` list of an OpenCode configuration file. `cairn.json` holds
-`mcpCommand` and `hookCommand`, each an argument vector that starts with an
-absolute path, and `collection`, the Cairn collection that the native adapter
-also uses for its permission requests.
+package directory: `plugin.js`, its entry point `package.js`, `cairn.json` and
+a `package.json` whose `exports` names `package.js`. OpenCode 2 loads a plugin
+directory through `exports` and ignores `main`. Name the package's absolute
+directory in the `plugins` list of an OpenCode configuration file.
+`cairn.json` holds `mcpCommand` and `hookCommand`, each an argument vector that
+starts with an absolute path, and `collection`, the Cairn collection that the
+native adapter also uses for its permission requests.
 
-The file name selects the route. Copies named `cairn-lifecycle*` or
-`cairn-coordination*` are the staged route above and never read `cairn.json`.
-Any other copy uses the package route when `cairn.json` is beside it. If that
-file cannot be read or is incomplete, the plugin logs one warning and turns
-recall, capture, inbox delivery and tools off; it does not fall back to the
-staged files. Without `cairn.json` it behaves as the staged route. The install
-command removes the staged copies before it activates the package. If staged
-copies are still loaded, the package logs one warning at the first step, and
-both routes run.
+The entry point selects the route. `package.js` loads the package route, which
+reads `cairn.json`. If that file is missing, cannot be read or is incomplete,
+the plugin logs one warning and turns recall, capture, inbox delivery and tools
+off; it does not fall back to the staged files. `plugin.js` loaded by itself,
+under any name, is the staged route above and never reads `cairn.json`. The
+install command removes the staged copies before it activates the package. If
+staged copies are still loaded, the package logs one warning at the first step,
+and both routes run.
 
 On the package route each event below starts one call of
 `hookCommand --event EVENT`. The hook command runs memory and coordination for
@@ -74,13 +73,17 @@ staged route, with `host_pid` on every event.
 | `session.compaction` | `PreCompact` | Capture of `messages`. |
 | `session.deleted`, server stop | `SessionEnd` | Leaving the session; no capture. |
 
-These calls share one queue per session, so two never overlap for a session;
-captures keep their own queue. A recall that waited more than 20 seconds
-behind earlier calls is dropped from its call and a warning is logged. The time
-limit is 150 seconds for `Stop` and `PreCompact` and 30 seconds for the
-others. `Stop`, `PreCompact` and `SessionEnd` run in their own process group.
-If the hook command is missing, the plugin logs one warning and skips the
-events.
+Each session has three queues for these calls: turn starts, steps, turn ends
+and leaving in arrival order; the calls of finished tools; and captures. A step
+waits at most 2 seconds for the tool calls before it makes its own call, so a
+slow or failing tool call neither holds up the model nor costs the step its
+recall; a cue that arrives later is added at a later step of the turn. A recall
+that waited more than 20 seconds behind earlier turn work is dropped from its
+call and a warning is logged. The time limit is 150 seconds for `Stop` and
+`PreCompact` and 30 seconds for the others. `Stop`, `PreCompact` and
+`SessionEnd` run in their own process group. A failing hook command is named
+once per fault (for example, it could not start, or it exited with status 3);
+the same fault is named again only after a hook call has worked in between.
 
 ### Cairn tools
 
@@ -99,8 +102,10 @@ run.
 
 The permission check is installed before the server is registered. If OpenCode
 has no `permission.assert`, `tool.hook` or `mcp.transform`, or the check cannot
-be installed, the server is not registered and one warning says why. If the
-check fails later, the tool is refused and one warning is logged.
+be installed, the server is not registered and one warning says why. Without
+`tool.hook` the tool observations and file hints are off too, under the same
+warning. If the check fails later, the tool is refused and one warning is
+logged.
 
 ### Recent-file search hints
 
@@ -108,12 +113,13 @@ The package adds recent-file hints to its own search tool, as the
 [optional recent-files plugin](recent-file-hints.md) does for the native tool.
 It notes the files of successful `read`, `edit`, `write`, `grep` and `glob`
 results per session (16 files, 128 sessions, 15 minutes), in memory only. A
-fresh search without `entities` gets them; explicit `entities`, including `[]`,
-are left as they are, and browsing gets none. A retry with a request ID, or a
-later page of the same search, gets the hints of the successful search it
-repeats in the same session. When that search is no longer remembered (256
-searches, 15 minutes), or it belongs to another session, the call runs without
-hints. The staged route adds no hints.
+fresh first page without `entities` gets them; explicit `entities`, including
+`[]`, are left as they are. A retry with a request ID gets the hints of the
+successful search with that ID in the same session. When that search is no
+longer remembered (256 searches, 15 minutes), or it belongs to another session,
+the retry runs without hints. A later page and browsing get no hints, because a
+later page does not say which first page it continues; repeat the first page's
+`entities` explicitly to keep them. The staged route adds no hints.
 
 ## What runs when
 
@@ -222,6 +228,8 @@ OpenCode.
 - On the package route a failed tool is reported as `PostToolUseFailure`,
   which is for memory, so its waiting-work cue comes with the next completed
   tool or the turn end.
+- When an `opencode run` ends, OpenCode stops tool calls that are still
+  running, and the plugin names that once.
 
 ## Tests
 
@@ -242,11 +250,13 @@ turn, and steered and queued prompts.
 
 `PackageHooks` drives the package route in the scripted host: one event per
 moment, the documentarian refresh, the permission request and refusals,
-search hints across retries, pages, sessions and eviction, an unusable
-`cairn.json`, a missing hook command, staged copies beside `cairn.json` and
-after a reload, and the table against the tools that `mcpapi` registers.
-`PackageOpenCode` loads the package directory in the real OpenCode 2 program
-with a stub hook command and a stub tool server. It checks one hook call per
-event, deny, ask and allow rules with `--auto` and without, the same
-permission request as the native adapter, the five setup faults, search hints
+search hints across retries, pages, sessions and eviction, slow tool calls,
+faults named once, missing tool hooks, a missing or unusable `cairn.json`
+(with the collection cases shared with the renderer), a missing hook command,
+`plugin.js` and staged copies beside `cairn.json` and after a reload, and the
+table against the tools that `mcpapi` registers. `PackageOpenCode` loads the
+package directory in the real OpenCode 2 program with a stub hook command and a
+stub tool server. It checks one hook call per event, deny, ask and allow rules
+with `--auto` and without, the same permission request as the native adapter,
+the five setup faults, search hints, slow tool calls, a missing `cairn.json`
 and the warning for staged copies.

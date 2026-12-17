@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from opencode_v2_fixture import NativeOpenCode, native_opencode
@@ -770,7 +771,7 @@ export default {
 FAULTY_HOST = r'''
 import { readFileSync } from "node:fs"
 const fault = readFileSync(%s, "utf8").trim()
-const { default: plugin } = await import(%s)
+const { default: plugin } = await import(%s)  // the package's entry point
 const wrap = (target, overrides) => new Proxy(target, { get: (t, key) => key in overrides ? overrides[key] : Reflect.get(t, key) })
 export default {
   id: "fixture.faulty-host",
@@ -804,11 +805,12 @@ export default {
 
 
 def install_package(root, hooks, collection=COLLECTION):
-    """Install plugin.js as the rendered package: beside cairn.json and the renderer's package.json."""
+    """Install plugin.js as the rendered package: with its entry point, package.json and cairn.json."""
     package = root / "package"
     package.mkdir()
     shutil.copyfile(PLUGIN, package / "plugin.js")
-    shutil.copyfile(RENDERED / "package.json", package / "package.json")
+    for name in ("package.json", "package.js"):
+        shutil.copyfile(RENDERED / name, package / name)
     (hooks / "server.py").write_text(SERVER)
     (hooks / "server-tools.json").write_text(json.dumps(server_tools() + ["cairn_evil"]))
     (package / "cairn.json").write_text(json.dumps({
@@ -845,11 +847,15 @@ class PackageHooks(unittest.TestCase):
     def replies(self, replies):
         (self.hooks / "replies.json").write_text(json.dumps(replies))
 
-    def drive(self, body, plugin=None, env=None):
-        failure = run_driver(self.root, self.hooks, body,
-                             {"plugin": str(plugin or self.package / "plugin.js"), "directory": str(self.work)}, env)
+    def drive(self, body, plugin=None, env=None, **options):
+        failure = run_driver(self.root, self.hooks, body, {"plugin": str(plugin or self.package / "package.js"),
+                                                           "directory": str(self.work), **options}, env)
         if failure:
             self.fail(failure)
+
+    def configure(self, **changes):
+        config = json.loads((self.package / "cairn.json").read_text())
+        (self.package / "cairn.json").write_text(json.dumps({**config, **changes}))
 
     def test_each_moment_sends_one_hook_event(self):
         self.replies({"package:TurnStart": [context("BANNER-AND-RECALL")],
@@ -940,7 +946,8 @@ await h.cleanup()
 let n = 0
 const search = (sessionID, input) => ({ sessionID, id: "call_" + ++n, messageID: "m", agent: "build", tool: "cairn_cairn_search",
   info: { name: "cairn_search", options: { namespace: "cairn" } }, input })
-const run = async (sessionID, input, outcome = { request_id: "req_" + n }) => {
+// The server answers with the request ID it was given, or a new one.
+const run = async (sessionID, input, outcome = { request_id: input.request_id ?? "req_" + n }) => {
   const event = search(sessionID, input)
   await h.before(event)
   await h.tool({ ...event, status: outcome ? "completed" : "error", result: { output: JSON.stringify(outcome ?? {}) } })
@@ -950,45 +957,130 @@ const read = (sessionID, path) => h.tool({ sessionID, tool: "read", input: { pat
 await read("ses_a", "a.go")
 assert.deepEqual(await run("ses_a", { query: "q" }, { request_id: "r1" }), ["a.go"])
 await read("ses_a", "b.go")
-await read("ses_b", "z.go")
-// A retry or a later page repeats the hints of the search it belongs to.
+assert.deepEqual(await run("ses_a", { query: "q" }, { request_id: "r2" }), ["a.go", "b.go"])
+// A retry repeats the hints of the request it repeats, in any order.
 assert.deepEqual(await run("ses_a", { query: "q", request_id: "r1" }), ["a.go"])
-assert.deepEqual(await run("ses_a", { query: "q", offset: 10 }), ["a.go"])
-// Another session cannot use or change them, even with the same request ID or a failed search.
+assert.deepEqual(await run("ses_a", { query: "q", request_id: "r2" }), ["a.go", "b.go"])
+assert.deepEqual(await run("ses_a", { query: "q", request_id: "r1" }), ["a.go"])
+// Which first page a later page continues is not known, so it runs without hints.
+assert.equal(await run("ses_a", { query: "q", offset: 10 }), undefined)
+// Another session cannot use them, even with the same request ID, and its failed search changes nothing.
 assert.equal(await run("ses_b", { query: "q", request_id: "r1" }), undefined)
+await read("ses_b", "z.go")
 assert.deepEqual(await run("ses_b", { query: "q" }, null), ["z.go"])
-assert.deepEqual(await run("ses_a", { query: "q", offset: 20 }), ["a.go"])
+assert.deepEqual(await run("ses_a", { query: "q", request_id: "r2" }), ["a.go", "b.go"])
 // Explicit entities always win; browsing and an unknown request get none.
 assert.deepEqual(await run("ses_a", { query: "q", entities: [] }), [])
 assert.equal(await run("ses_a", { browse: true }), undefined)
 assert.equal(await run("ses_a", { query: "q", request_id: "unknown" }), undefined)
-// That first page without hints is now the one later pages follow.
-assert.equal(await run("ses_a", { query: "q", offset: 10 }), undefined)
-assert.deepEqual(await run("ses_a", { query: "q" }, { request_id: "r2" }), ["a.go", "b.go"])
-assert.deepEqual(await run("ses_a", { offset: 10, query: "q" }), ["a.go", "b.go"])
-// Memory stays bounded: once evicted, a retry or later page runs without hints.
+// Memory stays bounded: once evicted, a retry runs without hints.
 await read("ses_c", "c.go")
 for (let i = 0; i < 300; i++) await run("ses_c", { query: "other " + i })
-assert.equal(await run("ses_a", { query: "q", request_id: "r2" }), undefined)
-assert.equal(await run("ses_a", { query: "q", offset: 10 }), undefined)
+assert.equal(await run("ses_a", { query: "q", request_id: "r1" }), undefined)
 for (const a of h.host.asserts) assert.deepEqual([a.action, a.resources, a.save], ["cairn_search", [%s], [%s]])
 await h.cleanup()
 """ % (json.dumps(COLLECTION), json.dumps(COLLECTION)))
 
+    def test_tool_calls_do_not_hold_up_the_step_or_its_recall(self):
+        self.replies({"package:PostToolUse": [{"$sleep": 3}], "package:UserPromptSubmit": [context("STEER-RECALL")]})
+        self.drive("""
+h.prompt("ses_a", "msg_a", "work")
+await h.step("ses_a", true)
+for (const path of ["x.txt", "y.txt"])
+  await h.tool({ sessionID: "ses_a", tool: "read", input: { path }, status: "completed", result: { output: { type: "text" } } })
+h.prompt("ses_a", "msg_b", "steer", "steer")
+const started = Date.now()
+assert.deepEqual(await h.step("ses_a", false), ["STEER-RECALL"])
+const waited = Date.now() - started
+assert(waited < 4500, "the step waited " + waited + " ms for the tool calls")
+await until(() => records(log).filter(r => r.done && r.key === "package:PostToolUse").length === 2, "tool calls", 15000)
+assert.deepEqual(h.warnings, [])
+await h.cleanup()
+""")
+
+    def test_a_failing_hook_is_logged_once_per_fault(self):
+        hook = self.root / "broken-hook"
+        hook.write_text("#!/bin/sh\ncat > /dev/null\necho '{}'\n")
+        hook.chmod(0o644)
+        self.configure(hookCommand=[str(hook)])
+        self.drive("""
+const { chmodSync, writeFileSync } = await import("node:fs")
+const hook = %s
+let n = 0
+const turn = async () => {
+  const id = "ses_" + ++n
+  h.prompt(id, "msg_" + id, "work")
+  await h.step(id, true)
+  await h.idle(id)
+}
+await turn()
+await turn()
+assert.equal(h.warnings.length, 1, h.warnings.join("\\n"))
+assert(h.warnings[0].includes("could not start"), h.warnings[0])
+// It works again, then fails in another way: that is named once too.
+chmodSync(hook, 0o755)
+await turn()
+writeFileSync(hook, "#!/bin/sh\\ncat > /dev/null\\nexit 3\\n")
+await turn()
+await turn()
+assert.equal(h.warnings.length, 2, h.warnings.join("\\n"))
+assert(h.warnings[1].includes("exited with status 3"), h.warnings[1])
+// The first fault again: it is named again, because a call worked in between.
+chmodSync(hook, 0o644)
+await turn()
+assert.equal(h.warnings.length, 3, h.warnings.join("\\n"))
+assert(h.warnings[2].includes("could not start"), h.warnings[2])
+await h.cleanup()
+assert.equal(h.warnings.length, 3, h.warnings.join("\\n"))
+""" % json.dumps(str(hook)), env={"CAIRN_LIFECYCLE_DISABLED": "1"})
+
+    def test_missing_tool_hooks_are_named_once(self):
+        self.drive("""
+assert.equal(h.warnings.length, 1, h.warnings.join("\\n"))
+assert(h.warnings[0].includes("no tool hooks"), h.warnings[0])
+assert.deepEqual(h.host.servers, {})
+assert(h.hooks["experimental.step"])
+await h.cleanup()
+""", omit=["tool"])
+
     def test_unusable_package_configuration_turns_cairn_off_with_one_warning(self):
         config = json.loads((self.package / "cairn.json").read_text())
-        for broken in ["{", json.dumps({**config, "collection": "*"}),
-                       json.dumps({**config, "hookCommand": ["python3", "hook.py"]}),
-                       json.dumps({key: value for key, value in config.items() if key != "mcpCommand"})]:
-            with self.subTest(broken=broken[:40]):
-                (self.package / "cairn.json").write_text(broken)
+        collections = json.loads((RENDERED.parents[2] / "collections.json").read_text())
+        broken = [json.dumps({**config, "collection": name}) for name in collections["invalid"]] + [
+            "{", json.dumps({**config, "hookCommand": ["python3", "hook.py"]}),
+            json.dumps({key: value for key, value in config.items() if key != "mcpCommand"}), None]
+        for text in broken:
+            with self.subTest(config=text and text[-60:]):
+                if text is None:
+                    (self.package / "cairn.json").unlink()
+                else:
+                    (self.package / "cairn.json").write_text(text)
                 # The staged configurations are present too; they are not used instead.
                 self.drive("""
-assert.deepEqual(h.warnings.filter(w => w.startsWith("Cairn")).length, 1, h.warnings.join("\\n"))
+assert.deepEqual(h.warnings.length, 1, h.warnings.join("\\n"))
 assert(h.warnings[0].includes("are off because cairn.json"), h.warnings[0])
 assert.deepEqual([Object.keys(h.hooks), Object.keys(h.host.servers)], [[], []])
 assert.equal(h.cleanup, undefined)
 """, env={"CAIRN_LIFECYCLE_CONFIG": self.write_config("cairn-lifecycle.json")})
+        for name in collections["valid"]:
+            with self.subTest(collection=name[:20]):
+                (self.package / "cairn.json").write_text(json.dumps({**config, "collection": name}))
+                self.drive("""
+assert.deepEqual([h.warnings, Object.keys(h.host.servers)], [[], ["cairn"]])
+await h.cleanup()
+""")
+
+    def test_plugin_file_beside_cairn_json_keeps_the_older_route(self):
+        # Only the package's entry point reads cairn.json; plugin.js itself behaves as before.
+        self.drive("""
+h.prompt("ses_a", "msg_a", "work")
+await h.step("ses_a", true)
+await h.cleanup()
+assert.deepEqual(records(log).filter(r => r.event).map(r => r.key).sort(),
+  ["coordination:SessionEnd", "coordination:TurnStart", "memory:SessionStart"])
+assert.deepEqual([h.host.servers, h.warnings], [{}, []])
+""", plugin=self.package / "plugin.js", env={name: self.write_config(file) for name, file in (
+            ("CAIRN_LIFECYCLE_CONFIG", "cairn-lifecycle.json"), ("CAIRN_COORDINATION_CONFIG", "cairn-coordination.json"))})
 
     def write_config(self, name):
         path = self.root / name
@@ -1040,8 +1132,7 @@ await h.cleanup()
 """)
 
     def test_missing_hook_command_is_named_once(self):
-        config = json.loads((self.package / "cairn.json").read_text())
-        (self.package / "cairn.json").write_text(json.dumps({**config, "hookCommand": [str(self.root / "absent-hook")]}))
+        self.configure(hookCommand=[str(self.root / "absent-hook")])
         self.drive("""
 for (const id of ["ses_a", "ses_b"]) {
   h.prompt(id, "msg_" + id, "work")
@@ -1050,7 +1141,7 @@ for (const id of ["ses_a", "ses_b"]) {
 }
 await h.cleanup()
 assert.equal(h.warnings.length, 1, h.warnings.join("\\n"))
-assert(h.warnings[0].includes("the hook command is missing"), h.warnings[0])
+assert(h.warnings[0].includes("could not start") && h.warnings[0].includes("ENOENT"), h.warnings[0])
 """)
 
     def test_server_tools_match_the_permission_table(self):
@@ -1193,7 +1284,7 @@ class PackageOpenCode(unittest.TestCase):
     def test_setup_faults_never_leave_a_tool_unchecked(self):
         fault = self.hooks / "fault"
         (self.work / ".opencode/plugins/faulty-host.js").write_text(
-            FAULTY_HOST % (json.dumps(str(fault)), json.dumps((self.package / "plugin.js").as_uri())))
+            FAULTY_HOST % (json.dumps(str(fault)), json.dumps((self.package / "package.js").as_uri())))
         self.opencode.permissions = {"*": "allow", "cairn_pull": "deny"}
         scripted = [("call_search", "cairn_cairn_search", {"query": "fixture"}), ("call_pull", "cairn_cairn_pull", {}),
                     ("call_evil", "cairn_cairn_evil", {})]
@@ -1230,7 +1321,31 @@ class PackageOpenCode(unittest.TestCase):
                            ("call_explicit", "cairn_cairn_search", {"query": "fixture", "entities": []})])
         sent = [call["arguments"].get("entities") for call in self.server_calls()]
         first = [{"kind": "file", "name": "notes.txt"}]
-        self.assertEqual(sent, [first, first, first, first + [{"kind": "file", "name": "other.txt"}], []])
+        # The retry repeats its request's hints; the later page cannot be matched to one request.
+        self.assertEqual(sent, [first, first, None, first + [{"kind": "file", "name": "other.txt"}], []])
+
+    def test_slow_tool_hooks_do_not_hold_up_the_model(self):
+        self.load_package()
+        self.replies({"package:PostToolUse": [{"$sleep": 8}]})
+        started = time.monotonic()
+        turn = self.opencode.run([("call_notes", "read", {"path": str(self.work / "notes.txt")}),
+                                  ("call_other", "read", {"path": str(self.work / "other.txt")})])
+        elapsed = time.monotonic() - started
+        # Each step waits two seconds at most for the earlier tool calls.
+        self.assertLess(elapsed, 12, turn["logs"][-2000:])
+        self.assertEqual(OpenCodePlugin.user_texts(self, turn["messages"])[-1], PROMPT)
+        # The server stops the tool calls still running when the run ends.
+        self.assertEqual({warning.split(";")[0] for warning in self.warnings(turn)} - {"Cairn: hook PostToolUse stopped by SIGTERM"}, set())
+
+    def test_package_without_cairn_json_says_so_once(self):
+        (self.package / "cairn.json").unlink()
+        self.load_package()
+        turn = self.opencode.run([("call_read", "read", {"path": str(self.work / "notes.txt")})],
+                                 unadvertised=["cairn_cairn_search"])
+        warnings = self.warnings(turn)
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("are off because cairn.json", warnings[0])
+        self.assertEqual(records(self.hooks), [])
 
     def test_staged_copies_still_loaded_are_named_once(self):
         self.load_package()

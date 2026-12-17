@@ -11,7 +11,7 @@
 // memory and coordination for each event, and the package also registers Cairn's
 // tool server behind OpenCode's permission check and adds recent-file search hints.
 import { spawn } from "node:child_process"
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { access, readFile } from "node:fs/promises"
 import { basename, isAbsolute, join, parse, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -29,6 +29,7 @@ const DETACHED = new Set(["PreCompact", "SessionEnd"])
 const MAX_REPLY = 1024 * 1024
 const DIALOGUE_WAIT_MS = 5000 // compaction waits this long for the dialogue to be read
 const RECALL_WAIT_MS = 20000 // a model step waits this long for earlier recall and file hints, then skips recall
+const TOOL_WAIT_MS = 2000 // package route: a step waits this long for the hook calls of finished tools
 const MAX_SESSIONS = 128 // idle owner sessions, least recently used first out
 const MAX_CHILDREN = 1024 // subagent sessions remembered so they are not looked up again
 const MAX_CONTINUATIONS = 3 // inbox continuations admitted at one turn's end
@@ -106,28 +107,28 @@ function validArgv(argv) {
     isAbsolute(argv[0])
 }
 
+// The renderer's rule (internal/pluginpkg validCollection): white space is what
+// JavaScript trims plus U+0085, which Go also trims.
 function validCollection(value) {
-  return typeof value === "string" && value.trim() !== "" && value !== "*" && Buffer.byteLength(value) <= 256 &&
-    !/[\0\uD800-\uDFFF]/u.test(value)
+  if (typeof value !== "string") return false
+  const bare = value.replace(/^[\s\u0085]+|[\s\u0085]+$/gu, "")
+  return bare !== "" && bare !== "*" && Buffer.byteLength(value) <= 256 && !/[\0\uD800-\uDFFF]/u.test(value)
 }
 
-// cairn.json beside this file selects the package route. Undefined when there is
-// none (the file then behaves as before); null when it is unusable, which turns Cairn off.
+// The package's configuration, cairn.json beside this file. Undefined, after one
+// warning, when it is missing or unusable: Cairn is then off.
 async function loadPackage() {
-  let text
-  try {
-    text = await readFile(fileURLToPath(new URL("./" + PACKAGE_CONFIG, import.meta.url)), "utf8")
-  } catch (error) {
-    if (error?.code === "ENOENT" || error?.code === "ERR_INVALID_URL_SCHEME") return undefined
-    warn("recall, capture, inbox delivery and tools are off because " + PACKAGE_CONFIG + " is unreadable", error)
-    return null
-  }
   let config
-  try { config = JSON.parse(text) } catch {}
+  try {
+    config = JSON.parse(await readFile(fileURLToPath(new URL("./" + PACKAGE_CONFIG, import.meta.url)), "utf8"))
+  } catch (error) {
+    warn("recall, capture, inbox delivery and tools are off because " + PACKAGE_CONFIG + " could not be read", error)
+    return undefined
+  }
   if (!validArgv(config?.mcpCommand) || !validArgv(config?.hookCommand) || !validCollection(config?.collection)) {
     warn("recall, capture, inbox delivery and tools are off because " + PACKAGE_CONFIG + " needs mcpCommand and " +
       "hookCommand, each starting with an absolute path, and the collection name")
-    return null
+    return undefined
   }
   return { mcpCommand: config.mcpCommand, hookCommand: config.hookCommand, collection: config.collection }
 }
@@ -157,15 +158,6 @@ function containedFile(workspace, path) {
   if (!name || name === ".." || name.startsWith("../") || isAbsolute(name) || name.trim() !== name ||
       Buffer.byteLength(name) > 512 || /[\\:\p{Cc}\uD800-\uDFFF]/u.test(name)) return undefined
   return name
-}
-
-// The arguments that identify one search across its pages, in a stable order.
-function searchKey(sessionID, args) {
-  const stable = value => Array.isArray(value) ? value.map(stable)
-    : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])]))
-    : value
-  const { entities, offset, request_id, ...rest } = args
-  return "page " + createHash("sha256").update(JSON.stringify([sessionID, stable(rest)])).digest("hex")
 }
 
 // The request ID in a search result, whether OpenCode passes it parsed or as text.
@@ -199,13 +191,11 @@ function boundedMap(limit) {
 
 const ROLES = selectedRoles()
 
-export default {
-  // OpenCode keeps one plugin per id, so each staged copy needs its own.
-  id: ROLES.length === 1 ? "cairn.opencode." + ROLES[0] : "cairn.opencode",
-  async setup(ctx) {
-    // Staged copies never read cairn.json.
-    const packaged = ROLES.length === 2 ? await loadPackage() : undefined
-    if (packaged === null) return
+const route = {
+  // packageEntry: true when the package's entry point loaded this file.
+  async setup(ctx, packageEntry) {
+    const packaged = packageEntry ? await loadPackage() : undefined
+    if (packageEntry && !packaged) return
     const commands = packaged ? { memory: {}, coordination: {} } : {}
     if (!packaged) for (const role of ROLES) {
       const loaded = await loadCommands(role)
@@ -219,7 +209,7 @@ export default {
     const children = new Set() // subagent session IDs
     const starting = new Set() // captures not yet handed to their own process
     let closing = false
-    let hookMissing = false
+    const hookFaults = new Set() // package route: faults named since the last hook call that worked
     let listening = true
     let pruning
     let stop
@@ -247,16 +237,15 @@ export default {
           settled = true
           clearTimeout(timer)
           handed()
-          if (problem) warn(`${label} ${problem}`, stderr.trim() || undefined)
+          // The package's hook command serves every event: each fault is named once,
+          // and again only after a call worked in between.
+          if (problem && (!packaged || !hookFaults.has(problem)))
+            warn(`${label} ${problem}` + (packaged ? "; this is not repeated until a hook call works" : ""),
+              stderr.trim() || undefined)
+          if (packaged) problem ? hookFaults.add(problem) : hookFaults.clear()
           done(reply)
         }
-        // A missing hook command on the package route is named once, not at every event.
-        const failed = error => {
-          if (!packaged || error?.code !== "ENOENT") return finish(undefined, "could not start: " + (error?.message ?? error))
-          if (!hookMissing) warn("recall, capture and inbox delivery are off because the hook command is missing: " + argv[0])
-          hookMissing = true
-          finish(undefined)
-        }
+        const failed = error => finish(undefined, "could not start: " + (error?.message ?? error))
         let child
         try {
           // Bun honors `detached` for spawn but not for execFile.
@@ -334,7 +323,7 @@ export default {
         const state = {
           id, cwd: info?.location?.directory ?? directory, model: "", started: false, compacted: false, lastPrompt: "",
           marker: undefined, editorial: false, cue: false, registered: false, prompts: [], turn: undefined,
-          turns: Promise.resolve(), memory: Promise.resolve(), captures: Promise.resolve(),
+          turns: Promise.resolve(), memory: Promise.resolve(), captures: Promise.resolve(), tools: Promise.resolve(),
         }
         sessions.set(id, state)
         prune()
@@ -508,10 +497,10 @@ export default {
         : { hook_event_name: "UserPromptSubmit", prompt }
     }
 
-    // Package route: one hook call for the step, in the session's queue. A turn start
+    // Package route: one hook call for the step, in the session's turn queue. A turn start
     // carries the recall it is due; a later step sends a recall alone, or a documentarian's
-    // refresh after compaction with the recall attached. Waiting-work cues came with the
-    // tool calls and are added here.
+    // refresh after compaction with the recall attached. The hook calls of finished tools
+    // bring waiting-work cues, added here; the step waits for them briefly, never for its recall.
     async function packageStep(state, turn, previous, ready) {
       const recall = await recallFor(state, ready)
       const queued = Date.now()
@@ -519,8 +508,9 @@ export default {
         let due = recall
         if (recall && Date.now() - queued > RECALL_WAIT_MS) {
           due = undefined
-          warn("recall skipped because earlier work for this session is still running")
+          warn("recall skipped because earlier turn work for this session is still running")
         }
+        await Promise.race([state.tools, delay(TOOL_WAIT_MS)])
         const alone = async () => due ? contextOf(await cairn("memory", due.hook_event_name, state.id, { cwd: state.cwd, ...due })) : ""
         if (turn !== previous) {
           const text = await admit(state, turn, previous, due ? { recall: due } : {})
@@ -545,9 +535,9 @@ export default {
       })
     }
 
-    // Package route: one hook call per finished tool, in the session's queue. Memory
+    // Package route: one hook call per finished tool, in the session's tool queue. Memory
     // observes file tools and failures; coordination may answer with a waiting-work cue,
-    // which the next step of the same turn adds.
+    // which a later step of the same turn adds.
     async function packageTool(state, event) {
       const turn = state.turn
       const failed = event.status === "error"
@@ -560,7 +550,7 @@ export default {
       const fields = failed ? { error: String(event.error?.message ?? event.error ?? "").slice(0, 4096) }
         : observed ? { tool_name: FILE_TOOLS[event.tool], tool_input: { file_path: isAbsolute(path) ? path : resolve(state.cwd, path) } }
         : {}
-      void enqueue(state, "turns", async () => {
+      void enqueue(state, "tools", async () => {
         const text = contextOf(await cairn("memory", failed ? "PostToolUseFailure" : "PostToolUse", state.id,
           { cwd: state.cwd, ...(turn ? { turn_id: turn.id } : {}), ...fields }))
         if (text && turn && state.turn === turn && !turn.ended) state.cue = state.cue ? state.cue + "\n\n" + text : text
@@ -568,12 +558,13 @@ export default {
     }
 
     // Package route: recent-file hints for Cairn's search tool. Explicit entities always
-    // win. A fresh search gets the session's recent files. A retry with a request ID or a
-    // later page of a search gets the hints its first page succeeded with in the same
-    // session, or none when they are no longer remembered; browsing gets none.
+    // win. A fresh first page gets the session's recent files. A retry with a request ID
+    // gets the hints that request succeeded with in the same session, or none when they
+    // are no longer remembered. A later page and browsing get none: which first page a
+    // later page continues is not known.
     const workspace = isAbsolute(directory ?? "") ? resolve(directory) : undefined
     const recentFiles = new Map() // session ID -> Map(file name -> time), least recently used first
-    const searches = boundedMap(MAX_SEARCHES) // session and request ID, or session and search -> hints
+    const searches = boundedMap(MAX_SEARCHES) // session and request ID -> hints
     const calls = boundedMap(MAX_SEARCHES) // search call ID -> what to remember when it succeeds
     let hintFault = false
     function hints(handler, event) {
@@ -591,18 +582,14 @@ export default {
 
     function hintBefore(event) {
       const args = event.input
-      if (hintFault || typeof event.id !== "string" || !args || typeof args !== "object" || Array.isArray(args) || args.browse) return
+      if (hintFault || typeof event.id !== "string" || !args || typeof args !== "object" || Array.isArray(args) ||
+          args.entities !== undefined || args.browse) return
       const now = Date.now()
-      const session = event.sessionID
-      const firstPage = args.offset === undefined || args.offset === 0
-      let added
-      if (args.entities === undefined) {
-        added = args.request_id !== undefined ? searches.get(session + " request " + args.request_id, now)
-          : firstPage ? recentFor(session, now)
-          : searches.get(searchKey(session, args), now)
-        if (added) args.entities = added
-      }
-      calls.set(event.id, { session, page: firstPage ? searchKey(session, args) : undefined, added }, now)
+      const added = args.request_id !== undefined ? searches.get(event.sessionID + " request " + args.request_id, now)
+        : args.offset === undefined || args.offset === 0 ? recentFor(event.sessionID, now) : undefined
+      if (!added) return
+      args.entities = added
+      calls.set(event.id, { session: event.sessionID, added }, now)
     }
 
     function hintAfter(event) {
@@ -613,10 +600,7 @@ export default {
         calls.delete(event.id)
         // Only a search that returned a request ID is remembered.
         const id = event.status === "completed" ? requestIdOf(event.result) : undefined
-        if (!call || !id) return
-        if (call.added) searches.set(call.session + " request " + id, call.added, now)
-        if (call.page && call.added) searches.set(call.page, call.added, now)
-        else if (call.page) searches.delete(call.page)
+        if (call && id) searches.set(call.session + " request " + id, call.added, now)
         return
       }
       if (event.status !== "completed" || !HINT_TOOLS.has(event.tool) || !workspace || workspace === parse(workspace).root) return
@@ -661,8 +645,7 @@ export default {
     // Package route: the permission check is installed first; the tool server is
     // registered only when that worked.
     async function publishTools() {
-      if (typeof ctx.permission?.assert !== "function" || typeof ctx.tool?.hook !== "function" ||
-          typeof ctx.mcp?.transform !== "function")
+      if (typeof ctx.permission?.assert !== "function" || typeof ctx.mcp?.transform !== "function")
         return warn("tools are off because this OpenCode has no permission check that the plugin can use")
       try {
         await ctx.tool.hook("execute.before", permit)
@@ -812,9 +795,14 @@ export default {
     if (commands.coordination)
       await register("session.experimental.model.resolve",
         () => ctx.session.hook("experimental.model.resolve", guard("model", handlers.model)))
-    await register("tool.execute.after", () => ctx.tool.hook("execute.after", guard("tool", handlers.tool)))
-    if (packaged) {
-      await register("tool.execute.after hints", () => ctx.tool.hook("execute.after", async event => hints(hintAfter, event)))
+    if (!packaged) await register("tool.execute.after", () => ctx.tool.hook("execute.after", guard("tool", handlers.tool)))
+    else if (typeof ctx.tool?.hook !== "function") warn("tools, file hints and tool observations are off because this OpenCode has no tool hooks")
+    else {
+      const after = guard("tool", handlers.tool)
+      await register("tool.execute.after", () => ctx.tool.hook("execute.after", async event => {
+        hints(hintAfter, event)
+        await after(event)
+      }))
       await publishTools()
     }
 
@@ -848,3 +836,13 @@ export default {
     }
   },
 }
+
+export default {
+  // OpenCode keeps one plugin per id, so each staged copy needs its own.
+  id: ROLES.length === 1 ? "cairn.opencode." + ROLES[0] : "cairn.opencode",
+  setup: ctx => route.setup(ctx, false),
+}
+
+// The installed package's entry point (package.js, which the renderer writes) selects
+// the package route, configured by cairn.json beside this file.
+export const packagePlugin = { id: "cairn.opencode", setup: ctx => route.setup(ctx, true) }

@@ -34,14 +34,16 @@ capture off to a detached process on every harness. The hook returns after
 handing off the save. Its timeout covers the handoff and any synchronous inbox
 reply required by the event. Codex Stop stays synchronous for inbox replies.
 
-OpenCode's adapter is copied byte for byte and loaded as the package entry
-point. OpenCode 2 finds the entry of a plugin directory through `exports` in
-`package.json` and ignores `main`, so both packages declare
-`"exports": {".": "./plugin.js"}`. The adapter reads the single `cairn.json`
-file next to `plugin.js` (see [OpenCode lifecycle](../../docs/opencode-lifecycle.md#installed-package)).
-The file is a JSON object with two arrays of strings and the collection. In
-each array the first element is an absolute executable path and the remaining
-elements are individual arguments.
+OpenCode's adapter is copied byte for byte as `plugin.js`. The runtime
+package's entry point is `package.js`, one line that selects the adapter's
+package route; the skill package's entry point is its `plugin.js`. OpenCode 2
+finds the entry of a plugin directory through `exports` in `package.json` and
+ignores `main`, so each package names its entry in both. The package route
+reads the single `cairn.json` file next to `plugin.js` (see
+[OpenCode lifecycle](../../docs/opencode-lifecycle.md#installed-package)) and
+says once when it is missing. The file is a JSON object with two arrays of
+strings and the collection. In each array the first element is an absolute
+executable path and the remaining elements are individual arguments.
 
 ```json
 {
@@ -53,11 +55,13 @@ elements are individual arguments.
 
 `collection` names the Cairn collection the permission check asks under, the
 same resource the native adapter asserts, so saved approvals still match. It
-holds 1-256 UTF-8 bytes once trimmed, with no wildcard, NUL or surrogates.
+holds 1-256 UTF-8 bytes without NUL and is neither blank nor `*` once
+surrounding white space is removed. The renderer and the adapter apply the same
+rule; `testdata/collections.json` holds the cases both tests check.
 
 The adapter runs `mcpCommand` as given and appends `"--event", EVENT` to
-`hookCommand` for each hook invocation. If the hook executable is absent it
-warns once and skips the events. Install the runtime and skill packages through
+`hookCommand` for each hook invocation. A failing hook command is named once
+per fault until a call works again. Install the runtime and skill packages through
 their own package roots.
 
 For local Claude Code and Codex installations, call

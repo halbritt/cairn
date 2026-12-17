@@ -125,13 +125,14 @@ func renderOpenCode(source fs.FS, opts Options, runtime, skills Files, names, mc
 		return fmt.Errorf("OpenCode package requires a collection naming the repository")
 	}
 	runtime["plugin.js"] = adapter
+	runtime["package.js"] = []byte(openCodePackageEntry)
 	runtime.jsonFile("cairn.json", object{"mcpCommand": mcp, "hookCommand": hook, "collection": opts.Collection})
 	manifest := harnesses["opencode"].manifest
 	// OpenCode 2 resolves a plugin directory through package.json exports and
 	// ignores main; main stays for other package tools.
-	for name, files := range (Packages{RuntimeName: runtime, SkillName: skills}) {
-		files.jsonFile(manifest, object{"name": name, "version": linuxVersion, "type": "module", "main": "./plugin.js",
-			"exports": object{".": "./plugin.js"}})
+	for name, entry := range map[string]string{RuntimeName: "./package.js", SkillName: "./plugin.js"} {
+		(Packages{RuntimeName: runtime, SkillName: skills})[name].jsonFile(manifest,
+			object{"name": name, "version": linuxVersion, "type": "module", "main": entry, "exports": object{".": entry}})
 	}
 
 	encodedNames, err := json.Marshal(names)
@@ -141,6 +142,11 @@ func renderOpenCode(source fs.FS, opts Options, runtime, skills Files, names, mc
 	skills["plugin.js"] = []byte(fmt.Sprintf(openCodeSkill, encodedNames))
 	return nil
 }
+
+// openCodePackageEntry is the runtime package's entry point. It selects the
+// adapter's package route, which reads cairn.json and says so when it cannot;
+// the adapter's default export keeps the older staged route.
+const openCodePackageEntry = "export { packagePlugin as default } from \"./plugin.js\"\n"
 
 const openCodeSkill = `import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"

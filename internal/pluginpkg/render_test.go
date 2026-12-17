@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -229,8 +230,17 @@ func TestRenderRejectsInvalidInputs(t *testing.T) {
 			}
 		})
 	}
-	for _, collection := range []string{"", "   ", "*", strings.Repeat("x", 257), "with\x00null", "\xed\xa0\x80"} {
-		t.Run("collection/"+collection, func(t *testing.T) {
+	// The OpenCode adapter checks the same cases (scripts/test_opencode_plugin.py).
+	var collections struct{ Valid, Invalid []string }
+	data, err := os.ReadFile(filepath.Join("testdata", "collections.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &collections); err != nil {
+		t.Fatal(err)
+	}
+	for _, collection := range append(collections.Invalid, "\xed\xa0\x80") {
+		t.Run(fmt.Sprintf("collection/%q", collection), func(t *testing.T) {
 			opts := fixtureOptions("opencode", "messaging")
 			opts.Collection = collection
 			out, err := Render(testSource, opts)
@@ -238,6 +248,13 @@ func TestRenderRejectsInvalidInputs(t *testing.T) {
 				t.Fatalf("Render accepted collection %q", collection)
 			}
 		})
+	}
+	for _, collection := range collections.Valid {
+		opts := fixtureOptions("opencode", "messaging")
+		opts.Collection = collection
+		if _, err := Render(testSource, opts); err != nil {
+			t.Errorf("Render refused collection %q: %v", collection, err)
+		}
 	}
 	for _, missing := range []string{"skills/cairn/SKILL.md", "skills/cairn-coordinator/SKILL.md", openCodeAdapterSource} {
 		t.Run(missing, func(t *testing.T) {

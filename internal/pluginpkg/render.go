@@ -147,12 +147,13 @@ func programPath(name string) bool {
 	return filepath.IsAbs(name) && utf8.ValidString(name) && !strings.ContainsFunc(name, unicode.IsControl)
 }
 
-// validCollection mirrors the installer and native adapter rules: 1-256 UTF-8
-// bytes once trimmed, no wildcard, no NUL and no surrogates.
+// validCollection is also the OpenCode adapter's rule for cairn.json: 1-256
+// UTF-8 bytes without NUL, neither blank nor the wildcard once surrounding white
+// space is removed. White space is what Go and JavaScript each trim (Unicode
+// White_Space and U+FEFF). testdata/collections.json holds the shared cases.
 func validCollection(name string) bool {
-	trimmed := strings.TrimSpace(name)
-	return trimmed != "" && trimmed != "*" && len(trimmed) <= 256 &&
-		utf8.ValidString(trimmed) && !strings.ContainsRune(trimmed, 0)
+	bare := strings.TrimFunc(name, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
+	return bare != "" && bare != "*" && len(name) <= 256 && utf8.ValidString(name) && !strings.ContainsRune(name, 0)
 }
 
 func copySkill(source fs.FS, files Files, name string) error {

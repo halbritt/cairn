@@ -1,8 +1,8 @@
 {
   "exports": {
-    ".": "./plugin.js"
+    ".": "./package.js"
   },
-  "main": "./plugin.js",
+  "main": "./package.js",
   "name": "cairn",
   "type": "module",
   "version": "1.0.0"
