@@ -1,6 +1,7 @@
 """Package boundary tests. The small C process is a process fixture, not a model."""
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('semantic_package', Path(__file__).with_name('semantic_package.py'))
@@ -109,7 +111,7 @@ class PackageTests(unittest.TestCase):
         selected.chmod(0o644)
         selected.write_bytes(b'changed')
         selected.chmod(0o444)
-        with self.assertRaisesRegex(package.PackageError, 'refusing repair'):
+        with self.assertRaisesRegex(package.IntegrityError, 'refusing repair'):
             self.stage()
         self.assertEqual(selected.read_bytes(), b'changed')
 
@@ -119,13 +121,13 @@ class PackageTests(unittest.TestCase):
         selected.chmod(0o755)
         selected.write_bytes(b'changed launcher')
         selected.chmod(0o555)
-        with self.assertRaisesRegex(package.PackageError, 'refusing repair'):
+        with self.assertRaisesRegex(package.IntegrityError, 'refusing repair'):
             self.stage()
         self.assertEqual(selected.read_bytes(), b'changed launcher')
 
     def test_missing_or_wrong_asset_provenance_leaves_destination_empty(self):
         self.provenance['config.json']['sha256'] = '0' * 64
-        with self.assertRaisesRegex(package.PackageError, 'mismatched provenance'):
+        with self.assertRaisesRegex(package.IntegrityError, 'mismatched provenance'):
             self.stage()
         self.assertEqual(list(self.destination.iterdir()), [])
         (self.model / 'config.json').unlink()
@@ -134,12 +136,53 @@ class PackageTests(unittest.TestCase):
 
     def test_build_source_or_binary_changes_are_not_relabelled(self):
         (self.source / 'rust/semantic-rank/src.rs').write_text('new source')
-        with self.assertRaisesRegex(package.PackageError, 'source differs'):
+        with self.assertRaisesRegex(package.IntegrityError, 'source differs'):
             self.stage()
         (self.source / 'rust/semantic-rank/src.rs').write_text('fixture source')
         (self.build / 'cairn-semantic-rank').write_bytes(b'different')
-        with self.assertRaisesRegex(package.PackageError, 'binary differs'):
+        with self.assertRaisesRegex(package.IntegrityError, 'binary differs'):
             self.stage()
+
+    def stage_command(self, destination=None):
+        provenance = self.root / 'provenance.json'
+        provenance.write_text(json.dumps(self.provenance))
+        command = [sys.executable, '-I', '-B', str(Path(__file__).with_name('semantic_package.py')), 'stage',
+                   '--destination', str(destination or self.destination), '--source-root', str(self.source),
+                   '--build', str(self.build), '--model-dir', str(self.model), '--provenance', str(provenance)]
+        for role, path in self.libraries.items():
+            command += ['--' + role, path]
+        return subprocess.run(command, capture_output=True, text=True)
+
+    def test_command_exit_status_separates_integrity_from_other_refusals(self):
+        self.provenance['config.json']['sha256'] = '0' * 64
+        result = self.stage_command()
+        self.assertEqual(result.returncode, package.EXIT_INTEGRITY, result.stderr)
+        self.assertEqual(result.stderr, 'semantic package integrity check failed: '
+                                        'missing or mismatched provenance: config.json\n')
+        self.provenance['config.json']['sha256'] = package.digest((self.model / 'config.json').read_bytes())
+        shared = self.root / 'shared'
+        shared.mkdir(mode=0o755)
+        result = self.stage_command(shared)
+        self.assertEqual(result.returncode, package.EXIT_REFUSED, result.stderr)
+        self.assertEqual(result.stderr, 'semantic package refused: '
+                                        'destination must be an existing owned 0700 directory\n')
+
+    def test_command_exit_status_names_an_identity_change(self):
+        argv = ['semantic_package.py', 'stage', '--destination', str(self.destination),
+                '--source-root', str(self.source), '--build', str(self.build), '--model-dir', str(self.model),
+                '--provenance', str(self.root / 'unused.json'), '--activate']
+        for role, path in self.libraries.items():
+            argv += ['--' + role, path]
+        refusal = package.IdentityChangeRefused('refusing semantic cutover: fixture')
+        with mock.patch.object(package, 'read_json', return_value={}), \
+                mock.patch.object(package, 'stage', side_effect=refusal), \
+                mock.patch.object(sys, 'argv', argv), \
+                mock.patch.object(sys, 'stderr', io.StringIO()) as stderr:
+            with self.assertRaises(SystemExit) as stopped:
+                package.main()
+        self.assertEqual(stopped.exception.code, package.EXIT_IDENTITY_CHANGE)
+        self.assertEqual(stderr.getvalue(), 'semantic package refused: refusing semantic cutover: fixture\n')
+        self.assertEqual(len({package.EXIT_REFUSED, package.EXIT_INTEGRITY, package.EXIT_IDENTITY_CHANGE, 2}), 4)
 
     def test_existing_untagged_destination_and_symlink_are_refused(self):
         (self.destination / 'live-worker').write_bytes(b'do not touch')
@@ -188,7 +231,7 @@ class PackageTests(unittest.TestCase):
     def test_host_abi_prerequisite_mismatch_refuses(self):
         prerequisite = self.root / 'abi.so'
         prerequisite.write_bytes(b'ABI fixture')
-        with self.assertRaisesRegex(package.PackageError, 'ABI prerequisite digest differs'):
+        with self.assertRaisesRegex(package.IntegrityError, 'ABI prerequisite digest differs'):
             self.stage(abi=[{'path': str(prerequisite), 'sha256': '0' * 64}])
 
     def test_host_abi_mode_is_observed_instead_of_using_payload_permissions(self):
@@ -285,7 +328,7 @@ class PackageTests(unittest.TestCase):
             mroot = package.publish_tree(root / 'manifests', addr, {'manifest.json': package.canonical(manifest) + b'\n'})
         qualified = dict(staged, manifest=str(mroot / 'manifest.json'),
                          sha256=package.digest(package.canonical(manifest) + b'\n'), qualification='qualified-rule-c')
-        with self.assertRaisesRegex(package.PackageError, 'existing index model_sha256'):
+        with self.assertRaisesRegex(package.IdentityChangeRefused, 'existing index model_sha256'):
             qualify.activate_staged(package, self.destination, qualified, protect_model_sha256='c' * 64)
         activated = qualify.activate_staged(package, self.destination, qualified, protect_model_sha256='b' * 64)
         active_path = Path(activated['active_embed'])

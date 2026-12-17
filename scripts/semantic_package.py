@@ -34,6 +34,21 @@ class PackageError(Exception):
     pass
 
 
+class IntegrityError(PackageError):
+    """Selected inputs or published trees differ from their recorded digests."""
+
+
+class IdentityChangeRefused(PackageError):
+    """Activation would change the embed identity of an existing index."""
+
+
+# Exit statuses after a refusal. Callers such as install.sh stop on an
+# integrity failure and report an identity change separately.
+EXIT_REFUSED = 1
+EXIT_INTEGRITY = 3
+EXIT_IDENTITY_CHANGE = 4
+
+
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'),
                       ensure_ascii=False, allow_nan=False).encode('utf-8')
@@ -198,14 +213,14 @@ def tree_records(root):
         for name in [*dirs, *names]:
             path = Path(base) / name
             if path.is_symlink():
-                raise PackageError('immutable tree contains symlink: ' + str(path))
+                raise IntegrityError('immutable tree contains symlink: ' + str(path))
         for name in names:
             path = Path(base) / name
             data = regular_bytes(path)
             actual[path.relative_to(root).as_posix()] = {
                 'bytes': len(data), 'sha256': digest(data), 'mode': stat.S_IMODE(path.stat().st_mode)}
         if stat.S_IMODE(Path(base).stat().st_mode) != 0o555:
-            raise PackageError('immutable directory mode differs: ' + str(base))
+            raise IntegrityError('immutable directory mode differs: ' + str(base))
     return actual
 
 
@@ -217,7 +232,7 @@ def publish_tree(parent, address, files, executable=()):
         actual_dirs = {str(Path(base).relative_to(target)) for base, _, _ in os.walk(target)}
         if (target.is_symlink() or not target.is_dir() or actual_dirs != expected_dirs
                 or tree_records(target) != expected):
-            raise PackageError('immutable path differs; refusing repair: ' + str(target))
+            raise IntegrityError('immutable path differs; refusing repair: ' + str(target))
         return target
     pending = Path(tempfile.mkdtemp(prefix='.pending-', dir=parent))
     try:
@@ -345,20 +360,20 @@ def stage(root, source, build_root, model, libraries, provenance, abi=None):
     source, build_root, model = map(absolute, (source, build_root, model))
     receipt = read_json(build_root / 'build.json')
     if receipt['schema'] != 'cairn.semantic-build/1' or receipt['target'] != TARGET:
-        raise PackageError('unsupported build receipt')
+        raise IntegrityError('unsupported build receipt')
     inputs = source_files(source)
     if receipt['source_inputs'] != records(inputs):
-        raise PackageError('source differs from selected build receipt')
+        raise IntegrityError('source differs from selected build receipt')
     if set(libraries) != set(LIBRARIES):
         raise PackageError('all four native library roles are required')
     if set(provenance) != set(MODELS) | set(LIBRARIES):
-        raise PackageError('provenance must name all five model files and four libraries')
+        raise IntegrityError('provenance must name all five model files and four libraries')
     files = {'source/' + name: data for name, data in inputs.items()}
     for mode in ('rank', 'embed'):
         name = 'cairn-semantic-' + mode
         data = regular_bytes(build_root / name)
         if file_record(data, True) != receipt['binaries'][mode]:
-            raise PackageError('binary differs from selected build receipt: ' + mode)
+            raise IntegrityError('binary differs from selected build receipt: ' + mode)
         files['bin/' + name] = data
     for name in MODELS:
         files['model/' + name] = regular_bytes(model / name)
@@ -368,20 +383,20 @@ def stage(root, source, build_root, model, libraries, provenance, abi=None):
         name = 'model/' + role if role in MODELS else 'native/' + role
         if (not isinstance(evidence, dict) or not isinstance(evidence.get('source'), str)
                 or not evidence['source'] or evidence.get('sha256') != digest(files[name])):
-            raise PackageError('missing or mismatched provenance: ' + role)
+            raise IntegrityError('missing or mismatched provenance: ' + role)
     checked_abi = []
     for entry in abi or ():
         path = absolute(entry['path'])
         data = regular_bytes(path)
         if digest(data) != entry['sha256']:
-            raise PackageError('ABI prerequisite digest differs: ' + str(path))
+            raise IntegrityError('ABI prerequisite digest differs: ' + str(path))
         checked_abi.append({'path': str(path), 'bytes': len(data), 'sha256': digest(data),
                             'observed_mode': stat.S_IMODE(path.stat().st_mode)})
     files['build.json'] = canonical(receipt) + b'\n'
     for name in receipt['logs']:
         data = regular_bytes(build_root / name)
         if file_record(data) != receipt['logs'][name]:
-            raise PackageError('build log digest differs: ' + name)
+            raise IntegrityError('build log digest differs: ' + name)
         files['build-logs/' + name] = data
     requirements = {name: elf_requirements(build_root / ('cairn-semantic-' + name)) for name in ('rank', 'embed')}
     requirements.update({role: elf_requirements(path) for role, path in libraries.items()})
@@ -498,8 +513,12 @@ def main():
                     check_api_socket=args.check_api_socket, cairn_bin=args.cairn,
                     token_file=args.token_file, repo=args.repo, allow_reindex=args.allow_reindex)
         print(json.dumps(result, sort_keys=True))
+    except IntegrityError as error:
+        parser.exit(EXIT_INTEGRITY, 'semantic package integrity check failed: ' + str(error) + '\n')
+    except IdentityChangeRefused as error:
+        parser.exit(EXIT_IDENTITY_CHANGE, 'semantic package refused: ' + str(error) + '\n')
     except (PackageError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
-        parser.exit(1, 'semantic package refused: ' + str(error) + '\n')
+        parser.exit(EXIT_REFUSED, 'semantic package refused: ' + str(error) + '\n')
 
 
 if __name__ == '__main__':

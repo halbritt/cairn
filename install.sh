@@ -67,14 +67,67 @@
 
     # Search by meaning is optional. A missing prerequisite or a failed worker
     # self-test leaves Cairn with keyword search; semantic_off records why so the
-    # installer can say so at the end. Download integrity, the binary destination
-    # and an unverifiable existing selection still stop the installer with fail.
+    # installer can say so at the end. Integrity failures, the binary destination
+    # and an unverifiable active selection still stop the installer with fail.
     semantic_off() {
         semantic_reason=$1
         shift
         : > "$scratch/semantic-help"
         [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$scratch/semantic-help"
         return 1
+    }
+
+    # An active worker must match its selection record before the installer
+    # reports on it or stages another, whether or not search by meaning can run.
+    verify_active_selection() {
+        if [ ! -e "$semantic_dir/active-embed.json" ] && [ ! -L "$semantic_dir/active-embed.json" ]; then
+            return 0
+        fi
+        command -v python3 >/dev/null 2>&1 ||
+            fail 'cannot verify the existing semantic selection without python3; keep the existing install and inspect CAIRN_HOME/semantic-rust'
+        python3 -I -B -c '
+import hashlib, json, pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+selection = root / "active-selection.json"
+active = root / "active-embed.json"
+if selection.is_symlink() or not selection.is_file() or active.is_symlink() or not active.is_file():
+    sys.exit("active semantic configuration has no regular selection record")
+record = json.loads(selection.read_text())
+model = record.get("embed_model_sha256")
+if not isinstance(model, str) or not re.fullmatch(r"[0-9a-f]{64}", model):
+    sys.exit("active semantic configuration has no recorded model identity")
+if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config", {}).get("sha256"):
+    sys.exit("active semantic configuration differs from its selection record")
+' "$semantic_dir" ||
+            fail 'cannot verify the existing semantic selection; keep the existing install and inspect CAIRN_HOME/semantic-rust'
+        semantic_active=1
+    }
+
+    # Serialize installers even if they use different binary destinations.
+    lock_semantic_dir() {
+        if ! { command exec 8< "$semantic_dir"; } 2> "$scratch/semantic-detail"; then
+            semantic_off "Cannot open $semantic_dir."
+            return
+        fi
+        flock -x -w 30 8 || fail "another install is using $semantic_dir"
+        semantic_locked=1
+        verify_active_selection
+    }
+
+    # Name each selection file by content so a failed run can tell whether it
+    # changed the selected worker.
+    selection_fingerprint() {
+        for name in active-embed.json active-selection.json; do
+            if [ -L "$semantic_dir/$name" ]; then
+                printf '%s link\n' "$name"
+            elif [ -f "$semantic_dir/$name" ]; then
+                printf '%s %s\n' "$name" "$(sha256sum < "$semantic_dir/$name" 2>&1)"
+            elif [ -e "$semantic_dir/$name" ]; then
+                printf '%s other\n' "$name"
+            else
+                printf '%s absent\n' "$name"
+            fi
+        done
     }
 
     check_semantic_runtime() {
@@ -113,54 +166,55 @@
         fi
     }
 
-    stage_semantic() {
+    # Take the worker directory lock before the binary destination lock, as an
+    # install that starts with an existing directory does.
+    prepare_semantic_dir() {
+        [ -z "$semantic_locked" ] || return 0
         if ! (umask 077; mkdir -p -- "$semantic_dir") 2> "$scratch/semantic-detail"; then
             semantic_off "Cannot create $semantic_dir."
             return
         fi
+        lock_semantic_dir
+    }
 
-        # Serialize installers even if they use different binary destinations.
-        exec 8< "$semantic_dir"
-        flock -x -w 30 8 || fail "another install is using $semantic_dir"
-        if [ -e "$semantic_dir/active-embed.json" ] || [ -L "$semantic_dir/active-embed.json" ]; then
-            python3 -I -B -c '
-import hashlib, json, pathlib, re, sys
-root = pathlib.Path(sys.argv[1])
-selection = root / "active-selection.json"
-active = root / "active-embed.json"
-if selection.is_symlink() or not selection.is_file() or active.is_symlink() or not active.is_file():
-    sys.exit("active semantic configuration has no regular selection record")
-record = json.loads(selection.read_text())
-model = record.get("embed_model_sha256")
-if not isinstance(model, str) or not re.fullmatch(r"[0-9a-f]{64}", model):
-    sys.exit("active semantic configuration has no recorded model identity")
-if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config", {}).get("sha256"):
-    sys.exit("active semantic configuration differs from its selection record")
-' "$semantic_dir" ||
-                fail 'cannot verify the existing semantic selection; keep the existing install and inspect CAIRN_HOME/semantic-rust'
-        fi
-
-        # Activation is the last step of this command, so a failure leaves any
-        # worker that was already active selected.
+    stage_semantic() {
+        # Activation is the last step of this command. Exit status 3 is an
+        # integrity failure and 4 an identity change; see docs/semantic-package.md.
         bundle=$scratch/semantic
+        selection_before=$(selection_fingerprint)
         printf 'Qualifying search by meaning. This can take several minutes.\n'
-        if ! python3 -I -B "$bundle/scripts/semantic_package.py" stage \
+        status=0
+        python3 -I -B "$bundle/scripts/semantic_package.py" stage \
             --destination "$semantic_dir" --source-root "$bundle" \
             --build "$bundle/build" --model-dir "$bundle/model" \
             --ort "$bundle/native/ort" --openblas "$bundle/native/openblas" \
             --gfortran "$bundle/native/gfortran" --quadmath "$bundle/native/quadmath" \
             --provenance "$bundle/provenance.json" --scratch-root "$scratch" \
-            --qualify --activate > "$scratch/semantic-result.json" 2> "$scratch/semantic-detail"; then
-            semantic_off "The worker's self-test or activation failed."
-            return
+            --qualify --activate > "$scratch/semantic-result.json" 2> "$scratch/semantic-detail" || status=$?
+        [ "$status" -ne 0 ] || return 0
+        if [ "$(selection_fingerprint)" != "$selection_before" ]; then
+            semantic_changed=1
         fi
+        case "$status" in
+            3)
+                cat "$scratch/semantic-detail" >&2
+                fail "search-by-meaning integrity check failed; no binaries were changed. See $docs#when-the-installer-stops" ;;
+            4)
+                semantic_retry=
+                semantic_off 'The worker from this release has a different model identity than the one recorded for your index.' \
+                    'Running the installer again does not change this. To move to the new identity and rebuild the index, follow:' \
+                    "  $source_docs/semantic-package.md#staging" ;;
+            *)
+                semantic_off "The worker's self-test or activation failed." ;;
+        esac
     }
 
-    # Print a value as one shell word, quoting it only when needed.
+    # Print a value as one shell word, quoting it only when needed. The
+    # replacement has no backslash, so every awk gives the same result.
     shell_word() {
         case "$1" in
             ''|*[!A-Za-z0-9_./:=@%+,-]*)
-                word=$1 awk 'BEGIN { s = ENVIRON["word"]; gsub(/\047/, "\047\\\\\047\047", s); printf "\047%s\047", s }' ;;
+                word=$1 awk 'BEGIN { s = ENVIRON["word"]; gsub(/\047/, "\047\"\047\"\047", s); printf "\047%s\047", s }' ;;
             *) printf '%s' "$1" ;;
         esac
     }
@@ -186,13 +240,12 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
     }
 
     semantic_notice() {
-        active=$semantic_dir/active-embed.json
-        if [ -f "$active" ] && [ ! -L "$active" ]; then
-            kept=1
+        if [ -n "$semantic_changed" ]; then
+            printf '\nThe search-by-meaning worker selection changed, but its activation reported an error.\n'
+        elif [ -n "$semantic_active" ]; then
             printf '\nSearch by meaning keeps the worker that was already active.\n'
             printf 'The worker from this release was not set up.\n'
         else
-            kept=
             printf '\nSearch by meaning is off. Keyword search works.\n'
         fi
         printf 'Reason: %s\n' "$semantic_reason"
@@ -202,17 +255,22 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
                 for (i = start; i <= NR; i++) print "  " substr(line[i % 20], 1, 400)
             }' "$scratch/semantic-detail"
         cat "$scratch/semantic-help"
-        if [ -n "$kept" ]; then
+        if [ -n "$semantic_changed" ] || [ -n "$semantic_active" ]; then
             printf 'After you restart the API, check search by meaning:\n  %s\n' "$docs#check-search-by-meaning"
-            printf 'To set up the worker from this release, fix the problem and run the installer again:\n'
-        else
-            printf 'To turn on search by meaning, fix the problem and run the installer again:\n'
         fi
-        printf '  %s\n' "$(retry_command)"
+        if [ -n "$semantic_retry" ]; then
+            if [ -n "$semantic_active" ]; then
+                printf 'To set up the worker from this release, fix the problem and run the installer again:\n'
+            else
+                printf 'To turn on search by meaning, fix the problem and run the installer again:\n'
+            fi
+            printf '  %s\n' "$(retry_command)"
+        fi
         printf 'See %s\n' "$docs#if-search-by-meaning-is-off"
     }
 
-    docs=https://github.com/halbritt/cairn/blob/main/docs/install.md
+    source_docs=https://github.com/halbritt/cairn/blob/main/docs
+    docs=$source_docs/install.md
 
     main() {
         [ "$#" -le 1 ] || fail 'usage: install.sh [VERSION]'
@@ -255,6 +313,10 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
         # search by meaning from this release; active: the new worker is selected.
         semantic=keyword
         semantic_reason=
+        semantic_active=
+        semantic_changed=
+        semantic_locked=
+        semantic_retry=1
         if [ "$arch" = amd64 ]; then
             state=${CAIRN_HOME:-${HOME:?HOME is required}/.local/share/cairn}
             case "$state" in
@@ -264,7 +326,11 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
             semantic_dir=$state/semantic-rust
             : > "$scratch/semantic-detail"
             semantic=off
-            if check_semantic_runtime; then
+            semantic_ready=1
+            if [ -e "$semantic_dir" ] || [ -L "$semantic_dir" ]; then
+                lock_semantic_dir || semantic_ready=
+            fi
+            if [ -n "$semantic_ready" ] && check_semantic_runtime && prepare_semantic_dir; then
                 semantic=pending
             fi
         fi

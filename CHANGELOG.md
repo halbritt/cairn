@@ -16,8 +16,12 @@ processes.
   installs Cairn with keyword search when a search-by-meaning prerequisite is
   missing or the worker's self-test fails. Before, it installed nothing. It
   prints the reason and a retry command. During an upgrade, the worker that was
-  already active stays selected. Download and checksum failures still stop the
-  installer without changes.
+  already active stays selected. Download, checksum and search-by-meaning
+  integrity failures still stop the installer before it replaces any binaries,
+  and so does an active worker that does not match its selection record.
+- `semantic_package.py stage` now exits 3 on an integrity failure and 4 when
+  activation would change the embed identity of an existing index. Other
+  refusals still exit 1. See [staging](docs/semantic-package.md#staging).
 
 ## v0.1.1
 

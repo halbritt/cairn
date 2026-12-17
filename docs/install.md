@@ -90,8 +90,9 @@ curl -fsSL https://github.com/halbritt/cairn/releases/latest/download/install.sh
 
 This command uses the latest published release. The installer selects the
 archive for your architecture and checks it against the release's `SHA256SUMS`
-before replacing any binaries. If the download or the checksum fails, the
-installer stops without changing your installation. On x86-64, it then runs the
+before replacing any binaries. If the download, the checksum or another
+integrity check fails, the installer [stops](#when-the-installer-stops) without
+replacing any binaries. On x86-64, it then runs the
 search-by-meaning self-test, which can take several minutes. If PostgreSQL or
 `pgvector` is missing, the installer prints setup instructions after installing
 the Cairn binaries. On systems with apt, it prints the command for an
@@ -184,7 +185,10 @@ binaries. Until the worker is active, the API serves keyword search. A search
 that requests search by meaning returns keyword results with
 `discovery.state: "unavailable"`. If an earlier installation already activated
 a worker, the installer prints `Search by meaning keeps the worker that was
-already active.` instead; see [Upgrade](#upgrade).
+already active.` instead; see [Upgrade](#upgrade). If activation reported an
+error after it had changed the selected worker, the installer prints
+`The search-by-meaning worker selection changed, but its activation reported an error.`
+Restart the API and [check search by meaning](#check-search-by-meaning).
 
 The `Reason:` line and the indented error output below it say what failed.
 
@@ -193,11 +197,13 @@ The `Reason:` line and the indented error output below it say what failed.
 | A command is missing, or Python is older than 3.11 | Install the [prerequisites](#prerequisites). |
 | Bubblewrap could not start the sandbox | [Allow bubblewrap user namespaces](#allow-bubblewrap-user-namespaces-on-ubuntu), or use a container whose policy permits them. |
 | The installer ran as root | Run the installer as your regular user. |
+| The installer cannot create or open `CAIRN_HOME/semantic-rust` | Give your user read, write and search access to that directory, or set `CAIRN_HOME` to a directory you own. |
 | The self-test or activation failed | Read the error output. An error about a deadline or a timeout, such as `worker exchange deadline exceeded`, means that the self-test ran out of time. Run the installer again when the computer is idle, or install a newer release. |
+| The worker has a different model identity | The worker from this release would need a new index. Running the installer again does not change this. Follow [package staging and activation](semantic-package.md#staging) to move to the new identity and rebuild the index. |
 
-The installer then prints a command that retries the installation. The command
-asks for the same release as the first run, either the latest release or the
-version you named. It repeats any `CAIRN_INSTALL_DIR`, `CAIRN_HOME` or
+For other reasons, the installer then prints a command that retries the
+installation. The command asks for the same release as the first run, either
+the latest release or the version you named. It repeats any `CAIRN_INSTALL_DIR`, `CAIRN_HOME` or
 `CAIRN_RELEASE_URL` setting from the first run, so it works from any directory.
 With the latest release and the default paths, the command is:
 
@@ -206,16 +212,32 @@ curl -fsSL https://github.com/halbritt/cairn/releases/latest/download/install.sh
 ```
 
 The retry downloads and checks the release again, installs its binaries and
-runs the self-test. It reuses the worker files that the earlier run staged
-under `CAIRN_HOME/semantic-rust`. When it prints
+runs the self-test. If the earlier run got as far as staging the worker under
+`CAIRN_HOME/semantic-rust`, the retry reuses those files. When it prints
 `Search by meaning is active for the next Cairn API start.`, restart the API
 and [check search by meaning](#check-search-by-meaning).
 
-Download and checksum failures stop the installer before it changes anything.
-Before it sets up a new worker, the installer also stops if a worker is already
-active but its selection record is missing or does not match. Keep the current
-install and inspect `CAIRN_HOME/semantic-rust` with the
-[package guide](semantic-package.md#staging).
+### When the installer stops
+
+Some failures stop the installer before it replaces any binaries. It prints
+`cairn install:` and the cause, and exits with a nonzero status.
+
+- **A download or checksum failure.** Check your connection and the
+  [release list](https://github.com/halbritt/cairn/releases), then run the
+  installer again.
+- **A search-by-meaning integrity check failure.** The installer prints
+  `semantic package integrity check failed:` and the file or record that does
+  not match its recorded digest. If the path is under `CAIRN_HOME/semantic-rust`,
+  a staged file changed after the installer published it; inspect it with the
+  [package guide](semantic-package.md#staging). Otherwise the release's worker
+  files do not match their own records, and the release should be reported.
+- **An active worker that cannot be verified.** If `CAIRN_HOME/semantic-rust`
+  has an active worker, the installer checks it against its selection record
+  before it does anything else with search by meaning, even when a
+  prerequisite is missing. It stops if the record is missing or does not
+  match, if either file is a symbolic link, or if `python3` is not available to
+  check them. Keep the current install and inspect `CAIRN_HOME/semantic-rust`
+  with the [package guide](semantic-package.md#staging).
 
 ## Upgrade
 
@@ -227,15 +249,20 @@ install and inspect `CAIRN_HOME/semantic-rust` with the
    On x86-64, keep the CPU set used by the API. Activation checks the candidate
    identity against the on-disk selection record. The comparison reads that
    record alone, so check the live identity after restart. If an existing active
-   configuration lacks a valid selection record, the installer stops without
-   changing your installation. Keep the current install and investigate using
-   the [package guide](semantic-package.md#staging).
+   configuration cannot be verified against its selection record, the
+   installer [stops](#when-the-installer-stops) without replacing any binaries.
    If the new worker cannot be set up, for example because its self-test fails
    or its identity differs from the recorded one, the installer still replaces
    the binaries. It leaves the worker that was already active selected and
-   prints `Search by meaning keeps the worker that was already active.`, the
-   reason and a retry command. To move to a different identity deliberately,
-   follow [package staging and activation](semantic-package.md#staging).
+   prints `Search by meaning keeps the worker that was already active.` and the
+   reason. It adds a retry command unless the identity differs. To move to a
+   different identity deliberately, follow
+   [package staging and activation](semantic-package.md#staging).
+   The installer does not check that the new `cairn` binary can read the
+   configuration of the worker that stays selected. If the API then refuses to
+   start because of that configuration,
+   [turn off the release worker](#check-search-by-meaning) to serve keyword
+   search until a worker from the new release is set up.
    Run `cairn version` and check its module version and revision against the
    [release tag](https://github.com/halbritt/cairn/releases).
 3. Apply any required [schema upgrade](operator/maintenance.md#upgrade-the-schema)

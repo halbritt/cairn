@@ -73,6 +73,19 @@ inputs, incomplete provenance, an untagged nonempty destination and the existing
 Python semantic tree. The stage marker identifies only this disposable package
 root. It grants no production activation authority.
 
+The stage command reports a refusal on stderr and exits with a status that
+callers such as the release installer use:
+
+| Status | Meaning | Message prefix |
+| --- | --- | --- |
+| 1 | Any other refusal, such as a destination that is not an owned `0700` directory, a symlinked path or a failed qualification | `semantic package refused:` |
+| 2 | Invalid arguments | argparse usage text |
+| 3 | Integrity failure: a build receipt, source, binary, build log, provenance or ABI digest differs from its record, or a published immutable tree changed | `semantic package integrity check failed:` |
+| 4 | Activation would change the embed identity of an existing index without `--allow-reindex` | `semantic package refused: refusing semantic cutover:` |
+
+An uncaught qualification error, such as a worker exchange deadline, exits 1
+with a Python traceback.
+
 Three independent addresses avoid a circular hash:
 
 - `payloads/<sha256>` contains binary, model, native runtime, source-identity

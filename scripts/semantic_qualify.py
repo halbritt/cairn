@@ -315,7 +315,7 @@ def activate_staged(package_mod, destination, staged, *, protect_model_sha256=No
             observed_existing.add(live_id)
     mismatched = sorted(x for x in observed_existing if x != embed_id)
     if mismatched and not allow_reindex:
-        raise package_mod.PackageError(
+        raise package_mod.IdentityChangeRefused(
             f'refusing semantic cutover: existing index model_sha256 {mismatched[0]} differs from '
             f'candidate {embed_id}; pass --allow-reindex to authorize index rebuild')
     active_embed = destination / 'active-embed.json'
