@@ -21,6 +21,7 @@ const ENV = { memory: "CAIRN_LIFECYCLE_CONFIG", coordination: "CAIRN_COORDINATIO
 // leaving run in their own process group so that this stop does not cut them off.
 const DETACHED = new Set(["PreCompact", "SessionEnd"])
 const MAX_REPLY = 1024 * 1024
+const DIALOGUE_WAIT_MS = 5000 // compaction waits this long for the dialogue to be read
 const RECALL_WAIT_MS = 20000 // a model step waits this long for earlier recall and file hints, then skips recall
 const MAX_SESSIONS = 128 // idle owner sessions, least recently used first out
 const MAX_CHILDREN = 1024 // subagent sessions remembered so they are not looked up again
@@ -410,7 +411,7 @@ export default {
         state.marker = randomUUID()
         if (commands.memory) state.compacted = true
         // Read the dialogue before OpenCode replaces it; the capture itself runs on.
-        await capture(state, "PreCompact")
+        await Promise.race([capture(state, "PreCompact"), delay(DIALOGUE_WAIT_MS)])
       },
 
       tool: async event => {
