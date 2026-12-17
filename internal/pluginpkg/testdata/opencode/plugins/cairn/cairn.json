@@ -1,4 +1,5 @@
 {
+  "collection": "opencode-collection",
   "hookCommand": [
     "/opt/cairn/bin/cairn-lifecycle",
     "hook",

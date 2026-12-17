@@ -70,13 +70,16 @@ type Packages map[string]Files
 
 // Options selects the installation. Harness and Access use the installation
 // record's values. CairnPath and LifecyclePath are stable absolute Linux paths.
-// Hermes uses only CairnPath.
+// Hermes uses only CairnPath. Collection is the Cairn collection (repository
+// identity) the OpenCode package permission check asks under; required for
+// the opencode harness so saved approvals still match.
 type Options struct {
 	Harness        string
 	InstallationID string
 	CairnPath      string
 	LifecyclePath  string
 	Access         string
+	Collection     string
 }
 
 // Render returns the Linux plugin packages. source is rooted at the assets
@@ -132,7 +135,7 @@ func Render(source fs.FS, opts Options) (Packages, error) {
 	case "muse":
 		renderMuse(runtime, skills, runtimeText, skillText, names, mcp, hook)
 	case "opencode":
-		if err := renderOpenCode(source, runtime, skills, names, mcp, hook); err != nil {
+		if err := renderOpenCode(source, opts, runtime, skills, names, mcp, hook); err != nil {
 			return nil, err
 		}
 	}
@@ -142,6 +145,14 @@ func Render(source fs.FS, opts Options) (Packages, error) {
 
 func programPath(name string) bool {
 	return filepath.IsAbs(name) && utf8.ValidString(name) && !strings.ContainsFunc(name, unicode.IsControl)
+}
+
+// validCollection mirrors the installer and native adapter rules: 1-256 UTF-8
+// bytes once trimmed, no wildcard, no NUL and no surrogates.
+func validCollection(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	return trimmed != "" && trimmed != "*" && len(trimmed) <= 256 &&
+		utf8.ValidString(trimmed) && !strings.ContainsRune(trimmed, 0)
 }
 
 func copySkill(source fs.FS, files Files, name string) error {

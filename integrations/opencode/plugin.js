@@ -31,21 +31,30 @@ const MAX_CONTINUATIONS = 3 // inbox continuations admitted at one turn's end
 const DIALOGUE_MESSAGES = 64
 const DIALOGUE_BYTES = 24000
 const FILE_TOOLS = { read: "Read", edit: "Edit", write: "Write" }
-// Search tools that receive recent-file hints. The second spelling is the
-// MCP-namespaced form (server `cairn` plus tool `cairn_search`), as OpenCode
-// namespaced the probe server's `echo` tool `probe_echo`.
-const SEARCH_TOOLS = new Set(["cairn_search", "cairn_cairn_search"])
-// The tool server names its tools `<server>_<tool>`, so the MCP form of
-// `cairn_search` arrives as `cairn_cairn_search`. The permission check asks
-// under today's adapter action (`cairn_search`) so existing allow/ask/deny
-// rules keep working. Native adapter tools assert in their own execute and
-// are left alone here, keeping each Cairn call checked exactly once.
-const CAIRN_MCP_PREFIX = "cairn_cairn_"
-function permissionActionFor(tool) {
-  if (typeof tool !== "string" || !tool.startsWith(CAIRN_MCP_PREFIX)) return undefined
-  const rest = tool.slice(CAIRN_MCP_PREFIX.length)
-  return rest ? "cairn_" + rest : undefined
-}
+// The MCP server name this plugin registers. The server names its tools
+// `<server>_<tool>`, as OpenCode namespaced the probe server's `echo` tool
+// `probe_echo`.
+const CAIRN_SERVER = "cairn"
+// Every tool the package server can offer, with the adapter action its
+// permission check asks under (the same name, so existing allow/ask/deny
+// rules keep working). A tool that is not in this table is refused instead
+// of checked. Native adapter tools assert in their own execute and are left
+// alone here, keeping each Cairn call checked exactly once.
+const CAIRN_MCP_TOOLS = new Set([
+  "cairn_search", "cairn_pull", "cairn_pull_evidence", "cairn_remember",
+  "cairn_prepare_note", "cairn_edit", "cairn_history", "cairn_assessments",
+  "cairn_assess", "cairn_client_info",
+  "cairn_agents", "cairn_send", "cairn_inbox", "cairn_ack", "cairn_complete",
+  "cairn_renew", "cairn_event_status", "cairn_campaign",
+  "cairn_dispatch_status", "cairn_documentarian_status", "cairn_documentarian_propose",
+  "cairn_documentarian_claim", "cairn_documentarian_apply",
+])
+// Exactly one route serves a session when the package and the staged route
+// are both installed. Claims are shared across plugin instances in this
+// server process; the check runs inside cairn() so queued work keeps the
+// reviewed order and only the duplicate Go call is skipped. A valid package
+// always wins both roles; staged routes keep the role no package claimed.
+const routeClaims = (globalThis.__cairnOpenCodeRouteClaims ??= new Map())
 const MAX_RECENT_FILES = 16 // distinct file names per session
 const MAX_RECENT_SESSIONS = 128
 const MAX_REMEMBERED_SEARCHES = 256 // request IDs with their effective hints
@@ -86,12 +95,19 @@ async function loadCommands(role) {
 // The package route reads the single cairn.json file next to this file. Each
 // array holds an argument vector whose first element is an absolute executable
 // path. hookCommand gains "--event", EVENT per hook invocation; mcpCommand is
-// the tool server command and runs as given. Returns undefined when the file is
-// absent or invalid, so the staged two-file route keeps working.
+// the tool server command and runs as given. collection names the Cairn
+// collection the permission check asks under, the same resource the native
+// adapter asserts, so saved approvals still match. Returns undefined when the
+// file is absent or invalid, so the staged two-file route keeps working.
 function validPackageArgv(argv) {
   return Array.isArray(argv) && argv.length > 0
     && argv.every(word => typeof word === "string" && word && !word.includes("\0"))
     && isAbsolute(argv[0])
+}
+
+function validCollection(value) {
+  return typeof value === "string" && value.trim() !== "" && value !== "*" &&
+    Buffer.byteLength(value, "utf8") <= 256 && !/[\0\uD800-\uDFFF]/u.test(value)
 }
 
 async function loadPackageCommands() {
@@ -109,11 +125,33 @@ async function loadPackageCommands() {
     if (error?.code !== "ENOENT") warn("package configuration unreadable", error)
     return undefined
   }
-  if (!validPackageArgv(config?.mcpCommand) || !validPackageArgv(config?.hookCommand)) {
-    warn("package configuration invalid: mcpCommand and hookCommand must each be a vector starting with an absolute path")
+  if (!validPackageArgv(config?.mcpCommand) || !validPackageArgv(config?.hookCommand) ||
+      !validCollection(config?.collection)) {
+    warn("package configuration invalid: mcpCommand and hookCommand must each be a vector starting with an absolute path, and collection must name the collection")
     return undefined
   }
-  return { mcpCommand: config.mcpCommand, hookCommand: config.hookCommand }
+  return { mcpCommand: config.mcpCommand, hookCommand: config.hookCommand, collection: config.collection }
+}
+
+// The name this plugin registered its tool server under, found by its
+// command rather than by name so a renamed server stays checked.
+async function boundServerName(servers, command) {
+  try {
+    const listed = await servers.list()
+    const entries = Array.isArray(listed) ? listed : Object.entries(listed ?? {})
+    const byName = new Map(entries)
+    const same = name => {
+      const def = byName.get(name)
+      return Array.isArray(def?.command) &&
+        def.command.length === command.length &&
+        def.command.every((word, index) => word === command[index])
+    }
+    if (same(CAIRN_SERVER)) return CAIRN_SERVER
+    for (const [name] of entries) {
+      if (name !== CAIRN_SERVER && same(name)) return name
+    }
+  } catch {}
+  return CAIRN_SERVER
 }
 
 function delay(ms, value) {
@@ -157,10 +195,13 @@ function containedHintFile(workspace, path) {
   return name
 }
 
+function isHintEntry(entry) {
+  return entry && typeof entry === "object" && (entry.kind === "file" || entry.kind === "symbol") &&
+    typeof entry.name === "string" && entry.name && Buffer.byteLength(entry.name, "utf8") <= 512
+}
+
 function validHintEntities(value) {
-  return Array.isArray(value) && value.length > 0 && value.length <= 64 && value.every(entry =>
-    entry && typeof entry === "object" && (entry.kind === "file" || entry.kind === "symbol") &&
-    typeof entry.name === "string" && entry.name && Buffer.byteLength(entry.name, "utf8") <= 512)
+  return Array.isArray(value) && value.length > 0 && value.length <= 64 && value.every(isHintEntry)
 }
 
 // Find a search receipt's request ID and effective hints inside a tool result
@@ -220,6 +261,21 @@ export default {
       }
     }
     if (!commands.memory && !commands.coordination) return
+    // This instance's route claim. A valid package claims both roles even
+    // when staged copies are installed; otherwise the first staged route to
+    // set up keeps each role. The check inside cairn() stands the loser down.
+    const claim = randomUUID()
+    for (const role of ROLES) {
+      if (!commands[role]) continue
+      if (packaged) routeClaims.set(role, claim)
+      else if (!routeClaims.has(role)) routeClaims.set(role, claim)
+    }
+    const collection = packaged?.collection
+    // The effective tool server name, found at registration; empty until the
+    // server is registered. Hints name only the bound search tool.
+    let mcpServerName = ""
+    let searchToolName = ""
+    let permitInstalled = false
     const directory = ctx.location?.directory
     const project = ctx.location?.project?.directory
     const sessions = new Map() // owner session ID -> session, least recently used first
@@ -227,7 +283,7 @@ export default {
     const children = new Set() // subagent session IDs
     const starting = new Set() // captures not yet handed to their own process
     const recentFiles = new Map() // session ID -> Map(file name -> read time), least recently used first
-    const rememberedSearches = new Map() // search request ID -> {entities, at}, oldest first
+    const rememberedSearches = new Map() // search request ID -> {session, entities, at}, oldest first
     let closing = false
     let listening = true
     let pruning
@@ -240,6 +296,9 @@ export default {
     function cairn(role, event, sessionID, fields = {}, handed = () => {}) {
       const argv = commands[role]?.[event]
       if (!argv) { handed(); return Promise.resolve(undefined) }
+      // Another route serves this role; keep the queued order and skip only
+      // the duplicate Go call.
+      if (routeClaims.get(role) !== claim) { handed(); return Promise.resolve(undefined) }
       const input = JSON.stringify({ session_id: sessionID, cwd: fields.cwd ?? directory, hook_event_name: event,
         ...(role === "coordination" ? { host_pid: process.pid } : {}), ...fields })
       return new Promise(done => {
@@ -431,12 +490,18 @@ export default {
         if (now - entry.at >= HINT_LIFETIME) rememberedSearches.delete(id)
     }
 
-    function rememberSearchHints(requestID, entities) {
+    // The exact entities sent for one session's search, kept under the request
+    // the server returned so a retry or later page repeats them. An empty
+    // list is kept too: it disables hints for that search. Lookups require
+    // the same session, so after eviction a page runs without hints instead
+    // of reusing another search's.
+    function rememberSearchHints(requestID, sessionID, entities) {
       if (typeof requestID !== "string" || !requestID || requestID.length > 240) return
-      if (!validHintEntities(entities)) return
+      if (typeof sessionID !== "string" || !sessionID || Buffer.byteLength(sessionID) > 240) return
+      if (!Array.isArray(entities) || entities.length > 64 || !entities.every(isHintEntry)) return
       rememberedSearches.delete(requestID)
       rememberedSearches.set(requestID,
-        { entities: entities.map(entry => ({ kind: entry.kind, name: entry.name })), at: Date.now() })
+        { session: sessionID, entities: entities.map(entry => ({ kind: entry.kind, name: entry.name })), at: Date.now() })
       while (rememberedSearches.size > MAX_REMEMBERED_SEARCHES)
         rememberedSearches.delete(rememberedSearches.keys().next().value)
     }
@@ -601,48 +666,63 @@ export default {
       },
 
       // Before a tool the package server offers runs. Asks OpenCode's
-      // permission system under today's adapter action name. A refusal
-      // propagates so OpenCode blocks the tool; only a missing permission
-      // API (an older host) skips the check, leaving the harness's own
-      // tool permission as the backstop. Non-empty resources are required:
-      // an empty list does not enforce action rules.
+      // permission system under the table's adapter action with the calling
+      // agent's rules and the collection resource, so saved approvals still
+      // match. A refusal propagates so OpenCode blocks the tool. A tool of
+      // this server that is not in the table is refused; anything else is
+      // not this server's and is left alone. Registered only when the
+      // server itself is registered, so the check is never missing.
       permitTool: async event => {
-        if (!ctx.permission) return
-        const action = permissionActionFor(event.tool)
-        if (!action) return
-        const ask = { action, resources: ["*"], sessionID: event.sessionID }
+        if (!mcpServerName) return
+        const prefix = mcpServerName + "_"
+        if (typeof event.tool !== "string" || !event.tool.startsWith(prefix)) return
+        const bare = event.tool.slice(prefix.length)
+        // The native adapter spelling and unrelated tools do not name this
+        // server's tools and are left alone; a name in this server's own
+        // tool namespace that the table does not list is refused.
+        if (!CAIRN_MCP_TOOLS.has(bare)) {
+          if (!bare.startsWith("cairn_")) return
+          throw new Error("Cairn: refusing unlisted tool " + event.tool)
+        }
+        const ask = { action: bare, resources: [collection], sessionID: event.sessionID }
         if (typeof event.agent === "string") ask.agent = event.agent
         if (typeof event.messageID === "string" && typeof event.id === "string")
           ask.source = { type: "tool", messageID: event.messageID, id: event.id }
         try {
           await ctx.permission.assert(ask)
         } catch (error) {
-          warn("permission check refused " + action, error)
+          warn("permission check refused " + bare, error)
           throw error
         }
       },
 
-      // Before a tool runs. Adds recent-file hints to a fresh search and
-      // repeats the effective hints for a retry or later page: the search
-      // receipt's request ID keeps the hints it was sealed with, so later
-      // file reads cannot change the repeated search. Explicit hints
-      // (including []) always win and are remembered under a declared ID.
+      // Before the package server's search runs. Adds recent-file hints to a
+      // fresh search and repeats the exact entities sent for a retry or later
+      // page: the request the server returned keeps the hints it was sealed
+      // with, so later file reads cannot change the repeated search. Explicit
+      // hints (including []) always win and are remembered under a declared
+      // ID. A retry from another session or with an unknown ID runs without
+      // hints instead of reusing another search's. Only the bound search tool
+      // is hinted; the native spelling keeps its own path.
       hintsBefore: async event => {
-        if (!SEARCH_TOOLS.has(event.tool)) return
+        if (!searchToolName || event.tool !== searchToolName) return
+        if (routeClaims.get("memory") !== claim) return
         const args = event.input
         if (!args || typeof args !== "object") return
         pruneHints(Date.now())
         if (args.entities !== undefined) {
           // Explicit hints always win; remember them under a declared request
           // ID so a later call that drops them still repeats the same search.
-          if (typeof args.request_id === "string") rememberSearchHints(args.request_id, args.entities)
+          if (typeof args.request_id === "string") rememberSearchHints(args.request_id, event.sessionID, args.entities)
           return
         }
         if (typeof args.request_id === "string") {
           // A retry or later page repeats the sealed hints and never gains
-          // new ones as more files are read. An unknown ID is left alone.
-          if (args.request_id && rememberedSearches.has(args.request_id))
-            args.entities = rememberedSearches.get(args.request_id).entities.map(entry => ({ ...entry }))
+          // new ones as more files are read. An unknown ID, or one sealed
+          // for another session, is left alone.
+          const entry = args.request_id ? rememberedSearches.get(args.request_id) : undefined
+          if (entry && entry.session === event.sessionID)
+            args.entities = entry.entities.map(found => ({ ...found }))
           return
         }
         if (args.browse || (args.offset !== undefined && args.offset !== 0)) return
@@ -652,11 +732,24 @@ export default {
       },
 
       tool: async event => {
-        noteFileReads(event)
-        if (SEARCH_TOOLS.has(event.tool)) {
-          // Learn the sealed hints for a returned request ID from the result.
-          const found = findSearchHints(event.result, 5)
-          if (found) rememberSearchHints(found.request_id, found.query_entities)
+        // Observations feed only the package route's hints.
+        if (packaged && routeClaims.get("memory") === claim) {
+          noteFileReads(event)
+          if (searchToolName && event.tool === searchToolName) {
+            // Learn the exact entities sent under the request the server
+            // returned, preferring what was sent over what the reply echoes.
+            // An explicitly sent list (including []) always counts as sent;
+            // otherwise only a non-empty sealed list is learned.
+            const found = findSearchHints(event.result, 5)
+            const sent = event.input?.entities
+            if (found && found.request_id && event.sessionID) {
+              if (sent !== undefined
+                ? Array.isArray(sent) && sent.length <= 64 && sent.every(isHintEntry)
+                : validHintEntities(found.query_entities))
+                rememberSearchHints(found.request_id, event.sessionID,
+                  sent !== undefined ? sent : found.query_entities)
+            }
+          }
         }
         const state = sessions.get(event.sessionID)
         if (!state || closing) return
@@ -710,18 +803,45 @@ export default {
         () => ctx.session.hook("experimental.model.resolve", guard("model", handlers.model)))
     await register("tool.execute.after", () => ctx.tool.hook("execute.after", guard("tool", handlers.tool)))
     // The permit handler stays unguarded on purpose: a refusal must reach
-    // OpenCode and block the tool instead of being warned away. Registration
-    // itself is still guarded like every other registration.
-    await register("tool.execute.before.permit", () => ctx.tool.hook("execute.before", handlers.permitTool))
-    await register("tool.execute.before.hints", () => ctx.tool.hook("execute.before", guard("hints", handlers.hintsBefore)))
+    // OpenCode and block the tool instead of being warned away. It is
+    // installed only on the package route, and the tool server only after
+    // it: no check, no tools. Without the check the user gets one warning
+    // and no Cairn tools, while recall and capture keep working.
+    if (packaged) {
+      if (ctx.permission) {
+        try {
+          await ctx.tool.hook("execute.before", handlers.permitTool)
+          permitInstalled = true
+        } catch (error) {
+          warn("Cairn tools disabled: could not install the permission check; recall and capture continue without the tool server", error)
+        }
+      } else {
+        warn("Cairn tools disabled: the host has no permission API; recall and capture continue without the tool server")
+      }
+    }
     // The package's tool server, offered under the shared server name with
     // code mode off so its replies stay model-readable text. Only the package
     // route has an mcpCommand; the staged route keeps its own tool files.
-    if (packaged && ctx.mcp)
-      await register("mcp.server", () =>
-        ctx.mcp.transform(async servers => {
-          await servers.set("cairn", { type: "local", command: [...packaged.mcpCommand], codemode: false })
-        }))
+    if (packaged && permitInstalled && ctx.mcp) {
+      const command = [...packaged.mcpCommand]
+      try {
+        await ctx.mcp.transform(async servers => {
+          await servers.set(CAIRN_SERVER, { type: "local", command, codemode: false })
+          mcpServerName = await boundServerName(servers, command)
+          searchToolName = mcpServerName + "_cairn_search"
+        })
+      } catch (error) {
+        mcpServerName = ""
+        searchToolName = ""
+        warn("Cairn tools disabled: could not register the tool server; recall and capture continue without it", error)
+      }
+    } else if (packaged && permitInstalled) {
+      warn("Cairn tools disabled: the host has no tool server API; recall and capture continue without the tool server")
+    }
+    // Recent-file hints name only the bound package search tool, so the
+    // staged route keeps working exactly as before.
+    if (packaged && searchToolName)
+      await register("tool.execute.before.hints", () => ctx.tool.hook("execute.before", guard("hints", handlers.hintsBefore)))
 
     let events
     await register("event.subscribe", async () => {

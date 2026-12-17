@@ -31,7 +31,7 @@ var testSource = fstest.MapFS{
 var linuxHarnesses = []string{"claude", "codex", "muse", "agy", "opencode", "hermes"}
 
 func fixtureOptions(harness, access string) Options {
-	return Options{harness, harness + "-3f9a2c", "/opt/cairn/bin/cairn", "/opt/cairn/bin/cairn-lifecycle", access}
+	return Options{harness, harness + "-3f9a2c", "/opt/cairn/bin/cairn", "/opt/cairn/bin/cairn-lifecycle", access, harness + "-collection"}
 }
 
 func TestRenderedPackages(t *testing.T) {
@@ -226,6 +226,16 @@ func TestRenderRejectsInvalidInputs(t *testing.T) {
 			out, err := Render(testSource, opts)
 			if err == nil || out != nil {
 				t.Fatalf("Render returned %v, %v", out, err)
+			}
+		})
+	}
+	for _, collection := range []string{"", "   ", "*", strings.Repeat("x", 257), "with\x00null", "\xed\xa0\x80"} {
+		t.Run("collection/"+collection, func(t *testing.T) {
+			opts := fixtureOptions("opencode", "messaging")
+			opts.Collection = collection
+			out, err := Render(testSource, opts)
+			if err == nil || out != nil {
+				t.Fatalf("Render accepted collection %q", collection)
 			}
 		})
 	}

@@ -44,9 +44,14 @@ the remaining elements are individual arguments.
 ```json
 {
   "mcpCommand": ["/opt/cairn/bin/cairn", "mcp", "--installation", "opencode-example"],
-  "hookCommand": ["/opt/cairn/bin/cairn-lifecycle", "hook", "--installation", "opencode-example"]
+  "hookCommand": ["/opt/cairn/bin/cairn-lifecycle", "hook", "--installation", "opencode-example"],
+  "collection": "example-collection"
 }
 ```
+
+`collection` names the Cairn collection the permission check asks under, the
+same resource the native adapter asserts, so saved approvals still match. It
+holds 1-256 UTF-8 bytes once trimmed, with no wildcard, NUL or surrogates.
 
 The adapter runs `mcpCommand` as given and appends `"--event", EVENT` to
 `hookCommand` for each hook invocation. It should silently skip an event if the

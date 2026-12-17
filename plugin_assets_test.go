@@ -115,6 +115,7 @@ func TestPluginAssetsRenderForHarnessesWithoutOpenCodeJS(t *testing.T) {
 		CairnPath:      "/usr/local/bin/cairn",
 		LifecyclePath:  "/usr/local/bin/cairn-lifecycle",
 		Access:         "messaging",
+		Collection:     "opencode-test-collection",
 	})
 	if err == nil && renderErr != nil {
 		t.Fatalf("opencode plugin.js is embedded but Render failed: %v", renderErr)

@@ -38,21 +38,34 @@ beside it, `cairn.json` (see
 [the renderer](../internal/pluginpkg/README.md)). It holds two argument
 vectors: `mcpCommand` (the tool server command, run as given) and
 `hookCommand` (the hook command, with `"--event", EVENT` appended per hook
-invocation). Each vector starts with an absolute executable path. The same
-file serves both roles. When `cairn.json` is present and valid it is the only
-configuration; otherwise the plugin falls back to the staged two-file route
-above, so old installations keep working until they switch. An invalid
-`cairn.json` warns and disables the hooks. A missing hook executable skips
-the event silently instead of warning on every hook.
+invocation). Each vector starts with an absolute executable path. A third
+field, `collection`, names the Cairn collection, the same resource the native
+adapter asserts. The same file serves both roles. When `cairn.json` is present
+and valid it is the only configuration. When it is missing, or present but
+invalid, the plugin warns about the invalid file and falls back to the staged
+two-file route above, so old installations keep working until they switch; with
+neither configuration usable no hooks are registered. A missing hook
+executable skips the event silently instead of warning on every hook.
+
+When the package and the staged route are both installed, exactly one serves
+each session: a valid package claims both roles and the staged copies stand
+down, while a missing or invalid `cairn.json` leaves the first staged route
+to load each role. The claim is checked inside the Go call, so queued work
+keeps its order and only the duplicate call is skipped.
 
 The package route also registers its tool server: `mcpCommand` as the `cairn`
-MCP server with code mode off. Before a tool that server offers runs (OpenCode
-names it `cairn_cairn_<tool>`), the plugin asks OpenCode's permission system
-under today's adapter action name (`cairn_<tool>`), with the session, agent
-and tool source attached, so existing allow, ask and deny rules keep working.
-Native adapter tools keep asserting in their own execute, so each Cairn call
-is checked exactly once. A refusal propagates so OpenCode blocks the tool;
-registration failures only warn, like every other registration.
+MCP server with code mode off. The server is registered only after its
+permission check is installed: without the check the user gets no Cairn tools
+and one warning, while recall and capture keep working. Before a tool that
+server offers runs (OpenCode names it `<server>_cairn_<tool>`), the plugin asks
+OpenCode's permission system under the explicit table's adapter action, with
+the calling agent's rules and the collection resource attached, so saved
+approvals still match. A tool of that server that is not in the table is
+refused instead of checked, and the check follows the registered server when
+it is renamed rather than matching a name prefix. Native adapter tools keep
+asserting in their own execute, so each Cairn call is checked exactly once. A
+refusal propagates so OpenCode blocks the tool; other registration failures
+only warn, like every other registration.
 
 Unbound OpenCode memory runs the checked Go launcher. Bound OpenCode memory has
 no Go route and staging refuses it; use unbound memory profiles. The capture
@@ -113,24 +126,31 @@ blocks twice, and the next turn starts without a turn mismatch.
 
 ## Recent-file search hints
 
-The plugin observes successful file-tool results (`read`, `edit`, `write`,
-`grep`, `glob`) and adds repository-relative hints to a fresh `cairn_search`
-(including its MCP-namespaced `cairn_cairn_search` spelling), like the
-[optional recent-files plugin](recent-file-hints.md). Explicit `entities`
-(including `[]`) always win. A search receipt's request ID keeps the hints it
-was sealed with: a retry or later page with the same ID repeats those hints
-even after more files are read, and an unknown ID gains no new hints. The
-plugin also learns the sealed hints from a search result, so the documented
-"copy `query_entities` into `entities`" remains a compatible fallback.
-Observation is per session (16 files, 128 sessions, 15-minute expiry),
-in-memory only, and independent of recall.
+On the package route the plugin observes successful file-tool results
+(`read`, `edit`, `write`, `grep`, `glob`) and adds repository-relative hints
+to a fresh search through the package server's search tool only, like the
+[optional recent-files plugin](recent-file-hints.md). The staged route
+registers no hint hooks and behaves exactly as before, and the native
+`cairn_search` spelling keeps its own path with no automatic hints. Explicit
+`entities` (including `[]`) always win. The exact entities sent for one
+session's search are kept under the request the server returned: a retry or
+later page with the same ID and session repeats those hints even after more
+files are read. A retry from another session, an unknown ID, or a page whose
+hints were evicted runs without hints instead of reusing another search's.
+The plugin learns the sealed hints from a package search result, preferring
+what was sent over what the reply echoes, so the documented "copy
+`query_entities` into `entities`" remains a compatible fallback. Observation
+is per session (16 files, 128 sessions, 15-minute expiry), in-memory only,
+and independent of recall.
 
 ## Failure handling
 
 A Cairn failure never blocks or fails the OpenCode session. Each hook
 registration and each handler is guarded separately, so one failure leaves the
-other hooks working. A Go call that fails, times out or returns invalid JSON
-logs a warning that starts with `Cairn:` and adds nothing. Time limits are 13
+other hooks working. The permit handler stays unguarded on purpose so a
+refusal reaches OpenCode and blocks the tool. A Go call that fails, times out
+or returns invalid JSON logs a warning that starts with `Cairn:` and adds
+nothing. Time limits are 13
 seconds for recall and file hints, 150 seconds for capture, 15 seconds for
 `TurnStart` and `TurnEnd`, 1 second for the waiting-work cue and 2 seconds for
 leaving (coordination `SessionEnd`). Recall waits at most 20 seconds behind
@@ -178,11 +198,13 @@ OpenCode.
 ## Tests
 
 `node integrations/opencode/package-route.test.mjs` checks the package route
-(`cairn.json` beside the plugin, staged fallback, invalid config, silent
-skip), the tool server registration with code mode off, the permission action
-mapping with denial propagation, the hint injection and per-request-ID
-stability through the plugin hooks, and guarded registrations, with no store
-or model.
+(`cairn.json` beside the plugin, staged fallback, invalid or missing
+collection, silent skip), the tool server registration with code mode off
+only after its permission check, the explicit permission table with the
+collection resource and refusal of unlisted tools, one route serving each
+session across valid, damaged and missing `cairn.json`, session-bound hint
+stability with eviction, package-only hints, and guarded registrations, with
+no store or model. `PACKAGE_ROUTE_ONLY=7,8` runs just those blocks.
 
 `scripts/test_opencode_plugin.py` runs the plugin in the real OpenCode 2
 binary with a scripted model in a network-isolated sandbox. One group uses stub

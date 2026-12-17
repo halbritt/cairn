@@ -113,7 +113,7 @@ func renderHermes(skills Files, skillText string, mcp []string) {
 	skills.jsonFile(format.mcp, config)
 }
 
-func renderOpenCode(source fs.FS, runtime, skills Files, names, mcp, hook []string) error {
+func renderOpenCode(source fs.FS, opts Options, runtime, skills Files, names, mcp, hook []string) error {
 	adapter, err := fs.ReadFile(source, openCodeAdapterSource)
 	if err != nil {
 		return fmt.Errorf("copy OpenCode adapter: %w", err)
@@ -121,8 +121,11 @@ func renderOpenCode(source fs.FS, runtime, skills Files, names, mcp, hook []stri
 	if len(adapter) == 0 {
 		return fmt.Errorf("OpenCode adapter is empty")
 	}
+	if !validCollection(opts.Collection) {
+		return fmt.Errorf("OpenCode package requires a collection naming the repository")
+	}
 	runtime["plugin.js"] = adapter
-	runtime.jsonFile("cairn.json", object{"mcpCommand": mcp, "hookCommand": hook})
+	runtime.jsonFile("cairn.json", object{"mcpCommand": mcp, "hookCommand": hook, "collection": opts.Collection})
 	manifest := harnesses["opencode"].manifest
 	for name, files := range (Packages{RuntimeName: runtime, SkillName: skills}) {
 		files.jsonFile(manifest, object{"name": name, "version": linuxVersion, "type": "module", "main": "./plugin.js"})
