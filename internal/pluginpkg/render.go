@@ -2,6 +2,7 @@
 package pluginpkg
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -23,6 +24,8 @@ const (
 	windowsVersion        = "1.1.0"
 	runtimeDescription    = "Shared memory and messaging for coding agents through Cairn."
 	skillDescription      = "Instructions for using Cairn shared memory and messaging."
+	memoryRuntime         = "Shared memory for coding agents through Cairn."
+	memorySkill           = "Instructions for using Cairn shared memory."
 	maintainer            = "Cairn maintainers"
 	serverName            = "cairn"
 	portableSchema        = "https://agent-plugins.org/schemas/1.0.0/"
@@ -34,8 +37,8 @@ type hookEvent struct {
 	seconds int
 }
 
-// Native hook budgets allow for sequential checked coordination and memory
-// calls. The OpenCode adapter and Hermes Python plugins own their code events.
+// Native hook budgets cover inbox replies, recall and handing off capture.
+// The OpenCode adapter and Hermes Python plugins own their code events.
 var harnesses = map[string]struct {
 	displayName string
 	manifest    string
@@ -45,14 +48,14 @@ var harnesses = map[string]struct {
 }{
 	"claude": {"Claude Code", ".claude-plugin/plugin.json", ".mcp.json", "cairn-windows",
 		[]hookEvent{{"SessionStart", 30}, {"UserPromptSubmit", 30}, {"PostToolUse", 16},
-			{"PostToolUseFailure", 15}, {"PreCompact", 155}, {"Stop", 17}, {"SessionEnd", 155}}},
+			{"PostToolUseFailure", 15}, {"PreCompact", 3}, {"Stop", 20}, {"SessionEnd", 3}}},
 	"codex": {"Codex", ".codex-plugin/plugin.json", ".mcp.json", "cairn-codex-windows",
 		[]hookEvent{{"SessionStart", 30}, {"UserPromptSubmit", 30}, {"PostToolUse", 16},
-			{"PreCompact", 155}, {"Stop", 170}, {"SessionEnd", 4}}},
+			{"PreCompact", 3}, {"Stop", 20}, {"SessionEnd", 3}, {"Interrupt", 2}}},
 	"muse": {"Muse", ".muse-plugin/plugin.json", "", "",
-		[]hookEvent{{"SessionStart", 30}, {"UserPromptSubmit", 30}, {"PreCompact", 155}, {"Stop", 17}, {"SessionEnd", 155}}},
+		[]hookEvent{{"SessionStart", 30}, {"UserPromptSubmit", 30}, {"PreCompact", 3}, {"Stop", 20}, {"SessionEnd", 3}}},
 	"agy": {"Antigravity", "plugin.json", "mcp_config.json", "cairn-antigravity-windows",
-		[]hookEvent{{"SessionStart", 15}, {"PreInvocation", 30}, {"Stop", 170}}},
+		[]hookEvent{{"SessionStart", 15}, {"PreInvocation", 30}, {"Stop", 20}}},
 	"opencode": {"OpenCode", "package.json", "", "", nil},
 	"hermes":   {"Hermes", "plugin.json", "mcp.json", "", nil},
 }
@@ -98,7 +101,8 @@ func Render(source fs.FS, opts Options) (Packages, error) {
 
 	skills := Files{}
 	names := []string{"cairn"}
-	if opts.Access == "messaging" {
+	messaging := opts.Access == "messaging"
+	if messaging {
 		names = append(names, "cairn-coordinator")
 	}
 	for _, name := range names {
@@ -106,10 +110,17 @@ func Render(source fs.FS, opts Options) (Packages, error) {
 			return nil, err
 		}
 	}
+	runtimeText, skillText := runtimeDescription, skillDescription
+	if !messaging {
+		if err := describeMemorySkill(skills); err != nil {
+			return nil, err
+		}
+		runtimeText, skillText = memoryRuntime, memorySkill
+	}
 	out := Packages{SkillName: skills}
 	mcp := []string{opts.CairnPath, "mcp", "--installation", opts.InstallationID}
 	if opts.Harness == "hermes" {
-		renderHermes(skills, mcp)
+		renderHermes(skills, skillText, mcp)
 		return out, nil
 	}
 
@@ -117,9 +128,9 @@ func Render(source fs.FS, opts Options) (Packages, error) {
 	hook := []string{opts.LifecyclePath, "hook", "--installation", opts.InstallationID}
 	switch opts.Harness {
 	case "claude", "codex", "agy":
-		renderShellPackages(opts.Harness, runtime, skills, mcp, hook)
+		renderShellPackages(opts.Harness, runtime, skills, runtimeText, skillText, mcp, hook)
 	case "muse":
-		renderMuse(runtime, skills, names, mcp, hook)
+		renderMuse(runtime, skills, runtimeText, skillText, names, mcp, hook)
 	case "opencode":
 		if err := renderOpenCode(source, runtime, skills, names, mcp, hook); err != nil {
 			return nil, err
@@ -153,6 +164,32 @@ func copySkill(source fs.FS, files Files, name string) error {
 	}
 	if _, ok := files[entry]; !ok {
 		return fmt.Errorf("missing %s", entry)
+	}
+	return nil
+}
+
+func describeMemorySkill(files Files) error {
+	const entry = "skills/cairn/SKILL.md"
+	const agent = "skills/cairn/agents/openai.yaml"
+	data := files[entry]
+	line, rest, ok := bytes.Cut(data, []byte("\n"))
+	if !ok || (string(line) != "---" && string(line) != "---\r") {
+		return fmt.Errorf("%s: missing front matter", entry)
+	}
+	newline := "\n"
+	if string(line) == "---\r" {
+		newline = "\r\n"
+	}
+	_, body, ok := bytes.Cut(rest, []byte(newline+"---"+newline))
+	if !ok {
+		return fmt.Errorf("%s: unterminated front matter", entry)
+	}
+	// The canonical front matter has only a name and a description.
+	header := strings.Join([]string{"---", "name: cairn",
+		`description: "Use Cairn shared memory to recall project decisions and resume handoffs."`, "---", ""}, newline)
+	files[entry] = append([]byte(header), body...)
+	if _, ok := files[agent]; ok {
+		files[agent] = []byte("interface:\n  display_name: \"Cairn\"\n  short_description: \"Recall project decisions with Cairn\"\n")
 	}
 	return nil
 }

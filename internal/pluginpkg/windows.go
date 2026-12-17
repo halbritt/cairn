@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"strings"
 )
 
 const windowsName = "cairn-windows"
@@ -21,6 +22,9 @@ func RenderWindows(source fs.FS) (Files, error) {
 		format := harnesses[harness]
 		files := Files{}
 		if err := copySkill(source, files, "cairn"); err != nil {
+			return nil, err
+		}
+		if err := describeMemorySkill(files); err != nil {
 			return nil, err
 		}
 		guide, err := windowsGuides.ReadFile(path.Join("windows", harness+".md"))
@@ -65,44 +69,30 @@ func RenderWindows(source fs.FS) (Files, error) {
 		for file, content := range files {
 			out[path.Join("plugins", format.windowsDir, file)] = content
 		}
+		if harness != "agy" {
+			writeMarketplace(out, harness, RuntimeName, []marketplacePlugin{
+				{windowsName, "Use shared Cairn memory from native Windows " + format.displayName + " over SSH."},
+			})
+		}
 	}
-	out[".claude-plugin/marketplace.json"] = []byte(fmt.Sprintf(windowsClaudeMarketplace,
-		windowsName, "./plugins/"+harnesses["claude"].windowsDir))
-	out[".agents/plugins/marketplace.json"] = []byte(fmt.Sprintf(windowsCodexMarketplace,
-		windowsName, "./plugins/"+harnesses["codex"].windowsDir))
 	return out, nil
 }
 
-const windowsClaudeMarketplace = `{
-  "name": "cairn",
-  "metadata": { "description": "Claude Code integrations for Cairn shared memory." },
-  "owner": { "name": "Cairn maintainers" },
-  "plugins": [
-    {
+const claudeCatalogEntry = `    {
       "name": %q,
       "source": %q,
-      "description": "Use shared Cairn memory from native Windows Claude Code over SSH."
-    }
-  ]
-}
-`
+      "description": %q
+    }`
 
-const windowsCodexMarketplace = `{
-  "name": "cairn",
-  "interface": { "displayName": "Cairn" },
-  "plugins": [
-    {
+const codexCatalogEntry = `    {
       "name": %q,
       "source": { "source": "local", "path": %q },
       "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
       "category": "Productivity"
-    }
-  ]
-}
-`
+    }`
 
 type marketplacePlugin struct {
-	name, dir, description string
+	name, description string
 }
 
 // RenderMarketplace returns the catalog for local Linux packages installed
@@ -117,33 +107,31 @@ func RenderMarketplace(harness, name string) (Files, error) {
 	}
 	out := Files{}
 	writeMarketplace(out, harness, name, []marketplacePlugin{
-		{RuntimeName, RuntimeName, runtimeDescription}, {SkillName, SkillName, skillDescription},
+		{RuntimeName, memoryRuntime}, {SkillName, memorySkill},
 	})
 	return out, nil
 }
 
 func writeMarketplace(files Files, harness, name string, plugins []marketplacePlugin) {
-	entries := make([]object, 0, len(plugins))
+	entries := make([]string, 0, len(plugins))
 	for _, plugin := range plugins {
-		source := "./plugins/" + plugin.dir
-		entry := object{"name": plugin.name}
-		if harness == "claude" {
-			entry["source"] = source
-			entry["description"] = plugin.description
-		} else {
-			entry["source"] = object{"source": "local", "path": source}
-			entry["policy"] = object{"installation": "AVAILABLE", "authentication": "ON_INSTALL"}
-			entry["category"] = "Productivity"
+		dir := plugin.name
+		if plugin.name == windowsName {
+			dir = harnesses[harness].windowsDir
 		}
-		entries = append(entries, entry)
+		source := "./plugins/" + dir
+		if harness == "claude" {
+			entries = append(entries, fmt.Sprintf(claudeCatalogEntry, plugin.name, source, plugin.description))
+		} else {
+			entries = append(entries, fmt.Sprintf(codexCatalogEntry, plugin.name, source))
+		}
 	}
-	catalog := object{"name": name, "plugins": entries}
+	catalogPath := ".agents/plugins/marketplace.json"
+	header := "  \"interface\": { \"displayName\": \"Cairn\" },\n"
 	if harness == "claude" {
-		catalog["owner"] = object{"name": maintainer}
-		catalog["metadata"] = object{"description": "Claude Code integrations for Cairn shared memory."}
-		files.jsonFile(".claude-plugin/marketplace.json", catalog)
-	} else {
-		catalog["interface"] = object{"displayName": "Cairn"}
-		files.jsonFile(".agents/plugins/marketplace.json", catalog)
+		catalogPath = ".claude-plugin/marketplace.json"
+		header = fmt.Sprintf("  \"metadata\": { \"description\": \"Claude Code integrations for Cairn shared memory.\" },\n  \"owner\": { \"name\": %q },\n", maintainer)
 	}
+	files[catalogPath] = []byte(fmt.Sprintf("{\n  \"name\": %q,\n%s  \"plugins\": [\n%s\n  ]\n}\n",
+		name, header, strings.Join(entries, ",\n")))
 }

@@ -1,32 +1,18 @@
 {
-  "interface": {
-    "displayName": "Cairn"
-  },
   "name": "cairn-local",
+  "interface": { "displayName": "Cairn" },
   "plugins": [
     {
-      "category": "Productivity",
       "name": "cairn",
-      "policy": {
-        "authentication": "ON_INSTALL",
-        "installation": "AVAILABLE"
-      },
-      "source": {
-        "path": "./plugins/cairn",
-        "source": "local"
-      }
+      "source": { "source": "local", "path": "./plugins/cairn" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
     },
     {
-      "category": "Productivity",
       "name": "cairn-skill",
-      "policy": {
-        "authentication": "ON_INSTALL",
-        "installation": "AVAILABLE"
-      },
-      "source": {
-        "path": "./plugins/cairn-skill",
-        "source": "local"
-      }
+      "source": { "source": "local", "path": "./plugins/cairn-skill" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
     }
   ]
 }

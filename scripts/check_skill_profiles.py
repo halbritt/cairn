@@ -53,7 +53,7 @@ DOCUMENTS = {
     'plugins/cairn-antigravity-windows/README.md': ('memory', 'memory', ('windows-antigravity',)),
 }
 
-# The Windows renderer copies the guarded shared skill and all its references.
+# The Windows renderer keeps the guarded shared skill body and its references.
 # Its remote facade offers memory, with guarded messaging sections in the text.
 SHARED_SKILL_DOCUMENTS = {
     document: optional for document, (_, optional, _) in DOCUMENTS.items()

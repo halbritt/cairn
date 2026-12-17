@@ -10,7 +10,8 @@ the stable absolute paths of `cairn` and `cairn-lifecycle`.
 Write the returned `Packages` to one directory per package name. Each
 `Files` map contains regular file contents keyed by slash-separated paths
 relative to that package. Messaging access includes the coordinator skill.
-Memory and read-only access include the same shared skill with its guarded
+Memory and read-only access use memory descriptions in their manifests, skill
+front matter and agent metadata. The shared skill body retains its guarded
 messaging sections. The installation record governs the tool and hook roles.
 
 | Harness | Runtime package | Skill package |
@@ -23,16 +24,34 @@ messaging sections. The installation record governs the tool and hook roles.
 | Hermes | Installed separately by the installer from the existing Python plugins | Agent Plugins 1.0 package with skills and MCP |
 
 The MCP command is `cairn mcp --installation ID`. Native command hooks call
-`cairn-lifecycle hook --installation ID --event EVENT`. Muse uses argument
-vectors and expresses its timeouts in milliseconds. The other native formats
-use shell commands and seconds. The hook table includes the compaction and
-session callbacks used by the checked capture route. Codex's Stop hook returns
-inbox replies synchronously, so capture scheduling belongs to the dispatcher.
+`cairn-lifecycle hook --installation ID --event EVENT`. The shell checks that
+the executable is available before running it. Muse passes the shell and its
+arguments as a vector and expresses its timeouts in milliseconds. The other
+native formats use shell commands and seconds.
+
+**Release dependency.** Ship these Linux packages only after CAIRN-1139 hands
+capture off to a detached process on every harness. The hook returns after
+handing off the save. Its timeout covers the handoff and any synchronous inbox
+reply required by the event. Codex Stop stays synchronous for inbox replies.
 
 OpenCode's adapter is copied byte for byte and loaded as the package entry
-point. Its sibling `cairn.json` supplies `mcpCommand` and `hookCommand` as
-argument vectors. The adapter appends `--event EVENT` to `hookCommand`.
-Install the runtime and skill packages through their own package roots.
+point. CAIRN-1122's adapter still reads its separate legacy lifecycle and
+coordination files. Piece E must teach it to read the single `cairn.json` file
+next to `plugin.js`. The file is a JSON object with these two arrays of
+strings. In each array the first element is an absolute executable path and
+the remaining elements are individual arguments.
+
+```json
+{
+  "mcpCommand": ["/opt/cairn/bin/cairn", "mcp", "--installation", "opencode-example"],
+  "hookCommand": ["/opt/cairn/bin/cairn-lifecycle", "hook", "--installation", "opencode-example"]
+}
+```
+
+The adapter runs `mcpCommand` as given and appends `"--event", EVENT` to
+`hookCommand` for each hook invocation. It should silently skip an event if the
+hook executable is absent. Install the runtime and skill packages through
+their own package roots.
 
 For local Claude Code and Codex installations, call
 `pluginpkg.RenderMarketplace(harness, name)` using the stable marketplace name
@@ -49,7 +68,7 @@ when its bytes change so the harness refreshes its cached copy.
 
 `pluginpkg.RenderWindows(source)` returns repository-relative files for the
 three existing `cairn-windows` packages and both public marketplace catalogs.
-It copies the canonical skill tree, the Antigravity logo from
+It renders the canonical skill tree with memory metadata, the Antigravity logo from
 `docs/images/cairn.svg`, and the guides in [windows](windows/). The packages
 use the existing Windows OpenSSH alias and a forced-command memory server.
 The shared skill is now `cairn`, including in the Claude Code

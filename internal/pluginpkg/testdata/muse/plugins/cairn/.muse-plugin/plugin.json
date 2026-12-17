@@ -4,6 +4,10 @@
     "hooks": [
       {
         "command": [
+          "sh",
+          "-c",
+          "[ -x \"$1\" ] || exit 0; exec \"$@\"",
+          "cairn-hook",
           "/opt/cairn/bin/cairn-lifecycle",
           "hook",
           "--installation",
@@ -17,6 +21,10 @@
       },
       {
         "command": [
+          "sh",
+          "-c",
+          "[ -x \"$1\" ] || exit 0; exec \"$@\"",
+          "cairn-hook",
           "/opt/cairn/bin/cairn-lifecycle",
           "hook",
           "--installation",
@@ -30,6 +38,10 @@
       },
       {
         "command": [
+          "sh",
+          "-c",
+          "[ -x \"$1\" ] || exit 0; exec \"$@\"",
+          "cairn-hook",
           "/opt/cairn/bin/cairn-lifecycle",
           "hook",
           "--installation",
@@ -39,10 +51,14 @@
         ],
         "event": "PreCompact",
         "id": "precompact",
-        "timeoutMs": 155000
+        "timeoutMs": 3000
       },
       {
         "command": [
+          "sh",
+          "-c",
+          "[ -x \"$1\" ] || exit 0; exec \"$@\"",
+          "cairn-hook",
           "/opt/cairn/bin/cairn-lifecycle",
           "hook",
           "--installation",
@@ -52,10 +68,14 @@
         ],
         "event": "Stop",
         "id": "stop",
-        "timeoutMs": 17000
+        "timeoutMs": 20000
       },
       {
         "command": [
+          "sh",
+          "-c",
+          "[ -x \"$1\" ] || exit 0; exec \"$@\"",
+          "cairn-hook",
           "/opt/cairn/bin/cairn-lifecycle",
           "hook",
           "--installation",
@@ -65,7 +85,7 @@
         ],
         "event": "SessionEnd",
         "id": "sessionend",
-        "timeoutMs": 155000
+        "timeoutMs": 3000
       }
     ],
     "mcpServers": [

@@ -8,19 +8,19 @@ import (
 	"strings"
 )
 
-func renderShellPackages(harness string, runtime, skills Files, mcp, hook []string) {
+func renderShellPackages(harness string, runtime, skills Files, runtimeText, skillText string, mcp, hook []string) {
 	format := harnesses[harness]
-	runtimeManifest := metadata(RuntimeName, linuxVersion, runtimeDescription)
-	skillManifest := metadata(SkillName, linuxVersion, skillDescription)
+	runtimeManifest := metadata(RuntimeName, linuxVersion, runtimeText)
+	skillManifest := metadata(SkillName, linuxVersion, skillText)
 	switch harness {
 	case "claude":
 		runtimeManifest["author"] = object{"name": maintainer}
 		skillManifest["author"] = object{"name": maintainer}
 	case "codex":
 		runtimeManifest["mcpServers"] = "./" + format.mcp
-		runtimeManifest["interface"] = codexInterface("Cairn", runtimeDescription)
+		runtimeManifest["interface"] = codexInterface("Cairn", runtimeText)
 		skillManifest["skills"] = "./skills/"
-		skillManifest["interface"] = codexInterface("Cairn Skill", skillDescription)
+		skillManifest["interface"] = codexInterface("Cairn Skill", skillText)
 	case "agy":
 		runtimeManifest["displayName"] = "Cairn"
 		skillManifest["displayName"] = "Cairn Skill"
@@ -62,15 +62,22 @@ func shellCommand(argv []string) string {
 	for i, arg := range argv {
 		words[i] = "'" + strings.ReplaceAll(arg, "'", "'\"'\"'") + "'"
 	}
-	return "exec " + strings.Join(words, " ")
+	return guardedExec(words[0], strings.Join(words, " "))
 }
 
-func renderMuse(runtime, skills Files, names, mcp, hook []string) {
+// guardedExec exits quietly when Cairn's program is missing. Its own text has no
+// slash because Muse reads an argument with one as a file inside the package.
+func guardedExec(program, command string) string {
+	return "[ -x " + program + " ] || exit 0; exec " + command
+}
+
+func renderMuse(runtime, skills Files, runtimeText, skillText string, names, mcp, hook []string) {
 	hooks := []object{}
 	for _, event := range harnesses["muse"].events {
+		wrapper := []string{"sh", "-c", guardedExec(`"$1"`, `"$@"`), "cairn-hook"}
 		hooks = append(hooks, object{
 			"id": strings.ToLower(event.name), "event": event.name,
-			"command": hookArgv(hook, event), "timeoutMs": event.seconds * 1000,
+			"command": append(wrapper, hookArgv(hook, event)...), "timeoutMs": event.seconds * 1000,
 		})
 	}
 	museSkills := []object{}
@@ -78,9 +85,9 @@ func renderMuse(runtime, skills Files, names, mcp, hook []string) {
 		museSkills = append(museSkills, object{"id": name, "path": path.Join("skills", name, "SKILL.md"), "enabledDefault": true})
 	}
 	manifest := harnesses["muse"].manifest
-	runtime.jsonFile(manifest, museManifest(RuntimeName, "Cairn", runtimeDescription, []object{}, hooks,
+	runtime.jsonFile(manifest, museManifest(RuntimeName, "Cairn", runtimeText, []object{}, hooks,
 		[]object{{"id": serverName, "transport": "stdio", "command": mcp}}))
-	skills.jsonFile(manifest, museManifest(SkillName, "Cairn Skill", skillDescription, museSkills, []object{}, []object{}))
+	skills.jsonFile(manifest, museManifest(SkillName, "Cairn Skill", skillText, museSkills, []object{}, []object{}))
 }
 
 func museManifest(name, displayName, description string, skills, hooks, servers []object) object {
@@ -94,9 +101,9 @@ func museManifest(name, displayName, description string, skills, hooks, servers 
 	return manifest
 }
 
-func renderHermes(skills Files, mcp []string) {
+func renderHermes(skills Files, skillText string, mcp []string) {
 	format := harnesses["hermes"]
-	manifest := metadata(SkillName, linuxVersion, skillDescription)
+	manifest := metadata(SkillName, linuxVersion, skillText)
 	manifest["$schema"] = portableSchema + "plugin.schema.json"
 	skills.jsonFile(format.manifest, manifest)
 	server := mcpServer(mcp)

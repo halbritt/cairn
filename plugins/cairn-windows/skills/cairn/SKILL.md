@@ -1,6 +1,6 @@
 ---
 name: cairn
-description: "Use Cairn shared memory to recall or correct project decisions and to save or resume a handoff. With Cairn's messaging tools, also handle Cairn inbox requests, notices and responses, and bring agents working on related projects into one team."
+description: "Use Cairn shared memory to recall project decisions and resume handoffs."
 ---
 
 # Cairn

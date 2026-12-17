@@ -2,22 +2,22 @@
   "cairn": {
     "PreInvocation": [
       {
-        "command": "exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'agy-3f9a2c' '--event' 'PreInvocation'",
+        "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'agy-3f9a2c' '--event' 'PreInvocation'",
         "timeout": 30,
         "type": "command"
       }
     ],
     "SessionStart": [
       {
-        "command": "exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'agy-3f9a2c' '--event' 'SessionStart'",
+        "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'agy-3f9a2c' '--event' 'SessionStart'",
         "timeout": 15,
         "type": "command"
       }
     ],
     "Stop": [
       {
-        "command": "exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'agy-3f9a2c' '--event' 'Stop'",
-        "timeout": 170,
+        "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'agy-3f9a2c' '--event' 'Stop'",
+        "timeout": 20,
         "type": "command"
       }
     ]

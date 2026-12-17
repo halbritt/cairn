@@ -2,6 +2,7 @@ package pluginpkg
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
 	"io/fs"
 	"os"
@@ -19,9 +20,9 @@ var (
 )
 
 var testSource = fstest.MapFS{
-	"skills/cairn/SKILL.md":                       {Data: []byte("---\nname: cairn\ndescription: \"Use Cairn memory.\"\n---\nSee [memory](references/memory.md).\n")},
+	"skills/cairn/SKILL.md":                       {Data: []byte("---\nname: cairn\ndescription: \"Use Cairn memory and messaging.\"\n---\nSee [memory](references/memory.md).\n")},
 	"skills/cairn/references/memory.md":           {Data: []byte("# Memory\n")},
-	"skills/cairn/agents/openai.yaml":             {Data: []byte("interface:\n  display_name: Cairn\n")},
+	"skills/cairn/agents/openai.yaml":             {Data: []byte("interface:\n  display_name: Cairn\n  short_description: \"Recall decisions and handle inboxes\"\n")},
 	"skills/cairn-coordinator/SKILL.md":           {Data: []byte("---\nname: cairn-coordinator\ndescription: Coordinate Cairn work.\n---\nNeeds Cairn's messaging tools.\n")},
 	"skills/cairn-coordinator/agents/openai.yaml": {Data: []byte("interface:\n  display_name: Cairn Coordinator\n")},
 	openCodeAdapterSource:                         {Data: []byte("export default { id: \"cairn\", async setup(ctx) {} }\n")},
@@ -114,14 +115,18 @@ func TestAccessGatesCoordinator(t *testing.T) {
 					t.Fatal(err)
 				}
 				for name, pkg := range packages {
+					checkMemoryMetadata(t, pkg)
 					for file, data := range pkg {
 						if strings.Contains(file, "cairn-coordinator") || bytes.Contains(data, []byte("cairn-coordinator")) {
 							t.Errorf("%s/%s includes the coordinator at %s access", name, file, access)
 						}
 					}
 				}
-				if !bytes.Equal(packages[SkillName]["skills/cairn/SKILL.md"], testSource["skills/cairn/SKILL.md"].Data) {
-					t.Fatal("shared skill missing or changed")
+				const skill = "skills/cairn/SKILL.md"
+				_, wantBody, _ := bytes.Cut(testSource[skill].Data, []byte("\n---\n"))
+				_, gotBody, ok := bytes.Cut(packages[SkillName][skill], []byte("\n---\n"))
+				if !ok || !bytes.Equal(gotBody, wantBody) {
+					t.Fatal("shared skill body missing or changed")
 				}
 			})
 		}
@@ -169,14 +174,40 @@ func TestWindowsPackagesCurrent(t *testing.T) {
 		"cairn-antigravity-windows": "plugin.json",
 	} {
 		prefix := "plugins/" + dir + "/"
+		pkg := Files{}
 		if !bytes.Contains(files[prefix+manifest], []byte(`"name": "cairn-windows"`)) {
 			t.Errorf("%s lost its public plugin name", dir)
 		}
 		for file, data := range files {
-			if strings.HasPrefix(file, prefix) && (strings.HasSuffix(file, "hooks.json") ||
-				strings.Contains(file, "cairn-coordinator") || bytes.Contains(data, []byte("--installation"))) {
+			relative, ok := strings.CutPrefix(file, prefix)
+			if !ok {
+				continue
+			}
+			pkg[relative] = data
+			if strings.HasSuffix(file, "hooks.json") || strings.Contains(file, "cairn-coordinator") ||
+				bytes.Contains(data, []byte("--installation")) {
 				t.Errorf("Windows package has a Linux plugin component at %s", file)
 			}
+		}
+		checkMemoryMetadata(t, pkg)
+	}
+}
+
+func checkMemoryMetadata(t *testing.T, pkg Files) {
+	t.Helper()
+	for name, content := range pkg {
+		if name == "skills/cairn/SKILL.md" {
+			var ok bool
+			content, _, ok = bytes.Cut(content, []byte("\n---\n"))
+			if !ok {
+				t.Fatalf("%s has no front matter", name)
+			}
+		} else if !strings.HasSuffix(name, ".json") && name != "skills/cairn/agents/openai.yaml" {
+			continue
+		}
+		text := strings.ToLower(string(content))
+		if strings.Contains(text, "messaging") || strings.Contains(text, "inbox") {
+			t.Errorf("%s advertises messaging with memory tools", name)
 		}
 	}
 }
@@ -216,12 +247,49 @@ func TestRenderRejectsInvalidInputs(t *testing.T) {
 
 func TestShellCommandPreservesArguments(t *testing.T) {
 	program := filepath.Join(t.TempDir(), "hook 'with $() symbols")
+	command := shellCommand([]string{program, "hook", "--installation", "codex-3f9a2c", "--event", "Stop"})
+	assertHookOutput(t, []string{"sh", "-c", command}, "")
 	if err := os.WriteFile(program, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	command := shellCommand([]string{program, "hook", "--installation", "codex-3f9a2c", "--event", "Stop"})
-	got, err := exec.Command("sh", "-c", command).CombinedOutput()
-	if err != nil || string(got) != "hook\n--installation\ncodex-3f9a2c\n--event\nStop\n" {
+	assertHookOutput(t, []string{"sh", "-c", command}, "hook\n--installation\ncodex-3f9a2c\n--event\nStop\n")
+}
+
+func TestMuseHookHandlesMissingProgramAndPreservesArguments(t *testing.T) {
+	opts := fixtureOptions("muse", "messaging")
+	opts.LifecyclePath = filepath.Join(t.TempDir(), "hook 'with $() symbols")
+	packages, err := Render(testSource, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Capabilities struct {
+			Hooks []struct {
+				Event   string
+				Command []string
+			}
+		}
+	}
+	if err := json.Unmarshal(packages[RuntimeName][".muse-plugin/plugin.json"], &manifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, hook := range manifest.Capabilities.Hooks {
+		if hook.Event == "Stop" {
+			assertHookOutput(t, hook.Command, "")
+			if err := os.WriteFile(opts.LifecyclePath, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			assertHookOutput(t, hook.Command, "hook\n--installation\nmuse-3f9a2c\n--event\nStop\n")
+			return
+		}
+	}
+	t.Fatal("missing Muse Stop hook")
+}
+
+func assertHookOutput(t *testing.T, argv []string, want string) {
+	t.Helper()
+	got, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+	if err != nil || string(got) != want {
 		t.Fatalf("hook output %q, %v", got, err)
 	}
 }

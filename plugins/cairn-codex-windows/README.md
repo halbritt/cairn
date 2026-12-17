@@ -4,11 +4,13 @@ Use shared Cairn memory in native Windows Codex. The plugin connects using your 
 
 The plugin ships the shared `cairn` skill and exposes memory tools over SSH.
 
-From a local checkout of the Cairn repository, run in PowerShell:
+For a new installation from GitHub, run the following in PowerShell.
 
 ```powershell
 codex plugin marketplace add halbritt/cairn
 codex plugin add cairn-windows@cairn
 ```
+
+To update, run `codex plugin marketplace upgrade cairn` for the GitHub marketplace or pull the local checkout for a local marketplace. Then run `codex plugin add cairn-windows@cairn` again.
 
 Open a fresh Codex session. Ask Codex to call `cairn_client_info` and check that `api.state` is `available`. Search for a known shareable note, then pull the matching result and check its body. To uninstall this plugin, run `codex plugin remove cairn-windows@cairn`.

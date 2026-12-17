@@ -45,7 +45,7 @@ For a practice root, replace `--profile` and `--collection` with `--practice PRA
 
 ## Native Windows plugin
 
-The [Cairn for Windows plugin](../../plugins/cairn-codex-windows/README.md) adds the Cairn memory tools and the `cairn-windows:memory` skill to Codex. It uses the Windows OpenSSH alias `cairn-mcp` and a dedicated key. The SSH host runs the forced `cairn mcp` command and holds the Cairn token. If you already have the alias for Claude Code, use it here too. For a new connection, follow the [Windows key and alias setup](claude-code.md#install-the-native-windows-plugin). Choose task and run labels appropriate for the key. If multiple clients share it, use neutral labels and omit the optional client harness flag.
+The [Cairn for Windows plugin](../../plugins/cairn-codex-windows/README.md) adds the Cairn memory tools and the `cairn-windows:cairn` skill to Codex. It uses the Windows OpenSSH alias `cairn-mcp` and a dedicated key. The SSH host runs the forced `cairn mcp` command and holds the Cairn token. If you already have the alias for Claude Code, use it here too. For a new connection, follow the [Windows key and alias setup](claude-code.md#install-the-native-windows-plugin). Choose task and run labels appropriate for the key. If multiple clients share it, use neutral labels and omit the optional client harness flag.
 
 In Windows PowerShell:
 

@@ -1,2 +1,3 @@
 interface:
   display_name: Cairn
+  short_description: "Recall decisions and handle inboxes"

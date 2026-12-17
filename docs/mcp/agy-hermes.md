@@ -30,7 +30,7 @@ Start a fresh Agy session and follow the
 ### Native Windows plugin
 
 The [Cairn for Windows plugin](../../plugins/cairn-antigravity-windows/README.md)
-adds the Cairn memory tools and the `cairn-memory` skill to native Windows
+adds the Cairn memory tools and the `cairn` skill to native Windows
 Antigravity (Desktop or CLI). It uses the Windows OpenSSH alias `cairn-mcp` and
 a dedicated key. The SSH host runs the forced `cairn mcp` command and holds the
 Cairn token. If you already have the alias for Claude Code or Codex, reuse it

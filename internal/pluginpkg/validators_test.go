@@ -123,6 +123,7 @@ assert.deepEqual(skills.map(skill => skill.id), names)
 for (const skill of skills) {
   assert.equal(skill.name, skill.id)
   assert.ok(skill.description.startsWith("Use "))
+  if (access !== "messaging") assert.doesNotMatch(skill.description, /messaging|inbox/i)
   assert.ok(skill.path.includes("skills with spaces"))
   const body = readFileSync(skill.path, "utf8")
   assert.ok(body.includes(skill.content))
