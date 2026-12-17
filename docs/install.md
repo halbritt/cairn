@@ -1,11 +1,41 @@
 # Install and upgrade Cairn
 
-The release installer runs on Linux x86-64 and ARM64. Run it as your regular
-user with `curl`, `tar`, and the standard Linux utilities available. The
-release contains prebuilt binaries. For the
-managed store, install PostgreSQL 16 or newer and the `pgvector` package for
-that PostgreSQL version. You can also
+The Linux x86-64 (`amd64`) release includes the local search-by-meaning worker.
+The installer qualifies and activates the worker for the next API start.
+The Linux ARM64 release provides keyword search.
+
+## Prerequisites
+
+Run the installer as your regular user. It uses `curl`, `tar` and standard
+Linux utilities, including `flock`. For the managed store, install PostgreSQL 16
+or newer and the matching `pgvector` extension. You can also
 [use a PostgreSQL server you already manage](operator/deployment.md#choose-a-postgresql-setup).
+
+On Ubuntu 24.04, an administrator can install the managed-store packages as follows.
+
+```sh
+sudo apt-get update && sudo apt-get install postgresql-16 postgresql-16-pgvector
+```
+
+Ubuntu 26.04 uses PostgreSQL 18 packages.
+
+```sh
+sudo apt-get update && sudo apt-get install postgresql-18 postgresql-18-pgvector
+```
+
+On x86-64, install Python 3.11 or newer, binutils for `readelf`, and bubblewrap
+before running the installer. The same command works on both Ubuntu versions.
+
+```sh
+sudo apt-get update && sudo apt-get install python3 binutils bubblewrap
+```
+
+Worker qualification runs with `bwrap --unshare-all`. If qualification reports
+`Operation not permitted` when it creates a namespace, check the host's
+AppArmor policy and the container's seccomp policy. Run the install in an
+environment whose policy permits the required unprivileged namespaces.
+[Ubuntu AppArmor](https://documentation.ubuntu.com/security/security-features/privilege-restriction/apparmor/)
+· [Docker seccomp](https://docs.docker.com/engine/security/seccomp/)
 
 ## Install
 
@@ -53,14 +83,42 @@ export PATH="$HOME/.local/opt/cairn/bin:$PATH"
 Keep the binary path stable once you connect a client. Generated client
 configurations can refer to the absolute path of the executable.
 
+## Check search by meaning
+
+After [connecting your agent](../README.md#connect-your-agent), save the
+sample orchard note in the README. With the API running, use the same
+profile and collection to request search by meaning.
+
+```sh
+cairn agent --profile claude search \
+  --repo orchard --task install-check --run semantic-check \
+  --semantic 'How do we make timestamps comparable across regions?'
+```
+
+Check that `discovery.state` is `ready` and that the search finds your note.
+The API indexes notes asynchronously. If you just saved the sample, wait for
+indexing and try again. If the response continues to show keyword fallback,
+check the API log for worker errors. See
+[semantic discovery](semantic-discovery.md) for interpreting the result.
+
+To turn off the release worker, restart the API with
+`cairn serve --no-semantic-rust`. A service managed by systemd can set the
+same flag in its [service configuration](operator/daemon-deployment.md).
+The flag leaves the stored notes and embeddings in place. To re-enable
+automatic worker selection, remove the flag and restart the API.
+
 ## Upgrade
 
 1. Read the [changelog](../CHANGELOG.md) and
    [back up your store](operator/maintenance.md#back-up-a-managed-local-store).
    Stop the API and dependent processes listed in
    [Upgrade the schema](operator/maintenance.md#upgrade-the-schema).
-2. Run the installer again with the same binary directory. Run `cairn version`
-   and check the module version and revision against the
+2. Run the installer again with the same binary directory and `CAIRN_HOME`.
+   On x86-64, activation checks the recorded semantic model identity before
+   accepting a replacement. If that identity differs or an existing active
+   configuration lacks a valid selection record, keep the current install and
+   investigate using the [package guide](semantic-package.md#staging).
+   Run `cairn version` and check its module version and revision against the
    [release tag](https://github.com/halbritt/cairn/releases).
 3. Apply any required [schema upgrade](operator/maintenance.md#upgrade-the-schema)
    before restarting the API and dependent processes. Restart connected clients

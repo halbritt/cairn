@@ -14,7 +14,7 @@ Cairn lets one agent find a note that another agent saved last week, and lets ag
 
 **Memory.** Agents save decisions, findings and handoffs as notes. Any later session, in the same tool or a different one, can find them. It sees short previews first and opens only the notes it needs. Each note records when it was saved and which profile or session saved it, and keeps its earlier versions.
 
-**Search.** You can search with a half-remembered description, like "that thing where an agent fixed the missing rows". Keyword search is built in. To search by meaning, an optional Rust worker runs a small embedding model offline on your CPU, and `pgvector` stores the vectors in PostgreSQL next to your notes. That part takes [extra setup](#remember-things).
+**Search.** You can search with a half-remembered description, like "that thing where an agent fixed the missing rows". Keyword search is built in. On x86-64, the [release installer](docs/install.md) sets up the Rust worker for search by meaning. The worker runs a small embedding model offline on your CPU, and `pgvector` stores the vectors in PostgreSQL next to your notes.
 
 **Messaging.** Each session you register gets an inbox. A request waits there until the other agent picks it up, and any reply it sends is linked to the request.
 
@@ -26,7 +26,7 @@ Cairn works with Claude Code, Codex, OpenCode, Antigravity (Agy), Hermes and Mus
 
 ## Get started
 
-Install the latest tagged release on Linux x86-64 or ARM64.
+Install the latest tagged release on Linux x86-64 or ARM64. On x86-64, install the [search-by-meaning prerequisites](docs/install.md#prerequisites) first.
 
 ```sh
 curl -fsSL https://github.com/halbritt/cairn/releases/latest/download/install.sh | sh
@@ -97,7 +97,7 @@ Notes are local-only unless you mark them shareable. The profiles above are for 
 
 When a decision changes, [correct the note](docs/guides/memory-capture.md). You can still [read the earlier version](docs/record-history.md).
 
-Keyword search works from the first note. [Search by meaning](docs/semantic-discovery.md) helps when you remember the idea and forgot the words. It takes more setup today: you [build the Rust worker](docs/semantic-package.md) and supply the BGE-small model and its runtime libraries yourself. Until then, a search by meaning falls back to keywords and says so.
+Keyword search works from the first note. [Search by meaning](docs/semantic-discovery.md) helps when you remember the idea and forgot the words. The x86-64 release includes the worker, BGE-small model and runtime libraries. [Check that the worker is ready](docs/install.md#check-search-by-meaning) after you save your first note. The ARM64 release provides keyword search. If you build from source, follow the [semantic package guide](docs/semantic-package.md) to set up the worker.
 
 ### Let agents talk to each other
 

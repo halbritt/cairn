@@ -15,7 +15,9 @@ processes.
 The first tagged release adds [installation and upgrades with curl](docs/install.md).
 The installer selects a Linux x86-64 or ARM64 archive and verifies its SHA-256
 checksum before installing. You can start a private PostgreSQL store and connect
-a client without a Go toolchain.
+a client without a Go toolchain. On x86-64, the installer also qualifies and
+activates the existing local worker for search by meaning. The ARM64 release
+provides keyword search.
 
 ## 2026-12-14
 

@@ -74,6 +74,11 @@ prove tampering. Do not downgrade retained receipts.
 
 ## Local backend
 
+The [Linux x86-64 release](install.md) installs and selects the local embed
+worker for persistent passage retrieval. After your first note,
+[check the worker's readiness](install.md#check-search-by-meaning).
+The steps below describe manual selection and source-based setup.
+
 For collections beyond the request-scoring limits below, the
 [persistent passage backend](persistent-semantic-retrieval.md) adds versioned
 PostgreSQL embeddings, bounded hybrid discovery and matched passage spans. It is

@@ -6,6 +6,11 @@ and test scripts define the checks that run for this checkout, and [mise.toml](.
 exposes them through the shared `host:exec` runner (`mise tasks ls`, `mise run check`,
 `mise run test:unit -- <target>`, `mise run test:integration -- [fixture_stem ...]`).
 
+The [GitHub CI workflow](../../.github/workflows/ci.yml) checks pushes and pull
+requests. The [release workflow](../../.github/workflows/release.yml) builds
+and publishes tagged release assets. Run the applicable local checks below
+before landing changes.
+
 ## Choose the required checks
 
 | Change | Checks |
