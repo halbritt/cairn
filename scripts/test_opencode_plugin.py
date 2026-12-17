@@ -510,6 +510,74 @@ assert(!calls().some(e => e.session_id === "ses_child"))
 await h.cleanup()
 """)
 
+    def test_interrupting_a_waiting_turn_does_not_strand_it(self):
+        # Turn A settles slowly; turn B starts behind it and is interrupted before its
+        # start runs; then turn C starts. Every started turn must end before the next one.
+        self.replies({"coordination:TurnEnd": [{"$sleep": 0.8}, {}]})
+        self.drive("""
+await h.prompt("ses_a", "msg_a", "first")
+await h.step("ses_a", true)
+h.emit("session.execution.failed", "ses_a")
+await until(() => calls("coordination:TurnEnd").length === 1, "turn A to end")
+await h.prompt("ses_a", "msg_b", "second")
+const second = h.step("ses_a", true)
+await new Promise(done => setTimeout(done, 250))
+h.emit("session.execution.interrupted", "ses_a")
+await second
+await until(() => timeline().filter(([done, key]) => done && key === "coordination:TurnEnd").length === 1, "turn A to settle")
+await h.prompt("ses_a", "msg_c", "third")
+await h.step("ses_a", true)
+await h.cleanup()
+const turns = calls().filter(e => ["TurnStart", "TurnEnd"].includes(e.hook_event_name)).map(e => e.hook_event_name + " " + e.turn_id)
+const started = turns.filter(t => t.startsWith("TurnStart")).map(t => t.split(" ")[1])
+assert.equal(started.at(-1), "msg_c")
+for (const id of started.slice(0, -1))
+  assert(turns.indexOf("TurnEnd " + id) >= 0 && turns.indexOf("TurnEnd " + id) < turns.indexOf("TurnStart msg_c"), turns.join("\\n"))
+assert(calls("memory:SessionEnd").length >= 2)
+""")
+
+    def test_compaction_reads_the_dialogue_before_it_is_replaced(self):
+        self.drive("""
+h.history.ses_a = [{ type: "user", text: "keep this decision" }, { type: "assistant", content: [{ type: "text", text: "noted" }] }]
+await h.prompt("ses_a", "msg_a", "work")
+await h.step("ses_a", true)
+h.host.contextDelay = 300
+await h.compaction("ses_a")
+// OpenCode replaces the history with its summary after the hook returns.
+h.history.ses_a = [{ type: "compaction" }]
+await until(() => calls("memory:PreCompact").length === 1, "the capture before compaction")
+assert.deepEqual(calls("memory:PreCompact")[0].messages.map(m => m.text), ["keep this decision", "noted"])
+await h.cleanup()
+""")
+
+    def test_stop_right_after_an_interruption_settles_and_captures(self):
+        self.drive("""
+await h.prompt("ses_a", "msg_a", "work")
+await h.step("ses_a", true)
+h.emit("session.execution.interrupted", "ses_a")
+await h.cleanup()
+assert.deepEqual(calls("coordination:TurnEnd").map(e => e.turn_id), ["msg_a"])
+assert.deepEqual(calls("memory:SessionEnd").map(e => e.session_id), ["ses_a"])
+assert(order().indexOf("done coordination:TurnEnd") < order().indexOf("coordination:SessionEnd"), order().join("\\n"))
+""")
+
+    def test_owners_looked_up_together_keep_their_prompts(self):
+        self.drive("""
+for (let i = 0; i < 127; i++) {
+  await h.prompt("ses_o" + i, "msg_o" + i, "owner work")
+  await h.step("ses_o" + i, true)
+}
+await Promise.all([h.prompt("ses_x", "msg_x", "x work"), h.prompt("ses_y", "msg_y", "y work")])
+await new Promise(done => setTimeout(done, 20))
+await h.step("ses_x", true)
+await h.step("ses_y", true)
+const starts = Object.fromEntries(calls("coordination:TurnStart").map(e => [e.session_id, e.turn_id]))
+assert.equal(starts.ses_x, "msg_x")
+assert.equal(starts.ses_y, "msg_y")
+assert.deepEqual(calls("memory:SessionStart").slice(-2).map(e => e.prompt).sort(), ["x work", "y work"])
+await h.cleanup()
+""")
+
     def test_many_subagents_do_not_push_out_an_active_session(self):
         self.drive("""
 const children = async (from, to) => {

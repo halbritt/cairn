@@ -76,8 +76,11 @@ a memory call while another one for the session holds its state. Captures run
 one at a time after the dialogue is read; recall does not wait for them. An
 interrupted, failed or deleted session is handled as soon as its event
 arrives, whatever other sessions are doing, and the event applies to the turn
-that was open at that moment. That session's next turn starts after the event
-has settled.
+that was open at that moment. A turn exists from its first step, so an event
+also finds a turn that is still waiting to start; such a turn is not started.
+That session's next turn starts after the event has settled. Compaction waits
+until the dialogue has been read, so the capture keeps what the summary
+replaces.
 
 When the plugin cannot deliver a `TurnEnd` reminder (the execution failed or
 was interrupted, three continuations were used, OpenCode refused the message,
@@ -103,9 +106,10 @@ after the turn, and OpenCode stops the server's process group with it. When the
 server stops, each session leaves after its turn has settled, and the plugin's
 cleanup returns once every capture has received its input; a capture that is
 still running when the server exits continues on its own. A capture still
-waiting behind another capture of the same session starts at once; the Go
-engine refuses it while the earlier one runs, and the session's next capture
-includes that dialogue.
+waiting behind another capture of the same session starts at once, and the Go
+engine refuses it while the earlier one runs. Capture is best effort: the
+refused dialogue is saved only if the session captures again before its
+history is compacted or cut to the newest 64 messages and 24,000 bytes.
 
 ## Turn it off
 

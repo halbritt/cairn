@@ -13,7 +13,7 @@ export async function start({ plugin, directory, project = directory, sessions =
   const toolHooks = {}
   const synthetics = []
   const warnings = []
-  const host = { failSynthetic: false }
+  const host = { failSynthetic: false, contextDelay: 0 }
   const queued = []
   let wake
   let ended = false
@@ -33,7 +33,11 @@ export async function start({ plugin, directory, project = directory, sessions =
     session: {
       hook: (name, callback) => { hooks[name] = callback },
       get: async ({ sessionID }) => ({ id: sessionID, location: { directory }, ...(sessions[sessionID] ?? {}) }),
-      context: async ({ sessionID }) => history[sessionID] ?? [],
+      context: async ({ sessionID }) => {
+        // The history is read when the delay ends, as a slow read would see it.
+        if (host.contextDelay) await new Promise(done => setTimeout(done, host.contextDelay))
+        return history[sessionID] ?? []
+      },
       synthetic: async input => {
         if (host.failSynthetic) throw new Error("synthetic refused by the host")
         synthetics.push(input)
@@ -47,7 +51,7 @@ export async function start({ plugin, directory, project = directory, sessions =
   const loaded = await import(pathToFileURL(plugin).href + "?" + randomUUID())
   const cleanup = await loaded.default.setup(ctx)
   return {
-    host, hooks, toolHooks, synthetics, warnings, cleanup, sessions,
+    host, hooks, toolHooks, synthetics, warnings, cleanup, sessions, history,
     restore: () => { console.warn = warn },
     prompt: (sessionID, messageID, text, delivery = "steer") =>
       hooks.prompt({ sessionID, messageID, prompt: { text }, delivery }),
