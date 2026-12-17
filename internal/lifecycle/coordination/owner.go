@@ -274,6 +274,9 @@ func OwnerProcessViewAt(root string, startPID int, cfg OwnerConfig, declaredHost
 					return view, nil
 				}
 			}
+			if cfg.Harness == "muse" && len(cfg.ProcessNames) == 0 && (isMuseProcessName(view.Comm) || view.Exe != "" && isMuseProcessName(filepath.Base(view.Exe))) {
+				return view, nil
+			}
 			if view.Exe != "" {
 				for _, directory := range directories {
 					if purePosixParent(view.Exe) == directory {
@@ -285,6 +288,12 @@ func OwnerProcessViewAt(root string, startPID int, cfg OwnerConfig, declaredHost
 		pid = view.Parent
 	}
 	return ProcView{}, &CoordinationError{Code: "INVALID_HOST", Message: "native process is not an observed ancestor"}
+}
+
+// isMuseProcessName matches Muse's versioned binary (muse-bin-<version>; the
+// kernel truncates comm to 15 bytes) and its launcher name.
+func isMuseProcessName(name string) bool {
+	return name == "muse" || strings.HasPrefix(name, "muse-bin-")
 }
 
 func processGone(err error) bool {

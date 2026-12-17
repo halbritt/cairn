@@ -1,6 +1,7 @@
 // cairn-lifecycle is the private receipt-selected activation and coordination
 // image. It exposes no store or public command dispatcher; cairn itself exposes
-// no public lifecycle subcommand.
+// no public lifecycle subcommand. "hook" is the shared entry that harness
+// plugin packages call for every native hook event.
 // Operator bootstrap uses a fresh selected-unit fence; it opens no database.
 package main
 
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/halbritt/cairn/internal/lifecycle/activationipc"
+	"github.com/halbritt/cairn/internal/lifecycle/harnesshook"
 	"github.com/halbritt/cairn/internal/lifecycle/inboxipc"
 	"github.com/halbritt/cairn/internal/lifecycle/memoryhost"
 	"github.com/halbritt/cairn/internal/lifecycle/transcript"
@@ -36,6 +38,9 @@ func run(args []string, input io.Reader, output, diagnostic io.Writer) int {
 			return memoryhost.RunChecked(context.Background(), args[1:], input, output, diagnostic)
 		}
 		return memoryhost.Run(context.Background(), args[1:], input, output, diagnostic)
+	}
+	if len(args) > 0 && args[0] == "hook" {
+		return harnesshook.RunArgs(context.Background(), args[1:], input, output, diagnostic)
 	}
 	if len(args) > 0 && args[0] == "coordination" {
 		return transcript.RunCoordinationProcess(context.Background(), args[1:], input, output, diagnostic)

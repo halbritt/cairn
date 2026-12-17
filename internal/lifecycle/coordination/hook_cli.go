@@ -570,6 +570,14 @@ func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation
 	if sameProc && value.Truth(config.Get("_role_launch")) {
 		state.Set("host_managed_wake", value.Boolean(true))
 	}
+	if value.SameText(observation.Get("phase"), "idle") && sameProc && !value.Truth(state.Get("retired")) && repeatedIdleCallback(config, state, event) {
+		// Another copy of the turn end that delivered: the next distinct turn
+		// end settles the delivery.
+		if errOut != nil {
+			_, _ = fmt.Fprintln(errOut, "Cairn coordination diagnostic: phase=idle outcome=repeated_callback")
+		}
+		return value.Mapping(), nil
+	}
 	if value.SameText(observation.Get("phase"), "leave") {
 		if value.Truth(state) && sameProc && !value.Truth(state.Get("retired")) {
 			if err := c.finishProcessExit(ctx, ns, "turn_ended", 1500*time.Millisecond); err != nil {
@@ -854,6 +862,9 @@ func (c *CLI) handleHookPostSession(ctx context.Context, ns *NativeSession, conf
 	if isCompactionEpochReset(observation, event) || value.Truth(observation.Get("documentarian_checkpoint")) {
 		advanceCompactionEpoch(state, event)
 	}
+	if value.SameText(observation.Get("phase"), "busy") {
+		nativePop(state, idleDeliveryCallback)
+	}
 	if err := ns.Save(); err != nil {
 		return nil, err
 	}
@@ -966,6 +977,10 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 			pack := c.documentarianWakePack(ctx, config, state, errOut)
 			inbox += pack.text
 			if err := c.prepareWakePackOutput(ctx, ns, config, pack, inbox); err != nil {
+				return nil, err
+			}
+			rememberIdleDelivery(config, state, event)
+			if err := ns.Save(); err != nil {
 				return nil, err
 			}
 			dec := "block"

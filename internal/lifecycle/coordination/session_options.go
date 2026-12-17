@@ -175,7 +175,7 @@ func sessionDigestWindowValid(v *value.Value) (int, bool) {
 }
 
 func supportsCompactInbox(harness string) bool {
-	return nativeContains([]string{"codex", "claude", "agy", "opencode", "hermes"}, harness)
+	return nativeContains([]string{"codex", "claude", "agy", "opencode", "hermes", "muse"}, harness)
 }
 
 func sessionIntOne(v *value.Value) bool {

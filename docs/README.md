@@ -79,7 +79,9 @@ see [plans](plans/README.md). The delivered Swarm View contract lives in
 Use the [CLI reference](reference/cli.md), [HTTP API reference](reference/api-rest.md),
 and [MCP tool reference](reference/mcp-tools.md) for interface details. The
 [lifecycle capability map](reference/lifecycle-slices.md) describes the shared Go
-lifecycle mechanisms and checked memory caller boundaries.
+lifecycle mechanisms and checked memory caller boundaries. The
+[shared harness hook entry](reference/harness-hook.md) is the one hook command
+that harness packages call, and the hook selection an installer writes for it.
 
 The feature references below cover behavior, configuration, and failure paths.
 

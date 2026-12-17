@@ -4,8 +4,10 @@
 fully-idle `Stop` callbacks against receipt-checked private Go coordination.
 It runs in the existing hybrid-runtime isolation wrapper with a disposable
 home, a scripted Gemini HTTP provider and a synthetic Cairn API. It uses no
-model account, real inference or production installation. Agy has no ordinary
-lifecycle memory hook.
+model account, real inference or production installation. This fixture covers
+the staged coordination hooks only; recall and inbox delivery through the
+shared harness hook entry are covered by `scripts/check_harness_hooks.py` (see
+[shared harness hook entry](../reference/harness-hook.md)).
 
 These native observations use a frozen Agy 1.5.7 executable, SHA-256
 `5df525a2d6908989c57b897723caea66e00d7c4d2e24411f91ad306989574642`.

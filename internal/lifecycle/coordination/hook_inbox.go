@@ -332,6 +332,7 @@ func (c *CLI) settleIdleInboxContext(ctx context.Context, ns *NativeSession, con
 			}
 		}
 		state.Set("delivered_since_idle", value.Boolean(false))
+		nativePop(state, idleDeliveryCallback)
 		return value.Text(""), ns.Save()
 	}
 	return value.Text(""), nil
@@ -420,7 +421,7 @@ func (c *CLI) inboxContext(ctx context.Context, config, state *value.Value, stat
 		if value.Truth(state.Get("delivered_since_idle")) || value.Truth(state.Get("inbox_intent")) {
 			return c.settleIdleInboxContext(ctx, ns, config, state, statePath, observation)
 		}
-		if !nativeContains([]string{"codex", "claude", "hermes", "agy"}, nativeText(config.Get("harness"))) {
+		if !nativeContains([]string{"codex", "claude", "hermes", "agy", "muse"}, nativeText(config.Get("harness"))) {
 			return value.Text(""), nil
 		}
 	}

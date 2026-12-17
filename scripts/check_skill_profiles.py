@@ -321,7 +321,8 @@ def check(binary, root, base_environment):
     check_opencode_permission('opencode/memory-only', permission, names, ('cairn_search', 'cairn_pull'))
     # Muse launches the facade itself; messaging is on unless CAIRN_MESSAGING=0.
     muse_env = dict(env, CAIRN_BIN=binary, CAIRN_SOCKET=str(root / 'api.sock'), CAIRN_TOKEN_FILE=str(token_file),
-                    CAIRN_REPO='fixture:skill-profiles', CAIRN_REGISTER='0', CAIRN_HOME=str(root))
+                    CAIRN_REPO='fixture:skill-profiles', CAIRN_REGISTER='0', CAIRN_HOME=str(root),
+                    MUSE_SESSION_ID='0f3c2b1a-5d4e-4f60-8a7b-9c0d1e2f3a4b')
     for mode, messaging in (('messaging', '1'), ('memory', '0')):
         names, _, _, _ = served(f'muse/{mode}', ['sh', str(REPO / 'integrations/muse/mcp/launch.sh')],
                                 dict(muse_env, CAIRN_MESSAGING=messaging), MODES[mode][0],

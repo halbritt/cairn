@@ -93,7 +93,7 @@ func ValidateConfig(config *value.Value) (*value.Value, error) {
 		}
 	}
 	h := nativeText(config.Get("harness"))
-	if !nativeContains([]string{"codex", "claude", "agy", "opencode", "hermes"}, h) || !value.Truth(config.Get("repo")) || !value.Truth(config.Get("binding")) {
+	if !nativeContains([]string{"codex", "claude", "agy", "opencode", "hermes", "muse"}, h) || !value.Truth(config.Get("repo")) || !value.Truth(config.Get("binding")) {
 		return fail("harness, collection and binding required")
 	}
 	if v := config.Get("opencode_cancel_enabled"); v != nil && (h != "opencode" || v.Kind != value.Bool) {
@@ -108,7 +108,7 @@ func ValidateConfig(config *value.Value) (*value.Value, error) {
 	if v := config.Get("display_only_cues"); v != nil && v.Kind != value.Bool {
 		return fail("display_only_cues requires a boolean")
 	}
-	compactCapable := nativeContains([]string{"codex", "claude", "agy", "opencode", "hermes"}, h) && value.Truth(config.Get("native_delivery"))
+	compactCapable := nativeContains([]string{"codex", "claude", "agy", "opencode", "hermes", "muse"}, h) && value.Truth(config.Get("native_delivery"))
 	if v := config.Get("compact_inbox_version"); v != nil && (v.Kind != value.Int || v.Integer != "1" || !compactCapable) {
 		return fail("compact_inbox_version 1 requires supported native delivery")
 	}
@@ -186,8 +186,17 @@ func LoadConfig(host *Host, path string) (*value.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ValidateConfig(v)
+	config, err := ValidateConfig(v)
+	if err == nil && nativeContains(checkedOnlyHarnesses, nativeText(config.Get("harness"))) {
+		// Muse coordination runs only through a receipt-checked launcher;
+		// this unchecked entry refuses it as it always has.
+		return nil, nativeRefusal("INVALID_CONFIG", "harness, collection and binding required")
+	}
+	return config, err
 }
+
+// checkedOnlyHarnesses are accepted only by the receipt-checked entry.
+var checkedOnlyHarnesses = []string{"muse"}
 
 func (c *CLI) loadConfig(path string) (*value.Value, error) {
 	if c.Compatibility != nil {

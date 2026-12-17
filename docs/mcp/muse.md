@@ -43,18 +43,56 @@ pinned Cairn binary instead of the first `cairn` on `PATH`. Set
 tools. The token bytes stay in the token file. Only its path is passed to
 Cairn.
 
-With messaging on, the launcher registers this conversation before the
-server starts. It passes `--native-session` with Muse's own
-`MUSE_SESSION_ID`, registers that ID under the `muse-plugin` binding,
-heartbeats every 25 seconds while the server runs, and leaves when the
-server exits. That is the lightweight path from
-[agent sessions](../agent-sessions.md): no lifecycle hooks, and the
-session appears in `cairn_agents` with harness `muse` while it runs.
-Set `CAIRN_REGISTER=0` to skip registration. If registration fails, the
-memory tools still start, but `cairn_agents` with `self`, `cairn_inbox`,
-and the other self-scoped tools refuse with `IDENTITY_UNKNOWN` until the
-session registers. Registration installs no delivery, so the agent reads
-its inbox by calling the tools.
+With messaging on, the launcher passes `--native-session` with Muse's own
+`MUSE_SESSION_ID` and removes any inherited `CLAUDE_CODE_SESSION_ID`, so a
+Muse started from a Claude Code session never adopts the parent's identity.
+When `MUSE_SESSION_ID` is unset, the launcher serves the memory tools only and
+says so on stderr, because the server must not resolve `self` from a parent
+process. Without [lifecycle hooks](#lifecycle-hooks), it also registers that ID under
+the `muse-plugin` binding before the server starts, heartbeats every 25
+seconds while the server runs, and leaves when the server exits. That is the
+lightweight path from [agent sessions](../agent-sessions.md): the session
+appears in `cairn_agents` with harness `muse` while it runs, and the agent
+reads its inbox by calling the tools. Set `CAIRN_REGISTER=0` to skip
+registration. If registration fails, the memory tools still start, but
+`cairn_agents` with `self`, `cairn_inbox`, and the other self-scoped tools
+refuse with `IDENTITY_UNKNOWN` until the session registers.
+
+## Lifecycle hooks
+
+The plugin declares Muse hooks for `SessionStart`, `UserPromptSubmit`, `Stop`
+and `SessionEnd`. Each calls the
+[shared harness hook entry](../reference/harness-hook.md),
+`cairn-lifecycle hook --harness muse`, which runs receipt-checked recall and
+coordination launchers. A session then gets:
+
+- recall of standing decisions and preferences at session start, and of notes
+  for each prompt, added by Muse as developer context;
+- inbox delivery at turn boundaries: an item pending at the end of a turn
+  makes Muse continue once with the item as context;
+- leave at session end.
+
+The hooks save no notes; save selected notes with the Cairn tools.
+
+The hooks act only when an installer has written a hook selection at
+`$HOME/.config/cairn/lifecycle/muse/hook-selection.json` and `cairn-lifecycle`
+is on `PATH` or in `$HOME/.local/bin`. Otherwise they reply `{}`. The hook
+selection page lists what the installer writes. With a selection present, the
+hooks are the only registrar: the MCP launcher never registers the session,
+even with `CAIRN_REGISTER=1`, so one session has one inbox. Install the plugin
+once: a second declaration of the same hooks runs each of them twice.
+
+Muse runs plugin hooks only after you approve them; an installer does not
+approve them for you. Review the hooks, then approve them, and again after
+each plugin update:
+
+```sh
+muse plugins approve cairn
+```
+
+Muse has no idle wake transport, so an item that arrives while the session is
+idle waits for the next turn. Tool observation and bound recall are not
+available for Muse.
 
 The copy of `cairn` the launcher runs must already accept
 `--client-harness muse`, and the API database must be at schema version 108

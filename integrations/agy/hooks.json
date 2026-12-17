@@ -1,0 +1,25 @@
+{
+  "cairn-lifecycle": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "sh ./hooks/cairn-hook.sh SessionStart",
+        "timeout": 20
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "sh ./hooks/cairn-hook.sh PreInvocation",
+        "timeout": 35
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "sh ./hooks/cairn-hook.sh Stop",
+        "timeout": 20
+      }
+    ]
+  }
+}

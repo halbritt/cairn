@@ -358,7 +358,10 @@ caller, for example any bound OpenCode memory row, refuses with
 keeps its 12,000-byte `additionalContextLimit` on SessionStart and
 UserPromptSubmit and its asynchronous Stop row.
 
-Agy stages only its existing coordination `PreInvocation` and `Stop` hooks,
+This hook stager publishes Agy's coordination rows only. Agy recall uses the
+[shared harness hook entry](../reference/harness-hook.md), whose
+selection `stage_harness_hook_selection` writes. Here Agy stages only its
+existing coordination `PreInvocation` and `Stop` hooks,
 each with a 15-second timeout and an explicit `--event` argument. It uses the
 `cairn-coordination` object, whose event values are lists of command hooks.
 Only the selected previous command is replaced; unrelated entries, events and

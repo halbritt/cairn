@@ -84,7 +84,7 @@ func inboxMeterRequest(config, meter *value.Value) (core.RecallObservationReques
 			return body, errors.New("invalid materialized inbox meter field")
 		}
 	}
-	if !inboxUUID(meter.Get("request_id")) || !value.SameText(meter.Get("repo"), text(config.Get("repo"))) || !value.SameText(meter.Get("method"), "cairn-lifecycle/inbox-recall-meter/1") || !contains([]string{"codex", "claude", "opencode", "hermes", "agy"}, text(meter.Get("harness"))) || !value.SameText(meter.Get("hook_event"), "UserPromptSubmit") || !contains([]string{"completed", "error", "timeout"}, text(meter.Get("status"))) {
+	if !inboxUUID(meter.Get("request_id")) || !value.SameText(meter.Get("repo"), text(config.Get("repo"))) || !value.SameText(meter.Get("method"), "cairn-lifecycle/inbox-recall-meter/1") || !contains([]string{"codex", "claude", "opencode", "hermes", "agy", "muse"}, text(meter.Get("harness"))) || !value.SameText(meter.Get("hook_event"), "UserPromptSubmit") || !contains([]string{"completed", "error", "timeout"}, text(meter.Get("status"))) {
 		return body, errors.New("invalid materialized inbox meter identity")
 	}
 	harness := text(config.Get("harness"))

@@ -27,6 +27,9 @@ use a launcher that supplies new labels.
 Start a fresh Agy session and follow the
 [read and write checks](overview.md#verify-the-connection).
 
+For automatic recall and inbox delivery, install the hook package described
+in [Agy setup](../agy.md#lifecycle-hooks).
+
 ### Native Windows plugin
 
 The [Cairn for Windows plugin](../../plugins/cairn-antigravity-windows/README.md)

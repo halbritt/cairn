@@ -1,0 +1,10 @@
+{
+  "name": "cairn-lifecycle",
+  "displayName": "Cairn lifecycle hooks",
+  "version": "0.1.0",
+  "description": "Cairn recall and inbox delivery at Antigravity's SessionStart, PreInvocation and Stop hooks.",
+  "author": {
+    "name": "Cairn maintainers"
+  },
+  "repository": "https://github.com/halbritt/cairn"
+}

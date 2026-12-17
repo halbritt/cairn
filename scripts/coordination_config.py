@@ -432,7 +432,7 @@ def stage_bound_go_lifecycle(stager, lifecycle_binary, install_root, mem, coord)
     )
 
 
-def stage_unbound_go_memory(stager, lifecycle_binary, install_root, mem, coord=None):
+def stage_unbound_go_memory(stager, lifecycle_binary, install_root, mem, coord=None, coordination_launchers=False):
     import importlib.util
     import shutil
     import uuid
@@ -481,9 +481,54 @@ def stage_unbound_go_memory(stager, lifecycle_binary, install_root, mem, coord=N
     selection = json.loads((gen_path / "selection.json").read_text())
     receipt = json.loads((gen_path / "receipt.json").read_text())
     image = receipt["binary"]["path"]
-    return dict(
+    result = dict(
         selection=staged,
         memory_launcher=hooks.checked_go_launcher(str(Path(stager).resolve()), image, "memory", selection["anchors"]["memory:0:13"]["vector"])[0],
         capture_launcher=hooks.checked_go_launcher(str(Path(stager).resolve()), image, "memory-capture", selection["anchors"]["memory:0:150"]["vector"])[0],
         memory_config=Path(receipt["memory_config"]["path"]),
     )
+    if coordination_launchers:
+        result.update(
+            coord_launchers={timeout: hooks.checked_go_launcher(str(Path(stager).resolve()), image, "coordination", selection["anchors"]["coordination:1:%d" % timeout]["vector"])[0]
+                             for timeout in (2, 15)},
+            coord_config=Path(receipt["coordination_configs"][0]["path"]),
+        )
+    return result
+
+
+# Events each harness package declares to `cairn-lifecycle hook`, by role:
+# coordination rows name the native event and its timeout, memory rows name
+# the lifecycle event the adapter sends and its checked 13-second recall frame.
+# No row saves notes: capture for these harnesses is not part of this change.
+HARNESS_HOOK_ROWS = {
+    "muse": dict(
+        coordination={"SessionStart": 15, "UserPromptSubmit": 15, "Stop": 15, "SessionEnd": 2},
+        memory={"SessionStart": 13, "UserPromptSubmit": 13}),
+    "agy": dict(
+        coordination={"PreInvocation": 15, "Stop": 15},
+        memory={"SessionStart": 13, "UserPromptSubmit": 13}),
+}
+
+
+def stage_harness_hook_selection(stager, lifecycle_binary, install_root, mem, coord):
+    """Stage one unbound checked generation and return the hook selection
+    (cairn.harness-hook-selection/1) that `cairn-lifecycle hook` reads.
+
+    Every row is a receipt-checked launcher: recall uses the memory entry and
+    inbox handling the coordination entry, each verifying the pinned image,
+    configuration and launcher."""
+    harness = mem["harness"]
+    if harness not in HARNESS_HOOK_ROWS or coord.get("harness") != harness:
+        raise ValueError("unsupported harness hook selection")
+    if mem.get("inbox_recall_binding") or coord.get("inbox_recall_binding"):
+        raise ValueError("harness hook selections are unbound")
+    staged = stage_unbound_go_memory(stager, lifecycle_binary, install_root, mem, coord, coordination_launchers=True)
+    rows = []
+    for event, timeout in HARNESS_HOOK_ROWS[harness]["coordination"].items():
+        argv = [staged["coord_launchers"][timeout], "hook", "--config", str(staged["coord_config"])]
+        if harness == "agy":
+            argv += ["--event", event]
+        rows.append(dict(role="coordination", event=event, argv=argv, timeout=timeout))
+    for event, timeout in HARNESS_HOOK_ROWS[harness]["memory"].items():
+        rows.append(dict(role="memory", event=event, argv=[staged["memory_launcher"]], timeout=timeout))
+    return dict(schema="cairn.harness-hook-selection/1", harness=harness, hooks=rows)

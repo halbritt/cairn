@@ -55,7 +55,7 @@ func VerifyOrdinary(ctx context.Context, in OrdinarySelection) (_ *OrdinarySnaps
 	}()
 	memory := snapshot.Config
 	harness, mode, fallback := memory.Get("harness"), memory.Get("recall_mode"), memory.Get("semantic_fallback")
-	supported := value.SameText(harness, "opencode") || value.SameText(harness, "claude") || value.SameText(harness, "hermes") || value.SameText(harness, "codex")
+	supported := value.SameText(harness, "opencode") || value.SameText(harness, "claude") || value.SameText(harness, "hermes") || value.SameText(harness, "codex") || value.SameText(harness, "muse") || value.SameText(harness, "agy")
 	agentTools := supported && value.SameText(mode, "agent_tools")
 	ambient := supported && (mode == nil || value.SameText(mode, "ambient")) && (fallback == nil || fallback.Kind == value.Bool)
 	if !agentTools && !ambient {

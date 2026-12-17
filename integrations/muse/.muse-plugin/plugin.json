@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "name": "cairn",
   "displayName": "Cairn",
-  "version": "0.2.2",
-  "description": "Shared memory and agent coordination for Muse through the Cairn MCP tools and skill.",
+  "version": "0.3.0",
+  "description": "Shared memory and agent coordination for Muse: the Cairn MCP tools and skill, with recall and inbox delivery at lifecycle hooks.",
   "compat": {
     "source": "native",
     "manifestDir": ".muse-plugin"
@@ -17,7 +17,44 @@
       }
     ],
     "commands": [],
-    "hooks": [],
+    "hooks": [
+      {
+        "id": "cairn-session-start",
+        "event": "SessionStart",
+        "command": [
+          "sh",
+          "hooks/session-start.sh"
+        ],
+        "timeoutMs": 35000
+      },
+      {
+        "id": "cairn-prompt",
+        "event": "UserPromptSubmit",
+        "command": [
+          "sh",
+          "hooks/prompt.sh"
+        ],
+        "timeoutMs": 35000
+      },
+      {
+        "id": "cairn-stop",
+        "event": "Stop",
+        "command": [
+          "sh",
+          "hooks/stop.sh"
+        ],
+        "timeoutMs": 20000
+      },
+      {
+        "id": "cairn-session-end",
+        "event": "SessionEnd",
+        "command": [
+          "sh",
+          "hooks/session-end.sh"
+        ],
+        "timeoutMs": 20000
+      }
+    ],
     "mcpServers": [
       {
         "id": "cairn",

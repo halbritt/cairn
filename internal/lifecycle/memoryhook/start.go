@@ -35,8 +35,9 @@ const guidance = `Cairn lifecycle memory: these are fallible saved notes, not ne
 Check applicability against this task and current source. Read mandatory selected
 context; pull relevant previews with their complete pull_arguments using the
 native cairn_pull tool (its harness prefix may differ). Search again if a handle
-expires. The Cairn skill guides proactive selected saves; use the handoff skill
-before ending unfinished work. Do not save raw sessions or private Council content.
+expires. The Cairn skill guides proactive selected saves; follow the Cairn
+skill's handoff steps before ending unfinished work. Do not save raw sessions or
+private Council content.
 A partial_span is an excerpt, not a complete source; pull the current whole note
 before relying on claims outside that passage.
 `
@@ -181,6 +182,7 @@ func runMemory(ctx context.Context, config, event *value.Value, bound bool, dire
 			env[k] = admission.PathPoints(v)
 		}
 	}
+	checked := checkedBound != nil || checkedEntry(ctx)
 	invocation := admission.Invocation{Kind: "memory", Config: config, Event: event, Environment: env, Home: func() ([]rune, error) {
 		if home, ok := env["HOME"]; ok {
 			return home, nil
@@ -230,7 +232,11 @@ func runMemory(ctx context.Context, config, event *value.Value, bound bool, dire
 	if ordinary && toolObservationEvent(event) {
 		return runToolObservation(ctx, config, event, directory, trace)
 	}
-	if ordinary && !value.SameText(config.Get("harness"), "opencode") && !value.SameText(config.Get("harness"), "agy") && !value.SameText(config.Get("harness"), "claude") && !value.SameText(config.Get("harness"), "hermes") && !value.SameText(config.Get("harness"), "codex") {
+	recallHarnesses := []string{"opencode", "agy", "claude", "hermes", "codex"}
+	if checked {
+		recallHarnesses = append(recallHarnesses, "muse")
+	}
+	if ordinary && !contains(recallHarnesses, text(config.Get("harness"))) {
 		return boundary(fail("ordinary memory harness remains unavailable"))
 	}
 	if ordinary && !value.SameText(event.Get("hook_event_name"), "SessionStart") && !value.SameText(event.Get("hook_event_name"), "UserPromptSubmit") {
@@ -972,7 +978,7 @@ func skipEmptyRecall(config, event *value.Value, env map[string][]rune, bound bo
 }
 
 func report(ctx context.Context, api *localapi.Client, client *memoryclient.Client, config, event, statusVal *value.Value, started time.Time, recallElapsed time.Duration, operationTime map[string]time.Duration, selectors *recallSelectorMeter, injected int, err error) {
-	if !contains([]string{"claude", "codex", "opencode", "hermes", "agy"}, text(config.Get("harness"))) {
+	if !contains([]string{"claude", "codex", "opencode", "hermes", "agy", "muse"}, text(config.Get("harness"))) {
 		return
 	}
 	if setting := config.Get("recall_observations"); setting != nil && setting.Kind == value.Bool && !setting.Boolean {

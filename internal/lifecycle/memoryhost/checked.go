@@ -82,7 +82,10 @@ func RunChecked(parent context.Context, args []string, input io.Reader, out, dia
 	codex := value.SameText(snapshot.Config().Get("harness"), "codex")
 	mode := snapshot.Config().Get("recall_mode")
 	opencodeAmbient := value.SameText(snapshot.Config().Get("harness"), "opencode") && (mode == nil || value.SameText(mode, "ambient"))
-	if (hermes || opencodeAmbient) && snapshot.Bound() {
+	// Muse and Antigravity run unbound recall only; their adapter sends only
+	// SessionStart and UserPromptSubmit to this entry.
+	recallOnly := value.SameText(snapshot.Config().Get("harness"), "muse") || value.SameText(snapshot.Config().Get("harness"), "agy")
+	if (hermes || opencodeAmbient || recallOnly) && snapshot.Bound() {
 		return refuse()
 	}
 	if !snapshot.Bound() && timeout != 13*time.Second {
@@ -110,7 +113,7 @@ func RunChecked(parent context.Context, args []string, input io.Reader, out, dia
 	}
 	recallEvent := value.SameText(event.Get("hook_event_name"), "SessionStart") || value.SameText(event.Get("hook_event_name"), "UserPromptSubmit")
 	postToolEvent := value.SameText(event.Get("hook_event_name"), "PostToolUse") || value.SameText(event.Get("hook_event_name"), "PostToolUseFailure")
-	if !snapshot.Bound() && (claude || hermes || codex || opencodeAmbient) && !recallEvent && !((claude || hermes || opencodeAmbient) && postToolEvent) {
+	if !snapshot.Bound() && (claude || hermes || codex || opencodeAmbient || recallOnly) && !recallEvent && !((claude || hermes || opencodeAmbient) && postToolEvent) {
 		return refuse()
 	}
 	directory, err := os.Getwd()

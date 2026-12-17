@@ -20,9 +20,18 @@ func RunOrdinary(ctx context.Context, config, event *value.Value, directory stri
 }
 
 // RunCheckedOrdinary receives the snapshot after the host verifies H/V/L/D and
-// its unbound receipt selection. Hermes/Codex recall requires that checked host.
+// its unbound receipt selection. Hermes, Codex and Muse recall require that
+// checked host.
 func RunCheckedOrdinary(ctx context.Context, config, event *value.Value, directory string, environment []string) Result {
-	return runMemory(ctx, config, event, false, directory, environment, true, nil)
+	return runMemory(context.WithValue(ctx, checkedEntryKey{}, true), config, event, false, directory, environment, true, nil)
+}
+
+type checkedEntryKey struct{}
+
+// checkedEntry reports whether a receipt-checked host runs this cell.
+func checkedEntry(ctx context.Context) bool {
+	checked, _ := ctx.Value(checkedEntryKey{}).(bool)
+	return checked
 }
 
 // HostFailure preserves Source's optional public failure. A process panic or

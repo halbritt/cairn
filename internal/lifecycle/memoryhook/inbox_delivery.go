@@ -755,7 +755,7 @@ func inboxCommand(config *value.Value, id inboxIdentity, compact bool) (*value.V
 }
 
 func sessionCompactInboxEnabled(config *value.Value, session string) (bool, error) {
-	capable := (value.SameText(config.Get("harness"), "codex") || value.SameText(config.Get("harness"), "claude") || value.SameText(config.Get("harness"), "agy") || value.SameText(config.Get("harness"), "opencode") || value.SameText(config.Get("harness"), "hermes")) && value.Truth(config.Get("native_delivery"))
+	capable := (value.SameText(config.Get("harness"), "codex") || value.SameText(config.Get("harness"), "claude") || value.SameText(config.Get("harness"), "agy") || value.SameText(config.Get("harness"), "opencode") || value.SameText(config.Get("harness"), "hermes") || value.SameText(config.Get("harness"), "muse")) && value.Truth(config.Get("native_delivery"))
 	compact := capable && number(config.Get("compact_inbox_version")) == 1
 	if session == "" {
 		return compact, nil
