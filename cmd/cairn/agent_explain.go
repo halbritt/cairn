@@ -59,7 +59,7 @@ var (
 // are limited by encoded bytes as well as count, so the number of pages is not
 // bounded by limit; the chain is bounded by its cumulative candidates instead,
 // and every continued page must make forward progress.
-const explainMaxCandidates = 10000
+const explainMaxCandidates = core.MaxScopedCandidates
 
 // explainEvidenceLimit bounds each caller-supplied evidence file; it is
 // enforced while reading.

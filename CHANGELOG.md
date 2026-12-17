@@ -10,6 +10,18 @@ installation with `cairn version`; use
 See [build identity](docs/build-identity.md) for unstamped builds and MCP
 processes.
 
+## Unreleased
+
+- Search no longer stops when a scope passes 10,000 active notes
+  (CAIRN-1114). Every search, pull and launch check in a larger scope used to
+  fail with `BUDGET_REFUSED`. A scope of up to 15,000 notes is now evaluated
+  whole, with about 60% less server CPU per note. A larger scope evaluates its
+  privileged notes and the newest, most specific ordinary notes up to that
+  limit, plus any exact references, and counts the rest in
+  `omitted.SCAN_LIMIT`. See [scope size](docs/index-and-pull.md#scope-size).
+  Older binaries cannot inspect or reconstruct a receipt with more than 10,000
+  candidates, or reconstruct one that counts `SCAN_LIMIT`.
+
 ## v0.1.2
 
 - On x86-64, the [curl installer](docs/install.md#if-search-by-meaning-is-off)

@@ -84,15 +84,17 @@ func TestIDFWeightBoundsAndBinaryTerms(t *testing.T) {
 	}{
 		{0, 0, 0, true}, {1, 1, 0, true}, {3, 0, 0, true},
 		{2, 1, 693147, true}, {3, 1, 1098612, true}, {10000, 1, 9210340, true},
-		{10001, 1, 0, false}, {2, 3, 0, false}, {-1, 0, 0, false},
+		// The scan bound rose from 10,000 to MaxScopedCandidates (CAIRN-1114).
+		{10001, 1, 9210440, true}, {100000, 1, 11512925, true}, {100000, 100000, 0, true},
+		{100001, 1, 0, false}, {2, 3, 0, false}, {-1, 0, 0, false},
 	} {
 		got, valid := idfWeight(tc.n, tc.df)
 		if got != tc.want || valid != tc.valid {
 			t.Fatalf("weight(%d,%d) = %d,%v", tc.n, tc.df, got, valid)
 		}
 	}
-	if math.Round(1_000_000*math.Log(2)) != 693147 {
-		t.Fatal("golden log changed")
+	if math.Round(1_000_000*math.Log(2)) != 693147 || MaxScopedCandidates != 100000 || maxIDFWeight != 11512925 {
+		t.Fatal("golden log or scan bound changed")
 	}
 	terms := rankingTerms("what DATABASE directory provenance provenance", "binary-idf-scope-recency/1")
 	if len(terms) != 3 || terms["what"] || !terms["provenance"] {
@@ -131,7 +133,7 @@ func TestIDFSnapshotRejectsCorruptionAndCountsZeroMatches(t *testing.T) {
 		func(s *IDFSnapshot) { s.CohortSHA256 = "invalid" },
 		func(s *IDFSnapshot) { s.Terms[0].DF++ },
 		func(s *IDFSnapshot) { s.Terms[0].Weight = -1 },
-		func(s *IDFSnapshot) { s.Terms[0].Weight = 9_210_342 },
+		func(s *IDFSnapshot) { s.Terms[0].Weight = maxIDFWeight + 1 },
 		func(s *IDFSnapshot) { slices.Reverse(s.Terms) },
 	} {
 		copy := *snapshot

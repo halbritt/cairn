@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/google/uuid"
@@ -452,17 +453,12 @@ func (s *Store) collectCandidates(ctx context.Context, tx pgx.Tx, req CompileReq
 		p.PolicyRevision = policy
 		p.OptionalLimit = min(req.AvailableTokens*policy.Rules.OptionalPercent/100, policy.Rules.OptionalMaxTokens)
 	}
-	rows, err := tx.Query(ctx, `SELECT m.record_id::text FROM cairn.memory_record m JOIN cairn.record_version v ON v.record_id=m.record_id AND v.version=m.current_version
- WHERE v.repo=$1 AND v.task_id IN ('*',$2) AND v.run_id IN ('*',$3) AND m.lifecycle='active' AND NOT EXISTS(SELECT FROM cairn.documentarian_recall_excluded unavailable WHERE (unavailable.record_id,unavailable.version)=(v.record_id,v.version)) ORDER BY m.record_id LIMIT 10001`, req.Scope.Repo, req.Scope.TaskID, req.Scope.RunID)
+	ids, unscanned, err := s.scopedCandidateIDs(ctx, tx, req.Scope, dest, req.ExactRefs)
 	if err != nil {
 		return p, nil, err
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return p, nil, err
-	}
-	if len(ids) > 10000 {
-		return p, nil, failure("BUDGET_REFUSED", "repository selection exceeds bounded scan; narrow task scope")
+	if unscanned > 0 {
+		p.Omitted[ScanLimitReason] = unscanned
 	}
 	var groups []AdvisoryConflict
 	allowDisputes := false
@@ -932,6 +928,149 @@ func rankingTerms(text, version string) map[string]bool {
 	}
 	return terms
 }
+
+// rankingTermsWithin returns rankingTerms(text, version) ∩ want without building
+// the text's complete term set. Every ranking consumer of a body's term set
+// tests only query terms of the same generation, so a candidate scan needs
+// only this intersection; allocating every distinct body word dominated search
+// CPU as collections grew. Fields are found exactly as lexical finds them: an
+// ASCII text is lowered and split byte by byte with the same classes, and any
+// other text is lowered whole first, as lexical does.
+func rankingTermsWithin(text, version string, want map[string]bool) map[string]bool {
+	found := map[string]bool{}
+	if len(want) == 0 {
+		return found
+	}
+	generation := rankingGeneration(version)
+	filter := newTermPrefilter(want)
+	// field may alias a scratch buffer; a term is copied only when it is kept.
+	add := func(term []byte) {
+		if excludedTerm(&filter, term) {
+			return
+		}
+		if want[string(term)] && !found[string(term)] {
+			key := string(term)
+			if !(generation >= 2 && functionStopSet[key]) && !(generation >= 4 && questionStopSet[key]) {
+				found[key] = true
+			}
+		}
+	}
+	field := func(term []byte) {
+		add(term)
+		if generation < 3 || bytes.IndexByte(term, '_') < 0 {
+			return
+		}
+		for rest := term; ; {
+			cut := bytes.IndexByte(rest, '_')
+			part := rest
+			if cut >= 0 {
+				part = rest[:cut]
+			}
+			if len(part) > 0 {
+				add(part)
+			}
+			if cut < 0 {
+				return
+			}
+			rest = rest[cut+1:]
+		}
+	}
+	ascii := true
+	for i := 0; i < len(text); i++ {
+		if text[i] >= utf8.RuneSelf {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		var scratch []byte
+		start := -1
+		for i := 0; i <= len(text); i++ {
+			if i < len(text) && asciiFieldByte[text[i]] {
+				if start < 0 {
+					start = i
+				}
+				continue
+			}
+			if start < 0 {
+				continue
+			}
+			scratch = append(scratch[:0], text[start:i]...)
+			for j, c := range scratch {
+				if 'A' <= c && c <= 'Z' {
+					scratch[j] = c + 'a' - 'A'
+				}
+			}
+			field(scratch)
+			start = -1
+		}
+		return found
+	}
+	lower := []byte(strings.ToLower(text))
+	start := -1
+	for offset := 0; offset < len(lower); {
+		r, width := utf8.DecodeRune(lower[offset:])
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
+			if start < 0 {
+				start = offset
+			}
+		} else if start >= 0 {
+			field(lower[start:offset])
+			start = -1
+		}
+		offset += width
+	}
+	if start >= 0 {
+		field(lower[start:])
+	}
+	return found
+}
+
+// termPrefilter rejects most fields that cannot equal any wanted term by their
+// first byte and length, before a map lookup hashes them. It never rejects a
+// field that equals a wanted term.
+type termPrefilter struct {
+	first   [256]bool
+	lengths uint64
+	long    bool
+}
+
+func newTermPrefilter(terms map[string]bool) termPrefilter {
+	var f termPrefilter
+	for term := range terms {
+		if term == "" {
+			continue
+		}
+		f.first[term[0]] = true
+		if len(term) < 64 {
+			f.lengths |= 1 << len(term)
+		} else {
+			f.long = true
+		}
+	}
+	return f
+}
+
+func excludedTerm[T string | []byte](f *termPrefilter, term T) bool {
+	return len(term) > 0 && f.excludes(term[0], len(term))
+}
+
+// excludes reports that no wanted term starts with first and has length bytes.
+func (f *termPrefilter) excludes(first byte, length int) bool {
+	if length >= 64 {
+		return !f.long || !f.first[first]
+	}
+	return !f.first[first] || f.lengths&(1<<length) == 0
+}
+
+// asciiFieldByte marks the ASCII bytes lexical keeps in a field: letters,
+// digits and underscore.
+var asciiFieldByte = func() (table [256]bool) {
+	for c := 0; c < utf8.RuneSelf; c++ {
+		table[c] = unicode.IsLetter(rune(c)) || unicode.IsDigit(rune(c)) || c == '_'
+	}
+	return table
+}()
 
 // rankingGeneration is the token-set generation rankingTerms applies. The set
 // depends on nothing else in the ranking identity, so equal generations give

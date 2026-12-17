@@ -93,7 +93,7 @@ func validateMemoryBudget(p SemanticPackage) error {
 		if b.Schema == "cairn.memory-budget/4" {
 			policy = declaredRoomWhole
 		}
-		if b.InspectionPolicy != policy || b.SkippedUnits < 0 || b.SkippedUnits > 10000 {
+		if b.InspectionPolicy != policy || b.SkippedUnits < 0 || b.SkippedUnits > MaxScopedCandidates {
 			break
 		}
 		switch b.InspectionStatus {

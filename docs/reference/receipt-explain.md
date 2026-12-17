@@ -26,7 +26,8 @@ prints nothing else:
 - Each continuation cursor names the last entry of its page.
 - The last page carries no cursor.
 - Every page that continues returns at least one entry, and the chain holds at
-  most 10,000 candidates, the API's retained bound. The API also limits each
+  most 100,000 candidates, the API's retained bound. Releases before CAIRN-1114
+  used 10,000 and cannot inspect a longer receipt. The API also limits each
   page by encoded size, so a page can hold fewer entries than `--page-size`
   asks for and a long receipt can need more than 100 pages.
 - The seal is `blake3:` followed by 64 lowercase hexadecimal characters.

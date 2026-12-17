@@ -15,9 +15,11 @@ func (s *Store) receiptSelectionCurrent(ctx context.Context, tx pgx.Tx, id strin
 		return err
 	}
 	original := pkg.Semantic
+	// Exact references keep their records in a degraded scan window, as for a pull.
 	_, candidates, err := s.collectCandidates(ctx, tx, CompileRequest{
 		Context: original.Context, Scope: original.Scope, Purpose: original.Purpose,
 		AvailableTokens: original.AvailableTokens, AdvisoryConflicts: original.AdvisoryConflicts,
+		ExactRefs: original.ExactRefs,
 	}, original.Destination, map[string]*CandidateEvaluation{})
 	if err != nil {
 		return err

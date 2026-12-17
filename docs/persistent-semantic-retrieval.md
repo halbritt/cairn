@@ -29,8 +29,9 @@ The compiler validates that entire result before using it.
 The SQL search joins the eligible versions, hashes and configured model identity
 before computing distances. It uses exact cosine distance across the matching
 passages, selects the best passage per note, then returns at most 100 notes.
-There is no approximate vector index or post-search permission filter. The
-compiler's existing 10,000-record scoped scan limit remains.
+There is no approximate vector index or post-search permission filter. Its
+input is the compiler's [scoped scan](index-and-pull.md#scope-size), so a scope
+beyond the scan limit searches the same window of notes by meaning.
 
 The compiler loads current sources in batches of 256 within its existing
 repeatable-read transaction. It retains every scoped candidate and the same

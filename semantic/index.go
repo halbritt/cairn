@@ -212,7 +212,7 @@ func vectorText(vector []float32) (string, error) {
 
 func (i *Index) Search(ctx context.Context, req core.SemanticRankRequest) (core.SemanticRetrievalResult, error) {
 	result := core.SemanticRetrievalResult{ModelSHA256: i.identity.ModelSHA256, Algorithm: i.identity.Algorithm, Hits: []core.SemanticPassageHit{}}
-	if len(req.Notes) > 10000 || strings.TrimSpace(req.Query) == "" || len(req.Query) > 4096 {
+	if len(req.Notes) > core.MaxScopedCandidates || strings.TrimSpace(req.Query) == "" || len(req.Query) > 4096 {
 		return result, fmt.Errorf("indexed search exceeds input bounds")
 	}
 	var v []float32

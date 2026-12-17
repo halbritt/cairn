@@ -32,6 +32,8 @@ type Store struct {
 	// registered sessions; see ForWriter.
 	writer        *MemoryWriter
 	compatibility CompatibilityPolicy
+	// scanLimit replaces ScopedScanLimit for fixtures; zero keeps it.
+	scanLimit int
 }
 
 // migrationVersion reads the numeric prefix of a schema file name, so a

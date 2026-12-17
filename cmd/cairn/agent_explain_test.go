@@ -486,19 +486,20 @@ func explainManyCandidates(n int) []core.CandidateReference {
 // 10000-candidate receipt returned 79 rows per size-100 page, so 10000
 // candidates need 127 pages even at the default limit of 100. The chain is bounded by candidates, not pages.
 func TestExplainAcceptsByteLimitedPagesUpToTheCandidateBound(t *testing.T) {
-	r := &fakeExplainReceipt{seal: explainSeal('a'), candidates: explainManyCandidates(10000), maxRows: 79}
+	// The former 10,000-candidate bound no longer refuses (CAIRN-1114).
+	r := &fakeExplainReceipt{seal: explainSeal('a'), candidates: explainManyCandidates(10001), maxRows: 79}
 	result, err := runExplain(t, map[string]*fakeExplainReceipt{explainReceiptA: r}, "--receipt", explainReceiptA, "--rows", "0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	receipt := result["receipt"].(map[string]any)
-	if receipt["chain"] != "complete" || receipt["evaluated"].(float64) != 10000 || receipt["pages"].(float64) != 127 || r.calls != 127 {
+	if receipt["chain"] != "complete" || receipt["evaluated"].(float64) != 10001 || receipt["pages"].(float64) != 127 || r.calls != 127 {
 		t.Fatalf("byte-limited chain: %v calls %d", receipt, r.calls)
 	}
 	// One past the bound refuses, wherever the extra row falls.
-	over := &fakeExplainReceipt{seal: explainSeal('a'), candidates: explainManyCandidates(10001), maxRows: 81}
-	if _, err := runExplain(t, map[string]*fakeExplainReceipt{explainReceiptA: over}, "--receipt", explainReceiptA); core.Code(err) != "REPLAY_INCOMPLETE" || !strings.Contains(err.Error(), "more than 10000 candidates") {
-		t.Fatalf("10001 candidates: %v", err)
+	over := &fakeExplainReceipt{seal: explainSeal('a'), candidates: explainManyCandidates(core.MaxScopedCandidates + 1), maxRows: 81}
+	if _, err := runExplain(t, map[string]*fakeExplainReceipt{explainReceiptA: over}, "--receipt", explainReceiptA); core.Code(err) != "REPLAY_INCOMPLETE" || !strings.Contains(err.Error(), fmt.Sprintf("more than %d candidates", core.MaxScopedCandidates)) {
+		t.Fatalf("%d candidates: %v", core.MaxScopedCandidates+1, err)
 	}
 	// A server that keeps answering "more" with no rows and the same cursor
 	// would never end the chain; only the forward-progress rule stops it.

@@ -253,6 +253,55 @@ retain their original word-only matching and remain reconstructable.
 A same-request-ID retry retains its existing IDF ranking version while checking
 current source state and disclosure; use a new ID to request current ranking.
 
+## Scope size
+
+A search evaluates the active notes in its scope: the collection's
+repository-wide notes plus the notes of the request's task and run. The
+receipt retains a candidate reference for each evaluated note that its
+destination may see. Up to 15,000 notes in scope, every note is evaluated.
+
+A larger scope does not refuse. The search evaluates every privileged note
+(class B or C, such as promoted claims and instructions), then fills the rest
+of the 15,000 with the ordinary notes that the destination may see: notes of the
+task and run first, then the most recently written. `omitted.SCAN_LIMIT` counts
+the visible ordinary notes that were not evaluated. The key is present only
+when that count is above zero. Notes that a hosted destination may not see take
+no room and are not counted. Exact references, such as `index-refs` requests,
+are evaluated as well, so a pull by record ID still reaches an older note.
+Word rarity, search by meaning and page offsets use only the evaluated notes.
+A pull or launch check selects the window again.
+If newer notes have pushed a returned note out of it, the pull fails with
+`STALE_HANDLE` and the launch check with `STALE_PACKAGE`; search again. The
+search refuses with `BUDGET_REFUSED` only when the scope holds more than 15,000
+privileged notes.
+
+Search time grows in proportion to the notes evaluated. The limit keeps a search
+close to its time before CAIRN-1114; lifecycle hooks allow each further search
+page 3 seconds (Hermes 2 seconds). These medians were measured on the
+development host (Intel i5-11400F, 12 threads, PostgreSQL 19) while other work
+kept the load average between 9 and 23. Each keyword search ran over synthetic
+notes of typical length and matched about a quarter of them:
+
+| Notes in scope | Notes evaluated | Search time | Search CPU |
+| --- | --- | --- | --- |
+| 9,900, before CAIRN-1114 | 9,900 | 1.1 to 2.1 s | 1.2 to 1.6 s |
+| 9,900 | 9,900 | 1.0 to 1.9 s | 0.5 to 0.6 s |
+| 15,000 | 15,000 | 1.7 to 2.0 s | 0.8 s |
+| 40,000 | 15,000 | 1.7 s | 0.9 s |
+
+Search CPU is the server process's time, without PostgreSQL. In an earlier run
+at a lower load, with queries that matched an eighth of the notes, evaluating
+every note took about 2.2 seconds at 40,000 notes and 5.6 seconds at 100,000.
+To measure a host, run `TestSearchScaleLatency` in `core/search_scale_test.go`
+against a disposable database with `CAIRN_SEARCH_SCALE_NOTES` set to the scope
+sizes.
+
+Receipts hold at most 100,000 candidates, so a later release can raise the
+limit without making these receipts unreadable. Releases before CAIRN-1114
+refused every search, pull and launch check in a scope above 10,000 notes. They
+cannot inspect or reconstruct a receipt with more than 10,000 candidates, and
+cannot reconstruct a receipt that counts `SCAN_LIMIT`.
+
 ## Previews and expansion limits
 
 Adjacent-compound IDF ranking uses the same preview policy as `/1..4`; alias

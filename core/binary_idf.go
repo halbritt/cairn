@@ -10,7 +10,8 @@ import (
 )
 
 // IDF weights are rounded to the nearest integer micro-nat (half away from
-// zero). N is bounded by the compiler's 10,000-record scan. This contract uses
+// zero). N is bounded by the compiler's scoped scan (MaxScopedCandidates;
+// 10,000 before CAIRN-1114, so older snapshots stay in bounds). This contract uses
 // the platform math.Log at construction; the sealed integer weights, not a
 // fresh floating-point evaluation, determine historical ordering.
 const idfAlgorithm = "idf-ln-micro/1"
@@ -57,14 +58,14 @@ func makeIDFMember(record Record, words, terms map[string]bool) idfMember {
 }
 
 func idfWeight(n, df int) (int64, bool) {
-	if n < 0 || n > 10000 || df < 0 || df > n {
+	if n < 0 || n > MaxScopedCandidates || df < 0 || df > n {
 		return 0, false
 	}
 	if n == 0 || df == 0 || df == n {
 		return 0, true
 	}
 	w := math.Round(1_000_000 * math.Log(float64(n)/float64(df)))
-	if w < 0 || w > 9_210_341 {
+	if w < 0 || w > float64(maxIDFWeight) {
 		return 0, false
 	}
 	return int64(w), true
@@ -89,7 +90,7 @@ func qualifiedIDFMembers(members []idfMember, evaluations map[string]*CandidateE
 
 func idfStatistics(query, ranking string, members []idfMember, evaluations map[string]*CandidateEvaluation) (*IDFSnapshot, error) {
 	qualified := qualifiedIDFMembers(members, evaluations)
-	if len(qualified) > 10000 {
+	if len(qualified) > MaxScopedCandidates {
 		return nil, failure("BUDGET_REFUSED", "IDF cohort exceeds bounded scan")
 	}
 	identities := make([]idfMember, len(qualified))
@@ -164,7 +165,7 @@ func applyIDF(candidates []candidate, snapshot *IDFSnapshot, members []idfMember
 
 func verifyFrozenIDF(sealed *IDFSnapshot, query, ranking string, members []idfMember, evaluations map[string]*CandidateEvaluation) error {
 	invalid := func() error { return failure("INTEGRITY_FAILURE", "historical IDF cohort or scoring changed") }
-	if sealed == nil || sealed.Algorithm != idfAlgorithm || sealed.N < 0 || sealed.N > 10000 || len(sealed.Terms) > 4096 {
+	if sealed == nil || sealed.Algorithm != idfAlgorithm || sealed.N < 0 || sealed.N > MaxScopedCandidates || len(sealed.Terms) > 4096 {
 		return invalid()
 	}
 	expected, err := idfStatistics(query, ranking, members, evaluations)
@@ -173,7 +174,7 @@ func verifyFrozenIDF(sealed *IDFSnapshot, query, ranking string, members []idfMe
 	}
 	for i, term := range sealed.Terms {
 		want := expected.Terms[i]
-		if term.Digest != want.Digest || term.DF != want.DF || term.Weight < 0 || term.Weight > 9_210_341 || ((term.DF == 0 || term.DF == sealed.N) && term.Weight != 0) || (term.DF > 0 && term.DF < sealed.N && term.Weight == 0) {
+		if term.Digest != want.Digest || term.DF != want.DF || term.Weight < 0 || term.Weight > maxIDFWeight || ((term.DF == 0 || term.DF == sealed.N) && term.Weight != 0) || (term.DF > 0 && term.DF < sealed.N && term.Weight == 0) {
 			return invalid()
 		}
 	}

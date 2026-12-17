@@ -110,10 +110,10 @@ func (s *Store) ExplainPageForDestination(ctx context.Context, req ExplainPageRe
 		return empty, failure("REPLAY_INCOMPLETE", "receipt lacks supported candidate metadata")
 	}
 	var count int
-	if err = tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT 1 FROM cairn.retrieval_candidate WHERE receipt_id=$1 LIMIT 10001) bounded`, req.ReceiptID).Scan(&count); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT 1 FROM cairn.retrieval_candidate WHERE receipt_id=$1 LIMIT $2) bounded`, req.ReceiptID, MaxScopedCandidates+1).Scan(&count); err != nil {
 		return empty, err
 	}
-	if count > 10000 {
+	if count > MaxScopedCandidates {
 		return empty, failure("REPLAY_INCOMPLETE", "retained candidate set exceeds supported bound")
 	}
 	// Inner joins deliberately detect missing identities/versions via the count.
@@ -268,7 +268,7 @@ func decodeCandidateReference(raw []byte, id string, version int, reason string)
 	if json.Unmarshal(raw, &e) != nil || json.Unmarshal(raw, &validity) != nil || !validity.Failure || !validity.Passage {
 		return bad()
 	}
-	if e.RecordID != id || e.Version != version || e.Reason != reason || version < 1 || e.Rank < 0 || e.Rank > 10000 || e.LexicalMatches < 0 || e.LexicalMatches > 4096 || e.ScopeSpecificity < 0 || e.ScopeSpecificity > 2 || e.Cost == nil || *e.Cost < 0 || *e.Cost > 2147483647 {
+	if e.RecordID != id || e.Version != version || e.Reason != reason || version < 1 || e.Rank < 0 || e.Rank > MaxScopedCandidates || e.LexicalMatches < 0 || e.LexicalMatches > 4096 || e.ScopeSpecificity < 0 || e.ScopeSpecificity > 2 || e.Cost == nil || *e.Cost < 0 || *e.Cost > 2147483647 {
 		return bad()
 	}
 	switch e.Reason {

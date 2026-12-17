@@ -23,6 +23,7 @@ func indexPreview(body, query, ranking string) (string, ByteSpanRequest) {
 type previewer struct {
 	generation int
 	terms      map[string]bool
+	filter     termPrefilter
 	literal    bool
 	literals   []string
 }
@@ -31,6 +32,7 @@ func newPreviewer(query, ranking string) *previewer {
 	// New IDF term evidence does not redefine historical preview selection.
 	ranking = legacyIndexedRanking(legacyIDFRanking(ranking))
 	p := &previewer{generation: rankingGeneration(ranking), terms: rankingTerms(query, ranking), literal: hasLiteralRanking(ranking)}
+	p.filter = newTermPrefilter(p.terms)
 	if p.literal {
 		p.literals = queryLiterals(query)
 	}
@@ -42,6 +44,9 @@ func newPreviewer(query, ranking string) *previewer {
 // splits them, plus underscore parts from generation 3. Each term is appended
 // once; order is not significant.
 func (p *previewer) wordMatches(word string, dst []string) []string {
+	if p.unmatchedASCIIField(word) {
+		return dst
+	}
 	lower := strings.ToLower(word)
 	start := -1
 	for offset, r := range lower {
@@ -60,6 +65,25 @@ func (p *previewer) wordMatches(word string, dst []string) []string {
 		dst = p.fieldMatches(lower[start:], dst)
 	}
 	return dst
+}
+
+// unmatchedASCIIField reports a word that lexical keeps as one ASCII field,
+// with no underscore part to split, whose lower-cased form no query term can
+// equal. Such a word adds no match, so it needs no lower-cased copy.
+func (p *previewer) unmatchedASCIIField(word string) bool {
+	if word == "" || (p.generation >= 3 && strings.IndexByte(word, '_') >= 0) {
+		return false
+	}
+	for i := 0; i < len(word); i++ {
+		if !asciiFieldByte[word[i]] {
+			return false
+		}
+	}
+	first := word[0]
+	if 'A' <= first && first <= 'Z' {
+		first += 'a' - 'A'
+	}
+	return p.filter.excludes(first, len(word))
 }
 
 func (p *previewer) fieldMatches(field string, dst []string) []string {

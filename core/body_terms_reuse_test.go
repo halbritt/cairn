@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func randomRankingBody(rng *rand.Rand) string {
@@ -49,6 +50,46 @@ func TestBodyTermsFromSharedBaseMatchesBodyTerms(t *testing.T) {
 					if !maps.Equal(base, before) {
 						t.Fatalf("ranking %q query %q wrote to the shared base set", ranking, query)
 					}
+				}
+			}
+		}
+	}
+}
+
+// The candidate scan keeps only query terms. It must equal the complete body
+// set intersected with any wanted set, including stop words, underscore parts,
+// invalid UTF-8 and case changes, for every supported generation.
+func TestRankingTermsWithinIsIntersection(t *testing.T) {
+	wants := []map[string]bool{nil, {}}
+	for _, query := range append(bodyReuseQueries, "the what cache_key white cmf K é straße σ 日本 42 x_") {
+		for _, ranking := range previewEquivalenceRankings() {
+			wants = append(wants, newRankingLexicon(query, ranking).terms)
+		}
+	}
+	// A wanted set may name stop words and parts the query tokenizer drops.
+	wants = append(wants, map[string]bool{"the": true, "what": true, "cache": true, "key": true, "cache_key": true, "": true, "k": true, "ς": true, "σ": true, "é": true, "white-cmf": true})
+	for seed := uint64(1); seed <= 400; seed++ {
+		body := randomRankingBody(rand.New(rand.NewPCG(seed, 11)))
+		if seed%2 == 0 {
+			// Exercise the ASCII byte path as well as the Unicode path.
+			body = strings.Map(func(r rune) rune {
+				if r >= utf8.RuneSelf {
+					return -1
+				}
+				return r
+			}, body) + " Cache_KEY THE What x_ _x WHITE"
+		}
+		for _, ranking := range previewEquivalenceRankings() {
+			full := rankingTerms(body, ranking)
+			for _, want := range wants {
+				expected := map[string]bool{}
+				for term := range want {
+					if full[term] {
+						expected[term] = true
+					}
+				}
+				if got := rankingTermsWithin(body, ranking, want); !maps.Equal(got, expected) {
+					t.Fatalf("seed %d ranking %q want %v: got %v expected %v", seed, ranking, want, got, expected)
 				}
 			}
 		}

@@ -222,6 +222,11 @@ func (s *Store) recompileTx(ctx context.Context, tx pgx.Tx, req RecompileRequest
 	p.Status = "READY"
 	p.Selected = []Selection{}
 	p.Omitted = omissionCensus()
+	// A degraded scan retains no candidate row for an unevaluated record, so
+	// its sealed count is carried rather than recounted.
+	if unscanned, ok := original.Semantic.Omitted[ScanLimitReason]; ok {
+		p.Omitted[ScanLimitReason] = unscanned
+	}
 	if len(p.ExactRefs) > 0 {
 		p.Omitted["EXACT_NOT_SELECTED"] = 0
 	}

@@ -245,7 +245,9 @@ Only a proven current/known-required failure or explicit applicable policy refus
 uses the supported native stop. An unavailable profile, optional outage, generic
 scan budget refusal, configuration drift or busy lock without known required
 context keeps the ordinary labeled nonblocking behavior. `BUDGET_REFUSED` alone
-is not evidence of a mandatory instruction: it also labels bounded scan refusal.
+is not evidence of a mandatory instruction: it also labels a
+[scoped scan](index-and-pull.md#scope-size) whose privileged records exceed
+the scan limit.
 For bound Codex SessionStart, a typed required failure returns `continue: false`
 and a fixed `stopReason` with exit zero. The
 [Codex native contract](https://learn.chatgpt.com/docs/hooks#sessionstart) specifies
