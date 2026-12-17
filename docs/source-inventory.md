@@ -79,12 +79,10 @@ registered session in one of two ways:
   agent and execution, or a native session ID that matches exactly one live
   registered session.
 
-The MCP facade sends a writer binding on `cairn_search`, `cairn_pull` and
-`cairn_pull_evidence`. It names the Claude conversation from
-`CLAUDE_CODE_SESSION_ID`, or the Codex `threadId` of each call, or, with
-`--messaging`, the session found from the host process or the coordination
-state. A writer that does not resolve to a live session captures nothing
-and is not refused. Evidence pulls are not captured.
+The MCP facade uses the [harness's session identity](reference/mcp-tools.md#session-identity)
+for the writer binding on `cairn_search`, `cairn_pull` and
+`cairn_pull_evidence`. A writer that does not resolve to a live session captures
+nothing and is not refused. Evidence pulls are not captured.
 
 The lifecycle hook binds its own searches and its inventory listing to the
 conversation's native session, but not its own pulls. The hook pulls a body

@@ -117,10 +117,10 @@ write. It is not a credential.
 
 | Client | How it names the writer |
 | --- | --- |
-| MCP `cairn_remember` and `cairn_edit` | The host conversation: `--native-session`, the `CLAUDE_CODE_SESSION_ID` of the process, or the Codex thread of the tool call. A facade that finds its session by host process is described below. |
+| MCP `cairn_remember` and `cairn_edit` | The [conversation ID selected for the harness](reference/mcp-tools.md#session-identity). A facade that finds its session by host process is described below. |
 | `cairn agent` | `--agent-id` with `--execution-id` (a bound session), or `--writer-session NATIVE_ID`. |
 | OpenCode native memory tools | The adapter passes the tool call’s session ID to the Cairn CLI with `--writer-session`. |
-| Hermes explicit memory tools | Hermes invokes the ordinary MCP facade. A process-bound messaging facade resolves the registered host conversation as described below. |
+| Hermes explicit memory tools | Hermes invokes the shared MCP facade, which saves through the base profile without session attribution. |
 | Lifecycle capture | The session ID of the hook event, marked as finalization. |
 | API | The `Cairn-Writer` header, or the session headers. |
 

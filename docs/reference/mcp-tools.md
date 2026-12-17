@@ -39,7 +39,8 @@ Search returns required context and optional previews with complete
 | `window_budget_bytes` | Optional shared UTF-8 recall allowance for this context window (`256`–`1000000`); see [recall window](../recall-window.md) |
 | `request_id` | Optional UUID for an identical retry |
 
-The configured collection, task, and run define search scope. There is no
+The configured collection, task, and run define search scope. With
+`--codex-thread`, Cairn derives task and run from the call's thread ID. There is no
 per-call `scope` argument. A nonempty entity or failure signature can support
 lexical discovery without query text; semantic discovery requires text.
 Browsing uses `browse.next_offset`, and each page has its own budget.
@@ -168,6 +169,32 @@ Accepts `{}` and reports the running facade's build, active presentation options
 and declared capabilities separately from the authenticated API. Unknown
 capability support is not compatibility. See [build identity](../build-identity.md).
 
+## Session identity
+
+`cairn mcp --client-harness` selects where Cairn finds the conversation ID for
+search, memory writes, and messaging.
+
+| Label | Conversation ID |
+| --- | --- |
+| `codex` | `_meta.threadId` on every tool call, at most 240 UTF-8 bytes |
+| `opencode` | `_meta["ai.opencode/sessionID"]` on every tool call, at most 256 UTF-8 bytes |
+| `claude` | `CLAUDE_CODE_SESSION_ID` at server launch |
+| `muse` | `MUSE_SESSION_ID` at server launch |
+| `agy` | The registered session bound to the closest ancestor host process when messaging is enabled |
+| `hermes` | None. The server is shared across conversations and the calls carry no session ID. |
+
+IDs supplied through call metadata or a labelled harness's environment must
+be nonempty, valid UTF-8 without whitespace or control characters, and cannot
+be `*`. For existing Claude and Muse messaging launches, `--native-session`
+can supply a fixed ID. Unlabelled launches retain their fixed ID, Claude
+environment, or host-process lookup. Unlabelled `--codex-thread` launches
+use Codex call metadata as before.
+
+Codex search requires an ID even with fixed task and run labels. A
+repository-wide `cairn_remember` still saves with the base profile if call
+metadata omits a usable ID. A task- or run-scoped save under `--codex-thread`
+needs the thread to determine its scope.
+
 ## Session messaging (opt-in)
 
 `cairn mcp --messaging` adds eight tools. Seven call the same API operations as
@@ -177,21 +204,19 @@ tool list is unchanged. The source is [mcpapi/messaging.go](../../mcpapi/messagi
 [agent events](../agent-event-fabric.md), [agent sessions](../agent-sessions.md) and [native inbox](../native-inbox.md)
 hold the contracts.
 
-Each tool acts as the caller's registered session. The session is the online
-directory entry whose native session ID equals the host conversation:
-`--native-session ID`, or `CLAUDE_CODE_SESSION_ID` from the launching harness
-when the flag is absent, or the tool-call `_meta.threadId` with `--codex-thread`.
-When the host supplies no native session ID (such as Agy or Hermes), `cairn mcp`
-resolves a unique online session whose coordination state under
+Messaging tools match the [conversation ID](#session-identity) to a unique
+online directory entry. For host-process lookup, Cairn reads coordination state under
 `$CAIRN_HOME/coordination/state` (falling back to
 `$XDG_DATA_HOME/cairn/coordination/state`, then
-`~/.local/share/cairn/coordination/state`, or `--coordination-state-root`)
-matches the closest ancestor host process (`pid`, kernel `start` ticks, and `boot_id`).
+`~/.local/share/cairn/coordination/state`, or `--coordination-state-root`) and
+matches the closest ancestor host process by PID, kernel start ticks, and boot ID.
 When no single online session matches (for example when several conversations or
 subagents are active inside one host process), the tool refuses with
 `IDENTITY_UNKNOWN` or `IDENTITY_AMBIGUOUS`; pass `agent_id` and `execution_id`
 from the session context instead. The UUIDs select a session within the profile
 and are not credentials; the API checks them on every call.
+With the `hermes` label, `cairn_agents self` always returns `IDENTITY_UNKNOWN`.
+Pass the hook-supplied UUIDs to messaging tools that accept them.
 
 | Tool | Purpose |
 | --- | --- |

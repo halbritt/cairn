@@ -101,12 +101,16 @@ lifecycle adapter. Neither label grants authority to act.
 ## Coordinate work separately
 
 Native coordination hooks manage session registration, presence, and supported
-inbox delivery. When `cairn mcp --messaging` runs alongside coordination on the
-same host, messaging tools resolve `self` automatically through the closest
+inbox delivery. An Antigravity server with `--messaging` resolves `self`
+automatically through the closest
 ancestor host process recorded in `$CAIRN_HOME/coordination/state` (or
 `--coordination-state-root`). If several online conversations or subagents share
 one host process, lookup refuses with `IDENTITY_AMBIGUOUS`; pass the session's
-supplied `agent_id` and `execution_id` UUIDs explicitly. Do not substitute
+supplied `agent_id` and `execution_id` UUIDs explicitly.
+
+Hermes uses a shared MCP server, so `cairn_agents self` returns
+`IDENTITY_UNKNOWN`. Pass the UUIDs supplied by the Hermes hook to messaging
+tools that accept them. Do not substitute
 a display name such as `agent-12` for a UUID or register a second session to
 handle an existing native delivery. See
 [session coordination](../guides/session-coordination.md) and

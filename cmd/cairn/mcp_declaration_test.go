@@ -22,6 +22,9 @@ func TestMCPClientHarnessIsAnExplicitReportedLabelNeverInferred(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", harness, err)
 		}
+		if o.config.ClientHarness != harness {
+			t.Fatalf("MCP config lost the identity source %q: %+v", harness, o.config)
+		}
 		if d := o.declaration(); d.Surface != "mcp" || d.Harness != harness || d.RetrievalCapabilities == nil {
 			t.Fatalf("%+v", d)
 		}

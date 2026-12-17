@@ -2,7 +2,6 @@
 package mcpapi
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/halbritt/cairn/core"
@@ -35,11 +33,12 @@ type Config struct {
 	CodexThread       bool
 	SearchView        string
 	ToolProfile       string
-	// Messaging adds the opt-in session inbox tools. NativeSessionID is the
-	// host conversation they resolve to a registered session; with CodexThread
-	// the tool-call thread is used instead. When NativeSessionID is empty,
-	// CoordinationStateRoot optionally resolves a unique live session bound to
-	// the closest ancestor host process (such as Agy or Hermes).
+	// ClientHarness selects the identity source. An empty label uses the legacy
+	// fixed session or host-process lookup, or call metadata with CodexThread.
+	ClientHarness string
+	// Messaging adds the opt-in session inbox tools. NativeSessionID is a fixed
+	// host conversation for Claude, Muse and legacy launchers. Agy and unlabelled
+	// launchers can use CoordinationStateRoot to resolve a host process.
 	Documentarian         bool
 	Messaging             bool
 	EventsDir             string
@@ -68,7 +67,14 @@ func (c Config) Validate() error {
 	if c.SearchView != "" && c.SearchView != "compact/1" && c.SearchView != "full" {
 		return fmt.Errorf("MCP search view must be compact/1, full, or omitted")
 	}
-	if c.EventsDir != "" && (!c.Messaging || c.NativeSessionID == "" || !filepath.IsAbs(c.EventsDir)) {
+	switch c.ClientHarness {
+	case "claude", "muse", "opencode", "agy", "hermes":
+		if c.CodexThread {
+			return fmt.Errorf("--codex-thread is incompatible with --client-harness %s", c.ClientHarness)
+		}
+	}
+	if c.EventsDir != "" && (!c.Messaging || c.NativeSessionID == "" || !filepath.IsAbs(c.EventsDir) ||
+		c.ClientHarness == "codex" || c.ClientHarness == "opencode" || c.ClientHarness == "agy" || c.ClientHarness == "hermes") {
 		return fmt.Errorf("--messaging-events-dir requires an absolute path, --messaging and a fixed --native-session")
 	}
 	if c.Documentarian && !c.Messaging {
@@ -384,7 +390,7 @@ func (t memoryTools) searchWithPreparation(ctx context.Context, request *mcp.Cal
 	if err != nil {
 		return nil, nil, err
 	}
-	scope, err := t.searchScope(request)
+	scope, err := t.searchScope(ctx, request, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -505,15 +511,20 @@ func (t memoryTools) pullEvidence(ctx context.Context, request *mcp.CallToolRequ
 }
 
 // searchScope resolves the host's grouping labels, not an execution attestation.
-func (t memoryTools) searchScope(request *mcp.CallToolRequest) (core.Scope, error) {
+func (t memoryTools) searchScope(ctx context.Context, request *mcp.CallToolRequest, searching bool) (core.Scope, error) {
 	scope := t.config.Scope
-	if t.config.CodexThread {
-		thread, _ := request.Params.Meta["threadId"].(string)
-		if thread == "" || thread == "*" || len(thread) > 240 || strings.ContainsFunc(thread, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-			return core.Scope{}, errors.New("--codex-thread requires tool-call _meta.threadId: a nonempty identifier of at most 240 bytes without whitespace, control characters or wildcard")
+	if t.config.CodexThread || (searching && t.config.ClientHarness == "codex") {
+		thread, _, err := (messagingTools{config: t.config}).resolveSessionIdentity(ctx, request, true)
+		if err != nil {
+			return core.Scope{}, err
 		}
-		// Host-declared conversation grouping, not an authenticated run observation.
-		scope.TaskID, scope.RunID = "codex/"+thread, thread
+		if thread == "" {
+			return core.Scope{}, errors.New("Codex requires tool-call _meta.threadId: a nonempty identifier of at most 240 bytes without whitespace, control characters or wildcard")
+		}
+		if t.config.CodexThread {
+			// Host-declared grouping, not an authenticated run observation.
+			scope.TaskID, scope.RunID = "codex/"+thread, thread
+		}
 	}
 	return scope, nil
 }
@@ -525,7 +536,7 @@ func (t memoryTools) remember(ctx context.Context, request *mcp.CallToolRequest,
 			return nil, nil, errors.New("INVALID_REQUEST: scope must be repository, task, or run")
 		}
 		var err error
-		scope, err = t.searchScope(request)
+		scope, err = t.searchScope(ctx, request, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -585,7 +596,7 @@ func (t memoryTools) remember(ctx context.Context, request *mcp.CallToolRequest,
 // and coordination state or process ancestry that cannot be read are errors
 // of the write.
 func (t memoryTools) writerClient(ctx context.Context, request *mcp.CallToolRequest) (*localapi.Client, error) {
-	w, err := t.sessionWriter(ctx, request, true)
+	w, err := t.sessionWriter(ctx, request)
 	if err != nil {
 		return nil, err
 	}
@@ -600,7 +611,7 @@ func (t memoryTools) retrievalForRequest(ctx context.Context, request *mcp.CallT
 	if !ok {
 		return t.retrieval
 	}
-	w, err := t.sessionWriter(ctx, request, false)
+	w, err := t.sessionWriter(ctx, request)
 	if err != nil || w == nil {
 		return t.retrieval
 	}
@@ -611,63 +622,24 @@ func (t memoryTools) clientForRequest(ctx context.Context, request *mcp.CallTool
 	if t.client == nil {
 		return nil
 	}
-	w, err := t.sessionWriter(ctx, request, false)
+	w, err := t.sessionWriter(ctx, request)
 	if err != nil || w == nil {
 		return t.client
 	}
 	return t.client.ForWriter(*w)
 }
 
-func (t memoryTools) sessionWriter(ctx context.Context, request *mcp.CallToolRequest, strict bool) (*core.MemoryWriter, error) {
-	if t.config.CodexThread {
-		// Codex names the conversation per tool call; a call without one is
-		// the ad-hoc caller it always was.
-		if request == nil || request.Params == nil {
-			return nil, nil
-		}
-		thread, _ := request.Params.Meta["threadId"].(string)
-		if thread == "" || thread == "*" || len(thread) > 240 || strings.ContainsFunc(thread, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-			return nil, nil
-		}
-		return &core.MemoryWriter{NativeSessionID: thread}, nil
-	}
-	if native := cmp.Or(t.config.NativeSessionID, t.config.WriterNativeSessionID); native != "" {
-		return &core.MemoryWriter{NativeSessionID: native}, nil
-	}
-	if !t.config.Messaging || t.config.CoordinationStateRoot == "" || t.client == nil {
-		return nil, nil
-	}
-	host := messagingTools{client: t.client, config: t.config}
-	ref, _, err := host.selfByHostProcess(ctx)
-	if err == nil {
-		return &core.MemoryWriter{AgentID: ref.AgentID, ExecutionID: ref.ExecutionID}, nil
-	}
-	// Only "no unique online session" leaves a question that the coordination
-	// state can answer. Several online sessions on one host, and a lookup that
-	// failed, do not establish that this is an ad-hoc caller.
-	if core.Code(err) != "IDENTITY_UNKNOWN" {
-		if !strict {
-			return nil, nil
-		}
+func (t memoryTools) sessionWriter(ctx context.Context, request *mcp.CallToolRequest) (*core.MemoryWriter, error) {
+	native, registered, err := (messagingTools{client: t.client, config: t.config}).resolveSessionIdentity(ctx, request, true)
+	if err != nil {
 		return nil, err
 	}
-	native, err := host.hostConversation(ctx)
-	switch {
-	case err != nil:
-		if !strict {
-			return nil, nil
-		}
-		return nil, err
-	case native == "":
-		return nil, nil
-	case len(native) > 256 || strings.ContainsFunc(native, unicode.IsControl):
-		if !strict {
-			return nil, nil
-		}
-		return nil, messagingError("IDENTITY_UNKNOWN", "the coordination state of this host process names no usable conversation; this memory write cannot name its writer")
+	if registered != nil {
+		return &core.MemoryWriter{AgentID: registered.AgentID, ExecutionID: registered.ExecutionID}, nil
 	}
-	// No online session: name the conversation, so the store fences an ended
-	// campaign identity instead of taking it for an ad-hoc caller.
+	if native == "" {
+		return nil, nil
+	}
 	return &core.MemoryWriter{NativeSessionID: native}, nil
 }
 

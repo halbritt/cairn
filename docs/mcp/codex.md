@@ -84,8 +84,8 @@ appear before any `[table]` header when editing an existing `config.toml`; see
 
 `--codex-thread` groups searches by Codex tool-call thread metadata. For a batch
 with explicit labels, replace it with `--task TASK --run RUN`; do not combine the
-two modes. Missing native thread metadata is refused in thread mode. These labels
-organize retrieval and are not authenticated execution identities.
+two modes. With `--client-harness codex`, search requires valid thread metadata
+in either mode. These labels organize retrieval. The profile supplies authentication.
 
 ## Check a fresh session
 

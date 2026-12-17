@@ -31,6 +31,7 @@ type fakeCall struct {
 	Operation string
 	AgentID   string
 	Execution string
+	Writer    string
 	Body      map[string]any
 }
 
@@ -47,7 +48,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		f.t.Error(err)
 	}
-	call := fakeCall{Operation: strings.TrimPrefix(r.URL.Path, "/v1/"), AgentID: r.Header.Get("Cairn-Agent-ID"), Execution: r.Header.Get("Cairn-Execution-ID")}
+	call := fakeCall{Operation: strings.TrimPrefix(r.URL.Path, "/v1/"), AgentID: r.Header.Get("Cairn-Agent-ID"), Execution: r.Header.Get("Cairn-Execution-ID"), Writer: r.Header.Get(localapi.WriterHeader)}
 	if err := json.Unmarshal(raw, &call.Body); err != nil {
 		f.t.Errorf("%s: %v", call.Operation, err)
 	}

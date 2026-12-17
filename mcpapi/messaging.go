@@ -20,10 +20,9 @@ import (
 // Messaging tools are opt-in (Config.Messaging). They call the same API
 // operations as the `cairn agent` event commands, through the same profile.
 // The session inbox is selected by the registered agent and execution UUIDs:
-// explicit arguments first, otherwise the directory entry whose native session
-// ID equals the host conversation (Config.NativeSessionID, or the Codex
-// tool-call thread with Config.CodexThread). The UUIDs select a session within
-// the profile; they are not credentials.
+// explicit arguments first, otherwise the registered session matching the
+// harness's conversation. The UUIDs select a session within the profile;
+// they are not credentials.
 
 var (
 	messagingAgentName   = regexp.MustCompile(`^agent-([1-9][0-9]{0,17})$`)
@@ -77,18 +76,6 @@ func (t messagingTools) directory(ctx context.Context, query core.AgentDirectory
 	return page, err
 }
 
-// nativeSession names the host conversation, when the host declared one.
-func (t messagingTools) nativeSession(request *mcp.CallToolRequest) string {
-	if t.config.CodexThread {
-		if request == nil || request.Params == nil {
-			return ""
-		}
-		thread, _ := request.Params.Meta["threadId"].(string)
-		return thread
-	}
-	return t.config.NativeSessionID
-}
-
 // self finds this conversation's registered session. Explicit UUIDs win and
 // are not looked up; the API checks them on every session operation.
 func (t messagingTools) self(ctx context.Context, request *mcp.CallToolRequest, agentID, executionID string) (core.AgentSessionRef, *core.AgentInstance, error) {
@@ -99,10 +86,16 @@ func (t messagingTools) self(ctx context.Context, request *mcp.CallToolRequest, 
 		}
 		return ref, nil, nil
 	}
-	native := t.nativeSession(request)
+	native, registered, err := t.resolveSessionIdentity(ctx, request, false)
+	if err != nil {
+		return core.AgentSessionRef{}, nil, err
+	}
+	if registered != nil {
+		return core.AgentSessionRef{AgentID: registered.AgentID, ExecutionID: registered.ExecutionID}, registered, nil
+	}
 	if native == "" {
-		if !t.config.CodexThread && t.config.CoordinationStateRoot != "" {
-			return t.selfByHostProcess(ctx)
+		if t.config.ClientHarness == "hermes" {
+			return core.AgentSessionRef{}, nil, messagingError("IDENTITY_UNKNOWN", "Hermes shares one MCP server across conversations and supplies no tool-call session ID; pass agent_id and execution_id from your Cairn session context")
 		}
 		return core.AgentSessionRef{}, nil, messagingError("IDENTITY_UNKNOWN", "this MCP process has no native session ID; pass agent_id and execution_id from your Cairn session context")
 	}

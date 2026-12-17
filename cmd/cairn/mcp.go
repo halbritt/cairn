@@ -3,16 +3,14 @@ package main
 import (
 	"context"
 	"flag"
+	"os"
+	"path/filepath"
+
 	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/internal/outputbound"
 	"github.com/halbritt/cairn/localapi"
 	"github.com/halbritt/cairn/mcpapi"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"os"
-	"path/filepath"
-	"strings"
-	"unicode"
-	"unicode/utf8"
 )
 
 type mcpOptions struct {
@@ -40,7 +38,7 @@ func mcpFlags(f *flag.FlagSet) *mcpOptions {
 	f.BoolVar(&o.config.Documentarian, "documentarian", false, "expose campaign editorial tools on a session-bound messaging facade")
 	f.StringVar(&o.config.EventsDir, "messaging-events-dir", "", "enable signed MCP inbox events and persist subscriptions in this owner-only directory")
 	f.BoolVar(&o.config.Messaging, "messaging", false, "also expose session inbox tools (agents, send, inbox, ack, complete, renew, event status)")
-	f.StringVar(&o.config.NativeSessionID, "native-session", "", "native conversation ID registered for this session (requires --messaging; defaults to CLAUDE_CODE_SESSION_ID)")
+	f.StringVar(&o.config.NativeSessionID, "native-session", "", "fixed native conversation ID for Claude, Muse or a legacy launcher (requires --messaging)")
 	f.StringVar(&o.config.CoordinationStateRoot, "coordination-state-root", "", "coordination state directory for host-process session lookup (requires --messaging)")
 	f.StringVar(&o.pins.Revision, "revision", "", "declared repository revision")
 	f.StringVar(&o.pins.WorkspaceSHA256, "workspace-sha256", "", "declared workspace digest")
@@ -48,7 +46,7 @@ func mcpFlags(f *flag.FlagSet) *mcpOptions {
 	f.StringVar(&o.pins.TaskPhase, "task-phase", "", "declared task phase (exact label)")
 	f.StringVar(&o.pins.BindingID, "binding", "", "binding identity")
 	f.StringVar(&o.pins.CapabilityID, "capability", "", "capability identity")
-	f.StringVar(&o.harness, "client-harness", "", "optional harness label reported in client observations (codex, claude, opencode, hermes, agy, muse, other); reported, never verified or inferred")
+	f.StringVar(&o.harness, "client-harness", "", "optional harness label for session identity and client observations (codex, claude, opencode, hermes, agy, muse, other); never verified or inferred")
 	return o
 }
 
@@ -69,8 +67,7 @@ func (o *mcpOptions) validate(positional int) error {
 	if o.harness != "" && !map[string]bool{"codex": true, "claude": true, "opencode": true, "hermes": true, "agy": true, "muse": true, "other": true}[o.harness] {
 		return invalid("--client-harness must be one of codex, claude, opencode, hermes, agy, muse, other")
 	}
-	// The host conversation is declared by the launcher, never inferred from
-	// the model or account. Codex declares it per tool call instead.
+	o.config.ClientHarness = o.harness
 	if o.pins != (core.ContextPins{}) {
 		o.config.Context = &o.pins
 	}
@@ -113,22 +110,7 @@ func serveMCP(ctx context.Context, args []string) error {
 		o.config.OutputMaxBytes = 0
 		o.config.UnboundedOutput = true
 	}
-	// The host conversation is declared by the launcher, never inferred from
-	// the model or account. Codex declares it per tool call instead. Generated
-	// configuration never captures the generating shell's conversation.
-	if o.config.Messaging && !o.config.CodexThread && o.config.NativeSessionID == "" {
-		o.config.NativeSessionID = os.Getenv("CLAUDE_CODE_SESSION_ID")
-		if o.config.NativeSessionID == "" && o.config.CoordinationStateRoot == "" {
-			o.config.CoordinationStateRoot = defaultCoordinationStateRoot()
-		}
-	}
-	// Ordinary memory writes name the same conversation whether or not the
-	// inbox tools are on, so campaign routing covers every managed facade.
-	if !o.config.CodexThread && o.config.NativeSessionID == "" {
-		if native := os.Getenv("CLAUDE_CODE_SESSION_ID"); len(native) <= 256 && utf8.ValidString(native) && !strings.ContainsFunc(native, unicode.IsControl) {
-			o.config.WriterNativeSessionID = native
-		}
-	}
+	o.config.ConfigureSessionIdentity(defaultCoordinationStateRoot)
 	client, err := localapi.NewClient(o.socket, o.token)
 	if err != nil {
 		return err
