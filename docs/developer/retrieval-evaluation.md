@@ -223,6 +223,8 @@ It runs these steps and needs no person:
    it stops before any other step and reports no verdict.
 2. Ranks every question with the deciding ranking of both setups:
    hybrid (what agents get) by default, or `--channel dense`. With
+   `--channel both`, one run judges and scores the two together; hybrid
+   decides and the dense comparison is reported below it. With
    `--rerank`, the candidate's ranking is reranked from cached scores (run
    `rerank` first).
 3. Lists the notes in either first 10 that have no label and grades them
@@ -292,6 +294,14 @@ verdict, because the combinations double with each judge. When every judge is ou
 keeps the grades it has, and reports no verdict; the same command later
 continues where it stopped.
 
+Every report says which labels it was scored with (time, count and the
+SHA-256 of `qrels.jsonl`). Labels that later runs add change the numbers of
+an older report, for example when another setup's run finds relevant notes
+that raise the ideal ranking; run the same command again for current
+numbers (it judges nothing new). `assess --check-judges` sends each judge a
+made-up question with one candidate and no note text, to confirm that its
+sign-in works.
+
 `--plan` counts the pairs to judge and stops before any call. `assess`
 waits while the 1-minute load average is above `--max-load` (default:
 twice the number of CPUs; run it under `nice -n 19` as well), holds a lock so that two runs do not overlap, and only
@@ -306,6 +316,55 @@ name when the pool provenance of its judged pairs shows that this reranker,
 and no other, produced them; otherwise it is left as it is. A call's
 record is written as pending until its grades are saved, so a run that
 stops in between neither loses nor double-counts it.
+
+#### Fresh questions
+
+`--fresh N` writes up to N known-item questions from the most recent notes
+that no question targets (at least 120 bytes, first copy of a body, no near
+duplicates). It uses the two-step method of the fixed set: one call shows
+the notes and asks for the situation of an agent who would need each; a
+second call shows only the situations and asks for the searches. The writer
+is `--writer NAME`, by default the first judge in `judges.json` from another
+vendor than the first judge. A question is dropped when its note is marked
+unsearchable, its search has fewer than 2 or more than 20 words, it copies
+five consecutive words of its note, or it repeats another question's
+search. Fresh questions go to `fresh-questions.jsonl` with the writer's
+name and vendor; `questions.jsonl` is never changed.
+
+A fresh question's target and its other top-10 results are graded blind,
+like any pair, by a judge from another vendor than its writer. A question
+whose grader does not grade its target 2 is excluded. Confirmed fresh
+questions are scored apart from the verdict: as a comparison of the two
+setups, or, against a reference, as the candidate's nDCG@10 and the share
+of targets in the first 10 (also in the run that records a reference).
+The judge-sensitivity check covers the fixed set only. Fresh questions need query vectors in every
+setup: a worker setup gets them with `--worker-config`; an endpoint setup
+needs `embed` again, and until then the report says that they were left
+out. There is no separate held-back set: fresh questions are written after
+a setup was tuned on the fixed set, so they are the untouched check.
+
+#### Watching the live setup
+
+`--reference FILE` compares the candidate with rankings stored in FILE
+instead of with a baseline setup. When FILE does not exist, the run judges
+the candidate's top 10 and records its rankings there (record IDs only).
+Later runs on a newer snapshot compare the same questions, paired, with
+the current labels: a result that is no longer in the snapshot keeps its
+label, and an unlabelled one that is gone prevents a verdict. This answers
+whether search got worse for the same questions since the reference, from
+a changed model, changed stored vectors or more notes. Record the reference
+again (delete FILE) after accepting a change. A scheduled check keeps its
+own data directory (seeded once with `questions.jsonl`, `qrels.jsonl` and
+`judges.json`), takes a new snapshot there each time, builds the live setup
+from the stored vectors and the worker configuration the live API runs
+with, and reports only when the verdict is `worse`:
+
+```sh
+cairn-retrieval-eval snapshot --data "$WATCH" --dsn "$DSN" --collection "$COLLECTION"
+cairn-retrieval-eval embed --data "$WATCH" --label live --worker-config "$WORKER_CONFIG"
+cairn-retrieval-eval assess --data "$WATCH" --setup live --worker-config "$WORKER_CONFIG" \
+  --reference "$WATCH/reference.json" --fresh 10
+```
 
 ## Metrics and verdicts
 

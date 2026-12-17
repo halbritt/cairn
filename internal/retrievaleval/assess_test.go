@@ -2,6 +2,7 @@ package retrievaleval
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -51,6 +52,10 @@ func TestFakeJudgeProcess(t *testing.T) {
 		os.Exit(0)
 	}
 	in, _ := io.ReadAll(os.Stdin)
+	if bytes.Contains(in, []byte("# Situation writing")) || bytes.Contains(in, []byte("# Query writing")) {
+		fakeWriter(string(in))
+		os.Exit(0)
+	}
 	question, label := "", ""
 	var note strings.Builder
 	inNote := false
@@ -90,6 +95,31 @@ func TestFakeJudgeProcess(t *testing.T) {
 	emit()
 	fmt.Println("```")
 	os.Exit(0)
+}
+
+// fakeWriter answers the two question-writing prompts: the situation of
+// note tNN names the note's first word, and the search is "find WORD note".
+func fakeWriter(in string) {
+	tid, inNote, first := "", false, ""
+	for _, line := range strings.Split(in, "\n") {
+		switch {
+		case strings.HasPrefix(line, "## Note "):
+			tid = strings.Fields(line)[2]
+		case strings.HasPrefix(line, "<note-"):
+			inNote, first = true, ""
+		case strings.HasPrefix(line, "</note-"):
+			inNote = false
+			b, _ := json.Marshal(map[string]any{"tid": tid, "searchable": true, "situation": "You look for " + first, "need": "what it says"})
+			fmt.Println(string(b))
+		case inNote && first == "":
+			first = strings.Fields(line)[0]
+		case strings.HasPrefix(line, "## Item "):
+			tid = strings.Fields(line)[2]
+		case strings.HasPrefix(line, "Situation: You look for "):
+			b, _ := json.Marshal(map[string]any{"tid": tid, "query": "find " + strings.TrimPrefix(line, "Situation: You look for ") + " note", "alternatives": []string{"x y", "y z"}})
+			fmt.Println(string(b))
+		}
+	}
 }
 
 // assessFixture: 20 questions. Each has ten judged notes (one answer) and
@@ -136,6 +166,7 @@ func assessFixture(t *testing.T) string {
 			Identity: map[string]string{"kind": "worker", "model_sha256": label, "verified_notes": "3"}}
 		for q := range 20 {
 			v.Queries[questions[q].Query] = unit(q, 0)
+			v.Queries[fmt.Sprintf("find kaq%02d note", q)] = unit(q, 0)
 		}
 		for _, n := range c.Notes {
 			var q int
@@ -685,5 +716,152 @@ func TestCheckScopeRefusesAPublicDataDirectory(t *testing.T) {
 	err := Main(context.Background(), []string{"snapshot", "--data", data, "--check-scope", "--dsn", "host=/nonexistent"}, &out, &out)
 	if err == nil || !strings.Contains(err.Error(), "chmod 700") {
 		t.Fatalf("%v", err)
+	}
+}
+
+func readReport(t *testing.T, data, dir string) *AssessReport {
+	t.Helper()
+	var rep AssessReport
+	if err := readJSON(filepath.Join(data, "assess", dir, "report.json"), &rep); err != nil {
+		t.Fatal(err)
+	}
+	return &rep
+}
+
+func TestAssessBothChannelsAndLabelsState(t *testing.T) {
+	data := assessFixture(t)
+	writeJudges(t, data, fakeJudge("fake-a", "vendor-a"))
+	t.Setenv("RETRIEVALEVAL_FAKE_JUDGE", "ok")
+	_, out, err := runAssessTest(t, data, "--channel", "both")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	rep := readReport(t, data, "cand_hybrid--vs--base_hybrid")
+	if rep.Candidate != "cand/hybrid" || len(rep.Also) != 1 || rep.Also[0].Channel != "dense" || rep.Also[0].Verdict != "better" || rep.Calls != 1 {
+		t.Fatalf("report %+v also %+v", rep, rep.Also)
+	}
+	if rep.Pairs["still_unjudged"] != 0 || rep.Also[0].StillUnjudged != 0 {
+		t.Fatalf("one judging pass must cover both channels: %+v", rep.Pairs)
+	}
+	b, _ := os.ReadFile(filepath.Join(data, qrelsFile))
+	if rep.Labels == nil || rep.Labels.Count != bytes.Count(b, []byte("\n")) || len(rep.Labels.SHA256) != 64 {
+		t.Fatalf("labels state %+v", rep.Labels)
+	}
+	if !strings.Contains(out, "Also dense: cand/dense against base/dense: **better**") || !strings.Contains(out, "Labels: as of") {
+		t.Fatalf("report text:\n%s", out)
+	}
+	if _, _, err := runAssessTest(t, data, "--channel", "both", "--reference", filepath.Join(data, "ref.json")); err == nil {
+		t.Fatal("--reference with both channels accepted")
+	}
+}
+
+func TestAssessWritesFreshQuestionsAndGradesThemElsewhere(t *testing.T) {
+	data := assessFixture(t)
+	writeJudges(t, data, fakeJudge("fake-a", "vendor-a"), fakeJudge("fake-w", "vendor-w"))
+	t.Setenv("RETRIEVALEVAL_FAKE_JUDGE", "ok")
+	old := freshMinBytes
+	freshMinBytes = 10
+	t.Cleanup(func() { freshMinBytes = old })
+	// The writer is the first judge, so the grader of fresh questions must
+	// be the other one.
+	rep, out, err := runAssessTest(t, data, "--fresh", "3", "--writer", "fake-a")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	f := rep.Fresh
+	if f == nil || f.Writer != "fake-a" || f.WriterVendor != "vendor-a" || f.WriterCalls != 2 || f.Sampled != 3 || f.Kept != 1 || f.Dropped["query repeats another question"] != 2 {
+		t.Fatalf("fresh %+v\n%s", f, out)
+	}
+	if f.Confirmed != 1 || f.Scored != 1 || f.Comparison == nil || f.Comparison.Difference.N != 1 {
+		t.Fatalf("fresh scoring %+v", f)
+	}
+	// The fixed set decides as before; the fresh question is apart.
+	if rep.Verdict != "better" || rep.Comparison.Difference.N != 20 {
+		t.Fatalf("verdict %s over %d", rep.Verdict, rep.Comparison.Difference.N)
+	}
+	qs, err := readJSONL[freshQuestion](filepath.Join(data, freshQuestionsFile))
+	if err != nil || len(qs) != 1 || qs[0].Query != "find kaq00 note" || qs[0].Targets[0] != "n00-0" || qs[0].WrittenBy != "fake-a" || qs[0].Excluded != "" {
+		t.Fatalf("fresh file %v %+v", err, qs)
+	}
+	// Every fresh pair was graded by the other vendor's judge.
+	qrels, _ := LoadQrels(data)
+	graded := 0
+	for _, q := range qrels {
+		if q.QuestionID == qs[0].ID {
+			graded++
+			if q.Judge != "assess:fake-w" {
+				t.Fatalf("fresh pair graded by %s", q.Judge)
+			}
+		}
+	}
+	if graded != 11 {
+		t.Fatalf("%d fresh pairs graded", graded)
+	}
+	// The fresh grader was checked on known pairs borrowed from the fixed
+	// set.
+	for _, j := range rep.Judges {
+		if j.Name == "fake-w" && (j.Known != 6 || j.KnownExact != 6) {
+			t.Fatalf("fresh grader unchecked: %+v", j)
+		}
+	}
+	// The fixed question set is untouched.
+	fixed, _ := readJSONL[Question](filepath.Join(data, questionsFile))
+	if len(fixed) != 20 {
+		t.Fatalf("questions.jsonl changed: %d", len(fixed))
+	}
+	// A target the grader does not grade 2 excludes its question.
+	g := 0
+	qrels = append(qrels, Qrel{QuestionID: qs[0].ID, RecordID: "n00-0", Grade: g, Judge: "final"})
+	writeJSONL(filepath.Join(data, qrelsFile), qrels)
+	rep, out, err = runAssessTest(t, data)
+	if err != nil || rep.Fresh == nil || rep.Fresh.Excluded != 1 || rep.Fresh.Scored != 0 {
+		t.Fatalf("%v %+v\n%s", err, rep.Fresh, out)
+	}
+}
+
+func TestAssessAgainstAStoredReference(t *testing.T) {
+	data := assessFixture(t)
+	writeJudges(t, data, fakeJudge("fake-a", "vendor-a"))
+	t.Setenv("RETRIEVALEVAL_FAKE_JUDGE", "ok")
+	ref := filepath.Join(data, "watch", "reference.json")
+	// The first run judges the candidate's top 10 and records it.
+	_, out, err := runAssessTest(t, data, "--reference", ref)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	rep := readReport(t, data, "cand_dense--vs--reference_reference")
+	if rep.Verdict != "no verdict" || !strings.Contains(rep.Reason, "reference recorded") || rep.Pairs["to_judge"] != 20 {
+		t.Fatalf("record: %+v\n%s", rep, out)
+	}
+	stored, err := loadReference(ref)
+	if err != nil || stored == nil || len(stored.Rankings) != 20 || stored.System != "cand/dense" {
+		t.Fatalf("reference %v %+v", err, stored)
+	}
+	// A later, worse live setup is reported worse against it.
+	args := []string{"assess", "--data", data, "--setup", "base", "--reference", ref, "--channel", "dense", "--resamples", "2000", "--max-load", "0"}
+	var buf strings.Builder
+	if err := Main(context.Background(), args, &buf, &buf); err != nil {
+		t.Fatalf("%v\n%s", err, buf.String())
+	}
+	rep = readReport(t, data, "base_dense--vs--reference_reference")
+	if rep.Verdict != "worse" || rep.Comparison.Difference.N != 20 || rep.Baseline != "reference reference" {
+		t.Fatalf("compare: %+v\n%s", rep, buf.String())
+	}
+}
+
+func TestRecordingAReferenceReportsFreshQuestions(t *testing.T) {
+	data := assessFixture(t)
+	writeJudges(t, data, fakeJudge("fake-a", "vendor-a"), fakeJudge("fake-w", "vendor-w"))
+	t.Setenv("RETRIEVALEVAL_FAKE_JUDGE", "ok")
+	old := freshMinBytes
+	freshMinBytes = 10
+	t.Cleanup(func() { freshMinBytes = old })
+	_, out, err := runAssessTest(t, data, "--reference", filepath.Join(data, "watch", "reference.json"), "--fresh", "3", "--writer", "fake-a")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	rep := readReport(t, data, "cand_dense--vs--reference_reference")
+	if !strings.Contains(rep.Reason, "reference recorded") || rep.Fresh == nil || rep.Fresh.Kept != 1 || rep.Fresh.Confirmed != 1 {
+		t.Fatalf("the recording run does not report its fresh questions: %+v %+v\n%s", rep, rep.Fresh, out)
 	}
 }

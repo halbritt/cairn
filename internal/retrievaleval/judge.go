@@ -190,7 +190,7 @@ func callJudge(ctx context.Context, j JudgeCommand, prompt, dir string) judgeCal
 		}
 		call.Output = string(b)
 	}
-	if runErr == nil && len(parseJudgeReply(call.Output)) == 0 && quotaPattern.MatchString(stderr.String()+"\n"+call.Output) {
+	if runErr == nil && !hasJSONLine(call.Output) && quotaPattern.MatchString(stderr.String()+"\n"+call.Output) {
 		// Some clients report an exhausted subscription in a reply that
 		// exits 0.
 		runErr = errors.New("the reply holds no answers and reads like a quota message")
@@ -205,6 +205,17 @@ func callJudge(ctx context.Context, j JudgeCommand, prompt, dir string) judgeCal
 		call.Err = fmt.Errorf("judge %s failed: %w: %.300s", j.Name, runErr, strings.TrimSpace(stderr.String()+" "+call.Output))
 	}
 	return call
+}
+
+// hasJSONLine reports whether a reply holds a line that starts a JSON
+// object: then it is an answer, whatever words it contains.
+func hasJSONLine(reply string) bool {
+	for _, line := range strings.Split(reply, "\n") {
+		if strings.HasPrefix(strings.TrimLeft(strings.TrimSpace(line), "`"), "{") {
+			return true
+		}
+	}
+	return false
 }
 
 // removeJudgeLeftovers deletes prompt and output files that an interrupted
