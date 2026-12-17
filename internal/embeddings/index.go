@@ -8,6 +8,8 @@ import (
 	"unicode/utf8"
 )
 
+const batchSize = 4
+
 // Passage holds a vector and the byte span it represents in the original note.
 type Passage struct {
 	Offset, Length int
@@ -22,23 +24,26 @@ type indexJob struct {
 // Index embeds the notes in bounded batches across note boundaries. Its
 // results follow note order and then original byte offset. A length refusal
 // splits the batch, then the passage if needed. Errors return no partial result.
-func (c *Client) Index(ctx context.Context, notes []string) ([][]Passage, error) {
-	ctx, finish := c.operation(ctx)
+func (c *Client) Index(ctx context.Context, model Model, notes []string) ([][]Passage, error) {
+	if model.Dimensions <= 0 {
+		return nil, errors.New("check the embedding model before indexing")
+	}
+	ctx, finish := c.operation(ctx, 0)
 	defer finish()
 	result := make([][]Passage, len(notes))
 	batch := make([]indexJob, 0, batchSize)
 	for i, note := range notes {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, c.contextError(err)
 		}
-		spans, err := c.preset.Split(note)
-		if err != nil {
-			return nil, fmt.Errorf("note %d: %w", i, err)
+		if !utf8.ValidString(note) {
+			return nil, fmt.Errorf("note %d is not valid UTF-8", i)
 		}
+		spans := SplitWindows(note, 480, 360)
 		for _, span := range spans {
 			batch = append(batch, indexJob{note: i, span: span})
 			if len(batch) == batchSize {
-				if err := c.indexBatch(ctx, notes, batch, result); err != nil {
+				if err := c.indexBatch(ctx, model, notes, batch, result); err != nil {
 					return nil, err
 				}
 				batch = batch[:0]
@@ -46,7 +51,7 @@ func (c *Client) Index(ctx context.Context, notes []string) ([][]Passage, error)
 		}
 	}
 	if len(batch) > 0 {
-		if err := c.indexBatch(ctx, notes, batch, result); err != nil {
+		if err := c.indexBatch(ctx, model, notes, batch, result); err != nil {
 			return nil, err
 		}
 	}
@@ -54,28 +59,26 @@ func (c *Client) Index(ctx context.Context, notes []string) ([][]Passage, error)
 		sort.SliceStable(passages, func(i, j int) bool { return passages[i].Offset < passages[j].Offset })
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, c.contextError(err)
 	}
 	return result, nil
 }
 
-func (c *Client) indexBatch(ctx context.Context, notes []string, jobs []indexJob, result [][]Passage) error {
+func (c *Client) indexBatch(ctx context.Context, model Model, notes []string, jobs []indexJob, result [][]Passage) error {
+	_, prefix := modelPrefixes(model.Name)
 	inputs := make([]string, len(jobs))
 	for i, j := range jobs {
-		inputs[i] = c.preset.FormatDocument(notes[j.note][j.span[0] : j.span[0]+j.span[1]])
-		if err := c.checkLength(inputs[i]); err != nil {
-			return err
-		}
+		inputs[i] = prefix + notes[j.note][j.span[0]:j.span[0]+j.span[1]]
 	}
-	vectors, err := c.embed(ctx, inputs, true)
+	vectors, actual, err := c.embed(ctx, inputs, true)
 
 	if errors.Is(err, ErrInputTooLong) {
 		if len(jobs) > 1 {
 			mid := len(jobs) / 2
-			if err := c.indexBatch(ctx, notes, jobs[:mid], result); err != nil {
+			if err := c.indexBatch(ctx, model, notes, jobs[:mid], result); err != nil {
 				return err
 			}
-			return c.indexBatch(ctx, notes, jobs[mid:], result)
+			return c.indexBatch(ctx, model, notes, jobs[mid:], result)
 		}
 		j := jobs[0]
 		start, length := j.span[0], j.span[1]
@@ -85,13 +88,13 @@ func (c *Client) indexBatch(ctx context.Context, notes []string, jobs []indexJob
 			mid = start + size
 		}
 		if mid >= start+length {
-			return fmt.Errorf("note %d at byte %d cannot be split further: %w", j.note, start, err)
+			return err
 		}
 		halves := []indexJob{{note: j.note, span: [2]int{start, mid - start}},
 			{note: j.note, span: [2]int{mid, start + length - mid}}}
 		// Embed the smaller spans directly rather than resending the refused input.
 		for _, half := range halves {
-			if err := c.indexBatch(ctx, notes, []indexJob{half}, result); err != nil {
+			if err := c.indexBatch(ctx, model, notes, []indexJob{half}, result); err != nil {
 				return err
 			}
 		}
@@ -100,12 +103,11 @@ func (c *Client) indexBatch(ctx context.Context, notes []string, jobs []indexJob
 	if err != nil {
 		return err
 	}
+	if err := matchModel(model, actual); err != nil {
+		return err
+	}
 	for i, j := range jobs {
-		v, err := c.project(vectors[i])
-		if err != nil {
-			return err
-		}
-		result[j.note] = append(result[j.note], Passage{Offset: j.span[0], Length: j.span[1], Vector: v})
+		result[j.note] = append(result[j.note], Passage{Offset: j.span[0], Length: j.span[1], Vector: vectors[i]})
 	}
 	return nil
 }

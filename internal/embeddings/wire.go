@@ -80,3 +80,38 @@ func PostJSON(ctx context.Context, client *http.Client, endpoint, key string, bo
 	}
 	return raw, resp.StatusCode, err
 }
+
+// RerankRequest is the wire input shared with retrieval evaluation.
+type RerankRequest struct {
+	Model     string   `json:"model,omitempty"`
+	Query     string   `json:"query"`
+	Documents []string `json:"documents"`
+	TopN      int      `json:"top_n"`
+}
+
+// DecodeRerankResponse returns one score per document, in input order.
+func DecodeRerankResponse(raw []byte, count int) ([]float64, string, error) {
+	var response struct {
+		Model   string `json:"model"`
+		Results []struct {
+			Index *int     `json:"index"`
+			Score *float64 `json:"relevance_score"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(raw, &response); err != nil {
+		return nil, "", fmt.Errorf("invalid reranking JSON")
+	}
+	if len(response.Results) != count {
+		return nil, "", fmt.Errorf("the reranker returned %d results for %d documents", len(response.Results), count)
+	}
+	out := make([]float64, count)
+	seen := make([]bool, count)
+	for _, res := range response.Results {
+		if res.Index == nil || *res.Index < 0 || *res.Index >= count || seen[*res.Index] || res.Score == nil {
+			return nil, "", fmt.Errorf("the reranker returned an invalid result")
+		}
+		seen[*res.Index] = true
+		out[*res.Index] = *res.Score
+	}
+	return out, response.Model, nil
+}

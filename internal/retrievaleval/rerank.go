@@ -171,20 +171,7 @@ type Reranker struct {
 	Config RerankConfig
 }
 
-type rerankRequest struct {
-	Model     string   `json:"model,omitempty"`
-	Query     string   `json:"query"`
-	Documents []string `json:"documents"`
-	TopN      int      `json:"top_n"`
-}
-
-type rerankResponse struct {
-	Model   string `json:"model"`
-	Results []struct {
-		Index int      `json:"index"`
-		Score *float64 `json:"relevance_score"`
-	} `json:"results"`
-}
+type rerankRequest = embeddings.RerankRequest
 
 // Scores returns one relevance score per document, in input order. Once
 // the label is pinned, every response must report the pinned model name.
@@ -205,25 +192,7 @@ func (r *Reranker) scores(ctx context.Context, query string, docs []string) ([]f
 	if err != nil {
 		return nil, "", err
 	}
-	var parsed rerankResponse
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, "", fmt.Errorf("decode rerank scores: %w", err)
-	}
-	out := make([]float64, len(docs))
-	seen := make([]bool, len(docs))
-	for _, res := range parsed.Results {
-		if res.Index < 0 || res.Index >= len(docs) || seen[res.Index] || res.Score == nil || math.IsNaN(*res.Score) || math.IsInf(*res.Score, 0) {
-			return nil, "", errors.New("the reranker returned an invalid result")
-		}
-		seen[res.Index] = true
-		out[res.Index] = *res.Score
-	}
-	for _, ok := range seen {
-		if !ok {
-			return nil, "", fmt.Errorf("the reranker returned %d results for %d documents", len(parsed.Results), len(docs))
-		}
-	}
-	return out, parsed.Model, nil
+	return embeddings.DecodeRerankResponse(raw, len(docs))
 }
 
 // pin records the probe scores, the requested model's /models entry and

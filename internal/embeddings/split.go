@@ -1,22 +1,9 @@
 package embeddings
 
 import (
-	"fmt"
 	"unicode"
 	"unicode/utf8"
 )
-
-// Split returns overlapping byte spans into the original UTF-8 body.
-// Each span is an offset and length. Spaces and line breaks are retained.
-func (p Preset) Split(body string) ([][2]int, error) {
-	if p.MaxInputBytes < utf8.UTFMax {
-		return nil, fmt.Errorf("embedding preset has an invalid passage byte limit")
-	}
-	if !utf8.ValidString(body) {
-		return nil, fmt.Errorf("note is not valid UTF-8")
-	}
-	return SplitWindows(body, p.MaxInputBytes, p.StrideBytes), nil
-}
 
 // SplitWindows is the byte-window splitter shared with retrieval evaluation.
 // Callers that require UTF-8 boundaries use a window of at least four bytes.

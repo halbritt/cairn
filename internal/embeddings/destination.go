@@ -16,8 +16,8 @@ import (
 )
 
 var (
-	ErrDestination = errors.New("embedding destination is not authorized")
-	ErrRedirect    = errors.New("embedding server answered with a redirect")
+	ErrDestination = errors.New("server destination is not authorized")
+	ErrRedirect    = errors.New("server answered with a redirect")
 )
 
 // Destination identifies an HTTP endpoint and its pinned IP or local socket.
@@ -43,13 +43,17 @@ type Grant struct {
 	Permission  Permission
 }
 
-// ResolveDestination canonicalizes a base URL or full embeddings URL and
-// selects one address. Resolution sends no text to the embeddings endpoint.
+// ResolveDestination canonicalizes a full embeddings or rerank URL and
+// selects one address for a grant. A base URL selects the embeddings path.
 func ResolveDestination(ctx context.Context, endpoint string) (Destination, error) {
-	return resolveDestination(ctx, endpoint, net.DefaultResolver.LookupNetIP)
+	resource := "embeddings"
+	if strings.HasSuffix(strings.TrimRight(endpoint, "/"), "/v1/rerank") {
+		resource = "rerank"
+	}
+	return resolveDestination(ctx, endpoint, resource, net.DefaultResolver.LookupNetIP)
 }
 
-func resolveDestination(ctx context.Context, endpoint string, lookup func(context.Context, string, string) ([]netip.Addr, error)) (Destination, error) {
+func resolveDestination(ctx context.Context, endpoint, resource string, lookup func(context.Context, string, string) ([]netip.Addr, error)) (Destination, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
 		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
@@ -57,15 +61,15 @@ func resolveDestination(ctx context.Context, endpoint string, lookup func(contex
 	}
 	switch p := strings.TrimRight(u.Path, "/"); {
 	case p == "":
-		u.Path = "/v1/embeddings"
+		u.Path = "/v1/" + resource
 	case path.Clean(p) != p:
 		return Destination{}, fmt.Errorf("%w: invalid endpoint path", ErrDestination)
 	case strings.HasSuffix(p, "/v1"):
-		u.Path = p + "/embeddings"
-	case strings.HasSuffix(p, "/v1/embeddings"):
+		u.Path = p + "/" + resource
+	case strings.HasSuffix(p, "/v1/"+resource):
 		u.Path = p
 	default:
-		return Destination{}, fmt.Errorf("%w: expected an endpoint ending in /v1 or /v1/embeddings", ErrDestination)
+		return Destination{}, fmt.Errorf("%w: expected a base URL or /v1/%s", ErrDestination, resource)
 	}
 
 	port := u.Port()
@@ -99,11 +103,11 @@ func resolveDestination(ctx context.Context, endpoint string, lookup func(contex
 	return Destination{Endpoint: u.String(), IP: ip}, nil
 }
 
-func socketDestination(socket string) (Destination, error) {
+func socketDestination(socket, resource string) (Destination, error) {
 	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket || strings.ContainsRune(socket, 0) {
 		return Destination{}, fmt.Errorf("%w: expected a clean absolute Unix socket path", ErrDestination)
 	}
-	return Destination{Endpoint: "http://localhost:80/v1/embeddings", Socket: socket}, nil
+	return Destination{Endpoint: "http://localhost:80/v1/" + resource, Socket: socket}, nil
 }
 
 func destinationClient(d Destination, grants []Grant, timeout time.Duration) (*http.Client, error) {

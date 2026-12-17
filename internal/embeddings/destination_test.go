@@ -39,7 +39,7 @@ func TestDestinationPinsDNSAndRejectsProxy(t *testing.T) {
 	lookup := func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{ip}, nil
 	}
-	d, err := resolveDestination(t.Context(), endpoint, lookup)
+	d, err := resolveDestination(t.Context(), endpoint, "embeddings", lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestDestinationPinsDNSAndRejectsProxy(t *testing.T) {
 	// This synthetic address is intentionally different from the granted
 	// destination. No request should try to reach it.
 	ip = netip.AddrFrom4([4]byte{192, 0, 2, 1})
-	changed, err := resolveDestination(t.Context(), endpoint, lookup)
+	changed, err := resolveDestination(t.Context(), endpoint, "embeddings", lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestDestinationRequiresAnExactGrant(t *testing.T) {
 			}
 		}
 	}
-	if client, err := Open(t.Context(), Config{Endpoint: base}); client != nil || !errors.Is(err, ErrDestination) {
+	if client, err := Open(t.Context(), Config{EndpointConfig: EndpointConfig{Endpoint: base}}); client != nil || !errors.Is(err, ErrDestination) {
 		t.Fatalf("ungranted endpoint: %v", err)
 	}
 }
@@ -127,11 +127,11 @@ func TestRedirectNeverReceivesText(t *testing.T) {
 	t.Cleanup(target.Close)
 	for _, status := range []int{301, 302, 303, 307, 308} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			c := testClient(t, Qwen, 0, func(w http.ResponseWriter, _ *http.Request, _ []string) {
+			c := testClient(t, func(w http.ResponseWriter, _ *http.Request, _ []string) {
 				w.Header().Set("Location", target.URL+"/v1/embeddings")
 				w.WriteHeader(status)
 			}, 0)
-			if _, err := c.Query(t.Context(), "synthetic query"); !errors.Is(err, ErrRedirect) {
+			if _, err := c.Query(t.Context(), Model{Dimensions: 2}, "synthetic query"); !errors.Is(err, ErrRedirect) {
 				t.Fatalf("redirect error = %v", err)
 			}
 		})
@@ -161,19 +161,18 @@ func TestLocalUnixSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, _ := LookupPreset(BGE, 0)
-	server := httptest.NewUnstartedServer(fakeHandler(t, p, func(w http.ResponseWriter, _ *http.Request, inputs []string) {
-		writeVectors(w, [][]float32{axis(p.NativeDimensions, 0)})
-	}, nil))
+	server := httptest.NewUnstartedServer(fakeHandler(t, func(w http.ResponseWriter, _ *http.Request, inputs []string) {
+		writeVectors(w, "", [][]float32{{1, 0}})
+	}))
 	server.Listener.Close()
 	server.Listener = listener
 	server.Start()
 	t.Cleanup(server.Close)
 
-	if client, err := Open(t.Context(), Config{Socket: socket, Endpoint: server.URL}); client != nil || !errors.Is(err, ErrDestination) {
+	if client, err := Open(t.Context(), Config{EndpointConfig: EndpointConfig{Socket: socket, Endpoint: server.URL}}); client != nil || !errors.Is(err, ErrDestination) {
 		t.Fatalf("dual endpoint accepted: %v", err)
 	}
-	client, err := Open(t.Context(), Config{Socket: socket})
+	client, err := Open(t.Context(), Config{EndpointConfig: EndpointConfig{Socket: socket}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +180,39 @@ func TestLocalUnixSocket(t *testing.T) {
 	if client.Destination().Socket != socket {
 		t.Fatalf("socket destination was not recorded")
 	}
-	if _, err := client.Query(t.Context(), "local synthetic query"); err != nil {
+	if _, err := client.Query(t.Context(), Model{Dimensions: 2}, "local synthetic query"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRerankGrantKeepsDestinationScope(t *testing.T) {
+	ip := netip.AddrFrom4([4]byte{192, 0, 2, 1})
+	base := (&url.URL{Scheme: "http", Host: ip.String(), Path: "/v1"}).String()
+	embedding, err := ResolveDestination(t.Context(), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rerank, err := ResolveDestination(t.Context(), base+"/rerank")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := EndpointConfig{Endpoint: base}
+	cfg.Grants = []Grant{{Destination: embedding, Permission: AllowPrivate}}
+	if r, err := OpenReranker(t.Context(), cfg); r != nil || !errors.Is(err, ErrDestination) {
+		t.Fatalf("reranker inherited embedding permission: %v", err)
+	}
+	for _, grant := range []Grant{
+		{Destination: rerank, Permission: AllowPrivate},
+		{Destination: embedding, Permission: OwnerMachine},
+	} {
+		cfg.Grants[0] = grant
+		r, err := OpenReranker(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Close()
+		if r.Destination() != rerank {
+			t.Fatalf("rerank destination = %v, want %v", r.Destination(), rerank)
+		}
 	}
 }
