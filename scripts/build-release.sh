@@ -6,6 +6,8 @@ out=${1:?usage: scripts/build-release.sh OUTPUT_DIRECTORY}
 version=${2:?usage: scripts/build-release.sh OUTPUT_DIRECTORY TAG}
 revision=$(git rev-parse HEAD)
 test "$(git rev-parse "$version^{commit}")" = "$revision"
+# Files git ignores would still be built into cairn.
+go test -count=1 -run '^TestPluginAssetsMatchGitTracked$' .
 
 mkdir -p "$out"
 out=$(cd "$out" && pwd -P)

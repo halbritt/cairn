@@ -34,6 +34,8 @@ case "$1" in
         printf '\\tbuild\\tvcs.revision=%s\\n' "$TEST_RELEASE_REV"
         printf '\\tbuild\\tvcs.modified=false\\n'
         ;;
+    test)
+        [ -z "${TEST_STRAY_FILE:-}" ] ;;
     *)
         exit 1 ;;
 esac
@@ -77,9 +79,10 @@ class ReleaseBuildTest(unittest.TestCase):
         subprocess.run(["git", "tag", self.tag], cwd=self.repo, check=True)
         self.rev = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
 
-    def run_release(self):
+    def run_release(self, **extra):
         env = dict(
             os.environ,
+            **extra,
             PATH=f"{self.bin}:{os.environ['PATH']}",
             TEST_RELEASE_TAG=self.tag,
             TEST_RELEASE_REV=self.rev,
@@ -126,6 +129,11 @@ class ReleaseBuildTest(unittest.TestCase):
                 self.assertIn("semantic/provenance.json", names)
             else:
                 self.assertFalse(any(n.startswith("semantic") for n in names))
+
+    def test_release_stops_when_the_built_in_files_are_wrong(self):
+        result = self.run_release(TEST_STRAY_FILE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(self.out.iterdir()) if self.out.exists() else [], [])
 
     def test_cairn_term_launch_builds_static_and_starts_in_clean_env(self):
         binary = self.root / "cairn-term-launch"
