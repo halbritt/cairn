@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/halbritt/cairn/internal/configedit"
 	"io"
 	"io/fs"
 	"os"
@@ -38,62 +39,8 @@ func claudeExpectedEntry(command []string) map[string]any {
 	return map[string]any{"type": "stdio", "command": command[0], "args": args}
 }
 
-type jsonMember struct {
-	Key        string
-	KeyStart   int
-	ValueStart int
-	ValueEnd   int
-}
-
-// jsonObjectMembers lists the members of the object occupying data[start:end]
-// with absolute byte offsets.
-func jsonObjectMembers(data []byte, start, end int) ([]jsonMember, int, error) {
-	decoder := json.NewDecoder(bytes.NewReader(data[start:end]))
-	decoder.UseNumber()
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, 0, err
-	}
-	if delim, ok := token.(json.Delim); !ok || delim != '{' {
-		return nil, 0, errors.New("expected a JSON object")
-	}
-	open := start + int(decoder.InputOffset()) - 1
-	members := []jsonMember{}
-	for decoder.More() {
-		before := int(decoder.InputOffset())
-		token, err := decoder.Token()
-		if err != nil {
-			return nil, 0, err
-		}
-		key, ok := token.(string)
-		if !ok {
-			return nil, 0, errors.New("expected an object key")
-		}
-		afterKey := int(decoder.InputOffset())
-		keyStart := before
-		for keyStart < afterKey && data[start+keyStart] != '"' {
-			keyStart++
-		}
-		valueStart := afterKey
-		for valueStart < end-start && (data[start+valueStart] == ':' || isJSONSpace(data[start+valueStart])) {
-			valueStart++
-		}
-		var raw json.RawMessage
-		if err := decoder.Decode(&raw); err != nil {
-			return nil, 0, err
-		}
-		members = append(members, jsonMember{Key: key, KeyStart: start + keyStart, ValueStart: start + valueStart, ValueEnd: start + int(decoder.InputOffset())})
-	}
-	if _, err := decoder.Token(); err != nil {
-		return nil, 0, err
-	}
-	return members, open, nil
-}
-
-func isJSONSpace(b byte) bool { return b == ' ' || b == '\t' || b == '\n' || b == '\r' }
-
-func findUniqueMember(label string, members []jsonMember, key string) (*jsonMember, error) {
-	var found *jsonMember
+func findUniqueMember(label string, members []configedit.JSONMember, key string) (*configedit.JSONMember, error) {
+	var found *configedit.JSONMember
 	for i := range members {
 		if members[i].Key == key {
 			if found != nil {
@@ -117,7 +64,7 @@ func lineIndent(data []byte, offset int) string {
 
 // memberSeparator is the whitespace between an object's opening brace and its
 // first member, reused so an inserted member matches the file's layout.
-func memberSeparator(data []byte, open int, members []jsonMember) string {
+func memberSeparator(data []byte, open int, members []configedit.JSONMember) string {
 	if len(members) == 0 {
 		return ""
 	}
@@ -144,7 +91,7 @@ func spliceClaudeConfig(label string, before []byte, command []string) ([]byte, 
 	if err := strictJSONObject(before, &parsed); err != nil {
 		return nil, invalid(label + " is not a single JSON object: " + err.Error())
 	}
-	top, open, err := jsonObjectMembers(before, 0, len(before))
+	top, open, err := configedit.JSONObjectMembers(before, 0, len(before))
 	if err != nil {
 		return nil, invalid(label + ": " + err.Error())
 	}
@@ -175,7 +122,7 @@ func spliceClaudeConfig(label string, before []byte, command []string) ([]byte, 
 		if before[servers.ValueStart] != '{' {
 			return nil, invalid(label + " mcpServers must be an object")
 		}
-		members, inner, err := jsonObjectMembers(before, servers.ValueStart, servers.ValueEnd)
+		members, inner, err := configedit.JSONObjectMembers(before, servers.ValueStart, servers.ValueEnd)
 		if err != nil {
 			return nil, invalid(label + ": " + err.Error())
 		}
@@ -302,7 +249,7 @@ func inspectClaude(home, project string, before []byte) []connectFinding {
 		if strictJSONObject(before, &parsed) == nil {
 			servers, _ := parsed["mcpServers"].(map[string]any)
 			for _, name := range sortedKeys(servers) {
-				if command, args := serverCommand(servers[name]); name != "cairn" && isCairnServer(command, args) {
+				if command, args := serverCommand(servers[name]); name != "cairn" && configedit.IsCairnServer(command, args) {
 					findings = append(findings, connectFinding{Severity: "block", Code: "DUPLICATE_ENTRY",
 						Message: "project entry mcpServers." + name + " also runs Cairn; two entries would expose duplicate tools",
 						Repair:  "remove mcpServers." + name + " from " + filepath.Join(project, ".mcp.json") + ", then preview again"})
@@ -341,7 +288,7 @@ func inspectClaude(home, project string, before []byte) []connectFinding {
 					findings = append(findings, connectFinding{Severity: "warn", Code: "USER_SCOPE_SHADOWED",
 						Message: "a user-scope cairn entry exists; in this project the project entry takes precedence, elsewhere the user entry still applies",
 						Repair:  "keep it, or remove it with claude mcp remove cairn --scope user"})
-				case isCairnServer(command, args):
+				case configedit.IsCairnServer(command, args):
 					findings = append(findings, connectFinding{Severity: "block", Code: "DUPLICATE_ENTRY",
 						Message: scope + "-scope entry " + name + " also runs Cairn; the client would see duplicate tools",
 						Repair:  "claude mcp remove " + name + " --scope " + scope + " (from " + project + " for local scope), then preview again"})

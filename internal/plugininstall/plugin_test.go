@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
 
@@ -54,7 +56,11 @@ type fixture struct {
 
 func newFixture(t *testing.T, h installation.Harness, lifecycle bool) fixture {
 	t.Helper()
-	root := t.TempDir()
+	return fixtureAt(t, t.TempDir(), h, lifecycle)
+}
+
+func fixtureAt(t *testing.T, root string, h installation.Harness, lifecycle bool) fixture {
+	t.Helper()
 	account := filepath.Join(root, string(h))
 	project := filepath.Join(root, "project")
 	t.Setenv("HOME", root)
@@ -79,7 +85,7 @@ func newFixture(t *testing.T, h installation.Harness, lifecycle bool) fixture {
 		// separately selected lifecycle fixture uses the real staging verifier.
 		svc.stage = func(_ context.Context, opts installation.UnboundGenerationOptions) (installation.Generation, error) {
 			gen := sampleGeneration(opts.InstallRoot, opts.CoordinationConfig, opts.MemoryConfig)
-			sum, err := digestProgram(opts.LifecycleBinaryPath)
+			sum, err := installation.HashRegularFile(opts.LifecycleBinaryPath)
 			gen.Binary.SHA256 = sum
 			return gen, err
 		}
@@ -87,7 +93,7 @@ func newFixture(t *testing.T, h installation.Harness, lifecycle bool) fixture {
 	}
 	bin := filepath.Join(root, "programs", "cairn")
 	for _, path := range []string{bin, bin + "-lifecycle"} {
-		put(t, path, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+		put(t, path, "#!/bin/sh\nif [ \"$6\" = --check ]; then printf 'cairn.installation-check/1 %s\\n' \"$3\"; else printf '%s\\n' \"$@\"; fi\n")
 		if err := os.Chmod(path, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -171,10 +177,10 @@ func (f fixture) old(t *testing.T, access installation.Access) []string {
 	if access != installation.AccessMessaging {
 		return []string{config}
 	}
-	profile := filepath.Join(f.Root, "bindings", "fixture.json")
+	profile := filepath.Join(f.Root, "bindings", filepath.Base(home)+".json")
 	putJSON(t, profile, map[string]any{"cairn": f.Opts.CairnBinary, "socket": connection.Socket,
 		"token_file": connection.TokenFile, "repo": connection.Collection, "harness": f.Opts.Harness,
-		"binding": "fixture-old", "state_dir": filepath.Join(f.Root, "old-state"), "native_delivery": true,
+		"binding": "fixture-" + strings.TrimPrefix(filepath.Base(home), "."), "state_dir": filepath.Join(home, "old-state"), "native_delivery": true,
 		"idle_wakeup": f.Opts.CairnBinary, "config_home": f.Opts.Home, "model": "fixture-model"})
 	cmd := "'" + f.Opts.LifecycleBinary + "' coordination hook --config '" + profile + "'"
 	put(t, hooks, "{\n  \"hooks\": {\"SessionStart\": [{\"hooks\": ["+
@@ -201,7 +207,7 @@ func (f fixture) useClientStub(t *testing.T) {
 }
 
 const clientStub = `#!/usr/bin/env python3
-import json, os, pathlib, shutil, sys
+import json, os, pathlib, shutil, signal, sys
 p = pathlib.Path
 args = sys.argv[1:]
 claude = pathlib.Path(sys.argv[0]).name == "claude"
@@ -239,12 +245,23 @@ elif args[:3] == ["plugin", "marketplace", "add"]:
     if claude:
         registry = home / "plugins/known_marketplaces.json"
         registry.parent.mkdir(parents=True, exist_ok=True)
-        registry.write_text(json.dumps({"root": str(market)}))
+        source = {"source":"directory","path":str(market)}
+        registry.write_text(json.dumps({market.name:{"source":source,"installLocation":str(market)}}))
+        (home / "settings.json").write_text(json.dumps({"extraKnownMarketplaces":{market.name:{"source":source}}})+"\n")
     else:
         with (home / "config.toml").open("a") as f:
             f.write("\n[marketplaces."+market.name+"]\nsource = "+json.dumps(str(market))+"\n")
 elif args[:2] in (["plugin", "install"], ["plugin", "add"]):
     name, market = args[2].split("@")
+    if name == os.getenv("PLUGIN_FIXTURE_KILL"):
+        parent = int(os.environ["PLUGIN_FIXTURE_CHILD_PID"])
+        if parent != os.getppid():
+            sys.exit(17)
+        state = p(os.environ["CAIRN_HOME"]) / "installations/transactions"
+        if not any(json.loads(f.read_text()).get("step") == "install " + args[2] for f in state.glob("*.json")):
+            sys.exit(18)
+        os.kill(parent, signal.SIGKILL)
+        sys.exit(0)
     if name == os.getenv("PLUGIN_FIXTURE_FAIL"):
         # Fail after beginning the native mutation.
         if claude:
@@ -260,6 +277,10 @@ elif args[:2] in (["plugin", "install"], ["plugin", "add"]):
         data = json.loads(settings.read_text()) if settings.exists() else {}
         data.setdefault("enabledPlugins", {})[args[2]] = True
         settings.write_text(json.dumps(data)+"\n")
+        reg = home / "plugins/installed_plugins.json"
+        installed = json.loads(reg.read_text()) if reg.exists() else {"version":2, "plugins":{}}
+        installed["plugins"][args[2]] = [{"scope":"user","installPath":str(home / "plugins/cache" / market / name / "1.0.0"),"version":"1.0.0"}]
+        reg.write_text(json.dumps(installed)+"\n")
     else:
         with (home / "config.toml").open("a") as f:
             f.write("\n[plugins."+json.dumps(args[2])+"]\nenabled = true\n")
@@ -282,6 +303,7 @@ func testSwitchUndo(t *testing.T, h installation.Harness, lifecycle, native bool
 		f.useClientStub(t)
 	}
 	files := f.old(t, installation.AccessMessaging)
+	original := []string{fileText(t, files[0]), fileText(t, files[1])}
 	ctx := t.Context()
 	r, err := f.Svc.Install(ctx, f.Opts)
 	if err != nil {
@@ -291,7 +313,7 @@ func testSwitchUndo(t *testing.T, h installation.Harness, lifecycle, native bool
 		t.Fatalf("wrong pending install: %+v", r)
 	}
 	states, err := f.Svc.ListStatus(ctx)
-	if err != nil || len(states) != 1 || states[0].Generation != "checked" || len(states[0].Legacy) != 2 {
+	if err != nil || len(states) != 1 || states[0].Generation != "checked" || len(states[0].Legacy) < 2 {
 		t.Fatalf("status = %+v, %v", states, err)
 	}
 	// The installed command wiring is exercised with the fixture lifecycle
@@ -335,11 +357,12 @@ func testSwitchUndo(t *testing.T, h installation.Harness, lifecycle, native bool
 		h == installation.HarnessClaude && !strings.Contains(config, "cairn-events") {
 		t.Fatalf("wrong settings after switch: %s / %s", config, hooks)
 	}
-	put(t, files[1], hooks+"\n")
-	if _, err := f.Svc.Undo(ctx, f.Opts.Target); err == nil || !strings.Contains(err.Error(), "edited after switch") {
+	edited := strings.Replace(hooks, "retired Cairn hook", "changed Cairn hook", 1)
+	put(t, files[1], edited)
+	if _, err := f.Svc.Undo(ctx, f.Opts.Target); err == nil || !strings.Contains(err.Error(), "selected hook was edited") {
 		t.Fatalf("undo accepted an edit: %v", err)
 	}
-	if fileText(t, files[0]) != config || fileText(t, files[1]) != hooks+"\n" {
+	if fileText(t, files[0]) != config || fileText(t, files[1]) != edited {
 		t.Fatal("refused undo changed files")
 	}
 	put(t, files[1], hooks)
@@ -348,8 +371,8 @@ func testSwitchUndo(t *testing.T, h installation.Harness, lifecycle, native bool
 		t.Fatalf("undo = %+v, %v", undone, err)
 	}
 	for i, path := range files {
-		if actual := fileText(t, path); actual != before[i] {
-			t.Fatalf("%s differs after undo\nwant %q\ngot %q", filepath.Base(path), before[i], actual)
+		if actual := fileText(t, path); actual != original[i] {
+			t.Fatalf("%s differs after undo\nwant %q\ngot %q", filepath.Base(path), original[i], actual)
 		}
 	}
 	if !native {
@@ -573,7 +596,8 @@ func TestPluginUndoRestoresPreviousGeneration(t *testing.T) {
 	}
 	original := rec.Generation.Manifest
 	config := filepath.Join(f.Opts.Home, "config.toml")
-	before := fileText(t, config)
+	before := fileText(t, config) + "\n[projects.'independent-fixture']\ntrust_level = 'trusted'\n"
+	put(t, config, before)
 	_, err = f.Svc.Store.Update(r.ID, func(rec *installation.Record) error {
 		rec.Previous = rec.Generation
 		gen := sampleGeneration(filepath.Join(f.Root, "upgraded"), nil, nil)
@@ -607,13 +631,17 @@ func TestPluginInterruptedSwitchRestoresFiles(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		j.Edits, j.From, j.To, j.InFlight = old.edits, rec.State, installation.StateActive, true
+		j.Edits, j.Operation = old.edits, "switch"
+		changes, err := planEntries(j.Edits, true, false)
+		if err != nil {
+			return err
+		}
 		if err := save(j); err != nil {
 			return err
 		}
-		for _, e := range j.Edits {
+		for _, e := range changes {
 			if e.Path == path {
-				return writeFile(path, e.Before, e.After)
+				return publishEntries(j.ID, []fileChange{e})
 			}
 		}
 		return errors.New("fixture selected no hooks")
@@ -622,7 +650,7 @@ func TestPluginInterruptedSwitchRestoresFiles(t *testing.T) {
 		t.Fatalf("create interrupted switch: %v", err)
 	}
 	err = f.Svc.withAccount(f.Opts.Target, func(_ harness, rec installation.Record, j journal, _ func(journal) error) error {
-		if rec.ID != r.ID || rec.State != installation.StatePending || j.InFlight {
+		if rec.ID != r.ID || rec.State != installation.StatePending || j.Operation != "" {
 			return errors.New("interrupted switch did not recover to pending")
 		}
 		return nil
@@ -677,5 +705,351 @@ func TestPluginPreservesLegacyCaptureWithoutChangingTelemetry(t *testing.T) {
 	result, err := f.Svc.Install(ctx, f.Opts)
 	if err != nil || !result.Capture || result.Recall || result.Inbox {
 		t.Fatalf("capture install changed roles: %+v, %v", result, err)
+	}
+}
+
+func TestPluginCodexHookPositions(t *testing.T) {
+	if os.Getenv("CAIRN_TEST_PLUGIN_NATIVE") != "1" {
+		t.Skip("select with CAIRN_TEST_PLUGIN_NATIVE=1")
+	}
+	f := newFixture(t, installation.HarnessCodex, false)
+	paths := f.old(t, installation.AccessMessaging)
+	h := newCodex(f.Opts.Home)
+	put(t, paths[0], fileText(t, paths[0])+"\n[projects."+quoteJSON(f.Root)+"]\ntrust_level = 'trusted'\n")
+	cfg := fileText(t, paths[1])
+	// Surround the Cairn row with one foreign row in its own group and one
+	// in a later group. Check native identity and hash, without granting trust.
+	cfg = strings.Replace(cfg, `, "other": {"value": 42}`, "", 1)
+	cfg = strings.Replace(cfg, `"timeout":15}]}`, `"timeout":15},{"type":"command","command":"echo foreign-mixed"}]},{"hooks":[{"type":"command","command":"echo foreign-last"}]}`, 1)
+	put(t, paths[1], cfg)
+	read := func() map[string]codexHook {
+		t.Helper()
+		rows, err := h.codexHooks(t.Context(), f.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]codexHook{}
+		for _, row := range rows {
+			if strings.HasPrefix(row.Command, "echo ") {
+				out[row.Command] = row
+			}
+		}
+		if len(out) != 3 {
+			t.Fatalf("expected three foreign hooks, got %+v from %+v for %s", out, rows, fileText(t, paths[1]))
+		}
+		return out
+	}
+	before := read()
+	legacy, err := h.locate(f.Svc.Project)
+	if err != nil || legacy.check() != nil {
+		t.Fatalf("locate: %v %v", err, legacy.check())
+	}
+	changes, err := planEntries(legacy.edits, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishEntries("fixture", changes); err != nil {
+		t.Fatal(err)
+	}
+	after := read()
+	for name, b := range before {
+		a := after[name]
+		if b.Key == "" || b.CurrentHash == "" || a.Key != b.Key || a.CurrentHash != b.CurrentHash {
+			t.Fatalf("%s approval identity changed from %s %s to %s %s", name, b.Key, b.CurrentHash, a.Key, a.CurrentHash)
+		}
+	}
+}
+
+func TestPluginUndoKeepsIndependentClientEdits(t *testing.T) {
+	for _, kind := range []installation.Harness{installation.HarnessClaude, installation.HarnessCodex} {
+		t.Run(string(kind), func(t *testing.T) {
+			f := newFixture(t, kind, false)
+			f.useClientStub(t)
+			t.Setenv("PLUGIN_FIXTURE_APPROVAL", "trusted")
+			paths := f.old(t, installation.AccessMessaging)
+			secret := "fixture-other-server-value"
+			if kind == installation.HarnessClaude {
+				raw := fileText(t, paths[0])
+				put(t, paths[0], strings.Replace(raw, `"keep-me"`, quoteJSON(secret), 1))
+			} else {
+				put(t, paths[0], fileText(t, paths[0])+"args = ['"+secret+"']\n")
+			}
+			if _, err := f.Svc.Install(t.Context(), f.Opts); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.Svc.Switch(t.Context(), f.Opts.Target); err != nil {
+				t.Fatal(err)
+			}
+			jfile := f.Svc.accountFile(f.Opts.Target)
+			var receipt journal
+			if err := jsonObject([]byte(fileText(t, jfile.Path)), &receipt); err != nil {
+				t.Fatal(err)
+			}
+			canonical, _ := json.Marshal(receipt)
+			if strings.Contains(string(canonical), secret) {
+				t.Fatal("journal includes a foreign server secret")
+			}
+			for _, e := range append(receipt.Edits, receipt.Native...) {
+				if strings.Contains(string(e.Before)+string(e.After)+string(e.Splice), secret) {
+					t.Fatal("journal includes foreign bytes")
+				}
+			}
+			if kind == installation.HarnessClaude {
+				var current map[string]any
+				if err := json.Unmarshal([]byte(fileText(t, paths[0])), &current); err != nil {
+					t.Fatal(err)
+				}
+				current["pluginUsage"] = map[string]int{"fixture": 7}
+				putJSON(t, paths[0], current)
+				settings := fileText(t, paths[1])
+				put(t, paths[1], strings.Replace(settings, `"value": 42`, `"value": 43`, 1))
+			} else {
+				put(t, paths[0], fileText(t, paths[0])+"\n[projects.'another-fixture']\ntrust_level = 'trusted'\n")
+			}
+			out, err := f.Svc.Undo(t.Context(), f.Opts.Target)
+			if err != nil || out.State != installation.StateOff {
+				t.Fatalf("undo: %+v %v", out, err)
+			}
+			cfg := fileText(t, paths[0])
+			for _, part := range []string{secret, "cairn"} {
+				if !strings.Contains(cfg, part) {
+					t.Fatalf("missing %q after undo", part)
+				}
+			}
+			if kind == installation.HarnessClaude && (!strings.Contains(cfg, "pluginUsage") || !strings.Contains(fileText(t, paths[1]), `"value": 43`)) ||
+				kind == installation.HarnessCodex && !strings.Contains(cfg, "another-fixture") {
+				t.Fatal("undo discarded an unrelated edit")
+			}
+			if _, err := os.Stat(filepath.Join(f.Opts.Home, "plugins", "cache", out.ID, "cairn", "1.0.0")); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal("undo left the runtime package")
+			}
+		})
+	}
+}
+
+func TestPluginAccountIsolationAndMessagingWrapper(t *testing.T) {
+	for _, kind := range []installation.Harness{installation.HarnessClaude, installation.HarnessCodex} {
+		t.Run(string(kind), func(t *testing.T) {
+			f := newFixture(t, kind, false)
+			f.useClientStub(t)
+			f.Svc.Project = filepath.Join(f.Root, "project")
+			for _, suffix := range []string{"", "-alternate"} {
+				f.Opts.Home = filepath.Join(f.Root, "."+string(kind)+suffix)
+				paths := f.old(t, installation.AccessMessaging)
+				wrapper := filepath.Join(f.Root, "programs", "cairn-messaging-mcp")
+				if kind == installation.HarnessClaude {
+					var cfg map[string]any
+					_ = json.Unmarshal([]byte(fileText(t, paths[0])), &cfg)
+					cfg["mcpServers"].(map[string]any)["cairn"] = map[string]any{"command": wrapper}
+					putJSON(t, paths[0], cfg)
+				} else {
+					put(t, paths[0], "[mcp_servers.cairn]\ncommand = "+quoteJSON(wrapper)+"\n")
+				}
+				h, err := f.Svc.selectHarness(kind, f.Opts.Home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				selected, err := h.locate(f.Svc.Project)
+				if err != nil || selected.check() != nil || !selected.wrapper || selected.coord == "" ||
+					len(selected.edits) != 2 {
+					t.Fatalf("account %q: %+v %v", suffix, selected, err)
+				}
+			}
+			f.Opts.Profile, f.Opts.Collection = "", ""
+			if got, err := f.Svc.Install(t.Context(), f.Opts); err != nil || got.Access != installation.AccessMessaging {
+				t.Fatalf("wrapper adoption: %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestPluginClaudeRefusesLegacyPermissionRules(t *testing.T) {
+	for _, scope := range []string{"user", "project", "managed"} {
+		t.Run(scope, func(t *testing.T) {
+			f := newFixture(t, installation.HarnessClaude, false)
+			f.useClientStub(t)
+			if _, err := f.Svc.Install(t.Context(), f.Opts); err != nil {
+				t.Fatal(err)
+			}
+			// The scope may be added after install and must be checked at switch.
+			f.old(t, installation.AccessMessaging)
+			path := filepath.Join(f.Opts.Home, "settings.json")
+			switch scope {
+			case "project":
+				path = filepath.Join(f.Svc.Project, ".claude", "settings.local.json")
+			case "managed":
+				path = filepath.Join(f.Root, "managed-settings.json")
+				f.Svc.ManagedClaudeSettings = path
+			}
+			put(t, path, `{"permissions":{"deny":["mcp__cairn__cairn_send"]}}`)
+			_, err := f.Svc.Switch(t.Context(), f.Opts.Target)
+			if err == nil || !strings.Contains(err.Error(), "mcp__cairn__cairn_send") {
+				t.Fatalf("expected named rule refusal: %v", err)
+			}
+		})
+	}
+}
+
+func TestPluginBlocksUnparsedCairnHooks(t *testing.T) {
+	f := newFixture(t, installation.HarnessClaude, false)
+	f.useClientStub(t)
+	for _, command := range []string{`"$HOME/bin/cairn-lifecycle" coordination`, `MODE=1 /fixture/memory.py`, `timeout 20 /fixture/launch/hash/inbox`, `/fixture/coordination.py >out`} {
+		path := filepath.Join(f.Opts.Home, "settings.json")
+		putJSON(t, path, map[string]any{"hooks": map[string]any{"SessionStart": []any{map[string]any{
+			"hooks": []hookRow{{Type: "command", Command: command}},
+		}}}})
+		if _, err := f.Svc.Install(t.Context(), f.Opts); err == nil || !strings.Contains(err.Error(), path) ||
+			!strings.Contains(err.Error(), "SessionStart") {
+			t.Fatalf("unparsed command accepted: %q %v", command, err)
+		}
+	}
+}
+
+func TestPluginSwitchRequiresHookProbe(t *testing.T) {
+	f := newFixture(t, installation.HarnessClaude, false)
+	f.useClientStub(t)
+	paths := f.old(t, installation.AccessMessaging)
+	got, err := f.Svc.Install(t.Context(), f.Opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := fileText(t, paths[1])
+	put(t, f.Opts.LifecycleBinary, "#!/bin/sh\nexit 8\n")
+	if _, err := f.Svc.Switch(t.Context(), f.Opts.Target); err == nil || !strings.Contains(err.Error(), "hook installation check") ||
+		fileText(t, paths[1]) != hooks {
+		t.Fatalf("failed hook check did not protect legacy setup: %v", err)
+	}
+	if err := os.Remove(f.Opts.LifecycleBinary); err != nil {
+		t.Fatal(err)
+	}
+	states, err := f.Svc.ListStatus(t.Context())
+	if err != nil || len(states) != 1 || !strings.Contains(states[0].HookProgram, "no such file") {
+		t.Fatalf("status did not report missing hook: %+v %v", states, err)
+	}
+	put(t, f.Opts.LifecycleBinary, "#!/bin/sh\n[ \"$1 $2 $3 $4 $5 $6\" = 'hook --installation "+got.ID+" --event SessionStart --check' ] || exit 1\nprintf 'cairn.installation-check/1 %s\\n' \"$3\"\n")
+	if err := os.Chmod(f.Opts.LifecycleBinary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Svc.Switch(t.Context(), f.Opts.Target); err != nil {
+		t.Fatalf("exact check argv failed: %v", err)
+	}
+}
+
+func TestPluginResumesPartialNativePublication(t *testing.T) {
+	f := newFixture(t, installation.HarnessClaude, false)
+	f.useClientStub(t)
+	files := f.old(t, installation.AccessMessaging)
+	before := []string{fileText(t, files[0]), fileText(t, files[1])}
+	r, err := f.Svc.Install(t.Context(), f.Opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Model a process killed after publishing registration but before all
+	// directories and the final pending-account checkpoint were present.
+	if err := f.Svc.withAccount(f.Opts.Target, func(_ harness, _ installation.Record, j journal, save func(journal) error) error {
+		j.Operation, j.Step = "install", "publish native registrations and package directories"
+		if err := save(j); err != nil {
+			return err
+		}
+		return j.Dirs[1].apply(false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	states, err := f.Svc.ListStatus(t.Context())
+	if err != nil || len(states) != 1 || !strings.Contains(states[0].Recovery, "cairn plugin install") {
+		t.Fatalf("status hides interrupted install: %+v %v", states, err)
+	}
+	got, err := f.Svc.Install(t.Context(), f.Opts)
+	if err != nil || got.State != installation.StatePending || got.ID == r.ID {
+		t.Fatalf("restart: %+v %v", got, err)
+	}
+	for _, path := range []string{f.Svc.packageDir(r.ID), filepath.Join(f.Opts.Home, "plugins", "cache", r.ID, "cairn", "1.0.0")} {
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("abandoned install left %s", path)
+		}
+	}
+	if _, err := f.Svc.Undo(t.Context(), f.Opts.Target); err != nil {
+		t.Fatal(err)
+	}
+	for i, path := range files {
+		if fileText(t, path) != before[i] {
+			t.Fatal("recovering and reversing install changed legacy entries")
+		}
+	}
+}
+
+func TestPluginResumesInterruptedUndo(t *testing.T) {
+	f := newFixture(t, installation.HarnessClaude, false)
+	f.useClientStub(t)
+	f.old(t, installation.AccessMessaging)
+	if _, err := f.Svc.Install(t.Context(), f.Opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Svc.Switch(t.Context(), f.Opts.Target); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Svc.withAccount(f.Opts.Target, func(_ harness, rec installation.Record, j journal, save func(journal) error) error {
+		changes, err := planEntries(append(slices.Clone(j.Native), j.Edits...), false, false)
+		if err != nil {
+			return err
+		}
+		j.Operation, j.Step = "undo", "restore legacy entries and remove packages"
+		if err := save(j); err != nil {
+			return err
+		}
+		if _, err := f.Svc.Store.Update(rec.ID, func(record *installation.Record) error { record.State = installation.StateOff; return nil }); err != nil {
+			return err
+		}
+		return publishEntries(j.ID, changes[:1])
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.Svc.Undo(t.Context(), f.Opts.Target)
+	if err != nil || got.State != installation.StateOff || got.Recovery != "" || len(got.Legacy) == 0 {
+		t.Fatalf("incomplete undo recovery: %+v %v", got, err)
+	}
+}
+
+func TestPluginNativeKillChild(t *testing.T) {
+	root := os.Getenv("PLUGIN_FIXTURE_CRASH_ROOT")
+	if root == "" {
+		return
+	}
+	f := fixtureAt(t, root, installation.HarnessClaude, false)
+	f.useClientStub(t)
+	t.Setenv("PLUGIN_FIXTURE_CHILD_PID", strconv.Itoa(os.Getpid()))
+	if _, err := f.Svc.Install(t.Context(), f.Opts); err != nil {
+		t.Fatal(err)
+	}
+	t.Fatal("the native install did not interrupt the disposable child")
+}
+
+func TestPluginKilledDuringNativeInstallCanRetry(t *testing.T) {
+	f := newFixture(t, installation.HarnessClaude, false)
+	f.useClientStub(t)
+	paths := f.old(t, installation.AccessMessaging)
+	before := []string{fileText(t, paths[0]), fileText(t, paths[1])}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPluginNativeKillChild$")
+	cmd.Env = append(os.Environ(), "PLUGIN_FIXTURE_CRASH_ROOT="+f.Root, "PLUGIN_FIXTURE_KILL=cairn")
+	out, err := cmd.CombinedOutput()
+	var exited *exec.ExitError
+	if !errors.As(err, &exited) || exited.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+		t.Fatalf("expected fixture SIGKILL during native install: %v %s", err, out)
+	}
+	st, err := f.Svc.ListStatus(t.Context())
+	if err != nil || len(st) != 1 || !strings.Contains(st[0].Recovery, "install cairn@") {
+		t.Fatalf("status missed the native install checkpoint: %+v %v", st, err)
+	}
+	result, err := f.Svc.Install(t.Context(), f.Opts)
+	if err != nil || result.ID == st[0].ID || result.State != installation.StatePending {
+		t.Fatalf("retry: %+v %v", result, err)
+	}
+	if _, err := f.Svc.Undo(t.Context(), f.Opts.Target); err != nil {
+		t.Fatal(err)
+	}
+	for i, path := range paths {
+		if fileText(t, path) != before[i] {
+			t.Fatal("the killed native command changed account settings")
+		}
 	}
 }

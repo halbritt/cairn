@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/halbritt/cairn/internal/statefile"
 	"io"
 	"io/fs"
 	"os"
@@ -178,15 +179,6 @@ func readInspectedFile(label, path string, stat *syscall.Stat_t, limit int64) ([
 	return data, nil
 }
 
-func syncConnectDir(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
-}
-
 // writeConnectStateFile creates one immutable owner-only state file. An
 // existing file is never replaced.
 func writeConnectStateFile(path string, value any) error {
@@ -208,7 +200,7 @@ func writeConnectStateFile(path string, value any) error {
 	if err != nil {
 		return invalid("connect state " + path + ": " + err.Error())
 	}
-	return syncConnectDir(filepath.Dir(path))
+	return statefile.SyncDir(filepath.Dir(path))
 }
 
 // readConnectStateFile strictly decodes one state file. The identifier inside
@@ -411,7 +403,7 @@ func installClientTarget(stateDir, label, base string, before clientTarget, afte
 		removeTemp()
 		return invalid(label + " " + before.Path + ": " + err.Error())
 	}
-	return syncConnectDir(base)
+	return statefile.SyncDir(base)
 }
 
 // removeJournaledTemp deletes a temporary file only when it is still the file

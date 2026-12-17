@@ -7,16 +7,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/halbritt/cairn/internal/configedit"
 	"github.com/halbritt/cairn/internal/installation"
 )
 
 type legacy struct {
-	edits    []edit
+	wrapper  bool
+	edits    []entry
 	servers  []installation.Connection
 	access   installation.Access
 	memory   string
@@ -43,25 +47,24 @@ func (l *legacy) hooks(root map[string]json.RawMessage, path string) (bool, erro
 		return false, fmt.Errorf("%s: invalid hook groups", path)
 	}
 	changed := false
-	for event, groups := range events {
-		kept := make([]hookGroup, 0, len(groups))
-		for _, group := range groups {
+	for _, event := range slices.Sorted(maps.Keys(events)) {
+		for g, group := range events[event] {
 			var hooks []json.RawMessage
 			if err := json.Unmarshal(group["hooks"], &hooks); err != nil {
 				return false, fmt.Errorf("%s: invalid hook list", path)
 			}
-			rows := make([]json.RawMessage, 0, len(hooks))
-			for _, raw := range hooks {
+			for i, raw := range hooks {
 				var row hookRow
 				if err := json.Unmarshal(raw, &row); err != nil {
 					return false, fmt.Errorf("%s: invalid hook row", path)
 				}
+				key := []string{"hooks", event, strconv.Itoa(g), "hooks", strconv.Itoa(i)}
 				role, profile, err := legacyHook(row)
-				if err != nil {
-					return false, fmt.Errorf("%s: %w", path, err)
+				if err != nil || role == "" && mentionsCairn(row.Command) {
+					l.blockers = append(l.blockers, fmt.Sprintf("%s %v: unrecognized Cairn hook", path, key))
+					continue
 				}
 				if role == "" {
-					rows = append(rows, raw)
 					continue
 				}
 				selected := &l.memory
@@ -79,26 +82,23 @@ func (l *legacy) hooks(root map[string]json.RawMessage, path string) (bool, erro
 					return false, fmt.Errorf("%s has multiple Cairn %s profiles", path, role)
 				}
 				*selected = profile
-			}
-			if len(rows) != len(hooks) {
+				// Keep both indices stable, including within a mixed group.
+				marker, _ := json.Marshal(hookRow{Type: "command", Command: ": # retired Cairn hook " + digest([]byte(path+strings.Join(key, "/")+row.Command))})
+				l.edits = append(l.edits, entry{Path: path, Key: key, Before: raw, After: marker})
 				changed = true
-				if len(rows) == 0 {
-					continue
-				}
-				group["hooks"], _ = json.Marshal(rows)
 			}
-			kept = append(kept, group)
 		}
-		if len(kept) == 0 && len(groups) != 0 {
-			delete(events, event)
-		} else {
-			events[event] = kept
-		}
-	}
-	if changed {
-		root["hooks"], _ = json.Marshal(events)
 	}
 	return changed, nil
+}
+
+func mentionsCairn(command string) bool {
+	for _, name := range []string{"cairn-lifecycle", "coordination.py", "memory.py", "launch/", "cairn-stage-lifecycle", "cairn-messaging-mcp", "/cairn memory", "/cairn coordination"} {
+		if strings.Contains(command, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // Match the literal argv produced by the legacy scripts. Shell operators,
@@ -187,32 +187,20 @@ func substrFlag(args []string, flag string) string {
 
 func cairnServer(name string, fields map[string]any) bool {
 	command, _ := fields["command"].(string)
-	args, _ := stringList(fields["args"])
-	base := filepath.Base(command)
-	return name == "cairn" || (strings.HasPrefix(base, "cairn") && len(args) > 0 && args[0] == "mcp") ||
-		(strings.HasPrefix(base, "ssh") && slices.Contains(args, "cairn-mcp"))
-}
-
-func stringList(v any) ([]string, bool) {
-	items, ok := v.([]any)
-	if !ok {
-		return nil, false
-	}
-	out := make([]string, len(items))
-	for i, item := range items {
-		out[i], ok = item.(string)
-		if !ok {
-			return nil, false
-		}
-	}
-	return out, true
+	args, _ := configedit.StringList(fields["args"])
+	return name == "cairn" || filepath.Base(command) == "cairn-messaging-mcp" || configedit.IsCairnServer(command, args)
 }
 
 func (l *legacy) server(fields map[string]any, path string) {
-	args, ok := stringList(fields["args"])
+	args, ok := configedit.StringList(fields["args"])
 	command, _ := fields["command"].(string)
 	block := func(reason string) {
 		l.blockers = append(l.blockers, path+": "+reason)
+	}
+	wrapper := filepath.Base(command) == "cairn-messaging-mcp"
+	if wrapper {
+		args = append([]string{"mcp", "--messaging"}, args...)
+		ok = fields["args"] == nil || ok
 	}
 	if !ok || len(args) == 0 || args[0] != "mcp" || !strings.HasPrefix(filepath.Base(command), "cairn") {
 		block("unrecognized Cairn MCP registration")
@@ -237,7 +225,9 @@ func (l *legacy) server(fields map[string]any, path string) {
 		Socket: substrFlag(args, "--socket"), TokenFile: substrFlag(args, "--token-file"),
 		Collection: substrFlag(args, "--repo"), Destination: "hosted",
 	}
-	if err := conn.Validate(); err != nil || strings.Contains(strings.Join(args, ""), "${") {
+	if wrapper && conn.Socket == "" && conn.TokenFile == "" && conn.Collection == "" && len(args) == 2 {
+		l.wrapper = true
+	} else if err := conn.Validate(); err != nil || strings.Contains(strings.Join(args, ""), "${") {
 		block("cannot identify a fixed Cairn connection")
 		return
 	}
@@ -258,7 +248,7 @@ func (l *legacy) server(fields map[string]any, path string) {
 		}
 	}
 	if raw, exists := fields["enabled_tools"]; exists {
-		tools, ok := stringList(raw)
+		tools, ok := configedit.StringList(raw)
 		if !ok || !sameNames(tools, memoryToolNames) && !sameNames(tools, readOnlyToolNames) {
 			block("Cairn MCP tool allowlist is narrower than the plugin can preserve")
 			return
@@ -273,7 +263,9 @@ func (l *legacy) server(fields map[string]any, path string) {
 		block("Cairn MCP registrations have different access levels")
 		return
 	}
-	l.servers = append(l.servers, conn)
+	if conn.Socket != "" {
+		l.servers = append(l.servers, conn)
+	}
 	l.access = access
 }
 

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 
 	"github.com/halbritt/cairn/internal/lifecycle/value"
+	"github.com/halbritt/cairn/internal/statefile"
 	"golang.org/x/sys/unix"
 )
 
@@ -23,13 +24,12 @@ type snapshot struct {
 	Mode  fs.FileMode `json:"mode"`
 }
 
-type edit struct {
-	Path   string   `json:"path"`
-	Before snapshot `json:"before"`
-	After  snapshot `json:"after"`
-}
-
-func readFile(path string) (snapshot, error) {
+func readFile(path string) (_ snapshot, err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%s: %w", path, err)
+		}
+	}()
 	fd, err := unix.Open(path, unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return snapshot{}, nil
@@ -67,45 +67,34 @@ func sameFile(a, b snapshot) bool {
 	return (a.Bytes == nil) == (b.Bytes == nil) && a.Mode == b.Mode && bytes.Equal(a.Bytes, b.Bytes)
 }
 
-func writeFile(path string, before, after snapshot) error {
-	current, err := readFile(path)
-	if err != nil {
+func writeFile(id, path string, before, after snapshot) error {
+	temp := filepath.Join(filepath.Dir(path), ".cairn-"+id+"-"+digest([]byte(path))[:12]+".tmp")
+	if err := os.Remove(temp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if !sameFile(current, before) {
-		return fmt.Errorf("%s was edited", path)
-	}
-	if sameFile(before, after) {
+	recheck := func() error {
+		current, err := readFile(path)
+		if err != nil {
+			return err
+		}
+		if !sameFile(current, before) {
+			return fmt.Errorf("%s changed during publication; rerun the command", path)
+		}
 		return nil
 	}
-	if after.Bytes == nil {
-		err = os.Remove(path)
-	} else {
-		err = atomicFile(path, after)
+	if sameFile(before, after) {
+		return recheck()
 	}
-	if err != nil {
+	if after.Bytes != nil {
+		return statefile.ReplaceUsing(path, temp, after.Bytes, after.Mode, recheck)
+	}
+	if err := recheck(); err != nil {
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
+	if err := os.Remove(path); err != nil {
 		return err
 	}
-	defer dir.Close()
-	return dir.Sync()
-}
-
-func atomicFile(path string, after snapshot) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".cairn-plugin-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, writeErr := tmp.Write(after.Bytes)
-	err = errors.Join(writeErr, tmp.Chmod(after.Mode), tmp.Sync(), tmp.Close())
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return statefile.SyncDir(filepath.Dir(path))
 }
 
 func jsonObject(raw []byte, dst any) error {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/halbritt/cairn/internal/statefile"
 	"io"
 	"io/fs"
 	"os"
@@ -679,7 +680,7 @@ func writeConnectBackup(path string, data []byte) error {
 	if err != nil {
 		return invalid("connect backup " + path + ": " + err.Error())
 	}
-	return syncConnectDir(filepath.Dir(path))
+	return statefile.SyncDir(filepath.Dir(path))
 }
 
 func receiptBase(receipt connectReceipt) (string, string) {
@@ -827,7 +828,7 @@ func undoReceipt(stateDir string, receipt connectReceipt) connectUndoResult {
 			result.Result, result.Repair = "refused", err.Error()
 			return result
 		}
-		_ = syncConnectDir(base)
+		_ = statefile.SyncDir(base)
 		restored = "absent"
 	} else {
 		data, err := readConnectPrivateFile("connect backup", receipt.Backup, connectMaxClientFile)

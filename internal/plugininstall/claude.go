@@ -3,30 +3,38 @@
 package plugininstall
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
-	"github.com/halbritt/cairn/internal/lifecycle/install"
+	"github.com/halbritt/cairn/internal/configedit"
 )
 
-type claude struct{ nativeClient }
+type claude struct {
+	nativeClient
+	managed string
+}
 
 func newClaude(home string) claude {
-	return claude{nativeClient{
+	return claude{nativeClient: nativeClient{
 		name: "claude", home: home, homeEnv: "CLAUDE_CONFIG_DIR", add: "install",
-		settings: []string{"settings.json", ".claude.json", "plugins/known_marketplaces.json", "plugins/installed_plugins.json"},
 		manifest: ".claude-plugin/plugin.json",
 	}}
 }
 
 func (h claude) locate(project string) (legacy, error) {
 	var l legacy
+	if h.managed != "" {
+		if err := checkManagedPermissions(&l, h.managed); err != nil {
+			return l, err
+		}
+	}
 	settings := filepath.Join(h.home, "settings.json")
 	if err := l.scanJSON(settings, func(root map[string]json.RawMessage) (bool, error) {
+		l.permissions(root, settings)
 		changed, err := l.hooks(root, settings)
 		if changed && string(root["disableAllHooks"]) == "true" {
 			l.blockers = append(l.blockers, settings+": existing hooks are disabled")
@@ -81,6 +89,9 @@ func (h claude) locate(project string) (legacy, error) {
 		}
 		for _, name := range []string{"settings.json", "settings.local.json"} {
 			path := filepath.Join(dir, ".claude", name)
+			if isAccountSettings(path, h.home, ".claude") {
+				continue
+			}
 			if err := inspectProjectHooks(&l, path); err != nil {
 				return l, err
 			}
@@ -92,12 +103,73 @@ func (h claude) locate(project string) (legacy, error) {
 func inspectProjectHooks(l *legacy, path string) error {
 	var project legacy
 	err := project.scanJSON(path, func(root map[string]json.RawMessage) (bool, error) {
+		l.permissions(root, path)
 		return project.hooks(root, path)
 	})
 	if len(project.edits) > 0 {
 		l.blockers = append(l.blockers, path+": project-scoped Cairn hooks")
 	}
+	l.blockers = append(l.blockers, project.blockers...)
 	return err
+}
+
+func isAccountSettings(path, selected, folder string) bool {
+	user, _ := os.UserHomeDir()
+	return filepath.Dir(path) == selected || filepath.Dir(path) == filepath.Join(user, folder)
+}
+
+func checkManagedPermissions(l *legacy, path string) error {
+	files := []string{path}
+	dropIns, err := filepath.Glob(strings.TrimSuffix(path, ".json") + ".d/*.json")
+	if err != nil {
+		return err
+	}
+	for _, file := range append(files, dropIns...) {
+		raw, err := os.ReadFile(file)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		var root map[string]json.RawMessage
+		if err := jsonObject(raw, &root); err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		l.permissions(root, file)
+		var managed legacy
+		present, err := managed.hooks(root, file)
+		if err != nil {
+			return err
+		}
+		if present {
+			l.blockers = append(l.blockers, file+": managed Cairn hooks")
+		}
+		l.blockers = append(l.blockers, managed.blockers...)
+	}
+	return nil
+}
+
+func (l *legacy) permissions(root map[string]json.RawMessage, path string) {
+	if root["permissions"] == nil {
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(root["permissions"], &fields); err != nil {
+		l.blockers = append(l.blockers, path+": unreadable permissions")
+		return
+	}
+	for _, kind := range []string{"allow", "ask", "deny"} {
+		var rules []string
+		if fields[kind] != nil && json.Unmarshal(fields[kind], &rules) != nil {
+			l.blockers = append(l.blockers, path+": unreadable permissions."+kind)
+		}
+		for _, rule := range rules {
+			if strings.Contains(rule, "mcp__cairn") {
+				l.blockers = append(l.blockers, fmt.Sprintf("%s: permissions.%s rule %q uses the legacy Cairn tool name", path, kind, rule))
+			}
+		}
+	}
 }
 
 func projectDirs(projects []string) []string {
@@ -123,25 +195,7 @@ func (l *legacy) scanJSON(path string, inspect func(map[string]json.RawMessage) 
 	if err := jsonObject(f.Bytes, &root); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	changed, err := inspect(root)
-	if changed && err == nil {
-		raw, err := json.MarshalIndent(root, "", "  ")
-		if err != nil {
-			return err
-		}
-		raw = append(raw, '\n')
-		var original map[string]json.RawMessage
-		if err := json.Unmarshal(f.Bytes, &original); err != nil {
-			return err
-		}
-		if !bytes.Equal(original["hooks"], root["hooks"]) {
-			raw, err = install.PatchSettingsHooks(f.Bytes, raw)
-			if err != nil {
-				return err
-			}
-		}
-		l.edits = append(l.edits, edit{Path: path, Before: f, After: snapshot{Bytes: raw, Mode: f.Mode}})
-	}
+	_, err = inspect(root)
 	return err
 }
 
@@ -161,7 +215,7 @@ func (l *legacy) claudeServers(root map[string]json.RawMessage, path string, pro
 		}
 		if name == "cairn-events" {
 			command, _ := fields["command"].(string)
-			args, _ := stringList(fields["args"])
+			args, _ := configedit.StringList(fields["args"])
 			if filepath.IsAbs(command) && len(args) > 0 && args[0] == "claude-channel" && !project {
 				l.idleWake = "cairn-events is registered. Start Claude Code with --dangerously-load-development-channels=server:cairn-events."
 			}
@@ -179,11 +233,8 @@ func (l *legacy) claudeServers(root map[string]json.RawMessage, path string, pro
 			continue
 		}
 		l.server(fields, path)
-		delete(servers, name)
+		l.edits = append(l.edits, entry{Path: path, Key: []string{"mcpServers", name}, Before: raw})
 		changed = true
-	}
-	if changed {
-		root["mcpServers"], _ = json.Marshal(servers)
 	}
 	return changed, nil
 }

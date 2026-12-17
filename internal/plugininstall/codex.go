@@ -12,11 +12,12 @@ import (
 	"io"
 	"path/filepath"
 	"reflect"
-	"regexp"
+
 	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/halbritt/cairn/internal/configedit"
 )
 
 type codex struct{ nativeClient }
@@ -24,7 +25,6 @@ type codex struct{ nativeClient }
 func newCodex(home string) codex {
 	return codex{nativeClient{
 		name: "codex", home: home, homeEnv: "CODEX_HOME", add: "add",
-		settings: []string{"config.toml"},
 		manifest: ".codex-plugin/plugin.json",
 	}}
 }
@@ -51,11 +51,11 @@ func (h codex) locate(project string) (legacy, error) {
 			continue
 		}
 		l.server(fields, path)
-		raw, err := removeCodexServer(path, f.Bytes, config)
-		if err != nil {
+		e := entry{Path: path}
+		if _, err := e.applyTOML(f.Bytes, true, false); err != nil {
 			return l, err
 		}
-		l.edits = append(l.edits, edit{Path: path, Before: f, After: snapshot{Bytes: raw, Mode: f.Mode}})
+		l.edits = append(l.edits, e)
 	}
 
 	hooks := filepath.Join(h.home, "hooks.json")
@@ -79,6 +79,13 @@ func (h codex) locate(project string) (legacy, error) {
 			}
 		}
 	}
+	if inline, _ := config["hooks"].(map[string]any); inline != nil {
+		for key, value := range inline {
+			if key != "state" && mentionsCairn(fmt.Sprint(value)) {
+				l.blockers = append(l.blockers, path+": unrecognized inline Cairn hooks."+key)
+			}
+		}
+	}
 	dirs := []string{project}
 	projects, _ := config["projects"].(map[string]any)
 	for dir := range projects {
@@ -86,7 +93,7 @@ func (h codex) locate(project string) (legacy, error) {
 	}
 	for _, dir := range projectDirs(dirs) {
 		projectConfig := filepath.Join(dir, ".codex", "config.toml")
-		if projectConfig == path {
+		if isAccountSettings(projectConfig, h.home, ".codex") {
 			continue
 		}
 		f, err := readFile(projectConfig)
@@ -119,51 +126,59 @@ func decodeTOML(path string, raw []byte) (map[string]any, error) {
 	return data, nil
 }
 
-var codexCairnHeader = regexp.MustCompile(`^\s*\[\s*(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*\.\s*(?:cairn|"cairn"|'cairn')\s*\]\s*(?:#.*)?$`)
-
-func removeCodexServer(path string, raw []byte, want map[string]any) ([]byte, error) {
-	lines := strings.SplitAfter(string(raw), "\n")
-	start, end := -1, len(lines)
-	for i, line := range lines {
-		if codexCairnHeader.MatchString(strings.TrimSuffix(line, "\n")) {
-			if start >= 0 {
-				return nil, fmt.Errorf("%s: ambiguous Cairn MCP table", path)
-			}
-			start = i
-		} else if start >= 0 && end == len(lines) && strings.HasPrefix(strings.TrimSpace(line), "[") {
-			end = i
-		}
-	}
-	manual := fmt.Errorf("%s: move Cairn into a standalone [mcp_servers.cairn] table before switching", path)
-	if start < 0 {
-		return nil, manual
-	}
-	for end > start+1 {
-		line := strings.TrimSpace(lines[end-1])
-		if line != "" && !strings.HasPrefix(line, "#") {
-			break
-		}
-		end--
-	}
-	after := []byte(strings.Join(lines[:start], "") + strings.Join(lines[end:], ""))
-	parsed, err := decodeTOML(path, after)
+func (e *entry) applyTOML(raw []byte, forward, replay bool) ([]byte, error) {
+	want, err := decodeTOML(e.Path, raw)
 	if err != nil {
-		return nil, manual
+		return nil, err
 	}
-	servers := want["mcp_servers"].(map[string]any)
-	old := servers["cairn"]
-	delete(servers, "cairn")
-	if len(servers) == 0 {
-		delete(want, "mcp_servers")
-		if remaining, _ := parsed["mcp_servers"].(map[string]any); len(remaining) == 0 {
-			delete(parsed, "mcp_servers")
+	servers, _ := want["mcp_servers"].(map[string]any)
+	current, exists := servers["cairn"]
+	var saved map[string]any
+	if e.Before != nil {
+		tables, err := decodeTOML(e.Path, e.Before)
+		if err != nil {
+			return nil, err
 		}
+		saved, _ = tables["mcp_servers"].(map[string]any)
 	}
-	equal := reflect.DeepEqual(parsed, want)
-	want["mcp_servers"] = servers
-	servers["cairn"] = old
-	if !equal {
-		return nil, manual
+	if !forward {
+		if exists {
+			if replay && reflect.DeepEqual(current, saved["cairn"]) {
+				return raw, nil
+			}
+			return nil, errors.New("the removed Cairn MCP table has been recreated or edited")
+		}
+		if digest(raw) == e.AfterDigest {
+			return splice(raw, e.Offset, e.Offset, e.Before), nil
+		}
+		next := append(bytes.Clone(raw), '\n')
+		next = append(next, e.Before...)
+		parsed, err := decodeTOML(e.Path, next)
+		if err != nil {
+			return nil, err
+		}
+		merged, _ := parsed["mcp_servers"].(map[string]any)
+		if !reflect.DeepEqual(merged["cairn"], saved["cairn"]) {
+			return nil, errors.New("restored Cairn MCP table failed validation")
+		}
+		return next, nil
+	}
+	if !exists && replay {
+		return raw, nil
+	}
+	if !exists || saved != nil && !reflect.DeepEqual(current, saved["cairn"]) {
+		return nil, errors.New("selected Cairn MCP table was edited")
+	}
+	start, end, err := configedit.TOMLTable(raw, "mcp_servers", "cairn")
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", e.Path, err)
+	}
+	after, err := removeNativeTable(e.Path, raw, "mcp_servers", "cairn", want)
+	if err != nil {
+		return nil, err
+	}
+	if !replay {
+		e.Before, e.Offset, e.AfterDigest = bytes.Clone(raw[start:end]), start, digest(after)
 	}
 	return after, nil
 }
@@ -173,6 +188,8 @@ func (h codex) instructions() string {
 }
 
 type codexHook struct {
+	Key         string `json:"key"`
+	CurrentHash string `json:"currentHash"`
 	PluginID    string `json:"pluginId"`
 	Source      string `json:"source"`
 	SourcePath  string `json:"sourcePath"`
@@ -324,4 +341,84 @@ func (n nativeClient) codexHooks(ctx context.Context, cwd string) ([]codexHook, 
 		return nil, errors.New("Codex could not inspect all hook definitions")
 	}
 	return result.Data[0].Hooks, nil
+}
+
+func (e *entry) applyAddedTable(raw []byte, forward, replay bool) ([]byte, error) {
+	current, err := decodeTOML(e.Path, raw)
+	if err != nil {
+		return nil, err
+	}
+	want, err := decodeTOML(e.Path, e.After)
+	if err != nil {
+		return nil, err
+	}
+	var group, key string
+	var value any
+	for group = range want {
+		items, ok := want[group].(map[string]any)
+		if !ok || len(items) != 1 {
+			return nil, errors.New("invalid plugin table")
+		}
+		for key, value = range items {
+		}
+	}
+	items, _ := current[group].(map[string]any)
+	actual, found := items[key]
+	if forward {
+		if found {
+			if replay && reflect.DeepEqual(actual, value) {
+				return raw, nil
+			}
+			return nil, errors.New("plugin table already exists")
+		}
+		add := append([]byte("\n"), e.After...)
+		if len(raw) == 0 {
+			add = bytes.Clone(e.After)
+		}
+		next := splice(raw, len(raw), len(raw), add)
+		if _, err := decodeTOML(e.Path, next); err != nil {
+			return nil, err
+		}
+		if !replay {
+			e.AbsentFile, e.Offset, e.Splice, e.AfterDigest = raw == nil, len(raw), add, digest(next)
+		}
+		return next, nil
+	}
+	if !found && replay {
+		return raw, nil
+	}
+	if !found || !reflect.DeepEqual(actual, value) {
+		return nil, errors.New("installed plugin table was edited")
+	}
+	if digest(raw) == e.AfterDigest {
+		if e.AbsentFile {
+			return nil, nil
+		}
+		return splice(raw, e.Offset, e.Offset+len(e.Splice), nil), nil
+	}
+	return removeNativeTable(e.Path, raw, group, key, current)
+}
+
+func removeNativeTable(path string, raw []byte, group, key string, expected map[string]any) ([]byte, error) {
+	left, right, err := configedit.TOMLTable(raw, group, key)
+	if err != nil {
+		return nil, err
+	}
+	next := splice(raw, left, right, nil)
+	got, err := decodeTOML(path, next)
+	if err != nil {
+		return nil, err
+	}
+	items := expected[group].(map[string]any)
+	delete(items, key)
+	if len(items) == 0 {
+		delete(expected, group)
+		if rest, _ := got[group].(map[string]any); len(rest) == 0 {
+			delete(got, group)
+		}
+	}
+	if !reflect.DeepEqual(got, expected) {
+		return nil, errors.New("plugin table removal would change unrelated settings")
+	}
+	return next, nil
 }

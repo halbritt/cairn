@@ -5,17 +5,18 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 
+	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/internal/installation"
 	"github.com/halbritt/cairn/internal/plugininstall"
 )
 
 const pluginHelp = `Usage:
-  cairn plugin install HARNESS [--home DIR] [--profile NAME --collection NAME] [--assets DIR]
+  cairn plugin install HARNESS [--home DIR] [--profile NAME --collection NAME]
   cairn plugin status
   cairn plugin switch HARNESS [--home DIR]
   cairn plugin undo HARNESS [--home DIR]
@@ -26,34 +27,22 @@ Switch keeps the old route until the installed hooks are ready. Undo restores
 the previous generation or restores the saved settings and turns the record off.
 `
 
-func runWithPlugin(ctx context.Context, args []string, input io.Reader) (any, error) {
-	if len(args) > 0 && args[0] == "plugin" {
-		return pluginCommand(ctx, args[1:])
-	}
-	if len(args) >= 2 && (args[0] == "help" || isHelpFlag(args[0])) && args[1] == "plugin" {
-		return commandHelp(pluginHelp), nil
-	}
-	data, err := run(ctx, args, input)
-	if len(args) == 1 && (args[0] == "help" || isHelpFlag(args[0])) {
-		if help, ok := data.(commandHelp); ok {
-			data = help + "\n  plugin   Install, inspect, switch or undo Cairn harness plugins.\n"
+func pluginCommand(ctx context.Context, args []string, assets fs.FS) (_ any, err error) {
+	defer func() {
+		if err != nil && core.Code(err) == "STORE_ERROR" {
+			err = &core.Error{Code: "CLIENT_SETUP_FAILED", Message: err.Error()}
 		}
-	}
-	return data, err
-}
+	}()
 
-func pluginCommand(ctx context.Context, args []string) (any, error) {
 	if len(args) == 0 || isHelpFlag(args[0]) {
 		return commandHelp(pluginHelp), nil
 	}
 	action := args[0]
 	f := flags("plugin " + action)
 	var opts plugininstall.InstallOptions
-	var assets string
 	if action == "install" {
 		f.StringVar(&opts.Profile, "profile", "", "existing hosted Cairn profile name")
 		f.StringVar(&opts.Collection, "collection", "", "collection authorized for the profile")
-		f.StringVar(&assets, "assets", "", "directory containing the Cairn skills")
 	}
 	switch action {
 	case "status":
@@ -88,7 +77,7 @@ func pluginCommand(ctx context.Context, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	svc := plugininstall.Service{Store: store, Project: project}
+	svc := plugininstall.Service{Store: store, Project: project, ManagedClaudeSettings: "/etc/claude-code/managed-settings.json"}
 	switch action {
 	case "status":
 		return svc.ListStatus(ctx)
@@ -106,13 +95,7 @@ func pluginCommand(ctx context.Context, args []string) (any, error) {
 			return nil, err
 		}
 		opts.ClaudeCLI, _ = pluginProgram("claude", "")
-		if assets == "" {
-			assets = filepath.Clean(filepath.Join(filepath.Dir(opts.CairnBinary), "..", "share", "cairn"))
-			if _, err := os.Stat(filepath.Join(assets, "skills", "cairn", "SKILL.md")); err != nil {
-				assets = project
-			}
-		}
-		opts.Assets = os.DirFS(assets)
+		opts.Assets = assets
 		return svc.Install(ctx, opts)
 	}
 }

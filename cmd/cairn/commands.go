@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/halbritt/cairn"
 	"github.com/halbritt/cairn/artifacts"
 	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/internal/buildinfo"
@@ -125,6 +126,9 @@ func dispatch(ctx context.Context, args []string, input io.Reader) (any, error) 
 			return commandHelp(relayHelp), nil
 		}
 		return nil, relayRemote(ctx, args[1:])
+	}
+	if args[0] == "plugin" {
+		return pluginCommand(ctx, args[1:], cairn.PluginAssets())
 	}
 	if args[0] == "connect" {
 		return connectCommand(ctx, args[1:], input)

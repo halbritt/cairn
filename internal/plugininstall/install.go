@@ -24,16 +24,18 @@ import (
 type harness interface {
 	locate(project string) (legacy, error)
 	skillRoots(publication) []string
-	installPackages(context.Context, publication, func() error) error
+	packagePlan(context.Context, publication, func(string) error) ([]entry, []packageDir, error)
 	approval(context.Context, publication) (string, error)
 	instructions() string
 	manifestPath() string
 }
 
-func selectHarness(kind installation.Harness, home string) (harness, error) {
+func (s Service) selectHarness(kind installation.Harness, home string) (harness, error) {
 	switch kind {
 	case installation.HarnessClaude:
-		return newClaude(home), nil
+		h := newClaude(home)
+		h.managed = s.ManagedClaudeSettings
+		return h, nil
 	case installation.HarnessCodex:
 		return newCodex(home), nil
 	default:
@@ -43,10 +45,11 @@ func selectHarness(kind installation.Harness, home string) (harness, error) {
 
 // Service manages installations in the chosen Cairn store.
 type Service struct {
-	Store   *installation.Store
-	Project string
-	stage   func(context.Context, installation.UnboundGenerationOptions) (installation.Generation, error)
-	verify  func(context.Context, installation.Generation) error
+	Store                 *installation.Store
+	Project               string
+	ManagedClaudeSettings string
+	stage                 func(context.Context, installation.UnboundGenerationOptions) (installation.Generation, error)
+	verify                func(context.Context, installation.Generation) error
 }
 
 type Target struct {
@@ -62,19 +65,21 @@ type InstallOptions struct {
 }
 
 type Status struct {
-	ID         string                  `json:"id"`
-	Target     Target                  `json:"target"`
-	State      installation.State      `json:"state"`
-	Approval   string                  `json:"approval"`
-	Generation string                  `json:"generation"`
-	Connection installation.Connection `json:"connection"`
-	Access     installation.Access     `json:"access"`
-	Recall     bool                    `json:"recall"`
-	Inbox      bool                    `json:"inbox"`
-	Capture    bool                    `json:"capture"`
-	IdleWake   string                  `json:"idle_wake"`
-	Legacy     []string                `json:"legacy"`
-	Restart    []string                `json:"sessions_to_restart,omitempty"`
+	ID          string                  `json:"id"`
+	Target      Target                  `json:"target"`
+	State       installation.State      `json:"state"`
+	Approval    string                  `json:"approval"`
+	Generation  string                  `json:"generation"`
+	Connection  installation.Connection `json:"connection"`
+	Access      installation.Access     `json:"access"`
+	Recall      bool                    `json:"recall"`
+	Inbox       bool                    `json:"inbox"`
+	Capture     bool                    `json:"capture"`
+	IdleWake    string                  `json:"idle_wake"`
+	Legacy      []string                `json:"legacy"`
+	Recovery    string                  `json:"recovery,omitempty"`
+	HookProgram string                  `json:"hook_program,omitempty"`
+	Restart     []string                `json:"sessions_to_restart,omitempty"`
 }
 
 type InstallResult struct {
@@ -133,21 +138,12 @@ func (t Target) canonical() (Target, error) {
 	return t, nil
 }
 
-func (s Service) find(t Target) (installation.Record, error) {
-	records, err := s.Store.List()
-	if err != nil {
-		return installation.Record{}, err
+func (s Service) accountFile(t Target) statefile.File[journal] {
+	key := digest([]byte(string(t.Harness) + "\x00" + t.Home))
+	return statefile.File[journal]{
+		Path: filepath.Join(s.Store.Dir, "transactions", key+".json"), MaxBytes: maxSettings,
+		RequirePrivateDir: true, RequirePrivateFile: true, StrictJSON: true, NonBlocking: true,
 	}
-	var selected installation.Record
-	for _, r := range records {
-		if r.Harness == t.Harness && r.Home == t.Home {
-			if selected.ID != "" {
-				return selected, errors.New("multiple installations claim this account")
-			}
-			selected = r
-		}
-	}
-	return selected, nil
 }
 
 func (s Service) packageDir(id string) string { return filepath.Join(s.Store.Dir, "packages", id) }
@@ -157,24 +153,21 @@ func (s Service) publication(r installation.Record) publication {
 }
 
 func (s Service) withAccount(t Target, work func(harness, installation.Record, journal, func(journal) error) error) error {
-	h, err := selectHarness(t.Harness, t.Home)
+	h, err := s.selectHarness(t.Harness, t.Home)
 	if err != nil {
 		return err
 	}
-	root := filepath.Join(s.Store.Dir, "transactions")
-	if err := privateDir(root); err != nil {
+	file := s.accountFile(t)
+	if err := privateDir(filepath.Dir(file.Path)); err != nil {
 		return err
 	}
-	key := digest([]byte(string(t.Harness) + "\x00" + t.Home))
-	file := statefile.File[journal]{
-		Path: filepath.Join(root, key+".json"), MaxBytes: 64 << 20,
-		RequirePrivateDir: true, RequirePrivateFile: true, StrictJSON: true, NonBlocking: true,
-	}
 	return file.Update(func(j journal, save func(journal) error) (journal, bool, error) {
-		j.backupPath = file.Path
-		rec, err := s.find(t)
-		if err == nil && j.InFlight {
-			j, err = j.recover(rec, save)
+		if j.ID != "" && j.Schema != transactionSchema {
+			return j, false, errors.New("unsupported plugin transaction format for this account")
+		}
+		rec, _, err := s.Store.FindByHome(t.Harness, t.Home)
+		if err == nil && j.Operation != "" {
+			j, rec, err = s.recover(j, rec, save)
 		}
 		if err == nil {
 			err = work(h, rec, j, save)
@@ -188,7 +181,7 @@ func (s Service) Install(ctx context.Context, opts InstallOptions) (result Insta
 	if err != nil {
 		return result, err
 	}
-	err = s.withAccount(opts.Target, func(h harness, rec installation.Record, j journal, save func(journal) error) error {
+	err = s.withAccount(opts.Target, func(h harness, rec installation.Record, j journal, save func(journal) error) (err error) {
 		old, err := h.locate(s.Project)
 		if err != nil {
 			return err
@@ -196,87 +189,119 @@ func (s Service) Install(ctx context.Context, opts InstallOptions) (result Insta
 		if err := old.check(); err != nil {
 			return err
 		}
+		if opts.Assets == nil {
+			return errors.New("embedded Cairn plugin assets are unavailable")
+		}
 		if rec.ID != "" {
 			if err := s.checkRequestedConnection(rec.Connection, opts); err != nil {
 				return err
 			}
 			if rec.ID != j.ID {
-				return errors.New("the account's installation did not finish. Inspect the native plugin list and the installation record")
+				return errors.New("installation has no matching transaction record")
 			}
-			p := s.publication(rec)
-			if err := s.upgradeUnbound(ctx, opts, rec); err != nil {
+			if rec.State != installation.StateOff {
+				if err := s.upgradeUnbound(ctx, opts, rec); err != nil {
+					return err
+				}
+				if err := s.refreshSkill(ctx, opts, rec, s.publication(rec), h, j, save); err != nil {
+					return err
+				}
+				rec, err = s.Store.Load(rec.ID)
+				if err == nil {
+					result, err = s.installResult(ctx, h, rec, s.publication(rec))
+				}
 				return err
 			}
-			if err := s.refreshSkill(ctx, opts, rec, p, h); err != nil {
+			// An undone account has no native registration. Clean up the old
+			// record before creating a new one, keeping shared bound files.
+			if err := s.discard(rec.ID); err != nil {
 				return err
 			}
-			rec, err = s.Store.Load(rec.ID)
-			if err != nil {
-				return err
-			}
-			result, err = s.installResult(ctx, h, rec, s.publication(rec))
-			return err
 		}
-		rec.ID, err = installation.NewID(opts.Harness)
+		id, err := installation.NewID(opts.Harness)
 		if err != nil {
 			return err
 		}
-		rec.Schema, rec.Harness, rec.Home, rec.State = installation.RecordSchema, opts.Harness, opts.Home, installation.StatePending
-		p := s.publication(rec)
-		p.packages = make(map[string]installation.Package)
-		source, err := legacySource(old)
+		rec = installation.Record{ID: id, Schema: installation.RecordSchema, Harness: opts.Harness, Home: opts.Home, State: installation.StatePending}
+		src, err := legacySource(old)
 		if err != nil {
 			return err
 		}
+		j = journal{Schema: transactionSchema, ID: id, Target: opts.Target, Source: src, Program: opts.LifecycleBinary, Operation: "install", Step: "stage generation"}
+		if err := save(j); err != nil {
+			return err
+		}
+		defer func() {
+			if err != nil && j.Operation == "install" {
+				actual, _, readErr := s.Store.FindByHome(opts.Harness, opts.Home)
+				if readErr == nil {
+					_, _, readErr = s.recover(j, actual, save)
+				}
+				err = errors.Join(err, readErr)
+			}
+		}()
 		if err := s.prepare(ctx, &rec, opts, old); err != nil {
 			return err
 		}
-		if opts.Assets == nil {
-			return errors.New("Cairn plugin assets are required")
-		}
-		files, err := pluginpkg.Render(opts.Assets, pluginpkg.Options{
-			Harness: string(rec.Harness), InstallationID: rec.ID, Access: string(rec.Access),
-			CairnPath: opts.CairnBinary, LifecyclePath: opts.LifecycleBinary,
-		})
+		p := s.publication(rec)
+		p.packages = make(map[string]installation.Package)
+		files, err := pluginpkg.Render(opts.Assets, pluginpkg.Options{Harness: string(rec.Harness), InstallationID: id,
+			Access: string(rec.Access), CairnPath: opts.CairnBinary, LifecyclePath: opts.LifecycleBinary})
 		if err != nil {
 			return err
 		}
-		catalog, err := pluginpkg.RenderMarketplace(string(rec.Harness), rec.ID)
+		catalog, err := pluginpkg.RenderMarketplace(string(rec.Harness), id)
 		if err != nil {
 			return err
 		}
-		if err := privateDir(filepath.Dir(p.root)); err != nil {
+		step := func(description string) error { j.Step = description; return save(j) }
+		if err := step("render marketplace"); err != nil {
+			return err
+		}
+		if err := privateDir(p.cwd()); err != nil {
 			return err
 		}
 		if err := writePackages(p, catalog, files, h.manifestPath()); err != nil {
-			return errors.Join(err, os.RemoveAll(p.root))
+			return err
 		}
 		rec.Packages = p.packages
-		if err := s.createRecord(rec); err != nil {
-			return errors.Join(err, os.RemoveAll(p.root))
+		native, dirs, err := h.packagePlan(ctx, p, step)
+		if err != nil {
+			return err
 		}
-		err = h.installPackages(ctx, p, func() error {
-			if err := save(journal{ID: rec.ID, Source: source}); err != nil {
+		changes, err := planEntries(native, true, false)
+		if err != nil {
+			return err
+		}
+		for _, dir := range dirs {
+			if err := dir.check(false); err != nil {
 				return err
 			}
-			if len(old.edits) == 0 {
-				next, err := s.Store.Update(rec.ID, func(next *installation.Record) error {
-					next.State = installation.StateActive
-					return nil
-				})
-				if err != nil {
-					actual, loadErr := s.Store.Load(rec.ID)
-					if loadErr != nil || actual.State != installation.StateActive {
-						return errors.Join(err, loadErr)
-					}
-					next = actual
-				}
-				rec = next
+		}
+		j.Native, j.Dirs = native, dirs
+		if err := step("publish native registrations and package directories"); err != nil {
+			return err
+		}
+		if err := s.createRecord(rec); err != nil {
+			return err
+		}
+		for _, dir := range j.Dirs {
+			if err := dir.apply(true); err != nil {
+				return err
 			}
-			return nil
-		})
-		if err != nil {
-			return errors.Join(err, s.Store.Delete(p.id), os.RemoveAll(p.root))
+		}
+		if err := publishEntries(j.ID, changes); err != nil {
+			return err
+		}
+		if len(old.edits) == 0 {
+			rec, err = s.Store.Update(id, func(next *installation.Record) error { next.State = installation.StateActive; return nil })
+			if err != nil {
+				return err
+			}
+		}
+		j.Operation, j.Step = "", ""
+		if err := save(j); err != nil {
+			return err
 		}
 		result, err = s.installResult(ctx, h, rec, p)
 		return err
@@ -313,7 +338,7 @@ func (s Service) upgradeUnbound(ctx context.Context, opts InstallOptions, rec in
 	if rec.Generation == nil || rec.Generation.Bound {
 		return nil
 	}
-	sum, err := digestProgram(opts.LifecycleBinary)
+	sum, err := installation.HashRegularFile(opts.LifecycleBinary)
 	if err != nil || sum == rec.Generation.Binary.SHA256 {
 		return err
 	}
@@ -387,6 +412,9 @@ func (s Service) prepare(ctx context.Context, rec *installation.Record, opts Ins
 	coord, coordRaw, err := loadProfile(old.coord, *rec)
 	if err != nil {
 		return err
+	}
+	if old.wrapper && coordRaw == nil {
+		return errors.New("cairn-messaging-mcp uses an implicit connection without a selected coordination profile")
 	}
 	conns := slices.Clone(old.servers)
 	if memRaw != nil {

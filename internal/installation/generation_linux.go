@@ -82,7 +82,7 @@ func StageUnboundGeneration(ctx context.Context, opts UnboundGenerationOptions) 
 
 	binSHA := opts.LifecycleBinarySHA256
 	if binSHA == "" {
-		binSHA, err = hashRegularFile(opts.LifecycleBinaryPath)
+		binSHA, err = HashRegularFile(opts.LifecycleBinaryPath)
 		if err != nil {
 			return Generation{}, fmt.Errorf("hash lifecycle binary: %w", err)
 		}
@@ -376,7 +376,8 @@ func prepareAndLockInstallRoot(root string) (func(), error) {
 	}, nil
 }
 
-func hashRegularFile(path string) (string, error) {
+// HashRegularFile computes the SHA-256 of a selected lifecycle image.
+func HashRegularFile(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err

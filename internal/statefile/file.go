@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -270,8 +271,25 @@ func replaceBytes(path string, raw []byte, pattern string, calls IO) error {
 	if err != nil {
 		return err
 	}
+	return publishTemp(path, tmp, raw, 0600, calls, nil)
+}
+
+// ReplaceUsing stages content in a caller-journaled sibling file, keeping the
+// same write/sync/rename boundary. recheck runs immediately before publication.
+func ReplaceUsing(path, temp string, raw []byte, mode fs.FileMode, recheck func() error) error {
+	if temp == path || filepath.Dir(temp) != filepath.Dir(path) {
+		return errors.New("atomic temporary file must be a distinct sibling")
+	}
+	f, err := os.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	return publishTemp(path, f, raw, mode, (File[any]{}).ioCalls(), recheck)
+}
+
+func publishTemp(path string, tmp *os.File, raw []byte, mode fs.FileMode, calls IO, recheck func() error) error {
 	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0600); err != nil {
+	if err := tmp.Chmod(mode); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -288,13 +306,25 @@ func replaceBytes(path string, raw []byte, pattern string, calls IO) error {
 	if err != nil {
 		return err
 	}
+	if recheck != nil {
+		if err := recheck(); err != nil {
+			return err
+		}
+	}
 	if err := calls.Rename(tmp.Name(), path); err != nil {
 		return err
 	}
-	parent, err := os.Open(dir)
+	return syncDir(filepath.Dir(path), calls.Sync)
+}
+
+// SyncDir waits for publication of directory changes.
+func SyncDir(path string) error { return syncDir(path, (*os.File).Sync) }
+
+func syncDir(path string, sync func(*os.File) error) error {
+	parent, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer parent.Close()
-	return calls.Sync(parent)
+	return sync(parent)
 }

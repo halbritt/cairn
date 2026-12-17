@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/halbritt/cairn/internal/configedit"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -25,7 +26,6 @@ var (
 	codexCairnArrayHeader = regexp.MustCompile(`^[ \t]*\[\[[ \t]*mcp_servers[ \t]*\.[ \t]*(?:cairn|"cairn"|'cairn')[ \t]*\]\]`)
 	codexCairnSubHeader   = regexp.MustCompile(`^[ \t]*\[{1,2}[ \t]*mcp_servers[ \t]*\.[ \t]*(?:cairn|"cairn"|'cairn')[ \t]*\.`)
 	codexAnyHeader        = regexp.MustCompile(`^[ \t]*\[`)
-	codexBlankOrComment   = regexp.MustCompile(`^[ \t]*(?:#.*)?$`)
 	// A root-level mcp_servers assignment is an inline table (or another
 	// value); TOML 1.0 forbids adding [mcp_servers.cairn] to it, even where a
 	// lenient parser accepts the result.
@@ -131,24 +131,14 @@ func spliceCodexConfig(label string, before []byte, entry string, expected map[s
 	case len(headers) == 1 && !hasCairn:
 		return nil, invalid(label + " has a [mcp_servers.cairn] header that does not define the server (for example inside a multi-line string); edit it manually")
 	case len(headers) == 1:
-		start := headers[0]
-		end := len(lines)
-		for i := start + 1; i < len(lines); i++ {
-			if codexAnyHeader.MatchString(lines[i]) {
-				end = i
-				break
-			}
+		start, end, err := configedit.TOMLTable(before, "mcp_servers", "cairn")
+		if err != nil {
+			return nil, invalid(label + ": " + err.Error())
 		}
-		// Blank and comment lines just before the next table stay with
-		// whatever follows.
-		for end-1 > start && codexBlankOrComment.MatchString(strings.TrimSuffix(lines[end-1], "\n")) {
-			end--
+		if end < len(before) && !strings.HasSuffix(entry, "\n") {
+			entry += "\n"
 		}
-		replacement := entry
-		if end < len(lines) && !strings.HasSuffix(replacement, "\n") {
-			replacement += "\n"
-		}
-		after = strings.Join(lines[:start], "") + replacement + strings.Join(lines[end:], "")
+		after = string(before[:start]) + entry + string(before[end:])
 	default:
 		text := string(before)
 		switch {
@@ -224,52 +214,15 @@ func installedCodexEntry(label string, data []byte) ([]string, []string, error) 
 		return nil, nil, invalid(label + " has no [mcp_servers.cairn] entry")
 	}
 	command, _ := entry["command"].(string)
-	args, ok := stringList(entry["args"])
+	args, ok := configedit.StringList(entry["args"])
 	if command == "" || !ok {
 		return nil, nil, invalid(label + " cairn entry needs command and string args")
 	}
-	allowlist, ok := stringList(entry["enabled_tools"])
+	allowlist, ok := configedit.StringList(entry["enabled_tools"])
 	if !ok {
 		allowlist = nil
 	}
 	return append([]string{command}, args...), allowlist, nil
-}
-
-func stringList(value any) ([]string, bool) {
-	items, ok := value.([]any)
-	if !ok {
-		return nil, false
-	}
-	values := make([]string, len(items))
-	for i, item := range items {
-		text, ok := item.(string)
-		if !ok {
-			return nil, false
-		}
-		values[i] = text
-	}
-	return values, true
-}
-
-// isCairnServer recognizes a server entry that runs Cairn's MCP facade, either
-// directly or through the Windows SSH forced-command alias.
-func isCairnServer(command string, args []string) bool {
-	base := strings.ToLower(filepath.Base(command))
-	if strings.HasPrefix(base, "cairn") {
-		for _, arg := range args {
-			if arg == "mcp" {
-				return true
-			}
-		}
-	}
-	if base == "ssh" || base == "ssh.exe" {
-		for _, arg := range args {
-			if arg == "cairn-mcp" {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func serverCommand(entry any) (string, []string) {
@@ -278,7 +231,7 @@ func serverCommand(entry any) (string, []string) {
 		return "", nil
 	}
 	command, _ := fields["command"].(string)
-	args, _ := stringList(fields["args"])
+	args, _ := configedit.StringList(fields["args"])
 	return command, args
 }
 
@@ -293,7 +246,7 @@ func inspectCodex(home, project string, before []byte) []connectFinding {
 				if name == "cairn" {
 					continue
 				}
-				if command, args := serverCommand(servers[name]); isCairnServer(command, args) {
+				if command, args := serverCommand(servers[name]); configedit.IsCairnServer(command, args) {
 					findings = append(findings, connectFinding{Severity: "block", Code: "DUPLICATE_ENTRY",
 						Message: "[mcp_servers." + name + "] also runs Cairn; two entries would expose duplicate tools",
 						Repair:  "remove the [mcp_servers." + name + "] table from " + filepath.Join(home, "config.toml") + ", then preview again"})
@@ -321,7 +274,7 @@ func inspectCodex(home, project string, before []byte) []connectFinding {
 					findings = append(findings, connectFinding{Severity: "block", Code: "PROJECT_LAYER_SHADOWS",
 						Message: "trusted project layer " + path + " defines [mcp_servers.cairn] and overrides the user entry in that project",
 						Repair:  "remove [mcp_servers.cairn] from " + path + ", then preview again"})
-				} else if isCairnServer(command, args) {
+				} else if configedit.IsCairnServer(command, args) {
 					findings = append(findings, connectFinding{Severity: "block", Code: "DUPLICATE_ENTRY",
 						Message: "project layer [mcp_servers." + name + "] also runs Cairn",
 						Repair:  "remove [mcp_servers." + name + "] from " + path + ", then preview again"})
@@ -376,7 +329,7 @@ func inspectPluginServers(root string) []connectFinding {
 		}
 		for _, name := range sortedKeys(declared.Servers) {
 			server := declared.Servers[name]
-			if name == "cairn" || isCairnServer(server.Command, server.Args) {
+			if name == "cairn" || configedit.IsCairnServer(server.Command, server.Args) {
 				findings = append(findings, connectFinding{Severity: "warn", Code: "PLUGIN_SERVER",
 					Message: "plugin declaration " + path + " serves Cairn as " + name + "; if that plugin is enabled the client sees duplicate Cairn tools",
 					Repair:  "disable or uninstall that plugin in this client home, or keep it and do not add this entry"})

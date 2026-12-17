@@ -7,9 +7,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/halbritt/cairn/internal/configedit"
 	"github.com/halbritt/cairn/internal/installation"
 	"github.com/halbritt/cairn/internal/pluginpkg"
 	"golang.org/x/sys/unix"
@@ -26,7 +27,6 @@ import (
 
 type nativeClient struct {
 	name, home, homeEnv, add, manifest string
-	settings                           []string
 }
 
 type publication struct {
@@ -44,15 +44,6 @@ func (n nativeClient) command(ctx context.Context, cwd string, args ...string) *
 	return cmd
 }
 
-func (n nativeClient) run(ctx context.Context, p publication, args ...string) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	if err := n.command(ctx, p.cwd(), append([]string{"plugin"}, args...)...).Run(); err != nil {
-		return fmt.Errorf("%s plugin %s: %w", n.name, strings.Join(args, " "), errors.Join(err, ctx.Err()))
-	}
-	return nil
-}
-
 func (n nativeClient) cache(p publication, name string) string {
 	return filepath.Join(n.home, "plugins", "cache", p.id, name, p.packages[name].Version)
 }
@@ -68,69 +59,162 @@ func (n nativeClient) checkPackage(p publication, name string) error {
 	return nil
 }
 
-func (n nativeClient) installPackages(ctx context.Context, p publication, commit func() error) (err error) {
+// Native clients generate the registration in a private account. Only the
+// owned registration entries and verified package directories are published.
+func (n nativeClient) packagePlan(ctx context.Context, p publication, step func(string) error) ([]entry, []packageDir, error) {
+	stage := filepath.Join(p.cwd(), "."+p.id+"-native")
+	if err := step("prepare native account"); err != nil {
+		return nil, nil, err
+	}
+	if err := os.Mkdir(stage, 0700); err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(stage)
 	if err := os.MkdirAll(n.home, 0700); err != nil {
-		return err
+		return nil, nil, err
 	}
-	before := make([]edit, 0, len(n.settings))
-	for _, name := range n.settings {
-		path := filepath.Join(n.home, name)
-		file, err := readFile(path)
-		if err != nil {
+	test := n
+	test.home = stage
+	run := func(args ...string) error {
+		if err := step(strings.Join(args, " ")); err != nil {
 			return err
 		}
-		before = append(before, edit{Path: path, Before: file})
-	}
-	cache := filepath.Join(n.home, "plugins", "cache", p.id)
-	if _, err := os.Lstat(cache); !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("plugin cache %s already exists or is inaccessible", cache)
-	}
-	defer func() {
-		if err == nil {
-			return
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		cmd := test.command(ctx, p.cwd(), append([]string{"plugin"}, args...)...)
+		cmd.Env = append(cmd.Env, "HOME="+stage, "XDG_CONFIG_HOME="+filepath.Join(stage, "config"),
+			"XDG_CACHE_HOME="+filepath.Join(stage, "cache"), "XDG_DATA_HOME="+filepath.Join(stage, "data"),
+			"XDG_STATE_HOME="+filepath.Join(stage, "state"), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("%s plugin %s: %w", n.name, strings.Join(args, " "), errors.Join(err, ctx.Err()))
 		}
-		for _, file := range before {
-			current, readErr := readFile(file.Path)
-			if readErr != nil {
-				err = errors.Join(err, readErr)
-				continue
-			}
-			if restoreErr := writeFile(file.Path, current, file.Before); restoreErr != nil {
-				err = errors.Join(err, fmt.Errorf("restore %s: %w", file.Path, restoreErr))
-			}
-		}
-		err = errors.Join(err, os.RemoveAll(cache))
-	}()
-	if err = n.run(ctx, p, "marketplace", "add", p.root); err != nil {
-		return err
+		return nil
 	}
+	if err := run("marketplace", "add", p.root); err != nil {
+		return nil, nil, err
+	}
+	var dirs []packageDir
 	for _, name := range []string{pluginpkg.RuntimeName, pluginpkg.SkillName} {
-		if err = n.run(ctx, p, n.add, name+"@"+p.id); err != nil {
-			return err
+		if err := run(n.add, name+"@"+p.id); err != nil {
+			return nil, nil, err
 		}
-		if err = n.checkPackage(p, name); err != nil {
-			return err
+		if err := test.checkPackage(p, name); err != nil {
+			return nil, nil, err
+		}
+		path := n.cache(p, name)
+		dirs = append(dirs, packageDir{
+			Path: path, Source: filepath.Join(p.root, "plugins", name), SHA256: p.packages[name].SHA256,
+			Prune: []string{filepath.Dir(path), filepath.Dir(filepath.Dir(path))},
+		})
+	}
+	var entries []entry
+	if n.name == "codex" {
+		raw, err := readFile(filepath.Join(stage, "config.toml"))
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, item := range [][2]string{{"marketplaces", p.id}, {"plugins", "cairn@" + p.id}, {"plugins", "cairn-skill@" + p.id}} {
+			start, end, err := configedit.TOMLTable(raw.Bytes, item[0], item[1])
+			if err != nil {
+				return nil, nil, err
+			}
+			entries = append(entries, entry{Path: filepath.Join(n.home, "config.toml"), After: raw.Bytes[start:end], Added: true})
+		}
+	} else {
+		locs := []struct {
+			file string
+			key  []string
+		}{
+			{"settings.json", []string{"extraKnownMarketplaces", p.id}},
+			{"plugins/known_marketplaces.json", []string{p.id}},
+			{"settings.json", []string{"enabledPlugins", "cairn@" + p.id}},
+			{"settings.json", []string{"enabledPlugins", "cairn-skill@" + p.id}},
+			{"plugins/installed_plugins.json", []string{"plugins", "cairn@" + p.id}},
+			{"plugins/installed_plugins.json", []string{"plugins", "cairn-skill@" + p.id}},
+		}
+		for _, loc := range locs {
+			f, err := readFile(filepath.Join(stage, loc.file))
+			if err != nil {
+				return nil, nil, err
+			}
+			start, end, err := jsonLookup(f.Bytes, loc.key)
+			if err != nil || start < 0 {
+				return nil, nil, fmt.Errorf("native Claude registration is missing %s %v", loc.file, loc.key)
+			}
+			body := f.Bytes[start:end]
+			e := entry{Path: filepath.Join(n.home, loc.file), Key: loc.key, After: body, Added: true}
+			if loc.file == "plugins/installed_plugins.json" {
+				e.Default = []byte(`{"version":2}`)
+				var records []map[string]json.RawMessage
+				if err := json.Unmarshal(body, &records); err != nil || len(records) != 1 {
+					return nil, nil, errors.New("unexpected native Claude install registration")
+				}
+				name, _, _ := strings.Cut(loc.key[1], "@")
+				if !jsonEqual(records[0]["installPath"], quoted(test.cache(p, name))) {
+					return nil, nil, errors.New("unexpected native Claude cache path")
+				}
+				records[0]["installPath"] = quoted(n.cache(p, name))
+				e.After, _ = json.Marshal(records)
+			}
+			entries = append(entries, e)
 		}
 	}
-	return commit()
+	return entries, dirs, nil
 }
 
+func quoted(s string) []byte { raw, _ := json.Marshal(s); return raw }
+
+type packageDir struct {
+	Path, Source, SHA256 string
+	Prune                []string
+}
+
+func (d packageDir) check(present bool) error {
+	if !present {
+		if _, err := os.Lstat(d.Path); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("%s: package directory already exists", d.Path)
+	}
+	files, err := readPackage(d.Path)
+	if err != nil {
+		return err
+	}
+	if digestFiles(files) != d.SHA256 {
+		return fmt.Errorf("%s: installed package was edited", d.Path)
+	}
+	return nil
+}
+
+// Changes only selected directories. Its caller persists the entire plan
+// before the first change, so a harness may publish any number together.
+func (d packageDir) apply(present bool) error {
+	if !present {
+		if err := os.RemoveAll(d.Path); err != nil {
+			return err
+		}
+		for _, dir := range d.Prune {
+			if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.ENOTEMPTY) {
+				return err
+			}
+		}
+		return nil
+	}
+	files, err := readPackage(d.Source)
+	if err != nil {
+		return err
+	}
+	if digestFiles(files) != d.SHA256 {
+		return fmt.Errorf("%s: staged package was edited", d.Source)
+	}
+	if err := os.MkdirAll(d.Path, 0700); err != nil {
+		return err
+	}
+	return writeTree(d.Path, files)
+}
 func digest(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
-}
-
-func digestProgram(path string) (string, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func digestFiles(files pluginpkg.Files) string {
@@ -226,9 +310,48 @@ func (n nativeClient) skillRoots(p publication) []string {
 	return []string{filepath.Join(p.root, "plugins", pluginpkg.SkillName), n.cache(p, pluginpkg.SkillName)}
 }
 
-// Skill content can be replaced at its existing locations without invoking a
-// native reinstall, which could re-enable a plugin the user disabled.
-func (s Service) refreshSkill(ctx context.Context, opts InstallOptions, rec installation.Record, p publication, h harness) error {
+type skillSwap struct{ Path, Temp string }
+type skillRefresh struct {
+	Old, New string
+	Swaps    []skillSwap
+}
+
+func (r skillRefresh) recover(want string) error {
+	if want != r.Old && want != r.New {
+		return errors.New("skill refresh and installation record disagree")
+	}
+	for _, item := range r.Swaps {
+		files, err := readPackage(item.Path)
+		if err != nil {
+			return err
+		}
+		got := digestFiles(files)
+		if got != want {
+			if got != r.Old && got != r.New {
+				return fmt.Errorf("%s: skill was edited during refresh", item.Path)
+			}
+			staged, err := readPackage(item.Temp)
+			if err != nil || digestFiles(staged) != want {
+				return fmt.Errorf("%s: cannot recover the selected skill package", item.Temp)
+			}
+			if err := item.exchange(); err != nil {
+				return err
+			}
+		}
+		if err := os.RemoveAll(item.Temp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (item skillSwap) exchange() error {
+	return unix.Renameat2(unix.AT_FDCWD, item.Path, unix.AT_FDCWD, item.Temp, unix.RENAME_EXCHANGE)
+}
+
+// Refresh only skill content. Invoking the native installer again could
+// re-enable a plugin the user disabled.
+func (s Service) refreshSkill(ctx context.Context, opts InstallOptions, rec installation.Record, p publication, h harness, j journal, save func(journal) error) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -239,57 +362,47 @@ func (s Service) refreshSkill(ctx context.Context, opts InstallOptions, rec inst
 	if err != nil {
 		return err
 	}
-	// Program-path or runtime-manifest changes require a new review. Check the
-	// existing package independently of the chosen assets or install invocation.
 	name := pluginpkg.SkillName
-	next := files[name]
-	previous := p.packages[name]
+	next, previous := files[name], rec.Packages[name]
 	sum := digestFiles(next)
 	if sum == previous.SHA256 {
 		return nil
 	}
-	roots := h.skillRoots(p)
-	for _, root := range roots {
+	refresh := skillRefresh{Old: previous.SHA256, New: sum}
+	for _, root := range h.skillRoots(p) {
 		current, err := readPackage(root)
 		if err != nil || digestFiles(current) != previous.SHA256 || !bytes.Equal(current[h.manifestPath()], next[h.manifestPath()]) {
 			return fmt.Errorf("%s: existing skill files or the new skill manifest differ from the installed version", root)
 		}
-	}
-	type replacement struct{ path, temp string }
-	staged := make([]replacement, 0, len(roots))
-	published := 0
-	defer func() {
-		for _, item := range staged {
-			_ = os.RemoveAll(item.temp)
+		temp := root + ".cairn-refresh-" + rec.ID
+		if _, err := os.Lstat(temp); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s: refresh staging directory is already present", temp)
 		}
-	}()
-	flip := func(item replacement) error {
-		return unix.Renameat2(unix.AT_FDCWD, item.path, unix.AT_FDCWD, item.temp, unix.RENAME_EXCHANGE)
+		refresh.Swaps = append(refresh.Swaps, skillSwap{root, temp})
 	}
-	rollback := func(err error) error {
-		for i := published - 1; i >= 0; i-- {
-			if flipErr := flip(staged[i]); flipErr != nil {
-				err = errors.Join(err, fmt.Errorf("restore skill files in %s: %w (backup %s)", staged[i].path, flipErr, staged[i].temp))
-				staged[i].temp = ""
-			}
-		}
+	j.Operation, j.Step, j.Skill = "refresh", "refresh skill directories", &refresh
+	if err := save(j); err != nil {
 		return err
 	}
-	for _, root := range roots {
-		temp, err := os.MkdirTemp(filepath.Dir(root), ".cairn-skill-*")
-		if err != nil {
-			return rollback(err)
+	defer func() {
+		actual, readErr := s.Store.Load(rec.ID)
+		if readErr == nil {
+			_, _, readErr = s.recover(j, actual, save)
 		}
-		staged = append(staged, replacement{root, temp})
-		if err := writeTree(temp, next); err != nil {
-			return rollback(err)
+		err = errors.Join(err, readErr)
+	}()
+	for _, item := range refresh.Swaps {
+		if err := os.Mkdir(item.Temp, 0700); err != nil {
+			return err
+		}
+		if err := writeTree(item.Temp, next); err != nil {
+			return err
 		}
 	}
-	for _, item := range staged {
-		if err := flip(item); err != nil {
-			return rollback(err)
+	for _, item := range refresh.Swaps {
+		if err := item.exchange(); err != nil {
+			return err
 		}
-		published++
 	}
 	_, err = s.Store.Update(rec.ID, func(r *installation.Record) error {
 		if r.Packages[name] != previous {
@@ -298,11 +411,5 @@ func (s Service) refreshSkill(ctx context.Context, opts InstallOptions, rec inst
 		r.Packages[name] = installation.Package{Version: previous.Version, SHA256: sum}
 		return nil
 	})
-	if err != nil {
-		actual, loadErr := s.Store.Load(rec.ID)
-		if loadErr != nil || actual.Packages[name].SHA256 != sum {
-			return rollback(errors.Join(err, loadErr))
-		}
-	}
 	return err
 }
