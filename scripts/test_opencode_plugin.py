@@ -710,6 +710,13 @@ await h.cleanup()
 assert.deepEqual(calls("coordination:SessionEnd").map(e => [e.session_id, e.turn_id]), [["ses_a", "msg_a"]])
 """)
 
+class PackageRoute(unittest.TestCase):
+    def test_package_route(self):
+        test = Path(__file__).resolve().parents[1] / "integrations/opencode/package-route.test.mjs"
+        done = subprocess.run(["node", "--test", str(test)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+
 class OpenCodePluginWithGo(InstalledTools, unittest.TestCase):
     """The staged Go lifecycle generation behind the plugin, with a synthetic Cairn API."""
     fixture = R04HostWiringTests.fixture

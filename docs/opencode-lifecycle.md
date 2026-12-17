@@ -31,6 +31,29 @@ name another configuration file. `scripts/install-agent-coordination.py
 OpenCode reads plugins when its server starts. Restart the OpenCode service
 (or the standalone process) after installation or update.
 
+## Package install
+
+The rendered `cairn` package installs `plugin.js` with one configuration file
+beside it, `cairn.json` (see
+[the renderer](../internal/pluginpkg/README.md)). It holds two argument
+vectors: `mcpCommand` (the tool server command, run as given) and
+`hookCommand` (the hook command, with `"--event", EVENT` appended per hook
+invocation). Each vector starts with an absolute executable path. The same
+file serves both roles. When `cairn.json` is present and valid it is the only
+configuration; otherwise the plugin falls back to the staged two-file route
+above, so old installations keep working until they switch. An invalid
+`cairn.json` warns and disables the hooks. A missing hook executable skips
+the event silently instead of warning on every hook.
+
+The package route also registers its tool server: `mcpCommand` as the `cairn`
+MCP server with code mode off. Before a tool that server offers runs (OpenCode
+names it `cairn_cairn_<tool>`), the plugin asks OpenCode's permission system
+under today's adapter action name (`cairn_<tool>`), with the session, agent
+and tool source attached, so existing allow, ask and deny rules keep working.
+Native adapter tools keep asserting in their own execute, so each Cairn call
+is checked exactly once. A refusal propagates so OpenCode blocks the tool;
+registration failures only warn, like every other registration.
+
 Unbound OpenCode memory runs the checked Go launcher. Bound OpenCode memory has
 no Go route and staging refuses it; use unbound memory profiles. The capture
 selector uses installed Claude with its existing provider credentials; it does
@@ -88,6 +111,20 @@ or the server is stopping), it sends `TurnEnd` again for the same turn. Cairn
 then settles the open inbox delivery, as it does when a Claude Stop hook
 blocks twice, and the next turn starts without a turn mismatch.
 
+## Recent-file search hints
+
+The plugin observes successful file-tool results (`read`, `edit`, `write`,
+`grep`, `glob`) and adds repository-relative hints to a fresh `cairn_search`
+(including its MCP-namespaced `cairn_cairn_search` spelling), like the
+[optional recent-files plugin](recent-file-hints.md). Explicit `entities`
+(including `[]`) always win. A search receipt's request ID keeps the hints it
+was sealed with: a retry or later page with the same ID repeats those hints
+even after more files are read, and an unknown ID gains no new hints. The
+plugin also learns the sealed hints from a search result, so the documented
+"copy `query_entities` into `entities`" remains a compatible fallback.
+Observation is per session (16 files, 128 sessions, 15-minute expiry),
+in-memory only, and independent of recall.
+
 ## Failure handling
 
 A Cairn failure never blocks or fails the OpenCode session. Each hook
@@ -139,6 +176,13 @@ OpenCode.
   [session identity](reference/mcp-tools.md#session-identity)).
 
 ## Tests
+
+`node integrations/opencode/package-route.test.mjs` checks the package route
+(`cairn.json` beside the plugin, staged fallback, invalid config, silent
+skip), the tool server registration with code mode off, the permission action
+mapping with denial propagation, the hint injection and per-request-ID
+stability through the plugin hooks, and guarded registrations, with no store
+or model.
 
 `scripts/test_opencode_plugin.py` runs the plugin in the real OpenCode 2
 binary with a scripted model in a network-isolated sandbox. One group uses stub

@@ -7,7 +7,7 @@
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { access, readFile } from "node:fs/promises"
-import { basename, isAbsolute, join, resolve } from "node:path"
+import { basename, isAbsolute, join, parse, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 
 // Go hook events per role and their time limits in seconds.
@@ -17,6 +17,8 @@ const EVENTS = {
 }
 const CONFIG = { memory: "cairn-lifecycle.json", coordination: "cairn-coordination.json" }
 const ENV = { memory: "CAIRN_LIFECYCLE_CONFIG", coordination: "CAIRN_COORDINATION_CONFIG" }
+// The rendered package keeps this file and its one configuration side by side.
+const PACKAGE_CONFIG = "cairn.json"
 // OpenCode stops its server's process group when a one-shot run ends. Saving notes and
 // leaving run in their own process group so that this stop does not cut them off.
 const DETACHED = new Set(["PreCompact", "SessionEnd"])
@@ -29,6 +31,25 @@ const MAX_CONTINUATIONS = 3 // inbox continuations admitted at one turn's end
 const DIALOGUE_MESSAGES = 64
 const DIALOGUE_BYTES = 24000
 const FILE_TOOLS = { read: "Read", edit: "Edit", write: "Write" }
+// Search tools that receive recent-file hints. The second spelling is the
+// MCP-namespaced form (server `cairn` plus tool `cairn_search`), as OpenCode
+// namespaced the probe server's `echo` tool `probe_echo`.
+const SEARCH_TOOLS = new Set(["cairn_search", "cairn_cairn_search"])
+// The tool server names its tools `<server>_<tool>`, so the MCP form of
+// `cairn_search` arrives as `cairn_cairn_search`. The permission check asks
+// under today's adapter action (`cairn_search`) so existing allow/ask/deny
+// rules keep working. Native adapter tools assert in their own execute and
+// are left alone here, keeping each Cairn call checked exactly once.
+const CAIRN_MCP_PREFIX = "cairn_cairn_"
+function permissionActionFor(tool) {
+  if (typeof tool !== "string" || !tool.startsWith(CAIRN_MCP_PREFIX)) return undefined
+  const rest = tool.slice(CAIRN_MCP_PREFIX.length)
+  return rest ? "cairn_" + rest : undefined
+}
+const MAX_RECENT_FILES = 16 // distinct file names per session
+const MAX_RECENT_SESSIONS = 128
+const MAX_REMEMBERED_SEARCHES = 256 // request IDs with their effective hints
+const HINT_LIFETIME = 15 * 60 * 1000 // file hints and remembered searches expire together
 
 function warn(message, error) {
   console.warn("Cairn: " + message + (error ? ": " + (error?.message ?? String(error)) : ""))
@@ -62,6 +83,39 @@ async function loadCommands(role) {
   return Object.keys(commands).length ? commands : undefined
 }
 
+// The package route reads the single cairn.json file next to this file. Each
+// array holds an argument vector whose first element is an absolute executable
+// path. hookCommand gains "--event", EVENT per hook invocation; mcpCommand is
+// the tool server command and runs as given. Returns undefined when the file is
+// absent or invalid, so the staged two-file route keeps working.
+function validPackageArgv(argv) {
+  return Array.isArray(argv) && argv.length > 0
+    && argv.every(word => typeof word === "string" && word && !word.includes("\0"))
+    && isAbsolute(argv[0])
+}
+
+async function loadPackageCommands() {
+  let path = ""
+  try {
+    path = fileURLToPath(new URL("./" + PACKAGE_CONFIG, import.meta.url))
+  } catch (error) {
+    warn("package configuration location unreadable", error)
+    return undefined
+  }
+  let config
+  try {
+    config = JSON.parse(await readFile(path, "utf8"))
+  } catch (error) {
+    if (error?.code !== "ENOENT") warn("package configuration unreadable", error)
+    return undefined
+  }
+  if (!validPackageArgv(config?.mcpCommand) || !validPackageArgv(config?.hookCommand)) {
+    warn("package configuration invalid: mcpCommand and hookCommand must each be a vector starting with an absolute path")
+    return undefined
+  }
+  return { mcpCommand: config.mcpCommand, hookCommand: config.hookCommand }
+}
+
 function delay(ms, value) {
   return new Promise(done => setTimeout(done, ms, value).unref?.())
 }
@@ -71,6 +125,78 @@ function contextOf(reply) {
   return typeof text === "string" ? text : ""
 }
 
+// Successful file-tool results contribute these paths as recent-file hints.
+function observedHintPaths(event) {
+  const input = event.input
+  const output = event.result?.output
+  switch (event.tool) {
+    case "read": {
+      const type = output?.type
+      return type === "text" || type === "media" ? [input?.path] : []
+    }
+    case "edit":
+    case "write":
+      return [input?.path ?? input?.filePath]
+    case "grep":
+    case "glob":
+      if (!Array.isArray(output)) return []
+      return output.flatMap(match => {
+        const entry = event.tool === "grep" ? match?.entry : match
+        return entry?.type === "file" ? [entry.path] : []
+      })
+    default:
+      return []
+  }
+}
+
+function containedHintFile(workspace, path) {
+  if (typeof path !== "string" || !path || /[\p{Cc}\uD800-\uDFFF]/u.test(path)) return undefined
+  const name = relative(workspace, resolve(workspace, path)).split(sep).join("/")
+  if (!name || name === ".." || name.startsWith("../") || isAbsolute(name) ||
+      name.trim() !== name || Buffer.byteLength(name, "utf8") > 512 || /[\\:\p{Cc}\uD800-\uDFFF]/u.test(name)) return undefined
+  return name
+}
+
+function validHintEntities(value) {
+  return Array.isArray(value) && value.length > 0 && value.length <= 64 && value.every(entry =>
+    entry && typeof entry === "object" && (entry.kind === "file" || entry.kind === "symbol") &&
+    typeof entry.name === "string" && entry.name && Buffer.byteLength(entry.name, "utf8") <= 512)
+}
+
+// Find a search receipt's request ID and effective hints inside a tool result
+// without assuming where OpenCode nests the tool output. Strings that look
+// like JSON are parsed once, so a text envelope around the result still works.
+function findSearchHints(value, depth) {
+  if (value === null || value === undefined || depth < 0) return undefined
+  if (typeof value === "string") {
+    const text = value.trim()
+    if (text.length < 2 || text.length > 200000 || !text.startsWith("{")) return undefined
+    try {
+      return findSearchHints(JSON.parse(text), depth - 1)
+    } catch {
+      return undefined
+    }
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findSearchHints(item, depth - 1)
+      if (found) return found
+    }
+    return undefined
+  }
+  if (typeof value === "object") {
+    if (typeof value.request_id === "string" && value.request_id && value.request_id.length <= 240 &&
+        validHintEntities(value.query_entities))
+      return { request_id: value.request_id,
+        query_entities: value.query_entities.map(entry => ({ kind: entry.kind, name: entry.name })) }
+    for (const key of Object.keys(value)) {
+      const found = findSearchHints(value[key], depth - 1)
+      if (found) return found
+    }
+  }
+  return undefined
+}
+
 const ROLES = selectedRoles()
 
 export default {
@@ -78,9 +204,20 @@ export default {
   id: ROLES.length === 1 ? "cairn.opencode." + ROLES[0] : "cairn.opencode",
   async setup(ctx) {
     const commands = {}
-    for (const role of ROLES) {
-      const loaded = await loadCommands(role)
-      if (loaded) commands[role] = loaded
+    // The installed package names one configuration; the staged route keeps
+    // its two files until every installation has switched.
+    const packaged = await loadPackageCommands()
+    if (packaged) {
+      for (const role of ROLES) {
+        commands[role] = {}
+        for (const event of Object.keys(EVENTS[role]))
+          commands[role][event] = [...packaged.hookCommand, "--event", event]
+      }
+    } else {
+      for (const role of ROLES) {
+        const loaded = await loadCommands(role)
+        if (loaded) commands[role] = loaded
+      }
     }
     if (!commands.memory && !commands.coordination) return
     const directory = ctx.location?.directory
@@ -89,6 +226,8 @@ export default {
     const lookups = new Map() // session ID -> lookup in progress
     const children = new Set() // subagent session IDs
     const starting = new Set() // captures not yet handed to their own process
+    const recentFiles = new Map() // session ID -> Map(file name -> read time), least recently used first
+    const rememberedSearches = new Map() // search request ID -> {entities, at}, oldest first
     let closing = false
     let listening = true
     let pruning
@@ -121,7 +260,7 @@ export default {
           // Bun honors `detached` for spawn but not for execFile.
           child = spawn(argv[0], argv.slice(1), { stdio: ["pipe", "pipe", "pipe"], detached: DETACHED.has(event) })
         } catch (error) {
-          return finish(undefined, "could not start: " + (error?.message ?? error))
+          return finish(undefined, error?.code === "ENOENT" ? undefined : "could not start: " + (error?.message ?? error))
         }
         // A detached command leads its own process group; stop the whole group. Other
         // commands share OpenCode's group, so only the command itself is stopped.
@@ -136,7 +275,10 @@ export default {
           if (stdout.length > MAX_REPLY) { kill(); finish(undefined, "reply too large") }
         })
         child.stderr.on("data", chunk => { if (stderr.length < 4096) stderr += chunk })
-        child.on("error", error => finish(undefined, "could not start: " + error.message))
+        // A missing hook program means Cairn is not installed at the packaged
+        // path; skip the event silently instead of warning on every hook.
+        child.on("error", error => finish(undefined,
+          error?.code === "ENOENT" ? undefined : "could not start: " + error.message))
         child.on("close", (code, signal) => {
           if (code !== 0) return finish(undefined, signal ? "stopped by " + signal : "exited with status " + code)
           try { finish(JSON.parse(stdout || "{}")) } catch { finish(undefined, "returned invalid JSON") }
@@ -280,6 +422,50 @@ export default {
       })
     }
 
+    function pruneHints(now) {
+      for (const [id, files] of recentFiles) {
+        for (const [name, readAt] of files) if (now - readAt >= HINT_LIFETIME) files.delete(name)
+        if (files.size === 0) recentFiles.delete(id)
+      }
+      for (const [id, entry] of rememberedSearches)
+        if (now - entry.at >= HINT_LIFETIME) rememberedSearches.delete(id)
+    }
+
+    function rememberSearchHints(requestID, entities) {
+      if (typeof requestID !== "string" || !requestID || requestID.length > 240) return
+      if (!validHintEntities(entities)) return
+      rememberedSearches.delete(requestID)
+      rememberedSearches.set(requestID,
+        { entities: entities.map(entry => ({ kind: entry.kind, name: entry.name })), at: Date.now() })
+      while (rememberedSearches.size > MAX_REMEMBERED_SEARCHES)
+        rememberedSearches.delete(rememberedSearches.keys().next().value)
+    }
+
+    // Session-local file observations for search hints. Instance-local, never
+    // persisted, and independent of memory recall: hints only change what a
+    // later fresh search submits.
+    function noteFileReads(event) {
+      const workspace = isAbsolute(directory ?? "") ? resolve(directory) : undefined
+      // OpenCode may supply the filesystem root outside a workspace.
+      if (event.status !== "completed" || !workspace || workspace === parse(workspace).root) return
+      const id = event.sessionID
+      if (!id || Buffer.byteLength(id) > 240) return
+      const now = Date.now()
+      pruneHints(now)
+      const names = new Set(observedHintPaths(event)
+        .map(path => containedHintFile(workspace, path)).filter(name => name !== undefined))
+      if (!names.size) return
+      const files = recentFiles.get(id) ?? new Map()
+      for (const name of names) {
+        files.delete(name)
+        files.set(name, now)
+      }
+      while (files.size > MAX_RECENT_FILES) files.delete(files.keys().next().value)
+      recentFiles.delete(id)
+      recentFiles.set(id, files)
+      while (recentFiles.size > MAX_RECENT_SESSIONS) recentFiles.delete(recentFiles.keys().next().value)
+    }
+
     async function hasHistory(id) {
       try {
         return (await ctx.session.context({ sessionID: id })).some(m => m?.type === "user" || m?.type === "assistant")
@@ -414,7 +600,64 @@ export default {
         await Promise.race([capture(state, "PreCompact"), delay(DIALOGUE_WAIT_MS)])
       },
 
+      // Before a tool the package server offers runs. Asks OpenCode's
+      // permission system under today's adapter action name. A refusal
+      // propagates so OpenCode blocks the tool; only a missing permission
+      // API (an older host) skips the check, leaving the harness's own
+      // tool permission as the backstop. Non-empty resources are required:
+      // an empty list does not enforce action rules.
+      permitTool: async event => {
+        if (!ctx.permission) return
+        const action = permissionActionFor(event.tool)
+        if (!action) return
+        const ask = { action, resources: ["*"], sessionID: event.sessionID }
+        if (typeof event.agent === "string") ask.agent = event.agent
+        if (typeof event.messageID === "string" && typeof event.id === "string")
+          ask.source = { type: "tool", messageID: event.messageID, id: event.id }
+        try {
+          await ctx.permission.assert(ask)
+        } catch (error) {
+          warn("permission check refused " + action, error)
+          throw error
+        }
+      },
+
+      // Before a tool runs. Adds recent-file hints to a fresh search and
+      // repeats the effective hints for a retry or later page: the search
+      // receipt's request ID keeps the hints it was sealed with, so later
+      // file reads cannot change the repeated search. Explicit hints
+      // (including []) always win and are remembered under a declared ID.
+      hintsBefore: async event => {
+        if (!SEARCH_TOOLS.has(event.tool)) return
+        const args = event.input
+        if (!args || typeof args !== "object") return
+        pruneHints(Date.now())
+        if (args.entities !== undefined) {
+          // Explicit hints always win; remember them under a declared request
+          // ID so a later call that drops them still repeats the same search.
+          if (typeof args.request_id === "string") rememberSearchHints(args.request_id, args.entities)
+          return
+        }
+        if (typeof args.request_id === "string") {
+          // A retry or later page repeats the sealed hints and never gains
+          // new ones as more files are read. An unknown ID is left alone.
+          if (args.request_id && rememberedSearches.has(args.request_id))
+            args.entities = rememberedSearches.get(args.request_id).entities.map(entry => ({ ...entry }))
+          return
+        }
+        if (args.browse || (args.offset !== undefined && args.offset !== 0)) return
+        const files = recentFiles.get(event.sessionID)
+        if (!files?.size) return
+        args.entities = [...files.keys()].map(name => ({ kind: "file", name }))
+      },
+
       tool: async event => {
+        noteFileReads(event)
+        if (SEARCH_TOOLS.has(event.tool)) {
+          // Learn the sealed hints for a returned request ID from the result.
+          const found = findSearchHints(event.result, 5)
+          if (found) rememberSearchHints(found.request_id, found.query_entities)
+        }
         const state = sessions.get(event.sessionID)
         if (!state || closing) return
         if (state.turn) state.cue = true
@@ -466,6 +709,19 @@ export default {
       await register("session.experimental.model.resolve",
         () => ctx.session.hook("experimental.model.resolve", guard("model", handlers.model)))
     await register("tool.execute.after", () => ctx.tool.hook("execute.after", guard("tool", handlers.tool)))
+    // The permit handler stays unguarded on purpose: a refusal must reach
+    // OpenCode and block the tool instead of being warned away. Registration
+    // itself is still guarded like every other registration.
+    await register("tool.execute.before.permit", () => ctx.tool.hook("execute.before", handlers.permitTool))
+    await register("tool.execute.before.hints", () => ctx.tool.hook("execute.before", guard("hints", handlers.hintsBefore)))
+    // The package's tool server, offered under the shared server name with
+    // code mode off so its replies stay model-readable text. Only the package
+    // route has an mcpCommand; the staged route keeps its own tool files.
+    if (packaged && ctx.mcp)
+      await register("mcp.server", () =>
+        ctx.mcp.transform(async servers => {
+          await servers.set("cairn", { type: "local", command: [...packaged.mcpCommand], codemode: false })
+        }))
 
     let events
     await register("event.subscribe", async () => {
