@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -18,14 +17,12 @@ import (
 
 	"github.com/halbritt/cairn/internal/collection"
 	"github.com/halbritt/cairn/internal/jsontext"
+	"github.com/halbritt/cairn/internal/lifecycle/value"
 )
 
 const (
 	// RecordSchema is the versioned schema identifier for installation records.
 	RecordSchema = "cairn.installation/1"
-
-	// CodexReplyLimit is the maximum UTF-8 byte length of a Codex hook reply.
-	CodexReplyLimit = 12000
 
 	maxRecordBytes = 512 * 1024
 )
@@ -130,9 +127,7 @@ var (
 )
 
 // ValidID reports whether id is safe for use in filenames and package flags.
-func ValidID(id string) bool {
-	return validIDPattern.MatchString(id)
-}
+func ValidID(id string) bool { return validIDPattern.MatchString(id) }
 
 // NewID generates a random installation identifier prefixed by harness.
 func NewID(harness Harness) (string, error) {
@@ -158,22 +153,12 @@ func ValidHarness(h Harness) bool {
 
 // ValidState reports whether s is pending, active, or off.
 func ValidState(s State) bool {
-	switch s {
-	case StatePending, StateActive, StateOff:
-		return true
-	default:
-		return false
-	}
+	return s == StatePending || s == StateActive || s == StateOff
 }
 
 // ValidAccess reports whether a is read-only, memory, or messaging.
 func ValidAccess(a Access) bool {
-	switch a {
-	case AccessReadOnly, AccessMemory, AccessMessaging:
-		return true
-	default:
-		return false
-	}
+	return a == AccessReadOnly || a == AccessMemory || a == AccessMessaging
 }
 
 // ValidBindingName reports whether name matches Cairn's coordination binding rule.
@@ -182,58 +167,11 @@ func ValidBindingName(name string) bool {
 }
 
 // IsActive reports whether hooks and tools are permitted to operate.
-func (r Record) IsActive() bool {
-	return r.State == StateActive
-}
+func (r Record) IsActive() bool { return r.State == StateActive }
 
 // MessagingEnabled reports whether the installation is active with messaging access and inbox role.
 func (r Record) MessagingEnabled() bool {
 	return r.IsActive() && r.Access == AccessMessaging && r.Roles.Inbox
-}
-
-// CoordinationLauncher returns the pinned coordination launcher and timeout for event.
-func (g *Generation) CoordinationLauncher(event string) (*Pin, int, bool) {
-	if g == nil {
-		return nil, 0, false
-	}
-	switch event {
-	case "SessionEnd", "Interrupt", "PostToolUse":
-		if g.Launchers.Coordination2 != nil {
-			p := *g.Launchers.Coordination2
-			return &p, 2, true
-		}
-		if g.Launchers.Coordination15 != nil {
-			p := *g.Launchers.Coordination15
-			return &p, 15, true
-		}
-	default:
-		if g.Launchers.Coordination15 != nil {
-			p := *g.Launchers.Coordination15
-			return &p, 15, true
-		}
-	}
-	return nil, 0, false
-}
-
-// MemoryLauncher returns the pinned memory launcher, operation ("memory" or "memory-capture"),
-// and timeout for event.
-func (g *Generation) MemoryLauncher(event string) (*Pin, string, int, bool) {
-	if g == nil {
-		return nil, "", 0, false
-	}
-	switch event {
-	case "PreCompact", "Stop", "SessionEnd":
-		if g.Launchers.MemoryCapture != nil {
-			p := *g.Launchers.MemoryCapture
-			return &p, "memory-capture", 150, true
-		}
-	default:
-		if g.Launchers.Memory != nil {
-			p := *g.Launchers.Memory
-			return &p, "memory", 13, true
-		}
-	}
-	return nil, "", 0, false
 }
 
 // Validate checks every field and invariant of an installation record.
@@ -400,7 +338,7 @@ func accessRank(a Access) int {
 
 // CheckAccessNotWidened enforces that an adopted or updated installation never
 // widens collection, destination, or access level relative to an existing setup.
-func CheckAccessNotWidened(existingAccess Access, nextAccess Access, existingCollection, nextCollection, existingDest, nextDest string) error {
+func CheckAccessNotWidened(existingAccess, nextAccess Access, existingCollection, nextCollection, existingDest, nextDest string) error {
 	if !ValidAccess(existingAccess) || !ValidAccess(nextAccess) {
 		return errors.New("invalid access level")
 	}
@@ -416,38 +354,38 @@ func CheckAccessNotWidened(existingAccess Access, nextAccess Access, existingCol
 	return nil
 }
 
-// DecodeRecord strictly decodes an installation record, refusing unknown fields,
-// duplicate keys, trailing input, null required objects, and invalid Unicode.
+// DecodeRecord strictly decodes an installation record using DuplicateReject
+// and requires that the validated struct re-encodes to the exact same bytes,
+// rejecting unknown, duplicate, case-variant, and non-UTF-8 fields.
 func DecodeRecord(raw []byte) (Record, error) {
-	var rec Record
 	if len(raw) > maxRecordBytes {
-		return rec, errors.New("installation record exceeds size limit")
+		return Record{}, errors.New("installation record exceeds size limit")
 	}
-	if err := checkStrictJSONObject(raw); err != nil {
-		return rec, err
+	if err := jsontext.CheckUnicode(raw); err != nil {
+		return Record{}, err
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return rec, err
-	}
-	for _, req := range []string{"schema", "id", "harness", "home", "state", "connection", "access", "roles"} {
-		v, ok := fields[req]
-		if !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-			return rec, fmt.Errorf("installation record missing required field %q", req)
-		}
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&rec); err != nil {
+	v, err := value.DecodeBytesWithObjectPolicy(raw, 0, value.DuplicateReject)
+	if err != nil {
 		return Record{}, fmt.Errorf("invalid installation record: %w", err)
 	}
-	if err := rec.Validate(); err != nil {
+	if v == nil || v.Kind != value.Object {
+		return Record{}, errors.New("installation record must be a JSON object")
+	}
+	var rec Record
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return Record{}, fmt.Errorf("invalid installation record: %w", err)
+	}
+	canonical, err := EncodeRecord(rec)
+	if err != nil {
 		return Record{}, err
+	}
+	if !bytes.Equal(canonical, raw) {
+		return Record{}, errors.New("installation record contains unknown, case-variant, or noncanonical fields")
 	}
 	return rec, nil
 }
 
-// EncodeRecord validates and encodes an installation record as indented UTF-8 JSON.
+// EncodeRecord validates and encodes an installation record as compact canonical JSON.
 func EncodeRecord(rec Record) ([]byte, error) {
 	if err := rec.Validate(); err != nil {
 		return nil, err
@@ -455,78 +393,10 @@ func EncodeRecord(rec Record) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
 	if err := enc.Encode(rec); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
-}
-
-func checkStrictJSONObject(raw []byte) error {
-	if err := jsontext.CheckUnicode(raw); err != nil {
-		return err
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	tok, err := dec.Token()
-	if err != nil {
-		return fmt.Errorf("invalid JSON: %w", err)
-	}
-	if tok != json.Delim('{') {
-		return errors.New("JSON value must be an object")
-	}
-	if err := walkStrictObject(dec); err != nil {
-		return err
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return errors.New("JSON contains trailing data")
-	}
-	return nil
-}
-
-func walkStrictValue(dec *json.Decoder) error {
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	switch tok {
-	case json.Delim('{'):
-		return walkStrictObject(dec)
-	case json.Delim('['):
-		for dec.More() {
-			if err := walkStrictValue(dec); err != nil {
-				return err
-			}
-		}
-		end, err := dec.Token()
-		if err != nil || end != json.Delim(']') {
-			return errors.New("invalid JSON array")
-		}
-	}
-	return nil
-}
-
-func walkStrictObject(dec *json.Decoder) error {
-	seen := make(map[string]bool)
-	for dec.More() {
-		key, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		name, ok := key.(string)
-		if !ok || seen[name] {
-			return errors.New("duplicate or invalid JSON object key")
-		}
-		seen[name] = true
-		if err := walkStrictValue(dec); err != nil {
-			return err
-		}
-	}
-	end, err := dec.Token()
-	if err != nil || end != json.Delim('}') {
-		return errors.New("invalid JSON object")
-	}
-	return nil
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 func canonicalPath(s string) bool {

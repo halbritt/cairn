@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/halbritt/cairn/internal/lifecycle/coordination"
 	"github.com/halbritt/cairn/internal/lifecycle/install"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
+	"golang.org/x/sys/unix"
 )
 
 const maxProfileBytes = 1024 * 1024
@@ -55,7 +57,7 @@ type AdoptedProfileInfo struct {
 
 // BuildUnboundProfiles renders memory.json (or nil when MemoryAbsent) and
 // coordination-0.json bytes, preserving existing model choices, exclusions,
-// state paths, and inbox/wakeup options while removing any inbox_recall_binding.
+// numbers, state paths, and inbox/wakeup options while removing any inbox_recall_binding.
 func BuildUnboundProfiles(in UnboundProfileInput) (memoryRaw []byte, coordRaw []byte, err error) {
 	if !ValidHarness(in.Record.Harness) {
 		return nil, nil, fmt.Errorf("unsupported harness %q", in.Record.Harness)
@@ -188,7 +190,7 @@ func ValidateProfilePair(memoryRaw, coordRaw []byte, bound bool, expectedBinding
 	if err != nil {
 		return fmt.Errorf("coordination profile: %w", err)
 	}
-	if err := validateCoordinationValue(coordVal); err != nil {
+	if _, err := coordination.ValidateConfig(coordVal); err != nil {
 		return fmt.Errorf("coordination profile: %w", err)
 	}
 	if bound {
@@ -254,16 +256,23 @@ func InspectGenerationConfigs(ctx context.Context, gen Generation) (AdoptedProfi
 	if err != nil {
 		return AdoptedProfileInfo{}, err
 	}
+	var memRaw []byte
+	if gen.MemoryConfig != nil {
+		memRaw, err = readVerifiedMember(*gen.MemoryConfig)
+		if err != nil {
+			return AdoptedProfileInfo{}, err
+		}
+	}
+	return profileInfoFromBytes(coordRaw, memRaw, gen.Bound)
+}
+
+func profileInfoFromBytes(coordRaw, memRaw []byte, bound bool) (AdoptedProfileInfo, error) {
 	coordVal, err := decodeProfileValue(coordRaw)
 	if err != nil {
 		return AdoptedProfileInfo{}, err
 	}
 	var memVal *value.Value
-	if gen.MemoryConfig != nil {
-		memRaw, err := readVerifiedMember(*gen.MemoryConfig)
-		if err != nil {
-			return AdoptedProfileInfo{}, err
-		}
+	if len(memRaw) > 0 {
 		memVal, err = decodeProfileValue(memRaw)
 		if err != nil {
 			return AdoptedProfileInfo{}, err
@@ -279,7 +288,7 @@ func InspectGenerationConfigs(ctx context.Context, gen Generation) (AdoptedProfi
 		Binding:        textVal(coordVal.Get("binding")),
 		StateDir:       textVal(coordVal.Get("state_dir")),
 		NativeDelivery: value.Truth(coordVal.Get("native_delivery")),
-		Bound:          gen.Bound,
+		Bound:          bound,
 	}
 	if memVal != nil {
 		info.MemoryStateDir = textVal(memVal.Get("state_dir"))
@@ -288,37 +297,6 @@ func InspectGenerationConfigs(ctx context.Context, gen Generation) (AdoptedProfi
 		info.CaptureEnabled = value.Truth(memVal.Get("capture_observations")) && info.ClaudeCLI != ""
 	}
 	return info, nil
-}
-
-func validateCoordinationValue(cfg *value.Value) error {
-	if cfg == nil || cfg.Kind != value.Object {
-		return errors.New("profile must be a JSON object")
-	}
-	h := Harness(textVal(cfg.Get("harness")))
-	if !ValidHarness(h) {
-		return fmt.Errorf("unsupported harness %q", h)
-	}
-	if h != HarnessMuse {
-		if _, err := coordination.ValidateConfig(cfg); err != nil {
-			return err
-		}
-		return nil
-	}
-	// Muse is not yet listed in coordination.ValidateConfig until CAIRN-1121 lands;
-	// check the same required core selectors here.
-	for _, key := range []string{"cairn", "socket", "token_file", "state_dir"} {
-		v := cfg.Get(key)
-		if v == nil || v.Kind != value.String || !canonicalPath(string(v.String)) {
-			return fmt.Errorf("absolute %s required", key)
-		}
-	}
-	if !collection.ValidName(textVal(cfg.Get("repo"))) {
-		return errors.New("valid collection (repo) required")
-	}
-	if !ValidBindingName(textVal(cfg.Get("binding"))) {
-		return errors.New("valid binding name required")
-	}
-	return nil
 }
 
 func decodeProfileValue(raw []byte) (*value.Value, error) {
@@ -340,7 +318,9 @@ func decodeOpaqueObject(raw []byte, dst *map[string]any) error {
 		return errors.New("profile must be non-empty and at most 1 MiB")
 	}
 	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&obj); err != nil || obj == nil {
 		return errors.New("profile must be a JSON object")
 	}
 	*dst = obj
@@ -368,7 +348,13 @@ func readVerifiedMember(pin Pin) ([]byte, error) {
 	if err := pin.Validate(); err != nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(pin.Path)
+	fd, err := unix.Open(pin.Path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), pin.Path)
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxProfileBytes+1))
 	if err != nil {
 		return nil, err
 	}

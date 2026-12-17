@@ -11,21 +11,19 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/halbritt/cairn/internal/lifecycle/install"
+	"github.com/halbritt/cairn/internal/lifecycle/memoryhost"
 	"golang.org/x/sys/unix"
 )
 
 const (
 	goOnlyCompatibilitySchema = "cairn.lifecycle-compatibility/2"
-	pythonCompatibilitySchema = "cairn.lifecycle-compatibility/1"
 	binaryBindingSchema       = "cairn.inbox-recall-binding/3"
 	selectionSchema           = "cairn.lifecycle-install-selection/1"
 	defaultShell              = "/bin/sh"
@@ -60,7 +58,7 @@ func StageUnboundGeneration(ctx context.Context, opts UnboundGenerationOptions) 
 	if shell == "" {
 		shell = defaultShell
 	}
-	if err := validateShellPath(shell); err != nil {
+	if _, err := memoryhost.CheckedLauncherBytes([]string{opts.LifecycleBinaryPath}, shell); err != nil {
 		return Generation{}, err
 	}
 	genID := opts.GenerationID
@@ -299,7 +297,7 @@ func stagePayloadFiles(ctx context.Context, generationsRoot, scratchParent, genI
 }
 
 func stageLauncherWrapper(ctx context.Context, launchRoot, scratchParent string, vector []string, shell string) (Pin, error) {
-	raw, err := LauncherBytes(vector, shell)
+	raw, err := memoryhost.CheckedLauncherBytes(vector, shell)
 	if err != nil {
 		return Pin{}, err
 	}
@@ -376,43 +374,6 @@ func prepareAndLockInstallRoot(root string) (func(), error) {
 		_ = unix.Flock(rootFD, unix.LOCK_UN)
 		_ = rootFile.Close()
 	}, nil
-}
-
-// LauncherBytes formats an immutable shell wrapper script matching
-// memoryhost.checkedLauncherBytes and coordination.shlexJoinStrings.
-func LauncherBytes(vector []string, shell string) ([]byte, error) {
-	if err := validateShellPath(shell); err != nil {
-		return nil, err
-	}
-	if len(vector) == 0 {
-		return nil, errors.New("launcher vector must not be empty")
-	}
-	words := make([]string, len(vector))
-	for i, s := range vector {
-		if !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
-			return nil, errors.New("invalid launcher vector word")
-		}
-		if shellSafeWord.MatchString(s) {
-			words[i] = s
-		} else {
-			words[i] = "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
-		}
-	}
-	return []byte("#!" + shell + "\nexec " + strings.Join(words, " ") + " -- \"$@\"\n"), nil
-}
-
-var shellSafeWord = regexp.MustCompile(`^[a-zA-Z0-9_@%+=:,./-]+$`)
-
-func validateShellPath(shell string) error {
-	if !canonicalPath(shell) {
-		return errors.New("shell must be a canonical absolute UTF-8 path")
-	}
-	for _, r := range shell {
-		if unicode.IsSpace(r) || r < 32 {
-			return errors.New("shell must not contain whitespace or control characters")
-		}
-	}
-	return nil
 }
 
 func hashRegularFile(path string) (string, error) {

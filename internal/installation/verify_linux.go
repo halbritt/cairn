@@ -1,57 +1,27 @@
 package installation
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 
+	"github.com/halbritt/cairn/internal/lifecycle/binding"
+	"github.com/halbritt/cairn/internal/lifecycle/coordination"
 	"github.com/halbritt/cairn/internal/lifecycle/install"
+	"github.com/halbritt/cairn/internal/lifecycle/memoryhost"
+	"github.com/halbritt/cairn/internal/lifecycle/transcript"
+	"github.com/halbritt/cairn/internal/lifecycle/value"
 )
 
-type parsedReceipt struct {
-	Schema              string          `json:"schema"`
-	SourceRevision      string          `json:"source_revision"`
-	SnapshotRoot        string          `json:"snapshot_root,omitempty"`
-	Members             map[string]any  `json:"members,omitempty"`
-	Bootstrap           string          `json:"bootstrap,omitempty"`
-	Loader              string          `json:"loader,omitempty"`
-	Roles               any             `json:"roles,omitempty"`
-	Aliases             any             `json:"aliases,omitempty"`
-	Binary              Pin             `json:"binary"`
-	Binding             bindingPinJSON  `json:"binding"`
-	MemoryConfig        json.RawMessage `json:"memory_config"`
-	CoordinationConfigs []Pin           `json:"coordination_configs"`
-}
-
-type bindingPinJSON struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
-	Schema string `json:"schema"`
-}
-
-type parsedBinding struct {
-	Schema              string          `json:"schema"`
-	Enabled             *bool           `json:"enabled"`
-	Binary              Pin             `json:"binary"`
-	MemoryConfig        json.RawMessage `json:"memory_config"`
-	CoordinationConfigs []Pin           `json:"coordination_configs"`
-}
-
-type parsedSelection struct {
-	Schema       string                    `json:"schema"`
-	GenerationID string                    `json:"generation_id"`
-	Receipt      Pin                       `json:"receipt"`
-	Launchers    map[string][]string       `json:"launchers"`
-	Anchors      map[string]selectionEntry `json:"anchors"`
-}
-
-type selectionEntry struct {
-	Vector       []string `json:"vector"`
-	VectorSHA256 string   `json:"vector_sha256"`
-	Shell        string   `json:"shell"`
+// AdoptBoundOptions configures adopting an existing bound Go-only generation
+// unchanged into an installation record.
+type AdoptBoundOptions struct {
+	Manifest          Pin
+	CoordinationIndex int
 }
 
 // UpgradeUnboundOptions configures upgrading an unbound installation to a new
@@ -66,114 +36,300 @@ type UpgradeUnboundOptions struct {
 	Shell                 string
 }
 
-// VerifyGeneration checks every member of a staged Generation on disk:
-// the generation manifest, receipt, binding, profiles, binary, and launchers.
+// AdoptBoundGeneration verifies an existing bound Go-only generation on disk
+// without modifying its manifest, receipt, binding, binary, launchers, or
+// profile files, and returns a Generation pin plus extracted profile metadata.
+func AdoptBoundGeneration(ctx context.Context, opts AdoptBoundOptions) (Generation, AdoptedProfileInfo, error) {
+	if err := opts.Manifest.Validate(); err != nil {
+		return Generation{}, AdoptedProfileInfo{}, fmt.Errorf("manifest: %w", err)
+	}
+	if opts.CoordinationIndex < 0 {
+		return Generation{}, AdoptedProfileInfo{}, errors.New("coordination_index must be non-negative")
+	}
+	return inspectGeneration(ctx, opts.Manifest, opts.CoordinationIndex, true, nil)
+}
+
+// VerifyGeneration verifies a Generation against disk using the existing
+// lifecycle receipt, binding, profile, and launcher verifiers, and requires
+// every launcher pin to match the one rebuilt from this generation's own
+// receipt and selection anchors.
 func VerifyGeneration(ctx context.Context, gen Generation) error {
 	if err := gen.Validate(); err != nil {
 		return err
 	}
-	files, err := install.ReadGeneration(ctx, install.Generation{Path: gen.Manifest.Path, SHA256: gen.Manifest.SHA256})
+	_, _, err := inspectGeneration(ctx, gen.Manifest, -1, gen.Bound, &gen)
+	return err
+}
+
+func inspectGeneration(ctx context.Context, manifest Pin, coordIndex int, bound bool, want *Generation) (Generation, AdoptedProfileInfo, error) {
+	files, err := install.ReadGeneration(ctx, install.Generation{Path: manifest.Path, SHA256: manifest.SHA256})
 	if err != nil {
-		return fmt.Errorf("generation manifest: %w", err)
+		return Generation{}, AdoptedProfileInfo{}, fmt.Errorf("read generation: %w", err)
 	}
 	byName := make(map[string]install.File, len(files))
 	for _, f := range files {
 		byName[f.Name] = f
 	}
-	if err := verifyFilePin(byName, "receipt.json", gen.Receipt); err != nil {
-		return err
+	receiptFile, ok := byName["receipt.json"]
+	if !ok {
+		return Generation{}, AdoptedProfileInfo{}, errors.New("generation missing receipt.json")
 	}
-	if err := verifyFilePin(byName, "binding.json", gen.Binding); err != nil {
-		return err
+	selectionFile, ok := byName["selection.json"]
+	if !ok {
+		return Generation{}, AdoptedProfileInfo{}, errors.New("generation missing selection.json")
 	}
-	if err := verifyFilePin(byName, filepath.Base(gen.CoordinationConfig.Path), gen.CoordinationConfig); err != nil {
-		return err
+	receiptPin := Pin{Path: receiptFile.Path, SHA256: receiptFile.SHA256}
+	if want != nil && want.Receipt != receiptPin {
+		return Generation{}, AdoptedProfileInfo{}, errors.New("generation receipt pin differs from manifest")
 	}
-	if gen.MemoryConfig != nil {
-		if err := verifyFilePin(byName, "memory.json", *gen.MemoryConfig); err != nil {
-			return err
+
+	selRaw, err := readVerifiedMember(Pin{Path: selectionFile.Path, SHA256: selectionFile.SHA256})
+	if err != nil {
+		return Generation{}, AdoptedProfileInfo{}, fmt.Errorf("selection.json: %w", err)
+	}
+	selVal, err := value.DecodeBytesWithObjectPolicy(selRaw, 0, value.DuplicateReject)
+	if err != nil || selVal == nil || selVal.Kind != value.Object {
+		return Generation{}, AdoptedProfileInfo{}, errors.Join(err, errors.New("invalid selection.json"))
+	}
+	if !value.SameText(selVal.Get("schema"), selectionSchema) ||
+		!pinMatchesValue(selVal.Get("receipt"), receiptPin) ||
+		selVal.Get("launchers") == nil || selVal.Get("launchers").Kind != value.Object || len(selVal.Get("launchers").Members) != 0 {
+		return Generation{}, AdoptedProfileInfo{}, errors.New("selection.json schema, receipt, or launchers invalid for Go-only generation")
+	}
+
+	receiptRaw, err := readVerifiedMember(receiptPin)
+	if err != nil {
+		return Generation{}, AdoptedProfileInfo{}, fmt.Errorf("receipt.json: %w", err)
+	}
+	receiptVal, err := value.DecodeBytesWithObjectPolicy(receiptRaw, 0, value.DuplicateReject)
+	if err != nil || receiptVal == nil || receiptVal.Kind != value.Object {
+		return Generation{}, AdoptedProfileInfo{}, errors.Join(err, errors.New("invalid receipt.json"))
+	}
+	coordList := receiptVal.Get("coordination_configs")
+	if coordList == nil || coordList.Kind != value.Array || len(coordList.Items) == 0 {
+		return Generation{}, AdoptedProfileInfo{}, errors.New("receipt missing coordination_configs")
+	}
+	if coordIndex < 0 {
+		for i, item := range coordList.Items {
+			if pinMatchesValue(item, want.CoordinationConfig) {
+				coordIndex = i
+				break
+			}
+		}
+		if coordIndex < 0 {
+			return Generation{}, AdoptedProfileInfo{}, errors.New("coordination_config not found in receipt")
+		}
+	} else if coordIndex >= len(coordList.Items) {
+		return Generation{}, AdoptedProfileInfo{}, fmt.Errorf("coordination_index %d out of range (%d)", coordIndex, len(coordList.Items))
+	}
+	coordPin, err := pinFromValue(coordList.Items[coordIndex])
+	if err != nil {
+		return Generation{}, AdoptedProfileInfo{}, fmt.Errorf("receipt coordination_config: %w", err)
+	}
+	if _, ok := byName[filepath.Base(coordPin.Path)]; !ok || byName[filepath.Base(coordPin.Path)].Path != coordPin.Path {
+		return Generation{}, AdoptedProfileInfo{}, errors.New("coordination_config is not a member of generation")
+	}
+
+	anchors := selVal.Get("anchors")
+	if anchors == nil || anchors.Kind != value.Object {
+		return Generation{}, AdoptedProfileInfo{}, errors.New("selection.json missing anchors")
+	}
+	anchor15 := anchors.Get(fmt.Sprintf("coordination:%d:15", coordIndex+1))
+	launchRoot, shell, err := anchorEnv(anchor15)
+	if err != nil {
+		return Generation{}, AdoptedProfileInfo{}, fmt.Errorf("coordination:15 anchor: %w", err)
+	}
+
+	workDir, err := os.Getwd()
+	if err != nil || workDir == "" {
+		workDir = filepath.Dir(manifest.Path)
+	}
+	prof := transcript.NewCoordinationProfile(workDir, os.Getenv, os.LookupEnv)
+
+	compat, err := coordination.NewCompatibilityContext(coordination.CompatibilitySelection{
+		ReceiptPath:   receiptPin.Path,
+		ReceiptSHA256: receiptPin.SHA256,
+		Role:          "coordination",
+		Entrypoint:    "coordination.py",
+		ConfigPath:    coordPin.Path,
+		HookTimeout:   "15",
+		LaunchRoot:    launchRoot,
+		Shell:         shell,
+		Profile:       prof,
+	})
+	if err != nil {
+		return Generation{}, AdoptedProfileInfo{}, fmt.Errorf("compatibility preflight: %w", err)
+	}
+	if _, err := compat.Config(prof, coordPin.Path); err != nil {
+		return Generation{}, AdoptedProfileInfo{}, fmt.Errorf("coordination config: %w", err)
+	}
+	if bound {
+		if err := compat.CheckedBinding(prof); err != nil {
+			return Generation{}, AdoptedProfileInfo{}, fmt.Errorf("bound generation check: %w", err)
+		}
+	} else {
+		if err := compat.UnboundProfiles(prof); err != nil {
+			return Generation{}, AdoptedProfileInfo{}, fmt.Errorf("unbound generation check: %w", err)
 		}
 	}
 
-	receiptRaw, err := readVerifiedMember(gen.Receipt)
+	binPin, err := pinFromValue(compat.Receipt.Get("binary"))
 	if err != nil {
-		return fmt.Errorf("receipt: %w", err)
+		return Generation{}, AdoptedProfileInfo{}, err
 	}
-	receipt, err := decodeStrictReceipt(receiptRaw)
+	bindingPin, err := pinFromValue(compat.Receipt.Get("binding"))
 	if err != nil {
-		return err
+		return Generation{}, AdoptedProfileInfo{}, err
 	}
-	if receipt.Binary != gen.Binary || receipt.Binding.Path != gen.Binding.Path || receipt.Binding.SHA256 != gen.Binding.SHA256 {
-		return errors.New("receipt binary or binding differs from generation record")
-	}
-	if !receiptHasCoordPin(receipt.CoordinationConfigs, gen.CoordinationConfig) {
-		return errors.New("receipt coordination_configs does not match generation record")
-	}
-	if err := verifyReceiptMemoryPin(receipt.MemoryConfig, gen.MemoryConfig); err != nil {
-		return err
-	}
-
-	bindingRaw, err := readVerifiedMember(gen.Binding)
-	if err != nil {
-		return fmt.Errorf("binding: %w", err)
-	}
-	bindingObj, err := decodeStrictBinding(bindingRaw)
-	if err != nil {
-		return err
-	}
-	if !gen.Bound && *bindingObj.Enabled {
-		return errors.New("unbound generation must have disabled binding")
-	}
-	if bindingObj.Binary != gen.Binary || len(bindingObj.CoordinationConfigs) != len(receipt.CoordinationConfigs) {
-		return errors.New("binding descriptors disagree with receipt")
-	}
-	for i, c := range bindingObj.CoordinationConfigs {
-		if c != receipt.CoordinationConfigs[i] {
-			return errors.New("binding coordination descriptor disagrees with receipt")
+	var memPin *Pin
+	memDesc := compat.Receipt.Get("memory_config")
+	if memDesc != nil && memDesc.Get("absent") == nil {
+		p, err := pinFromValue(memDesc)
+		if err != nil {
+			return Generation{}, AdoptedProfileInfo{}, err
 		}
-	}
-	if err := verifyReceiptMemoryPin(bindingObj.MemoryConfig, gen.MemoryConfig); err != nil {
-		return fmt.Errorf("binding memory_config: %w", err)
+		memPin = &p
 	}
 
-	coordRaw, err := readVerifiedMember(gen.CoordinationConfig)
+	coordRaw, err := readVerifiedMember(coordPin)
 	if err != nil {
-		return fmt.Errorf("coordination profile: %w", err)
+		return Generation{}, AdoptedProfileInfo{}, err
 	}
 	var memRaw []byte
-	if gen.MemoryConfig != nil {
-		memRaw, err = readVerifiedMember(*gen.MemoryConfig)
+	if memPin != nil {
+		memRaw, err = readVerifiedMember(*memPin)
 		if err != nil {
-			return fmt.Errorf("memory profile: %w", err)
+			return Generation{}, AdoptedProfileInfo{}, err
 		}
 	}
-	if err := ValidateProfilePair(memRaw, coordRaw, gen.Bound, gen.Binding.Path); err != nil {
-		return err
+	if err := ValidateProfilePair(memRaw, coordRaw, bound, bindingPin.Path); err != nil {
+		return Generation{}, AdoptedProfileInfo{}, err
 	}
 
-	if err := verifyStagedBinary(ctx, gen.Binary); err != nil {
-		return fmt.Errorf("staged binary: %w", err)
+	launchers, err := verifyGenerationLaunchers(anchors, receiptPin, binPin, memPin, coordPin, coordIndex, bound)
+	if err != nil {
+		return Generation{}, AdoptedProfileInfo{}, err
 	}
-	for label, p := range map[string]*Pin{
-		"memory":          gen.Launchers.Memory,
-		"memory_capture":  gen.Launchers.MemoryCapture,
-		"coordination_2":  gen.Launchers.Coordination2,
-		"coordination_15": gen.Launchers.Coordination15,
-	} {
-		if p == nil {
-			continue
+
+	gen := Generation{
+		Manifest:           manifest,
+		Receipt:            receiptPin,
+		Binary:             binPin,
+		Binding:            bindingPin,
+		Bound:              bound,
+		MemoryConfig:       memPin,
+		CoordinationConfig: coordPin,
+		Launchers:          launchers,
+	}
+	if want != nil {
+		if want.Binary != gen.Binary || want.Binding != gen.Binding || want.CoordinationConfig != gen.CoordinationConfig || !equalPinPtr(want.MemoryConfig, gen.MemoryConfig) {
+			return Generation{}, AdoptedProfileInfo{}, errors.New("generation pins differ from receipt")
 		}
-		if err := verifyStagedLauncher(ctx, *p); err != nil {
-			return fmt.Errorf("launcher %s: %w", label, err)
+		if !equalPinPtr(want.Launchers.Memory, gen.Launchers.Memory) ||
+			!equalPinPtr(want.Launchers.MemoryCapture, gen.Launchers.MemoryCapture) ||
+			!equalPinPtr(want.Launchers.Coordination2, gen.Launchers.Coordination2) ||
+			!equalPinPtr(want.Launchers.Coordination15, gen.Launchers.Coordination15) {
+			return Generation{}, AdoptedProfileInfo{}, errors.New("generation launcher pins do not match this generation")
 		}
 	}
-	return nil
+	info, err := profileInfoFromBytes(coordRaw, memRaw, bound)
+	if err != nil {
+		return Generation{}, AdoptedProfileInfo{}, err
+	}
+	return gen, info, nil
+}
+
+func verifyGenerationLaunchers(anchors *value.Value, receiptPin, binPin Pin, memPin *Pin, coordPin Pin, coordIndex int, bound bool) (Launchers, error) {
+	coordLabel := func(timeout int) string {
+		return fmt.Sprintf("coordination:%d:%d", coordIndex+1, timeout)
+	}
+	type spec struct {
+		label     string
+		operation string
+		role      string
+		config    string
+		timeout   int
+		optional  bool
+	}
+	var specs []spec
+	if memPin != nil {
+		captureOp := "memory-capture"
+		if bound {
+			// Bound installs run `memory` for both 13s and 150s (stage_lifecycle_hooks.py:190).
+			captureOp = "memory"
+		}
+		specs = append(specs,
+			spec{label: "memory:0:13", operation: "memory", role: "memory", config: memPin.Path, timeout: 13},
+			spec{label: "memory:0:150", operation: captureOp, role: "memory", config: memPin.Path, timeout: 150},
+		)
+	}
+	specs = append(specs,
+		spec{label: coordLabel(2), operation: "coordination", role: "coordination", config: coordPin.Path, timeout: 2, optional: bound},
+		spec{label: coordLabel(15), operation: "coordination", role: "coordination", config: coordPin.Path, timeout: 15},
+	)
+
+	var launchers Launchers
+	for _, s := range specs {
+		entry := anchors.Get(s.label)
+		launchRoot, shell, err := anchorEnv(entry)
+		if err != nil {
+			return Launchers{}, fmt.Errorf("anchor %s: %w", s.label, err)
+		}
+		wantVec := []string{
+			binPin.Path, s.role,
+			"--receipt", receiptPin.Path,
+			"--receipt-sha256", receiptPin.SHA256,
+			"--role", s.role,
+			"--entrypoint", s.role + ".py",
+			"--config", s.config,
+			"--hook-timeout", strconv.Itoa(s.timeout),
+			"--launch-root", launchRoot,
+			"--shell", shell,
+		}
+		gotVec, err := stringArray(entry.Get("vector"))
+		if err != nil || !reflect.DeepEqual(gotVec, wantVec) {
+			return Launchers{}, fmt.Errorf("anchor %s vector differs from receipt", s.label)
+		}
+		vecRaw, err := canonicalASCIIJSON(wantVec)
+		if err != nil || !value.SameText(entry.Get("vector_sha256"), sha256Hex(vecRaw)) {
+			return Launchers{}, fmt.Errorf("anchor %s vector_sha256 mismatch", s.label)
+		}
+		opVec := append([]string{binPin.Path, s.operation}, wantVec[2:]...)
+		raw, err := memoryhost.CheckedLauncherBytes(opVec, shell)
+		if err != nil {
+			return Launchers{}, err
+		}
+		digest := sha256Hex(raw)
+		pin := Pin{Path: filepath.Join(launchRoot, digest, "inbox"), SHA256: digest}
+		if err := binding.VerifyOrdinaryLauncher(pin.Path, raw); err != nil {
+			if s.optional && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return Launchers{}, fmt.Errorf("launcher %s: %w", s.label, err)
+		}
+		p := pin
+		switch s.label {
+		case "memory:0:13":
+			launchers.Memory = &p
+		case "memory:0:150":
+			launchers.MemoryCapture = &p
+		case coordLabel(2):
+			launchers.Coordination2 = &p
+		case coordLabel(15):
+			launchers.Coordination15 = &p
+		}
+	}
+	return launchers, nil
 }
 
 // UpgradeUnboundGeneration stages a new unbound generation for an existing
 // installation record, moves the current generation to Previous, and saves the
 // record atomically without altering any installed plugin package files.
 func UpgradeUnboundGeneration(ctx context.Context, store *Store, id string, opts UpgradeUnboundOptions) (Record, error) {
+	return upgradeUnboundGeneration(ctx, store, id, opts, nil)
+}
+
+func upgradeUnboundGeneration(ctx context.Context, store *Store, id string, opts UpgradeUnboundOptions, observe func(string) error) (Record, error) {
 	if store == nil {
 		return Record{}, errors.New("installation store is required")
 	}
@@ -187,20 +343,21 @@ func UpgradeUnboundGeneration(ctx context.Context, store *Store, id string, opts
 	if rec.Generation.Bound {
 		return Record{}, errors.New("cannot upgrade a bound generation as unbound; bound recall settings stay unchanged")
 	}
-	if err := VerifyGeneration(ctx, *rec.Generation); err != nil {
+	verifiedGen := *rec.Generation
+	if err := VerifyGeneration(ctx, verifiedGen); err != nil {
 		return Record{}, fmt.Errorf("existing generation verification failed: %w", err)
 	}
-	info, err := InspectGenerationConfigs(ctx, *rec.Generation)
+	info, err := InspectGenerationConfigs(ctx, verifiedGen)
 	if err != nil {
 		return Record{}, err
 	}
-	existingCoord, err := readVerifiedMember(rec.Generation.CoordinationConfig)
+	existingCoord, err := readVerifiedMember(verifiedGen.CoordinationConfig)
 	if err != nil {
 		return Record{}, err
 	}
 	var existingMem []byte
-	if rec.Generation.MemoryConfig != nil {
-		existingMem, err = readVerifiedMember(*rec.Generation.MemoryConfig)
+	if verifiedGen.MemoryConfig != nil {
+		existingMem, err = readVerifiedMember(*verifiedGen.MemoryConfig)
 		if err != nil {
 			return Record{}, err
 		}
@@ -221,7 +378,7 @@ func UpgradeUnboundGeneration(ctx context.Context, store *Store, id string, opts
 		ClaudeCLI:            claudeCLI,
 		ExistingMemory:       existingMem,
 		ExistingCoordination: existingCoord,
-		MemoryAbsent:         rec.Generation.MemoryConfig == nil,
+		MemoryAbsent:         verifiedGen.MemoryConfig == nil,
 	})
 	if err != nil {
 		return Record{}, err
@@ -238,119 +395,72 @@ func UpgradeUnboundGeneration(ctx context.Context, store *Store, id string, opts
 	if err != nil {
 		return Record{}, err
 	}
-	return store.Update(id, func(cur *Record) error {
-		if cur.Generation != nil {
-			prev := *cur.Generation
-			cur.Previous = &prev
+	if observe != nil {
+		if err := observe("before:save"); err != nil {
+			return Record{}, err
 		}
+	}
+	return store.Update(id, func(cur *Record) error {
+		if cur.Generation == nil || cur.Generation.Bound || !reflect.DeepEqual(*cur.Generation, verifiedGen) {
+			return errors.New("installation generation changed during upgrade")
+		}
+		prev := *cur.Generation
+		cur.Previous = &prev
 		g := newGen
 		cur.Generation = &g
 		return nil
 	})
 }
 
-func verifyFilePin(byName map[string]install.File, name string, want Pin) error {
-	f, ok := byName[name]
-	if !ok || f.Path != want.Path || f.SHA256 != want.SHA256 {
-		return fmt.Errorf("generation member %s differs from pin", name)
+func anchorEnv(entry *value.Value) (launchRoot, shell string, err error) {
+	if entry == nil || entry.Kind != value.Object {
+		return "", "", errors.New("missing anchor")
 	}
-	return nil
+	vec, err := stringArray(entry.Get("vector"))
+	if err != nil || len(vec) < 4 {
+		return "", "", errors.New("invalid anchor vector")
+	}
+	launchRoot = vec[len(vec)-3]
+	shell = textVal(entry.Get("shell"))
+	if shell == "" {
+		shell = vec[len(vec)-1]
+	}
+	if !canonicalPath(launchRoot) || !canonicalPath(shell) {
+		return "", "", errors.New("anchor launch_root and shell must be canonical absolute paths")
+	}
+	return launchRoot, shell, nil
 }
 
-func verifyStagedBinary(ctx context.Context, bin Pin) error {
-	if filepath.Base(bin.Path) != "cairn" {
-		return errors.New("staged binary filename must be cairn")
+func stringArray(v *value.Value) ([]string, error) {
+	if v == nil || v.Kind != value.Array {
+		return nil, errors.New("expected array")
 	}
-	dir := filepath.Dir(bin.Path)
-	_, err := install.ReadDirectory(ctx, install.Directory{Path: dir, Identity: bin.SHA256}, []install.File{{
-		Name: "cairn", Path: bin.Path, SHA256: bin.SHA256, Executable: true,
-	}})
-	return err
-}
-
-func verifyStagedLauncher(ctx context.Context, launcher Pin) error {
-	dir := filepath.Dir(launcher.Path)
-	name := filepath.Base(launcher.Path)
-	_, err := install.ReadDirectory(ctx, install.Directory{Path: dir, Identity: launcher.SHA256}, []install.File{{
-		Name: name, Path: launcher.Path, SHA256: launcher.SHA256, Executable: true,
-	}})
-	return err
-}
-
-func decodeStrictReceipt(raw []byte) (parsedReceipt, error) {
-	if err := checkStrictJSONObject(raw); err != nil {
-		return parsedReceipt{}, fmt.Errorf("receipt: %w", err)
-	}
-	var r parsedReceipt
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&r); err != nil {
-		return parsedReceipt{}, fmt.Errorf("receipt: %w", err)
-	}
-	if r.Schema != goOnlyCompatibilitySchema && r.Schema != pythonCompatibilitySchema {
-		return parsedReceipt{}, fmt.Errorf("unsupported receipt schema %q", r.Schema)
-	}
-	if r.Binding.Schema != binaryBindingSchema {
-		return parsedReceipt{}, fmt.Errorf("unsupported binding schema %q", r.Binding.Schema)
-	}
-	if err := r.Binary.Validate(); err != nil {
-		return parsedReceipt{}, fmt.Errorf("receipt binary: %w", err)
-	}
-	if err := (Pin{Path: r.Binding.Path, SHA256: r.Binding.SHA256}).Validate(); err != nil {
-		return parsedReceipt{}, fmt.Errorf("receipt binding: %w", err)
-	}
-	if len(r.CoordinationConfigs) < 1 || len(r.CoordinationConfigs) > 8 {
-		return parsedReceipt{}, errors.New("receipt requires 1..8 coordination configs")
-	}
-	for _, c := range r.CoordinationConfigs {
-		if err := c.Validate(); err != nil {
-			return parsedReceipt{}, fmt.Errorf("receipt coordination_config: %w", err)
+	out := make([]string, len(v.Items))
+	for i, item := range v.Items {
+		if item == nil || item.Kind != value.String {
+			return nil, errors.New("expected string element")
 		}
+		out[i] = string(item.String)
 	}
-	return r, nil
+	return out, nil
 }
 
-func decodeStrictBinding(raw []byte) (parsedBinding, error) {
-	if err := checkStrictJSONObject(raw); err != nil {
-		return parsedBinding{}, fmt.Errorf("binding: %w", err)
+func pinFromValue(v *value.Value) (Pin, error) {
+	if v == nil || v.Kind != value.Object {
+		return Pin{}, errors.New("pin must be an object")
 	}
-	var b parsedBinding
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&b); err != nil {
-		return parsedBinding{}, fmt.Errorf("binding: %w", err)
-	}
-	if b.Schema != binaryBindingSchema || b.Enabled == nil {
-		return parsedBinding{}, errors.New("invalid binding schema or missing enabled flag")
-	}
-	return b, nil
+	p := Pin{Path: textVal(v.Get("path")), SHA256: textVal(v.Get("sha256"))}
+	return p, p.Validate()
 }
 
-func verifyReceiptMemoryPin(raw json.RawMessage, want *Pin) error {
-	if want == nil {
-		var absent struct {
-			Absent bool `json:"absent"`
-		}
-		if err := json.Unmarshal(raw, &absent); err != nil || !absent.Absent {
-			return errors.New("expected absent memory_config descriptor")
-		}
-		return nil
-	}
-	var got Pin
-	if err := json.Unmarshal(raw, &got); err != nil {
-		return err
-	}
-	if got != *want {
-		return errors.New("memory_config descriptor differs from generation record")
-	}
-	return nil
+func pinMatchesValue(v *value.Value, want Pin) bool {
+	p, err := pinFromValue(v)
+	return err == nil && p == want
 }
 
-func receiptHasCoordPin(list []Pin, want Pin) bool {
-	for _, item := range list {
-		if item == want {
-			return true
-		}
+func equalPinPtr(a, b *Pin) bool {
+	if a == nil || b == nil {
+		return a == b
 	}
-	return false
+	return *a == *b
 }

@@ -57,7 +57,7 @@ func RunCheckedCapture(parent context.Context, args []string, input io.Reader, o
 	}
 	ctx, cancel := context.WithDeadline(parent, entered.Add(timeout))
 	defer cancel()
-	raw, err := checkedLauncherBytes(vector, shell)
+	raw, err := CheckedLauncherBytes(vector, shell)
 	if err != nil {
 		return refuse()
 	}

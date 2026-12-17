@@ -9,8 +9,17 @@ import (
 	"testing"
 )
 
+func privateTestDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestStoreCRUDRollbackAndConcurrency(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "installations")
+	dir := filepath.Join(privateTestDir(t), "installations")
 	store, err := NewStore(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -45,9 +54,12 @@ func TestStoreCRUDRollbackAndConcurrency(t *testing.T) {
 		t.Fatalf("loaded pending record: %+v %v", loaded, err)
 	}
 
-	updated, err := store.SetState(rec.ID, StateActive)
+	updated, err := store.Update(rec.ID, func(r *Record) error {
+		r.State = StateActive
+		return nil
+	})
 	if err != nil || !updated.IsActive() {
-		t.Fatalf("SetState active: %+v %v", updated, err)
+		t.Fatalf("Update active: %+v %v", updated, err)
 	}
 
 	found, ok, err := store.FindByHome(HarnessCodex, rec.Home)
@@ -102,8 +114,53 @@ func TestStoreCRUDRollbackAndConcurrency(t *testing.T) {
 	}
 }
 
+func TestStoreUpdateRefusesAccessCollectionAndDestinationWidening(t *testing.T) {
+	dir := filepath.Join(privateTestDir(t), "installations")
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := testRecordFixture()
+	rec.Access = AccessMemory
+	rec.Roles.Inbox = false
+	if err := store.Create(rec); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.Update(rec.ID, func(r *Record) error {
+		r.Access = AccessMessaging
+		r.Roles.Inbox = true
+		return nil
+	}); err == nil {
+		t.Fatal("Update must refuse widening access from memory to messaging")
+	}
+	if _, err := store.Update(rec.ID, func(r *Record) error {
+		r.Connection.Collection = "other"
+		return nil
+	}); err == nil {
+		t.Fatal("Update must refuse changing collection")
+	}
+	if _, err := store.Update(rec.ID, func(r *Record) error {
+		r.Connection.Destination = "local"
+		return nil
+	}); err == nil {
+		t.Fatal("Update must refuse changing destination")
+	}
+
+	// Narrowing memory -> read-only is allowed when roles are cleared.
+	narrowed, err := store.Update(rec.ID, func(r *Record) error {
+		r.Access = AccessReadOnly
+		r.Roles = Roles{}
+		return nil
+	})
+	if err != nil || narrowed.Access != AccessReadOnly {
+		t.Fatalf("narrowing update failed: %+v %v", narrowed, err)
+	}
+}
+
 func TestStoreRefusesUnsafePermissionsSymlinksAndMismatch(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "installations")
+	base := privateTestDir(t)
+	dir := filepath.Join(base, "installations")
 	store, err := NewStore(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +194,6 @@ func TestStoreRefusesUnsafePermissionsSymlinksAndMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Mismatched ID inside file must be refused.
 	otherPath := filepath.Join(dir, "codex-000000.json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -154,8 +210,7 @@ func TestStoreRefusesUnsafePermissionsSymlinksAndMismatch(t *testing.T) {
 	}
 	_ = os.Remove(otherPath)
 
-	// Symlink record must be refused.
-	symTarget := filepath.Join(t.TempDir(), "target.json")
+	symTarget := filepath.Join(base, "target.json")
 	if err := os.WriteFile(symTarget, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -167,8 +222,7 @@ func TestStoreRefusesUnsafePermissionsSymlinksAndMismatch(t *testing.T) {
 		t.Fatal("symlink record must be refused")
 	}
 
-	// Symlink store directory must be refused.
-	symDir := filepath.Join(t.TempDir(), "sym-installations")
+	symDir := filepath.Join(base, "sym-installations")
 	if err := os.Symlink(dir, symDir); err != nil {
 		t.Fatal(err)
 	}
@@ -181,15 +235,44 @@ func TestStoreRefusesUnsafePermissionsSymlinksAndMismatch(t *testing.T) {
 	}
 }
 
-func TestDefaultConfigDir(t *testing.T) {
-	base := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", base)
+func TestDefaultStoreIsolatedByCAIRNHOMEAndXDG(t *testing.T) {
+	xdg := privateTestDir(t)
+	t.Setenv("CAIRN_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", xdg)
 	got, err := DefaultConfigDir()
-	if err != nil || got != filepath.Join(base, "cairn") {
+	if err != nil || got != filepath.Join(xdg, "cairn") {
 		t.Fatalf("DefaultConfigDir with XDG_CONFIG_HOME: got=%q err=%v", got, err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", "relative/config")
+
+	home1 := privateTestDir(t)
+	home2 := privateTestDir(t)
+	t.Setenv("CAIRN_HOME", home1)
+	s1, err := DefaultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := testRecordFixture()
+	if err := s1.Create(rec); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("CAIRN_HOME", home2)
+	s2, err := DefaultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s1.Dir == s2.Dir {
+		t.Fatalf("two CAIRN_HOME directories must not share store dir %q", s1.Dir)
+	}
+	if list, err := s2.List(); err != nil || len(list) != 0 {
+		t.Fatalf("second CAIRN_HOME shared records with first: list=%+v err=%v", list, err)
+	}
+	if _, err := s2.Load(rec.ID); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("second CAIRN_HOME loaded first's record: %v", err)
+	}
+
+	t.Setenv("CAIRN_HOME", "relative/cairn")
 	if _, err := DefaultConfigDir(); err == nil {
-		t.Fatal("relative XDG_CONFIG_HOME must be refused")
+		t.Fatal("relative CAIRN_HOME must be refused")
 	}
 }

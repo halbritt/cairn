@@ -15,9 +15,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// DefaultConfigDir returns Cairn's configuration directory ($XDG_CONFIG_HOME/cairn
-// or ~/.config/cairn). It never reads or creates files in the directory.
+// DefaultConfigDir returns Cairn's record configuration base directory
+// ($CAIRN_HOME when set, else $XDG_CONFIG_HOME/cairn or ~/.config/cairn).
 func DefaultConfigDir() (string, error) {
+	if cairnHome := os.Getenv("CAIRN_HOME"); cairnHome != "" {
+		if !canonicalPath(cairnHome) {
+			return "", errors.New("CAIRN_HOME must be a canonical absolute UTF-8 path")
+		}
+		return cairnHome, nil
+	}
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
 		if !canonicalPath(xdg) {
 			return "", errors.New("XDG_CONFIG_HOME must be a canonical absolute UTF-8 path")
@@ -107,25 +113,8 @@ func (s *Store) Create(rec Record) error {
 	return statefile.Replace(path, raw)
 }
 
-// Save validates and atomically writes rec under the record's file lock.
-func (s *Store) Save(rec Record) error {
-	path, err := s.Path(rec.ID)
-	if err != nil {
-		return err
-	}
-	raw, err := EncodeRecord(rec)
-	if err != nil {
-		return err
-	}
-	unlock, err := s.lock(path, true)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	return statefile.Replace(path, raw)
-}
-
-// Update loads an existing record under lock, runs fn, validates, and atomically saves it.
+// Update loads an existing record under lock, runs fn, enforces that access,
+// collection, and destination do not widen, validates, and saves atomically.
 func (s *Store) Update(id string, fn func(*Record) error) (Record, error) {
 	path, err := s.Path(id)
 	if err != nil {
@@ -141,35 +130,32 @@ func (s *Store) Update(id string, fn func(*Record) error) (Record, error) {
 		return Record{}, err
 	}
 	defer dirFile.Close()
-	rec, err := readRecordFromDir(dirFile, path, id+".json")
+	existing, err := readRecordFromDir(dirFile, path, id+".json")
 	if err != nil {
 		return Record{}, err
 	}
-	if err := fn(&rec); err != nil {
+	next := existing
+	if err := fn(&next); err != nil {
 		return Record{}, err
 	}
-	if rec.ID != id {
+	if next.ID != id {
 		return Record{}, errors.New("installation update cannot change id")
 	}
-	raw, err := EncodeRecord(rec)
+	if err := CheckAccessNotWidened(
+		existing.Access, next.Access,
+		existing.Connection.Collection, next.Connection.Collection,
+		existing.Connection.Destination, next.Connection.Destination,
+	); err != nil {
+		return Record{}, err
+	}
+	raw, err := EncodeRecord(next)
 	if err != nil {
 		return Record{}, err
 	}
 	if err := statefile.Replace(path, raw); err != nil {
 		return Record{}, err
 	}
-	return rec, nil
-}
-
-// SetState updates an installation's state atomically.
-func (s *Store) SetState(id string, state State) (Record, error) {
-	if !ValidState(state) {
-		return Record{}, fmt.Errorf("invalid installation state %q", state)
-	}
-	return s.Update(id, func(rec *Record) error {
-		rec.State = state
-		return nil
-	})
+	return next, nil
 }
 
 // RollbackGeneration restores Previous as Generation and clears Previous.
@@ -185,7 +171,7 @@ func (s *Store) RollbackGeneration(id string) (Record, error) {
 	})
 }
 
-// Delete removes the installation record and its lock file under lock.
+// Delete removes the installation record under lock.
 func (s *Store) Delete(id string) error {
 	path, err := s.Path(id)
 	if err != nil {
@@ -235,9 +221,6 @@ func (s *Store) List() ([]Record, error) {
 		rec, err := readRecordFromDir(dirFile, filepath.Join(s.Dir, name), name)
 		if err != nil {
 			return nil, err
-		}
-		if rec.ID != id {
-			return nil, fmt.Errorf("installation file %q contains mismatched id %q", name, rec.ID)
 		}
 		records = append(records, rec)
 	}
@@ -296,8 +279,7 @@ func (s *Store) lock(recordPath string, createDir bool) (func(), error) {
 
 func openPrivateStoreDir(dir string, create bool) (*os.File, error) {
 	if create {
-		parent := filepath.Dir(dir)
-		if err := os.MkdirAll(parent, 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 			return nil, err
 		}
 		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
@@ -350,8 +332,7 @@ func readRecordFromDir(dirFile *os.File, fullPath, name string) (Record, error) 
 	if err != nil {
 		return Record{}, err
 	}
-	expectedID := strings.TrimSuffix(name, ".json")
-	if rec.ID != expectedID {
+	if expectedID := strings.TrimSuffix(name, ".json"); rec.ID != expectedID {
 		return Record{}, fmt.Errorf("installation file %q contains mismatched id %q", name, rec.ID)
 	}
 	return rec, nil

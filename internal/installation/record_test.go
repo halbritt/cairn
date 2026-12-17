@@ -1,7 +1,6 @@
 package installation
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -75,59 +74,47 @@ func TestRecordValidAndRoundTrip(t *testing.T) {
 	readOnly.Generation = nil
 	readOnly.Binding = ""
 	readOnly.StateDir = ""
-	if _, err := EncodeRecord(readOnly); err != nil {
+	raw, err := EncodeRecord(readOnly)
+	if err != nil {
 		t.Fatalf("read-only record without generation failed: %v", err)
+	}
+	if _, err := DecodeRecord(raw); err != nil {
+		t.Fatalf("DecodeRecord read-only failed: %v", err)
 	}
 }
 
-func TestDecodeRecordRefusesUnknownDuplicatesAndInvalidInvariants(t *testing.T) {
+func TestDecodeRecordRefusesUnknownCaseVariantDuplicatesAndInvariants(t *testing.T) {
 	baseRaw, err := EncodeRecord(testRecordFixture())
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	mutateMap := func(fn func(map[string]any)) []byte {
-		var m map[string]any
-		if err := json.Unmarshal(baseRaw, &m); err != nil {
-			t.Fatal(err)
+	s := string(baseRaw)
+	replace := func(old, next string) []byte {
+		if !strings.Contains(s, old) {
+			t.Fatalf("fixture missing %q", old)
 		}
-		fn(m)
-		raw, err := json.Marshal(m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return raw
+		return []byte(strings.Replace(s, old, next, 1))
 	}
 
 	cases := map[string][]byte{
-		"unknown top field": mutateMap(func(m map[string]any) { m["extra"] = true }),
-		"unknown connection field": mutateMap(func(m map[string]any) {
-			m["connection"].(map[string]any)["token"] = "secret"
-		}),
-		"unknown launcher field": mutateMap(func(m map[string]any) {
-			m["generation"].(map[string]any)["launchers"].(map[string]any)["extra"] = map[string]any{"path": "/a", "sha256": strings.Repeat("a", 64)}
-		}),
-		"unknown package key": mutateMap(func(m map[string]any) {
-			m["packages"].(map[string]any)["other"] = map[string]any{"version": "1", "sha256": strings.Repeat("a", 64)}
-		}),
-		"null roles":            mutateMap(func(m map[string]any) { m["roles"] = nil }),
-		"null connection":       mutateMap(func(m map[string]any) { m["connection"] = nil }),
-		"missing state":         mutateMap(func(m map[string]any) { delete(m, "state") }),
-		"invalid id traversal":  mutateMap(func(m map[string]any) { m["id"] = "../escape" }),
-		"invalid id uppercase":  mutateMap(func(m map[string]any) { m["id"] = "Codex-1" }),
-		"unsupported harness":   mutateMap(func(m map[string]any) { m["harness"] = "other" }),
-		"invalid state":         mutateMap(func(m map[string]any) { m["state"] = "unknown" }),
-		"invalid destination":   mutateMap(func(m map[string]any) { m["connection"].(map[string]any)["destination"] = "remote" }),
-		"inbox without message": mutateMap(func(m map[string]any) { m["access"] = "memory" }),
-		"readonly with recall": mutateMap(func(m map[string]any) {
-			m["access"] = "read-only"
-			m["roles"] = map[string]any{"recall": true, "inbox": false, "capture": false}
-		}),
-		"roles without gen":  mutateMap(func(m map[string]any) { delete(m, "generation") }),
-		"duplicate key":      []byte(strings.Replace(string(baseRaw), `"id": "codex-3f9a2c",`, `"id": "codex-3f9a2c", "id": "codex-3f9a2c",`, 1)),
-		"trailing json":      append(append([]byte(nil), baseRaw...), []byte("{}")...),
-		"unpaired surrogate": []byte(strings.Replace(string(baseRaw), `"orchard"`, `"orchard\ud800"`, 1)),
-		"non-object json":    []byte(`[]`),
+		"case-variant override": replace(`"state":"active",`, `"state":"pending","State":"active",`),
+		"wrong-case key":        replace(`"state":"active",`, `"State":"active",`),
+		"nested case-variant":   replace(`"recall":true,`, `"recall":false,"Recall":true,`),
+		"unknown top field":     replace(`"schema":"cairn.installation/1",`, `"schema":"cairn.installation/1","extra":true,`),
+		"unknown nested field":  replace(`"collection":"orchard",`, `"collection":"orchard","token":"secret",`),
+		"unknown package key":   replace(`"cairn-skill":{`, `"other":{"version":"1","sha256":"`+strings.Repeat("a", 64)+`"},"cairn-skill":{`),
+		"null roles":            replace(`"roles":{"recall":true,"inbox":true,"capture":true}`, `"roles":null`),
+		"missing state":         replace(`"state":"active",`, ``),
+		"invalid id traversal":  replace(`"id":"codex-3f9a2c"`, `"id":"../escape"`),
+		"invalid id uppercase":  replace(`"id":"codex-3f9a2c"`, `"id":"Codex-1"`),
+		"unsupported harness":   replace(`"harness":"codex"`, `"harness":"other"`),
+		"invalid destination":   replace(`"destination":"hosted"`, `"destination":"remote"`),
+		"inbox without message": replace(`"access":"messaging"`, `"access":"memory"`),
+		"readonly with recall":  replace(`"access":"messaging"`, `"access":"read-only"`),
+		"duplicate key":         replace(`"id":"codex-3f9a2c",`, `"id":"codex-3f9a2c","id":"codex-3f9a2c",`),
+		"trailing json":         append(append([]byte(nil), baseRaw...), []byte("{}")...),
+		"unpaired surrogate":    replace(`"orchard"`, `"orchard\ud800"`),
+		"non-object json":       []byte(`[]`),
 	}
 
 	for name, raw := range cases {
@@ -169,21 +156,5 @@ func TestRecordHelpersAndAccessWidening(t *testing.T) {
 		if err := CheckAccessNotWidened(tc.oldAcc, tc.newAcc, tc.oldCol, tc.newCol, tc.oldDst, tc.newDst); err == nil {
 			t.Fatalf("%s: expected widening conflict", tc.name)
 		}
-	}
-}
-
-func TestGenerationLauncherSelection(t *testing.T) {
-	rec := testRecordFixture()
-	if p, timeout, ok := rec.Generation.CoordinationLauncher("SessionEnd"); !ok || timeout != 2 || p.Path != rec.Generation.Launchers.Coordination2.Path {
-		t.Fatalf("SessionEnd coordination launcher: ok=%v timeout=%d p=%v", ok, timeout, p)
-	}
-	if p, timeout, ok := rec.Generation.CoordinationLauncher("SessionStart"); !ok || timeout != 15 || p.Path != rec.Generation.Launchers.Coordination15.Path {
-		t.Fatalf("SessionStart coordination launcher: ok=%v timeout=%d p=%v", ok, timeout, p)
-	}
-	if p, op, timeout, ok := rec.Generation.MemoryLauncher("PreCompact"); !ok || op != "memory-capture" || timeout != 150 || p.Path != rec.Generation.Launchers.MemoryCapture.Path {
-		t.Fatalf("PreCompact memory launcher: ok=%v op=%s timeout=%d p=%v", ok, op, timeout, p)
-	}
-	if p, op, timeout, ok := rec.Generation.MemoryLauncher("UserPromptSubmit"); !ok || op != "memory" || timeout != 13 || p.Path != rec.Generation.Launchers.Memory.Path {
-		t.Fatalf("UserPromptSubmit memory launcher: ok=%v op=%s timeout=%d p=%v", ok, op, timeout, p)
 	}
 }

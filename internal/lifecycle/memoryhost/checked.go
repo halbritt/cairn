@@ -58,7 +58,7 @@ func RunChecked(parent context.Context, args []string, input io.Reader, out, dia
 	}
 	ctx, cancel := context.WithDeadline(parent, entered.Add(timeout))
 	defer cancel()
-	raw, err := checkedLauncherBytes(vector, shell)
+	raw, err := CheckedLauncherBytes(vector, shell)
 	if err != nil {
 		return refuse()
 	}
@@ -227,7 +227,9 @@ var (
 	checkedShellWord = regexp.MustCompile(`^[a-zA-Z0-9_@%+=:,./-]+$`)
 )
 
-func checkedLauncherBytes(vector []string, shell string) ([]byte, error) {
+// CheckedLauncherBytes renders the immutable shell wrapper script for a
+// checked lifecycle launch vector.
+func CheckedLauncherBytes(vector []string, shell string) ([]byte, error) {
 	if !filepath.IsAbs(shell) || filepath.Clean(shell) != shell || strings.ContainsRune(shell, 0) {
 		return nil, errors.New("invalid shell")
 	}
