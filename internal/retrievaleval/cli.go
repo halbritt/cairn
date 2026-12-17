@@ -60,8 +60,23 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		collection := fs.String("collection", "", "Cairn collection (repository scope) to copy")
 		vectors := fs.Bool("worker-vectors", true, "also copy today's stored worker passage vectors")
 		pause := fs.Duration("pause", 200*time.Millisecond, "pause between vector batches")
+		checkScope := fs.Bool("check-scope", false, "do not take a snapshot: record the current sensitivity and scope of every note of the existing one from the database")
 		if err := fs.Parse(rest); err != nil {
 			return err
+		}
+		if *checkScope {
+			if *dsn == "" {
+				return errors.New("snapshot --check-scope needs --dsn")
+			}
+			bad, err := CheckScope(ctx, *dsn, filepath.Join(*data, "snapshot"), *pause)
+			if err != nil {
+				return err
+			}
+			if bad > 0 {
+				return fmt.Errorf("%d notes are no longer shareable repository-scope notes (or are gone); assess will refuse this snapshot: take a new one", bad)
+			}
+			fmt.Fprintln(stdout, "every note of the snapshot is shareable and repository-scoped")
+			return nil
 		}
 		if *dsn == "" || *collection == "" {
 			return errors.New("snapshot needs --dsn and --collection")

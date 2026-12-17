@@ -51,11 +51,45 @@ var judgePrecedence = map[string]int{"final": 3, "adjudicated": 2}
 // pass: final, then adjudicated, then the primary judge "j1", then any other
 // pass in name order. Agreement passes (for example "j2") never override j1.
 func ResolveLabels(qrels []Qrel) (*Labels, error) {
-	type pick struct {
-		rank  int
-		judge string
-		grade int
+	best, err := resolvePicks(qrels)
+	if err != nil {
+		return nil, err
 	}
+	l := &Labels{grades: map[string]map[string]int{}}
+	for key, p := range best {
+		if l.grades[key[0]] == nil {
+			l.grades[key[0]] = map[string]int{}
+		}
+		l.grades[key[0]][key[1]] = p.grade
+	}
+	return l, nil
+}
+
+// winningJudges returns the judge whose grade ResolveLabels keeps for each
+// (question, note) pair; invalid labels are skipped.
+func winningJudges(qrels []Qrel) map[[2]string]string {
+	valid := []Qrel{}
+	for _, q := range qrels {
+		if q.Grade >= 0 && q.Grade <= 2 && q.QuestionID != "" && q.RecordID != "" && q.Judge != "" {
+			valid = append(valid, q)
+		}
+	}
+	best, _ := resolvePicks(valid)
+	out := make(map[[2]string]string, len(best))
+	for k, p := range best {
+		out[k] = p.judge
+	}
+	return out
+}
+
+type labelPick struct {
+	rank  int
+	judge string
+	grade int
+}
+
+func resolvePicks(qrels []Qrel) (map[[2]string]labelPick, error) {
+	type pick = labelPick
 	best := map[[2]string]pick{}
 	for _, q := range qrels {
 		if q.Grade < 0 || q.Grade > 2 || q.QuestionID == "" || q.RecordID == "" || q.Judge == "" {
@@ -73,14 +107,7 @@ func ResolveLabels(qrels []Qrel) (*Labels, error) {
 			return nil, fmt.Errorf("judge %s graded %s/%s twice with different grades", q.Judge, q.QuestionID, q.RecordID)
 		}
 	}
-	l := &Labels{grades: map[string]map[string]int{}}
-	for key, p := range best {
-		if l.grades[key[0]] == nil {
-			l.grades[key[0]] = map[string]int{}
-		}
-		l.grades[key[0]][key[1]] = p.grade
-	}
-	return l, nil
+	return best, nil
 }
 
 // Grade returns the grade and whether the pair was judged.

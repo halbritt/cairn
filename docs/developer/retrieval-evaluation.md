@@ -68,6 +68,15 @@ stored passage vectors in small batches with a pause between them.
 cairn-retrieval-eval snapshot --dsn "$CAIRN_DATABASE_URL" --collection "$HOME/git/your-repo"
 ```
 
+Every note records its sensitivity and scope, and the snapshot refuses to
+write a note that is not shareable or is limited to a task or run, even
+though its query already selects only those. A snapshot taken before notes
+recorded their sensitivity is refused by `assess` until
+`snapshot --check-scope --dsn ...` has read the current sensitivity and
+scope of each of its note versions from the database. That check rewrites
+the note file with the fields added and leaves the snapshot ID unchanged; a
+note that is no longer shareable, or no longer exists, makes it fail.
+
 ### Embed with an OpenAI-style endpoint
 
 `embed` posts note passages and questions to `/v1/embeddings` and saves the
@@ -208,7 +217,9 @@ cairn-retrieval-eval assess --setup qwen3-q8 --rerank qwen3-rerank --rerank-dept
 
 It runs these steps and needs no person:
 
-1. Checks that both setups have a model pin and cover every note. If not,
+1. Refuses to start unless every note of the snapshot is recorded as
+   shareable and repository-scoped (see [Take a snapshot](#take-a-snapshot)).
+   Checks that both setups have a model pin and cover every note. If not,
    it stops before any other step and reports no verdict.
 2. Ranks every question with the deciding ranking of both setups:
    hybrid (what agents get) by default, or `--channel dense`. With
@@ -245,24 +256,33 @@ machine and subscriptions:
 
 `argv` may use `{prompt_file}`, `{output_file}` (the answer is then read
 from that file instead of standard output) and `{workdir}`. Each call runs
-in a new empty directory. The environment is stripped of API keys, tokens,
-provider and Cairn variables, and any prefixes listed in `drop_env` (for
-example your agent harness's session variables), so a judge uses its
-subscription login, cannot use a paid API key, and cannot act as the
-calling agent. Configure every judge without tools, memory or MCP
+in a new empty directory; the prompt and output files are in a private
+temporary directory that is removed when the call ends, and each run
+first removes any that an interrupted call left. Note text is fenced with
+a random tag per call, so a note cannot close its fence. A judge gets only
+`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, `LC_*`,
+`TERM`, `TZ`, `TMPDIR` and `XDG_*` from the environment, plus the names in
+an optional `"pass_env"` list (a trailing `*` is a prefix). Names that hold
+credentials or database settings, or start with `CAIRN` or `MCP`, are never
+passed. A judge therefore uses its subscription sign-in under `HOME`,
+cannot use a paid API key, and cannot act as the calling agent. Configure every judge without tools, memory or MCP
 servers where its command allows it: a judge must not be able to search
 your notes. Leave out a command that cannot run without them.
 
 The judge that starts a comparison grades all of it. When it is out of
-quota (its failed output mentions quota or rate limits) or fails twice,
-`assess` continues with the next judge and the report says so. The known
-pairs give each judge's exact agreement and mean difference from the
-existing labels, so a stricter judge on one setup's new notes shows up. The
-report also rescores the comparison twice: with the new labels one grade
-higher on the share of known pairs the judges graded below their label, and
-one grade lower on the share they graded above it. A verdict that changes
-under either becomes `not enough evidence`, because it depends on how
-strict the new judge is. When every judge is out of quota, `assess` stops,
+quota (its output mentions quota or rate limits and holds no answers) or
+fails twice, `assess` continues with the next judge and the report says
+so. The report lists every hosted judge whose grades score the
+comparison's questions, from this run or any earlier one, with its
+agreement on the known pairs of all its accepted calls in every run: exact
+agreement, mean difference, and the share it graded lower (of pairs
+labelled above 0) and higher (of pairs labelled below 2) than the existing
+label. A judge without known pairs counts as 100% both ways. The
+comparison is then rescored with each such judge's grades moved one grade
+up on its lower share or down on its higher share, in every combination of
+judges and directions. A verdict that changes in any of them becomes `not
+enough evidence`: it depends on how strict a judge is, for example when a
+stricter judge graded one setup's new notes. When every judge is out of quota, `assess` stops,
 keeps the grades it has, and reports no verdict; the same command later
 continues where it stopped.
 
@@ -273,7 +293,13 @@ reads the snapshot and vector files: it has no database or service access
 and never changes the live search setup. The report goes to
 `assess/CANDIDATE--vs--BASELINE/report.md` and `report.json` (no note or
 question text), each judge call to `calls/` in that directory, and one line
-per run to `assess/ledger.jsonl`.
+per run to `assess/ledger.jsonl`. With `--rerank`, the candidate's name, and
+so its directory, includes the reranker label: `SETUP/hybrid+rerank:LABEL@20`.
+A directory named before that (without the label) is moved to the new
+name when the pool provenance of its judged pairs shows that this reranker,
+and no other, produced them; otherwise it is left as it is. A call's
+record is written as pending until its grades are saved, so a run that
+stops in between neither loses nor double-counts it.
 
 ## Metrics and verdicts
 

@@ -28,14 +28,18 @@ const (
 
 // Note is one current, active, shareable, repository-scoped Class A record.
 type Note struct {
-	RecordID   string    `json:"record_id"`
-	Version    int       `json:"version"`
-	Kind       string    `json:"kind"`
-	TaskID     string    `json:"task_id"`
-	RunID      string    `json:"run_id"`
-	WrittenAt  time.Time `json:"written_at"`
-	BodySHA256 string    `json:"body_sha256"`
-	Body       string    `json:"body"`
+	RecordID string `json:"record_id"`
+	Version  int    `json:"version"`
+	Kind     string `json:"kind"`
+	// Sensitivity is the record's sensitivity as the snapshot query or a
+	// later check against the database read it; empty in snapshots taken
+	// before it was recorded.
+	Sensitivity string    `json:"sensitivity,omitempty"`
+	TaskID      string    `json:"task_id"`
+	RunID       string    `json:"run_id"`
+	WrittenAt   time.Time `json:"written_at"`
+	BodySHA256  string    `json:"body_sha256"`
+	Body        string    `json:"body"`
 }
 
 // SnapshotMeta records what the snapshot contains and what it leaves out.
@@ -49,6 +53,10 @@ type SnapshotMeta struct {
 	Kinds      map[string]int `json:"kinds"`
 	Excluded   map[string]int `json:"excluded"`
 	Collection string         `json:"collection"`
+	// ScopeChecked says how every note's sensitivity and scope were
+	// confirmed: by the snapshot query, or by a later check against the
+	// database (snapshot --check-scope).
+	ScopeChecked string `json:"scope_checked,omitempty"`
 	// Today's worker vectors copied with the notes, if any.
 	WorkerModelSHA256 string `json:"worker_model_sha256,omitempty"`
 	WorkerDocuments   int    `json:"worker_documents,omitempty"`
@@ -120,13 +128,13 @@ func Snapshot(ctx context.Context, dsn, collection, dir string, withVectors bool
 		}
 		meta.Excluded[name] = n
 	}
-	rows, err := tx.Query(ctx, `SELECT v.record_id::text,v.version,v.kind,v.task_id,v.run_id,v.written_at,v.body `+eligibleNotesSQL+excludedChecks+` ORDER BY v.record_id`, collection)
+	rows, err := tx.Query(ctx, `SELECT v.record_id::text,v.version,v.kind,m.sensitivity,v.task_id,v.run_id,v.written_at,v.body `+eligibleNotesSQL+excludedChecks+` ORDER BY v.record_id`, collection)
 	if err != nil {
 		return meta, err
 	}
 	notes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Note, error) {
 		var n Note
-		err := row.Scan(&n.RecordID, &n.Version, &n.Kind, &n.TaskID, &n.RunID, &n.WrittenAt, &n.Body)
+		err := row.Scan(&n.RecordID, &n.Version, &n.Kind, &n.Sensitivity, &n.TaskID, &n.RunID, &n.WrittenAt, &n.Body)
 		sum := sha256.Sum256([]byte(n.Body))
 		n.BodySHA256 = hex.EncodeToString(sum[:])
 		n.WrittenAt = n.WrittenAt.UTC()
@@ -135,6 +143,12 @@ func Snapshot(ctx context.Context, dsn, collection, dir string, withVectors bool
 	if err != nil {
 		return meta, err
 	}
+	// The query keeps only shareable repository-scope notes; check every
+	// row again before anything is written.
+	if err := (&Corpus{Notes: notes}).CheckShareable(); err != nil {
+		return meta, fmt.Errorf("the snapshot query returned a note it must not: %w", err)
+	}
+	meta.ScopeChecked = "snapshot query"
 	meta.Excluded["repository_scope_not_rankable"] = meta.Excluded["shareable_repository_scope"] - len(notes)
 	delete(meta.Excluded, "shareable_repository_scope")
 	meta.Notes = len(notes)
@@ -240,6 +254,120 @@ func snapshotWorkerVectors(ctx context.Context, tx pgx.Tx, notes []Note, pause t
 		}
 	}
 	return set, nil
+}
+
+// CheckShareable refuses a corpus with a note that is not recorded as
+// shareable, or that is limited to a task or run. A snapshot taken before
+// notes carried their sensitivity is refused until snapshot --check-scope
+// has checked it against the database.
+func (c *Corpus) CheckShareable() error {
+	missing, private, scoped := 0, 0, 0
+	for _, n := range c.Notes {
+		switch {
+		case n.Sensitivity == "":
+			missing++
+		case n.Sensitivity != "shareable":
+			private++
+		}
+		if n.TaskID != "*" || n.RunID != "*" {
+			scoped++
+		}
+	}
+	switch {
+	case private > 0 || scoped > 0:
+		return fmt.Errorf("%d notes are not shareable and %d are limited to a task or run; take a new snapshot", private, scoped)
+	case missing > 0:
+		return fmt.Errorf("%d notes do not record their sensitivity (a snapshot from an older version); run snapshot --check-scope to check them against the database, or take a new snapshot", missing)
+	}
+	return nil
+}
+
+// CheckScope records the current sensitivity and the scope of every note of
+// an existing snapshot from the database, in one read-only transaction in
+// small batches. A note whose record or version is gone is marked
+// "unknown", which CheckShareable refuses. It returns the number of notes
+// that are not shareable or not repository-scoped.
+func CheckScope(ctx context.Context, dsn, dir string, pause time.Duration) (int, error) {
+	c, err := LoadCorpus(dir)
+	if err != nil {
+		return 0, err
+	}
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return 0, err
+	}
+	config.RuntimeParams["default_transaction_read_only"] = "on"
+	config.RuntimeParams["statement_timeout"] = "120000"
+	config.RuntimeParams["application_name"] = "cairn-retrieval-eval-scope"
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close(context.Background())
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(context.Background())
+	type scope struct{ sensitivity, task, run string }
+	found := map[string]scope{}
+	const batch = 500
+	for start := 0; start < len(c.Notes); start += batch {
+		ids, versions := []string{}, []int64{}
+		for _, n := range c.Notes[start:min(start+batch, len(c.Notes))] {
+			ids = append(ids, n.RecordID)
+			versions = append(versions, int64(n.Version))
+		}
+		rows, err := tx.Query(ctx, `SELECT v.record_id::text,v.version,m.sensitivity,v.task_id,v.run_id
+ FROM unnest($1::uuid[],$2::bigint[]) AS s(record_id,version)
+ JOIN cairn.record_version v ON v.record_id=s.record_id AND v.version=s.version
+ JOIN cairn.memory_record m ON m.record_id=v.record_id`, ids, versions)
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var id string
+			var version int
+			var sc scope
+			if err := rows.Scan(&id, &version, &sc.sensitivity, &sc.task, &sc.run); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			found[fmt.Sprintf("%s\x00%d", id, version)] = sc
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return 0, err
+		}
+		if pause > 0 {
+			select {
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			case <-time.After(pause):
+			}
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	bad := 0
+	for i := range c.Notes {
+		n := &c.Notes[i]
+		sc, ok := found[fmt.Sprintf("%s\x00%d", n.RecordID, n.Version)]
+		if !ok {
+			sc = scope{"unknown", n.TaskID, n.RunID}
+		}
+		n.Sensitivity, n.TaskID, n.RunID = sc.sensitivity, sc.task, sc.run
+		if n.Sensitivity != "shareable" || n.TaskID != "*" || n.RunID != "*" {
+			bad++
+		}
+	}
+	// The snapshot ID covers record, version and body, so it is unchanged.
+	if err := writeJSONL(filepath.Join(dir, notesFile), c.Notes); err != nil {
+		return bad, err
+	}
+	c.Meta.ScopeChecked = "database check at " + time.Now().UTC().Format(time.RFC3339)
+	return bad, writeJSON(filepath.Join(dir, metaFile), c.Meta)
 }
 
 // LoadCorpus reads a snapshot directory and checks its digest.

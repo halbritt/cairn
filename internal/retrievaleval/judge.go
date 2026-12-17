@@ -24,10 +24,10 @@ const judgesFile = "judges.json"
 // JudgeConfig lists the hosted judges assess may use.
 type JudgeConfig struct {
 	Judges []JudgeCommand `json:"judges"`
-	// DropEnv names more environment variable prefixes to remove from a
-	// judge's environment, for example a local agent harness's session
-	// variables.
-	DropEnv []string `json:"drop_env,omitempty"`
+	// PassEnv names more environment variables a judge command needs (a
+	// trailing * passes every variable with that prefix). Credentials,
+	// database settings and Cairn or MCP variables are refused.
+	PassEnv []string `json:"pass_env,omitempty"`
 }
 
 // JudgeCommand runs one hosted model headless. The prompt goes on standard
@@ -42,8 +42,8 @@ type JudgeCommand struct {
 	Stdin  bool     `json:"stdin"`
 	// Timeout for one call (Go duration); default 40m.
 	Timeout string `json:"timeout,omitempty"`
-	// dropEnv is copied from the configuration.
-	dropEnv []string
+	// passEnv is copied from the configuration.
+	passEnv []string
 }
 
 // LoadJudgeConfig reads and checks judges.json.
@@ -70,30 +70,56 @@ func LoadJudgeConfig(path string) (*JudgeConfig, error) {
 	if len(c.Judges) == 0 {
 		return nil, fmt.Errorf("%s lists no judges", path)
 	}
+	for _, name := range c.PassEnv {
+		if strings.TrimSuffix(name, "*") == "" || blockedEnv(strings.TrimSuffix(name, "*")) {
+			return nil, fmt.Errorf("%s: pass_env may not name %q: judges never get credentials, database settings or Cairn and MCP variables", path, name)
+		}
+	}
 	for i := range c.Judges {
-		c.Judges[i].dropEnv = c.DropEnv
+		c.Judges[i].passEnv = c.PassEnv
 	}
 	return &c, nil
 }
 
-// judgeEnv removes credentials for paid APIs, Cairn's and the calling
-// harness's session variables, and the configured extra prefixes from a
-// judge's environment, so a judge command uses its subscription login and
-// cannot act as the calling agent.
-func judgeEnv(extra []string) []string {
-	drop := append([]string{"ANTHROPIC", "OPENAI", "GEMINI", "GOOGLE", "VERTEX", "AZURE", "AWS", "MISTRAL", "COHERE", "META", "CODEX", "CLAUDE", "CAIRN", "MCP"}, extra...)
+// judgeEnvAllowed are the variables a judge command gets: enough to find
+// its program and its own sign-in under HOME, and nothing of the calling
+// agent's session. A name ending in * is a prefix.
+var judgeEnvAllowed = []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "LC_*", "TERM", "TZ", "TMPDIR", "XDG_*"}
+
+// blockedEnv reports a variable that must never reach a judge: paid API
+// keys and other credentials, database settings, and Cairn or MCP
+// variables, even if the configuration asks to pass it.
+func blockedEnv(name string) bool {
+	up := strings.ToUpper(name)
+	for _, part := range []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH", "COOKIE", "DATABASE", "DSN"} {
+		if strings.Contains(up, part) {
+			return true
+		}
+	}
+	for _, prefix := range []string{"CAIRN", "MCP", "PG", "ANTHROPIC_", "OPENAI_", "GEMINI_", "GOOGLE_", "AWS_", "AZURE_"} {
+		if strings.HasPrefix(up, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// judgeEnv builds a judge's environment from an allowlist plus the
+// configured pass_env names, so a judge command uses its subscription
+// sign-in and cannot use a paid API key or act as the calling agent.
+func judgeEnv(pass []string) []string {
+	allowed := append(append([]string{}, judgeEnvAllowed...), pass...)
 	out := []string{}
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		up := strings.ToUpper(name)
-		keep := !strings.Contains(up, "API_KEY") && !strings.Contains(up, "TOKEN")
-		for _, p := range drop {
-			if p != "" && strings.HasPrefix(up, strings.ToUpper(p)) {
-				keep = false
-			}
+		if blockedEnv(name) {
+			continue
 		}
-		if keep {
-			out = append(out, kv)
+		for _, a := range allowed {
+			if name == a || (strings.HasSuffix(a, "*") && strings.HasPrefix(name, strings.TrimSuffix(a, "*"))) {
+				out = append(out, kv)
+				break
+			}
 		}
 	}
 	return out
@@ -112,7 +138,8 @@ type judgeCall struct {
 }
 
 // callJudge runs one judge command with the prompt. dir is a private
-// directory for the prompt and output files.
+// directory; the prompt and output files live in a temporary directory
+// inside it that is removed when the call ends.
 func callJudge(ctx context.Context, j JudgeCommand, prompt, dir string) judgeCall {
 	start := time.Now()
 	timeout := 40 * time.Minute
@@ -124,9 +151,13 @@ func callJudge(ctx context.Context, j JudgeCommand, prompt, dir string) judgeCal
 		return judgeCall{Err: err}
 	}
 	defer os.RemoveAll(work)
-	promptFile := filepath.Join(dir, "prompt.md")
-	outFile := filepath.Join(dir, "output.txt")
-	os.Remove(outFile)
+	files, err := os.MkdirTemp(dir, "judge-io-")
+	if err != nil {
+		return judgeCall{Err: err}
+	}
+	defer os.RemoveAll(files)
+	promptFile := filepath.Join(files, "prompt.md")
+	outFile := filepath.Join(files, "output.txt")
 	if err := os.WriteFile(promptFile, []byte(prompt), 0o600); err != nil {
 		return judgeCall{Err: err}
 	}
@@ -142,7 +173,7 @@ func callJudge(ctx context.Context, j JudgeCommand, prompt, dir string) judgeCal
 	defer cancel()
 	cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
 	cmd.Dir = work
-	cmd.Env = judgeEnv(j.dropEnv)
+	cmd.Env = judgeEnv(j.passEnv)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	if j.Stdin {
@@ -159,16 +190,34 @@ func callJudge(ctx context.Context, j JudgeCommand, prompt, dir string) judgeCal
 		}
 		call.Output = string(b)
 	}
+	if runErr == nil && len(parseJudgeReply(call.Output)) == 0 && quotaPattern.MatchString(stderr.String()+"\n"+call.Output) {
+		// Some clients report an exhausted subscription in a reply that
+		// exits 0.
+		runErr = errors.New("the reply holds no answers and reads like a quota message")
+	}
 	if runErr != nil {
 		if ctx.Err() != nil {
 			call.Err = ctx.Err()
 			return call
 		}
-		tail := stderr.String() + "\n" + stdout.String()
+		tail := stderr.String() + "\n" + stdout.String() + "\n" + call.Output
 		call.Quota = quotaPattern.MatchString(tail)
-		call.Err = fmt.Errorf("judge %s failed: %w: %.300s", j.Name, runErr, strings.TrimSpace(stderr.String()))
+		call.Err = fmt.Errorf("judge %s failed: %w: %.300s", j.Name, runErr, strings.TrimSpace(stderr.String()+" "+call.Output))
 	}
 	return call
+}
+
+// removeJudgeLeftovers deletes prompt and output files that an interrupted
+// call, or a run of an older version, left in a run directory.
+func removeJudgeLeftovers(dir string) error {
+	var errs []error
+	for _, pattern := range []string{"prompt.md", "output.txt", "judge-io-*", "judge-work-*"} {
+		matches, _ := filepath.Glob(filepath.Join(dir, pattern))
+		for _, m := range matches {
+			errs = append(errs, os.RemoveAll(m))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // parseJudgeReply reads the answer lines of a judge's reply. Lines that are

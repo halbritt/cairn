@@ -58,8 +58,14 @@ func loadPoolSupplement(data string) ([]PoolEntry, error) {
 	return readJSONL[PoolEntry](path)
 }
 
-// addPoolSupplement merges sources into the supplement file.
+// addPoolSupplement merges sources into the supplement file, holding a
+// lock so that concurrent writers do not lose each other's entries.
 func addPoolSupplement(data string, add map[[2]string]map[string]bool) error {
+	lock, err := lockFile(filepath.Join(data, ".pool.lock"), true)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	old, err := loadPoolSupplement(data)
 	if err != nil {
 		return err

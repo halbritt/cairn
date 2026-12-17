@@ -126,7 +126,7 @@ func testCorpus(t *testing.T, bodies map[string]string) *Corpus {
 	t.Helper()
 	c := &Corpus{ByID: map[string]*Note{}}
 	for id, b := range bodies {
-		c.Notes = append(c.Notes, Note{RecordID: id, Version: 1, Kind: "note", TaskID: "*", RunID: "*", WrittenAt: time.Unix(0, 0), Body: b, BodySHA256: fmt.Sprintf("%x", sha(b))})
+		c.Notes = append(c.Notes, Note{RecordID: id, Version: 1, Kind: "note", Sensitivity: "shareable", TaskID: "*", RunID: "*", WrittenAt: time.Unix(0, 0), Body: b, BodySHA256: fmt.Sprintf("%x", sha(b))})
 	}
 	for i := range c.Notes {
 		c.ByID[c.Notes[i].RecordID] = &c.Notes[i]
