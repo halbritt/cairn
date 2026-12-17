@@ -64,12 +64,31 @@
         fi
     }
 
-    stage_semantic() {
-        for tool in python3 readelf bwrap; do
+    check_semantic_runtime() {
+        for tool in python3 readelf bwrap readlink; do
             command -v "$tool" >/dev/null 2>&1 ||
                 fail 'search by meaning requires Python 3, binutils and bubblewrap. Run: sudo apt-get update && sudo apt-get install python3 binutils bubblewrap'
         done
         [ "$(id -u)" -ne 0 ] || fail 'run the amd64 installer as your regular user'
+
+        set -- --unshare-all --die-with-parent --new-session --clearenv --ro-bind /usr /usr
+        for dir in /bin /lib /lib64 /sbin; do
+            if [ -L "$dir" ]; then
+                set -- "$@" --symlink "$(readlink "$dir")" "$dir"
+            elif [ -d "$dir" ]; then
+                set -- "$@" --ro-bind "$dir" "$dir"
+            fi
+        done
+        if ! bwrap "$@" --proc /proc --remount-ro / -- /usr/bin/true; then
+            printf '%s\n' \
+                'On Ubuntu 24.04 and later, ask an administrator to allow user namespaces for /usr/bin/bwrap in a scoped AppArmor profile.' \
+                'If running inside a container, check that its runtime policy permits the required namespaces and mounts.' \
+                'See https://github.com/halbritt/cairn/blob/main/docs/install.md#prerequisites' >&2
+            fail 'bubblewrap could not start the unprivileged sandbox required to qualify search by meaning'
+        fi
+    }
+
+    stage_semantic() {
         state=${CAIRN_HOME:-${HOME:?HOME is required}/.local/share/cairn}
         case "$state" in
             /*) ;;
@@ -100,6 +119,7 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
         fi
 
         bundle=$scratch/semantic
+        printf 'Qualifying search by meaning. This can take several minutes.\n'
         python3 -I -B "$bundle/scripts/semantic_package.py" stage \
             --destination "$semantic_dir" --source-root "$bundle" \
             --build "$bundle/build" --model-dir "$bundle/model" \
@@ -142,6 +162,9 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
             command -v "$command" >/dev/null 2>&1 || fail "missing command: $command"
         done
 
+        if [ "$arch" = amd64 ]; then
+            check_semantic_runtime
+        fi
         archive=cairn-linux-$arch.tar.gz
         scratch=$(mktemp -d)
         staging=

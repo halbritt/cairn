@@ -51,7 +51,11 @@ PYTHON
 
 cat > "$scratch/bin/bwrap" <<'BWRAP'
 #!/bin/sh
-exit 0
+case "$*" in
+    *"--unshare-all "*"--ro-bind /usr /usr "*" --proc /proc "*" -- /usr/bin/true") ;;
+    *) exit 2 ;;
+esac
+test "${BWRAP_REFUSED:-0}" = 0
 BWRAP
 
 cat > "$scratch/bin/readelf" <<'READELF'
@@ -127,6 +131,9 @@ test "$(cat "$CAIRN_INSTALL_DIR/cairn")" = upgrade
 
 rm "$scratch/requests"
 FIXTURE_MACHINE=riscv64 expect_failure 'unsupported architecture'
+BWRAP_REFUSED=1 expect_failure 'bubblewrap could not start the unprivileged sandbox'
+grep -F 'scoped AppArmor profile' "$scratch/result"
+grep -F 'docs/install.md#prerequisites' "$scratch/result"
 CAIRN_RELEASE_URL=http://release-fixture.invalid expect_failure 'must be an HTTPS release root'
 NETWORK_FAILURE=1 expect_failure 'could not download checksums'
 test ! -e "$scratch/requests"
