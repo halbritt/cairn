@@ -270,8 +270,14 @@ def run_isolated(binary, request):
             command = [binary, "api", "--server", url, method, path]
             if data is not None:
                 command.extend(["--data", json.dumps(data)])
-            proc = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                                  text=True, timeout=timeout)
+            # The port opens before the server is ready; until then it answers 503.
+            deadline = time.monotonic() + 10
+            while True:
+                proc = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                      text=True, timeout=timeout)
+                if not proc.returncode or "UnexpectedStatus: 503" not in proc.stderr or time.monotonic() > deadline:
+                    break
+                time.sleep(0.1)
             if proc.returncode:
                 raise AssertionError((method, path, proc.stderr, proc.stdout))
             if proc.stdout.strip():

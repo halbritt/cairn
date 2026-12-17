@@ -21,10 +21,9 @@ const ENV = { memory: "CAIRN_LIFECYCLE_CONFIG", coordination: "CAIRN_COORDINATIO
 // leaving run in their own process group so that this stop does not cut them off.
 const DETACHED = new Set(["PreCompact", "SessionEnd"])
 const MAX_REPLY = 1024 * 1024
-const RECALL_WAIT_MS = 20000 // a model step waits this long for earlier memory work, then skips recall
-const MAX_SESSIONS = 128 // owner sessions, least recently used first out
+const RECALL_WAIT_MS = 20000 // a model step waits this long for earlier recall and file hints, then skips recall
+const MAX_SESSIONS = 128 // idle owner sessions, least recently used first out
 const MAX_CHILDREN = 1024 // subagent sessions remembered so they are not looked up again
-const SHUTDOWN_WAIT_MS = 2000 // end-of-turn work the server stop waits for
 const MAX_CONTINUATIONS = 3 // inbox continuations admitted at one turn's end
 const DIALOGUE_MESSAGES = 64
 const DIALOGUE_BYTES = 24000
@@ -62,13 +61,13 @@ async function loadCommands(role) {
   return Object.keys(commands).length ? commands : undefined
 }
 
+function delay(ms, value) {
+  return new Promise(done => setTimeout(done, ms, value).unref?.())
+}
+
 function contextOf(reply) {
   const text = reply?.hookSpecificOutput?.additionalContext
   return typeof text === "string" ? text : ""
-}
-
-function delay(ms, value) {
-  return new Promise(done => setTimeout(done, ms, value).unref?.())
 }
 
 const ROLES = selectedRoles()
@@ -85,19 +84,20 @@ export default {
     if (!commands.memory && !commands.coordination) return
     const directory = ctx.location?.directory
     const project = ctx.location?.project?.directory
-    const sessions = new Map() // session ID -> Promise<state | undefined>
-    const prompts = new Map() // session ID -> prompts not yet delivered to the model
-    const queues = new Map() // session ID -> tail of serialized memory work
-    const models = new Map() // session ID -> model of its last primary request
+    const sessions = new Map() // owner session ID -> session, least recently used first
+    const lookups = new Map() // session ID -> lookup in progress
     const children = new Set() // subagent session IDs
-    const ending = new Set() // end-of-turn work in progress
+    const starting = new Set() // captures not yet handed to their own process
     let closing = false
+    let stop
+    const stopping = new Promise(done => { stop = done })
 
     // The one place that runs the Go lifecycle program. It resolves to the
     // parsed reply, or undefined when the event is not selected or fails.
-    function cairn(role, event, sessionID, fields = {}) {
+    // `handed` runs once the command has its whole input, or has failed.
+    function cairn(role, event, sessionID, fields = {}, handed = () => {}) {
       const argv = commands[role]?.[event]
-      if (!argv) return Promise.resolve(undefined)
+      if (!argv) { handed(); return Promise.resolve(undefined) }
       const input = JSON.stringify({ session_id: sessionID, cwd: fields.cwd ?? directory, hook_event_name: event,
         ...(role === "coordination" ? { host_pid: process.pid } : {}), ...fields })
       return new Promise(done => {
@@ -109,6 +109,7 @@ export default {
           if (settled) return
           settled = true
           clearTimeout(timer)
+          handed()
           if (problem) warn(`${role} ${event} ${problem}`, stderr.trim() || undefined)
           done(reply)
         }
@@ -119,16 +120,17 @@ export default {
         } catch (error) {
           return finish(undefined, "could not start: " + (error?.message ?? error))
         }
-        // A detached command leads its own process group; stop the whole group.
-        const stop = () => {
+        // A detached command leads its own process group; stop the whole group. Other
+        // commands share OpenCode's group, so only the command itself is stopped.
+        const kill = () => {
           try { DETACHED.has(event) ? process.kill(-child.pid, "SIGTERM") : child.kill("SIGTERM") } catch {}
         }
-        timer = setTimeout(() => { stop(); finish(undefined, "timed out") }, EVENTS[role][event] * 1000)
+        timer = setTimeout(() => { kill(); finish(undefined, "timed out") }, EVENTS[role][event] * 1000)
         child.stdout.setEncoding("utf8")
         child.stderr.setEncoding("utf8")
         child.stdout.on("data", chunk => {
           stdout += chunk
-          if (stdout.length > MAX_REPLY) { stop(); finish(undefined, "reply too large") }
+          if (stdout.length > MAX_REPLY) { kill(); finish(undefined, "reply too large") }
         })
         child.stderr.on("data", chunk => { if (stderr.length < 4096) stderr += chunk })
         child.on("error", error => finish(undefined, "could not start: " + error.message))
@@ -137,15 +139,15 @@ export default {
           try { finish(JSON.parse(stdout || "{}")) } catch { finish(undefined, "returned invalid JSON") }
         })
         child.stdin.on("error", () => {})
-        child.stdin.end(input)
+        child.stdin.end(input, handed)
       })
     }
 
-    function enqueue(id, job) {
-      const next = (queues.get(id) ?? Promise.resolve()).then(job).catch(error => warn("memory work failed", error))
-      queues.set(id, next)
-      void next.finally(() => { if (queues.get(id) === next) queues.delete(id) })
-      return next
+    // Each session has two queues. "turns": turn starts, turn ends and leaving, in arrival
+    // order. "memory": recall and file hints; the Go engine refuses a memory call for a
+    // session while another holds its state. Captures have their own queue (capture()).
+    function enqueue(state, queue, job) {
+      return state[queue] = state[queue].then(job).catch(error => warn("Cairn work failed", error))
     }
 
     async function memoryDisabled(cwd) {
@@ -156,50 +158,47 @@ export default {
       return false
     }
 
-    // Keep the most recently used entries of a Map or Set.
-    function touch(store, key, value) {
-      store.delete(key)
-      store instanceof Set ? store.add(key) : store.set(key, value)
-      while (store.size > (store === children ? MAX_CHILDREN : MAX_SESSIONS)) store.delete(store.keys().next().value)
-    }
-
-    // Owner-facing sessions only: subagent sessions get no Cairn context and are
-    // remembered apart, so many subagents cannot push out an active session.
+    // A session is classified before it is kept: subagents get no Cairn context. Idle owner
+    // sessions are forgotten least recently used first; one with an open turn or a prompt
+    // waiting for its step is kept.
     function session(id) {
-      if (children.has(id)) return Promise.resolve(undefined)
-      let state = sessions.get(id)
-      if (!state) {
-        state = ctx.session.get({ sessionID: id }).then(info => {
-          if (!info?.parentID) return {
-            cwd: info?.location?.directory ?? directory, started: false, compacted: false, lastPrompt: "",
-            turn: undefined, marker: undefined, editorial: false, cue: false, continuations: 0, registered: false,
-          }
-          if (sessions.get(id) === state) sessions.delete(id)
-          prompts.delete(id)
-          touch(children, id)
-          return undefined
-        }, error => { if (sessions.get(id) === state) sessions.delete(id); throw error })
+      const known = sessions.get(id)
+      if (known) {
+        sessions.delete(id)
+        sessions.set(id, known)
+        return Promise.resolve(known)
       }
-      touch(sessions, id, state)
-      return state
-    }
-
-    // A session this plugin already follows, without looking up a new one.
-    function known(id) {
-      const state = sessions.get(id)
-      if (state) touch(sessions, id, state)
-      return state?.catch(() => undefined) ?? Promise.resolve(undefined)
+      if (children.has(id)) return Promise.resolve(undefined)
+      if (!lookups.has(id)) lookups.set(id, ctx.session.get({ sessionID: id }).then(info => {
+        if (info?.parentID) {
+          children.add(id)
+          if (children.size > MAX_CHILDREN) children.delete(children.values().next().value)
+          return undefined
+        }
+        const state = {
+          id, cwd: info?.location?.directory ?? directory, model: "", started: false, compacted: false, lastPrompt: "",
+          marker: undefined, editorial: false, cue: false, registered: false, prompts: [], turn: undefined,
+          turns: Promise.resolve(), memory: Promise.resolve(), captures: Promise.resolve(),
+        }
+        sessions.set(id, state)
+        for (const [other, entry] of sessions) {
+          if (sessions.size <= MAX_SESSIONS) break
+          if (other !== id && !entry.prompts.length && !entry.turn) sessions.delete(other)
+        }
+        return state
+      }).finally(() => lookups.delete(id)))
+      return lookups.get(id)
     }
 
     // A session without its own model runs on a default that is resolved after this step,
     // so a new session reports its model from its second turn.
-    async function model(id, state) {
+    async function model(state) {
       try {
-        const info = await ctx.session.get({ sessionID: id })
+        const info = await ctx.session.get({ sessionID: state.id })
         if (info?.location?.directory) state.cwd = info.location.directory
         if (info?.model) return `${info.model.providerID}/${info.model.id}`
       } catch {}
-      return models.get(id) ?? ""
+      return state.model
     }
 
     async function dialogue(id) {
@@ -224,23 +223,35 @@ export default {
       return bounded
     }
 
-    // A snapshot taken by the caller keeps the dialogue from before a compaction.
-    function capture(id, state, event, snapshot) {
-      return enqueue(id, async () => {
+    // Read the dialogue now and save notes after the session's earlier captures, which hold
+    // its capture lock; recall does not wait for them. At a stop, waiting captures start at
+    // once (Go refuses one while its session is still capturing; the session's next capture
+    // includes that dialogue) and the stop waits until each has its input, since a capture
+    // runs in its own process group and outlives the server.
+    function capture(state, event) {
+      if (!commands.memory || (event === "SessionEnd" && !state.started)) return
+      const snapshot = dialogue(state.id)
+      snapshot.catch(() => {})
+      let handed
+      const ready = new Promise(done => { handed = done })
+      starting.add(ready)
+      void ready.then(() => starting.delete(ready))
+      const earlier = state.captures
+      state.captures = (async () => {
+        await Promise.race([earlier, stopping])
         if (await memoryDisabled(state.cwd)) return
-        const messages = await (snapshot ?? dialogue(id))
-        const reply = await cairn("memory", event, id, { cwd: state.cwd, messages })
+        const reply = await cairn("memory", event, state.id, { cwd: state.cwd, messages: await snapshot }, handed)
         if (typeof reply?.systemMessage === "string" && reply.systemMessage) console.info("Cairn: " + reply.systemMessage)
-      })
+      })().catch(error => warn("capture failed", error)).finally(handed)
     }
 
-    async function recall(id, state, fields) {
+    async function recall(state, event, fields) {
       let started = false
       let skipped = false
-      const work = enqueue(id, () => {
+      const work = enqueue(state, "memory", () => {
         if (skipped) return undefined
         started = true
-        return cairn("memory", fields.hook_event_name, id, { cwd: state.cwd, ...fields })
+        return cairn("memory", event, state.id, { cwd: state.cwd, ...fields })
       })
       const first = await Promise.race([work, delay(RECALL_WAIT_MS, delay)])
       if (first !== delay) return first
@@ -250,110 +261,110 @@ export default {
       return undefined
     }
 
+    // A file hint or tool failure, after earlier memory work of the session.
+    function observe(state, event, fields) {
+      void enqueue(state, "memory", async () => {
+        if (!await memoryDisabled(state.cwd)) await cairn("memory", event, state.id, { cwd: state.cwd, ...fields })
+      })
+    }
+
     async function hasHistory(id) {
       try {
         return (await ctx.session.context({ sessionID: id })).some(m => m?.type === "user" || m?.type === "assistant")
       } catch { return false }
     }
 
-    // Resolves to true when an inbox item continues the execution.
-    async function turnEnd(id, state, continuing) {
-      const turn = state.turn
-      if (!turn || !commands.coordination) return false
-      const fields = { cwd: state.cwd, turn_id: turn }
-      const reply = await cairn("coordination", "TurnEnd", id, fields)
-      const reason = reply?.decision === "block" && typeof reply.reason === "string" ? reply.reason.trim() : ""
-      if (reason && continuing && state.continuations < MAX_CONTINUATIONS && !closing) {
-        try {
-          // Like a Claude Stop hook that blocks: the item arrives in this execution.
-          await ctx.session.synthetic({ sessionID: id, text: reason, description: "Cairn inbox" })
-          state.continuations++
-          return true
-        } catch (error) {
-          warn("could not deliver the inbox reminder", error)
-        }
+    // In the session's turn queue. Starts a turn on the first step of an execution.
+    async function coordinate(state, first, ready) {
+      if (first || !state.turn) {
+        const marker = state.marker
+        state.marker = undefined
+        // A turn that did not end is not ended later by a late event.
+        if (state.turn) state.turn.ended = true
+        const turn = state.turn = { id: ready[0]?.id ?? "turn_" + randomUUID().replaceAll("-", ""), continuations: 0, ended: false }
+        state.cue = false
+        if (!commands.coordination) return ""
+        const reply = await cairn("coordination", "TurnStart", state.id, { cwd: state.cwd, model: await model(state),
+          turn_id: turn.id, ...(marker ? { source: "compact", compaction_marker: marker } : {}) })
+        state.registered = true
+        state.editorial = reply?.cairn?.documentarian_member === true
+        return contextOf(reply)
       }
-      // The reminder cannot reach the model: the execution failed or stopped, or the
-      // continuations are used up. Ending the turn again settles the delivery (Cairn
-      // records processing_failed) instead of holding it against the next turn.
-      if (reason) await cairn("coordination", "TurnEnd", id, fields)
+      if (!commands.coordination) return ""
+      if (state.marker) {
+        // After compaction inside a turn, refresh only a documentarian's editorial context.
+        const marker = state.marker
+        state.marker = undefined
+        if (!state.editorial) return ""
+        return contextOf(await cairn("coordination", "TurnStart", state.id, { cwd: state.cwd, turn_id: state.turn.id,
+          source: "compact", compaction_marker: marker, documentarian_refresh: "1" }))
+      }
+      if (!state.cue) return ""
+      state.cue = false
+      return contextOf(await cairn("coordination", "PostToolUse", state.id, { cwd: state.cwd, turn_id: state.turn.id }))
+    }
+
+    // In the session's turn queue. Resolves to true when an inbox item continues the execution.
+    async function end(state, turn, continuing) {
+      if (turn.ended) return false
+      if (commands.coordination) {
+        const fields = { cwd: state.cwd, turn_id: turn.id }
+        const reply = await cairn("coordination", "TurnEnd", state.id, fields)
+        const reason = reply?.decision === "block" && typeof reply.reason === "string" ? reply.reason.trim() : ""
+        if (reason && continuing && turn.continuations < MAX_CONTINUATIONS && !closing) {
+          try {
+            // Like a Claude Stop hook that blocks: the item arrives in this execution.
+            await ctx.session.synthetic({ sessionID: state.id, text: reason, description: "Cairn inbox" })
+            turn.continuations++
+            return true
+          } catch (error) {
+            warn("could not deliver the inbox reminder", error)
+          }
+        }
+        // The reminder cannot reach the model: the execution failed or stopped, or the
+        // continuations are used up. Ending the turn again settles the delivery (Cairn
+        // records processing_failed) instead of holding it against the next turn.
+        if (reason) await cairn("coordination", "TurnEnd", state.id, fields)
+      }
+      turn.ended = true
       if (state.turn === turn) state.turn = undefined
       return false
     }
 
-    async function endTurn(id, state, continuing) {
-      if (await turnEnd(id, state, continuing)) return
-      if (!commands.memory || !state.started) return
-      // Read the dialogue now and capture in the background; the session does not wait for
-      // the capture. A one-shot `opencode run` stops soon after, so take the snapshot first.
-      const snapshot = dialogue(id)
-      await snapshot.catch(() => undefined)
-      void capture(id, state, "SessionEnd", snapshot)
-    }
-
-    // The server stop waits for end-of-turn work that has started.
-    function ended(id, state, continuing) {
-      const work = endTurn(id, state, continuing)
-      ending.add(work)
-      void work.catch(() => {}).finally(() => ending.delete(work))
-      return work
+    function leave(state) {
+      if (!state.registered) return undefined
+      state.registered = false
+      return cairn("coordination", "SessionEnd", state.id, { cwd: state.cwd, turn_id: state.turn?.id })
     }
 
     const handlers = {
       prompt: async event => {
-        if (children.has(event.sessionID)) return
-        const pending = prompts.get(event.sessionID) ?? []
-        pending.push({ id: event.messageID, text: event.prompt?.text ?? "", delivery: event.delivery })
-        touch(prompts, event.sessionID, pending.slice(-16))
+        const state = await session(event.sessionID)
+        if (state) state.prompts = [...state.prompts, { id: event.messageID, text: event.prompt?.text ?? "", delivery: event.delivery }].slice(-16)
       },
 
       // Before each model step. Context added here is stored in the session
       // history ahead of the step's input, like a Claude hook's additional context.
       step: async event => {
-        const id = event.sessionID
-        const state = await session(id)
+        const state = await session(event.sessionID)
         if (!state || closing) return
-        const pending = prompts.get(id) ?? []
-        const ready = pending.filter(p => event.first || p.delivery === "steer")
-        const waiting = pending.filter(p => !ready.includes(p))
-        if (waiting.length) touch(prompts, id, waiting)
-        else prompts.delete(id)
-        const parts = []
-        if (commands.coordination) {
-          if (event.first || !state.turn) {
-            const marker = state.marker
-            state.turn = ready[0]?.id ?? "turn_" + randomUUID().replaceAll("-", "")
-            state.continuations = 0
-            state.cue = false
-            const reply = await cairn("coordination", "TurnStart", id, { cwd: state.cwd, model: await model(id, state),
-              turn_id: state.turn, ...(marker ? { source: "compact", compaction_marker: marker } : {}) })
-            if (marker && state.marker === marker) state.marker = undefined
-            state.registered = true
-            state.editorial = reply?.cairn?.documentarian_member === true
-            parts.push(contextOf(reply))
-          } else if (state.marker) {
-            // After compaction inside a turn, refresh only a documentarian's editorial context.
-            const marker = state.marker
-            state.marker = undefined
-            if (state.editorial)
-              parts.push(contextOf(await cairn("coordination", "TurnStart", id, { cwd: state.cwd, turn_id: state.turn,
-                source: "compact", compaction_marker: marker, documentarian_refresh: "1" })))
-          } else if (state.cue) {
-            state.cue = false
-            parts.push(contextOf(await cairn("coordination", "PostToolUse", id, { cwd: state.cwd, turn_id: state.turn })))
-          }
-        }
-        if (commands.memory && (ready.length || state.compacted) && !await memoryDisabled(state.cwd)) {
-          const prompt = ready.map(p => p.text).filter(Boolean).join("\n\n")
-          if (prompt) state.lastPrompt = prompt
-          const startup = !state.started || state.compacted
-          const source = !startup ? undefined : state.compacted ? "compact" : await hasHistory(id) ? "resume" : "startup"
-          state.started = true
-          state.compacted = false
-          parts.push(contextOf(await recall(id, state, startup
-            ? { hook_event_name: "SessionStart", source, prompt: prompt || state.lastPrompt }
-            : { hook_event_name: "UserPromptSubmit", prompt })))
-        }
+        const ready = state.prompts.filter(p => event.first || p.delivery === "steer")
+        state.prompts = state.prompts.filter(p => !ready.includes(p))
+        const parts = await Promise.all([
+          enqueue(state, "turns", () => coordinate(state, event.first, ready)),
+          (async () => {
+            if (!commands.memory || !(ready.length || state.compacted) || await memoryDisabled(state.cwd)) return ""
+            const prompt = ready.map(p => p.text).filter(Boolean).join("\n\n")
+            if (prompt) state.lastPrompt = prompt
+            const startup = !state.started || state.compacted
+            const source = !startup ? undefined : state.compacted ? "compact" : await hasHistory(state.id) ? "resume" : "startup"
+            state.started = true
+            state.compacted = false
+            return contextOf(await (startup
+              ? recall(state, "SessionStart", { source, prompt: prompt || state.lastPrompt })
+              : recall(state, "UserPromptSubmit", { prompt })))
+          })(),
+        ])
         const text = parts.filter(Boolean).join("\n\n")
         // Without a description the context stays out of the transcript, like hook context in other harnesses.
         if (text) event.messages.push({ text })
@@ -361,67 +372,58 @@ export default {
 
       // The session would go idle. An inbox item returned here continues the execution.
       idle: async event => {
-        const state = await known(event.sessionID)
-        if (state && !closing) await ended(event.sessionID, state, true)
+        const state = sessions.get(event.sessionID)
+        const turn = state?.turn
+        if (!turn || closing) return
+        await enqueue(state, "turns", async () => { if (!turn.ended && !await end(state, turn, true)) capture(state, "SessionEnd") })
       },
 
       model: async event => {
         if (event.kind !== "primary" || !event.model) return
-        if (await session(event.sessionID)) touch(models, event.sessionID, `${event.model.providerID}/${event.model.id}`)
+        const state = await session(event.sessionID)
+        if (state) state.model = `${event.model.providerID}/${event.model.id}`
       },
 
       compaction: async event => {
         const state = await session(event.sessionID)
         if (!state) return
         state.marker = randomUUID()
-        if (commands.memory) {
-          state.compacted = true
-          const snapshot = dialogue(event.sessionID)
-          await snapshot.catch(() => undefined)
-          void capture(event.sessionID, state, "PreCompact", snapshot)
-        }
+        if (commands.memory) state.compacted = true
+        capture(state, "PreCompact")
       },
 
       tool: async event => {
-        const state = await known(event.sessionID)
+        const state = sessions.get(event.sessionID)
         if (!state || closing) return
         if (state.turn) state.cue = true
         if (!commands.memory) return
-        if (event.status === "error") {
-          const message = String(event.error?.message ?? event.error ?? "").slice(0, 4096)
-          void enqueue(event.sessionID, async () => {
-            if (!await memoryDisabled(state.cwd))
-              await cairn("memory", "PostToolUseFailure", event.sessionID, { cwd: state.cwd, error: message })
-          })
-          return
-        }
+        if (event.status === "error")
+          return observe(state, "PostToolUseFailure", { error: String(event.error?.message ?? event.error ?? "").slice(0, 4096) })
         const name = FILE_TOOLS[event.tool]
         const input = event.input ?? {}
         const path = input.path ?? input.filePath
         if (!name || typeof path !== "string" || !path) return
         if (event.tool === "read" && !["text", "media"].includes(event.result?.output?.type)) return
-        const file = isAbsolute(path) ? path : resolve(state.cwd ?? directory, path)
-        void enqueue(event.sessionID, async () => {
-          if (!await memoryDisabled(state.cwd))
-            await cairn("memory", "PostToolUse", event.sessionID, { cwd: state.cwd, tool_name: name, tool_input: { file_path: file } })
-        })
+        observe(state, "PostToolUse", { tool_name: name, tool_input: { file_path: isAbsolute(path) ? path : resolve(state.cwd, path) } })
       },
 
-      event: async event => {
+      // Runs when the event arrives, without waiting for other sessions. The turn that the
+      // event ends is fixed now; the session's next turn starts after its settlement.
+      event: event => {
         const id = event?.data?.sessionID
-        if (!id) return
+        const state = id && sessions.get(id)
+        if (event.type === "session.deleted") children.delete(id)
+        if (!state) return
         if (event.type === "session.deleted") {
-          const state = await known(id)
-          sessions.delete(id)
-          prompts.delete(id)
-          models.delete(id)
-          children.delete(id)
-          if (state?.registered) await cairn("coordination", "SessionEnd", id, { cwd: state.cwd, turn_id: state.turn })
+          // Kept until it has left, so that a stop waits for the leave.
+          void enqueue(state, "turns", () => leave(state)).then(() => { if (sessions.get(id) === state) sessions.delete(id) })
           return
         }
         // The idle hook does not run after an interrupted or failed execution.
-        const state = await known(id)
-        if (state && !closing) await ended(id, state, false)
+        const turn = state.turn
+        if (!turn || turn.ended) return
+        capture(state, "SessionEnd")
+        void enqueue(state, "turns", () => end(state, turn, false))
       },
     }
 
@@ -446,26 +448,25 @@ export default {
       events = ctx.event.subscribe({ types: ["session.execution.failed", "session.execution.interrupted",
         "session.deleted"] })[Symbol.asyncIterator]()
       void (async () => {
-        const onEvent = guard("event", handlers.event)
         try {
-          for (let next = await events.next(); !next.done; next = await events.next()) await onEvent(next.value)
+          for (let next = await events.next(); !next.done && !closing; next = await events.next()) {
+            try { handlers.event(next.value) } catch (error) { warn("event hook failed", error) }
+          }
         } catch (error) {
           if (!closing) warn("event stream ended", error)
         }
       })()
     })
 
+    // The server stops. Every event that arrived has its work queued; each session leaves
+    // after its turn settles, and every capture has its input before the plugin returns.
     return async () => {
       closing = true
+      stop()
       try { await events?.return?.() } catch {}
-      // A one-shot `opencode run` gives its server a few seconds to stop. Let turn ends that
-      // have started finish (they queue captures), then leave and finish captures together.
-      await Promise.race([Promise.allSettled([...ending]), delay(SHUTDOWN_WAIT_MS)])
-      const followed = await Promise.all([...sessions].map(([id, state]) => state.then(value => [id, value], () => [id, undefined])))
-      await Promise.all([...queues.values(), ...followed.filter(([, state]) => state?.registered)
-        .map(([id, state]) => cairn("coordination", "SessionEnd", id, { cwd: state.cwd, turn_id: state.turn }))])
+      await Promise.all([...sessions.values()].map(state => enqueue(state, "turns", () => leave(state))))
+      await Promise.all([...starting])
       sessions.clear()
-      prompts.clear()
     }
   },
 }

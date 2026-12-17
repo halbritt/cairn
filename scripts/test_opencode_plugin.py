@@ -32,11 +32,16 @@ key = role + ":" + event["hook_event_name"]
 with (root / "lock").open("a") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     calls = root / "calls.jsonl"
-    seen = sum(1 for line in calls.read_text().splitlines()
-               if json.loads(line)["key"] == key and "event" in json.loads(line)) if calls.exists() else 0
+    records = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
     with calls.open("a") as log:
         log.write(json.dumps({"key": key, "event": event}) + "\n")
-replies = json.loads((root / "replies.json").read_text()).get(key, [{}])
+# Replies for one session ("role:Event@session") take precedence over replies for every session.
+configured = json.loads((root / "replies.json").read_text())
+session = key + "@" + event.get("session_id", "")
+selected = session if session in configured else key
+seen = sum(1 for r in records if r["key"] == key and "event" in r
+           and (selected == key or r["event"].get("session_id") == event.get("session_id")))
+replies = configured.get(selected, [{}])
 reply = replies[min(seen, len(replies) - 1)]
 if "$grandchild" in reply:
     # A descendant that records SIGTERM, to show whether a stop reaches the whole group.
@@ -51,7 +56,7 @@ print(json.dumps(reply), flush=True)
 with (root / "lock").open("a") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     with (root / "calls.jsonl").open("a") as log:
-        log.write(json.dumps({"key": key, "done": True}) + "\n")
+        log.write(json.dumps({"key": key, "session": event.get("session_id"), "done": True}) + "\n")
 '''
 
 MCP = r'''
@@ -303,6 +308,10 @@ import { start, records, until } from %(harness)s
 const log = %(log)s
 const calls = key => records(log).filter(r => r.event && (!key || r.key === key)).map(r => r.event)
 const order = () => records(log).map(r => (r.done ? "done " : "") + r.key)
+// [done, key, session] in the order the stub hook recorded them.
+const timeline = () => records(log).map(r => [Boolean(r.done), r.key, r.done ? r.session : r.event.session_id])
+const position = (done, key, session, last = false) =>
+  timeline()[last ? "findLastIndex" : "findIndex"](([d, k, s]) => d === done && k === key && s === session)
 const h = await start(%(options)s)
 try {
 %(body)s
@@ -357,6 +366,7 @@ for (const [id, type] of [["ses_a", "session.execution.interrupted"], ["ses_b", 
   await h.step(id, true)
   h.emit(type, id)
   await until(() => calls("memory:SessionEnd").some(e => e.session_id === id), "capture for " + id)
+  await until(() => calls("coordination:TurnEnd").filter(e => e.session_id === id).length === 2, "settlement for " + id)
   assert.deepEqual(calls("coordination:TurnEnd").filter(e => e.session_id === id).map(e => e.turn_id),
                    ["msg_" + id, "msg_" + id])
   h.prompt(id, "next_" + id, "more")
@@ -415,6 +425,90 @@ assert(Date.now() - started < 5000)
 await until(() => existsSync(marker) && readFileSync(marker, "utf8") === "TERM\\n", "the descendant to stop", 3000)
 assert(h.warnings.some(w => w.includes("coordination SessionEnd timed out")), h.warnings.join("\\n"))
 """ % json.dumps(str(marker)))
+
+    def test_interruption_settles_the_turn_it_ended(self):
+        # A slow turn end in one session must not hold back another session's
+        # interruption until that session has started its next turn.
+        self.replies({"coordination:TurnEnd@ses_a": [{"$sleep": 1.5}],
+                      "coordination:TurnEnd@ses_b": [{"decision": "block", "reason": "REMINDER"}, {}]})
+        self.drive("""
+for (const id of ["ses_a", "ses_b"]) {
+  await h.prompt(id, "first_" + id, "work")
+  await h.step(id, true)
+}
+h.emit("session.execution.interrupted", "ses_a")
+h.emit("session.execution.interrupted", "ses_b")
+await new Promise(done => setTimeout(done, 300))
+await h.prompt("ses_b", "next_ses_b", "more")
+await h.step("ses_b", true)
+await h.cleanup()
+const ends = calls("coordination:TurnEnd").filter(e => e.session_id === "ses_b").map(e => e.turn_id)
+assert.deepEqual(ends, ["first_ses_b", "first_ses_b"])
+// The next turn starts after the interrupted turn has settled.
+const settled = position(true, "coordination:TurnEnd", "ses_b", true)
+assert(settled >= 0 && position(false, "coordination:TurnStart", "ses_b", true) > settled, JSON.stringify(timeline()))
+assert.equal(calls("coordination:TurnStart").at(-1).turn_id, "next_ses_b")
+assert.deepEqual(calls("coordination:TurnStart").map(e => e.turn_id).sort(),
+                 ["first_ses_a", "first_ses_b", "next_ses_b"])
+assert.equal(h.synthetics.length, 0)
+""")
+
+    def test_capture_does_not_hold_back_the_next_recall(self):
+        self.replies({"memory:SessionEnd": [{"$sleep": 5}], "memory:UserPromptSubmit": [context("RECALLED")]})
+        self.drive("""
+await h.prompt("ses_a", "msg_a", "work")
+await h.step("ses_a", true)
+await h.idle("ses_a")
+await until(() => calls("memory:SessionEnd").length === 1, "capture")
+await h.prompt("ses_a", "msg_b", "next")
+const started = Date.now()
+const texts = await h.step("ses_a", true)
+assert(Date.now() - started < 2500, "the step waited " + (Date.now() - started) + " ms")
+assert.deepEqual(texts, ["RECALLED"])
+await h.cleanup()
+""")
+
+    def test_stop_starts_captures_and_leaves_after_settlement(self):
+        # A slow settlement in one session and an interruption queued in another.
+        self.replies({"coordination:TurnEnd@ses_a": [{"decision": "block", "reason": "REMINDER", "$sleep": 2.6}, {}]})
+        self.drive("""
+for (const id of ["ses_a", "ses_b"]) {
+  await h.prompt(id, "msg_" + id, "work")
+  await h.step(id, true)
+}
+h.emit("session.execution.failed", "ses_a")
+h.emit("session.execution.interrupted", "ses_b")
+await until(() => calls("coordination:TurnEnd").some(e => e.session_id === "ses_a"), "turn end")
+await h.cleanup()
+const captured = calls("memory:SessionEnd").map(e => e.session_id).sort()
+assert.deepEqual(captured, ["ses_a", "ses_b"])
+assert.deepEqual(calls("coordination:TurnEnd").map(e => [e.session_id, e.turn_id]).sort(),
+                 [["ses_a", "msg_ses_a"], ["ses_a", "msg_ses_a"], ["ses_b", "msg_ses_b"]])
+// Each session leaves after its own turn has settled.
+for (const id of ["ses_a", "ses_b"]) {
+  const settled = position(true, "coordination:TurnEnd", id, true)
+  assert(settled >= 0 && position(false, "coordination:SessionEnd", id) > settled, JSON.stringify(timeline()))
+}
+""")
+
+    def test_subagent_lookup_does_not_push_out_active_owners(self):
+        self.drive("""
+for (let i = 0; i < 128; i++) {
+  await h.prompt("ses_o" + i, "msg_o" + i, "owner work")
+  await h.step("ses_o" + i, true)
+}
+h.sessions["ses_child"] = { parentID: "ses_o0" }
+await h.prompt("ses_child", "msg_child", "child work")
+await h.step("ses_child", true)
+await h.prompt("ses_late", "msg_late", "late work")
+await h.idle("ses_o0")
+await until(() => calls("memory:SessionEnd").some(e => e.session_id === "ses_o0"), "capture for the oldest owner")
+assert.deepEqual(calls("coordination:TurnEnd").map(e => e.turn_id), ["msg_o0"])
+await h.step("ses_late", true)
+assert.deepEqual(calls("memory:SessionStart").at(-1).prompt, "late work")
+assert(!calls().some(e => e.session_id === "ses_child"))
+await h.cleanup()
+""")
 
     def test_many_subagents_do_not_push_out_an_active_session(self):
         self.drive("""
@@ -489,6 +583,7 @@ await h.tool({ sessionID: "ses_a", tool: "read", input: { path: "x.txt" }, statu
                result: { output: { type: "text" } } })
 await h.compaction("ses_a")
 await h.idle("ses_a")
+await until(() => calls().length, "the file hint")
 await h.cleanup()
 assert.deepEqual(calls().map(e => e.hook_event_name), ["PostToolUse"])
 assert(h.warnings.some(w => w.includes("coordination configuration unreadable")), h.warnings.join("\\n"))

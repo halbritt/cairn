@@ -63,9 +63,21 @@ in Claude Code. It has no description, so the transcript does not show it.
 Capture reads up to 64 recent user and assistant messages (text only, without
 Cairn context or compaction summaries) and bounds the dialogue to 24,000 UTF-8
 bytes, newest first. The Go engine suppresses duplicate capture of unchanged
-dialogue. Subagent sessions get no Cairn context and are remembered apart
-from the sessions they serve. At most 128 sessions are tracked per server
-process; the least recently used one is forgotten first.
+dialogue. Subagent sessions get no Cairn context: the plugin looks up each
+new session and keeps only those without a parent. It keeps at most 128 idle
+sessions per server process and forgets the least recently used one first; a
+session with an open turn or a prompt waiting for its first step is never
+forgotten.
+
+Each session has three queues, so one kind of work does not hold up another.
+Turn starts, turn ends and leaving run in the order their hooks and events
+arrive. Recall and file hints run one at a time, because the Go engine refuses
+a memory call while another one for the session holds its state. Captures run
+one at a time after the dialogue is read; recall does not wait for them. An
+interrupted, failed or deleted session is handled as soon as its event
+arrives, whatever other sessions are doing, and the event applies to the turn
+that was open at that moment. That session's next turn starts after the event
+has settled.
 
 When the plugin cannot deliver a `TurnEnd` reminder (the execution failed or
 was interrupted, three continuations were used, OpenCode refused the message,
@@ -81,16 +93,19 @@ other hooks working. A Go call that fails, times out or returns invalid JSON
 logs a warning that starts with `Cairn:` and adds nothing. Time limits are 13
 seconds for recall and file hints, 150 seconds for capture, 15 seconds for
 `TurnStart` and `TurnEnd`, 1 second for the waiting-work cue and 2 seconds for
-leaving (coordination `SessionEnd`). Memory work for a session runs one call at a time; recall waits
-at most 20 seconds behind earlier memory work for the same session and is then
-skipped. Replies are limited to 1 MiB.
+leaving (coordination `SessionEnd`). Recall waits at most 20 seconds behind
+earlier recall and file hints for the same session and is then skipped.
+Replies are limited to 1 MiB.
 
 Capture and leaving run in their own process group, and a time limit stops
 that whole group. A one-shot `opencode run` stops its server a few seconds
 after the turn, and OpenCode stops the server's process group with it. When the
-server stops, the plugin's cleanup waits up to 2 seconds for turn ends that have
-started, then leaves and waits for pending captures. A capture that is still
-running when the server exits continues on its own.
+server stops, each session leaves after its turn has settled, and the plugin's
+cleanup returns once every capture has received its input; a capture that is
+still running when the server exits continues on its own. A capture still
+waiting behind another capture of the same session starts at once; the Go
+engine refuses it while the earlier one runs, and the session's next capture
+includes that dialogue.
 
 ## Turn it off
 
