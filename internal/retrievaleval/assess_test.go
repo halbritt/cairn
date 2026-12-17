@@ -989,3 +989,57 @@ func TestAssessStopsAtTheCallLimit(t *testing.T) {
 		t.Fatalf("%s: %s; %d model calls, %d in all", rep.Verdict, rep.Reason, rep.ModelCalls, rep.Calls)
 	}
 }
+
+func TestAssessWithAReranker(t *testing.T) {
+	data := assessFixture(t)
+	writeJudges(t, data, fakeJudge("fake-a", "vendor-a"))
+	t.Setenv("RETRIEVALEVAL_FAKE_JUDGE", "ok")
+	// A cached reranker that puts each question's answers first: its own
+	// judged answer, then the unjudged one.
+	if err := ensurePrivateDir(rerankDir(data)); err != nil {
+		t.Fatal(err)
+	}
+	cfg := RerankConfig{Schema: rerankSchema, Label: "rr", Model: "fake-reranker", QueryTemplate: "{query}", WindowBytes: 1000, StrideBytes: 800}
+	if err := writeJSON(filepath.Join(rerankDir(data), "rr.json"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	cache, err := LoadRerankCache(data, "rr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadCorpus(filepath.Join(data, "snapshot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	questions, err := readJSONL[Question](filepath.Join(data, questionsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := []rerankLine{}
+	for _, q := range questions {
+		for _, n := range c.Notes {
+			score := 0.0
+			if strings.Contains(n.Body, "ANSWER") && strings.Contains(q.Query, strings.Fields(n.Body)[0]) {
+				score = 2
+				if strings.HasPrefix(n.RecordID, "u") {
+					score = 1
+				}
+			}
+			lines = append(lines, rerankLine{Query: cache.query(q.Query), Body: n.BodySHA256, Score: score, Windows: 1})
+		}
+	}
+	if err := cache.appendScores(lines); err != nil {
+		t.Fatal(err)
+	}
+	rep, out, err := runAssessTest(t, data, "--rerank", "rr", "--rerank-depth", "20")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if rep.Candidate != "cand/dense+rerank:rr@20" || rep.Verdict == "no verdict" || rep.Comparison == nil || rep.Comparison.Difference.N != 20 {
+		t.Fatalf("%s %s: %s\n%s", rep.Candidate, rep.Verdict, rep.Reason, out)
+	}
+	// The reranked top 10s brought up the unjudged answers, which were judged.
+	if rep.Pairs["to_judge"] != 20 || rep.Pairs["still_unjudged"] != 0 {
+		t.Fatalf("pairs %v", rep.Pairs)
+	}
+}

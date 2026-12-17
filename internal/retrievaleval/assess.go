@@ -465,7 +465,12 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 	}
 	rankings := distinctRankings(raw, canon)
 	if *rerankLabel != "" {
+		// addReranked returns the systems it was given, then the reranked
+		// ones.
 		added, err := addReranked(*data, *rerankLabel, strconv.Itoa(*rerankDepth), corpus, active, candSystems, rankings, nil)
+		if err == nil {
+			added = added[len(candSystems):]
+		}
 		if err == nil && len(added) != len(candSystems) {
 			err = fmt.Errorf("reranker %s gave %d systems", *rerankLabel, len(added))
 		}
