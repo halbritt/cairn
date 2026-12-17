@@ -21,6 +21,7 @@ before landing changes.
 | Lifecycle hooks, coordination, or staging | `go test -race ./internal/lifecycle/... ./cmd/cairn-lifecycle ./cmd/cairn-stage-lifecycle` plus `make test-python` |
 | Isolated sandboxed checks | `make test-isolated` (`scripts/test_hybrid_runtime_operations.py`) |
 | OpenCode adapter | Node checks and affected integration fixtures |
+| Release installer (`install.sh`) | `mise run test:installer` (`sh scripts/test-release-installer.sh`) and `shellcheck install.sh` |
 | Documentation | `python3 scripts/verify_docs.py` plus manual source/example review |
 
 `make check` runs Go vet, generated API contract comparison, Go formatting checks,

@@ -61,7 +61,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           sha256sum --check --strict SHA256SUMS
-          notes="On amd64, install Python 3.11+, binutils, and bubblewrap with working unprivileged namespaces for search by meaning. [Install prerequisites](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/install.md#prerequisites)."
+          notes="On amd64, install Python 3.11+, binutils, and bubblewrap with working unprivileged namespaces for search by meaning. Without them, the installer sets up keyword search. [Install prerequisites](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/install.md#prerequisites)."
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes "$notes" \
             --title "$GITHUB_REF_NAME" \
             cairn-linux-amd64.tar.gz cairn-linux-arm64.tar.gz SHA256SUMS install.sh

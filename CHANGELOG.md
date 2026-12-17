@@ -10,6 +10,15 @@ installation with `cairn version`; use
 See [build identity](docs/build-identity.md) for unstamped builds and MCP
 processes.
 
+## 2026-12-17
+
+- On x86-64, the [curl installer](docs/install.md#if-search-by-meaning-is-off)
+  installs Cairn with keyword search when a search-by-meaning prerequisite is
+  missing or the worker's self-test fails. Before, it installed nothing. It
+  prints the reason and a retry command. During an upgrade, the worker that was
+  already active stays selected. Download and checksum failures still stop the
+  installer without changes.
+
 ## v0.1.1
 
 The x86-64 installer now completes on slower CPUs. Its check of search by

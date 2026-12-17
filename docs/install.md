@@ -1,7 +1,10 @@
 # Install and upgrade Cairn
 
 The Linux x86-64 (`amd64`) release includes the local search-by-meaning worker.
-The installer qualifies and activates the worker for the next API start.
+The installer runs the worker's self-test and activates the worker for the next
+API start. If a prerequisite is missing or the self-test fails, the installer
+still installs Cairn with keyword search, then tells you why search by meaning
+is off and how to retry. See [If search by meaning is off](#if-search-by-meaning-is-off).
 The Linux ARM64 release provides keyword search.
 
 ## Prerequisites
@@ -23,8 +26,10 @@ Ubuntu 26.04 uses PostgreSQL 18 packages.
 sudo apt-get update && sudo apt-get install postgresql-18 postgresql-18-pgvector
 ```
 
-On x86-64, install Python 3.11 or newer, binutils for `readelf`, and bubblewrap
-before running the installer. The same command works on both Ubuntu versions.
+Search by meaning on x86-64 needs Python 3.11 or newer, binutils for `readelf`,
+and bubblewrap. Install them before running the installer. Without them, the
+installer sets up keyword search only. The same command works on both Ubuntu
+versions.
 
 ```sh
 sudo apt-get update && sudo apt-get install python3 binutils bubblewrap
@@ -32,11 +37,11 @@ sudo apt-get update && sudo apt-get install python3 binutils bubblewrap
 
 ### Allow bubblewrap user namespaces on Ubuntu
 
-On Ubuntu 24.04 and later, the x86-64 installer needs `bwrap` to create
-unprivileged user namespaces. Qualification uses `bwrap --unshare-all`. Run this
+On Ubuntu 24.04 and later, the search-by-meaning self-test needs `bwrap` to
+create unprivileged user namespaces. The self-test uses `bwrap --unshare-all`. Run this
 namespace probe as the same regular user who will install Cairn. Success is a
 zero exit status. The installer also checks that bubblewrap can make the mounts
-needed for qualification.
+needed for the self-test.
 
 ```sh
 /usr/bin/bwrap --unshare-all --ro-bind / / -- /usr/bin/true
@@ -85,9 +90,12 @@ curl -fsSL https://github.com/halbritt/cairn/releases/latest/download/install.sh
 
 This command uses the latest published release. The installer selects the
 archive for your architecture and checks it against the release's `SHA256SUMS`
-before replacing any binaries. If PostgreSQL or `pgvector` is missing, the
-installer prints setup instructions after installing the Cairn binaries.
-On systems with apt, it prints the command for an administrator to run.
+before replacing any binaries. If the download or the checksum fails, the
+installer stops without changing your installation. On x86-64, it then runs the
+search-by-meaning self-test, which can take several minutes. If PostgreSQL or
+`pgvector` is missing, the installer prints setup instructions after installing
+the Cairn binaries. On systems with apt, it prints the command for an
+administrator to run.
 
 Add the binary directory to your shell's `PATH`, then check the installed build.
 
@@ -168,6 +176,47 @@ same flag in its [service configuration](operator/daemon-deployment.md).
 The flag leaves the stored notes and embeddings in place. To re-enable
 automatic worker selection, remove the flag and restart the API.
 
+## If search by meaning is off
+
+On x86-64, the installer prints `Search by meaning is off. Keyword search works.`
+when it cannot set up the search-by-meaning worker. It still installs the Cairn
+binaries. Until the worker is active, the API serves keyword search. A search
+that requests search by meaning returns keyword results with
+`discovery.state: "unavailable"`. If an earlier installation already activated
+a worker, the installer prints `Search by meaning keeps the worker that was
+already active.` instead; see [Upgrade](#upgrade).
+
+The `Reason:` line and the indented error output below it say what failed.
+
+| Reason | What to do |
+| --- | --- |
+| A command is missing, or Python is older than 3.11 | Install the [prerequisites](#prerequisites). |
+| Bubblewrap could not start the sandbox | [Allow bubblewrap user namespaces](#allow-bubblewrap-user-namespaces-on-ubuntu), or use a container whose policy permits them. |
+| The installer ran as root | Run the installer as your regular user. |
+| The self-test or activation failed | Read the error output. An error about a deadline or a timeout, such as `worker exchange deadline exceeded`, means that the self-test ran out of time. Run the installer again when the computer is idle, or install a newer release. |
+
+The installer then prints a command that retries the installation. The command
+asks for the same release as the first run, either the latest release or the
+version you named. It repeats any `CAIRN_INSTALL_DIR`, `CAIRN_HOME` or
+`CAIRN_RELEASE_URL` setting from the first run, so it works from any directory.
+With the latest release and the default paths, the command is:
+
+```sh
+curl -fsSL https://github.com/halbritt/cairn/releases/latest/download/install.sh | sh
+```
+
+The retry downloads and checks the release again, installs its binaries and
+runs the self-test. It reuses the worker files that the earlier run staged
+under `CAIRN_HOME/semantic-rust`. When it prints
+`Search by meaning is active for the next Cairn API start.`, restart the API
+and [check search by meaning](#check-search-by-meaning).
+
+Download and checksum failures stop the installer before it changes anything.
+Before it sets up a new worker, the installer also stops if a worker is already
+active but its selection record is missing or does not match. Keep the current
+install and inspect `CAIRN_HOME/semantic-rust` with the
+[package guide](semantic-package.md#staging).
+
 ## Upgrade
 
 1. Read the [changelog](../CHANGELOG.md) and
@@ -177,9 +226,16 @@ automatic worker selection, remove the flag and restart the API.
 2. Run the installer again with the same binary directory and `CAIRN_HOME`.
    On x86-64, keep the CPU set used by the API. Activation checks the candidate
    identity against the on-disk selection record. The comparison reads that
-   record alone, so check the live identity after restart. If the identities differ or
-   an existing active configuration lacks a valid selection record, keep the
-   current install and investigate using the [package guide](semantic-package.md#staging).
+   record alone, so check the live identity after restart. If an existing active
+   configuration lacks a valid selection record, the installer stops without
+   changing your installation. Keep the current install and investigate using
+   the [package guide](semantic-package.md#staging).
+   If the new worker cannot be set up, for example because its self-test fails
+   or its identity differs from the recorded one, the installer still replaces
+   the binaries. It leaves the worker that was already active selected and
+   prints `Search by meaning keeps the worker that was already active.`, the
+   reason and a retry command. To move to a different identity deliberately,
+   follow [package staging and activation](semantic-package.md#staging).
    Run `cairn version` and check its module version and revision against the
    [release tag](https://github.com/halbritt/cairn/releases).
 3. Apply any required [schema upgrade](operator/maintenance.md#upgrade-the-schema)

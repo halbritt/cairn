@@ -26,7 +26,7 @@ Cairn works with Claude Code, Codex, OpenCode, Antigravity (Agy), Hermes and Mus
 
 ## Get started
 
-Install the latest tagged release on Linux x86-64 or ARM64. On x86-64, install the [search-by-meaning prerequisites](docs/install.md#prerequisites) first.
+Install the latest tagged release on Linux x86-64 or ARM64. On x86-64, install the [search-by-meaning prerequisites](docs/install.md#prerequisites) first. Without them, the installer sets up keyword search and prints a command to retry.
 
 ```sh
 curl -fsSL https://github.com/halbritt/cairn/releases/latest/download/install.sh | sh

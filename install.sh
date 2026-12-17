@@ -65,12 +65,37 @@
         fi
     }
 
+    # Search by meaning is optional. A missing prerequisite or a failed worker
+    # self-test leaves Cairn with keyword search; semantic_off records why so the
+    # installer can say so at the end. Download integrity, the binary destination
+    # and an unverifiable existing selection still stop the installer with fail.
+    semantic_off() {
+        semantic_reason=$1
+        shift
+        : > "$scratch/semantic-help"
+        [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$scratch/semantic-help"
+        return 1
+    }
+
     check_semantic_runtime() {
+        if [ "$(id -u)" -eq 0 ]; then
+            semantic_off 'The installer ran as root.' \
+                'Run the installer as your regular user.'
+            return
+        fi
         for tool in python3 readelf bwrap readlink; do
-            command -v "$tool" >/dev/null 2>&1 ||
-                fail 'search by meaning requires Python 3, binutils and bubblewrap. Run: sudo apt-get update && sudo apt-get install python3 binutils bubblewrap'
+            if ! command -v "$tool" >/dev/null 2>&1; then
+                semantic_off "The $tool command is missing." \
+                    'Search by meaning needs Python 3, binutils and bubblewrap. On apt systems, an administrator can run:' \
+                    '  sudo apt-get update && sudo apt-get install python3 binutils bubblewrap'
+                return
+            fi
         done
-        [ "$(id -u)" -ne 0 ] || fail 'run the amd64 installer as your regular user'
+        if ! python3 -I -B -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+            semantic_off "Search by meaning needs Python 3.11 or newer; python3 is $(python3 -V 2>&1 || :)." \
+                'Install Python 3.11 or newer as python3.'
+            return
+        fi
 
         set -- --unshare-all --die-with-parent --new-session --clearenv --ro-bind /usr /usr
         for dir in /bin /lib /lib64 /sbin; do
@@ -80,23 +105,19 @@
                 set -- "$@" --ro-bind "$dir" "$dir"
             fi
         done
-        if ! bwrap "$@" --proc /proc --remount-ro / -- /usr/bin/true; then
-            printf '%s\n' \
+        if ! bwrap "$@" --proc /proc --remount-ro / -- /usr/bin/true > "$scratch/semantic-detail" 2>&1; then
+            semantic_off "Bubblewrap could not start the unprivileged sandbox that the worker's self-test needs." \
                 'On Ubuntu 24.04 and later, ask an administrator to allow user namespaces for /usr/bin/bwrap in a scoped AppArmor profile.' \
-                'If running inside a container, check that its runtime policy permits the required namespaces and mounts.' \
-                'See https://github.com/halbritt/cairn/blob/main/docs/install.md#prerequisites' >&2
-            fail 'bubblewrap could not start the unprivileged sandbox required to qualify search by meaning'
+                'If running inside a container, check that its runtime policy permits the required namespaces and mounts.'
+            return
         fi
     }
 
     stage_semantic() {
-        state=${CAIRN_HOME:-${HOME:?HOME is required}/.local/share/cairn}
-        case "$state" in
-            /*) ;;
-            *) state=$PWD/$state ;;
-        esac
-        semantic_dir=$state/semantic-rust
-        (umask 077; mkdir -p -- "$semantic_dir") || fail "cannot create $semantic_dir"
+        if ! (umask 077; mkdir -p -- "$semantic_dir") 2> "$scratch/semantic-detail"; then
+            semantic_off "Cannot create $semantic_dir."
+            return
+        fi
 
         # Serialize installers even if they use different binary destinations.
         exec 8< "$semantic_dir"
@@ -119,18 +140,79 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
                 fail 'cannot verify the existing semantic selection; keep the existing install and inspect CAIRN_HOME/semantic-rust'
         fi
 
+        # Activation is the last step of this command, so a failure leaves any
+        # worker that was already active selected.
         bundle=$scratch/semantic
         printf 'Qualifying search by meaning. This can take several minutes.\n'
-        python3 -I -B "$bundle/scripts/semantic_package.py" stage \
+        if ! python3 -I -B "$bundle/scripts/semantic_package.py" stage \
             --destination "$semantic_dir" --source-root "$bundle" \
             --build "$bundle/build" --model-dir "$bundle/model" \
             --ort "$bundle/native/ort" --openblas "$bundle/native/openblas" \
             --gfortran "$bundle/native/gfortran" --quadmath "$bundle/native/quadmath" \
             --provenance "$bundle/provenance.json" --scratch-root "$scratch" \
-            --qualify --activate > "$scratch/semantic-result.json" ||
-            fail 'could not qualify and activate search by meaning; see the staging error above'
-        printf 'Search by meaning is active for the next Cairn API start.\n'
+            --qualify --activate > "$scratch/semantic-result.json" 2> "$scratch/semantic-detail"; then
+            semantic_off "The worker's self-test or activation failed."
+            return
+        fi
     }
+
+    # Print a value as one shell word, quoting it only when needed.
+    shell_word() {
+        case "$1" in
+            ''|*[!A-Za-z0-9_./:=@%+,-]*)
+                word=$1 awk 'BEGIN { s = ENVIRON["word"]; gsub(/\047/, "\047\\\\\047\047", s); printf "\047%s\047", s }' ;;
+            *) printf '%s' "$1" ;;
+        esac
+    }
+
+    # Rerun the same release with the same destinations from any directory.
+    retry_command() {
+        if [ "$version" = latest ]; then
+            set -- "$releases/latest/download/install.sh"
+        else
+            set -- "$releases/download/$version/install.sh" " -s -- $version"
+        fi
+        printf 'curl -fsSL %s | ' "$(shell_word "$1")"
+        if [ -n "${CAIRN_RELEASE_URL:-}" ]; then
+            printf 'CAIRN_RELEASE_URL=%s ' "$(shell_word "$releases")"
+        fi
+        if [ -n "${CAIRN_INSTALL_DIR:-}" ]; then
+            printf 'CAIRN_INSTALL_DIR=%s ' "$(shell_word "$dest")"
+        fi
+        if [ -n "${CAIRN_HOME:-}" ]; then
+            printf 'CAIRN_HOME=%s ' "$(shell_word "$state")"
+        fi
+        printf 'sh%s\n' "${2:-}"
+    }
+
+    semantic_notice() {
+        active=$semantic_dir/active-embed.json
+        if [ -f "$active" ] && [ ! -L "$active" ]; then
+            kept=1
+            printf '\nSearch by meaning keeps the worker that was already active.\n'
+            printf 'The worker from this release was not set up.\n'
+        else
+            kept=
+            printf '\nSearch by meaning is off. Keyword search works.\n'
+        fi
+        printf 'Reason: %s\n' "$semantic_reason"
+        awk '{ line[NR % 20] = $0 }
+            END {
+                start = NR > 20 ? NR - 19 : 1
+                for (i = start; i <= NR; i++) print "  " substr(line[i % 20], 1, 400)
+            }' "$scratch/semantic-detail"
+        cat "$scratch/semantic-help"
+        if [ -n "$kept" ]; then
+            printf 'After you restart the API, check search by meaning:\n  %s\n' "$docs#check-search-by-meaning"
+            printf 'To set up the worker from this release, fix the problem and run the installer again:\n'
+        else
+            printf 'To turn on search by meaning, fix the problem and run the installer again:\n'
+        fi
+        printf '  %s\n' "$(retry_command)"
+        printf 'See %s\n' "$docs#if-search-by-meaning-is-off"
+    }
+
+    docs=https://github.com/halbritt/cairn/blob/main/docs/install.md
 
     main() {
         [ "$#" -le 1 ] || fail 'usage: install.sh [VERSION]'
@@ -163,14 +245,29 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
             command -v "$command" >/dev/null 2>&1 || fail "missing command: $command"
         done
 
-        if [ "$arch" = amd64 ]; then
-            check_semantic_runtime
-        fi
         archive=cairn-linux-$arch.tar.gz
         scratch=$(mktemp -d)
         staging=
         trap 'rm -rf -- "$scratch"; if [ -n "$staging" ]; then rm -rf -- "$staging"; fi' 0
         trap 'exit 1' HUP INT TERM
+
+        # keyword: ARM64; pending: amd64 prerequisites passed; off: amd64 without
+        # search by meaning from this release; active: the new worker is selected.
+        semantic=keyword
+        semantic_reason=
+        if [ "$arch" = amd64 ]; then
+            state=${CAIRN_HOME:-${HOME:?HOME is required}/.local/share/cairn}
+            case "$state" in
+                /*) ;;
+                *) state=$PWD/$state ;;
+            esac
+            semantic_dir=$state/semantic-rust
+            : > "$scratch/semantic-detail"
+            semantic=off
+            if check_semantic_runtime; then
+                semantic=pending
+            fi
+        fi
         download "$assets/SHA256SUMS" "$scratch/SHA256SUMS" || fail "could not download checksums for $version"
         if ! awk -v name="$archive" '
             NF == 2 && ($2 == name || $2 == "*" name) &&
@@ -184,7 +281,7 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
 
         set -- cairn cairn-lifecycle cairn-stage-lifecycle cairn-codex-launch cairn-campaign-launch
         semantic_member=
-        [ "$arch" != amd64 ] || semantic_member=semantic
+        [ "$semantic" != pending ] || semantic_member=semantic
         tar -xzf "$scratch/$archive" -C "$scratch" --no-same-owner --no-same-permissions "$@" ${semantic_member:+"$semantic_member"} ||
             fail "could not unpack $archive"
 
@@ -205,10 +302,11 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
             [ ! -d "$dest/$binary" ] || fail "destination is a directory: $dest/$binary"
             install -m 0755 -- "$scratch/$binary" "$staging/$binary" || fail "cannot stage $binary"
         done
-        if [ "$arch" = amd64 ]; then
-            stage_semantic
-        else
-            printf 'The ARM64 release supports keyword search. Search by meaning is available in the amd64 release.\n'
+        if [ "$semantic" = pending ]; then
+            semantic=off
+            if stage_semantic; then
+                semantic=active
+            fi
         fi
         for binary do
             mv -fT -- "$staging/$binary" "$dest/$binary" || fail "cannot replace $dest/$binary"
@@ -217,6 +315,11 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
         case ":${PATH:-}:" in
             *":$dest:"*) ;;
             *) printf 'Add %s to PATH before running cairn.\n' "$dest" ;;
+        esac
+        case "$semantic" in
+            active) printf 'Search by meaning is active for the next Cairn API start.\n' ;;
+            keyword) printf 'The ARM64 release supports keyword search. Search by meaning is available in the amd64 release.\n' ;;
+            *) semantic_notice ;;
         esac
         check_postgres || postgres_help
         printf '\nNext, run cairn store init as your regular user and follow:\n'

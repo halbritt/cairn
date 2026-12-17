@@ -75,8 +75,11 @@ prove tampering. Do not downgrade retained receipts.
 ## Local backend
 
 The [Linux x86-64 release](install.md) installs and selects the local embed
-worker for persistent passage retrieval. After your first note,
+worker for persistent passage retrieval when the worker passes its self-test.
+After your first note,
 [check the worker's readiness](install.md#check-search-by-meaning).
+If the installer reported that search by meaning is off, see
+[If search by meaning is off](install.md#if-search-by-meaning-is-off).
 The steps below describe manual selection and source-based setup.
 
 For collections beyond the request-scoring limits below, the

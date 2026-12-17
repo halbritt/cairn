@@ -61,6 +61,10 @@ exec mise run host:exec -- --timeout 15m --weight 2 -- bash scripts/test-postgre
 description = "Run backup, restore, and local lifecycle recovery checks (make test-lifecycle)"
 run = "mise run host:exec -- --timeout 20m --weight 2 -- make test-lifecycle"
 
+[tasks."test:installer"]
+description = "Run the release curl installer checks against fixture release assets (scripts/test-release-installer.sh)"
+run = "mise run host:exec -- --timeout 10m -- sh scripts/test-release-installer.sh"
+
 [tasks.check]
 description = "Run go vet, API contract check, gofmt check, and pinned design-source verification (make check)"
 run = "mise run host:exec -- make check"
