@@ -9,10 +9,14 @@ trap 'rm -rf "$scratch"' 0
 trap 'exit 1' HUP INT TERM
 
 mkdir "$scratch/bin" "$scratch/assets" "$scratch/payload"
+mkdir -p "$scratch/payload/semantic/scripts"
 export RELEASE_FIXTURE="$scratch"
+export FIXTURE_PYTHON
+FIXTURE_PYTHON=$(command -v python3)
 export PATH="$scratch/bin:$PATH"
 export CAIRN_INSTALL_DIR="$scratch/install dir"
 export CAIRN_PG_BIN="$scratch/no-postgres"
+export CAIRN_HOME="$scratch/cairn-home"
 unset CAIRN_RELEASE_URL
 
 cat > "$scratch/bin/curl" <<'CURL'
@@ -36,7 +40,26 @@ case "$1" in
     *) exit 1 ;;
 esac
 UNAME
-chmod +x "$scratch/bin/curl" "$scratch/bin/uname"
+cat > "$scratch/bin/python3" <<'PYTHON'
+#!/bin/sh
+case "$*" in
+    *"semantic_package.py stage "*" --qualify --activate") ;;
+    *) exec "$FIXTURE_PYTHON" "$@" ;;
+esac
+test "${FAIL_QUALIFICATION:-0}" = 0
+PYTHON
+
+cat > "$scratch/bin/bwrap" <<'BWRAP'
+#!/bin/sh
+exit 0
+BWRAP
+
+cat > "$scratch/bin/readelf" <<'READELF'
+#!/bin/sh
+exit 0
+READELF
+
+chmod +x "$scratch/bin/"*
 
 make_archive() {
     set -- "$1" cairn cairn-lifecycle cairn-stage-lifecycle cairn-codex-launch cairn-campaign-launch
@@ -45,8 +68,8 @@ make_archive() {
     for binary do
         printf '%s\n' "$contents" > "$scratch/payload/$binary"
     done
-    tar -czf "$scratch/assets/cairn-linux-amd64.tar.gz" -C "$scratch/payload" "$@"
-    cp "$scratch/assets/cairn-linux-amd64.tar.gz" "$scratch/assets/cairn-linux-arm64.tar.gz"
+    tar -czf "$scratch/assets/cairn-linux-amd64.tar.gz" -C "$scratch/payload" "$@" semantic
+    tar -czf "$scratch/assets/cairn-linux-arm64.tar.gz" -C "$scratch/payload" "$@"
     (
         cd "$scratch/assets"
         sha256sum cairn-linux-amd64.tar.gz cairn-linux-arm64.tar.gz > SHA256SUMS
@@ -69,6 +92,7 @@ expect_failure() {
 
 make_archive original
 run
+grep -F 'Search by meaning is active' "$scratch/result"
 grep -F "Add $CAIRN_INSTALL_DIR to PATH" "$scratch/result"
 grep -F 'The managed store needs PostgreSQL 16+ with pgvector.' "$scratch/result"
 grep -Fx 'https://github.com/halbritt/cairn/releases/latest/download/SHA256SUMS' "$scratch/requests"
@@ -77,6 +101,7 @@ test "$(cat "$CAIRN_INSTALL_DIR/cairn")" = original
 
 make_archive upgrade
 FIXTURE_MACHINE=aarch64 CAIRN_RELEASE_URL=https://release-fixture.invalid/ run v0.1.0
+grep -F 'The ARM64 release supports keyword search' "$scratch/result"
 grep -Fx 'https://release-fixture.invalid/download/v0.1.0/cairn-linux-arm64.tar.gz' "$scratch/requests"
 test "$(cat "$CAIRN_INSTALL_DIR/cairn")" = upgrade
 
@@ -84,6 +109,15 @@ make_archive corrupt
 printf 'modified\n' >> "$scratch/assets/cairn-linux-amd64.tar.gz"
 expect_failure 'checksum mismatch'
 test "$(cat "$CAIRN_INSTALL_DIR/cairn")" = upgrade
+
+make_archive unqualified
+FAIL_QUALIFICATION=1 expect_failure 'could not qualify and activate search by meaning'
+test "$(cat "$CAIRN_INSTALL_DIR/cairn")" = upgrade
+
+printf '{}\n' > "$CAIRN_HOME/semantic-rust/active-embed.json"
+expect_failure 'cannot verify the existing semantic selection'
+test "$(cat "$CAIRN_INSTALL_DIR/cairn")" = upgrade
+rm "$CAIRN_HOME/semantic-rust/active-embed.json"
 
 make_archive duplicate
 cat "$scratch/assets/SHA256SUMS" "$scratch/assets/SHA256SUMS" > "$scratch/duplicate"

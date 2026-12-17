@@ -24,8 +24,14 @@ for arch in amd64 arm64; do
             END { exit !(tagged && matching && clean) }
         ' || { echo "Unexpected build identity for $binary (linux/$arch)" >&2; exit 1; }
     done
+    semantic_member=
+    if [ "$arch" = amd64 ]; then
+        python3 -I -B scripts/build-curl-semantic.py "$stage/semantic"
+        semantic_member=semantic
+    fi
     tar -czf "$out/cairn-linux-$arch.tar.gz" LICENSE -C "$stage" \
-        cairn cairn-lifecycle cairn-stage-lifecycle cairn-codex-launch cairn-campaign-launch
+        cairn cairn-lifecycle cairn-stage-lifecycle cairn-codex-launch cairn-campaign-launch \
+        ${semantic_member:+"$semantic_member"}
 done
 
 cp install.sh "$out/install.sh"

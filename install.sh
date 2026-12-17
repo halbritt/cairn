@@ -64,6 +64,53 @@
         fi
     }
 
+    stage_semantic() {
+        for tool in python3 readelf bwrap; do
+            command -v "$tool" >/dev/null 2>&1 ||
+                fail 'search by meaning requires Python 3, binutils and bubblewrap. Run: sudo apt-get update && sudo apt-get install python3 binutils bubblewrap'
+        done
+        [ "$(id -u)" -ne 0 ] || fail 'run the amd64 installer as your regular user'
+        state=${CAIRN_HOME:-${HOME:?HOME is required}/.local/share/cairn}
+        case "$state" in
+            /*) ;;
+            *) state=$PWD/$state ;;
+        esac
+        semantic_dir=$state/semantic-rust
+        (umask 077; mkdir -p -- "$semantic_dir") || fail "cannot create $semantic_dir"
+
+        # Serialize installers even if they use different binary destinations.
+        exec 8< "$semantic_dir"
+        flock -x -w 30 8 || fail "another install is using $semantic_dir"
+        if [ -e "$semantic_dir/active-embed.json" ] || [ -L "$semantic_dir/active-embed.json" ]; then
+            python3 -I -B -c '
+import hashlib, json, pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+selection = root / "active-selection.json"
+active = root / "active-embed.json"
+if selection.is_symlink() or not selection.is_file() or active.is_symlink() or not active.is_file():
+    sys.exit("active semantic configuration has no regular selection record")
+record = json.loads(selection.read_text())
+model = record.get("embed_model_sha256")
+if not isinstance(model, str) or not re.fullmatch(r"[0-9a-f]{64}", model):
+    sys.exit("active semantic configuration has no recorded model identity")
+if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config", {}).get("sha256"):
+    sys.exit("active semantic configuration differs from its selection record")
+' "$semantic_dir" ||
+                fail 'cannot verify the existing semantic selection; keep the existing install and inspect CAIRN_HOME/semantic-rust'
+        fi
+
+        bundle=$scratch/semantic
+        python3 -I -B "$bundle/scripts/semantic_package.py" stage \
+            --destination "$semantic_dir" --source-root "$bundle" \
+            --build "$bundle/build" --model-dir "$bundle/model" \
+            --ort "$bundle/native/ort" --openblas "$bundle/native/openblas" \
+            --gfortran "$bundle/native/gfortran" --quadmath "$bundle/native/quadmath" \
+            --provenance "$bundle/provenance.json" --scratch-root "$scratch" \
+            --qualify --activate > "$scratch/semantic-result.json" ||
+            fail 'could not qualify and activate search by meaning; see the staging error above'
+        printf 'Search by meaning is active for the next Cairn API start.\n'
+    }
+
     main() {
         [ "$#" -le 1 ] || fail 'usage: install.sh [VERSION]'
         version=${1:-latest}
@@ -112,7 +159,9 @@
         (cd "$scratch" && sha256sum --check --strict --status checksum) || fail "checksum mismatch for $archive"
 
         set -- cairn cairn-lifecycle cairn-stage-lifecycle cairn-codex-launch cairn-campaign-launch
-        tar -xzf "$scratch/$archive" -C "$scratch" --no-same-owner --no-same-permissions "$@" ||
+        semantic_member=
+        [ "$arch" != amd64 ] || semantic_member=semantic
+        tar -xzf "$scratch/$archive" -C "$scratch" --no-same-owner --no-same-permissions "$@" ${semantic_member:+"$semantic_member"} ||
             fail "could not unpack $archive"
 
         dest=${CAIRN_INSTALL_DIR:-${HOME:?HOME is required}/.local/bin}
@@ -126,11 +175,17 @@
         flock -x -w 30 9 || fail "another install is using $dest"
         staging=$(mktemp -d "$dest/.cairn-install.XXXXXXXX")
         for binary do
-            [ -s "$scratch/$binary" ] && [ -f "$scratch/$binary" ] && [ ! -L "$scratch/$binary" ] ||
+            if [ ! -s "$scratch/$binary" ] || [ ! -f "$scratch/$binary" ] || [ -L "$scratch/$binary" ]; then
                 fail "invalid archive member: $binary"
+            fi
             [ ! -d "$dest/$binary" ] || fail "destination is a directory: $dest/$binary"
             install -m 0755 -- "$scratch/$binary" "$staging/$binary" || fail "cannot stage $binary"
         done
+        if [ "$arch" = amd64 ]; then
+            stage_semantic
+        else
+            printf 'The ARM64 release supports keyword search. Search by meaning is available in the amd64 release.\n'
+        fi
         for binary do
             mv -fT -- "$staging/$binary" "$dest/$binary" || fail "cannot replace $dest/$binary"
         done

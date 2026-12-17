@@ -24,3 +24,5 @@ jobs:
       - run: python3 -B scripts/verify_docs.py
       - run: shellcheck install.sh scripts/build-release.sh scripts/test-release-installer.sh
       - run: sh scripts/test-release-installer.sh
+      - name: Check semantic release builder syntax
+        run: python3 -I -B scripts/build-curl-semantic.py --help
