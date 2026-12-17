@@ -141,6 +141,27 @@ indexing and try again. If the response continues to show keyword fallback,
 check the API log for worker errors. See
 [semantic discovery](semantic-discovery.md) for interpreting the result.
 
+The worker identity includes its effective OpenBLAS thread settings. CPU
+affinity, the visible CPU count, and the worker's runtime environment can
+change that identity even with the same model files. Run the installer and
+`cairn serve` with the same CPU set, including any limits configured in systemd
+or the container runtime.
+
+Compare `discovery.model_sha256` in the ready search response with the recorded
+`embed_model_sha256`. Read the recorded value from the API's state directory.
+Set `CAIRN_HOME` to that directory first if the API uses a custom path.
+
+```sh
+jq -er '.embed_model_sha256' \
+  "${CAIRN_HOME:-$HOME/.local/share/cairn}/semantic-rust/active-selection.json"
+```
+
+If the values differ or search falls back to keywords after a CPU or
+environment change, check the API's CPU set and worker settings first. Restore
+the intended settings and restart the API. To move to a different identity
+deliberately, follow [package staging and activation](semantic-package.md#staging)
+and [rebuild the index under the selected identity](persistent-semantic-retrieval.md#full-rebuild-under-the-selected-identity).
+
 To turn off the release worker, restart the API with
 `cairn serve --no-semantic-rust`. A service managed by systemd can set the
 same flag in its [service configuration](operator/daemon-deployment.md).
@@ -154,16 +175,18 @@ automatic worker selection, remove the flag and restart the API.
    Stop the API and dependent processes listed in
    [Upgrade the schema](operator/maintenance.md#upgrade-the-schema).
 2. Run the installer again with the same binary directory and `CAIRN_HOME`.
-   On x86-64, activation checks the recorded semantic model identity before
-   accepting a replacement. If that identity differs or an existing active
-   configuration lacks a valid selection record, keep the current install and
-   investigate using the [package guide](semantic-package.md#staging).
+   On x86-64, keep the CPU set used by the API. Activation checks the candidate
+   identity against the on-disk selection record. The comparison reads that
+   record alone, so check the live identity after restart. If the identities differ or
+   an existing active configuration lacks a valid selection record, keep the
+   current install and investigate using the [package guide](semantic-package.md#staging).
    Run `cairn version` and check its module version and revision against the
    [release tag](https://github.com/halbritt/cairn/releases).
 3. Apply any required [schema upgrade](operator/maintenance.md#upgrade-the-schema)
    before restarting the API and dependent processes. Restart connected clients
-   so they use the new executable. Use
-   [build identity](build-identity.md) to check the CLI and running API.
+   so they use the new executable. Use [build identity](build-identity.md) to
+   check the CLI and running API, then [check search by meaning](#check-search-by-meaning)
+   on x86-64 and compare the live identity with the selection record.
 
 Installing an older release replaces the binaries. If the store has already
 migrated, follow the [maintenance and restore procedures](operator/maintenance.md)

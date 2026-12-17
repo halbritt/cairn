@@ -32,7 +32,7 @@ Install the latest tagged release on Linux x86-64 or ARM64. On x86-64, install t
 curl -fsSL https://github.com/halbritt/cairn/releases/latest/download/install.sh | sh
 ```
 
-The download becomes available when the first release is published. You need PostgreSQL 16 or newer with `pgvector` for the selected PostgreSQL version. Follow the installer's package instructions, then [connect your agent](#connect-your-agent). See [install and upgrade](docs/install.md) for version selection and installation paths.
+You need PostgreSQL 16 or newer with `pgvector` for the selected PostgreSQL version. Follow the installer's package instructions, then [connect your agent](#connect-your-agent). See [install and upgrade](docs/install.md) for version selection and installation paths, or view the [v0.1.0 release](https://github.com/halbritt/cairn/releases/tag/v0.1.0).
 
 ### Build from source
 
