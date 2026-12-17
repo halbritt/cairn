@@ -91,7 +91,11 @@ Passing `--qualify` runs isolated Rule C qualification across the frozen
 19 ranking cases, stream cache restore, 15 positive embedding cases, and typed
 refusal cases inside the network-isolated disposable-HOME sandbox, then
 publishes a new `manifests/<sha256>/manifest.json` with observed `derivations`
-and `qualification.state = "qualified-rule-c"`.
+and `qualification.state = "qualified-rule-c"`. Each embedding case gets the
+API's exchange limit: 25 seconds for a query and 10 minutes for a document, the
+time the indexer allows one note. The two 65,536-byte documents are the
+slowest cases: up to a minute each on a 2021 desktop CPU and up to 100 seconds
+on a 2.2 GHz AVX2 cloud VM such as a Google Cloud e2-standard-4.
 
 Passing `--activate` writes owner-only `<destination>/active-embed.json` and
 `<destination>/active-selection.json` after verifying that any existing semantic

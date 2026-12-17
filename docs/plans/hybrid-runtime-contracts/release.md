@@ -56,10 +56,10 @@ affected by the change on the current generation.
 
 Include a document of 65,536 exclamation marks in maximum-size tests.
 Compare the Rust worker with the standalone oracle at 256 passages and
-pairwise difference at most `1e-6`. Record elapsed times and the respective
-90 s worker and 180 s oracle limits. The historical Python supervisor timed
-out at 90 s on this input. Keep that exception separate from numerical
-agreement.
+pairwise difference at most `1e-6`. Record elapsed times against the
+worker's 10-minute document limit and the oracle's 180 s limit. The historical
+Python supervisor timed out at its 90 s limit on this input. Keep that
+exception separate from numerical agreement.
 
 ## Work items and release gates
 

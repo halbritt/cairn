@@ -22,6 +22,14 @@ from semantic_acceptance_isolation import (
 )
 
 
+# Per-exchange limits shared with the Go supervisors, which semantic/limits_test.go
+# checks: semantic/command.go workerTimeout and semantic/embedding_command.go
+# documentTimeout. A document exchange covers the most token-dense
+# 65,536-byte note on a slower CPU; it detects a stalled worker.
+QUERY_EXCHANGE_SECONDS = 25
+DOCUMENT_EXCHANGE_SECONDS = 600
+
+
 class ComparisonFailure(RuntimeError):
     def __init__(self, message, *, evidence=None):
         super().__init__(message)
@@ -571,7 +579,11 @@ def embedding_rounds(isolation, command, cases, identity, role="tool"):
                 )
             reply = worker.exchange(
                 {key: case[key] for key in ("id", "operation", "text")},
-                timeout=90 if case["operation"] == "document" else 25,
+                timeout=(
+                    DOCUMENT_EXCHANGE_SECONDS
+                    if case["operation"] == "document"
+                    else QUERY_EXCHANGE_SECONDS
+                ),
             )
             validate_embedding(reply, case, identity)
             replies.append(reply)

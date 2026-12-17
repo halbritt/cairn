@@ -1,4 +1,5 @@
 """Package boundary tests. The small C process is a process fixture, not a model."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -293,6 +294,56 @@ class PackageTests(unittest.TestCase):
         deactivated = qualify.deactivate_staged(package, self.destination)
         self.assertTrue(deactivated['deactivated'])
         self.assertFalse(active_path.exists())
+
+
+class QualifyEmbedDeadlineTests(unittest.TestCase):
+    """Qualification allows each case the API's exchange limit, not a shorter one."""
+
+    def test_document_cases_get_the_indexer_document_limit(self):
+        qspec = importlib.util.spec_from_file_location('semantic_qualify', Path(__file__).with_name('semantic_qualify.py'))
+        qualify = importlib.util.module_from_spec(qspec)
+        sys.path.insert(0, str(Path(__file__).parent))
+        try:
+            qspec.loader.exec_module(qualify)
+            from semantic_fixture_cases import embedding_cases
+        finally:
+            sys.path.pop(0)
+        identity = {'model_sha256': 'e' * 64, 'algorithm': 'bge-original-passages/1', 'dimensions': 384}
+        unit = [1.0] + [0.0] * 383
+        calls = []
+
+        class Worker:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def exchange(self, request, *, timeout=25):
+                calls.append((request['operation'], request['id'], timeout))
+                reply = {'id': request['id'], 'identity': identity}
+                raw = request['text'].encode('utf-8')
+                if request['operation'] == 'query':
+                    reply.update(vector=unit, query_projection={
+                        'method': 'original-prefix/1', 'truncated': False, 'original_tokens': 1,
+                        'embedded_tokens': 1, 'prefix_bytes': len(raw),
+                        'prefix_sha256': hashlib.sha256(raw).hexdigest()})
+                elif request['operation'] == 'document':
+                    reply['passages'] = [{'span': {'offset': 0, 'length': len(raw)}, 'vector': unit}]
+                return reply
+
+            def close(self):
+                pass
+
+        qualify._RustLineProcess = Worker
+        cases = embedding_cases()
+        case0 = {'query': 'database storage', 'notes': [{'body': 'Use the private directory.'}]}
+        qualify._qualify_embed(None, ['worker'], cases, [], case0, None)
+        timeouts = {case_id: timeout for _op, case_id, timeout in calls}
+        documents = [case['id'] for case in cases if case['operation'] == 'document']
+        queries = [case['id'] for case in cases if case['operation'] == 'query']
+        self.assertIn('document-maximum-latin', documents)
+        self.assertEqual({timeouts[c] for c in documents}, {qualify.DOCUMENT_EXCHANGE_SECONDS})
+        self.assertEqual({timeouts[c] for c in queries}, {qualify.QUERY_EXCHANGE_SECONDS})
+        # The release's 255-window document took 98.55 s on an e2-standard-4.
+        self.assertGreater(qualify.DOCUMENT_EXCHANGE_SECONDS, 98.55)
 
 
 class TraceEffectsTests(unittest.TestCase):

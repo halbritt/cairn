@@ -9,7 +9,9 @@ import re
 import subprocess
 import tempfile
 
-from compare_semantic_workers import ComparisonFailure, JsonLineProcess
+from compare_semantic_workers import (
+    ComparisonFailure, DOCUMENT_EXCHANGE_SECONDS, JsonLineProcess, QUERY_EXCHANGE_SECONDS,
+)
 from semantic_acceptance_isolation import IsolationError, SemanticIsolation, WORKER_ENV
 from semantic_fixture_cases import embedding_cases, ranking_cases
 
@@ -216,7 +218,9 @@ def _qualify_embed(iso, embed_argv, embed_cases, refusal_cases, case0, _rank_sco
         for item in embed_cases:
             op = item['operation']
             proc = q_proc if op == 'query' else d_proc
-            rep = proc.exchange({'id': item['id'], 'operation': op, 'text': item['text']}, timeout=90 if op == 'document' else 25)
+            # The API indexer allows each note the same document limit.
+            seconds = DOCUMENT_EXCHANGE_SECONDS if op == 'document' else QUERY_EXCHANGE_SECONDS
+            rep = proc.exchange({'id': item['id'], 'operation': op, 'text': item['text']}, timeout=seconds)
             if rep.get('identity') != q_ident or 'error' in rep:
                 raise ValueError(f'positive embed case {item["id"]} failed')
             if op == 'query':

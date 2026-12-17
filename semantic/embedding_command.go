@@ -15,6 +15,15 @@ import (
 
 const embeddingFrameLimit = 4 * 1024 * 1024
 
+// documentTimeout bounds one document exchange, including a cold worker start.
+// It detects a stalled worker; it is not a speed target. The worker runs each
+// window through the model separately, so the slowest admissible note (65,536
+// one-byte tokens: 256 windows of 288 tokens) takes minutes on a slower CPU.
+// See docs/persistent-semantic-retrieval.md. Installation qualification applies
+// the same limit (DOCUMENT_EXCHANGE_SECONDS in scripts/compare_semantic_workers.py),
+// and indexLease outlasts it.
+const documentTimeout = 10 * time.Minute
+
 type embeddingLane struct {
 	mu     sync.Mutex
 	worker *streamWorkerProcess
@@ -92,9 +101,8 @@ func (e *CommandEmbedder) call(ctx context.Context, lane *embeddingLane, operati
 	defer lane.mu.Unlock()
 	limit := workerTimeout
 	if operation == "document" {
-		// A maximum-size note can take longer than an interactive exchange.
-		// Stay below the index job's two-minute lease, leaving time to publish.
-		limit = 90 * time.Second
+		// A maximum-size note can take minutes on a slower CPU.
+		limit = documentTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()

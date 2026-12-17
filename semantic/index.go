@@ -71,18 +71,23 @@ func OpenIndex(ctx context.Context, dsn string, model Embedder) (*Index, error) 
 }
 func (i *Index) Close() { i.pool.Close() }
 
+// indexLease outlasts the per-note embedding deadline and leaves time to
+// publish, so a slow but live attempt still holds its lease when it publishes.
+const indexLease = documentTimeout + 2*time.Minute
+
 // Step leases one due source, embeds outside the transaction, then publishes
-// only if the exact source and lease remain current. Interrupted work is due
-// again after two minutes. An edit clears the lease and supersedes old work.
+// only if the exact source and lease remain current. Embedding one note is
+// bounded by documentTimeout. Interrupted work is due again when its lease
+// expires. An edit clears the lease and supersedes old work.
 func (i *Index) Step(ctx context.Context) (bool, error) {
 	lease := uuid.NewString()
 	var id string
 	// Sources without a searchable document under this identity (new, edited or
 	// restored) go first; refreshes of a document that is still searchable, as
 	// queued by semantic-requeue, wait behind them.
-	err := i.pool.QueryRow(ctx, `UPDATE cairn.semantic_job SET lease_id=$1,lease_until=clock_timestamp()+interval '2 minutes'
+	err := i.pool.QueryRow(ctx, `UPDATE cairn.semantic_job SET lease_id=$1,lease_until=clock_timestamp()+make_interval(secs=>$3)
  WHERE record_id=(SELECT j.record_id FROM cairn.semantic_job j WHERE j.retry_at<=clock_timestamp() AND (j.lease_until IS NULL OR j.lease_until<clock_timestamp())
- ORDER BY EXISTS(SELECT 1 FROM cairn.semantic_document d WHERE d.record_id=j.record_id AND d.model_sha256=$2),j.retry_at,j.record_id FOR UPDATE OF j SKIP LOCKED LIMIT 1) RETURNING record_id::text`, lease, i.identity.ModelSHA256).Scan(&id)
+ ORDER BY EXISTS(SELECT 1 FROM cairn.semantic_document d WHERE d.record_id=j.record_id AND d.model_sha256=$2),j.retry_at,j.record_id FOR UPDATE OF j SKIP LOCKED LIMIT 1) RETURNING record_id::text`, lease, i.identity.ModelSHA256, indexLease.Seconds()).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -99,7 +104,9 @@ func (i *Index) Step(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, i.retry(ctx, id, lease, err)
 	}
-	passages, err := i.model.Document(ctx, body)
+	embedCtx, cancel := context.WithTimeout(ctx, documentTimeout)
+	passages, err := i.model.Document(embedCtx, body)
+	cancel()
 	if err != nil {
 		return true, i.retry(ctx, id, lease, err)
 	}

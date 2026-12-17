@@ -54,8 +54,9 @@ vectors when the payload is excluded; ordinary deletion cascades through the
 derived rows. SQL deletion retains the existing limitations for dead tuples,
 WAL and backups.
 
-Each indexing attempt has a two-minute lease. It reads the source, embeds outside
-the transaction, and locks the current record followed by the job before
+Each indexing attempt holds a 12-minute lease: the 10-minute embedding limit
+plus two minutes to publish. It reads the source, embeds outside the
+transaction, and locks the current record followed by the job before
 publishing. It verifies the lease, active lifecycle, version, body and payload
 availability. An edit supersedes unfinished work. A failed attempt is retried
 after a persisted delay that increases by five seconds to a maximum of five
@@ -87,9 +88,9 @@ therefore stay searchable throughout, and coverage never drops. One statement
 adds every absent job, so an interrupted call queues all or nothing. A repeated
 call adds only the jobs that are missing and leaves pending, leased and
 backed-off jobs as they are. If the API stops mid-rebuild, the jobs remain in
-place. A stranded lease becomes due again after two minutes, and the restarted
-indexer finishes the queue. The rebuild is complete when no job remains and
-every current document's `indexed_at` is later than the requeue.
+place. A stranded job becomes due again when its 12-minute lease expires, and
+the restarted indexer finishes the queue. The rebuild is complete when no job
+remains and every current document's `indexed_at` is later than the requeue.
 
 ## Model and process ownership
 
@@ -106,10 +107,22 @@ model, native runtime and source identities it was staged from.
 The API owns separate persistent worker processes for query and document
 embedding. Background work cannot occupy the query worker. A concurrent query
 that finds its worker busy falls back immediately. Indexed search has a
-two-second deadline; document exchanges allow up to 90 seconds, below the
-two-minute job lease, so maximum-size sources have time to finish.
-The API cancels, reaps and joins both workers on shutdown. Workers receive a
-restricted environment without the database DSN and use prepared local files.
+two-second deadline. The API cancels, reaps and joins both workers on shutdown.
+Workers receive a restricted environment without the database DSN and use
+prepared local files.
+
+Embedding one note may take up to 10 minutes, including a cold worker start.
+The limit detects a stalled worker; it is not a speed target. The worker runs
+each window through the model separately, so the time depends on the number
+and size of windows and on CPU speed. The slowest notes are 65,536 bytes of
+one-character tokens, such as a long run of punctuation: 256 windows of 288
+tokens. Such a note takes about 100 seconds on a 2021 desktop CPU (Intel
+i5-11400F) and two to three minutes on a 2.2 GHz AVX2 cloud VM such as a
+Google Cloud e2-standard-4.
+[Installation qualification](semantic-package.md#staging) gives its test
+documents the same limit. If a note exceeds the limit on a slow host, the
+indexer retries it with the usual backoff. Until it succeeds, the note is
+missing from search by meaning; keyword search still finds it.
 
 ## Ranking and delivery
 

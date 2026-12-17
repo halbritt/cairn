@@ -55,10 +55,11 @@ configured `executable` with separate query and document processes and the
 existing asynchronous index owner. Go does not choose or check the executable's
 name; staged packages use `cairn-semantic-rank` for `rank` and `stream` and
 `cairn-semantic-embed` for `embed`. Rank/query requests retain their 25-second
-deadline; document exchanges retain 90 seconds. Earlier caller cancellation still
-wins. Cold model initialization is inside those deadlines. Qualify the chosen
-native binary and build profile through Go; valid paths alone do not establish
-that a cold request completes in time.
+deadline; document exchanges allow 10 minutes, the time a maximum-size note can
+need on a slower CPU. Earlier caller cancellation still wins. Cold model
+initialization is inside those deadlines. Qualify the chosen native binary and
+build profile through Go; valid paths alone do not establish that a cold request
+completes in time.
 
 Go supplies the six explicit `--model-dir`, `--ort-runtime`, `--openblas`,
 `--gfortran`, `--quadmath` and `--source-root` arguments without a shell. Children
@@ -433,9 +434,10 @@ read-only, with `ST_RDONLY` checked for every declared destination; broad owner
 state, host `/proc`, writable shadows and escaping symlinks are refused.
 Runtime dependencies and declared mounts still require review.
 
-Opt-in Go smoke tests execute inside this outer boundary, then launch the unchanged production commands with
-their normal sanitized environments and 25/90-second request deadlines. Go's
-supervision source and the two-second index retrieval timeout are unchanged.
+Opt-in Go smoke tests execute inside this outer boundary, then launch the
+unchanged production commands with their normal sanitized environments and
+their 25-second and 10-minute request deadlines. Go's supervision source and
+the two-second index retrieval timeout are unchanged.
 
 The observer follows actual descendants and records executable and mapped
 library inodes/device IDs/hashes, correlated by role/mode and launcher PID/start.
