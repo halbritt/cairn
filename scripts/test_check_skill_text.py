@@ -152,6 +152,34 @@ class SkillTextTest(unittest.TestCase):
         self.change('SKILL.md', 'Refresh an expired search.', 'Refresh an expired search. Use the `handoff` skill.')
         self.assertProblem('names the handoff skill')
 
+    def test_repository_coordinator_skill_passes(self):
+        self.assertEqual(check_skill_text.check(check_skill_text.COORDINATOR_SKILL), [])
+
+    def test_coordinator_skill_checks_content_and_links(self):
+        scratch = tempfile.TemporaryDirectory(prefix='cairn-coordinator-text-')
+        self.addCleanup(scratch.cleanup)
+        coord = Path(scratch.name) / 'cairn-coordinator'
+        shutil.copytree(check_skill_text.COORDINATOR_SKILL, coord)
+        skill_md = coord / 'SKILL.md'
+        original = skill_md.read_text()
+        for old, new, needle in (
+                ('name: cairn-coordinator\n', 'name: other\n', 'front matter name must be cairn-coordinator'),
+                ('Keep the user\'s objective', 'In Codex, keep the user\'s objective', 'contains a harness name'),
+                ('Keep the user\'s objective', 'Check ~/.local/share/cairn first.', 'contains a machine path'),
+                ('`cairn_agents`', '`cairn_bogus`', 'names cairn_bogus, which Cairn does not serve'),
+                ('Keep the user\'s objective', 'See [missing](references/missing.md).', 'is not inside the skill'),
+                ('Keep the user\'s objective', 'Use the `cairn` skill.', 'names the cairn skill'),
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(old, original)
+                skill_md.write_text(original.replace(old, new, 1))
+                problems = check_skill_text.check(coord)
+                self.assertTrue(any(needle in problem for problem in problems), problems)
+                skill_md.write_text(original)
+        (coord / 'extra.md').write_text('# Extra\n')
+        problems = check_skill_text.check(coord)
+        self.assertTrue(any('extra.md: nothing links to it from SKILL.md' in problem for problem in problems), problems)
+
 
 if __name__ == '__main__':
     unittest.main()

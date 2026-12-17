@@ -7,6 +7,7 @@ build:
 	go build -o bin/cairn-stage-lifecycle ./cmd/cairn-stage-lifecycle
 	go build -o bin/cairn-codex-launch ./cmd/cairn-codex-launch
 	go build -o bin/cairn-campaign-launch ./cmd/cairn-campaign-launch
+	go build -o bin/cairn-term-launch ./cmd/cairn-term-launch
 test:
 	go test ./...
 	$(MAKE) test-python
@@ -33,7 +34,7 @@ contract:
 check:
 	go vet ./...
 	go run ./internal/apicontract/cmd/cairn-contract -check
-	test -z "$$(gofmt -l core cmd runner localapi artifacts mcpapi semantic integrations internal)"
+	test -z "$$(gofmt -l plugin_assets.go plugin_assets_test.go core cmd runner localapi artifacts mcpapi semantic integrations internal)"
 	python3 -B scripts/check_design_sources.py
 	python3 -B scripts/verify_docs.py
 	python3 -B scripts/check_skill_text.py

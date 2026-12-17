@@ -345,7 +345,7 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
         download "$assets/$archive" "$scratch/$archive" || fail "could not download $archive for $version"
         (cd "$scratch" && sha256sum --check --strict --status checksum) || fail "checksum mismatch for $archive"
 
-        set -- cairn cairn-lifecycle cairn-stage-lifecycle cairn-codex-launch cairn-campaign-launch
+        set -- cairn cairn-lifecycle cairn-stage-lifecycle cairn-codex-launch cairn-campaign-launch cairn-term-launch
         semantic_member=
         [ "$semantic" != pending ] || semantic_member=semantic
         tar -xzf "$scratch/$archive" -C "$scratch" --no-same-owner --no-same-permissions "$@" ${semantic_member:+"$semantic_member"} ||

@@ -149,7 +149,7 @@ path_without() {
 }
 
 make_archive() {
-    set -- "$1" cairn cairn-lifecycle cairn-stage-lifecycle cairn-codex-launch cairn-campaign-launch
+    set -- "$1" cairn cairn-lifecycle cairn-stage-lifecycle cairn-codex-launch cairn-campaign-launch cairn-term-launch
     contents=$1
     shift
     for binary do
@@ -260,7 +260,9 @@ reject_text 'Search by meaning is off'
 expect_one_stage
 grep ' semantic$' "$scratch/unpacked"
 test -x "$CAIRN_INSTALL_DIR/cairn"
+test -x "$CAIRN_INSTALL_DIR/cairn-term-launch"
 test "$(cat "$CAIRN_INSTALL_DIR/cairn")" = original
+test "$(cat "$CAIRN_INSTALL_DIR/cairn-term-launch")" = original
 
 make_archive upgrade
 FIXTURE_MACHINE=aarch64 CAIRN_RELEASE_URL=https://release-fixture.invalid/ expect_success v0.1.0
@@ -268,6 +270,7 @@ grep -F 'The ARM64 release supports keyword search' "$scratch/result"
 grep -Fx 'https://release-fixture.invalid/download/v0.1.0/cairn-linux-arm64.tar.gz' "$scratch/requests"
 reject_text 'Search by meaning is off'
 test "$(cat "$CAIRN_INSTALL_DIR/cairn")" = upgrade
+test "$(cat "$CAIRN_INSTALL_DIR/cairn-term-launch")" = upgrade
 
 # Integrity failures refuse the install whether or not search by meaning can run.
 make_archive corrupt
@@ -275,6 +278,7 @@ printf 'modified\n' >> "$scratch/assets/cairn-linux-amd64.tar.gz"
 expect_failure 'checksum mismatch'
 BWRAP_REFUSED=1 expect_failure 'checksum mismatch'
 test "$(cat "$CAIRN_INSTALL_DIR/cairn")" = upgrade
+test "$(cat "$CAIRN_INSTALL_DIR/cairn-term-launch")" = upgrade
 test ! -e "$scratch/stages"
 
 # So does a worker package that fails the staging script's own integrity check.
@@ -283,6 +287,7 @@ REAL_STAGE=1 expect_failure 'cairn install: search-by-meaning integrity check fa
 expect_line 'semantic package integrity check failed: unsupported build receipt'
 reject_text 'Search by meaning is off'
 test "$(cat "$CAIRN_INSTALL_DIR/cairn")" = upgrade
+test "$(cat "$CAIRN_INSTALL_DIR/cairn-term-launch")" = upgrade
 
 # A failed self-test still installs Cairn with keyword search and a retry command.
 make_archive unqualified

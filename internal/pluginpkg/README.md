@@ -2,8 +2,8 @@
 
 Call `pluginpkg.Render(source, opts)` with an asset filesystem containing
 `skills/cairn/`, `skills/cairn-coordinator/` and, for OpenCode,
-`integrations/opencode/plugin.js`. Use the asset revision that ships with the
-installer. The installer or release bundle supplies these assets. The renderer
+`integrations/opencode/plugin.js`. `cairn.PluginAssets()` returns the embedded
+`fs.FS` in that shape. The renderer
 takes the harness and access strings from the installation record, its ID, and
 the stable absolute paths of `cairn` and `cairn-lifecycle`.
 

@@ -14,7 +14,7 @@ trap 'rm -rf "$stage"' 0
 trap 'exit 1' HUP INT TERM
 
 for arch in amd64 arm64; do
-    for binary in cairn cairn-lifecycle cairn-stage-lifecycle cairn-codex-launch cairn-campaign-launch; do
+    for binary in cairn cairn-lifecycle cairn-stage-lifecycle cairn-codex-launch cairn-campaign-launch cairn-term-launch; do
         file=$stage/$binary
         CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -buildvcs=true -trimpath -o "$file" "./cmd/$binary"
         go version -m "$file" | awk -v tag="$version" -v revision="$revision" '
@@ -30,7 +30,7 @@ for arch in amd64 arm64; do
         semantic_member=semantic
     fi
     tar -czf "$out/cairn-linux-$arch.tar.gz" LICENSE -C "$stage" \
-        cairn cairn-lifecycle cairn-stage-lifecycle cairn-codex-launch cairn-campaign-launch \
+        cairn cairn-lifecycle cairn-stage-lifecycle cairn-codex-launch cairn-campaign-launch cairn-term-launch \
         ${semantic_member:+"$semantic_member"}
 done
 

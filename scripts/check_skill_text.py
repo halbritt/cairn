@@ -28,6 +28,8 @@ from check_skill_profiles import MEMORY, MESSAGING  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 SKILL = REPO / 'skills/cairn'
+COORDINATOR_SKILL = REPO / 'skills/cairn-coordinator'
+SKILLS = (SKILL, COORDINATOR_SKILL)
 KNOWN = frozenset(MEMORY + MESSAGING)
 MESSAGING_ONLY = frozenset(MESSAGING)
 GUARD = re.compile(r"(?<!not )(?<!n't )\b(?:needs?|requires?)\b[^.]{0,20}\bmessaging tools\b"
@@ -63,7 +65,7 @@ def anchors(text):
     return found
 
 
-def frontmatter_problems(text):
+def frontmatter_problems(text, expected_name='cairn', require_quoted_description=True):
     match = re.match(r'---\n(.*?)\n---\n', text, re.S)
     if not match:
         return ['SKILL.md: has no front matter']
@@ -78,17 +80,21 @@ def frontmatter_problems(text):
             problems.append(f'SKILL.md:{number}: front matter repeats {key}')
         seen[key] = value
         if key == 'description':
-            try:
-                seen[key] = json.loads(value) if value.startswith('"') else None
-            except ValueError:
+            if value.startswith('"'):
+                try:
+                    seen[key] = json.loads(value)
+                except ValueError:
+                    seen[key] = None
+            elif require_quoted_description or value.startswith(('>', '|', "'", '{', '[')) or ': ' in value or ' #' in value:
                 seen[key] = None
             if not isinstance(seen[key], str):
-                problems.append(f'SKILL.md:{number}: description must be one double-quoted string')
+                message = 'description must be one double-quoted string' if require_quoted_description else 'description must be one plain or double-quoted string'
+                problems.append(f'SKILL.md:{number}: {message}')
                 seen[key] = ''
     if set(seen) != {'name', 'description'}:
         problems.append(f'SKILL.md: front matter must hold only name and description, not {sorted(seen)}')
-    if seen.get('name') != 'cairn':
-        problems.append('SKILL.md: front matter name must be cairn')
+    if seen.get('name') != expected_name:
+        problems.append(f'SKILL.md: front matter name must be {expected_name}')
     if not 0 < len(str(seen.get('description', '')).strip()) <= 1024:
         problems.append('SKILL.md: the description must be 1 to 1024 characters')
     return problems
@@ -113,16 +119,24 @@ def guard_scan(text):
             prose += ' ' + line
 
 
-def check(skill=SKILL):
+def check(skill=SKILL, messaging_required=None):
     skill = Path(skill)
+    if messaging_required is None:
+        messaging_required = skill.name == 'cairn-coordinator'
+    expected_name = 'cairn-coordinator' if messaging_required else 'cairn'
     files = {path.relative_to(skill).as_posix(): path.read_text() for path in sorted(skill.rglob('*.md'))}
-    problems = frontmatter_problems(files.get('SKILL.md', ''))
+    problems = frontmatter_problems(
+        files.get('SKILL.md', ''),
+        expected_name=expected_name,
+        require_quoted_description=not messaging_required,
+    )
     # A reference whose introduction, before its first section, carries the guard in prose.
     gated_files = set()
-    for name, text in files.items():
-        intro = ''.join(' ' + line for _, line, fenced, _ in guard_scan(text.split('\n## ', 1)[0]) if not fenced)
-        if name != 'SKILL.md' and GUARD.search(intro):
-            gated_files.add(name)
+    if not messaging_required:
+        for name, text in files.items():
+            intro = ''.join(' ' + line for _, line, fenced, _ in guard_scan(text.split('\n## ', 1)[0]) if not fenced)
+            if name != 'SKILL.md' and GUARD.search(intro):
+                gated_files.add(name)
     edges = {}
     for name, text in files.items():
         where = PurePosixPath(name).parent
@@ -151,7 +165,7 @@ def check(skill=SKILL):
         for number, line, fenced, before in guard_scan(text):
             spot = f'{name}:{number}'
             def guarded(position):
-                return name in gated_files or bool(GUARD.search(before + ' ' + ('' if fenced else line[:position])))
+                return messaging_required or name in gated_files or bool(GUARD.search(before + ' ' + ('' if fenced else line[:position])))
             for pattern, kind in FORBIDDEN:
                 match = pattern.search(line)
                 if match:
@@ -167,7 +181,7 @@ def check(skill=SKILL):
                     problems.append(f'{spot}: names `{match.group(0)}` before the text says it needs the messaging tools')
             for match in SKILL_NAME.finditer(line):
                 other = match.group(1) or match.group(2)
-                if other != 'cairn':
+                if other != expected_name:
                     problems.append(f'{spot}: names the {other} skill, which this package does not ship')
             if fenced or DEFINITION.match(line):
                 continue
@@ -205,16 +219,20 @@ def check(skill=SKILL):
 
 
 def main(argv):
-    skill = Path(argv[1]) if len(argv) > 1 else SKILL
-    problems = check(skill)
-    if problems:
-        print(f'{skill} cannot ship unchanged to every harness:', file=sys.stderr)
-        for problem in problems:
-            print(f'  {problem}', file=sys.stderr)
-        return 1
-    print(f'{skill.relative_to(REPO) if skill.is_relative_to(REPO) else skill}: '
-          f'text is harness-neutral and reads with memory tools only.')
-    return 0
+    targets = [Path(argv[1])] if len(argv) > 1 else list(SKILLS)
+    failed = False
+    for skill in targets:
+        problems = check(skill)
+        if problems:
+            failed = True
+            print(f'{skill} cannot ship unchanged to every harness:', file=sys.stderr)
+            for problem in problems:
+                print(f'  {problem}', file=sys.stderr)
+        else:
+            label = skill.relative_to(REPO) if skill.is_relative_to(REPO) else skill
+            scope = 'messaging tools' if skill.name == 'cairn-coordinator' else 'memory tools only'
+            print(f'{label}: text is harness-neutral and reads with {scope}.')
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':

@@ -22,6 +22,7 @@ before landing changes.
 | Isolated sandboxed checks | `make test-isolated` (`scripts/test_hybrid_runtime_operations.py`) |
 | OpenCode adapter | Node checks and affected integration fixtures |
 | Release installer (`install.sh`) | `mise run test:installer` (`sh scripts/test-release-installer.sh`) and `shellcheck install.sh` |
+| Release archives (`scripts/build-release.sh`) | `python3 -B -m unittest scripts/test_build_release.py` and `shellcheck scripts/build-release.sh` |
 | Documentation | `python3 scripts/verify_docs.py` plus manual source/example review |
 | Cairn skill | `python3 -B scripts/check_skill_text.py` (part of `make check`) |
 
@@ -34,7 +35,9 @@ does not run the Go or Python test suites.
 
 `skills/cairn` is the source of the Cairn skill for every harness and install
 route, including Windows, where only the memory tools exist. Copy the folder
-unchanged; do not edit a copy.
+unchanged; do not edit a copy. `skills/cairn-coordinator` is checked with the
+same neutrality, tool-name, link and reachability rules, with messaging tools
+expected directly.
 `check_skill_text.py` fails when:
 
 - the front matter holds anything but one `name: cairn` and one

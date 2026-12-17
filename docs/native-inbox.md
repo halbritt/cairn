@@ -855,9 +855,10 @@ by their owners.
 ## Terminal wake launcher
 
 Agy has no native route for queueing a prompt to an idle session; the terminal
-is the only way in. `cairn-term-launch` (Go, `cmd/cairn-term-launch`) runs the
-agent on a pseudo-terminal that it owns and relays the user's terminal to it.
-Put it behind the agent command:
+is the only way in. `cairn-term-launch` (Go, `cmd/cairn-term-launch`, built by
+`make build` and shipped with release archives) runs the agent on a
+pseudo-terminal that it owns and relays the user's terminal to it. Put it behind
+the agent command:
 
 ```sh
 #!/bin/sh
