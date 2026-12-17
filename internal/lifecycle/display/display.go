@@ -86,16 +86,17 @@ func Sanitize(text string, maxBytes int) string {
 //
 //   - claude: systemMessage is the documented user-warning hook field;
 //     memoryhook already relies on it as display-only.
-//   - opencode: proven by construction — the Cairn plugin intercepts
-//     systemMessage and shows a TUI toast, never writing tool results.
 //   - codex: the installed binary's post-tool-use.command.output schema
 //     accepts systemMessage (additionalProperties:false), but no loopback
 //     run has proven Codex keeps it out of response_item history/compaction,
 //     so Codex stays on the model-context fallback until that proof exists.
+//   - opencode: OpenCode 2 runs the Cairn plugin in its server, where no
+//     owner-only display exists (a toast needs a separate TUI plugin), so
+//     the cue goes to model context.
 //   - agy, hermes, muse, unknown: no proven native display channel.
 func SupportsNativeDisplay(harness string) bool {
 	switch harness {
-	case "claude", "opencode":
+	case "claude":
 		return true
 	default:
 		return false

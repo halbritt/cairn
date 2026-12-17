@@ -129,7 +129,7 @@ The feature references below cover behavior, configuration, and failure paths.
 - [Agy MCP configuration](agy.md)
 - [Ambient memory in Claude Code](claude-lifecycle.md)
 - [Ambient memory in Codex](codex-lifecycle.md)
-- [Historical ambient memory in OpenCode V1](opencode-lifecycle.md)
+- [Automatic recall, capture and inbox delivery in OpenCode 2](opencode-lifecycle.md)
 - [Hermes shared memory](hermes-lifecycle.md)
 - [Native OpenCode tools](opencode-tools.md)
 - [Installed lifecycle generations](lifecycle-bundles.md)

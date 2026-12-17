@@ -108,12 +108,15 @@ unit or an unreadable final state retains the hold.
 ## Native interactive cancellation (keep off by default)
 
 Native cancellation (`opencode_cancel_enabled`) remains **off by default** in
-installed configurations. OpenCode is the only attesting adapter; Codex, Claude
-and Hermes cancellation is unsupported. `opencode_cancel_enabled` stays off
+installed configurations. The OpenCode 1 coordination plugin was the only
+attesting adapter. OpenCode 2 does not load it, and the
+[OpenCode 2 plugin](opencode-lifecycle.md) provides no cancellation bridge, tool
+capture or shell markers, so no current adapter attests cancellable turns. The
+host side described below remains. Codex, Claude and Hermes cancellation is
+unsupported. `opencode_cancel_enabled` stays off
 by default because exclusive cancellable OpenCode turns hard-refuse all
 non-`bash` tools (`read`, `edit`, `write`, MCP) in
-`internal/lifecycle/coordination/hook_session.go` (and
-`integrations/opencode/coordination.ts`), and externally killed `bash` trees
+`internal/lifecycle/coordination/hook_session.go`, and externally killed `bash` trees
 never emit `TurnEnd`, leaving deliveries held until manual reconciliation. The
 OpenCode host adapter retains the explicit opt-in installer flag
 `--opencode-cancel-trial` (which writes `opencode_cancel_enabled: true`)

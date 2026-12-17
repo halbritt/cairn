@@ -85,11 +85,16 @@ class NativeOpenCode:
             shutil.copytree(zod_package(), modules / "zod")
         self.permissions = permissions
 
-    def run(self, calls, *, extra_env=None, unadvertised=()):
-        return self._run({"calls": calls, "unadvertised": list(unadvertised)}, extra_env, 65)
+    def run(self, calls, *, extra_env=None, unadvertised=(), extra_requests=0):
+        """Run one turn; extra_requests allows model requests beyond the scripted calls and final reply."""
+        return self._run({"calls": calls, "unadvertised": list(unadvertised), "extra_requests": extra_requests},
+                         extra_env, 65)
 
     def run_sessions(self, rounds):
-        """Run several native turns through one private server, optionally resuming a prior turn."""
+        """Run several native turns through one private server.
+
+        A round may resume a prior turn's session and may compact it first.
+        """
         return self._run({"rounds": rounds}, None, 125)
 
     def _run(self, request, extra_env, timeout):
@@ -164,6 +169,7 @@ def run_isolated(binary, request):
     final_messages = []
     requests = 0
     call_count = 0
+    extra_requests = 0
 
     def fill(value, messages):
         if isinstance(value, dict):
@@ -190,7 +196,7 @@ def run_isolated(binary, request):
                 self.send_error(400)
                 return
             payload = json.loads(self.rfile.read(length))
-            if requests > call_count + 2:
+            if requests > call_count + 2 + extra_requests:
                 errors.append("Scripted provider request budget exhausted")
                 self.send_error(429)
                 return
@@ -223,10 +229,11 @@ def run_isolated(binary, request):
             self.end_headers()
             self.wfile.write(data)
 
-    def start_turn(turn_calls):
-        nonlocal requests, call_count
+    def start_turn(turn_calls, extra=0):
+        nonlocal requests, call_count, extra_requests
         calls.extend(turn_calls)
         call_count = len(turn_calls)
+        extra_requests = extra
         requests = 0
         declared.clear()
         final_messages.clear()
@@ -239,7 +246,7 @@ def run_isolated(binary, request):
                 "messages": list(final_messages), "requests": requests}
 
     def run_turn(turn_calls):
-        start_turn(turn_calls)
+        start_turn(turn_calls, request.get("extra_requests", 0))
         command = [binary, "run", "--standalone", "--format", "json", "--agent", "build",
                    "--model", "fixture/probe", "--print-logs", "--title", "Cairn native fixture"]
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as events_file:
@@ -257,7 +264,7 @@ def run_isolated(binary, request):
         assert len(sessions) == 1, sessions
         return finish_turn(turn_calls, sessions.pop(), results)
 
-    def run_server_turn(turn_calls, url, env, session):
+    def run_server_turn(turn_calls, url, env, session, compact=False):
         # Explicit session operations keep the server and its plugin instance alive across turns.
         def api(method, path, data=None, timeout=10):
             command = [binary, "api", "--server", url, method, path]
@@ -272,7 +279,17 @@ def run_isolated(binary, request):
 
         if session is None:
             session = api("POST", "/api/session", {"title": "Cairn native fixture", "agent": "build"})["id"]
-        start_turn(turn_calls)
+        # The compaction model request can be retried once for its summary template.
+        start_turn(turn_calls, 2 if compact else 0)
+        if compact:
+            # A manual compaction runs as its own control turn before the prompt.
+            api("POST", f"/api/session/{session}/compact", {})
+            deadline = time.monotonic() + 25
+            while not any(message["type"] == "compaction" and message.get("status") in ("completed", "failed")
+                          for message in api("GET", f"/api/session/{session}/message?limit=100")):
+                if time.monotonic() > deadline:
+                    raise AssertionError(("Compaction did not finish", session))
+                time.sleep(0.1)
         prompt = api("POST", f"/api/session/{session}/prompt", {"text": "Run the scripted fixture."})
         # Inspect messages from this prompt; idle state can change across a resumed session.
         deadline = time.monotonic() + 25
@@ -294,6 +311,8 @@ def run_isolated(binary, request):
         else:
             pending = api("GET", f"/api/session/{session}/permission")
             raise AssertionError(("Native session did not finish", session, requests, list(calls), pending, messages[:2]))
+        # The reply is stored before the session's idle hooks finish; wait for them too.
+        api("POST", f"/api/experimental/session/{session}/wait", {}, timeout=25)
         expected = {call[0] for call in turn_calls}
         results = {}
         for message in messages:
@@ -324,7 +343,7 @@ def run_isolated(binary, request):
             with shared_server(binary) as (url, env):
                 for entry in request["rounds"]:
                     session = turns[entry["resume"]]["session"] if "resume" in entry else None
-                    turns.append(run_server_turn(entry["calls"], url, env, session))
+                    turns.append(run_server_turn(entry["calls"], url, env, session, entry.get("compact", False)))
             return turns
         finally:
             server.shutdown()

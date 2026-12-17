@@ -713,13 +713,6 @@ def check(binary, root, repo, api_call):
             subprocess.run([str(script), "coordination", "watch", "--config-dir", str(root / "native-claude-engine/bindings"), "--once"], check=True, capture_output=True, timeout=15)
             assert not api_call("bob", "agents", "list", "--harness", "claude")["agents"]
             print("Installed Claude hooks associated the actual native conversation with its fresh wake")
-        if os.environ.get("CAIRN_NODE_BINARY"):
-            opencode_config = configs / "opencode-probe.json"
-            opencode_config.write_text(json.dumps(dict(json.loads(config.read_text()), harness="opencode", binding="opencode-probe", state_dir=str(root / "opencode-state"))))
-            subprocess.run([os.environ["CAIRN_NODE_BINARY"], str(Path(__file__).with_name("check_opencode_coordination.mjs")), str(root / "opencode-plugin"), str(script), "coordination", str(opencode_config)], check=True, timeout=30)
-            records = api_call("bob", "agents", "list", "--harness", "opencode", "--include-offline")["agents"]
-            records = [a for a in records if a['native_session_id'] == 'ses_coordination']
-            assert len(records) == 1 and records[0]["stopped"] and records[0]["metadata"]["observed_model"] == "fixture/probe"
         if os.environ.get("CAIRN_CODEX_BINARY"):
             from check_codex_inbox import check as check_codex_inbox
             check_codex_inbox(os.environ['CAIRN_CODEX_BINARY'], root / 'codex-native-inbox', json.loads(config.read_text()), api_call)

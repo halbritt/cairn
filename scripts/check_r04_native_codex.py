@@ -19,10 +19,9 @@ import time
 import unittest
 import uuid
 
-from check_r04_native_opencode import digest, native_api_fixture, successful_execs, wait_for
 from codex_app_server_session import CodexAppServerSession, StdioWire
 from codex_loopback_fixture import LoopbackResponsesServer, message_item, write_loopback_config_toml
-from r04_fixture_support import InstalledTools, R04HostWiringTests, encoded, overwrite_fixture, pin
+from r04_fixture_support import InstalledTools, R04HostWiringTests, encoded, overwrite_fixture, pin, digest, native_api_fixture, successful_execs, wait_for
 
 
 MODEL = 'r04-local-fixture'

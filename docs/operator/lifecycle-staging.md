@@ -428,8 +428,8 @@ publication.
 
 ### Staged OpenCode adapters
 
-This section describes the deprecated OpenCode V1 hook interface. Current V2
-native tool checks use the [standalone tool fixture](../opencode-tools.md#verify).
+The staged plugin is the [OpenCode 2 lifecycle plugin](../opencode-lifecycle.md).
+Native tool checks use the [standalone tool fixture](../opencode-tools.md#verify).
 
 OpenCode plugins run each callback's exact argv from the `commands` field of
 their configuration. With every selected profile unbound, start and prompt
@@ -447,7 +447,7 @@ An OpenCode hook plan uses the fields above with these differences:
 | --- | --- |
 | `settings` | Independent pin for the existing `cairn-lifecycle.json` object, or a separately staged empty object. |
 | `coordination_settings` | Independent pin for the existing `cairn-coordination.json` object, or a separately staged empty object. |
-| `plugins` | Paired selections require `memory` and `coordination`; coordination-only selections require only `coordination`. Each is an independent `{path, sha256}` source pin. Use controlled files in the selected installer package. |
+| `plugins` | Paired selections require `memory` and `coordination`; coordination-only selections require only `coordination`. Each is an independent `{path, sha256}` source pin. Use controlled copies of `integrations/opencode/plugin.js` in the selected installer package; each published copy serves the role in its name (see [OpenCode 2 lifecycle](../opencode-lifecycle.md)). |
 | `replace_commands` | Exactly `{"memory": [], "coordination": []}`; plugin configurations do not contain shell hook groups. |
 
 For example, the additions to an otherwise complete hook plan are:
@@ -457,8 +457,8 @@ For example, the additions to an otherwise complete hook plan are:
   "harness": "opencode",
   "coordination_settings": {"path": "/selected/coordination.json", "sha256": "SELECTED_SHA256"},
   "plugins": {
-    "memory": {"path": "/selected/lifecycle.ts", "sha256": "SELECTED_SHA256"},
-    "coordination": {"path": "/selected/coordination.ts", "sha256": "SELECTED_SHA256"}
+    "memory": {"path": "/selected/lifecycle.js", "sha256": "SELECTED_SHA256"},
+    "coordination": {"path": "/selected/coordination.js", "sha256": "SELECTED_SHA256"}
   },
   "replace_commands": {"memory": [], "coordination": []}
 }
@@ -496,8 +496,8 @@ The [checked memory host](../../internal/lifecycle/memoryhost/bound.go) admits
 only the two Claude `agent_tools` tool rows at H=13 before using the existing
 activation, body and post-body check.
 
-The selected OpenCode plugin emits PostToolUse for its existing read/edit/write
-after-tool callback, and PostToolUseFailure for tool error updates. It has no
+The selected OpenCode plugin emits PostToolUse from its after-tool callback for
+`read`, `edit` and `write`, and PostToolUseFailure for failed tools. It has no
 before-tool callback. The PreToolUse command is available in the eligible staged
 configuration and shell row; this does not add a native plugin callback. Bound
 and provider-selected configurations gain no PreToolUse row.
@@ -566,46 +566,15 @@ launchers across every member sharing a binding or watcher directory:
 
 ### Disposable native OpenCode check
 
-The historical R04 lifecycle verification targets the V1 hook interface.
-`scripts/check_r04_native_opencode.py` extends those checks to an explicit,
-independently pinned OpenCode executable. Run it inside
-`scripts/test_hybrid_runtime_operations.py`, binding only that selected executable
-as a read-only asset. For example, replace the two pin placeholders with the
-selected client path and digest:
-
-```sh
-python3 scripts/test_hybrid_runtime_operations.py --timeout 420 \
-  --receipt /selected-artifacts/native-isolation.json \
-  --ro-bind /selected-assets/opencode:/opt/r04-native/opencode -- \
-  python3 -B scripts/check_r04_native_opencode.py \
-  --opencode /opt/r04-native/opencode --sha256 SELECTED_SHA256 --archive-stdout
-```
-
-The check builds the private lifecycle image and stager, assembles two real
-Go-only compatibility generations with their hook settings, and loads the
-staged plugins in disposable native clients.
-It uses a scripted loopback model endpoint and a synthetic Cairn API. No account
-credentials, live server discovery, real provider, or production settings enter
-the fixture. `--archive-stdout` emits a gzip tar archive in a JSON
-`archive_base64` field for retaining selected synthetic logs and pins outside the
-read-only checkout; it excludes native homes, databases, tokens and binaries.
-The fixture seals its configuration directories between publications. Its local
-plugins use only type imports and Node builtins, so the client's native
-unwritable-directory check skips dependency installation without a network
-exception or replacement package. Retained capture uses a local selector that
-chooses no writes; the real capture handler still runs.
-
-The selected executable's own `/doc` must expose the directory-qualified
-`instance.dispose` operation. The check records that schema rather than assuming
-the current website describes an older or custom client. Refresh applies to the
-whole directory instance, including its sibling conversations. Another loaded
-directory is the control; this is not a single-conversation refresh claim.
-
-The sequence checks an existing cached A selection after B publication, a fresh
-B client, refresh to B, and reverse publication plus refresh to retained A. It
-correlates each launcher with its exact image argv in the same kernel-observed
-process, including the runtime receipt and original launch frame. Missing and
-changed receipt pins must refuse before Cairn API or state effects. Ordinary
-native model handling is a separate effect domain. This disposable check does
-not establish a live-client trust grant, the complete watcher-unit barrier, other
-harness coverage, or a supported host transition.
+`scripts/test_opencode_plugin.py` (class `OpenCodePluginWithGo`) builds the
+private lifecycle image and stager, stages a real Go-only compatibility
+generation with its OpenCode hook settings, publishes its `layout` into a
+disposable project, and runs two turns in the real OpenCode 2 binary. It uses a
+scripted loopback model in a network-isolated sandbox and a synthetic Cairn
+API; no account credentials, real provider or production settings enter the
+fixture. Capture uses a local selector that chooses no writes; the real capture
+handler still runs. The check covers registration with the OpenCode session ID,
+the identity banner, recall, the waiting-work cue, file hints, capture after
+each turn and leaving. It does not cover cached-client refresh, native trust or
+a host transition. The earlier OpenCode 1 refresh check targeted server routes
+that OpenCode 2 does not have.

@@ -57,9 +57,11 @@ home keeps its own binding; agents keep their conversation UUIDs across resume.
   parent-initiated turn can register the conversation again. An explicit
   delivery to an already stopped inbox can stay pending until a later turn or
   operator expiry with `cairn stopped-inbox-expire`.
-- OpenCode receives context in its next main request transformation. Hermes
-  receives it before its next turn. Their idle/post-turn callbacks reconcile
-  existing handling; they do not start another turn themselves.
+- OpenCode receives context before the first model step of its next turn.
+  When its `TurnEnd` returns an inbox reminder, the OpenCode 2 plugin adds it
+  as a message that continues the same execution, like a blocking Claude Stop
+  hook. Hermes receives context before its next turn. Hermes's post-turn
+  callback reconciles existing handling; it does not start another turn.
 
 The host delivers at most one inbox item during a native turn/Stop continuation.
 A [notice digest or bounded notice batch](compact-inbox.md) is the exception:
@@ -75,8 +77,9 @@ installs it through the installed `herdr` CLI when needed; see
 for the pane and process checks, focused-pane deferral and the conditions the
 watcher reports. Codex processes with an explicit native Unix listener use
 their native app-server queue instead, preserving the TUI draft. Claude uses
-its configured native channel; OpenCode and Hermes use their native queue
-endpoints. These harnesses never fall back to terminal
+its configured native channel; Hermes uses its native queue endpoint. The
+OpenCode 2 plugin has no idle-wake endpoint, so an idle OpenCode session waits
+for its next turn. These harnesses never fall back to terminal
 input when a native endpoint is missing. The native hook still owns the claim.
 Sessions without an enabled host capability wait for another
 boundary. Native delivery never starts a fresh worker to consume a conversation's inbox.
@@ -91,12 +94,12 @@ example "Cairn inbox: 1 request, 6 notices waiting for agent-12 (delivers at
 next turn boundary)" — rendered for the owner and kept out of model history,
 recall, and compaction input. The support matrix is deliberately proof-based:
 Claude (top-level hook `systemMessage`, the user-warning field memory capture
-already uses) and OpenCode (the Cairn plugin shows `systemMessage` as a TUI
-toast and never writes the tool result) are display-only; Codex's hook schema
-accepts `systemMessage`, but no loopback run has yet proven Codex keeps it out
-of model `response_item` history and compaction, so Codex — like Agy and
-Hermes, which have no proven display channel — keeps the model-context cue
-below until that proof exists. Display text is sanitized (terminal escape
+already uses) is display-only. OpenCode 2 runs the Cairn plugin in its server,
+which has no owner-only display, so OpenCode uses the model-context cue.
+Codex's hook schema accepts `systemMessage`, but no loopback run has yet proven
+Codex keeps it out of model `response_item` history and compaction, so Codex —
+like Agy and Hermes, which have no proven display channel — keeps the
+model-context cue below until that proof exists. Display text is sanitized (terminal escape
 sequences and control characters stripped, bounded length) and carries no
 model instructions, drain commands, or UUIDs. Set `"display_only_cues": false`
 in the binding config or `CAIRN_DISPLAY_ONLY_CUES=0` to restore the
@@ -154,11 +157,9 @@ the same store holds, but they do not run the binding's `NOT_THIS_SESSION` and
 `cairn.session-inbox/1` context, use that context's arguments instead. See the
 [MCP tool reference](reference/mcp-tools.md#session-messaging-opt-in).
 
-The OpenCode coordination plugin shows a display-only cue as a TUI toast
-without touching the tool result; only the model-context fallback (display
-cues switched off) prepends the cue to a completed native tool's output or an
-MCP result's text content, entering the next model continuation without
-submitting a user prompt or claiming work.
+The OpenCode 2 plugin asks for the cue before the model step that follows a
+tool step and stores it as hidden context ahead of that step. It leaves tool
+results unchanged and does not submit a user prompt or claim work.
 
 A drain can finish handling while a protected Codex wake marker still refers
 to that delivery. If later work remains pending while the original session is
@@ -181,8 +182,7 @@ The cue is a hint, not delivery:
   path and are not counted.
 - The lookup is optional and bounded. It has a 0.5-second deadline inside the
   hook's own limit (2 seconds in Claude/Codex, 1 second for OpenCode's cue
-  hook; OpenCode's exclusive-request tool capture keeps its existing timeout and
-  runs before the cue). The hook takes no presence lock, so it never waits behind
+  hook). The hook takes no presence lock, so it never waits behind
   the watcher, and it does not write presence state. It checks the process,
   execution, account, workspace opt-outs (`.cairn-no-memory`,
   `.cairn-no-coordination`; see [privacy markers](#privacy-markers-and-hook-admission)),
@@ -207,7 +207,7 @@ The cue is a hint, not delivery:
   item leaves, and an older item becoming eligible again need not change a
   saturated summary.
 - One tool callback per conversation looks up at a time. Concurrent callbacks
-  (parallel Claude/Codex tool hooks, simultaneous OpenCode completions) skip
+  (parallel Claude/Codex tool hooks) skip
   their lookup instead of queueing, so one arrival yields one cue; the skipped
   callbacks' own output is untouched, and the next boundary observes anything
   newer.
@@ -215,11 +215,9 @@ The cue is a hint, not delivery:
 An arrival is cued at the next tool boundary only if that boundary's lookup
 succeeds. A turn with no further tool calls gets no cue, and the cue is
 consumed when emitted: if the host drops the hook output after the hook
-returns, the same arrival is not cued again. OpenCode additionally allows one
-in-flight cue lookup per tracked session. Unsupported result shapes, lookup
-failures and disposed/deleted sessions leave tool output unchanged. On the
-model-context fallback, MCP cues precede the original content because OpenCode
-truncates it after the hook; display-only toasts need no result shape at all.
+returns, the same arrival is not cued again. OpenCode asks once per model step
+that follows a tool step, however many tools that step ran. Lookup failures add
+nothing.
 Token accounting with `scripts/audit_model_overhead.py` counts only model
 request records, so a session whose cues were display-only reports zero
 recurring "Cairn inbox:" bytes — the measured-session check for this channel.
@@ -227,7 +225,7 @@ The audit scans `~/.codex` and `~/.claude` by default. Use repeatable
 `--codex-home` or `--claude-home` options to replace the corresponding
 default. Use `--manifest` alone for a fixed set of log paths.
 Updating the plugin file does not change instances already loaded into a running
-OpenCode process; the updated plugin must be loaded before relying on this cue.
+OpenCode server; restart it before relying on this cue.
 The cue does not clear an earlier submitted or uncertain channel wake, or prove
 that waiting work was delivered or completed. Tests exercise the hook and the
 plugin against disposable fixtures only; a live next-tool-call demonstration
@@ -297,8 +295,9 @@ operator review expose the selected `native_turn_id`; raw prompts are not stored
 Other native routes retain their existing boundary behavior. A recorded turn
 ID pins delivery identity only; it does NOT establish exclusive request
 ownership, and interactive cancellation remains unsupported unless an adapter
-attests exclusive single-request turn ownership (OpenCode's opt-in
-`--opencode-cancel-trial` mode, off by default). See
+attests exclusive single-request turn ownership. OpenCode's opt-in
+`--opencode-cancel-trial` mode (off by default) needed the OpenCode 1 plugin;
+the OpenCode 2 plugin does not provide it. See
 [request controls](request-controls.md).
 
 One unfinished native attempt owns the session inbox. A normal inbox consumer

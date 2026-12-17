@@ -4,6 +4,7 @@ import http.server
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import socketserver
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import uuid
 
@@ -67,6 +69,88 @@ elif op!='search':
  print(json.dumps({'ok':False,'status':'UNEXPECTED_FIXTURE_OPERATION'}));sys.exit(7)
 print(json.dumps({'ok':True,'status':'OK','data':data}))
 '''
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def successful_execs(trace):
+    decoder = json.JSONDecoder()
+    pending = {}
+    for line in trace.splitlines():
+        unfinished = re.match(r'^(\d+)\s+execve\(.* <unfinished \.\.\.>$', line)
+        if unfinished:
+            pid = unfinished[1]
+            if pid in pending:
+                raise AssertionError('Overlapping unfinished execve evidence')
+            pending[pid] = line.removesuffix(' <unfinished ...>')
+            continue
+        resumed = re.match(r'^(\d+)\s+<\.\.\. execve resumed>(.*)$', line)
+        if resumed:
+            if resumed[1] not in pending:
+                raise AssertionError('Resumed execve without its issued call')
+            line = pending.pop(resumed[1]) + resumed[2]
+        match = re.match(r'^(\d+)\s+execve\((.*)\)\s+= 0$', line)
+        if match is None:
+            continue
+        path, end = decoder.raw_decode(match[2])
+        argv, _ = decoder.raw_decode(match[2][end + 2:])
+        yield dict(pid=match[1], path=path, argv=argv)
+    if pending:
+        raise AssertionError('Unfinished execve evidence')
+
+
+def wait_for(action, description, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = action()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise AssertionError('Timed out: ' + description)
+
+
+def native_api_fixture(path):
+    """Synthetic CLI transport with separate identities for native sessions."""
+    path.chmod(0o700)
+    path.write_text('''#!/usr/bin/python3
+import fcntl,json,pathlib,sys,uuid
+p=pathlib.Path(__file__);args=sys.argv[1:];i=1
+if args[0]=='agent':
+ while args[i].startswith('--'): i+=2
+ op=args[i]
+else:op=args[0]
+raw=sys.stdin.read();r=json.loads(raw or '{}') if args[0]=='agent' else {}
+with p.with_suffix('.lock').open('a') as lock:
+ fcntl.flock(lock,fcntl.LOCK_EX)
+ with p.with_suffix('.calls').open('a') as log:log.write(op+'\\n')
+ with p.with_suffix('.jsonl').open('a') as log:log.write(json.dumps(dict(operation=op,argv=args,input=raw))+'\\n')
+ store=p.with_suffix('.agents');db=json.loads(store.read_text()) if store.exists() else {'agents':{},'replies':{}}
+ request=r.get('request_id');data=None
+ if request in db['replies']:data=db['replies'][request]
+ elif op=='agent-register':
+  native=r['native_session_id'];agent=str(uuid.uuid5(uuid.NAMESPACE_URL,'r04-native:'+native))
+  data=dict(agent_id=agent,execution_id=str(uuid.uuid5(uuid.NAMESPACE_URL,request)),native_session_id=native,
+            display_name='agent-native-fixture',inbox='agent/'+agent,context_revision=1,metadata=r['metadata'],stopped=False)
+  db['agents'][agent]=data
+ elif op in ('agent-context','agent-heartbeat','agent-leave'):
+  owner=r.get('session',r);data=db['agents'][owner['agent_id']]
+  assert data['execution_id']==owner['execution_id'], 'fixture stale execution'
+  if op=='agent-context':
+   assert data['context_revision']==r['expected_revision'], 'fixture stale context'
+   data.update(metadata=r['metadata'],context_revision=r['expected_revision']+1)
+  if op=='agent-leave':data['stopped']=True
+ elif op=='agent-directory':data=dict(agents=[db['agents'][r['agent_id']]] if r['agent_id'] in db['agents'] else [])
+ elif op in ('event-next','session-inbox-claim'):data={'delivery':None}
+ elif op=='session-inbox-pending':data={'requests':0,'notices':0,'responses':0}
+ elif op=='search':data={'status':'READY','destination':{'name':'hosted','allow_local':False},'selected':[],'index':[],'omitted':{}}
+ else:raise AssertionError('Unexpected native fixture operation: '+op)
+ if request:db['replies'][request]=data
+ store.write_text(json.dumps(db))
+ print(json.dumps({'ok':True,'status':'OK','data':data}))
+''')
+    path.chmod(0o500)
 
 
 class InstalledTools:
@@ -209,8 +293,9 @@ class R04HostWiringTests(InstalledTools, unittest.TestCase):
             write(f.coord_settings, b'{"unrelated":"coordination","python":"unused","script":"unused","config":"unused"}\n')
             plugins = {}
             for role, pname in [('memory', 'lifecycle'), ('coordination', 'coordination')]:
-                target = f.package / (pname + '.ts')
-                shutil.copyfile(ROOT / 'integrations/opencode' / target.name, target)
+                # One plugin file serves both roles; each staged copy selects its role by name.
+                target = f.package / (pname + '.js')
+                shutil.copyfile(ROOT / 'integrations/opencode/plugin.js', target)
                 target.chmod(0o600)
                 plugins[role] = pin(target)
             f.hook_plan.update(coordination_settings=pin(f.coord_settings), plugins=plugins)

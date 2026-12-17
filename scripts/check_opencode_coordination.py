@@ -21,7 +21,7 @@ def check(binary, root, config, api_call):
     config = dict(config, harness='opencode', binding='opencode-native', process_names=[])
     installed = installer.install(root / 'engine', work / '.opencode', config)
     env = {k: os.environ[k] for k in ('PATH', 'LANG') if k in os.environ}
-    for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME'):
+    for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'TMPDIR'):
         path = root / key.lower()
         path.mkdir(mode=0o700)
         env[key] = str(path)
@@ -73,7 +73,8 @@ def check(binary, root, config, api_call):
                OPENCODE_DISABLE_DEFAULT_PLUGINS='true', CAIRN_DATABASE_URL='host=/absent-native-coordination-db dbname=denied')
     thread.start()
     try:
-        result = subprocess.run([binary, 'run', '--format', 'json', '--model', 'fixture/probe', 'Reply COORDINATION_OK'],
+        # A private server: OpenCode 2's background service uses a fixed port.
+        result = subprocess.run([binary, 'run', '--standalone', '--format', 'json', '--model', 'fixture/probe', 'Reply COORDINATION_OK'],
             cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
         (root / 'stdout.jsonl').write_text(result.stdout)
         (root / 'stderr.log').write_text(result.stderr)
@@ -89,7 +90,7 @@ def check(binary, root, config, api_call):
             scope=dict(repo=config['repo'], task_id='*', run_id='*')))))
         active_event = api_call('alice', 'publish', '--request-id', str(uuid.uuid4()), '--to', entry['inbox'],
             '--kind', 'request', '--version', '1', selected['record_id'])
-        resumed = subprocess.run([binary, 'run', '--session', entry['native_session_id'], '--format', 'json', '--model',
+        resumed = subprocess.run([binary, 'run', '--standalone', '--session', entry['native_session_id'], '--format', 'json', '--model',
             'fixture/probe', 'Handle the queued Cairn inbox request.'], cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
         (root / 'resumed.stdout.jsonl').write_text(resumed.stdout)
         (root / 'resumed.stderr.log').write_text(resumed.stderr)

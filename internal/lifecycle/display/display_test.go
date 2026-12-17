@@ -45,7 +45,7 @@ func TestSanitizeTruncatesOnRuneBoundary(t *testing.T) {
 
 func TestSupportsNativeDisplayMatrix(t *testing.T) {
 	for harness, want := range map[string]bool{
-		"claude": true, "opencode": true,
+		"claude": true, "opencode": false,
 		"codex": false, "agy": false, "hermes": false, "muse": false, "": false, "unknown": false,
 	} {
 		if got := SupportsNativeDisplay(harness); got != want {
@@ -61,7 +61,7 @@ func TestHookOutputChannels(t *testing.T) {
 		t.Fatalf("display output wrong: %+v", out)
 	}
 	// Display text is sanitized even when caller text is hostile.
-	out = HookOutput("opencode", "PostToolUse", "\x1b[2JCairn\x07 inbox", "model text", true)
+	out = HookOutput("claude", "PostToolUse", "\x1b[2JCairn\x07 inbox", "model text", true)
 	if textOf(out.Get("systemMessage")) != "Cairn inbox" {
 		t.Fatalf("sanitized display wrong: %q", textOf(out.Get("systemMessage")))
 	}
@@ -69,7 +69,7 @@ func TestHookOutputChannels(t *testing.T) {
 	for _, tc := range []struct {
 		harness string
 		enabled bool
-	}{{"codex", true}, {"agy", true}, {"claude", false}} {
+	}{{"codex", true}, {"agy", true}, {"opencode", true}, {"claude", false}} {
 		out = HookOutput(tc.harness, "PostToolUse", "display", "model text", tc.enabled)
 		if out.Get("systemMessage") != nil || textOf(out.Get("hookSpecificOutput").Get("additionalContext")) != "model text" ||
 			textOf(out.Get("hookSpecificOutput").Get("hookEventName")) != "PostToolUse" {

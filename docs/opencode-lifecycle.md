@@ -1,64 +1,122 @@
-# Historical ambient memory in OpenCode V1
+# Automatic recall, capture and inbox delivery in OpenCode 2
 
-The lifecycle plugin described here uses the deprecated OpenCode V1 hook
-interface. Its Node fixture exercises the historical plugin contract. The
-[current OpenCode V2 tool plugin](opencode-tools.md) provides explicit native
-tools. A V2 ambient lifecycle plugin is outside its coverage.
+`integrations/opencode/plugin.js` gives an OpenCode 2 session the automatic
+recall, selected capture and inbox delivery that Claude Code and Codex sessions
+get from their hooks. It is one plain JavaScript file with no dependencies,
+written for the OpenCode 2 plugin interface (a default export with an `id` and a
+`setup` function). The shared Go lifecycle program does the work; the plugin
+only maps OpenCode hooks to the Go hook events and passes the Go replies back.
 
-The V1 plugin uses Cairn's shared lifecycle engine for selective
-retrieval, separate durable notes, named workstreams and unchanged-capture
-suppression. Install it beside the existing native Cairn tools by staging a
-lifecycle generation and publishing its OpenCode plugin rows; see
-[lifecycle staging](operator/lifecycle-staging.md). Unbound OpenCode memory
-runs the checked Go launcher. Bound OpenCode memory has no Go route and is not
-supported: staging refuses it with "a Go-only generation cannot select the
-retained Python caller". Use unbound memory profiles for OpenCode. The selector
-uses installed Claude with its existing provider credentials. This does not
-switch OpenCode's task model. Start a fresh OpenCode process after installation
-or update.
+OpenCode 2 does not load the OpenCode 1 plugins (`cairn-lifecycle.ts` and
+`cairn-coordination.ts` from earlier releases). It logs "Plugin must export a
+default definition with an id and an effect or setup function" and continues
+without them, so an OpenCode 2 session that still has those files gets no
+recall, capture or inbox delivery. Replace them with this plugin.
 
-Installation explicitly enables ordinary hosted lifecycle reads and selected
-writes. They run independently of model-selected memory tools; native tools keep
-their normal permission checks. Use the same authenticated profile for lifecycle
-retrieval and native pull. Repository-scoped saved notes remain shared across
-agents and projects. Session labels use OpenCode's actual session ID; declared
-native task/run labels are retained.
+The explicit native tools are separate; see the
+[OpenCode tool adapter](opencode-tools.md) or [MCP](mcp/opencode.md).
 
-## Host boundaries
+## Install
 
-The plugin transforms task request messages, without modifying persisted user
-messages or adding memory to auxiliary title requests. Each new user message
-triggers selective search. A bounded set of memory blocks remains in subsequent
-request copies, so tool continuations retain context without accumulating copies.
-Combined memory context is at most 12,000 UTF-8 bytes per request. Replaced versions
-and evicted blocks (including blocks whose message IDs are no longer in the
-request) become eligible for fresh retrieval. At most 128 top-level sessions
-are tracked per process; child sessions do not trigger automatic memory.
+For the [lifecycle staging](operator/lifecycle-staging.md) route, pin a copy
+of `integrations/opencode/plugin.js` for each role. Staging publishes them as
+`plugins/cairn-lifecycle.ts` and `plugins/cairn-coordination.ts`, beside
+`cairn-lifecycle.json` and `cairn-coordination.json` with the checked Go
+commands. Each copy serves only the role in its file name and reads its own
+configuration from the directory above `plugins/`. A copy under any other name
+serves both roles. `CAIRN_LIFECYCLE_CONFIG` and `CAIRN_COORDINATION_CONFIG`
+name another configuration file. `scripts/install-agent-coordination.py
+--harness opencode` installs the coordination copy alone.
 
-Successful read/edit/write paths and diagnostic identifiers from failed tools
-supply the same short-lived hints as Claude. Before compaction, the plugin selects
-a checkpoint and resets its request context. The compaction request itself does
-not acquire memory; subsequent task requests can retrieve it again.
+OpenCode reads plugins when its server starts. Restart the OpenCode service
+(or the standalone process) after installation or update.
 
-`session.idle` queues selected capture at turn completion. Disposal waits for
-queued capture to finish. Each session serializes memory operations. Capture reads
-up to 64 recent host messages, omits tool/reasoning/synthetic/compaction-summary
-content, bounds serialized dialogue to 24,000 UTF-8 bytes, and passes it directly
-over stdin without a transcript file. Hook subprocesses enforce a 150-second
-(150,000 ms) timeout and a 1 MiB output buffer (`maxBuffer`). The selector and save criteria are shared with
-[Claude lifecycle memory](claude-lifecycle.md). Completed selection, including
-null, suppresses duplicate extraction for unchanged dialogue. A normal idle turn
-can incur a separate model call; an abrupt kill can still lose a checkpoint.
+Unbound OpenCode memory runs the checked Go launcher. Bound OpenCode memory has
+no Go route and staging refuses it; use unbound memory profiles. The capture
+selector uses installed Claude with its existing provider credentials; it does
+not change OpenCode's task model.
 
-Set `CAIRN_LIFECYCLE_DISABLED=1` for one launch, or create `.cairn-no-memory` to
-disable reads and capture: the plugin skips invocation when `.cairn-no-memory` is
-in the working directory or worktree root, while the lifecycle engine walks
-ancestor directories above them. To uninstall, remove
-only `plugins/cairn-lifecycle.ts` and restart OpenCode. Memory-service and selector
-failures report a labelled warning; use explicit native tools when needed.
+## What runs when
 
-The plugin uses the task-message transformation boundary. Pinned OpenCode
-1.18.21 sources document the
-[task transform](https://github.com/anomalyco/opencode/blob/v1.18.21/packages/opencode/src/session/prompt.ts),
-[compaction boundary](https://github.com/anomalyco/opencode/blob/v1.18.21/packages/opencode/src/session/compaction.ts)
-and [plugin disposal](https://github.com/anomalyco/opencode/blob/v1.18.21/packages/opencode/src/plugin/index.ts).
+| OpenCode hook | Go event | Effect |
+| --- | --- | --- |
+| `session.prompt` | none | Remembers the prompt text for the step that delivers it. |
+| `experimental.step`, first step of a turn | coordination `TurnStart`, then memory `SessionStart` (first turn in this server process, with source `startup` or `resume`) or `UserPromptSubmit` | Identity banner, inbox delivery and recalled notes, stored as one hidden history message ahead of the prompt. |
+| `experimental.step`, after a tool step | coordination `PostToolUse` | Waiting-work cue. |
+| `experimental.step`, delivering a steered prompt | memory `UserPromptSubmit` | Recall for the new prompt. |
+| `tool.execute.after` | memory `PostToolUse` or `PostToolUseFailure` | File hints from `read`, `edit` and `write`; error text from failed tools (4,096 characters at most). |
+| `session.compaction` | memory `PreCompact` | Capture before the history is summarized. The next step runs `SessionStart` with source `compact` and starts a coordination turn with a new compaction marker (or refreshes a documentarian's editorial context inside a turn). |
+| `experimental.idle` | coordination `TurnEnd`, then memory `SessionEnd` | A `TurnEnd` reply with `decision: block` adds its reason as a visible "Cairn inbox" message, which continues the same execution (three times per turn at most). Otherwise the plugin captures the turn's dialogue. |
+| `session.execution.failed` or `.interrupted` | coordination `TurnEnd`, then memory `SessionEnd` | The idle hook does not run after these. |
+| `session.deleted`, server stop | coordination `SessionEnd` | Leaves the session. |
+
+Every Go call goes through one function in the plugin. It sends the hook event
+as JSON on standard input with `session_id` (OpenCode's `ses_` session ID),
+`cwd` (the session directory) and `hook_event_name`; coordination events also
+carry `host_pid`, `turn_id` (the prompt's message ID) and `model`. A session
+created without its own model runs on a default that OpenCode resolves after
+the first step, so such a session reports its model from its second turn.
+The reply is the same JSON a Claude hook returns.
+
+Context added at a step is stored in the session history, like hook context
+in Claude Code. It has no description, so the transcript does not show it.
+Capture reads up to 64 recent user and assistant messages (text only, without
+Cairn context or compaction summaries) and bounds the dialogue to 24,000 UTF-8
+bytes, newest first. The Go engine suppresses duplicate capture of unchanged
+dialogue. Subagent sessions get no Cairn context. At most 128 sessions are
+tracked per server process.
+
+## Failure handling
+
+A Cairn failure never blocks or fails the OpenCode session. Each hook
+registration and each handler is guarded separately, so one failure leaves the
+other hooks working. A Go call that fails, times out or returns invalid JSON
+logs a warning that starts with `Cairn:` and adds nothing. Time limits are 13
+seconds for recall and file hints, 150 seconds for capture, 15 seconds for
+`TurnStart` and `TurnEnd`, 1 second for the waiting-work cue and 2 seconds for
+leaving (coordination `SessionEnd`). Memory work for a session runs one call at a time; recall waits
+at most 20 seconds behind earlier memory work for the same session and is then
+skipped. Replies are limited to 1 MiB.
+
+Capture and leaving run in their own process group. A one-shot `opencode
+run` stops its server a few seconds after the turn, and OpenCode stops the
+server's process group with it. The plugin's cleanup waits for pending captures
+while the server stops; a capture that is still running when the server exits
+continues on its own.
+
+## Turn it off
+
+Set `CAIRN_LIFECYCLE_DISABLED=1` for one launch, or create `.cairn-no-memory`
+in the session directory or the project root, to stop recall and capture.
+Coordination continues. The lifecycle engine also checks ancestor directories.
+To uninstall, remove the plugin files and their configurations and restart
+OpenCode.
+
+## Limits
+
+- OpenCode 2 runs this plugin in its server, which has no owner-only display.
+  The waiting-work cue therefore goes to the model as context, like Codex, and
+  the capture notice ("Cairn selected memories saved: ...") goes to the server
+  log.
+- There is no idle wake. The presence watcher reports that no OpenCode
+  `prompt_idle` bridge exists for the process; pending work waits for the next
+  turn. `ctx.session.prompt` with `delivery: "queue"` could provide one; it is
+  not implemented or tested.
+- The plugin sends no `ToolStart` or `ToolEnd` events, so exclusive-request
+  cancellation (`opencode_cancel_enabled`) has no effect with OpenCode 2.
+- `experimental.step`, `experimental.idle` and `experimental.model.resolve` are
+  experimental OpenCode hooks and can change.
+- OpenCode sends the same session ID to MCP servers on each tool call, in
+  `params._meta["ai.opencode/sessionID"]`. Cairn's MCP server does not read it
+  yet, so MCP tools cannot find the session that these hooks register.
+
+## Tests
+
+`scripts/test_opencode_plugin.py` runs the plugin in the real OpenCode 2
+binary with a scripted model in a network-isolated sandbox. One group uses stub
+hook commands to check each event, the context order, inbox continuations,
+failures, `.cairn-no-memory`, later turns, compaction, the staged two-file
+layout and the MCP session ID. Another stages a Go-only lifecycle generation
+with the real Go launchers and a synthetic Cairn API, and checks registration,
+the identity banner, recall, the waiting-work cue, file hints, capture after
+each turn and leaving.

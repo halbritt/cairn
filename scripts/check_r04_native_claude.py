@@ -25,8 +25,7 @@ import unittest
 import uuid
 
 from check_claude_tools import response_events
-from check_r04_native_opencode import digest, native_api_fixture, successful_execs, wait_for
-from r04_fixture_support import InstalledTools, OpenCodeAmbientTests, R04HostWiringTests, encoded, overwrite_fixture, pin
+from r04_fixture_support import InstalledTools, OpenCodeAmbientTests, R04HostWiringTests, encoded, overwrite_fixture, pin, digest, native_api_fixture, successful_execs, wait_for
 from r04_agy_trace import io_bytes, thread_pids
 
 

@@ -133,8 +133,8 @@ The installer does not add automatic startup retrieval; the system-prompt hook
 is not gated by tool permissions, so normal tools continue to use the native
 permission context. Use [explicit compact startup](compact-start.md) to preload
 an index through `cairn agent start` with the same API principal. The
-[historical ambient plugin](opencode-lifecycle.md) uses the deprecated V1 hook
-interface.
+[OpenCode 2 lifecycle plugin](opencode-lifecycle.md) adds automatic recall,
+capture and inbox delivery.
 
 ## Scope and behavior
 

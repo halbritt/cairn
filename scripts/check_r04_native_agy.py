@@ -21,9 +21,8 @@ import time
 import unittest
 import uuid
 
-from check_r04_native_opencode import digest, native_api_fixture, successful_execs, wait_for
 from r04_agy_trace import calls, directory_refusal, exec_lines, exits, file_read, hook_writes, io_bytes, joined_pids, loopback_connections, metadata_refusal, opened_paths, thread_pids, walked_path
-from r04_fixture_support import InstalledFixture, InstalledTools, R04HostWiringTests, encoded, overwrite_fixture, pin
+from r04_fixture_support import InstalledFixture, InstalledTools, R04HostWiringTests, encoded, overwrite_fixture, pin, digest, native_api_fixture, successful_execs, wait_for
 
 
 MODEL = 'Gemini 3.8 Flash (Low)'

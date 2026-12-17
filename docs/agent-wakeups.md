@@ -146,8 +146,8 @@ OpenCode V2 uses `--standalone` to start a private server with the selected
 configuration. The deprecated V1 `--pure` flag disabled external plugins.
 Install and verify the hooks required by the binding in the selected account
 configuration. [V2 native tool installation](opencode-tools.md) supplies
-explicit Cairn tools. [Historical OpenCode lifecycle coverage](opencode-lifecycle.md)
-describes the V1 hook interface.
+explicit Cairn tools. The [OpenCode 2 lifecycle plugin](opencode-lifecycle.md)
+supplies recall, capture and inbox delivery at turn boundaries.
 
 ```sh
 cairn wake check --config /absolute/binding.json

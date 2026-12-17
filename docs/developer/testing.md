@@ -179,8 +179,13 @@ For the OpenCode adapter:
 
 ```sh
 node scripts/check_opencode_recent_files.mjs
-node scripts/check_opencode_lifecycle.mjs
 ```
+
+The [OpenCode 2 lifecycle plugin](../opencode-lifecycle.md) runs in the real
+OpenCode 2 binary through `scripts/test_opencode_plugin.py`, which is part of
+the Python suite. It needs an OpenCode 2 executable on `PATH` (or
+`CAIRN_OPENCODE_TEST_BINARY`), a Zod 4 package (`CAIRN_OPENCODE_ZOD_DIR`) and
+`bwrap`, like the other OpenCode 2 tests.
 
 For staged hooks in a disposable native Claude client, use the
 [native Claude hook fixture](native-claude-hook-fixture.md). It checks cached

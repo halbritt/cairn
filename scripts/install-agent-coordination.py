@@ -147,7 +147,9 @@ def install(root, settings, config, *, reset_inbox_options=False, cairn_lifecycl
     elif harness == 'opencode':
         plugins = settings / 'plugins'
         plugins.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / 'integrations/opencode/coordination.ts', plugins / 'cairn-coordination.ts')
+        # The plugin serves only the coordination role under this name. The .ts
+        # name replaces an earlier OpenCode 1 plugin; OpenCode loads the JavaScript.
+        shutil.copyfile(ROOT / 'integrations/opencode/plugin.js', plugins / 'cairn-coordination.ts')
         commands = {ev: [*command] for ev in PLUGIN_COORDINATION_EVENTS}
         engine.write_state(settings / 'cairn-coordination.json', dict(commands=commands, config=str(config_path), binary=lifecycle_bin))
     elif harness == 'hermes':

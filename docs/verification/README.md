@@ -10,7 +10,7 @@ and [operator docs](../operator/lifecycle-staging.md):
 - [Native Agy hook fixture](../developer/native-agy-hook-fixture.md) (`scripts/check_r04_native_agy.py`)
 - [Native Claude hook fixture](../developer/native-claude-hook-fixture.md) (`scripts/check_r04_native_claude.py`)
 - [Native Codex hook fixture](../developer/native-codex-hook-fixture.md) (`scripts/check_r04_native_codex.py`)
-- [Stage lifecycle selections](../operator/lifecycle-staging.md#disposable-native-opencode-check) (`scripts/check_r04_native_opencode.py`)
+- [Stage lifecycle selections](../operator/lifecycle-staging.md#disposable-native-opencode-check) (`scripts/test_opencode_plugin.py`)
 - [Offline Rust semantic package](../semantic-package.md) (`scripts/check_semantic_offline_package.py`, `scripts/check_semantic_transition.py`)
 
 Earlier dated CAIRN-301 characterization and pre-cutover drafts remain in Git
