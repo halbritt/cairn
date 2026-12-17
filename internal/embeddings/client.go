@@ -30,12 +30,15 @@ type Config struct {
 	EndpointConfig
 	QueryTemplate    string // empty uses the model's format, "{query}" sends plain text
 	DocumentTemplate string // empty uses the model's format, "{document}" sends plain text
+	// WindowBytes and StrideBytes override the model's passage windows together.
+	WindowBytes, StrideBytes int
 }
 
 // Client can be used concurrently.
 type Client struct {
 	*endpoint
 	queryTemplate, documentTemplate string
+	windowBytes, strideBytes        int
 	lanes                           lanes
 	renameMu                        sync.Mutex
 	rename                          *renameProbe
@@ -57,12 +60,16 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	if t := cfg.DocumentTemplate; t != "" && (!utf8.ValidString(t) || strings.Count(t, "{document}") != 1) {
 		return nil, errors.New("embedding document template must be UTF-8 and contain one {document}")
 	}
+	if w, st := cfg.WindowBytes, cfg.StrideBytes; (w != 0 || st != 0) && (w < 64 || w > 1<<20 || st < 1 || st > w) {
+		return nil, errors.New("embedding windows need 64 to 1048576 bytes and a stride from 1 to the window")
+	}
 	e, err := openEndpoint(ctx, cfg.EndpointConfig, Embedder)
 	if err != nil {
 		return nil, err
 	}
 	return &Client{
 		endpoint: e, queryTemplate: cfg.QueryTemplate, documentTemplate: cfg.DocumentTemplate,
+		windowBytes: cfg.WindowBytes, strideBytes: cfg.StrideBytes,
 		lanes: lanes{changed: make(chan struct{})},
 	}, nil
 }

@@ -68,6 +68,11 @@ func (c *Client) observe(ctx context.Context) (Model, error) {
 	return current, err
 }
 
+// Matches reports whether vectors observed as current can be compared with an
+// index built under m: the same width and, when m has probes, probe vectors
+// within small differences between machines.
+func (m Model) Matches(current Model) bool { return !m.differs(current) }
+
 func (m Model) differs(current Model) bool {
 	if m.Dimensions != current.Dimensions {
 		return true
@@ -124,15 +129,22 @@ func (m Model) formatName() string {
 	return m.Name
 }
 
+// Qwen3Task is the question form that retrieval evaluation scored for
+// Qwen3-Embedding over coding-agent memory notes.
+const Qwen3Task = "Given a software agent's search query, retrieve saved memory notes (lessons, decisions, procedures, handoffs, observations) that answer it"
+
 func (c *Client) Preparation(model Model) Preparation {
-	query, document := modelPrefixes(model.formatName())
-	p := Preparation{Version: 1, WindowBytes: 480, StrideBytes: 360,
+	query, document, window, stride := modelFormat(model.formatName())
+	p := Preparation{Version: 2, WindowBytes: window, StrideBytes: stride,
 		QueryTemplate: query + "{query}", DocumentTemplate: document + "{document}"}
 	if c.queryTemplate != "" {
 		p.QueryTemplate = c.queryTemplate
 	}
 	if c.documentTemplate != "" {
 		p.DocumentTemplate = c.documentTemplate
+	}
+	if c.windowBytes != 0 {
+		p.WindowBytes, p.StrideBytes = c.windowBytes, c.strideBytes
 	}
 	return p
 }
@@ -153,24 +165,26 @@ func probesDiffer(old, current [][]float32) bool {
 }
 
 // Model labels select published formatting only. They never select weights
-// or determine what dimensions a server can return.
-func modelPrefixes(name string) (query, document string) {
+// or determine what dimensions a server can return. Unknown models get
+// windows that fit small contexts; a refused window is split.
+func modelFormat(name string) (query, document string, window, stride int) {
 	name = path.Base(strings.ToLower(strings.ReplaceAll(name, "\\", "/")))
+	window, stride = 480, 360
 	switch {
 	case strings.HasPrefix(name, "qwen3-embedding-"):
-		// https://huggingface.co/Qwen/Qwen3-Embedding-0.6B
-		return "Instruct: Retrieve saved notes relevant to the question.\nQuery:", ""
+		// https://huggingface.co/Qwen/Qwen3-Embedding-0.6B; the task and
+		// 1,600-byte windows are the form retrieval evaluation scored.
+		return "Instruct: " + Qwen3Task + "\nQuery:", "", 1600, 1200
 	case strings.HasPrefix(name, "bge-small-en"), strings.HasPrefix(name, "bge-base-en"), strings.HasPrefix(name, "bge-large-en"):
 		// https://huggingface.co/BAAI/bge-small-en-v1.5
-		return "Represent this sentence for searching relevant passages: ", ""
+		query = "Represent this sentence for searching relevant passages: "
 	case name == "e5-small-v2", name == "e5-base-v2", name == "e5-large-v2",
 		name == "multilingual-e5-small", name == "multilingual-e5-base", name == "multilingual-e5-large":
 		// https://huggingface.co/intfloat/e5-base-v2
-		return "query: ", "passage: "
+		query, document = "query: ", "passage: "
 	case name == "nomic-embed-text", name == "nomic-embed-text-v1", name == "nomic-embed-text-v1.5":
 		// https://huggingface.co/nomic-ai/nomic-embed-text-v1.5
-		return "search_query: ", "search_document: "
-	default:
-		return "", ""
+		query, document = "search_query: ", "search_document: "
 	}
+	return query, document, window, stride
 }

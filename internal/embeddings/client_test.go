@@ -168,7 +168,7 @@ func TestNameVerificationRequiresProbeFromReplyModel(t *testing.T) {
 func TestQueryUsesReportedFormatAndOverride(t *testing.T) {
 	const q = "Where is the kite?"
 	for _, tc := range []struct{ name, override, want string }{
-		{"Qwen/Qwen3-Embedding-0.6B", "", "Instruct: Retrieve saved notes relevant to the question.\nQuery:" + q},
+		{"Qwen/Qwen3-Embedding-0.6B", "", "Instruct: Given a software agent's search query, retrieve saved memory notes (lessons, decisions, procedures, handoffs, observations) that answer it\nQuery:" + q},
 		{"BAAI/bge-small-en-v1.5", "", "Represent this sentence for searching relevant passages: " + q},
 		{"intfloat/e5-base-v2", "", "query: " + q},
 		{"nomic-ai/nomic-embed-text-v1.5", "", "search_query: " + q},
@@ -538,6 +538,7 @@ func TestDocumentTemplateAndModelSelector(t *testing.T) {
 	for _, override := range []Config{
 		{EndpointConfig: cfg.EndpointConfig, DocumentTemplate: "{document}"},
 		{EndpointConfig: cfg.EndpointConfig, DocumentTemplate: cfg.DocumentTemplate, QueryTemplate: "Find: {query}"},
+		{EndpointConfig: cfg.EndpointConfig, DocumentTemplate: cfg.DocumentTemplate, WindowBytes: 960, StrideBytes: 720},
 	} {
 		other, err := Open(t.Context(), override)
 		if err != nil {
@@ -584,5 +585,55 @@ func TestCheckAfterRecoveryDetectsSameNameAndWidthReplacement(t *testing.T) {
 	periodic, err := c.Check(t.Context(), &after.Model)
 	if err != nil || len(periodic.Warnings) != 0 {
 		t.Fatalf("unchanged periodic check = %+v, %v", periodic, err)
+	}
+}
+
+// The scored Qwen3 form uses 1,600-byte windows; other models keep windows
+// that fit small contexts, and either can be set.
+func TestPreparationWindowsByModelAndOverride(t *testing.T) {
+	c, err := Open(t.Context(), Config{EndpointConfig: EndpointConfig{Endpoint: "http://127.0.0.1:9/v1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	qwen := c.Preparation(Model{Name: "Qwen3-Embedding-0.6B-Q8_0.gguf", Dimensions: 1024})
+	other := c.Preparation(Model{Name: "unknown-model", Dimensions: 8})
+	if qwen.WindowBytes != 1600 || qwen.StrideBytes != 1200 || qwen.DocumentTemplate != "{document}" ||
+		qwen.QueryTemplate != "Instruct: "+Qwen3Task+"\nQuery:{query}" || other.WindowBytes != 480 || other.StrideBytes != 360 {
+		t.Fatalf("qwen=%+v other=%+v", qwen, other)
+	}
+	set, err := Open(t.Context(), Config{EndpointConfig: EndpointConfig{Endpoint: "http://127.0.0.1:9/v1"}, WindowBytes: 800, StrideBytes: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer set.Close()
+	if p := set.Preparation(Model{Name: "Qwen3-Embedding-0.6B", Dimensions: 1024}); p.WindowBytes != 800 || p.StrideBytes != 600 {
+		t.Fatalf("override=%+v", p)
+	}
+	for _, bad := range [][2]int{{800, 0}, {0, 600}, {32, 16}, {800, 900}} {
+		if _, err := Open(t.Context(), Config{EndpointConfig: EndpointConfig{Endpoint: "http://127.0.0.1:9/v1"}, WindowBytes: bad[0], StrideBytes: bad[1]}); err == nil {
+			t.Fatalf("windows %v were accepted", bad)
+		}
+	}
+	// A body longer than one window is split into Qwen3-sized passages.
+	var inputs []string
+	server := httptest.NewServer(fakeHandler(t, func(w http.ResponseWriter, _ *http.Request, in []string) {
+		inputs = append(inputs, in...)
+		vectors := make([][]float32, len(in))
+		for i := range vectors {
+			vectors[i] = axis(3, 0)
+		}
+		writeVectors(w, "Qwen3-Embedding-0.6B", vectors)
+	}))
+	defer server.Close()
+	q, err := Open(t.Context(), Config{EndpointConfig: EndpointConfig{Endpoint: server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	body := strings.Repeat("word ", 700)
+	passages, err := q.Index(t.Context(), Model{Name: "Qwen3-Embedding-0.6B", Dimensions: 3}, []string{body})
+	if err != nil || len(passages[0]) != 3 || passages[0][0].Length != 1600 || passages[0][1].Offset > 1200+240 {
+		t.Fatalf("passages=%+v err=%v", passages, err)
 	}
 }
