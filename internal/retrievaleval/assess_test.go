@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestFakeJudgeProcess is not a test: assess tests run this test binary as
@@ -44,6 +45,9 @@ func TestFakeJudgeProcess(t *testing.T) {
 		os.Exit(1)
 	case "quota-exit-0":
 		fmt.Println("You've hit your usage limit. Try again at 5pm.")
+		os.Exit(0)
+	case "quota-json-exit-0":
+		fmt.Println(`{"type":"error","error":{"type":"rate_limit_error","message":"You've hit your usage limit. Try again at 5pm."}}`)
 		os.Exit(0)
 	case "env":
 		for _, kv := range os.Environ() {
@@ -128,7 +132,16 @@ func fakeWriter(in string) {
 // unjudged answer, which assess must have judged.
 func assessFixture(t *testing.T) string {
 	t.Helper()
+	return assessFixtureWith(t, nil)
+}
+
+// assessFixtureWith adds the extra notes to the fixture.
+func assessFixtureWith(t *testing.T, extra map[string]string) string {
+	t.Helper()
 	bodies := map[string]string{}
+	for id, b := range extra {
+		bodies[id] = b
+	}
 	questions := []Question{}
 	qrels := []Qrel{}
 	for q := range 20 {
@@ -547,16 +560,22 @@ func TestJudgeEnvironmentIsAnAllowlist(t *testing.T) {
 }
 
 func TestJudgeQuotaReplyWithExitZero(t *testing.T) {
-	t.Setenv("RETRIEVALEVAL_FAKE_JUDGE", "quota-exit-0")
-	j := fakeJudge("a", "v")
-	j.passEnv = []string{"RETRIEVALEVAL_*"}
-	dir := t.TempDir()
-	call := callJudge(context.Background(), j, "x", dir)
-	if !call.Quota || call.Err == nil {
-		t.Fatalf("quota reply with exit 0 not recognised: %+v", call)
+	for _, mode := range []string{"quota-exit-0", "quota-json-exit-0"} {
+		t.Setenv("RETRIEVALEVAL_FAKE_JUDGE", mode)
+		j := fakeJudge("a", "v")
+		j.passEnv = []string{"RETRIEVALEVAL_*"}
+		dir := t.TempDir()
+		call := callJudge(context.Background(), j, "x", dir)
+		if !call.Quota || call.Err == nil {
+			t.Fatalf("%s: quota reply with exit 0 not recognised: %+v", mode, call)
+		}
+		if left, _ := os.ReadDir(dir); len(left) != 0 {
+			t.Fatalf("call left files: %v", left)
+		}
 	}
-	if left, _ := os.ReadDir(dir); len(left) != 0 {
-		t.Fatalf("call left files: %v", left)
+	// A reply with answers is an answer, whatever its words.
+	if !hasAnswerLine(`{"q":"q1","id":"n1","grade":0,"why":"about rate limits"}`) || hasAnswerLine(`{"error":{"code":429}}`) {
+		t.Fatal("answer lines misread")
 	}
 }
 
@@ -863,5 +882,110 @@ func TestRecordingAReferenceReportsFreshQuestions(t *testing.T) {
 	rep := readReport(t, data, "cand_dense--vs--reference_reference")
 	if !strings.Contains(rep.Reason, "reference recorded") || rep.Fresh == nil || rep.Fresh.Kept != 1 || rep.Fresh.Confirmed != 1 {
 		t.Fatalf("the recording run does not report its fresh questions: %+v %+v\n%s", rep, rep.Fresh, out)
+	}
+}
+
+func TestReferenceRankingsByCanonicalBody(t *testing.T) {
+	// The reference is recorded before a copy of a labelled note exists.
+	data := assessFixture(t)
+	writeJudges(t, data, fakeJudge("fake-a", "vendor-a"))
+	t.Setenv("RETRIEVALEVAL_FAKE_JUDGE", "ok")
+	ref := filepath.Join(data, "watch", "reference.json")
+	if _, out, err := runAssessTest(t, data, "--reference", ref); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	// A later snapshot holds a copy of n00-0 whose ID sorts first, so the
+	// copy becomes the canonical body; the labels carry over.
+	later := assessFixtureWith(t, map[string]string{"a00-0-dup": "kaq00 ANSWER here 0"})
+	writeJudges(t, later, fakeJudge("fake-a", "vendor-a"))
+	b, err := os.ReadFile(filepath.Join(data, qrelsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(later, qrelsFile), b, 0o600)
+	for range 2 {
+		args := []string{"assess", "--data", later, "--setup", "base", "--reference", ref, "--channel", "dense", "--resamples", "2000", "--max-load", "0"}
+		var buf strings.Builder
+		if err := Main(context.Background(), args, &buf, &buf); err != nil {
+			t.Fatalf("%v\n%s", err, buf.String())
+		}
+		rep := readReport(t, later, "base_dense--vs--reference_reference")
+		if rep.Pairs["to_judge"] != 0 || rep.Pairs["still_unjudged"] != 0 || rep.Verdict != "worse" {
+			t.Fatalf("a labelled note's copy made it unjudged: %v %s %s\n%s", rep.Pairs, rep.Verdict, rep.Reason, buf.String())
+		}
+	}
+}
+
+func TestFreshQuestionsFromTwoWritersInOneMinute(t *testing.T) {
+	data := assessFixture(t)
+	writeJudges(t, data, fakeJudge("fake-a", "vendor-a"), fakeJudge("fake-w", "vendor-w"))
+	t.Setenv("RETRIEVALEVAL_FAKE_JUDGE", "ok")
+	old := freshMinBytes
+	freshMinBytes = 10
+	t.Cleanup(func() { freshMinBytes = old })
+	if _, out, err := runAssessTest(t, data, "--fresh", "1", "--writer", "fake-a"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	// Make another group's note the most recent, so the second run also
+	// writes its question from its first note.
+	notesPath := filepath.Join(data, "snapshot", notesFile)
+	notes, err := readJSONL[Note](notesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range notes {
+		if notes[i].RecordID == "n05-0" {
+			notes[i].WrittenAt = time.Unix(100, 0)
+		}
+	}
+	writeJSONL(notesPath, notes)
+	// The second writer is from the other vendor of the two configured.
+	rep, out, err := runAssessTest(t, data, "--fresh", "1", "--writer", "fake-w")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	qs, err := readJSONL[freshQuestion](filepath.Join(data, freshQuestionsFile))
+	if err != nil || len(qs) != 2 || qs[0].ID == qs[1].ID {
+		t.Fatalf("fresh questions %v %+v", err, qs)
+	}
+	if len(rep.FreshSkipped) != 0 || rep.Fresh.Total != 2 || rep.Fresh.Confirmed != 2 {
+		t.Fatalf("fresh %+v skipped %v\n%s", rep.Fresh, rep.FreshSkipped, out)
+	}
+	// Each question's grades come only from the vendor that did not write it.
+	qrels, _ := LoadQrels(data)
+	grader := map[string]map[string]bool{}
+	for _, q := range qrels {
+		if grader[q.QuestionID] == nil {
+			grader[q.QuestionID] = map[string]bool{}
+		}
+		grader[q.QuestionID][q.Judge] = true
+	}
+	want := map[string]string{"vendor-a": "assess:fake-w", "vendor-w": "assess:fake-a"}
+	for _, q := range qs {
+		if g := grader[q.ID]; len(g) != 1 || !g[want[q.WrittenVendor]] {
+			t.Fatalf("%s written by %s graded by %v", q.ID, q.WrittenVendor, g)
+		}
+	}
+}
+
+func TestAssessStopsAtTheCallLimit(t *testing.T) {
+	data := assessFixture(t)
+	writeJudges(t, data, fakeJudge("fake-a", "vendor-a"))
+	t.Setenv("RETRIEVALEVAL_FAKE_JUDGE", "ok")
+	rep, out, err := runAssessTest(t, data, "--batch-pairs", "5", "--max-calls", "2")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	calls, _ := loadCalls(filepath.Join(data, "assess", "cand_dense--vs--base_dense"))
+	if rep.Verdict != "no verdict" || !strings.Contains(rep.Reason, "limit of 2 model calls") || rep.ModelCalls != 2 || len(calls) != 2 {
+		t.Fatalf("%s: %s; %d model calls, %d saved", rep.Verdict, rep.Reason, rep.ModelCalls, len(calls))
+	}
+	// The same command continues where it stopped.
+	rep, out, err = runAssessTest(t, data, "--batch-pairs", "5", "--max-calls", "2")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if rep.Verdict != "better" || rep.ModelCalls != 2 || rep.Calls != 4 {
+		t.Fatalf("%s: %s; %d model calls, %d in all", rep.Verdict, rep.Reason, rep.ModelCalls, rep.Calls)
 	}
 }

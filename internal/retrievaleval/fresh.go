@@ -96,18 +96,48 @@ func pickWriter(path, name string, judges []JudgeCommand) (JudgeCommand, error) 
 	return JudgeCommand{}, fmt.Errorf("%s lists no model from another vendor than %s to write questions", path, judges[0].Vendor)
 }
 
-// otherVendors keeps the judges from vendors that wrote none of the fresh
-// questions.
-func otherVendors(judges []JudgeCommand, fresh []freshQuestion) []JudgeCommand {
-	wrote := map[string]bool{}
-	for _, q := range fresh {
-		wrote[q.WrittenVendor] = true
-	}
+// otherVendors keeps the judges from another vendor than the writer's.
+func otherVendors(judges []JudgeCommand, writer string) []JudgeCommand {
 	out := []JudgeCommand{}
 	for _, j := range judges {
-		if !wrote[j.Vendor] {
+		if j.Vendor != writer {
 			out = append(out, j)
 		}
+	}
+	return out
+}
+
+// writerGroup is the pairs of the fresh questions one vendor wrote.
+type writerGroup struct {
+	vendor    string
+	questions map[string]bool
+	pairs     []packetPair
+}
+
+// groupByWriterVendor splits fresh pairs by the vendor that wrote their
+// question, in vendor order.
+func groupByWriterVendor(pairs []packetPair, fresh []freshQuestion) []writerGroup {
+	vendor := map[string]string{}
+	for _, q := range fresh {
+		vendor[q.ID] = q.WrittenVendor
+	}
+	byVendor := map[string]*writerGroup{}
+	names := []string{}
+	for _, p := range pairs {
+		v := vendor[p.Question]
+		g := byVendor[v]
+		if g == nil {
+			g = &writerGroup{vendor: v, questions: map[string]bool{}}
+			byVendor[v] = g
+			names = append(names, v)
+		}
+		g.questions[p.Question] = true
+		g.pairs = append(g.pairs, p)
+	}
+	sort.Strings(names)
+	out := []writerGroup{}
+	for _, v := range names {
+		out = append(out, *byVendor[v])
 	}
 	return out
 }
@@ -438,6 +468,17 @@ func (a *assessor) writeFresh(ctx context.Context, writer JudgeCommand, n int, e
 	}
 
 	now := time.Now().UTC()
+	// IDs carry the second they were written; a run in the same second as
+	// an earlier one takes the next free suffix, so no two questions share
+	// an ID and their grades never mix.
+	taken := map[string]bool{}
+	for _, q := range existing {
+		taken[q.ID] = true
+	}
+	for _, q := range fresh {
+		taken[q.ID] = true
+	}
+	stem := freshStem(now, len(tids), taken)
 	out := []freshQuestion{}
 	for i, tid := range tids {
 		s, w := sits[tid], got[tid]
@@ -465,12 +506,31 @@ func (a *assessor) writeFresh(ctx context.Context, writer JudgeCommand, n int, e
 			}
 		}
 		out = append(out, freshQuestion{
-			Question: Question{ID: fmt.Sprintf("f%s-%02d", now.Format("20060102T1504"), i+1), Query: query, Stratum: "known-item", Targets: []string{notes[i].RecordID},
+			Question: Question{ID: fmt.Sprintf("%s-%02d", stem, i+1), Query: query, Stratum: "known-item", Targets: []string{notes[i].RecordID},
 				Reformulations: alts, Situation: s.Situation, Need: s.Need},
 			WrittenBy: writer.Name, WrittenVendor: writer.Vendor, WrittenAt: now})
 	}
 	sum.Kept = len(out)
 	return out, nil
+}
+
+// freshStem returns the ID stem of a run's fresh questions: f, then the
+// time to the second, then a suffix when an ID it would give is taken.
+func freshStem(now time.Time, n int, taken map[string]bool) string {
+	base := "f" + now.Format("20060102T150405")
+	for k := 0; ; k++ {
+		stem := base
+		if k > 0 {
+			stem = fmt.Sprintf("%s.%d", base, k)
+		}
+		free := true
+		for i := 1; i <= n && free; i++ {
+			free = !taken[fmt.Sprintf("%s-%02d", stem, i)]
+		}
+		if free {
+			return stem
+		}
+	}
 }
 
 func hasAll(want []string, has func(string) bool) bool {
@@ -488,6 +548,9 @@ func (a *assessor) callWriter(ctx context.Context, w JudgeCommand, prompt string
 	var last error
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := waitForLoad(ctx, a.maxLoad, a.stderr); err != nil {
+			return err
+		}
+		if err := a.budget.take(); err != nil {
 			return err
 		}
 		fmt.Fprintf(a.stderr, "writing fresh questions with %s\n", w.Name)

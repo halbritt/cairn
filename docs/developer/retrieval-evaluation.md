@@ -272,7 +272,8 @@ servers where its command allows it: a judge must not be able to search
 your notes. Leave out a command that cannot run without them.
 
 The judge that starts a comparison grades all of it. When it is out of
-quota (its output mentions quota or rate limits and holds no answers) or
+quota (its output mentions quota or rate limits and holds no answers;
+a JSON object with an `error` member is not an answer) or
 fails twice, `assess` continues with the next judge and the report says
 so. The report lists every hosted judge whose grades score the
 comparison's questions, from this run or any earlier one, with its
@@ -292,7 +293,10 @@ how strict a judge is, for example when a stricter judge graded one
 setup's new notes. With more than four such judges the report gives no
 verdict, because the combinations double with each judge. When every judge is out of quota, `assess` stops,
 keeps the grades it has, and reports no verdict; the same command later
-continues where it stopped.
+continues where it stopped. It stops the same way after `--max-calls`
+model calls in one run, writing and judging together (default 24; 0 for
+no limit), so an unattended run cannot use up the subscriptions; the
+report gives the count.
 
 Every report says which labels it was scored with (time, count and the
 SHA-256 of `qrels.jsonl`). Labels that later runs add change the numbers of
@@ -328,11 +332,13 @@ is `--writer NAME`, by default the first judge in `judges.json` from another
 vendor than the first judge. A question is dropped when its note is marked
 unsearchable, its search has fewer than 2 or more than 20 words, it copies
 five consecutive words of its note, or it repeats another question's
-search. Fresh questions go to `fresh-questions.jsonl` with the writer's
+search. Question IDs carry the second they were written (`fYYYYMMDDTHHMMSS-NN`,
+with a `.N` suffix when a run in the same second took that ID). Fresh questions go to `fresh-questions.jsonl` with the writer's
 name and vendor; `questions.jsonl` is never changed.
 
 A fresh question's target and its other top-10 results are graded blind,
-like any pair, by a judge from another vendor than its writer. A question
+like any pair, by a judge from another vendor than its own writer, so
+questions from different writers are graded in separate calls. A question
 whose grader does not grade its target 2 is excluded. Confirmed fresh
 questions are scored apart from the verdict: as a comparison of the two
 setups, or, against a reference, as the candidate's nDCG@10 and the share
@@ -349,7 +355,7 @@ a setup was tuned on the fixed set, so they are the untouched check.
 instead of with a baseline setup. When FILE does not exist, the run judges
 the candidate's top 10 and records its rankings there (record IDs only).
 Later runs on a newer snapshot compare the same questions, paired, with
-the current labels: a result that is no longer in the snapshot keeps its
+the current labels, by canonical body like every ranking: a result that is no longer in the snapshot keeps its
 label, and an unlabelled one that is gone prevents a verdict. This answers
 whether search got worse for the same questions since the reference, from
 a changed model, changed stored vectors or more notes. Record the reference

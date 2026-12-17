@@ -190,7 +190,7 @@ func callJudge(ctx context.Context, j JudgeCommand, prompt, dir string) judgeCal
 		}
 		call.Output = string(b)
 	}
-	if runErr == nil && !hasJSONLine(call.Output) && quotaPattern.MatchString(stderr.String()+"\n"+call.Output) {
+	if runErr == nil && !hasAnswerLine(call.Output) && quotaPattern.MatchString(stderr.String()+"\n"+call.Output) {
 		// Some clients report an exhausted subscription in a reply that
 		// exits 0.
 		runErr = errors.New("the reply holds no answers and reads like a quota message")
@@ -207,13 +207,24 @@ func callJudge(ctx context.Context, j JudgeCommand, prompt, dir string) judgeCal
 	return call
 }
 
-// hasJSONLine reports whether a reply holds a line that starts a JSON
-// object: then it is an answer, whatever words it contains.
-func hasJSONLine(reply string) bool {
+// hasAnswerLine reports whether a reply holds a JSON object that is not an
+// error report: then it is an answer, whatever words it contains. An
+// object with an "error" member, or of type "error", is a client's error
+// report, such as an exhausted subscription.
+func hasAnswerLine(reply string) bool {
 	for _, line := range strings.Split(reply, "\n") {
-		if strings.HasPrefix(strings.TrimLeft(strings.TrimSpace(line), "`"), "{") {
-			return true
+		line = strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "`"))
+		if !strings.HasPrefix(line, "{") {
+			continue
 		}
+		var obj map[string]json.RawMessage
+		if json.Unmarshal([]byte(line), &obj) != nil {
+			continue
+		}
+		if _, isErr := obj["error"]; isErr || string(obj["type"]) == `"error"` {
+			continue
+		}
+		return true
 	}
 	return false
 }

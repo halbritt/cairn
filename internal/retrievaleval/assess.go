@@ -52,8 +52,12 @@ type AssessReport struct {
 	Fallbacks   []string              `json:"fallbacks,omitempty"`
 	Pairs       map[string]int        `json:"pairs"`
 	Calls       int                   `json:"judge_calls"`
-	Seconds     map[string]float64    `json:"seconds"`
-	Tool        map[string]string     `json:"tool"`
+	// ModelCalls counts this run's writing and judging calls, against
+	// MaxModelCalls (0: no limit).
+	ModelCalls    int                `json:"model_calls"`
+	MaxModelCalls int                `json:"max_model_calls"`
+	Seconds       map[string]float64 `json:"seconds"`
+	Tool          map[string]string  `json:"tool"`
 	// Labels identifies the labels the numbers were computed with; labels
 	// added later change them.
 	Labels *LabelsState `json:"labels"`
@@ -176,6 +180,7 @@ type assessor struct {
 	judges      []JudgeCommand
 	current     int
 	exhausted   map[string]bool
+	budget      *callBudget
 	report      *AssessReport
 	noteBytes   int
 	batchPairs  int
@@ -195,6 +200,7 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 	judgeNames := fs.String("judges", "", "judges to use, in order of preference (default: the order in judges.json)")
 	judgesPath := fs.String("judges-config", "", "judge commands (default DATA/judges.json)")
 	fresh := fs.Int("fresh", 0, "write up to this many new questions from the most recent notes no question targets, reported apart from the fixed set")
+	maxCalls := fs.Int("max-calls", 24, "at most this many model calls, writing and judging, in one run; the same command continues (0: no limit)")
 	writerName := fs.String("writer", "", "judge command that writes fresh questions (default: the first in judges.json from another vendor than the first judge)")
 	batchPairs := fs.Int("batch-pairs", 100, "new pairs per judge call")
 	packetBytes := fs.Int("packet-bytes", 400000, "largest prompt in bytes")
@@ -234,8 +240,8 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		return fmt.Errorf("--resamples must be at least %d", MinResamples)
 	case *margin <= 0 || *margin > MaxMargin:
 		return fmt.Errorf("--margin must be above 0 and at most %.2f", MaxMargin)
-	case *batchPairs < 1 || *known < 0 || *noteBytes < 200 || *fresh < 0:
-		return errors.New("--batch-pairs must be at least 1, --known and --fresh at least 0 and --note-bytes at least 200")
+	case *batchPairs < 1 || *known < 0 || *noteBytes < 200 || *fresh < 0 || *maxCalls < 0:
+		return errors.New("--batch-pairs must be at least 1, --known, --fresh and --max-calls at least 0 and --note-bytes at least 200")
 	case *rerankLabel != "" && (*rerankDepth < 2 || *rerankDepth > RankDepth):
 		return fmt.Errorf("--rerank-depth must be from 2 to %d", RankDepth)
 	}
@@ -314,8 +320,11 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 	start := time.Now()
 	rep := &AssessReport{Schema: AssessSchema, CreatedAt: start.UTC(), Candidate: candName, Baseline: baseName, Pairs: map[string]int{}, Seconds: map[string]float64{},
 		Tool: toolStamp(), Rule: assessRule(*resamples, *seed, *margin), NotCovered: assessNotCovered(*fresh > 0)}
+	budget := &callBudget{max: *maxCalls}
+	rep.MaxModelCalls = *maxCalls
 	finish := func(verdict, reason string) error {
 		rep.Verdict, rep.Reason = verdict, reason
+		rep.ModelCalls = budget.used
 		rep.Seconds["total"] = time.Since(start).Seconds()
 		if rep.Judges == nil {
 			if err := summarizeJudges(*data, dir, nil, nil, rep); err != nil {
@@ -359,7 +368,7 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		} else if w, werr := pickWriter(judgesFilePath, *writerName, judges); werr != nil {
 			rep.Fresh.Error = werr.Error()
 		} else {
-			a := &assessor{data: *data, dir: dir, corpus: corpus, noteBytes: *noteBytes, maxLoad: *maxLoad, stderr: stderr}
+			a := &assessor{data: *data, dir: dir, corpus: corpus, noteBytes: *noteBytes, maxLoad: *maxLoad, stderr: stderr, budget: budget}
 			rep.Fresh.Writer, rep.Fresh.WriterVendor = w.Name, w.Vendor
 			added, werr := a.writeFresh(ctx, w, *fresh, questions, freshQs, rep.Fresh)
 			if ctx.Err() != nil {
@@ -476,7 +485,10 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		lists := make([][]string, len(active))
 		for i, q := range active {
 			if r, ok := ref.Rankings[q.ID]; ok {
-				lists[i], inRef[q.ID] = r, true
+				// Like every ranking, by canonical body: a copy of a note
+				// added after the reference was recorded must not make its
+				// labelled original look unjudged.
+				lists[i], inRef[q.ID] = DistinctBodies(r, canon), true
 			}
 		}
 		rankings[baseName] = lists
@@ -487,7 +499,7 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 	// 3. Judge the notes in any top 10 that carry no label, and the target
 	// of every fresh question.
 	a := &assessor{data: *data, dir: dir, corpus: corpus, questions: byID, report: rep, noteBytes: *noteBytes, batchPairs: *batchPairs,
-		packetBytes: *packetBytes, known: *known, maxLoad: *maxLoad, stderr: stderr, exhausted: map[string]bool{}}
+		packetBytes: *packetBytes, known: *known, maxLoad: *maxLoad, stderr: stderr, exhausted: map[string]bool{}, budget: budget}
 	pairs, err := a.unjudged(rankings, active, sources)
 	if err != nil {
 		return err
@@ -530,14 +542,18 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		if len(mainPairs) > 0 {
 			judgeErr = a.judgeAll(ctx, mainPairs)
 		}
-		if len(freshPairs) > 0 && ctx.Err() == nil {
-			// A fresh question is graded blind by a judge from another
-			// vendor than the one that wrote it.
+		// A fresh question is graded blind by a judge from another vendor
+		// than the one that wrote it, so questions are graded in groups by
+		// their writer's vendor.
+		for _, g := range groupByWriterVendor(freshPairs, freshQs) {
+			if ctx.Err() != nil {
+				break
+			}
 			f := *a
-			f.judges, f.current = otherVendors(judges, freshQs), 0
+			f.judges, f.current = otherVendors(judges, g.vendor), 0
 			if len(f.judges) == 0 {
-				rep.FreshSkipped = append(rep.FreshSkipped, "no judge from another vendor than the writers is configured")
-			} else if err := f.judgeAll(ctx, freshPairs); err != nil {
+				rep.FreshSkipped = append(rep.FreshSkipped, fmt.Sprintf("no judge from another vendor than %s, which wrote %d of the questions, is configured", g.vendor, len(g.questions)))
+			} else if err := f.judgeAll(ctx, g.pairs); err != nil {
 				rep.FreshSkipped = append(rep.FreshSkipped, "judging stopped: "+err.Error())
 			}
 		}
@@ -879,6 +895,9 @@ func (a *assessor) judgeAll(ctx context.Context, pairs []packetPair) error {
 			if err := waitForLoad(ctx, a.maxLoad, a.stderr); err != nil {
 				return err
 			}
+			if err := a.budget.take(); err != nil {
+				return err
+			}
 			j := a.judges[a.current]
 			b := assessBatch{Judge: j.Name, Vendor: j.Vendor, Pairs: batch, Known: a.knownPairs(batch, orig)}
 			prompt, labels := a.prompt(b)
@@ -1204,6 +1223,22 @@ func (a *assessor) saveCall(b *assessBatch, pending bool) (string, error) {
 		path += ".pending"
 	}
 	return path, writeJSON(path, b)
+}
+
+// callBudget bounds the model calls of one run, writing and judging
+// together, so an unattended run cannot use up the subscriptions. A nil
+// budget, or a max of 0, has no limit.
+type callBudget struct{ used, max int }
+
+func (b *callBudget) take() error {
+	if b == nil {
+		return nil
+	}
+	if b.max > 0 && b.used >= b.max {
+		return fmt.Errorf("this run reached its limit of %d model calls (--max-calls)", b.max)
+	}
+	b.used++
+	return nil
 }
 
 // dirNames lists the entries of dir that match, in name order. Unlike
@@ -1673,7 +1708,11 @@ func writeAssessMarkdown(w io.Writer, r *AssessReport) {
 			secs = append(secs, fmt.Sprintf("%s %.1f", k, v/60))
 		}
 	}
-	fmt.Fprintf(w, "\nCost of this run: %.1f minutes (%s). Judge calls for this comparison, all runs: %d.\n", r.Seconds["total"]/60, strings.Join(secs, ", "), r.Calls)
+	limit := "no limit"
+	if r.MaxModelCalls > 0 {
+		limit = fmt.Sprintf("at most %d", r.MaxModelCalls)
+	}
+	fmt.Fprintf(w, "\nCost of this run: %.1f minutes (%s); %d model calls (%s). Judge calls for this comparison, all runs: %d.\n", r.Seconds["total"]/60, strings.Join(secs, ", "), r.ModelCalls, limit, r.Calls)
 	if l := r.Labels; l != nil {
 		fmt.Fprintf(w, "Labels: as of %s, %d labels (qrels.jsonl sha256 %.16s). Labels added later, by any run, change these numbers; run the same command again for current ones.\n",
 			l.AsOf.Format(time.RFC3339), l.Count, l.SHA256)
