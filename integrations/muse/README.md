@@ -10,12 +10,13 @@ Cairn access the other harnesses get from their registrations:
   fresh per-session task and run label, `--client-harness muse`, and the
   session messaging tools unless `CAIRN_MESSAGING=0`. With messaging on,
   the server names `MUSE_SESSION_ID` as the session's native ID; without
-  that variable the launcher serves the memory tools only. Without
-  lifecycle hooks, the launcher also registers the session, heartbeats it
-  while the server runs, and leaves when the server exits. Set
-  `CAIRN_REGISTER=0` to skip that registration. With hooks configured, the
-  hooks are the only registrar. When registration fails, the memory tools
-  still start and only the self-scoped messaging tools stay unavailable;
+  that variable the launcher serves the memory tools only. Until the
+  lifecycle hooks have registered the session, the launcher also registers
+  it, heartbeats it while the server runs, and leaves when the server exits.
+  When the hooks register the session, they mark it, and the launcher hands
+  its registration over to them. Set `CAIRN_REGISTER=0` to skip the
+  launcher's registration. When registration fails, the memory tools still
+  start and only the self-scoped messaging tools stay unavailable;
 - lifecycle hooks (`hooks/`) for `SessionStart`, `UserPromptSubmit`, `Stop`
   and `SessionEnd`. Each event has its own small script, because Muse refuses
   two hooks with one source file; all of them run `hooks/cairn-hook.sh`, which

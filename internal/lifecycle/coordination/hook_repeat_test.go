@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -81,19 +82,30 @@ func TestIdleCallbackKey(t *testing.T) {
 	}
 }
 
-// A second copy of the idle Stop that delivered an item leaves the item open;
-// the distinct Stop that follows the continuation settles it, and a busy
-// callback in between ends the copy window.
-func TestHookRepeatedAgyIdleStopIsHarmless(t *testing.T) {
+type agyIdleScenario struct {
+	cli          *CLI
+	stateDir     string
+	cfgPath      string
+	root         string
+	nativeID     string
+	pending      int
+	claims       int
+	reconciles   []string
+	currentAgent *value.Value
+}
+
+// newAgyIdleScenario runs Antigravity callbacks against a scripted Cairn
+// API that has pending items to deliver.
+func newAgyIdleScenario(t *testing.T) *agyIdleScenario {
+	t.Helper()
 	root := t.TempDir()
 	cli, _ := newTestHookCLI(t, root)
-	stateDir := filepath.Join(root, "state")
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+	sc := &agyIdleScenario{cli: cli, root: root, stateDir: filepath.Join(root, "state"), cfgPath: filepath.Join(root, "agy.json"), nativeID: "87122e6e-dcaf-45e1-98c4-ec0fd318b5a0"}
+	if err := os.MkdirAll(sc.stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(root, "agy.json")
-	cfgData := `{"binding":"agy-one","harness":"agy","repo":"/repo","state_dir":"` + stateDir + `","cairn":"/bin/true","socket":"/tmp/s.sock","token_file":"/tmp/t.tok","native_delivery":true}`
-	if err := os.WriteFile(cfgPath, []byte(cfgData), 0o600); err != nil {
+	cfgData := `{"binding":"agy-one","harness":"agy","repo":"/repo","state_dir":"` + sc.stateDir + `","cairn":"/bin/true","socket":"/tmp/s.sock","token_file":"/tmp/t.tok","native_delivery":true}`
+	if err := os.WriteFile(sc.cfgPath, []byte(cfgData), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cli.Host.OwnerProcess = func(_, _ *value.Value) (*value.Value, error) {
@@ -101,7 +113,6 @@ func TestHookRepeatedAgyIdleStopIsHarmless(t *testing.T) {
 	}
 	agentID := "767f45f2-9a3e-4171-833d-34c44100d60b"
 	execID := "9d124ee1-bde5-418b-a05e-6fe03f25c772"
-	nativeID := "87122e6e-dcaf-45e1-98c4-ec0fd318b5a0"
 	deliveryID := "55555555-5555-4555-8555-555555555555"
 	leaseID := "66666666-6666-4666-8666-666666666666"
 	recordID := "77777777-7777-4777-8777-777777777777"
@@ -109,13 +120,11 @@ func TestHookRepeatedAgyIdleStopIsHarmless(t *testing.T) {
 	agentVal := func(state string, r int64) *value.Value {
 		return nativeMap(
 			"agent_id", agentID, "execution_id", execID, "display_name", "agent-2228",
-			"inbox", "agent/"+agentID, "native_session_id", nativeID, "context_revision", nativeInt64(r),
+			"inbox", "agent/"+agentID, "native_session_id", sc.nativeID, "context_revision", nativeInt64(r),
 			"metadata", nativeMap("harness", "agy", "project", filepath.Base(root), "workspace", root, "delivery_mode", "existing-session", "state", state),
 		)
 	}
-	currentAgent := agentVal("busy", rev)
-	pending, claims := 0, 0
-	var reconciles []string
+	sc.currentAgent = agentVal("busy", rev)
 	delivery := func() *value.Value {
 		return nativeMap("delivery_id", deliveryID, "lease_id", leaseID, "state", "leased",
 			"event", nativeMap("event_id", deliveryID, "kind", "request", "from", "agent/sender", "ref", nativeMap("record_id", recordID, "version", 1)))
@@ -123,28 +132,28 @@ func TestHookRepeatedAgyIdleStopIsHarmless(t *testing.T) {
 	cli.Host.Call = func(_ context.Context, _ *value.Value, op string, body *value.Value, _ NativeCallOptions) (*value.Value, error) {
 		switch op {
 		case "agent-register", "agent-heartbeat":
-			return currentAgent, nil
+			return sc.currentAgent, nil
 		case "agent-context":
 			rev++
-			currentAgent = agentVal(nativeText(body.Get("metadata").Get("state")), rev)
-			return currentAgent, nil
+			sc.currentAgent = agentVal(nativeText(body.Get("metadata").Get("state")), rev)
+			return sc.currentAgent, nil
 		case "session-inbox-claim":
-			claims++
-			if pending == 0 {
+			sc.claims++
+			if sc.pending == 0 {
 				return nativeMap("attempt", nil), nil
 			}
-			pending--
+			sc.pending--
 			return nativeMap("attempt", nativeMap(
 				"attempt_id", body.Get("request_id"),
 				"session", nativeMap("agent_id", agentID, "execution_id", execID),
 				"delivery", delivery(),
 			)), nil
 		case "session-inbox-pending":
-			return nativeMap("requests", pending, "notices", 0, "responses", 0, "latest_position", 1, "truncated", false), nil
+			return nativeMap("requests", sc.pending, "notices", 0, "responses", 0, "latest_position", 1, "truncated", false), nil
 		case "event-renew":
 			return delivery(), nil
 		case "session-inbox-reconcile":
-			reconciles = append(reconciles, nativeText(body.Get("reason")))
+			sc.reconciles = append(sc.reconciles, nativeText(body.Get("reason")))
 			if value.SameText(body.Get("reason"), "delivery_completed") {
 				return nil, &CoordinationError{Code: "DELIVERY_ACTIVE", Message: "delivery is still active"}
 			}
@@ -154,71 +163,117 @@ func TestHookRepeatedAgyIdleStopIsHarmless(t *testing.T) {
 			return nil, nil
 		}
 	}
-	runHook := func(evName, payload string) (map[string]any, string) {
-		t.Helper()
-		var out, errOut bytes.Buffer
-		code, err := cli.RunCLI(context.Background(), []string{"hook", "--config", cfgPath, "--event", evName}, strings.NewReader(payload), &out, &errOut)
-		if err != nil || code != 0 {
-			t.Fatalf("%s failed: code=%d err=%v stderr=%q", evName, code, err, errOut.String())
-		}
-		var parsed map[string]any
-		if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
-			t.Fatalf("%s invalid JSON %q: %v", evName, out.String(), err)
-		}
-		return parsed, errOut.String()
-	}
-	pre := func(invocation int) {
-		runHook("PreInvocation", fmt.Sprintf(`{"conversationId":%q,"workspacePaths":[%q],"modelName":"m","invocationNum":%d,"lastUserInput":"fix it"}`, nativeID, root, invocation))
-	}
-	stop := func(execution int, continuing bool) string {
-		return fmt.Sprintf(`{"conversationId":%q,"workspacePaths":[%q],"modelName":"m","fullyIdle":true,"executionNum":%d,"continuationActive":%t,"lastUserInput":"fix it"}`, nativeID, root, execution, continuing)
-	}
-	delivered := func() bool {
-		t.Helper()
-		var state map[string]any
-		matches, _ := filepath.Glob(filepath.Join(stateDir, "*.json"))
-		for _, path := range matches {
-			raw, err := os.ReadFile(path)
-			if err == nil && json.Unmarshal(raw, &state) == nil && state["agent"] != nil {
-				return state["delivered_since_idle"] == true
-			}
-		}
-		t.Fatal("no session state")
-		return false
-	}
+	return sc
+}
 
-	pre(0)
-	pending = 1
-	if cont, _ := runHook("Stop", stop(0, false)); cont["decision"] != "continue" || !delivered() {
+func (sc *agyIdleScenario) run(t *testing.T, evName, payload string) (map[string]any, string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	code, err := sc.cli.RunCLI(context.Background(), []string{"hook", "--config", sc.cfgPath, "--event", evName}, strings.NewReader(payload), &out, &errOut)
+	if err != nil || code != 0 {
+		t.Fatalf("%s failed: code=%d err=%v stderr=%q", evName, code, err, errOut.String())
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+		t.Fatalf("%s invalid JSON %q: %v", evName, out.String(), err)
+	}
+	return parsed, errOut.String()
+}
+
+func (sc *agyIdleScenario) pre(t *testing.T, invocation int) {
+	t.Helper()
+	sc.run(t, "PreInvocation", fmt.Sprintf(`{"conversationId":%q,"workspacePaths":[%q],"modelName":"m","invocationNum":%d,"lastUserInput":"fix it"}`, sc.nativeID, sc.root, invocation))
+}
+
+func (sc *agyIdleScenario) stop(execution int, continuing bool) string {
+	return fmt.Sprintf(`{"conversationId":%q,"workspacePaths":[%q],"modelName":"m","fullyIdle":true,"executionNum":%d,"continuationActive":%t,"lastUserInput":"fix it"}`, sc.nativeID, sc.root, execution, continuing)
+}
+
+func (sc *agyIdleScenario) delivered(t *testing.T) bool {
+	t.Helper()
+	var state map[string]any
+	matches, _ := filepath.Glob(filepath.Join(sc.stateDir, "*.json"))
+	for _, path := range matches {
+		raw, err := os.ReadFile(path)
+		if err == nil && json.Unmarshal(raw, &state) == nil && state["agent"] != nil {
+			return state["delivered_since_idle"] == true
+		}
+	}
+	t.Fatal("no session state")
+	return false
+}
+
+// A second copy of the idle Stop that delivered an item leaves the item open;
+// the distinct Stop that follows the continuation settles it, and a busy
+// callback in between ends the copy window.
+func TestHookRepeatedAgyIdleStopIsHarmless(t *testing.T) {
+	sc := newAgyIdleScenario(t)
+	sc.pre(t, 0)
+	sc.pending = 1
+	if cont, _ := sc.run(t, "Stop", sc.stop(0, false)); cont["decision"] != "continue" || !sc.delivered(t) {
 		t.Fatalf("expected the idle Stop to deliver: %v", cont)
 	}
-	claimsAfterDelivery, reconcilesAfterDelivery := claims, len(reconciles)
-	copyReply, diagnostic := runHook("Stop", stop(0, false))
+	claimsAfterDelivery, reconcilesAfterDelivery := sc.claims, len(sc.reconciles)
+	copyReply, diagnostic := sc.run(t, "Stop", sc.stop(0, false))
 	if len(copyReply) != 0 || !strings.Contains(diagnostic, "outcome=repeated_callback") || strings.Contains(diagnostic, "turn_ended") {
 		t.Fatalf("copy reply %v diagnostic %q", copyReply, diagnostic)
 	}
-	if !delivered() || claims != claimsAfterDelivery || len(reconciles) != reconcilesAfterDelivery || !value.SameText(currentAgent.Get("metadata").Get("state"), "busy") {
-		t.Fatalf("the copy touched the delivery: delivered=%v claims=%d reconciles=%v state=%v", delivered(), claims, reconciles, currentAgent.Get("metadata").Get("state"))
+	if !sc.delivered(t) || sc.claims != claimsAfterDelivery || len(sc.reconciles) != reconcilesAfterDelivery || !value.SameText(sc.currentAgent.Get("metadata").Get("state"), "busy") {
+		t.Fatalf("the copy touched the delivery: delivered=%v claims=%d reconciles=%v state=%v", sc.delivered(t), sc.claims, sc.reconciles, sc.currentAgent.Get("metadata").Get("state"))
 	}
 	// The continuation's model call, then its own idle Stop, which settles.
-	pre(1)
-	if settled, diagnostic := runHook("Stop", stop(1, true)); len(settled) != 0 || strings.Contains(diagnostic, "repeated_callback") || delivered() {
-		t.Fatalf("the continuation Stop did not settle: %v %q delivered=%v", settled, diagnostic, delivered())
+	sc.pre(t, 1)
+	if settled, diagnostic := sc.run(t, "Stop", sc.stop(1, true)); len(settled) != 0 || strings.Contains(diagnostic, "repeated_callback") || sc.delivered(t) {
+		t.Fatalf("the continuation Stop did not settle: %v %q delivered=%v", settled, diagnostic, sc.delivered(t))
 	}
-	if len(reconciles) == reconcilesAfterDelivery || !value.SameText(currentAgent.Get("metadata").Get("state"), "idle") {
-		t.Fatalf("no settlement: reconciles=%v state=%v", reconciles, currentAgent.Get("metadata").Get("state"))
+	if len(sc.reconciles) == reconcilesAfterDelivery || !value.SameText(sc.currentAgent.Get("metadata").Get("state"), "idle") {
+		t.Fatalf("no settlement: reconciles=%v state=%v", sc.reconciles, sc.currentAgent.Get("metadata").Get("state"))
 	}
 
 	// A busy callback between two identical Stops makes the second a new turn
 	// end: it settles the delivery instead of being skipped.
-	pre(0)
-	pending = 1
-	if cont, _ := runHook("Stop", stop(0, false)); cont["decision"] != "continue" {
+	sc.pre(t, 0)
+	sc.pending = 1
+	if cont, _ := sc.run(t, "Stop", sc.stop(0, false)); cont["decision"] != "continue" {
 		t.Fatalf("second delivery %v", cont)
 	}
-	pre(1)
-	before := len(reconciles)
-	if settled, diagnostic := runHook("Stop", stop(0, false)); len(settled) != 0 || strings.Contains(diagnostic, "repeated_callback") || delivered() || len(reconciles) == before {
+	sc.pre(t, 1)
+	before := len(sc.reconciles)
+	if settled, diagnostic := sc.run(t, "Stop", sc.stop(0, false)); len(settled) != 0 || strings.Contains(diagnostic, "repeated_callback") || sc.delivered(t) || len(sc.reconciles) == before {
 		t.Fatalf("a Stop after a busy callback was skipped: %v %q", settled, diagnostic)
+	}
+}
+
+// The callback marker goes into the save that records the delivery, so the
+// delivering Stop writes session state no more often than before Muse and
+// Antigravity were keyed. An extra write after the delivery was recorded
+// would make its own failure swallow the reply.
+func TestIdleDeliveryRecordsTheCallbackInTheDeliverySave(t *testing.T) {
+	sc := newAgyIdleScenario(t)
+	sc.pre(t, 0)
+	persist := sc.cli.Host.Persist
+	var recording *value.Value
+	later := 0
+	sc.cli.Host.Persist = func(path string, record *value.Value) error {
+		if recording != nil {
+			later++
+			// The wake-pack save that follows the delivery predates this
+			// change; any write after it is new.
+			if later > 1 {
+				return errors.New("injected state write failure")
+			}
+		} else if value.Truth(record.Get("delivered_since_idle")) {
+			recording = nativeClone(record)
+		}
+		return persist(path, record)
+	}
+	sc.pending = 1
+	reply, _ := sc.run(t, "Stop", sc.stop(0, false))
+	if recording == nil || later > 1 || reply["decision"] != "continue" || !strings.Contains(fmt.Sprint(reply["reason"]), "Cairn") {
+		t.Fatalf("writes after the delivery=%d reply=%v", later, reply)
+	}
+	marker, attempt := recording.Get(idleDeliveryCallback), recording.Get("inbox_attempt")
+	if marker == nil || marker.Kind != value.Object || !value.Truth(marker.Get("key")) || !nativeEqual(marker.Get("attempt_id"), attempt.Get("attempt_id")) {
+		t.Fatalf("the save that records the delivery lacks the callback marker: %v", marker)
 	}
 }

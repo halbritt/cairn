@@ -48,9 +48,10 @@ With messaging on, the launcher passes `--native-session` with Muse's own
 Muse started from a Claude Code session never adopts the parent's identity.
 When `MUSE_SESSION_ID` is unset, the launcher serves the memory tools only and
 says so on stderr, because the server must not resolve `self` from a parent
-process. Without [lifecycle hooks](#lifecycle-hooks), it also registers that ID under
-the `muse-plugin` binding before the server starts, heartbeats every 25
-seconds while the server runs, and leaves when the server exits. That is the
+process. Until [lifecycle hooks](#lifecycle-hooks) have registered the
+session, it also registers that ID under the `muse-plugin` binding before the
+server starts, heartbeats every 25 seconds while the server runs, and leaves
+when the server exits. That is the
 lightweight path from [agent sessions](../agent-sessions.md): the session
 appears in `cairn_agents` with harness `muse` while it runs, and the agent
 reads its inbox by calling the tools. Set `CAIRN_REGISTER=0` to skip
@@ -77,10 +78,18 @@ The hooks save no notes; save selected notes with the Cairn tools.
 The hooks act only when an installer has written a hook selection at
 `$HOME/.config/cairn/lifecycle/muse/hook-selection.json` and `cairn-lifecycle`
 is on `PATH` or in `$HOME/.local/bin`. Otherwise they reply `{}`. The hook
-selection page lists what the installer writes. With a selection present, the
-hooks are the only registrar: the MCP launcher never registers the session,
-even with `CAIRN_REGISTER=1`, so one session has one inbox. Install the plugin
-once: a second declaration of the same hooks runs each of them twice.
+selection page lists what the installer writes. Install the plugin once: a
+second declaration of the same hooks runs each of them twice.
+
+One registrar keeps a session's identity, so one session has one inbox. When
+the hooks' inbox handling has registered a session at `SessionStart` or
+`UserPromptSubmit`, they mark it with an empty file named after
+`MUSE_SESSION_ID` in `sessions/` beside the selection. A session marked when
+the MCP launcher starts is left to the hooks, even with `CAIRN_REGISTER=1`.
+Otherwise the launcher registers the session itself, and when the mark
+appears it leaves that registration within five seconds. Hooks that Muse has
+not approved never run, so the session keeps the launcher's registration and
+its inbox tools. Marks older than a week are removed.
 
 Muse runs plugin hooks only after you approve them; an installer does not
 approve them for you. Review the hooks, then approve them, and again after

@@ -1,6 +1,7 @@
 package coordination
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -66,13 +67,23 @@ func boolText(v *value.Value) string {
 	return "false"
 }
 
-// rememberIdleDelivery records which idle callback delivered the current
-// attempt, so that a copy of that callback is recognised.
-func rememberIdleDelivery(config, state, event *value.Value) {
-	key := idleCallbackKey(config, event)
-	attempt := state.Get("inbox_attempt")
+type idleCallbackContext struct{}
+
+// withIdleCallback carries the idle callback's key to the save that records
+// its delivery, so the marker is written in that same save.
+func withIdleCallback(ctx context.Context, config, event *value.Value) context.Context {
+	if key := idleCallbackKey(config, event); key != "" {
+		return context.WithValue(ctx, idleCallbackContext{}, key)
+	}
+	return ctx
+}
+
+// markIdleDelivery records which idle callback delivered attempt, so that a
+// copy of that callback is recognised. It changes nothing unless the
+// delivering callback carries a key.
+func markIdleDelivery(ctx context.Context, state, attempt *value.Value) {
+	key, _ := ctx.Value(idleCallbackContext{}).(string)
 	if key == "" || attempt == nil || attempt.Kind != value.Object || !value.Truth(attempt.Get("attempt_id")) {
-		nativePop(state, idleDeliveryCallback)
 		return
 	}
 	state.Set(idleDeliveryCallback, nativeMap("key", key, "attempt_id", attempt.Get("attempt_id")))

@@ -937,7 +937,11 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 			}
 		}
 	}
-	inboxVal, err := c.inboxContext(ctx, config, state, ns.Path, observation, binding, joined, turnStart)
+	inboxCtx := ctx
+	if value.SameText(observation.Get("phase"), "idle") {
+		inboxCtx = withIdleCallback(ctx, config, event)
+	}
+	inboxVal, err := c.inboxContext(inboxCtx, config, state, ns.Path, observation, binding, joined, turnStart)
 	if err != nil {
 		return nil, err
 	}
@@ -977,10 +981,6 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 			pack := c.documentarianWakePack(ctx, config, state, errOut)
 			inbox += pack.text
 			if err := c.prepareWakePackOutput(ctx, ns, config, pack, inbox); err != nil {
-				return nil, err
-			}
-			rememberIdleDelivery(config, state, event)
-			if err := ns.Save(); err != nil {
 				return nil, err
 			}
 			dec := "block"

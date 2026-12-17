@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/halbritt/cairn/internal/lifecycle/admission"
+	"github.com/halbritt/cairn/internal/lifecycle/value"
 )
 
 const conversation = "5f5d3eb3-ff3f-49f6-b9c5-6162096af8d4"
@@ -65,8 +68,64 @@ func TestAgySessionStartRecallsWithoutPrompt(t *testing.T) {
 	if _, ok := p.memory["prompt"]; ok {
 		t.Fatal("SessionStart recall must defer to standing context, without the prompt")
 	}
-	if p.memory["cwd"] != event["workspacePaths"].([]any)[0] {
-		t.Fatalf("cwd %v", p.memory["cwd"])
+	if p.memory["cwd"] != event["cwd"] || p.memory["project_path"] != event["workspacePaths"].([]any)[0] {
+		t.Fatalf("cwd %v project %v", p.memory["cwd"], p.memory["project_path"])
+	}
+}
+
+// Antigravity's native working directory stays the recall event's cwd and
+// the workspace root becomes its project directory, so admission refuses
+// recall when either carries .cairn-no-memory.
+func TestAgyRecallHonoursNoMemoryInCwdAndWorkspace(t *testing.T) {
+	base := t.TempDir()
+	workspace := filepath.Join(base, "workspace")
+	sub := filepath.Join(workspace, "private")
+	elsewhere := filepath.Join(base, "elsewhere")
+	for _, dir := range []string{sub, elsewhere} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	decide := func(cwd, root string) string {
+		t.Helper()
+		event := agyEventIn(root, "SessionStart", map[string]any{"cwd": cwd})
+		raw := encode(t, event)
+		p := translate("agy", "SessionStart", decode(t, raw), raw)
+		if p.memory["cwd"] != cwd || p.memory["project_path"] != root {
+			t.Fatalf("translated cwd %v project %v", p.memory["cwd"], p.memory["project_path"])
+		}
+		translated, err := value.DecodeBytes(encode(t, p.memory), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decision, err := admission.Decide(admission.Invocation{
+			Kind: "memory", Config: value.Mapping(value.Field("harness", value.Text("agy"))), Event: translated,
+			Environment: map[string][]rune{}, Home: func() ([]rune, error) { return []rune(base), nil },
+			Filesystem: admission.OSProbe{Directory: base},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return decision.Verdict + ":" + decision.Reason
+	}
+	if got := decide(sub, workspace); got != "run:" {
+		t.Fatalf("unmarked directories: %s", got)
+	}
+	marker := filepath.Join(sub, ".cairn-no-memory")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := decide(sub, workspace); got != "skip:privacy_marker" {
+		t.Fatalf("a marker in the native cwd below the workspace root: %s", got)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, ".cairn-no-memory"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := decide(elsewhere, workspace); got != "skip:privacy_marker" {
+		t.Fatalf("a marker in the workspace root with the cwd outside it: %s", got)
 	}
 }
 
@@ -243,6 +302,46 @@ func TestRunFailsOpen(t *testing.T) {
 	}}
 	if _, code, _ := run(t, Options{Harness: "muse", Event: "UserPromptSubmit", Selection: usage}, event); code != 0 {
 		t.Fatal("an argument error must not block the turn")
+	}
+}
+
+// The hooks mark a Muse session once their inbox handling has registered it,
+// and only then: the MCP launcher keeps its own registration until the mark
+// appears, so hooks that Muse has not approved, or that failed, leave the
+// session with the launcher's inbox.
+func TestMuseSessionMarkedOnlyOnceTheHooksRegisteredIt(t *testing.T) {
+	dir := t.TempDir()
+	sessions := filepath.Join(dir, "sessions")
+	marker := filepath.Join(sessions, museSession)
+	start := `{"hook_event_name":"SessionStart","session_id":"` + museSession + `","cwd":"/","source":"startup"}`
+	selection := func(status int) *Selection {
+		return &Selection{Schema: SelectionSchema, Harness: "muse", Hooks: []Hook{
+			{Role: "coordination", Event: "SessionStart", Argv: launcher(t, dir, "coordination", `{}`, status), Timeout: 2},
+		}}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("marker before any hook ran")
+	}
+	run(t, Options{Harness: "muse", Event: "SessionStart", Selection: selection(1), Sessions: sessions}, start)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("a failed registration marked the session")
+	}
+	run(t, Options{Harness: "muse", Event: "Stop", Selection: selection(0), Sessions: sessions}, `{"hook_event_name":"Stop","session_id":"`+museSession+`","cwd":"/","turn_id":"t","stop_hook_active":false}`)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("a Stop marked the session")
+	}
+	run(t, Options{Harness: "muse", Event: "SessionStart", Selection: selection(0), Sessions: sessions}, start)
+	info, err := os.Stat(marker)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("registered session not marked: %v %v", info, err)
+	}
+	agy := filepath.Join(dir, "agy-sessions")
+	agySelection := &Selection{Schema: SelectionSchema, Harness: "agy", Hooks: []Hook{
+		{Role: "coordination", Event: "PreInvocation", Argv: launcher(t, dir, "agy-coordination", `{}`, 0), Timeout: 2},
+	}}
+	run(t, Options{Harness: "agy", Event: "PreInvocation", Selection: agySelection, Sessions: agy}, string(encode(t, agyEvent(t, "PreInvocation", map[string]any{"invocationNum": 0}))))
+	if _, err := os.Stat(agy); !os.IsNotExist(err) {
+		t.Fatal("only Muse sessions are marked")
 	}
 }
 

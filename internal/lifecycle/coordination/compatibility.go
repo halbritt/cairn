@@ -2439,6 +2439,7 @@ func (c *CLI) finalizeAttemptContext(ctx context.Context, ns *NativeSession, con
 		return nil, err
 	}
 	state.Set("delivered_since_idle", value.Boolean(true))
+	markIdleDelivery(ctx, state, attempt)
 	if wake := state.Get("idle_wake"); wake != nil && wake.Kind == value.Object {
 		if value.SameText(config.Get("harness"), "opencode") && value.SameText(wake.Get("transport"), "opencode-queue") && nativeEqual(wake.Get("delivery_id"), delivery.Get("delivery_id")) {
 			if ep := wake.Get("endpoint"); ep != nil && ep.Kind == value.String {

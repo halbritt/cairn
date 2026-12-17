@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -36,5 +37,9 @@ func RunArgs(ctx context.Context, args []string, input io.Reader, out, diagnosti
 		fmt.Fprintf(diagnostic, "Cairn hook: selection: %v\n", err)
 		selection = nil
 	}
-	return Run(ctx, Options{Harness: *harness, Event: *event, Selection: selection, Start: start}, input, out, diagnostic)
+	opts := Options{Harness: *harness, Event: *event, Selection: selection, Start: start}
+	if *harness == "muse" && *path != "" {
+		opts.Sessions = filepath.Join(filepath.Dir(*path), "sessions")
+	}
+	return Run(ctx, opts, input, out, diagnostic)
 }

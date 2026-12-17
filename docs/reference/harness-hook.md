@@ -192,6 +192,12 @@ then calls Stop again with `stop_hook_active` true and the same `turn_id`.
 Coordination finds the owner process by Muse's versioned binary name
 (`muse-bin-<version>`) unless the configuration lists `process_names`.
 
+When inbox handling succeeds at `SessionStart` or `UserPromptSubmit`, the
+entry marks the session with an empty file named after its `session_id` in
+`sessions/` beside the selection. The Muse MCP launcher registers a session
+itself until that mark appears, then hands its registration over; see
+[Muse](../mcp/muse.md#lifecycle-hooks).
+
 Muse has no idle wake transport, so an item that arrives while the session is
 idle waits for the next turn boundary. Tool observation is not mapped, and
 bound (`inbox_recall_binding`) profiles are refused for Muse.
@@ -211,6 +217,10 @@ conversation is resumed with `--conversation`.
 | `SessionStart` | none | recall of standing decisions and preferences |
 | `PreInvocation` | busy, inbox at a turn start | recall for `lastUserInput`, only when `invocationNum` is 0 |
 | `Stop` | idle when `fullyIdle`; a pending item returns `{"decision":"continue","reason":...}` | none |
+
+The recall event keeps Antigravity's own `cwd` and passes the first entry of
+`workspacePaths` as `project_path`. Recall is skipped when `.cairn-no-memory`
+is in or above either directory.
 
 Recall runs only at `invocationNum` 0, so it runs once per user turn. Inbox
 handling runs at every model call, as the staged Antigravity coordination hooks

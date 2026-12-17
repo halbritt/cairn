@@ -99,6 +99,10 @@ type Options struct {
 	// Start is when the process began; the deadline counts from it. Zero is
 	// the time Run is called.
 	Start time.Time
+	// Sessions is where a Muse session is marked once its hooks have
+	// registered it, so that the MCP launcher hands its own registration
+	// over. Empty marks nothing.
+	Sessions string
 }
 
 // Result is one native reply. Code is 0 unless a launcher deliberately
@@ -195,6 +199,7 @@ func handle(ctx context.Context, opts Options, input io.Reader, diagnostic io.Wr
 		}
 	}
 	var coordination map[string]any
+	handled := false
 	for _, hook := range coordinationRows {
 		reply, block, err := runHook(ctx, opts.Harness, hook, raw, deadline.Add(-replyMargin), diagnostic)
 		if block != nil {
@@ -204,9 +209,46 @@ func handle(ctx context.Context, opts Options, input io.Reader, diagnostic io.Wr
 			fmt.Fprintf(diagnostic, "Cairn hook: inbox handling: %v\n", err)
 			continue
 		}
+		handled = true
 		coordination = mergeSame(opts.Harness, coordination, reply)
 	}
+	if handled && opts.Harness == "muse" && (opts.Event == "SessionStart" || opts.Event == "UserPromptSubmit") {
+		markHookSession(opts.Sessions, event)
+	}
 	return Result{Reply: merge(opts.Harness, coordination, memory)}, nil
+}
+
+// markHookSession records that the hooks registered this Muse session. The
+// MCP launcher registers a session itself until this marker appears, so a
+// session whose hooks are not approved keeps the inbox the launcher gives it.
+// Marking is best effort and never delays the reply.
+func markHookSession(dir string, event map[string]any) {
+	session, _ := event["session_id"].(string)
+	if dir == "" || !filepath.IsAbs(dir) || !sessionPattern.MatchString(session) {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	path := filepath.Join(dir, session)
+	if _, err := os.Lstat(path); err == nil {
+		return
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return
+	}
+	_ = file.Close()
+	// Markers outlive their sessions; drop those older than a week.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > 7*24*time.Hour {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
 }
 
 // readWithin reads the host event, giving up at until: a harness that never

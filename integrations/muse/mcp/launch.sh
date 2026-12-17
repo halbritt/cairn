@@ -9,13 +9,16 @@
 # serves the memory tools only: the server must never resolve "self" from a
 # parent process, such as the Claude Code session that started Muse.
 #
-# One registrar keeps that identity. When the plugin's lifecycle hooks are
-# configured (a hook selection at
-# $HOME/.config/cairn/lifecycle/muse/hook-selection.json), the hooks register
-# the session and keep its inbox, and the launcher never registers it, even
-# with CAIRN_REGISTER=1 in the environment. Without hooks the launcher
-# registers MUSE_SESSION_ID, heartbeats while the MCP server runs, and leaves
-# when the server exits. Registration is best effort: on failure the memory
+# One registrar keeps that identity. The launcher registers MUSE_SESSION_ID,
+# heartbeats while the MCP server runs, and leaves when the server exits,
+# until the plugin's lifecycle hooks have registered the same session. Hooks
+# that are configured (a hook selection at
+# $HOME/.config/cairn/lifecycle/muse/hook-selection.json) mark each session
+# they register under sessions/ beside the selection. A session already
+# marked at launch is left to the hooks; when the mark appears later, the
+# launcher leaves its own registration and the hooks keep the inbox. Hooks
+# that Muse has not yet approved never mark a session, so it keeps the
+# launcher's registration. Registration is best effort: on failure the memory
 # tools still start and only the self-scoped messaging tools stay
 # unavailable.
 #
@@ -58,7 +61,17 @@ if [ "${CAIRN_MESSAGING:-1}" != "0" ] && [ -z "${MUSE_SESSION_ID:-}" ]; then
 elif [ "${CAIRN_MESSAGING:-1}" != "0" ]; then
   set -- "$@" --messaging --native-session "$MUSE_SESSION_ID"
   register=${CAIRN_REGISTER:-1}
-  if [ -f "$HOME/.config/cairn/lifecycle/muse/hook-selection.json" ]; then
+  handover=""
+  hooks_dir="$HOME/.config/cairn/lifecycle/muse"
+  case "$MUSE_SESSION_ID" in
+    ''|.*|*[!A-Za-z0-9._-]*) ;;
+    *)
+      if [ -f "$hooks_dir/hook-selection.json" ]; then
+        handover="$hooks_dir/sessions/$MUSE_SESSION_ID"
+      fi
+      ;;
+  esac
+  if [ -n "$handover" ] && [ -f "$handover" ]; then
     register=0
   fi
   if [ "$register" != "0" ]; then
@@ -81,16 +94,24 @@ elif [ "${CAIRN_MESSAGING:-1}" != "0" ]; then
       # this script's own PID once exec replaces the shell. If the
       # heartbeat still dies with the harness, Cairn presence expires
       # the session on its own within about 90 seconds.
+      # It checks every five seconds whether the hooks have registered the
+      # session, and then leaves so the session keeps one identity.
       (CAIRN_HB_BIN="$cairn_bin" CAIRN_HB_SOCKET="$socket" \
       CAIRN_HB_TOKEN="$token_file" CAIRN_HB_AGENT="$agent_id" \
       CAIRN_HB_EXECUTION="$execution_id" CAIRN_HB_SERVER="$$" \
+      CAIRN_HB_HANDOVER="$handover" \
       setsid sh -c '
-        while kill -0 "$CAIRN_HB_SERVER" 2>/dev/null; do
+        handed_over() { [ -n "$CAIRN_HB_HANDOVER" ] && [ -f "$CAIRN_HB_HANDOVER" ]; }
+        while kill -0 "$CAIRN_HB_SERVER" 2>/dev/null && ! handed_over; do
           "$CAIRN_HB_BIN" agents heartbeat \
             --socket "$CAIRN_HB_SOCKET" --token-file "$CAIRN_HB_TOKEN" \
             --agent-id "$CAIRN_HB_AGENT" --execution-id "$CAIRN_HB_EXECUTION" \
             >/dev/null 2>&1 || :
-          sleep 25
+          waited=0
+          while [ "$waited" -lt 25 ] && kill -0 "$CAIRN_HB_SERVER" 2>/dev/null && ! handed_over; do
+            sleep 5
+            waited=$((waited + 5))
+          done
         done
         "$CAIRN_HB_BIN" agents leave \
           --socket "$CAIRN_HB_SOCKET" --token-file "$CAIRN_HB_TOKEN" \

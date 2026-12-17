@@ -76,15 +76,26 @@ func translateAgy(name string, event map[string]any) plan {
 	if !sessionPattern.MatchString(session) {
 		return p
 	}
+	// The native working directory stays the event's cwd and the workspace
+	// root becomes its project directory, so admission looks for
+	// .cairn-no-memory above both.
 	cwd, _ := event["cwd"].(string)
+	var project string
 	if roots, ok := event["workspacePaths"].([]any); ok && len(roots) > 0 {
 		if root, ok := roots[0].(string); ok && root != "" {
-			cwd = root
+			project = root
 		}
+	}
+	if cwd == "" {
+		cwd = project
 	}
 	model, _ := event["modelName"].(string)
 	base := func(hookEvent string) map[string]any {
-		return map[string]any{"hook_event_name": hookEvent, "session_id": session, "cwd": cwd, "model": model}
+		out := map[string]any{"hook_event_name": hookEvent, "session_id": session, "cwd": cwd, "model": model}
+		if project != "" {
+			out["project_path"] = project
+		}
+		return out
 	}
 	switch name {
 	case "SessionStart":
