@@ -6,13 +6,27 @@ worker bundles, see [offline Rust semantic package](semantic-package.md).
 
 ## Rust workers through Go
 
-`cairn serve --semantic-rust-config /absolute/path/worker.json` selects an
-operator-prepared Rust worker. With no flag, Rust is disabled. The flag is
-mutually exclusive with `--semantic-command`, `--semantic-stream-command` and
-`--embedding-command`; ambient environment variables do not select Rust.
+`cairn serve` selects an operator-prepared Rust worker in one of two ways.
+`--semantic-rust-config /absolute/path/worker.json` names the configuration
+explicitly and takes precedence over any active selection. When none of
+`--semantic-rust-config`, `--semantic-command`, `--semantic-stream-command`,
+`--embedding-command` and `--no-semantic-rust` is given, `cairn serve` loads
+`<data-dir>/semantic-rust/active-embed.json` if that file exists. `<data-dir>`
+is `$CAIRN_HOME`, or `~/.local/share/cairn` when it is unset, and
+[package activation](semantic-package.md#staging) writes the file from the
+staged `embed` configuration. With no flag and no active file, no Rust worker is
+selected. `--no-semantic-rust` turns off the automatic selection. An active file
+that is not a regular owner-only file owned by the service user stops
+`cairn serve` at startup, as does any invalid configuration.
 
-The JSON file contains one object, at most 32768 bytes, with no unknown fields.
-This example is a path template, not a supplied runtime installation:
+`--semantic-rust-config` is mutually exclusive with `--semantic-command`,
+`--semantic-stream-command`, `--embedding-command` and `--no-semantic-rust`.
+Giving any of the three command flags also leaves `active-embed.json`
+unread. Ambient environment variables do not select a worker; `CAIRN_HOME` only
+locates the data directory.
+
+The configuration file contains one object, at most 32768 bytes, with no unknown
+fields. This example is a path template, not a supplied runtime installation:
 
 ```json
 {
@@ -34,15 +48,17 @@ asset contents and native library selection. Go does not infer missing paths,
 download assets or treat path validation as runtime qualification. Invalid
 configuration returns an error before the API opens its identity file or store.
 
-Mode `rank` launches `cairn-semantic-rank` for each request. Mode `stream` adds
-`--stream` and owns a reusable rank process; its default idle lifetime is 30
-seconds, adjustable with `--semantic-idle-timeout`. Mode `embed` selects
-`cairn-semantic-embed` with separate query and document processes and the existing
-asynchronous index owner. Rank/query requests retain their 25-second deadline;
-document exchanges retain 90 seconds. Earlier caller cancellation still wins.
-Cold model initialization is inside those deadlines. Qualify the chosen native
-binary and build profile through Go; valid paths alone do not establish that a
-cold request completes in time.
+Mode `rank` launches the configured `executable` for each request. Mode `stream`
+adds `--stream` and owns a reusable rank process; its default idle lifetime is 30
+seconds, adjustable with `--semantic-idle-timeout`. Mode `embed` launches the
+configured `executable` with separate query and document processes and the
+existing asynchronous index owner. Go does not choose or check the executable's
+name; staged packages use `cairn-semantic-rank` for `rank` and `stream` and
+`cairn-semantic-embed` for `embed`. Rank/query requests retain their 25-second
+deadline; document exchanges retain 90 seconds. Earlier caller cancellation still
+wins. Cold model initialization is inside those deadlines. Qualify the chosen
+native binary and build profile through Go; valid paths alone do not establish
+that a cold request completes in time.
 
 Go supplies the six explicit `--model-dir`, `--ort-runtime`, `--openblas`,
 `--gfortran`, `--quadmath` and `--source-root` arguments without a shell. Children
@@ -104,11 +120,16 @@ executables and model assets through `semantic.RustCommand`,
 `semantic.RustStreamCommand`, and `semantic.RustEmbeddingCommand`. Set
 `CAIRN_RUST_RANK_TEST_CONFIG` and `CAIRN_RUST_RANK_TEST_REQUESTS` for the
 rank/stream idle-restore check, and `CAIRN_RUST_EMBED_TEST_CONFIG` for the
-embedding check; any `CAIRN_REAL_EMBEDDING_BACKEND` value other than empty or
-`rust` fails. Run real-worker checks inside `scripts/test_hybrid_runtime_operations.py`
-with explicit read-only inputs and no production home. Ordinary `go test ./semantic`
-runs skip these opt-in tests when the config selectors are unset; protocol
-fixtures do not count as real Rust/model evidence.
+embedding check. The separate `TestReal*` embedding tests
+(`TestRealMaximumDocumentEmbeddingCompletes`, `TestRealProjectedLongQuery` and
+`TestRealPersistentPassageDiscovery`, the last also needing
+`CAIRN_TEST_DATABASE_URL`) read `CAIRN_RUST_EMBED_TEST_CONFIG` too. For them, any
+`CAIRN_REAL_EMBEDDING_BACKEND` value other than empty or `rust` fails, and `rust`
+without the configuration fails instead of skipping. Run real-worker checks
+inside `scripts/test_hybrid_runtime_operations.py` with explicit read-only inputs
+and no production home. Ordinary `go test ./semantic` runs skip these opt-in
+tests when the config selectors are unset; protocol fixtures do not count as real
+Rust/model evidence.
 
 ## Index transition fixtures
 
