@@ -105,10 +105,10 @@ store and save a note. If the download is unavailable, check the
 ### Install a specific release or change the binary directory
 
 To select a specific release, use its tag in the download URL and pass the same
-tag to the installer. This example selects `v0.1.0`.
+tag to the installer. This example selects `v0.1.1`.
 
 ```sh
-curl -fsSL https://github.com/halbritt/cairn/releases/download/v0.1.0/install.sh | sh -s -- v0.1.0
+curl -fsSL https://github.com/halbritt/cairn/releases/download/v0.1.1/install.sh | sh -s -- v0.1.1
 ```
 
 The default binary directory is `$HOME/.local/bin`. To choose another directory,

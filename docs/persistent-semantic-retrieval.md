@@ -117,8 +117,8 @@ each window through the model separately, so the time depends on the number
 and size of windows and on CPU speed. The slowest notes are 65,536 bytes of
 one-character tokens, such as a long run of punctuation: 256 windows of 288
 tokens. Such a note takes about 100 seconds on a 2021 desktop CPU (Intel
-i5-11400F) and two to three minutes on a 2.2 GHz AVX2 cloud VM such as a
-Google Cloud e2-standard-4.
+i5-11400F) and took 163 seconds on a Google Cloud e2-standard-4 (2.2 GHz
+Xeon).
 [Installation qualification](semantic-package.md#staging) gives its test
 documents the same limit. If a note exceeds the limit on a slow host, the
 indexer retries it with the usual backoff. Until it succeeds, the note is

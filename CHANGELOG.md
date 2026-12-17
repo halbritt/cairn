@@ -10,6 +10,15 @@ installation with `cairn version`; use
 See [build identity](docs/build-identity.md) for unstamped builds and MCP
 processes.
 
+## v0.1.1
+
+The x86-64 installer now completes on slower CPUs. Its check of search by
+meaning gave each test document 90 seconds, so v0.1.0 stopped with "worker
+exchange deadline exceeded" on machines such as a Google Cloud e2-standard-4
+and installed nothing. Each document now gets 10 minutes. The API's background
+indexer uses the same limit, so the slowest notes can be indexed too. Existing
+stores are not re-embedded.
+
 ## v0.1.0
 
 The first tagged release adds [installation and upgrades with curl](docs/install.md).
