@@ -143,8 +143,12 @@ type DenseHit struct {
 
 // DenseSearch mirrors the persistent index search: every indexed eligible
 // note is scored by its best passage (cosine similarity); notes are ordered
-// by score, then record ID, and the first limit are returned.
-func (v *VectorSet) DenseSearch(c *Corpus, query []float32, limit int) (hits []DenseHit, indexed int) {
+// by score, then record ID, and the first limit are returned. With
+// distinct, later copies of a body are dropped before the limit, so copies
+// cannot crowd other notes out; without it, copies count against the limit
+// as they do in production (semantic/index.go keeps the 100 closest
+// records).
+func (v *VectorSet) DenseSearch(c *Corpus, query []float32, limit int, distinct bool) (hits []DenseHit, indexed int) {
 	hits = make([]DenseHit, 0, len(c.Notes))
 	for _, note := range c.Notes {
 		d := v.Docs[note.RecordID]
@@ -166,6 +170,17 @@ func (v *VectorSet) DenseSearch(c *Corpus, query []float32, limit int) (hits []D
 		}
 		return hits[i].RecordID < hits[j].RecordID
 	})
+	if distinct {
+		seen := map[string]bool{}
+		kept := hits[:0]
+		for _, h := range hits {
+			if body := c.ByID[h.RecordID].BodySHA256; !seen[body] {
+				seen[body] = true
+				kept = append(kept, h)
+			}
+		}
+		hits = kept
+	}
 	if len(hits) > limit {
 		hits = hits[:limit]
 	}

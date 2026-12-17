@@ -172,10 +172,53 @@ type embeddingResponse struct {
 var errInputRefused = errors.New("embedding server refused the input")
 
 func (e *Endpoint) Embed(ctx context.Context, inputs []string) ([][]float32, error) {
+	out, _, err := e.embedReport(ctx, inputs)
+	return out, err
+}
+
+// embedReport is Embed that also returns the model name the response
+// reports ("" if none).
+func (e *Endpoint) embedReport(ctx context.Context, inputs []string) ([][]float32, string, error) {
 	body, err := json.Marshal(embeddingRequest{Model: e.Model, Input: inputs})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
+	raw, err := e.post(ctx, "/embeddings", body)
+	if err != nil {
+		return nil, "", err
+	}
+	var parsed embeddingResponse
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, "", fmt.Errorf("decode embeddings: %w", err)
+	}
+	if len(parsed.Data) != len(inputs) {
+		return nil, "", fmt.Errorf("endpoint returned %d embeddings for %d inputs", len(parsed.Data), len(inputs))
+	}
+	out := make([][]float32, len(inputs))
+	for _, d := range parsed.Data {
+		if d.Index < 0 || d.Index >= len(inputs) || out[d.Index] != nil || len(d.Embedding) == 0 {
+			return nil, "", fmt.Errorf("endpoint returned an invalid embedding index")
+		}
+		out[d.Index] = d.Embedding
+	}
+	for _, v := range out {
+		if len(v) != len(out[0]) {
+			return nil, "", fmt.Errorf("endpoint returned embeddings of different widths")
+		}
+	}
+	e.mu.Lock()
+	if parsed.Model != "" {
+		e.reportedModel = parsed.Model
+	}
+	e.mu.Unlock()
+	return out, parsed.Model, nil
+}
+
+// post sends one JSON request to {base}{path}. A refusal of the input
+// itself (4xx, or a 500 that names the input) returns errInputRefused at
+// once; transport and other server failures are retried with backoff; a
+// redirect stops at once.
+func (e *Endpoint) post(ctx context.Context, path string, body []byte) ([]byte, error) {
 	var lastErr error
 	for attempt := 0; attempt <= e.Retries; attempt++ {
 		if attempt > 0 {
@@ -185,7 +228,7 @@ func (e *Endpoint) Embed(ctx context.Context, inputs []string) ([][]float32, err
 			case <-time.After(time.Duration(attempt*attempt) * time.Second):
 			}
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(e.Base, "/")+"/embeddings", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(e.Base, "/")+path, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
@@ -219,31 +262,7 @@ func (e *Endpoint) Embed(ctx context.Context, inputs []string) ([][]float32, err
 			lastErr = fmt.Errorf("HTTP %d: %.200s", resp.StatusCode, raw)
 			continue
 		}
-		var parsed embeddingResponse
-		if err := json.Unmarshal(raw, &parsed); err != nil {
-			return nil, fmt.Errorf("decode embeddings: %w", err)
-		}
-		if len(parsed.Data) != len(inputs) {
-			return nil, fmt.Errorf("endpoint returned %d embeddings for %d inputs", len(parsed.Data), len(inputs))
-		}
-		out := make([][]float32, len(inputs))
-		for _, d := range parsed.Data {
-			if d.Index < 0 || d.Index >= len(inputs) || out[d.Index] != nil || len(d.Embedding) == 0 {
-				return nil, fmt.Errorf("endpoint returned an invalid embedding index")
-			}
-			out[d.Index] = d.Embedding
-		}
-		for _, v := range out {
-			if len(v) != len(out[0]) {
-				return nil, fmt.Errorf("endpoint returned embeddings of different widths")
-			}
-		}
-		e.mu.Lock()
-		if parsed.Model != "" {
-			e.reportedModel = parsed.Model
-		}
-		e.mu.Unlock()
-		return out, nil
+		return raw, nil
 	}
 	return nil, lastErr
 }
@@ -268,13 +287,21 @@ type embedStats struct {
 type batchPin struct {
 	text string
 	want []float32
+	// model is the model name the server reported when the set was
+	// pinned; every response must report the same name ("" if the server
+	// reports none).
+	model string
 }
 
-// embed sends the probe with the inputs and checks it and every width.
+// embed sends the probe with the inputs and checks it, the reported model
+// and every width.
 func (b *batchPin) embed(ctx context.Context, e *Endpoint, inputs []string) ([][]float32, error) {
-	out, err := e.Embed(ctx, append([]string{b.text}, inputs...))
+	out, model, err := e.embedReport(ctx, append([]string{b.text}, inputs...))
 	if err != nil {
 		return nil, err
+	}
+	if model != b.model {
+		return nil, fmt.Errorf("the endpoint reported model %q; this set was pinned to %q", model, b.model)
 	}
 	for _, v := range out {
 		if len(v) != len(b.want) {

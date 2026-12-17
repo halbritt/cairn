@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -79,12 +80,14 @@ func NewEndpoint(base, model string, timeout time.Duration) (*Endpoint, error) {
 	return &Endpoint{Base: base, Model: model, Client: loopbackClient(timeout), Retries: 3}, nil
 }
 
-// serverModels summarizes GET {base}/models: model ids and any metadata the
-// server reports (llama-server reports file size, parameters and width).
-// Volatile fields such as creation times are left out, so the summary pins
-// the model a server has loaded. An endpoint without /models gives
-// "unavailable".
-func (e *Endpoint) serverModels(ctx context.Context) (string, error) {
+// serverModel summarizes, from GET {base}/models, the stable fields of the
+// model this client asks for: its id and the metadata the server reports
+// for it (llama-server reports file size, parameters and width). Other
+// listed models, the order of the list and volatile fields such as creation
+// times are ignored. When the requested name is not listed and the server
+// lists exactly one model, that one is used. An endpoint without /models
+// gives "unavailable".
+func (e *Endpoint) serverModel(ctx context.Context) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(e.Base, "/")+"/models", nil)
 	if err != nil {
 		return "", err
@@ -109,22 +112,27 @@ func (e *Endpoint) serverModels(ctx context.Context) (string, error) {
 	}
 	var parsed struct {
 		Data []struct {
-			ID   string          `json:"id"`
-			Meta json.RawMessage `json:"meta"`
+			ID   string         `json:"id"`
+			Meta map[string]any `json:"meta"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.Data) == 0 {
 		return "unavailable", nil
 	}
-	type model struct {
-		ID   string          `json:"id"`
-		Meta json.RawMessage `json:"meta,omitempty"`
+	pick := -1
+	for i, d := range parsed.Data {
+		if d.ID == e.Model {
+			pick = i
+		}
 	}
-	out := []model{}
-	for _, d := range parsed.Data {
-		out = append(out, model{d.ID, d.Meta})
+	if pick < 0 && len(parsed.Data) == 1 {
+		pick = 0
 	}
-	b, err := json.Marshal(out)
+	if pick < 0 {
+		return "", fmt.Errorf("the server lists %d models and none is named %q; pass --model with one of their ids", len(parsed.Data), e.Model)
+	}
+	// Marshalling a map sorts its keys, so the summary is canonical.
+	b, err := json.Marshal(map[string]any{"id": parsed.Data[pick].ID, "meta": parsed.Data[pick].Meta})
 	return string(b), err
 }
 
@@ -138,10 +146,13 @@ var probeTexts = []string{
 }
 
 // ProbeMinCosine is the lowest cosine similarity accepted between a probe
-// vector and the one recorded when the set was started. Rounding between
-// runs of one model stays far above it; a different model or quantization
-// does not.
-const ProbeMinCosine = 0.9999
+// vector and the one recorded when the set was started. In the prototype
+// measurements, a correct setup scored at least 0.99896 across batch sizes
+// and GPUs, and every misconfiguration (another model, pooling or template)
+// at most 0.953; 0.99 lies between them. A quantization change of the same
+// model can stay above it; the server's model metadata (file size) and the
+// model name in every response pin that.
+const ProbeMinCosine = 0.99
 
 func probeKeys(p Preset) map[string]string {
 	keys := map[string]string{}
@@ -161,9 +172,15 @@ func checkProbes(ctx context.Context, e *Endpoint, p Preset, set *VectorSet) (fl
 	}
 	got := map[string][]float32{}
 	for key, text := range probeKeys(p) {
-		out, err := e.Embed(ctx, []string{text})
+		out, model, err := e.embedReport(ctx, []string{text})
 		if err != nil {
 			return 0, fmt.Errorf("embed probe: %w", err)
+		}
+		if old := set.Identity["model_reported"]; old != "" && model != old {
+			return 0, fmt.Errorf("the endpoint now reports model %q; this set was embedded with %q; choose another --label", model, old)
+		}
+		if model != "" {
+			set.Identity["model_reported"] = model
 		}
 		got[key] = normalized(out[0])
 	}
@@ -199,7 +216,7 @@ func checkProbes(ctx context.Context, e *Endpoint, p Preset, set *VectorSet) (fl
 // pinServer records the server's model summary in a new set or refuses a
 // set started against a different one.
 func pinServer(ctx context.Context, e *Endpoint, set *VectorSet) error {
-	models, err := e.serverModels(ctx)
+	models, err := e.serverModel(ctx)
 	if err != nil {
 		return err
 	}
@@ -211,6 +228,21 @@ func pinServer(ctx context.Context, e *Endpoint, set *VectorSet) error {
 	set.Identity["server_models_sha256"] = digest
 	set.Identity["server_models"] = models
 	return nil
+}
+
+// Pinned reports whether a vector set carries the identity that ties all of
+// its vectors to one model: probes and server metadata for an endpoint
+// set, a model digest and a verified re-embedding for a worker set. Sets
+// without a pin are scored but get no verdict.
+func Pinned(v *VectorSet) bool {
+	switch v.Identity["kind"] {
+	case "endpoint":
+		return len(v.Probes) > 0 && v.Identity["server_models_sha256"] != ""
+	case "worker":
+		n, err := strconv.Atoi(v.Identity["verified_notes"])
+		return v.Identity["model_sha256"] != "" && err == nil && n > 0
+	}
+	return false
 }
 
 // privateIdentity lists identity fields that stay in the private vector file:

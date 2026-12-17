@@ -159,7 +159,8 @@ func pinEndpoint(ctx context.Context, e *Endpoint, p Preset, set *VectorSet) (*b
 	}
 	set.Identity["probe_min_cosine"] = strconv.FormatFloat(c, 'f', 6, 64)
 	set.Identity["dimensions"] = strconv.Itoa(set.Dimensions)
-	return &batchPin{p.document(probeTexts[0]), set.Probes["document:0"]}, &batchPin{p.query(probeTexts[0]), set.Probes["query:0"]}, nil
+	model := set.Identity["model_reported"]
+	return &batchPin{p.document(probeTexts[0]), set.Probes["document:0"], model}, &batchPin{p.query(probeTexts[0]), set.Probes["query:0"], model}, nil
 }
 
 func embedQueries(ctx context.Context, set *VectorSet, q QueryEmbedder, questions []Question) error {

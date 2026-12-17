@@ -1,6 +1,7 @@
 package retrievaleval
 
 import (
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"sort"
@@ -160,6 +161,25 @@ type Comparison struct {
 // reported.
 const MinChangedForMDE = 10
 
+// MinEquivalenceQuestions is the fewest paired questions for which
+// "equivalent" can be the verdict. The padded bootstrap rule was checked
+// (false equivalence at most about 4.5% for sparse effects at the margin)
+// from 100 to 800 questions at margins 0.03 to 0.2; with fewer questions a
+// bootstrap interval of a bounded mean is not trustworthy, and a handful of
+// ties with a wide margin gave false verdicts. At the default margin the
+// padding alone already needs about 127 identical questions, so the floor
+// only matters for wider margins.
+const MinEquivalenceQuestions = 100
+
+// MinResamples is the fewest bootstrap and randomization resamples a
+// verdict accepts: 1000 leaves 25 resamples in each 2.5% tail of the 95%
+// interval.
+const MinResamples = 1000
+
+// MaxMargin is the widest equivalence margin accepted; the rule was checked
+// up to it.
+const MaxMargin = 0.2
+
 // EquivalencePseudoPairs is the number of +1/-1 pseudo-question pairs added
 // before the equivalence check. With two pairs, a sparse true difference
 // exactly at the margin (a share of questions improving by the full scale)
@@ -190,6 +210,10 @@ func Compare(a, b string, metric string, x, y []float64, resamples int, seed uin
 	n := len(d)
 	if n < 2 {
 		c.Verdict = "too few questions"
+		return c
+	}
+	if resamples < MinResamples {
+		c.Verdict = fmt.Sprintf("no verdict: fewer than %d resamples", MinResamples)
 		return c
 	}
 	observed := math.Abs(mean(d))
@@ -224,7 +248,7 @@ func Compare(a, b string, metric string, x, y []float64, resamples int, seed uin
 		c.Verdict = a + " better"
 	case c.PValue < 0.05 && mean(d) < 0:
 		c.Verdict = b + " better"
-	case inside(c.Difference) && inside(c.EquivalenceInterval):
+	case n >= MinEquivalenceQuestions && margin > 0 && margin <= MaxMargin && inside(c.Difference) && inside(c.EquivalenceInterval):
 		c.Verdict = "equivalent within the margin"
 	default:
 		c.Verdict = "not separable with this set"

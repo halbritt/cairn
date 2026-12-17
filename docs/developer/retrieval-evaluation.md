@@ -75,11 +75,17 @@ redirects, so note text cannot be sent to another host. A cached endpoint is
 checked the same way when `score` adds missing question vectors.
 
 One label holds vectors from one model and one setting. When a set is
-started, `embed` records the server's reported models (from `/models`, if it
-has one) and the vectors of fixed probe texts. Every request carries a probe;
-a run or a resume whose probe vectors differ (cosine below 0.9999), whose
-width differs or whose server reports another loaded model stops, and no
-vector from that server is kept.
+started, `embed` records the requested model's own entry in the server's
+`/models` list (its id and metadata such as file size and width; other
+listed models and their order do not matter), the model name the server
+reports in its responses, and the vectors of fixed probe texts. Every request
+carries a probe. A run or a resume stops, and keeps no vector from that
+server, when a probe vector differs (cosine below 0.99), the width differs,
+a response reports another model name or the model's metadata changes. The
+0.99 limit lies between the prototype measurements: correct setups on other
+batch sizes and GPUs scored at least 0.99896, every misconfiguration at most
+0.953. `score` gives no verdict for a set without this pin, such as one
+embedded by an earlier version.
 
 A preset sets the query and document templates, the passage window and the
 vector width:
@@ -124,6 +130,11 @@ differences:
   product of unit vectors. Production computes pgvector cosine distance.
   Both round scores to millionths and break ties by record ID, so only
   near-ties can order differently.
+- Hybrid ranking receives, as in production, the 100 closest records from
+  the dense channel (`semantic/index.go`), copies of a body included; Cairn's
+  ranking then shows each body once. The standalone dense ranking and the
+  pool drop copies before their 100-record and pool cutoffs, so copies of one
+  body cannot crowd other notes out.
 
 A setup that has not embedded every snapshot note is scored, but its
 comparisons get no verdict.
@@ -159,12 +170,15 @@ this set detects with 80% power at alpha 0.05; it is not reported when fewer
 than 10 questions differ. The verdict is one of:
 
 - `A better` or `B better`: the randomization test gives p < 0.05.
-- `equivalent within the margin`: the bootstrap interval lies inside
-  `±--margin` (default 0.03), and so does the interval after adding two
-  pseudo-questions at +1 and two at −1, the largest possible differences.
-  Without that padding, two tied questions were enough for "equivalent". With
-  it, a true difference at the margin that comes from a few questions
-  improving fully is called equivalent at most about 4.5% of the time.
+- `equivalent within the margin`: at least 100 questions are compared, the
+  bootstrap interval lies inside `±--margin` (default 0.03, at most 0.2),
+  and so does the interval after adding two pseudo-questions at +1 and two
+  at −1, the largest possible differences. Without the padding and the
+  floor, a few tied questions were enough for "equivalent". With them, a
+  true difference at the margin that comes from a few questions improving
+  fully is called equivalent at most about 4.5% of the time; this was
+  checked from 100 to 800 questions at margins from 0.03 to 0.2. `score`
+  refuses fewer than 1000 resamples.
 - `not separable with this set`: neither; the set is too small or too noisy
   to tell the setups apart at this difference.
 

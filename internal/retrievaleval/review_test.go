@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -50,12 +51,15 @@ type variantServer struct {
 	// have been served (0: never).
 	switchAfter atomic.Int64
 	models      atomic.Value
+	// reported is the model name in embedding responses.
+	reported atomic.Value
 }
 
 func newVariantServer(t *testing.T) *variantServer {
 	s := &variantServer{}
 	s.width.Store(8)
 	s.models.Store("")
+	s.reported.Store("")
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
 			m := s.models.Load().(string)
@@ -80,8 +84,9 @@ func newVariantServer(t *testing.T) *variantServer {
 			Embedding []float32 `json:"embedding"`
 		}
 		out := struct {
-			Data []item `json:"data"`
-		}{}
+			Model string `json:"model,omitempty"`
+			Data  []item `json:"data"`
+		}{Model: s.reported.Load().(string)}
 		for i, in := range req.Input {
 			out.Data = append(out.Data, item{i, s.vector(in)})
 		}
@@ -97,8 +102,13 @@ func (s *variantServer) vector(text string) []float32 {
 		v[len(word)%len(v)]++
 	}
 	v[len(v)-1] += 0.01
-	if s.variant.Load() == 1 {
-		v[3] += 0.6
+	switch s.variant.Load() {
+	case 1: // another model or setting
+		v[3] += 3
+	case 2: // the same model on another batch size or GPU: tiny drift
+		for i := range v {
+			v[i] *= 1 + 0.06*float32(i%3)
+		}
 	}
 	return v
 }
@@ -462,5 +472,163 @@ func TestPoolBiasReportsEverySystem(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(data, poolSupplementFile)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Round 2 of the review.
+
+func TestCompareEquivalenceFloorAndResamples(t *testing.T) {
+	ties := make([]float64, 50)
+	if c := Compare("A", "B", MetricNDCG, ties, ties, 2000, 1, 0.2); c.Verdict == "equivalent within the margin" {
+		t.Fatalf("50 ties called equivalent: %+v", c)
+	}
+	if c := Compare("A", "B", MetricNDCG, []float64{1, 0}, []float64{1, 0}, 10000, 1, 0.67); c.Verdict == "equivalent within the margin" {
+		t.Fatalf("two ties at margin 0.67: %+v", c)
+	}
+	if c := Compare("A", "B", MetricNDCG, make([]float64, 300), make([]float64, 300), 1, 1125, 0.03); !strings.HasPrefix(c.Verdict, "no verdict") {
+		t.Fatalf("one resample gave a verdict: %+v", c)
+	}
+	// The floor and the padding together, at wider margins: a sparse true
+	// difference exactly at the margin is rarely called equivalent.
+	for _, m := range []float64{0.1, 0.2} {
+		for _, n := range []int{100, 252} {
+			rate := 0.0
+			for k := 0; k <= n; k++ {
+				pk := math.Exp(lgammaInt(n+1) - lgammaInt(k+1) - lgammaInt(n-k+1) + float64(k)*math.Log(m) + float64(n-k)*math.Log(1-m))
+				if pk < 1e-9 {
+					continue
+				}
+				x, y := make([]float64, n), make([]float64, n)
+				for i := range k {
+					x[i] = 1
+				}
+				if Compare("A", "B", MetricSuccess, x, y, 2000, uint64(k), m).Verdict == "equivalent within the margin" {
+					rate += pk
+				}
+			}
+			if rate > 0.05 {
+				t.Errorf("margin %.2f n=%d: false equivalence %.3f", m, n, rate)
+			}
+		}
+	}
+}
+
+func TestPinToleratesDriftAndOtherModelsButNotChanges(t *testing.T) {
+	c := testCorpus(t, map[string]string{"00000000-0000-0000-0000-000000000001": "restart the storage worker"})
+	qs := []Question{{ID: "q1", Query: "storage worker restart", Stratum: "known-item"}}
+	p := Presets["bge-small"]
+	srv := newVariantServer(t)
+	srv.reported.Store("Qwen3-Embedding-0.6B")
+	srv.models.Store(`{"data":[{"id":"Qwen3-Embedding-0.6B","created":1,"meta":{"size":639000000,"n_embd":8}}]}`)
+	e := testEndpoint(t, srv.URL+"/v1")
+	e.Model = "Qwen3-Embedding-0.6B"
+	path := filepath.Join(t.TempDir(), "v.gob")
+	var out, errs strings.Builder
+	if err := embedWithEndpoint(context.Background(), c, qs, e, p, "q", path, 8, 1, &out, &errs); err != nil {
+		t.Fatal(err)
+	}
+	resume := func() error {
+		return embedWithEndpoint(context.Background(), c, append(qs, Question{ID: fmt.Sprint(srv.calls.Load()), Query: fmt.Sprintf("another question %d", srv.calls.Load()), Stratum: "real"}), e, p, "q", path, 8, 1, &out, &errs)
+	}
+	// Other listed models, their order and volatile fields do not matter.
+	srv.models.Store(`{"data":[{"id":"other.gguf","meta":{"size":1}},{"created":9,"meta":{"n_embd":8,"size":639000000},"id":"Qwen3-Embedding-0.6B"}]}`)
+	if err := resume(); err != nil {
+		t.Fatalf("unchanged model refused after /models changed around it: %v", err)
+	}
+	// Batch-size or GPU drift stays above the limit.
+	srv.variant.Store(2)
+	probe := normalized(srv.vector(p.document(probeTexts[0])))
+	srv.variant.Store(0)
+	// Between the prototype's worst correct setup (0.99896) and the old
+	// limit (0.9999), which refused such drift.
+	if cos := dot(probe, normalized(srv.vector(p.document(probeTexts[0])))); cos < 0.999 || cos >= 0.9999 {
+		t.Fatalf("drift fixture cosine %.6f", cos)
+	}
+	srv.variant.Store(2)
+	if err := resume(); err != nil {
+		t.Fatalf("small drift refused: %v", err)
+	}
+	srv.variant.Store(1)
+	if cos := dot(probe, normalized(srv.vector(p.document(probeTexts[0])))); cos >= ProbeMinCosine {
+		t.Fatalf("changed-model fixture cosine %.6f is not below the limit", cos)
+	}
+	if err := resume(); err == nil {
+		t.Fatal("another model accepted")
+	}
+	srv.variant.Store(0)
+	// The selected model's own metadata pins the file (quantization).
+	srv.models.Store(`{"data":[{"id":"Qwen3-Embedding-0.6B","meta":{"size":1200000000,"n_embd":8}}]}`)
+	if err := resume(); err == nil || !strings.Contains(err.Error(), "different loaded model") {
+		t.Fatalf("another file under the same name accepted: %v", err)
+	}
+	srv.models.Store(`{"data":[{"id":"Qwen3-Embedding-0.6B","meta":{"size":639000000,"n_embd":8}}]}`)
+	// A response that reports another model is refused, probe or not.
+	srv.reported.Store("Qwen3-Embedding-0.6B-f16")
+	if err := resume(); err == nil || !strings.Contains(err.Error(), "model") {
+		t.Fatalf("a response naming another model accepted: %v", err)
+	}
+}
+
+func TestBatchRefusesAnotherReportedModel(t *testing.T) {
+	srv := newVariantServer(t)
+	srv.reported.Store("a")
+	e := testEndpoint(t, srv.URL+"/v1")
+	pin, _ := testPins(t, e, Presets["bge-small"])
+	srv.reported.Store("b")
+	_, err := pin.embed(context.Background(), e, []string{"some passage"})
+	if err == nil || !strings.Contains(err.Error(), `"b"`) {
+		t.Fatalf("batch from another reported model accepted: %v", err)
+	}
+}
+
+func TestUnpinnedSetsGetNoVerdict(t *testing.T) {
+	for _, v := range []*VectorSet{
+		{Identity: map[string]string{"kind": "endpoint"}},
+		{Identity: map[string]string{"kind": "endpoint", "server_models_sha256": "x"}},
+		{Identity: map[string]string{"kind": "worker", "model_sha256": "x"}},
+		{Identity: map[string]string{"kind": "worker", "model_sha256": "x", "verified_notes": "0"}},
+		{Identity: map[string]string{}},
+	} {
+		if Pinned(v) {
+			t.Errorf("unpinned set accepted: %v", v.Identity)
+		}
+	}
+	if !Pinned(&VectorSet{Identity: map[string]string{"kind": "endpoint", "server_models_sha256": "x"}, Probes: map[string][]float32{"document:0": {1}}}) ||
+		!Pinned(&VectorSet{Identity: map[string]string{"kind": "worker", "model_sha256": "x", "verified_notes": "20"}}) {
+		t.Error("pinned set refused")
+	}
+}
+
+// TestDenseDropsCopiesBeforeCap: 150 copies of an irrelevant body score
+// above the answer. Standalone dense keeps one copy and still reaches the
+// answer; the hybrid input keeps production's 100-record cap.
+func TestDenseDropsCopiesBeforeCap(t *testing.T) {
+	bodies := map[string]string{"zz-answer": "answer"}
+	for i := range 150 {
+		bodies[fmt.Sprintf("copy-%03d", i)] = "copied note"
+	}
+	c := testCorpus(t, bodies)
+	v := &VectorSet{System: "t", Dimensions: 2, Docs: map[string]*VectorDoc{}, Queries: map[string][]float32{"q": {1, 0}}}
+	for _, n := range c.Notes {
+		vec := []float32{1, 0}
+		if n.RecordID == "zz-answer" {
+			vec = normalized([]float32{0.9, 0.1})
+		}
+		v.Docs[n.RecordID] = &VectorDoc{Version: 1, BodySHA256: n.BodySHA256, Spans: [][2]int{{0, len(n.Body)}}, Vectors: [][]float32{vec}}
+	}
+	ids, _, _, err := DenseRanking(c, v, "q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 || ids[1] != "zz-answer" {
+		t.Fatalf("standalone dense: %v", ids)
+	}
+	raw, _, _, _ := denseRanking(c, v, "q", false)
+	if len(raw) != RankDepth || slices.Contains(raw, "zz-answer") {
+		t.Fatalf("hybrid input should keep production's %d-record cap, copies included: %d records", RankDepth, len(raw))
+	}
+	bm := NewBM25(testCorpus(t, map[string]string{"a": "copied note", "b": "copied note", "c": "copied note words", "d": "note"}))
+	if got := bm.Rank("copied note", 2); fmt.Sprint(got) != "[a c]" {
+		t.Fatalf("BM25 kept a copy before the limit: %v", got)
 	}
 }

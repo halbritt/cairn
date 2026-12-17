@@ -99,6 +99,12 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
+	if *resamples < MinResamples {
+		return fmt.Errorf("--resamples must be at least %d for a 95%% interval", MinResamples)
+	}
+	if *margin <= 0 || *margin > MaxMargin {
+		return fmt.Errorf("--margin must be above 0 and at most %.2f", MaxMargin)
+	}
 	corpus, err := LoadCorpus(filepath.Join(*data, "snapshot"))
 	if err != nil {
 		return err
@@ -127,6 +133,7 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 		want[strings.TrimSpace(c)] = true
 	}
 	covered := map[string]int{"keyword": len(corpus.Notes)}
+	unpinned := map[string]bool{}
 	for _, spec := range setups {
 		s, err := loadSetup(ctx, *data, spec, questions, *worker)
 		if err != nil {
@@ -146,11 +153,15 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 		if s.Dimensions <= 0 {
 			identity["dimensions_scored"] = strconv.Itoa(s.Vectors.Dimensions)
 		}
+		if !Pinned(s.Vectors) {
+			fmt.Fprintf(stderr, "warning: setup %s has no model pin (embedded before pinning, or not verified); its comparisons get no verdict\n", s.Name())
+		}
 		view := s.view()
 		for _, ch := range []string{"dense", "hybrid"} {
 			if want[ch] {
 				systems = append(systems, system{name: s.Name() + "/" + ch, channel: ch, setup: s.Name(), view: view, identity: identity})
 				covered[s.Name()+"/"+ch] = cov
+				unpinned[s.Name()+"/"+ch] = !Pinned(s.Vectors)
 			}
 		}
 	}
@@ -188,10 +199,14 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	}
 	compare := func(pair [2]string, m string, mi int, sc map[string][]QuestionScores) Comparison {
 		c := Compare(pair[0], pair[1], m, column(sc[pair[0]], m), column(sc[pair[1]], m), *resamples, *seed+uint64(mi), *margin)
-		// A setup that has not embedded every note gets no verdict.
+		// A setup that has not embedded every note, or whose vectors are
+		// not pinned to one model, gets no verdict.
 		for _, name := range pair {
 			if covered[name] < len(corpus.Notes) {
 				c.Verdict = fmt.Sprintf("no verdict: %s covers %d of %d notes", name, covered[name], len(corpus.Notes))
+			}
+			if unpinned[name] {
+				c.Verdict = fmt.Sprintf("no verdict: %s has no model pin; embed it again under a new label", name)
 			}
 		}
 		return c

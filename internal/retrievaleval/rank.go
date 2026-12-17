@@ -65,13 +65,21 @@ func (s Setup) view() *VectorSet {
 	return v
 }
 
-// DenseRanking orders notes by their best passage alone.
+// DenseRanking orders notes by their best passage alone, one note per body,
+// up to RankDepth distinct bodies.
 func DenseRanking(c *Corpus, v *VectorSet, query string) ([]string, []DenseHit, int, error) {
+	return denseRanking(c, v, query, true)
+}
+
+// denseRanking with distinct false returns what Cairn's dense channel hands
+// to its hybrid ranking: the RankDepth (100) closest records, copies of a
+// body included, as semantic/index.go selects them.
+func denseRanking(c *Corpus, v *VectorSet, query string, distinct bool) ([]string, []DenseHit, int, error) {
 	q, ok := v.Queries[query]
 	if !ok {
 		return nil, nil, 0, fmt.Errorf("setup %s has no vector for a question; rerun embed", v.System)
 	}
-	hits, indexed := v.DenseSearch(c, q, RankDepth)
+	hits, indexed := v.DenseSearch(c, q, RankDepth, distinct)
 	ids := make([]string, len(hits))
 	for i, h := range hits {
 		ids[i] = h.RecordID
@@ -80,9 +88,11 @@ func DenseRanking(c *Corpus, v *VectorSet, query string) ([]string, []DenseHit, 
 }
 
 // HybridRanking is what semantic search returns: Cairn's interleaving of
-// the keyword channel with the dense channel's 100 best notes.
+// the keyword channel with the dense channel's 100 closest records. As in
+// production, copies of a body count against those 100; Cairn's ranking
+// then shows each body once.
 func HybridRanking(ctx context.Context, c *Corpus, records *core.OfflineIndex, v *VectorSet, query string) ([]string, error) {
-	_, hits, indexed, err := DenseRanking(c, v, query)
+	_, hits, indexed, err := denseRanking(c, v, query, false)
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +147,7 @@ func bm25Terms(text string) []string {
 // code or tokenization with Cairn's keyword search.
 type BM25 struct {
 	ids    []string
+	bodies []string
 	tf     []map[string]int
 	length []int
 	df     map[string]int
@@ -156,6 +167,7 @@ func NewBM25(c *Corpus) *BM25 {
 			b.df[t]++
 		}
 		b.ids = append(b.ids, n.RecordID)
+		b.bodies = append(b.bodies, n.BodySHA256)
 		b.tf = append(b.tf, tf)
 		b.length = append(b.length, len(terms))
 		total += len(terms)
@@ -171,8 +183,8 @@ func (b *BM25) Rank(query string, limit int) []string {
 		terms[t] = true
 	}
 	type scored struct {
-		id string
-		s  float64
+		id, body string
+		s        float64
 	}
 	n := float64(len(b.ids))
 	out := []scored{}
@@ -187,7 +199,7 @@ func (b *BM25) Rank(query string, limit int) []string {
 			s += idf * f * (k1 + 1) / (f + k1*(1-bb+bb*float64(b.length[i])/b.avg))
 		}
 		if s > 0 {
-			out = append(out, scored{b.ids[i], s})
+			out = append(out, scored{b.ids[i], b.bodies[i], s})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -196,9 +208,17 @@ func (b *BM25) Rank(query string, limit int) []string {
 		}
 		return out[i].id < out[j].id
 	})
+	// One note per body, before the limit.
 	ids := []string{}
-	for _, x := range out[:min(limit, len(out))] {
-		ids = append(ids, x.id)
+	seen := map[string]bool{}
+	for _, x := range out {
+		if len(ids) == limit {
+			break
+		}
+		if !seen[x.body] {
+			seen[x.body] = true
+			ids = append(ids, x.id)
+		}
 	}
 	return ids
 }
