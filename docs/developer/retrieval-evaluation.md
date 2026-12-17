@@ -168,17 +168,19 @@ query best, as judged by the reranker itself. 6000 bytes is about 1500
 tokens of prose and about 3000 of dense identifiers, inside a 4096-token
 budget for query and passage together. A window the server refuses as too
 long (HTTP 400) is split in two and both halves are scored, so no text is
-truncated. Equal scores keep the original order.
+truncated. Equal scores keep the original order. A note with an empty body
+is not sent and ranks last among the reranked notes.
 
 A reranker label is pinned like an embedding label: its model name,
 template and windows, the requested model's `/models` entry, the model name
 the server reports and the scores of a fixed synthetic probe are recorded
 when it starts. Every response must report that model name. The probe is
 checked again after every question (scores within 5%, same order), and a
-question's scores are kept only if it still matches. Run `rerank` again to resume; it scores only the notes it lacks.
+question's scores are kept only if it still matches. Run `rerank` again to
+resume; it scores only the notes it lacks and keeps the recorded pin.
 Reranked rankings bring notes from deeper in the first-stage ranking into
 the first 10, so run `unjudged --rerank LABEL` and judge those notes before
-comparing.
+comparing; until then those comparisons get no verdict.
 
 ## Metrics and verdicts
 
@@ -222,6 +224,12 @@ than 10 questions differ. The verdict is one of:
   refuses fewer than 1000 resamples.
 - `not separable with this set`: neither; the set is too small or too noisy
   to tell the setups apart at this difference.
+- `no verdict: ...`: a ranking in the comparison has an unjudged note in its
+  first 10 on some question, covers fewer notes than the snapshot, or has
+  no model pin. Unjudged notes count as not relevant, so one unjudged note
+  moved to the top can decide a comparison. The message names the count
+  and the `unjudged` command that lists the notes; judge them with
+  `packets` and `ingest`, then score again.
 
 nDCG@10 is the deciding metric; the others explain where a difference comes
 from. With many comparisons, an occasional p < 0.05 on a secondary metric is

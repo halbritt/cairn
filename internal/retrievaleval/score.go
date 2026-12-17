@@ -27,13 +27,17 @@ func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 const ResultsSchema = "cairn.retrieval-eval.results/1"
 
 type SystemResult struct {
-	Name     string                         `json:"name"`
-	Channel  string                         `json:"channel"`
-	Setup    string                         `json:"setup,omitempty"`
-	Covered  int                            `json:"notes_covered"`
-	Metrics  map[string]Interval            `json:"metrics"`
-	ByGroup  map[string]map[string]Interval `json:"by_group"`
-	Identity map[string]string              `json:"identity,omitempty"`
+	Name    string `json:"name"`
+	Channel string `json:"channel"`
+	Setup   string `json:"setup,omitempty"`
+	Covered int    `json:"notes_covered"`
+	// Unjudged counts the notes without a label in the first 10 results,
+	// over all scored questions, and the questions they occur in.
+	Unjudged          int                            `json:"unjudged_top10"`
+	UnjudgedQuestions int                            `json:"unjudged_top10_questions"`
+	Metrics           map[string]Interval            `json:"metrics"`
+	ByGroup           map[string]map[string]Interval `json:"by_group"`
+	Identity          map[string]string              `json:"identity,omitempty"`
 }
 
 // PoolHoldout is one leave-one-source-out check: the relevant bodies that
@@ -191,8 +195,10 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	scores := perSystem(labels)
 	res := Results{Schema: ResultsSchema, CreatedAt: time.Now().UTC(), SnapshotID: corpus.Meta.ID, Notes: len(corpus.Notes), Questions: counts, Labels: labelCounts(qrels, labels),
 		Method: scoreMethod(*resamples, *seed, *margin)}
+	unjudged := unjudgedTop10(rankings, labels, scored)
 	for si, sys := range systems {
-		r := SystemResult{Name: sys.name, Channel: sys.channel, Setup: sys.setup, Covered: covered[sys.name], Metrics: map[string]Interval{}, ByGroup: map[string]map[string]Interval{}, Identity: sys.identity}
+		r := SystemResult{Name: sys.name, Channel: sys.channel, Setup: sys.setup, Covered: covered[sys.name], Unjudged: unjudged[sys.name][0], UnjudgedQuestions: unjudged[sys.name][1],
+			Metrics: map[string]Interval{}, ByGroup: map[string]map[string]Interval{}, Identity: sys.identity}
 		for mi, m := range AllMetrics {
 			r.Metrics[m] = Bootstrap(column(scores[sys.name], m), *resamples, *seed+uint64(si*31+mi))
 			for _, g := range []string{"stratum:known-item", "stratum:real", "style:identifier", "style:wording"} {
@@ -224,10 +230,25 @@ func runScore(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 		}
 		return c
 	}
+	// Unjudged notes count as not relevant, so a ranking with unjudged
+	// notes in its first 10 cannot be compared fairly: no verdict until
+	// they are judged. (The pool check below removes labels on purpose and
+	// keeps its verdicts.)
+	byName := map[string]system{}
+	for _, s := range systems {
+		byName[s.name] = s
+	}
 	pairs := comparisonPairs(systems)
 	for _, pair := range pairs {
 		for mi, m := range []string{MetricNDCG, MetricSuccess, MetricMRR, MetricTarget} {
-			res.Comparisons = append(res.Comparisons, compare(pair, m, mi, scores))
+			c := compare(pair, m, mi, scores)
+			for _, name := range pair {
+				if n := unjudged[name]; n[0] > 0 && !strings.HasPrefix(c.Verdict, "no verdict") {
+					c.Verdict = fmt.Sprintf("no verdict: %s has %d unjudged notes in its first 10 on %d questions; judge them with %s, then packets and ingest",
+						name, n[0], n[1], unjudgedCommand(byName[name], *rerankLabel))
+				}
+			}
+			res.Comparisons = append(res.Comparisons, c)
 		}
 	}
 	res.PoolBias, err = poolBias(*data, corpus, systems, scored, labels, scores, perSystem, func(pair [2]string, sc map[string][]QuestionScores) Comparison {
@@ -287,7 +308,7 @@ func scoreMethod(resamples int, seed uint64, margin float64) map[string]any {
 		"test":      "paired sign-flip randomization, two-sided; assumes independent questions and, with no true difference, differences symmetric about zero",
 		"verdict":   "better: p < 0.05; equivalent: both the bootstrap interval and the interval with " + strconv.Itoa(EquivalencePseudoPairs) + " pseudo-question pairs at +1 and -1 lie inside the margin; a setup that does not cover every note gets no verdict",
 		"mde":       "normal approximation 2.8 x sd(paired differences) / sqrt(n), 80% power at alpha 0.05; not reported when fewer than " + strconv.Itoa(MinChangedForMDE) + " questions differ",
-		"unjudged":  "counted as not relevant; see judged@10 (undefined for an empty ranking)",
+		"unjudged":  "counted as not relevant in the metrics; see judged@10 (undefined for an empty ranking). A comparison gets no verdict while either ranking has an unjudged note in its first 10",
 		"resamples": resamples, "seed": seed, "margin": margin,
 	}
 }
@@ -495,6 +516,41 @@ func comparisonPairs(systems []system) [][2]string {
 	return pairs
 }
 
+// unjudgedTop10 counts, per system, the notes without a label in the first
+// 10 results and the questions where they occur.
+func unjudgedTop10(rankings map[string][][]string, labels *Labels, questions []Question) map[string][2]int {
+	out := map[string][2]int{}
+	for name, lists := range rankings {
+		n := [2]int{}
+		for i, q := range questions {
+			miss := 0
+			for _, id := range lists[i][:min(10, len(lists[i]))] {
+				if _, ok := labels.Grade(q.ID, id); !ok {
+					miss++
+				}
+			}
+			n[0] += miss
+			if miss > 0 {
+				n[1]++
+			}
+		}
+		out[name] = n
+	}
+	return out
+}
+
+// unjudgedCommand is the command that lists a system's unjudged notes.
+func unjudgedCommand(s system, rerank string) string {
+	cmd := "unjudged"
+	if s.setup != "" {
+		cmd += " --setup " + s.setup
+	}
+	if s.rerank > 0 {
+		cmd += fmt.Sprintf(" --rerank %s --rerank-depth %d", rerank, s.rerank)
+	}
+	return cmd
+}
+
 // addReranked adds, for every system and depth, the ranking whose first
 // depth entries are reordered by the reranker's cached scores.
 func addReranked(data, label, depths string, corpus *Corpus, questions []Question, systems []system, rankings map[string][][]string, covered map[string]int) ([]system, error) {
@@ -663,6 +719,12 @@ func WriteMarkdown(w io.Writer, r Results) {
 			cells = append(cells, fmtInterval(s.Metrics[m]))
 		}
 		fmt.Fprintf(w, "| %s | %s |\n", s.Name, strings.Join(cells, " | "))
+	}
+	fmt.Fprintln(w)
+	for _, s := range r.Systems {
+		if s.Unjudged > 0 {
+			fmt.Fprintf(w, "%s has %d unjudged notes in its first 10 on %d questions; its comparisons get no verdict until they are judged.\n", s.Name, s.Unjudged, s.UnjudgedQuestions)
+		}
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "By group (nDCG@10 mean, n):")

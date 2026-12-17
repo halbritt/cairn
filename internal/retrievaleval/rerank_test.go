@@ -69,8 +69,14 @@ func fakeReranker(t *testing.T, limit int, variant *atomic.Int64, requests *atom
 			Model   string   `json:"model"`
 			Results []result `json:"results"`
 		}{Model: "Qwen3-Reranker-0.6B"}
-		if variant.Load() == 2 {
+		switch variant.Load() {
+		case 2:
 			out.Model = "another-reranker"
+		case 3: // a server that reports no model name
+			out.Model = ""
+		case 4: // the server goes away
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
 		}
 		for i, d := range req.Documents {
 			if len(d) > limit {

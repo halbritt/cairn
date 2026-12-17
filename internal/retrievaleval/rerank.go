@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -280,10 +281,12 @@ func (r *Reranker) scoreNotes(ctx context.Context, question string, notes []*Not
 			windows = append(windows, window{i, s, 0})
 		}
 	}
+	// A note with an empty body has no window and is not sent; it keeps
+	// the lowest score, so it ranks last among the reranked notes.
 	best := make([]float64, len(notes))
 	count := make([]int, len(notes))
 	for i := range best {
-		best[i] = math.Inf(-1)
+		best[i] = -math.MaxFloat64
 	}
 	splits := 0
 	var run func([]window) error
@@ -373,7 +376,9 @@ func parseDepths(s string) ([]int, error) {
 		if err != nil || n < 2 || n > RankDepth {
 			return nil, fmt.Errorf("bad rerank depth %q: want numbers from 2 to %d", part, RankDepth)
 		}
-		out = append(out, n)
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
 	}
 	sort.Ints(out)
 	return out, nil
@@ -405,6 +410,9 @@ func runRerank(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 	if *endpoint == "" {
 		return errors.New("rerank needs --endpoint")
 	}
+	if *batch < 1 {
+		return errors.New("--batch must be at least 1")
+	}
 	if err := ensurePrivateDir(rerankDir(*data)); err != nil {
 		return err
 	}
@@ -424,7 +432,7 @@ func runRerank(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		if old.Model != cfg.Model || old.QueryTemplate != cfg.QueryTemplate || old.WindowBytes != cfg.WindowBytes || old.StrideBytes != cfg.StrideBytes {
 			return fmt.Errorf("reranker %s was started with other settings; choose another --label", *label)
 		}
-		cfg.Probe, cfg.ServerModels = old.Probe, old.ServerModels
+		cfg.Probe, cfg.ServerModels, cfg.ReportedModel = old.Probe, old.ServerModels, old.ReportedModel
 	case os.IsNotExist(err):
 		cache = &RerankCache{scores: map[rerankKey]float64{}, path: filepath.Join(rerankDir(*data), *label+".scores.jsonl")}
 	default:

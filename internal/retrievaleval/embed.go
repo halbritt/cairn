@@ -490,5 +490,8 @@ func runEmbed(ctx context.Context, fs *flag.FlagSet, data *string, rest []string
 	if *apiKeyEnv != "" {
 		e.APIKey = strings.TrimSpace(os.Getenv(*apiKeyEnv))
 	}
+	if *batch < 1 || *parallel < 1 {
+		return errors.New("--batch and --parallel must be at least 1")
+	}
 	return embedWithEndpoint(ctx, corpus, questions, e, preset, *label, path, *batch, *parallel, stdout, stderr)
 }
