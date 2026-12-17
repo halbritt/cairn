@@ -24,10 +24,9 @@ a prefix, or reach them through a general tool for calling MCP servers.
 - Memory tools include `cairn_search`, `cairn_pull`, `cairn_remember`,
   `cairn_edit` and `cairn_history`. A client can grant only some of them,
   for example only search and pull. Then do not offer to save.
-- Messaging tools, such as `cairn_inbox`, `cairn_send` and
-  `cairn_complete`, are present only when the connection enables them.
-  Sections below that need Cairn's messaging tools say so; skip them
-  without those tools.
+- Messaging tools are present only when the connection enables them, for
+  example `cairn_inbox`, `cairn_send` and `cairn_complete`. Sections below
+  that need Cairn's messaging tools say so; skip them without those tools.
 
 If no Cairn tools are listed, Cairn is not connected in this session. Never
 claim a search or save that did not happen.
@@ -62,6 +61,8 @@ claim a search or save that did not happen.
   `cairn_prepare_note` if available, then `cairn_edit` with `record_id`,
   the current `expected_version`, a fresh UUID `request_id`, and `body`,
   `append` or `replace`. Keep unrelated text and name what you superseded.
+  On `VERSION_CONFLICT`, pull the new version, reconcile your change with
+  it, and edit again.
 - Confirm the record ID and version from the response before reporting a
   save. Retry an uncertain write with the same UUID and arguments.
 
@@ -104,11 +105,13 @@ an inbox.
   delivery, use its exact commands and never claim it again. For a request,
   prefer its `finish_reply` command with the result on stdin.
 - Otherwise `cairn_inbox` with `{"peek": true}` counts items and `{}` claims
-  one. If the body is omitted or truncated, read it with `cairn_history`
-  and the supplied `pull_source`.
-- Finish a request with `cairn_complete`. Add `summary` (one line, at most
-  280 bytes) when the result is longer than 280 bytes, or the reply fails
-  after completion. Check `reply_event_id` and `reply_error`.
+  one. If the body is omitted or truncated, read the source with
+  `cairn_history` as the reference describes.
+- Finish a request with `cairn_complete`: a fresh UUID as `request_id`, the
+  `delivery_id` and `lease_id` from the claim, and the result as `body`. Add
+  `summary` (one line, at most 280 bytes) when the result is longer than
+  280 bytes, or the reply fails after completion. Check `reply_event_id`
+  and `reply_error`.
 - Settle a notice or response with `cairn_ack` after handling it.
 
 To bring existing sessions together into one team, follow

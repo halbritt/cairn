@@ -37,19 +37,22 @@ route, including Windows, where only the memory tools exist. Copy the folder
 unchanged; do not edit a copy.
 `check_skill_text.py` fails when:
 
-- the front matter holds anything but one `name: cairn` and one single-line
-  `description`;
+- the front matter holds anything but one `name: cairn` and one
+  double-quoted, single-line `description`;
 - the Markdown names a harness, a tool-name prefix, a machine path, an address
   or another skill, or a tool Cairn does not serve;
 - an inline, reference-style or angle-bracket link goes to anything but an
-  https URL or a file and heading inside the folder, or a reference label has
-  no definition;
+  https URL or a file and heading inside the folder, a reference label has no
+  definition, or a definition is never used;
 - a file is not reachable through links from `SKILL.md`;
-- a messaging tool, or a link to a reference that needs them, comes before the
-  text says it needs the messaging tools. The guard is an explicit phrase such
-  as "needs Cairn's messaging tools", earlier in the same `SKILL.md` section or
-  paragraph. A reference file with the guard in its introduction is guarded as
-  a whole.
+- a messaging tool, a messaging command such as `cairn inbox`, or a link to a
+  reference that needs them comes before the text says it needs the messaging
+  tools. The guard is an explicit prose phrase such as "needs Cairn's
+  messaging tools", earlier in the same section; code blocks do not count. A
+  reference file with the guard in its introduction is guarded as a whole.
+
+The check catches drift and broken references with simple rules. It does not
+parse Markdown or YAML fully.
 
 `make test` runs Go first, then runs the Python unittest files six at a
 time. To run just the Python suite, use `make test-python`. For a serial

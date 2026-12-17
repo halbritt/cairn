@@ -40,8 +40,9 @@ class SkillTextTest(unittest.TestCase):
                 ('name: cairn\n', 'name: cairn\nname: memory\n', 'front matter repeats name'),
                 ('name: cairn\n', 'name: cairn\ndescription: "Other text."\n', 'front matter repeats description'),
                 ('description: "', 'description: >\n  "', 'not a single-line'),
-                ('description: "', 'description: Use it: "', 'quote the description value'),
-                ('description: "', 'description: "\\q', 'not one valid double-quoted string')):
+                ('description: "', 'description: Use it: "', 'description must be one double-quoted string'),
+                ('description: "', 'description: true\nx: "', 'description must be one double-quoted string'),
+                ('description: "', 'description: "\\q', 'description must be one double-quoted string')):
             with self.subTest(new=new):
                 path = self.skill / 'SKILL.md'
                 original = path.read_text()
@@ -82,6 +83,20 @@ class SkillTextTest(unittest.TestCase):
                 self.assertProblem('names cairn_inbox before the text says it needs the messaging tools')
                 path.write_text(original)
 
+    def test_a_guard_must_be_prose_before_the_mention(self):
+        for text in ('Check `cairn_inbox`; it needs Cairn\'s messaging tools.',
+                     '\n\n```text\nThis needs Cairn\'s messaging tools.\n```\n\nThen use `cairn_inbox`.'):
+            with self.subTest(text=text):
+                path = self.skill / 'SKILL.md'
+                original = path.read_text()
+                self.change('SKILL.md', 'Refresh an expired search.', 'Refresh an expired search. ' + text)
+                self.assertProblem('names cairn_inbox before the text says it needs the messaging tools')
+                path.write_text(original)
+
+    def test_messaging_commands_need_a_guard(self):
+        self.change('SKILL.md', 'Refresh an expired search.', 'Refresh an expired search. Run `cairn inbox next`.')
+        self.assertProblem('names `cairn inbox` before the text says it needs the messaging tools')
+
     def test_a_guard_in_the_same_paragraph_counts(self):
         self.change('SKILL.md', 'Refresh an expired search.',
                     'Refresh an expired search. With a session that has the messaging tools present only '
@@ -114,6 +129,13 @@ class SkillTextTest(unittest.TestCase):
 
     def test_every_file_is_reachable(self):
         (self.skill / 'references/extra.md').write_text('# Extra\n\nMore memory detail.\n')
+        self.assertProblem('references/extra.md: nothing links to it from SKILL.md')
+
+    def test_an_unused_link_definition_reaches_nothing(self):
+        (self.skill / 'references/extra.md').write_text('# Extra\n\nMore memory detail.\n')
+        path = self.skill / 'SKILL.md'
+        path.write_text(path.read_text() + '\n[extra]: references/extra.md\n')
+        self.assertProblem('link definition [extra] is never used')
         self.assertProblem('references/extra.md: nothing links to it from SKILL.md')
 
     def test_links_must_stay_inside_the_skill(self):

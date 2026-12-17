@@ -161,7 +161,8 @@ def default_skill(home):
     """Choose the skill to install when none is named.
 
     An unedited copy that this installer put there is upgraded to the bundled
-    skill. Any other profile skill is the user's and stays.
+    skill. Any other profile skill is the user's and stays, and so does any
+    reference file the installer did not write.
     """
     existing = home / 'skills/cairn/SKILL.md'
     if not existing.is_file():
@@ -170,15 +171,23 @@ def default_skill(home):
         record = json.loads((home / 'cairn/installed.json').read_text())
     except (OSError, ValueError):
         record = {}
-    files = record.get('files') if isinstance(record, dict) else None
-    files = files if isinstance(files, dict) else {}
+    record = record if isinstance(record, dict) else {}
+    files = record.get('files') if isinstance(record.get('files'), dict) else {}
     def unchanged(name):
         path = home / name
         return path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == files.get(name)
-    if record.get('skill_source') == 'bundled' and files.get('skills/cairn/SKILL.md'):
-        ours = all(unchanged(name) for name in files if name.startswith('skills/cairn/'))
-    else:
+    if 'skill_source' not in record:
+        # Installs before the field existed wrote SKILL.md only.
+        files = {}
         ours = hashlib.sha256(existing.read_bytes()).hexdigest() in EARLIER_BUNDLED_SKILLS
+    elif record['skill_source'] == 'bundled':
+        ours = unchanged('skills/cairn/SKILL.md') and all(
+            unchanged(name) for name in files if name.startswith('skills/cairn/'))
+    else:
+        ours = False
+    references = existing.parent / 'references'
+    if ours and references.is_dir():
+        ours = all(unchanged(f'skills/cairn/references/{path.name}') for path in references.iterdir())
     return BUNDLED_SKILL if ours else existing
 
 

@@ -102,14 +102,17 @@ replying recursively. Native handling without explicit completion becomes
 failed at turn or process end.
 
 To update the task summary that other agents see, use `cairn agents context`.
-It replaces the session's whole metadata, not one field. Read the current
-entry first (`cairn_agents` with `{"agent":"self"}`), then pass
-`--request-id`, `--agent-id`, `--execution-id`, the current
-`--expected-revision`, and the current `--harness`, `--project` and
-`--workspace`, plus every optional value you want to keep, such as
-`--model`, `--project-alias`, `--state` and `--delivery-mode`. Omitted
-`--state` becomes `idle` and omitted `--delivery-mode` becomes
-`existing-session`. On `VERSION_CONFLICT`, read again and retry.
+It replaces the session's whole metadata, not one field. Read the full
+current entry with `cairn agents list --agent-id AGENT_UUID` on the same
+connection; `cairn_agents` does not return every field. Then pass
+`--request-id`, `--agent-id`, `--execution-id`, `--expected-revision` set to
+the entry's `context_revision`, the new summary as `--task TEXT`, and the
+entry's current `--harness`, `--project` and `--workspace`. Also pass every
+other value in its `metadata` that you want to keep: `--model`,
+`--observed-model`, `--project-alias` (comma-separated), `--state` and
+`--delivery-mode`. Omitted `--state` becomes `idle` and omitted
+`--delivery-mode` becomes `existing-session`. On `VERSION_CONFLICT`, read
+again and retry.
 
 **Draining your own inbox when native delivery stalls.** Native delivery can
 starve a session that never goes idle, for example one whose turns all start
@@ -205,10 +208,16 @@ conversations or subagents share one process), pass `agent_id` and
   again. Use `cairn_inbox` (`{"peek":true}` for counts, or `{}` to claim the
   next delivery and its source `body`) to drain your own stalled inbox one item
   at a time. A source larger than the result arrives with `body_truncated` or
-  `body_omitted`: call `cairn_history` with the supplied `pull_source`
-  arguments, and continue with `span: {offset, length}` (bytes) for the rest.
-  `cairn_complete` commits the result and marks the request handled, then
-  replies with the request's event and correlation IDs unless `reply: false`.
+  `body_omitted`. Call `cairn_history` with the supplied `pull_source`; when
+  there is none, pass `record_id` and `version` from the delivery's
+  `source`. If the result returns a `span` whose `end` is below its
+  `total_bytes`, read on with `span: {"offset": END, "length": N}` (bytes).
+  If the source cannot be read, settle the delivery with `cairn_ack`,
+  `disposition: failed` and `code: source_unavailable`.
+  `cairn_complete` takes `request_id` (a fresh UUID), `delivery_id`,
+  `lease_id` and the result as `body`. It commits the result and marks the
+  request handled, then replies with the request's event and correlation IDs
+  unless `reply: false`.
   Its result is shareable unless you pass `shareable: false`. Pass `summary`
   (one line, at most 280 bytes) whenever the result body is longer than 280
   bytes: completion commits first, and the reply is refused without it.
@@ -243,8 +252,9 @@ Rules for every message:
 - Write bodies as plain prose that the recipient can act on without this
   conversation, and do not repeat envelope fields such as kind, recipient,
   action or summary. Where both sides already use Cairn's compact `cd1`
-  format, `cairn cd1 validate` checks a body; give a fresh or unprimed
-  recipient plain prose (`plain: true` on `cairn_complete`).
+  format, `cairn cd1 validate` checks a body. A fresh or unprimed recipient
+  gets plain prose: pass `--plain` to `cairn agent send` or `cairn ledger
+  send`, or `plain: true` to `cairn_complete`, to render a `cd1` body.
 
 For a new, dedicated one-off assignment, save its source with an explicit task
 scope before publishing it. Allocate and retain separate request UUIDs for the
@@ -277,7 +287,7 @@ Save the unique `data.resolution` object to a file and publish:
 
 ```sh
 cairn publish --profile NAME --request-id REQUEST_UUID --resolution selected.json \
-  --kind request --version VERSION RECORD_UUID
+  --kind request --summary 'Review slice-1' --version VERSION RECORD_UUID
 ```
 
 Publication checks execution, context revision, presence and collection
@@ -380,7 +390,8 @@ cairn ledger send --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_U
 
 cairn ledger complete --token-file TOKEN --agent-id WORKER_UUID --execution-id WORKER_EXEC \
   --campaign CAMPAIGN --op-key complete-slice-1 --lease LEASE_UUID \
-  --reply-to agent/LEAD_UUID --shareable --stdin --item-key slice-1 DELIVERY_UUID < result.txt
+  --reply-to agent/LEAD_UUID --shareable --stdin --item-key slice-1 \
+  --summary 'Slice-1 done' DELIVERY_UUID < result.txt
 
 cairn ledger get --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UUID --campaign CAMPAIGN
 ```

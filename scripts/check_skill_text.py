@@ -9,11 +9,11 @@ that have only the memory tools. So the Markdown files must:
 - name no harness, tool-name prefix, personal or machine path, address or host;
 - link only to https URLs or to files and headings inside skills/cairn, with
   every reference-style link defined, and name no other skill;
-- name only tools Cairn serves, and guard everything that needs the messaging
-  tools. A guard is an explicit statement such as "needs Cairn's messaging
-  tools". In SKILL.md it must come earlier in the same section or in the same
-  paragraph. A reference file whose introduction carries the guard is
-  guarded as a whole, and SKILL.md may link to it only from guarded text.
+- name only tools Cairn serves, and guard every messaging tool, messaging
+  command and link to a messaging reference. A guard is an explicit prose
+  statement such as "needs Cairn's messaging tools" before the mention in the
+  same section; code blocks do not count. A reference file whose introduction
+  carries the guard is guarded as a whole.
 - leave no file that SKILL.md does not reach through links.
 
 Standalone: python3 -B scripts/check_skill_text.py [SKILL_DIR]
@@ -39,6 +39,10 @@ DEFINITION = re.compile(r'^ {0,3}\[([^\]]+)\]:\s*<?(\S+?)>?(?:\s+.*)?$')
 AUTOLINK = re.compile(r'<([a-zA-Z][a-zA-Z0-9+.-]*:[^>\s]*)>')
 CODE_SPAN = re.compile(r'(`+)(?:(?!\1).)+\1')
 MENTION = re.compile(r'(?<![\w/.-])(references/[\w.-]+\.md)')
+SHORTCUT = re.compile(r'\[([^\]]+)\](?!\s*[\[(:])')
+# Command-line operations that need Cairn's messaging connection.
+MESSAGING_CLI = re.compile(r'\bcairn (?:agent (?:\S+ )*?send|inbox|publish|complete|ack|renew|retry|subscribe'
+                           r'|unsubscribe|agents|campaign|ledger|response-groups?|team)\b')
 SKILL_NAME = re.compile(r'`([\w-]+)` skill|\bskill `([\w-]+)`')
 FORBIDDEN = [
     (re.compile(r'\b(claude|codex|openai|antigravity|agy|gemini|muse|opencode|open code|hermes)\b', re.I),
@@ -49,7 +53,6 @@ FORBIDDEN = [
     (re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}\b'), 'IP address'),
     (re.compile(r'\b[\w.+-]+@[\w-]+\.[\w.]+\b'), 'email address'),
 ]
-PLAIN_START = tuple('[]{}&*!|>\'"%@`#,?-:')
 
 
 def anchors(text):
@@ -74,15 +77,14 @@ def frontmatter_problems(text):
         if key in seen:
             problems.append(f'SKILL.md:{number}: front matter repeats {key}')
         seen[key] = value
-        if value.startswith('"'):
+        if key == 'description':
             try:
-                decoded = json.loads(value)
+                seen[key] = json.loads(value) if value.startswith('"') else None
             except ValueError:
-                problems.append(f'SKILL.md:{number}: {key} is not one valid double-quoted string')
-                continue
-            seen[key] = decoded
-        elif value.startswith(PLAIN_START) or ': ' in value or ' #' in value:
-            problems.append(f'SKILL.md:{number}: quote the {key} value')
+                seen[key] = None
+            if not isinstance(seen[key], str):
+                problems.append(f'SKILL.md:{number}: description must be one double-quoted string')
+                seen[key] = ''
     if set(seen) != {'name', 'description'}:
         problems.append(f'SKILL.md: front matter must hold only name and description, not {sorted(seen)}')
     if seen.get('name') != 'cairn':
@@ -92,57 +94,43 @@ def frontmatter_problems(text):
     return problems
 
 
-def blocks(text):
-    """Yield (first line number, lines) for each paragraph, list item, heading and code block."""
-    current, start, fenced = [], 1, False
+def guard_scan(text):
+    """Yield (line number, line, fenced, prose before the line) for one file.
+
+    The prose before a line is the earlier text of the same section outside
+    code fences, joined with spaces so a guard can wrap across lines.
+    """
+    fenced, prose = False, ''
     for number, line in enumerate(text.splitlines(), 1):
         if line.startswith('```'):
-            if not fenced and current:
-                yield start, current
-                current = []
-            if not current:
-                start = number
-            current.append(line)
             fenced = not fenced
-            if not fenced:
-                yield start, current
-                current = []
+            yield number, line, True, prose
             continue
-        if fenced:
-            current.append(line)
-            continue
-        new_block = not line.strip() or line.startswith('#') or re.match(r' {0,3}(?:[-*+]|\d+\.) ', line)
-        if new_block and current:
-            yield start, current
-            current = []
-        if line.strip():
-            if not current:
-                start = number
-            current.append(line)
-            if line.startswith('#'):
-                yield start, current
-                current = []
-    if current:
-        yield start, current
+        if not fenced and line.startswith('## '):
+            prose = ''
+        yield number, line, fenced, prose
+        if not fenced:
+            prose += ' ' + line
 
 
 def check(skill=SKILL):
     skill = Path(skill)
     files = {path.relative_to(skill).as_posix(): path.read_text() for path in sorted(skill.rglob('*.md'))}
     problems = frontmatter_problems(files.get('SKILL.md', ''))
-    # A reference whose introduction (before its first section) carries the guard.
-    gated_files = {name for name, text in files.items()
-                   if name != 'SKILL.md' and GUARD.search(re.split(r'^## ', text, maxsplit=1, flags=re.M)[0])}
+    # A reference whose introduction, before its first section, carries the guard in prose.
+    gated_files = set()
+    for name, text in files.items():
+        intro = ''.join(' ' + line for _, line, fenced, _ in guard_scan(text.split('\n## ', 1)[0]) if not fenced)
+        if name != 'SKILL.md' and GUARD.search(intro):
+            gated_files.add(name)
     edges = {}
     for name, text in files.items():
         where = PurePosixPath(name).parent
-        definitions = {}
+        definitions, used = {}, set()
         for number, line in enumerate(text.splitlines(), 1):
             match = DEFINITION.match(line)
             if match:
                 definitions[match.group(1).lower()] = (number, match.group(2))
-        file_guard = name in gated_files
-        section = ''
         edges[name] = set()
 
         def target_problem(spot, link, guarded):
@@ -160,45 +148,51 @@ def check(skill=SKILL):
                 return f'{spot}: points to {link} before the text says it needs the messaging tools'
             return None
 
-        for start, lines in blocks(text):
-            if lines[0].startswith('## ') and name == 'SKILL.md':
-                section = ''
-            section += '\n'.join(lines) + '\n'
-            guarded = file_guard or bool(GUARD.search(section))
-            fenced = lines[0].startswith('```')
-            for offset, line in enumerate(lines):
-                spot = f'{name}:{start + offset}'
-                for pattern, kind in FORBIDDEN:
-                    match = pattern.search(line)
-                    if match:
-                        problems.append(f'{spot}: contains a {kind} ({match.group(0)!r})')
-                for tool in TOOL.findall(line):
-                    if tool not in KNOWN:
-                        problems.append(f'{spot}: names {tool}, which Cairn does not serve')
-                    elif tool in MESSAGING_ONLY and not guarded:
-                        problems.append(f'{spot}: names {tool} before the text says it needs the messaging tools')
-                for match in SKILL_NAME.finditer(line):
-                    other = match.group(1) or match.group(2)
-                    if other != 'cairn':
-                        problems.append(f'{spot}: names the {other} skill, which this package does not ship')
-                if fenced:
-                    continue
-                prose = CODE_SPAN.sub('', line)
-                links = INLINE.findall(prose) + AUTOLINK.findall(prose)
-                for label_text, label in FULL_REFERENCE.findall(prose):
-                    label = (label or label_text).lower()
-                    if label not in definitions:
-                        problems.append(f'{spot}: reference link [{label}] has no definition')
-                    else:
-                        links.append(definitions[label][1])
-                links += [m for m in MENTION.findall(line)]
-                match = DEFINITION.match(line)
+        for number, line, fenced, before in guard_scan(text):
+            spot = f'{name}:{number}'
+            def guarded(position):
+                return name in gated_files or bool(GUARD.search(before + ' ' + ('' if fenced else line[:position])))
+            for pattern, kind in FORBIDDEN:
+                match = pattern.search(line)
                 if match:
-                    links.append(match.group(2))
-                for link in links:
-                    problem = target_problem(spot, link, guarded)
-                    if problem:
-                        problems.append(problem)
+                    problems.append(f'{spot}: contains a {kind} ({match.group(0)!r})')
+            for match in TOOL.finditer(line):
+                tool = match.group(1)
+                if tool not in KNOWN:
+                    problems.append(f'{spot}: names {tool}, which Cairn does not serve')
+                elif tool in MESSAGING_ONLY and not guarded(match.start()):
+                    problems.append(f'{spot}: names {tool} before the text says it needs the messaging tools')
+            for match in MESSAGING_CLI.finditer(line):
+                if not guarded(match.start()):
+                    problems.append(f'{spot}: names `{match.group(0)}` before the text says it needs the messaging tools')
+            for match in SKILL_NAME.finditer(line):
+                other = match.group(1) or match.group(2)
+                if other != 'cairn':
+                    problems.append(f'{spot}: names the {other} skill, which this package does not ship')
+            if fenced or DEFINITION.match(line):
+                continue
+            prose = CODE_SPAN.sub(lambda m: ' ' * len(m.group(0)), line)
+            links = [(m.start(), m.group(1)) for pattern in (INLINE, AUTOLINK) for m in pattern.finditer(prose)]
+            links += [(m.start(), m.group(1)) for m in MENTION.finditer(line)]
+            for match in FULL_REFERENCE.finditer(prose):
+                label = (match.group(2) or match.group(1)).lower()
+                if label not in definitions:
+                    problems.append(f'{spot}: reference link [{label}] has no definition')
+                else:
+                    used.add(label)
+                    links.append((match.start(), definitions[label][1]))
+            for match in SHORTCUT.finditer(prose):
+                label = match.group(1).lower()
+                if label in definitions:
+                    used.add(label)
+                    links.append((match.start(), definitions[label][1]))
+            for position, link in links:
+                problem = target_problem(spot, link, guarded(position))
+                if problem:
+                    problems.append(problem)
+        for label, (number, _) in definitions.items():
+            if label not in used:
+                problems.append(f'{name}:{number}: link definition [{label}] is never used')
     reached, pending = set(), ['SKILL.md']
     while pending:
         name = pending.pop()

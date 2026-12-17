@@ -146,6 +146,27 @@ class MessagingInstallTests(unittest.TestCase):
             self.install(use_default=True)
         self.assertEqual(target.read_text(), 'Earlier bundled skill, edited.')
 
+    def test_reinstall_keeps_an_explicit_skill_with_earlier_bundled_text(self):
+        target = self.home / 'skills/cairn/SKILL.md'
+        self.skill.write_text('Earlier bundled skill.')
+        earlier = frozenset((hashlib.sha256(b'Earlier bundled skill.').hexdigest(),))
+        with patch.object(installer, 'EARLIER_BUNDLED_SKILLS', earlier):
+            self.install()
+            self.install(use_default=True)
+        self.assertEqual(target.read_text(), 'Earlier bundled skill.')
+
+    def test_legacy_upgrade_keeps_reference_files_the_user_wrote(self):
+        target = self.home / 'skills/cairn/SKILL.md'
+        reference = self.home / 'skills/cairn/references/events.md'
+        reference.parent.mkdir(parents=True)
+        target.write_text('Earlier bundled skill.')
+        reference.write_text('My own events notes.')
+        earlier = frozenset((hashlib.sha256(b'Earlier bundled skill.').hexdigest(),))
+        with patch.object(installer, 'EARLIER_BUNDLED_SKILLS', earlier):
+            self.install(use_default=True)
+        self.assertEqual(target.read_text(), 'Earlier bundled skill.')
+        self.assertEqual(reference.read_text(), 'My own events notes.')
+
     def test_earlier_bundled_hashes_match_the_repository_history(self):
         try:
             commits = subprocess.run(['git', '-C', str(ROOT), 'log', '--format=%H', '105125fd^..HEAD', '--',
