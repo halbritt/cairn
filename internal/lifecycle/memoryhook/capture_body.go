@@ -92,9 +92,25 @@ func captureEqual(a, b *value.Value) bool {
 	}
 	return false
 }
-func captureOwned(state *value.Value) *value.Value {
-	out := value.Mapping()
+
+// A queued capture leaves compaction_epoch to the hook, which counts the
+// compaction when it happens; the worker neither compares nor writes it.
+func captureFieldsFor(ctx context.Context) []string {
+	if queuedRun(ctx) == nil {
+		return captureFields
+	}
+	var fields []string
 	for _, key := range captureFields {
+		if key != "compaction_epoch" {
+			fields = append(fields, key)
+		}
+	}
+	return fields
+}
+
+func captureOwned(state *value.Value, fields []string) *value.Value {
+	out := value.Mapping()
+	for _, key := range fields {
 		if v := state.Get(key); v != nil {
 			out.Set(key, v)
 		}
@@ -234,7 +250,7 @@ func runCapture(ctx context.Context, config, event *value.Value, directory strin
 				if err != nil {
 					return err
 				}
-				if value.SameText(event.Get("hook_event_name"), "PreCompact") {
+				if value.SameText(event.Get("hook_event_name"), "PreCompact") && queuedRun(ctx) == nil {
 					state.Set("compaction_epoch", integer(number(state.Get("compaction_epoch"))+1))
 				}
 				outcome := text(state.Get("last_capture").Get("outcome"))
@@ -266,7 +282,8 @@ func runCapture(ctx context.Context, config, event *value.Value, directory strin
 				return e
 			}
 			changes := !captureEqual(captureBinding(state), captureBinding(current))
-			if !captureEqual(captureBinding(current), captureBinding(original)) || !captureEqual(captureOwned(current), captureOwned(original)) || changes && !captureEqual(current, original) {
+			fields := captureFieldsFor(ctx)
+			if !captureEqual(captureBinding(current), captureBinding(original)) || !captureEqual(captureOwned(current, fields), captureOwned(original, fields)) || changes && !captureEqual(current, original) {
 				return fail("capture state changed before commit; selected notes may already be saved")
 			}
 			project, e := projectRoot(event, directory)
@@ -280,7 +297,7 @@ func runCapture(ctx context.Context, config, event *value.Value, directory strin
 			if workstreamUnchanged && state.Get("workstream") != nil {
 				current.Set("workstream", state.Get("workstream"))
 			}
-			for _, key := range captureFields {
+			for _, key := range fields {
 				if v := state.Get(key); v != nil {
 					current.Set(key, v)
 				} else {

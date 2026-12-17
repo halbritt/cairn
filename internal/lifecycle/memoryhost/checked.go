@@ -52,11 +52,15 @@ func RunChecked(parent context.Context, args []string, input io.Reader, out, dia
 			return refuse()
 		}
 	}
-	selection, launchRoot, shell, timeout, err := checkedArguments(args)
+	selection, launchRoot, shell, timeout, worker, err := checkedArguments(args)
 	if err != nil {
 		return refuse()
 	}
-	ctx, cancel := context.WithDeadline(parent, entered.Add(timeout))
+	deadline := entered.Add(timeout)
+	if worker {
+		deadline = entered.Add(memoryhook.CaptureWorkerDeadline)
+	}
+	ctx, cancel := context.WithDeadline(parent, deadline)
 	defer cancel()
 	raw, err := CheckedLauncherBytes(vector, shell)
 	if err != nil {
@@ -91,6 +95,10 @@ func RunChecked(parent context.Context, args []string, input io.Reader, out, dia
 	if !snapshot.Bound() && timeout != 13*time.Second {
 		return refuse()
 	}
+	if worker {
+		return runCaptureWorker(ctx, snapshot.Config(), vector)
+	}
+	ctx = memoryhook.WithCaptureWorker(ctx, captureWorkerArgv(vector))
 	rawEvent, err := checkedInput(ctx, input)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -176,9 +184,11 @@ func checkedEmit(result memoryhook.Result, out, diagnostic io.Writer) int {
 	return result.ExitCode
 }
 
-func checkedArguments(args []string) (binding.OrdinarySelection, string, string, time.Duration, error) {
-	fail := func() (binding.OrdinarySelection, string, string, time.Duration, error) {
-		return binding.OrdinarySelection{}, "", "", 0, errors.New("invalid checked memory selection")
+// checkedArguments also reports the worker tail, "-- --capture-worker",
+// with which a checked hook starts its installation's capture worker.
+func checkedArguments(args []string) (binding.OrdinarySelection, string, string, time.Duration, bool, error) {
+	fail := func() (binding.OrdinarySelection, string, string, time.Duration, bool, error) {
+		return binding.OrdinarySelection{}, "", "", 0, false, errors.New("invalid checked memory selection")
 	}
 	flags := flag.NewFlagSet("checked memory", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -219,10 +229,29 @@ func checkedArguments(args []string) (binding.OrdinarySelection, string, string,
 		return fail()
 	}
 	tail := flags.Args()
-	if len(tail) != 0 && (len(tail) != 2 || tail[0] != "--config" || tail[1] != *vals["config"]) {
+	worker := len(tail) == 1 && tail[0] == captureWorkerTail
+	if len(tail) != 0 && !worker && (len(tail) != 2 || tail[0] != "--config" || tail[1] != *vals["config"]) {
 		return fail()
 	}
-	return binding.OrdinarySelection{ReceiptPath: *vals["receipt"], ReceiptSHA256: *vals["receipt-sha256"], Role: *vals["role"], Entrypoint: *vals["entrypoint"], ConfigPath: *vals["config"]}, *vals["launch-root"], *vals["shell"], time.Duration(h) * time.Second, nil
+	return binding.OrdinarySelection{ReceiptPath: *vals["receipt"], ReceiptSHA256: *vals["receipt-sha256"], Role: *vals["role"], Entrypoint: *vals["entrypoint"], ConfigPath: *vals["config"]}, *vals["launch-root"], *vals["shell"], time.Duration(h) * time.Second, worker, nil
+}
+
+const captureWorkerTail = "--capture-worker"
+
+// captureWorkerArgv is the checked launch vector with the worker tail. The
+// worker verifies the same launcher, receipt and configuration as its hook.
+func captureWorkerArgv(vector []string) []string {
+	return append(append([]string(nil), vector...), "--", captureWorkerTail)
+}
+
+// runCaptureWorker runs Claude Code and Codex capture jobs. It reads no
+// input and writes no reply: its harness has already had the hook's reply.
+func runCaptureWorker(ctx context.Context, config *value.Value, vector []string) int {
+	if !value.SameText(config.Get("harness"), "claude") && !value.SameText(config.Get("harness"), "codex") {
+		return 1
+	}
+	memoryhook.RunCaptureWorker(memoryhook.WithCaptureWorker(ctx, captureWorkerArgv(vector)), config)
+	return 0
 }
 
 var (

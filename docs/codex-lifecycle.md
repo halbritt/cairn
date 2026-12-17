@@ -9,8 +9,8 @@ for explicit search and correction, then follow [hook installation](#install).
 | --- | --- |
 | `SessionStart` | Retrieves required instructions. Fresh startup or clear without a prompt or explicit workstream defers optional recall. Resume and compaction still prefer this session's checkpoint. |
 | `UserPromptSubmit` | Searches with the prompt's task terms, quoted phrases and hints, and adds matches as additional context. |
-| `PreCompact` | Selects and saves a checkpoint before manual or automatic compaction. |
-| `Stop` (async) | Offers a checkpoint in the background once at least six new top-level messages exist since the last capture. |
+| `PreCompact` | Queues the session's capture before manual or automatic compaction; a background worker selects and saves the checkpoint. |
+| `Stop` (async) | Queues a capture. Stops within 30 seconds of each other join one job, which waits at most two minutes after the first. The worker selects once at least six new top-level messages exist since the last capture. |
 
 A taskless `UserPromptSubmit` containing only the complete current Cairn wake
 notice also defers optional recall. This recognizes the plain notice and the exact
@@ -32,10 +32,12 @@ deferral does not itself supply useful task guidance or complete that goal.
 Codex `SessionEnd` hooks run synchronously, with a one-second default and a
 three-second maximum. That is too short for checkpoint selection, so the Codex
 adapter does not capture at exit. The background Stop hook covers ordinary
-sessions without delaying the turn. Exit capture is not guaranteed: dialogue
-after the last Stop capture can be lost, and Codex may cancel an unfinished
-background hook when the session ends. PreCompact can add one selection
-alongside Stop. The engine records the rollout
+sessions without delaying the turn. With a receipt-checked launcher, Stop and
+PreCompact only queue the capture, and the worker that selects outlives the
+session, as described under
+[background capture](claude-lifecycle.md#background-capture). Quick turns
+share one selection. Exit capture is still not guaranteed: dialogue after the
+last Stop can be lost. PreCompact can add one selection alongside Stop. The engine records the rollout
 path and the byte offset of the newest message in the snapshot capture actually
 considered. Offsets in the append-only rollout stay distinct when the assistant
 repeats identical text. They also keep working after the bounded excerpt

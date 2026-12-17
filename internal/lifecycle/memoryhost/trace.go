@@ -163,7 +163,7 @@ func (t *invocationTrace) finish(code int, phase string) {
 	}
 	r["main_return_code"] = code
 	r["outcome"] = "unlabelled_return"
-	if s, ok := t.fields["outcome"].(string); ok && member(s, "engine_completed", "early_return:disabled_env", "early_return:no_memory_marker", "early_return:wake_coordinated", "early_return:stop_not_boundary", "early_return:unsupported_event", "early_return:stop_too_little_dialogue", "lock_busy_skip", "required_refused", "error", "unexpected", "unlabelled_return") {
+	if s, ok := t.fields["outcome"].(string); ok && member(s, "engine_completed", "early_return:disabled_env", "early_return:no_memory_marker", "early_return:wake_coordinated", "early_return:stop_not_boundary", "early_return:unsupported_event", "early_return:stop_too_little_dialogue", "queued", "lock_busy_skip", "required_refused", "error", "unexpected", "unlabelled_return") {
 		r["outcome"] = s
 	}
 	if v, ok := t.fields["phase"].(string); ok {

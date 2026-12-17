@@ -477,6 +477,43 @@ Unfinished work uses an ordinary shareable note named `Handoff: PROJECT / TOPIC`
 preserve store-owned metadata. Concurrent capture hooks for the same session
 cannot run together. Explicit handoffs that follow the Cairn skill's handoff steps use the same searchable naming convention. Matching remains fallible: bounded lexical discovery can miss a workstream, and concurrent first creation is not a uniqueness guarantee.
 
+## Background capture
+
+With a receipt-checked capture launcher, the `PreCompact` and `SessionEnd`
+hooks do not wait for selection. The hook admits the capture as before, writes
+a job and replies at once. A worker of the same installation then reads the
+transcript, selects and saves. Claude Code exits without waiting for capture.
+
+- A job is an owner-only file under `<state_dir>/capture-queue/<installation>/`.
+  It holds the session ID, the transcript path, the working directory and the
+  named values the selector needs: `HOME`, `PATH`, `CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME`, locale, `TMPDIR`, `XDG_*` directories, provider routing such
+  as `ANTHROPIC_BASE_URL` or `AWS_PROFILE`, certificate paths and proxy
+  settings. It never holds a prompt, dialogue, a reply or a credential. A
+  session has one job; a newer event replaces the waiting values and keeps the
+  stronger event, so one selection covers both.
+- When the user's systemd manager is reachable, the worker is a transient user
+  service named `cairn-capture-*`, which outlives the terminal. Otherwise it
+  is a process in its own session, which ends with the terminal's scope if
+  that scope is stopped. No value is passed on a command line.
+- The worker runs jobs one at a time and admits each again: a
+  `.cairn-no-memory` marker added after the hook drops the job. Selection gets
+  at least 120 seconds, or `selector_timeout_ms` when that is longer.
+- `PreCompact` counts the compaction in the hook, so recall after compaction
+  offers notes again before the queued capture finishes.
+- A session start starts a worker when jobs wait and none runs, so jobs of an
+  ended session do not wait for that session. A job that stopped before
+  selection because another capture held its session is tried up to three
+  times; a failed selection is not repeated, as before. Jobs older than a week
+  are dropped.
+
+The capture runs in the hook as before when a job could not carry what its
+selector needs: when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+`CLAUDE_CODE_OAUTH_TOKEN`, an AWS key or `GOOGLE_APPLICATION_CREDENTIALS` is
+set, when a proxy URL names a user, or when the event has no transcript. The
+unchecked `memory --config` entry, and events that supply their own dialogue,
+also capture in the hook.
+
 ## Bounds and failures
 
 - Lexical discovery requests 32,000 bytes of Cairn search room. Semantic
@@ -587,8 +624,9 @@ cannot run together. Explicit handoffs that follow the Cairn skill's handoff ste
 - Capture examines at most the final 2 MiB of transcript bytes and supplies at
   most 24,000 bytes of serialized dialogue. A clipped boundary message is labelled.
   Older context can be missing; the previous saved checkpoint helps continuity.
-- Selection has 35 seconds by default; a positive integer `selector_timeout_ms`
-  of at most 150,000 in the memory configuration replaces it. Individual Cairn
+- Selection in a hook has 35 seconds by default; a positive integer
+  `selector_timeout_ms` of at most 150,000 in the memory configuration replaces
+  it. A [queued capture](#background-capture) has at least 120 seconds. Individual Cairn
   commands have 5 seconds. Capture
   hooks have a 150-second host timeout to cover bounded candidate reads and up to four selected writes. Capture hashes the selected dialogue and selector contract before any memory/model call. An unchanged excerpt after a confirmed save or null selection skips extraction entirely. Host compaction summaries, local-command wrappers and duplicate transcript UUIDs do not count as new work. Failed writes leave the digest unchanged so another event can retry. A changed model/selector contract also invalidates the digest. Nested lifecycle hooks and transcript persistence
   are disabled for that call. Temporary working directories are removed on exit.

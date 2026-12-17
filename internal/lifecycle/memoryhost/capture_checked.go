@@ -51,11 +51,15 @@ func RunCheckedCapture(parent context.Context, args []string, input io.Reader, o
 			return refuse()
 		}
 	}
-	selection, launchRoot, shell, timeout, err := checkedArguments(args)
+	selection, launchRoot, shell, timeout, worker, err := checkedArguments(args)
 	if err != nil || timeout != 150*time.Second {
 		return refuse()
 	}
-	ctx, cancel := context.WithDeadline(parent, entered.Add(timeout))
+	deadline := entered.Add(timeout)
+	if worker {
+		deadline = entered.Add(memoryhook.CaptureWorkerDeadline)
+	}
+	ctx, cancel := context.WithDeadline(parent, deadline)
 	defer cancel()
 	raw, err := CheckedLauncherBytes(vector, shell)
 	if err != nil {
@@ -76,6 +80,11 @@ func RunCheckedCapture(parent context.Context, args []string, input io.Reader, o
 		return refuse()
 	}
 	defer snapshot.Close()
+	if worker {
+		phase = "capture_worker"
+		return runCaptureWorker(ctx, snapshot.Config, vector)
+	}
+	ctx = memoryhook.WithCaptureWorker(ctx, captureWorkerArgv(vector))
 	phase = "input"
 	rawEvent, err := checkedInput(ctx, input)
 	if err != nil {

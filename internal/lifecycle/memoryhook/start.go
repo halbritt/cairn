@@ -227,7 +227,13 @@ func runMemory(ctx context.Context, config, event *value.Value, bound bool, dire
 		if !contains([]string{"codex", "claude", "opencode", "hermes"}, text(config.Get("harness"))) {
 			return boundary(fail("ordinary capture harness remains unavailable"))
 		}
+		if queued, ok := queueCapture(ctx, config, event, directory, environment, trace); ok {
+			return queued
+		}
 		return runCapture(ctx, config, event, directory, env, hookStarted, trace)
+	}
+	if ordinary && value.SameText(event.Get("hook_event_name"), "SessionStart") {
+		sweepCaptureQueue(ctx, config, environment)
 	}
 	if ordinary && toolObservationEvent(event) {
 		return runToolObservation(ctx, config, event, directory, trace)

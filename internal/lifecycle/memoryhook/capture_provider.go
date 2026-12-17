@@ -44,6 +44,9 @@ func captureProvider(ctx context.Context, config, excerpt, observed *value.Value
 			timeout = time.Duration(n) * time.Millisecond
 		}
 	}
+	if queuedRun(ctx) != nil && timeout < captureWorkerSelector {
+		timeout = captureWorkerSelector
+	}
 	return selectorProvider(ctx, config, excerpt, observed, selectorSpec{captureSchemaJSON, capturePrompt, "capture", timeout})
 }
 
@@ -114,8 +117,13 @@ func selectorProvider(ctx context.Context, config, excerpt, observed *value.Valu
 		observed.Set("stderr_bytes", integer(0))
 		return nil, argumentErr
 	}
-	env := make([]string, 0, len(os.Environ())+1)
-	for _, entry := range os.Environ() {
+	// A queued capture runs with its job's named values, not the worker's.
+	base := os.Environ()
+	if run := queuedRun(ctx); run != nil {
+		base = run.environment
+	}
+	env := make([]string, 0, len(base)+1)
+	for _, entry := range base {
 		if !strings.HasPrefix(entry, "CLAUDECODE=") && !strings.HasPrefix(entry, "CAIRN_LIFECYCLE_CHILD=") {
 			env = append(env, entry)
 		}
