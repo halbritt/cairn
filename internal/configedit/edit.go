@@ -125,25 +125,61 @@ func JSONArrayValues(data []byte, start, end int) ([][2]int, error) {
 }
 
 // TOMLTable locates a standalone section, leaving trailing comments outside.
-func TOMLTable(raw []byte, group, key string) (int, int, error) {
-	lines := strings.SplitAfter(string(raw), "\n")
-	selected := regexp.MustCompile(`^\s*\[\s*` + `(?:` + regexp.QuoteMeta(group) + `|"` + regexp.QuoteMeta(group) + `"|'` + regexp.QuoteMeta(group) + `')\s*\.\s*(?:` + regexp.QuoteMeta(key) + `|"` + regexp.QuoteMeta(key) + `"|'` + regexp.QuoteMeta(key) + `')\s*\]\s*(?:#.*)?$`)
-	start, end := -1, len(lines)
-	for i, line := range lines {
-		if selected.MatchString(strings.TrimSuffix(line, "\n")) {
-			if start >= 0 {
-				return 0, 0, errors.New("ambiguous plugin table")
-			}
-			start = i
-		} else if start >= 0 && end == len(lines) && strings.HasPrefix(strings.TrimSpace(line), "[") {
-			end = i
-		}
-	}
-	if start < 0 {
+func TOMLTable(raw []byte, keys ...string) (int, int, error) {
+	spans := tomlTableSpans(raw, false, keys)
+	if len(spans) == 0 {
 		return 0, 0, errors.New("expected a standalone plugin table")
 	}
-	for end > start+1 && (strings.TrimSpace(lines[end-1]) == "" || strings.HasPrefix(strings.TrimSpace(lines[end-1]), "#")) {
-		end--
+	if len(spans) > 1 {
+		return 0, 0, errors.New("ambiguous plugin table")
 	}
-	return len(strings.Join(lines[:start], "")), len(strings.Join(lines[:end], "")), nil
+	return spans[0][0], spans[0][1], nil
+}
+
+// TOMLSubtree lists the standalone sections belonging to a table, even if
+// the client has interleaved its subtables with unrelated sections.
+func TOMLSubtree(raw []byte, keys ...string) [][2]int {
+	return tomlTableSpans(raw, true, keys)
+}
+
+func tomlTableSpans(raw []byte, nested bool, keys []string) [][2]int {
+	lines := strings.SplitAfter(string(raw), "\n")
+	parts := make([]string, len(keys))
+	for i, key := range keys {
+		bare := regexp.QuoteMeta(key)
+		quoted, _ := json.Marshal(key)
+		parts[i] = `(?:` + bare + `|` + regexp.QuoteMeta(string(quoted)) + `|'` + bare + `')`
+	}
+	body := strings.Join(parts, `\s*\.\s*`)
+	if nested {
+		body += `(?:\s*\..+)?`
+	}
+	selected := regexp.MustCompile(`^\s*\[\s*` + body + `\s*\]\s*(?:#.*)?$`)
+	var spans [][2]int
+	offsets := make([]int, len(lines)+1)
+	for i, line := range lines {
+		offsets[i+1] = offsets[i] + len(line)
+	}
+	start := -1
+	finish := func(end int) {
+		if start < 0 {
+			return
+		}
+		for end > start+1 && (strings.TrimSpace(lines[end-1]) == "" || strings.HasPrefix(strings.TrimSpace(lines[end-1]), "#")) {
+			end--
+		}
+		spans = append(spans, [2]int{offsets[start], offsets[end]})
+		start = -1
+	}
+	for i, line := range lines {
+		if !strings.HasPrefix(strings.TrimSpace(line), "[") {
+			continue
+		}
+		finish(i)
+		if selected.MatchString(strings.TrimSuffix(line, "\n")) {
+			start = i
+		}
+	}
+	finish(len(lines))
+	return spans
 }

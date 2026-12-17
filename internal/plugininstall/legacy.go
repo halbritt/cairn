@@ -84,7 +84,11 @@ func (l *legacy) hooks(root map[string]json.RawMessage, path string) (bool, erro
 				*selected = profile
 				// Keep both indices stable, including within a mixed group.
 				marker, _ := json.Marshal(hookRow{Type: "command", Command: ": # retired Cairn hook " + digest([]byte(path+strings.Join(key, "/")+row.Command))})
-				l.edits = append(l.edits, entry{Path: path, Key: key, Before: raw, After: marker})
+				// Keep the hook selector even if the client removes its group.
+				selector := maps.Clone(group)
+				delete(selector, "hooks")
+				groupJSON, _ := json.Marshal(selector)
+				l.edits = append(l.edits, entry{Path: path, Key: key, Before: raw, After: marker, HookGroup: groupJSON})
 				changed = true
 			}
 		}
@@ -225,7 +229,11 @@ func (l *legacy) server(fields map[string]any, path string) {
 		Socket: substrFlag(args, "--socket"), TokenFile: substrFlag(args, "--token-file"),
 		Collection: substrFlag(args, "--repo"), Destination: "hosted",
 	}
-	if wrapper && conn.Socket == "" && conn.TokenFile == "" && conn.Collection == "" && len(args) == 2 {
+	if wrapper && conn.Socket == "" && conn.TokenFile == "" && conn.Collection == "" {
+		if len(args) > 3 || len(args) == 3 && (args[2] == "" || strings.HasPrefix(args[2], "-") || strings.Contains(args[2], "${")) {
+			block("cairn-messaging-mcp accepts at most one literal task-name prefix with the implicit connection")
+			return
+		}
 		l.wrapper = true
 	} else if err := conn.Validate(); err != nil || strings.Contains(strings.Join(args, ""), "${") {
 		block("cannot identify a fixed Cairn connection")

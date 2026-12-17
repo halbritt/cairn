@@ -3,6 +3,7 @@
 package plugininstall
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/halbritt/cairn/internal/installation"
@@ -114,9 +116,7 @@ func (s Service) recover(j journal, rec installation.Record, save func(journal) 
 		removePackages = !forward
 	case "undo":
 		removePackages = rec.State == installation.StateOff
-		if removePackages {
-			entries = append(slices.Clone(j.Native), entries...)
-		}
+
 	case "switch":
 	default:
 		return j, rec, errors.New("unknown interrupted plugin operation")
@@ -124,7 +124,13 @@ func (s Service) recover(j journal, rec installation.Record, save func(journal) 
 	if removePackages {
 		forward = false
 	}
-	changes, err := planEntries(entries, forward, true)
+	var changes []fileChange
+	var err error
+	if j.Operation == "undo" && removePackages {
+		changes, err = undoPlan(j, rec, true)
+	} else {
+		changes, err = planEntries(entries, forward, true)
+	}
 	if err != nil {
 		return j, rec, err
 	}
@@ -133,6 +139,11 @@ func (s Service) recover(j journal, rec installation.Record, save func(journal) 
 	}
 	if removePackages {
 		for _, d := range j.Dirs {
+			if j.Operation == "undo" {
+				if err := checkUndoPackage(d, rec); err != nil {
+					return j, rec, err
+				}
+			}
 			if err := d.apply(false); err != nil {
 				return j, rec, err
 			}
@@ -274,6 +285,89 @@ func (s Service) Switch(ctx context.Context, t Target) (result Status, err error
 	return result, err
 }
 
+func undoPlan(j journal, rec installation.Record, replay bool) ([]fileChange, error) {
+	changes, err := planEntries(append(slices.Clone(j.Native), j.Edits...), false, replay)
+	if err != nil {
+		return nil, err
+	}
+	if rec.Harness == installation.HarnessCodex {
+		path := filepath.Join(rec.Home, "config.toml")
+		for i := range changes {
+			if changes[i].Path != path {
+				continue
+			}
+			changes[i].After.Bytes, err = removeCodexPluginTrust(path, changes[i].After.Bytes, rec.ID)
+			if err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	return changes, nil
+}
+
+func checkUndoPackage(d packageDir, rec installation.Record) error {
+	if p, ok := rec.Packages[filepath.Base(d.Source)]; ok {
+		d.SHA256 = p.SHA256
+	}
+	info, err := os.Lstat(d.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s: installed package directory was replaced", d.Path)
+	}
+	current, err := readPackage(d.Path)
+	if err != nil {
+		return err
+	}
+	if digestFiles(current) == d.SHA256 {
+		return nil
+	}
+	// A native uninstall or an interrupted undo may have removed some of
+	// the directory already. Verify the bytes that are still present.
+	source, err := readPackage(d.Source)
+	if err != nil || digestFiles(source) != d.SHA256 {
+		return fmt.Errorf("%s: cannot verify remaining installed files", d.Path)
+	}
+	for path, body := range current {
+		if rec.Harness == installation.HarnessClaude && path == ".orphaned_at" {
+			// Claude's native uninstall leaves an epoch-millisecond cache
+			// marker until its next cleanup. It belongs to this package.
+			if timestamp, err := strconv.ParseUint(string(body), 10, 64); err == nil && timestamp > 0 {
+				continue
+			}
+		}
+		if want, ok := source[path]; !ok || !bytes.Equal(body, want) {
+			return fmt.Errorf("%s: installed package was edited", filepath.Join(d.Path, path))
+		}
+	}
+	return nil
+}
+
+func shouldRollbackGeneration(ctx context.Context, h harness, p publication, j journal, rec installation.Record) bool {
+	if rec.Previous == nil {
+		return false
+	}
+	if !rec.IsActive() || len(j.Edits) == 0 {
+		return true
+	}
+	// When the native runtime was removed or disabled, a generation
+	// rollback cannot give this migrated account a working route.
+	for _, d := range j.Dirs {
+		if filepath.Base(d.Source) == "cairn" {
+			if _, err := os.Lstat(d.Path); errors.Is(err, os.ErrNotExist) {
+				return false
+			}
+		}
+	}
+	approval, _ := h.approval(ctx, p)
+	return approval != "disabled"
+}
+
 // Undo selects the previous checked generation when present. Otherwise it
 // turns the installation off and restores the legacy settings byte for byte.
 func (s Service) Undo(ctx context.Context, t Target) (result Status, err error) {
@@ -285,7 +379,11 @@ func (s Service) Undo(ctx context.Context, t Target) (result Status, err error) 
 		if rec.ID == "" || rec.ID != j.ID {
 			return errors.New("no installed Cairn package for this account")
 		}
-		if rec.Previous != nil {
+		if rec.State == installation.StateOff {
+			result = s.status(ctx, h, rec)
+			return nil
+		}
+		if shouldRollbackGeneration(ctx, h, s.publication(rec), j, rec) {
 			if err := s.generation(ctx, rec.Previous); err != nil {
 				return fmt.Errorf("verify the previous generation: %w", err)
 			}
@@ -295,18 +393,11 @@ func (s Service) Undo(ctx context.Context, t Target) (result Status, err error) 
 			}
 			return err
 		}
-		if rec.State == installation.StateOff {
-			result = s.status(ctx, h, rec)
-			return nil
-		}
-		if _, err := planEntries(append(slices.Clone(j.Native), j.Edits...), false, false); err != nil {
+		if _, err := undoPlan(j, rec, false); err != nil {
 			return err
 		}
 		for _, d := range j.Dirs {
-			if p, ok := rec.Packages[filepath.Base(d.Source)]; ok {
-				d.SHA256 = p.SHA256
-			}
-			if err := d.check(true); err != nil {
+			if err := checkUndoPackage(d, rec); err != nil {
 				return err
 			}
 		}
@@ -315,7 +406,7 @@ func (s Service) Undo(ctx context.Context, t Target) (result Status, err error) 
 			return err
 		}
 		next, err := s.Store.Update(rec.ID, func(next *installation.Record) error {
-			if next.State != rec.State || next.Previous != nil || !reflect.DeepEqual(next.Generation, rec.Generation) {
+			if next.State != rec.State || !reflect.DeepEqual(next.Previous, rec.Previous) || !reflect.DeepEqual(next.Generation, rec.Generation) {
 				return errors.New("installation changed during undo")
 			}
 			next.State = installation.StateOff
@@ -411,6 +502,23 @@ func (s Service) status(ctx context.Context, h harness, rec installation.Record)
 		}
 	} else {
 		status.Legacy = append(status.Legacy, "inspection failed: "+err.Error())
+	}
+	if status.Recovery == "" {
+		switch {
+		case rec.IsActive() && (status.Approval == "disabled" || status.Approval == "changed"):
+			if len(journal.Edits) > 0 {
+				status.Recovery = fmt.Sprintf("Cairn plugin hooks are %s. Run cairn plugin undo %s --home %q to restore the legacy route.", status.Approval, rec.Harness, rec.Home)
+			} else {
+				status.Recovery = fmt.Sprintf("Cairn plugin hooks are %s. Run cairn plugin undo %s --home %q, then reinstall Cairn for this account.", status.Approval, rec.Harness, rec.Home)
+			}
+		case rec.State == installation.StateOff && err == nil:
+			if c, ok := h.(codex); ok {
+				status.LegacyApproval = c.legacyApproval(ctx, s.publication(rec).cwd(), old.edits)
+				if status.LegacyApproval != "" && status.LegacyApproval != "approved" {
+					status.Recovery = fmt.Sprintf("Restored Cairn hooks in Codex are %s. Open this Codex account, run /hooks, then review, approve and enable the restored Cairn hooks.", status.LegacyApproval)
+				}
+			}
+		}
 	}
 	status.Restart = restartSessions(rec)
 	slices.Sort(status.Legacy)

@@ -65,21 +65,22 @@ type InstallOptions struct {
 }
 
 type Status struct {
-	ID          string                  `json:"id"`
-	Target      Target                  `json:"target"`
-	State       installation.State      `json:"state"`
-	Approval    string                  `json:"approval"`
-	Generation  string                  `json:"generation"`
-	Connection  installation.Connection `json:"connection"`
-	Access      installation.Access     `json:"access"`
-	Recall      bool                    `json:"recall"`
-	Inbox       bool                    `json:"inbox"`
-	Capture     bool                    `json:"capture"`
-	IdleWake    string                  `json:"idle_wake"`
-	Legacy      []string                `json:"legacy"`
-	Recovery    string                  `json:"recovery,omitempty"`
-	HookProgram string                  `json:"hook_program,omitempty"`
-	Restart     []string                `json:"sessions_to_restart,omitempty"`
+	ID             string                  `json:"id"`
+	Target         Target                  `json:"target"`
+	State          installation.State      `json:"state"`
+	LegacyApproval string                  `json:"legacy_approval,omitempty"`
+	Approval       string                  `json:"approval"`
+	Generation     string                  `json:"generation"`
+	Connection     installation.Connection `json:"connection"`
+	Access         installation.Access     `json:"access"`
+	Recall         bool                    `json:"recall"`
+	Inbox          bool                    `json:"inbox"`
+	Capture        bool                    `json:"capture"`
+	IdleWake       string                  `json:"idle_wake"`
+	Legacy         []string                `json:"legacy"`
+	Recovery       string                  `json:"recovery,omitempty"`
+	HookProgram    string                  `json:"hook_program,omitempty"`
+	Restart        []string                `json:"sessions_to_restart,omitempty"`
 }
 
 type InstallResult struct {
@@ -143,6 +144,7 @@ func (s Service) accountFile(t Target) statefile.File[journal] {
 	return statefile.File[journal]{
 		Path: filepath.Join(s.Store.Dir, "transactions", key+".json"), MaxBytes: maxSettings,
 		RequirePrivateDir: true, RequirePrivateFile: true, StrictJSON: true, NonBlocking: true,
+		LockError: "a Cairn plugin operation is already running for this account",
 	}
 }
 

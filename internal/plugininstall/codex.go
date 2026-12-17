@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"reflect"
+	"slices"
 
 	"strings"
 	"time"
@@ -143,7 +145,7 @@ func (e *entry) applyTOML(raw []byte, forward, replay bool) ([]byte, error) {
 	}
 	if !forward {
 		if exists {
-			if replay && reflect.DeepEqual(current, saved["cairn"]) {
+			if reflect.DeepEqual(current, saved["cairn"]) {
 				return raw, nil
 			}
 			return nil, errors.New("the removed Cairn MCP table has been recreated or edited")
@@ -173,7 +175,7 @@ func (e *entry) applyTOML(raw []byte, forward, replay bool) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", e.Path, err)
 	}
-	after, err := removeNativeTable(e.Path, raw, "mcp_servers", "cairn", want)
+	after, err := removeNativeTable(e.Path, raw, want, "mcp_servers", "cairn")
 	if err != nil {
 		return nil, err
 	}
@@ -266,6 +268,65 @@ func approvalForHooks(id, path string, expected map[string]string, listed []code
 	}
 }
 
+// legacyApproval checks the restored user hooks, including multiple handlers
+// for the same event. A plugin or foreign hook cannot satisfy the check.
+func (h codex) legacyApproval(ctx context.Context, cwd string, edits []entry) string {
+	type identity struct{ path, event, command string }
+	expected := map[identity]int{}
+	for _, edit := range edits {
+		if len(edit.Key) != 5 || edit.Key[0] != "hooks" || edit.After == nil {
+			continue
+		}
+		var row hookRow
+		if err := json.Unmarshal(edit.Before, &row); err != nil {
+			return "unverified"
+		}
+		event := edit.Key[1]
+		if event == "" {
+			return "unverified"
+		}
+		expected[identity{edit.Path, strings.ToLower(event[:1]) + event[1:], row.Command}]++
+	}
+	if len(expected) == 0 {
+		return ""
+	}
+	listed, err := h.codexHooks(ctx, cwd)
+	if err != nil {
+		return "unverified (native hook readback unavailable)"
+	}
+	waiting, changed, disabled := false, false, false
+	for _, hook := range listed {
+		key := identity{hook.SourcePath, hook.Event, hook.Command}
+		if hook.Source != "user" || expected[key] == 0 {
+			continue
+		}
+		expected[key]--
+		disabled = disabled || !hook.Enabled
+		switch hook.TrustStatus {
+		case "trusted":
+		case "untrusted":
+			waiting = true
+		default:
+			changed = true
+		}
+	}
+	for _, missing := range expected {
+		if missing > 0 {
+			return "not all visible in native hook readback"
+		}
+	}
+	switch {
+	case disabled:
+		return "disabled"
+	case changed:
+		return "changed and need approval"
+	case waiting:
+		return "waiting for approval"
+	default:
+		return "approved"
+	}
+}
+
 func (n nativeClient) codexHooks(ctx context.Context, cwd string) ([]codexHook, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -343,27 +404,37 @@ func (n nativeClient) codexHooks(ctx context.Context, cwd string) ([]codexHook, 
 	return result.Data[0].Hooks, nil
 }
 
+func addedTable(e entry) ([]string, any, error) {
+	want, err := decodeTOML(e.Path, e.After)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(want) != 1 {
+		return nil, nil, errors.New("invalid plugin table")
+	}
+	for group, v := range want {
+		items, ok := v.(map[string]any)
+		if !ok || len(items) != 1 {
+			break
+		}
+		for key, value := range items {
+			return []string{group, key}, value, nil
+		}
+	}
+	return nil, nil, errors.New("invalid plugin table")
+}
+
 func (e *entry) applyAddedTable(raw []byte, forward, replay bool) ([]byte, error) {
 	current, err := decodeTOML(e.Path, raw)
 	if err != nil {
 		return nil, err
 	}
-	want, err := decodeTOML(e.Path, e.After)
+	table, value, err := addedTable(*e)
 	if err != nil {
 		return nil, err
 	}
-	var group, key string
-	var value any
-	for group = range want {
-		items, ok := want[group].(map[string]any)
-		if !ok || len(items) != 1 {
-			return nil, errors.New("invalid plugin table")
-		}
-		for key, value = range items {
-		}
-	}
-	items, _ := current[group].(map[string]any)
-	actual, found := items[key]
+	items, _ := current[table[0]].(map[string]any)
+	actual, found := items[table[1]]
 	if forward {
 		if found {
 			if replay && reflect.DeepEqual(actual, value) {
@@ -384,11 +455,8 @@ func (e *entry) applyAddedTable(raw []byte, forward, replay bool) ([]byte, error
 		}
 		return next, nil
 	}
-	if !found && replay {
+	if !found {
 		return raw, nil
-	}
-	if !found || !reflect.DeepEqual(actual, value) {
-		return nil, errors.New("installed plugin table was edited")
 	}
 	if digest(raw) == e.AfterDigest {
 		if e.AbsentFile {
@@ -396,29 +464,74 @@ func (e *entry) applyAddedTable(raw []byte, forward, replay bool) ([]byte, error
 		}
 		return splice(raw, e.Offset, e.Offset+len(e.Splice), nil), nil
 	}
-	return removeNativeTable(e.Path, raw, group, key, current)
+	return removeNativeTable(e.Path, raw, current, table...)
 }
 
-func removeNativeTable(path string, raw []byte, group, key string, expected map[string]any) ([]byte, error) {
-	left, right, err := configedit.TOMLTable(raw, group, key)
-	if err != nil {
-		return nil, err
+func removeNativeTable(path string, raw []byte, expected map[string]any, keys ...string) ([]byte, error) {
+	var next []byte
+	if keys[0] == "mcp_servers" {
+		left, right, err := configedit.TOMLTable(raw, keys...)
+		if err != nil {
+			return nil, fmt.Errorf("%v: %w", keys, err)
+		}
+		next = splice(raw, left, right, nil)
+	} else {
+		spans := configedit.TOMLSubtree(raw, keys...)
+		if len(spans) == 0 {
+			return nil, fmt.Errorf("%v: expected a standalone plugin table", keys)
+		}
+		next = raw
+		for i := len(spans) - 1; i >= 0; i-- {
+			next = splice(next, spans[i][0], spans[i][1], nil)
+		}
 	}
-	next := splice(raw, left, right, nil)
 	got, err := decodeTOML(path, next)
 	if err != nil {
 		return nil, err
 	}
-	items := expected[group].(map[string]any)
-	delete(items, key)
-	if len(items) == 0 {
-		delete(expected, group)
-		if rest, _ := got[group].(map[string]any); len(rest) == 0 {
-			delete(got, group)
-		}
-	}
+	removeTableKey(expected, got, keys)
 	if !reflect.DeepEqual(got, expected) {
 		return nil, errors.New("plugin table removal would change unrelated settings")
 	}
 	return next, nil
+}
+
+func removeTableKey(expected, got map[string]any, keys []string) {
+	key := keys[0]
+	if len(keys) > 1 {
+		e, _ := expected[key].(map[string]any)
+		g, _ := got[key].(map[string]any)
+		removeTableKey(e, g, keys[1:])
+		if len(e) != 0 {
+			return
+		}
+		if len(g) == 0 {
+			delete(got, key)
+		}
+	}
+	delete(expected, key)
+}
+
+func removeCodexPluginTrust(path string, raw []byte, id string) ([]byte, error) {
+	config, err := decodeTOML(path, raw)
+	if err != nil {
+		return nil, err
+	}
+	hooks, _ := config["hooks"].(map[string]any)
+	state, _ := hooks["state"].(map[string]any)
+	for _, key := range slices.Sorted(maps.Keys(state)) {
+		if !strings.HasPrefix(key, "cairn@"+id+":hooks/hooks.json:") {
+			continue
+		}
+		raw, err = removeNativeTable(path, raw, config, "hooks", "state", key)
+		if err != nil {
+			return nil, err
+		}
+		// Keep explicit empty parent tables as they appear in the source.
+		config, err = decodeTOML(path, raw)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return raw, nil
 }

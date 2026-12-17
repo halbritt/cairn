@@ -29,11 +29,22 @@ so Codex keeps the keys and hashes of your other hooks. Leave the old
 `cairn-events` registration in place for Claude Code. Restart open sessions
 after switching or undoing. Open sessions may still have old launchers loaded.
 
-Undo reinstates the previous checked generation when available. Otherwise it
-turns the installation off, restores the original Cairn entries, and removes
+Undo reinstates an available previous checked generation when the plugin
+remains usable. Otherwise it turns the installation off, restores the original
+Cairn entries, and removes
 the native entries and package directories it installed. Unrelated client
-edits survive. If a targeted entry was edited, undo names it and refuses.
-The private journal contains the owned entries and recovery steps.
+edits survive. Undo also works after the native client disables or removes the
+plugin, or removes a Cairn hook marker. It refuses when restoring the old
+route would overwrite a conflicting user entry. Status points a stranded
+migration to its account-specific undo command.
+
+After undo, Cairn checks the restored Codex hook approvals through the native
+client. If the user approved the temporary markers, the old hooks may need
+approval again. Open the affected Codex account and review the restored Cairn
+hooks in `/hooks` when status reports an approval or enablement issue. Cairn
+removes the obsolete plugin's trust entries and leaves legacy and foreign
+approvals intact. The private journal contains the owned entries and recovery
+steps.
 
 The hook preflight calls `cairn-lifecycle hook --installation ID --event
 SessionStart --check` directly. It must validate the installation and selected
@@ -51,7 +62,7 @@ Claude channel flag or Codex launcher.
 
 ```sh
 go test ./internal/plugininstall ./cmd/cairn -run '^TestPlugin' -count=1
-CAIRN_TEST_PLUGIN_NATIVE=1 go test ./internal/plugininstall -run '^TestPlugin(NativeClients|CodexHookPositions)$' -count=1
+CAIRN_TEST_PLUGIN_NATIVE=1 go test ./internal/plugininstall -run '^TestPlugin(NativeClients|CodexHookPositions|UndoReportsRestoredCodexApprovals|UndoAfterClientDisablesOrRemovesPlugin)$' -count=1
 CAIRN_TEST_PLUGIN_LIFECYCLE=1 go test ./internal/plugininstall -run '^TestPluginLifecycleInstall$' -count=1
 ```
 

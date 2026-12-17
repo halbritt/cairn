@@ -33,6 +33,7 @@ type File[T any] struct {
 	Default            func() T
 	Validate           func(T) error
 	AbsPathError       string
+	LockError          string
 	SizeLimitError     string
 	ParseErrorPrefix   string
 	calls              IO
@@ -175,6 +176,9 @@ func (s File[T]) acquireLock() (*os.File, error) {
 	if err := syscall.Flock(int(lock.Fd()), how); err != nil {
 		lock.Close()
 		if s.NonBlocking {
+			if s.LockError != "" && errors.Is(err, syscall.EWOULDBLOCK) {
+				return nil, invalid(s.LockError)
+			}
 			return nil, invalid("send journal is already in use or cannot be locked")
 		}
 		return nil, err
