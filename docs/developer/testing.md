@@ -80,6 +80,20 @@ the exact hostname of the intended system. Set `CAIRN_SELECTED_FENCE_UNITS`
 to a space-separated list of installed, inactive services to inspect.
 The ordinary suite uses fixtures.
 
+## Focused client checks
+
+Run `mise run test:connect` from a clean Git checkout. It builds a stamped
+and an unstamped CLI, starts a disposable practice store, and drives the
+installed MCP command through synthetic Codex and Claude configurations.
+It checks preview, repeat apply, evidence, refusal and undo. A scripted
+pass does not qualify a live client.
+
+On a host approved for native client tests, `mise run test:agy-stop`
+runs the installed Agy CLI against a loopback provider in a disposable
+profile. It checks that the decoder rejects a malformed Stop reply
+before exercising replies from the Go hook. This is a separate native
+probe and requires `agy` on PATH.
+
 ## Run database integration tests
 
 ```sh
@@ -119,6 +133,18 @@ replace the full required integration run.
 `go test ./...` and `make test` skip database coverage unless
 `CAIRN_TEST_DATABASE_URL` is supplied. Prefer the integration target, which
 creates and cleans up its own database.
+
+### Run a command against an empty cluster
+
+For a PostgreSQL probe that needs no Cairn schema, `test:postgres`
+starts a private cluster, runs one command, then stops the cluster.
+Pass its socket explicitly. The wrapper supplies `CAIRN_TASK_EVAL_PG`
+and `CAIRN_TASK_EVAL_PG_BIN` to the command and leaves ordinary client
+connection defaults alone.
+
+```sh
+mise run test:postgres -- sh -c '"$CAIRN_TASK_EVAL_PG_BIN/psql" -X -h "$CAIRN_TASK_EVAL_PG" -d postgres -c "SELECT 1"'
+```
 
 ### Keep CLI and fixture defaults isolated
 

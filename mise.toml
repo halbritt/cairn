@@ -68,3 +68,23 @@ run = "mise run host:exec -- --timeout 10m -- sh scripts/test-release-installer.
 [tasks.check]
 description = "Run go vet, API contract check, gofmt check, pinned design-source verification, and the skill text check (make check)"
 run = "mise run host:exec -- make check"
+
+[tasks."test:connect"]
+description = "Check the scripted connect workflow and rejection of an unstamped binary in a disposable practice store"
+run = '''mise run host:exec -- --timeout 10m --weight 2 -- sh -eu -c '
+work=$(mktemp -d "$HOME/.cache/cairn-connect.XXXXXXXX")
+trap "rm -f -- \"\$work/cairn\" \"\$work/unstamped\"; rmdir -- \"\$work\"" EXIT
+go build -buildvcs=true -o "$work/cairn" ./cmd/cairn
+go build -buildvcs=false -o "$work/unstamped" ./cmd/cairn
+python3 -B scripts/check_connect.py --binary "$work/cairn" --unstamped "$work/unstamped"
+' '''
+
+[tasks."test:agy-stop"]
+description = "Check the installed Agy Stop decoder using synthetic replies and a loopback provider"
+run = "mise run host:exec -- --timeout 6m --weight 1 -- python3 -B scripts/check_agy_stop_decoder.py"
+
+[tasks."test:postgres"]
+description = "Run a command with a disposable empty PostgreSQL cluster using CAIRN_TASK_EVAL_PG for its socket"
+run = '''sh -eu -c '
+exec mise run host:exec -- --timeout 15m --weight 2 -- bash scripts/with-disposable-postgres.sh -- "$@"
+' sh'''
