@@ -238,6 +238,12 @@ Some failures stop the installer before it replaces any binaries. It prints
   match, if either file is a symbolic link, or if `python3` is not available to
   check them. Keep the current install and inspect `CAIRN_HOME/semantic-rust`
   with the [package guide](semantic-package.md#staging).
+- **An incompatible worker configuration.** If the installer needs to keep the
+  existing worker, it runs the staged `cairn serve --check-semantic-rust-config`
+  before replacing any binary. This requires a selected worker and checks its
+  configuration just as the API would at startup, without opening a database
+  or starting a worker. If the check fails, keep the old release and
+  [stage a compatible worker](semantic-package.md#staging) before retrying.
 
 ## Upgrade
 
@@ -252,17 +258,13 @@ Some failures stop the installer before it replaces any binaries. It prints
    configuration cannot be verified against its selection record, the
    installer [stops](#when-the-installer-stops) without replacing any binaries.
    If the new worker cannot be set up, for example because its self-test fails
-   or its identity differs from the recorded one, the installer still replaces
-   the binaries. It leaves the worker that was already active selected and
+   or its identity differs from the recorded one, the installer replaces
+   the binaries only if the new CLI can read the existing configuration.
+   It leaves the worker that was already active selected and
    prints `Search by meaning keeps the worker that was already active.` and the
    reason. It adds a retry command unless the identity differs. To move to a
    different identity deliberately, follow
    [package staging and activation](semantic-package.md#staging).
-   The installer does not check that the new `cairn` binary can read the
-   configuration of the worker that stays selected. If the API then refuses to
-   start because of that configuration,
-   [turn off the release worker](#check-search-by-meaning) to serve keyword
-   search until a worker from the new release is set up.
    Run `cairn version` and check its module version and revision against the
    [release tag](https://github.com/halbritt/cairn/releases).
 3. Apply any required [schema upgrade](operator/maintenance.md#upgrade-the-schema)

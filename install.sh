@@ -374,6 +374,12 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
                 semantic=active
             fi
         fi
+        # A verified selection record does not guarantee this release can
+        # decode the retained worker configuration when the API starts.
+        if [ "$semantic" = off ] && [ -n "$semantic_active" ] && [ -z "$semantic_changed" ]; then
+            CAIRN_HOME="$state" "$staging/cairn" serve --check-semantic-rust-config ||
+                fail "new cairn cannot read the active worker configuration; no binaries were changed. See $docs#when-the-installer-stops"
+        fi
         for binary do
             mv -fT -- "$staging/$binary" "$dest/$binary" || fail "cannot replace $dest/$binary"
         done

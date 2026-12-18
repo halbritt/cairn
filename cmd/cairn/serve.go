@@ -35,6 +35,7 @@ func serveLocal(ctx context.Context, dsn string, args []string) error {
 	semanticStreamCommand := f.String("semantic-stream-command", "", "optional absolute reusable local CPU scoring executable")
 	embeddingCommand := f.String("embedding-command", "", "optional absolute local embedding executable for persistent passage retrieval")
 	rustConfigPath := f.String("semantic-rust-config", "", "optional absolute Rust worker configuration file; overrides active-embed.json")
+	checkRustConfig := f.Bool("check-semantic-rust-config", false, "require and validate the selected Rust worker configuration without starting the API or worker")
 	noSemanticRust := f.Bool("no-semantic-rust", false, "disable automatic selection of <data-dir>/semantic-rust/active-embed.json")
 	semanticIdle := f.Duration("semantic-idle-timeout", 30*time.Second, "positive idle lifetime for the reusable semantic worker")
 	if err = f.Parse(args); err != nil {
@@ -58,6 +59,12 @@ func serveLocal(ctx context.Context, dsn string, args []string) error {
 	rustConfig, err := resolveServeRustConfig(directory, *rustConfigPath, semanticModes == 0 && !*noSemanticRust)
 	if err != nil {
 		return err
+	}
+	if *checkRustConfig {
+		if rustConfig == nil {
+			return invalid("no Rust semantic configuration selected")
+		}
+		return nil
 	}
 	idleConfigured := false
 	machineConfigured := false

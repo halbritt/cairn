@@ -83,3 +83,36 @@ func TestServeDefaultRustSemanticConfigAndOptOut(t *testing.T) {
 		t.Fatalf("expected mutual exclusion error, got %v", err)
 	}
 }
+
+func TestServeCheckRustConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CAIRN_HOME", dir)
+	t.Setenv("CAIRN_DATABASE_URL", "host=/absent-help-db dbname=denied")
+	check := func() error {
+		_, err := run(context.Background(), []string{"serve", "--check-semantic-rust-config"}, nil)
+		return err
+	}
+	if err := check(); err == nil || !strings.Contains(err.Error(), "no Rust semantic configuration") {
+		t.Fatalf("expected missing selection error: %v", err)
+	}
+	path := filepath.Join(dir, "semantic-rust", "active-embed.json")
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(writeServeRustFixture(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(); err != nil {
+		t.Fatalf("check without identities, database or worker launch: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"unsupported": true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(); core.Code(err) != "INVALID_REQUEST" {
+		t.Fatalf("expected incompatible worker rejection: %v", err)
+	}
+}

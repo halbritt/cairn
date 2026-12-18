@@ -83,6 +83,7 @@ const setupHelp = `Cairn setup commands
     (--tls-cert FILE --tls-key FILE | --tls-terminated-proxy)]
     [--semantic-command PATH | --semantic-stream-command PATH | --embedding-command PATH |
     --semantic-rust-config FILE | --no-semantic-rust] [--semantic-idle-timeout DURATION]
+  serve --check-semantic-rust-config [--semantic-rust-config FILE] (validate the worker config and exit)
   version | agent --profile NAME version
   mcp --help | codex-config --help | claude-config --help | opencode-config --help
   opencode-install --help (install OpenCode V2 plugins and connection configuration offline)

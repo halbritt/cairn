@@ -155,6 +155,20 @@ make_archive() {
     for binary do
         printf '%s\n' "$contents" > "$scratch/payload/$binary"
     done
+    case "$contents" in
+        kept|kept-sandboxless|identity|incompatible)
+            cat > "$scratch/payload/cairn" <<'CHECK'
+#!/bin/sh
+set -eu
+test "$#" = 2
+test "$1" = serve
+test "$2" = --check-semantic-rust-config
+test -f "$CAIRN_HOME/semantic-rust/active-embed.json"
+test "$0" != "$CAIRN_INSTALL_DIR/cairn"
+exit "${CHECK_RESULT:-0}"
+CHECK
+            ;;
+    esac
     tar -czf "$scratch/assets/cairn-linux-amd64.tar.gz" -C "$scratch/payload" "$@" semantic
     tar -czf "$scratch/assets/cairn-linux-arm64.tar.gz" -C "$scratch/payload" "$@"
     cp "$installer" "$scratch/assets/install.sh"
@@ -425,13 +439,15 @@ expect_line '  https://github.com/halbritt/cairn/blob/main/docs/install.md#check
 expect_line 'To set up the worker from this release, fix the problem and run the installer again:'
 reject_text 'Search by meaning is off'
 sha256sum --check --strict --quiet "$scratch/selection"
-test "$(cat "$CAIRN_INSTALL_DIR/cairn")" = kept
+cmp "$scratch/payload/cairn" "$CAIRN_INSTALL_DIR/cairn"
+test "$(cat "$CAIRN_INSTALL_DIR/cairn-lifecycle")" = kept
 
 make_archive kept-sandboxless
 BWRAP_REFUSED=1 expect_success
 expect_line 'Search by meaning keeps the worker that was already active.'
 sha256sum --check --strict --quiet "$scratch/selection"
-test "$(cat "$CAIRN_INSTALL_DIR/cairn")" = kept-sandboxless
+cmp "$scratch/payload/cairn" "$CAIRN_INSTALL_DIR/cairn"
+test "$(cat "$CAIRN_INSTALL_DIR/cairn-lifecycle")" = kept-sandboxless
 
 # A different model identity keeps the active worker and does not suggest a retry.
 make_archive identity
@@ -441,7 +457,17 @@ expect_line 'Reason: The worker from this release has a different model identity
 expect_line '  https://github.com/halbritt/cairn/blob/main/docs/semantic-package.md#staging'
 reject_text 'run the installer again:'
 sha256sum --check --strict --quiet "$scratch/selection"
-test "$(cat "$CAIRN_INSTALL_DIR/cairn")" = identity
+cmp "$scratch/payload/cairn" "$CAIRN_INSTALL_DIR/cairn"
+test "$(cat "$CAIRN_INSTALL_DIR/cairn-lifecycle")" = identity
+
+# Refuse incompatible upgrades before replacing any executable.
+sha256sum "$CAIRN_INSTALL_DIR"/cairn* > "$scratch/installed-before"
+make_archive incompatible
+CHECK_RESULT=1 STAGE_STATUS=4 expect_failure 'new cairn cannot read the active worker configuration'
+CHECK_RESULT=1 STAGE_STATUS=1 expect_failure 'new cairn cannot read the active worker configuration'
+CHECK_RESULT=1 BWRAP_REFUSED=1 expect_failure 'new cairn cannot read the active worker configuration'
+sha256sum --check --strict --quiet "$scratch/installed-before"
+sha256sum --check --strict --quiet "$scratch/selection"
 
 # A failure after the selection changed does not claim the earlier worker.
 make_archive changed
