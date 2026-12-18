@@ -52,6 +52,9 @@ func TestPluginPkgAndHarnessHookShareTimeoutTable(t *testing.T) {
 		if spec.inbox > 0 {
 			need += rowLimit(Hook{Timeout: spec.inbox})
 		}
+		if spec.capture != "" {
+			need += captureHandOffRoom
+		}
 		if budget := time.Duration(seconds)*time.Second - nativeMargin; budget < need {
 			t.Fatalf("%s %s: %v budget < %v needed", harness, ev, budget, need)
 		}
@@ -168,7 +171,7 @@ func TestPluginPkgAndHarnessHookShareTimeoutTable(t *testing.T) {
 	}
 	if NativeTimeouts["claude"]["SessionStart"] != 35 || NativeTimeouts["codex"]["UserPromptSubmit"] != 35 ||
 		NativeTimeouts["muse"]["SessionEnd"] != 20 || NativeTimeouts["agy"]["SessionStart"] != 20 ||
-		NativeTimeouts["codex"]["Interrupt"] != 20 || NativeTimeouts["opencode"]["TurnStart"] != 35 || NativeTimeouts["opencode"]["Stop"] != 150 {
+		NativeTimeouts["codex"]["Interrupt"] != 20 || NativeTimeouts["codex"]["Stop"] != 35 || NativeTimeouts["opencode"]["TurnStart"] != 35 || NativeTimeouts["opencode"]["Stop"] != 150 {
 		t.Fatalf("unexpected measured NativeTimeouts: %+v", NativeTimeouts)
 	}
 }
@@ -222,6 +225,9 @@ type hookTestHarness struct {
 	mu                                 sync.Mutex
 	ops                                map[string]int
 	turns                              int
+	// claudeCLI is the capture selector a staged memory profile names;
+	// empty stages none.
+	claudeCLI string
 }
 
 func newHookTestHarness(t *testing.T) *hookTestHarness {
@@ -413,7 +419,7 @@ func (h *hookTestHarness) stageRecord(t *testing.T, id string, harness installat
 	}
 	memRaw, coordRaw, err := installation.BuildUnboundProfiles(installation.UnboundProfileInput{
 		Record: rec, CairnBinary: h.fakeCairn, MemoryStateDir: filepath.Join(h.root, id+"-mem"),
-		CoordStateDir: rec.StateDir, RecallMode: "agent_tools",
+		CoordStateDir: rec.StateDir, RecallMode: "agent_tools", ClaudeCLI: h.claudeCLI,
 		ExistingCoordination: hostProcessNames(t),
 	})
 	if err != nil {
@@ -985,16 +991,17 @@ func TestInstallationDispatchFollowsTheStagedRoute(t *testing.T) {
 		{installation.HarnessClaude, "PostToolUse", claudeShaped("PostToolUse"), "memory,inbox2"},
 		{installation.HarnessClaude, "PostToolUseFailure", claudeShaped("PostToolUseFailure"), "memory"},
 		{installation.HarnessClaude, "Stop", claudeShaped("Stop"), "inbox15"},
-		{installation.HarnessClaude, "SessionEnd", claudeShaped("SessionEnd"), "inbox2"},
-		{installation.HarnessClaude, "PreCompact", claudeShaped("PreCompact"), ""},
+		{installation.HarnessClaude, "SessionEnd", claudeShaped("SessionEnd"), "capture,inbox2"},
+		{installation.HarnessClaude, "PreCompact", claudeShaped("PreCompact"), "capture"},
 		{installation.HarnessCodex, "UserPromptSubmit", claudeShaped("UserPromptSubmit"), "memory,inbox15"},
 		{installation.HarnessCodex, "PostToolUse", claudeShaped("PostToolUse"), "inbox2"},
-		{installation.HarnessCodex, "Stop", claudeShaped("Stop"), "inbox15"},
+		{installation.HarnessCodex, "Stop", claudeShaped("Stop"), "capture,inbox15"},
 		{installation.HarnessCodex, "Interrupt", claudeShaped("Interrupt"), "inbox2"},
-		{installation.HarnessCodex, "PreCompact", claudeShaped("PreCompact"), ""},
+		{installation.HarnessCodex, "PreCompact", claudeShaped("PreCompact"), "capture"},
 		{installation.HarnessMuse, "UserPromptSubmit", claudeShaped("UserPromptSubmit"), "memory,inbox15"},
 		{installation.HarnessMuse, "Stop", claudeShaped("Stop"), "inbox15"},
 		{installation.HarnessMuse, "SessionEnd", claudeShaped("SessionEnd"), "inbox2"},
+		{installation.HarnessMuse, "PreCompact", claudeShaped("PreCompact"), ""},
 		{installation.HarnessAgy, "SessionStart", agyEventIn("/w", "SessionStart", nil), "memory"},
 		{installation.HarnessAgy, "PreInvocation", agyEventIn("/w", "PreInvocation", map[string]any{"invocationNum": 0}), "memory,inbox15"},
 		{installation.HarnessAgy, "PreInvocation", agyEventIn("/w", "PreInvocation", map[string]any{"invocationNum": 2}), "inbox15"},
@@ -1009,8 +1016,8 @@ func TestInstallationDispatchFollowsTheStagedRoute(t *testing.T) {
 		{installation.HarnessOpenCode, "PostToolUse", openCodeEvent("PostToolUse", map[string]any{"tool_name": "Read", "tool_input": map[string]any{"file_path": "/w/a.go"}}), "memory"},
 		{installation.HarnessOpenCode, "PostToolUseFailure", openCodeEvent("PostToolUseFailure", map[string]any{"turn_id": "msg_1", "error": "denied"}), "memory,inbox2"},
 		{installation.HarnessOpenCode, "TurnEnd", openCodeEvent("TurnEnd", map[string]any{"turn_id": "msg_1"}), "inbox15"},
-		{installation.HarnessOpenCode, "Stop", openCodeEvent("Stop", map[string]any{"messages": []any{}}), ""},
-		{installation.HarnessOpenCode, "PreCompact", openCodeEvent("PreCompact", map[string]any{"messages": []any{}}), ""},
+		{installation.HarnessOpenCode, "Stop", openCodeEvent("Stop", map[string]any{"messages": []any{}}), "capture"},
+		{installation.HarnessOpenCode, "PreCompact", openCodeEvent("PreCompact", map[string]any{"messages": []any{}}), "capture"},
 		{installation.HarnessOpenCode, "SessionEnd", openCodeEvent("SessionEnd", map[string]any{"turn_id": "msg_1"}), "inbox2"},
 		// Hermes, as its two plugins send each event (hermesMemory,
 		// hermesCoordination).
@@ -1018,7 +1025,7 @@ func TestInstallationDispatchFollowsTheStagedRoute(t *testing.T) {
 		{installation.HarnessHermes, "UserPromptSubmit", hermesMemory("UserPromptSubmit", map[string]any{"prompt": "fix the lease", "source": ""}), "memory"},
 		{installation.HarnessHermes, "PostToolUse", hermesMemory("PostToolUse", map[string]any{"tool_name": "Read", "tool_input": map[string]any{"file_path": "/w/a.go"}}), "memory"},
 		{installation.HarnessHermes, "PostToolUseFailure", hermesMemory("PostToolUseFailure", map[string]any{"error": "denied"}), "memory"},
-		{installation.HarnessHermes, "PreCompact", hermesMemory("PreCompact", map[string]any{"messages": []any{}}), ""},
+		{installation.HarnessHermes, "PreCompact", hermesMemory("PreCompact", map[string]any{"messages": []any{}}), "capture"},
 		{installation.HarnessHermes, "TurnStart", hermesCoordination("TurnStart", map[string]any{"turn_id": "t1", "prompt": "fix the lease"}), "inbox15"},
 		{installation.HarnessHermes, "TurnEnd", hermesCoordination("TurnEnd", map[string]any{"turn_id": "t1"}), "inbox2"},
 		{installation.HarnessHermes, "ProviderObservation", hermesCoordination("ProviderObservation", map[string]any{"provider_failure": map[string]any{"status": 429}}), "inbox15"},
@@ -1068,6 +1075,15 @@ func TestInstallationDispatchFollowsTheStagedRoute(t *testing.T) {
 	dispatch(t, v, "UserPromptSubmit", claudeShaped("UserPromptSubmit"))
 	if got := calls(t, log); got != "memory" {
 		t.Fatalf("recall only ran %q", got)
+	}
+	// Capture off: a capture event saves nothing.
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	v.Record.Roles = installation.Roles{Recall: true, Inbox: true}
+	dispatch(t, v, "SessionEnd", claudeShaped("SessionEnd"))
+	if got := calls(t, log); got != "inbox2" {
+		t.Fatalf("capture off ran %q", got)
 	}
 }
 

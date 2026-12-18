@@ -40,7 +40,9 @@ type hookEvent struct {
 // Native hook budgets cover inbox replies, recall and handing off capture.
 // Measured limits for Muse and Antigravity are in docs/reference/harness-hook.md;
 // recall+inbox events need 35 s (13 s recall + 15 s inbox + startup/reply margin)
-// and single-role or leave/interrupt events need 20 s.
+// and single-role or leave/interrupt events need 20 s. Codex Stop hands off
+// capture before its 15-second inbox step, so it needs 35 s too: inbox
+// handling keeps its whole limit and the capture hand-off gets the rest.
 // The OpenCode adapter and Hermes Python plugins own their code events.
 var harnesses = map[string]struct {
 	displayName string
@@ -54,7 +56,7 @@ var harnesses = map[string]struct {
 			{"PostToolUseFailure", 20}, {"PreCompact", 20}, {"Stop", 20}, {"SessionEnd", 20}}},
 	"codex": {"Codex", ".codex-plugin/plugin.json", ".mcp.json", "cairn-codex-windows",
 		[]hookEvent{{"SessionStart", 35}, {"UserPromptSubmit", 35}, {"PostToolUse", 20},
-			{"PreCompact", 20}, {"Stop", 20}, {"SessionEnd", 20}, {"Interrupt", 20}}},
+			{"PreCompact", 20}, {"Stop", 35}, {"SessionEnd", 20}, {"Interrupt", 20}}},
 	"muse": {"Muse", ".muse-plugin/plugin.json", "", "",
 		[]hookEvent{{"SessionStart", 35}, {"UserPromptSubmit", 35}, {"PreCompact", 20}, {"Stop", 20}, {"SessionEnd", 20}}},
 	"agy": {"Antigravity", "plugin.json", "mcp_config.json", "cairn-antigravity-windows",

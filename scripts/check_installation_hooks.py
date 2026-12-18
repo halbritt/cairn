@@ -19,7 +19,13 @@ For every harness the record supports, the check shows that:
 `cairn mcp --installation` then serves the record's collection with the
 record's token, and only the tools its access allows.
 
-No credentials are used and no hook saves notes.
+With the capture role on, a capture event saves notes through the record's
+checked capture launcher with a stub selector that calls no model: Claude
+Code and Codex queue the save and their installation's background worker
+selects after the hook returned, Codex Stop still delivers its inbox item,
+and OpenCode and Hermes select in the hook from the messages they send.
+
+No credentials are used and no model is called.
 """
 import hashlib
 import json
@@ -74,8 +80,11 @@ class Fixture:
         self.host.agent("sender", "create", dict(request_id=str(uuid.uuid4()), draft=dict(
             kind="note", body=NOTE, scope=self.scope, claim_type="self", sensitivity="shareable")))
 
-    def install(self, harness, role, install_id, state="active", access="messaging"):
-        """Stage a generation for one harness home and write its record."""
+    def install(self, harness, role, install_id, state="active", access="messaging", selector=None):
+        """Stage a generation for one harness home and write its record.
+
+        With a selector the capture role is on and the memory settings name
+        that program as the capture selector."""
         user = self.root / (install_id + "-user")
         home = user / ("." + harness)
         home.mkdir(mode=0o700, parents=True)
@@ -85,7 +94,9 @@ class Fixture:
                       token_file=str(self.host.token(role)), repo=self.repo, harness=harness,
                       config_home=str(home))
         mem = dict(common, state_dir=str(self.root / (install_id + "-memory")), recall_mode="agent_tools",
-                   semantic_fallback=True, capture_observations=False)
+                   semantic_fallback=True, capture_observations=selector is not None)
+        if selector is not None:
+            mem["claude"] = str(selector)
         # The hooks' parent process stands in for the harness.
         coord = dict(common, binding=binding, state_dir=str(state_dir), native_delivery=True,
                      process_names=["python3"])
@@ -110,7 +121,7 @@ class Fixture:
         record = dict(schema="cairn.installation/1", id=install_id, harness=harness, home=str(home), state=state,
                       connection=dict(socket=str(self.host.socket), token_file=str(self.host.token(role)),
                                       collection=self.repo, destination="hosted"),
-                      access=access, roles=dict(recall=True, inbox=access == "messaging", capture=False),
+                      access=access, roles=dict(recall=True, inbox=access == "messaging", capture=selector is not None),
                       generation=generation, binding=binding, state_dir=str(state_dir))
         self.write_record(record)
         return dict(record=record, user=user, home=home, state_dir=state_dir, role=role)
@@ -124,8 +135,11 @@ class Fixture:
     def environment(self, inst):
         env = dict(self.host.env, HOME=str(inst["user"]))
         for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-                     "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
+                     "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID", "DBUS_SESSION_BUS_ADDRESS"):
             env.pop(name, None)
+        # A capture worker runs as a process in its own session: with no
+        # user bus, nothing is asked of the user's service manager.
+        env["XDG_RUNTIME_DIR"] = str(inst["user"])
         return env
 
     def hook(self, inst, install_id, event_name, event, *, check=False):
@@ -314,6 +328,106 @@ def opencode_turn(f, inst, install_id, work, session, turn, agent):
             f"opencode SessionEnd did not leave: {left}")
 
 
+def stub_selector(f, name):
+    """A capture selector that calls no model. Each call records whether its
+    parent is a capture worker and selects nothing to save."""
+    path = f.root / (name + "-selector")
+    log = f.root / (name + "-selector.log")
+    path.write_text("#!/bin/sh\ncat > /dev/null\nworker=no\n"
+                    "case \"$(tr '\\0' ' ' < /proc/$PPID/cmdline)\" in *' -- --capture-worker'*) worker=yes ;; esac\n"
+                    f"printf 'worker=%s child=%s\\n' \"$worker\" \"$CAIRN_LIFECYCLE_CHILD\" >> '{log}'\n"
+                    "printf '%s' '" + json.dumps(dict(type="result", is_error=False, structured_output=dict(
+                        workstream=None, checkpoint=None, checkpoint_state=None, memories=[]))) + "'\n")
+    path.chmod(0o700)
+    return path, log
+
+
+def selector_calls(log, wait):
+    deadline = time.monotonic() + wait
+    while True:
+        calls = log.read_text().splitlines() if log.exists() else []
+        if calls or time.monotonic() >= deadline:
+            return calls
+        time.sleep(0.2)
+
+
+# Three exchanges: a Codex Stop saves only after at least six messages.
+DIALOGUE = ("Renew the inbox lease before it expires so a claimed item is never lost.",
+            "The lease is now renewed at half its lifetime, and a failed renewal releases the item.",
+            "Keep the renewal out of the reply path.",
+            "Renewal now runs on its own timer, separate from the reply.",
+            "Record why the half-lifetime point was chosen.",
+            "Half the lifetime leaves one full retry before the lease expires.")
+
+
+def capture(f):
+    """Capture events save through the checked capture launcher."""
+    for harness in ("claude", "codex", "opencode", "hermes"):
+        selector, log = stub_selector(f, harness)
+        install_id = harness + "-capture"
+        inst = f.install(harness, harness, install_id, selector=selector)
+        result = f.hook(inst, install_id, "SessionStart", None, check=True)
+        require(result.returncode == 0, f"{harness} capture --check: {result.stderr}")
+        work = f.workspace(harness + "-capture-work")
+        session = ("ses_" + uuid.uuid4().hex if harness == "opencode" else
+                   time.strftime("%Y%m%d_%H%M%S_") + uuid.uuid4().hex[:6] if harness == "hermes" else str(uuid.uuid4()))
+        transcript = work / "transcript.jsonl"
+        roles = ["user" if i % 2 == 0 else "assistant" for i in range(len(DIALOGUE))]
+        if harness == "claude":
+            lines = [dict(type=role, message=dict(role=role, content=text if role == "user" else [dict(type="text", text=text)]))
+                     for role, text in zip(roles, DIALOGUE)]
+        else:
+            lines = [dict(type="response_item", payload=dict(type="message", role=role, content=[dict(
+                type="input_text" if role == "user" else "output_text", text=text)])) for role, text in zip(roles, DIALOGUE)]
+        transcript.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        messages = [dict(role=role, text=text) for role, text in zip(roles, DIALOGUE)]
+        sent = None
+        if harness == "claude":
+            name, event = "SessionEnd", dict(hook_event_name="SessionEnd", session_id=session, cwd=str(work),
+                                             transcript_path=str(transcript), reason="exit")
+        elif harness == "codex":
+            # Register the session, then deliver a request at the Stop that also captures.
+            recall, _, _ = events("codex", work, session)
+            f.reply(inst, install_id, *recall)
+            agent = f.agent_for("codex", "codex", session)
+            sent = f.send(agent["inbox"], "Inbox request for the codex capture installation")
+            name, event = "Stop", dict(hook_event_name="Stop", session_id=session, cwd=str(work), model="fixture/model",
+                                       transcript_path=str(transcript), stop_hook_active=False, turn_id=str(uuid.uuid4()),
+                                       last_assistant_message=DIALOGUE[1])
+        elif harness == "opencode":
+            name, event = "Stop", dict(session_id=session, cwd=str(work), host_pid=os.getpid(), hook_event_name="Stop",
+                                       messages=messages)
+        else:
+            name, event = "PreCompact", dict(hook_event_name="PreCompact", session_id=session, cwd=str(work),
+                                             messages=messages)
+        started = time.monotonic()
+        result = f.hook(inst, install_id, name, event)
+        elapsed = time.monotonic() - started
+        require(result.returncode == 0, f"{harness} {name}: {result.returncode} {result.stderr}")
+        reply = json.loads(result.stdout)
+        require("capture:" not in result.stderr, f"{harness} {name} capture failed: {result.stderr}")
+        if sent is not None:
+            require(f.delivered(inst["state_dir"], sent) and "Cairn has a request" in json.dumps(reply),
+                    f"codex Stop with capture did not deliver the request: {reply} {result.stderr}")
+        queued = harness in ("claude", "codex")
+        if queued:
+            # Codex Stop jobs wait 30 seconds for a newer Stop before they run.
+            calls = selector_calls(log, 120)
+            require(calls == ["worker=yes child=1"], f"{harness} {name}: selector calls {calls} ({result.stderr})")
+            queue = Path(inst["record"]["generation"]["memory_config"]["path"])
+            state = Path(json.loads(queue.read_text())["state_dir"]) / "capture-queue"
+            deadline = time.monotonic() + 30
+            while [p for p in state.glob("*/*.json")] and time.monotonic() < deadline:
+                time.sleep(0.2)
+            require(not list(state.glob("*/*.json")), f"{harness} jobs left: {list(state.glob('*/*.json'))}")
+        else:
+            calls = selector_calls(log, 0)
+            require(calls == ["worker=no child=1"], f"{harness} {name}: selector calls {calls} ({result.stderr})")
+        where = "its background worker" if queued else "the hook"
+        print(f"{harness}: {name} returned in {elapsed:.2f}s; {where} ran the stub selector once"
+              + ("; the Stop also delivered its inbox request" if sent is not None else ""))
+
+
 def inactive(f):
     """Nothing happens for an installation that is not active or not intact."""
     pending = f.install("codex", "idle", "codex-pending", state="pending")
@@ -440,6 +554,7 @@ def check(binary):
     f = Fixture(binary)
     try:
         installed = {harness: recall_and_inbox(f, harness) for harness in HARNESSES}
+        capture(f)
         inactive(f)
         mcp(f, installed["codex"])
     finally:

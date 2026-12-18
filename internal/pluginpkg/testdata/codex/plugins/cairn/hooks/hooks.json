@@ -61,7 +61,7 @@
         "hooks": [
           {
             "command": "[ -x '/opt/cairn/bin/cairn-lifecycle' ] || exit 0; exec '/opt/cairn/bin/cairn-lifecycle' 'hook' '--installation' 'codex-3f9a2c' '--event' 'Stop'",
-            "timeout": 20,
+            "timeout": 35,
             "type": "command"
           }
         ]

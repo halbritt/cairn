@@ -49,9 +49,12 @@ type installedEvent struct {
 	// recall runs the checked 13-second memory launcher: recall at session
 	// and turn starts, tool observation after a tool.
 	recall bool
-	// capture marks an event where notes are saved. CAIRN-1139 connects here
-	// (handOffCapture); this entry starts no capture.
-	capture bool
+	// capture is the event name the checked capture launcher receives for
+	// this event, or "" where the event saves no notes. The launcher admits
+	// only its own capture cells (memoryhost.checkedCaptureCell): PreCompact
+	// and Stop for Codex, PreCompact and SessionEnd for Claude Code, OpenCode
+	// and Hermes. Muse and Antigravity have none.
+	capture string
 }
 
 var installedEvents = map[installation.Harness]map[string]installedEvent{
@@ -60,25 +63,27 @@ var installedEvents = map[installation.Harness]map[string]installedEvent{
 		"UserPromptSubmit":   {inbox: 15, recall: true},
 		"PostToolUse":        {inbox: 2, recall: true},
 		"PostToolUseFailure": {recall: true},
-		"PreCompact":         {capture: true},
+		"PreCompact":         {capture: "PreCompact"},
 		"Stop":               {inbox: 15},
-		"SessionEnd":         {inbox: 2, capture: true},
+		"SessionEnd":         {inbox: 2, capture: "SessionEnd"},
 	},
 	installation.HarnessCodex: {
 		"SessionStart":     {inbox: 15, recall: true},
 		"UserPromptSubmit": {inbox: 15, recall: true},
 		"PostToolUse":      {inbox: 2},
-		"PreCompact":       {capture: true},
-		"Stop":             {inbox: 15, capture: true},
+		"PreCompact":       {capture: "PreCompact"},
+		"Stop":             {inbox: 15, capture: "Stop"},
 		"SessionEnd":       {inbox: 2},
 		"Interrupt":        {inbox: 2},
 	},
+	// The capture launcher has no Muse cell, so Muse saves no notes; its
+	// PreCompact command does nothing.
 	installation.HarnessMuse: {
 		"SessionStart":     {inbox: 15, recall: true},
 		"UserPromptSubmit": {inbox: 15, recall: true},
-		"PreCompact":       {capture: true},
+		"PreCompact":       {},
 		"Stop":             {inbox: 15},
-		"SessionEnd":       {inbox: 2, capture: true},
+		"SessionEnd":       {inbox: 2},
 	},
 	installation.HarnessAgy: {
 		"SessionStart":  {recall: true},
@@ -87,7 +92,8 @@ var installedEvents = map[installation.Harness]map[string]installedEvent{
 	},
 	// The OpenCode package (integrations/opencode/plugin.js) sends one call
 	// per event; openCodeInputs gives each launcher what the staged plugin
-	// sent it.
+	// sent it. The package sends its session-end capture as Stop, which the
+	// capture launcher receives as SessionEnd, as the staged plugin sent it.
 	installation.HarnessOpenCode: {
 		"SessionStart":       {recall: true},
 		"UserPromptSubmit":   {recall: true},
@@ -95,8 +101,8 @@ var installedEvents = map[installation.Harness]map[string]installedEvent{
 		"PostToolUseFailure": {inbox: 2, recall: true},
 		"TurnStart":          {inbox: 15, recall: true},
 		"TurnEnd":            {inbox: 15},
-		"PreCompact":         {capture: true},
-		"Stop":               {capture: true},
+		"PreCompact":         {capture: "PreCompact"},
+		"Stop":               {capture: "SessionEnd"},
 		"SessionEnd":         {inbox: 2},
 	},
 	// The Hermes memory provider sends the recall, tool and capture events
@@ -112,7 +118,7 @@ var installedEvents = map[installation.Harness]map[string]installedEvent{
 		"TurnStart":           {inbox: 15},
 		"TurnEnd":             {inbox: 2},
 		"ProviderObservation": {inbox: 15},
-		"PreCompact":          {capture: true},
+		"PreCompact":          {capture: "PreCompact"},
 		"SessionEnd":          {inbox: 2},
 	},
 }
@@ -207,6 +213,9 @@ func VerifyInstallation(ctx context.Context, rec installation.Record, event stri
 		if rec.Connection.Destination != "hosted" {
 			return v, fmt.Errorf("installation %s: recall is on but the destination is %q; lifecycle recall needs a hosted destination, so reinstall with a hosted collection or turn recall off", rec.ID, rec.Connection.Destination)
 		}
+	}
+	if rec.Roles.Capture && capturesNotes(rec.Harness) && (gen.MemoryConfig == nil || gen.Launchers.MemoryCapture == nil) {
+		return v, fmt.Errorf("installation %s: capture is on but the generation has no memory settings or capture launcher%s", rec.ID, reinstall)
 	}
 	if rec.Roles.Inbox && gen.Launchers.Coordination15 == nil {
 		return v, fmt.Errorf("installation %s: the inbox is on but the generation has no inbox launcher%s", rec.ID, reinstall)
@@ -327,8 +336,11 @@ func checkPinnedFile(pin installation.Pin, executable bool) error {
 //
 //  1. An installation that is not active, or whose generation or profiles
 //     fail verification, gets an empty reply and a reason on diagnostic.
-//  2. Capture events reach handOffCapture.
-//  3. Recall runs first, as on the staged route, and inbox handling keeps
+//  2. A capture event hands its save to the checked capture launcher first
+//     (handOffCapture), within the time that leaves recall and inbox
+//     handling their whole limits, so capture can never cost an inbox
+//     claim its reply.
+//  3. Recall runs next, as on the staged route, and inbox handling keeps
 //     its whole time after it. Whatever ends the event without inbox text
 //     is decided before inbox handling can claim an item: a recall that
 //     blocks the event, and a Codex recall too large for the reply. On a
@@ -373,16 +385,24 @@ func dispatchInstallation(ctx context.Context, opts Options, verified Verified, 
 		fmt.Fprintf(diagnostic, "Cairn hook: host event is not a JSON object: %v\n", err)
 		return empty, nil
 	}
-	if spec.capture && rec.Roles.Capture {
-		handOffCapture(ctx, rec, opts.Event, raw)
-	}
-
 	memEvent, memInput, coordInput := hookInputs(rec.Harness, opts.Event, spec, event, raw, diagnostic)
 	memHook, hasMem := installationRecallHook(rec, memEvent, spec, memInput)
 	var coordHook Hook
 	hasCoord := false
 	if coordInput != nil {
 		coordHook, hasCoord = installationInboxHook(rec, opts.Event, spec, diagnostic)
+	}
+
+	var captured map[string]any
+	if hook, input, ok := installationCaptureHook(rec, opts.Event, spec, event, raw, diagnostic); ok {
+		reserve := replyMargin
+		if hasMem {
+			reserve += rowLimit(memHook)
+		}
+		if hasCoord {
+			reserve += rowLimit(coordHook)
+		}
+		captured = handOffCapture(ctx, opts.Harness, hook, input, deadline.Add(-reserve), diagnostic)
 	}
 
 	var coordination, memory map[string]any
@@ -420,6 +440,9 @@ func dispatchInstallation(ctx context.Context, opts Options, verified Verified, 
 			fmt.Fprintf(diagnostic, "Cairn hook: inbox handling: %v\n", err)
 		}
 		coordination = reply
+	}
+	if captured != nil {
+		memory = joinCapture(opts.Harness, coordination, memory, captured, diagnostic)
 	}
 	return fitReply(opts.Harness, opts.Event, coordination, memory, diagnostic)
 }
@@ -554,10 +577,100 @@ func installationRecallHook(rec installation.Record, memEvent string, spec insta
 	return Hook{Role: "memory", Event: memEvent, Argv: []string{rec.Generation.Launchers.Memory.Path}, Timeout: 13}, true
 }
 
-// handOffCapture is where note saving connects (CAIRN-1139): it is called
-// for each capture event of an installation whose capture role is on, with
-// the native payload. It starts nothing yet.
-func handOffCapture(context.Context, installation.Record, string, []byte) {}
+// capturesNotes reports whether any event of harness saves notes.
+func capturesNotes(harness installation.Harness) bool {
+	for _, spec := range installedEvents[harness] {
+		if spec.capture != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// installationCaptureHook is the checked capture launcher for event and its
+// input, or false when the event saves no notes, the installation's capture
+// role is off, or the payload does not name the event the package declared.
+// The input is the native payload with hook_event_name set to the capture
+// event: unchanged for Claude Code, Codex and Hermes, and for OpenCode the
+// package's messages without host_pid and turn_id, which the staged plugin
+// never sent to the memory launcher.
+func installationCaptureHook(rec installation.Record, event string, spec installedEvent, payload map[string]any, raw []byte, diagnostic io.Writer) (Hook, []byte, bool) {
+	if spec.capture == "" || !rec.Roles.Capture {
+		return Hook{}, nil, false
+	}
+	pin := rec.Generation.Launchers.MemoryCapture
+	if pin == nil {
+		fmt.Fprintf(diagnostic, "Cairn hook: installation %s has no capture launcher; this %s saves no notes\n", safeLabel(rec.ID), safeLabel(event))
+		return Hook{}, nil, false
+	}
+	if name, _ := payload["hook_event_name"].(string); name != event {
+		fmt.Fprintf(diagnostic, "Cairn hook: the host event names %q, not the declared %s; this event saves no notes\n", safeLabel(name), safeLabel(event))
+		return Hook{}, nil, false
+	}
+	input := raw
+	if rec.Harness == installation.HarnessOpenCode || spec.capture != event {
+		fields := map[string]any{}
+		for k, v := range payload {
+			fields[k] = v
+		}
+		if rec.Harness == installation.HarnessOpenCode {
+			delete(fields, "host_pid")
+			delete(fields, "turn_id")
+		}
+		fields["hook_event_name"] = spec.capture
+		if input = encodeInput(fields); input == nil {
+			fmt.Fprintf(diagnostic, "Cairn hook: the %s capture input could not be encoded; this event saves no notes\n", safeLabel(event))
+			return Hook{}, nil, false
+		}
+	}
+	return Hook{Role: "capture", Event: spec.capture, Argv: []string{pin.Path}, Timeout: captureLauncherTimeout}, input, true
+}
+
+// captureLauncherTimeout is the checked capture launcher's own limit. Claude
+// Code and Codex captures hand the save to the installation's background
+// worker (CAIRN-1139) and return at once; OpenCode and Hermes captures,
+// which carry their dialogue in the event, save in the hook, which their
+// packages run in its own process group for up to 150 seconds.
+const captureLauncherTimeout = 150
+
+// captureHandOffRoom is the least time a package's limit must leave a
+// capture event's hand-off after recall and inbox handling keep their whole
+// limits: the checked launcher verifies its receipt, writes the job and
+// starts the worker in well under it.
+const captureHandOffRoom = 10 * time.Second
+
+// joinCapture adds the capture launcher's reply to the recall reply. Its
+// reply is optional: a warning that a save was skipped, or Hermes's status.
+// On Codex, a capture reply that would take the event's reply over 12,000
+// bytes, as beside a near-limit inbox reply, is dropped and its warning goes
+// to diagnostic, so the inbox reply is never cut or refused for it.
+func joinCapture(harness string, coordination, memory, captured map[string]any, diagnostic io.Writer) map[string]any {
+	joined := mergeSame(harness, memory, captured)
+	if harness != string(installation.HarnessCodex) || replyLen(merge(harness, coordination, joined)) <= codexReplyLimit {
+		return joined
+	}
+	warning, _ := captured["systemMessage"].(string)
+	fmt.Fprintf(diagnostic, "Cairn hook: the capture reply was dropped to keep the reply within 12,000 bytes: %s\n", warning)
+	return memory
+}
+
+// handOffCapture runs the capture launcher until its own limit or until,
+// whichever is first, and returns its reply. until leaves recall and inbox
+// handling their whole limits, so a slow capture is stopped before inbox
+// handling could claim an item. A capture never blocks the event: a failure
+// or a refusal is reported on diagnostic and the event continues.
+func handOffCapture(ctx context.Context, harness string, hook Hook, input []byte, until time.Time, diagnostic io.Writer) map[string]any {
+	reply, block, err := runHook(ctx, harness, hook, input, until, true, diagnostic)
+	switch {
+	case block != nil:
+		fmt.Fprintln(diagnostic, "Cairn hook: capture asked to stop the event; the event continues")
+		return nil
+	case err != nil:
+		fmt.Fprintf(diagnostic, "Cairn hook: capture: %v; this save was not confirmed\n", err)
+		return nil
+	}
+	return reply
+}
 
 // fitCodexRecall decides, before inbox handling can claim an item, what a
 // Codex reply carries. The recall alone must fit the reply: optional recall

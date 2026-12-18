@@ -35,8 +35,10 @@ those checked launchers: the unchecked `memory --config` entry still refuses
 Codex, Hermes and Muse recall, and the unchecked `coordination` entry still
 refuses a Muse configuration.
 
-The entry saves no notes. No Muse or Antigravity event runs capture, and the
-entry keeps no dialogue or other record of its own between callbacks.
+The staged entry saves no notes; on the installation route (below) the
+checked capture launcher saves them. No Muse or Antigravity event runs
+capture, and the entry keeps no dialogue or other record of its own between
+callbacks.
 
 For one native event the entry returns one reply. For Claude-shaped harnesses
 it joins the two `additionalContext` texts, inbox first. For Antigravity it
@@ -94,8 +96,10 @@ The package timeouts come from one table, `pluginpkg.NativeTimeouts()` in
 declare them and `harnesshook.NativeTimeouts` budgets with the same table, so
 the two cannot drift. Muse and Antigravity are measured above. For Claude Code
 and Codex the table declares 35 s for `SessionStart` and `UserPromptSubmit`,
-which run recall and inbox handling, and 20 s for the other events, which run
-at most one of them; these are declarations, not measured limits. OpenCode's
+which run recall and inbox handling, and for Codex `Stop`, which hands off
+capture and runs inbox handling, and 20 s for the other events, which run
+at most one of them besides a capture hand-off; these are declarations, not
+measured limits. OpenCode's
 package code gives each call its limit from the same table (see the
 installation route below). Events the table does not list, and harnesses
 without a package timeout, get 30 s.
@@ -161,8 +165,9 @@ For one event the entry:
 2. Verifies the installation as `--check` does (below). Any failure gives
    `{}` and the reason on stderr, before any search or inbox call.
 3. Runs the event's steps from the record's generation, with the roles the
-   record turns on: recall with the checked 13-second memory launcher first,
-   then inbox handling with the checked coordination launcher
+   record turns on: at a capture event, the checked capture launcher first
+   (see "Saving notes" below); recall with the checked 13-second memory
+   launcher next; then inbox handling with the checked coordination launcher
    (`hook --config PATH`, plus `--event EVENT` for Antigravity only, as
    staged), which keeps its whole time limit after recall. Everything that
    ends the event without inbox text is decided before inbox handling can
@@ -201,9 +206,9 @@ The events and their steps follow the staged tables
 | --- | --- | --- | --- | --- |
 | Claude Code | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | `SessionStart`, `UserPromptSubmit`, `Stop` | `PostToolUse`, `SessionEnd` | `PreCompact`, `SessionEnd` |
 | Codex | `SessionStart`, `UserPromptSubmit` | `SessionStart`, `UserPromptSubmit`, `Stop` | `PostToolUse`, `SessionEnd`, `Interrupt` | `PreCompact`, `Stop` |
-| Muse | `SessionStart`, `UserPromptSubmit` | `SessionStart`, `UserPromptSubmit`, `Stop` | `SessionEnd` | `PreCompact`, `SessionEnd` |
+| Muse | `SessionStart`, `UserPromptSubmit` | `SessionStart`, `UserPromptSubmit`, `Stop` | `SessionEnd` | none |
 | Antigravity | `SessionStart`, `PreInvocation` at `invocationNum` 0 | `PreInvocation`, `Stop` | none | none |
-| OpenCode | `SessionStart`, `UserPromptSubmit`, `TurnStart` (its `recall` field), `PostToolUse`, `PostToolUseFailure` | `TurnStart`, `TurnEnd` | `PostToolUse` and `PostToolUseFailure` with a `turn_id`, `SessionEnd` | `PreCompact`, `Stop` |
+| OpenCode | `SessionStart`, `UserPromptSubmit`, `TurnStart` (its `recall` field), `PostToolUse`, `PostToolUseFailure` | `TurnStart`, `TurnEnd` | `PostToolUse` and `PostToolUseFailure` with a `turn_id`, `SessionEnd` | `PreCompact`, `Stop` (saved as `SessionEnd`) |
 | Hermes | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | `TurnStart`, `ProviderObservation` | `TurnEnd`, `SessionEnd` | `PreCompact` |
 
 A bound generation adopted without a 2-second launcher skips the 2-second
@@ -246,9 +251,46 @@ write Muse's `sessions/` mark: the installed Muse package runs
 `cairn mcp --installation`, which takes the session from `MUSE_SESSION_ID`
 and never registers one itself.
 
-No event saves notes. For a capture event of an installation whose capture
-role is on, the entry calls `handOffCapture` with the native payload; it does
-nothing yet. Note saving (CAIRN-1139) connects there.
+#### Saving notes
+
+At a capture event of an installation whose capture role is on, the entry
+runs the generation's checked capture launcher (`memory-capture`, the
+150-second launcher; `memory` on a bound generation) before recall and inbox
+handling. The launcher admits only its own capture events, so the entry gives
+it:
+
+| Harness | Native event | Capture event | Input |
+| --- | --- | --- | --- |
+| Claude Code | `PreCompact`, `SessionEnd` | the same | the native payload |
+| Codex | `PreCompact`, `Stop` | the same | the native payload |
+| OpenCode | `PreCompact` | `PreCompact` | the package's call without `host_pid` and `turn_id` |
+| OpenCode | `Stop` (the package's session end) | `SessionEnd` | the same, renamed, as the staged plugin sent it |
+| Hermes | `PreCompact` (compaction and session end) | `PreCompact` | the native payload |
+
+Muse and Antigravity save no notes: the capture launcher has no Muse or
+Antigravity event, so their capture role does nothing. A payload whose
+`hook_event_name` is not the event the package declared saves nothing and
+says so on stderr; the event's other steps still run.
+
+Claude Code and Codex captures hand the save to the installation's
+background worker (CAIRN-1139): the launcher writes one job per session to
+the capture queue in the memory state directory, starts the worker if none
+runs, and returns `{}` at once. The worker runs the selector after the hook
+has returned, in a transient user scope or its own session, so a harness that
+exits does not stop it. OpenCode and Hermes captures carry their dialogue in
+the event, so the launcher selects in the hook; their packages run that call
+in its own process group for up to 150 seconds.
+
+The capture launcher gets only the time that leaves recall and inbox
+handling their whole limits. A capture that does not return within that
+time is stopped before inbox handling can claim an item, so a slow or
+stalled capture never costs a delivered item its reply. Codex `Stop` runs
+the capture hand-off and the 15-second inbox step, so the package declares
+35 seconds for it; every capture event leaves the hand-off at least 10
+seconds. The capture launcher's reply joins the event's reply after the
+inbox reply: a warning that a save was skipped (`systemMessage`), and for
+Hermes the `cairn_status` its provider records. A capture failure, timeout
+or refusal is reported on stderr and never blocks the event.
 
 ### Installation check (`--check`)
 
@@ -264,8 +306,9 @@ file and calls no API. It checks that:
 - both profiles name the record's harness, harness home, socket, token file
   and collection, and the coordination profile its binding and state
   directory;
-- recall has memory settings, a recall launcher and a hosted destination, and
-  the inbox has an inbox launcher;
+- recall has memory settings, a recall launcher and a hosted destination,
+  the inbox has an inbox launcher, and capture on a harness that saves notes
+  has memory settings and a capture launcher;
 - a bound generation with the inbox on also has recall on, because it recalls
   notes whenever it delivers an item. The fix it names is
   `cairn plugin undo HARNESS` and then `cairn plugin install HARNESS`.

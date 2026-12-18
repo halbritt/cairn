@@ -19,8 +19,10 @@
 // timeout, and inbox handling runs last. Once inbox handling records a
 // delivery, only writing the reply remains.
 //
-// Run saves no notes. Capture for Muse and Antigravity is not wired through
-// this entry; the Claude-shaped harnesses keep their own capture hooks.
+// On the staged route Run saves no notes; the Claude-shaped harnesses keep
+// their own capture hooks. On the installation route a capture event runs the
+// record's checked capture launcher first (installation.go, handOffCapture).
+// Muse and Antigravity save no notes on either route.
 package harnesshook
 
 import (
