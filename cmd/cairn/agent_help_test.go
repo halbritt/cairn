@@ -32,6 +32,23 @@ func TestAgentHelpWorksWithoutConnectionOrHome(t *testing.T) {
 	}
 }
 
+// The store refuses a blank section body (core/set_sections.go), so
+// set-sections cannot delete a section; the synopsis must not offer it.
+func TestAgentHelpSetSectionsSynopsisMatchesStore(t *testing.T) {
+	var synopsis string
+	for _, line := range strings.Split(agentHelp, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "set-sections ") {
+			synopsis = line
+		}
+	}
+	if synopsis == "" || !strings.Contains(synopsis, "Replace or append") || strings.Contains(strings.ToLower(synopsis), "delete") {
+		t.Fatalf("set-sections synopsis = %q", synopsis)
+	}
+	if detail := agentJSONHelp["set-sections"].Detail; strings.Contains(strings.ToLower(detail), "delete") {
+		t.Fatalf("set-sections detail offers deletion: %q", detail)
+	}
+}
+
 func TestAgentFlagOperationHelpWorksWithoutConnectionOrHome(t *testing.T) {
 	t.Setenv("HOME", "")
 	t.Setenv("CAIRN_HOME", "")

@@ -57,7 +57,7 @@ JSON operations (one request on stdin):
   revise       Replace only a note's body
   append       Add text verbatim, including your chosen paragraph separators
   replace      Replace one uniquely matching passage
-  set-sections Replace, delete or append ATX Markdown sections by heading title
+  set-sections Replace or append ATX Markdown sections by heading title
   edit         Replace a complete draft; preserve metadata intentionally
   cite         Replace an ordinary note's evidence citations
   history      Inspect retained versions of one note
