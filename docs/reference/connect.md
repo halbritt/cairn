@@ -110,6 +110,15 @@ Connect refuses input it cannot edit unambiguously and says how to fix it:
 - a symbolic link, a hard-linked file, a foreign owner, or a group- or
   world-writable file or directory
 
+Under Ubuntu's default `umask 002`, new directories and files are
+group-writable. When preview refuses one of your own paths for that reason, it
+checks the project, the client home, the client file and the `cairn`
+executable in the same pass. It lists one `chmod go-w -- PATH` command for
+each, quoted for the shell, in `data.repairs` and in the message. It changes
+no permissions itself. Run the commands, then run the preview again. A
+symbolic link, a hard-linked file or a path owned by someone else gets no
+command, because `chmod` does not make it acceptable.
+
 ## Tools and grants
 
 `--tools memory` allows the ten memory tools. `--tools read-only` (the default
@@ -244,5 +253,5 @@ Connect state lives in `ROOT/connect` (owner-only, immutable records). With
   against a practice manifest. Builds made in a git worktree may carry no
   revision; build from a regular clone.
 - Preview refuses a `cairn` executable that is group- or world-writable. Under
-  umask 002, `go build` makes group-writable files; run `chmod go-w` on the
-  binary.
+  umask 002, `go build` makes group-writable files; preview prints the
+  `chmod go-w` command for your own binary.

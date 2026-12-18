@@ -90,6 +90,65 @@ func connectNoSymlinkPath(label, path string) error {
 	return nil
 }
 
+// connectWritableError is a refusal that `chmod go-w` repairs: the path is
+// the caller's own directory or file and only its group or world write bits
+// are set. Symbolic links, other owners and hard links are refused as before.
+type connectWritableError struct {
+	path string
+	err  error
+}
+
+func (e *connectWritableError) Error() string { return e.err.Error() }
+func (e *connectWritableError) Unwrap() error { return e.err }
+
+func connectWritableRefusal(label, path string) error {
+	// chmod follows symbolic links, so a path with a linked component gets
+	// the symbolic-link refusal and no command.
+	if err := connectNoSymlinkPath(label+" "+path, path); err != nil {
+		return err
+	}
+	return &connectWritableError{path: path, err: invalid(label + " " + path +
+		" must not be group- or world-writable; run " + connectChmodCommand(path) + " and try again")}
+}
+
+func connectChmodCommand(path string) string { return "chmod go-w -- " + connectShellWord(path) }
+
+// connectShellWord quotes s for a POSIX shell.
+func connectShellWord(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+=:@,") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// connectWritableRepairs returns one chmod go-w command for each existing
+// path that is the caller's own real directory or single-link regular file
+// and is group- or world-writable. Other paths get no command: their
+// refusal is about ownership, links or type, which chmod does not repair.
+func connectWritableRepairs(paths []string) []string {
+	repairs := []string{}
+	seen := map[string]bool{}
+	for _, path := range paths {
+		if path == "" || seen[path] {
+			continue
+		}
+		seen[path] = true
+		if connectNoSymlinkPath(path, path) != nil {
+			continue // a linked component: chmod would change another path
+		}
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode().Perm()&0o022 == 0 {
+			continue
+		}
+		stat, owned := ownedStat(info)
+		if !owned || !(info.IsDir() || (info.Mode().IsRegular() && stat.Nlink == 1)) {
+			continue
+		}
+		repairs = append(repairs, connectChmodCommand(path))
+	}
+	return repairs
+}
+
 // checkConnectBaseDir is used for client homes and project directories: a
 // real directory owned by the current user that others cannot write.
 func checkConnectBaseDir(label, path string) error {
@@ -107,7 +166,7 @@ func checkConnectBaseDir(label, path string) error {
 		return invalid(label + " " + path + " must be owned by the current user")
 	}
 	if info.Mode().Perm()&0o022 != 0 {
-		return invalid(label + " " + path + " must not be group- or world-writable")
+		return connectWritableRefusal(label, path)
 	}
 	return connectNoSymlinkPath(label, path)
 }
@@ -279,7 +338,7 @@ func inspectClientTarget(label, base, path string) (clientTarget, error) {
 		return clientTarget{}, invalid(label + " " + path + " must be a single-link file owned by the current user")
 	}
 	if info.Mode().Perm()&0o022 != 0 {
-		return clientTarget{}, invalid(label + " " + path + " must not be group- or world-writable")
+		return clientTarget{}, connectWritableRefusal(label, path)
 	}
 	data, err := readInspectedFile(label, path, stat, connectMaxClientFile)
 	if err != nil {
@@ -446,6 +505,9 @@ func verifyBinaryFile(label, path string) (string, string, error) {
 		return "", "", invalid(label + ": " + err.Error())
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
+	if ok && info.Mode().IsRegular() && stat.Uid == uint32(os.Geteuid()) && info.Mode().Perm()&0o022 != 0 {
+		return "", "", connectWritableRefusal(label, resolved)
+	}
 	if !ok || !info.Mode().IsRegular() || (stat.Uid != uint32(os.Geteuid()) && stat.Uid != 0) || info.Mode().Perm()&0o022 != 0 {
 		return "", "", invalid(label + " " + resolved + " must be a regular file owned by the current user or root that others cannot write")
 	}

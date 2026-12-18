@@ -465,11 +465,11 @@ func connectPreview(ctx context.Context, args []string) (any, error) {
 	}
 	r, err := resolveConnect(ctx, in)
 	if err != nil {
-		return nil, err
+		return connectPreviewRefusal(in, nil, err)
 	}
 	before, after, findings, err := r.planFor()
 	if err != nil {
-		return map[string]any{"findings": findings}, err
+		return connectPreviewRefusal(in, findings, err)
 	}
 	plan := connectPlan{Schema: connectPlanSchema, PlanID: newConnectID(), CreatedAt: time.Now().UTC(), StateDir: r.StateDir,
 		Client: in.Client, Home: r.Inputs.Home, Project: r.Inputs.Project, Target: r.Target, Source: r.Source, Tools: r.Inputs.Tools,
@@ -491,6 +491,55 @@ func connectPreview(ctx context.Context, args []string) (any, error) {
 		next += " (records that the entry is already installed; changes zero bytes)"
 	}
 	return map[string]any{"plan": plan, "next": next}, nil
+}
+
+// connectPreviewRefusal reports every group- or world-writable path that
+// preview checks in one pass, so a home made under umask 002 needs one round
+// of chmod commands rather than one preview per path. Nothing is changed.
+func connectPreviewRefusal(in connectInputs, findings []connectFinding, err error) (any, error) {
+	data := map[string]any{}
+	if findings != nil {
+		data["findings"] = findings
+	}
+	var writable *connectWritableError
+	if !errors.As(err, &writable) {
+		if len(data) == 0 {
+			return nil, err
+		}
+		return data, err
+	}
+	var paths []string
+	absolute := func(path string) string {
+		if path == "" {
+			return ""
+		}
+		if abs, err := filepath.Abs(path); err == nil {
+			return abs
+		}
+		return ""
+	}
+	home, project := absolute(in.Home), absolute(in.Project)
+	paths = append(paths, project, home)
+	switch in.Client {
+	case "codex":
+		if home != "" {
+			paths = append(paths, filepath.Join(home, "config.toml"))
+		}
+	case "claude":
+		if project != "" {
+			paths = append(paths, filepath.Join(project, ".mcp.json"))
+		}
+	}
+	if executable, err := connectExecutable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+			paths = append(paths, resolved)
+		}
+	}
+	paths = append(paths, writable.path)
+	repairs := connectWritableRepairs(paths)
+	data["repairs"] = repairs
+	return data, invalid("connect preview refused group- or world-writable paths that you own. Run these commands, then run the preview again: " +
+		strings.Join(repairs, "; "))
 }
 
 func modeAfter(before clientTarget) fs.FileMode {

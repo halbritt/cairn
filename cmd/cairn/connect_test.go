@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -740,5 +741,110 @@ func TestConnectProfileModeRefusesAChangedExecutableAtApply(t *testing.T) {
 	requireCode(t, err, "CONFLICT")
 	if _, err := os.Lstat(filepath.Join(home, "config.toml")); !os.IsNotExist(err) {
 		t.Fatal("a refused apply created the client file")
+	}
+}
+
+// CAIRN-1107: under umask 002 the project, the client home, its configuration
+// file and the cairn executable can all be group-writable. One preview lists a
+// shell-safe chmod go-w command for each, changes nothing, and the commands
+// make the next preview pass.
+func TestConnectPreviewListsEveryWritableRepairInOnePass(t *testing.T) {
+	f := newPracticeFixture(t)
+	home := f.clientHome(t, "claude home")
+	project := f.clientHome(t, "it's a project")
+	target := filepath.Join(project, ".mcp.json")
+	writeFile(t, target, "{}\n", 0o664)
+	for path, mode := range map[string]os.FileMode{home: 0o775, project: 0o775, target: 0o664, f.manifest.Binary: 0o775} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"preview", "--client", "claude", "--home", home, "--project", project, "--practice", f.root, "--role", "recall"}
+	data, err := connectRun(t, args...)
+	requireCode(t, err, "INVALID_REQUEST")
+	repairs := []string{}
+	for _, repair := range field(t, data, "repairs").([]any) {
+		repairs = append(repairs, repair.(string))
+	}
+	// Running the commands through sh below shows the quoting is shell-safe.
+	want := []string{}
+	for _, path := range []string{project, home, target, f.manifest.Binary} {
+		want = append(want, "chmod go-w -- "+connectShellWord(path))
+	}
+	if !strings.Contains(want[0], `'\''`) {
+		t.Fatalf("project path was not quoted: %s", want[0])
+	}
+	if !slices.Equal(repairs, want) || !strings.Contains(err.Error(), strings.Join(want, "; ")) {
+		t.Fatalf("repairs = %q\nwant %q\nerror %v", repairs, want, err)
+	}
+	if _, _, mode := fileInfo(t, target); mode != 0o664 {
+		t.Fatalf("preview changed a mode: %o", mode)
+	}
+	if out, err := exec.Command("/bin/sh", "-c", strings.Join(repairs, "; ")).CombinedOutput(); err != nil {
+		t.Fatalf("repair commands failed: %v %s", err, out)
+	}
+	mustConnect(t, args...)
+}
+
+// A writable symbolic link or hard-linked file is not something chmod fixes:
+// it keeps its own refusal and gets no command.
+func TestConnectPreviewOffersNoChmodForLinks(t *testing.T) {
+	f := newPracticeFixture(t)
+	args := func(home string) []string {
+		return []string{"preview", "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall"}
+	}
+	linked := f.clientHome(t, "codex-linked")
+	writeFile(t, filepath.Join(f.base, "elsewhere.toml"), "", 0o666)
+	if err := os.Symlink(filepath.Join(f.base, "elsewhere.toml"), filepath.Join(linked, "config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(linked, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	data, err := connectRun(t, args(linked)...)
+	requireCode(t, err, "INVALID_REQUEST")
+	if repairs := fmt.Sprint(field(t, data, "repairs")); repairs != "[chmod go-w -- "+linked+"]" {
+		t.Fatalf("symlinked config got a repair: %s", repairs)
+	}
+	if err := os.Chmod(linked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connectRun(t, args(linked)...); err == nil || !strings.Contains(err.Error(), "must be a regular file, not a symbolic link") {
+		t.Fatalf("symlinked config refusal changed: %v", err)
+	}
+	hard := f.clientHome(t, "codex-hard")
+	writeFile(t, filepath.Join(hard, "config.toml"), "", 0o664)
+	if err := os.Link(filepath.Join(hard, "config.toml"), filepath.Join(f.base, "second-name.toml")); err != nil {
+		t.Fatal(err)
+	}
+	data, err = connectRun(t, args(hard)...)
+	if err == nil || !strings.Contains(err.Error(), "single-link file") || data["repairs"] != nil {
+		t.Fatalf("hard-linked config refusal changed: %v %v", err, data)
+	}
+}
+
+// chmod follows symbolic links. A group-writable home reached through a
+// linked --home or a linked parent gets the symbolic-link refusal and no
+// command, so preview never suggests changing a directory elsewhere.
+func TestConnectPreviewOffersNoChmodThroughALinkedComponent(t *testing.T) {
+	f := newPracticeFixture(t)
+	real := f.clientHome(t, "codex-real")
+	if err := os.Chmod(real, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(f.base, "codex-alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.base, filepath.Join(f.root, "base-alias")); err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{filepath.Join(f.base, "codex-alias"), filepath.Join(f.root, "base-alias", "codex-real")} {
+		data, err := connectRun(t, "preview", "--client", "codex", "--home", home, "--practice", f.root, "--role", "recall")
+		if err == nil || !strings.Contains(err.Error(), "symbolic link") || strings.Contains(err.Error(), "chmod") || data["repairs"] != nil {
+			t.Fatalf("%s: %v %v", home, err, data)
+		}
+	}
+	if got := connectWritableRepairs([]string{filepath.Join(f.base, "codex-alias"), filepath.Join(f.root, "base-alias", "codex-real"), real}); !slices.Equal(got, []string{"chmod go-w -- " + connectShellWord(real)}) {
+		t.Fatalf("repairs = %q", got)
 	}
 }
