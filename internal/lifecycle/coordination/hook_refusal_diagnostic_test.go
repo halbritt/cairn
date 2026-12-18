@@ -62,7 +62,7 @@ func TestBoundWakeHandleRefusalDiagnostics(t *testing.T) {
 				"inbox", "agent/"+stage2Agent, "context_revision", 1,
 				"metadata", nativeMap("harness", "claude", "workspace", root, "state", "idle", "delivery_mode", "existing-session"))
 			idleWake := nativeMap("transport", "claude-channel", "status", "submitted", "native_id", nativeID,
-				"session", session, "delivery_id", stage2Delivery, "event_id", stage2Attempt)
+				"session", session, "delivery_id", stage2Delivery, "event_id", stage2Attempt, "request_id", stage2Attempt)
 			statePath, err := cli.Host.Locate(config, nativeID)
 			if err != nil {
 				t.Fatal(err)
@@ -138,6 +138,16 @@ func TestBoundWakeHandleRefusalDiagnostics(t *testing.T) {
 			}
 			if strings.Contains(stderr.String(), private) || strings.Contains(stderr.String(), promptID) {
 				t.Fatal("private diagnostic data was emitted")
+			}
+			receipt, ok := cli.readDirectWakeHookJournal(statePath + ".direct-wake-hook")
+			if !ok || len(receipt.Pending) != 1 {
+				t.Fatalf("expected one validated callback refusal: %+v", receipt)
+			}
+			got := receipt.Pending[0]
+			if got.Phase != "hook_refusal" || got.Outcome != tc.stage || got.Code != tc.diagnosticCode ||
+				got.RequestID != stage2Attempt || got.DeliveryID != stage2Delivery || got.Sequence != 0 ||
+				got.Session != (wake.SessionRef{AgentID: stage2Agent, ExecutionID: stage2Execution}) {
+				t.Fatalf("wrong callback refusal: %+v", got)
 			}
 		})
 	}

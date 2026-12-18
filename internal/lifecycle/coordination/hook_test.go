@@ -19,6 +19,7 @@ import (
 	"github.com/halbritt/cairn/internal/injection"
 	"github.com/halbritt/cairn/internal/lifecycle/injectionmeter"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
+	"github.com/halbritt/cairn/internal/lifecycle/wake"
 )
 
 func newTestHookCLI(t *testing.T, root string) (*CLI, *value.SourceReaderProfile) {
@@ -1323,6 +1324,7 @@ func TestCodexQueuedWakeAdmitsAcrossStaleLatchAndRefusesMissingContext(t *testin
 		t.Fatal(err)
 	}
 	wakePrompt := msgs[0]
+	wakeRequest := "2447baf4-90c1-4f70-b6d0-bdbd5951aa8f"
 	sp, err := cli.Host.Locate(nativeMap("state_dir", stateDir, "binding", "codex-demo"), nativeID)
 	if err != nil {
 		t.Fatal(err)
@@ -1333,7 +1335,7 @@ func TestCodexQueuedWakeAdmitsAcrossStaleLatchAndRefusesMissingContext(t *testin
 			"schema", NativeSessionSchema, "process", procVal, "workspace", root,
 			"agent", currentAgent, "delivered_since_idle", true,
 			"seen_codex_turns", stringArray("turn-prior"),
-			"idle_wake", nativeMap("transport", "codex-queue", "status", "queued", "queued_submission_id", "q-1", "native_id", nativeID, "delivery_id", delivID, "session", nativeMap("agent_id", agentID, "execution_id", execID)),
+			"idle_wake", nativeMap("transport", "codex-queue", "status", "queued", "queued_submission_id", "q-1", "native_id", nativeID, "delivery_id", delivID, "request_id", wakeRequest, "session", nativeMap("agent_id", agentID, "execution_id", execID)),
 		)
 		if err := cli.Host.Persist(sp, st); err != nil {
 			t.Fatal(err)
@@ -1353,6 +1355,13 @@ func TestCodexQueuedWakeAdmitsAcrossStaleLatchAndRefusesMissingContext(t *testin
 	loaded, _ := cli.Host.Load(sp)
 	if loaded.Get("idle_wake") != nil {
 		t.Fatalf("expected idle_wake cleared after claim, got %v", loaded.Get("idle_wake"))
+	}
+	hookReports, ok := cli.readDirectWakeHookJournal(sp + ".direct-wake-hook")
+	if !ok || len(hookReports.Pending) != 1 || hookReports.Pending[0] != (directWakeHookFact{
+		Session: wake.SessionRef{AgentID: agentID, ExecutionID: execID}, DeliveryID: delivID, RequestID: wakeRequest,
+		Transport: "codex-queue", Phase: "hook", Sequence: 0, Outcome: "observed",
+	}) {
+		t.Fatalf("validated callback did not outlive its wake marker: %+v", hookReports)
 	}
 
 	// 2. Reused turn_id refuses pre-claim (exit 2), pops idle_wake, and restores state=idle.
@@ -1409,6 +1418,13 @@ func TestCodexQueuedWakeAdmitsAcrossStaleLatchAndRefusesMissingContext(t *testin
 	loaded, _ = cli.Host.Load(sp)
 	if claims != claimsBefore || loaded.Get("idle_wake") == nil || nativeText(loaded.Get("wake_preclaim_refusal").Get("reason")) != "unbound_wake_prompt" {
 		t.Fatalf("unexpected state after unbound_wake_prompt: claims=%d state=%v", claims, loaded)
+	}
+	hookReports, ok = cli.readDirectWakeHookJournal(sp + ".direct-wake-hook")
+	if !ok || len(hookReports.Pending) != 3 || hookReports.Pending[1].Phase != "hook_refusal" ||
+		hookReports.Pending[1].Outcome != beforeWakeClaim || hookReports.Pending[1].Sequence != 1 ||
+		hookReports.Pending[2].Phase != "hook_refusal" || hookReports.Pending[2].Outcome != uncertainWakeClaim ||
+		hookReports.Pending[2].Sequence != 2 {
+		t.Fatalf("wrong or foreign marker affected callback evidence: %+v", hookReports)
 	}
 
 	// 6. Prior held inbox_intent on another turn refuses pre-claim (exit 2) with prior_held_work instead of exit 1 NATIVE_TURN_MISMATCH.

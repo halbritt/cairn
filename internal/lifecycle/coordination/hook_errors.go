@@ -331,16 +331,24 @@ func (d *boundWakeRefusalDiagnostic) observeHook(cli *CLI) *CLI {
 }
 
 func (d *boundWakeRefusalDiagnostic) write(out io.Writer, cause error) {
+	_, _ = fmt.Fprintf(out, "Cairn coordination diagnostic: phase=handle stage=%s cause_class=%s cause_code=%s\n",
+		d.stage, refusalErrorClass(cause), boundWakeRefusalCode(cause))
+}
+
+func boundWakeRefusalCode(cause error) string {
 	code := nativeCode(cause)
 	var recallErr *InboxRecallError
 	if code == "" && errors.As(cause, &recallErr) && recallErr != nil {
 		code = recallErr.Code
 	}
+	return cleanBoundWakeRefusalCode(code)
+}
+
+func cleanBoundWakeRefusalCode(code string) string {
 	if !nativeContains(causeCodes, code) && !nativeContains([]string{"SESSION_BUSY", "STALE_SESSION", "STALE_LEASE", "NATIVE_TURN_MISMATCH", "TURN_ALREADY_BOUND", "INVALID_HOST", "INVALID_REQUEST", "INTENT_PENDING"}, code) {
-		code = "unknown"
+		return "unknown"
 	}
-	_, _ = fmt.Fprintf(out, "Cairn coordination diagnostic: phase=handle stage=%s cause_class=%s cause_code=%s\n",
-		d.stage, refusalErrorClass(cause), code)
+	return code
 }
 
 func refusalErrorClass(err error) string {

@@ -223,10 +223,12 @@ func (c *CLI) handleHookResolved(ctx context.Context, config, event *value.Value
 	hook := c
 	boundWake := false
 	var diagnostic *boundWakeRefusalDiagnostic
-	if value.Truth(config.Get("inbox_recall_binding")) {
+	bound := value.Truth(config.Get("inbox_recall_binding"))
+	direct := directWakeHookTransport(nativeText(config.Get("harness"))) != ""
+	if bound || direct {
 		session, deliveryID, matched := wake.WakePromptIdentity(promptEventFromValue(event))
-		boundWake = matched
-		if matched && errOut != nil {
+		boundWake = bound && matched
+		if matched && (direct || errOut != nil) {
 			diagnostic = &boundWakeRefusalDiagnostic{session: session, deliveryID: deliveryID, stage: beforeWakeClaim}
 			hook = diagnostic.observeHook(c)
 			ctx = context.WithValue(ctx, boundWakeRefusalDiagnosticKey{}, diagnostic)
@@ -238,7 +240,7 @@ func (c *CLI) handleHookResolved(ctx context.Context, config, event *value.Value
 			return nil, err
 		}
 		if hookHandleCaught(err) && boundWake {
-			if diagnostic != nil {
+			if diagnostic != nil && errOut != nil {
 				diagnostic.write(errOut, err)
 			}
 			return nil, nativePromptRefusedWithCause("bound inbox wake refused; required context or live ownership unavailable", err)
@@ -542,7 +544,7 @@ func (c *CLI) processAlive(proc *value.Value) (bool, error) {
 	return NewProcessHooks(c.ProcRoot).Alive(proc)
 }
 
-func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation, process, wakeVal *value.Value, hookConfigPath string, bridgeDeadline float64, reports *[]InboxRecallReport, errOut io.Writer) (*value.Value, error) {
+func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation, process, wakeVal *value.Value, hookConfigPath string, bridgeDeadline float64, reports *[]InboxRecallReport, errOut io.Writer) (_ *value.Value, hookErr error) {
 	lockWait := DefaultHookSessionLockWait
 	switch nativeText(observation.Get("phase")) {
 	case "idle", "leave":
@@ -576,6 +578,17 @@ func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation
 		sameProc, err = nativeSameProcess(process, state.Get("process"))
 		if err != nil {
 			return nil, err
+		}
+		if sameProc && !value.Truth(wakeVal) && value.SameText(observation.Get("event"), "UserPromptSubmit") {
+			if fact, callback, ok := c.matchDirectWakeHook(config, state, event); ok {
+				defer func() {
+					stage := beforeWakeClaim
+					if diagnostic, ok := ctx.Value(boundWakeRefusalDiagnosticKey{}).(*boundWakeRefusalDiagnostic); ok {
+						stage = diagnostic.stage
+					}
+					c.saveDirectWakeHook(ns.Path, fact, callback, stage, hookErr)
+				}()
+			}
 		}
 		if !sameProc && !value.Truth(state.Get("retired")) {
 			alive, err := c.processAlive(state.Get("process"))

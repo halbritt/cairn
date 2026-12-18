@@ -371,6 +371,7 @@ func (c *CLI) watchSessionLocked(ctx context.Context, config *value.Value, path 
 	if state == nil || state.Kind != value.Object {
 		return nil, nil, &journal.NonObjectError{Field: "state"}
 	}
+	c.flushDirectWakeHooks(ctx, config, path)
 	if value.Truth(state.Get("retired")) {
 		return nil, nil, nil
 	}

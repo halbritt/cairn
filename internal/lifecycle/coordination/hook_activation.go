@@ -1273,6 +1273,9 @@ func (c *CLI) finishRecordActivationRefusal(
 	if !promptMatched {
 		return nil
 	}
+	if fact, callback, ok := c.matchDirectWakeHook(config, state, event); ok {
+		c.saveDirectWakeHook(path, fact, callback, "activation_refused", cause)
+	}
 	receipt := nativeMap(
 		"schema", "cairn.preadmission-wake-refusal/1",
 		"phase", "activation",
