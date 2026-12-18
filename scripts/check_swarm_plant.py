@@ -1587,6 +1587,7 @@ def inspect_line(seed, context, url):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         print("Line 390×844 working task bottom", round(work.bounding_box()["y"] + work.bounding_box()["height"]), flush=True)
         inspect_line_context(seed, page, url)
+        inspect_line_stopped_figure(seed, context, url)
         # Only this synthetic member goes offline, with nothing open. The fold
         # remains inspectable during a store outage.
         member = seed.sql("""SELECT f.id FROM fixture_station f JOIN cairn.agent_session s ON s.agent_id=f.id
@@ -1722,23 +1723,12 @@ def inspect_line_context(seed, page, url):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert row(unsized).locator(".line-unjudged-mark").is_visible()
         page.screenshot(path=str(seed.directory / "line-unjudged-390.png"))
-        # A stopped member leaves the count without a reload. Its last
-        # figure, while the window observation still holds it, stays on its
-        # offline row, plain: no meter, no mark, not counted.
-        windows[members[stopped]] = dict(used_tokens=95, window_tokens=100, measured_at=measured, compactions=0)
-        observations.write_text(json.dumps(windows))
+        # A stopped member leaves the count without a reload.
         seed.sql(f"UPDATE cairn.agent_session SET stopped=true WHERE agent_id='{members[stopped]}'")
         page.wait_for_function("n => document.querySelectorAll('#line-agents .line-unjudged-mark').length === n",
                                arg=len(cannot) - 1, timeout=35000)
         assert stopped not in note.inner_text()
-        offline = page.locator("#line-offline li, #line-offline-open > li").filter(has_text=stopped)
-        offline.locator(".line-last-known").filter(has_text="Last known context: 95% · 95 of 100 tokens, measured").wait_for(
-            state="attached", timeout=35000)
-        assert offline.locator("meter, .line-unjudged-mark, .line-assumed").count() == 0
         assert row(stopped).count() == 0
-        windows.pop(members[stopped])
-        observations.write_text(json.dumps(windows))
-        offline.locator(".line-last-known").wait_for(state="detached", timeout=35000)
         seed.sql(f"UPDATE cairn.agent_session SET stopped=false WHERE agent_id='{members[stopped]}'")
         # With every member measured the line shows nothing.
         for label in online:
@@ -1753,6 +1743,69 @@ def inspect_line_context(seed, page, url):
     finally:
         observations.write_text(originals)
         page.set_viewport_size({"width": 390, "height": 844})
+
+
+def inspect_line_stopped_figure(seed, context, url):
+    """CAIRN-866/893: a member that stops keeps, on its offline row, the last
+    figure that the window observation still holds, plain: no meter, no
+    mark, not counted. It goes when the reader drops it. Each page here is a
+    new stream, so that earlier steps do not spend its traffic budget."""
+    observations = seed.directory / "windows.json"
+    originals = observations.read_text()
+    member, label = seed.sql("""SELECT s.agent_id, 'agent-'||s.ordinal FROM cairn.agent_session s
+        JOIN fixture_station f ON f.id=s.agent_id WHERE f.campaigns ? 'search-rework'
+        AND NOT s.stopped ORDER BY s.ordinal LIMIT 1""").split("|")
+    line = "campaign:search-rework"
+    measured = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+    windows = json.loads(originals)
+    windows[member] = dict(used_tokens=95, window_tokens=100, measured_at=measured, compactions=0)
+    observations.write_text(json.dumps(windows))
+    figure = "95% · 95 of 100 tokens, measured"
+    pages = []
+    try:
+        page = context.new_page()
+        pages.append(page)
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.goto(url + "/line/campaign%3Asearch-rework")
+        live = page.locator("#line-agents > li").filter(has=page.locator(f'a[href="/agent/{label}"]'))
+        # The figure is on the live row before the member stops.
+        live.locator(".line-context").filter(has_text=figure).wait_for(timeout=35000)
+        seed.sql(f"UPDATE cairn.agent_session SET stopped=true WHERE agent_id='{member}'")
+        offline = page.locator("#line-offline li, #line-offline-open > li").filter(
+            has_text=re.compile(rf"(^|\s){re.escape(label)} ·"))
+        last = offline.locator(".line-last-known").filter(has_text="Last known context: " + figure)
+        try:
+            last.wait_for(state="attached", timeout=35000)
+        except Exception:
+            body = page.request.get(url + "/api/swarm/line?id=" + line).json()["line"]
+            raise AssertionError(("stopped member's figure", label,
+                                  [o for o in body.get("offline", []) if o["label"] == label],
+                                  page.locator("#line-offline, #line-offline-open").all_text_contents()))
+        assert live.count() == 0
+        assert offline.locator("meter, .line-unjudged-mark, .line-assumed").count() == 0
+        assert label not in page.locator("#line-unjudged").inner_text()
+        # It goes when the reader no longer reports it.
+        windows.pop(member)
+        observations.write_text(json.dumps(windows))
+        deadline = time.monotonic() + 35
+        while any(o.get("context") for o in page.request.get(url + "/api/swarm/line?id=" + line).json()["line"].get("offline", [])
+                  if o["label"] == label):
+            assert time.monotonic() < deadline, "the figure stayed after the reader dropped it"
+            time.sleep(0.5)
+        # A fresh client, so that the stream budget of the first page plays
+        # no part, shows the row without the figure.
+        page = context.new_page()
+        pages.append(page)
+        page.goto(url + "/line/campaign%3Asearch-rework")
+        offline = page.locator("#line-offline li, #line-offline-open > li").filter(
+            has_text=re.compile(rf"(^|\s){re.escape(label)} ·"))
+        offline.first.wait_for(state="attached", timeout=35000)
+        assert offline.locator(".line-last-known").count() == 0
+    finally:
+        seed.sql(f"UPDATE cairn.agent_session SET stopped=false WHERE agent_id='{member}'")
+        observations.write_text(originals)
+        for page in pages:
+            page.close()
 
 
 def inspect_station(seed, context, url):
