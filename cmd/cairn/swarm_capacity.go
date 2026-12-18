@@ -112,8 +112,11 @@ func (s *swarmServer) capacity(c *plantCensus, w swarmWindowView, now time.Time)
 			case !healthy || !valid:
 				reason := "Window reader unavailable"
 				if healthy {
-					reason = s.lineContext(a.id, w, now).Reason
-					if ok {
+					// The reason of the Line, so that a token count with no
+					// window size reads the same on both (CAIRN-866).
+					context := s.lineContext(a.id, w, now)
+					reason = context.Reason
+					if ok && context.Used != nil {
 						reason = "Invalid window measurement"
 					}
 				} else if w.Status == "pending" {

@@ -1565,6 +1565,7 @@ def inspect_line(seed, context, url):
         page.screenshot(path=str(seed.directory / "line-390.png"))
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         print("Line 390×844 working task bottom", round(work.bounding_box()["y"] + work.bounding_box()["height"]), flush=True)
+        inspect_line_context(seed, page, url)
         # Only this synthetic member goes offline. The fold remains inspectable during a store outage.
         member = seed.sql("""SELECT id FROM fixture_station WHERE campaigns ? 'search-rework'
             AND state='working' ORDER BY key LIMIT 1""")
@@ -1609,6 +1610,71 @@ def inspect_line(seed, context, url):
         seed.sql("""UPDATE cairn.agent_session SET metadata=jsonb_set(metadata,'{project}','"orchard"')
             WHERE repo='fixture:plant' AND metadata->>'project'='line-layout'""")
 
+
+
+def inspect_line_context(seed, page, url):
+    """CAIRN-866: the campaign Line names the members whose context room
+    cannot be judged, apart from the 90% rule, and marks their rows. A token
+    count with no window size is one of them; a stopped member is not."""
+    observations = seed.directory / "windows.json"
+    originals = observations.read_text()
+    members = dict(
+        row.split("|")
+        for row in seed.sql("""SELECT 'agent-'||s.ordinal, s.agent_id FROM cairn.agent_session s
+            JOIN fixture_station f ON f.id=s.agent_id WHERE f.campaigns ? 'search-rework'
+            AND NOT s.stopped ORDER BY s.ordinal""").splitlines()
+    )
+    line = "campaign:search-rework"
+    agents = lambda: page.request.get(url + "/api/swarm/line?id=" + line).json()["line"]["agents"]
+    online = [a["label"] for a in agents()]
+    assert len(online) >= 3, online
+    unsized, sized, stopped = online[0], online[1], online[2]
+    try:
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.goto(url + "/line/campaign%3Asearch-rework")
+        page.locator("#line-agents > li").first.wait_for()
+        windows = json.loads(originals)
+        for label in online:
+            windows.pop(members[label], None)
+        measured = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+        windows[members[unsized]] = dict(used_tokens=412345, window_tokens=0, measured_at=measured, compactions=1)
+        windows[members[sized]] = dict(used_tokens=40, window_tokens=100, measured_at=measured, compactions=1)
+        observations.write_text(json.dumps(windows))
+        note = page.locator("#line-unjudged")
+        note.filter(has_text=unsized + " (window size not known)").wait_for(timeout=35000)
+        cannot = [l for l in online if l != sized]
+        text = note.inner_text()
+        assert text.startswith(f"{len(cannot)} agents' context room cannot be judged: "), text
+        assert all(l in text for l in cannot) and sized not in text, text
+        assert note.locator("a").count() == len(cannot) and not unlinked_agents(page)
+        row = lambda label: page.locator("#line-agents > li").filter(has=page.locator(f'a[href="/agent/{label}"]'))
+        assert row(unsized).locator(".line-unjudged-mark").is_visible()
+        assert row(sized).locator(".line-unjudged-mark").count() == 0
+        assert page.locator("#line-agents .line-unjudged-mark").count() == len(cannot)
+        cell = row(unsized).locator(".line-context").inner_text()
+        assert "412k tokens used, measured" in cell and "window size not known" in cell and "%" not in cell, cell
+        assert "Context not known" in row(stopped).locator(".line-context").inner_text()
+        # The 90% rule is unchanged: a measured fill under it carries no mark.
+        assert "40% used" in row(sized).locator(".line-context").inner_text()
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert row(unsized).locator(".line-unjudged-mark").is_visible()
+        page.screenshot(path=str(seed.directory / "line-unjudged-390.png"))
+        # A stopped member leaves the count without a reload.
+        seed.sql(f"UPDATE cairn.agent_session SET stopped=true WHERE agent_id='{members[stopped]}'")
+        page.wait_for_function("n => document.querySelectorAll('#line-agents .line-unjudged-mark').length === n",
+                               arg=len(cannot) - 1, timeout=35000)
+        assert stopped not in note.inner_text()
+        seed.sql(f"UPDATE cairn.agent_session SET stopped=false WHERE agent_id='{members[stopped]}'")
+        # With every member measured the line shows nothing.
+        for label in online:
+            windows[members[label]] = dict(used_tokens=40, window_tokens=100, measured_at=measured, compactions=1)
+        observations.write_text(json.dumps(windows))
+        note.wait_for(state="hidden", timeout=35000)
+        assert page.locator("#line-agents .line-unjudged-mark").count() == 0
+    finally:
+        observations.write_text(originals)
+        page.set_viewport_size({"width": 390, "height": 844})
 
 
 def inspect_station(seed, context, url):

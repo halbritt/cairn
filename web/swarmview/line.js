@@ -324,11 +324,38 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
     );
   const list = replace("line-agents"),
     requests = line.requests || [];
+  // CAIRN-866: members online whose context room cannot be judged, apart
+  // from the 90% rule: no fill known, or a token count with no window size.
+  // Offline and stopped members are not in this list.
+  const unjudged = agents.filter((a) => a.context.used == null);
+  const judged = el("line-unjudged");
+  judged.hidden = !unjudged.length;
+  judged.replaceChildren();
+  if (unjudged.length) {
+    judged.append(
+      unjudged.length +
+        (unjudged.length === 1
+          ? " agent's context room cannot be judged: "
+          : " agents' context room cannot be judged: "),
+    );
+    unjudged.forEach((a, i) => {
+      if (i) judged.append(", ");
+      judged.append(link("/agent/" + a.label, a.label), " (" + a.context.reason.toLowerCase() + ")");
+    });
+  }
+  const tokenCount = (n) =>
+    n >= 1e6
+      ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M"
+      : n >= 1e3
+        ? Math.round(n / 1e3) + "k"
+        : String(n);
   for (const a of agents) {
     const identity = node("div"),
       station = link("/agent/" + a.label, a.label);
     station.dataset.focus = a.label;
     identity.append(station, " ", node("small", null, a.role || ""));
+    if (a.context.used == null)
+      identity.append(node("span", "line-unjudged-mark", "Context room cannot be judged"));
     const state = node("span", "line-state", a.state);
     state.dataset.state = a.state;
     identity.prepend(state, " ");
@@ -373,7 +400,14 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
       );
     const c = a.context,
       room = node("div", "line-context");
-    if (c.used == null) {
+    if (c.used == null && c.tokens != null) {
+      room.append(
+        tokenCount(c.tokens) + " tokens used, measured ",
+        since(c.at),
+        " ago",
+        node("small", null, c.reason.replace(/^Window size/, "window size")),
+      );
+    } else if (c.used == null) {
       room.append("Context not known", node("small", null, c.reason));
     } else {
       room.append(

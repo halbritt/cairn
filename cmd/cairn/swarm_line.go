@@ -95,7 +95,10 @@ type lineOffline struct {
 	Seen  *time.Time `json:"seen,omitempty"`
 }
 type lineContext struct {
-	Used        *int       `json:"used,omitempty"`
+	Used *int `json:"used,omitempty"`
+	// Tokens is a measured count whose window size is not known (CAIRN-866).
+	// It comes only with Used empty, so the fill cannot be judged.
+	Tokens      *int64     `json:"tokens,omitempty"`
 	At          *time.Time `json:"at,omitempty"`
 	Compactions *int       `json:"compactions,omitempty"`
 	Partial     bool       `json:"partial,omitempty"`
@@ -241,6 +244,15 @@ func (s *swarmServer) lineTask(assignment, task string, p swarmPrompt, held, sen
 }
 func (s *swarmServer) lineContext(id string, w swarmWindowView, now time.Time) lineContext {
 	v, ok := w.Windows[id]
+	if ok && v.WindowTokens <= 0 && v.UsedTokens > 0 && !v.MeasuredAt.IsZero() && !v.MeasuredAt.After(now) {
+		// A token count with no window size: say so beside the count.
+		tokens := v.UsedTokens
+		out := lineContext{Tokens: &tokens, At: &v.MeasuredAt, Compactions: &v.Compactions, Partial: v.CompactionsPartial, Reason: "Window size not known"}
+		if w.Stale || w.Status != "ok" {
+			out.Reason = "Window size not known · window reader unavailable"
+		}
+		return out
+	}
 	if !ok || v.WindowTokens <= 0 || v.MeasuredAt.IsZero() {
 		reason := "No window measurement"
 		switch w.Unknown[id] {

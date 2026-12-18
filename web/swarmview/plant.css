@@ -740,6 +740,21 @@ button:disabled {
 #view[data-stale="true"] .line-state {
   color: var(--mute);
 }
+/* CAIRN-866: a row whose context room cannot be judged carries a mark of its
+   own, apart from the words inside its context cell. */
+.line-unjudged-mark {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 0 0.3rem;
+  border: 1px dashed var(--amber);
+  color: var(--amber);
+  font-size: 0.78rem;
+  font-weight: 400;
+}
+#line-unjudged {
+  margin: 0.2rem 0 0.4rem;
+  font-size: 0.85rem;
+}
 #line-working {
   display: none;
 }

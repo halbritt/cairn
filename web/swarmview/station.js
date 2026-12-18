@@ -887,7 +887,16 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
       c = d.context;
     agent.append(heading("Context room"));
     if (c.used == null) {
-      agent.append(paragraph("Context not known · " + c.reason));
+      if (c.tokens != null) {
+        // CAIRN-866: a count with no window size has no percentage.
+        const measured = paragraph(
+          c.tokens + " tokens used · " + c.reason.toLowerCase() + " · measured ",
+        );
+        const at = duration(c.at);
+        at.title = when(c.at);
+        measured.append(at, " ago");
+        agent.append(measured);
+      } else agent.append(paragraph("Context not known · " + c.reason));
       if (d.injected_bytes != null)
         agent.append(
           paragraph(

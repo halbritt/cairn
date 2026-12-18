@@ -336,3 +336,34 @@ func TestSwarmLineDeliverables(t *testing.T) {
 		t.Fatalf("empty campaign deliverables: %+v", empty.Deliverables)
 	}
 }
+
+// CAIRN-866: a token count without a window size is kept beside the words
+// "Window size not known" and never gets a percentage, so the page can count
+// it among the members whose context room cannot be judged.
+func TestLineContextKeepsATokenCountWithoutWindowSize(t *testing.T) {
+	s := newSwarmServer(nil, "", 1, "", swarmNoPanes)
+	now := time.Now()
+	at := now.Add(-time.Minute)
+	w := swarmWindowView{swarmWindowObservation: swarmWindowObservation{Status: "ok", Windows: map[string]swarmWindow{
+		"sized":   {UsedTokens: 50, WindowTokens: 100, MeasuredAt: at},
+		"unsized": {UsedTokens: 412345, MeasuredAt: at, Compactions: 1},
+		"empty":   {MeasuredAt: at},
+		"ahead":   {UsedTokens: 9, MeasuredAt: now.Add(time.Hour)},
+	}, Unknown: map[string]string{}}}
+	if c := s.lineContext("sized", w, now); c.Used == nil || *c.Used != 50 || c.Tokens != nil || c.Reason != "" {
+		t.Fatalf("sized: %+v", c)
+	}
+	c := s.lineContext("unsized", w, now)
+	if c.Used != nil || c.Tokens == nil || *c.Tokens != 412345 || !c.At.Equal(at) || c.Reason != "Window size not known" || *c.Compactions != 1 {
+		t.Fatalf("unsized: %+v", c)
+	}
+	for _, id := range []string{"empty", "ahead", "missing"} {
+		if c := s.lineContext(id, w, now); c.Used != nil || c.Tokens != nil || c.Reason == "" || c.Reason == "Window size not known" {
+			t.Fatalf("%s: %+v", id, c)
+		}
+	}
+	w.Stale = true
+	if c := s.lineContext("unsized", w, now); c.Tokens == nil || c.Reason != "Window size not known · window reader unavailable" {
+		t.Fatalf("unsized with a stale reader: %+v", c)
+	}
+}
