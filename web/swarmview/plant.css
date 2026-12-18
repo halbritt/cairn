@@ -1122,8 +1122,9 @@ details.quota-agents {
     text-overflow: ellipsis;
   }
   #plant-quota .quota-name {
+    /* capacity.js sets its max-width to the room that the line leaves. */
     display: inline-block;
-    max-width: max(4em, calc(100% - 21em));
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     vertical-align: top;

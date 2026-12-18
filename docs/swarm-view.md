@@ -240,7 +240,11 @@ fragment works at either bookmark.
 
 Campaign lines show the ledger's assignment counts and open gates. An owner
 gate links to its row in **Needs you**. Expand the offline count for roles and
-last-seen times. Project lines group online sessions outside active campaigns.
+last-seen times. An offline member that still has something open (a held
+delivery, a pending queue or a member waiting on it) stays outside that fold,
+marked offline, with its open items and no actions. The fold stays as you
+left it while the page updates. Project lines group online sessions outside
+active campaigns.
 
 The campaign Line's **Campaign tickets** board groups cards by ledger status:
 Planned, Dispatched, In progress, Review, and Closed. A dispatched ticket has
@@ -263,6 +267,12 @@ deliverable on the current campaign Line. An ineligible reference reads
 **Unavailable**. Campaigns
 with nothing marked show only the empty section; acceptance and status
 semantics are unchanged.
+
+Above the agents, a line names the online agents whose context room cannot
+be judged: no fill is known, or a token count has no window size. Their rows
+carry the mark "Context room cannot be judged", and a count without a window
+size reads "N tokens used" beside "window size not known". Stopped and
+offline members are not counted. The 90% rule itself is unchanged.
 
 **Works on** shows the agent's open assignment in this campaign, reported task,
 first eligible prompt line, held request summary or last sent message summary,

@@ -367,3 +367,45 @@ func TestLineContextKeepsATokenCountWithoutWindowSize(t *testing.T) {
 		t.Fatalf("unsized with a stale reader: %+v", c)
 	}
 }
+
+// CAIRN-893: an offline member carries its holds, its pending queue and the
+// members that wait on it, so the page keeps it outside the offline fold.
+func TestSwarmLineOfflineMemberKeepsItsOpenItems(t *testing.T) {
+	s := newSwarmServer(nil, "", 1, "", swarmNoPanes)
+	now := time.Now()
+	old := now.Add(-time.Hour)
+	line := plantLine{ID: "campaign:one", Name: "one", Kind: "campaign", raw: "one", Agents: []plantAgent{{id: "a", Label: "agent-1", State: "working"}}}
+	facts := core.LineFacts{
+		Members: []core.LineMember{
+			{Principal: "agent/a", Label: "agent-1", Execution: "e", Role: "worker", Online: true},
+			{Principal: "agent/off", Label: "agent-2", Role: "lead", LastSeen: old},
+			{Principal: "agent/quiet", Label: "agent-3", Role: "worker", LastSeen: old},
+		},
+		Holds:  []core.LineHold{{Owner: "agent/off", Kind: "request", Since: &old}},
+		Waits:  []core.LineWait{{Owner: "agent/a", Recipient: "agent/off", Deadline: now}, {Owner: "agent/a", Recipient: "agent/off", Deadline: now.Add(time.Hour)}},
+		Labels: map[string]string{"agent/a": "agent-1", "agent/off": "agent-2", "agent/quiet": "agent-3"},
+	}
+	v := plantObservation{
+		projection: &plantCensus{Lines: []*plantLine{&line}},
+		facts: &core.PlantFacts{
+			Sessions: []core.PlantSession{{ID: "a", Execution: "e"}},
+			Queues:   map[string]core.PlantQueue{"agent/off": {Count: 3, Oldest: old}},
+		},
+		attention: &factoryNeeds{details: map[string]*needDetail{}},
+	}
+	out := s.projectLine(&line, v, facts, swarmWindowView{}, swarmPromptView{}, now)
+	if len(out.Offline) != 2 {
+		t.Fatalf("offline: %+v", out.Offline)
+	}
+	busy, quiet := out.Offline[0], out.Offline[1]
+	if busy.Label != "agent-2" || busy.Held != 1 || busy.Queue != 3 || !busy.Oldest.Equal(old) || len(busy.WaitedBy) != 1 || busy.WaitedBy[0] != "agent-1" {
+		t.Fatalf("offline member with open items: %+v", busy)
+	}
+	if quiet.Label != "agent-3" || quiet.Held != 0 || quiet.Queue != 0 || quiet.Oldest != nil || quiet.WaitedBy != nil {
+		t.Fatalf("offline member with nothing open: %+v", quiet)
+	}
+	data, _ := json.Marshal(out.Offline)
+	if strings.Contains(string(data), "agent/") {
+		t.Fatalf("a principal left the server: %s", data)
+	}
+}

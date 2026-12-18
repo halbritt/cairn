@@ -270,6 +270,23 @@ function factoryCapacityPage({ el, node, set, age, time, until }) {
     } else if (live && least.low) parts.push(", low");
     if (!live) parts.push(" · " + sourceState(src));
     target.replaceChildren(...parts);
+    if (!long) fitQuotaName(target);
+  }
+  // CAIRN-942: where Plant gives the quota measure one line (a phone), the
+  // name alone gives way, by exactly the width that the line lacks.
+  let quotaObserver = null;
+  function fitQuotaName(target) {
+    // A hidden or resized figure is fitted again when its width changes.
+    if (!quotaObserver && typeof ResizeObserver === "function") {
+      quotaObserver = new ResizeObserver(() => fitQuotaName(target));
+      quotaObserver.observe(target);
+    }
+    const name = target.querySelector(".quota-name");
+    if (!name) return;
+    name.style.maxWidth = "";
+    const over = target.scrollWidth - target.clientWidth;
+    if (over > 0)
+      name.style.maxWidth = Math.max(32, name.offsetWidth - over - 1) + "px";
   }
   function agentFold(labels, invalid) {
     if (invalid) return node("span", "quota-agents", "agents not counted");
