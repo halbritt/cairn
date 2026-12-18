@@ -11,6 +11,7 @@ import (
 // Rank is the one-based eligible ordering before packing; zero means unranked.
 type CandidateEvaluation struct {
 	PassageHit        *SemanticPassageHit `json:"passage_hit,omitempty"`
+	RerankRank        *int                `json:"rerank_rank,omitempty"`
 	EntityMatch       bool                `json:"entity_match,omitempty"`
 	FailureMatch      *FailureMatch       `json:"failure_match,omitempty"`
 	ExactTextMatch    bool                `json:"exact_text_match,omitempty"`

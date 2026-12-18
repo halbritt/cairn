@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -27,6 +28,29 @@ type SemanticRetrievalResult struct {
 	Algorithm       string
 	Indexed         int
 	Hits            []SemanticPassageHit
+	// Warning reports a degraded but valid answer, such as an older index.
+	Warning string
+	// Rerank, when set, reorders the leading RerankDepth results. It is
+	// trusted host configuration and owns its time limit. Local-only notes
+	// are not sent when RerankShareableOnly is set.
+	Rerank              SemanticReranker
+	RerankDepth         int
+	RerankAlgorithm     string
+	RerankShareableOnly bool
+}
+
+// SemanticWarning is a fallback that callers must see: what failed and what
+// search did instead. Its text is host-generated, never a server reply.
+type SemanticWarning struct{ Text string }
+
+func (w *SemanticWarning) Error() string { return w.Text }
+
+func semanticWarningText(err error) string {
+	var w *SemanticWarning
+	if errors.As(err, &w) && len(w.Text) <= 512 && utf8.ValidString(w.Text) {
+		return w.Text
+	}
+	return ""
 }
 
 type SemanticCoverage struct {
@@ -81,14 +105,17 @@ func (s *Store) rankIndexedInputs(ctx context.Context, query, semanticQuery stri
 		p.Discovery.State = "not_needed"
 		return candidates, nil
 	}
-	r, err := memo.retrieve(ctx, s.semanticRetriever, SemanticRankRequest{semanticQuery, notes})
+	memo.warning = ""
+	r, err := memo.retrieve(ctx, s.semanticRetriever, SemanticRankRequest{Query: semanticQuery, Notes: notes, Retry: memo.request})
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if err != nil {
+		memo.warning = semanticWarningText(err)
 		return lexicalSemanticFallback(p, candidates, evaluations)
 	}
 	if r.Indexed == 0 && len(r.Hits) == 0 {
+		memo.warning = r.Warning
 		return lexicalSemanticFallback(p, candidates, evaluations)
 	}
 	p.Discovery.State = "invalid_result"
@@ -105,8 +132,10 @@ func (s *Store) rankIndexedInputs(ctx context.Context, query, semanticQuery stri
 		seen[h.RecordID] = true
 	}
 	if !valid {
+		memo.warning = "The semantic index returned an invalid answer. Using keyword search."
 		return lexicalSemanticFallback(p, candidates, evaluations)
 	}
+	memo.warning = r.Warning
 	id.ScoresSHA256 = passageDigest(r.Hits)
 	id.Coverage = &SemanticCoverage{Indexed: r.Indexed, Eligible: len(notes)}
 	p.Discovery = id
@@ -139,13 +168,23 @@ func (s *Store) rankIndexedInputs(ctx context.Context, query, semanticQuery stri
 		}
 		applyIDF(candidates, p.IDF, members, evaluations)
 	}
-	return rankIndexedCandidates(p, candidates, evaluations)
+	var fresh freshRerank
+	if r.Rerank != nil && r.RerankDepth >= 2 {
+		fresh = func(lead []candidate) (*RerankRanking, error) {
+			return rerankLead(ctx, semanticQuery, r, lead[:min(len(lead), r.RerankDepth, maxRerankDepth)], evaluations, memo)
+		}
+	}
+	return rankIndexedCandidatesWith(p, candidates, evaluations, fresh)
 }
 
 // Both contracts use the same bounded channels and outer preferences. Historical
 // hybrid packages retain reciprocal-rank fusion; new packages interleave ranks.
 // Frozen features reproduce either computation without invoking a model.
 func rankIndexedCandidates(p *SemanticPackage, candidates []candidate, evaluations map[string]*CandidateEvaluation) ([]candidate, error) {
+	return rankIndexedCandidatesWith(p, candidates, evaluations, nil)
+}
+
+func rankIndexedCandidatesWith(p *SemanticPackage, candidates []candidate, evaluations map[string]*CandidateEvaluation, fresh freshRerank) ([]candidate, error) {
 	lexical := []candidate{}
 	dense := []SemanticPassageHit{}
 	pool := map[string]candidate{}
@@ -214,6 +253,9 @@ func rankIndexedCandidates(p *SemanticPackage, candidates []candidate, evaluatio
 			continue
 		}
 		kept = append(kept, c)
+	}
+	if err := applyRerank(p, kept, pool, evaluations, fresh); err != nil {
+		return nil, err
 	}
 	if p.AdvisoryConflicts {
 		groups, err := frozenAdvisoryGroups(*p, evaluations)

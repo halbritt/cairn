@@ -185,7 +185,7 @@ func (p *providerRecall) sources() ([]providerSource, error) {
 			}
 			p.status.Set("discovery", state)
 			summary := value.Mapping()
-			for _, key := range []string{"state", "coverage"} {
+			for _, key := range []string{"state", "coverage", "warning"} {
 				if v := discovery.Get(key); v != nil {
 					summary.Set(key, v)
 				}

@@ -18,6 +18,9 @@ type semanticMemo struct {
 	failed  bool
 	indexed SemanticRetrievalResult
 	ranked  SemanticRankResult
+	// request and warning belong to the Compile call, not to one provider
+	// outcome: request keys retry caches, warning is the latest fallback.
+	request, warning, failure string
 }
 
 var errSemanticMemoUnavailable = errors.New("semantic provider unavailable during this compile")
@@ -56,7 +59,7 @@ func boundedMemoScore(score SemanticScore) bool {
 // Bounds precede cloning. Malformed oversized output still goes through the
 // existing validator, but cannot enlarge the memo or change its disposition.
 func boundedMemoIndexed(r SemanticRetrievalResult) bool {
-	if len(r.Hits) > 100 || len(r.ModelSHA256) > 64 || len(r.Algorithm) > 128 {
+	if len(r.Hits) > 100 || len(r.ModelSHA256) > 64 || len(r.Algorithm) > 128 || len(r.Warning) > 512 || len(r.RerankAlgorithm) > 128 {
 		return false
 	}
 	if p := r.QueryProjection; p != nil && (len(p.Method) > 64 || len(p.PrefixSHA256) > 64) {
@@ -117,19 +120,22 @@ func (m *semanticMemo) retrieve(ctx context.Context, provider SemanticRetriever,
 	}
 	if m.ready && m.key == key {
 		if m.failed {
+			if m.failure != "" {
+				return SemanticRetrievalResult{}, &SemanticWarning{Text: m.failure}
+			}
 			return SemanticRetrievalResult{}, errSemanticMemoUnavailable
 		}
 		return cloneMemoIndexed(m.indexed), nil
 	}
-	*m = semanticMemo{}
+	*m = semanticMemo{request: m.request, warning: m.warning}
 	r, err := provider(ctx, request)
 	if canceled := ctx.Err(); canceled != nil {
 		return SemanticRetrievalResult{}, canceled
 	}
 	if err != nil {
-		*m = semanticMemo{key: key, ready: true, failed: true}
+		*m = semanticMemo{key: key, ready: true, failed: true, request: m.request, warning: m.warning, failure: semanticWarningText(err)}
 	} else if boundedMemoIndexed(r) {
-		*m = semanticMemo{key: key, ready: true, indexed: cloneMemoIndexed(r)}
+		*m = semanticMemo{key: key, ready: true, indexed: cloneMemoIndexed(r), request: m.request, warning: m.warning}
 	}
 	return r, err
 }
@@ -148,13 +154,13 @@ func (m *semanticMemo) rank(ctx context.Context, provider SemanticRanker, reques
 		}
 		return cloneMemoRanked(m.ranked), nil
 	}
-	*m = semanticMemo{}
+	*m = semanticMemo{request: m.request, warning: m.warning}
 	r, err := provider(ctx, request)
 	if canceled := ctx.Err(); canceled != nil {
 		return SemanticRankResult{}, canceled
 	}
 	if err != nil {
-		*m = semanticMemo{key: key, ready: true, failed: true}
+		*m = semanticMemo{key: key, ready: true, failed: true, request: m.request, warning: m.warning}
 	} else {
 		bounded := len(r.Scores) <= 64 && len(r.ModelSHA256) <= 64 && len(r.Algorithm) <= 128
 		if bounded {
@@ -167,7 +173,7 @@ func (m *semanticMemo) rank(ctx context.Context, provider SemanticRanker, reques
 		}
 		if bounded {
 			retained := cloneMemoRanked(r)
-			*m = semanticMemo{key: key, ready: true, ranked: retained}
+			*m = semanticMemo{key: key, ready: true, ranked: retained, request: m.request, warning: m.warning}
 		}
 	}
 	return r, err

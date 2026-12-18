@@ -23,6 +23,9 @@ type SemanticNote struct {
 type SemanticRankRequest struct {
 	Query string         `json:"query"`
 	Notes []SemanticNote `json:"notes"`
+	// Retry identifies the caller and request, so a host may reuse a query's
+	// vector or reranking for an exact retry. Never sent to workers.
+	Retry string `json:"-"`
 }
 type SemanticScore struct {
 	RecordID   string `json:"record_id"`
@@ -42,6 +45,19 @@ type DiscoveryRanking struct {
 	ModelSHA256     string                   `json:"model_sha256,omitempty" cbor:"model_sha256,omitempty"`
 	Algorithm       string                   `json:"algorithm,omitempty" cbor:"algorithm,omitempty"`
 	ScoresSHA256    string                   `json:"scores_sha256,omitempty" cbor:"scores_sha256,omitempty"`
+	// Rerank seals a reranked lead without spending public search room.
+	Rerank *RerankRanking `json:"-" cbor:"rerank,omitempty"`
+	// Warning says what failed and what search did instead. It is attached
+	// after sealing and packing, so it is neither sealed nor counted.
+	Warning string `json:"warning,omitempty" cbor:"-"`
+}
+
+// RerankRanking identifies a reranker's order of the leading results. Ranks
+// are retained on the candidate evaluations and bound by OrderSHA256.
+type RerankRanking struct {
+	Algorithm   string `json:"algorithm" cbor:"algorithm"`
+	Depth       int    `json:"depth" cbor:"depth"`
+	OrderSHA256 string `json:"order_sha256" cbor:"order_sha256"`
 }
 
 func scoreDigest(scores []SemanticScore) string {
@@ -85,7 +101,7 @@ func (s *Store) rankSemantic(ctx context.Context, query string, p *SemanticPacka
 		return candidates, nil
 	}
 	if s.semanticRanker != nil && len(notes) <= 64 && bytes <= 1024*1024 {
-		result, err := memo.rank(ctx, s.semanticRanker, SemanticRankRequest{query, notes})
+		result, err := memo.rank(ctx, s.semanticRanker, SemanticRankRequest{Query: query, Notes: notes})
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -201,7 +217,7 @@ func validateFrozenDiscoveryInputs(p SemanticPackage, evaluations map[string]*Ca
 			return failure("INTEGRITY_FAILURE", "historical IDF search intent is invalid")
 		}
 		for _, e := range evaluations {
-			if e.SemanticScore != nil || e.PassageHit != nil {
+			if e.SemanticScore != nil || e.PassageHit != nil || e.RerankRank != nil {
 				return failure("INTEGRITY_FAILURE", "IDF search has semantic features")
 			}
 		}
@@ -228,7 +244,7 @@ func validateFrozenDiscoveryInputs(p SemanticPackage, evaluations map[string]*Ca
 		return validateFrozenIndexed(p, evaluations)
 	}
 	for _, e := range evaluations {
-		if e.PassageHit != nil {
+		if e.PassageHit != nil || e.RerankRank != nil {
 			return failure("INTEGRITY_FAILURE", "legacy ranking cannot carry indexed passages")
 		}
 	}

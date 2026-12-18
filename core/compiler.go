@@ -221,9 +221,13 @@ func (s *Store) Compile(ctx context.Context, req CompileRequest, destination Des
 	if destination.Name == "hosted" && destination.AllowLocal {
 		return Package{}, failure("DESTINATION_PROHIBITED", "hosted binding cannot receive local content")
 	}
-	memo := &semanticMemo{}
+	retry := sha256.Sum256([]byte(s.channel.Principal + "\x00" + req.RequestID))
+	memo := &semanticMemo{request: hex.EncodeToString(retry[:])}
 	for attempt := 0; attempt < compileAttempts; attempt++ {
 		pkg, err := s.compileOnce(ctx, req, destination, memo)
+		if err == nil {
+			pkg = withDiscoveryWarning(pkg, memo.warning)
+		}
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || (pgErr.Code != "40001" && pgErr.Code != "40P01" &&
 			!(pgErr.Code == "23505" && pgErr.ConstraintName == "retrieval_receipt_caller_request_id_key") &&
@@ -237,6 +241,18 @@ func (s *Store) Compile(ctx context.Context, req CompileRequest, destination Des
 		}
 	}
 	return Package{}, failure("VERSION_CONFLICT", "compile retry limit reached")
+}
+
+// withDiscoveryWarning attaches a fallback warning after sealing and packing,
+// so it is neither sealed nor counted against the context budget.
+func withDiscoveryWarning(pkg Package, warning string) Package {
+	if warning == "" || pkg.Semantic.Discovery == nil {
+		return pkg
+	}
+	d := *pkg.Semantic.Discovery
+	d.Warning = warning
+	pkg.Semantic.Discovery = &d
+	return pkg
 }
 
 // Routine exposures acquire compatible FOR SHARE locks on record_exposure_barrier
@@ -366,6 +382,9 @@ type candidate struct {
 	weighted       int64
 	idf            bool
 	specificity    int
+	// order, when nonzero on both sides, is a reranked final position. It is
+	// set on every optional candidate or none (applyRerank).
+	order int
 }
 
 func (s *Store) compileSnapshot(ctx context.Context, tx pgx.Tx, req CompileRequest, dest Destination, evaluations map[string]*CandidateEvaluation, memo *semanticMemo) (SemanticPackage, error) {
@@ -1130,6 +1149,9 @@ func sortCandidates(candidates []candidate) {
 				return -1
 			}
 			return 1
+		}
+		if a.order != 0 && b.order != 0 {
+			return a.order - b.order
 		}
 		if a.identity != b.identity {
 			if a.identity {
