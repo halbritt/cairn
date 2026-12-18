@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/halbritt/cairn/internal/injection"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 	"github.com/halbritt/cairn/internal/lifecycle/wake"
 	"github.com/halbritt/cairn/internal/procpeer"
@@ -778,6 +779,19 @@ func isNativeWakeHarness(harness string) bool {
 }
 
 func (c *CLI) prepareIdleWakeTransport(ctx context.Context, config, state, agent, process, sref, ready, codexEndpoint *value.Value, delivery, path string, cycle *value.Value, refusal, refusalCondition string, errOut io.Writer) (*value.Value, error) {
+	// Preparation can persist an uncertain submission. Refuse an oversized
+	// prompt before any transport takes custody, including terminal input.
+	ref := wake.SessionRef{AgentID: nativeText(sref.Get("agent_id")), ExecutionID: nativeText(sref.Get("execution_id"))}
+	body := wake.WakeMessage(ref, delivery)
+	over := injection.Wake.Check(len(body)) != nil
+	if value.SameText(config.Get("harness"), "claude") && value.Truth(config.Get("claude_channel_dir")) {
+		meta := wake.ClaudeChannelMeta{NativeSessionID: nativeText(agent.Get("native_session_id")),
+			AgentID: ref.AgentID, ExecutionID: ref.ExecutionID, DeliveryID: delivery}
+		over = over || injection.Channel.Check(len(wake.FormatClaudeChannelPrompt(meta, body))) != nil
+	}
+	if over {
+		return nil, c.noteWakeRefusal(config, state, delivery, "wake prompt exceeds the model input limit", "native_transport_unavailable", cycle, errOut)
+	}
 	reqID := nativeText(ready.Get("request_id"))
 	if reqID == "" {
 		reqID = c.newUUID()

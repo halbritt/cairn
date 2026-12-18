@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/halbritt/cairn/internal/injection"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -206,7 +207,7 @@ func (s *Store) TelemetryReport(ctx context.Context, req TelemetryReportRequest)
  `+recallMetricSQL("injected_bytes")+`,
  COALESCE(array_agg(DISTINCT injected_unit) FILTER (WHERE injected_unit IS NOT NULL), ARRAY[]::text[])
  FROM cairn.delivery_observation
- WHERE repo=$1 AND observed_at>=$2 AND ($3='' OR harness=$3) AND ($4='' OR native_session_id=$4)
+ WHERE expansion_reason IS DISTINCT FROM '`+injection.Marker+`' AND repo=$1 AND observed_at>=$2 AND ($3='' OR harness=$3) AND ($4='' OR native_session_id=$4)
  GROUP BY 1,2 ORDER BY 1,2`, req.Repo, out.Since, req.Harness, req.NativeSessionID)
 	if err != nil {
 		return out, err

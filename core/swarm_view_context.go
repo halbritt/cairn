@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/halbritt/cairn/internal/injection"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -23,6 +24,12 @@ type SwarmContextRoom struct {
 	ByAgent map[string]SwarmAgentContext `json:"by_agent"`
 }
 
+// SwarmInjectionCount measures complete model-facing writes, without text.
+type SwarmInjectionCount struct {
+	Count int64 `json:"count"`
+	Bytes int64 `json:"bytes"`
+}
+
 // SwarmAgentContext is the context room of one session. A nil pointer means
 // the store has no data for that value.
 type SwarmAgentContext struct {
@@ -35,6 +42,9 @@ type SwarmAgentContext struct {
 	InjectedBytes      *int64 `json:"injected_bytes,omitempty"`
 	InjectedDeliveries *int   `json:"injected_deliveries,omitempty"`
 	InjectedRecalls    *int   `json:"injected_recalls,omitempty"`
+	// InjectionPaths measures final output separately. Its bytes overlap
+	// the recall/delivery proxy, so the two must never be added together.
+	InjectionPaths map[string]SwarmInjectionCount `json:"injection_paths,omitempty"`
 	// CountingSince is the start of the interval InjectedBytes covers.
 	CountingSince *time.Time `json:"counting_since,omitempty"`
 	// NearLimit is set by NearLimitRule. Reasons says which part matched.
@@ -77,7 +87,7 @@ func (s *Store) swarmContextRoomTx(ctx context.Context, tx pgx.Tx, sc swarmScope
 		var observedAt *time.Time
 		var entry SwarmAgentContext
 		if err := rows.Scan(&id, &entry.Compactions, &entry.LastCompactionAt, &entry.CountingSince,
-			&entry.InjectedBytes, &entry.InjectedDeliveries, &entry.InjectedRecalls, &observedAt); err != nil {
+			&entry.InjectedBytes, &entry.InjectedDeliveries, &entry.InjectedRecalls, &entry.InjectionPaths, &observedAt); err != nil {
 			return out, err
 		}
 		entry.Known = observedAt != nil || entry.Compactions != nil
@@ -146,7 +156,7 @@ const swarmContextRoomSQL = swarmContextBoundaries + `, sessions AS (
  FROM boundaries
 )
 SELECT a.agent_id::text, a.compactions, a.last_compaction_at, a.counting_since,
- totals.injected_bytes, totals.deliveries, totals.recalls,
+ totals.injected_bytes, totals.deliveries, totals.recalls, totals.paths,
  GREATEST(a.observed_at, a.first_compacted_at, totals.observed_at)
 FROM sessions a
 CROSS JOIN LATERAL (
@@ -158,20 +168,30 @@ CROSS JOIN LATERAL (
    r.status='completed' AND r.method='cairn-lifecycle/inbox-recall-meter/1'
     AND r.delivery_id IS NOT NULL AND r.injected_bytes>0 AS delivered,
    r.status='completed' AND r.method<>'cairn-lifecycle/inbox-recall-meter/1' AS ordinary_recall,
-   false AS delivery_row
+   false AS delivery_row, NULL::text AS injection_path
   FROM cairn.recall_observation r
   WHERE r.repo=a.repo AND r.native_session_id=a.native_session_id AND r.harness=a.harness
    AND r.observed_at>=a.started_at AND (a.stopped_at IS NULL OR r.observed_at<=a.stopped_at)
   UNION ALL
   SELECT d.observed_at, d.delivery_id, d.observation_id,
-   CASE WHEN disposition.delivered AND COALESCE(d.injected_unit,'utf8_bytes')='utf8_bytes' THEN d.injected_bytes END,
-   disposition.delivered, false, true
+   CASE WHEN (disposition.delivered OR d.expansion_reason='` + injection.Marker + `') AND COALESCE(d.injected_unit,'utf8_bytes')='utf8_bytes' THEN d.injected_bytes END,
+   disposition.delivered, false, true,
+   CASE WHEN d.expansion_reason='` + injection.Marker + `' THEN d.hook_event END
   FROM cairn.delivery_observation d
   CROSS JOIN LATERAL (
-   SELECT d.disposition IN ('full','compact','digest') AND d.expansion_reason IS DISTINCT FROM 'digest_claim' AS delivered
+   SELECT d.disposition IN ('full','compact','digest') AND d.expansion_reason IS DISTINCT FROM 'digest_claim'
+    AND d.expansion_reason IS DISTINCT FROM '` + injection.Marker + `' AS delivered
   ) disposition
   WHERE d.repo=a.repo AND d.native_session_id=a.native_session_id AND d.harness=a.harness
    AND d.observed_at>=a.started_at AND (a.stopped_at IS NULL OR d.observed_at<=a.stopped_at)
+ ), interval_rows AS (
+  SELECT * FROM observations
+  WHERE observed_at>=a.counting_since AND observed_at IS DISTINCT FROM a.last_compaction_at
+ ), paths AS (
+  SELECT injection_path, count(*) AS writes, sum(measured_bytes)::bigint AS bytes
+  FROM interval_rows
+  WHERE injection_path IS NOT NULL AND measured_bytes>0
+  GROUP BY injection_path
  ), current_interval AS (
   SELECT COALESCE(
     max(measured_bytes) FILTER (WHERE delivery_row),
@@ -180,13 +200,13 @@ CROSS JOIN LATERAL (
    bool_or(delivered) AS delivered,
    bool_or(ordinary_recall AND measured_bytes IS NOT NULL) AS metered_recall,
    bool_or(ordinary_recall AND measured_bytes>0) AS injected_recall
-  FROM observations
-  WHERE observed_at>=a.counting_since AND observed_at IS DISTINCT FROM a.last_compaction_at
+  FROM interval_rows WHERE injection_path IS NULL
   GROUP BY delivery_id IS NOT NULL, COALESCE(delivery_id, observation_id)
  )
  SELECT sum(measured_bytes)::bigint AS injected_bytes,
   NULLIF(count(*) FILTER (WHERE delivered), 0) AS deliveries,
   CASE WHEN bool_or(metered_recall) THEN count(*) FILTER (WHERE injected_recall) END AS recalls,
+  (SELECT jsonb_object_agg(injection_path, jsonb_build_object('count',writes,'bytes',bytes)) FROM paths) AS paths,
   (SELECT max(observed_at) FROM observations) AS observed_at
  FROM current_interval
 ) totals`

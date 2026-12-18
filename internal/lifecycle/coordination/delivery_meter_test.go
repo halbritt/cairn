@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/halbritt/cairn/core"
+	"github.com/halbritt/cairn/internal/injection"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 	"github.com/halbritt/cairn/localapi"
 	"github.com/jackc/pgx/v5"
@@ -38,6 +39,7 @@ func TestHookEmitsDeliveryObservationPerVisiblePayload(t *testing.T) {
 	var mu sync.Mutex
 	var observations []core.DeliveryObservationRequest
 	var paths []string
+	var writes []core.DeliveryObservationRequest
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -47,8 +49,12 @@ func TestHookEmitsDeliveryObservationPerVisiblePayload(t *testing.T) {
 		var req core.DeliveryObservationRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
 			mu.Lock()
-			paths = append(paths, r.URL.Path)
-			observations = append(observations, req)
+			if req.ExpansionReason == injection.Marker {
+				writes = append(writes, req)
+			} else {
+				paths = append(paths, r.URL.Path)
+				observations = append(observations, req)
+			}
 			mu.Unlock()
 		}
 		w.WriteHeader(200)
@@ -134,10 +140,17 @@ func TestHookEmitsDeliveryObservationPerVisiblePayload(t *testing.T) {
 		return parsed
 	}
 
-	// 1. Empty PreInvocation (banner only, no inbox delivery) must not emit delivery-observation.
-	_ = runHook(cfgPath, "PreInvocation", fmt.Sprintf(`{"conversationId":%q,"workspacePaths":[%q],"modelName":"m"}`, nativeID, root))
+	// 1. A banner is model text but carries no inbox delivery.
+	banner := runHook(cfgPath, "PreInvocation", fmt.Sprintf(`{"conversationId":%q,"workspacePaths":[%q],"modelName":"m"}`, nativeID, root))
+	steps := banner["injectSteps"].([]any)
+	text := steps[0].(map[string]any)["ephemeralMessage"].(string)
 	mu.Lock()
+	if len(writes) != 1 || writes[0].HookEvent != "coordination" || writes[0].NativeSessionID != nativeID || writes[0].InjectedBytes == nil || int(*writes[0].InjectedBytes) != len(text) || writes[0].DeliveryID != "" {
+		mu.Unlock()
+		t.Fatalf("missing or inaccurate banner count: %+v", writes)
+	}
 	if len(observations) != 0 {
+		mu.Unlock()
 		t.Fatalf("expected 0 observations without inbox delivery, got %+v", observations)
 	}
 	mu.Unlock()
@@ -152,6 +165,10 @@ func TestHookEmitsDeliveryObservationPerVisiblePayload(t *testing.T) {
 		t.Fatalf("expected 1 delivery-observation on /v1/delivery-observation, got %d paths=%v", len(observations), paths)
 	}
 	got := observations[0]
+	if len(writes) != 2 || writes[1].HookEvent != "stop" || writes[1].InjectedBytes == nil || int(*writes[1].InjectedBytes) != len(reasonText) {
+		mu.Unlock()
+		t.Fatalf("missing or inaccurate Stop count: %+v", writes)
+	}
 	mu.Unlock()
 	if got.Repo != "/repo" || got.Harness != "agy" || got.HookEvent != "Stop" || got.Disposition != "compact" ||
 		got.DeliveryID != deliveryID || got.AttemptID == "" || got.NativeSessionID != nativeID ||
@@ -168,9 +185,9 @@ func TestHookEmitsDeliveryObservationPerVisiblePayload(t *testing.T) {
 	}
 	_ = runHook(cfgOffPath, "PreInvocation", fmt.Sprintf(`{"conversationId":%q,"workspacePaths":[%q],"modelName":"m"}`, nativeID, root))
 	mu.Lock()
-	countAfter := len(observations)
+	countAfter := len(observations) + len(writes)
 	mu.Unlock()
-	if countAfter != 1 {
+	if countAfter != 3 {
 		t.Fatalf("expected delivery_observations=false to suppress emission, got %d", countAfter)
 	}
 }

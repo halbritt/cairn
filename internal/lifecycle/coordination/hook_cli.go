@@ -16,8 +16,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/halbritt/cairn/internal/injection"
 	"github.com/halbritt/cairn/internal/lifecycle/admission"
 	"github.com/halbritt/cairn/internal/lifecycle/binding"
+	"github.com/halbritt/cairn/internal/lifecycle/injectionmeter"
 	"github.com/halbritt/cairn/internal/lifecycle/journal"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 	"github.com/halbritt/cairn/internal/lifecycle/wake"
@@ -170,12 +172,18 @@ func (c *CLI) writeHookOutput(ctx context.Context, config, event, result *value.
 	if c.Compatibility != nil && value.SameText(config.Get("harness"), "codex") && buf.Len() > 12000 {
 		return 1, nativeRefusal("OUTPUT_LIMIT", "lifecycle context exceeds the native output allowance")
 	}
-	n, err := out.Write(buf.Bytes())
-	if err != nil {
-		return 1, err
+	path := injection.Coordination
+	if value.SameText(event.Get("hook_event_name"), "PostToolUse") {
+		path = injection.Cue
+	} else if value.Truth(result.Get("decision")) {
+		path = injection.Stop
 	}
-	if n != buf.Len() {
-		return 1, io.ErrShortWrite
+	report := injectionmeter.FromConfig(config, event).Reporter(ctx)
+	if err := injection.WriteReply(out, path, buf.Bytes(), report); err != nil {
+		if errors.Is(err, injection.ErrBudget) {
+			return 1, nativeRefusal("OUTPUT_LIMIT", "lifecycle context exceeds the native output allowance")
+		}
+		return 1, err
 	}
 	if actions, ok := ctx.Value(hookOutputActionsKey{}).(*[]func()); ok {
 		for _, action := range *actions {
@@ -954,6 +962,22 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 			if err := c.refuseConflictingCodexWake(ctx, config, state, ns.Path, binding, event, wasIdle); err != nil {
 				return nil, err
 			}
+		}
+	}
+	// A submission alone is not a visible prompt. Count only an accepted
+	// binding after the hook reply succeeds. OpenCode supplies IDs only.
+	if value.Truth(binding) && !value.SameText(config.Get("harness"), "opencode") {
+		path := injection.Wake
+		if value.SameText(config.Get("harness"), "claude") {
+			path = injection.Channel
+		}
+		size := len(nativeText(event.Get("prompt")))
+		if err := path.Check(size); err != nil {
+			return nil, nativePromptRefused("wake exceeds the model input limit")
+		}
+		report := injectionmeter.FromConfig(config, event).Reporter(ctx)
+		if actions, ok := ctx.Value(hookOutputActionsKey{}).(*[]func()); ok && report != nil && size > 0 {
+			*actions = append(*actions, func() { report(path, size) })
 		}
 	}
 	inboxCtx := ctx

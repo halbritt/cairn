@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/halbritt/cairn/internal/injection"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -76,6 +77,16 @@ func (req DeliveryObservationRequest) validate() error {
 	}
 	if req.NativeSessionID != "" && !validTelemetryString(req.NativeSessionID, 256) {
 		return invalid("native_session_id must be bounded non-control text")
+	}
+	if req.ExpansionReason == injection.Marker {
+		// A final write is a separate measurement of the complete text.
+		// It is never an inbox disposition, even on an inbox-bearing turn.
+		limit := injection.Path(req.HookEvent).Limit()
+		if limit == 0 || req.InjectedBytes == nil || *req.InjectedBytes <= 0 || *req.InjectedBytes > int64(limit) ||
+			req.InjectedUnit != "utf8_bytes" || req.Disposition != "full" || req.NativeSessionID == "" ||
+			req.AttemptID != "" || req.DeliveryID != "" || req.SupersededCount != 0 || req.InjectedTokenizer != "" {
+			return invalid("invalid model output observation")
+		}
 	}
 	return nil
 }

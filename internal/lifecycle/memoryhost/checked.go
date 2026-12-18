@@ -16,7 +16,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/halbritt/cairn/internal/injection"
 	"github.com/halbritt/cairn/internal/lifecycle/binding"
+	"github.com/halbritt/cairn/internal/lifecycle/injectionmeter"
 	"github.com/halbritt/cairn/internal/lifecycle/memoryhook"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 )
@@ -152,7 +154,7 @@ func RunChecked(parent context.Context, args []string, input io.Reader, out, dia
 	for k, v := range result.Trace {
 		trace.fields[k] = v
 	}
-	return checkedEmit(result, out, diagnostic)
+	return emitMemory(ctx, snapshot.Config(), event, result, out, diagnostic)
 }
 
 // Only this typed, post-immutable-preflight configuration failure has Source's
@@ -305,4 +307,26 @@ func checkedInput(ctx context.Context, input io.Reader) ([]byte, error) {
 		}
 		return nil, ctx.Err()
 	}
+}
+
+func emitMemory(ctx context.Context, cfg, event *value.Value, result memoryhook.Result, out, diagnostic io.Writer) int {
+	if result.ExitCode != 0 {
+		return checkedEmit(result, out, diagnostic)
+	}
+	path := injection.Memory
+	switch {
+	case value.SameText(event.Get("hook_event_name"), "SessionStart"):
+		path = injection.Start
+	case value.SameText(event.Get("hook_event_name"), "UserPromptSubmit"):
+		path = injection.Prompt
+	}
+	report := injectionmeter.FromConfig(cfg, event).Reporter(ctx)
+	if err := injection.WriteReply(out, path, []byte(result.Stdout), report); err != nil {
+		_, _ = io.WriteString(diagnostic, "Cairn lifecycle diagnostic: phase=output error_class=OutputError\n")
+		return 1
+	}
+	if _, err := io.WriteString(diagnostic, result.Stderr); err != nil {
+		return 1
+	}
+	return 0
 }

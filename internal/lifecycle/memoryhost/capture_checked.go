@@ -120,7 +120,7 @@ func RunCheckedCapture(parent context.Context, args []string, input io.Reader, o
 	for key, v := range result.Trace {
 		trace.fields[key] = v
 	}
-	return checkedEmit(result, out, diagnostic)
+	return emitMemory(ctx, snapshot.Config, event, result, out, diagnostic)
 }
 
 func checkedCaptureCell(config, event *value.Value) bool {

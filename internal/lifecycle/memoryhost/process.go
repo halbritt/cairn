@@ -40,6 +40,7 @@ func Run(ctx context.Context, args []string, input io.Reader, out, diagnostic io
 
 	trace = newTrace(configPath)
 	trace.entry()
+	var config, event *value.Value
 	emit := func(result memoryhook.Result) int {
 		for key, v := range result.Trace {
 			trace.fields[key] = v
@@ -54,21 +55,17 @@ func Run(ctx context.Context, args []string, input io.Reader, out, diagnostic io
 			}
 		}
 
-		if _, err := io.WriteString(out, result.Stdout); err != nil {
+		status := emitMemory(ctx, config, event, result, out, diagnostic)
+		if status != result.ExitCode {
 			trace.fields["outcome"] = "unexpected"
-			return 1
 		}
-		if _, err := io.WriteString(diagnostic, result.Stderr); err != nil {
-			trace.fields["outcome"] = "unexpected"
-			return 1
-		}
-		return result.ExitCode
+		return status
 	}
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
 		return emit(memoryhook.HostFailure(phase, err))
 	}
-	config, err := value.DecodeText(raw, "utf-8", 0)
+	config, err = value.DecodeText(raw, "utf-8", 0)
 	if err != nil {
 		return emit(memoryhook.HostFailure(phase, err))
 	}
@@ -80,7 +77,7 @@ func Run(ctx context.Context, args []string, input io.Reader, out, diagnostic io
 	if len(raw) > 1024*1024 {
 		return emit(memoryhook.InvalidInput(phase, "host event exceeds input limit"))
 	}
-	event, err := value.DecodeBytes(raw, 0)
+	event, err = value.DecodeBytes(raw, 0)
 	if err != nil {
 		return emit(memoryhook.HostFailure(phase, err))
 	}

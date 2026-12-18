@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/halbritt/cairn/internal/installation"
+	"github.com/halbritt/cairn/internal/lifecycle/injectionmeter"
 	"golang.org/x/sys/unix"
 )
 
@@ -444,7 +445,13 @@ func dispatchInstallation(ctx context.Context, opts Options, verified Verified, 
 	if captured != nil {
 		memory = joinCapture(opts.Harness, coordination, memory, captured, diagnostic)
 	}
-	return fitReply(opts.Harness, opts.Event, coordination, memory, diagnostic)
+	result, blocked := fitReply(opts.Harness, opts.Event, coordination, memory, diagnostic)
+	session, _ := event["session_id"].(string)
+	if rec.Harness == installation.HarnessAgy {
+		session, _ = event["conversationId"].(string)
+	}
+	result.target = injectionmeter.Target{Socket: rec.Connection.Socket, TokenFile: rec.Connection.TokenFile, Repo: rec.Connection.Collection, Harness: string(rec.Harness), Session: session}
+	return result, blocked
 }
 
 // hookInputs returns the memory launcher's event name and input and the

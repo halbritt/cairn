@@ -41,7 +41,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/halbritt/cairn/internal/injection"
 	"github.com/halbritt/cairn/internal/installation"
+	"github.com/halbritt/cairn/internal/lifecycle/injectionmeter"
 	"github.com/halbritt/cairn/internal/pluginpkg"
 )
 
@@ -118,8 +120,9 @@ type Options struct {
 // Result is one native reply. Code is 0 unless a launcher deliberately
 // blocked with status 2.
 type Result struct {
-	Reply map[string]any
-	Code  int
+	Reply  map[string]any
+	Code   int
+	target injectionmeter.Target
 }
 
 // Run handles one native hook event and writes its reply.
@@ -143,7 +146,12 @@ func Run(ctx context.Context, opts Options, input io.Reader, out, diagnostic io.
 			code = 2
 			return
 		}
-		_, _ = out.Write(encodeReply(result.Reply, opts.Installation != nil))
+		raw := encodeReply(result.Reply, opts.Installation != nil)
+		if err := injection.WriteReply(out, injection.Joined, raw, result.target.Reporter(ctx)); err != nil {
+			fmt.Fprintln(diagnostic, "Cairn hook: cannot emit the complete bounded reply")
+			code = 1
+			return
+		}
 		code = 0
 	}()
 	result, blocked = handle(ctx, opts, input, diagnostic)
@@ -375,6 +383,10 @@ func runHook(ctx context.Context, harness string, hook Hook, input []byte, until
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, hook.Argv[0], hook.Argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(input), &stdout, &stderr
+	if installed {
+		// Only the outer writer knows what survived fitReply and joinCapture.
+		cmd.Env = append(cmd.Environ(), injectionmeter.JoinedEnv+"=1")
+	}
 	cmd.WaitDelay = waitDelay
 	err := cmd.Run()
 	_, _ = diagnostic.Write(stderr.Bytes())
