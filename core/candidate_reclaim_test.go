@@ -770,42 +770,62 @@ func TestSwapWaitIsBoundedUnderSustainedTraffic(t *testing.T) {
 		stop.Store(true)
 		traffic.Wait()
 	})
-	for i := 0; i < 4; i++ {
+	// Start each transaction before trying the swap. Keep the holders
+	// changing without a gap: a successor must have entered ordinary
+	// admission before its predecessor releases the shared row lock.
+	for range 4 {
+		tx, err := s.begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
 		traffic.Add(1)
-		go func(i int) {
+		go func() {
 			defer traffic.Done()
-			time.Sleep(time.Duration(i) * 12 * time.Millisecond)
+			defer func() { _ = tx.Rollback(ctx) }()
 			for !stop.Load() {
-				tx, err := s.begin(ctx)
+				time.Sleep(50 * time.Millisecond)
+				next, err := s.begin(ctx)
 				if err != nil {
 					t.Error(err)
 					return
 				}
-				time.Sleep(50 * time.Millisecond)
-				_ = tx.Rollback(ctx)
+				err = tx.Rollback(ctx)
+				tx = next
+				if err != nil {
+					t.Error(err)
+					return
+				}
 				completed.Add(1)
 			}
-		}(i)
+		}()
 	}
+	// Count only work during the bounded attempt, excluding startup and cleanup.
+	swapCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	before := completed.Load()
 	started := time.Now()
-	result := reclaim(t, s, CandidateReclaimRequest{Phase: "swap", LockTimeoutMS: 200, MaxRuntimeSeconds: 2})
+	result, err := s.ReclaimCandidateStorage(swapCtx, CandidateReclaimRequest{
+		Phase: "swap", LockTimeoutMS: 200, MaxRuntimeSeconds: 2, Limits: retentionTestLimits,
+	})
+	if err != nil {
+		t.Fatalf("swap under continuous traffic: %v", err)
+	}
 	elapsed := time.Since(started)
+	during := completed.Load() - before
 	stop.Store(true)
 	traffic.Wait()
+	t.Logf("traffic: swap stopped=%s state=%s after %v, %d transactions completed", result.StoppedBy, result.State, elapsed, during)
 	if elapsed > 20*time.Second {
 		t.Fatalf("swap waited %v past its runtime limit", elapsed)
 	}
-	if completed.Load() < 40 {
-		t.Fatalf("ordinary transactions stalled while the swap waited: %d completed", completed.Load())
+	if during < 40 {
+		t.Fatalf("ordinary transactions stalled while the swap waited: %d completed", during)
 	}
-	t.Logf("traffic: swap stopped=%s state=%s after %v, %d transactions completed", result.StoppedBy, result.State, elapsed, completed.Load())
-	if result.State == candidateReclaimBuilt && result.StoppedBy != "swap_lock_unavailable" {
-		t.Fatalf("unsuccessful swap reported %+v", result)
+	if result.State != candidateReclaimBuilt || result.StoppedBy != "swap_lock_unavailable" {
+		t.Fatalf("expected a blocked swap under continuous traffic, got %+v", result)
 	}
-	if result.State == candidateReclaimBuilt {
-		if finished := reclaim(t, s, CandidateReclaimRequest{Phase: "swap"}); finished.State != candidateReclaimSwapped {
-			t.Fatalf("swap once traffic stopped: %+v", finished)
-		}
+	if finished := reclaim(t, s, CandidateReclaimRequest{Phase: "swap"}); finished.State != candidateReclaimSwapped {
+		t.Fatalf("swap once traffic stopped: %+v", finished)
 	}
 }
 
