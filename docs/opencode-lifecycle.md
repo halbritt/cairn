@@ -81,8 +81,10 @@ waits at most 2 seconds for the tool calls before it makes its own call, so a
 slow or failing tool call neither holds up the model nor costs the step its
 recall; a cue that arrives later is added at a later step of the turn. A recall
 that waited more than 20 seconds behind earlier turn work is dropped from its
-call and a warning is logged. The time limit is 150 seconds for `Stop` and
-`PreCompact` and 30 seconds for the others. `Stop`, `PreCompact` and
+call and a warning is logged. Each call's time limit comes from the table
+the hook budgets with: 35 seconds for `TurnStart`, which runs recall and inbox
+handling, 150 seconds for `Stop` and `PreCompact`, and 30 seconds for the
+others. `Stop`, `PreCompact` and
 `SessionEnd` run in their own process group. A failing hook command is named
 once per fault (for example, it could not start, or it exited with status 3);
 the same fault is named again only after a hook call has worked in between.

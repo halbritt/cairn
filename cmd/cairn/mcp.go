@@ -264,9 +264,11 @@ func installationMCPServer(f *flag.FlagSet, o *mcpOptions, id string, store *ins
 	if o.config.Messaging && rec.Harness == installation.HarnessAgy {
 		// Antigravity has no session ID in tool calls: the server finds its
 		// session from the host process in the coordination state root, which
-		// holds one directory per binding.
+		// holds one directory per binding. Only the record's own binding is
+		// searched, so another installation's session cannot match.
 		if rec.StateDir != "" && filepath.Base(rec.StateDir) == rec.Binding {
 			o.config.CoordinationStateRoot = filepath.Dir(rec.StateDir)
+			o.config.CoordinationBinding = rec.Binding
 		} else if diagnostic != nil {
 			fmt.Fprintf(diagnostic, "cairn mcp: installation %s state_dir does not end in its binding %q; the inbox tools cannot find this session\n", id, rec.Binding)
 		}

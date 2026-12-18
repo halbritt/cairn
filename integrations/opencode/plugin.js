@@ -39,7 +39,12 @@ const FILE_TOOLS = { read: "Read", edit: "Edit", write: "Write" }
 
 // The installed package: one configuration beside this file, one hook command per event.
 const PACKAGE_CONFIG = "cairn.json"
-const PACKAGE_SECONDS = { PreCompact: 150, Stop: 150 } // other events: 30 seconds
+// Seconds per hook call, the hook's own table (internal/pluginpkg codeEvents): a turn
+// start runs recall and inbox handling, and captures save notes.
+const PACKAGE_SECONDS = {
+  SessionStart: 30, UserPromptSubmit: 30, PostToolUse: 30, PostToolUseFailure: 30,
+  TurnStart: 35, TurnEnd: 30, PreCompact: 150, Stop: 150, SessionEnd: 30,
+}
 const PACKAGE_DETACHED = new Set(["PreCompact", "Stop", "SessionEnd"])
 const STAGED_IDS = new Set(["cairn.opencode.memory", "cairn.opencode.coordination"])
 // The package registers Cairn's tool server under this name; OpenCode marks each of

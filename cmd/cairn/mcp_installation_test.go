@@ -273,7 +273,7 @@ func TestMCPInstallationTakesItsConnectionFromTheRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.Close()
-	if o.config.CoordinationStateRoot != filepath.Dir(agy.StateDir) || o.config.ClientHarness != "agy" {
+	if o.config.CoordinationStateRoot != filepath.Dir(agy.StateDir) || o.config.CoordinationBinding != agy.Binding || o.config.ClientHarness != "agy" {
 		t.Fatalf("agy installation config %+v", o.config)
 	}
 	other := agy
@@ -287,7 +287,7 @@ func TestMCPInstallationTakesItsConnectionFromTheRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.Close()
-	if o.config.CoordinationStateRoot != "" || !strings.Contains(diagnostic.String(), "state_dir does not end in its binding") {
+	if o.config.CoordinationStateRoot != "" || o.config.CoordinationBinding != "" || !strings.Contains(diagnostic.String(), "state_dir does not end in its binding") {
 		t.Fatalf("agy fell back to a default state root %q (%q)", o.config.CoordinationStateRoot, diagnostic.String())
 	}
 }

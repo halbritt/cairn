@@ -184,10 +184,21 @@ def events(harness, work, session):
         deliver = ("Stop", dict(base, hookEventName="Stop", fullyIdle=True, continuationActive=False,
                                 executionNum=0, terminationReason="NO_TOOL_CALL", error=""))
         return recall, recall, deliver
+    if harness == "opencode":
+        # As the package sends them (integrations/opencode/plugin.js, cairn()): the first
+        # step of a session starts its turn with the startup recall attached, a later
+        # turn start carries a prompt recall.
+        base = dict(session_id=session, cwd=str(work), host_pid=os.getpid(), model="fixture/model")
+        start = ("TurnStart", dict(base, hook_event_name="TurnStart", turn_id="msg_" + uuid.uuid4().hex,
+                                   recall=dict(hook_event_name="SessionStart", source="startup",
+                                               prompt="How do I handle lease expiry?")))
+        later = ("TurnStart", dict(base, hook_event_name="TurnStart", turn_id="msg_" + uuid.uuid4().hex,
+                                   recall=dict(hook_event_name="UserPromptSubmit", prompt="Renew the lease early.")))
+        return start, start, later
     base = dict(session_id=session, cwd=str(work), model="fixture/model")
     recall = ("UserPromptSubmit", dict(base, hook_event_name="UserPromptSubmit",
                                        prompt="How do I handle lease expiry?", turn_id=turn))
-    if harness in ("opencode", "hermes"):
+    if harness == "hermes":
         start = dict(base, hook_event_name="TurnStart", host_pid=os.getpid(), turn_id=turn)
         later = dict(start, turn_id=str(uuid.uuid4()))
         return recall, ("TurnStart", start), ("TurnStart", later)
@@ -215,8 +226,45 @@ def recall_and_inbox(f, harness):
     reply, diagnostic = f.reply(inst, install_id, *deliver)
     require(f.delivered(inst["state_dir"], sent) and "Cairn has a request" in json.dumps(reply),
             f"{harness} {deliver[0]} did not deliver the request: {reply} {diagnostic}")
+    if harness == "opencode":
+        opencode_turn(f, inst, install_id, work, session, deliver[1]["turn_id"], agent)
     print(f"{harness}: --check passed; {recall[0]} recalled the note; {deliver[0]} delivered the inbox request")
     return inst
+
+
+def opencode_turn(f, inst, install_id, work, session, turn, agent):
+    """The rest of an OpenCode turn, each call as the package sends it."""
+    base = dict(session_id=session, cwd=str(work), host_pid=os.getpid())
+    note = work / "notes.txt"
+    note.write_text("lease notes\n")
+    calls = (
+        # A finished file tool: memory observes the file, and the turn asks for its cue.
+        ("PostToolUse", dict(base, hook_event_name="PostToolUse", turn_id=turn, tool_name="Read",
+                             tool_input=dict(file_path=str(note)))),
+        ("PostToolUse", dict(base, hook_event_name="PostToolUse", turn_id=turn)),
+        ("PostToolUseFailure", dict(base, hook_event_name="PostToolUseFailure", turn_id=turn, error="denied")),
+        # A recall for a later step of the same turn, alone.
+        ("UserPromptSubmit", dict(base, hook_event_name="UserPromptSubmit", prompt="And the lease?")),
+        ("TurnEnd", dict(base, hook_event_name="TurnEnd", turn_id=turn)),
+        ("Stop", dict(base, hook_event_name="Stop", messages=[])),
+        ("PreCompact", dict(base, hook_event_name="PreCompact", messages=[])),
+    )
+    for name, event in calls:
+        result = f.hook(inst, install_id, name, event)
+        require(result.returncode == 0 and isinstance(json.loads(result.stdout), dict),
+                f"opencode {name}: {result.returncode} {result.stdout!r} {result.stderr!r}")
+    # A recall alone runs memory only; the note was supplied earlier in this session,
+    # so the search runs without offering it again.
+    reply = json.loads(f.hook(inst, install_id, "UserPromptSubmit",
+                              dict(base, hook_event_name="UserPromptSubmit", prompt="How do I handle lease expiry?")).stdout)
+    require("cairn.hook-recall-compact/1" in json.dumps(reply) and "Cairn has a" not in json.dumps(reply),
+            f"opencode UserPromptSubmit did not recall alone: {reply}")
+    result = f.hook(inst, install_id, "SessionEnd", dict(base, hook_event_name="SessionEnd", turn_id=turn))
+    require(result.returncode == 0 and json.loads(result.stdout) == {},
+            f"opencode SessionEnd: {result.returncode} {result.stdout!r} {result.stderr!r}")
+    left = [a for a in f.agents("opencode", "opencode") if a["agent_id"] == agent["agent_id"]]
+    require(not left or not left[0].get("online", True) or left[0].get("stopped"),
+            f"opencode SessionEnd did not leave: {left}")
 
 
 def inactive(f):

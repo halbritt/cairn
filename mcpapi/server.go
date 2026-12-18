@@ -44,6 +44,9 @@ type Config struct {
 	EventsDir             string
 	NativeSessionID       string
 	CoordinationStateRoot string
+	// CoordinationBinding limits the host-process lookup to this one binding
+	// directory under CoordinationStateRoot. Empty searches every binding.
+	CoordinationBinding string
 	// WriterNativeSessionID names the host conversation for ordinary memory
 	// writes when the session inbox tools are off. It attributes a write to the
 	// conversation's registered session, if any, for campaign routing; it gives
@@ -94,6 +97,10 @@ func (c Config) Validate() error {
 	}
 	if c.CoordinationStateRoot != "" && !filepath.IsAbs(c.CoordinationStateRoot) {
 		return fmt.Errorf("coordination state root must be an absolute path")
+	}
+	if c.CoordinationBinding != "" && (c.CoordinationStateRoot == "" || c.CoordinationBinding == "." || c.CoordinationBinding == ".." ||
+		len(c.CoordinationBinding) > 255 || strings.ContainsAny(c.CoordinationBinding, "/\x00") || !utf8.ValidString(c.CoordinationBinding)) {
+		return fmt.Errorf("a coordination binding must be one directory name under the coordination state root")
 	}
 	if strings.TrimSpace(c.Scope.Repo) == "" || c.Scope.Repo == "*" {
 		return fmt.Errorf("MCP requires an explicit repository")

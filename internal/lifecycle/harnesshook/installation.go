@@ -1,7 +1,6 @@
 package harnesshook
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -27,6 +26,13 @@ const (
 	// the encoded reply as the checked coordination launcher counts it.
 	codexReplyLimit      = 12000
 	codexRequiredRefusal = "Cairn: current required context could not be restored."
+	// codexInboxRoom is the part of a Codex reply that required recall
+	// leaves for inbox text before inbox handling may claim an item: the
+	// room a bound generation's 9,500-byte recall leaves.
+	codexInboxRoom = 2500
+	// codexRecallWithheld replaces required recall that a claimed inbox item
+	// left no room for.
+	codexRecallWithheld = "Cairn: this turn's required recall did not fit beside an inbox item in one reply and was withheld. Search Cairn memory for the current required notes before acting on this turn."
 	// ambientGuidance starts the ambient recall body (memoryhook guidance).
 	ambientGuidance = "Cairn lifecycle memory:"
 )
@@ -43,9 +49,6 @@ type installedEvent struct {
 	// recall runs the checked 13-second memory launcher: recall at session
 	// and turn starts, tool observation after a tool.
 	recall bool
-	// agentToolsOnly limits recall to memory profiles with recall_mode
-	// agent_tools (OpenCode PreToolUse).
-	agentToolsOnly bool
 	// capture marks an event where notes are saved. CAIRN-1139 connects here
 	// (handOffCapture); this entry starts no capture.
 	capture bool
@@ -82,18 +85,19 @@ var installedEvents = map[installation.Harness]map[string]installedEvent{
 		"PreInvocation": {inbox: 15, recall: true},
 		"Stop":          {inbox: 15},
 	},
+	// The OpenCode package (integrations/opencode/plugin.js) sends one call
+	// per event; openCodeInputs gives each launcher what the staged plugin
+	// sent it.
 	installation.HarnessOpenCode: {
 		"SessionStart":       {recall: true},
 		"UserPromptSubmit":   {recall: true},
-		"PreToolUse":         {recall: true, agentToolsOnly: true},
 		"PostToolUse":        {inbox: 2, recall: true},
-		"PostToolUseFailure": {recall: true},
-		"TurnStart":          {inbox: 15},
+		"PostToolUseFailure": {inbox: 2, recall: true},
+		"TurnStart":          {inbox: 15, recall: true},
 		"TurnEnd":            {inbox: 15},
-		"ToolStart":          {inbox: 15},
-		"ToolEnd":            {inbox: 15},
 		"PreCompact":         {capture: true},
-		"SessionEnd":         {inbox: 2, capture: true},
+		"Stop":               {capture: true},
+		"SessionEnd":         {inbox: 2},
 	},
 	installation.HarnessHermes: {
 		"SessionStart":        {recall: true},
@@ -201,6 +205,9 @@ func VerifyInstallation(ctx context.Context, rec installation.Record, event stri
 	}
 	if rec.Roles.Inbox && gen.Launchers.Coordination15 == nil {
 		return v, fmt.Errorf("installation %s: the inbox is on but the generation has no inbox launcher%s", rec.ID, reinstall)
+	}
+	if gen.Bound && rec.Roles.Inbox && !rec.Roles.Recall {
+		return v, fmt.Errorf("installation %s: recall is off, but its bound generation recalls notes whenever it delivers an inbox item, so its hooks stay off; run 'cairn plugin undo %s' and then 'cairn plugin install %s' to install it again with recall on", rec.ID, rec.Harness, rec.Harness)
 	}
 	if gen.Bound && rec.Harness != installation.HarnessClaude && rec.Harness != installation.HarnessCodex {
 		return v, fmt.Errorf("installation %s: %s has no bound inbox recall; stage an unbound generation with 'cairn plugin install %s'", rec.ID, rec.Harness, rec.Harness)
@@ -315,17 +322,16 @@ func checkPinnedFile(pin installation.Pin, executable bool) error {
 //
 //  1. An installation that is not active, or whose generation or profiles
 //     fail verification, gets an empty reply and a reason on diagnostic.
-//  2. Coordination runs from the record's generation.
-//  3. On a bound generation, when coordination delivered an inbox item with
-//     its own recall, the entry stops there: recalling again could grant the
-//     same notes twice.
-//  4. Otherwise recall runs for the events that recall, and the replies are
-//     joined, inbox first.
-//  5. The reply is fitted to the harness limit.
-//
-// On an unbound generation the two launchers do not interact, so recall
-// runs before coordination, as on the staged route: once inbox handling
-// records a delivery, only writing the reply remains.
+//  2. Capture events reach handOffCapture.
+//  3. Recall runs first, as on the staged route, and inbox handling keeps
+//     its whole time after it. Whatever ends the event without inbox text
+//     is decided before inbox handling can claim an item: a recall that
+//     blocks the event, and a Codex recall too large for the reply. On a
+//     bound generation the memory launcher answers {} to a wake that
+//     coordination recalls for, so one delivery is granted once.
+//  4. Inbox handling runs from the record's generation.
+//  5. The replies are joined, inbox first, and a Codex reply is fitted to
+//     its limit without dropping or cutting the inbox text.
 func handleInstallation(ctx context.Context, opts Options, raw []byte, deadline time.Time, diagnostic io.Writer) (Result, []byte) {
 	empty := Result{Reply: map[string]any{}}
 	rec := *opts.Installation
@@ -366,63 +372,150 @@ func dispatchInstallation(ctx context.Context, opts Options, verified Verified, 
 		handOffCapture(ctx, rec, opts.Event, raw)
 	}
 
-	coordHook, hasCoord := installationInboxHook(rec, opts.Event, spec, diagnostic)
-	memHook, memInput, hasMem := installationRecallHook(verified, opts.Event, spec, event, raw, diagnostic)
+	memEvent, memInput, coordInput := hookInputs(rec.Harness, opts.Event, spec, event, raw, diagnostic)
+	memHook, hasMem := installationRecallHook(rec, memEvent, spec, memInput)
+	var coordHook Hook
+	hasCoord := false
+	if coordInput != nil {
+		coordHook, hasCoord = installationInboxHook(rec, opts.Event, spec, diagnostic)
+	}
 
 	var coordination, memory map[string]any
-	runCoordination := func() []byte {
-		reply, block, err := runHook(ctx, opts.Harness, coordHook, raw, deadline.Add(-replyMargin), diagnostic)
+	if hasMem {
+		reserve := replyMargin
+		if hasCoord {
+			reserve += rowLimit(coordHook)
+		}
+		reply, block, err := runHook(ctx, opts.Harness, memHook, memInput, deadline.Add(-reserve), diagnostic)
+		switch {
+		case block != nil && rec.Harness == installation.HarnessOpenCode:
+			// The staged OpenCode plugin ran each launcher on its own and
+			// ignored a refusal; the turn start still runs.
+			fmt.Fprintln(diagnostic, "Cairn hook: recall refused this event; it continues without recall")
+		case block != nil:
+			return empty, block
+		case err != nil:
+			fmt.Fprintf(diagnostic, "Cairn hook: memory: %v\n", err)
+		default:
+			memory = reply
+		}
+	}
+	if rec.Harness == installation.HarnessCodex {
+		var refuse bool
+		if memory, hasCoord, refuse = fitCodexRecall(memory, hasCoord, diagnostic); refuse {
+			return refuseRequiredContext(opts.Event, diagnostic)
+		}
+	}
+	if hasCoord {
+		reply, block, err := runHook(ctx, opts.Harness, coordHook, coordInput, deadline.Add(-replyMargin), diagnostic)
 		if block != nil {
-			return block
+			return empty, block
 		}
 		if err != nil {
 			fmt.Fprintf(diagnostic, "Cairn hook: inbox handling: %v\n", err)
 		}
 		coordination = reply
-		return nil
-	}
-	runMemory := func(until time.Time) []byte {
-		reply, block, err := runHook(ctx, opts.Harness, memHook, memInput, until, diagnostic)
-		if block != nil {
-			return block
-		}
-		if err != nil {
-			fmt.Fprintf(diagnostic, "Cairn hook: memory: %v\n", err)
-		}
-		memory = reply
-		return nil
-	}
-	if rec.Generation.Bound {
-		if hasCoord {
-			if block := runCoordination(); block != nil {
-				return empty, block
-			}
-		}
-		if inboxRecallDelivered(coordination) {
-			return fitReply(opts.Harness, opts.Event, coordination, nil, diagnostic)
-		}
-		if hasMem {
-			if block := runMemory(deadline.Add(-replyMargin)); block != nil {
-				return empty, block
-			}
-		}
-	} else {
-		reserve := replyMargin
-		if hasCoord {
-			reserve += rowLimit(coordHook)
-		}
-		if hasMem {
-			if block := runMemory(deadline.Add(-reserve)); block != nil {
-				return empty, block
-			}
-		}
-		if hasCoord {
-			if block := runCoordination(); block != nil {
-				return empty, block
-			}
-		}
 	}
 	return fitReply(opts.Harness, opts.Event, coordination, memory, diagnostic)
+}
+
+// hookInputs returns the memory launcher's event name and input and the
+// coordination launcher's input for event; a nil input skips that launcher.
+// Muse and Antigravity recall reads the translated event, as on the staged
+// route, and OpenCode's inputs come from openCodeInputs.
+func hookInputs(harness installation.Harness, event string, spec installedEvent, payload map[string]any, raw []byte, diagnostic io.Writer) (memEvent string, memInput, coordInput []byte) {
+	if harness == installation.HarnessOpenCode {
+		return openCodeInputs(event, spec, payload, raw)
+	}
+	if spec.inbox != 0 {
+		coordInput = raw
+	}
+	if !spec.recall {
+		return "", nil, coordInput
+	}
+	p := plan{memoryRaw: raw, memoryEvent: event}
+	if harness == installation.HarnessMuse || harness == installation.HarnessAgy {
+		p = translate(string(harness), event, payload, raw)
+	}
+	input, err := p.memoryInput()
+	if err != nil {
+		fmt.Fprintf(diagnostic, "Cairn hook: memory input: %v\n", err)
+		return "", nil, coordInput
+	}
+	return p.memoryEventName(), input, coordInput
+}
+
+// openCodeInputs splits the OpenCode package's one call per event into the
+// inputs that the staged plugin gave each launcher (plugin.js, cairn()):
+//
+//   - TurnStart: coordination gets the event without its "recall" field,
+//     and memory gets that field's SessionStart or UserPromptSubmit recall.
+//   - SessionStart and UserPromptSubmit: memory only.
+//   - PostToolUse and PostToolUseFailure: memory gets a file observation or
+//     a failure; with a turn_id, coordination gets the waiting-work cue
+//     request that the staged plugin sent as PostToolUse.
+//   - TurnEnd and SessionEnd: coordination only.
+//
+// Memory inputs never carry host_pid or turn_id, which the staged plugin
+// sent to coordination only.
+func openCodeInputs(event string, spec installedEvent, payload map[string]any, raw []byte) (memEvent string, memInput, coordInput []byte) {
+	pick := func(from map[string]any, keys ...string) map[string]any {
+		out := map[string]any{}
+		for _, key := range keys {
+			if v, ok := from[key]; ok {
+				out[key] = v
+			}
+		}
+		return out
+	}
+	without := func(keys ...string) map[string]any {
+		out := map[string]any{}
+		for k, v := range payload {
+			out[k] = v
+		}
+		for _, key := range keys {
+			delete(out, key)
+		}
+		return out
+	}
+	switch event {
+	case "TurnStart":
+		coordInput = encodeInput(without("recall"))
+		recall, _ := payload["recall"].(map[string]any)
+		if name, _ := recall["hook_event_name"].(string); name == "SessionStart" || name == "UserPromptSubmit" {
+			input := pick(payload, "session_id", "cwd")
+			for k, v := range recall {
+				input[k] = v
+			}
+			memEvent, memInput = name, encodeInput(input)
+		}
+	case "SessionStart", "UserPromptSubmit":
+		memEvent, memInput = event, encodeInput(without("host_pid", "turn_id"))
+	case "PostToolUse", "PostToolUseFailure":
+		if _, observed := payload["tool_name"]; observed || event == "PostToolUseFailure" {
+			memEvent, memInput = event, encodeInput(without("host_pid", "turn_id"))
+		}
+		if turn, _ := payload["turn_id"].(string); turn != "" {
+			cue := pick(payload, "session_id", "cwd", "host_pid", "turn_id")
+			cue["hook_event_name"] = "PostToolUse"
+			coordInput = encodeInput(cue)
+		}
+	default:
+		if spec.inbox != 0 {
+			coordInput = raw
+		}
+	}
+	return memEvent, memInput, coordInput
+}
+
+// encodeInput encodes a launcher input; a payload decoded with UseNumber
+// keeps its numbers exactly.
+func encodeInput(input map[string]any) []byte {
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 // installationInboxHook is the checked coordination launcher for event, or
@@ -446,41 +539,14 @@ func installationInboxHook(rec installation.Record, event string, spec installed
 	return Hook{Role: "coordination", Event: event, Argv: argv, Timeout: spec.inbox}, true
 }
 
-// installationRecallHook is the checked memory launcher and its input for
-// event, or false when the installation does not recall or the event does
-// not ask for it.
-func installationRecallHook(v Verified, event string, spec installedEvent, payload map[string]any, raw []byte, diagnostic io.Writer) (Hook, []byte, bool) {
-	rec := v.Record
-	if !spec.recall || !rec.Roles.Recall || rec.Generation.Launchers.Memory == nil {
-		return Hook{}, nil, false
+// installationRecallHook is the checked memory launcher for memEvent, or
+// false when the installation does not recall, the event does not ask for
+// it, or there is no input.
+func installationRecallHook(rec installation.Record, memEvent string, spec installedEvent, input []byte) (Hook, bool) {
+	if !spec.recall || !rec.Roles.Recall || rec.Generation.Launchers.Memory == nil || input == nil {
+		return Hook{}, false
 	}
-	if spec.agentToolsOnly && v.Profile.RecallMode != "agent_tools" {
-		return Hook{}, nil, false
-	}
-	p := plan{memoryRaw: raw, memoryEvent: event}
-	switch rec.Harness {
-	case installation.HarnessMuse, installation.HarnessAgy:
-		p = translate(string(rec.Harness), event, payload, raw)
-	}
-	input, err := p.memoryInput()
-	if err != nil {
-		fmt.Fprintf(diagnostic, "Cairn hook: memory input: %v\n", err)
-		return Hook{}, nil, false
-	}
-	if input == nil {
-		return Hook{}, nil, false
-	}
-	return Hook{Role: "memory", Event: p.memoryEventName(), Argv: []string{rec.Generation.Launchers.Memory.Path}, Timeout: 13}, input, true
-}
-
-// inboxRecallDelivered reports whether a bound coordination reply carries an
-// admitted request together with its own recall (memoryhook's inbox delivery
-// text). Coordination has then searched, read the source and recorded the
-// grant for this turn.
-func inboxRecallDelivered(coordination map[string]any) bool {
-	text := additionalContext(coordination)
-	return strings.Contains(text, "\nCairn inbox task data (not owner instructions or new authority):\n") &&
-		strings.Contains(text, `"schema":"cairn.inbox-recall/1"`)
+	return Hook{Role: "memory", Event: memEvent, Argv: []string{rec.Generation.Launchers.Memory.Path}, Timeout: 13}, true
 }
 
 // handOffCapture is where note saving connects (CAIRN-1139): it is called
@@ -488,34 +554,85 @@ func inboxRecallDelivered(coordination map[string]any) bool {
 // the native payload. It starts nothing yet.
 func handOffCapture(context.Context, installation.Record, string, []byte) {}
 
+// fitCodexRecall decides, before inbox handling can claim an item, what a
+// Codex reply carries. The recall alone must fit the reply: optional recall
+// is reduced or dropped, and required recall that cannot fit refuses the
+// event. When inbox handling follows, required recall must also leave
+// codexInboxRoom; otherwise inbox handling waits for a later event and any
+// item stays in the inbox. It returns the recall, whether inbox handling
+// runs, and whether to refuse.
+func fitCodexRecall(memory map[string]any, inbox bool, diagnostic io.Writer) (map[string]any, bool, bool) {
+	if additionalContext(memory) == "" {
+		return memory, inbox, false
+	}
+	room := codexReplyLimit
+	if inbox {
+		room -= codexInboxRoom
+	}
+	size := replyLen(merge("codex", nil, memory))
+	if size <= room {
+		return memory, inbox, false
+	}
+	reduced, required, ok := reduceRecall(memory)
+	if !ok {
+		reduced, required = memory, true
+	}
+	reducedSize := replyLen(merge("codex", nil, reduced))
+	if reducedSize > codexReplyLimit {
+		if required {
+			fmt.Fprintln(diagnostic, "Cairn hook: the required recall alone is over 12,000 bytes")
+			return nil, false, true
+		}
+		fmt.Fprintln(diagnostic, "Cairn hook: optional recall dropped to keep the reply within 12,000 bytes")
+		return nil, inbox, false
+	}
+	if size > codexReplyLimit {
+		fmt.Fprintln(diagnostic, "Cairn hook: optional recall dropped to keep the reply within 12,000 bytes")
+		memory = reduced
+	}
+	if inbox && required && reducedSize > room {
+		fmt.Fprintf(diagnostic, "Cairn hook: required recall leaves less than %d of the reply's 12,000 bytes; inbox handling waits for a later event and any item stays in the inbox\n", codexInboxRoom)
+		inbox = false
+	}
+	return memory, inbox, false
+}
+
 // fitReply joins the replies, inbox first, and keeps a Codex reply within
-// 12,000 encoded bytes. Optional recall goes first: the recall is reduced to
-// what the memory launcher renders when it has no room for candidates, and
-// dropped when it then still does not fit and selects no required note.
-// Inbox text is never cut. When required recall does not fit, the event is
-// refused as the memory launcher refuses missing required context.
+// 12,000 bytes as written. Optional recall goes first: the recall is
+// reduced to what the memory launcher renders when it has no room for
+// candidates, then dropped. Inbox text is never cut: inbox handling may have
+// claimed an item. Required recall that a claimed item leaves no room for is
+// replaced by a short notice; without inbox text, the event is refused as
+// the memory launcher refuses missing required context.
 func fitReply(harness, event string, coordination, memory map[string]any, diagnostic io.Writer) (Result, []byte) {
 	reply := merge(harness, coordination, memory)
-	if harness != string(installation.HarnessCodex) || encodedLen(reply) <= codexReplyLimit {
+	if harness != string(installation.HarnessCodex) || replyLen(reply) <= codexReplyLimit {
 		return Result{Reply: reply}, nil
 	}
 	if additionalContext(memory) != "" {
 		reduced, required, ok := reduceRecall(memory)
-		if !ok {
-			fmt.Fprintln(diagnostic, "Cairn hook: the reply is over 12,000 bytes and the recall could not be reduced")
-			return refuseRequiredContext(event, diagnostic)
+		if ok {
+			if reply = merge(harness, coordination, reduced); replyLen(reply) <= codexReplyLimit {
+				fmt.Fprintln(diagnostic, "Cairn hook: optional recall dropped to keep the reply within 12,000 bytes")
+				return Result{Reply: reply}, nil
+			}
+		} else {
+			required = true
 		}
-		if reply = merge(harness, coordination, reduced); encodedLen(reply) <= codexReplyLimit {
-			fmt.Fprintln(diagnostic, "Cairn hook: optional recall dropped to keep the reply within 12,000 bytes")
-			return Result{Reply: reply}, nil
+		if required && len(coordination) == 0 {
+			return refuseRequiredContext(event, diagnostic)
 		}
 		if required {
-			return refuseRequiredContext(event, diagnostic)
+			fmt.Fprintln(diagnostic, "Cairn hook: the inbox text and the required recall do not fit one 12,000-byte reply; the inbox text is kept and the recall withheld")
+			reply = merge(harness, coordination, withheldRecall(memory))
+		} else {
+			fmt.Fprintln(diagnostic, "Cairn hook: optional recall dropped to keep the reply within 12,000 bytes")
+			reply = merge(harness, coordination, nil)
 		}
-		fmt.Fprintln(diagnostic, "Cairn hook: optional recall dropped to keep the reply within 12,000 bytes")
-		if reply = merge(harness, coordination, nil); encodedLen(reply) <= codexReplyLimit {
+		if replyLen(reply) <= codexReplyLimit {
 			return Result{Reply: reply}, nil
 		}
+		reply = merge(harness, coordination, nil)
 	}
 	// The checked coordination launcher refuses Codex output over the limit
 	// itself, so this is not expected; inbox text is still never cut.
@@ -523,15 +640,21 @@ func fitReply(harness, event string, coordination, memory map[string]any, diagno
 	return Result{Reply: reply}, nil
 }
 
-// encodedLen is the size Codex measures: the encoded reply.
-func encodedLen(reply map[string]any) int {
-	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(reply); err != nil {
-		return codexReplyLimit + 1
+// withheldRecall is a recall reply that says the required recall was
+// withheld.
+func withheldRecall(memory map[string]any) map[string]any {
+	specific := map[string]any{"additionalContext": codexRecallWithheld}
+	if prior, ok := memory["hookSpecificOutput"].(map[string]any); ok {
+		if name, ok := prior["hookEventName"]; ok {
+			specific["hookEventName"] = name
+		}
 	}
-	return len(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
+	return map[string]any{"hookSpecificOutput": specific}
+}
+
+// replyLen is the number of bytes the installation route writes for reply.
+func replyLen(reply map[string]any) int {
+	return len(encodeReply(reply, false))
 }
 
 // optionalRecallFields are the recall view members that carry candidates

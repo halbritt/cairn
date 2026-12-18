@@ -868,6 +868,37 @@ func TestHostProcessIdentityResolution(t *testing.T) {
 		}
 	})
 
+	t.Run("a binding limits the lookup to its own directory", func(t *testing.T) {
+		// The hermes binding's session is the closer ancestor, and wins
+		// above; limited to agy-one, the lookup cannot select it.
+		ancestors := func() ([]HostProcess, error) {
+			return []HostProcess{{PID: 4000, Start: 700, Boot: "boot-1"}, hermesProc, agyProc}, nil
+		}
+		agy := newMessagingFixture(t, Config{CoordinationStateRoot: root, CoordinationBinding: "agy-one", HostAncestors: ancestors})
+		self := agy.ok(t, "cairn_agents", map[string]any{"agent": "self"})["agents"].([]any)[0].(map[string]any)
+		if self["agent_id"] != selfAgent || self["execution_id"] != selfExecution {
+			t.Fatalf("binding agy-one resolved another binding's session: %v", self)
+		}
+		hermesOnly := newMessagingFixture(t, Config{CoordinationStateRoot: root, CoordinationBinding: "hermes-one",
+			HostAncestors: func() ([]HostProcess, error) { return []HostProcess{agyProc}, nil }})
+		hermesOnly.refused(t, "cairn_inbox", map[string]any{"peek": true}, "IDENTITY_UNKNOWN")
+		scope := core.Scope{Repo: "orchard", TaskID: "agy/run", RunID: "run"}
+		if err := (Config{Scope: scope, AvailableTokens: 32000, Messaging: true, CoordinationStateRoot: root, CoordinationBinding: "agy-one"}).Validate(); err != nil {
+			t.Fatalf("valid binding refused: %v", err)
+		}
+		for _, config := range []Config{
+			{Scope: scope, AvailableTokens: 32000, Messaging: true, CoordinationStateRoot: root, CoordinationBinding: ".."},
+			{Scope: scope, AvailableTokens: 32000, Messaging: true, CoordinationStateRoot: root, CoordinationBinding: "."},
+			{Scope: scope, AvailableTokens: 32000, Messaging: true, CoordinationStateRoot: root, CoordinationBinding: "agy-one/x"},
+			{Scope: scope, AvailableTokens: 32000, Messaging: true, CoordinationStateRoot: root, CoordinationBinding: "a\x00b"},
+			{Scope: scope, AvailableTokens: 32000, Messaging: true, CoordinationBinding: "agy-one"},
+		} {
+			if err := config.Validate(); err == nil || !strings.Contains(err.Error(), "coordination binding") {
+				t.Errorf("binding %q under %q: %v", config.CoordinationBinding, config.CoordinationStateRoot, err)
+			}
+		}
+	})
+
 	t.Run("multiple online conversations in one host process refuse as ambiguous", func(t *testing.T) {
 		subAgent, subExec := uuid.NewString(), uuid.NewString()
 		writeCoordinationState(t, root, "agy-one", "native-subagent", subAgent, subExec, agyProc, nil)

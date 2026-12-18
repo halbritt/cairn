@@ -96,6 +96,9 @@ func (t messagingTools) selfByHostProcess(ctx context.Context) (core.AgentSessio
 	bindings := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+			if only := t.config.CoordinationBinding; only != "" && entry.Name() != only {
+				continue
+			}
 			bindings = append(bindings, entry.Name())
 		}
 	}

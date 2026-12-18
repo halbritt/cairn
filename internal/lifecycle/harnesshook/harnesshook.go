@@ -140,15 +140,26 @@ func Run(ctx context.Context, opts Options, input io.Reader, out, diagnostic io.
 			code = 2
 			return
 		}
-		raw, err := json.Marshal(result.Reply)
-		if err != nil {
-			raw = []byte("{}")
-		}
-		_, _ = out.Write(append(raw, '\n'))
+		_, _ = out.Write(encodeReply(result.Reply, opts.Installation == nil))
 		code = 0
 	}()
 	result, blocked = handle(ctx, opts, input, diagnostic)
 	return 0
+}
+
+// encodeReply is the exact output for one reply: compact JSON and a newline.
+// The staged route keeps json.Marshal's escaping of '<', '>' and '&'. The
+// installation route writes them as they are, so that the Codex reply limit
+// is measured on the bytes written and re-encoding a launcher's reply does
+// not grow it.
+func encodeReply(reply map[string]any, escapeHTML bool) []byte {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(escapeHTML)
+	if err := encoder.Encode(reply); err != nil {
+		return []byte("{}\n")
+	}
+	return buf.Bytes()
 }
 
 // handle returns the reply or a deliberate block.

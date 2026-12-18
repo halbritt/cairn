@@ -95,8 +95,10 @@ declare them and `harnesshook.NativeTimeouts` budgets with the same table, so
 the two cannot drift. Muse and Antigravity are measured above. For Claude Code
 and Codex the table declares 35 s for `SessionStart` and `UserPromptSubmit`,
 which run recall and inbox handling, and 20 s for the other events, which run
-at most one of them; these are declarations, not measured limits. Events the
-table does not list, and harnesses without a package timeout, get 30 s.
+at most one of them; these are declarations, not measured limits. OpenCode's
+package code gives each call its limit from the same table (see the
+installation route below). Events the table does not list, and harnesses
+without a package timeout, get 30 s.
 
 ### Repeated callbacks
 
@@ -159,23 +161,32 @@ For one event the entry:
 2. Verifies the installation as `--check` does (below). Any failure gives
    `{}` and the reason on stderr, before any search or inbox call.
 3. Runs the event's steps from the record's generation, with the roles the
-   record turns on: inbox handling with the checked coordination launcher
+   record turns on: recall with the checked 13-second memory launcher first,
+   then inbox handling with the checked coordination launcher
    (`hook --config PATH`, plus `--event EVENT` for Antigravity only, as
-   staged), and recall with the checked 13-second memory launcher. On an
-   unbound generation recall runs first and inbox handling last, as on the
-   staged route. On a bound generation (`inbox_recall_binding`) inbox handling
-   runs first. When it delivered an inbox item with its own recall
-   (`cairn.inbox-recall/1`), the entry stops there, so the item's recall
-   grant is the only one.
-4. Joins the replies, inbox first, and fits a Codex reply to 12,000 encoded
-   bytes. Optional recall goes first: the recall loses its candidates (index
-   entries, candidate bodies and expanded bodies). An ambient recall that then
-   selects nothing is dropped, as the memory launcher renders it, and so is any
-   recall without required context that still does not fit. Inbox text is
-   never cut. Required context, a selected note or a block that
-   restores earlier context, that still does not fit refuses the event as the
-   memory launcher does: exit status 2 at `UserPromptSubmit`,
-   `{"continue":false}` elsewhere.
+   staged), which keeps its whole time limit after recall. Everything that
+   ends the event without inbox text is decided before inbox handling can
+   claim an item: a recall that refuses the event, and a Codex recall too
+   large for the reply (step 4). On a bound generation
+   (`inbox_recall_binding`) the memory launcher answers `{}` to a wake that
+   coordination recalls for, so a delivered item's recall grant is the only
+   one. OpenCode's staged plugin ran each launcher on its own, so there a
+   recall refusal only leaves the event without recall.
+4. Joins the replies, inbox first, and keeps a Codex reply within 12,000
+   bytes, counted on the bytes written: the reply is compact JSON with `<`,
+   `>` and `&` as they are, and a newline. Optional recall goes first: the
+   recall loses its candidates (index entries, candidate bodies and expanded
+   bodies), and an ambient recall that then selects nothing is dropped, as
+   the memory launcher renders it. Required context is a selected note or a
+   block that restores earlier context, and it is never cut. Before inbox
+   handling runs, required context over 12,000 bytes refuses the event as
+   the memory launcher does (exit status 2 at `UserPromptSubmit`,
+   `{"continue":false}` elsewhere), and required context that leaves less
+   than 2,500 bytes is delivered alone: inbox handling waits for a later
+   event and the item stays in the inbox. Inbox text is never cut or
+   dropped. If an item that inbox handling claimed still does not fit beside
+   required context, the recall is replaced by a notice that it was withheld
+   and that the agent should search for the required notes.
 
 The events and their steps follow the staged tables
 (`scripts/stage_lifecycle_hooks.py` and `HARNESS_HOOK_ROWS` in
@@ -187,12 +198,27 @@ The events and their steps follow the staged tables
 | Codex | `SessionStart`, `UserPromptSubmit` | `SessionStart`, `UserPromptSubmit`, `Stop` | `PostToolUse`, `SessionEnd`, `Interrupt` | `PreCompact`, `Stop` |
 | Muse | `SessionStart`, `UserPromptSubmit` | `SessionStart`, `UserPromptSubmit`, `Stop` | `SessionEnd` | `PreCompact`, `SessionEnd` |
 | Antigravity | `SessionStart`, `PreInvocation` at `invocationNum` 0 | `PreInvocation`, `Stop` | none | none |
-| OpenCode | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, and `PreToolUse` with `recall_mode` `agent_tools` | `TurnStart`, `TurnEnd`, `ToolStart`, `ToolEnd` | `PostToolUse`, `SessionEnd` | `PreCompact`, `SessionEnd` |
+| OpenCode | `SessionStart`, `UserPromptSubmit`, `TurnStart` (its `recall` field), `PostToolUse`, `PostToolUseFailure` | `TurnStart`, `TurnEnd` | `PostToolUse` and `PostToolUseFailure` with a `turn_id`, `SessionEnd` | `PreCompact`, `Stop` |
 | Hermes | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | `TurnStart`, `TurnEnd`, `ProviderObservation` | `SessionEnd` | `PreCompact`, `SessionEnd` |
 
 A bound generation adopted without a 2-second launcher skips the 2-second
 steps and says so on stderr. Muse and Antigravity payloads are translated as
-on the staged route; the others pass through unchanged. The entry does not
+on the staged route; Claude Code, Codex and Hermes payloads pass through
+unchanged.
+
+The OpenCode package (`integrations/opencode/plugin.js`) sends one call per
+event, and each launcher gets what the staged plugin sent it. A `TurnStart`
+call carries its recall in a `recall` field: coordination gets the call
+without that field, and memory gets the field's `SessionStart` or
+`UserPromptSubmit` recall with the session and directory. A tool call gives
+memory a file observation (`tool_name`) or a failure (`error`), and with a
+`turn_id` asks coordination for its waiting-work cue as `PostToolUse`.
+Memory never receives `host_pid` or `turn_id`. `Stop` and `PreCompact` are
+the package's captures, and `SessionEnd` leaves. The package gives each call
+the time limit that the hook budgets for it, from one table
+(`codeEvents` in `internal/pluginpkg`, `PACKAGE_SECONDS` in plugin.js):
+35 seconds for `TurnStart`, 150 for `Stop` and `PreCompact`, and 30 for the
+others. The entry does not
 write Muse's `sessions/` mark: the installed Muse package runs
 `cairn mcp --installation`, which takes the session from `MUSE_SESSION_ID`
 and never registers one itself.
@@ -216,7 +242,10 @@ file and calls no API. It checks that:
   and collection, and the coordination profile its binding and state
   directory;
 - recall has memory settings, a recall launcher and a hosted destination, and
-  the inbox has an inbox launcher.
+  the inbox has an inbox launcher;
+- a bound generation with the inbox on also has recall on, because it recalls
+  notes whenever it delivers an item. The fix it names is
+  `cairn plugin undo HARNESS` and then `cairn plugin install HARNESS`.
 
 On success it prints exactly `cairn.installation-check/1 ID` and a newline,
 with nothing on stderr, and exits 0. Otherwise it exits 1 with one reason on
@@ -241,8 +270,8 @@ later is offered to no installation until it is named here:
 
 Other tools are neither listed nor callable. Codex groups searches by thread;
 the other harnesses get one task and run per process. Antigravity finds its
-session under the parent of the record's `state_dir`, which must end in the
-binding name. A missing, damaged, `pending` or `off` record serves no tools and
+session from its host process in the record's own `state_dir`, which must end
+in the binding name; the other bindings beside it are never searched. A missing, damaged, `pending` or `off` record serves no tools and
 says why on stderr.
 
 ## Hook selection (staged route)

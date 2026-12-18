@@ -63,16 +63,30 @@ var harnesses = map[string]struct {
 	"hermes":   {"Hermes", "plugin.json", "mcp.json", "", nil},
 }
 
-// NativeTimeouts returns the package-declared hook timeouts in seconds, keyed
-// by harness and native event name.
+// codeEvents are the limits, in seconds, that a package's own code gives
+// each hook call, for harnesses whose events come from code rather than a
+// hook file. The OpenCode package's plugin.js keeps the same values in
+// PACKAGE_SECONDS. A turn start runs recall and inbox handling (13 s + 15 s
+// with margins), and captures save notes.
+var codeEvents = map[string][]hookEvent{
+	"opencode": {{"SessionStart", 30}, {"UserPromptSubmit", 30}, {"PostToolUse", 30}, {"PostToolUseFailure", 30},
+		{"TurnStart", 35}, {"TurnEnd", 30}, {"PreCompact", 150}, {"Stop", 150}, {"SessionEnd", 30}},
+}
+
+// NativeTimeouts returns the hook timeouts in seconds that the packages
+// declare or give each call, keyed by harness and native event name.
 func NativeTimeouts() map[string]map[string]int {
 	out := make(map[string]map[string]int, len(harnesses))
 	for harness, spec := range harnesses {
-		if len(spec.events) == 0 {
+		declared := spec.events
+		if len(declared) == 0 {
+			declared = codeEvents[harness]
+		}
+		if len(declared) == 0 {
 			continue
 		}
-		events := make(map[string]int, len(spec.events))
-		for _, ev := range spec.events {
+		events := make(map[string]int, len(declared))
+		for _, ev := range declared {
 			events[ev.name] = ev.seconds
 		}
 		out[harness] = events
