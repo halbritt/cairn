@@ -242,7 +242,10 @@ Some failures stop the installer before it replaces any binaries. It prints
   existing worker, it runs the staged `cairn serve --check-semantic-rust-config`
   before replacing any binary. This requires a selected worker and checks its
   configuration just as the API would at startup, without opening a database
-  or starting a worker. If the check fails, keep the old release and
+  or starting a worker. The installer checks the default selection under
+  `CAIRN_HOME`. For an explicit API override, run
+  `cairn serve --check-semantic-rust-config --semantic-rust-config /absolute/path/to/config.json`
+  with the new release before restart. If the check fails, keep the old release and
   [stage a compatible worker](semantic-package.md#staging) before retrying.
 
 ## Upgrade
@@ -265,6 +268,8 @@ Some failures stop the installer before it replaces any binaries. It prints
    reason. It adds a retry command unless the identity differs. To move to a
    different identity deliberately, follow
    [package staging and activation](semantic-package.md#staging).
+   If the worker still prevents API startup, [disable the release
+   worker](#check-search-by-meaning) to serve keyword search during recovery.
    Run `cairn version` and check its module version and revision against the
    [release tag](https://github.com/halbritt/cairn/releases).
 3. Apply any required [schema upgrade](operator/maintenance.md#upgrade-the-schema)
