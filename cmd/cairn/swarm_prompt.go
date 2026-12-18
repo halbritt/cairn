@@ -91,9 +91,16 @@ type swarmPromptObservation struct {
 type swarmPromptReader func(ctx context.Context) swarmPromptObservation
 
 const (
-	swarmPromptNone       = "No typed prompt in the client's prompt history"
-	swarmPromptNoHistory  = "The client has no prompt history file"
-	swarmPromptNoHarness  = "Harness keeps no prompt history that this reader reads"
+	swarmPromptNone      = "No typed prompt in the client's prompt history"
+	swarmPromptNoHistory = "The client has no prompt history file"
+	swarmPromptNoHarness = "Harness keeps no prompt history that this reader reads"
+	// Hermes (<home>/.hermes_history, prompt_toolkit's file history) and
+	// OpenCode (<state>/prompt-history.jsonl) keep one typed-prompt history
+	// for all their sessions, and no record names a session. A line matched
+	// by time, directory or newest record could be another session's, so
+	// none is shown (source check of CAIRN-907, 2026-12-18).
+	swarmPromptNoHermes   = "Hermes keeps one prompt history for all its sessions with no session ID, so no typed line can be tied to this session"
+	swarmPromptNoOpenCode = "OpenCode keeps one prompt history for all its sessions with no session ID, so no typed line can be tied to this session"
 	swarmPromptNoHome     = "Session does not name its client's directory"
 	swarmPromptUnopened   = "Prompt history could not be opened read-only"
 	swarmPromptNotOwned   = "Prompt history is not a regular file of this user"
@@ -317,6 +324,10 @@ func findSwarmPromptHistory(session swarmLocalSession) (swarmPromptHistoryFile, 
 			return swarmPromptHistoryFile{}, swarmPromptNoHome
 		}
 		return swarmPromptHistoryFile{home: home, harness: session.Harness}, ""
+	case wake.HarnessHermes:
+		return swarmPromptHistoryFile{}, swarmPromptNoHermes
+	case wake.HarnessOpenCode:
+		return swarmPromptHistoryFile{}, swarmPromptNoOpenCode
 	default:
 		return swarmPromptHistoryFile{}, swarmPromptNoHarness
 	}

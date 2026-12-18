@@ -231,7 +231,7 @@ func (s *swarmServer) lineTask(assignment, task string, p swarmPrompt, held, sen
 		return s.lineSummary(sent), "Latest message sent"
 	}
 	switch reason {
-	case swarmPromptNone, swarmPromptNoHistory, swarmPromptNoHarness, swarmPromptNoHome:
+	case swarmPromptNone, swarmPromptNoHistory, swarmPromptNoHarness, swarmPromptNoHermes, swarmPromptNoOpenCode, swarmPromptNoHome:
 	case "":
 		reason = "No assignment, task, prompt or message summary"
 	default:

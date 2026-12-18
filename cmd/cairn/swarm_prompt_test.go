@@ -203,7 +203,7 @@ func TestSwarmPromptCodexAgyAndOtherHarness(t *testing.T) {
 	if observed.Status != "ok" || observed.Sessions != 4 || len(observed.Prompts) != 3 || observed.Prompts["agent-codex-again"] != codex ||
 		codex.Text != "Port the watcher to Go and keep the Python tests green" || !codex.At.Equal(time.Unix(1795990000, 0)) || codex.Source != "codex prompt history" ||
 		agy.Text != "Route the power stage of the board again" || !agy.At.Equal(swarmPromptMillis(1795990000500)) || agy.Source != "agy prompt history" ||
-		observed.Unknown["agent-hermes"] != swarmPromptNoHarness || len(observed.Unknown) != 1 {
+		observed.Unknown["agent-hermes"] != swarmPromptNoHermes || len(observed.Unknown) != 1 {
 		t.Fatalf("unexpected observation: %+v", observed)
 	}
 	if data, _ := json.Marshal(observed); strings.Contains(string(data), swarmPromptPrivate) {
@@ -701,7 +701,7 @@ func TestSwarmPromptAgyConversationStartedByAnAgent(t *testing.T) {
 	observed := read(t.Context())
 	typed, started, alone := observed.Prompts["agent-lead"], observed.Prompts["agent-helper"], observed.Prompts["agent-orphan"]
 	if observed.Status != "ok" || observed.Sessions != 6 || len(observed.Prompts) != 3 || len(observed.Unknown) != 3 ||
-		observed.Unknown["agent-other-client"] != swarmPromptNoHarness ||
+		observed.Unknown["agent-other-client"] != swarmPromptNoHermes ||
 		typed.Kind != "typed" || typed.Text != "Split the work between two helpers" || typed.From != "" || typed.Source != "agy prompt history" ||
 		started.Kind != "agent message" || started.Text != "Count the [1mtokens[0m of each session" || !started.More || started.From != "agent-lead" ||
 		started.Source != "agy conversation store" || !started.At.Equal(agyTime(2)) ||
@@ -1104,5 +1104,32 @@ func TestSwarmPromptHistoryLinesAreHiddenAndCut(t *testing.T) {
 	writeSwarmWindowFixture(t, filepath.Join(home, swarmPromptHistory), claudePromptRecord(t, swarmPromptClaudeNative, long, swarmPromptBase)+"\n")
 	if got := newPromptHistoryReader(bindings, proc)(t.Context()).Prompts["agent-claude"]; !got.More || utf8.RuneCountInString(got.Text) > swarmPromptRunes || strings.Contains(got.Text, "Zq9") {
 		t.Fatalf("a long newest line: %d characters, more %v", utf8.RuneCountInString(got.Text), got.More)
+	}
+}
+
+// Hermes and OpenCode keep one typed-prompt history for all their sessions,
+// with no session ID in it. Each says so by name, and no line is shown.
+func TestSwarmPromptHermesAndOpenCodeGiveTheirReason(t *testing.T) {
+	root := t.TempDir()
+	bindings, stateDir, proc := makeSwarmHerdrDirectories(t, root)
+	for _, harness := range []string{"hermes", "opencode"} {
+		home := filepath.Join(root, harness)
+		state := filepath.Join(stateDir, harness)
+		if err := os.MkdirAll(state, 0700); err != nil {
+			t.Fatal(err)
+		}
+		writeSwarmHerdrJSON(t, bindings, harness, map[string]any{"harness": harness, "config_home": home, "state_dir": state})
+		fixtureSwarmWindowSession(t, state, proc, harness, "agent-"+harness, "fixture-"+harness, root)
+	}
+	// Histories of the shape each client writes, which hold no session ID.
+	writeSwarmWindowFixture(t, filepath.Join(root, "hermes", ".hermes_history"), "\n# 2026-12-18 09:00:00.000000\n+"+swarmPromptPrivate+"\n")
+	writeSwarmWindowFixture(t, filepath.Join(root, "opencode", "prompt-history.jsonl"), `{"text":"`+swarmPromptPrivate+`","files":[],"agents":[],"skills":[],"pasted":[],"mode":"normal"}`+"\n")
+	observed := newPromptHistoryReader(bindings, proc)(t.Context())
+	if observed.Status != "ok" || len(observed.Prompts) != 0 ||
+		observed.Unknown["agent-hermes"] != swarmPromptNoHermes || observed.Unknown["agent-opencode"] != swarmPromptNoOpenCode {
+		t.Fatalf("unexpected observation: %+v", observed)
+	}
+	if data, _ := json.Marshal(observed); strings.Contains(string(data), swarmPromptPrivate) {
+		t.Fatal("a line from a history without session IDs was taken")
 	}
 }

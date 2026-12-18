@@ -1003,8 +1003,18 @@ The reader records a reason when it cannot supply a line. Common reasons include
   into this session, or its newest record is older than the last 4 MiB
   (Antigravity keeps only its newest 2,000 records). For an Antigravity
   session this also means that no agent message began its conversation.
-- "Harness keeps no prompt history that this reader reads": Hermes and
-  OpenCode.
+- "Hermes keeps one prompt history for all its sessions with no session
+  ID, so no typed line can be tied to this session", and the same for
+  OpenCode. Hermes keeps its typed prompts in `.hermes_history` below its
+  home (prompt_toolkit's file history: a `#` time line, then `+` lines), and
+  OpenCode in `prompt-history.jsonl` below its state directory (`text`,
+  `files`, `agents`, `skills`, `pasted`, `mode`). Neither record names a
+  session, and Cairn registers a session ID. A line chosen by time,
+  directory or newest record could belong to another session, so none is
+  shown. A user message in a client's conversation store can also come from
+  an API rather than a person, so it does not say what someone typed.
+- "Harness keeps no prompt history that this reader reads": any other
+  client.
 - "Session does not name its client's directory", "The client has no prompt
   history file", "Prompt history could not be opened read-only", "Prompt
   history is not a regular file of this user", "Prompt history could not be
