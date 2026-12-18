@@ -71,17 +71,25 @@ for each active subscriber at that transaction's position. Each is independent.
 
 A topic publication bound to a campaign (`campaign`) and without a response
 group is an unaddressed post to that campaign. It creates one delivery
-(single-wake routing). The recipient is the active, filter-matching subscriber
-that is the campaign's root or one of its active members, is not the publisher,
-is not an explicitly stopped session and has not had the event. The one with the
-fewest pending or leased deliveries in the collection is chosen, with ties
-broken by consumer name. Subscribers outside the campaign receive nothing. If
-nobody qualifies, there is no delivery. The request-control sweep moves a
-single-wake delivery to one other qualifying member when its lease lapsed or its
-session stopped before claiming it. The moved delivery becomes `ignored` with
-code `single_wake_rerouted`, and an open reply closure moves with it. Held,
-failed or settled deliveries are never moved. When nobody else qualifies, the
-delivery stays with its consumer. Addressed, role, pool and unbound topic
+(single-wake routing). Eligible recipients are active, filter-matching
+subscribers that are the campaign's root or one of its active members, are not
+the publisher and are not an explicitly stopped session. The eligible set at
+publication is recorded with the event (`cairn.agent_single_wake`). The
+recipient is the eligible consumer with the fewest pending or leased deliveries
+in the collection, with ties broken by consumer name. Subscribers outside the
+campaign receive nothing, and if nobody is eligible there is no delivery.
+
+The request-control sweep moves the delivery of a recorded single-wake notice to
+one other recorded member that still qualifies. It does this when the lease
+lapsed, or when the delivery is pending for a session that stopped before
+claiming it. Members who joined or subscribed after the post never receive it.
+The new delivery keeps the original `available_at`, and the old one becomes
+`ignored` with code `single_wake_rerouted`. Nothing moves while any delivery of
+the event is held by an unfinished wake or native attempt, or while another of
+its deliveries is anything but an earlier move. With nobody left, the delivery
+stays with its consumer. Requests are not moved: their reply closures, expiry
+and reissue are unchanged. Topic events published before single-wake routing
+have no record and are never moved. Addressed, role, pool and unbound topic
 publications keep the routing above.
 When a collection has an `enforce`
 [admission policy](event-admission.md), publication also evaluates fanout,
