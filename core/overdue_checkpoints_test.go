@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -213,7 +214,7 @@ func TestOverdueCheckpointsNoEventWhenUpdatedWithinDeadlinePlusGrace(t *testing.
 	}
 }
 
-func TestOverdueCheckpointsCoalescingWhilePendingAndSensitivityIsolation(t *testing.T) {
+func TestOverdueCheckpointsCoalescingWhilePendingAcrossDestinations(t *testing.T) {
 	ctx := context.Background()
 	f := newNativeFixture(t)
 	localDest := Destination{Name: "local", AllowLocal: true}
@@ -256,12 +257,12 @@ func TestOverdueCheckpointsCoalescingWhilePendingAndSensitivityIsolation(t *test
 	}
 
 	// While coord's first overdue notice is still pending, 3 more deadlines miss:
-	// lane-b (shareable), lane-c (shareable, will recover before E1 settles), and lane-secret (local).
+	// lane-b (shareable), lane-c (shareable, will recover before E1 settles), and lane-legacy (old local flag).
 	past2 := time.Now().UTC().Add(-8 * time.Minute).Truncate(time.Second)
 	for _, spec := range []SetWorkstreamStatusRequest{
 		{RequestID: uuid.NewString(), Repo: f.repo, Stream: "lane-b", State: "active", NextCheckpoint: &past2},
 		{RequestID: uuid.NewString(), Repo: f.repo, Stream: "lane-c", State: "blocked", NextCheckpoint: &past2},
-		{RequestID: uuid.NewString(), Repo: f.repo, Stream: "lane-secret", State: "active", Sensitivity: "local", NextCheckpoint: &past2},
+		{RequestID: uuid.NewString(), Repo: f.repo, Stream: "lane-legacy", State: "active", Sensitivity: "local", NextCheckpoint: &past2},
 	} {
 		if _, err := leadView.SetWorkstreamStatus(ctx, spec, localDest); err != nil {
 			t.Fatalf("set %s: %v", spec.Stream, err)
@@ -278,14 +279,11 @@ func TestOverdueCheckpointsCoalescingWhilePendingAndSensitivityIsolation(t *test
 		t.Fatalf("publish origNotice: %v", err)
 	}
 
-	// Sweep while E1 is pending for coord: shareable items for coord coalesce (lane-b, lane-c, lane-d = 3);
-	// local item lane-secret is skipped (ceiling_exceeded) for hostedCoord and emitted separately as local for coord!
+	// All three workstreams coalesce for both subscribers, including the
+	// one sent with the old local flag. Only coord also has lane-d.
 	res2, err := op.SweepOverdueDeadlines(ctx, OverdueSweepRequest{Repo: f.repo, GraceSeconds: intPtr(0)})
-	if err != nil || res2.SkippedItems != 1 || res2.EmittedNotices != 1 {
-		t.Fatalf("expected 1 local overdue notice for coord and 1 ceiling_exceeded skip for hostedCoord, got %+v err=%v", res2, err)
-	}
-	if res2.Published[0].Subscriber != coord.Inbox || len(res2.Published[0].Sources) != 1 || res2.Published[0].Sources[0] != "workstream:lane-secret" {
-		t.Fatalf("expected isolated local notice for lane-secret, got %+v", res2.Published)
+	if err != nil || res2.SkippedItems != 0 || res2.EmittedNotices != 0 || res2.CoalescedItems != 7 {
+		t.Fatalf("expected seven coalesced deadlines across two subscribers, got %+v err=%v", res2, err)
 	}
 
 	// Lease E1 for coord: coalesced shareable items STILL must not emit while E1 is leased.
@@ -306,33 +304,30 @@ func TestOverdueCheckpointsCoalescingWhilePendingAndSensitivityIsolation(t *test
 		t.Fatalf("lane-c done: %v", err)
 	}
 
-	// Settle E1 (and drain origNotice + local notice so we can inspect the coalesced E2 notice cleanly).
+	// Settle E1 (and drain origNotice so we can inspect the coalesced E2 notice cleanly).
 	if _, err := coordView.CompleteEvent(ctx, CompleteEventRequest{
 		RequestID: uuid.NewString(), DeliveryID: claimE1.Delivery.DeliveryID,
 		LeaseID: claimE1.Delivery.LeaseID, Disposition: "handled",
 	}, localDest); err != nil {
 		t.Fatalf("ack E1: %v", err)
 	}
-	for i := 0; i < 2; i++ {
-		c, err := coordView.NextEvent(ctx, NextEventRequest{Repo: f.repo, LeaseSeconds: 60}, localDest)
-		if err != nil || c.Delivery == nil {
-			t.Fatalf("drain item %d: %+v %v", i, c, err)
-		}
-		if _, err := coordView.CompleteEvent(ctx, CompleteEventRequest{
-			RequestID: uuid.NewString(), DeliveryID: c.Delivery.DeliveryID,
-			LeaseID: c.Delivery.LeaseID, Disposition: "handled",
-		}, localDest); err != nil {
-			t.Fatalf("ack drain %d: %v", i, err)
-		}
+	c, err := coordView.NextEvent(ctx, NextEventRequest{Repo: f.repo, LeaseSeconds: 60}, localDest)
+	if err != nil || c.Delivery == nil || c.Delivery.Event.EventID != origNotice.EventID {
+		t.Fatalf("drain original notice: %+v %v", c, err)
 	}
-	_ = origNotice
+	if _, err := coordView.CompleteEvent(ctx, CompleteEventRequest{
+		RequestID: uuid.NewString(), DeliveryID: c.Delivery.DeliveryID,
+		LeaseID: c.Delivery.LeaseID, Disposition: "handled",
+	}, localDest); err != nil {
+		t.Fatalf("ack original notice: %v", err)
+	}
 
 	// Now E1 is settled for coord (hostedCoord's E1 is still pending, so hostedCoord's
 	// coalesced rows stay lazily parked until hostedCoord settles E1):
-	// coord's lane-c becomes satisfied (1 row), and coord gets ONE coalesced notice for lane-b + lane-d!
+	// coord's lane-c becomes satisfied (1 row), and coord gets ONE coalesced notice for lane-b, lane-d and lane-legacy.
 	resAfterSettle, err := op.SweepOverdueDeadlines(ctx, OverdueSweepRequest{Repo: f.repo, GraceSeconds: intPtr(0)})
-	if err != nil || resAfterSettle.EmittedNotices != 1 || resAfterSettle.EmittedItems != 2 || resAfterSettle.SatisfiedItems != 1 {
-		t.Fatalf("expected 1 coalesced notice (2 items) and 1 satisfied lane-c row for coord, got %+v err=%v", resAfterSettle, err)
+	if err != nil || resAfterSettle.EmittedNotices != 1 || resAfterSettle.EmittedItems != 3 || resAfterSettle.SatisfiedItems != 1 {
+		t.Fatalf("expected 1 coalesced notice (3 items) and 1 satisfied lane-c row for coord, got %+v err=%v", resAfterSettle, err)
 	}
 	claimE2, err := coordView.NextEvent(ctx, NextEventRequest{Repo: f.repo, LeaseSeconds: 60}, localDest)
 	if err != nil || claimE2.Delivery == nil || claimE2.Delivery.Event.EventID != resAfterSettle.Published[0].EventID {
@@ -343,8 +338,29 @@ func TestOverdueCheckpointsCoalescingWhilePendingAndSensitivityIsolation(t *test
 		t.Fatalf("read E2 body: %+v %v", hist, err)
 	}
 	body := *hist.Versions[0].Body
-	if !strings.Contains(body, "workstream lane-b") || !strings.Contains(body, "lane-d") || strings.Contains(body, "lane-c") || strings.Contains(body, "lane-secret") {
+	if !strings.Contains(body, "workstream lane-b") || !strings.Contains(body, "lane-d") || strings.Contains(body, "lane-c") || !strings.Contains(body, "lane-legacy") {
 		t.Fatalf("unexpected coalesced E2 body: %s", body)
+	}
+
+	// The hosted subscriber also receives the old-flag stream, but neither
+	// the recovered lane nor the notice that only coord received.
+	first, err := hostedView.NextEvent(ctx, NextEventRequest{Repo: f.repo, LeaseSeconds: 60}, hostedDest)
+	if err != nil || first.Delivery == nil {
+		t.Fatalf("hosted first notice: %+v %v", first, err)
+	}
+	if _, err := hostedView.CompleteEvent(ctx, CompleteEventRequest{
+		RequestID: uuid.NewString(), DeliveryID: first.Delivery.DeliveryID,
+		LeaseID: first.Delivery.LeaseID, Disposition: "handled",
+	}, hostedDest); err != nil {
+		t.Fatal(err)
+	}
+	last, err := op.SweepOverdueDeadlines(ctx, OverdueSweepRequest{Repo: f.repo, GraceSeconds: intPtr(0)})
+	if err != nil || len(last.Published) != 1 || last.Published[0].Subscriber != hostedCoord.Inbox || last.EmittedItems != 2 {
+		t.Fatalf("hosted coalesced notice: %+v %v", last, err)
+	}
+	sources := last.Published[0].Sources
+	if len(sources) != 2 || !slices.Contains(sources, "workstream:lane-b") || !slices.Contains(sources, "workstream:lane-legacy") {
+		t.Fatalf("hosted sources: %v", sources)
 	}
 }
 

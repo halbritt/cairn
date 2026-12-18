@@ -436,9 +436,15 @@ func TestSwarmActionSendRefusalsRollBackShareableSource(t *testing.T) {
 	req.RequestID = uuid.NewString()
 	req.Campaign = localCampaign
 	req.To = campaignRootRoleAddress(localCampaign)
-	_, err = f.op.SendSwarmEvent(ctx, req)
-	requireCode(t, err, "DESTINATION_PROHIBITED")
-	swarmActionAssertSourceCount(t, f.op, req, 0)
+	// The legacy label now makes an ordinary campaign. A role send still
+	// resolves to its actual root and retries keep just one source.
+	for attempt := range 2 {
+		sent, err := f.op.SendSwarmEvent(ctx, req)
+		if err != nil || len(sent.Deliveries) != 1 || sent.Deliveries[0].Consumer != localRoot.Inbox {
+			t.Fatalf("legacy campaign send %d: %+v %v", attempt, sent, err)
+		}
+		swarmActionAssertSourceCount(t, f.op, req, 1)
+	}
 }
 
 func swarmActionSecondCampaign(t *testing.T, f *swarmFixture) (TeamCampaign, *Store) {
