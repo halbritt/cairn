@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,24 +56,35 @@ type serverIndex struct {
 	rust     core.SemanticRetriever
 	ctx      context.Context
 
-	mu       sync.Mutex
-	client   *embeddings.Client
-	reranker *embeddings.Reranker
-	serving  *generation
-	prep     embeddings.Preparation // the selected generation's, for notes not indexed yet
-	building bool
-	down     time.Time
-	states   map[string]serverState
-	recheck  chan struct{}
-	selected serverState
-	queries  retryCache[[]float32]
-	reranks  retryCache[rerankOutcome]
-	writes   sync.WaitGroup
+	mu        sync.Mutex
+	client    *embeddings.Client
+	rerankers []*rerankSlot
+	serving   *generation
+	prep      embeddings.Preparation // the selected generation's, for notes not indexed yet
+	building  bool
+	down      time.Time
+	states    map[string]serverState
+	recheck   chan struct{}
+	selected  serverState
+	queries   retryCache[[]float32]
+	reranks   retryCache[rerankOutcome]
+	writes    sync.WaitGroup
 }
 
 type rerankOutcome struct {
 	scores  []float64
+	server  string // the reranker that produced the scores
 	warning string
+}
+
+// rerankSlot is one listed reranker. A search uses the one with the fewest
+// of this process's requests in flight, ties to list order.
+type rerankSlot struct {
+	name     string // its state name: "reranker 1", "reranker 2", ...
+	server   EmbeddingServer
+	reranker *embeddings.Reranker // nil until opened
+	inFlight int
+	down     time.Time // tried last until then
 }
 
 // StartServerIndex keeps server availability off the API's startup path. rust
@@ -88,6 +100,9 @@ func StartServerIndex(owner context.Context, dsn string, settings EmbeddingSetti
 	}
 	ctx, cancel := context.WithCancel(owner)
 	x := &serverIndex{pool: pool, settings: settings, rust: rust, ctx: ctx, states: map[string]serverState{}, recheck: make(chan struct{}, 1)}
+	for i, server := range settings.Rerankers {
+		x.rerankers = append(x.rerankers, &rerankSlot{name: fmt.Sprintf("reranker %d", i+1), server: server})
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -103,8 +118,10 @@ func StartServerIndex(owner context.Context, dsn string, settings EmbeddingSetti
 			if x.client != nil {
 				x.client.Close()
 			}
-			if x.reranker != nil {
-				x.reranker.Close()
+			for _, slot := range x.rerankers {
+				if slot.reranker != nil {
+					slot.reranker.Close()
+				}
 			}
 			x.mu.Unlock()
 			pool.Close()
@@ -115,6 +132,14 @@ func StartServerIndex(owner context.Context, dsn string, settings EmbeddingSetti
 // ---- background indexing ----
 
 func (x *serverIndex) run(ctx context.Context) {
+	names := []string{}
+	for _, slot := range x.rerankers {
+		names = append(names, slot.name)
+	}
+	// Forget the states of rerankers no longer listed.
+	if _, err := x.pool.Exec(ctx, `DELETE FROM cairn.embedding_state WHERE server<>'embedder' AND server<>ALL($1)`, names); err != nil && ctx.Err() == nil {
+		slog.Warn("semantic search state was not saved", "error", err)
+	}
 	wait := 5 * time.Second
 	for ctx.Err() == nil {
 		progressed, err := x.cycle(ctx)
@@ -146,19 +171,12 @@ func sleep(ctx context.Context, d time.Duration) bool {
 }
 
 func (x *serverIndex) open(ctx context.Context) (*embeddings.Client, error) {
-	x.mu.Lock()
-	client, reranker := x.client, x.reranker
-	x.mu.Unlock()
-	if reranker == nil && x.settings.Reranker != nil {
-		opened, err := x.settings.OpenReranker(ctx)
-		if err != nil {
-			x.failed(embeddings.RerankServer, err)
-		} else {
-			x.mu.Lock()
-			x.reranker = opened
-			x.mu.Unlock()
-		}
+	for _, slot := range x.rerankers {
+		x.openReranker(ctx, slot)
 	}
+	x.mu.Lock()
+	client := x.client
+	x.mu.Unlock()
 	if client != nil {
 		return client, nil
 	}
@@ -626,7 +644,7 @@ func (x *serverIndex) recovered() serverState {
 // failed records a server failure. Searches skip a server that is down for
 // a short time instead of waiting for it on every call.
 func (x *serverIndex) failed(server embeddings.Server, err error) string {
-	reason, text := describe(server, err)
+	reason, text := describe("The embedding server", err)
 	if reason == string(embeddings.Down) && server == embeddings.Embedder {
 		x.mu.Lock()
 		x.down = time.Now().Add(downWait)
@@ -642,11 +660,7 @@ func (x *serverIndex) failed(server embeddings.Server, err error) string {
 	return text
 }
 
-func describe(server embeddings.Server, err error) (string, string) {
-	name := "The embedding server"
-	if server == embeddings.RerankServer {
-		name = "The reranker"
-	}
+func describe(name string, err error) (string, string) {
 	var w *embeddings.Warning
 	if !errors.As(err, &w) {
 		return "failed", name + " could not be used."
@@ -851,17 +865,20 @@ func (x *serverIndex) nearest(g *generation, vector string) NearestPassage {
 }
 
 // attachRerank lets the compiler reorder the leading results within the same
-// search deadline. A failure keeps the original order with a warning.
+// search deadline. One reranker scores all of a search's documents: the one
+// with the fewest requests in flight, ties to list order. When it fails, the
+// next one is tried within the same deadline. Only when none answers does the
+// search keep its order, with a warning.
 func (x *serverIndex) attachRerank(r *core.SemanticRetrievalResult, retry string, deadline time.Time, nearest NearestPassage) {
-	x.mu.Lock()
-	reranker, prep := x.reranker, x.prep
-	x.mu.Unlock()
-	if reranker == nil {
+	if len(x.rerankers) == 0 {
 		return
 	}
+	x.mu.Lock()
+	prep := x.prep
+	x.mu.Unlock()
 	form := RerankFormFor(x.settings)
 	r.RerankDepth = form.Notes
-	r.RerankAlgorithm = rerankAlgorithm(x.settings.Reranker.Model)
+	r.RerankAlgorithm = rerankAlgorithm(x.rerankers[0].server.Model)
 	r.Rerank = func(ctx context.Context, query string, notes []core.RerankNote) ([]float64, error) {
 		key := ""
 		if retry != "" {
@@ -871,6 +888,7 @@ func (x *serverIndex) attachRerank(r *core.SemanticRetrievalResult, retry string
 			}
 			key = retry + "\x00" + query + "\x00" + b.String()
 		}
+		// A retry reuses the scores of the reranker that produced them.
 		if cached, ok := x.reranks.get(key); ok {
 			if cached.warning != "" {
 				return nil, &core.SemanticWarning{Text: cached.warning}
@@ -880,22 +898,119 @@ func (x *serverIndex) attachRerank(r *core.SemanticRetrievalResult, retry string
 		call, cancel := context.WithDeadline(ctx, deadline)
 		defer cancel()
 		documents, err := form.Documents(call, nearest, prep.WindowBytes, prep.StrideBytes, notes)
-		var scores []float64
+		text := ""
 		if err == nil {
-			scores, err = reranker.Scores(call, query, documents)
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+			for _, slot := range x.rerankOrder() {
+				var scores []float64
+				scores, err = x.rerankWith(call, slot, query, documents)
+				if err == nil {
+					x.reranks.put(key, rerankOutcome{scores: scores, server: slot.name})
+					return scores, nil
+				}
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				text = x.rerankFailed(slot, err)
+				if call.Err() != nil {
+					break
+				}
 			}
-			text := x.failed(embeddings.RerankServer, err) + " Kept the original order."
-			x.reranks.put(key, rerankOutcome{warning: text})
-			return nil, &core.SemanticWarning{Text: text}
 		}
-		x.setState(string(embeddings.RerankServer), "ready", "", x.settings.Reranker.Model)
-		x.reranks.put(key, rerankOutcome{scores: scores})
-		return scores, nil
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		switch {
+		case len(x.rerankers) > 1:
+			text = "No reranker answered."
+		case text == "":
+			text = "The reranker could not be used."
+		}
+		text += " Kept the original order."
+		x.reranks.put(key, rerankOutcome{warning: text})
+		return nil, &core.SemanticWarning{Text: text}
 	}
+}
+
+// rerankOrder lists the rerankers to try: those not recently down first,
+// then fewest requests in flight, then list order.
+func (x *serverIndex) rerankOrder() []*rerankSlot {
+	now := time.Now()
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	order := slices.Clone(x.rerankers)
+	slices.SortStableFunc(order, func(a, b *rerankSlot) int {
+		if da, db := now.Before(a.down), now.Before(b.down); da != db {
+			if da {
+				return 1
+			}
+			return -1
+		}
+		return a.inFlight - b.inFlight
+	})
+	return order
+}
+
+func (x *serverIndex) rerankWith(ctx context.Context, slot *rerankSlot, query string, documents []string) ([]float64, error) {
+	reranker, err := x.openReranker(ctx, slot)
+	if err != nil {
+		return nil, err
+	}
+	x.mu.Lock()
+	slot.inFlight++
+	x.mu.Unlock()
+	scores, err := reranker.Scores(ctx, query, documents)
+	x.mu.Lock()
+	slot.inFlight--
+	if err == nil {
+		slot.down = time.Time{}
+	}
+	x.mu.Unlock()
+	if err == nil {
+		x.setState(slot.name, "ready", "", slot.server.Model)
+	}
+	return scores, err
+}
+
+// openReranker resolves and authorizes a reranker once; a refusal is that
+// reranker's failure.
+func (x *serverIndex) openReranker(ctx context.Context, slot *rerankSlot) (*embeddings.Reranker, error) {
+	x.mu.Lock()
+	reranker := slot.reranker
+	x.mu.Unlock()
+	if reranker != nil {
+		return reranker, nil
+	}
+	opened, err := slot.server.OpenReranker(ctx)
+	if err != nil {
+		x.rerankFailed(slot, err)
+		return nil, err
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if slot.reranker != nil {
+		opened.Close()
+		return slot.reranker, nil
+	}
+	slot.reranker = opened
+	return opened, nil
+}
+
+// rerankFailed records one reranker's failure under its own name. A
+// reranker that could not be reached or answered too slowly is tried last
+// for a short time.
+func (x *serverIndex) rerankFailed(slot *rerankSlot, err error) string {
+	name := "The reranker"
+	if len(x.rerankers) > 1 {
+		name = "R" + slot.name[1:]
+	}
+	reason, text := describe(name, err)
+	if reason == string(embeddings.Down) || reason == string(embeddings.Slow) {
+		x.mu.Lock()
+		slot.down = time.Now().Add(downWait)
+		x.mu.Unlock()
+	}
+	x.setState(slot.name, reason, text, "")
+	return text
 }
 
 func rerankAlgorithm(model string) string {

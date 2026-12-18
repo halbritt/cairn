@@ -35,10 +35,12 @@ type fakeServers struct {
 	hold       chan struct{} // closed to release note embedding
 	rerankWait atomic.Int64  // nanoseconds
 	down       atomic.Bool
+	rerankDown atomic.Bool
 	swapAfter  int64 // swap the model silently after this many note passages
 	passages   atomic.Int64
-	documents  [][]string // rerank requests
-	block      chan struct{}
+	documents  [][]string    // rerank requests
+	block      chan struct{} // holds "unindexed" notes while blockNew is set
+	blockNew   atomic.Bool
 	server     *httptest.Server
 }
 
@@ -94,7 +96,7 @@ func (f *fakeServers) serve(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			if strings.Contains(in, "unindexed") {
+			if strings.Contains(in, "unindexed") && f.blockNew.Load() {
 				select {
 				case <-f.block:
 				case <-r.Context().Done():
@@ -114,6 +116,10 @@ func (f *fakeServers) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"model": "fake-embedder", "data": data})
 	case "/v1/rerank":
+		if f.rerankDown.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		var req struct {
 			Query     string
 			Documents []string
@@ -148,6 +154,12 @@ func (f *fakeServers) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+func (f *fakeServers) reranks() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.documents)
 }
 
 func (f *fakeServers) received(text string) bool {
@@ -288,9 +300,9 @@ func (f *serverFixture) search(retrieve core.SemanticRetriever, query string, re
 }
 
 func localSettings(url string, rerank bool) EmbeddingSettings {
-	s := EmbeddingSettings{Schema: EmbeddingSettingsSchema, Embedder: EmbeddingServer{URL: url + "/v1"}}
+	s := EmbeddingSettings{Schema: EmbeddingSettingsSchema, Embedders: []EmbeddingServer{{URL: url + "/v1"}}}
 	if rerank {
-		s.Reranker = &EmbeddingServer{URL: url + "/v1/rerank"}
+		s.Rerankers = []EmbeddingServer{{URL: url + "/v1/rerank"}}
 	}
 	return s
 }
@@ -533,6 +545,7 @@ func TestServerEmbeddingsRerankSendsHeadAndBestPassage(t *testing.T) {
 	filler := strings.Repeat("Notes about weather and tides follow here. ", 30)
 	long := f.note(filler+"The zebra orchard pears grow by the gate. "+filler, "shareable")
 	short := f.note("The orchard grows pears.", "shareable")
+	fake.blockNew.Store(true)
 	retrieve, stop, err := StartServerIndex(f.ctx, f.dsn, localSettings(fake.server.URL, true), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -583,5 +596,71 @@ func TestServerEmbeddingsRerankSendsHeadAndBestPassage(t *testing.T) {
 		if len(doc) > 300+len(embeddings.PassageSeparator)+480 {
 			t.Fatalf("document of %d bytes", len(doc))
 		}
+	}
+}
+
+// Two rerankers of the same model: a search uses the one with the fewest
+// requests in flight, a failing one hands the search to the next within the
+// same limit, each keeps its own state, and only when none answers does the
+// search keep its order with a warning.
+func TestServerEmbeddingsSpreadAndFailOverRerankers(t *testing.T) {
+	f := newServerFixture(t)
+	first := newFakeServers(t, "", false, 0)
+	second := newFakeServers(t, "", false, 0)
+	for _, body := range []string{"A zebra visits the orchard pears zebra zebra.", "The orchard grows pears.", "The orchard grows pears and plums."} {
+		f.note(body, "shareable")
+	}
+	settings := localSettings(first.server.URL, true)
+	settings.Rerankers = append(settings.Rerankers, EmbeddingServer{URL: second.server.URL + "/v1/rerank"})
+	retrieve, stop, err := StartServerIndex(f.ctx, f.dsn, settings, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	f.wait("ready generation", func() bool { id, _ := f.readyGeneration(); return id != 0 })
+
+	// While the first reranker works on one search, the next search goes to
+	// the second.
+	first.rerankWait.Store(int64(time.Second))
+	busy := make(chan core.Package, 1)
+	go func() { busy <- f.search(retrieve, "pears orchard", "") }()
+	f.wait("first reranker busy", func() bool { return first.reranks() == 1 })
+	p := f.search(retrieve, "orchard pears", "")
+	if d := p.Semantic.Discovery; d.Rerank == nil || d.Warning != "" || second.reranks() != 1 || first.reranks() != 1 {
+		t.Fatalf("second search: %+v, requests %d and %d", d, first.reranks(), second.reranks())
+	}
+	if d := (<-busy).Semantic.Discovery; d.Rerank == nil || d.Warning != "" {
+		t.Fatalf("first search: %+v", d)
+	}
+	first.rerankWait.Store(0)
+
+	// A failing reranker hands the search to the next one, without a warning
+	// in the result; its own state says what failed.
+	first.rerankDown.Store(true)
+	p = f.search(retrieve, "pears zebra", "")
+	if d := p.Semantic.Discovery; d.Rerank == nil || d.Warning != "" || second.reranks() != 2 {
+		t.Fatalf("failover: %+v, second reranker requests %d", d, second.reranks())
+	}
+	states := map[string]string{}
+	rows, err := f.pool.Query(f.ctx, `SELECT server,state||': '||warning FROM cairn.embedding_state WHERE server<>'embedder'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var server, state string
+		if err = rows.Scan(&server, &state); err != nil {
+			t.Fatal(err)
+		}
+		states[server] = state
+	}
+	rows.Close()
+	if states["reranker 1"] != "unavailable: Reranker 1 is unavailable." || states["reranker 2"] != "ready: " {
+		t.Fatalf("reranker states %v", states)
+	}
+
+	// When none answers, the search keeps its order and says so.
+	second.rerankDown.Store(true)
+	if d := f.search(retrieve, "pears plums", "").Semantic.Discovery; d.Rerank != nil || d.Warning != "No reranker answered. Kept the original order." {
+		t.Fatalf("no reranker: %+v", d)
 	}
 }

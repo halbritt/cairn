@@ -17,7 +17,7 @@ import (
 
 const embeddingsHelp = `Cairn search by meaning with your own embedding server
 
-  embeddings use URL [--rerank URL] [--mine | --allow-private] [--model NAME]
+  embeddings use URL [--rerank URL]... [--mine | --allow-private] [--model NAME]
     [--rerank-model NAME] [--rerank-results N] [--no-restart]
   embeddings status
   embeddings off [--no-restart]
@@ -32,7 +32,9 @@ other server is refused.
 The index builds in the background. Until it is ready, and whenever a server
 fails, search uses the built-in index or keywords and says so in its result.
 Reranking is off unless --rerank is given; --rerank-results (2 to 100,
-default 20) sets how many leading results it orders.
+default 20) sets how many leading results it orders. Repeat --rerank for
+servers that run the same reranker model: each search uses the one with the
+fewest of the API's requests in flight and tries the next if it fails.
 
 off returns to the built-in index or keyword search. The server's index is
 kept, so using the same server again needs no full rebuild.
@@ -47,11 +49,11 @@ type embeddingServerReport struct {
 }
 
 type embeddingsUseResult struct {
-	Settings      string                 `json:"settings"`
-	Embedder      embeddingServerReport  `json:"embedder"`
-	Reranker      *embeddingServerReport `json:"reranker,omitempty"`
-	RerankResults int                    `json:"rerank_results,omitempty"`
-	Service       string                 `json:"service"`
+	Settings      string                  `json:"settings"`
+	Embedders     []embeddingServerReport `json:"embedders"`
+	Rerankers     []embeddingServerReport `json:"rerankers,omitempty"`
+	RerankResults int                     `json:"rerank_results,omitempty"`
+	Service       string                  `json:"service"`
 }
 
 type embeddingsOffResult struct {
@@ -79,8 +81,8 @@ type embeddingStateReport struct {
 type embeddingsStatusResult struct {
 	Configured    bool                            `json:"configured"`
 	Settings      string                          `json:"settings"`
-	Embedder      *semantic.EmbeddingServer       `json:"embedder,omitempty"`
-	Reranker      *semantic.EmbeddingServer       `json:"reranker,omitempty"`
+	Embedders     []semantic.EmbeddingServer      `json:"embedders,omitempty"`
+	Rerankers     []semantic.EmbeddingServer      `json:"rerankers,omitempty"`
 	RerankResults int                             `json:"rerank_results,omitempty"`
 	Notes         int64                           `json:"notes"`
 	Generations   []embeddingGenerationReport     `json:"generations"`
@@ -113,7 +115,8 @@ func embeddingsSettingsPath() (string, error) {
 func embeddingsUse(ctx context.Context, args []string) (any, error) {
 	var result embeddingsUseResult
 	f := flags("embeddings use")
-	rerank := f.String("rerank", "", "reranker URL (base URL or /v1/rerank); reranking is off without it")
+	var rerank explainList
+	f.Var(&rerank, "rerank", "reranker URL (base URL or /v1/rerank); repeat for servers running the same model; reranking is off without it")
 	mine := f.Bool("mine", false, "the servers on other machines are the owner's own")
 	allowPrivate := f.Bool("allow-private", false, "allow questions and notes to reach a server on a machine that is not yours")
 	model := f.String("model", "", "model name to send to the embedding server")
@@ -146,7 +149,10 @@ func embeddingsUse(ctx context.Context, args []string) (any, error) {
 		return result, err
 	}
 	settings := semantic.EmbeddingSettings{Schema: semantic.EmbeddingSettingsSchema}
-	if *rerank != "" {
+	if len(rerank) > semantic.MaxRerankers {
+		return result, invalid(fmt.Sprintf("at most %d rerankers", semantic.MaxRerankers))
+	}
+	if len(rerank) > 0 {
 		settings.RerankResults = *results
 	}
 	permission := ""
@@ -155,26 +161,32 @@ func embeddingsUse(ctx context.Context, args []string) (any, error) {
 	} else if *allowPrivate {
 		permission = string(embeddings.AllowPrivate)
 	}
-	settings.Embedder, err = embeddingServer(ctx, url, *model, embeddings.Embedder, permission)
+	embedder, err := embeddingServer(ctx, url, *model, embeddings.Embedder, permission)
 	if err != nil {
 		return result, err
 	}
-	if *rerank != "" {
-		server, err := embeddingServer(ctx, *rerank, *rerankModel, embeddings.RerankServer, permission)
+	settings.Embedders = []semantic.EmbeddingServer{embedder}
+	for _, url := range rerank {
+		server, err := embeddingServer(ctx, url, *rerankModel, embeddings.RerankServer, permission)
 		if err != nil {
 			return result, err
 		}
-		settings.Reranker = &server
+		settings.Rerankers = append(settings.Rerankers, server)
 	}
-	if result.Embedder, err = probeEmbedder(ctx, settings); err != nil {
+	if err = settings.Validate(); err != nil {
+		return result, invalid(err.Error())
+	}
+	report, err := probeEmbedder(ctx, settings)
+	if err != nil {
 		return result, err
 	}
-	if settings.Reranker != nil {
-		report, err := probeReranker(ctx, settings)
+	result.Embedders = []embeddingServerReport{report}
+	for _, server := range settings.Rerankers {
+		report, err := probeReranker(ctx, server)
 		if err != nil {
 			return result, err
 		}
-		result.Reranker = &report
+		result.Rerankers = append(result.Rerankers, report)
 	}
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return result, err
@@ -196,11 +208,7 @@ func embeddingServer(ctx context.Context, url, model string, server embeddings.S
 		return semantic.EmbeddingServer{}, invalid(fmt.Sprintf("%s URL: %v", server, err))
 	}
 	s := semantic.EmbeddingServer{URL: d.Endpoint, Model: model}
-	settings := semantic.EmbeddingSettings{Schema: semantic.EmbeddingSettingsSchema, Embedder: s}
-	if server == embeddings.RerankServer {
-		settings.Reranker = &s
-	}
-	if local, err := openProbe(ctx, settings, server); err == nil {
+	if local, err := openProbe(ctx, s, server); err == nil {
 		local()
 		return s, nil
 	} else if !errors.Is(err, embeddings.ErrDestination) {
@@ -217,14 +225,15 @@ func embeddingServer(ctx context.Context, url, model string, server embeddings.S
 	return s, nil
 }
 
-func openProbe(ctx context.Context, settings semantic.EmbeddingSettings, server embeddings.Server) (func(), error) {
+func openProbe(ctx context.Context, s semantic.EmbeddingServer, server embeddings.Server) (func(), error) {
 	if server == embeddings.RerankServer {
-		r, err := settings.OpenReranker(ctx)
+		r, err := s.OpenReranker(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return r.Close, nil
 	}
+	settings := semantic.EmbeddingSettings{Schema: semantic.EmbeddingSettingsSchema, Embedders: []semantic.EmbeddingServer{s}}
 	c, err := settings.OpenEmbedder(ctx)
 	if err != nil {
 		return nil, err
@@ -233,7 +242,8 @@ func openProbe(ctx context.Context, settings semantic.EmbeddingSettings, server 
 }
 
 func probeEmbedder(ctx context.Context, settings semantic.EmbeddingSettings) (embeddingServerReport, error) {
-	report := embeddingServerReport{URL: settings.Embedder.URL, Permission: permissionName(settings.Embedder.Permission)}
+	server := settings.Embedders[0]
+	report := embeddingServerReport{URL: server.URL, Permission: permissionName(server.Permission)}
 	client, err := settings.OpenEmbedder(ctx)
 	if err != nil {
 		return report, serverRefusal(err)
@@ -250,9 +260,9 @@ func probeEmbedder(ctx context.Context, settings semantic.EmbeddingSettings) (em
 	return report, nil
 }
 
-func probeReranker(ctx context.Context, settings semantic.EmbeddingSettings) (embeddingServerReport, error) {
-	report := embeddingServerReport{URL: settings.Reranker.URL, Permission: permissionName(settings.Reranker.Permission)}
-	reranker, err := settings.OpenReranker(ctx)
+func probeReranker(ctx context.Context, server semantic.EmbeddingServer) (embeddingServerReport, error) {
+	report := embeddingServerReport{URL: server.URL, Permission: permissionName(server.Permission)}
+	reranker, err := server.OpenReranker(ctx)
 	if err != nil {
 		return report, serverRefusal(err)
 	}
@@ -341,8 +351,8 @@ func embeddingsStatus(ctx context.Context, args []string) (any, error) {
 	}
 	if settings != nil {
 		result.Configured = true
-		result.Embedder, result.Reranker = &settings.Embedder, settings.Reranker
-		if settings.Reranker != nil {
+		result.Embedders, result.Rerankers = settings.Embedders, settings.Rerankers
+		if len(settings.Rerankers) > 0 {
 			result.RerankResults = settings.Depth()
 		}
 	}

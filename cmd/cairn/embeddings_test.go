@@ -61,13 +61,14 @@ func TestEmbeddingsUseAndOff(t *testing.T) {
 	fakeSystemctl(t, home)
 	var requests atomic.Int64
 	server := fakeEmbeddingServer(t, "", &requests)
-	out, err := embeddingsUse(t.Context(), []string{server.URL, "--rerank", server.URL + "/v1", "--rerank-results", "30"})
+	second := fakeEmbeddingServer(t, "", &requests)
+	out, err := embeddingsUse(t.Context(), []string{server.URL, "--rerank", server.URL + "/v1", "--rerank", second.URL, "--rerank-results", "30"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	result := out.(embeddingsUseResult)
-	if result.Embedder.Permission != "local-machine" || result.Embedder.Model != "fake-embedder" || result.Embedder.Dimensions != 4 ||
-		result.Reranker == nil || result.RerankResults != 30 || result.Service != "restarted cairn-api.service" {
+	if len(result.Embedders) != 1 || result.Embedders[0].Permission != "local-machine" || result.Embedders[0].Model != "fake-embedder" || result.Embedders[0].Dimensions != 4 ||
+		len(result.Rerankers) != 2 || result.RerankResults != 30 || result.Service != "restarted cairn-api.service" {
 		t.Fatalf("use: %+v", result)
 	}
 	path := filepath.Join(home, semantic.EmbeddingSettingsFile)
@@ -76,7 +77,7 @@ func TestEmbeddingsUseAndOff(t *testing.T) {
 		t.Fatalf("settings file: %v %v", info, err)
 	}
 	settings, err := semantic.ReadEmbeddingSettings(path)
-	if err != nil || settings.Embedder.URL != server.URL+"/v1/embeddings" || settings.Reranker.URL != server.URL+"/v1/rerank" || settings.Depth() != 30 {
+	if err != nil || settings.Embedders[0].URL != server.URL+"/v1/embeddings" || len(settings.Rerankers) != 2 || settings.Rerankers[0].URL != server.URL+"/v1/rerank" || settings.Rerankers[1].URL != second.URL+"/v1/rerank" || settings.Depth() != 30 {
 		t.Fatalf("saved settings: %+v %v", settings, err)
 	}
 	off, err := embeddingsOff(t.Context(), nil)
@@ -123,11 +124,11 @@ func TestEmbeddingsUseRefusesAnotherMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := out.(embeddingsUseResult); r.Embedder.Permission != "allow-private" || r.Service != "restart cairn-api.service to apply the setting" {
+	if r := out.(embeddingsUseResult); r.Embedders[0].Permission != "allow-private" || r.Service != "restart cairn-api.service to apply the setting" {
 		t.Fatalf("allow-private: %+v", r)
 	}
 	settings, err := semantic.ReadEmbeddingSettings(filepath.Join(home, semantic.EmbeddingSettingsFile))
-	if err != nil || settings.Embedder.Address != address {
+	if err != nil || settings.Embedders[0].Address != address {
 		t.Fatalf("grant: %+v %v", settings, err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"slices"
 	"syscall"
 
 	"github.com/halbritt/cairn/internal/embeddings"
@@ -33,16 +34,23 @@ type EmbeddingServer struct {
 	Address    string `json:"address,omitempty"`
 }
 
+// EmbeddingSettings names the embedding server and up to MaxRerankers
+// rerankers that run the same model. One search uses one reranker for all
+// its documents, so scores are never mixed. Embedders is a list so that a
+// second server can be added later; today it holds exactly one.
 type EmbeddingSettings struct {
-	Schema           string           `json:"schema"`
-	Embedder         EmbeddingServer  `json:"embedder"`
-	Reranker         *EmbeddingServer `json:"reranker,omitempty"`
-	RerankResults    int              `json:"rerank_results,omitempty"`
-	QueryTemplate    string           `json:"query_template,omitempty"`
-	DocumentTemplate string           `json:"document_template,omitempty"`
-	WindowBytes      int              `json:"window_bytes,omitempty"`
-	StrideBytes      int              `json:"stride_bytes,omitempty"`
+	Schema           string            `json:"schema"`
+	Embedders        []EmbeddingServer `json:"embedders"`
+	Rerankers        []EmbeddingServer `json:"rerankers,omitempty"`
+	RerankResults    int               `json:"rerank_results,omitempty"`
+	QueryTemplate    string            `json:"query_template,omitempty"`
+	DocumentTemplate string            `json:"document_template,omitempty"`
+	WindowBytes      int               `json:"window_bytes,omitempty"`
+	StrideBytes      int               `json:"stride_bytes,omitempty"`
 }
+
+// MaxRerankers bounds the reranker list.
+const MaxRerankers = 8
 
 // ReadEmbeddingSettings returns nil when the file does not exist.
 func ReadEmbeddingSettings(path string) (*EmbeddingSettings, error) {
@@ -100,11 +108,23 @@ func (s EmbeddingSettings) Validate() error {
 	if s.RerankResults != 0 && (s.RerankResults < 2 || s.RerankResults > 100) {
 		return errors.New("rerank_results must be from 2 to 100")
 	}
-	servers := []EmbeddingServer{s.Embedder}
-	if s.Reranker != nil {
-		servers = append(servers, *s.Reranker)
+	if len(s.Embedders) != 1 {
+		return errors.New("embedders must name exactly one server")
 	}
-	for _, server := range servers {
+	if len(s.Rerankers) > MaxRerankers {
+		return fmt.Errorf("at most %d rerankers", MaxRerankers)
+	}
+	seen := map[string]bool{}
+	for _, r := range s.Rerankers {
+		if seen[r.URL] {
+			return errors.New("a reranker is listed twice")
+		}
+		seen[r.URL] = true
+		if r.Model != s.Rerankers[0].Model {
+			return errors.New("all rerankers must name the same model")
+		}
+	}
+	for _, server := range append(slices.Clone(s.Embedders), s.Rerankers...) {
 		if server.URL == "" {
 			return errors.New("a server needs a url")
 		}
@@ -147,15 +167,13 @@ func (e EmbeddingServer) endpoint() embeddings.EndpointConfig {
 // OpenEmbedder resolves and authorizes the embedding server without sending
 // anything to it.
 func (s EmbeddingSettings) OpenEmbedder(ctx context.Context) (*embeddings.Client, error) {
-	return embeddings.Open(ctx, embeddings.Config{EndpointConfig: s.Embedder.endpoint(),
+	return embeddings.Open(ctx, embeddings.Config{EndpointConfig: s.Embedders[0].endpoint(),
 		QueryTemplate: s.QueryTemplate, DocumentTemplate: s.DocumentTemplate,
 		WindowBytes: s.WindowBytes, StrideBytes: s.StrideBytes})
 }
 
-// OpenReranker returns nil when no reranker is configured.
-func (s EmbeddingSettings) OpenReranker(ctx context.Context) (*embeddings.Reranker, error) {
-	if s.Reranker == nil {
-		return nil, nil
-	}
-	return embeddings.OpenReranker(ctx, s.Reranker.endpoint())
+// OpenReranker resolves and authorizes a reranker without sending anything
+// to it.
+func (e EmbeddingServer) OpenReranker(ctx context.Context) (*embeddings.Reranker, error) {
+	return embeddings.OpenReranker(ctx, e.endpoint())
 }

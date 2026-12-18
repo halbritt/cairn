@@ -43,7 +43,7 @@ CREATE TABLE cairn.embedding_passage (
 -- The service's last observation of each server, for `cairn embeddings status`.
 -- Warnings are client-generated text, never server replies or note text.
 CREATE TABLE cairn.embedding_state (
- server text PRIMARY KEY CHECK (server IN ('embedder','reranker')),
+ server text PRIMARY KEY CHECK (server ~ '^(embedder|reranker)( [1-8])?$'),
  state text NOT NULL CHECK (octet_length(state) BETWEEN 1 AND 64),
  warning text NOT NULL DEFAULT '' CHECK (octet_length(warning) <= 512),
  model text NOT NULL DEFAULT '' CHECK (octet_length(model) <= 512),
