@@ -412,6 +412,46 @@ func TestPluginCodexUndoPrunesObsoleteTrustWhitespace(t *testing.T) {
 	}
 }
 
+// CAIRN-1150: removed plugin and trust tables must not leave their separating
+// blank lines behind when user tables follow them.
+func TestPluginCodexUndoKeepsLayoutBeforeLaterUserTables(t *testing.T) {
+	user := "\n[user]\nkey = 1\n\n# user comment\n[user.child]\nvalue = 2\n"
+	original := "[foreign]\nvalue = true\n" + user
+	// Install appends each plugin table after a blank line (native.go).
+	raw := "[foreign]\nvalue = true\n\n[marketplaces.codex-123abc]\nsource = \"fixture\"\n\n[plugins.\"cairn@codex-123abc\"]\nenabled = true\n\n[plugins.\"cairn-skill@codex-123abc\"]\nenabled = true\n"
+	for i := range 6 {
+		raw += fmt.Sprintf("\n[hooks.state.\"cairn@codex-123abc:hooks/hooks.json:stop:0:%d\"]\ntrusted_hash = \"fixture\"\n", i)
+	}
+	raw += user
+	expected, err := decodeTOML("config.toml", []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := []byte(raw)
+	for _, table := range [][]string{{"marketplaces", "codex-123abc"}, {"plugins", "cairn@codex-123abc"}, {"plugins", "cairn-skill@codex-123abc"}} {
+		if next, err = removeNativeTable("config.toml", next, expected, true, table...); err != nil {
+			t.Fatal(err)
+		}
+		if expected, err = decodeTOML("config.toml", next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next, err = removeCodexPluginTrust("config.toml", next, "codex-123abc")
+	if err != nil || string(next) != original {
+		t.Fatalf("undo left layout changes before later user tables:\n%q\nwant\n%q %v", next, original, err)
+	}
+	// A comment directly after a removed table stays separated from the text before.
+	raw = "[foreign]\nvalue = true\n\n[plugins.\"cairn@codex-123abc\"]\nenabled = true\n# about user\n[user]\nkey = 1\n"
+	expected, err = decodeTOML("config.toml", []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err = removeNativeTable("config.toml", []byte(raw), expected, true, "plugins", "cairn@codex-123abc")
+	if want := "[foreign]\nvalue = true\n\n# about user\n[user]\nkey = 1\n"; err != nil || string(next) != want {
+		t.Fatalf("removal joined a following comment to earlier text: %q %v", next, err)
+	}
+}
+
 func TestPluginAgyFreshActivationChecksPreInvocation(t *testing.T) {
 	f := newAdapterFixture(t, installation.HarnessAgy, false)
 	probe := "#!/bin/sh\n[ \"$1 $2 $4 $5 $6\" = 'hook --installation --event PreInvocation --check' ] || exit 1\nprintf 'cairn.installation-check/1 %s\\n' \"$3\"\n"

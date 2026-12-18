@@ -186,7 +186,8 @@ func (e *entry) applyTOML(raw []byte, forward, replay bool) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", e.Path, err)
 	}
-	after, err := removeNativeTable(e.Path, raw, want, "mcp_servers", "cairn")
+	// Undo puts the legacy table back at its recorded offset, so remove exactly its span.
+	after, err := removeNativeTable(e.Path, raw, want, false, "mcp_servers", "cairn")
 	if err != nil {
 		return nil, err
 	}
@@ -475,17 +476,25 @@ func (e *entry) applyAddedTable(raw []byte, forward, replay bool) ([]byte, error
 		}
 		return splice(raw, e.Offset, e.Offset+len(e.Splice), nil), nil
 	}
-	return removeNativeTable(e.Path, raw, current, table...)
+	return removeNativeTable(e.Path, raw, current, true, table...)
 }
 
-func removeNativeTable(path string, raw []byte, expected map[string]any, keys ...string) ([]byte, error) {
+// removeNativeTable removes one table. With separators it also removes the
+// blank lines that separated a table Cairn added (see removeTOMLSpan).
+func removeNativeTable(path string, raw []byte, expected map[string]any, separators bool, keys ...string) ([]byte, error) {
+	remove := func(raw []byte, left, right int) []byte {
+		if separators {
+			return removeTOMLSpan(raw, left, right)
+		}
+		return splice(raw, left, right, nil)
+	}
 	var next []byte
 	if keys[0] == "mcp_servers" {
 		left, right, err := configedit.TOMLTable(raw, keys...)
 		if err != nil {
 			return nil, fmt.Errorf("%v: %w", keys, err)
 		}
-		next = splice(raw, left, right, nil)
+		next = remove(raw, left, right)
 	} else {
 		spans := configedit.TOMLSubtree(raw, keys...)
 		if len(spans) == 0 {
@@ -493,7 +502,7 @@ func removeNativeTable(path string, raw []byte, expected map[string]any, keys ..
 		}
 		next = raw
 		for i := len(spans) - 1; i >= 0; i-- {
-			next = splice(next, spans[i][0], spans[i][1], nil)
+			next = remove(next, spans[i][0], spans[i][1])
 		}
 	}
 	got, err := decodeTOML(path, next)
@@ -505,6 +514,30 @@ func removeNativeTable(path string, raw []byte, expected map[string]any, keys ..
 		return nil, errors.New("plugin table removal would change unrelated settings")
 	}
 	return next, nil
+}
+
+// removeTOMLSpan removes a table span together with the blank lines that
+// separated it from the text before, when blank lines or the end of the file
+// follow it. A span ends at its last setting, so removing only the span would
+// leave one blank line behind for every removed table.
+func removeTOMLSpan(raw []byte, left, right int) []byte {
+	if rest := raw[right:]; len(bytes.TrimSpace(rest)) != 0 {
+		line := rest
+		if i := bytes.IndexByte(rest, '\n'); i >= 0 {
+			line = rest[:i]
+		}
+		if len(bytes.TrimSpace(line)) != 0 {
+			return splice(raw, left, right, nil)
+		}
+	}
+	for left > 0 {
+		start := bytes.LastIndexByte(raw[:left-1], '\n') + 1
+		if len(bytes.TrimSpace(raw[start:left])) != 0 {
+			break
+		}
+		left = start
+	}
+	return splice(raw, left, right, nil)
 }
 
 func removeTableKey(expected, got map[string]any, keys []string) {
@@ -538,7 +571,7 @@ func removeCodexPluginTrust(path string, raw []byte, id string) ([]byte, error) 
 		for _, span := range configedit.TOMLSubtree(raw, "hooks", "state", key) {
 			trimTail = trimTail || len(bytes.TrimSpace(raw[span[1]:])) == 0
 		}
-		raw, err = removeNativeTable(path, raw, config, "hooks", "state", key)
+		raw, err = removeNativeTable(path, raw, config, true, "hooks", "state", key)
 		if err != nil {
 			return nil, err
 		}
