@@ -76,12 +76,18 @@ func TestHermesQueueRefusedIsExact(t *testing.T) {
 
 func newHermesRouteFixture(t *testing.T, mode string) (*retainedWakeFixture, *atomic.Int32) {
 	t.Helper()
+	return newHermesRouteFixtureFor(t, mode, retainedNativeID)
+}
+
+// newHermesRouteFixtureFor sets the session's native id before the fake
+// bridge starts, so the bridge goroutine never reads shared fixture state.
+func newHermesRouteFixtureFor(t *testing.T, mode, nativeID string) (*retainedWakeFixture, *atomic.Int32) {
+	t.Helper()
 	f := newRetainedWakeFixture(t, "hermes")
+	f.agent.Set("native_session_id", value.Text(nativeID))
 	var submissions atomic.Int32
 	f.serveAt(t, filepath.Join("/tmp", fmt.Sprintf("cairn-hermes-%d.sock", f.peer.PID)), func(conn net.Conn) error {
-		// The native id is read per connection, after a test sets it.
-		return serveHermesUnavailableFixture(conn, nativeText(f.agent.Get("native_session_id")), &submissions,
-			func() string { return mode })
+		return serveHermesUnavailableFixture(conn, nativeID, &submissions, func() string { return mode })
 	})
 	writeProcessFixture(t, f.procRoot, processFixture{
 		pid: f.peer.PID, parent: 1, start: f.peer.Start, comm: "hermes", exe: "/usr/bin/hermes", argv: []string{"hermes"},
@@ -171,8 +177,7 @@ func TestWatchHermesOtherRefusalsRecordNothing(t *testing.T) {
 // asking. The held marker then owns admission, so ordinary delivery does not
 // duplicate it.
 func TestWatchHermesHandedOffLocalSessionGetsNativeWake(t *testing.T) {
-	f, submissions := newHermesRouteFixture(t, "started")
-	f.agent.Set("native_session_id", value.Text(hermesLocalFixtureID))
+	f, submissions := newHermesRouteFixtureFor(t, "started", hermesLocalFixtureID)
 	f.seed(t, f.peer)
 	state := unavailableWakeCycle(t, f, time.Minute, "")
 	marker := state.Get("idle_wake")
@@ -192,8 +197,7 @@ func TestWatchHermesHandedOffLocalSessionGetsNativeWake(t *testing.T) {
 // An unbound canonical LOCAL id gets one refused probe, then waits for its
 // next turn.
 func TestWatchHermesUnboundLocalSessionProbesOnce(t *testing.T) {
-	f, submissions := newHermesRouteFixture(t, "unbound")
-	f.agent.Set("native_session_id", value.Text(hermesLocalFixtureID))
+	f, submissions := newHermesRouteFixtureFor(t, "unbound", hermesLocalFixtureID)
 	f.seed(t, f.peer)
 	before, err := f.cli.read(f.path, SiteSessionRead)
 	if err != nil {
@@ -251,8 +255,7 @@ func TestWatchHermesRefusalEndsAtNextTurnStart(t *testing.T) {
 func TestHermesRetainedMarkerStillOwnsAdmission(t *testing.T) {
 	for _, status := range []string{"uncertain", "submitted", "queued", "refused"} {
 		t.Run(status, func(t *testing.T) {
-			f, _ := newHermesRouteFixture(t, "started")
-			f.agent.Set("native_session_id", value.Text(hermesLocalFixtureID))
+			f, _ := newHermesRouteFixtureFor(t, "started", hermesLocalFixtureID)
 			f.seed(t, f.peer)
 			state, err := f.cli.read(f.path, SiteSessionRead)
 			if err != nil {
@@ -532,12 +535,14 @@ func serveHermesRefusalUnderLock(conn net.Conn, nativeID string, submissions *at
 }
 
 // holdLock takes the session lock now, lets change edit the state under
-// it, and releases it after hold, as a concurrent TurnStart hook would.
-func holdLock(t *testing.T, f *retainedWakeFixture, hold time.Duration, change func(*value.Value)) <-chan struct{} {
+// it, and releases it after hold, as a concurrent TurnStart hook would. It
+// signals released once the lock is free, also when taking it failed.
+func holdLock(t *testing.T, f *retainedWakeFixture, hold time.Duration, change func(*value.Value), released chan<- struct{}) {
 	lease, err := f.cli.lockState(f.path)
 	if err != nil {
 		t.Error(err)
-		return nil
+		released <- struct{}{}
+		return
 	}
 	if change != nil {
 		state, err := f.cli.read(f.path, SiteSessionRead)
@@ -550,21 +555,30 @@ func holdLock(t *testing.T, f *retainedWakeFixture, hold time.Duration, change f
 			}
 		}
 	}
-	done := make(chan struct{})
 	go func() {
 		time.Sleep(hold)
 		_ = lease.Close()
-		close(done)
+		released <- struct{}{}
 	}()
-	return done
+}
+
+// waitReleased waits, with a bound, for one holdLock release.
+func waitReleased(t *testing.T, released <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-released:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the lock holder did not release the session lock")
+	}
 }
 
 func newHermesContentionFixture(t *testing.T, during func(f *retainedWakeFixture)) (*retainedWakeFixture, *atomic.Int32) {
 	t.Helper()
 	f := newRetainedWakeFixture(t, "hermes")
 	var submissions atomic.Int32
+	nativeID := nativeText(f.agent.Get("native_session_id"))
 	f.serveAt(t, filepath.Join("/tmp", fmt.Sprintf("cairn-hermes-%d.sock", f.peer.PID)), func(conn net.Conn) error {
-		return serveHermesRefusalUnderLock(conn, nativeText(f.agent.Get("native_session_id")), &submissions, func() { during(f) })
+		return serveHermesRefusalUnderLock(conn, nativeID, &submissions, func() { during(f) })
 	})
 	writeProcessFixture(t, f.procRoot, processFixture{
 		pid: f.peer.PID, parent: 1, start: f.peer.Start, comm: "hermes", exe: "/usr/bin/hermes", argv: []string{"hermes"},
@@ -577,12 +591,12 @@ func newHermesContentionFixture(t *testing.T, during func(f *retainedWakeFixture
 // watcher forget a definite refusal: it waits for the lock, drops the
 // never-sent marker and records the refusal.
 func TestWatchHermesRefusalRecordedUnderLockContention(t *testing.T) {
-	var released <-chan struct{}
+	released := make(chan struct{}, 4)
 	f, submissions := newHermesContentionFixture(t, func(f *retainedWakeFixture) {
-		released = holdLock(t, f, 300*time.Millisecond, nil)
+		holdLock(t, f, 300*time.Millisecond, nil, released)
 	})
 	state := unavailableWakeCycle(t, f, time.Minute, "")
-	<-released
+	waitReleased(t, released)
 	want := hermesUnsupportedRecord(state.Get("agent"), state.Get("process"), retainedNativeID)
 	if value.Truth(state.Get("idle_wake")) || !nativeEqual(state.Get("hermes_unsupported"), want) {
 		t.Fatalf("refusal under contention was lost: %v", state)
@@ -591,24 +605,28 @@ func TestWatchHermesRefusalRecordedUnderLockContention(t *testing.T) {
 	if submissions.Load() != 1 {
 		t.Fatalf("submissions %d, want 1", submissions.Load())
 	}
+	if len(released) != 0 {
+		t.Fatal("a recorded refusal was probed again")
+	}
 }
 
 // A TurnStart that ran while the watcher dispatched may have bound a route:
 // the refusal is not recorded, the never-sent marker is still dropped, and
 // the watcher asks again.
 func TestWatchHermesRefusalAfterTurnStartIsNotCached(t *testing.T) {
-	var released <-chan struct{}
+	released := make(chan struct{}, 4)
 	f, submissions := newHermesContentionFixture(t, func(f *retainedWakeFixture) {
-		released = holdLock(t, f, 300*time.Millisecond, func(state *value.Value) {
+		holdLock(t, f, 300*time.Millisecond, func(state *value.Value) {
 			noteHermesTurnStart(f.config, state, nativeMap("event", "TurnStart"), "turn-during-dispatch")
-		})
+		}, released)
 	})
 	state := unavailableWakeCycle(t, f, time.Minute, "")
-	<-released
+	waitReleased(t, released)
 	if value.Truth(state.Get("idle_wake")) || state.Get("hermes_unsupported") != nil {
 		t.Fatalf("stale refusal cached or marker kept: %v", state)
 	}
 	unavailableWakeCycle(t, f, time.Minute, "")
+	waitReleased(t, released)
 	if submissions.Load() != 2 {
 		t.Fatalf("submissions %d, want 2 after the turn", submissions.Load())
 	}
@@ -620,9 +638,9 @@ func TestWatchHermesRefusalLockTimeoutIsReported(t *testing.T) {
 	previous := hermesRecordWait
 	hermesRecordWait = 100 * time.Millisecond
 	t.Cleanup(func() { hermesRecordWait = previous })
-	var released <-chan struct{}
+	released := make(chan struct{}, 4)
 	f, submissions := newHermesContentionFixture(t, func(f *retainedWakeFixture) {
-		released = holdLock(t, f, time.Second, nil)
+		holdLock(t, f, time.Second, nil, released)
 	})
 	f.now = f.now.Add(time.Minute)
 	var stderr bytes.Buffer
@@ -631,7 +649,7 @@ func TestWatchHermesRefusalLockTimeoutIsReported(t *testing.T) {
 	if err := f.cli.watchSessionOnce(ctx, f.config, f.path, &stderr); err != nil {
 		t.Fatal(err)
 	}
-	<-released
+	waitReleased(t, released)
 	if !strings.Contains(stderr.String(), "definite Hermes queue refusal for delivery "+stage2Delivery+" was not recorded") {
 		t.Fatalf("no lock-timeout diagnostic: %q", stderr.String())
 	}
@@ -640,7 +658,7 @@ func TestWatchHermesRefusalLockTimeoutIsReported(t *testing.T) {
 		t.Fatalf("marker not kept after timeout: %v %v", state, err)
 	}
 	unavailableWakeCycle(t, f, time.Minute, "")
-	if submissions.Load() != 1 {
+	if submissions.Load() != 1 || len(released) != 0 {
 		t.Fatalf("watcher resent after a lock timeout: %d", submissions.Load())
 	}
 }
