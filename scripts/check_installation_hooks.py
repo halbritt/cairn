@@ -195,13 +195,19 @@ def events(harness, work, session):
         later = ("TurnStart", dict(base, hook_event_name="TurnStart", turn_id="msg_" + uuid.uuid4().hex,
                                    recall=dict(hook_event_name="UserPromptSubmit", prompt="Renew the lease early.")))
         return start, start, later
+    if harness == "hermes":
+        # As the two plugins send them: the memory provider's recall
+        # (integrations/hermes/__init__.py invoke) and the coordination
+        # plugin's turn start (coordination.py invoke).
+        recall = ("UserPromptSubmit", dict(hook_event_name="UserPromptSubmit", session_id=session, cwd=str(work),
+                                           prompt="How do I handle lease expiry?", source=""))
+        start = dict(session_id=session, hook_event_name="TurnStart", cwd=str(work), host_pid=os.getpid(),
+                     model="fixture/model", prompt="How do I handle lease expiry?", turn_id=turn)
+        later = dict(start, prompt="Renew the lease early.", turn_id=str(uuid.uuid4()))
+        return recall, ("TurnStart", start), ("TurnStart", later)
     base = dict(session_id=session, cwd=str(work), model="fixture/model")
     recall = ("UserPromptSubmit", dict(base, hook_event_name="UserPromptSubmit",
                                        prompt="How do I handle lease expiry?", turn_id=turn))
-    if harness == "hermes":
-        start = dict(base, hook_event_name="TurnStart", host_pid=os.getpid(), turn_id=turn)
-        later = dict(start, turn_id=str(uuid.uuid4()))
-        return recall, ("TurnStart", start), ("TurnStart", later)
     deliver = ("Stop", dict(base, hook_event_name="Stop", stop_hook_active=False, turn_id=turn,
                             last_assistant_message="Renewed it early."))
     return recall, recall, deliver
@@ -215,7 +221,8 @@ def recall_and_inbox(f, harness):
             and result.stderr == "", f"{harness} --check: {result.returncode} {result.stdout!r} {result.stderr!r}")
     work = f.workspace(harness + "-work")
     # OpenCode names sessions ses_<letters and digits>; the others use UUIDs.
-    session = "ses_" + uuid.uuid4().hex if harness == "opencode" else str(uuid.uuid4())
+    session = ("ses_" + uuid.uuid4().hex if harness == "opencode" else
+               time.strftime("%Y%m%d_%H%M%S_") + uuid.uuid4().hex[:6] if harness == "hermes" else str(uuid.uuid4()))
     recall, register, deliver = events(harness, work, session)
     reply, diagnostic = f.reply(inst, install_id, *recall)
     require(NOTE in json.dumps(reply), f"{harness} {recall[0]} did not recall the note: {reply} {diagnostic}")
@@ -228,8 +235,48 @@ def recall_and_inbox(f, harness):
             f"{harness} {deliver[0]} did not deliver the request: {reply} {diagnostic}")
     if harness == "opencode":
         opencode_turn(f, inst, install_id, work, session, deliver[1]["turn_id"], agent)
+    if harness == "hermes":
+        hermes_turn(f, inst, install_id, work, session, deliver[1]["turn_id"], agent)
     print(f"{harness}: --check passed; {recall[0]} recalled the note; {deliver[0]} delivered the inbox request")
     return inst
+
+
+def hermes_turn(f, inst, install_id, work, session, turn, agent):
+    """The rest of a Hermes session, each call as its plugin sends it.
+
+    Each plugin sends its own native event to the hook: the dispatched name
+    is the one in its installation.json (internal/plugininstall/hermes.go).
+    """
+    note = work / "notes.txt"
+    note.write_text("lease notes\n")
+    memory = dict(session_id=session, cwd=str(work))
+    coordination = dict(session_id=session, cwd=str(work), host_pid=os.getpid(), model="fixture/model")
+    calls = (
+        ("SessionStart", dict(memory, hook_event_name="SessionStart", source="startup", prompt="")),
+        ("PostToolUse", dict(memory, hook_event_name="PostToolUse", tool_name="Read", tool_input=dict(file_path=str(note)))),
+        ("PostToolUseFailure", dict(memory, hook_event_name="PostToolUseFailure", error="")),
+        ("ProviderObservation", dict(coordination, hook_event_name="ProviderObservation", provider_failure=dict(
+            harness="hermes", source="native-hook", kind="rate_limit", code="rate_limit", status=429))),
+        ("ProviderObservation", dict(coordination, hook_event_name="ProviderObservation", provider_failure=None)),
+        ("TurnEnd", dict(coordination, hook_event_name="TurnEnd", turn_id=turn)),
+        # The provider's compaction and session-end captures; the session end
+        # is sent as PreCompact.
+        ("PreCompact", dict(memory, hook_event_name="PreCompact", messages=[dict(role="user", text="Renew it.")])),
+    )
+    for name, event in calls:
+        result = f.hook(inst, install_id, name, event)
+        require(result.returncode == 0 and isinstance(json.loads(result.stdout), dict) and "refus" not in result.stderr,
+                f"hermes {name}: {result.returncode} {result.stdout!r} {result.stderr!r}")
+    # Memory keeps a session whose ID is not a plain file name under a digest.
+    state = json.loads((Path(inst["record"]["generation"]["memory_config"]["path"]).read_text()))
+    hints = [json.loads(path.read_text()).get("hints") for path in Path(state["state_dir"]).glob("*.json")]
+    require(any("notes.txt" in json.dumps(h) for h in hints), f"hermes PostToolUse did not observe the file: {hints}")
+    before = [a for a in f.agents("hermes", "hermes") if a["agent_id"] == agent["agent_id"]]
+    result = f.hook(inst, install_id, "SessionEnd", dict(coordination, hook_event_name="SessionEnd", turn_id=turn))
+    require(result.returncode == 0 and json.loads(result.stdout) == {},
+            f"hermes SessionEnd: {result.returncode} {result.stdout!r} {result.stderr!r}")
+    left = [a for a in f.agents("hermes", "hermes") if a["agent_id"] == agent["agent_id"]]
+    require(before and not left, f"hermes SessionEnd did not leave: {before} -> {left}")
 
 
 def opencode_turn(f, inst, install_id, work, session, turn, agent):

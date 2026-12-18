@@ -37,6 +37,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/halbritt/cairn/internal/installation"
 	"github.com/halbritt/cairn/internal/pluginpkg"
@@ -140,7 +141,7 @@ func Run(ctx context.Context, opts Options, input io.Reader, out, diagnostic io.
 			code = 2
 			return
 		}
-		_, _ = out.Write(encodeReply(result.Reply, opts.Installation == nil))
+		_, _ = out.Write(encodeReply(result.Reply, opts.Installation != nil))
 		code = 0
 	}()
 	result, blocked = handle(ctx, opts, input, diagnostic)
@@ -148,14 +149,19 @@ func Run(ctx context.Context, opts Options, input io.Reader, out, diagnostic io.
 }
 
 // encodeReply is the exact output for one reply: compact JSON and a newline.
-// The staged route keeps json.Marshal's escaping of '<', '>' and '&'. The
-// installation route writes them as they are, so that the Codex reply limit
-// is measured on the bytes written and re-encoding a launcher's reply does
-// not grow it.
-func encodeReply(reply map[string]any, escapeHTML bool) []byte {
+// The staged route keeps json.Marshal's bytes. The installation route writes
+// installedJSON's bytes, and measures the Codex reply limit on this same
+// output.
+func encodeReply(reply map[string]any, installed bool) []byte {
+	if installed {
+		out, err := installedJSON(nil, reply)
+		if err != nil {
+			return []byte("{}\n")
+		}
+		return append(out, '\n')
+	}
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
-	encoder.SetEscapeHTML(escapeHTML)
 	if err := encoder.Encode(reply); err != nil {
 		return []byte("{}\n")
 	}
@@ -212,7 +218,7 @@ func handle(ctx context.Context, opts Options, input io.Reader, diagnostic io.Wr
 	}
 	if memoryEvent != nil {
 		for _, hook := range selection.rows("memory", p.memoryEventName()) {
-			reply, block, err := runHook(ctx, opts.Harness, hook, memoryEvent, deadline.Add(-reserve), diagnostic)
+			reply, block, err := runHook(ctx, opts.Harness, hook, memoryEvent, deadline.Add(-reserve), false, diagnostic)
 			if block != nil {
 				return empty, block
 			}
@@ -226,7 +232,7 @@ func handle(ctx context.Context, opts Options, input io.Reader, diagnostic io.Wr
 	var coordination map[string]any
 	handled := false
 	for _, hook := range coordinationRows {
-		reply, block, err := runHook(ctx, opts.Harness, hook, raw, deadline.Add(-replyMargin), diagnostic)
+		reply, block, err := runHook(ctx, opts.Harness, hook, raw, deadline.Add(-replyMargin), false, diagnostic)
 		if block != nil {
 			return empty, block
 		}
@@ -350,8 +356,10 @@ func (p plan) memoryInput() ([]byte, error) {
 
 // runHook runs one selected launcher with the event on stdin, until its own
 // timeout or until, whichever is first. The launcher's checked entry applies
-// its pinned deadline too.
-func runHook(ctx context.Context, harness string, hook Hook, input []byte, until time.Time, diagnostic io.Writer) (map[string]any, []byte, error) {
+// its pinned deadline too. The installation route (installed) requires the
+// reply to be UTF-8, so that decoding it never replaces bytes and the reply
+// never grows.
+func runHook(ctx context.Context, harness string, hook Hook, input []byte, until time.Time, installed bool, diagnostic io.Writer) (map[string]any, []byte, error) {
 	end := time.Now().Add(rowLimit(hook))
 	if until.Before(end) {
 		end = until
@@ -378,6 +386,9 @@ func runHook(ctx context.Context, harness string, hook Hook, input []byte, until
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s %s: %w", hook.Role, hook.Event, err)
+	}
+	if installed && !utf8.Valid(stdout.Bytes()) {
+		return nil, nil, fmt.Errorf("%s %s: the reply is not UTF-8", hook.Role, hook.Event)
 	}
 	reply, err := replyObject(stdout.Bytes())
 	if err == nil && reply != nil && reply["continue"] == false && blocking {

@@ -123,7 +123,15 @@ def register(ctx):
         payload = dict(session_id=session_id, hook_event_name=event, cwd=cwd, host_pid=os.getpid(), model=model, **selected)
         if turn_id:
             payload['turn_id'] = turn_id
-        event_timeout = 2 if event in ('TurnEnd', 'SessionEnd', 'Interrupt') else 15
+        if installed.is_file():
+            # The installer writes each call's limit from the hook's own table:
+            # the hook's launchers plus its start-up and reply.
+            limits = config.get('timeouts')
+            event_timeout = limits.get(event) if type(limits) is dict else None
+            if type(event_timeout) is not int or event_timeout <= 0:
+                raise ValueError('Invalid selected coordination command')
+        else:
+            event_timeout = 2 if event in ('TurnEnd', 'SessionEnd', 'Interrupt') else 15
         result = subprocess.run(argv,
             input=json.dumps(payload),
             text=True, capture_output=True, timeout=event_timeout)

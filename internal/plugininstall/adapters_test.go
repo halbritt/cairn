@@ -10,11 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/halbritt/cairn/internal/installation"
+	"github.com/halbritt/cairn/internal/pluginpkg"
 )
 
 func newAdapterFixture(t *testing.T, kind installation.Harness, real bool) fixture {
@@ -874,5 +876,54 @@ func TestPluginCodexUndoDoesNotRestoreMCPAfterBlankRun(t *testing.T) {
 	if strings.Contains(got, "\n\n\n[mcp_servers.cairn]") || !strings.Contains(got, "[mcp_servers.cairn]") ||
 		!strings.HasSuffix(got, tail) {
 		t.Fatalf("restored MCP table has wrong spacing or changed user trailing lines: %q", got)
+	}
+}
+
+// Each Hermes plugin sends the hook its own native events, as the staged
+// route ran them, and waits for each call as long as the hook budgets for
+// it: the limits come from the shared table, keyed by the event the hook
+// receives.
+func TestPluginHermesPackagesSendNativeEvents(t *testing.T) {
+	limits := pluginpkg.NativeTimeouts()["hermes"]
+	for _, roles := range []installation.Roles{{Recall: true, Inbox: true, Capture: true}, {Recall: true}, {Inbox: true}} {
+		packages := pluginpkg.Packages{}
+		opts := InstallOptions{LifecycleBinary: "/opt/cairn/bin/cairn-lifecycle", Assets: os.DirFS("../..")}
+		if err := (hermes{}).render(opts, installation.Record{ID: "hermes-1", Roles: roles}, legacy{}, packages); err != nil {
+			t.Fatal(err)
+		}
+		dispatched := map[string]map[string]string{}
+		for _, name := range hermesRuntime {
+			var config struct {
+				Commands map[string][]string `json:"commands"`
+				Timeouts map[string]int      `json:"timeouts"`
+			}
+			if err := json.Unmarshal(packages[name]["installation.json"], &config); err != nil {
+				t.Fatal(err)
+			}
+			dispatched[name] = map[string]string{}
+			for event, argv := range config.Commands {
+				hook := argv[len(argv)-1]
+				dispatched[name][event] = hook
+				if seconds, ok := limits[hook]; !ok || config.Timeouts[event] != seconds {
+					t.Fatalf("%v %s %s -> %s waits %d s; the hook budgets %d s", roles, name, event, hook, config.Timeouts[event], seconds)
+				}
+			}
+			if len(config.Timeouts) != len(config.Commands) {
+				t.Fatalf("%s limits %v for commands %v", name, config.Timeouts, config.Commands)
+			}
+		}
+		coordination := map[string]string{}
+		if roles.Inbox {
+			coordination = map[string]string{"TurnStart": "TurnStart", "TurnEnd": "TurnEnd", "ProviderObservation": "ProviderObservation", "SessionEnd": "SessionEnd"}
+		}
+		if !reflect.DeepEqual(dispatched["cairn-coordination"], coordination) {
+			t.Fatalf("%v coordination sends %v", roles, dispatched["cairn-coordination"])
+		}
+		if got := dispatched["cairn"]["UserPromptSubmit"]; (got == "UserPromptSubmit") != roles.Recall {
+			t.Fatalf("%v memory UserPromptSubmit -> %q", roles, got)
+		}
+		if got := dispatched["cairn"]["SessionEnd"]; (got == "PreCompact") != roles.Capture {
+			t.Fatalf("%v memory SessionEnd -> %q", roles, got)
+		}
 	}
 }

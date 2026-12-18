@@ -65,12 +65,19 @@ var harnesses = map[string]struct {
 
 // codeEvents are the limits, in seconds, that a package's own code gives
 // each hook call, for harnesses whose events come from code rather than a
-// hook file. The OpenCode package's plugin.js keeps the same values in
-// PACKAGE_SECONDS. A turn start runs recall and inbox handling (13 s + 15 s
-// with margins), and captures save notes.
+// hook file. Each limit covers the event's launchers (recall 13 s, inbox
+// handling 2 s or 15 s, each with a second to collect it) plus the hook's
+// start-up and reply.
+//
+// The OpenCode package's plugin.js keeps the same values in
+// PACKAGE_SECONDS; its turn start runs recall and inbox handling. The
+// Hermes packages read theirs from the installation.json the installer
+// writes from this table. Captures save notes in their own time.
 var codeEvents = map[string][]hookEvent{
 	"opencode": {{"SessionStart", 30}, {"UserPromptSubmit", 30}, {"PostToolUse", 30}, {"PostToolUseFailure", 30},
 		{"TurnStart", 35}, {"TurnEnd", 30}, {"PreCompact", 150}, {"Stop", 150}, {"SessionEnd", 30}},
+	"hermes": {{"SessionStart", 17}, {"UserPromptSubmit", 17}, {"PostToolUse", 17}, {"PostToolUseFailure", 17},
+		{"TurnStart", 20}, {"ProviderObservation", 20}, {"TurnEnd", 6}, {"SessionEnd", 6}, {"PreCompact", 150}},
 }
 
 // NativeTimeouts returns the hook timeouts in seconds that the packages

@@ -99,16 +99,21 @@ var installedEvents = map[installation.Harness]map[string]installedEvent{
 		"Stop":               {capture: true},
 		"SessionEnd":         {inbox: 2},
 	},
+	// The Hermes memory provider sends the recall, tool and capture events
+	// (its session-end capture as PreCompact); the coordination plugin sends
+	// TurnStart, TurnEnd, ProviderObservation and SessionEnd. The plugin has
+	// always stopped a turn end after 2 seconds, so it gets the 2-second
+	// launcher.
 	installation.HarnessHermes: {
 		"SessionStart":        {recall: true},
 		"UserPromptSubmit":    {recall: true},
 		"PostToolUse":         {recall: true},
 		"PostToolUseFailure":  {recall: true},
 		"TurnStart":           {inbox: 15},
-		"TurnEnd":             {inbox: 15},
+		"TurnEnd":             {inbox: 2},
 		"ProviderObservation": {inbox: 15},
 		"PreCompact":          {capture: true},
-		"SessionEnd":          {inbox: 2, capture: true},
+		"SessionEnd":          {inbox: 2},
 	},
 }
 
@@ -386,7 +391,7 @@ func dispatchInstallation(ctx context.Context, opts Options, verified Verified, 
 		if hasCoord {
 			reserve += rowLimit(coordHook)
 		}
-		reply, block, err := runHook(ctx, opts.Harness, memHook, memInput, deadline.Add(-reserve), diagnostic)
+		reply, block, err := runHook(ctx, opts.Harness, memHook, memInput, deadline.Add(-reserve), true, diagnostic)
 		switch {
 		case block != nil && rec.Harness == installation.HarnessOpenCode:
 			// The staged OpenCode plugin ran each launcher on its own and
@@ -407,7 +412,7 @@ func dispatchInstallation(ctx context.Context, opts Options, verified Verified, 
 		}
 	}
 	if hasCoord {
-		reply, block, err := runHook(ctx, opts.Harness, coordHook, coordInput, deadline.Add(-replyMargin), diagnostic)
+		reply, block, err := runHook(ctx, opts.Harness, coordHook, coordInput, deadline.Add(-replyMargin), true, diagnostic)
 		if block != nil {
 			return empty, block
 		}
@@ -654,7 +659,7 @@ func withheldRecall(memory map[string]any) map[string]any {
 
 // replyLen is the number of bytes the installation route writes for reply.
 func replyLen(reply map[string]any) int {
-	return len(encodeReply(reply, false))
+	return len(encodeReply(reply, true))
 }
 
 // optionalRecallFields are the recall view members that carry candidates
@@ -705,8 +710,7 @@ func reduceRecall(memory map[string]any) (reduced map[string]any, required, ok b
 		if view.Len() > 1 {
 			view.WriteByte(',')
 		}
-		name, _ := json.Marshal(key)
-		view.Write(name)
+		view.Write(appendJSONString(nil, key))
 		view.WriteByte(':')
 		view.Write(member)
 	}

@@ -305,5 +305,26 @@ class HermesBoundaryTests(unittest.TestCase):
         self.assertEqual(provider.selected_dialogue(messages),[dict(role='user',text='Current migration'),dict(role='assistant',text='Tests remain')])
 
 
+class HermesInstalledLimits(unittest.TestCase):
+    """An installed memory package waits for each call as long as its
+    installation.json says: the hook's own limit for the event it is sent."""
+
+    def test_installed_calls_take_the_written_limits(self):
+        provider = plugin.CairnProvider(Mock())
+        argv = ['sh', '-c', 'exec "$@"', 'cairn-hook', '/opt/cairn-lifecycle', 'hook', '--installation', 'hermes-1', '--event']
+        provider.config = dict(id='hermes-1', commands={'UserPromptSubmit': argv + ['UserPromptSubmit'],
+                                                        'SessionEnd': argv + ['PreCompact']},
+                               timeouts={'UserPromptSubmit': 21, 'SessionEnd': 151})
+        self.assertEqual(provider.engine_command('UserPromptSubmit')[1], 21)
+        self.assertEqual(provider.engine_command('SessionEnd'), (argv + ['PreCompact'], 151))
+        for limits in (None, {}, {'UserPromptSubmit': '21'}, {'UserPromptSubmit': True}, {'UserPromptSubmit': 0}):
+            provider.config['timeouts'] = limits
+            with self.assertRaises(ValueError):
+                provider.engine_command('UserPromptSubmit')
+        # The staged layout keeps its own limits.
+        provider.config = dict(commands={'UserPromptSubmit': ['cairn-lifecycle', 'memory']})
+        self.assertEqual(provider.engine_command('UserPromptSubmit')[1], plugin.SELECTED_TIMEOUTS['UserPromptSubmit'])
+
+
 if __name__=='__main__':
     unittest.main()

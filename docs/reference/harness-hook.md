@@ -173,8 +173,13 @@ For one event the entry:
    one. OpenCode's staged plugin ran each launcher on its own, so there a
    recall refusal only leaves the event without recall.
 4. Joins the replies, inbox first, and keeps a Codex reply within 12,000
-   bytes, counted on the bytes written: the reply is compact JSON with `<`,
-   `>` and `&` as they are, and a newline. Optional recall goes first: the
+   bytes, counted on the bytes written. The reply is compact JSON and a
+   newline. Characters are written as they are, `<`, `>`, `&`, U+2028 and
+   U+2029 included, with only the escapes JSON requires, and numbers as the
+   launcher wrote them. So a launcher's reply is never written longer than
+   the launcher wrote it, and an inbox reply the coordination launcher kept
+   within 12,000 bytes stays within them. A launcher reply that is not UTF-8
+   is refused on this route. Optional recall goes first: the
    recall loses its candidates (index entries, candidate bodies and expanded
    bodies), and an ambient recall that then selects nothing is dropped, as
    the memory launcher renders it. Required context is a selected note or a
@@ -199,7 +204,7 @@ The events and their steps follow the staged tables
 | Muse | `SessionStart`, `UserPromptSubmit` | `SessionStart`, `UserPromptSubmit`, `Stop` | `SessionEnd` | `PreCompact`, `SessionEnd` |
 | Antigravity | `SessionStart`, `PreInvocation` at `invocationNum` 0 | `PreInvocation`, `Stop` | none | none |
 | OpenCode | `SessionStart`, `UserPromptSubmit`, `TurnStart` (its `recall` field), `PostToolUse`, `PostToolUseFailure` | `TurnStart`, `TurnEnd` | `PostToolUse` and `PostToolUseFailure` with a `turn_id`, `SessionEnd` | `PreCompact`, `Stop` |
-| Hermes | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | `TurnStart`, `TurnEnd`, `ProviderObservation` | `SessionEnd` | `PreCompact`, `SessionEnd` |
+| Hermes | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | `TurnStart`, `ProviderObservation` | `TurnEnd`, `SessionEnd` | `PreCompact` |
 
 A bound generation adopted without a 2-second launcher skips the 2-second
 steps and says so on stderr. Muse and Antigravity payloads are translated as
@@ -218,7 +223,25 @@ the package's captures, and `SessionEnd` leaves. The package gives each call
 the time limit that the hook budgets for it, from one table
 (`codeEvents` in `internal/pluginpkg`, `PACKAGE_SECONDS` in plugin.js):
 35 seconds for `TurnStart`, 150 for `Stop` and `PreCompact`, and 30 for the
-others. The entry does not
+others.
+
+The Hermes packages are two plugins, as on the staged route, and each sends
+its own events under their own names. The memory provider (`cairn`) sends
+`SessionStart`, `UserPromptSubmit` when recall is on, the tool events, and
+its captures. Its session-end capture is sent as `PreCompact`, because
+`SessionEnd` is the coordination plugin's leave. The coordination plugin
+(`cairn-coordination`) sends `TurnStart`, `TurnEnd`, `ProviderObservation`
+and `SessionEnd`. That plugin has always stopped a turn end after 2
+seconds, so `TurnEnd` runs the 2-second inbox launcher. Each plugin waits
+for a call as long as the hook budgets for the event it sends. The
+installer writes these limits into each plugin's `installation.json` from
+the same table:
+- 17 seconds for the recall and tool events;
+- 20 for `TurnStart` and `ProviderObservation`;
+- 6 for `TurnEnd` and `SessionEnd`;
+- 150 for `PreCompact`.
+
+The entry does not
 write Muse's `sessions/` mark: the installed Muse package runs
 `cairn mcp --installation`, which takes the session from `MUSE_SESSION_ID`
 and never registers one itself.

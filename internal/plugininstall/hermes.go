@@ -197,18 +197,24 @@ func (h hermes) render(opts InstallOptions, r installation.Record, _ legacy, pac
 		"cairn-controls":     {"__init__.py": "commands.py", "controls.py": "controls.py", "plugin.yaml": "commands-plugin.yaml"},
 		"cairn-coordination": {"__init__.py": "coordination.py"},
 	}
+	// Each plugin sends the hook its own events, as on the staged route: the
+	// memory provider recalls, observes tools and captures; the coordination
+	// plugin reports turns and provider failures, handles the inbox and
+	// leaves. The provider's session-end capture is sent as PreCompact,
+	// because SessionEnd is the coordination plugin's leave.
 	events := map[string]map[string]string{
 		"cairn": {"SessionStart": "SessionStart", "PostToolUse": "PostToolUse", "PostToolUseFailure": "PostToolUseFailure",
 			"PreCompact": "PreCompact", "SessionEnd": "PreCompact"},
 		"cairn-coordination": {},
 	}
-	if r.Roles.Inbox {
-		// The coordination callback also delivers recall on UserPromptSubmit.
-		// Leave provider capture and tool observations with the provider.
-		events["cairn-coordination"] = map[string]string{"TurnStart": "UserPromptSubmit", "TurnEnd": "Stop", "SessionEnd": "SessionEnd"}
-	} else if r.Roles.Recall {
+	if r.Roles.Recall {
 		events["cairn"]["UserPromptSubmit"] = "UserPromptSubmit"
 	}
+	if r.Roles.Inbox {
+		events["cairn-coordination"] = map[string]string{"TurnStart": "TurnStart", "TurnEnd": "TurnEnd",
+			"ProviderObservation": "ProviderObservation", "SessionEnd": "SessionEnd"}
+	}
+	limits := pluginpkg.NativeTimeouts()["hermes"]
 	if !r.Roles.Capture {
 		delete(events["cairn"], "PreCompact")
 		delete(events["cairn"], "SessionEnd")
@@ -226,12 +232,18 @@ func (h hermes) render(opts InstallOptions, r installation.Record, _ legacy, pac
 		if name == "cairn-coordination" {
 			files["plugin.yaml"] = []byte("name: cairn-coordination\nversion: '1.0'\ndescription: Cairn native session presence and inbox delivery\n")
 		}
-		commands := map[string][]string{}
+		commands, timeouts := map[string][]string{}, map[string]int{}
 		for event, dispatched := range events[name] {
 			commands[event] = []string{"sh", "-c", `[ -x "$1" ] || { printf '{}\n'; exit 0; }; exec "$@"`,
 				"cairn-hook", opts.LifecycleBinary, "hook", "--installation", r.ID, "--event", dispatched}
+			// The plugin waits as long as the hook budgets for the event.
+			seconds, ok := limits[dispatched]
+			if !ok {
+				return fmt.Errorf("no Hermes time limit for %s", dispatched)
+			}
+			timeouts[event] = seconds
 		}
-		files["installation.json"] = jsonBytes(map[string]any{"id": r.ID, "version": "1.0.0", "commands": commands})
+		files["installation.json"] = jsonBytes(map[string]any{"id": r.ID, "version": "1.0.0", "commands": commands, "timeouts": timeouts})
 		packages[name] = files
 	}
 	return nil

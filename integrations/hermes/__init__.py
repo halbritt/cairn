@@ -210,7 +210,15 @@ class CairnProvider(MemoryProvider):
         if (event not in SELECTED_TIMEOUTS or type(argv) is not list or not argv
                 or any(type(value) is not str or not value or '\0' in value for value in argv)):
             raise ValueError('invalid selected memory command')
-        return list(argv), SELECTED_TIMEOUTS[event]
+        timeout = SELECTED_TIMEOUTS[event]
+        if self.config.get('id'):
+            # An installed package waits as long as the hook budgets for the
+            # event; the installer writes these limits from the hook's table.
+            limits = self.config.get('timeouts')
+            timeout = limits.get(event) if type(limits) is dict else None
+            if type(timeout) is not int or timeout <= 0:
+                raise ValueError('invalid selected memory command')
+        return list(argv), timeout
 
     def invoke(self, event, **fields):
         if not self.active():

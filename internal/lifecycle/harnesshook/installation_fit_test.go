@@ -2,9 +2,15 @@ package harnesshook
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
+	"math/rand/v2"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/halbritt/cairn/internal/installation"
+	"github.com/halbritt/cairn/internal/lifecycle/value"
 )
 
 func codexRecall(text string) map[string]any {
@@ -26,8 +32,8 @@ func agentToolsRecall(view string) map[string]any {
 // The installation route measures a reply on the bytes it writes.
 func TestInstallationReplyIsMeasuredAsWritten(t *testing.T) {
 	reply := codexRecall(strings.Repeat("<&>", 1000))
-	staged := encodeReply(reply, true)
-	installed := encodeReply(reply, false)
+	staged := encodeReply(reply, false)
+	installed := encodeReply(reply, true)
 	if !bytes.Contains(installed, []byte("<&>")) || replyLen(reply) != len(installed) || installed[len(installed)-1] != '\n' {
 		t.Fatalf("installed reply %d bytes, measured %d", len(installed), replyLen(reply))
 	}
@@ -163,5 +169,120 @@ func TestCodexReplyFitting(t *testing.T) {
 	// Other harnesses are not limited here.
 	if res, _ := fitReply("claude", "UserPromptSubmit", coord, huge, io.Discard); !strings.Contains(additionalContext(res.Reply), "kkkk") {
 		t.Fatal("claude reply was trimmed")
+	}
+}
+
+// launcherBytes encodes v as the checked launchers write a reply: the
+// lifecycle value kernel, compact with characters as they are (hook compact
+// output) or ASCII-escaped with spaces (CLI output).
+func launcherBytes(t *testing.T, v any, ascii bool) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := value.DecodeBytes(raw, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yes, compact := true, !ascii
+	var out bytes.Buffer
+	route := value.WriterRoute{EnsureASCII: &ascii, Compact: &compact, TrailingLF: &yes, Codec: &value.Codec{Name: "utf-8", Errors: "strict"}}
+	if err := value.WriteKernel(&out, decoded, route, 0); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// rewritten is what the installation route writes for a launcher's reply.
+func rewritten(t *testing.T, launcher []byte) []byte {
+	t.Helper()
+	reply, err := replyObject(launcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encodeReply(reply, true)
+}
+
+// A launcher's reply is never written longer than the launcher wrote it, so
+// a reply the coordination launcher kept within 12,000 bytes stays within
+// them. Sol's recheck of 873f2443: 7,306 bytes with U+2028 became 12,706.
+func TestInstalledReplyNeverGrowsALaunchersReply(t *testing.T) {
+	ls, ps := string(rune(0x2028)), string(rune(0x2029))
+	text := "INBOX " + strings.Repeat("a"+ls+"b"+ps, 900)
+	reply := map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "UserPromptSubmit", "additionalContext": text}}
+	compact := launcherBytes(t, reply, false)
+	if len(compact) < 7000 || len(compact) > 12000 {
+		t.Fatalf("fixture launcher reply is %d bytes", len(compact))
+	}
+	written := rewritten(t, compact)
+	if !bytes.Equal(written, compact) {
+		t.Fatalf("launcher wrote %d bytes, the hook %d", len(compact), len(written))
+	}
+	// The staged route's encoding/json writes each separator as six bytes.
+	if staged := encodeReply(reply, false); len(staged) <= 12000 {
+		t.Fatalf("staged encoding is %d bytes; the fixture no longer shows the growth", len(staged))
+	}
+
+	// Every character class and number form the launchers can write.
+	esc := "\\" + "u"
+	alphabet := []string{"a", "é", ls, ps, "<", ">", "&", `"`, `\`, "\n", "\t", "\b", "\f", "\r", "\x01", "\x1f", "\x7f", string(rune(0x1F600)), "/"}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := 0; i < 300; i++ {
+		var b strings.Builder
+		for j := rng.IntN(60); j >= 0; j-- {
+			b.WriteString(alphabet[rng.IntN(len(alphabet))])
+		}
+		v := map[string]any{"hookSpecificOutput": map[string]any{"additionalContext": b.String(), b.String(): []any{json.Number("1e20"), true, nil}}}
+		for _, ascii := range []bool{false, true} {
+			launcher := launcherBytes(t, v, ascii)
+			if got := rewritten(t, launcher); len(got) > len(launcher) || (!ascii && len(got) != len(launcher)) {
+				t.Fatalf("ascii=%v: launcher %d bytes %q, hook %d bytes %q", ascii, len(launcher), launcher, len(got), got)
+			}
+		}
+	}
+	// Forms a launcher could have written by hand: escapes, spacing, number
+	// spellings encoding/json would reformat, a repeated key.
+	for _, launcher := range []string{
+		`{"a": "` + esc + `2028` + esc + `2029` + esc + `003c` + esc + `0026"}`,
+		`{"a":"` + esc + `d83d` + esc + `de00","b":"\/\"\\"}`,
+		`{"n":1e20,"m":1E+2,"z":-0,"d":0.10,"big":123456789012345678901234567890}`,
+		`{"a":1,"a":2}`,
+		"{ \"a\" : [ 1 , 2 ] }\n",
+	} {
+		if got := rewritten(t, []byte(launcher)); len(got) > len(launcher)+1 {
+			t.Fatalf("%q became %q", launcher, got)
+		}
+	}
+	if got := string(rewritten(t, []byte(`{"n":1e20}`))); got != "{\"n\":1e20}\n" {
+		t.Fatalf("number reformatted: %q", got)
+	}
+}
+
+// The coordination launcher's compact reply with U+2028 is written as the
+// launcher wrote it, within the Codex limit, beside no recall.
+func TestInstallationCodexInboxReplyKeepsItsSize(t *testing.T) {
+	ls := string(rune(0x2028))
+	text := "INBOX " + strings.Repeat("line"+ls, 1450)
+	compact := launcherBytes(t, map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "Stop", "additionalContext": text}}, false)
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	v := standInRecord(t, installation.HarnessCodex, false, dir, log, map[string]string{"inbox15": strings.TrimSuffix(string(compact), "\n")})
+	reply, block, diag := dispatch(t, v, "Stop", map[string]any{"hook_event_name": "Stop", "session_id": "019d8e5f-1111-7111-8111-111111111111", "cwd": "/w", "turn_id": "t1"})
+	written := encodeReply(reply, true)
+	if block != nil || additionalContext(reply) != text || len(written) != len(compact) || len(written) > 12000 || !bytes.Contains(written, []byte(ls)) {
+		t.Fatalf("launcher %d bytes, written %d (%s)", len(compact), len(written), diag)
+	}
+}
+
+// A launcher reply that is not UTF-8 is refused on the installation route:
+// decoding it would turn each bad byte into three.
+func TestInstallationRefusesAReplyThatIsNotUTF8(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	v := standInRecord(t, installation.HarnessCodex, false, dir, log, map[string]string{"inbox15": "{\"hookSpecificOutput\":{\"additionalContext\":\"\xff\xfe\"}}"})
+	reply, _, diag := dispatch(t, v, "Stop", map[string]any{"hook_event_name": "Stop", "session_id": "019d8e5f-1111-7111-8111-111111111111", "cwd": "/w", "turn_id": "t1"})
+	if len(reply) != 0 || !strings.Contains(diag, "not UTF-8") {
+		t.Fatalf("reply %v (%s)", reply, diag)
 	}
 }

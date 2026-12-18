@@ -153,6 +153,19 @@ func TestPluginPkgAndHarnessHookShareTimeoutTable(t *testing.T) {
 	if !reflect.DeepEqual(given, opencode) {
 		t.Fatalf("plugin.js gives calls %v; the shared table says %v", given, opencode)
 	}
+	// The Hermes packages read their limits from the installation.json the
+	// installer writes from the same table (plugininstall's Hermes render
+	// test). The table covers exactly the events the route handles.
+	hermes := NativeTimeouts["hermes"]
+	if len(hermes) != len(installedEvents[installation.HarnessHermes]) {
+		t.Fatalf("Hermes limits %v, events %v", hermes, installedEvents[installation.HarnessHermes])
+	}
+	for ev, seconds := range hermes {
+		checkBudget("hermes", ev, seconds)
+	}
+	if NativeTimeouts["hermes"]["SessionEnd"] != 6 || NativeTimeouts["hermes"]["UserPromptSubmit"] != 17 {
+		t.Fatalf("unexpected Hermes limits: %+v", hermes)
+	}
 	if NativeTimeouts["claude"]["SessionStart"] != 35 || NativeTimeouts["codex"]["UserPromptSubmit"] != 35 ||
 		NativeTimeouts["muse"]["SessionEnd"] != 20 || NativeTimeouts["agy"]["SessionStart"] != 20 ||
 		NativeTimeouts["codex"]["Interrupt"] != 20 || NativeTimeouts["opencode"]["TurnStart"] != 35 || NativeTimeouts["opencode"]["Stop"] != 150 {
@@ -999,9 +1012,17 @@ func TestInstallationDispatchFollowsTheStagedRoute(t *testing.T) {
 		{installation.HarnessOpenCode, "Stop", openCodeEvent("Stop", map[string]any{"messages": []any{}}), ""},
 		{installation.HarnessOpenCode, "PreCompact", openCodeEvent("PreCompact", map[string]any{"messages": []any{}}), ""},
 		{installation.HarnessOpenCode, "SessionEnd", openCodeEvent("SessionEnd", map[string]any{"turn_id": "msg_1"}), "inbox2"},
-		{installation.HarnessHermes, "UserPromptSubmit", claudeShaped("UserPromptSubmit"), "memory"},
-		{installation.HarnessHermes, "ProviderObservation", claudeShaped("ProviderObservation"), "inbox15"},
-		{installation.HarnessHermes, "PreCompact", claudeShaped("PreCompact"), ""},
+		// Hermes, as its two plugins send each event (hermesMemory,
+		// hermesCoordination).
+		{installation.HarnessHermes, "SessionStart", hermesMemory("SessionStart", map[string]any{"source": "startup", "prompt": ""}), "memory"},
+		{installation.HarnessHermes, "UserPromptSubmit", hermesMemory("UserPromptSubmit", map[string]any{"prompt": "fix the lease", "source": ""}), "memory"},
+		{installation.HarnessHermes, "PostToolUse", hermesMemory("PostToolUse", map[string]any{"tool_name": "Read", "tool_input": map[string]any{"file_path": "/w/a.go"}}), "memory"},
+		{installation.HarnessHermes, "PostToolUseFailure", hermesMemory("PostToolUseFailure", map[string]any{"error": "denied"}), "memory"},
+		{installation.HarnessHermes, "PreCompact", hermesMemory("PreCompact", map[string]any{"messages": []any{}}), ""},
+		{installation.HarnessHermes, "TurnStart", hermesCoordination("TurnStart", map[string]any{"turn_id": "t1", "prompt": "fix the lease"}), "inbox15"},
+		{installation.HarnessHermes, "TurnEnd", hermesCoordination("TurnEnd", map[string]any{"turn_id": "t1"}), "inbox2"},
+		{installation.HarnessHermes, "ProviderObservation", hermesCoordination("ProviderObservation", map[string]any{"provider_failure": map[string]any{"status": 429}}), "inbox15"},
+		{installation.HarnessHermes, "SessionEnd", hermesCoordination("SessionEnd", map[string]any{"turn_id": "t1"}), "inbox2"},
 	}
 	for _, c := range cases {
 		dir := t.TempDir()
@@ -1184,6 +1205,27 @@ func TestInstallationRecallIsDecidedBeforeInboxHandling(t *testing.T) {
 	}
 }
 
+// hermesMemory is a call from the Hermes memory provider
+// (integrations/hermes/__init__.py invoke): the dispatched event name, the
+// session and directory, and the event's fields.
+func hermesMemory(event string, fields map[string]any) map[string]any {
+	out := map[string]any{"hook_event_name": event, "session_id": "20261217_120000_a1b2c3", "cwd": "/w"}
+	for k, v := range fields {
+		out[k] = v
+	}
+	return out
+}
+
+// hermesCoordination is a call from the Hermes coordination plugin
+// (integrations/hermes/coordination.py invoke).
+func hermesCoordination(event string, fields map[string]any) map[string]any {
+	out := map[string]any{"session_id": "20261217_120000_a1b2c3", "hook_event_name": event, "cwd": "/w", "host_pid": 4242, "model": "probe"}
+	for k, v := range fields {
+		out[k] = v
+	}
+	return out
+}
+
 // codexRecallReply is a Codex recall reply whose one selected note, or one
 // optional index entry, has a body of n bytes.
 func codexRecallReply(required bool, n int) string {
@@ -1210,10 +1252,7 @@ func TestInstallationCodexLimitIsSettledBeforeAClaim(t *testing.T) {
 		reply, block, diag := dispatch(t, v, "UserPromptSubmit", event)
 		return calls(t, log), reply, block, diag
 	}
-	written := func(reply map[string]any) int {
-		raw, _ := json.Marshal(reply)
-		return len(raw) + 1
-	}
+	written := func(reply map[string]any) int { return len(encodeReply(reply, true)) }
 
 	// Required recall over the limit refuses before inbox handling runs.
 	if ran, _, block, diag := run(codexRecallReply(true, 12500)); ran != "memory" || block == nil {

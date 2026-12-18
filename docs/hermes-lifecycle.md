@@ -203,7 +203,11 @@ Each provider serializes its own operations. The engine also uses a per-session
 file lock. Capture selection has a 35-second default timeout, which a positive
 integer `selector_timeout_ms` of at most 150,000 in the memory configuration
 replaces. Individual Cairn calls have five seconds. Each hook command has 13
-seconds for recall and tool events and 150 seconds for capture. Synchronous
+seconds for recall and tool events and 150 seconds for capture. A plugin
+installed by `cairn plugin install` instead waits as long as its
+`installation.json` says: the time the hook budgets for the event, which
+includes the hook's start-up and reply (see
+[the harness hook reference](reference/harness-hook.md)). Synchronous
 capture adds turn-completion latency, but does not depend on Hermes's five-second
 background drain. Failures are labelled in Hermes logs and CLI warnings; tool
 output and dialogue are excluded from those diagnostics. Abrupt process death

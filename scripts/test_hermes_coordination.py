@@ -85,6 +85,60 @@ class HermesProviderObservation(unittest.TestCase):
                         close()
 
 
+class HermesInstalledCoordination(unittest.TestCase):
+    """The installed coordination package sends its native events and waits
+    for each as long as its installation.json says."""
+
+    def test_native_events_take_the_written_limits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            package = home / 'plugins' / 'cairn-coordination'
+            package.mkdir(parents=True)
+            (package / '__init__.py').write_text((ROOT / 'integrations/hermes/coordination.py').read_text())
+            argv = ['sh', '-c', 'exec "$@"', 'cairn-hook', '/opt/cairn-lifecycle', 'hook', '--installation', 'hermes-1', '--event']
+            events = ('TurnStart', 'TurnEnd', 'ProviderObservation', 'SessionEnd')
+            limits = dict(TurnStart=21, TurnEnd=7, ProviderObservation=22, SessionEnd=8)
+            (package / 'installation.json').write_text(json.dumps(dict(
+                id='hermes-1', version='1.0.0', commands={ev: argv + [ev] for ev in events}, timeouts=limits)))
+            modules = {
+                'hermes_constants': types.SimpleNamespace(get_hermes_home=lambda: home),
+                'tools.terminal_tool': types.SimpleNamespace(get_session_cwd=lambda _: directory, resolve_task_overrides=lambda _: {}),
+            }
+            spec = importlib.util.spec_from_file_location('hermes_installed_coordination_test', package / '__init__.py')
+            plugin = importlib.util.module_from_spec(spec)
+            with patch.dict(sys.modules, modules):
+                spec.loader.exec_module(plugin)
+            callbacks, unload = {}, []
+            cli = types.SimpleNamespace(session_id='owner', _active_turn_id='', _admission_lock=threading.RLock())
+            ctx = types.SimpleNamespace(
+                _manager=types.SimpleNamespace(_cli_ref=cli),
+                register_hook=lambda name, callback: callbacks.update({name: callback}),
+                register_middleware=lambda name, callback: None,
+                on_unload=unload.append,
+            )
+            plugin.register(ctx)
+            sent = []
+
+            def run(argv, **kwargs):
+                sent.append((argv[-1], json.loads(kwargs['input'])['hook_event_name'], kwargs['timeout']))
+                return types.SimpleNamespace(returncode=0, stdout='{}')
+
+            with patch.object(plugin.subprocess, 'run', side_effect=run), patch.dict(os.environ, CAIRN_WAKE_CONTEXT='wake.json'):
+                try:
+                    callbacks['pre_llm_call'](session_id='owner', turn_id='owner:turn', platform='cli', user_message='hi')
+                    callbacks['api_request_error'](session_id='owner', status_code=429, reason='rate_limit')
+                    callbacks['post_llm_call'](session_id='owner', turn_id='owner:turn', platform='cli')
+                    # A gateway turn ends its session.
+                    callbacks['pre_llm_call'](session_id='gateway', turn_id='gateway:turn', platform='slack', user_message='hi')
+                    callbacks['post_llm_call'](session_id='gateway', turn_id='gateway:turn', platform='slack')
+                finally:
+                    for close in unload:
+                        close()
+            self.assertEqual(sent, [('TurnStart', 'TurnStart', 21), ('ProviderObservation', 'ProviderObservation', 22),
+                                    ('TurnEnd', 'TurnEnd', 7), ('TurnStart', 'TurnStart', 21),
+                                    ('SessionEnd', 'SessionEnd', 8), ('SessionEnd', 'SessionEnd', 8)])
+
+
 BRIDGE_CHILD = r'''
 import importlib.util, json, os, socket, sys, threading, time, types
 from pathlib import Path
