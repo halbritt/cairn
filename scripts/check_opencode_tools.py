@@ -293,6 +293,25 @@ def check(binary, root, environment, opencode, claim, support):
     assert revised_record['body'] == body_edit['body'] and revised_record['version'] == 3
     for field in ('kind', 'scope', 'sensitivity', 'claim_type', 'pins'):
         assert revised_record[field] == current[field]
+    # set_sections through the native tool reaches the store (CAIRN-848).
+    sections = {'Evidence': marker + ' section through OpenCode'}
+    sections_edit = dict(request_id=str(uuid.uuid4()), record_id=record['record_id'], expected_version=3,
+                         set_sections=sections)
+    sectioned = invoke('edit', sections_edit)
+    assert sectioned == dict(record_id=record['record_id'], version=4, request_id=sections_edit['request_id'])
+    assert invoke('edit', sections_edit) == sectioned
+    invoke('edit', dict(sections_edit, set_sections={'Evidence': 'changed intent'}), 'IDEMPOTENCY_CONFLICT')
+    invoke('edit', dict(sections_edit, request_id=str(uuid.uuid4())), 'VERSION_CONFLICT')
+    # A blank body cannot delete a section: the store refuses it.
+    invoke('edit', dict(sections_edit, request_id=str(uuid.uuid4()), expected_version=4,
+                        set_sections={'Evidence': ' '}), 'INVALID_REQUEST')
+    fresh_sections = invoke('search', dict(query=marker))
+    sectioned_record = invoke('pull', fresh_sections['index'][0]['pull_arguments'])['selection']['record']
+    assert sectioned_record['version'] == 4
+    assert sectioned_record['body'].startswith(body_edit['body'])
+    assert '## Evidence\n' in sectioned_record['body'] and sections['Evidence'] in sectioned_record['body']
+    for field in ('kind', 'scope', 'sensitivity', 'claim_type', 'pins'):
+        assert sectioned_record[field] == current[field]
     evidence_view = invoke('search', dict(query='socket'))
     claim_entry = next(entry for entry in evidence_view['index'] if entry['record_id'] == claim['record_id'])
     invoke('pull', claim_entry['pull_arguments'])
@@ -327,4 +346,4 @@ def check(binary, root, environment, opencode, claim, support):
     invoke('assess', dict(receipt_id=assessment_receipt, request_id=str(uuid.uuid4()), expected_version=2,
                          task_outcome='unknown', failure_domain='unknown', failure_kind='',
                          method='permission-check/1', evidence_ids=[], reason='This review must not be written.'), 'No tool named')
-    print('Native OpenCode session scope, validated capture/edit, exact body/evidence pulls, retries, hosted filtering and permission/refusal paths pass without model calls')
+    print('Native OpenCode session scope, validated capture/edit and set_sections, exact body/evidence pulls, retries, hosted filtering and permission/refusal paths pass without model calls')
