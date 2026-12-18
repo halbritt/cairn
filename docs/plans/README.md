@@ -8,4 +8,4 @@ hosted Cairn campaign ledger hold the active items.
 
 | Plan | Work | State |
 | --- | --- | --- |
-| [Hybrid runtime release gates](hybrid-runtime-contracts/release.md) ([index](hybrid-runtime-contracts/README.md)) | CAIRN-301 | Post-cutover verification and final signoff open |
+| [Hybrid runtime release gates](hybrid-runtime-contracts/release.md) ([index](hybrid-runtime-contracts/README.md)) | CAIRN-991 | Deferred client checks and resident refresh |

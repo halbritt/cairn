@@ -31,6 +31,6 @@ Two binaries plus the adapters a host requires in-process.
 [Architecture](../developer/architecture.md),
 [stage lifecycle selections](../operator/lifecycle-staging.md), and
 [offline Rust semantic package](../semantic-package.md) hold the maintained
-component and operator contracts. Open live behavior, recovery, and semantic rebuild
-criteria remain in
+component and operator contracts. See the accepted scope,
+deferred clients and checks for later releases in the
 [hybrid runtime release gates](../plans/hybrid-runtime-contracts/release.md).

@@ -40,11 +40,9 @@ Go now runs host lifecycle hooks, presence supervision, and launcher staging
 (`cmd/cairn-lifecycle`, `cmd/cairn-stage-lifecycle`, `cmd/cairn-codex-launch`),
 the legacy Python `integrations/lifecycle/` runtime is retired from source
 (`2046de3a`, CAIRN-785), and the isolated Rust semantic worker serves embedding
-and ranking inference ([decision 0020](decisions/0020-hybrid-runtime.md)). Remaining open gates before closing CAIRN-301
-are live behavior and recovery checks across active harness lanes, a full
-post-cutover `cairn semantic-requeue` rebuild, natural
-refresh of pre-cutover resident Codex/Claude processes, and final cross-host
-signoff (`R-08`, `R-09`, `HC-05`, `HC-06`) in the
+and ranking inference ([decision 0020](decisions/0020-hybrid-runtime.md)).
+The owner accepted the verified cutover scope on 2026-12-07. CAIRN-991
+tracks the deferred client checks and resident refresh. See the
 [hybrid runtime release gates](plans/hybrid-runtime-contracts/release.md#work-items-and-release-gates).
 
 ## Swarm view (CAIRN-826)

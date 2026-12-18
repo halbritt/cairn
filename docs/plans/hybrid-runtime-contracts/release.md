@@ -9,8 +9,8 @@ Maintained operator contracts live in
 [installed lifecycle generations](../../lifecycle-bundles.md),
 [offline Rust semantic package](../../semantic-package.md), and
 [persistent semantic retrieval](../../persistent-semantic-retrieval.md). This
-file preserves the open post-cutover verification and signoff gates for
-`CAIRN-301`. Record live verification evidence in the hosted Cairn campaign
+file describes repeatable verification for changed releases and the
+remaining client checks in `CAIRN-991`. Record live verification evidence in the hosted Cairn campaign
 ledger ([decision 0023](../../decisions/0023-repository-holds-current-contracts.md)).
 
 ## Rollback, verification and retirement
@@ -63,17 +63,28 @@ exception separate from numerical agreement.
 
 ## Work items and release gates
 
-Stable external IDs use `hybrid-runtime-consolidation` / `hybrid-runtime-v1/<key>`
-under `CAIRN-301`.
+The owner accepted the original `CAIRN-301` cutover on 2026-12-07 for the
+verified Agy, OpenCode and two Codex configurations on proximal, OpenCode
+on talos and Codex on archon. The decision is in the hosted
+`cairn-consolidation` ledger, assignment `root-integration`, revision 8.
+The accepted scope includes the semantic rebuild and supported recovery
+checks. The decision applies to that release and those configurations.
 
-| Gate | Plane | Current state & open exit criteria |
-| --- | --- | --- |
-| `R-01`–`R-06` | `CAIRN-303` through `CAIRN-308` | Validate the source with unit, lifecycle and disposable PostgreSQL suites. |
-| `R-07` | `CAIRN-309` | Stage the Go lifecycle generation and qualified Rust semantic worker. Re-stage affected components after changes. |
-| `R-08` | `CAIRN-310` / `CAIRN-785` | **Source retired (`2046de3a`); live verification open.** Keep the previous rollout and `executables/*` until resident pre-cutover sessions exit, active lanes pass their behavior and recovery checks, and the full `semantic-requeue` rebuild completes. |
-| `R-09` | `CAIRN-311` | **Open.** Verify the final installed generation across all long-lived clients and applicable hosts, complete the full semantic rebuild, and reconcile any anomalies in the campaign ledger. |
-| `HC-05` | `CAIRN-312` | **Open.** Confirm live effectful cycles across every active harness lane (`codex`, `claude`, `agy`, `opencode`, `hermes`) on refreshed sessions. |
-| `HC-06` | `CAIRN-313` | **Open.** Final cross-host/campaign closure after `R-08`, `R-09`, and `HC-05` exit criteria are met. |
+Track both Claude configurations, Hermes and natural refresh of older
+resident sessions in `CAIRN-991`. Record each remaining case there when an
+approved route is available or the owner explicitly disposes of it.
+Preserve pinned launchers and rollback generations while residents need
+them. Keep unsupported cells explicit in the
+[staging matrix](../../operator/lifecycle-staging.md).
+
+Use these checks when qualifying a later release.
+
+| Gate | What to verify |
+| --- | --- |
+| `R-01`–`R-06` | Validate source with the unit, lifecycle and disposable database suites. |
+| `R-07` | Stage the Go lifecycle generation and qualified Rust worker. Re-stage affected components after changes. |
+| `R-08` and `R-09` | Verify the installed generation, resident refresh and the semantic rebuild. Reconcile anomalies in the campaign ledger. |
+| `HC-05` and `HC-06` | Verify live behavior and recovery on each applicable lane. State the hosts, clients and exceptions covered by signoff. |
 
 Tests use synthetic fixtures, disposable homes, and disposable PostgreSQL
 clusters (`make check`, `make test`, `make test-lifecycle`,
