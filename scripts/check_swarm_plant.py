@@ -1038,6 +1038,37 @@ def inspect_capacity(seed, plant, url):
                 rows=>rows.filter(e=>e.getBoundingClientRect().top>=document.querySelector('header').getBoundingClientRect().bottom &&
                       e.getBoundingClientRect().bottom<=document.querySelector('.bottom').getBoundingClientRect().top).length""")
             assert visible >= minrows, (sources, visible)
+            if not failure:
+                # CAIRN-942: any subscription name that the map admits (48
+                # characters), or an account name of 64, and a window that the
+                # service does not name keep the quota measure on one line and
+                # two line rows above the navigation at 390 px.
+                for name in ["Subscription (long name) for team-wide use 12.34", "a" * 64]:
+                    fit = plant.evaluate("""name => {
+                        const q = document.querySelector('#plant-quota'), n = q.querySelector('.quota-name');
+                        const was = [n.textContent, n.nextSibling.textContent];
+                        n.textContent = name;
+                        n.nextSibling.textContent = ', a window with no name: ';
+                        const top = document.querySelector('header').getBoundingClientRect().bottom;
+                        const nav = document.querySelector('.bottom').getBoundingClientRect().top;
+                        const rows = [...document.querySelectorAll('#lines li')].filter(e =>
+                            e.getBoundingClientRect().top >= top && e.getBoundingClientRect().bottom <= nav).length;
+                        // The words after the name, with the figure and "low", are not cut.
+                        const text = document.createRange();
+                        text.setStartAfter(n);
+                        text.setEnd(q, q.childNodes.length);
+                        const box = q.getBoundingClientRect();
+                        const out = {rows, lines: Math.round(q.clientHeight / parseFloat(getComputedStyle(q).lineHeight)),
+                            clipped: text.getBoundingClientRect().right > box.right + 0.5,
+                            shortened: n.scrollWidth > n.clientWidth, whole: q.innerText.includes(name),
+                            figure: document.querySelector('#plant-capacity').getBoundingClientRect().height};
+                        n.textContent = was[0];
+                        n.nextSibling.textContent = was[1];
+                        return out;
+                    }""", name)
+                    assert fit["rows"] >= 2 and fit["lines"] == 1 and not fit["clipped"], (name, fit)
+                    assert fit["shortened"] and fit["whole"], (name, fit)
+                    print("Plant 390x844 long quota name figure", round(fit["figure"]), "rows", fit["rows"], flush=True)
         mode.write_text("store")
         plant.locator("#status:text-matches('store')").wait_for(timeout=20000)
         changed = json.loads(originals)

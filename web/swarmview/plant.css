@@ -1094,6 +1094,25 @@ details.quota-agents {
     align-content: center;
     min-height: 44px;
   }
+  /* CAIRN-942: the quota measure takes exactly one line, so a long
+     subscription name cannot push the line rows behind the navigation. The
+     name gives way first; the figure and "low" stay whole. */
+  #plant-capacity .figure-sep {
+    display: none;
+  }
+  #plant-quota {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #plant-quota .quota-name {
+    display: inline-block;
+    max-width: max(4em, calc(100% - 21em));
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: top;
+  }
   .bottom {
     gap: 4px;
   }

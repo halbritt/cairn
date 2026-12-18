@@ -247,10 +247,14 @@ function factoryCapacityPage({ el, node, set, age, time, until }) {
       return;
     }
     const figure = node("b", live && least.low ? "low" : "", least.used + "% used");
+    // On a phone Plant gives the quota measure one line; a long subscription
+    // name is shortened there with an ellipsis and stays whole in the text.
+    const name = node("span", "quota-name", least.name);
+    if (!long) name.title = least.name;
     const parts = [
-      "Quota of " +
-        least.name +
-        ", " +
+      "Quota of ",
+      name,
+      ", " +
         (least.window || (long ? windowName() : "a window with no name")) +
         ": ",
       live ? "" : "last good reading ",
