@@ -625,9 +625,11 @@ def wait_idle(workers, watcher, *, until):
 
 
 def check_idle(fixture_factory, binary, programs, mode):
-    require(mode in ("smoke", "hour"), "CAIRN_PLUGIN_CLIENT_IDLE must be smoke or hour")
+    require(mode in ("smoke", "hour", "hour-codex"),
+            "CAIRN_PLUGIN_CLIENT_IDLE must be smoke, hour or hour-codex")
     require(programs and set(programs) <= set(CLIENTS), "idle smoke requires Codex or Claude")
     require(mode != "hour" or set(programs) == set(CLIENTS), "the hour requires both Codex and Claude")
+    require(mode != "hour-codex" or set(programs) == {"codex"}, "hour-codex requires Codex only")
     if "codex" in programs:
         try:
             import websocket  # noqa: F401 - preflight before any client launch
@@ -648,7 +650,7 @@ def check_idle(fixture_factory, binary, programs, mode):
     try:
         with ExitStack() as owned:
             smoke = tuple(client for client in CLIENTS if client in programs)
-            layout = FIVE if mode == "hour" else smoke
+            layout = {"hour": FIVE, "hour-codex": ("codex",) * 5}.get(mode, smoke)
             roles = tuple(f"{client}-{i}" for i, client in enumerate(layout, 1))
             fixture = fixture_factory(binary, idle_roles=roles)
             owned.callback(shutil.rmtree, fixture.outside)
@@ -676,7 +678,7 @@ def check_idle(fixture_factory, binary, programs, mode):
             check_identities(workers)
             report["smoke"] = {w.name: [] for w in workers}
             run_round(workers, report["smoke"], watcher)
-            if mode == "hour":
+            if mode != "smoke":
                 prepare_workers(len(smoke), len(layout))
                 check_identities(workers)
                 # One batch per five minutes, plus a full final idle interval.

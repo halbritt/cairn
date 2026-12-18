@@ -38,8 +38,16 @@ What it shows, numbered as in the plugin design's real-client check:
 Negative controls include a disabled plugin, unapproved hooks, a shared
 identity, swapped writers and senders, and a changed file after undo.
 Idle wake is a separate opt-in run. Set CAIRN_PLUGIN_CLIENT_IDLE=smoke
-for one idle request per selected harness, or =hour for the gated mixed
-five-worker run. Codex idle mode requires Python websocket-client and a
+for one idle request per selected harness, =hour for the gated mixed
+five-worker run, or =hour-codex for five Codex workers after a Codex smoke.
+The Codex-only hour requires CAIRN_PLUGIN_CLIENTS=codex explicitly. Run it
+with an outer budget that covers warmup and the full hour:
+
+    CAIRN_TEST_ONLY=check_plugin_clients CAIRN_PLUGIN_CLIENT_IDLE=hour-codex \\
+        CAIRN_PLUGIN_CLIENTS=codex CAIRN_CODEX_BINARY=/absolute/path/to/native/codex \\
+        mise run host:exec -- --timeout 90m --weight 2 -- make test-integration
+
+Codex idle mode requires Python websocket-client and a
 queue-capable Codex binary. Claude idle mode requires a Claude binary
 that can load the local development channel with the disposable account's
 loopback provider and traffic settings. Publication requires the client's
@@ -965,6 +973,8 @@ def check(binary):
     if idle:
         from plugin_client_idle import check_idle
 
+        require(idle != "hour-codex" or os.environ.get("CAIRN_PLUGIN_CLIENTS") == "codex",
+                "hour-codex requires CAIRN_PLUGIN_CLIENTS=codex")
         return check_idle(Fixture, binary, selected_clients(), idle)
     programs = selected_clients()
     fixture = Fixture(binary)

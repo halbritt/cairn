@@ -13,12 +13,13 @@ import unittest
 from unittest.mock import Mock, patch
 import uuid
 
+from check_plugin_clients import check
 from plugin_client_idle import (
     ClaudeTerminal, IdleModel, UnixWire, Worker, check_idle, check_identities, child_running,
     consent_key, run_round, stop_process_group,
 )
 from plugin_client_delivery import codex_approve
-from plugin_client_idle_evidence import TRANSPORT, check_context, observe, prove
+from plugin_client_idle_evidence import TRANSPORT, check_context, observe, prove, receipt_progress
 
 
 def identifier():
@@ -373,34 +374,126 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual(model.progress()[1], result)
 
     def test_hour_does_not_start_if_smoke_fails(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            dummy = root / "test-program"
-            dummy.write_text("offline no process")
-            fixture = Mock(outside=root / "fixture")
-            fixture.outside.mkdir()
-            fixture.host.sql.return_value = "t"
-            factory = Mock(return_value=fixture)
-            workers = [Mock(last={}), Mock(last={})]
-            for idx, item in enumerate(workers):
-                item.name = f"worker-{idx}"
-            with patch("plugin_client_idle.Worker", side_effect=workers) as worker, \
-                    patch("plugin_client_idle.print"), patch("plugin_client_idle.check_identities"), \
-                    patch.dict(sys.modules, websocket=Mock()), \
-                    patch("plugin_client_idle.subprocess.Popen"), patch("plugin_client_idle.stop_process_group"), \
-                    patch("plugin_client_idle.wait_idle") as wait, patch("plugin_client_idle.run_round",
-                                                                        side_effect=AssertionError("no submission")):
-                with self.assertRaisesRegex(AssertionError, "no submission"):
-                    check_idle(factory, dummy, {"codex": str(dummy), "claude": str(dummy)}, "hour")
-                self.assertEqual(worker.call_count, 2)
-                wait.assert_not_called()
-                self.assertEqual(len(factory.call_args.kwargs["idle_roles"]), 5)
+        for mode, smoke in (("hour", ("codex", "claude")), ("hour-codex", ("codex",))):
+            with self.subTest(mode=mode), TemporaryDirectory() as directory:
+                root = Path(directory)
+                dummy = root / "test-program"
+                dummy.write_text("offline no process")
+                fixture = Mock(outside=root / "fixture")
+                fixture.outside.mkdir()
+                fixture.host.sql.return_value = "t"
+                factory = Mock(return_value=fixture)
+                workers = [Mock(last={}) for _ in smoke]
+                for idx, item in enumerate(workers):
+                    item.name = f"worker-{idx}"
+                with patch("plugin_client_idle.Worker", side_effect=workers) as worker, \
+                        patch("plugin_client_idle.print"), patch("plugin_client_idle.check_identities"), \
+                        patch.dict(sys.modules, websocket=Mock()), \
+                        patch.dict(os.environ, CAIRN_PLUGIN_CLIENTS_REPORT=""), \
+                        patch("plugin_client_idle.subprocess.Popen"), patch("plugin_client_idle.stop_process_group"), \
+                        patch("plugin_client_idle.wait_idle") as wait, patch("plugin_client_idle.run_round",
+                                                                            side_effect=AssertionError("no submission")):
+                    with self.assertRaisesRegex(AssertionError, "no submission"):
+                        check_idle(factory, dummy, dict.fromkeys(smoke, str(dummy)), mode)
+                    self.assertEqual(worker.call_count, len(smoke))
+                    wait.assert_not_called()
+                    self.assertEqual(len(factory.call_args.kwargs["idle_roles"]), 5)
+
+    def test_both_hour_layouts_share_the_full_schedule_and_audit(self):
+        cases = (
+            ("hour-codex", ("codex",), ("codex-1", "codex-2", "codex-3", "codex-4", "codex-5")),
+            ("hour", ("codex", "claude"), ("codex-1", "claude-2", "codex-3", "claude-4", "codex-5")),
+        )
+        for mode, smoke, roles in cases:
+            with self.subTest(mode=mode), TemporaryDirectory() as directory:
+                root = Path(directory)
+                dummy = root / "test-program"
+                dummy.write_text("offline no process")
+                report_path = root / "idle.json"
+                fixture = Mock(outside=root / "fixture")
+                fixture.outside.mkdir()
+                fixture.host.sql.return_value = "t"
+                factory = Mock(return_value=fixture)
+                clock = SimpleNamespace(now=0)
+                published = []
+                snapshots = {}
+                workers = []
+
+                def advance(seconds):
+                    clock.now += seconds
+
+                def standin(_fixture, _owned, client, _binary, number, _watch_path):
+                    name = f"{client}-{number}"
+                    worker = Mock(name=name, last={}, session=evidence(client)[1], native=identifier())
+                    worker.name = name
+                    worker.account.role = name
+                    worker.physical_idle.return_value = worker.session
+
+                    def publish():
+                        event = identifier()
+                        published.append((clock.now, name))
+                        snapshots[event] = evidence(client)[0]
+                        return dict(event_id=event, published_at=clock.now)
+
+                    worker.publish.side_effect = publish
+                    worker.finish.side_effect = lambda request: dict(
+                        receipt_progress(snapshots[request["event_id"]]), event_id=request["event_id"])
+                    workers.append(worker)
+                    return worker
+
+                with patch("plugin_client_idle.Worker", side_effect=standin), patch("plugin_client_idle.print"), \
+                        patch("plugin_client_idle.subprocess.Popen") as spawn, \
+                        patch("plugin_client_idle.stop_process_group"), patch("plugin_client_idle.child_running",
+                                                                            return_value=True), \
+                        patch("plugin_client_idle.observe", side_effect=lambda _, key: snapshots[key]) as audit, \
+                        patch("plugin_client_idle.time.monotonic", side_effect=lambda: clock.now), \
+                        patch("plugin_client_idle.time.sleep", side_effect=advance), \
+                        patch.dict(sys.modules, websocket=Mock()), \
+                        patch.dict(os.environ, CAIRN_PLUGIN_CLIENTS_REPORT=str(report_path)):
+                    check_idle(factory, dummy, dict.fromkeys(smoke, str(dummy)), mode)
+                report = json.loads(report_path.read_text())
+                self.assertEqual(report["verdict"], "passed")
+                self.assertEqual(report["mode"], mode)
+                self.assertEqual(report["hour_seconds"], 3600)
+                self.assertEqual(factory.call_args.kwargs["idle_roles"], roles)
+                self.assertEqual([w.name for w in workers], list(roles))
+                self.assertEqual(published[:len(smoke)], [(0, name) for name in roles[:len(smoke)]])
+                self.assertEqual(published[len(smoke):], [
+                    (at, name) for at in (1, *range(300, 3600, 300)) for name in roles
+                ])
+                self.assertEqual({role: len(rows) for role, rows in report["hour"].items()}, dict.fromkeys(roles, 12))
+                self.assertEqual(audit.call_count, len(smoke) + 60)
+                self.assertTrue(all(w.physical_idle.called for w in workers))
+                spawn.assert_called_once()  # Mocked fixture watcher.
 
     def test_one_harness_cannot_qualify_the_hour(self):
         fixture = Mock()
         with self.assertRaisesRegex(AssertionError, "requires both"):
             check_idle(fixture, None, {"codex": "unused"}, "hour")
         fixture.assert_not_called()
+
+    def test_hour_codex_refuses_mixed_or_claude_only_programs(self):
+        for clients in ({"codex": "unused", "claude": "unused"}, {"claude": "unused"}):
+            with self.subTest(clients=clients):
+                fixture = Mock()
+                with self.assertRaisesRegex(AssertionError, "requires Codex only"):
+                    check_idle(fixture, None, clients, "hour-codex")
+                fixture.assert_not_called()
+
+    def test_hour_codex_driver_requires_explicit_exact_selection(self):
+        with patch("check_plugin_clients.selected_clients", return_value={"codex": "selected"}) as selected, \
+                patch("plugin_client_idle.check_idle") as run:
+            for names in ("", "claude", "codex,claude", "codex,codex"):
+                with self.subTest(names=names), patch.dict(os.environ, CAIRN_PLUGIN_CLIENT_IDLE="hour-codex",
+                                                           CAIRN_PLUGIN_CLIENTS=names):
+                    with self.assertRaisesRegex(AssertionError, "requires CAIRN_PLUGIN_CLIENTS=codex"):
+                        check("fixture-binary")
+            selected.assert_not_called()
+            run.assert_not_called()
+            with patch.dict(os.environ, CAIRN_PLUGIN_CLIENT_IDLE="hour-codex", CAIRN_PLUGIN_CLIENTS="codex"):
+                check("fixture-binary")
+            selected.assert_called_once()
+            self.assertEqual(run.call_args.args[1:], ("fixture-binary", {"codex": "selected"}, "hour-codex"))
 
     def test_identity_fence_refuses_cross_worker_execution(self):
         _, session, _, _, _, _, _, _ = evidence()
