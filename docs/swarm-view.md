@@ -822,6 +822,15 @@ tokens or money, and Cairn knows no prices.
 token service keeps it. This is not a rolling 24 hours. The line names the
 fidelity that the service reports and the age of the count.
 
+The count has two ages. The reader is not live 15 minutes after its last
+good read, as for any reader. Apart from that, the count reads "reading too
+old" when the token service's own `generated_at` is more than 21 minutes
+ago, also when the read itself is new. The token service ingests about
+every two minutes, but in the week before 2026-12-18 one interval reached
+460 seconds and two in a row 628 seconds. Two of the longest intervals, one
+read interval and the read timeout make 2 × 460 + 300 + 15 = 1,235 seconds,
+rounded up to 21 minutes, so one missed ingest does not make the count old.
+
 **When a reader fails.** Each reader fails and returns alone. The list
 behind the freshness control names both, with one fixed reason: not set up,
 not reachable, timed out, refused, answer not valid, answer too large, or

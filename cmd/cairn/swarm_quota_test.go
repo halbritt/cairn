@@ -274,6 +274,14 @@ func TestQuotaReaderFailsAndReturnsAlone(t *testing.T) {
 	if tk := s.factoryTokens(at.Add(10 * time.Minute)); tk.Source.Status != "live" {
 		t.Fatalf("tokens within their deadline: %+v", tk.Source)
 	}
+	// CAIRN-943: the reader's deadline stays 15 minutes after the last good
+	// read; the longer age deadline of generated_at does not extend it.
+	if tk := s.factoryTokens(at.Add(tokenDeadline)); tk.Source.Status != "live" {
+		t.Fatalf("tokens at the reader's deadline: %+v", tk.Source)
+	}
+	if tk := s.factoryTokens(at.Add(tokenDeadline + time.Second)); tk.Source.Status != "not readable" || tk.Source.Reason != hostRefused {
+		t.Fatalf("tokens after the reader's deadline: %+v", tk.Source)
+	}
 	gone := at.Add(16 * time.Minute)
 	feedUsage(t, s, gone, answer(gone, "40"))
 	tk := s.factoryTokens(gone)
@@ -341,11 +349,21 @@ func TestTokenAnswerGivesTheCountOfTheUTCDay(t *testing.T) {
 	if strings.Contains(string(body), "PRIVATE") {
 		t.Fatalf("text of the service left the server: %s", body)
 	}
-	// A count that the service has not renewed is old by its own time, also
-	// when the read itself is new.
+	// CAIRN-943: one missed ingest of the token service leaves the count live.
+	// The reader's 15-minute deadline does not bound the service's own time.
 	o.ObservedAt = at.Add(20 * time.Minute)
 	feedTokens(s, o)
-	if stale := s.factoryTokens(at.Add(20 * time.Minute)); stale.Source.Status != "old" || stale.Source.Reason != hostTooOld || !stale.Source.Failed.Equal(at.Add(tokenDeadline)) || *stale.Total != 41200000 {
+	if tk := s.factoryTokens(at.Add(20 * time.Minute)); tk.Source.Status != "live" || tk.Source.Failed != nil || *tk.Total != 41200000 {
+		t.Fatalf("a count 20 minutes old = %+v", tk)
+	}
+	if tk := s.factoryTokens(at.Add(tokenAgeDeadline)); tk.Source.Status != "live" {
+		t.Fatalf("a count at its age deadline = %+v", tk.Source)
+	}
+	// A count that the service has not renewed is old by its own time, also
+	// when the read itself is new.
+	o.ObservedAt = at.Add(tokenAgeDeadline + time.Second)
+	feedTokens(s, o)
+	if stale := s.factoryTokens(at.Add(tokenAgeDeadline + time.Second)); stale.Source.Status != "old" || stale.Source.Reason != hostTooOld || !stale.Source.Failed.Equal(at.Add(tokenAgeDeadline)) || *stale.Total != 41200000 {
 		t.Fatalf("an old count = %+v", stale)
 	}
 	// Just after midnight the service may have no row for the new day.

@@ -30,9 +30,15 @@ const (
 	// A reader is not live after two missed reads.
 	usageDeadline = 2*usageInterval + 10*time.Second
 	tokenDeadline = 15 * time.Minute
-	usageTimeout  = 5 * time.Second
-	tokenTimeout  = 15 * time.Second
-	usageLimit    = 1 << 20
+	// tokenAgeDeadline bounds the age of the token service's own generated_at,
+	// apart from the reader's deadline. Over the week before 2026-12-18 the
+	// service's ingest interval reached 459.92 s, and two intervals 628.16 s.
+	// Two of the longest intervals, one read interval and the read timeout
+	// give 2*460 + 300 + 15 = 1,235 s, rounded up to the minute (CAIRN-943).
+	tokenAgeDeadline = 21 * time.Minute
+	usageTimeout     = 5 * time.Second
+	tokenTimeout     = 15 * time.Second
+	usageLimit       = 1 << 20
 	// The token service sends every day that it keeps, with its hours.
 	tokenLimit = 128 << 20
 	quotaLow   = 15
@@ -809,9 +815,9 @@ func (s *swarmServer) factoryTokens(now time.Time) factoryTokens {
 		return out
 	}
 	// The count has the age of the service's own time, not of this read.
-	if out.Source.Status == "live" && now.Sub(good.generated) > tokenDeadline {
+	if out.Source.Status == "live" && now.Sub(good.generated) > tokenAgeDeadline {
 		out.Source.Status, out.Source.Reason = "old", hostTooOld
-		since := good.generated.Add(tokenDeadline)
+		since := good.generated.Add(tokenAgeDeadline)
 		out.Source.Failed = &since
 	}
 	until := good.generated
