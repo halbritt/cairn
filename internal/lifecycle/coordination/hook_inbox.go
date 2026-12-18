@@ -315,6 +315,18 @@ func (c *CLI) settleIdleInboxContext(ctx context.Context, ns *NativeSession, con
 				return nil, err
 			}
 		} else {
+			if renderInFlight(state, state.Get("inbox_attempt")) {
+				return value.Text(""), nil // a copy of the callback that is still writing it
+			}
+			// A render that never reached the harness does not end the
+			// attempt: it stays held, and a harness that takes deliveries at
+			// its idle callback is shown it again now (render_custody.go).
+			if kept, err := c.keepUnconfirmedAttempt(ns, config, state); err != nil || kept {
+				if err != nil || !nativeContains([]string{"codex", "claude", "hermes", "agy", "muse"}, nativeText(config.Get("harness"))) {
+					return value.Text(""), err
+				}
+				return c.RenderActiveAttemptContext(withRenderObservation(ctx, observation), config, state, statePath)
+			}
 			reminder, err := c.unacknowledgedTurnEndReminder(ctx, ns, config, state, statePath, observation)
 			if err != nil {
 				return nil, err
@@ -481,7 +493,7 @@ func (c *CLI) inboxContext(ctx context.Context, config, state *value.Value, stat
 			}
 		}
 	}
-	return c.RenderActiveAttemptContext(ctx, config, state, statePath)
+	return c.RenderActiveAttemptContext(withRenderObservation(ctx, observation), config, state, statePath)
 }
 
 func (c *CLI) checkOwnerTurnMismatch(ctx context.Context, ns *NativeSession, config, state, observation *value.Value) (bool, error) {

@@ -35,8 +35,21 @@ type InboxRecallReport func() error
 
 type hookOutputActionsKey struct{}
 
+// hookOutputFailedKey holds actions for a reply that was not written whole.
+type hookOutputFailedKey struct{}
+
 func withHookOutputActions(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, hookOutputFailedKey{}, new([]func()))
 	return context.WithValue(ctx, hookOutputActionsKey{}, new([]func()))
+}
+
+func runHookOutputActions(ctx context.Context, key any) {
+	if actions, ok := ctx.Value(key).(*[]func()); ok {
+		for _, action := range *actions {
+			action()
+		}
+		*actions = nil
+	}
 }
 
 type InboxRecallRequest struct {
@@ -153,10 +166,16 @@ func (c *CLI) decodeHookEvent(raw []byte) (*value.Value, error) {
 	return value.DecodeBytes(raw, 0)
 }
 
-func (c *CLI) writeHookOutput(ctx context.Context, config, event, result *value.Value, out io.Writer) (int, error) {
+func (c *CLI) writeHookOutput(ctx context.Context, config, event, result *value.Value, out io.Writer) (code int, err error) {
 	if out == nil {
 		return 0, nil
 	}
+	// A reply that was not written whole did not reach the harness.
+	defer func() {
+		if err != nil {
+			runHookOutputActions(ctx, hookOutputFailedKey{})
+		}
+	}()
 	prof := c.profile()
 	if prof == nil {
 		return 1, &value.ProfileUnavailable{}
@@ -185,12 +204,7 @@ func (c *CLI) writeHookOutput(ctx context.Context, config, event, result *value.
 		}
 		return 1, err
 	}
-	if actions, ok := ctx.Value(hookOutputActionsKey{}).(*[]func()); ok {
-		for _, action := range *actions {
-			action()
-		}
-		*actions = nil
-	}
+	runHookOutputActions(ctx, hookOutputActionsKey{})
 	if report := injectionmeter.FromConfig(config, event).Reporter(ctx); report != nil && size > 0 {
 		report(path, size)
 	}

@@ -2314,6 +2314,10 @@ func (c *CLI) RenderActiveAttemptContext(ctx context.Context, config, state *val
 			}
 		}
 	}
+	// One render of a delivery per turn: a second callback adds nothing.
+	if renderedThisTurn(state, attempt, renderObservation(ctx)) {
+		return value.Text(""), nil
+	}
 	delivery, err := ns.Renew(ctx, attempt)
 	if err != nil {
 		return nil, err
@@ -2438,8 +2442,9 @@ func (c *CLI) finalizeAttemptContext(ctx context.Context, ns *NativeSession, con
 	if err := c.writeContextJSON(target, native); err != nil {
 		return nil, err
 	}
-	state.Set("delivered_since_idle", value.Boolean(true))
-	markIdleDelivery(ctx, state, attempt)
+	// The render is recorded with the attempt; a hook confirms it once its
+	// reply is written (render_custody.go).
+	c.recordRender(ctx, state, attempt, statePath)
 	if wake := state.Get("idle_wake"); wake != nil && wake.Kind == value.Object {
 		if value.SameText(config.Get("harness"), "opencode") && value.SameText(wake.Get("transport"), "opencode-queue") && nativeEqual(wake.Get("delivery_id"), delivery.Get("delivery_id")) {
 			if ep := wake.Get("endpoint"); ep != nil && ep.Kind == value.String {

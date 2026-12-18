@@ -134,8 +134,10 @@ func TestTerminalWakeCountAfterMatchingAgyDelivery(t *testing.T) {
 				sc.run(t, "PreInvocation", payload)
 				sc.run(t, "PreInvocation", payload)
 			}
-			if !sc.delivered(t) {
-				t.Fatal("expected inbox delivery")
+			// A reply that was not fully written did not reach the harness:
+			// the delivery stays held for another render (CAIRN-1153).
+			if sc.delivered(t) != (mode != "short") {
+				t.Fatalf("delivered=%v after a %s write", sc.delivered(t), mode)
 			}
 			mu.Lock()
 			defer mu.Unlock()
