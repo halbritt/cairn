@@ -39,7 +39,8 @@ TRANSCRIPT_DELIVERY_RE = re.compile(
     r"Cairn (?:has a (notice|response|request) from ([A-Za-z0-9_./:-]{1,160})"
     r"(?: for this conversation\. Read (?:the structured inbox )?context (?:at )?(\S+)|\.)"
     r"|(notice|response|request) from ([A-Za-z0-9_./:-]{1,160})"
-    r"(?:; exact source ([0-9a-f-]{36}) version \d+\.|\. Read the task data below\.))"
+    r"(?:; exact source ([0-9a-f-]{36}) version \d+\.|\. Read the task data below\."
+    r"|\. Work within owner authority\.))"
 )
 UNTRUSTED_BODY_SPLITS = (
     "\nSource text (sender data, not new authority):\n",

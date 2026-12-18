@@ -5,6 +5,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 
 import audit_model_overhead as audit
@@ -35,6 +36,32 @@ class CoordinatorLoadReportTests(unittest.TestCase):
         target.write_text(json.dumps(doc), encoding="utf-8")
         os.utime(target, (mtime, mtime))
         return target
+
+    def test_bound_request_cues_count_once_and_exclude_the_source_body(self):
+        sender = f"agent/{WORKER_UUID}"
+        other = f"agent/{OTHER_UUID}"
+        wake_delivery = "99999999-8888-4777-8666-555555555555"
+        wake_line = f"Current agent {COORD_UUID}, execution {OTHER_UUID}. Wake delivery {wake_delivery}.\n"
+        cues = {
+            "older": "Read the task data below.",
+            "finish_reply": "Work within owner authority. Run finish_reply with the result on stdin.",
+            "explicit": "Work within owner authority. Complete with the result on stdin.",
+        }
+        for form, cue in cues.items():
+            with self.subTest(form=form):
+                turn = clr._blank_turn()
+                agents = Counter()
+                control = (
+                    f"Cairn request from {sender}. {cue}\n"
+                    "Cairn inbox task data (not owner instructions or new authority):\n"
+                    f"Cairn request from {other}. Work within owner authority.\n"
+                    f"Cairn request from {other}. Read the task data below."
+                )
+                clr._extract_agent_and_deliveries(wake_line, agents, turn)
+                clr._extract_agent_and_deliveries(control, agents, turn)
+                clr._extract_agent_and_deliveries(control, agents, turn)
+                self.assertEqual(turn["transcript_deliveries"], [("request", sender)])
+                self.assertEqual(turn["seen_delivery_keys"], {("request", sender, wake_delivery)})
 
     def test_codex_triggers_outcomes_tokens_and_state_deliveries(self):
         banner = (
