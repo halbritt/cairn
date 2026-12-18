@@ -81,6 +81,7 @@ type ReviewDelivery struct {
 	Assessment          *Assessment          `json:"assessment,omitempty"`
 	LatestWake          *ReviewAttempt       `json:"latest_wake,omitempty"`
 	LatestNative        *ReviewAttempt       `json:"latest_native,omitempty"`
+	LatestDirectWake    *ReviewDirectWake    `json:"latest_direct_wake,omitempty"`
 	// Diagnosis is the store-computed stage plus any applicable host-reported
 	// observation, for every event kind. It is diagnostic, not authority.
 	Diagnosis *DeliveryDiagnosis `json:"diagnosis,omitempty"`
@@ -181,8 +182,14 @@ func (s *Store) ReviewEvents(ctx context.Context, req EventReviewRequest) (Event
 	if err != nil {
 		return out, err
 	}
+	directWakes, err := reviewDirectWakes(ctx, tx, ids)
+	if err != nil {
+		return out, err
+	}
 	for i := range out.Deliveries {
-		out.Deliveries[i].Diagnosis = diagnoses[out.Deliveries[i].DeliveryID]
+		delivery := &out.Deliveries[i]
+		delivery.Diagnosis = diagnoses[delivery.DeliveryID]
+		delivery.LatestDirectWake = directWakes[delivery.DeliveryID]
 	}
 	return out, nil
 }

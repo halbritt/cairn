@@ -30,6 +30,7 @@ var agentSessionOperations = []OperationSpec{
 		return c.store.ReconcileSessionInbox(ctx, req, c.destination)
 	}),
 	bindDestination(OperationSpec{Name: "session-delivery-observe", SourceFile: "agent_sessions.go", RemoteAllowed: true, RetryClass: "idempotent"}, (*core.Store).ObserveSessionDelivery),
+	bindDestination(OperationSpec{Name: "session-direct-wake-observe", SourceFile: "agent_sessions.go", RemoteAllowed: true, RetryClass: "idempotent"}, (*core.Store).ObserveDirectSessionWake),
 	bindDestination(OperationSpec{Name: "session-inbox-control", SourceFile: "agent_sessions.go", RemoteAllowed: true, RetryClass: "read"}, (*core.Store).SessionInboxControl),
 	bindDestination(OperationSpec{Name: "session-inbox-attempt-status", SourceFile: "agent_sessions.go", RemoteAllowed: true, RetryClass: "read"}, (*core.Store).SessionInboxAttemptStatus),
 	bindDestination(OperationSpec{Name: "session-inbox-poll-status", SourceFile: "agent_sessions.go", RemoteAllowed: true, RetryClass: "read"}, (*core.Store).SessionInboxPollStatus),

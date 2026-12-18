@@ -48,6 +48,7 @@ JSON operations (one request on stdin):
   session-inbox-pending Native host busy-session inbox counts (read-only)
   session-quiescence Read exact owned inbox custody; does not establish native quiescence
   session-delivery-observe Native host delivery diagnosis (host-reported)
+  session-direct-wake-observe Native host evidence for one direct wake phase
   session-inbox-control, session-tool-capture, session-tool-stop Native request cancellation
   wake-attempts Inspect current or historical wake attempts
   wake-claim, wake-change Host supervisor coordination
@@ -114,6 +115,10 @@ var agentJSONHelp = map[string]agentJSONHelpSpec{
 	"session-delivery-observe": {
 		Detail:  "Native host adapter only: replace this execution's current host observation of why its ready delivery has or lacks an automatic wake. Closed condition codes; delivery-scope conditions name the exact observed delivery. Refresh a persisting condition within 60 seconds; the store stamps receipt time, ignores older or repeated observations and labels the result host_reported, never a delivery guarantee. condition none clears it without deleting ordering.",
 		Example: `{"session":{"agent_id":"AGENT_UUID","execution_id":"EXECUTION_UUID"},"delivery_id":"DELIVERY_UUID","condition":"wake_retained","wake":{"transport":"claude-channel","status":"submitted","attempted_at":"2026-09-27T12:00:00Z"},"observed_at":"2026-09-27T12:00:30Z"}`,
+	},
+	"session-direct-wake-observe": {
+		Detail:  "Native host adapter only. Use the existing base profile and name its current session, exact delivery, and stable wake request UUID. Record one phase and sequence using bounded outcome codes. Skips require a skip_reason and refusals require a refusal_code. Retry identical evidence for the same phase and sequence. A receipt attests to storing host testimony and grants no delivery or recovery authority.",
+		Example: `{"session":{"agent_id":"AGENT_UUID","execution_id":"EXECUTION_UUID"},"delivery_id":"DELIVERY_UUID","wake_request_id":"WAKE_REQUEST_UUID","transport":"codex-queue","phase":"start","sequence":2,"outcome":"missing"}`,
 	},
 	"event-watch": {
 		Detail:  "Read inbox arrivals without claiming. Cursor binds inbox, filter, read destination and database generation; STALE_CURSOR requires an explicit rescan.",

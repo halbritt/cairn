@@ -60,7 +60,7 @@ func Build(source *Source) (Document, error) {
 				}
 			}
 			sessionHeaders := "optional"
-			if strings.HasPrefix(operation, "agent-") {
+			if strings.HasPrefix(operation, "agent-") || operation == "session-direct-wake-observe" {
 				sessionHeaders = "forbidden"
 			}
 			parameters := []any{
