@@ -10,6 +10,8 @@ import sys
 import time
 import uuid
 
+from check_native_inbox import watch_binding
+
 
 def check(binary, model, root, config, api_call):
     spec = importlib.util.spec_from_file_location('agy_inbox_installer', Path(__file__).with_name('install-agent-coordination.py'))
@@ -20,6 +22,7 @@ def check(binary, model, root, config, api_call):
     config = dict(config, harness='agy', binding='agy-inbox', process_names=['agy'], native_delivery=True)
     settings = root / '.agents/hooks.json'
     installed = installer.install(root / 'engine', settings, config)
+    lifecycle = installer.resolve_cairn_lifecycle(config["cairn"])
     marker = root / 'first-invocation'
     hooks = json.loads(settings.read_text())
     wrapper = root / 'fixture_hook.py'
@@ -58,7 +61,7 @@ def check(binary, model, root, config, api_call):
             message = api_call('alice', 'publish', '--request-id', str(uuid.uuid4()), '--to', target['inbox'],
                               '--kind', 'request', '--version', '1', source['record_id'])
             process.wait(timeout=70)
-        installer.engine.watch_once(installer.engine.load_config(installed))
+        watch_binding(lifecycle, installed)
         status = api_call('alice', 'event-status', message['event_id'])['deliveries'][0]
         assert process.returncode == 0 and status['state'] == 'handled', (process.returncode, status)
         selected = api_call('alice', 'history', raw=True, body=json.dumps(status['result']))
@@ -73,4 +76,4 @@ def check(binary, model, root, config, api_call):
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait(timeout=5)
-        installer.engine.watch_once(installer.engine.load_config(installed))
+        watch_binding(lifecycle, installed)

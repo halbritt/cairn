@@ -10,6 +10,7 @@ import subprocess
 import threading
 import uuid
 
+from check_native_inbox import watch_binding
 from check_claude_tools import response_events
 
 
@@ -23,6 +24,7 @@ def check(binary, root, config, api_call):
     settings = home / 'settings.json'
     config = dict(config, harness='claude', binding='claude-inbox', process_names=['claude'], config_home=str(home), native_delivery=True)
     installed = installer.install(root / 'engine', settings, config)
+    lifecycle = installer.resolve_cairn_lifecycle(config["cairn"])
     native_id = str(uuid.uuid4())
     source = api_call('alice', 'create', raw=True, body=json.dumps(dict(request_id=str(uuid.uuid4()), draft=dict(
         kind='note', body='Native Claude selected request source', sensitivity='shareable', claim_type='self',
@@ -115,7 +117,7 @@ def check(binary, root, config, api_call):
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait(timeout=5)
-        installer.engine.watch_once(installer.engine.load_config(installed))
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+        watch_binding(lifecycle, installed)

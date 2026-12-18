@@ -50,8 +50,10 @@ remains `unknown`, including for a handled request and for a visible reply.
 
 The 512–32768 byte budget covers the API response. A partial page includes
 `next_cursor`. Pass it back with the same campaign and current session. An empty
-partial page includes `minimum_next_page_bytes` to help the caller choose a
-larger budget. Completion means all rows within the stated source coverage
+partial page includes `minimum_next_page_bytes`. Retry with that budget and
+the returned cursor to fit the first pending row. The estimate allows for
+the timestamp and age to take more digits on the next read. Completion
+means all rows within the stated source coverage
 have fit across the pages. Older unlinked requests outside the recent source
 window are beyond this view's coverage. The store reruns current permissions
 and verifies the visible snapshot on each page. If the projection changes,

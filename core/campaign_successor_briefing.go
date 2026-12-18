@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -302,9 +303,18 @@ func pageCampaignBriefing(out CampaignSuccessorBriefing, rows []briefingRow, rep
 		if err != nil {
 			return out, err
 		}
-		if need := len(encoded) + briefingEnvelopeReserve; need > budget {
+		if len(encoded)+briefingEnvelopeReserve > budget {
 			if len(out.Items) == 0 {
-				out.MinimumNextPage = need
+				// An unchanged snapshot can still grow on retry. Size this
+				// one-row page with all nine UTC fractional digits and the
+				// widest age that time.Time.Sub can produce.
+				candidate.AsOf = time.Unix(0, 1).UTC()
+				candidate.Items[0].AgeSeconds = math.MaxInt64 / int64(time.Second)
+				retry, err := json.Marshal(candidate)
+				if err != nil {
+					return out, err
+				}
+				out.MinimumNextPage = len(retry) + briefingEnvelopeReserve
 			}
 			break
 		}

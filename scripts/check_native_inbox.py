@@ -1,6 +1,15 @@
 """Scripted provider steps; the installed harness executes all fixture commands."""
 import json
 import shlex
+import subprocess
+
+
+def watch_binding(lifecycle, installed):
+    """Reconcile the fixture installation once, including exited clients."""
+    subprocess.run(
+        [lifecycle, "coordination", "watch", "--config-dir", str(installed.parent), "--once"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, check=True,
+    )
 
 
 def inbox_tool_step(request, context, expected_source, tool):

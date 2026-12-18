@@ -617,7 +617,7 @@ def stage_codex_binding_and_hooks(
     engine_path = Path(engine_root)
     profile_path = Path(profile_dir)
     config_path = installer.install(engine_path, profile_path / "hooks.json", dict(config_data, binding=binding, harness="codex"))
-    lifecycle_bin = installer.resolve_lifecycle_binary(config_data)
+    lifecycle_bin = installer.resolve_cairn_lifecycle(config_data["cairn"])
     command = shlex.join([lifecycle_bin, "coordination", "hook", "--config", str(config_path)])
     return config_path, command
 

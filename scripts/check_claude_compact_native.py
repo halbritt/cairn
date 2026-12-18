@@ -10,6 +10,7 @@ import subprocess
 import threading
 import uuid
 
+from check_native_inbox import watch_binding
 from check_claude_tools import response_events
 
 
@@ -30,6 +31,7 @@ def check(binary, root, config, api_call, scenario='response'):
         state_dir=str(root / f'engine/state/claude-compact-{scenario}'),
         cairn=str(Path(config['cairn']).resolve()))
     installed = installer.install(root / 'engine', settings, config)
+    lifecycle = installer.resolve_cairn_lifecycle(config["cairn"])
     native_id = str(uuid.uuid4())
     body = 'Native compact causal response body. ' + ('selected exact response text. ' * 240)
     request_source = None
@@ -106,7 +108,7 @@ def check(binary, root, config, api_call, scenario='response'):
                     if 'compact_read' not in tool_results:
                         source_visibility['before_read'] = body in serialized
                         assert not source_visibility['before_read'], 'full source was present before explicit compact read'
-                        command = shlex.join([installer.resolve_lifecycle_binary(config), 'coordination',
+                        command = shlex.join([lifecycle, 'coordination',
                             'inbox', 'compact', 'read', handle])
                         block = dict(type='tool_use', id='compact_read', name='Bash',
                                      input=dict(command=command, description='Read exact compact inbox source'))
@@ -115,7 +117,7 @@ def check(binary, root, config, api_call, scenario='response'):
                         rendered = json.dumps(result.get('content'))
                         assert body in rendered and source['record_id'] in rendered and scenario in rendered
                         source_visibility['after_read'] = body in serialized
-                        command = shlex.join([installer.resolve_lifecycle_binary(config), 'coordination',
+                        command = shlex.join([lifecycle, 'coordination',
                             'inbox', 'compact', 'settle', handle, 'handled'])
                         block = dict(type='tool_use', id='compact_settle', name='Bash',
                                      input=dict(command=command, description='Explicitly settle compact inbox item'))
@@ -181,7 +183,7 @@ def check(binary, root, config, api_call, scenario='response'):
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait(timeout=5)
-        installer.engine.watch_once(installer.engine.load_config(installed))
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+        watch_binding(lifecycle, installed)

@@ -9,7 +9,7 @@ import threading
 import traceback
 import uuid
 
-from check_native_inbox import inbox_tool_step, chat_stream
+from check_native_inbox import inbox_tool_step, chat_stream, watch_binding
 
 
 def check(binary, root, config, api_call):
@@ -22,11 +22,6 @@ def check(binary, root, config, api_call):
     config = dict(config, harness='opencode', binding='opencode-native', process_names=[])
     installed = installer.install(root / 'engine', work / '.opencode', config)
     lifecycle = installer.resolve_cairn_lifecycle(config['cairn'])
-
-    def watch():
-        # One pass of the Go presence watcher over this installation.
-        subprocess.run([lifecycle, 'coordination', 'watch', '--config-dir', str(Path(installed).parent), '--once'],
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, check=True)
     env = {k: os.environ[k] for k in ('PATH', 'LANG') if k in os.environ}
     for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'TMPDIR'):
         path = root / key.lower()
@@ -91,7 +86,7 @@ def check(binary, root, config, api_call):
         (root / 'stderr.log').write_text(result.stderr)
         assert result.returncode == 0 and not failures, (result.returncode, failures, result.stderr[-2000:])
         assert any('Cairn session agent-' in json.dumps(r.get('messages')) for r in requests), 'no identity reached the provider'
-        watch()
+        watch_binding(lifecycle, installed)
         # The installed configuration uses bob's token.
         entries = api_call('bob', 'agents', 'list', '--harness', 'opencode', '--include-offline')['agents']
         entry = next(a for a in entries if a['metadata']['workspace'] == str(work))
@@ -107,7 +102,7 @@ def check(binary, root, config, api_call):
         (root / 'resumed.stdout.jsonl').write_text(resumed.stdout)
         (root / 'resumed.stderr.log').write_text(resumed.stderr)
         assert resumed.returncode == 0 and not failures, (resumed.returncode, failures)
-        watch()
+        watch_binding(lifecycle, installed)
         assert api_call('alice', 'event-status', active_event['event_id'])['deliveries'][0]['state'] == 'handled'
         print('Installed OpenCode resumes its UUID inbox, reads selected source and completes through its native shell')
     finally:

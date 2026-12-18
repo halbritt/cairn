@@ -56,7 +56,7 @@ class CodexQuotaFixture:
                           config_home=str(home), native_delivery=True)
             engine = self.root / "engine"
             installed = installer.install(engine, home / "hooks.json", config)
-            command = shlex.join([installer.resolve_lifecycle_binary(config), "coordination",
+            command = shlex.join([installer.resolve_cairn_lifecycle(config["cairn"]), "coordination",
                                   "hook", "--config", str(installed)])
             installer.trust_codex_hooks(home, home / "hooks.json", command,
                                         codex_binary=self.binary)

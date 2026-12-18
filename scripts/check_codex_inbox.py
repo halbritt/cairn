@@ -49,6 +49,7 @@ def response_stream(ident, item, *, model=MODEL, input_tokens=1, output_tokens=1
 
 
 def check(binary, root, config, api_call):
+    from check_native_inbox import watch_binding
     from native_tool_results import source_read_succeeded, settlement_succeeded
 
     installer = load_coordination_installer("codex_inbox_installer")
@@ -65,6 +66,7 @@ def check(binary, root, config, api_call):
         native_delivery=True,
     )
     installed = installer.install(root / "engine", settings, config)
+    lifecycle = installer.resolve_cairn_lifecycle(config["cairn"])
     native_id = None
     source = api_call(
         "alice",
@@ -148,7 +150,7 @@ def check(binary, root, config, api_call):
     )
     server.write_config_toml(home, include_model=False, provider_name="Fixture")
     command = shlex.join(
-        [installer.resolve_lifecycle_binary(config), "coordination", "hook", "--config", str(installed)]
+        [lifecycle, "coordination", "hook", "--config", str(installed)]
     )
 
     def verify(rpc):
@@ -197,7 +199,7 @@ def check(binary, root, config, api_call):
         assert not server.failures, server.failures
         print("Installed Codex receives busy-session mail at Stop, reads source and completes through native exec_command")
     finally:
-        installer.engine.watch_once(installer.engine.load_config(installed))
         server.close(timeout=5)
         (root / "failures.json").write_text(json.dumps(server.failures))
         (root / "requests.json").write_text(json.dumps(server.requests))
+        watch_binding(lifecycle, installed)

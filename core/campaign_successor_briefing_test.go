@@ -504,3 +504,29 @@ func TestCampaignSuccessorBriefingToRecoveryPreview(t *testing.T) {
 	}
 	t.Fatal("inherited group absent from briefing")
 }
+
+func TestBriefingMinimumNextPageSurvivesClockChanges(t *testing.T) {
+	start := time.Date(2026, 12, 18, 1, 2, 3, 0, time.UTC)
+	rows := []briefingRow{
+		{item: CampaignBriefingItem{ID: "hold", Summary: strings.Repeat("a", 280), UpdatedAt: start}},
+		{item: CampaignBriefingItem{ID: "second", UpdatedAt: start}},
+	}
+	read := func(at time.Time, cursor string, budget int) CampaignSuccessorBriefing {
+		t.Helper()
+		page, err := pageCampaignBriefing(CampaignSuccessorBriefing{AsOf: at}, rows, "repo", AgentSessionRef{}, Destination{}, cursor, budget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	first := read(start, "", CampaignSuccessorBriefingMinBudget)
+	if len(first.Items) != 0 || first.NextCursor == "" || first.MinimumNextPage <= CampaignSuccessorBriefingMinBudget {
+		t.Fatalf("expected empty partial page with a retry budget: %+v", first)
+	}
+	for _, elapsed := range []time.Duration{time.Microsecond, 10*time.Second + time.Microsecond, time.Duration(1<<63 - 1)} {
+		continued := read(start.Add(elapsed), first.NextCursor, first.MinimumNextPage)
+		if len(continued.Items) != 1 || continued.Items[0].ID != "hold" || continued.Items[0].AgeSeconds != int64(elapsed/time.Second) {
+			t.Fatalf("retry after %v with %d bytes: %+v", elapsed, first.MinimumNextPage, continued)
+		}
+	}
+}
