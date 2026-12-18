@@ -16,7 +16,7 @@ import uuid
 
 from check_plugin_clients import check
 from plugin_client_idle import (
-    ClaudeTerminal, IdleModel, UnixWire, Worker, check_idle, check_identities, child_running,
+    ClaudeTerminal, IdleModel, UnixWire, Worker, audit_settled, check_idle, check_identities, child_running,
     codex_socket_root, codex_socket_stamp, consent_key, run_round, stop_process_group, wait_codex_socket,
 )
 from plugin_client_delivery import codex_approve
@@ -36,7 +36,7 @@ def codex_alias_paths(root):
 
 
 def evidence(harness="codex"):
-    target = dict(agent_id=identifier(), execution_id=identifier())
+    target = dict(agent_id=identifier(), execution_id=identifier(), native_session_id=identifier())
     target["inbox"] = "agent/" + target["agent_id"]
     delivery = dict(delivery_id=identifier(), consumer=target["inbox"], state="handled",
                     attempts=1, result_id=identifier(), result_version=2)
@@ -45,7 +45,7 @@ def evidence(harness="codex"):
     profile = "agent/disposable-profile"
     attempt = dict(agent_id=target["agent_id"], execution_id=target["execution_id"], lease_id=identifier(),
                    attempt_id=identifier(), delivery_id=delivery["delivery_id"], native_turn_id=native,
-                   finished_at="2026-12-18T00:00:10Z")
+                   finished_at="2026-12-18T00:00:10Z", reason="delivery_completed", admission_kind="ordinary")
     context = dict(attempt)
     context["sender"] = "agent/disposable-sender"
     journal = dict(wake_request_id=identifier(), seen=[sha256(native.encode()).hexdigest()])
@@ -64,6 +64,18 @@ def evidence(harness="codex"):
     reply = dict(result, event_id=identifier(), destination_name=context["sender"], publisher=target["inbox"])
     facts = dict(delivery=delivery, delivery_count=1, attempts=[attempt], phases=phases, replies=[reply])
     return facts, target, harness, profile, context, journal, native, result
+
+
+def codex_missing_evidence():
+    args = evidence()
+    facts, target, _, _, context, _, native, _ = args
+    facts["phases"][3]["outcome"] = "missing"
+    warmup = identifier()
+    message = dict(type="userMessage", id=identifier(), clientId=context["delivery_id"])
+    turns = [dict(id=warmup, status="completed"), dict(id=native, status="completed", itemsView="full",
+                                                      items=[message, dict(type="agentMessage", id=identifier())])]
+    return args, dict(thread=dict(id=target["native_session_id"], turns=turns), prior_turns={warmup},
+                      queue=dict(data=[], nextCursor=None))
 
 
 class EvidenceTests(unittest.TestCase):
@@ -106,6 +118,83 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "journal"):
             prove(*args)
 
+    def test_missing_start_requires_exact_consumed_turn_and_preserves_raw_outcome(self):
+        args, codex = codex_missing_evidence()
+        facts, session, _, _, context, _, _, result = args
+        with self.assertRaisesRegex(AssertionError, "independent turn and queue"):
+            prove(*args)
+        summary = prove(*args, codex_observation=codex)
+        self.assertEqual(summary["codex_consumption"], dict(
+            thread_id=session["native_session_id"], user_message_id=codex["thread"]["turns"][1]["items"][0]["id"],
+            client_user_message_id=context["delivery_id"], queue_drained=True, start_outcome="missing",
+            automatic_dispatch_inferred=True))
+        self.assertIn(("start", "missing", 1), receipt_progress(facts)["phases"])
+        self.assertEqual(summary["closure_receipt"]["result"], result)
+
+    def test_missing_start_rejects_inexact_thread_item_or_queue(self):
+        for name, change in {
+            "different thread": lambda c, t: c["thread"].update(id=identifier()),
+            "stale turn": lambda c, t: c["prior_turns"].add(t["id"]),
+            "duplicate turn": lambda c, t: c["thread"]["turns"].append(t.copy()),
+            "additional turn": lambda c, t: c["thread"]["turns"].append(dict(id=identifier(), status="completed")),
+            "lost prior turn": lambda c, t: c["thread"]["turns"].pop(0),
+            "pending turn": lambda c, t: t.update(status="inProgress"),
+            "unhydrated items": lambda c, t: t.update(itemsView="summary"),
+            "different queue client ID": lambda c, t: t["items"][0].update(clientId=identifier()),
+            "missing user message ID": lambda c, t: t["items"][0].update(id=""),
+            "additional user message": lambda c, t: t["items"].append(dict(type="userMessage", id=identifier())),
+            "pending queue entry": lambda c, t: c["queue"].update(data=[dict(id=identifier())]),
+            "partial queue observation": lambda c, t: c["queue"].update(nextCursor="later"),
+            "unknown page boundary": lambda c, t: c["queue"].pop("nextCursor"),
+        }.items():
+            with self.subTest(name=name):
+                args, codex = codex_missing_evidence()
+                change(codex, codex["thread"]["turns"][1])
+                with self.assertRaises(AssertionError):
+                    prove(*args, codex_observation=codex)
+
+    def test_missing_start_does_not_relax_receipts_timing_or_closure(self):
+        for name, change in {
+            "missing submit": lambda f: f["phases"].pop(1),
+            "uncertain submit": lambda f: f["phases"][1].update(outcome="uncertain"),
+            "duplicate submit": lambda f: f["phases"].append(dict(f["phases"][1])),
+            "busy start": lambda f: f["phases"][3].update(outcome="busy"),
+            "refused start": lambda f: f["phases"][3].update(outcome="refused"),
+            "late start": lambda f: f["phases"][3].update(elapsed=61),
+            "repeated start": lambda f: f["phases"].append(dict(f["phases"][3], sequence=2)),
+            "extra hook refusal": lambda f: f["phases"].append(dict(f["phases"][2], phase="hook_refusal")),
+            "unrelated claim": lambda f: f["attempts"][0].update(lease_id=identifier()),
+            "no closure": lambda f: f["attempts"][0].update(finished_at=None),
+            "process exit": lambda f: f["attempts"][0].update(reason="process_exited"),
+            "claim pending": lambda f: f["delivery"].update(state="leased"),
+            "extra reply": lambda f: f["replies"].append(dict(f["replies"][0], event_id=identifier())),
+            "unrelated reply": lambda f: f["replies"][0].update(destination_name="agent/other"),
+        }.items():
+            with self.subTest(name=name):
+                args, codex = codex_missing_evidence()
+                change(args[0])
+                with self.assertRaises(AssertionError):
+                    prove(*args, codex_observation=codex)
+        args, codex = codex_missing_evidence()
+        args[5]["seen"].append(sha256(b"second callback").hexdigest())
+        with self.assertRaisesRegex(AssertionError, "journal"):
+            prove(*args, codex_observation=codex)
+        claude = evidence("claude")
+        claude[0]["phases"].append(dict(claude[0]["phases"][0], phase="start", outcome="missing", sequence=1))
+        with self.assertRaisesRegex(AssertionError, "phase"):
+            prove(*claude, codex_observation=codex)
+
+    def test_final_audit_keeps_exact_missing_start_closure_and_reply(self):
+        args, codex = codex_missing_evidence()
+        facts = args[0]
+        row = dict(receipt_progress(facts), **prove(*args, codex_observation=codex), event_id=identifier())
+        report = dict(smoke={"codex-1": [row]}, hour={})
+        with patch("plugin_client_idle.observe", return_value=facts):
+            audit_settled(Mock(), report)
+            facts["replies"][0]["event_id"] = identifier()
+            with self.assertRaisesRegex(AssertionError, "closure changed"):
+                audit_settled(Mock(), report)
+
     def test_hook_receipt_can_flush_after_unprompted_turn_deadline(self):
         args = evidence()
         args[0]["phases"][2]["elapsed"] = 75
@@ -137,6 +226,50 @@ class EvidenceTests(unittest.TestCase):
 
 
 class FixtureTests(unittest.TestCase):
+    def test_worker_checks_the_owned_codex_queue_only_for_missing_start(self):
+        for start in ("missing", "started"):
+            with self.subTest(start=start):
+                args, codex = codex_missing_evidence()
+                facts, session, _, profile, context, journal, _, result = args
+                facts["phases"][3]["outcome"] = start
+                source = dict(record_id=identifier(), version=1)
+                request = dict(event_id=identifier(), sender=context["sender"], source=source,
+                               published_at=10, result="exact fixture result")
+                context.update(schema="cairn.session-inbox/1", kind="request", event_id=request["event_id"],
+                               source=source, read_input=source)
+                worker = Worker.__new__(Worker)
+                worker.name = "codex-1"
+                worker.client = "codex"
+                worker.native = session["native_session_id"]
+                worker.session = session
+                worker.account = SimpleNamespace(role=worker.name)
+                worker.state_path = Path("/disposable/fixture-hook.json")
+                worker.f = Mock()
+                worker.f.host.principal.return_value = profile
+                worker.f.host.agent.return_value = {
+                    "versions": [{"version": result["version"], "body": request["result"]}]
+                }
+                worker.model = Mock()
+                worker.model.progress.return_value = context, result, 16
+                worker.alive = Mock()
+                worker.last = {}
+                worker.wake_turns = codex["prior_turns"]
+                worker.codex_state = Mock(return_value=codex["thread"])
+                worker.rpc = Mock()
+                worker.rpc.call.return_value = codex["queue"]
+                with (patch("plugin_client_idle.observe", return_value=facts),
+                      patch("plugin_client_idle.read_object", return_value=journal),
+                      patch("plugin_client_idle.time.monotonic", return_value=21)):
+                    row = worker.finish(request)
+                self.assertEqual(row["stage"], "handled")
+                self.assertIn(("start", start, 1), row["phases"])
+                self.assertEqual("codex_consumption" in row, start == "missing")
+                if start == "missing":
+                    worker.rpc.call.assert_called_once_with("thread/queue/list", dict(threadId=worker.native))
+                else:
+                    worker.rpc.call.assert_not_called()
+                worker.f.host.agent.assert_called_once_with("sender", "history", result, timeout=3)
+
     def test_cleanup_refuses_reaped_unowned_or_invalid_leaders(self):
         for name, pid, returncode, observation, group, session, should_raise in (
             ("reaped", 123, 0, None, 123, 123, False),

@@ -13,6 +13,7 @@ WINDOW = 60
 SETTLE_WINDOW = WINDOW + 40
 HOUR = 3600
 ROUND_INTERVAL = 300
+CODEX_START_MISSING = ("start", "missing", 1)
 
 
 def uuid_text(value):
@@ -48,7 +49,7 @@ def observe(host, event_id):
           'delivery_count', (SELECT count(*) FROM cairn.agent_delivery WHERE event_id=e.event_id),
           'attempts', COALESCE((SELECT json_agg(row_to_json(a)) FROM
              (SELECT a.attempt_id, a.delivery_id, a.agent_id, a.execution_id, a.lease_id,
-                     a.native_turn_id, a.finished_at, a.admission_kind
+                     a.native_turn_id, a.finished_at, a.reason, a.admission_kind
               FROM cairn.agent_session_attempt a JOIN cairn.agent_delivery d USING (delivery_id)
               WHERE d.event_id=e.event_id LIMIT 3) a), '[]'::json),
           'phases', COALESCE((SELECT json_agg(row_to_json(p)) FROM
@@ -95,7 +96,41 @@ def receipt_progress(facts):
                 replies=len(facts.get("replies", [])))
 
 
-def prove(facts, session, harness, profile, context, callback_journal, native_turn, result):
+def consumed_codex_turn(observation, session, native_turn, delivery_id):
+    """Verify the consumed input on the same thread, independent of wake receipts."""
+    require(observation is not None, "missing Codex start requires independent turn and queue evidence")
+    thread = observation["thread"]
+    require(thread.get("id") == session["native_session_id"], "consumed Codex turn belongs to another thread")
+    turns = thread["turns"]
+    prior = observation["prior_turns"]
+    ids = {turn["id"] for turn in turns}
+    require(native_turn not in prior and len(ids) == len(turns) and ids == prior | {native_turn},
+            "consumed Codex wake did not produce exactly one new turn")
+    turn = next(t for t in turns if t["id"] == native_turn)
+    require(turn.get("status") == "completed" and turn.get("itemsView") == "full",
+            "consumed Codex turn is not fully observed and completed")
+    # The watcher uses delivery_id as the queue add clientUserMessageId.
+    # The pinned Codex protocol exports that identity as userMessage.clientId.
+    users = [item for item in turn["items"] if item.get("type") == "userMessage"]
+    require(len(users) == 1 and users[0].get("clientId") == delivery_id and users[0].get("id"),
+            "completed Codex turn lacks exactly one matching queued input")
+    queue = observation["queue"]
+    require(queue.get("data") == [] and "nextCursor" in queue and queue["nextCursor"] is None,
+            "Codex queue is not proven empty after consumption")
+    return dict(thread_id=thread["id"], user_message_id=users[0]["id"], client_user_message_id=delivery_id,
+                queue_drained=True, start_outcome="missing", automatic_dispatch_inferred=True)
+
+
+def closure_receipt(facts):
+    delivery, attempt, reply = facts["delivery"], facts["attempts"][0], facts["replies"][0]
+    return dict(attempt={key: attempt[key] for key in
+                         ("attempt_id", "agent_id", "execution_id", "lease_id", "native_turn_id", "finished_at", "reason")},
+                result=dict(record_id=delivery["result_id"], version=delivery["result_version"]),
+                reply={key: reply[key] for key in ("event_id", "record_id", "version", "publisher", "destination_name")})
+
+
+def prove(facts, session, harness, profile, context, callback_journal, native_turn, result, *,
+          codex_observation=None):
     """Require submission and a single exact native callback, claim and reply."""
     delivery = facts["delivery"]
     require(facts["delivery_count"] == 1 and delivery["consumer"] == session["inbox"],
@@ -125,11 +160,12 @@ def prove(facts, session, harness, profile, context, callback_journal, native_tu
                                  r["database_generation"] == session["database_generation"] and
                                  r["delivery_id"] == delivery["delivery_id"] for r in phases),
             "schema 121 evidence is missing or has multiple wake identities")
+    seen = [(p["phase"], p["outcome"], p["sequence"]) for p in phases]
+    missing_start = harness == "codex" and CODEX_START_MISSING in seen
     want = [("prepare", "prepared", 0), ("submit", "queued" if harness == "codex" else "written", 0)]
     if harness == "codex":
-        want.append(("start", "started", 1))
+        want.append(CODEX_START_MISSING if missing_start else ("start", "started", 1))
     want.append(("hook", "observed", 0))
-    seen = [(p["phase"], p["outcome"], p["sequence"]) for p in phases]
     require(sorted(seen) == sorted(want), "schema 121 is missing an exact phase or shows repeat/refused work")
     require(all(p["reporter"] == profile for p in phases),
             "unexpected schema 121 reporter")
@@ -140,5 +176,18 @@ def prove(facts, session, harness, profile, context, callback_journal, native_tu
     timing = {p["phase"]: float(p["elapsed"]) for p in phases}
     require(all(0 <= elapsed <= (SETTLE_WINDOW if phase == "hook" else WINDOW)
                 for phase, elapsed in timing.items()), "wake evidence fell outside its deadline")
-    return dict(wake_request_id=wake_id, native_turn_id=native_turn, reply_event_id=reply["event_id"],
-                phase_seconds={phase: round(elapsed, 3) for phase, elapsed in timing.items()})
+    proof = dict(wake_request_id=wake_id, native_turn_id=native_turn, reply_event_id=reply["event_id"],
+                 phase_seconds={phase: round(elapsed, 3) for phase, elapsed in timing.items()})
+    if missing_start:
+        require(attempt.get("admission_kind") == "ordinary" and
+                attempt.get("reason") in ("delivery_completed", "turn_ended"),
+                "missing Codex start lacks a matching completed native attempt closure")
+        # Codex 0.177.3 can dispatch before queue/add returns, then delete the
+        # accepted item before the explicit queue/start lookup. The raw
+        # missing receipt alone does not establish which path ran.
+        # https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/ext/queue/src/service.rs#L303-L310
+        # https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/ext/queue/src/service.rs#L442-L560
+        proof["codex_consumption"] = consumed_codex_turn(
+            codex_observation, session, native_turn, delivery["delivery_id"])
+        proof["closure_receipt"] = closure_receipt(facts)
+    return proof

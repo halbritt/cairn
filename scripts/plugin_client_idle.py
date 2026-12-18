@@ -33,8 +33,8 @@ from disposable_host import private_dir, write_private
 from native_tool_results import _successful_response, source_read_succeeded
 from plugin_client_delivery import Account, ClaudeProvider, codex_approve, require
 from plugin_client_idle_evidence import (
-    HOUR, ROUND_INTERVAL, SETTLE_WINDOW, WINDOW, check_context, observe, prove, read_object,
-    receipt_progress, session_ref, uuid_text,
+    CODEX_START_MISSING, HOUR, ROUND_INTERVAL, SETTLE_WINDOW, WINDOW, check_context, closure_receipt,
+    observe, prove, read_object, receipt_progress, session_ref, uuid_text,
 )
 
 CLIENTS = ("codex", "claude")
@@ -645,16 +645,21 @@ class Worker:
             return None
         check_context(context, req, facts["delivery"]["delivery_id"], self.session)
         turn_id = context["native_turn_id"]
+        codex_observation = None
         if self.rpc:
-            turns = self.codex_state()["turns"]
+            thread = self.codex_state()
+            turns = thread["turns"]
             if not any(t["id"] == turn_id and t["status"] == "completed" for t in turns):
                 return None
             require(turn_id not in self.wake_turns, f"{self.name} used a pre-publication Codex turn")
             new_turns = {t["id"] for t in turns} - self.wake_turns
             require(new_turns == {turn_id}, f"{self.name} observed additional Codex turns")
+            if CODEX_START_MISSING in self.last["phases"]:
+                queue_page = self.rpc.call("thread/queue/list", dict(threadId=self.native))
+                codex_observation = dict(thread=thread, prior_turns=self.wake_turns, queue=queue_page)
         journal = read_object(self.state_path.with_suffix(self.state_path.suffix + ".direct-wake-hook"))
         proof = prove(facts, self.session, self.client, self.f.host.principal(self.account.role),
-                      context, journal, turn_id, result)
+                      context, journal, turn_id, result, codex_observation=codex_observation)
         require(time.monotonic() - req["published_at"] <= SETTLE_WINDOW,
                 f"{self.name} settlement exceeded {SETTLE_WINDOW}s")
         reply = self.f.host.agent("sender", "history", result, timeout=3)
@@ -787,6 +792,11 @@ def audit_settled(host, report):
     for stage in ("smoke", "hour"):
         for rows in report[stage].values():
             for row in rows:
-                final = receipt_progress(observe(host, row["event_id"]))
+                facts = observe(host, row["event_id"])
+                final = receipt_progress(facts)
                 for field in ("delivery_id", "delivery_state", "claims", "native_attempts", "phases", "replies"):
                     require(final[field] == row[field], f"{row['event_id']} changed after settlement ({field})")
+                if "codex_consumption" in row:
+                    require(closure_receipt(facts) == row["closure_receipt"] and
+                            {phase["wake_request_id"] for phase in facts["phases"]} == {row["wake_request_id"]},
+                            f"{row['event_id']} Codex consumption closure changed after settlement")
