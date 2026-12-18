@@ -132,7 +132,17 @@ func TestCampaignLedgerCoordinatorRebuildFromEmptyDirAndDerivedSummary(t *testin
 	if len(snap.Assignments) != 2 || len(snap.Decisions) != 1 || len(snap.Blockers) != 1 || len(snap.Holds) != 1 || len(snap.Operations) != 2 {
 		t.Fatalf("unexpected rebuilt ledger slices: %+v", snap)
 	}
-	// Resume active coordination from the rebuilt ledger snapshot alone (settling dec-schema and dispatching slice-2).
+	// A resumed coordinator can rebuild and explicitly reclaim the open
+	// decision using only the snapshot, without inheriting an old lease.
+	if c := snap.Decisions[0].Custody; c == nil || !c.Available {
+		t.Fatalf("new execution inherited custody: %+v", c)
+	}
+	if _, err := freshView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "rebuild",
+		Kind: "decision", ItemKey: snap.Decisions[0].ItemKey, Owner: freshCoord.Inbox, ExpectedRevision: snap.Decisions[0].Revision,
+	}, f.dest); err != nil {
+		t.Fatalf("freshView reclaim decision failed: %v", err)
+	}
 	if _, err := freshView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "rebuild",
 		Kind: "decision", ItemKey: snap.Decisions[0].ItemKey, Status: "settled",

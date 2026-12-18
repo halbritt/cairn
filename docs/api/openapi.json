@@ -3311,6 +3311,28 @@
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.CampaignLedgerCounts"
       },
+      "core.CampaignLedgerCustody": {
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "holder": {
+            "type": "string"
+          },
+          "lease_until": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.CampaignLedgerCustody"
+      },
       "core.CampaignLedgerDelta": {
         "properties": {
           "ack": {
@@ -3462,6 +3484,16 @@
           "created_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "custody": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.CampaignLedgerCustody"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "delivery_id": {
             "type": "string"

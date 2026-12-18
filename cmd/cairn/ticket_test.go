@@ -55,7 +55,7 @@ func TestTicketCommandCampaignLedgerRoutes(t *testing.T) {
 			data = core.CampaignLedgerSnapshot{
 				Schema: core.CampaignLedgerSchema, Campaign: core.TeamCampaign{Campaign: req.Campaign, Active: campaigns[req.Campaign]},
 				Assignments: []core.CampaignLedgerItem{
-					{Kind: "assignment", ItemKey: "ticket/open", Status: "planned", Detail: typedDetail, Revision: 1, ResultRole: "evidence"},
+					{Kind: "assignment", ItemKey: "ticket/open", Custody: &core.CampaignLedgerCustody{Available: true}, Status: "planned", Detail: typedDetail, Revision: 1, ResultRole: "evidence"},
 					{Kind: "assignment", ItemKey: "ticket/closed", Status: "completed", Detail: closedDetail, Revision: 2, Result: &result, ResultRole: "deliverable"},
 					{Kind: "assignment", ItemKey: "ticket/legacy", Status: "planned", Detail: "old detail", Revision: 1},
 					{Kind: "assignment", ItemKey: "ordinary", Status: "planned", Detail: typedDetail, Revision: 1},
@@ -168,6 +168,9 @@ func TestTicketCommandCampaignLedgerRoutes(t *testing.T) {
 		list := data.(campaignTicketList)
 		ids := []string{}
 		for _, entry := range list.Tickets {
+			if entry.ID == "open" && (entry.Custody == nil || !entry.Custody.Available) {
+				t.Fatalf("ticket list lost custody: %+v", entry)
+			}
 			ids = append(ids, entry.ID)
 			if entry.Detail.Acceptance != "green" || entry.Revision < 1 {
 				t.Fatalf("list lost acceptance or revision: %+v", entry)

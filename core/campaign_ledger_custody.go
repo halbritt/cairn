@@ -45,8 +45,11 @@ func (s *Store) checkLedgerCustodyTx(ctx context.Context, tx pgx.Tx, old Campaig
 		return false, err
 	}
 	holder := !s.channel.Operator && s.channel.Principal == old.Owner
-	if until == nil && holder {
-		return false, failure("VERSION_CONFLICT", "ledger custody has returned; ask the campaign lead to assign the item")
+	// A sole coordinator can recover its own expired work. Require a
+	// separate, explicit grant so no late progress or closure doubles as
+	// reacquisition, even with a matching revision and named owner.
+	if until == nil && holder && !req.custodyOnly() {
+		return false, failure("VERSION_CONFLICT", "ledger custody has returned; assign the item separately before reporting progress")
 	}
 	// Authorized historical closure never takes custody.
 	if !isActiveLedgerItem(CampaignLedgerItem{Kind: old.Kind, Status: status}) {
@@ -77,4 +80,10 @@ func (s *Store) checkLedgerCustodyTx(ctx context.Context, tx pgx.Tx, old Campaig
 		}
 	}
 	return true, nil
+}
+
+func (req SetCampaignLedgerItemRequest) custodyOnly() bool {
+	return req.Owner != "" && req.ExpectedRevision > 0 && req.Status == "" &&
+		req.Summary == "" && req.Detail == nil && req.Source == nil && req.Result == nil &&
+		req.ResultRole == "" && req.EventID == "" && req.DeliveryID == "" && req.DueAt == nil
 }

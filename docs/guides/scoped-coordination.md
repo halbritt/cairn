@@ -393,6 +393,44 @@ Deliverables view.
   to replace eligible constraint text with a disabled marker. Storage and
   history remain available, and owner authorization still governs work.
 
+### Ledger custody
+
+Migration 123 replaces indefinite ownership of open work with a lease on the
+existing ledger row. The assignment key and owner survive expiry. Read
+`custody` in `ledger get`, `ticket list` or the swarm snapshot. A held row
+shows `holder` and `lease_until`. An available row shows `available: true` and
+drops out of the old holder's list of holds. Closed items and campaign
+constraints have no work lease. Write receipts record the mutation only.
+Read the ledger for current custody.
+
+An open assignment (including a ticket), decision, blocker or hold gets
+30 minutes at creation or explicit handoff. Open work at migration gets one
+30-minute interval. A change by the holder to status, summary, detail or the
+result record or version starts a fresh 30 minutes. Supervisor edits,
+heartbeats, no-op writes, delivery links and request retries do not renew it.
+Leave, execution replacement, database generation change or loss of active
+membership makes the grant unavailable immediately. The short online
+presence indicator is advisory. Without an explicit leave, a stalled
+holder loses custody at the progress deadline.
+
+Use the existing hierarchy permissions. A live holder can hand off within
+those permissions. After expiry, read the current revision and assign an
+active member explicitly. For example, a coordinator can run
+
+```sh
+cairn ledger set --token-file "$COORD_TOKEN_FILE" \
+  --agent-id "$COORD_AGENT" --execution-id "$COORD_EXEC" --repo "$COLLECTION" \
+  --campaign CAMPAIGN_NAME --kind assignment --key slice-auth \
+  --owner "agent/$NEXT_AGENT" --expected-revision "$REVISION"
+```
+
+Use `ticket handoff` with the same owner and revision flags for tickets.
+A returning holder can reclaim its own item with a separate owner-only
+write at the current revision, then report progress. A late progress
+write cannot claim it. An authorized supervisor may still close work for
+an inactive member, retaining that member as the historical owner. Cairn
+never selects a replacement or starts a session on expiry.
+
 ## Coordinator role inbox and ledger-driven session handoff
 
 An active campaign with a bound root accepts reports addressed to

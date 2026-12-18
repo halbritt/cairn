@@ -32,14 +32,15 @@ Connection flags: --profile NAME | --token-file FILE | --operator, --socket PATH
 var ticketIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
 type campaignTicket struct {
-	ID         string                    `json:"id"`
-	Owner      string                    `json:"owner"`
-	Status     string                    `json:"status"`
-	Summary    string                    `json:"summary"`
-	Revision   int64                     `json:"revision"`
-	Detail     core.CampaignTicketDetail `json:"detail"`
-	Result     *core.RecordVersionRef    `json:"result,omitempty"`
-	ResultRole string                    `json:"result_role"`
+	Custody    *core.CampaignLedgerCustody `json:"custody,omitempty"`
+	ID         string                      `json:"id"`
+	Owner      string                      `json:"owner"`
+	Status     string                      `json:"status"`
+	Summary    string                      `json:"summary"`
+	Revision   int64                       `json:"revision"`
+	Detail     core.CampaignTicketDetail   `json:"detail"`
+	Result     *core.RecordVersionRef      `json:"result,omitempty"`
+	ResultRole string                      `json:"result_role"`
 }
 
 type campaignTicketList struct {
@@ -195,7 +196,7 @@ func listCampaignTickets(repo, campaign string, all bool, callOp func(string, an
 			continue
 		}
 		out.Tickets = append(out.Tickets, campaignTicket{
-			ID: strings.TrimPrefix(item.ItemKey, "ticket/"), Owner: item.Owner,
+			ID: strings.TrimPrefix(item.ItemKey, "ticket/"), Owner: item.Owner, Custody: item.Custody,
 			Status: item.Status, Summary: item.Summary, Revision: item.Revision, Detail: detail, Result: item.Result, ResultRole: item.ResultRole,
 		})
 	}
