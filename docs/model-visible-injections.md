@@ -9,8 +9,8 @@ message each have different boundaries.
 ## Where text enters a turn
 
 Paths in this table start under `internal/lifecycle/`. The last column
-describes what can be recovered from the session's recall and delivery
-observations. **Partial** means the bytes may be part of a larger measured
+describes the original recall and delivery estimates. The separate
+output counters below measure complete writes. **Partial** means the bytes may be part of a larger measured
 body and cannot be isolated as a separate charge.
 
 | Path and writer | Byte limit or current constraint | Session evidence |
@@ -20,10 +20,10 @@ body and cannot be isolated as a separate charge.
 | Full, compact and digest inbox output in `coordination/compatibility.go`, `digest_cli.go` and `message_header.go` | Checked control text has a 2,048-byte cap. Compact inline and digest fit checks use 4,096 bytes. The oversized preview uses at most 1,500 bytes. These limits apply to different renderings. | Reported delivery output, including a Stop reply that puts the inbox in the decision reason. A claim or automatic settlement alone contributes no bytes. |
 | Identity banner, fresh-worker reminder and handoff advisories in `coordination/hook_cli.go` | Included in the combined reply where a final limit applies. No uniform standalone limit. | Partial when carried by measured output. A banner alone has no dedicated observation. |
 | Editorial context, including OpenCode TurnStart refresh, and campaign ledger delta in `coordination/documentarian.go` | Editorial limit 3,000. Ledger wake delta defaults to 2,000 in `core/campaign_delivery.go`. The inbox bridge also checks the optional addition against remaining room. | Partial. The editorial marker and ledger acknowledgment track delivery state, not byte counts. |
-| Waiting-work cue in `coordination/hook_cue.go` and `display/display.go` | Checked model fallback uses the 2,048-byte control limit. Other routes lack that check. A display-only message is sanitized to 512 bytes and excluded. | No standalone model cue count. |
+| Waiting-work cue in `coordination/hook_cue.go` and `display/display.go` | Checked model fallback uses the 2,048-byte control limit. Direct coordination outputs use the same cue limit. A display-only message is sanitized to 512 bytes and excluded. | No standalone model cue count. |
 | Capture warning in `memoryhook/capture_problems.go` | Warning text is sanitized to 512 bytes before Codex adds its instruction and separator. | No separate count for the appended instruction. |
 | Automatic wake in `coordination/watch_wake.go` and `wake/wake.go` | Fixed wording and three UUIDs. `TestModelVisibleWakeBudget` budgets 1,024 for the prompt and 1,536 with the Claude channel wrapper, including up to 256 bytes for the native session ID. | Submission state does not meter the prompt or guarantee a turn started. |
-| Final reply in `harnesshook/harnesshook.go` and `installation.go` | The installed Codex route fits recall before an inbox claim, reserves 2,500 bytes for inbox handling and checks the serialized reply against 12,000. Checked Codex coordination also tests its own serialized output. Other joins have no common final cap. | No independent count of the final joined text. |
+| Final reply in `harnesshook/harnesshook.go` and `installation.go` | The installed Codex route fits recall before an inbox claim, reserves 2,500 bytes for inbox handling and checks the serialized reply against 12,000. Checked Codex coordination also tests its own serialized output. All joins also enforce the outer text budget below. | The estimates predate the final join. |
 
 The [shared hook entry](reference/harness-hook.md) joins inbox and memory
 in that order for Claude-shaped replies. Antigravity uses an ephemeral
@@ -38,14 +38,56 @@ than the prompt budget. The wake budget test checks the formatter with
 valid registered identifiers. It does not meter a queue, an external
 channel implementation or a terminal write.
 
+## Output limits and per-session counts
+
+`internal/injection` enforces these outer limits before a lifecycle writer
+emits a reply. Smaller renderer, grant and transport limits still apply.
+The cap for a join includes the two newlines between inbox and memory.
+
+| Counter key | Maximum UTF-8 bytes | Measurement |
+| --- | ---: | --- |
+| `start`, `prompt`, `memory` | 66,560 | Direct memory output at session start, prompt submission or another hook. The allowance includes 1,024 bytes for a warning and instructions outside the grant. |
+| `coordination`, `stop` | 81,920 | Direct coordination output, including banners and a continuation reason. Allows 16,384 bytes beyond the maximum recall grant for control text and advisories. |
+| `cue` | 2,048 | Direct model-facing post-tool cue. |
+| `joined` | 148,482 | The final combined reply after fitting and capture handling. |
+| `wake` | 1,024 | Bound Codex or Hermes prompt. |
+| `channel` | 1,536 | Bound Claude prompt including the channel wrapper. |
+
+The writer counts decoded `hookSpecificOutput.additionalContext`, continuation
+reasons, Antigravity ephemeral messages and nested system instructions.
+It excludes JSON escaping, top-level display warnings and refusal diagnostics.
+A short write never earns a count. The watcher checks the prompt before
+transport preparation. Only a matching wake input followed by successful
+coordination output supplies evidence of the prompt. The joined reply is a
+separate output. OpenCode supplies identifiers only. Terminal submission
+alone provides no evidence of the resulting input.
+
+The swarm context room exposes `injection_paths` on each session.
+Each key has a `count` and `bytes` since the latest observed compaction or
+session start. The existing observation channel carries the marker
+`cairn-injection/1`, a fixed path, the session identity and the byte count.
+It receives no model text. These rows are excluded from inbox totals.
+The older `injected_bytes` estimate can cover the same text. Never add the
+two measures together.
+
+Direct launchers and verified installation joins report after a successful
+write. Children of a join suppress intermediate output counts, including
+when capture is dropped or recall is reduced. The staged hook selection
+has no verified reporting connection for its final join. It still enforces
+the cap. Missing evidence, including an unavailable observation service,
+is unknown. Reporting is best effort and does not retry delivery.
+Set `CAIRN_DELIVERY_OBSERVATIONS=0` to disable reporting while retaining
+the limits. This also turns off existing client delivery observations.
+
 ## Reading and extending the measurements
 
-The session view uses `core/swarm_view_context.go`. Missing evidence is
-unknown. Keep [explicit memory reads](recall-window.md), user-requested
+The session view uses `core/swarm_view_context.go`. Keep [explicit memory reads](recall-window.md), user-requested
 tool output and [managed files](managed-context.md) separate from automatic
 lifecycle text. Writing a file does not establish that a harness injected it.
 
-For a new writer, identify the final model field, include separators and
+For a new writer, register its path in `injection.Paths`, set its limit in
+`Path.Limit` and use `WriteReply`. Unknown paths fail before output.
+Identify the final model field, include separators and
 wrappers, and test multibyte input at the limit and one byte over. Check
 that a failed write, a display-only warning and a suppressed message add
 nothing. Count a joined delivery once. Store only bounded counts by session
