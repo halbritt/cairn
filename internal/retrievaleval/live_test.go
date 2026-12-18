@@ -94,6 +94,9 @@ func TestLiveAssessment(t *testing.T) {
 	}
 	stop()
 	data := writeTestData(t, map[string]string{}, qs, labels)
+	if err := os.Chmod(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(data, "embeddings.json")
 	ref := filepath.Join(data, "reference.json")
 	// Both primary routes fail. The compatible replica answers all questions.
