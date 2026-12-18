@@ -146,8 +146,8 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 
 	localBase := mkClient("local", localTok)
 	localChief := reg(localBase, "local-chief", "private", otherWS, "idle")
-	localLead := reg(localBase, "local-lead", "private", otherWS, "idle")
-	t.Run("local preview and start use the same snapshot", func(t *testing.T) {
+	_ = reg(localBase, "local-lead", "private", otherWS, "idle")
+	t.Run("legacy local flag uses shareable staffing and preserves session visibility", func(t *testing.T) {
 		localAPI := localBase.ForAgentSession(core.AgentSessionRef{AgentID: localChief.AgentID, ExecutionID: localChief.ExecutionID})
 		previewReq := core.CampaignStartPreviewInput{
 			Repo: repo, Project: "private", Workspace: otherWS, Sensitivity: "local",
@@ -155,26 +155,28 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 				"lead": {RequiredCapabilities: []string{}, AllowedRoutes: []string{"existing-session"}},
 			}},
 		}
-		var preview core.CampaignStartPreview
-		err := chiefAPI.Call(ctx, "campaign-start-preview", previewReq, &preview)
-		if core.Code(err) != "DESTINATION_PROHIBITED" || err.Error() != "DESTINATION_PROHIBITED: local campaign preview requires a local destination" {
-			t.Fatalf("hosted local preview refusal: %v", err)
+		// The old flag must not expose either local session to the hosted caller.
+		var hosted core.CampaignStartPreview
+		if err := chiefAPI.Call(ctx, "campaign-start-preview", previewReq, &hosted); err != nil || hosted.Ready || len(hosted.Assignments) != 0 {
+			t.Fatalf("hosted preview with only local sessions: %+v %v", hosted, err)
 		}
+		lead := reg(chiefBase, "shareable-lead", "private", otherWS, "idle")
+		var preview core.CampaignStartPreview
 		if err := localAPI.Call(ctx, "campaign-start-preview", previewReq, &preview); err != nil {
 			t.Fatal(err)
 		}
-		if preview.SnapshotID == "" || len(preview.Assignments) != 1 || preview.Assignments[0].CandidateID != "session:"+localLead.AgentID {
+		if preview.SnapshotID == "" || len(preview.Assignments) != 1 || preview.Assignments[0].CandidateID != "session:"+lead.AgentID {
 			t.Fatalf("local preview: %+v", preview)
 		}
 		var start core.CampaignStart
-		err = localAPI.Call(ctx, "campaign-start-create", core.CampaignStartRequest{
+		err := localAPI.Call(ctx, "campaign-start-create", core.CampaignStartRequest{
 			RequestID: uuid.NewString(), Repo: repo, Campaign: "private-e2e", Sensitivity: "local",
 			Staffing: core.CampaignStaffingRequest{
 				Repo: repo, Project: previewReq.Project, Workspace: previewReq.Workspace, Overrides: previewReq.Overrides,
 			},
 			ExpectedSnapshotID: preview.SnapshotID,
 		}, &start)
-		if err != nil || start.SnapshotID != preview.SnapshotID || start.State != core.CampaignStartAwaitingLead {
+		if err != nil || start.Sensitivity != "shareable" || start.SnapshotID != preview.SnapshotID || start.State != core.CampaignStartAwaitingLead {
 			t.Fatalf("local start: %+v %v", start, err)
 		}
 	})
