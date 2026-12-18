@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/internal/embeddings"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -191,6 +193,24 @@ func newServerFixture(t *testing.T) *serverFixture {
 		t.Skip("requires disposable PostgreSQL")
 	}
 	ctx := context.Background()
+	// Each test gets its own database: other tests in this package leave
+	// thousands of notes that an index would have to embed before it is ready.
+	admin, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := "cairn_server_index_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err = admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{database}.Sanitize()); err != nil {
+		admin.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(ctx, "DROP DATABASE "+pgx.Identifier{database}.Sanitize()+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+		admin.Close()
+	})
+	dsn = databaseDSN(dsn, database)
 	s, err := core.Open(ctx, dsn, core.Channel{Principal: "server-index-fixture"})
 	if err != nil {
 		t.Fatal(err)
@@ -204,13 +224,20 @@ func newServerFixture(t *testing.T) *serverFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if _, err = pool.Exec(ctx, `TRUNCATE cairn.embedding_generation,cairn.embedding_state CASCADE`); err != nil {
-		t.Fatal(err)
-	}
 	oldCheck, oldIdle := checkEvery, idleWait
 	checkEvery, idleWait = 300*time.Millisecond, 50*time.Millisecond
 	t.Cleanup(func() { checkEvery, idleWait = oldCheck, oldIdle })
 	return &serverFixture{t: t, ctx: ctx, dsn: dsn, store: s, pool: pool, repo: uuid.NewString()}
+}
+
+// databaseDSN names another database on the same server, for a URL or a
+// key=value connection string.
+func databaseDSN(dsn, database string) string {
+	if u, err := url.Parse(dsn); err == nil && (u.Scheme == "postgres" || u.Scheme == "postgresql") {
+		u.Path = "/" + database
+		return u.String()
+	}
+	return dsn + " dbname=" + database
 }
 
 func (f *serverFixture) note(body, sensitivity string) core.Record {
