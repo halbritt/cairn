@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -259,6 +260,8 @@ func agyRecord(values ...any) []byte {
 			header, body = agySQLiteVarint(header, uint64(13+2*len(value))), append(body, value...)
 		case []byte:
 			header, body = agySQLiteVarint(header, uint64(12+2*len(value))), append(body, value...)
+		case float64:
+			header, body = append(header, 7), binary.BigEndian.AppendUint64(body, math.Float64bits(value))
 		}
 	}
 	size := len(header) + 1

@@ -20,12 +20,15 @@ import (
 )
 
 type swarmWindow struct {
-	UsedTokens         int64      `json:"used_tokens"`
-	WindowTokens       int64      `json:"window_tokens,omitempty"`
-	Model              string     `json:"model,omitempty"`
-	MeasuredAt         time.Time  `json:"measured_at"`
-	Compactions        int        `json:"compactions"`
-	CompactionsPartial bool       `json:"compactions_partial,omitempty"`
+	UsedTokens         int64     `json:"used_tokens"`
+	WindowTokens       int64     `json:"window_tokens,omitempty"`
+	Model              string    `json:"model,omitempty"`
+	MeasuredAt         time.Time `json:"measured_at"`
+	Compactions        int       `json:"compactions"`
+	CompactionsPartial bool      `json:"compactions_partial,omitempty"`
+	// CompactionsUnknown is true when the session's store keeps no count of
+	// its compactions; Compactions is then 0 and means nothing.
+	CompactionsUnknown bool       `json:"compactions_unknown,omitempty"`
 	LastCompactionAt   *time.Time `json:"last_compaction_at,omitempty"`
 	Source             string     `json:"source"`
 	// WindowSource says where WindowTokens came from: "session" (the
@@ -73,9 +76,12 @@ type cachedSwarmWindow struct {
 
 type swarmWindowFile struct {
 	home, directory, relative, harness string
-	heldDescriptor                     string
-	heldIdentity                       swarmTranscriptIdentity
-	processAlive                       func() bool
+	// native is the session ID, for a store that holds many sessions. It is
+	// part of the key of a kept reading.
+	native         string
+	heldDescriptor string
+	heldIdentity   swarmTranscriptIdentity
+	processAlive   func() bool
 }
 
 type swarmTranscriptIdentity struct {
@@ -210,7 +216,8 @@ func findSwarmWindowFile(resolver transcript.Reader, session swarmLocalSession) 
 	case wake.HarnessOpenCode:
 		return swarmWindowFile{}, "OpenCode usage is in its SQLite message store, which this reader does not decode"
 	case wake.HarnessHermes:
-		return swarmWindowFile{}, "Hermes CLI transcripts have no last-request input count"
+		file.directory, file.native = ".", session.NativeSessionID
+		file.home, path, err = swarmHermesStorePath(session)
 	default:
 		return swarmWindowFile{}, "Harness has no supported per-request usage format"
 	}
@@ -266,7 +273,7 @@ func (file swarmWindowFile) stamped(info os.FileInfo) (swarmTranscriptStamp, boo
 		size:     info.Size(),
 		modified: info.ModTime().UTC(),
 		changed:  time.Unix(stat.Ctim.Sec, stat.Ctim.Nsec).UTC(),
-		harness:  file.harness,
+		harness:  file.harness + "\x00" + file.native,
 	}, true
 }
 
@@ -355,11 +362,17 @@ func (file swarmWindowFile) measure(ctx context.Context, access swarmTranscriptA
 		if file.harness == swarmHarnessAgy && errors.Is(err, os.ErrNotExist) {
 			return fail("Antigravity has no conversation store for this session")
 		}
+		if file.harness == wake.HarnessHermes && errors.Is(err, os.ErrNotExist) {
+			return fail("Hermes has no state store")
+		}
 		return fail("Session transcript could not be opened read-only")
 	}
 	defer f.Close()
-	if file.harness == swarmHarnessAgy {
+	switch file.harness {
+	case swarmHarnessAgy:
 		return file.measureAgy(ctx, access, root, f, cache, next)
+	case wake.HarnessHermes:
+		return file.measureHermes(ctx, access, root, f, cache, next)
 	}
 	opened, err := access.stat(f)
 	if err != nil || !opened.Mode().IsRegular() {

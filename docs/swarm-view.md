@@ -691,7 +691,7 @@ Each reading says where its window size came from in `window_source`, and
 
 | `window_source` | Meaning |
 | --- | --- |
-| `session` | The session's own record: `model_context_window` of a Codex rollout, `max_context_tokens` of an Agy request, or `context_window.context_window_size` on a Claude usage record. |
+| `session` | The session's own record: `model_context_window` of a Codex rollout, `max_context_tokens` of an Agy request, `_context_route.context_length` of a Hermes session row, or `context_window.context_window_size` on a Claude usage record. |
 | `assumed` | Claude: a stated rule over the model and the fill. |
 | none | No source gives the size. The page shows tokens without a percentage, and the session is not judged. |
 
@@ -787,7 +787,38 @@ this session" and the other sessions are still read. A fault that the Go
 runtime raised is named in the reason (for example an index that is out of
 range); it holds numbers and type names only. Any other failure value stays
 unread, so no transcript text can leave through it. This applies to the
-readers of all three harnesses.
+readers of all four harnesses.
+
+### Hermes sessions
+
+A Hermes session keeps its context reading on its row of the `sessions`
+table in `state.db`, below the binding's `config_home`, or below
+`$HOME/.hermes` when the binding names none. The row's `id` is the session's
+native session ID. The source is shown as `hermes state store`.
+
+| Value | Where it comes from |
+| --- | --- |
+| Used tokens | `_usage_anchor.prompt_tokens` in the row's `model_config`: the provider's own prompt count of the last request, input and cache reads and writes together. Hermes writes it beside each provider reading and clears it at a compaction or a rewind. |
+| Window | `_context_route.context_length` of the same JSON, which Hermes writes only when the route's endpoint confirmed that window (`window_source` is `session`). Without it the page shows tokens and no percentage. |
+| Model | `_context_route.model`, or the row's `model` column. |
+| Measured | `last_activity_at`, the time of the session's last activity, to the microsecond. |
+| Compactions | Unknown (`compactions_unknown`). Hermes compresses in place and keeps no count on the row. |
+
+A row whose anchor is cleared or not positive shows "Hermes has no provider
+reading for this session since its start or its last compaction". A row with
+`ended_at` is refused: Hermes can continue a conversation under a new session
+ID, and the old row would show a stale reading. A row written before Hermes
+added `last_activity_at` reads that column as NULL and shows that it has no
+activity time.
+
+The reader is the page reader of the Antigravity stores, with the same
+limits, checks and reasons, naming the Hermes store. It finds the row
+through the index that SQLite keeps for the text primary key, comparing
+only as many bytes of each entry as the ID needs, then reads the row by its
+key. It takes the column positions from the table's `CREATE TABLE` text,
+so columns that a later Hermes adds do not move them. It decodes only the
+four columns above and passes over the others, the system prompt among
+them. From `model_config` it keeps two numbers and a model name.
 
 ## Quota and tokens
 

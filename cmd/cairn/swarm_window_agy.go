@@ -642,6 +642,14 @@ func (column swarmAgyColumn) blob() bool { return column.kind >= 12 && column.ki
 
 // columns locates the first count columns of a record.
 func (record *swarmAgyRecord) columns(count int) ([]swarmAgyColumn, error) {
+	return record.locate(count, false)
+}
+
+// locate locates the first count columns of a record. With short, a record
+// that holds fewer columns gives the ones it holds: SQLite leaves a row that
+// was written before ALTER TABLE added a column as it was, and that column
+// reads as NULL.
+func (record *swarmAgyRecord) locate(count int, short bool) ([]swarmAgyColumn, error) {
 	// A record begins with the length of its header, and the values of its
 	// columns follow the header. Only the header is read: with a small page
 	// the values of the first columns can lie on an overflow page.
@@ -661,6 +669,9 @@ func (record *swarmAgyRecord) columns(count int) ([]swarmAgyColumn, error) {
 	columns := make([]swarmAgyColumn, 0, count)
 	for offset := int64(length); len(columns) < count; {
 		if at >= end {
+			if short && end == int(length) {
+				break
+			}
 			return nil, swarmAgyBadPage
 		}
 		kind, used := swarmAgyVarint(header[at:end])
