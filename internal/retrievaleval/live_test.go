@@ -116,9 +116,28 @@ func TestLiveAssessment(t *testing.T) {
 		if report.ModelCalls != 0 || report.Tool["reranker"] == "" || len(report.Tool["embedding_generation"]) != 64 || scores.Load() != int64((i+1)*len(qs)) {
 			t.Fatalf("identity/calls: %+v %d", report, scores.Load())
 		}
-		if i == 0 && !strings.Contains(report.Reason, "reference recorded") || i == 1 && report.Comparison == nil {
+		if i == 0 && !strings.Contains(report.Reason, "reference recorded") || i == 1 && (report.Comparison == nil || !strings.Contains(out, "Same recorded setup")) {
 			t.Fatalf("run %d: %+v", i, report)
 		}
+	}
+	stored, err := loadReference(ref)
+	if err != nil || stored.Setup == nil || stored.Setup.System != stored.System || stored.Setup.Depth != 3 || len(stored.Setup.Generation) != 64 || stored.Setup.Reranker == "" {
+		t.Fatalf("missing live reference setup: %+v %v", stored, err)
+	}
+	stored.Setup.Reranker = "old-model"
+	for _, label := range []string{"Different setups", "Setup identity incomplete"} {
+		if err := writeJSON(ref, stored); err != nil {
+			t.Fatal(err)
+		}
+		out, err := run()
+		if err != nil || !strings.Contains(out, label) {
+			t.Fatalf("historical comparison: %v %s", err, out)
+		}
+		report := readReport(t, data, "live_hybrid+rerank:servers@3--vs--reference_reference")
+		if report.Comparison == nil || !strings.Contains(report.SetupComparison, label) {
+			t.Fatalf("unlabelled comparison: %+v", report)
+		}
+		stored.Setup = nil
 	}
 	if _, err := conn.Exec(ctx, "INSERT INTO cairn.embedding_state(server,state,model,changed_at) VALUES('reranker 1','ready','different',now())"); err != nil {
 		t.Fatal(err)

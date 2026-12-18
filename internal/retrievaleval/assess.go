@@ -31,10 +31,13 @@ const assessJudgePrefix = "assess:"
 // AssessReport is the outcome of one assess run. It holds setup and judge
 // names, counts and scores, and no note or question text.
 type AssessReport struct {
-	Schema    string    `json:"schema"`
-	CreatedAt time.Time `json:"created_at"`
-	Candidate string    `json:"candidate_system"`
-	Baseline  string    `json:"baseline_system"`
+	CandidateSetup  *LiveSetup `json:"candidate_setup,omitempty"`
+	ReferenceSetup  *LiveSetup `json:"reference_setup,omitempty"`
+	SetupComparison string     `json:"setup_comparison,omitempty"`
+	Schema          string     `json:"schema"`
+	CreatedAt       time.Time  `json:"created_at"`
+	Candidate       string     `json:"candidate_system"`
+	Baseline        string     `json:"baseline_system"`
 	// Verdict is one of: better, worse, no meaningful difference, not
 	// enough evidence, no verdict.
 	Verdict    string              `json:"verdict"`
@@ -86,9 +89,33 @@ func labelsState(data string) (*LabelsState, error) {
 	return &LabelsState{AsOf: time.Now().UTC(), Count: bytes.Count(b, []byte("\n")), SHA256: hex.EncodeToString(sum[:])}, nil
 }
 
+// LiveSetup records the observed configuration without server addresses or credentials.
+type LiveSetup struct {
+	System     string `json:"system"`
+	Generation string `json:"embedding_generation"`
+	Reranker   string `json:"reranker_model"`
+	Depth      int    `json:"rerank_depth"`
+}
+
+func (rep *AssessReport) compareSetup(ref *ReferenceRankings) {
+	if ref == nil || (ref.Setup == nil && rep.CandidateSetup == nil) {
+		return
+	}
+	rep.ReferenceSetup = ref.Setup
+	switch {
+	case ref.Setup == nil || rep.CandidateSetup == nil || ref.Setup.Generation == "":
+		rep.SetupComparison = "Setup identity incomplete. Treat this as a comparison with historical rankings."
+	case ref.System != rep.Candidate || *ref.Setup != *rep.CandidateSetup:
+		rep.SetupComparison = "Different setups. The comparison includes any changes in setup and corpus since the reference."
+	default:
+		rep.SetupComparison = "Same recorded setup. The corpus may have changed since the reference."
+	}
+}
+
 // ReferenceRankings are the rankings of one system stored for later
 // comparison: record IDs only, by question ID.
 type ReferenceRankings struct {
+	Setup      *LiveSetup          `json:"setup,omitempty"`
 	Schema     string              `json:"schema"`
 	CreatedAt  time.Time           `json:"created_at"`
 	SnapshotID string              `json:"snapshot_id"`
@@ -114,8 +141,8 @@ func loadReference(path string) (*ReferenceRankings, error) {
 	return &r, nil
 }
 
-func saveReference(path, snapshotID, system, channel string, questions []Question, lists [][]string) error {
-	r := ReferenceRankings{Schema: referenceSchema, CreatedAt: time.Now().UTC(), SnapshotID: snapshotID, System: system, Channel: channel, Rankings: map[string][]string{}}
+func saveReference(path, snapshotID, system, channel string, setup *LiveSetup, questions []Question, lists [][]string) error {
+	r := ReferenceRankings{Schema: referenceSchema, Setup: setup, CreatedAt: time.Now().UTC(), SnapshotID: snapshotID, System: system, Channel: channel, Rankings: map[string][]string{}}
 	for i, q := range questions {
 		r.Rankings[q.ID] = lists[i][:min(RankDepth, len(lists[i]))]
 	}
@@ -531,6 +558,13 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 			sources[candNameFor(channels[i])] = "rerank:" + *rerankLabel
 		}
 	}
+	if live != nil {
+		rep.CandidateSetup = &LiveSetup{System: candName, Generation: rep.Tool["embedding_generation"], Reranker: rep.Tool["reranker"]}
+		if *rerankLabel != "" {
+			rep.CandidateSetup.Depth = *rerankDepth
+		}
+	}
+	rep.compareSetup(ref)
 	inRef := map[string]bool{}
 	if ref != nil {
 		lists := make([][]string, len(active))
@@ -676,7 +710,7 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		if judgeErr != nil || left[candName][0] > 0 {
 			return finish("no verdict", fmt.Sprintf("the reference is recorded only when every note in its top 10 is judged; %d are not (%v)", left[candName][0], judgeErr))
 		}
-		if err := saveReference(*reference, corpus.Meta.ID, candName, channels[0], active, rankings[candName]); err != nil {
+		if err := saveReference(*reference, corpus.Meta.ID, candName, channels[0], rep.CandidateSetup, active, rankings[candName]); err != nil {
 			return err
 		}
 		return finish("no verdict", fmt.Sprintf("reference recorded: the %s rankings of %d questions; later runs with --reference compare with them", candName, len(active)))
@@ -1639,14 +1673,17 @@ func writeAssessReport(data, dir string, rep *AssessReport, stdout io.Writer) er
 		return err
 	}
 	type ledgerLine struct {
-		Time      time.Time `json:"time"`
-		Candidate string    `json:"candidate"`
-		Baseline  string    `json:"baseline"`
-		Verdict   string    `json:"verdict"`
-		Reason    string    `json:"reason"`
-		Calls     int       `json:"judge_calls"`
-		Revision  string    `json:"revision"`
-		Labels    string    `json:"qrels_sha256,omitempty"`
+		Time            time.Time  `json:"time"`
+		Candidate       string     `json:"candidate"`
+		Baseline        string     `json:"baseline"`
+		Verdict         string     `json:"verdict"`
+		Reason          string     `json:"reason"`
+		Calls           int        `json:"judge_calls"`
+		Revision        string     `json:"revision"`
+		Labels          string     `json:"qrels_sha256,omitempty"`
+		CandidateSetup  *LiveSetup `json:"candidate_setup,omitempty"`
+		ReferenceSetup  *LiveSetup `json:"reference_setup,omitempty"`
+		SetupComparison string     `json:"setup_comparison,omitempty"`
 	}
 	f, err := os.OpenFile(filepath.Join(data, "assess", "ledger.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -1656,7 +1693,7 @@ func writeAssessReport(data, dir string, rep *AssessReport, stdout io.Writer) er
 	if rep.Labels != nil {
 		labels = rep.Labels.SHA256
 	}
-	line, _ := json.Marshal(ledgerLine{rep.CreatedAt, rep.Candidate, rep.Baseline, rep.Verdict, rep.Reason, rep.Calls, rep.Tool["revision"], labels})
+	line, _ := json.Marshal(ledgerLine{rep.CreatedAt, rep.Candidate, rep.Baseline, rep.Verdict, rep.Reason, rep.Calls, rep.Tool["revision"], labels, rep.CandidateSetup, rep.ReferenceSetup, rep.SetupComparison})
 	_, werr := f.Write(append(line, '\n'))
 	if err := errors.Join(werr, f.Close()); err != nil {
 		return err
@@ -1693,6 +1730,14 @@ func valueOr(s, def string) string {
 func writeAssessMarkdown(w io.Writer, r *AssessReport) {
 	fmt.Fprintf(w, "# Retrieval assessment: %s against %s\n\n", r.Candidate, r.Baseline)
 	fmt.Fprintf(w, "Verdict: **%s**. %s.\n\n", r.Verdict, r.Reason)
+	if r.SetupComparison != "" {
+		fmt.Fprintf(w, "**%s**\n\n", r.SetupComparison)
+	}
+	for i, setup := range []*LiveSetup{r.CandidateSetup, r.ReferenceSetup} {
+		if setup != nil {
+			fmt.Fprintf(w, "%s setup %q uses generation %s, reranker %q and depth %d.\n\n", []string{"Candidate", "Reference"}[i], setup.System, setup.Generation, setup.Reranker, setup.Depth)
+		}
+	}
 	if len(r.Systems) > 0 {
 		fmt.Fprintln(w, "| system | nDCG@10 [95% interval] |\n|---|---|")
 		for _, name := range []string{r.Candidate, r.Baseline} {

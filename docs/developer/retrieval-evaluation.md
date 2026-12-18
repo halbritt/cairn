@@ -406,8 +406,11 @@ vectors and text preparation. It embeds every question, including fresh
 ones. When reranking is configured, the first results are reranked at the
 configured depth with the head and best passage of each note. A failing
 phase restarts on a compatible alternative when available. Without one,
-the command stops. The report records the generation digest and reranker
-model. This measures the ranking for the snapshot. It does not measure
+the command stops. The reference, run ledger and report record the system,
+generation digest, reranker model and depth. A comparison still runs when
+the setup differs or an older reference lacks this information. The report
+labels those cases explicitly. Changes in the corpus can affect the result
+even with the same recorded setup. This measures the ranking for the snapshot. It does not measure
 interactive latency, timeouts or client fallback behavior. Even with
 `--plan`, it contacts the database and configured servers. The plan skips
 the question writer and graders.
