@@ -22,7 +22,7 @@ const ticketHelp = `Cairn campaign tickets
   cairn ticket close --campaign NAME --id ID --expected-revision N --disposition done|dropped|promoted|transferred --resolution TEXT [--result-role deliverable|evidence]
 
 IDs are unique within a campaign. List defaults to open tickets in an active campaign.
-Use --all to include closed tickets and tickets in an inactive campaign.
+` + custodyHelp + `Use --all to include closed tickets and tickets in an inactive campaign.
 For done or dropped, provide the result or reason in --resolution. For promoted or transferred, provide the target.
 Mutation commands accept --request-id UUID for safe retries.
 

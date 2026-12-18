@@ -15,6 +15,13 @@ import (
 	"github.com/halbritt/cairn/localapi"
 )
 
+const custodyHelp = `Open work has a 30-minute custody lease. Only holder changes to status, summary,
+detail or result renew it. Session exit, replacement or lease expiry returns custody.
+On VERSION_CONFLICT, read ledger get. If custody.available, have a lead assign
+--owner PRINCIPAL --expected-revision N with ledger set or ticket handoff.
+A returning lead can reclaim its own work in a separate owner-only write.
+`
+
 const ledgerHelp = `Cairn hosted campaign ledger (authenticated API or --operator; no private journal files)
 
 Subcommands:
@@ -34,7 +41,7 @@ Subcommands:
 
 Common flags: --profile NAME | --token-file FILE | --operator, --socket PATH, --repo COLLECTION | --collection COLLECTION, --session AGENT_UUID:EXECUTION_UUID | (--agent-id UUID --execution-id UUID)
 The get command returns the campaign description, members with their role labels, and ledger items in one call.
-Do not keep private intent, result, or receipt files on disk; retry uncertain publish, send, complete, or ack calls with the same --campaign and --op-key.
+` + custodyHelp + `Do not keep private intent, result, or receipt files on disk; retry uncertain publish, send, complete, or ack calls with the same --campaign and --op-key.
 `
 
 var ledgerSubcommandAllowedFlags = map[string]map[string]bool{

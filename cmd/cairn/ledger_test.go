@@ -234,7 +234,7 @@ func TestLedgerSetHelpListsStatuses(t *testing.T) {
 	} {
 		result, err := run(ctx, args, unreadHelpInput{})
 		help, ok := result.(commandHelp)
-		if err != nil || !ok || !strings.Contains(string(help), statuses) {
+		if err != nil || !ok || !strings.Contains(string(help), statuses) || !strings.Contains(string(help), "30-minute custody lease") {
 			t.Fatalf("help for %q: %v, %v", args, result, err)
 		}
 	}

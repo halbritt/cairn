@@ -301,6 +301,10 @@ func focusedSynopsis(source, name string) commandHelp {
 			break
 		}
 	}
+	switch name {
+	case "ledger get", "ledger set", "ledger complete", "ticket handoff", "ticket list", "ticket close":
+		text += "\n" + custodyHelp
+	}
 	if name == "ledger set" {
 		text += "\nValid --status values by --kind\n"
 		for _, set := range core.LedgerStatusSets() {

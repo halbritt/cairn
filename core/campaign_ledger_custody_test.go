@@ -77,6 +77,8 @@ func TestCampaignLedgerCustody(t *testing.T) {
 	requireCode(t, err, "VERSION_CONFLICT")
 	_, err = workerView.CampaignSend(ctx, CampaignSendRequest{Campaign: f.campaign, OpKey: "stale", ItemKey: "slice", Body: "Late", Shareable: true, Publication: PublishEventRequest{Kind: "notice", Action: "none", Destination: EventDestination{Type: "agent", Name: f.root.Inbox}}}, f.dest)
 	requireCode(t, err, "VERSION_CONFLICT")
+	_, err = set(workerView, SetCampaignLedgerItemRequest{Owner: worker.Inbox, ExpectedRevision: 4})
+	requireCode(t, err, "AUTHORITY_DENIED")
 	_, err = set(f.rootView, SetCampaignLedgerItemRequest{Owner: a.Inbox})
 	requireCode(t, err, "VERSION_CONFLICT")
 	check(worker.Inbox, "", 4)
@@ -141,4 +143,34 @@ func TestCampaignLedgerCustodyExecutionFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(false)
+}
+
+func TestCampaignLedgerCustodySoleRootRecovery(t *testing.T) {
+	ctx := context.Background()
+	f := newSwarmFixture(t, "custody-root")
+	set := func(req SetCampaignLedgerItemRequest) (CampaignLedgerItem, error) {
+		req.RequestID, req.Campaign = uuid.NewString(), f.campaign
+		req.Kind, req.ItemKey = "assignment", "sole"
+		return f.rootView.SetCampaignLedgerItem(ctx, req, f.dest)
+	}
+	item, err := set(SetCampaignLedgerItemRequest{Summary: "Check receipts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`UPDATE cairn.campaign_ledger_item SET custody_until=clock_timestamp()-interval '1 second' WHERE repo=$1 AND campaign=$2`, f.repo, f.campaign)
+	grant := SetCampaignLedgerItemRequest{Owner: f.root.Inbox, ExpectedRevision: item.Revision}
+	late := grant
+	late.Status = "completed"
+	_, err = set(late)
+	requireCode(t, err, "VERSION_CONFLICT")
+	recovered, err := set(grant)
+	if err != nil || recovered.Owner != item.Owner || recovered.Revision != item.Revision+1 || recovered.Status != item.Status {
+		t.Fatalf("recovery: %+v %v", recovered, err)
+	}
+	_, err = set(late)
+	requireCode(t, err, "VERSION_CONFLICT")
+	late.ExpectedRevision = recovered.Revision
+	if _, err = set(late); err != nil {
+		t.Fatal(err)
+	}
 }

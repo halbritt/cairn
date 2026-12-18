@@ -395,8 +395,9 @@ Deliverables view.
 
 ### Ledger custody
 
-Migration 123 replaces indefinite ownership of open work with a lease on the
-existing ledger row. The assignment key and owner survive expiry. Read
+Migration 123 replaces the rule that the owner holds open work indefinitely.
+The lease lives on the existing row. There is no separate custody service.
+The assignment key and owner survive expiry. Read
 `custody` in `ledger get`, `ticket list` or the swarm snapshot. A held row
 shows `holder` and `lease_until`. An available row shows `available: true` and
 drops out of the old holder's list of holds. Closed items and campaign
@@ -425,10 +426,11 @@ cairn ledger set --token-file "$COORD_TOKEN_FILE" \
 ```
 
 Use `ticket handoff` with the same owner and revision flags for tickets.
-A returning holder can reclaim its own item with a separate owner-only
-write at the current revision, then report progress. A late progress
-write cannot claim it. An authorized supervisor may still close work for
-an inactive member, retaining that member as the historical owner. Cairn
+A returning lead can reclaim its own item with a separate owner-only
+write at the current revision, then report progress. A worker needs a lead
+to restore its grant. On `VERSION_CONFLICT`, read the item again before
+retrying. A late progress write cannot claim it. An authorized supervisor may still
+close work for an inactive member, retaining that member as the historical owner. Cairn
 never selects a replacement or starts a session on expiry.
 
 ## Coordinator role inbox and ledger-driven session handoff

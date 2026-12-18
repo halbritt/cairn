@@ -882,6 +882,11 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 	if err != nil {
 		return empty, err
 	}
+	// Permission to report progress on an assignment does not let a
+	// worker grant itself another lease after the old one returned.
+	if resetCustody && owner == caller && nodes[caller].role == "worker" && !s.channel.Operator {
+		return empty, failure("AUTHORITY_DENIED", "ask a campaign lead to reassign returned custody")
+	}
 	var out CampaignLedgerItem
 	if !existed {
 		out, err = scanCampaignLedgerItem(tx.QueryRow(ctx, `INSERT INTO cairn.campaign_ledger_item(repo, campaign, kind, item_key, owner, status, summary, detail, source_record_id, source_version, event_id, delivery_id, result_record_id, result_version, due_at, revision, updated_by, result_role, expires_at, close_reason, replaces, supersedes_key, supersedes_revision) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid,$10,NULLIF($11,'')::uuid,NULLIF($12,'')::uuid,$13::uuid,$14,$15,1,$16,$17,$18,$19,$20,$21,$22) RETURNING `+campaignLedgerItemColumns,

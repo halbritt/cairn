@@ -374,6 +374,15 @@ along with the campaign and connection flags. The structural `--role` determines
 reporting relationships. One `cairn ledger get` returns the description, members
 with their roles, and ledger items.
 
+Open work has a 30-minute custody lease. Only holder changes to status,
+summary, detail or result renew it. Heartbeats do not. Session exit or
+replacement and lease expiry return custody without changing the owner.
+On `VERSION_CONFLICT`, read `cairn ledger get`. If `custody.available`,
+ask a lead to run `cairn ledger set` (or `cairn ticket handoff`) with
+`--owner agent/AGENT_UUID --expected-revision N` before reporting progress.
+A lead can reclaim its own work with that separate owner-only change.
+Never take a live grant or restart a session to recover work.
+
 For multi-agent campaigns, enroll the hierarchy with `cairn team set-campaign`
 (defaults `max_coordinator_age_seconds=14400`, `max_coordinator_compactions=3`;
 pass `0` or `--no-coordinator-limits` to opt out) and `cairn team set-member`.
