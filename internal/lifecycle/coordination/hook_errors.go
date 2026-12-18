@@ -315,14 +315,14 @@ func (d *boundWakeRefusalDiagnostic) observeHook(cli *CLI) *CLI {
 			return call(ctx, cfg, op, body, opts)
 		}
 		result, err := call(ctx, cfg, op, body, opts)
-		switch {
-		case err != nil || result == nil || result.Kind != value.Object:
-			d.stage = uncertainWakeClaim
-		case !value.Truth(result.Get("attempt")):
-			d.stage = beforeWakeClaim
-		default:
-			d.stage = uncertainWakeClaim
-			d.observeState(nativeMap("inbox_attempt", result.Get("attempt")))
+		d.stage = uncertainWakeClaim
+		if err == nil {
+			attempt := result.Get("attempt")
+			if attempt != nil && attempt.Kind == value.Null {
+				d.stage = beforeWakeClaim
+			} else {
+				d.observeState(nativeMap("inbox_attempt", attempt))
+			}
 		}
 		return result, err
 	}

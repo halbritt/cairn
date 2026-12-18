@@ -142,3 +142,31 @@ func TestBoundWakeHandleRefusalDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestBoundWakeClaimDiagnosticRequiresExplicitEmptyResult(t *testing.T) {
+	session := wake.SessionRef{AgentID: stage2Agent, ExecutionID: stage2Execution}
+	body := nativeMap("session", nativeMap("agent_id", session.AgentID, "execution_id", session.ExecutionID),
+		"delivery_id", stage2Delivery)
+	for _, tc := range []struct {
+		name   string
+		result *value.Value
+		stage  string
+	}{
+		{"explicit null", nativeMap("attempt", nil), beforeWakeClaim},
+		{"missing attempt", value.Mapping(), uncertainWakeClaim},
+		{"invalid attempt", nativeMap("attempt", false), uncertainWakeClaim},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			diagnostic := &boundWakeRefusalDiagnostic{session: session, deliveryID: stage2Delivery, stage: uncertainWakeClaim}
+			cli := diagnostic.observeHook(&CLI{Host: &Host{
+				Call: func(context.Context, *value.Value, string, *value.Value, NativeCallOptions) (*value.Value, error) {
+					return tc.result, nil
+				},
+			}})
+			result, err := cli.call(context.Background(), nil, "session-inbox-claim", body, NativeCallOptions{})
+			if err != nil || result != tc.result || diagnostic.stage != tc.stage {
+				t.Fatalf("claim result or diagnostic changed: result=%v err=%v stage=%q", result, err, diagnostic.stage)
+			}
+		})
+	}
+}
