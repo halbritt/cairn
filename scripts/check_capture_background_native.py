@@ -253,8 +253,15 @@ def interactive_exit(client, args, env, work, marker, turns, command, saved, sel
             try:
                 read_until("startup", lambda s: "❯" in s or "›" in s)
                 for n in range(turns):
-                    os.write(master, f"{marker} turn {n}: decide the retry budget.".encode())
-                    time.sleep(.15)
+                    prompt = f"{marker} turn {n}: decide the retry budget.".encode()
+                    if "CODEX_HOME" in env:
+                        # Delimit a paste explicitly. A busy TUI can read a
+                        # timed Enter in the same burst and insert a newline.
+                        os.write(master, b"\x1b[200~" + prompt + b"\x1b[201~")
+                        read_until(f"input {n}", lambda s: "retry budget." in s)
+                    else:
+                        os.write(master, prompt)
+                        time.sleep(.15)
                     os.write(master, b"\r")
                     # A rendered assistant message can precede turn completion.
                     # Codex queues input until its Stop hooks return.
@@ -267,6 +274,8 @@ def interactive_exit(client, args, env, work, marker, turns, command, saved, sel
                     # Exercise the idle double-interrupt exit here.
                     time.sleep(1)
                 os.write(master, command[:-1])
+                if command == b"/quit\r":
+                    read_until("quit command", lambda s: "/quit" in s)
                 time.sleep(.15)
                 closing = time.monotonic()
                 os.write(master, command[-1:])
