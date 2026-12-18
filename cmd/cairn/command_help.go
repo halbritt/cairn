@@ -50,7 +50,7 @@ func commandPathHelp(ctx context.Context, path []string) (any, error) {
 				return commandHelp(output.String()), nil
 			}
 			return nil, err
-		case "agent", "agents", "cd1", "clients", "connect", "inbox", "ledger",
+		case "agent", "agents", "cd1", "clients", "connect", "embeddings", "inbox", "ledger",
 			"machine", "opencode-install", "plugin", "profile", "relay", "serve", "status",
 			"store", "swarm", "team", "ticket", "wait", "wake", "watch", "work":
 			return run(ctx, []string{path[0], "--help"}, nil)

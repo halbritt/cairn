@@ -92,6 +92,7 @@ const setupHelp = `Cairn setup commands
   clients --help (observed client declarations for your own principal)
   machine --help (provision, enroll, rotate, or revoke another host)
   relay --help (joining host's Unix API socket)
+  embeddings --help (search by meaning with your own embedding server and reranker)
 
 Default store: ~/.local/share/cairn/socket, database cairn.
 Set CAIRN_HOME for separate local state, or CAIRN_DATABASE_URL for an existing database.

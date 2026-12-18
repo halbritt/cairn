@@ -1,0 +1,991 @@
+package semantic
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/halbritt/cairn/core"
+	"github.com/halbritt/cairn/internal/embeddings"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Server indexing and search. Each observed model and text preparation has its
+// own generation. The newest ready generation that matches the server answers;
+// otherwise the Rust index, when configured, then keyword search. Every
+// fallback carries one warning.
+
+// Tests shorten the check and idle intervals.
+var (
+	checkEvery = 2 * time.Minute
+	idleWait   = 2 * time.Second
+)
+
+const (
+	searchLimit        = 2 * time.Second
+	downWait           = 15 * time.Second
+	indexBatchNotes    = 8
+	exclusionLock      = 728190145 // cairn.lock_semantic_exclusion
+	retryCacheLifetime = 5 * time.Minute
+	serverAlgorithm    = "server-passage-cosine/1"
+)
+
+type generation struct {
+	ID       int64
+	Identity string
+	Model    embeddings.Model
+	Prep     embeddings.Preparation
+	Ready    bool
+}
+
+type serverState struct{ state, warning, model string }
+
+type serverIndex struct {
+	pool     *pgxpool.Pool
+	settings EmbeddingSettings
+	rust     core.SemanticRetriever
+	ctx      context.Context
+
+	mu       sync.Mutex
+	client   *embeddings.Client
+	reranker *embeddings.Reranker
+	serving  *generation
+	building bool
+	down     time.Time
+	states   map[string]serverState
+	recheck  chan struct{}
+	selected serverState
+	queries  retryCache[[]float32]
+	reranks  retryCache[rerankOutcome]
+	writes   sync.WaitGroup
+}
+
+type rerankOutcome struct {
+	scores  []float64
+	warning string
+}
+
+// StartServerIndex keeps server availability off the API's startup path. rust
+// is an optional fallback retriever. The returned close stops indexing and
+// waits for it.
+func StartServerIndex(owner context.Context, dsn string, settings EmbeddingSettings, rust core.SemanticRetriever) (core.SemanticRetriever, func(), error) {
+	if err := settings.Validate(); err != nil {
+		return nil, nil, err
+	}
+	pool, err := pgxpool.New(owner, dsn)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithCancel(owner)
+	x := &serverIndex{pool: pool, settings: settings, rust: rust, ctx: ctx, states: map[string]serverState{}, recheck: make(chan struct{}, 1)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		x.run(ctx)
+	}()
+	var once sync.Once
+	return x.retrieve, func() {
+		once.Do(func() {
+			cancel()
+			<-done
+			x.writes.Wait()
+			x.mu.Lock()
+			if x.client != nil {
+				x.client.Close()
+			}
+			if x.reranker != nil {
+				x.reranker.Close()
+			}
+			x.mu.Unlock()
+			pool.Close()
+		})
+	}, nil
+}
+
+// ---- background indexing ----
+
+func (x *serverIndex) run(ctx context.Context) {
+	wait := 5 * time.Second
+	for ctx.Err() == nil {
+		progressed, err := x.cycle(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			x.failed(embeddings.Embedder, err)
+		}
+		if progressed {
+			wait = 5 * time.Second
+		}
+		if !sleep(ctx, wait) {
+			return
+		}
+		wait = min(2*wait, time.Minute)
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (x *serverIndex) open(ctx context.Context) (*embeddings.Client, error) {
+	x.mu.Lock()
+	client, reranker := x.client, x.reranker
+	x.mu.Unlock()
+	if reranker == nil && x.settings.Reranker != nil {
+		opened, err := x.settings.OpenReranker(ctx)
+		if err != nil {
+			x.failed(embeddings.RerankServer, err)
+		} else {
+			x.mu.Lock()
+			x.reranker = opened
+			x.mu.Unlock()
+		}
+	}
+	if client != nil {
+		return client, nil
+	}
+	client, err := x.settings.OpenEmbedder(ctx)
+	if err != nil {
+		return nil, err
+	}
+	x.mu.Lock()
+	x.client = client
+	x.mu.Unlock()
+	return client, nil
+}
+
+// cycle selects the generation that matches the server and keeps it current
+// until a check fails or the server changes. It reports whether any check
+// succeeded, so the caller can reset its backoff.
+func (x *serverIndex) cycle(ctx context.Context) (bool, error) {
+	client, err := x.open(ctx)
+	if err != nil {
+		return false, err
+	}
+	lastGood, err := x.now(ctx)
+	if err != nil {
+		return false, err
+	}
+	observed, err := client.Check(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	generations, err := x.generations(ctx)
+	if err != nil {
+		return true, err
+	}
+	check := observed
+	for _, g := range generations {
+		if g.Model.Matches(observed.Model) {
+			// Keep the text form of a verified rename.
+			if check, err = client.Check(ctx, &g.Model); err != nil {
+				return true, err
+			}
+			break
+		}
+	}
+	model := check.Model
+	prep := client.Preparation(model)
+	var target, serving *generation
+	for _, g := range generations {
+		if target == nil && g.Model.Matches(model) && g.Prep == prep {
+			target = g
+		}
+	}
+	if target == nil {
+		if target, err = x.createGeneration(ctx, model, prep); err != nil {
+			return true, err
+		}
+	}
+	if target.Ready {
+		serving = target
+	} else {
+		for _, g := range generations {
+			if g.Ready && g.Model.Matches(model) && g.Prep.QueryTemplate == prep.QueryTemplate {
+				serving = g
+				break
+			}
+		}
+	}
+	x.publishSelection(serving, target, check.Warnings)
+	allowLocal := mayReceiveLocal(client.Permission())
+	cursor := ""
+	var skip []string
+	failures := map[string]int{}
+	lastCheck, lastSweep := time.Now(), time.Time{}
+	for ctx.Err() == nil {
+		worked, failedNotes, err := x.indexBatch(ctx, client, target, allowLocal, &cursor, skip)
+		if err != nil {
+			if modelChanged(err) {
+				return true, x.discardSince(ctx, target, lastGood, err)
+			}
+			return true, err
+		}
+		for _, id := range failedNotes {
+			if failures[id]++; failures[id] == 3 {
+				skip = append(skip, id) // tried again in the next cycle
+			}
+		}
+		if time.Since(lastSweep) > 30*time.Second {
+			if err = x.sweepRecent(ctx, target); err != nil {
+				return true, err
+			}
+			lastSweep = time.Now()
+		}
+		idle := !worked
+		recheck := x.takeRecheck()
+		if recheck || time.Since(lastCheck) >= checkEvery || idle && !target.Ready {
+			before, err := x.now(ctx)
+			if err != nil {
+				return true, err
+			}
+			result, err := client.Check(ctx, &target.Model)
+			if err != nil {
+				return true, err
+			}
+			if changed := hasWarning(result.Warnings, embeddings.ModelChanged); changed != nil {
+				return true, x.discardSince(ctx, target, lastGood, changed)
+			}
+			lastGood, lastCheck = before, time.Now()
+			if idle && !target.Ready {
+				if err = x.markReady(ctx, target); err != nil {
+					return true, err
+				}
+				serving = target
+			}
+			x.publishSelection(serving, target, result.Warnings)
+		}
+		if idle && !x.wait(ctx, idleWait) {
+			return true, nil
+		}
+	}
+	return true, nil
+}
+
+// takeRecheck reports whether a search saw signs of a changed model.
+func (x *serverIndex) takeRecheck() bool {
+	select {
+	case <-x.recheck:
+		return true
+	default:
+		return false
+	}
+}
+
+// wait sleeps, waking early when a search asks for a model check.
+func (x *serverIndex) wait(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+	case <-x.recheck:
+		x.requestRecheck()
+	}
+	return true
+}
+
+func (x *serverIndex) requestRecheck() {
+	select {
+	case x.recheck <- struct{}{}:
+	default:
+	}
+}
+
+func hasWarning(warnings []*embeddings.Warning, reason embeddings.Reason) *embeddings.Warning {
+	for _, w := range warnings {
+		if w.Reason == reason {
+			return w
+		}
+	}
+	return nil
+}
+
+func modelChanged(err error) bool {
+	var w *embeddings.Warning
+	return errors.As(err, &w) && w.Reason == embeddings.ModelChanged
+}
+
+func (x *serverIndex) now(ctx context.Context) (time.Time, error) {
+	var t time.Time
+	err := x.pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&t)
+	return t, err
+}
+
+func (x *serverIndex) generations(ctx context.Context) ([]*generation, error) {
+	rows, err := x.pool.Query(ctx, `SELECT generation_id,identity_sha256,model,preparation,ready_at IS NOT NULL FROM cairn.embedding_generation ORDER BY ready_at IS NULL,generation_id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*generation{}
+	for rows.Next() {
+		g := &generation{}
+		var model, prep []byte
+		if err = rows.Scan(&g.ID, &g.Identity, &model, &prep, &g.Ready); err != nil {
+			return nil, err
+		}
+		if json.Unmarshal(model, &g.Model) != nil || json.Unmarshal(prep, &g.Prep) != nil {
+			continue // written by a newer release; leave it alone
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+func (x *serverIndex) createGeneration(ctx context.Context, model embeddings.Model, prep embeddings.Preparation) (*generation, error) {
+	m, err := json.Marshal(model)
+	if err != nil {
+		return nil, err
+	}
+	p, err := json.Marshal(prep)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(append(append(m, 0), p...))
+	g := &generation{Identity: hex.EncodeToString(sum[:]), Model: model, Prep: prep}
+	err = x.pool.QueryRow(ctx, `INSERT INTO cairn.embedding_generation(identity_sha256,model,preparation,dimensions) VALUES($1,$2,$3,$4) RETURNING generation_id`, g.Identity, m, p, model.Dimensions).Scan(&g.ID)
+	return g, err
+}
+
+// markReady publishes the generation and keeps it plus the newest other
+// ready generation, so switching back to that model needs no full rebuild.
+func (x *serverIndex) markReady(ctx context.Context, g *generation) error {
+	if _, err := x.pool.Exec(ctx, `UPDATE cairn.embedding_generation SET ready_at=clock_timestamp() WHERE generation_id=$1`, g.ID); err != nil {
+		return err
+	}
+	g.Ready = true
+	_, err := x.pool.Exec(ctx, `DELETE FROM cairn.embedding_generation WHERE generation_id<>$1 AND generation_id IS DISTINCT FROM
+ (SELECT generation_id FROM cairn.embedding_generation WHERE generation_id<>$1 AND ready_at IS NOT NULL ORDER BY ready_at DESC LIMIT 1)`, g.ID)
+	return err
+}
+
+// discardSince removes documents written after the last good model check:
+// they may hold vectors from another model with the same name and width.
+func (x *serverIndex) discardSince(ctx context.Context, g *generation, lastGood time.Time, cause error) error {
+	if _, err := x.pool.Exec(ctx, `DELETE FROM cairn.embedding_document WHERE generation_id=$1 AND indexed_at>$2`, g.ID, lastGood); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
+}
+
+// sweepRecent closes the one gap the exclusion triggers cannot: a repeatable
+// read transaction whose snapshot predates a publication. Searches never
+// return such a document; this removes it soon after.
+func (x *serverIndex) sweepRecent(ctx context.Context, g *generation) error {
+	_, err := x.pool.Exec(ctx, `DELETE FROM cairn.embedding_document d WHERE d.generation_id=$1 AND d.indexed_at>clock_timestamp()-interval '15 minutes'
+ AND NOT EXISTS(SELECT FROM cairn.semantic_current_source v WHERE (v.record_id,v.version)=(d.record_id,d.version))`, g.ID)
+	return err
+}
+
+type sourceNote struct {
+	id      string
+	version int
+	body    string
+}
+
+// indexBatch embeds the next notes missing from the generation, in record
+// order. A cursor of "" after a call means a pass found nothing more.
+func (x *serverIndex) indexBatch(ctx context.Context, client *embeddings.Client, g *generation, allowLocal bool, cursor *string, skip []string) (bool, []string, error) {
+	start := *cursor
+	if start == "" {
+		start = "00000000-0000-0000-0000-000000000000"
+	}
+	if skip == nil {
+		skip = []string{}
+	}
+	rows, err := x.pool.Query(ctx, `SELECT v.record_id::text,v.version,v.body FROM cairn.semantic_current_source v
+ JOIN cairn.memory_record m ON m.record_id=v.record_id
+ WHERE v.record_id>$2::uuid AND ($3 OR m.sensitivity='shareable') AND NOT v.record_id::text=ANY($4)
+ AND NOT EXISTS(SELECT FROM cairn.embedding_document d WHERE d.generation_id=$1 AND (d.record_id,d.version)=(v.record_id,v.version))
+ ORDER BY v.record_id LIMIT $5`, g.ID, start, allowLocal, skip, indexBatchNotes)
+	if err != nil {
+		return false, nil, err
+	}
+	notes := []sourceNote{}
+	for rows.Next() {
+		var n sourceNote
+		if err = rows.Scan(&n.id, &n.version, &n.body); err != nil {
+			rows.Close()
+			return false, nil, err
+		}
+		notes = append(notes, n)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return false, nil, err
+	}
+	if len(notes) == 0 {
+		worked := *cursor != ""
+		*cursor = ""
+		return worked, nil, nil
+	}
+	*cursor = notes[len(notes)-1].id
+	bodies := make([]string, len(notes))
+	for i, n := range notes {
+		bodies[i] = n.body
+	}
+	passages, err := client.Index(ctx, g.Model, bodies)
+	var failed []string
+	if err != nil {
+		if !noteLevel(err) {
+			return false, nil, err
+		}
+		// One note's refusal must not hold back the others.
+		passages = make([][]embeddings.Passage, len(notes))
+		kept := notes[:0]
+		for i, n := range notes {
+			one, err := client.Index(ctx, g.Model, []string{n.body})
+			if err != nil {
+				if !noteLevel(err) {
+					return false, nil, err
+				}
+				failed = append(failed, n.id)
+				continue
+			}
+			passages[len(kept)] = one[0]
+			kept = append(kept, notes[i])
+		}
+		notes, passages = kept, passages[:len(kept)]
+	}
+	return true, failed, x.publish(ctx, g, allowLocal, notes, passages)
+}
+
+func noteLevel(err error) bool {
+	var w *embeddings.Warning
+	return !errors.As(err, &w) || w.Reason == embeddings.InputTooLong
+}
+
+// publish stores embedded notes that are still current, all or none. The
+// exclusive exclusion lock, taken before the final check, means no deletion
+// or exclusion can commit between that check and this commit.
+func (x *serverIndex) publish(ctx context.Context, g *generation, allowLocal bool, notes []sourceNote, passages [][]embeddings.Passage) error {
+	if len(notes) == 0 {
+		return nil
+	}
+	ids := make([]string, len(notes))
+	for i, n := range notes {
+		ids[i] = n.id
+	}
+	type passageRow struct {
+		ordinal, offset, length []int
+		ids, vectors            []string
+	}
+	var rowsIn passageRow
+	for i, n := range notes {
+		for k, p := range passages[i] {
+			if p.Offset < 0 || p.Length <= 0 || p.Offset+p.Length > len(n.body) {
+				return fmt.Errorf("invalid passage span")
+			}
+			v, err := vectorTextWidth(p.Vector, g.Model.Dimensions)
+			if err != nil {
+				return err
+			}
+			rowsIn.ids = append(rowsIn.ids, n.id)
+			rowsIn.ordinal = append(rowsIn.ordinal, k)
+			rowsIn.offset = append(rowsIn.offset, p.Offset)
+			rowsIn.length = append(rowsIn.length, p.Length)
+			rowsIn.vectors = append(rowsIn.vectors, v)
+		}
+	}
+	for attempt := 0; ctx.Err() == nil; attempt++ {
+		published, err := x.publishOnce(ctx, g, allowLocal, notes, ids, rowsIn.ids, rowsIn.ordinal, rowsIn.offset, rowsIn.length, rowsIn.vectors)
+		if err != nil || published || attempt == 50 {
+			return err
+		}
+		if !sleep(ctx, 100*time.Millisecond) {
+			break
+		}
+	}
+	return ctx.Err()
+}
+
+func (x *serverIndex) publishOnce(ctx context.Context, g *generation, allowLocal bool, notes []sourceNote, ids, pids []string, ordinals, offsets, lengths []int, vectors []string) (bool, error) {
+	tx, err := x.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(context.Background())
+	// Never wait behind a writer: a writer may be waiting for this lock.
+	if _, err = tx.Exec(ctx, `SET LOCAL lock_timeout='200ms'`); err != nil {
+		return false, err
+	}
+	var locked bool
+	if err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1)`, exclusionLock).Scan(&locked); err != nil || !locked {
+		return false, err
+	}
+	rows, err := tx.Query(ctx, `SELECT v.record_id::text,v.version,v.body FROM cairn.semantic_current_source v
+ JOIN cairn.memory_record m ON m.record_id=v.record_id
+ WHERE v.record_id::text=ANY($1) AND ($2 OR m.sensitivity='shareable')`, ids, allowLocal)
+	if err != nil {
+		return false, err
+	}
+	current := map[string]sourceNote{}
+	for rows.Next() {
+		var n sourceNote
+		if err = rows.Scan(&n.id, &n.version, &n.body); err != nil {
+			rows.Close()
+			return false, err
+		}
+		current[n.id] = n
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return false, err
+	}
+	keep := map[string]bool{}
+	var docIDs, hashes []string
+	var versions []int
+	for _, n := range notes {
+		if c, ok := current[n.id]; ok && c.version == n.version && c.body == n.body {
+			keep[n.id] = true
+			sum := sha256.Sum256([]byte(n.body))
+			docIDs = append(docIDs, n.id)
+			versions = append(versions, n.version)
+			hashes = append(hashes, hex.EncodeToString(sum[:]))
+		}
+	}
+	if len(docIDs) > 0 {
+		if _, err = tx.Exec(ctx, `DELETE FROM cairn.embedding_document WHERE generation_id=$1 AND record_id::text=ANY($2)`, g.ID, docIDs); err != nil {
+			return false, err
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO cairn.embedding_document(generation_id,record_id,version,body_sha256)
+ SELECT $1,r,v,h FROM unnest($2::uuid[],$3::int[],$4::text[]) AS t(r,v,h)`, g.ID, docIDs, versions, hashes); err != nil {
+			return false, err
+		}
+		var kp []string
+		var ko, koff, klen []int
+		var kv []string
+		for i, id := range pids {
+			if keep[id] {
+				kp, ko, koff, klen, kv = append(kp, id), append(ko, ordinals[i]), append(koff, offsets[i]), append(klen, lengths[i]), append(kv, vectors[i])
+			}
+		}
+		if len(kp) > 0 {
+			if _, err = tx.Exec(ctx, `INSERT INTO cairn.embedding_passage(generation_id,record_id,ordinal,byte_offset,byte_length,embedding)
+ SELECT $1,r,o,f,l,e::public.vector FROM unnest($2::uuid[],$3::int[],$4::int[],$5::int[],$6::text[]) AS t(r,o,f,l,e)`, g.ID, kp, ko, koff, klen, kv); err != nil {
+				return false, err
+			}
+		}
+	}
+	return true, tx.Commit(ctx)
+}
+
+// ---- state, warnings and logs ----
+
+func (x *serverIndex) publishSelection(serving, target *generation, warnings []*embeddings.Warning) {
+	x.mu.Lock()
+	x.serving = serving
+	x.building = !target.Ready
+	x.down = time.Time{}
+	x.mu.Unlock()
+	state, text := "ready", ""
+	switch {
+	case !target.Ready && serving != nil:
+		state, text = "building", "A new embedding index is building; searching the previous one."
+	case !target.Ready:
+		state, text = "building", "The embedding index is still building."
+	}
+	if w := hasWarning(warnings, embeddings.Truncation); w != nil {
+		text = strings.TrimSpace(text + " The embedding server may be cutting passages short.")
+	}
+	x.mu.Lock()
+	x.selected = serverState{state, text, target.Model.Name}
+	x.mu.Unlock()
+	x.setState(string(embeddings.Embedder), state, text, target.Model.Name)
+}
+
+// recovered restores the selection's state after a successful search.
+func (x *serverIndex) recovered() serverState {
+	x.mu.Lock()
+	selected, current := x.selected, x.states[string(embeddings.Embedder)]
+	x.mu.Unlock()
+	if current != selected {
+		x.setState(string(embeddings.Embedder), selected.state, selected.warning, selected.model)
+	}
+	return selected
+}
+
+// failed records a server failure. Searches skip a server that is down for
+// a short time instead of waiting for it on every call.
+func (x *serverIndex) failed(server embeddings.Server, err error) string {
+	reason, text := describe(server, err)
+	if reason == string(embeddings.Down) && server == embeddings.Embedder {
+		x.mu.Lock()
+		x.down = time.Now().Add(downWait)
+		x.mu.Unlock()
+	}
+	if reason == string(embeddings.ModelChanged) && server == embeddings.Embedder {
+		x.mu.Lock()
+		x.serving = nil
+		x.mu.Unlock()
+		x.requestRecheck()
+	}
+	x.setState(string(server), reason, text, "")
+	return text
+}
+
+func describe(server embeddings.Server, err error) (string, string) {
+	name := "The embedding server"
+	if server == embeddings.RerankServer {
+		name = "The reranker"
+	}
+	var w *embeddings.Warning
+	if !errors.As(err, &w) {
+		return "failed", name + " could not be used."
+	}
+	switch w.Reason {
+	case embeddings.Down:
+		return string(w.Reason), name + " could not be reached."
+	case embeddings.Slow:
+		return string(w.Reason), name + " did not answer in time."
+	case embeddings.Unavailable:
+		return string(w.Reason), name + " is unavailable."
+	case embeddings.ModelChanged:
+		return string(w.Reason), name + "'s model changed; the index is rebuilding."
+	case embeddings.Unauthorized:
+		return string(w.Reason), name + "'s address is not allowed; run cairn embeddings use again."
+	case embeddings.InputTooLong:
+		return string(w.Reason), name + " refused a long input."
+	case embeddings.Truncation:
+		return string(w.Reason), name + " may be cutting passages short."
+	}
+	return "failed", name + " failed."
+}
+
+func (x *serverIndex) setState(server, state, warning, model string) {
+	x.mu.Lock()
+	old := x.states[server]
+	next := serverState{state, warning, model}
+	if model == "" {
+		next.model = old.model
+	}
+	changed := old != next
+	x.states[server] = next
+	x.writes.Add(1)
+	x.mu.Unlock()
+	defer x.writes.Done()
+	if !changed {
+		return
+	}
+	if warning != "" {
+		slog.Warn("semantic search fallback", "server", server, "state", state, "warning", warning)
+	} else {
+		slog.Info("semantic search server ready", "server", server, "model", next.model)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := x.pool.Exec(ctx, `INSERT INTO cairn.embedding_state(server,state,warning,model) VALUES($1,$2,$3,$4)
+ ON CONFLICT(server) DO UPDATE SET state=EXCLUDED.state,warning=EXCLUDED.warning,model=EXCLUDED.model,changed_at=clock_timestamp()`,
+		server, state, truncate(warning, 512), truncate(next.model, 512))
+	if err != nil && x.ctx.Err() == nil {
+		slog.Warn("semantic search state was not saved", "error", err)
+	}
+}
+
+func truncate(s string, n int) string {
+	for len(s) > n {
+		s = s[:n]
+		for len(s) > 0 && s[len(s)-1]&0xC0 == 0x80 {
+			s = s[:len(s)-1]
+		}
+		if len(s) > 0 && s[len(s)-1] >= 0xC0 {
+			s = s[:len(s)-1]
+		}
+	}
+	return s
+}
+
+// ---- search ----
+
+func (x *serverIndex) retrieve(call context.Context, req core.SemanticRankRequest) (core.SemanticRetrievalResult, error) {
+	deadline := time.Now().Add(searchLimit)
+	call, cancel := context.WithDeadline(call, deadline)
+	defer cancel()
+	x.mu.Lock()
+	g, client := x.serving, x.client
+	reason := x.states[string(embeddings.Embedder)].warning
+	down := time.Now().Before(x.down)
+	x.mu.Unlock()
+	if g != nil && client != nil && !down {
+		r, vector, err := x.searchServer(call, client, g, req)
+		switch {
+		case err == nil:
+			selected := x.recovered()
+			if r.Indexed > 0 {
+				r.Warning = selected.warning
+				x.attachRerank(&r, req.Retry, deadline, x.nearest(g, vector))
+				return r, nil
+			}
+			reason = "No notes in scope are in the embedding index yet."
+		case call.Err() != nil && !errors.Is(call.Err(), context.DeadlineExceeded):
+			return core.SemanticRetrievalResult{}, call.Err()
+		default:
+			reason = x.failed(embeddings.Embedder, err)
+		}
+	}
+	if reason == "" {
+		reason = "The embedding index is not ready."
+	}
+	if x.rust != nil {
+		r, err := x.rust(call, req)
+		if err == nil && (r.Indexed > 0 || len(r.Hits) > 0) {
+			r.Warning = reason + " Using the built-in index."
+			x.attachRerank(&r, req.Retry, deadline, nil)
+			return r, nil
+		}
+	}
+	return core.SemanticRetrievalResult{}, &core.SemanticWarning{Text: reason + " Using keyword search."}
+}
+
+func (x *serverIndex) searchServer(ctx context.Context, client *embeddings.Client, g *generation, req core.SemanticRankRequest) (core.SemanticRetrievalResult, string, error) {
+	result := core.SemanticRetrievalResult{ModelSHA256: g.Identity, Algorithm: serverAlgorithm, Hits: []core.SemanticPassageHit{}}
+	if len(req.Notes) > core.MaxScopedCandidates || strings.TrimSpace(req.Query) == "" || len(req.Query) > 4096 {
+		return result, "", fmt.Errorf("indexed search exceeds input bounds")
+	}
+	r, vector, err := x.searchGeneration(ctx, client, g, req, result)
+	return r, vector, err
+}
+
+func (x *serverIndex) searchGeneration(ctx context.Context, client *embeddings.Client, g *generation, req core.SemanticRankRequest, result core.SemanticRetrievalResult) (core.SemanticRetrievalResult, string, error) {
+	key := ""
+	if req.Retry != "" {
+		key = fmt.Sprintf("%s\x00%d\x00%s", req.Retry, g.ID, req.Query)
+	}
+	v, ok := x.queries.get(key)
+	if !ok {
+		var err error
+		if v, err = client.Query(ctx, g.Model, req.Query); err != nil {
+			return result, "", err
+		}
+		x.queries.put(key, v)
+	}
+	vector, err := vectorTextWidth(v, g.Model.Dimensions)
+	if err != nil {
+		return result, "", err
+	}
+	refs := make([]core.SemanticScore, 0, len(req.Notes))
+	for _, n := range req.Notes {
+		refs = append(refs, core.SemanticScore{RecordID: n.RecordID, Version: n.Version, BodySHA256: n.BodySHA256})
+	}
+	rows, err := x.pool.Query(ctx, `WITH eligible AS MATERIALIZED (
+ SELECT d.record_id,d.version,d.body_sha256 FROM jsonb_to_recordset($1::jsonb) AS n(record_id uuid,version integer,body_sha256 text)
+ JOIN cairn.embedding_document d ON d.generation_id=$2 AND d.record_id=n.record_id AND d.version=n.version AND d.body_sha256=n.body_sha256
+ JOIN cairn.semantic_current_source v ON (v.record_id,v.version)=(d.record_id,d.version)
+ ), best AS (
+ SELECT DISTINCT ON(e.record_id) e.record_id,e.version,e.body_sha256,p.byte_offset,p.byte_length,(p.embedding <=> $3::public.vector) AS distance
+ FROM eligible e JOIN cairn.embedding_passage p ON p.generation_id=$2 AND p.record_id=e.record_id
+ ORDER BY e.record_id,distance,p.ordinal
+ ), hits AS (SELECT * FROM best ORDER BY distance,record_id LIMIT 100)
+ SELECT (SELECT count(*) FROM eligible),h.record_id::text,h.version,h.body_sha256,h.byte_offset,h.byte_length,h.distance
+ FROM (SELECT 1) anchor LEFT JOIN hits h ON true ORDER BY h.distance,h.record_id`, refs, g.ID, vector)
+	if err != nil {
+		return result, "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, hash *string
+		var version, offset, length *int
+		var distance *float64
+		if err = rows.Scan(&result.Indexed, &id, &version, &hash, &offset, &length, &distance); err != nil {
+			return result, "", err
+		}
+		if id == nil {
+			continue
+		}
+		if distance == nil || math.IsNaN(*distance) || math.IsInf(*distance, 0) {
+			return result, "", fmt.Errorf("invalid stored similarity")
+		}
+		score := int(math.Round(max(-1, min(1, 1-*distance)) * 1000000))
+		result.Hits = append(result.Hits, core.SemanticPassageHit{SemanticScore: core.SemanticScore{RecordID: *id, Version: *version, BodySHA256: *hash, Score: score}, Span: core.ByteSpanRequest{Offset: *offset, Length: *length}})
+	}
+	return result, vector, rows.Err()
+}
+
+// nearest finds each note's passages nearest the question in the generation
+// that answered the search.
+func (x *serverIndex) nearest(g *generation, vector string) nearestPassages {
+	return func(ctx context.Context, notes []core.RerankNote, n int) (map[string][][2]int, error) {
+		ids := make([]string, len(notes))
+		versions := make([]int, len(notes))
+		for i, note := range notes {
+			ids[i], versions[i] = note.RecordID, note.Version
+		}
+		rows, err := x.pool.Query(ctx, `SELECT record_id::text,byte_offset,byte_length FROM (
+ SELECT p.record_id,p.byte_offset,p.byte_length,row_number() OVER (PARTITION BY p.record_id ORDER BY p.embedding <=> $4::public.vector,p.ordinal) AS r
+ FROM unnest($2::uuid[],$3::int[]) AS n(id,v)
+ JOIN cairn.embedding_document d ON d.generation_id=$1 AND (d.record_id,d.version)=(n.id,n.v)
+ JOIN cairn.embedding_passage p ON p.generation_id=$1 AND p.record_id=d.record_id) t
+ WHERE r<=$5 ORDER BY record_id,r`, g.ID, ids, versions, vector, n)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := map[string][][2]int{}
+		for rows.Next() {
+			var id string
+			var offset, length int
+			if err = rows.Scan(&id, &offset, &length); err != nil {
+				return nil, err
+			}
+			out[id] = append(out[id], [2]int{offset, length})
+		}
+		return out, rows.Err()
+	}
+}
+
+// attachRerank lets the compiler reorder the leading results within the same
+// search deadline. A failure keeps the original order with a warning.
+func (x *serverIndex) attachRerank(r *core.SemanticRetrievalResult, retry string, deadline time.Time, nearest nearestPassages) {
+	x.mu.Lock()
+	reranker := x.reranker
+	x.mu.Unlock()
+	if reranker == nil {
+		return
+	}
+	form := rerankFormFor(x.settings)
+	r.RerankDepth = form.Notes
+	r.RerankAlgorithm = rerankAlgorithm(x.settings.Reranker.Model)
+	r.RerankShareableOnly = !mayReceiveLocal(reranker.Permission())
+	r.Rerank = func(ctx context.Context, query string, notes []core.RerankNote) ([]float64, error) {
+		key := ""
+		if retry != "" {
+			var b strings.Builder
+			for _, n := range notes {
+				fmt.Fprintf(&b, "%s@%d,", n.RecordID, n.Version)
+			}
+			key = retry + "\x00" + query + "\x00" + b.String()
+		}
+		if cached, ok := x.reranks.get(key); ok {
+			if cached.warning != "" {
+				return nil, &core.SemanticWarning{Text: cached.warning}
+			}
+			return cached.scores, nil
+		}
+		call, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
+		texts, err := form.texts(call, nearest, notes)
+		var scores []float64
+		if err == nil {
+			scores, err = reranker.GroupScores(call, query, texts)
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			text := x.failed(embeddings.RerankServer, err) + " Kept the original order."
+			x.reranks.put(key, rerankOutcome{warning: text})
+			return nil, &core.SemanticWarning{Text: text}
+		}
+		x.setState(string(embeddings.RerankServer), "ready", "", x.settings.Reranker.Model)
+		x.reranks.put(key, rerankOutcome{scores: scores})
+		return scores, nil
+	}
+}
+
+func rerankAlgorithm(model string) string {
+	name := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '.':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + 'a' - 'A'
+		}
+		return '-'
+	}, model)
+	if name == "" || len(name) > 96 {
+		return "server-rerank/1"
+	}
+	return "server-rerank/1/" + name
+}
+
+func vectorTextWidth(vector []float32, width int) (string, error) {
+	if len(vector) != width || width <= 0 {
+		return "", fmt.Errorf("embedding must have %d dimensions", width)
+	}
+	var b strings.Builder
+	b.WriteByte('[')
+	norm := float64(0)
+	for n, v := range vector {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			return "", fmt.Errorf("embedding must be finite")
+		}
+		norm += float64(v) * float64(v)
+		if n > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.FormatFloat(float64(v), 'g', -1, 32))
+	}
+	if norm == 0 {
+		return "", fmt.Errorf("embedding must be nonzero")
+	}
+	b.WriteByte(']')
+	return b.String(), nil
+}
+
+// retryCache keeps a request's query vector or rerank scores for its exact
+// retries, so a retry reproduces its sealed result.
+type retryCache[T any] struct {
+	mu      sync.Mutex
+	entries map[string]retryEntry[T]
+}
+
+type retryEntry[T any] struct {
+	value   T
+	expires time.Time
+}
+
+func (c *retryCache[T]) get(key string) (T, bool) {
+	var zero T
+	if key == "" {
+		return zero, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[key]
+	if !ok || time.Now().After(e.expires) {
+		return zero, false
+	}
+	return e.value, true
+}
+
+func (c *retryCache[T]) put(key string, value T) {
+	if key == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	if c.entries == nil {
+		c.entries = map[string]retryEntry[T]{}
+	}
+	if len(c.entries) >= 512 {
+		for k, e := range c.entries {
+			if now.After(e.expires) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= 512 {
+			c.entries = map[string]retryEntry[T]{}
+		}
+	}
+	c.entries[key] = retryEntry[T]{value, now.Add(retryCacheLifetime)}
+}

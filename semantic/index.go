@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -186,29 +185,7 @@ func (i *Index) retry(ctx context.Context, id, lease string, cause error) error 
 	return cause
 }
 
-func vectorText(vector []float32) (string, error) {
-	if len(vector) != 384 {
-		return "", fmt.Errorf("embedding must have 384 dimensions")
-	}
-	var b strings.Builder
-	b.WriteByte('[')
-	norm := float64(0)
-	for n, v := range vector {
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
-			return "", fmt.Errorf("embedding must be finite")
-		}
-		norm += float64(v) * float64(v)
-		if n > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(strconv.FormatFloat(float64(v), 'g', -1, 32))
-	}
-	if norm == 0 {
-		return "", fmt.Errorf("embedding must be nonzero")
-	}
-	b.WriteByte(']')
-	return b.String(), nil
-}
+func vectorText(vector []float32) (string, error) { return vectorTextWidth(vector, 384) }
 
 func (i *Index) Search(ctx context.Context, req core.SemanticRankRequest) (core.SemanticRetrievalResult, error) {
 	result := core.SemanticRetrievalResult{ModelSHA256: i.identity.ModelSHA256, Algorithm: i.identity.Algorithm, Hits: []core.SemanticPassageHit{}}

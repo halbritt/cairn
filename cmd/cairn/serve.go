@@ -135,8 +135,40 @@ func serveLocal(ctx context.Context, dsn string, args []string) error {
 		}
 		defer closeWorker()
 	}
+	// An embedding server the user named with `cairn embeddings use` answers
+	// first; a persistent Rust index stays as its fallback.
+	serverSettings, err := semantic.ReadEmbeddingSettings(filepath.Join(directory, semantic.EmbeddingSettingsFile))
+	if err != nil {
+		return err
+	}
 	var handler *localapi.Server
-	if *embeddingCommand != "" || rustConfig != nil && rustConfig.Mode == semantic.RustEmbed {
+	if serverSettings != nil {
+		if ranker != nil {
+			slog.Warn("the embedding server replaces the configured scoring command for search")
+		}
+		var rust core.SemanticRetriever
+		if *embeddingCommand != "" || rustConfig != nil && rustConfig.Mode == semantic.RustEmbed {
+			onError := func(err error) {
+				slog.Warn("semantic indexing unavailable; lexical retrieval remains available", "error", err)
+			}
+			var closeIndex func()
+			if rustConfig != nil {
+				rust, closeIndex, err = semantic.StartRustIndex(ctx, dsn, *rustConfig, onError)
+			} else {
+				rust, closeIndex, err = semantic.StartIndex(ctx, dsn, *embeddingCommand, onError)
+			}
+			if err != nil {
+				return err
+			}
+			defer closeIndex()
+		}
+		retrieve, closeServer, startErr := semantic.StartServerIndex(ctx, dsn, *serverSettings, rust)
+		if startErr != nil {
+			return startErr
+		}
+		defer closeServer()
+		handler, err = localapi.NewWithSemanticRetriever(ctx, dsn, identities, retrieve, localapi.WithSourceOpeningBinding(sourceOpening), localapi.WithCampaignConstraintsOff(constraintsOff))
+	} else if *embeddingCommand != "" || rustConfig != nil && rustConfig.Mode == semantic.RustEmbed {
 		onError := func(err error) {
 			slog.Warn("semantic indexing unavailable; lexical retrieval remains available", "error", err)
 		}

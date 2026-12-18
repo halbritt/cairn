@@ -121,6 +121,9 @@ func dispatch(ctx context.Context, args []string, input io.Reader) (any, error) 
 	if args[0] == "machine" {
 		return machineCommand(ctx, args[1:])
 	}
+	if args[0] == "embeddings" {
+		return embeddingsCommand(ctx, args[1:])
+	}
 	if args[0] == "relay" {
 		if len(args) == 2 && (args[1] == "--help" || args[1] == "-h" || args[1] == "help") {
 			return commandHelp(relayHelp), nil
