@@ -76,6 +76,8 @@ when capture is dropped or recall is reduced. The staged hook selection
 has no verified reporting connection for its final join. It still enforces
 the cap. Missing evidence, including an unavailable observation service,
 is unknown. Reporting is best effort and does not retry delivery.
+Either profile opting out with `delivery_observations: false` or
+`recall_observations: false` suppresses the installed joined count.
 Set `CAIRN_DELIVERY_OBSERVATIONS=0` to disable reporting while retaining
 the limits. This also turns off existing client delivery observations.
 

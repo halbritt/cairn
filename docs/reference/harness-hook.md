@@ -35,6 +35,13 @@ those checked launchers: the unchecked `memory --config` entry still refuses
 Codex, Hermes and Muse recall, and the unchecked `coordination` entry still
 refuses a Muse configuration.
 
+After the final reply is written, an installed entry can report its
+[model-facing byte count](../model-visible-injections.md) using only the
+connection verified against the generation. The checked launchers suppress
+intermediate output counts. A staged selection lacks that verified
+connection and reports no final count. A display warning alone contributes
+no bytes. No observation runs on `--check`.
+
 The staged entry saves no notes; on the installation route (below) the
 checked capture launcher saves them. No Muse or Antigravity event runs
 capture, and the entry keeps no dialogue or other record of its own between

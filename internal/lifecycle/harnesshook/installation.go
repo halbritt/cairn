@@ -446,6 +446,9 @@ func dispatchInstallation(ctx context.Context, opts Options, verified Verified, 
 		memory = joinCapture(opts.Harness, coordination, memory, captured, diagnostic)
 	}
 	result, blocked := fitReply(opts.Harness, opts.Event, coordination, memory, diagnostic)
+	if verified.Profile.OutputObservationsDisabled {
+		return result, blocked
+	}
 	session, _ := event["session_id"].(string)
 	if rec.Harness == installation.HarnessAgy {
 		session, _ = event["conversationId"].(string)

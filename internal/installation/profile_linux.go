@@ -12,6 +12,7 @@ import (
 
 	"github.com/halbritt/cairn/internal/collection"
 	"github.com/halbritt/cairn/internal/lifecycle/coordination"
+	"github.com/halbritt/cairn/internal/lifecycle/injectionmeter"
 	"github.com/halbritt/cairn/internal/lifecycle/install"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 	"golang.org/x/sys/unix"
@@ -39,6 +40,10 @@ type UnboundProfileInput struct {
 // AdoptedProfileInfo summarizes connection and coordination metadata extracted
 // from an existing verified generation without reading token contents.
 type AdoptedProfileInfo struct {
+	// Derived from verified profile bytes only. The outer writer must honor
+	// an opt-out by either contributor to a combined reply.
+	OutputObservationsDisabled bool `json:"-"`
+
 	Harness        Harness
 	ConfigHome     string
 	CairnBinary    string
@@ -293,6 +298,8 @@ func profileInfoFromBytes(coordRaw, memRaw []byte, bound bool) (AdoptedProfileIn
 		}
 	}
 	info := AdoptedProfileInfo{
+		OutputObservationsDisabled: injectionmeter.Disabled(coordVal) || injectionmeter.Disabled(memVal),
+
 		Harness:        Harness(textVal(coordVal.Get("harness"))),
 		ConfigHome:     textVal(coordVal.Get("config_home")),
 		CairnBinary:    textVal(coordVal.Get("cairn")),

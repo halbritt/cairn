@@ -7,8 +7,10 @@
 // that event, and returns one native reply with the inbox text before recall.
 // installation.go holds the installation route.
 //
-// Run adds no authority of its own. Every effect happens in the checked
-// launchers, which verify the pinned image, configuration and binding before
+// Run adds no authority of its own. On successful model-facing writes,
+// an installed entry reports the count through its verified connection.
+// Staged selections supply no such connection. All memory and inbox
+// operations remain in the checked launchers, which verify the pinned image, configuration and binding before
 // they act, exactly as when a harness calls them directly. Run never fails a
 // turn on its own account: an absent selection, an unknown event or a failed
 // launcher gives an empty reply and exit status 0. A launcher's deliberate

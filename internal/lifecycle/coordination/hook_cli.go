@@ -173,7 +173,7 @@ func (c *CLI) writeHookOutput(ctx context.Context, config, event, result *value.
 		return 1, nativeRefusal("OUTPUT_LIMIT", "lifecycle context exceeds the native output allowance")
 	}
 	path := injection.Coordination
-	if value.SameText(event.Get("hook_event_name"), "PostToolUse") {
+	if value.SameText(result.Get("hookSpecificOutput").Get("hookEventName"), "PostToolUse") || value.SameText(event.Get("hook_event_name"), "PostToolUse") {
 		path = injection.Cue
 	} else if value.Truth(result.Get("decision")) {
 		path = injection.Stop

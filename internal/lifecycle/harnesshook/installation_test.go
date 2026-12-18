@@ -23,6 +23,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/halbritt/cairn/internal/injection"
 	"github.com/halbritt/cairn/internal/installation"
 	"github.com/halbritt/cairn/internal/pluginpkg"
 )
@@ -224,6 +225,7 @@ type hookTestHarness struct {
 	leaseID, requestBody, noteBody     string
 	mu                                 sync.Mutex
 	ops                                map[string]int
+	outputs                            []map[string]any
 	turns                              int
 	// claudeCLI is the capture selector a staged memory profile names;
 	// empty stages none.
@@ -297,6 +299,9 @@ func (h *hookTestHarness) startAPI(t *testing.T) {
 		op := strings.TrimPrefix(r.URL.Path, "/v1/")
 		h.mu.Lock()
 		h.ops[op]++
+		if op == "delivery-observation" && req["expansion_reason"] == injection.Marker {
+			h.outputs = append(h.outputs, req)
+		}
 		body, note := h.requestBody, h.noteBody
 		h.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -684,6 +689,24 @@ func TestHookInstallationMissingDamagedPendingOffNeverFallsBack(t *testing.T) {
 	}
 	if _, err := os.Stat(h.cliLog); err != nil {
 		t.Fatalf("active installation ran no inbox handling: %v (%s)", err, errOut)
+	}
+}
+
+func TestInstalledOutputCountsOnlyFinalReply(t *testing.T) {
+	h := newHookTestHarness(t)
+	t.Setenv("CAIRN_DELIVERY_OBSERVATIONS", "1")
+	rec := h.stageRecord(t, "codex-output", installation.HarnessCodex, installation.StateActive, installation.AccessMemory, filepath.Join(h.root, "shared"))
+	h.create(t, rec)
+	event := h.promptEvent("verify metering")
+	code, out, diag := h.runHookCLI(event, "--installation", rec.ID, "--event", "UserPromptSubmit")
+	if code != 0 || !strings.Contains(out, recalledNote) {
+		t.Fatalf("code %d, missing recall (%s)", code, diag)
+	}
+	n := len(additionalContext(decode(t, []byte(out))))
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.outputs) != 1 || h.outputs[0]["hook_event"] != "joined" || h.outputs[0]["injected_bytes"] != float64(n) || h.outputs[0]["native_session_id"] != decode(t, []byte(event))["session_id"] {
+		t.Fatalf("want one final output of %d bytes, got %v", n, h.outputs)
 	}
 }
 

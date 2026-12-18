@@ -385,3 +385,20 @@ func TestUpgradeUnboundGenerationRefusesConcurrentChangeToBound(t *testing.T) {
 		t.Fatalf("concurrent bound generation was overwritten: %+v %v", afterRace, err)
 	}
 }
+
+func TestProfileOutputObservationOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		coord, mem string
+		disabled   bool
+	}{
+		{`{}`, "", false},
+		{`{}`, `{"recall_observations":false}`, true},
+		{`{"delivery_observations":false}`, `{"recall_observations":true}`, true},
+		{`{"delivery_observations":true}`, `{}`, false},
+	} {
+		got, err := profileInfoFromBytes([]byte(tc.coord), []byte(tc.mem), false)
+		if err != nil || got.OutputObservationsDisabled != tc.disabled {
+			t.Errorf("profile %v: disabled=%v err=%v", tc, got.OutputObservationsDisabled, err)
+		}
+	}
+}
