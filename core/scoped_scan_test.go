@@ -60,7 +60,8 @@ func TestSearchPastFormerScanBound(t *testing.T) {
 		if len(index.Handles) == 0 || p.Semantic.IDF.SQLNonmatches != 10051-want {
 			t.Fatalf("%s: empty result or wrong IDF aggregate: %+v", query, p.Semantic.IDF)
 		}
-		if retained := retainedCandidateIDs(t, s, p.ReceiptID); len(retained) != want {
+		retained := retainedCandidateIDs(t, s, p.ReceiptID)
+		if len(retained) != want {
 			t.Fatalf("%s: retained %d candidates, want %d", query, len(retained), want)
 		}
 		if _, err = s.Expand(ctx, ExpandRequest{RequestID: uuid.NewString(), ReceiptID: p.ReceiptID, Handle: index.Handles[0].Handle}, hosted); err != nil {
@@ -70,9 +71,22 @@ func TestSearchPastFormerScanBound(t *testing.T) {
 		if err != nil || replayed.Seal != p.Seal {
 			t.Fatalf("sealed IDF replay over 10,051 notes: %v", err)
 		}
-		page, err := s.ExplainPageForDestination(ctx, ExplainPageRequest{ReceiptID: p.ReceiptID, Limit: 100}, hosted)
-		if err != nil || len(page.Candidates) == 0 || len(page.Candidates) > min(100, want) || page.More != (want > 100) {
-			t.Fatalf("receipt inspection: %d candidates, more %v: %v", len(page.Candidates), page.More, err)
+		cursor := ExplainPageRequest{ReceiptID: p.ReceiptID, Limit: 100}
+		for seen := 0; seen < want; {
+			page, err := s.ExplainPageForDestination(ctx, cursor, hosted)
+			if err != nil || len(page.Candidates) == 0 || len(page.Candidates) > min(cursor.Limit, want-seen) {
+				t.Fatalf("%s at row %d: %d candidates: %v", query, seen, len(page.Candidates), err)
+			}
+			for _, row := range page.Candidates {
+				if row.RecordID != retained[seen] || row.Version != 1 {
+					t.Fatalf("%s row %d: got %s v%d, want %s v1", query, seen, row.RecordID, row.Version, retained[seen])
+				}
+				seen++
+			}
+			if page.More != (seen < want) {
+				t.Fatalf("%s: continuation %t after %d of %d rows", query, page.More, seen, want)
+			}
+			cursor.AfterRecordID, cursor.AfterVersion = page.NextAfterRecordID, page.NextAfterVersion
 		}
 	}
 }
