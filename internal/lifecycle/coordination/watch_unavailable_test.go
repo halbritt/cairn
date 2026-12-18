@@ -334,6 +334,10 @@ func serveHermesUnavailableFixture(conn net.Conn, submissions *atomic.Int32, mod
 		reply["error"] = map[string]any{"code": -32000, "message": "SERVER_BUSY"}
 	case "mismatch":
 		reply["error"] = map[string]any{"code": -32002, "message": "SESSION_MISMATCH"}
+	case "unbound_extra":
+		// Not the plugin's exact refusal: it must not be recorded.
+		reply["error"] = map[string]any{"code": -32000,
+			"message": "SESSION_NOT_FOUND: gateway session has no authorized bound messaging route yet"}
 	case "unbound":
 		// The Cairn Hermes plugin's refusal for a session whose turn bound no
 		// messaging route, given before it records or admits anything.

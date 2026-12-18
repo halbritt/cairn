@@ -98,13 +98,18 @@ type agyIdleScenario struct {
 // API that has pending items to deliver.
 func newAgyIdleScenario(t *testing.T) *agyIdleScenario {
 	t.Helper()
+	return newIdleScenario(t, "agy", "87122e6e-dcaf-45e1-98c4-ec0fd318b5a0")
+}
+
+func newIdleScenario(t *testing.T, harness, nativeID string) *agyIdleScenario {
+	t.Helper()
 	root := t.TempDir()
 	cli, _ := newTestHookCLI(t, root)
-	sc := &agyIdleScenario{cli: cli, root: root, stateDir: filepath.Join(root, "state"), cfgPath: filepath.Join(root, "agy.json"), nativeID: "87122e6e-dcaf-45e1-98c4-ec0fd318b5a0"}
+	sc := &agyIdleScenario{cli: cli, root: root, stateDir: filepath.Join(root, "state"), cfgPath: filepath.Join(root, harness+".json"), nativeID: nativeID}
 	if err := os.MkdirAll(sc.stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cfgData := `{"binding":"agy-one","harness":"agy","repo":"/repo","state_dir":"` + sc.stateDir + `","cairn":"/bin/true","socket":"/tmp/s.sock","token_file":"/tmp/t.tok","native_delivery":true}`
+	cfgData := `{"binding":"` + harness + `-one","harness":"` + harness + `","repo":"/repo","state_dir":"` + sc.stateDir + `","cairn":"/bin/true","socket":"/tmp/s.sock","token_file":"/tmp/t.tok","native_delivery":true}`
 	if err := os.WriteFile(sc.cfgPath, []byte(cfgData), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +126,7 @@ func newAgyIdleScenario(t *testing.T) *agyIdleScenario {
 		return nativeMap(
 			"agent_id", agentID, "execution_id", execID, "display_name", "agent-2228",
 			"inbox", "agent/"+agentID, "native_session_id", sc.nativeID, "context_revision", nativeInt64(r),
-			"metadata", nativeMap("harness", "agy", "project", filepath.Base(root), "workspace", root, "delivery_mode", "existing-session", "state", state),
+			"metadata", nativeMap("harness", harness, "project", filepath.Base(root), "workspace", root, "delivery_mode", "existing-session", "state", state),
 		)
 	}
 	sc.currentAgent = agentVal("busy", rev)

@@ -1017,6 +1017,11 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 	if err != nil {
 		return nil, err
 	}
+	if dropHermesRefusalAtTurnStart(config, state, observation) {
+		if err := ns.Save(); err != nil {
+			return nil, err
+		}
+	}
 	inbox := nativeText(inboxVal)
 	if value.SameText(config.Get("harness"), "codex") && value.SameText(observation.Get("event"), "UserPromptSubmit") {
 		if err := c.postclaimCodexWakeCheck(ctx, ns, config, state, ns.Path, event, observation, binding, inbox, wasIdle); err != nil {

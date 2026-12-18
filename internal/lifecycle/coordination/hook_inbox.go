@@ -259,8 +259,10 @@ func (c *CLI) nativeWakeOwnsAdmission(ctx context.Context, config, state, wakeBi
 	if _, ok := wake.SelectCodexQueueEndpoint(harness, procRef); ok {
 		return true, opencodeReplay, nil
 	}
-	if _, ok := wake.SelectHermesQueueEndpoint(harness, procRef); ok &&
-		!hermesQueueRefused(state, procVal, nativeText(state.Get("agent").Get("native_session_id"))) {
+	// A retained wake marker of any status still owns admission, so a
+	// refusal never lets ordinary delivery duplicate a submitted wake.
+	if _, ok := wake.SelectHermesQueueEndpoint(harness, procRef); ok && (value.Truth(idleWake) ||
+		!hermesQueueRefused(state, procVal, nativeText(state.Get("agent").Get("native_session_id")))) {
 		return true, opencodeReplay, nil
 	}
 	if harness == "opencode" {
@@ -455,6 +457,11 @@ func (c *CLI) inboxContext(ctx context.Context, config, state *value.Value, stat
 	}
 	if !value.Truth(state.Get("inbox_attempt")) {
 		if (value.SameText(config.Get("harness"), "codex") || value.SameText(config.Get("harness"), "claude")) && joined {
+			return value.Text(""), nil
+		}
+		// Hermes discards a turn end's hook output, so a turn end never
+		// claims fresh work; the next turn start delivers it.
+		if value.SameText(config.Get("harness"), "hermes") && value.SameText(observation.Get("phase"), "idle") {
 			return value.Text(""), nil
 		}
 		if value.SameText(config.Get("harness"), "agy") && value.SameText(observation.Get("event"), "PreInvocation") && !turnStart {

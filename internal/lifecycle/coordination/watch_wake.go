@@ -1359,7 +1359,7 @@ func (c *CLI) recordSubmittedIdleWake(ctx context.Context, config *value.Value, 
 				state.Set("opencode_unsupported", nativeMap("pid", proc.Get("pid"), "start", proc.Get("start"), "boot", proc.Get("boot")))
 			}
 			if value.Truth(outcome.Get("hermes_unsupported")) {
-				state.Set("hermes_unsupported", hermesUnsupportedRecord(proc, nativeText(wakeRec.Get("native_id"))))
+				state.Set("hermes_unsupported", hermesUnsupportedRecord(agent, proc, nativeText(wakeRec.Get("native_id"))))
 			}
 			if err := c.writeState(path, state); err != nil {
 				return err

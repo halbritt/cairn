@@ -2,7 +2,6 @@ package coordination
 
 import (
 	"regexp"
-	"strings"
 
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 )
@@ -20,20 +19,26 @@ import (
 // the shape alone does not cover it; the recorded refusal below does.
 var hermesLocalSessionID = regexp.MustCompile(`^local-[0-9a-f]{64}$`)
 
-// hermesUnboundRouteText is part of the definite refusal the Cairn Hermes
-// plugin gives before it records or admits anything, when the session's
-// latest turn bound no messaging route.
-const hermesUnboundRouteText = "no authorized bound messaging route"
+// hermesUnboundRouteRefusal is the whole error the Hermes queue client
+// returns for the Cairn plugin's definite refusal, given before it records
+// or admits anything, when the session's latest turn bound no messaging
+// route. Only this exact text is recorded.
+const hermesUnboundRouteRefusal = "native session unavailable: SESSION_NOT_FOUND: gateway session has no authorized bound messaging route"
 
 const hermesNextTurnReason = "Hermes session has no bound messaging route; delivery waits for its next turn"
 
-func hermesUnsupportedRecord(process *value.Value, nativeID string) *value.Value {
-	return nativeMap("pid", process.Get("pid"), "start", process.Get("start"), "boot", process.Get("boot"),
+// hermesUnsupportedRecord names the exact agent, execution, process and
+// native session a refusal covers.
+func hermesUnsupportedRecord(agent, process *value.Value, nativeID string) *value.Value {
+	return nativeMap("agent_id", agent.Get("agent_id"), "execution_id", agent.Get("execution_id"),
+		"pid", process.Get("pid"), "start", process.Get("start"), "boot", process.Get("boot"),
 		"native_session_id", nativeID)
 }
 
 // hermesQueueRefused reports whether the Hermes queue cannot take a wake for
-// this exact native session in this exact process.
+// this exact native session in this exact agent execution and process. The
+// recorded refusal lasts until the session's next turn starts: that turn
+// may bind a messaging route, so the watcher asks again after it.
 func hermesQueueRefused(state, process *value.Value, nativeID string) bool {
 	if hermesLocalSessionID.MatchString(nativeID) {
 		return true
@@ -41,9 +46,26 @@ func hermesQueueRefused(state, process *value.Value, nativeID string) bool {
 	if nativeID == "" || state == nil || state.Kind != value.Object || process == nil || process.Kind != value.Object {
 		return false
 	}
-	return nativeEqual(state.Get("hermes_unsupported"), hermesUnsupportedRecord(process, nativeID))
+	agent := state.Get("agent")
+	if agent == nil || agent.Kind != value.Object || !value.Truth(agent.Get("agent_id")) || !value.Truth(agent.Get("execution_id")) {
+		return false
+	}
+	return nativeEqual(state.Get("hermes_unsupported"), hermesUnsupportedRecord(agent, process, nativeID))
 }
 
 func hermesUnboundRoute(err error) bool {
-	return err != nil && strings.Contains(err.Error(), hermesUnboundRouteText)
+	return err != nil && err.Error() == hermesUnboundRouteRefusal
+}
+
+// dropHermesRefusalAtTurnStart forgets a recorded refusal once a new turn
+// starts, after this hook has decided its own delivery. The plugin binds the
+// turn's route before it sends TurnStart, so the watcher's next question
+// sees the current route.
+func dropHermesRefusalAtTurnStart(config, state, observation *value.Value) bool {
+	if !value.SameText(config.Get("harness"), "hermes") || !value.SameText(observation.Get("event"), "TurnStart") ||
+		state == nil || state.Kind != value.Object || state.Get("hermes_unsupported") == nil {
+		return false
+	}
+	nativePop(state, "hermes_unsupported")
+	return true
 }
