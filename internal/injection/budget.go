@@ -24,6 +24,12 @@ const (
 	Channel      Path = "channel"
 )
 
+// Paths is the closed set accepted by session rollups, including when
+// reading records from before the marker was reserved.
+func Paths() []string {
+	return []string{string(Start), string(Prompt), string(Memory), string(Coordination), string(Cue), string(Stop), string(Joined), string(Wake), string(Channel)}
+}
+
 // Limit is the outer text bound. Tighter renderer grants and harness limits
 // on serialized JSON still apply before this check.
 func (p Path) Limit() int {

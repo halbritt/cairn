@@ -32,7 +32,8 @@ func TestOutputBoundary(t *testing.T) {
 	if !errors.Is(Path("unclassified").Check(1), ErrBudget) {
 		t.Fatal("unbudgeted writer allowed")
 	}
-	for _, path := range []Path{Memory, Coordination, Cue, Stop, Joined, Wake, Channel} {
+	for _, name := range Paths() {
+		path := Path(name)
 		limit := path.Limit()
 		if limit <= 0 || path.Check(limit) != nil || path.Check(limit+1) == nil {
 			t.Fatalf("invalid bound for %s", path)
@@ -48,6 +49,9 @@ func TestOutputBoundary(t *testing.T) {
 	}
 	reply := func(extra string) []byte {
 		return []byte(`{"hookSpecificOutput":{"additionalContext":"` + strings.Repeat("é", Cue.Limit()/2) + extra + `"}}`)
+	}
+	if err := WriteReply(&out, Path("unclassified"), reply(""), report); !errors.Is(err, ErrBudget) || out.Len() != 0 || reports != 0 {
+		t.Fatal("unbudgeted output escaped", err)
 	}
 	if err := WriteReply(&out, Cue, reply("a"), report); !errors.Is(err, ErrBudget) || out.Len() != 0 {
 		t.Fatal(err, out.Len())

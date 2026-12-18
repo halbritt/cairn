@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/halbritt/cairn/internal/injection"
 	"github.com/halbritt/cairn/internal/installation"
 )
 
@@ -166,6 +167,11 @@ func TestInstallationCodexCaptureWarningKeepsTheLimit(t *testing.T) {
 		}
 		if n := replyLen(reply); n > codexReplyLimit {
 			t.Fatalf("near=%v: %d bytes written", near, n)
+		}
+		// The emitted decision includes exactly the inbox text. The warning
+		// is display-only, whether dropped by joinCapture or retained.
+		if n, err := injection.ReplyBytes(encodeReply(reply, true)); err != nil || n != len(reply["reason"].(string)) {
+			t.Fatalf("near=%v: model bytes=%d error=%v", near, n, err)
 		}
 		_, kept := reply["systemMessage"]
 		if kept == near {

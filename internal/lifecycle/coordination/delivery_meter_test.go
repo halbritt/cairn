@@ -31,38 +31,20 @@ func TestHookEmitsDeliveryObservationPerVisiblePayload(t *testing.T) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(root, "api.sock")
-	tokPath := filepath.Join(root, "token")
-	if err := os.WriteFile(tokPath, []byte("secret-token"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	var mu sync.Mutex
 	var observations []core.DeliveryObservationRequest
 	var paths []string
 	var writes []core.DeliveryObservationRequest
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req core.DeliveryObservationRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
-			mu.Lock()
-			if req.ExpansionReason == injection.Marker {
-				writes = append(writes, req)
-			} else {
-				paths = append(paths, r.URL.Path)
-				observations = append(observations, req)
-			}
-			mu.Unlock()
+	sock, tokPath := observeHookRequests(t, root, func(req core.DeliveryObservationRequest, path string) {
+		mu.Lock()
+		if req.ExpansionReason == injection.Marker {
+			writes = append(writes, req)
+		} else {
+			paths = append(paths, path)
+			observations = append(observations, req)
 		}
-		w.WriteHeader(200)
-		_, _ = w.Write([]byte(`{"schema":"cairn.response/1","ok":true,"status":"OK","data":{"observation_id":"obs-1"}}`))
-	})}
-	go func() { _ = srv.Serve(ln) }()
-	defer srv.Close()
-
+		mu.Unlock()
+	})
 	cfgPath := filepath.Join(root, "agy.json")
 	cfgData := fmt.Sprintf(`{"binding":"agy-one","harness":"agy","repo":"/repo","state_dir":%q,"cairn":"/bin/true","socket":%q,"token_file":%q,"native_delivery":true,"compact_inbox_version":1}`, stateDir, sock, tokPath)
 	if err := os.WriteFile(cfgPath, []byte(cfgData), 0o600); err != nil {
@@ -447,4 +429,30 @@ func TestDeliveryMeterDisposableStoreReplayAndDistinctAccounting(t *testing.T) {
 		got[1].ev != "CompactAdvance" || got[1].bytes != int64(len("visible-notice-2-longer")) || got[1].reason == nil || *got[1].reason != "compact_advance" {
 		t.Fatalf("unexpected accepted delivery_observation rows: %+v", got)
 	}
+}
+
+func observeHookRequests(t *testing.T, root string, record func(core.DeliveryObservationRequest, string)) (string, string) {
+	t.Helper()
+	sock := filepath.Join(root, "api.sock")
+	tokPath := filepath.Join(root, "token")
+	if err := os.WriteFile(tokPath, []byte("secret-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req core.DeliveryObservationRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+			record(req, r.URL.Path)
+		}
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"schema":"cairn.response/1","ok":true,"status":"OK","data":{"observation_id":"obs-1"}}`))
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	return sock, tokPath
 }

@@ -34,6 +34,8 @@ func TestSwarmInjectionCountsAreSeparateFromDeliveryAndRecall(t *testing.T) {
 	at := f.root.StartedAt
 	swarmContextRecall(t, f, f.root, at, "SessionStart", "cairn-lifecycle/recall-meter/1", nil, 40)
 	swarmContextDelivery(t, f, f.root, at, uuid.NewString(), "compact", "utf8_bytes", &n, "")
+	// Old, unconstrained hook names must never expand the set of keys.
+	swarmContextDelivery(t, f, f.root, at, uuid.NewString(), "full", "utf8_bytes", &n, injection.Marker)
 	room := swarmContextSnapshot(t, f).ByAgent[f.root.AgentID]
 	if len(room.InjectionPaths) != 2 || room.InjectionPaths["joined"] != (SwarmInjectionCount{Count: 2, Bytes: 134}) || room.InjectionPaths["cue"] != (SwarmInjectionCount{Count: 1, Bytes: 67}) {
 		t.Fatalf("path counts: %+v", room)

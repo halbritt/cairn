@@ -31,14 +31,27 @@ func field(v *value.Value, key string) string {
 	return ""
 }
 
+func Disabled(config *value.Value) bool {
+	for _, key := range []string{"delivery_observations", "recall_observations"} {
+		if setting := config.Get(key); setting != nil && setting.Kind == value.Bool && !setting.Boolean {
+			return true
+		}
+	}
+	return false
+}
+
 func FromConfig(config, event *value.Value) Target {
 	if os.Getenv(JoinedEnv) == "1" {
 		return Target{}
 	}
-	for _, key := range []string{"delivery_observations", "recall_observations"} {
-		if setting := config.Get(key); setting != nil && setting.Kind == value.Bool && !setting.Boolean {
-			return Target{}
-		}
+	return FromInput(config, event)
+}
+
+// FromInput is for a bound wake already supplied by the harness. The
+// launcher joins hook outputs, never this independently observed input.
+func FromInput(config, event *value.Value) Target {
+	if Disabled(config) {
+		return Target{}
 	}
 	t := Target{Socket: field(config, "socket"), TokenFile: field(config, "token_file"), Repo: field(config, "repo"), Harness: field(config, "harness"), Session: field(event, "session_id")}
 	if t.Socket == "" {
@@ -73,6 +86,9 @@ func (t Target) Reporter(ctx context.Context) func(injection.Path, int) {
 		return nil
 	}
 	return func(path injection.Path, size int) {
+		if ctx.Err() != nil {
+			return
+		}
 		req, ok := t.observation(path, size)
 		if !ok {
 			return
@@ -82,7 +98,7 @@ func (t Target) Reporter(ctx context.Context) func(injection.Path, int) {
 			return
 		}
 		defer api.Close()
-		ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer cancel()
 		var result json.RawMessage
 		_ = api.Call(ctx, "delivery-observation", req, &result)

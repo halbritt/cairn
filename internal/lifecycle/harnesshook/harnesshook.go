@@ -147,7 +147,9 @@ func Run(ctx context.Context, opts Options, input io.Reader, out, diagnostic io.
 			return
 		}
 		raw := encodeReply(result.Reply, opts.Installation != nil)
-		if err := injection.WriteReply(out, injection.Joined, raw, result.target.Reporter(ctx)); err != nil {
+		reportCtx, cancel := context.WithDeadline(ctx, invocationDeadline(ctx, opts))
+		defer cancel()
+		if err := injection.WriteReply(out, injection.Joined, raw, result.target.Reporter(reportCtx)); err != nil {
 			fmt.Fprintln(diagnostic, "Cairn hook: cannot emit the complete bounded reply")
 			code = 1
 			return
@@ -383,10 +385,9 @@ func runHook(ctx context.Context, harness string, hook Hook, input []byte, until
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, hook.Argv[0], hook.Argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(input), &stdout, &stderr
-	if installed {
-		// Only the outer writer knows what survived fitReply and joinCapture.
-		cmd.Env = append(cmd.Environ(), injectionmeter.JoinedEnv+"=1")
-	}
+	// Only the outer writer knows what survived merging, fitReply and
+	// joinCapture. Staged selections have no connection for a final meter.
+	cmd.Env = append(cmd.Environ(), injectionmeter.JoinedEnv+"=1")
 	cmd.WaitDelay = waitDelay
 	err := cmd.Run()
 	_, _ = diagnostic.Write(stderr.Bytes())

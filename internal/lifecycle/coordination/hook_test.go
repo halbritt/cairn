@@ -11,9 +11,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/halbritt/cairn/core"
+	"github.com/halbritt/cairn/internal/injection"
+	"github.com/halbritt/cairn/internal/lifecycle/injectionmeter"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 )
 
@@ -1248,7 +1252,19 @@ func TestCodexQueuedWakeAdmitsAcrossStaleLatchAndRefusesMissingContext(t *testin
 	herdrBin := filepath.Join(root, "herdr")
 	writePrivateFile(t, herdrBin, []byte("#!/bin/sh\nexit 1\n"), 0o700)
 	cfgPath := filepath.Join(root, "codex.json")
-	cfgData := `{"binding":"codex-demo","harness":"codex","repo":"/repo","state_dir":"` + stateDir + `","cairn":"/bin/true","socket":"/tmp/s.sock","token_file":"/tmp/t.tok","native_delivery":true,"idle_wakeup":"` + herdrBin + `"}`
+	// The installed parent joins the reply. Only the checked child can
+	// establish that a prompt actually matched an admitted wake.
+	t.Setenv(injectionmeter.JoinedEnv, "1")
+	var mu sync.Mutex
+	var inputs []core.DeliveryObservationRequest
+	sock, token := observeHookRequests(t, root, func(req core.DeliveryObservationRequest, _ string) {
+		if req.ExpansionReason == injection.Marker {
+			mu.Lock()
+			defer mu.Unlock()
+			inputs = append(inputs, req)
+		}
+	})
+	cfgData := `{"binding":"codex-demo","harness":"codex","repo":"/repo","state_dir":"` + stateDir + `","cairn":"/bin/true","socket":"` + sock + `","token_file":"` + token + `","native_delivery":true,"idle_wakeup":"` + herdrBin + `"}`
 	writePrivateFile(t, cfgPath, []byte(cfgData), 0o600)
 
 	agentID := "00000000-0000-4000-8000-000000000001"
@@ -1409,6 +1425,11 @@ func TestCodexQueuedWakeAdmitsAcrossStaleLatchAndRefusesMissingContext(t *testin
 	loaded, _ = cli.Host.Load(sp)
 	if nativeText(loaded.Get("wake_preclaim_refusal").Get("reason")) != "prior_held_work" {
 		t.Fatalf("expected prior_held_work, got %v", loaded.Get("wake_preclaim_refusal"))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(inputs) != 1 || inputs[0].HookEvent != "wake" || inputs[0].NativeSessionID != nativeID || inputs[0].InjectedBytes == nil || int(*inputs[0].InjectedBytes) != len(wakePrompt) {
+		t.Fatalf("expected just the admitted wake, got %+v", inputs)
 	}
 }
 

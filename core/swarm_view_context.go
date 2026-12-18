@@ -77,7 +77,7 @@ func (s *Store) swarmContextRoomTx(ctx context.Context, tx pgx.Tx, sc swarmScope
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := tx.Query(ctx, swarmContextRoomSQL, sc.Repo, ids)
+	rows, err := tx.Query(ctx, swarmContextRoomSQL, sc.Repo, ids, injection.Paths())
 	if err != nil {
 		return out, err
 	}
@@ -190,7 +190,7 @@ CROSS JOIN LATERAL (
  ), paths AS (
   SELECT injection_path, count(*) AS writes, sum(measured_bytes)::bigint AS bytes
   FROM interval_rows
-  WHERE injection_path IS NOT NULL AND measured_bytes>0
+  WHERE injection_path = ANY($3::text[]) AND measured_bytes>0
   GROUP BY injection_path
  ), current_interval AS (
   SELECT COALESCE(

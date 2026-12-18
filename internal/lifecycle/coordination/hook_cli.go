@@ -178,8 +178,8 @@ func (c *CLI) writeHookOutput(ctx context.Context, config, event, result *value.
 	} else if value.Truth(result.Get("decision")) {
 		path = injection.Stop
 	}
-	report := injectionmeter.FromConfig(config, event).Reporter(ctx)
-	if err := injection.WriteReply(out, path, buf.Bytes(), report); err != nil {
+	var size int
+	if err := injection.WriteReply(out, path, buf.Bytes(), func(_ injection.Path, n int) { size = n }); err != nil {
 		if errors.Is(err, injection.ErrBudget) {
 			return 1, nativeRefusal("OUTPUT_LIMIT", "lifecycle context exceeds the native output allowance")
 		}
@@ -190,6 +190,9 @@ func (c *CLI) writeHookOutput(ctx context.Context, config, event, result *value.
 			action()
 		}
 		*actions = nil
+	}
+	if report := injectionmeter.FromConfig(config, event).Reporter(ctx); report != nil && size > 0 {
+		report(path, size)
 	}
 	return 0, nil
 }
@@ -975,7 +978,7 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 		if err := path.Check(size); err != nil {
 			return nil, nativePromptRefused("wake exceeds the model input limit")
 		}
-		report := injectionmeter.FromConfig(config, event).Reporter(ctx)
+		report := injectionmeter.FromInput(config, event).Reporter(ctx)
 		if actions, ok := ctx.Value(hookOutputActionsKey{}).(*[]func()); ok && report != nil && size > 0 {
 			*actions = append(*actions, func() { report(path, size) })
 		}

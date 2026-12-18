@@ -27,6 +27,9 @@ func TestObservationCarriesCountsOnly(t *testing.T) {
 	if FromConfig(cfg, event).Reporter(context.Background()) != nil {
 		t.Fatal("intermediate reply reported")
 	}
+	if FromInput(cfg, event).Reporter(context.Background()) == nil {
+		t.Fatal("joining replies suppressed an independent wake input")
+	}
 	t.Setenv(JoinedEnv, "")
 	cfg.Set("delivery_observations", value.Boolean(false))
 	if FromConfig(cfg, event).Reporter(context.Background()) != nil {

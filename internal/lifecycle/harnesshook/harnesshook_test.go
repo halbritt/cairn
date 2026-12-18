@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/halbritt/cairn/internal/injection"
 	"github.com/halbritt/cairn/internal/lifecycle/admission"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 )
@@ -154,6 +155,9 @@ func TestMergeJoinsInboxThenRecall(t *testing.T) {
 	got := merge("muse", coordination, memory)
 	if additionalContext(got) != "INBOX\n\nRECALL" || got["cairn_status"] != "kept" {
 		t.Fatalf("merged %v", got)
+	}
+	if n, err := injection.ReplyBytes(encodeReply(got, true)); err != nil || n != len("INBOX\n\nRECALL") {
+		t.Fatalf("joined model bytes %d, %v", n, err)
 	}
 	if got := merge("claude", nil, memory); additionalContext(got) != "RECALL" {
 		t.Fatalf("recall alone %v", got)
