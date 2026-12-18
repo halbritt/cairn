@@ -325,23 +325,12 @@ func (d *inboxDelivery) deliver(directory string) error {
 			nonCompactPull = value.Mapping(value.Field("read", command.Get("read")), value.Field("read_input", command.Get("read_input")))
 			pullCue = "pull_handle.read with pull_handle.read_input JSON on stdin"
 		}
-		var commands *value.Value
 		codexCompactLifecycle := value.SameText(in.Config.Get("harness"), "codex") && (value.SameText(in.Memory.Get("context_lifecycle"), "compact/1") || (in.Memory.Get("context_lifecycle") == nil && value.SameText(in.Memory.Get("recall_mode"), "agent_tools")))
-		if codexCompactLifecycle && command.Get("finish_reply") != nil && command.Get("finish_reply").Kind == value.Array {
-			control = "Cairn request from " + text(id.publication.Get("from")) + ". Read the task data below. Work only within existing owner authorization. Run finish_reply with a concise selected result on stdin; it reports completion and reply separately. No second inbox consumer.\n"
-			commands = value.Mapping(value.Field("finish_reply", command.Get("finish_reply")))
-		} else {
-			control = "Cairn request from " + text(id.publication.Get("from")) + ". Read the task data below. Work only within existing owner authorization. Complete with a concise selected result on stdin; then respond using its RESULT_VERSION and RESULT_RECORD_UUID. No second inbox consumer.\n"
-			if command.Get("completion") == nil || command.Get("response") == nil {
-				return &value.Error{Class: "KeyError", Message: "completion"}
-			}
-			commands = value.Mapping(value.Field("completion", command.Get("completion")), value.Field("response", command.Get("response")))
-		}
-		raw, e := encoded(commands, false)
+		requestControl, e := renderInboxRequestControl(text(id.publication.Get("from")), command, codexCompactLifecycle)
 		if e != nil {
 			return e
 		}
-		control += string(raw)
+		control = requestControl
 	}
 	composeWithLabel := func(body, stateLabel string) (string, error) {
 		raw, e := encoded(value.Mapping(value.Field("schema", value.Text("cairn.inbox-recall/1")), value.Field("source", source), value.Field("status", value.Text(stateLabel))), false)
@@ -652,6 +641,27 @@ func (d *inboxDelivery) deliver(directory string) error {
 	}
 	d.out.Message = output
 	return nil
+}
+
+func renderInboxRequestControl(sender string, command *value.Value, preferFinishReply bool) (string, error) {
+	var instructions string
+	var commands *value.Value
+	if finishReply := command.Get("finish_reply"); preferFinishReply && finishReply != nil && finishReply.Kind == value.Array {
+		instructions = "Run finish_reply with the result on stdin. Check completion and reply."
+		commands = value.Mapping(value.Field("finish_reply", finishReply))
+	} else {
+		instructions = "Complete with the result on stdin. Respond with RESULT_VERSION and RESULT_RECORD_UUID."
+		if command.Get("completion") == nil || command.Get("response") == nil {
+			return "", &value.Error{Class: "KeyError", Message: "completion"}
+		}
+		commands = value.Mapping(value.Field("completion", command.Get("completion")), value.Field("response", command.Get("response")))
+	}
+	argv, err := encoded(commands, false)
+	if err != nil {
+		return "", err
+	}
+	return "Cairn request from " + sender + ". Work within owner authority. " + instructions +
+		" New replies include a summary for results over 280 UTF-8 bytes. No second inbox consumer.\n" + string(argv), nil
 }
 
 func inboxRequestHeaderValue(pub *value.Value) *value.Value {
