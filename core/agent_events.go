@@ -862,11 +862,23 @@ func (s *Store) publishEventInternalTx(ctx context.Context, tx pgx.Tx, req Publi
 		}
 	} else if req.Destination.Type == "pool" {
 		_, err = tx.Exec(ctx, `INSERT INTO cairn.agent_pool_request(event_id) VALUES($1)`, id)
-	} else if admission != nil {
-		if delay > 0 {
-			_, err = tx.Exec(ctx, `INSERT INTO cairn.agent_delivery(delivery_id,event_id,consumer,available_at) SELECT gen_random_uuid(),$1,target.consumer,e.created_at+make_interval(secs=>$3) FROM unnest($2::text[]) target(consumer) JOIN cairn.agent_event e ON e.event_id=$1`, id, admission.Consumers, delay)
+	} else if admission != nil || singleWakePost(req) {
+		consumers := []string{}
+		if admission != nil {
+			consumers = admission.Consumers
 		} else {
-			_, err = tx.Exec(ctx, `INSERT INTO cairn.agent_delivery(delivery_id,event_id,consumer) SELECT gen_random_uuid(),$1,consumer FROM unnest($2::text[]) target(consumer)`, id, admission.Consumers)
+			chosen, cErr := chooseSingleWakeTx(ctx, tx, singleWakeEvent{repo: req.Repo, topic: req.Destination.Name, campaign: req.Campaign, publisher: s.channel.Principal, kind: req.Kind, action: req.Action, urgency: urgencyStr, blocker: req.Blocker, sensitivity: sensitivity})
+			if cErr != nil {
+				return AgentEvent{}, cErr
+			}
+			if chosen != "" {
+				consumers = append(consumers, chosen)
+			}
+		}
+		if delay > 0 {
+			_, err = tx.Exec(ctx, `INSERT INTO cairn.agent_delivery(delivery_id,event_id,consumer,available_at) SELECT gen_random_uuid(),$1,target.consumer,e.created_at+make_interval(secs=>$3) FROM unnest($2::text[]) target(consumer) JOIN cairn.agent_event e ON e.event_id=$1`, id, consumers, delay)
+		} else {
+			_, err = tx.Exec(ctx, `INSERT INTO cairn.agent_delivery(delivery_id,event_id,consumer) SELECT gen_random_uuid(),$1,consumer FROM unnest($2::text[]) target(consumer)`, id, consumers)
 		}
 	} else {
 		if delay > 0 {

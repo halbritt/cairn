@@ -144,6 +144,16 @@ func (s *Store) checkEventAdmissionTx(ctx context.Context, tx pgx.Tx, req Publis
 		if req.Ref.RecordID != "" {
 			_ = tx.QueryRow(ctx, `SELECT sensitivity FROM cairn.memory_record WHERE record_id=$1`, req.Ref.RecordID).Scan(&evSens)
 		}
+		if singleWakePost(req) {
+			chosen, err := chooseSingleWakeTx(ctx, tx, singleWakeEvent{repo: req.Repo, topic: req.Destination.Name, campaign: req.Campaign, publisher: identity.Principal, kind: req.Kind, action: req.Action, urgency: urgencyStr, blocker: req.Blocker, sensitivity: evSens})
+			if err != nil {
+				return nil, err
+			}
+			if chosen != "" {
+				out.Consumers = append(out.Consumers, chosen)
+			}
+			break
+		}
 		rows, err := tx.Query(ctx, `SELECT consumer FROM cairn.agent_subscription WHERE repo=$1 AND topic=$2 AND active AND cairn.subscription_matches_event(filter,$1,consumer,$4,$5,$6,$7,$8,$9) ORDER BY consumer LIMIT $3`, req.Repo, req.Destination.Name, limits.MaxTopicRecipients+1, identity.Principal, req.Kind, req.Action, urgencyStr, req.Blocker, evSens)
 		if err != nil {
 			return nil, err

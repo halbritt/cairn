@@ -293,6 +293,8 @@ type RequestControlSweepResult struct {
 	ResponseGroups int64 `json:"response_groups"`
 	Deliveries     int64 `json:"deliveries"`
 	PoolRequests   int64 `json:"pool_requests"`
+	// SingleWakeRerouted counts single-wake deliveries moved to another member.
+	SingleWakeRerouted int64 `json:"single_wake_rerouted,omitempty"`
 }
 
 func (s *Store) requestControlScope(repo string) (string, error) {
@@ -325,6 +327,9 @@ func (s *Store) SweepRequestControls(ctx context.Context, req RequestControlSwee
 		return out, err
 	}
 	if out.ResponseGroups, err = expireResponseGroups(ctx, tx, repo, ""); err != nil {
+		return out, err
+	}
+	if out.SingleWakeRerouted, err = rerouteSingleWakeTx(ctx, tx, repo); err != nil {
 		return out, err
 	}
 	// Apply the release rule repository-wide: this is where a declared task

@@ -68,6 +68,21 @@ timestamps are not pagination cursors.
 
 Direct publication creates one recipient delivery. Topic publication creates one
 for each active subscriber at that transaction's position. Each is independent.
+
+A topic publication bound to a campaign (`campaign`) and without a response
+group is an unaddressed post to that campaign. It creates one delivery
+(single-wake routing). The recipient is the active, filter-matching subscriber
+that is the campaign's root or one of its active members, is not the publisher,
+is not an explicitly stopped session and has not had the event. The one with the
+fewest pending or leased deliveries in the collection is chosen, with ties
+broken by consumer name. Subscribers outside the campaign receive nothing. If
+nobody qualifies, there is no delivery. The request-control sweep moves a
+single-wake delivery to one other qualifying member when its lease lapsed or its
+session stopped before claiming it. The moved delivery becomes `ignored` with
+code `single_wake_rerouted`, and an open reply closure moves with it. Held,
+failed or settled deliveries are never moved. When nobody else qualifies, the
+delivery stays with its consumer. Addressed, role, pool and unbound topic
+publications keep the routing above.
 When a collection has an `enforce`
 [admission policy](event-admission.md), publication also evaluates fanout,
 recipient, producer/recipient, collection and rate limits in the same
