@@ -105,3 +105,76 @@ func TestSparseLexicalScanEmptyAndExceptionalSources(t *testing.T) {
 		t.Fatalf("empty replay: %v", err)
 	}
 }
+
+func TestSparseLexicalAggregateBoundsAndCorruption(t *testing.T) {
+	const ranking = "binary-idf-scope-recency/5"
+	members := []idfMember{{ID: "a", Version: 1, BodySHA256: "a", Matches: []string{"rare"}}}
+	e := map[string]*CandidateEvaluation{"a": {Facts: &CandidateFacts{BodySHA256: "a"}}}
+	snap, err := buildIDFWithNonmatches("rare", ranking, members, e, maxSparsePopulation-1)
+	if err != nil || snap.N != maxSparsePopulation || snap.Terms[0].DF != 1 || snap.Terms[0].Weight != maxSparseWeight {
+		t.Fatalf("bad sparse population: %+v %v", snap, err)
+	}
+	score := idfScores(snap, members)["a"]
+	e["a"].IDFScore = &score
+	if err := verifyFrozenIDF(snap, "rare", ranking, members, e); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := buildIDFWithNonmatches("rare", ranking, members, e, maxSparsePopulation); Code(err) != "BUDGET_REFUSED" {
+		t.Fatalf("accepted oversized population: %v", err)
+	}
+	for _, mutate := range []func(*IDFSnapshot){
+		func(s *IDFSnapshot) { s.SQLNonmatches-- },
+		func(s *IDFSnapshot) { s.SQLNonmatches = -1 },
+		func(s *IDFSnapshot) { s.Algorithm = idfAlgorithm },
+		func(s *IDFSnapshot) { s.CohortSHA256 = "other" },
+		func(s *IDFSnapshot) { s.Terms[0].Weight++ },
+	} {
+		bad := *snap
+		bad.Terms = append([]IDFTerm(nil), snap.Terms...)
+		mutate(&bad)
+		if Code(verifyFrozenIDF(&bad, "rare", ranking, members, e)) != "INTEGRITY_FAILURE" {
+			t.Fatalf("accepted corrupted sparse IDF: %+v", bad)
+		}
+	}
+}
+
+func TestSparseLexicalCarriesRetainedVersionsAndConflicts(t *testing.T) {
+	s, _ := testOperator(t)
+	ctx := context.Background()
+	repo := uuid.NewString()
+	dest := Destination{"hosted", false}
+	d := projectNote(repo)
+	d.Sensitivity, d.Body = "shareable", "searchterm with advice"
+	first, err := s.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Body = "competing advice"
+	companion, err := s.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Dispute(ctx, DisputeRequest{uuid.NewString(), []string{first.RecordID, companion.RecordID}, "contradiction"}); err != nil {
+		t.Fatal(err)
+	}
+	var ids, bodies []string
+	for i := 0; i < 300; i++ {
+		ids = append(ids, uuid.NewString())
+		bodies = append(bodies, "other ordinary notes")
+	}
+	seedNotes(t, s, repo, ids, bodies)
+	req := CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Purpose: "context", Query: "searchterm", AvailableTokens: 64000, AdvisoryConflicts: true, retain: []string{ids[0]}}
+	s.scanLimit = candidateReadChunkSize
+	index, err := s.Index(ctx, req, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := index.Package
+	if p.Semantic.IDF.N != 302 || p.Semantic.IDF.SQLNonmatches != 299 || p.Semantic.Omitted[sqlNonmatchReason] != 299 || p.Semantic.Omitted["NO_LEXICAL_MATCH"] != 1 || len(p.Semantic.Index) != 2 {
+		t.Fatalf("lost companion or retained ID: %+v %+v", p.Semantic.IDF, p.Semantic.Omitted)
+	}
+	replay, err := s.RecompileForDestination(ctx, RecompileRequest{ReceiptID: p.ReceiptID, Query: req.Query}, dest)
+	if err != nil || replay.Seal != p.Seal {
+		t.Fatalf("conflict replay: %v", err)
+	}
+}

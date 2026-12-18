@@ -173,12 +173,16 @@ expired rows until they rotate out, so expiry is not erasure. Use
 
 ## Design choices
 
-Age-based expiry was chosen over reducing what each compile writes:
+Age-based expiry bounds retention for old and new receipts. For new lexical
+searches, [SQL filtering](index-and-pull.md#filtering-before-evaluation)
+also reduces writes by excluding proven nonmatches before evaluation. The
+aggregate belongs to schema 22. Previously evaluated candidates remain
+subject to the original retention rules.
 
 | Option | Bounds storage? | Cost |
 | --- | --- | --- |
 | Age-based expiry (chosen) | Window times write rate | Old diagnostics refuse explicitly; in-window behavior is unchanged |
-| Omit non-matching rows at write | No: slower growth only | Recompilation verifies the whole evaluated set and IDF cohort, so new receipts could not be recompiled, and `retained_evaluated_set` would be false |
+| Drop already evaluated rows at write | Slower growth only | This would break reconstruction of the retained evaluated set. The SQL filter acts before evaluation. |
 | One compressed value per receipt | No: 10–15× smaller only | Rewrites three readers and loses the foreign key that protects considered notes |
 | Column compression | No | Measured no effect: PostgreSQL only compresses tuples above 2 KB, and rows are about 700 bytes, whatever `toast_tuple_target` says |
 | Time partitions | Yes | Partition lifecycle, a changed primary key, and copying protected rows out before each drop |

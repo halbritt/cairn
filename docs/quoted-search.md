@@ -56,7 +56,7 @@ a long literal can be truncated. Read relevant notes before relying on them.
 ## Receipts and compatibility
 
 Nonempty lexical context index searches with usable quoted text use
-`cairn.semantic/17` with `binary-idf-scope-recency/6` (or `/7` with a failure
+`cairn.semantic/17` or [`cairn.semantic/22`](index-and-pull.md#filtering-before-evaluation) with `binary-idf-scope-recency/6` (or `/7` with a failure
 signature, `/8` with entity hints); ready persistent semantic index searches use
 `cairn.semantic/19` (or `cairn.semantic/20` with `semantic_query`) and
 `interleaved-scope-recency/6` (or `/7`, `/8`). Whole-body `compile` and

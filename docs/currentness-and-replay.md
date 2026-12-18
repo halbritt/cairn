@@ -158,6 +158,15 @@ snapshot stays in canonical CBOR and is omitted from public JSON package views.
 The returned seal refers to the retained canonical package, not to the JSON
 projection alone.
 
+For [filtered lexical receipts](index-and-pull.md#filtering-before-evaluation)
+in format v22, the protected `idf-ln-micro/2` snapshot also seals the number
+of eligible ordinary notes proven to match no query term in SQL. The cohort
+digest covers retained members. Replay checks the retained versions,
+frequencies and scores and adds the sealed nonmatch count to the population.
+It cannot identify those individual nonmatches or independently reconstruct
+that count. Replaying a v17 receipt continues to require its full original
+cohort.
+
 Receipt ownership still applies. The local CLI can recompile its own receipts;
 another channel's receipt returns `AUTHORITY_DENIED`. Authenticated callers use
 their original agent or observer profile:
@@ -240,7 +249,8 @@ Do not switch profiles to bypass it. Restore admission also applies.
 
 `coverage: retained_evaluated_set` names the records this receipt actually
 evaluated. It excludes records skipped before evaluation, such as hosted-private,
-inactive and out-of-scope records. A full inspection requires starting without a
+inactive and out-of-scope records and the ordinary nonmatches counted in
+`SQL_NONMATCH`. A full inspection requires starting without a
 cursor and following every page successfully. It is not a census of all memory
 or proof that no relevant guidance existed. Read selected historical sources
 separately before judging their content. Current delivery and permission to act

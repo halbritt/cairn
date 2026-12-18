@@ -258,8 +258,48 @@ current source state and disclosure; use a new ID to request current ranking.
 A search evaluates the active notes in its scope: the collection's
 repository-wide notes plus the notes of the request's task and run. The
 receipt retains a candidate reference for each evaluated note that its
-destination may see. Up to 15,000 notes in scope, every note is evaluated.
+destination may see.
 
+### Filtering before evaluation
+
+For a nonempty lexical context index query, the compiler checks whether the
+scope has more than 256 visible notes. Above that size, a PostgreSQL GIN
+index checks query words before the 15,000-note evaluation window is
+allocated. An older matching note can therefore surface even when the
+scope contains many newer, unrelated notes. The database counts plain,
+eligible class A nonmatches in the same repeatable-read snapshot. Each
+counts toward the population for inverse document frequency (IDF), but
+contributes to no query term's frequency. Go still scores each possible
+match, including compound and literal matches, with the original tokenizer.
+
+Only definite nonmatches are skipped. The prefilter keeps non-ASCII bodies,
+quoted substring matches, relevant entity candidates, other kinds, notes
+with applicability, authority, evidence, deletion dependencies or conflict
+membership, and records required for a currentness check. Tokens truncated
+in the index can keep extra candidates but cannot remove matches.
+Privileged records get the existing policy checks. Semantic retrieval,
+failure-signature requests, exact references, browse and whole-body compile
+keep their existing scans.
+
+A receipt with SQL exclusions uses `cairn.semantic/22`. Its omission census
+reports three distinct groups.
+
+- `SQL_NONMATCH` counts eligible ordinary notes that SQL ruled out. These
+  have no individual candidate rows, just the aggregate count.
+- `NO_LEXICAL_MATCH` counts notes the compiler evaluated and rejected for
+  a lack of lexical matches. These retain candidate rows.
+- `SCAN_LIMIT` counts visible ordinary candidates outside the window after
+  filtering. Broad queries can still reach the limit.
+
+Filtering reduces per-request work and storage for selective queries.
+Counting eligible records and processing matches still takes time that
+depends on collection size. Indexing also adds write work when notes are
+created or revised. Migration 119 builds the GIN index over all retained
+record versions. Allow time for the build while the store is offline.
+
+### Evaluation window
+
+Up to 15,000 remaining notes, every visible candidate is evaluated.
 A larger scope does not refuse. The search evaluates every privileged note
 (class B or C, such as promoted claims and instructions) that its destination
 may see, then fills the rest of the 15,000 with the ordinary notes that the
@@ -310,6 +350,16 @@ notes of typical length and matched about a quarter of them:
 Search CPU is the server process's time, without PostgreSQL. In an earlier run
 at a lower load, with queries that matched an eighth of the notes, evaluating
 every note took about 2.2 seconds at 40,000 notes and 5.6 seconds at 100,000.
+For a separate timing of concurrent starts, run `TestSearchReceiptLatency`
+with the same environment. It measures elapsed time through ranking and
+sealing, the candidate COPY including JSON encoding, and exposure inserts.
+On a disposable PostgreSQL 18 store, four simultaneous searches over 8,000
+synthetic notes took 440–485 ms each before filtering and 257–295 ms after
+filtering. Each wrote 1,884 candidate rows instead of 8,000. With 18,000
+notes, four simultaneous searches took 1.01–1.13 seconds each and wrote
+4,207 rows per request. These measurements used the same synthetic query,
+without Go race instrumentation. They are not latency guarantees.
+
 To measure a host, run `TestSearchScaleLatency` in `core/search_scale_test.go`
 against a disposable database with `CAIRN_SEARCH_SCALE_NOTES` set to the scope
 sizes.
