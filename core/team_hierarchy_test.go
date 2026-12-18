@@ -386,24 +386,24 @@ func TestTeamHierarchyAuthorizationCyclesAndSensitivityIsolation(t *testing.T) {
 	}, f.dest)
 	requireCode(t, err, "AUTHORITY_DENIED")
 
-	// An out-of-chain shareable request is rerouted to the lead, and a hosted
+	// An out-of-chain shareable notice is rerouted to the lead, and a hosted
 	// replay returns the same routing.
 	pubReqID := uuid.NewString()
 	rerouted, err := workerAView.PublishEvent(ctx, PublishEventRequest{
-		RequestID: pubReqID, Repo: f.repo, Kind: "request", Summary: "Out of chain under a legacy-flag campaign",
+		RequestID: pubReqID, Repo: f.repo, Kind: "notice", Action: "review", Summary: "Out of chain under a legacy-flag campaign",
 		Ref:         RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version},
 		Destination: EventDestination{Type: "agent", Name: root.Inbox},
 	}, localDest)
-	if err != nil || rerouted.Routing == nil || !rerouted.Routing.Rerouted || rerouted.Routing.LocalOnly || rerouted.Destination.Name != leadA.Inbox {
-		t.Fatalf("out-of-chain request under a legacy-flag reroute campaign: %+v %v", rerouted, err)
+	if err != nil || rerouted.Routing == nil || !rerouted.Routing.Rerouted || rerouted.Routing.LocalOnly || rerouted.Routing.Campaign != "local-camp" || rerouted.Destination.Name != leadA.Inbox {
+		t.Fatalf("out-of-chain notice under a legacy-flag reroute campaign: %+v %+v %v", rerouted.Destination, rerouted.Routing, err)
 	}
 	replay, err := workerAView.PublishEvent(ctx, PublishEventRequest{
-		RequestID: pubReqID, Repo: f.repo, Kind: "request", Summary: "Out of chain under a legacy-flag campaign",
+		RequestID: pubReqID, Repo: f.repo, Kind: "notice", Action: "review", Summary: "Out of chain under a legacy-flag campaign",
 		Ref:         RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version},
 		Destination: EventDestination{Type: "agent", Name: root.Inbox},
 	}, f.dest)
 	if err != nil || replay.EventID != rerouted.EventID || replay.Routing == nil || !replay.Routing.Rerouted || replay.Destination.Name != leadA.Inbox {
-		t.Fatalf("hosted replay of a rerouted request: %+v %v", replay, err)
+		t.Fatalf("hosted replay of a rerouted notice: %+v %+v %v", replay.Destination, replay.Routing, err)
 	}
 	// The lead's direct-reports subscription receives its worker's topic notice.
 	topic := "team.legacy.reports"
