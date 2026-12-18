@@ -1045,7 +1045,7 @@ def inspect_capacity(seed, plant, url):
                 # one line and two line rows above the navigation at 390 px.
                 long_name = "a" * 64
                 usage = json.loads(json.dumps(seed.usage))
-                unnamed = dict(usage["accounts"][4]["windows"][0], remaining_percent=3, resets_at="@+3600")
+                unnamed = dict(usage["accounts"][4]["windows"][0], duration_seconds=None, remaining_percent=3, resets_at="@+3600")
                 usage["accounts"].append(dict(usage["accounts"][0], account_id=long_name, observed_at="@-60", windows=[unnamed]))
                 quota_file = seed.directory / "quota.json"
                 quota_file.write_text(json.dumps(usage))
