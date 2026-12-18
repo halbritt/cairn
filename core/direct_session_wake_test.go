@@ -3,9 +3,92 @@ package core
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
+
+func TestDirectSessionWakeBeforeMigration121(t *testing.T) {
+	ctx := context.Background()
+	legacy := admissionUpgradeFixture(t, 120)
+	repo := uuid.NewString()
+	dsn := databaseDSN(t, testDSN(t), legacy.pool.Config().ConnConfig.Database)
+	open := func(channel Channel) *Store {
+		t.Helper()
+		store, err := Open(ctx, dsn, channel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(store.Close)
+		return store
+	}
+	f := &nativeFixture{
+		t: t, repo: repo, dest: Destination{Name: "hosted"},
+		sender:   open(Channel{Principal: "legacy-wake-sender", Repo: repo}),
+		receiver: open(Channel{Principal: "legacy-wake-receiver", Repo: repo}),
+		op:       open(Channel{Principal: "legacy-wake-operator", Operator: true}),
+	}
+	draft := projectNote(repo)
+	draft.Sensitivity = "shareable"
+	var err error
+	f.source, err = f.sender.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: draft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, _, claimed := f.claimed(nativeAgent{Binding: "legacy-direct-wake"}, "request", "legacy-native-turn", false)
+	attempt := claimed.Attempt
+	report := DirectSessionWakeObservation{
+		Session: sessionRef(agent), DeliveryID: attempt.Delivery.DeliveryID, WakeRequestID: uuid.NewString(),
+		Transport: "codex-queue", Phase: "prepare", Outcome: "prepared",
+	}
+	review := func() ReviewDelivery {
+		t.Helper()
+		page, err := f.operator().ReviewEvents(ctx, EventReviewRequest{Repo: repo, DeliveryID: report.DeliveryID})
+		if err != nil || len(page.Deliveries) != 1 || page.Deliveries[0].DeliveryID != report.DeliveryID {
+			t.Fatalf("pre-121 review: %+v %v", page, err)
+		}
+		got := page.Deliveries[0]
+		if got.LatestDirectWake != nil || !got.Held || got.LatestNative == nil ||
+			got.LatestNative.ID != attempt.ID || got.LatestNative.FinishedAt != nil ||
+			got.Diagnosis == nil || got.Diagnosis.Stage != "held" {
+			t.Fatalf("pre-121 review lost its held attempt or showed direct wake evidence: %+v", got)
+		}
+		return got
+	}
+	before := review()
+
+	_, err = f.view(report.Session).ObserveDirectSessionWake(ctx, report, f.dest)
+	requireCode(t, err, "INVALID_REQUEST")
+	_, err = f.sender.ObserveDirectSessionWake(ctx, report, f.dest)
+	requireCode(t, err, "NOT_FOUND")
+	invalid := report
+	invalid.Session.ExecutionID = uuid.NewString()
+	_, err = f.receiver.ObserveDirectSessionWake(ctx, invalid, f.dest)
+	requireCode(t, err, "STALE_SESSION")
+	invalid = report
+	invalid.Outcome = "started"
+	_, err = f.receiver.ObserveDirectSessionWake(ctx, invalid, f.dest)
+	requireCode(t, err, "INVALID_REQUEST")
+	invalid = report
+	_, invalid.DeliveryID = f.publish("request", f.receiver.channel.Principal)
+	_, err = f.receiver.ObserveDirectSessionWake(ctx, invalid, f.dest)
+	requireCode(t, err, "NOT_FOUND")
+
+	receipt, err := f.receiver.ObserveDirectSessionWake(ctx, report, f.dest)
+	requireCode(t, err, "SCHEMA_MISMATCH")
+	if receipt != (DirectSessionWakeReceipt{}) {
+		t.Fatalf("pre-121 observation returned a receipt: %+v", receipt)
+	}
+	if after := review(); after.State != before.State || after.Attempts != before.Attempts || after.Execution != before.Execution {
+		t.Fatalf("refused observation changed review: before=%+v after=%+v", before, after)
+	}
+	var lease string
+	var until time.Time
+	err = legacy.pool.QueryRow(ctx, `SELECT lease_id::text,lease_until FROM cairn.agent_delivery WHERE delivery_id=$1`, report.DeliveryID).Scan(&lease, &until)
+	if err != nil || lease != attempt.Delivery.LeaseID || attempt.Delivery.LeaseUntil == nil || !until.Equal(*attempt.Delivery.LeaseUntil) {
+		t.Fatalf("refused observation changed the lease: %q until %v, %v", lease, until, err)
+	}
+}
 
 func TestDirectSessionWakeEvidenceIsIndependentOfCustody(t *testing.T) {
 	ctx := context.Background()

@@ -115,6 +115,13 @@ func validDirectWakeRefusalCode(code string) bool {
 	return false
 }
 
+// The evidence table is installed alongside the request table in migration 121.
+func directSessionWakeSchemaTx(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var installed bool
+	err := tx.QueryRow(ctx, `SELECT to_regclass('cairn.agent_direct_session_wake_evidence') IS NOT NULL`).Scan(&installed)
+	return installed, err
+}
+
 // ObserveDirectSessionWake retains a report from the base profile that owns the
 // current execution. The delivery must still belong to that inbox and be
 // visible to the destination. Reports may arrive after a claim or settlement.
@@ -161,6 +168,14 @@ func (s *Store) ObserveDirectSessionWake(ctx context.Context, req DirectSessionW
 	}
 	if err != nil {
 		return out, err
+	}
+
+	installed, err := directSessionWakeSchemaTx(ctx, tx)
+	if err != nil {
+		return out, err
+	}
+	if !installed {
+		return out, failure("SCHEMA_MISMATCH", "direct session wake evidence requires migration 121")
 	}
 
 	out, err = recordDirectSessionWake(ctx, tx, agent, req, found)

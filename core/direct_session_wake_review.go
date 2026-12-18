@@ -81,8 +81,7 @@ func reviewDirectWakes(ctx context.Context, tx pgx.Tx, ids []string) (map[string
 		return nil, nil
 	}
 	// Preserve review on a pre-121 store during a staged rollout.
-	var installed bool
-	err := tx.QueryRow(ctx, `SELECT to_regclass('cairn.agent_direct_session_wake_evidence') IS NOT NULL`).Scan(&installed)
+	installed, err := directSessionWakeSchemaTx(ctx, tx)
 	if err != nil || !installed {
 		return nil, err
 	}
