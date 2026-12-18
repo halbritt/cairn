@@ -14,6 +14,7 @@ import (
 type embedderPair struct {
 	settings EmbeddingSettings
 	report   func(string, string, string, string)
+	changed  func()
 	mu       sync.Mutex
 	clients  [2]*embeddings.Client
 	closed   bool
@@ -71,7 +72,7 @@ func attemptContext(ctx context.Context, more bool) (context.Context, context.Ca
 	return context.WithCancel(ctx)
 }
 
-func tryEmbedder[T any](ctx context.Context, p *embedderPair, run func(context.Context, *embeddings.Client, bool) (T, string, error)) (T, string, error) {
+func tryEmbedder[T any](ctx context.Context, p *embedderPair, query bool, run func(context.Context, *embeddings.Client, bool) (T, string, error)) (T, string, error) {
 	var zero T
 	var primaryErr error
 	var warning string
@@ -88,8 +89,8 @@ func tryEmbedder[T any](ctx context.Context, p *embedderPair, run func(context.C
 		if err != nil && ctx.Err() == context.Canceled {
 			return zero, "", ctx.Err()
 		}
-		if !dual {
-			return value, "", err
+		if !dual && err == nil {
+			return value, "", nil
 		}
 		name := fmt.Sprintf("embedder %d", i+1)
 		if err == nil {
@@ -106,13 +107,21 @@ func tryEmbedder[T any](ctx context.Context, p *embedderPair, run func(context.C
 			}
 			p.mu.Unlock()
 		}
+		if !dual {
+			return zero, "", err
+		}
 		if i == 1 && modelChanged(err) {
 			text = "The backup embedder is incompatible with the current index."
 		}
 		p.report(name, reason, text, "")
 		if i == 0 {
 			if modelChanged(err) {
-				return zero, "", err
+				if !query {
+					return zero, "", err
+				}
+				// Rebuild for the new primary independently of answering this
+				// search against the previous, verified standby generation.
+				p.changed()
 			}
 			primaryErr = err
 			warning = text + " Using the backup embedder."
@@ -132,7 +141,7 @@ type observation struct {
 }
 
 func (p *embedderPair) Check(ctx context.Context, previous *embeddings.Model) (observation, error) {
-	result, _, err := tryEmbedder(ctx, p, func(ctx context.Context, c *embeddings.Client, backup bool) (observation, string, error) {
+	result, _, err := tryEmbedder(ctx, p, false, func(ctx context.Context, c *embeddings.Client, backup bool) (observation, string, error) {
 		check, err := c.Check(ctx, previous)
 		if err == nil && backup && previous != nil && !previous.Matches(check.Model) {
 			err = &embeddings.Warning{Server: embeddings.Embedder, Reason: embeddings.ModelChanged}
@@ -143,7 +152,7 @@ func (p *embedderPair) Check(ctx context.Context, previous *embeddings.Model) (o
 }
 
 func (p *embedderPair) Query(ctx context.Context, model embeddings.Model, text string) (queryVector, error) {
-	v, warning, err := tryEmbedder(ctx, p, func(ctx context.Context, c *embeddings.Client, _ bool) ([]float32, string, error) {
+	v, warning, err := tryEmbedder(ctx, p, true, func(ctx context.Context, c *embeddings.Client, _ bool) ([]float32, string, error) {
 		// Check even if name and width match, including on primary recovery.
 		if err := c.Verify(ctx, model); err != nil {
 			return nil, "", err
@@ -155,7 +164,7 @@ func (p *embedderPair) Query(ctx context.Context, model embeddings.Model, text s
 }
 
 func (p *embedderPair) Index(ctx context.Context, model embeddings.Model, bodies []string) ([][]embeddings.Passage, error) {
-	passages, _, err := tryEmbedder(ctx, p, func(ctx context.Context, c *embeddings.Client, backup bool) ([][]embeddings.Passage, string, error) {
+	passages, _, err := tryEmbedder(ctx, p, false, func(ctx context.Context, c *embeddings.Client, backup bool) ([][]embeddings.Passage, string, error) {
 		if backup {
 			if err := c.Verify(ctx, model); err != nil {
 				return nil, "", err

@@ -829,3 +829,93 @@ func TestServerEmbeddingsExclusionOlderSnapshot(t *testing.T) {
 		t.Fatal("retained vectors after Forget")
 	}
 }
+
+func TestServerEmbeddingsBackupDuringModelChange(t *testing.T) {
+	f := newServerFixture(t)
+	a, b := newFakeServers(t, "", false, 0), newFakeServers(t, "", false, 0)
+	cfg := localSettings(a.server.URL, false)
+	cfg.Embedders = append(cfg.Embedders, EmbeddingServer{URL: b.server.URL + "/v1"})
+	f.note("The unindexed orchard grows pears.", "shareable")
+	retrieve, stop, err := StartServerIndex(f.ctx, f.dsn, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	f.wait("first index", func() bool { id, _ := f.readyGeneration(); return id != 0 })
+	_, identity := f.readyGeneration()
+	a.blockNew.Store(true)
+	a.seed.Store(99)
+	for _, query := range []string{"pears today", "pears during rebuild"} {
+		if d := f.search(retrieve, query, "").Semantic.Discovery; d.ModelSHA256 != identity || !strings.Contains(d.Warning, "backup embedder") || !b.received(query) || a.received(query) {
+			t.Fatalf("old model should still answer: %+v", d)
+		}
+		f.wait("rebuilding", func() bool {
+			return f.count(`SELECT count(*) FROM cairn.embedding_generation WHERE ready_at IS NULL`) == 1
+		})
+	}
+}
+
+func TestServerEmbeddingsReserveBuiltInTime(t *testing.T) {
+	f := newServerFixture(t)
+	a, b := newFakeServers(t, "", false, 0), newFakeServers(t, "", false, 0)
+	cfg := localSettings(a.server.URL, false)
+	cfg.Embedders = append(cfg.Embedders, EmbeddingServer{URL: b.server.URL + "/v1"})
+	f.note("A meeting under the apple tree.", "shareable")
+	var calls atomic.Int64
+	rust := func(ctx context.Context, req core.SemanticRankRequest) (core.SemanticRetrievalResult, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) < 100*time.Millisecond {
+			t.Error("no time left for built-in search")
+		}
+		return rustStub(&calls)(ctx, req)
+	}
+	retrieve, stop, err := StartServerIndex(f.ctx, f.dsn, cfg, rust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	f.wait("first index", func() bool { id, _ := f.readyGeneration(); return id != 0 })
+	a.embedWait.Store(int64(4 * time.Second))
+	b.embedWait.Store(int64(4 * time.Second))
+	if d := f.search(retrieve, "apple tree", "").Semantic.Discovery; d.Algorithm != "rust-stub/1" || !strings.Contains(d.Warning, "built-in index") || calls.Load() != 1 {
+		t.Fatalf("built-in fallback: %+v", d)
+	}
+}
+
+func TestServerEmbeddingsRerankRetryAndDrift(t *testing.T) {
+	a, b := newFakeServers(t, "", false, 0), newFakeServers(t, "", false, 0)
+	x := &serverIndex{states: map[string]serverState{}, pending: map[string]serverState{}, dirty: make(chan struct{}, 1)}
+	for i, server := range []*fakeServers{a, b} {
+		slot := &rerankSlot{server: EmbeddingServer{URL: server.server.URL + "/v1/rerank"}, name: fmt.Sprintf("reranker %d", i+1)}
+		x.rerankers = append(x.rerankers, slot)
+		defer func() {
+			if slot.reranker != nil {
+				slot.reranker.Close()
+			}
+		}()
+	}
+	result := core.SemanticRetrievalResult{}
+	lookups := 0
+	x.attachRerank(&result, "retry", time.Now().Add(time.Second), func(ctx context.Context, notes []core.RerankNote) (map[string][2]int, error) {
+		lookups++
+		if lookups > 1 {
+			return nil, context.DeadlineExceeded
+		}
+		return nil, nil
+	})
+	notes := []core.RerankNote{{RecordID: "one", Body: "a pear"}, {RecordID: "two", Body: "an apple"}}
+	for range 2 {
+		r, err := result.Rerank(t.Context(), "apple", notes)
+		if err != nil || r.Algorithm != "server-rerank/1/fake-reranker" || len(r.Scores) != 2 || r.Scores[0] >= r.Scores[1] {
+			t.Fatalf("rerank: %+v %v", r, err)
+		}
+	}
+	if lookups != 1 || a.reranks() != 1 {
+		t.Fatal("retry repeated a passage lookup or scoring")
+	}
+	// A second server reporting a different model cannot silently take over.
+	x.states["reranker 1"] = serverState{state: "ready", model: "changed-reranker"}
+	if _, err := x.rerankWith(t.Context(), x.rerankers[1], "apple", []string{"pear", "apple"}); !errors.Is(err, errRerankMismatch) {
+		t.Fatalf("accepted mismatched reranker: %v", err)
+	}
+}

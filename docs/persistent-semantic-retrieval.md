@@ -287,9 +287,9 @@ width are kept. Indexing runs in the background and the API checks the model
 regularly. If the server's model or the text preparation changes, a new
 generation builds by itself. If the model changed under the same name and width,
 each batch is checked before publication and suspect work since the last good check is discarded. A refused note is retried after a short delay. While a generation builds,
-search uses the newest ready generation of the same model and question form. If
-there is none, search uses the built-in index (when one is configured) and then
-keywords. The API keeps the current generation and the newest other ready one.
+search uses the newest ready generation of the same model and question form. A compatible backup can also keep serving the previous generation while the
+primary rebuilds. If no server can answer, search reserves time for the
+built-in index (when configured), then falls back to keywords. The API keeps the current generation and the newest other ready one.
 So `off` followed by `use` with the same server again does not need a full
 rebuild. Only notes written or changed in the meantime are indexed. Every
 deletion or exclusion removes a note's vectors from every generation in the
@@ -315,7 +315,9 @@ scored as "head+best". A note that is not indexed yet sends its first passage,
 with no embedding call. You can repeat `--rerank` for servers that run the same
 model. A search uses the one with the fewest of the API's requests in flight,
 so scores from two servers never mix in one ranking. If that server fails, the
-search tries the next one and reports the switch. Each reranker has its own state in `status`. The time
+search tries the next one and reports the switch. A secondary reranker whose
+reported model differs from the first server's last observed model is skipped.
+Each reranker has its own state in `status`. The time
 limit counts from the start of the search, including time spent waiting for a
 reranker. If no reranker answers in time, the search keeps its original order
 and gives a warning. The receipt seals the rerank identity and each note's rank,
