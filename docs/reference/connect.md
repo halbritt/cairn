@@ -131,6 +131,39 @@ separately. Claude Code has no generated allowlist, so read-only is not
 enforced there and preview says so. Neither client's own approval prompts are
 inspected.
 
+## Add messaging
+
+Connect serves memory tools only. It does not register sessions or deliver
+inbox messages. For a profile connection (`--profile NAME --collection NAME`)
+that connect wrote, apply returns `data.messaging` with the steps that add
+messaging through the [Cairn plugin](../../internal/plugininstall/README.md)
+for the same account, profile and collection. Nothing runs until you run the
+steps:
+
+1. `cairn connect undo --state-dir DIR --receipt RECEIPT`. The plugin keeps
+   an existing memory-only Cairn entry memory-only and never widens it, so
+   this connection is undone first.
+2. `cairn plugin install HARNESS --home HOME --profile NAME --collection NAME`.
+3. For Codex, approve the Cairn hooks in `/hooks`. Claude Code needs no
+   approval.
+4. `cairn plugin status`. Expect access `messaging` and inbox `true`. If the
+   installation is pending, run `cairn plugin switch HARNESS --home HOME`.
+5. Restart the client's sessions.
+
+Paths in the steps are quoted for the shell. The steps also state the scope.
+For Codex, the plugin serves the same `CODEX_HOME` as the connection. For
+Claude Code it is wider: the plugin serves every project of the Claude Code
+account (`CLAUDE_CONFIG_DIR`, or `~/.claude` when connect's home is your home
+directory), not only the connected project.
+
+If plugin install refuses, it names the setting it cannot carry over and
+changes nothing. Resolve it, or connect memory again with preview and apply.
+`cairn plugin undo HARNESS --home HOME` removes the plugin later.
+
+There are no messaging steps for a practice connection, because the plugin
+cannot use a practice profile, or for an entry that connect found already in
+place and did not write. Remove that entry with the client's own tools first.
+
 ## Undo and status
 
 Undo restores the backup, or removes a file that was absent before, only while

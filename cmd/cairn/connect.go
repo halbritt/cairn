@@ -52,6 +52,8 @@ Refused, with the existing alternative: Claude user or local scope (use
 claude-config with claude mcp add-json), OpenCode, Agy, Hermes, Muse and the
 Windows plugins (use their generators or guides), and messaging or
 documentarian facades (use codex-config or claude-config and merge manually).
+For messaging, apply's data.messaging lists the steps that move a profile
+connection to cairn plugin install with the same profile and collection.
 
 Tools: memory serves the ten memory tools; read-only lists seven of them in the
 Codex allowlist (no cairn_remember, cairn_edit or cairn_assess). Claude Code
@@ -682,7 +684,8 @@ func applyResult(stateDir string, receipt connectReceipt, changed bool, state st
 	} else {
 		next = append(next, "undo: nothing to restore; connect did not write this entry")
 	}
-	return map[string]any{"receipt": receipt, "changed": changed, "state": state, "next": next}
+	return map[string]any{"receipt": receipt, "changed": changed, "state": state, "next": next,
+		"messaging": connectMessaging(stateDir, receipt)}
 }
 
 // repeatApply handles a plan whose file already holds the generated entry. It

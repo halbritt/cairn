@@ -823,6 +823,63 @@ func TestConnectPreviewOffersNoChmodForLinks(t *testing.T) {
 	}
 }
 
+// CAIRN-1108: a profile connection serves memory only. Apply names the exact
+// steps that add messaging through the plugin for the same profile and
+// collection, starting with undoing this connection, whose step works.
+func TestConnectApplyNamesTheMessagingSetup(t *testing.T) {
+	f := newPracticeFixture(t)
+	cairnHome := filepath.Join(f.base, "cairn home")
+	mkdirMode(t, cairnHome, 0o700)
+	mkdirMode(t, filepath.Join(cairnHome, "event-profiles"), 0o700)
+	writeFile(t, filepath.Join(cairnHome, "event-profiles", "example.token"), "synthetic", 0o600)
+	t.Setenv("CAIRN_HOME", cairnHome)
+	home := f.clientHome(t, "codex home")
+	writeFile(t, filepath.Join(home, "config.toml"), customCodexConfig, 0o600)
+	stateDir := filepath.Join(cairnHome, "connect")
+	preview := mustConnect(t, "preview", "--client", "codex", "--home", home, "--profile", "example", "--collection", "orchard")
+	applied := mustConnect(t, "apply", "--state-dir", stateDir, "--plan", field(t, preview, "plan", "plan_id").(string))
+	receipt := field(t, applied, "receipt", "receipt_id").(string)
+	if field(t, applied, "messaging", "available") != true {
+		t.Fatalf("no messaging setup: %v", applied["messaging"])
+	}
+	steps := []string{}
+	for _, step := range field(t, applied, "messaging", "steps").([]any) {
+		steps = append(steps, step.(string))
+	}
+	quoted := connectShellWord(home)
+	want := []string{
+		"cairn connect undo --state-dir " + connectShellWord(stateDir) + " --receipt " + receipt,
+		"cairn plugin install codex --home " + quoted + " --profile example --collection orchard",
+		"start Codex with CODEX_HOME=" + quoted + ", open /hooks and approve the Cairn hooks",
+		"cairn plugin status (expect access messaging, inbox true; if the state is pending, run cairn plugin switch codex --home " + quoted + ")",
+		"restart the client's sessions",
+	}
+	if !slices.Equal(steps, want) || quoted == home || connectShellWord(stateDir) == stateDir {
+		t.Fatalf("steps = %q\nwant %q", steps, want)
+	}
+	effect := field(t, applied, "messaging", "effect").(string)
+	if !strings.Contains(effect, "keeps an existing memory-only Cairn entry memory-only") || !strings.Contains(effect, "CODEX_HOME="+home) {
+		t.Fatalf("effect does not explain the undo or the scope: %s", effect)
+	}
+	if refused := field(t, applied, "messaging", "if_refused").(string); !strings.Contains(refused, "changes nothing") ||
+		!strings.Contains(refused, "cairn plugin undo codex --home "+quoted) {
+		t.Fatalf("no recovery: %s", refused)
+	}
+	// The first step is a working command that restores the original file.
+	mustConnect(t, "undo", "--state-dir", stateDir, "--receipt", receipt)
+	if text, _, _ := fileInfo(t, filepath.Join(home, "config.toml")); text != customCodexConfig {
+		t.Fatalf("undo did not restore the original configuration:\n%s", text)
+	}
+
+	// A practice connection cannot be carried to the plugin.
+	t.Setenv("CAIRN_HOME", "")
+	practiceHome := f.clientHome(t, "codex-practice")
+	_, practice := f.previewApply(t, "--client", "codex", "--home", practiceHome, "--practice", f.root, "--role", "recall")
+	if field(t, practice, "messaging", "available") != false || !strings.Contains(field(t, practice, "messaging", "reason").(string), "hosted profile") {
+		t.Fatalf("practice messaging = %v", practice["messaging"])
+	}
+}
+
 // chmod follows symbolic links. A group-writable home reached through a
 // linked --home or a linked parent gets the symbolic-link refusal and no
 // command, so preview never suggests changing a directory elsewhere.
