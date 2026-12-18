@@ -868,7 +868,15 @@ func (s *Store) publishEventInternalTx(ctx context.Context, tx pgx.Tx, req Publi
 			consumers = admission.Consumers
 		}
 		if singleWakePost(req) {
-			eligible, cErr := singleWakeEligibleTx(ctx, tx, singleWakeEvent{repo: req.Repo, topic: req.Destination.Name, campaign: req.Campaign, publisher: s.channel.Principal, kind: req.Kind, action: req.Action, urgency: urgencyStr, blocker: req.Blocker, sensitivity: sensitivity})
+			// Under enforcement, record exactly the set admission evaluated
+			// and charged; its first entry is the one delivery.
+			var eligible []string
+			var cErr error
+			if admission != nil {
+				eligible = admission.SingleWake
+			} else {
+				eligible, cErr = singleWakeEligibleTx(ctx, tx, singleWakeEvent{repo: req.Repo, topic: req.Destination.Name, campaign: req.Campaign, publisher: s.channel.Principal, kind: req.Kind, action: req.Action, urgency: urgencyStr, blocker: req.Blocker, sensitivity: sensitivity})
+			}
 			if cErr == nil {
 				cErr = recordSingleWakeTx(ctx, tx, id, eligible)
 			}

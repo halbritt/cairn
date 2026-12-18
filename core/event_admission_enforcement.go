@@ -37,6 +37,9 @@ type eventAdmissionSnapshot struct {
 	Consumers []string
 	Policy    EventAdmissionPolicyState
 	Closure   bool
+	// SingleWake is the eligible set of a single-wake post; Consumers holds
+	// its first entry. Publication records this exact set.
+	SingleWake []string
 }
 
 type eventProducerIdentity struct{ Principal, Owner string }
@@ -149,6 +152,12 @@ func (s *Store) checkEventAdmissionTx(ctx context.Context, tx pgx.Tx, req Publis
 			if err != nil {
 				return nil, err
 			}
+			// Every recorded member can receive the post over its lifetime
+			// through recovery, so the set is bounded like a topic fanout.
+			if int64(len(eligible)) > limits.MaxTopicRecipients {
+				return nil, admissionRefusal("topic_recipients", policy.Revision)
+			}
+			out.SingleWake = eligible
 			out.Consumers = append(out.Consumers, eligible[:min(1, len(eligible))]...)
 			break
 		}
