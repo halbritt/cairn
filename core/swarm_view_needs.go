@@ -394,7 +394,8 @@ const swarmTimedOutWaitAge = 24 * time.Hour
 
 // This is agent-board/server/cards.py's BLOCK at 5ccacf9. PostgreSQL returns
 // only the first capture. Neither the note's prose nor the block is exported.
-const swarmBoardCardFence = "^```board-card[ \t]*?\n(.*?)\n```[ \t]*$"
+const swarmBoardMarker = "```board-card"
+const swarmBoardCardFence = "^" + swarmBoardMarker + "[ \t]*?\n(.*?)\n```[ \t]*$"
 const swarmBoardCardBlock = "(?w)" + swarmBoardCardFence
 
 func (r *swarmNeedsReader) board(ctx context.Context, tx pgx.Tx) ([]SwarmNeed, error) {
@@ -404,6 +405,8 @@ func (r *swarmNeedsReader) board(ctx context.Context, tx pgx.Tx) ([]SwarmNeed, e
 	// when the board read the event through its independent position cursor.
 	// Only the fenced block is read in this transaction, and answered
 	// requests contribute no row, expiry, default or source to the snapshot.
+	// Old cardless requests and slot-free notices need no regex, transfer
+	// or sort. Never inspect the body when the source is unavailable.
 	origin := swarmSystemEvent
 	if r.factory {
 		origin = "''"
@@ -433,7 +436,10 @@ func (r *swarmNeedsReader) board(ctx context.Context, tx pgx.Tx) ([]SwarmNeed, e
 	LEFT JOIN cairn.memory_record m ON m.record_id=e.record_id
 	LEFT JOIN cairn.record_version v ON v.record_id=e.record_id AND v.version=e.version AND v.repo=e.repo
 	CROSS JOIN LATERAL (SELECT m.lifecycle='active' AND v.record_id IS NOT NULL AND v.payload_deleted_by IS NULL AS available) src
-	ORDER BY e.position DESC`, r.repo, r.principals, r.landing, swarmBoardCardBlock)
+	WHERE CASE WHEN src.available THEN
+		(e.kind='request' AND NOT e.answered AND e.created_at>$5) OR strpos(v.body,$6)>0
+		ELSE e.kind='request' AND NOT e.answered END
+	ORDER BY e.position DESC`, r.repo, r.principals, r.landing, swarmBoardCardBlock, r.now.Add(-swarmBoardDefaultTTL), swarmBoardMarker)
 	if err != nil {
 		return nil, err
 	}
@@ -470,7 +476,7 @@ func (r *swarmNeedsReader) board(ctx context.Context, tx pgx.Tx) ([]SwarmNeed, e
 			}
 			seenSlots[key] = true
 		}
-		if !show || !facts.keepUntil.IsZero() && !facts.keepUntil.After(r.now) {
+		if !show || (!facts.unknownExpiry() && !facts.keepUntil.After(r.now)) {
 			continue
 		}
 		switch {

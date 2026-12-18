@@ -733,6 +733,7 @@ func TestSwarmNeedsBoardRequestDefaultAndMaximumLifetimes(t *testing.T) {
 		f.exec(`UPDATE cairn.agent_event SET created_at=$2 WHERE event_id=$1`, event.EventID, publishedAt)
 		return event, publishedAt
 	}
+	publish("Already expired\n```board-card\n"+`{"expires_at":"0001-01-01T00:00:00Z"}`+"\n```", time.Hour)
 	oldCardless, _ := publish(cardless, 25*time.Hour)
 	oldLongTTL, _ := publish(longTTL, 101*time.Hour)
 	cardlessEvent, cardlessAt := publish(cardless, 23*time.Hour)
@@ -1041,5 +1042,11 @@ func TestSwarmNeedsBoardDelayedPoll(t *testing.T) {
 	}
 	if rows := read(end); len(rows) != 0 {
 		t.Fatalf("kept expired question: %+v", rows)
+	}
+	// An accepted slot replacement still wins after its own short lifetime.
+	const replacement = "New choice\n```board-card\n" + `{"slot":"fruit","ttl":60}` + "\n```"
+	swarmNeedsTestPublish(f, f.rootView, "notice", "topic", "agent-board", replacement, "")
+	if rows := read(end.Add(-time.Second)); len(rows) != 0 {
+		t.Fatalf("expired replacement resurrected an older slot: %+v", rows)
 	}
 }

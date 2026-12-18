@@ -91,7 +91,7 @@ func checkSwarmBoardCardFacts(t *testing.T, got swarmBoardCardFacts, published t
 	// The pinned reference polls at publication. Compare its result with
 	// the same cap applied to our upper bound, never to the live store.
 	expiry := got.keepUntil
-	if capAt := published.Add(swarmBoardMaxTTL); expiry.IsZero() || expiry.After(capAt) {
+	if capAt := published.Add(swarmBoardMaxTTL); got.unknownExpiry() || expiry.After(capAt) {
 		expiry = capAt
 	}
 	gotLifetime := expiry.Sub(published).Seconds()

@@ -31,9 +31,14 @@ const (
 
 type swarmBoardCardFacts struct {
 	certainty       swarmBoardCertainty
-	keepUntil       time.Time // Zero means no reliable upper bound.
+	keepUntil       time.Time
 	defaultDeclared bool
 	slot            string
+}
+
+func (f swarmBoardCardFacts) unknownExpiry() bool {
+	// A valid ISO date can be the zero instant (year one).
+	return f.certainty == swarmBoardUncertain && f.keepUntil.IsZero()
 }
 
 func swarmBoardCard(block *string, published time.Time) swarmBoardCardFacts {
