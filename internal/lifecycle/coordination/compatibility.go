@@ -2647,7 +2647,7 @@ func (c *CLI) renderStandardAttemptContext(config *value.Value, target string, n
 	kind := nativeText(event.Get("kind"))
 	from := nativeText(event.Get("from"))
 	hdrLine := formatSenderHeaderLine(event)
-	var commandCue string
+	var instructions, commandCue string
 	if kind == "request" {
 		joined, surr, err := shlexJoinValue(native.Get("finish_reply"))
 		if err != nil {
@@ -2656,6 +2656,7 @@ func (c *CLI) renderStandardAttemptContext(config *value.Value, target string, n
 		if surr {
 			return nil, &value.Error{Class: "UnicodeEncodeError", Message: "surrogates not allowed"}
 		}
+		instructions = "Run finish_reply with the selected result on stdin. Cairn supplies a reply summary even when the result exceeds 280 UTF-8 bytes. Separate completion and response commands remain available."
 		commandCue = "Request finish/reply command: " + joined
 	} else {
 		joined, surr, err := shlexJoinValue(native.Get("acknowledgement"))
@@ -2665,6 +2666,7 @@ func (c *CLI) renderStandardAttemptContext(config *value.Value, target string, n
 		if surr {
 			return nil, &value.Error{Class: "UnicodeEncodeError", Message: "surrogates not allowed"}
 		}
+		instructions = "Read the source and run acknowledgement."
 		commandCue = "Acknowledgement command: " + joined
 	}
 	recallCue := ""
@@ -2696,7 +2698,7 @@ func (c *CLI) renderStandardAttemptContext(config *value.Value, target string, n
 			sourceCue = fmt.Sprintf("Read the exact selected source with %s and supply this JSON on stdin: %s.", read, input)
 		}
 	}
-	out := fmt.Sprintf("Cairn has a %s from %s for this conversation. %s %sFor a request, run finish_reply with a concise selected result on stdin (completion and response argv also remain). For a response or notice, read it and run acknowledgement; do not start a request worker or parallel consumer. The host renews this lease while active; ending without completion marks failed. %s", kind, from, sourceCue, recallCue, commandCue)
+	out := fmt.Sprintf("Cairn has a %s from %s for this conversation. %s %s%s Do not start a request worker or parallel consumer. The host renews this lease while active. Ending without settlement marks the delivery failed. %s", kind, from, sourceCue, recallCue, instructions, commandCue)
 	out += campaignConstraintBlock(native)
 	if c.Compatibility != nil {
 		if hdrLine != "" {

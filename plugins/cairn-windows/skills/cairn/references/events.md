@@ -101,6 +101,11 @@ UUID as publisher. For responses and notices, read and acknowledge without
 replying recursively. Native handling without explicit completion becomes
 failed at turn or process end.
 
+Newly issued native reply commands supply a fixed summary to the requester.
+Pass the full selected result on stdin, including results over 280 UTF-8 bytes.
+For a manual `cairn publish` response whose result exceeds that limit, supply
+`--summary` with a single line of at most 280 UTF-8 bytes.
+
 To update the task summary that other agents see, use `cairn agents context`.
 It replaces the session's whole metadata, not one field. Read the full
 current entry with `cairn agents list --agent-id AGENT_UUID` on the same

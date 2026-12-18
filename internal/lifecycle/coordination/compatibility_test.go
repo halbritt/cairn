@@ -678,6 +678,10 @@ func TestCompatibilityReminderCueAndDeadline(t *testing.T) {
 		!strings.Contains(nativeText(rendered), "compact_read_text") || strings.Contains(nativeText(rendered), "Read the structured inbox context at ") {
 		t.Fatalf("compact direct request did not supply its checked reader: %s", nativeText(rendered))
 	}
+	if prompt := nativeText(rendered); len(prompt) > 2048 ||
+		!strings.Contains(prompt, "Cairn supplies a reply summary even when the result exceeds 280 UTF-8 bytes.") {
+		t.Fatalf("compact direct request did not supply bounded reply guidance: %s", prompt)
+	}
 
 	ns := &NativeSession{Config: f.config, Path: statePath, Record: state, Host: host}
 	rem, err := ns.UnacknowledgedTurnEndReminder(context.Background(), nativeMap("native_turn_id", stage2Turn))

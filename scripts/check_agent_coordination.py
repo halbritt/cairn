@@ -196,7 +196,9 @@ def check(binary, root, repo, api_call):
         assert context['agent_id'] == recipient['agent_id'] and context['schema'] == 'cairn.session-inbox/1'
         assert context['source'] == message['ref']
         assert all(p.stat().st_mode & 0o777 == 0o600 for p in contexts)
-        completed = subprocess.run(context['completion'], input='Selected native handling result', text=True,
+        result_body = 'Selected native handling result\n' + '界' * 100
+        assert len(result_body.encode('utf-8')) > 280
+        completed = subprocess.run(context['completion'], input=result_body, text=True,
             capture_output=True, check=True, timeout=10)
         assert json.loads(completed.stdout)['data']['state'] == 'handled'
         result_ref = json.loads(completed.stdout)['data']['result']
@@ -204,7 +206,13 @@ def check(binary, root, repo, api_call):
             capture_output=True, text=True, check=True, timeout=10)
         replied = json.loads(reply.stdout)['data']
         assert replied['from'] == recipient['inbox']
-        assert replied['causation_id'] == message['event_id']
+        requester_view = api_call('alice', 'event-status', replied['event_id'])['event']
+        assert requester_view['causation_id'] == message['event_id']
+        assert requester_view['ref'] == result_ref
+        summary = requester_view['summary']
+        assert 1 <= len(summary.encode('utf-8')) <= 280 and summary.splitlines() == [summary]
+        result_history = api_call('alice', 'history', raw=True, body=json.dumps(result_ref))
+        assert result_history['versions'][0]['body'] == result_body
         assert hook(second, dict(event, session_id='native-delivery', hook_event_name='Stop')) == {}
         assert api_call('alice', 'event-status', message['event_id'])['deliveries'][0]['state'] == 'handled'
         hook(second, dict(event, session_id='native-delivery', hook_event_name='SessionEnd'))

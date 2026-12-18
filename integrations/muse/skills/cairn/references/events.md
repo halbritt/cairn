@@ -98,6 +98,11 @@ publisher. For responses and notices, read and acknowledge without replying
 recursively. Native handling without explicit completion becomes failed at
 turn or process end.
 
+Newly issued native reply commands supply a fixed summary to the requester.
+Pass the full selected result on stdin, including results over 280 UTF-8 bytes.
+For a manual `cairn publish` response whose result exceeds that limit, supply
+`--summary` with a single line of at most 280 UTF-8 bytes.
+
 **Draining your own inbox when native delivery stalls.** Native delivery can
 starve a session that never goes idle, for example one whose turns all start
 from background-task notifications or Stop-hook goal loops. If the waiting-work
