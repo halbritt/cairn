@@ -199,7 +199,9 @@ func (s *Store) preflightLedgerLinkTx(ctx context.Context, tx pgx.Tx, camp TeamC
 	if _, inSubtree, isDispatch := dispatchSubtreeCaller(camp, nodes, caller); inSubtree && isDispatch && itemKind == "hold" && !s.channel.Operator && caller != camp.RootAgent {
 		return failure("AUTHORITY_DENIED", "dispatch cannot create or change holds; the lead decides holds")
 	}
-	if _, enrolled := nodes[owner]; !enrolled && owner != camp.RootAgent {
+	_, enrolled := nodes[owner]
+	inactive := !enrolled && owner != camp.RootAgent
+	if inactive || existed && isActiveLedgerItem(existing) {
 		status := journalLinkStatus(op, itemKind, itemStatus, existing.Status)
 		status, err = applyDispatchLedgerGuard(camp, nodes, caller, s.channel.Operator, itemKind, status, true)
 		if err != nil {
@@ -210,9 +212,11 @@ func (s *Store) preflightLedgerLinkTx(ctx context.Context, tx pgx.Tx, camp TeamC
 		if err != nil {
 			return err
 		}
-		if !canCloseLedgerItemWithInactiveOwner(camp, existing, owner, status) {
+		if inactive && !canCloseLedgerItemWithInactiveOwner(camp, existing, owner, status) {
 			return failure("INVALID_REQUEST", "ledger item owner must be an active member of this campaign")
 		}
+		_, err = s.checkLedgerCustodyTx(ctx, tx, existing, req, owner, status)
+		return err
 	}
 	return nil
 }

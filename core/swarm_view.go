@@ -115,17 +115,18 @@ type SwarmHold struct {
 // SwarmLedgerItem is a ledger row with its journal link. The link annotates an
 // event in the log; it never decides whether the event is in the log.
 type SwarmLedgerItem struct {
-	Kind        string     `json:"kind"`
-	ItemKey     string     `json:"item_key"`
-	Owner       string     `json:"owner"`
-	Status      string     `json:"status"`
-	Open        bool       `json:"open"`
-	Summary     string     `json:"summary"`
-	EventID     string     `json:"event_id,omitempty"`
-	DeliveryID  string     `json:"delivery_id,omitempty"`
-	DueAt       *time.Time `json:"due_at,omitempty"`
-	UpdatedAt   time.Time  `json:"updated_at"`
-	PlaneIssues []string   `json:"plane_issues,omitempty"`
+	Custody     *CampaignLedgerCustody `json:"custody,omitempty"`
+	Kind        string                 `json:"kind"`
+	ItemKey     string                 `json:"item_key"`
+	Owner       string                 `json:"owner"`
+	Status      string                 `json:"status"`
+	Open        bool                   `json:"open"`
+	Summary     string                 `json:"summary"`
+	EventID     string                 `json:"event_id,omitempty"`
+	DeliveryID  string                 `json:"delivery_id,omitempty"`
+	DueAt       *time.Time             `json:"due_at,omitempty"`
+	UpdatedAt   time.Time              `json:"updated_at"`
+	PlaneIssues []string               `json:"plane_issues,omitempty"`
 }
 
 // SwarmHandoff is one coordinator handoff, oldest first.
@@ -458,14 +459,14 @@ func (s *Store) swarmSnapshotTx(ctx context.Context, tx pgx.Tx, sc swarmScope, l
 	for _, it := range items {
 		open := swarmLedgerOpen(it.Kind, it.Status)
 		issues := SwarmPlaneIssues(it.ItemKey, it.Summary)
-		if open {
+		if open && (it.Custody == nil || !it.Custody.Available) {
 			holds[it.Owner] = append(holds[it.Owner], SwarmHold{Kind: it.Kind, ItemKey: it.ItemKey, Status: it.Status, Summary: it.Summary, DueAt: it.DueAt, UpdatedAt: it.UpdatedAt, PlaneIssues: issues})
 		}
 		if len(snap.Ledger) == swarmLedgerMax {
 			snap.LedgerTruncated = true
 			continue
 		}
-		snap.Ledger = append(snap.Ledger, SwarmLedgerItem{Kind: it.Kind, ItemKey: it.ItemKey, Owner: it.Owner, Status: it.Status, Open: open, Summary: it.Summary, EventID: it.EventID, DeliveryID: it.DeliveryID, DueAt: it.DueAt, UpdatedAt: it.UpdatedAt, PlaneIssues: issues})
+		snap.Ledger = append(snap.Ledger, SwarmLedgerItem{Custody: it.Custody, Kind: it.Kind, ItemKey: it.ItemKey, Owner: it.Owner, Status: it.Status, Open: open, Summary: it.Summary, EventID: it.EventID, DeliveryID: it.DeliveryID, DueAt: it.DueAt, UpdatedAt: it.UpdatedAt, PlaneIssues: issues})
 	}
 
 	for _, m := range sc.Campaign.Members {

@@ -85,6 +85,11 @@ func TestCampaignLedgerSuccessorPreservesInheritedReferences(t *testing.T) {
 		return snapshot.Assignments[0]
 	}
 	persisted := load(t)
+	// Custody is a live projection, excluded from the write receipt.
+	if persisted.Custody == nil || persisted.Custody.Holder != worker.Inbox || updated.Custody != nil {
+		t.Fatalf("unexpected custody after handoff: %+v %+v", persisted.Custody, updated.Custody)
+	}
+	updated.Custody = persisted.Custody
 	if !reflect.DeepEqual(persisted, updated) {
 		t.Fatalf("persisted assignment differs from the update: got %+v, want %+v", persisted, updated)
 	}

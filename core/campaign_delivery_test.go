@@ -488,7 +488,9 @@ func TestCampaignDeliveryDelayedAckKeepsMoveOwed(t *testing.T) {
 	if len(old.Ack) != 1 || old.Ack[0].Revision != 2 {
 		t.Fatalf("fixture did not capture the older render: %+v", old)
 	}
-	d.set(t, d.leadView, SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "a1", Owner: d.lead.Inbox, Summary: "Reassigned"})
+	// The old delivery is still outstanding when the work lease lapses.
+	d.f.exec(`UPDATE cairn.campaign_ledger_item SET custody_until=clock_timestamp()-interval '1 second' WHERE repo=$1 AND campaign=$2`, d.f.repo, d.campaign)
+	d.set(t, d.leadView, SetCampaignLedgerItemRequest{Kind: "assignment", ItemKey: "a1", Owner: d.lead.Inbox, Summary: "Reassigned", ExpectedRevision: 2})
 	d.ack(t, d.workerView, old, "")
 	moved := d.delta(t, d.workerView, 0, 0)
 	if !strings.Contains(moved.Text, "moved out of your view") || len(moved.Ack) != 1 || !moved.Ack[0].MovedOut {

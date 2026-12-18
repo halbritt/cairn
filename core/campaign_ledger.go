@@ -23,20 +23,21 @@ const (
 )
 
 type CampaignLedgerItem struct {
-	Repo       string            `json:"repo"`
-	Campaign   string            `json:"campaign"`
-	Kind       string            `json:"kind"`
-	ItemKey    string            `json:"item_key"`
-	Owner      string            `json:"owner"`
-	Status     string            `json:"status"`
-	Summary    string            `json:"summary"`
-	Detail     string            `json:"detail,omitempty"`
-	Source     *RecordVersionRef `json:"source,omitempty"`
-	EventID    string            `json:"event_id,omitempty"`
-	DeliveryID string            `json:"delivery_id,omitempty"`
-	Result     *RecordVersionRef `json:"result,omitempty"`
-	ResultRole string            `json:"result_role"`
-	DueAt      *time.Time        `json:"due_at,omitempty"`
+	Custody    *CampaignLedgerCustody `json:"custody,omitempty"`
+	Repo       string                 `json:"repo"`
+	Campaign   string                 `json:"campaign"`
+	Kind       string                 `json:"kind"`
+	ItemKey    string                 `json:"item_key"`
+	Owner      string                 `json:"owner"`
+	Status     string                 `json:"status"`
+	Summary    string                 `json:"summary"`
+	Detail     string                 `json:"detail,omitempty"`
+	Source     *RecordVersionRef      `json:"source,omitempty"`
+	EventID    string                 `json:"event_id,omitempty"`
+	DeliveryID string                 `json:"delivery_id,omitempty"`
+	Result     *RecordVersionRef      `json:"result,omitempty"`
+	ResultRole string                 `json:"result_role"`
+	DueAt      *time.Time             `json:"due_at,omitempty"`
 	// Constraint-only fields (kind == "constraint"); empty for other kinds.
 	ExpiresAt   *time.Time               `json:"expires_at,omitempty"`
 	CloseReason string                   `json:"close_reason,omitempty"`
@@ -300,16 +301,31 @@ func DeriveCampaignAgentSummary(camp TeamCampaign, principal string, items []Cam
 const campaignLedgerItemColumns = `repo, campaign, kind, item_key, owner, status, summary, detail, source_record_id::text, source_version, COALESCE(event_id::text, ''), COALESCE(delivery_id::text, ''), result_record_id::text, result_version, due_at, revision, updated_by, created_at, updated_at, result_role, expires_at, close_reason, replaces, supersedes_key, supersedes_revision`
 
 func scanCampaignLedgerItem(row pgx.Row) (CampaignLedgerItem, error) {
+	return scanLedgerRow(row, false)
+}
+
+func scanLedgerRow(row pgx.Row, withCustody bool) (CampaignLedgerItem, error) {
 	var it CampaignLedgerItem
 	var srcID, resID, supKey *string
 	var srcVer, resVer *int
 	var supRev *int64
-	err := row.Scan(
+	fields := []any{
 		&it.Repo, &it.Campaign, &it.Kind, &it.ItemKey, &it.Owner, &it.Status, &it.Summary, &it.Detail,
 		&srcID, &srcVer, &it.EventID, &it.DeliveryID, &resID, &resVer, &it.DueAt,
 		&it.Revision, &it.UpdatedBy, &it.CreatedAt, &it.UpdatedAt, &it.ResultRole,
 		&it.ExpiresAt, &it.CloseReason, &it.Replaces, &supKey, &supRev,
-	)
+	}
+	var leaseUntil *time.Time
+	if withCustody {
+		fields = append(fields, &leaseUntil)
+	}
+	err := row.Scan(fields...)
+	if withCustody && it.Kind != "constraint" && isActiveLedgerItem(it) {
+		it.Custody = &CampaignLedgerCustody{Available: leaseUntil == nil, LeaseUntil: leaseUntil}
+		if leaseUntil != nil {
+			it.Custody.Holder = it.Owner
+		}
+	}
 	if srcID != nil && srcVer != nil {
 		it.Source = &RecordVersionRef{RecordID: *srcID, Version: *srcVer}
 	}
@@ -344,7 +360,7 @@ func loadCampaignLedgerItemsTx(ctx context.Context, tx pgx.Tx, repo, campaign st
 		COALESCE(CASE WHEN de.event_id IS NOT NULL AND (de.sensitivity='shareable' OR $3) THEN i.delivery_id::text END, ''),
 		CASE WHEN rm.record_id IS NOT NULL AND rm.lifecycle='active' AND rv.payload_deleted_by IS NULL AND (rm.sensitivity='shareable' OR $3) THEN i.result_record_id::text END,
 		CASE WHEN rm.record_id IS NOT NULL AND rm.lifecycle='active' AND rv.payload_deleted_by IS NULL AND (rm.sensitivity='shareable' OR $3) THEN i.result_version END,
-		i.due_at, i.revision, i.updated_by, i.created_at, i.updated_at, i.result_role, i.expires_at, i.close_reason, i.replaces, i.supersedes_key, i.supersedes_revision
+		i.due_at, i.revision, i.updated_by, i.created_at, i.updated_at, i.result_role, i.expires_at, i.close_reason, i.replaces, i.supersedes_key, i.supersedes_revision, `+ledgerLeaseSQL+`
 		FROM cairn.campaign_ledger_item i
 		LEFT JOIN cairn.memory_record sm ON sm.record_id = i.source_record_id
 		LEFT JOIN cairn.record_version sv ON sv.record_id = i.source_record_id AND sv.version = i.source_version
@@ -360,7 +376,7 @@ func loadCampaignLedgerItemsTx(ctx context.Context, tx pgx.Tx, repo, campaign st
 	defer rows.Close()
 	out := []CampaignLedgerItem{}
 	for rows.Next() {
-		it, sErr := scanCampaignLedgerItem(rows)
+		it, sErr := scanLedgerRow(rows, true)
 		if sErr != nil {
 			return nil, sErr
 		}
@@ -862,13 +878,17 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 	if supersedes != nil {
 		supKeyPtr, supRevPtr = &supersedes.ItemKey, &supersedes.Revision
 	}
+	resetCustody, err := s.checkLedgerCustodyTx(ctx, tx, existing, req, owner, status)
+	if err != nil {
+		return empty, err
+	}
 	var out CampaignLedgerItem
 	if !existed {
 		out, err = scanCampaignLedgerItem(tx.QueryRow(ctx, `INSERT INTO cairn.campaign_ledger_item(repo, campaign, kind, item_key, owner, status, summary, detail, source_record_id, source_version, event_id, delivery_id, result_record_id, result_version, due_at, revision, updated_by, result_role, expires_at, close_reason, replaces, supersedes_key, supersedes_revision) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid,$10,NULLIF($11,'')::uuid,NULLIF($12,'')::uuid,$13::uuid,$14,$15,1,$16,$17,$18,$19,$20,$21,$22) RETURNING `+campaignLedgerItemColumns,
 			req.Repo, req.Campaign, req.Kind, req.ItemKey, owner, status, summary, detail, srcID, srcVer, eventID, deliveryID, resID, resVer, dueAt, caller, resultRole, expiresAt, closeReason, replacesProse, supKeyPtr, supRevPtr))
 	} else {
-		out, err = scanCampaignLedgerItem(tx.QueryRow(ctx, `UPDATE cairn.campaign_ledger_item SET owner=$5, status=$6, summary=$7, detail=$8, source_record_id=$9::uuid, source_version=$10, event_id=NULLIF($11,'')::uuid, delivery_id=NULLIF($12,'')::uuid, result_record_id=$13::uuid, result_version=$14, due_at=$15, revision=revision+1, updated_by=$16, result_role=$17, expires_at=$18, close_reason=$19, replaces=$20, supersedes_key=$21, supersedes_revision=$22, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND kind=$3 AND item_key=$4 RETURNING `+campaignLedgerItemColumns,
-			req.Repo, req.Campaign, req.Kind, req.ItemKey, owner, status, summary, detail, srcID, srcVer, eventID, deliveryID, resID, resVer, dueAt, caller, resultRole, expiresAt, closeReason, replacesProse, supKeyPtr, supRevPtr))
+		out, err = scanCampaignLedgerItem(tx.QueryRow(ctx, `UPDATE cairn.campaign_ledger_item SET owner=$5, status=$6, summary=$7, detail=$8, source_record_id=$9::uuid, source_version=$10, event_id=NULLIF($11,'')::uuid, delivery_id=NULLIF($12,'')::uuid, result_record_id=$13::uuid, result_version=$14, due_at=$15, revision=revision+1, updated_by=$16, result_role=$17, expires_at=$18, close_reason=$19, replaces=$20, supersedes_key=$21, supersedes_revision=$22, custody_until=CASE WHEN $23 THEN NULL ELSE custody_until END, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND kind=$3 AND item_key=$4 RETURNING `+campaignLedgerItemColumns,
+			req.Repo, req.Campaign, req.Kind, req.ItemKey, owner, status, summary, detail, srcID, srcVer, eventID, deliveryID, resID, resVer, dueAt, caller, resultRole, expiresAt, closeReason, replacesProse, supKeyPtr, supRevPtr, resetCustody))
 	}
 	if err != nil {
 		return empty, err
