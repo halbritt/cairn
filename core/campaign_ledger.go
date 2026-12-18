@@ -209,6 +209,21 @@ func isActiveLedgerItem(item CampaignLedgerItem) bool {
 	}
 }
 
+func canCloseLedgerItemWithInactiveOwner(camp TeamCampaign, existing CampaignLedgerItem, owner, status string) bool {
+	if existing.Owner != owner || !isActiveLedgerItem(existing) || !validLedgerKindAndStatus(existing.Kind, status) {
+		return false
+	}
+	if isActiveLedgerItem(CampaignLedgerItem{Kind: existing.Kind, Status: status}) {
+		return false
+	}
+	for _, member := range camp.Members {
+		if member.Member == owner && !member.Active {
+			return true
+		}
+	}
+	return false
+}
+
 func computeLedgerCounts(items []CampaignLedgerItem) CampaignLedgerCounts {
 	var c CampaignLedgerCounts
 	for _, it := range items {
@@ -772,11 +787,10 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 	if !authorized {
 		return empty, failure("AUTHORITY_DENIED", "caller is not authorized to modify this campaign ledger item")
 	}
-	if _, enrolled := nodes[owner]; !enrolled && owner != camp.RootAgent {
-		return empty, failure("INVALID_REQUEST", "ledger item owner must be an active member of this campaign")
-	}
+	_, enrolled := nodes[owner]
+	activeOwner := enrolled || owner == camp.RootAgent
 
-	if journal && !isActiveLedgerItem(existing) {
+	if journal && activeOwner && !isActiveLedgerItem(existing) {
 		if _, typed := existing.TicketDetail(); typed {
 			// Late journal settlement records its own result and event.
 			// The ticket retains the exact evidence the Lead accepted.
@@ -792,6 +806,9 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 	status, detail, err = applyCampaignTicket(req, existing, existed, journal, status, detail)
 	if err != nil {
 		return empty, err
+	}
+	if !activeOwner && !canCloseLedgerItemWithInactiveOwner(camp, existing, owner, status) {
+		return empty, failure("INVALID_REQUEST", "ledger item owner must be an active member of this campaign")
 	}
 
 	if err = checkLedgerRefSensitivityTx(ctx, tx, req.Repo, camp.Sensitivity, dest.AllowLocal, src, "source"); err != nil {

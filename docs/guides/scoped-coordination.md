@@ -329,6 +329,9 @@ Deliverables view.
   hierarchy roles (`root` manages the campaign, a `lead` manages its subtree and escalates
   decisions/blockers, and a `worker` updates its own assignments and self-owned blockers
   or holds).
+- An authorized caller can close an open ledger item while retaining its inactive
+  campaign member as owner. Omit the owner or supply the existing owner explicitly.
+  Creation, reassignment, reopening, and other edits require an active owner.
 - Ledger mutations automatically refresh live `agent_session.metadata.task_summary` for
   affected sessions (and `cairn ledger sync-context --campaign CAMPAIGN_NAME` refreshes a
   newly resumed session explicitly).

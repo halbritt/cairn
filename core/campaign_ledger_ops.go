@@ -109,7 +109,21 @@ func hashCampaignIntent(v any) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func (s *Store) preflightLedgerLinkTx(ctx context.Context, tx pgx.Tx, camp TeamCampaign, itemKey, itemKind, itemStatus, defaultOwner string) error {
+// A late send or publish keeps an assignment that has already advanced.
+func journalLinkStatus(op, kind, explicit, current string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if op == "complete" {
+		return "completed"
+	}
+	if (op == "send" || op == "publish") && kind == "assignment" && (current == "" || current == "planned") {
+		return "dispatched"
+	}
+	return current
+}
+
+func (s *Store) preflightLedgerLinkTx(ctx context.Context, tx pgx.Tx, camp TeamCampaign, op, itemKey, itemKind, itemStatus, defaultOwner string) error {
 	if itemKey == "" {
 		return nil
 	}
@@ -186,7 +200,19 @@ func (s *Store) preflightLedgerLinkTx(ctx context.Context, tx pgx.Tx, camp TeamC
 		return failure("AUTHORITY_DENIED", "dispatch cannot create or change holds; the lead decides holds")
 	}
 	if _, enrolled := nodes[owner]; !enrolled && owner != camp.RootAgent {
-		return failure("INVALID_REQUEST", "ledger item owner must be an active member of this campaign")
+		status := journalLinkStatus(op, itemKind, itemStatus, existing.Status)
+		status, err = applyDispatchLedgerGuard(camp, nodes, caller, s.channel.Operator, itemKind, status, true)
+		if err != nil {
+			return err
+		}
+		req := SetCampaignLedgerItemRequest{Kind: itemKind, ItemKey: itemKey}
+		status, _, err = applyCampaignTicket(req, existing, existed, true, status, existing.Detail)
+		if err != nil {
+			return err
+		}
+		if !canCloseLedgerItemWithInactiveOwner(camp, existing, owner, status) {
+			return failure("INVALID_REQUEST", "ledger item owner must be an active member of this campaign")
+		}
 	}
 	return nil
 }
@@ -244,7 +270,7 @@ func (s *Store) reserveOrLoadJournal(ctx context.Context, repo, campaign, opKey,
 		if requireLeaseOnNew && leaseID == "" {
 			return out, camp, failure("INVALID_REQUEST", "lease_id is required on initial campaign "+opName)
 		}
-		if err = s.preflightLedgerLinkTx(ctx, tx, camp, itemKey, itemKind, itemStatus, defaultOwner); err != nil {
+		if err = s.preflightLedgerLinkTx(ctx, tx, camp, opName, itemKey, itemKind, itemStatus, defaultOwner); err != nil {
 			return out, camp, err
 		}
 		out.intentSHA256 = intentHash
@@ -358,7 +384,7 @@ func trimmedFallbackSummary(explicitSummary, body string) string {
 	return ""
 }
 
-func (s *Store) finalizeJournalAndLink(ctx context.Context, repo, campaign, opKey, opSens, itemKey, itemKind, explicitStatus, implicitStatus, defaultOwner, itemResultRole string, dest Destination, src *RecordVersionRef, eventID, deliveryID, replyEventID string, res *RecordVersionRef, fallbackSummary string) error {
+func (s *Store) finalizeJournalAndLink(ctx context.Context, repo, campaign, opKey, opSens, itemKey, itemKind, explicitStatus, defaultOwner, itemResultRole string, dest Destination, src *RecordVersionRef, eventID, deliveryID, replyEventID string, res *RecordVersionRef, fallbackSummary string) error {
 	tx, err := s.eventTransaction(repo).begin(ctx)
 	if err != nil {
 		return err
@@ -367,8 +393,8 @@ func (s *Store) finalizeJournalAndLink(ctx context.Context, repo, campaign, opKe
 	if err = lock(ctx, tx, "campaign-op:"+repo+":"+campaign+":"+s.channel.Principal+":"+opKey); err != nil {
 		return err
 	}
-	var curState string
-	if err = tx.QueryRow(ctx, `SELECT state FROM cairn.campaign_operation_journal WHERE repo=$1 AND campaign=$2 AND caller=$3 AND op_key=$4 FOR UPDATE`, repo, campaign, s.channel.Principal, opKey).Scan(&curState); err != nil {
+	var curState, op string
+	if err = tx.QueryRow(ctx, `SELECT state, operation FROM cairn.campaign_operation_journal WHERE repo=$1 AND campaign=$2 AND caller=$3 AND op_key=$4 FOR UPDATE`, repo, campaign, s.channel.Principal, opKey).Scan(&curState, &op); err != nil {
 		return err
 	}
 	if curState == "committed" {
@@ -384,16 +410,10 @@ func (s *Store) finalizeJournalAndLink(ctx context.Context, repo, campaign, opKe
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		status := explicitStatus
-		if status == "" && implicitStatus != "" {
-			// Do not regress an assignment that already advanced past planned on a late send/publish retry.
-			if !exists || itemKind != "assignment" || implicitStatus == "completed" || curStatus == "planned" {
-				status = implicitStatus
-			}
-		}
 		req := SetCampaignLedgerItemRequest{
 			Repo: repo, Campaign: campaign, Kind: itemKind, ItemKey: itemKey,
-			Status: status, Source: src, EventID: eventID, DeliveryID: deliveryID, Result: res, ResultRole: itemResultRole,
+			Status: journalLinkStatus(op, itemKind, explicitStatus, curStatus),
+			Source: src, EventID: eventID, DeliveryID: deliveryID, Result: res, ResultRole: itemResultRole,
 		}
 		if !exists {
 			if itemKind == "assignment" && defaultOwner != "" {
@@ -517,11 +537,7 @@ func (s *Store) CampaignPublish(ctx context.Context, req CampaignPublishRequest,
 		return AgentEvent{}, err
 	}
 	src := ev.Ref
-	implicitStatus := ""
-	if req.ItemKey != "" && (req.ItemKind == "" || req.ItemKind == "assignment") {
-		implicitStatus = "dispatched"
-	}
-	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, req.ItemKind, req.ItemStatus, implicitStatus, defOwner, "", dest, &src, ev.EventID, "", "", nil, ev.Summary); err != nil {
+	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, req.ItemKind, req.ItemStatus, defOwner, "", dest, &src, ev.EventID, "", "", nil, ev.Summary); err != nil {
 		return AgentEvent{}, err
 	}
 	return ev, nil
@@ -626,12 +642,8 @@ func (s *Store) CampaignSend(ctx context.Context, req CampaignSendRequest, dest 
 	if err != nil {
 		return empty, err
 	}
-	implicitStatus := ""
-	if req.ItemKey != "" && (req.ItemKind == "" || req.ItemKind == "assignment") {
-		implicitStatus = "dispatched"
-	}
 	fallbackSum := trimmedFallbackSummary(ev.Summary, req.Body)
-	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, req.ItemKind, req.ItemStatus, implicitStatus, defOwner, "", dest, &srcRef, ev.EventID, "", "", nil, fallbackSum); err != nil {
+	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, req.ItemKind, req.ItemStatus, defOwner, "", dest, &srcRef, ev.EventID, "", "", nil, fallbackSum); err != nil {
 		return empty, err
 	}
 	return CampaignSendResult{
@@ -718,7 +730,7 @@ func (s *Store) CampaignAck(ctx context.Context, req CampaignAckRequest, dest De
 	if err != nil {
 		return AgentDelivery{}, err
 	}
-	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, req.ItemKind, req.ItemStatus, "", "", "", dest, nil, deliv.Event.EventID, deliv.DeliveryID, "", nil, deliv.Event.Summary); err != nil {
+	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, req.ItemKind, req.ItemStatus, "", "", dest, nil, deliv.Event.EventID, deliv.DeliveryID, "", nil, deliv.Event.Summary); err != nil {
 		return AgentDelivery{}, err
 	}
 	return deliv, nil
@@ -864,12 +876,8 @@ func (s *Store) CampaignComplete(ctx context.Context, req CampaignCompleteReques
 		replyEvPtr = &replyEv
 		replyEvID = replyEv.EventID
 	}
-	implicitStatus := ""
-	if req.ItemKey != "" {
-		implicitStatus = "completed"
-	}
 	fallbackSum := trimmedFallbackSummary(req.Summary, req.Body)
-	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, "assignment", req.ItemStatus, implicitStatus, "", req.ItemResultRole, dest, nil, deliv.Event.EventID, deliv.DeliveryID, replyEvID, &resRef, fallbackSum); err != nil {
+	if err := s.finalizeJournalAndLink(ctx, repo, req.Campaign, req.OpKey, opSens, req.ItemKey, "assignment", req.ItemStatus, "", req.ItemResultRole, dest, nil, deliv.Event.EventID, deliv.DeliveryID, replyEvID, &resRef, fallbackSum); err != nil {
 		return empty, err
 	}
 	return CampaignCompleteResult{
