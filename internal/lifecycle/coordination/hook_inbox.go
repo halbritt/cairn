@@ -259,7 +259,8 @@ func (c *CLI) nativeWakeOwnsAdmission(ctx context.Context, config, state, wakeBi
 	if _, ok := wake.SelectCodexQueueEndpoint(harness, procRef); ok {
 		return true, opencodeReplay, nil
 	}
-	if _, ok := wake.SelectHermesQueueEndpoint(harness, procRef); ok {
+	if _, ok := wake.SelectHermesQueueEndpoint(harness, procRef); ok &&
+		!hermesQueueRefused(state, procVal, nativeText(state.Get("agent").Get("native_session_id"))) {
 		return true, opencodeReplay, nil
 	}
 	if harness == "opencode" {

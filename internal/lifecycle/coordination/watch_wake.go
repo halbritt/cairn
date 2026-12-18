@@ -793,6 +793,10 @@ func (c *CLI) prepareIdleWakeTransport(ctx context.Context, config, state, agent
 	harness := nativeText(config.Get("harness"))
 	if value.Truth(config.Get("claude_channel_dir")) || isNativeWakeHarness(harness) {
 		reason := refusal
+		if reason == "" && harness == wake.HarnessHermes &&
+			hermesQueueRefused(state, process, nativeText(agent.Get("native_session_id"))) {
+			reason = hermesNextTurnReason
+		}
 		if reason == "" {
 			reason = unavailableWakeReason(harness)
 		}
@@ -904,6 +908,9 @@ func (c *CLI) prepareHermesQueueWake(config, state, agent, process, sref *value.
 	nativeID, err := nativeRequired(agent, "native_session_id")
 	if err != nil {
 		return nil, err
+	}
+	if hermesQueueRefused(state, process, nativeText(nativeID)) {
+		return nil, nil
 	}
 	nativePop(state, "wake_refusal")
 	wakeRec := nativeMap("delivery_id", delivery, "request_id", reqID, "session", sref, "transport", wake.TransportHermesQueue, "endpoint", hermes, "native_id", nativeID, "status", "uncertain", "attempted_at", float64(c.clock().UnixNano())/1e9)
@@ -1237,7 +1244,7 @@ func (c *CLI) submitHermesQueueWake(ctx context.Context, config, wakeRec, proces
 			if errOut != nil {
 				_, _ = fmt.Fprintf(errOut, "Cairn presence %s: %v\n", nativeText(config.Get("binding")), err)
 			}
-			return nativeMap("unavailable", true), nil
+			return nativeMap("unavailable", true, "hermes_unsupported", hermesUnboundRoute(err)), nil
 		}
 		return nil, &CoordinationError{Code: "WAKE_UNCERTAIN", Message: err.Error(), Cause: err}
 	}
@@ -1350,6 +1357,9 @@ func (c *CLI) recordSubmittedIdleWake(ctx context.Context, config *value.Value, 
 			nativePop(state, "idle_wake")
 			if value.Truth(outcome.Get("opencode_unsupported")) {
 				state.Set("opencode_unsupported", nativeMap("pid", proc.Get("pid"), "start", proc.Get("start"), "boot", proc.Get("boot")))
+			}
+			if value.Truth(outcome.Get("hermes_unsupported")) {
+				state.Set("hermes_unsupported", hermesUnsupportedRecord(proc, nativeText(wakeRec.Get("native_id"))))
 			}
 			if err := c.writeState(path, state); err != nil {
 				return err

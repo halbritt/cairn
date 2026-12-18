@@ -81,6 +81,28 @@ its configured native channel; Hermes uses its native queue endpoint. The
 OpenCode 2 plugin has no idle-wake endpoint, so an idle OpenCode session waits
 for its next turn. These harnesses never fall back to terminal
 input when a native endpoint is missing. The native hook still owns the claim.
+
+The Hermes queue admits a wake only into a gateway session whose own turn bound
+a Telegram or Signal route. A Hermes LOCAL session (CLI, TUI or Desktop
+attached to the gateway) has no such route, and Hermes moves queued LOCAL
+automation to a compressed or reset successor, so Cairn never admits a wake
+there. Such a session waits for its next turn, where the hook adds pending work
+as ordinary context for that exact session. Cairn recognises it in two ways:
+
+- A canonical LOCAL session ID, `local-` followed by 64 lowercase hex digits.
+  No messaging session has that shape.
+- The plugin's definite refusal "no authorized bound messaging route", which
+  it gives before it records or admits anything. The watcher keeps it in
+  session state as `hermes_unsupported`: the process ID, start time, boot ID
+  and native session ID. A compressed successor has an ordinary timestamped
+  ID, and a restarted gateway has another process, so each is asked once
+  again.
+
+For these sessions the watcher reports `native_transport_unavailable` with the
+reason "Hermes session has no bound messaging route; delivery waits for its
+next turn". Every other Hermes queue result keeps its handling: an uncertain
+submission is retained and never resent, and a session mismatch or a missing
+endpoint is not recorded.
 Sessions without an enabled host capability wait for another
 boundary. Native delivery never starts a fresh worker to consume a conversation's inbox.
 
