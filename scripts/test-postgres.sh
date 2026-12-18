@@ -393,6 +393,10 @@ disposable scripts/check_harness_hooks.py
 disposable scripts/check_capture_background.py
 disposable scripts/check_capture_background_native.py
 disposable scripts/check_installation_hooks.py
+# A selected native check requires a real client and fails if it is missing.
+if [[ -n "$only" || "${CAIRN_TEST_PLUGIN_CLIENTS:-}" == 1 ]]; then
+    disposable scripts/check_hermes_installer_native.py
+fi
 shared scripts/check_agent_events.py "$test_root/cairn" "$test_root/event-home"
 shared scripts/check_delivery_health.py "$test_root/cairn" "$test_root/delivery-health-home"
 shared scripts/check_native_cancel.py "$test_root/cairn" "$test_root/native-cancel-home"

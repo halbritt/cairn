@@ -249,7 +249,17 @@ python3 -B scripts/test_hermes_lifecycle.py
 python3 -B scripts/test_hermes_coordination.py
 python3 -B scripts/test_r03_hermes_commands.py
 python3 -B scripts/test_r03_hermes_installer.py
+python3 -B scripts/test_hermes_installer_rerun.py
 ```
+
+To exercise the installer in a real Hermes conversation, set
+`CAIRN_HERMES_PYTHON` to the executable from the Hermes environment and
+`CAIRN_HERMES_ROOT` to its source directory, then run
+`mise run test:integration check_hermes_installer_native`. This check installs
+into a disposable home with a private PostgreSQL store and a scripted
+loopback model. It checks recall before and after reruns, the pinned
+command and messaging arguments, and refusal of a foreign lifecycle
+binding or changed socket. It leaves existing profiles and gateways alone.
 
 For installed Hermes coordination against a disposable PostgreSQL/API cluster,
 set `CAIRN_HERMES_PYTHON` and `CAIRN_HERMES_ROOT` when running
