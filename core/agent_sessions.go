@@ -12,7 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Metadata is reported context, not authentication or evidence of capability.
+// AgentMetadata is reported context, except for the store-derived LedgerSummary.
+// None of these fields authenticate the caller or establish capability.
 type AgentMetadata struct {
 	Harness        string   `json:"harness"`
 	Model          string   `json:"model,omitempty"`
@@ -21,6 +22,7 @@ type AgentMetadata struct {
 	ProjectAliases []string `json:"project_aliases,omitempty"`
 	Workspace      string   `json:"workspace"`
 	TaskSummary    string   `json:"task_summary,omitempty"`
+	LedgerSummary  string   `json:"ledger_summary,omitempty"`
 	State          string   `json:"state"`
 	DeliveryMode   string   `json:"delivery_mode"`
 }
@@ -196,6 +198,8 @@ func (s *Store) RegisterAgent(ctx context.Context, req RegisterAgentRequest, des
 	if req.RoleAttemptID != "" && validID(req.RoleAttemptID) != nil {
 		return AgentInstance{}, failure("INVALID_REQUEST", "role_attempt_id must be a canonical UUID")
 	}
+	// Ignore any echoed or caller-supplied ledger value before hashing the intent.
+	req.Metadata.LedgerSummary = ""
 	if err := req.Metadata.validate(); err != nil {
 		return AgentInstance{}, err
 	}
@@ -337,6 +341,8 @@ func (s *Store) UpdateAgent(ctx context.Context, req UpdateAgentRequest, dest De
 	if err := req.Session.Validate(); err != nil {
 		return AgentInstance{}, err
 	}
+	// Ignore any echoed or caller-supplied ledger value before hashing the intent.
+	req.Metadata.LedgerSummary = ""
 	if err := req.Metadata.validate(); err != nil {
 		return AgentInstance{}, err
 	}
@@ -359,7 +365,9 @@ func (s *Store) UpdateAgent(ctx context.Context, req UpdateAgentRequest, dest De
 		if current.ContextRevision != req.ExpectedRevision {
 			return AgentInstance{}, failure("VERSION_CONFLICT", "agent context changed; read current presence before updating")
 		}
-		return scanAgentSession(tx.QueryRow(ctx, `UPDATE cairn.agent_session SET metadata=$2,compaction_count=compaction_count+CASE WHEN $3 THEN 1 ELSE 0 END,first_compacted_at=COALESCE(first_compacted_at,CASE WHEN $3 THEN clock_timestamp() ELSE NULL END),context_revision=context_revision+1,last_seen=clock_timestamp(),expires_at=clock_timestamp()+interval '90 seconds' WHERE agent_id=$1 RETURNING `+agentSessionColumns, req.Session.AgentID, req.Metadata, req.Compacted))
+		metadata := req.Metadata
+		metadata.LedgerSummary = current.Metadata.LedgerSummary
+		return scanAgentSession(tx.QueryRow(ctx, `UPDATE cairn.agent_session SET metadata=$2,compaction_count=compaction_count+CASE WHEN $3 THEN 1 ELSE 0 END,first_compacted_at=COALESCE(first_compacted_at,CASE WHEN $3 THEN clock_timestamp() ELSE NULL END),context_revision=context_revision+1,last_seen=clock_timestamp(),expires_at=clock_timestamp()+interval '90 seconds' WHERE agent_id=$1 RETURNING `+agentSessionColumns, req.Session.AgentID, metadata, req.Compacted))
 	}, guard)
 	return s.withDocumentarianHint(ctx, instance, dest, err)
 }

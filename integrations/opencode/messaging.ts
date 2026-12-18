@@ -11,7 +11,7 @@ const messagingIdentityNote = " Your session inbox is found from this conversati
 type DirectoryAgent = {
   agent_id: string, ordinal: number, display_name: string, native_session_id?: string,
   inbox: string, execution_id: string, online?: boolean, stopped?: boolean, last_seen: string,
-  metadata?: { state?: string, harness?: string, model?: string, observed_model?: string, project?: string, task_summary?: string },
+  metadata?: { state?: string, harness?: string, model?: string, observed_model?: string, project?: string, task_summary?: string, ledger_summary?: string },
 }
 type DirectoryPage = { agents: DirectoryAgent[], next_after?: number, more?: boolean }
 type RecordRef = { record_id: string, version: number }
@@ -103,6 +103,7 @@ function derivedRequestID(requestID: string, purpose: string): string {
 
 function viewAgent(a: DirectoryAgent, withExecution: boolean) {
   const model = a.metadata?.model || a.metadata?.observed_model
+  const task = a.metadata?.ledger_summary || a.metadata?.task_summary
   return {
     display_name: a.display_name, agent_id: a.agent_id,
     ...(withExecution && a.execution_id ? { execution_id: a.execution_id } : {}),
@@ -112,7 +113,7 @@ function viewAgent(a: DirectoryAgent, withExecution: boolean) {
     ...(a.metadata?.harness ? { harness: a.metadata.harness } : {}),
     ...(model ? { model } : {}),
     ...(a.metadata?.project ? { project: a.metadata.project } : {}),
-    ...(a.metadata?.task_summary ? { task: a.metadata.task_summary } : {}),
+    ...(task ? { task } : {}),
     last_seen: a.last_seen,
   }
 }

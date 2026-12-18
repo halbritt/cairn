@@ -1241,3 +1241,14 @@ func TestSendAcceptsCampaignRoleAddressAndResolvedRouting(t *testing.T) {
 		t.Fatalf("expected malformed role/alpha to fail, got %+v %v", badRes, err)
 	}
 }
+
+func TestAgentsCompactTaskSlot(t *testing.T) {
+	a := core.AgentInstance{Metadata: core.AgentMetadata{TaskSummary: "session task", LedgerSummary: "ledger snapshot"}}
+	if got := viewAgent(a, false).Task; got != "ledger snapshot" {
+		t.Fatal(got)
+	}
+	a.Metadata.LedgerSummary = ""
+	if got := viewAgent(a, false).Task; got != "session task" {
+		t.Fatal(got)
+	}
+}

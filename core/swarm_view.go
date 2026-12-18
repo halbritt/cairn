@@ -94,6 +94,7 @@ type SwarmSession struct {
 	Project         string     `json:"project,omitempty"`
 	Workspace       string     `json:"workspace,omitempty"`
 	TaskSummary     string     `json:"task_summary,omitempty"`
+	LedgerSummary   string     `json:"ledger_summary,omitempty"`
 	NativeSessionID string     `json:"native_session_id,omitempty"`
 	StartedAt       time.Time  `json:"started_at"`
 	LastSeen        *time.Time `json:"last_seen,omitempty"`
@@ -281,7 +282,7 @@ func swarmSessionOf(a AgentInstance, generation int64, now time.Time) *SwarmSess
 	session := &SwarmSession{
 		Presence: presence, State: a.Metadata.State, Harness: a.Metadata.Harness, Model: a.Metadata.Model,
 		ObservedModel: a.Metadata.ObservedModel, Project: a.Metadata.Project, Workspace: a.Metadata.Workspace,
-		TaskSummary: a.Metadata.TaskSummary, NativeSessionID: a.NativeSessionID, StartedAt: a.StartedAt,
+		TaskSummary: a.Metadata.TaskSummary, LedgerSummary: a.Metadata.LedgerSummary, NativeSessionID: a.NativeSessionID, StartedAt: a.StartedAt,
 		CompactionCount: a.CompactionCount,
 	}
 	if presence != "online" {
@@ -482,7 +483,7 @@ func (s *Store) swarmSnapshotTx(ctx context.Context, tx pgx.Tx, sc swarmScope, l
 		if a, ok := sc.Sessions[row.AgentID]; ok {
 			row.Label = a.DisplayName
 			row.Session = swarmSessionOf(a, sc.Generation, sc.Now)
-			texts = append([]string{a.Metadata.TaskSummary}, texts...)
+			texts = append([]string{a.Metadata.TaskSummary, a.Metadata.LedgerSummary}, texts...)
 		}
 		row.PlaneIssues = SwarmPlaneIssues(texts...)
 		snap.Members = append(snap.Members, row)
@@ -922,14 +923,15 @@ type SwarmLandingCampaign struct {
 }
 
 type SwarmLandingSession struct {
-	AgentID     string    `json:"agent_id"`
-	Label       string    `json:"label"`
-	State       string    `json:"state,omitempty"`
-	Harness     string    `json:"harness,omitempty"`
-	Model       string    `json:"model,omitempty"`
-	Project     string    `json:"project,omitempty"`
-	TaskSummary string    `json:"task_summary,omitempty"`
-	StartedAt   time.Time `json:"started_at"`
+	AgentID       string    `json:"agent_id"`
+	Label         string    `json:"label"`
+	State         string    `json:"state,omitempty"`
+	Harness       string    `json:"harness,omitempty"`
+	Model         string    `json:"model,omitempty"`
+	Project       string    `json:"project,omitempty"`
+	TaskSummary   string    `json:"task_summary,omitempty"`
+	LedgerSummary string    `json:"ledger_summary,omitempty"`
+	StartedAt     time.Time `json:"started_at"`
 }
 
 // swarmEventOf is the envelope of a stored event as the page gets it.
@@ -1027,7 +1029,7 @@ func (s *Store) GetSwarmLanding(ctx context.Context, repo string) (SwarmLanding,
 		}
 		a := online[principal]
 		outside = append(outside, a)
-		out.Unaffiliated = append(out.Unaffiliated, SwarmLandingSession{AgentID: a.AgentID, Label: a.DisplayName, State: a.Metadata.State, Harness: a.Metadata.Harness, Model: a.Metadata.Model, Project: a.Metadata.Project, TaskSummary: a.Metadata.TaskSummary, StartedAt: a.StartedAt})
+		out.Unaffiliated = append(out.Unaffiliated, SwarmLandingSession{AgentID: a.AgentID, Label: a.DisplayName, State: a.Metadata.State, Harness: a.Metadata.Harness, Model: a.Metadata.Model, Project: a.Metadata.Project, TaskSummary: a.Metadata.TaskSummary, LedgerSummary: a.Metadata.LedgerSummary, StartedAt: a.StartedAt})
 	}
 	// The newest events that no active campaign claims, by the same
 	// attribution rule as a campaign's log, so that an event is on a

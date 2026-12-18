@@ -26,19 +26,19 @@ type StationSentDelivery struct {
 }
 
 type StationFacts struct {
-	Ledger                                           []SwarmHold
-	SentDeliveries                                   []StationSentDelivery
-	Operator                                         string
-	Identity                                         StationIdentity
-	Role, Task, Assignment, LastSent, Harness, Model string
-	Started                                          time.Time
-	Context                                          SwarmAgentContext
-	Queue, Held, Ended                               []StationDelivery
-	Remaining                                        int
-	Waits                                            []StationWait
-	Messages                                         []StationMessage
-	Replacements                                     []StationNotice
-	Requests                                         LineFacts
+	Ledger                                                          []SwarmHold
+	SentDeliveries                                                  []StationSentDelivery
+	Operator                                                        string
+	Identity                                                        StationIdentity
+	Role, Task, LedgerSummary, Assignment, LastSent, Harness, Model string
+	Started                                                         time.Time
+	Context                                                         SwarmAgentContext
+	Queue, Held, Ended                                              []StationDelivery
+	Remaining                                                       int
+	Waits                                                           []StationWait
+	Messages                                                        []StationMessage
+	Replacements                                                    []StationNotice
+	Requests                                                        LineFacts
 	// ToOwner are the open requests of this agent in the operator's inbox:
 	// the targets of "Reply" (owner decision 3).
 	ToOwner []StationOwnerRequest
@@ -104,12 +104,12 @@ func (s *Store) ReadSwarmStation(ctx context.Context, repo string, i StationIden
 	now := time.Time{}
 	f.Identity = i
 	f.Operator = s.channel.Principal
-	err = tx.QueryRow(ctx, `SELECT transaction_timestamp(),a.started_at,coalesce(a.metadata->>'harness',''),coalesce(nullif(a.metadata->>'observed_model',''),a.metadata->>'model',''),coalesce(a.metadata->>'task_summary',''),
+	err = tx.QueryRow(ctx, `SELECT transaction_timestamp(),a.started_at,coalesce(a.metadata->>'harness',''),coalesce(nullif(a.metadata->>'observed_model',''),a.metadata->>'model',''),coalesce(a.metadata->>'task_summary',''),coalesce(a.metadata->>'ledger_summary',''),
  coalesce(m.campaign,''),coalesce(m.role,''),coalesce((SELECT summary FROM cairn.campaign_ledger_item l WHERE l.repo=a.repo AND l.campaign=m.campaign AND l.owner='agent/'||a.agent_id AND l.kind='assignment' AND l.status IN ('planned','dispatched','in_progress','review') ORDER BY updated_at DESC,item_key LIMIT 1),''),
  coalesce((SELECT `+lineEnvelopeSummary+` FROM cairn.agent_event e WHERE e.repo=a.repo AND e.publisher='agent/'||a.agent_id ORDER BY e.created_at DESC,e.position DESC LIMIT 1),'')
  FROM cairn.agent_session a LEFT JOIN LATERAL (`+stationMembership+`) m ON true
  WHERE a.repo=$1 AND a.agent_id=$2 AND a.execution_id=$3 AND a.database_generation=$4 AND a.database_generation=(SELECT generation FROM cairn.retrieval_generation WHERE singleton)
- AND NOT a.stopped AND a.expires_at>transaction_timestamp() AND 'agent-'||a.ordinal=$5`, repo, i.ID, i.Execution, i.Generation, i.Label).Scan(&now, &f.Started, &f.Harness, &f.Model, &f.Task, &f.Identity.Campaign, &f.Role, &f.Assignment, &f.LastSent)
+ AND NOT a.stopped AND a.expires_at>transaction_timestamp() AND 'agent-'||a.ordinal=$5`, repo, i.ID, i.Execution, i.Generation, i.Label).Scan(&now, &f.Started, &f.Harness, &f.Model, &f.Task, &f.LedgerSummary, &f.Identity.Campaign, &f.Role, &f.Assignment, &f.LastSent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return f, swarmDeliveryNotFound()
 	}

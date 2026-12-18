@@ -449,6 +449,9 @@ func (s *Store) resolveOrCreateSuccessorTx(ctx context.Context, tx pgx.Tx, req H
 		var meta AgentMetadata
 		if predPtr != nil {
 			meta = predPtr.Metadata
+			// Neither a predecessor's own report nor its last ledger snapshot
+			// describes what the new execution has reported.
+			meta.TaskSummary, meta.LedgerSummary = "", ""
 			meta.State = "idle"
 		}
 		if req.NewSession.Metadata != nil {

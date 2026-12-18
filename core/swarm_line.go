@@ -34,9 +34,9 @@ type LineLanding struct {
 	At                       time.Time
 }
 type LineMember struct {
-	Principal, Execution, Label, Role, Task, Sent string
-	LastSeen                                      time.Time
-	Online                                        bool
+	Principal, Execution, Label, Role, Task, LedgerSummary, Sent string
+	LastSeen                                                     time.Time
+	Online                                                       bool
 }
 type LineMessage struct {
 	ID                               string
@@ -130,7 +130,7 @@ func (s *Store) ReadSwarmLine(ctx context.Context, repo, kind, name string, gene
 	}
 	rows, err := tx.Query(ctx, lineMembersCTE+`
  SELECT member,coalesce(a.execution_id::text,''),coalesce('agent-'||a.ordinal,'Unregistered member'),role,
- coalesce(a.metadata->>'task_summary',''),coalesce(sent.summary,''),coalesce(a.last_seen,'epoch'),coalesce(`+plantOnline+`,false)
+ coalesce(a.metadata->>'task_summary',''),coalesce(a.metadata->>'ledger_summary',''),coalesce(sent.summary,''),coalesce(a.last_seen,'epoch'),coalesce(`+plantOnline+`,false)
  FROM members LEFT JOIN cairn.agent_session a ON a.repo=$1 AND 'agent/'||a.agent_id=member
  LEFT JOIN LATERAL (SELECT `+lineEnvelopeSummary+` summary FROM cairn.agent_event e WHERE e.repo=$1 AND e.publisher=member ORDER BY e.created_at DESC,e.position DESC LIMIT 1) sent ON true ORDER BY a.ordinal,member`, repo, now, generation, name, kind)
 	if err != nil {

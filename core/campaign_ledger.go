@@ -412,7 +412,7 @@ func syncCampaignAgentSummariesTx(ctx context.Context, tx pgx.Tx, camp TeamCampa
 			continue
 		}
 		summary := DeriveCampaignAgentSummary(camp, p, items)
-		_, err := tx.Exec(ctx, `UPDATE cairn.agent_session SET metadata = jsonb_set(metadata, '{task_summary}', to_jsonb($2::text), true), context_revision = context_revision + 1 WHERE agent_id = $1 AND repo = $3 AND NOT stopped AND ($4 = 'shareable' OR visibility = 'local')`,
+		_, err := tx.Exec(ctx, `UPDATE cairn.agent_session SET metadata = jsonb_set(metadata, '{ledger_summary}', to_jsonb($2::text), true), context_revision = context_revision + 1 WHERE agent_id = $1 AND repo = $3 AND NOT stopped AND ($4 = 'shareable' OR visibility = 'local')`,
 			agentID, summary, camp.Repo, camp.Sensitivity)
 		if err != nil {
 			return err
@@ -1112,7 +1112,7 @@ func (s *Store) SyncCampaignContext(ctx context.Context, req SyncCampaignContext
 			if camp.Sensitivity == "local" && sessVis != "local" {
 				return empty, failure("DESTINATION_PROHIBITED", "cannot write local campaign summary into hosted session metadata")
 			}
-			cur.Metadata.TaskSummary = summary
+			cur.Metadata.LedgerSummary = summary
 			updated, err := scanAgentSession(tx.QueryRow(ctx, `UPDATE cairn.agent_session SET metadata=$2,context_revision=context_revision+1,last_seen=clock_timestamp(),expires_at=clock_timestamp()+interval '90 seconds' WHERE agent_id=$1 RETURNING `+agentSessionColumns, sessionRef.AgentID, cur.Metadata))
 			if err != nil {
 				return empty, err

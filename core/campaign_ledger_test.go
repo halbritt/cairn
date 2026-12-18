@@ -96,17 +96,17 @@ func TestCampaignLedgerCoordinatorRebuildFromEmptyDirAndDerivedSummary(t *testin
 		t.Fatalf("CampaignComplete(slice-1): %+v %v", comp, err)
 	}
 
-	// Verify automatic session task_summary derivation on BOTH root's AND intermediate leadA's live AgentInstances!
+	// Verify automatic session ledger_summary derivation on BOTH root's AND intermediate leadA's live AgentInstances!
 	rootAgent, err := f.receiver.HeartbeatAgent(ctx, sessionRef(root), f.dest)
 	if err != nil {
 		t.Fatalf("HeartbeatAgent(root): %v", err)
 	}
-	if !strings.Contains(rootAgent.Metadata.TaskSummary, "campaign rebuild [root]: 1 active assignments (1 completed), 1 open blockers, 1 open decisions, 1 active holds") {
-		t.Fatalf("unexpected derived root task_summary: %q", rootAgent.Metadata.TaskSummary)
+	if !strings.Contains(rootAgent.Metadata.LedgerSummary, "campaign rebuild [root]: 1 active assignments (1 completed), 1 open blockers, 1 open decisions, 1 active holds") {
+		t.Fatalf("unexpected derived root ledger_summary: %q", rootAgent.Metadata.LedgerSummary)
 	}
 	leadAgent, err := f.receiver.HeartbeatAgent(ctx, sessionRef(leadA), f.dest)
-	if err != nil || !strings.Contains(leadAgent.Metadata.TaskSummary, "campaign rebuild [lead") {
-		t.Fatalf("expected derived leadA task_summary, got %+v %v", leadAgent, err)
+	if err != nil || !strings.Contains(leadAgent.Metadata.LedgerSummary, "campaign rebuild [lead") {
+		t.Fatalf("expected derived leadA ledger_summary, got %+v %v", leadAgent, err)
 	}
 
 	// Coordinator rebuild in a brand-new empty directory with ZERO private files (resumed execution)!
@@ -119,7 +119,7 @@ func TestCampaignLedgerCoordinatorRebuildFromEmptyDirAndDerivedSummary(t *testin
 	syncRes, err := freshView.SyncCampaignContext(ctx, SyncCampaignContextRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "rebuild",
 	}, f.dest)
-	if err != nil || syncRes.Agent == nil || !strings.Contains(syncRes.Agent.Metadata.TaskSummary, "campaign rebuild [root]") {
+	if err != nil || syncRes.Agent == nil || !strings.Contains(syncRes.Agent.Metadata.LedgerSummary, "campaign rebuild [root]") {
 		t.Fatalf("SyncCampaignContext(freshCoord): %+v %v", syncRes, err)
 	}
 	snap, err := freshView.GetCampaignLedger(ctx, GetCampaignLedgerRequest{Repo: f.repo, Campaign: "rebuild"}, f.dest)
@@ -434,7 +434,7 @@ func TestCampaignLedgerAuthorizationAndSensitivityIsolation(t *testing.T) {
 	}, f.dest)
 	requireCode(t, err, "AUTHORITY_DENIED")
 
-	// #5: Sensitivity isolation: shareable ledger refuses local source, local journal ops are hidden on hosted GetCampaignLedger, and local campaign refuses hosted session task_summary sync.
+	// #5: Sensitivity isolation: shareable ledger refuses local source, local journal ops are hidden on hosted GetCampaignLedger, and local campaign refuses hosted session ledger_summary sync.
 	localDst := Destination{Name: "local", AllowLocal: true}
 	localRec, err := rootView.Create(ctx, CreateRequest{
 		RequestID: uuid.NewString(),
@@ -629,5 +629,79 @@ func TestCampaignLedgerTransactionalStatusRefusalListsStatuses(t *testing.T) {
 	const want = "invalid status for ledger item kind decision (valid statuses are open, settled, superseded)"
 	if !errors.As(err, &refusal) || refusal.Code != "INVALID_REQUEST" || refusal.Message != want {
 		t.Fatalf("transactional refusal = %v, want INVALID_REQUEST with %q", err, want)
+	}
+}
+
+func TestCampaignLedgerPreservesReportedTasks(t *testing.T) {
+	ctx := context.Background()
+	f := newSwarmFixture(t, "task-reports")
+	worker, _ := f.member("assigned")
+	req := f.registration(nativeAgent{Binding: "unassigned"})
+	req.Metadata.LedgerSummary = "forged"
+	other := f.registerRequest(req, f.receiver, f.dest)
+	if other.Metadata.LedgerSummary != "" {
+		t.Fatal("registration accepted a caller-supplied ledger summary")
+	}
+	f.join(other)
+	current := func(a AgentInstance) AgentInstance {
+		t.Helper()
+		page, err := f.receiver.AgentDirectory(ctx, AgentDirectoryQuery{Repo: f.repo, AgentID: a.AgentID}, f.dest)
+		if err != nil || len(page.Agents) != 1 {
+			t.Fatalf("directory: %+v %v", page, err)
+		}
+		return page.Agents[0]
+	}
+	update := func(a AgentInstance, task string) (AgentInstance, error) {
+		meta := a.Metadata
+		meta.TaskSummary = task
+		meta.LedgerSummary = "forged"
+		return f.receiver.UpdateAgent(ctx, UpdateAgentRequest{RequestID: uuid.NewString(), Session: sessionRef(a), ExpectedRevision: a.ContextRevision, Metadata: meta}, f.dest)
+	}
+	worker, err := update(current(worker), "Check CAIRN-869")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := []AgentInstance{current(f.root), worker, current(other)}
+	if _, err := f.rootView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign, Kind: "assignment", ItemKey: "check", Owner: worker.Inbox, Status: "in_progress", Summary: "Verify CAIRN-870"}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := update(worker, "stale"); err == nil {
+		t.Fatal("accepted context revision from before ledger update")
+	}
+	for _, a := range before {
+		auto := current(a)
+		if auto.Metadata.TaskSummary != a.Metadata.TaskSummary || !strings.HasPrefix(auto.Metadata.LedgerSummary, "campaign task-reports [") || auto.ContextRevision != a.ContextRevision+1 || !auto.LastSeen.Equal(a.LastSeen) || !auto.ExpiresAt.Equal(a.ExpiresAt) {
+			t.Fatalf("ledger write changed report, presence or revision: before %+v after %+v", a, auto)
+		}
+		synced, err := f.view(sessionRef(a)).SyncCampaignContext(ctx, SyncCampaignContextRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign}, f.dest)
+		if err != nil || synced.Agent == nil || synced.DerivedContextSummary != auto.Metadata.LedgerSummary || synced.Agent.Metadata.LedgerSummary != auto.Metadata.LedgerSummary || synced.Agent.Metadata.TaskSummary != a.Metadata.TaskSummary || synced.Agent.ContextRevision != auto.ContextRevision+1 {
+			t.Fatalf("explicit sync: %+v %v", synced, err)
+		}
+		after, err := update(*synced.Agent, a.Metadata.TaskSummary)
+		if err != nil || after.Metadata.LedgerSummary != synced.DerivedContextSummary {
+			t.Fatalf("context update replaced ledger value: %+v %v", after, err)
+		}
+		i := StationIdentity{ID: a.AgentID, Execution: a.ExecutionID, Generation: a.DatabaseGeneration, Label: a.DisplayName, Campaign: f.campaign}
+		facts, err := f.op.ReadSwarmStation(ctx, f.repo, i)
+		if err != nil || facts.Task != a.Metadata.TaskSummary || facts.LedgerSummary != synced.DerivedContextSummary || (facts.Assignment != "") != (a.AgentID == worker.AgentID) {
+			t.Fatalf("station: %+v %v", facts, err)
+		}
+	}
+	line, err := f.op.ReadSwarmLine(ctx, f.repo, "campaign", f.campaign, worker.DatabaseGeneration)
+	if err != nil || len(line.Members) != 3 {
+		t.Fatalf("line: %+v %v", line, err)
+	}
+	for _, m := range line.Members {
+		want := map[string]string{f.root.Inbox: f.root.Metadata.TaskSummary, worker.Inbox: worker.Metadata.TaskSummary, other.Inbox: ""}
+		if task, ok := want[m.Principal]; !ok || task != m.Task || m.LedgerSummary == "" {
+			t.Fatalf("line member %+v", m)
+		}
+	}
+	restarted := f.register(nativeAgent{Binding: "assigned"})
+	if restarted.Metadata.LedgerSummary != "" || restarted.Metadata.TaskSummary != "" || restarted.ExecutionID == worker.ExecutionID {
+		t.Fatalf("reused stale context: %+v", restarted)
+	}
+	if _, err := f.view(sessionRef(worker)).SyncCampaignContext(ctx, SyncCampaignContextRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: f.campaign}, f.dest); err == nil {
+		t.Fatal("old execution synchronized the new one")
 	}
 }

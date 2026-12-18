@@ -59,7 +59,12 @@ func viewAgent(a core.AgentInstance, withExecution bool) agentView {
 	if model == "" {
 		model = a.Metadata.ObservedModel
 	}
-	view := agentView{DisplayName: a.DisplayName, AgentID: a.AgentID, Inbox: a.Inbox, Online: a.Online, Stopped: a.Stopped, State: a.Metadata.State, Harness: a.Metadata.Harness, Model: model, Project: a.Metadata.Project, Task: a.Metadata.TaskSummary, LastSeen: a.LastSeen}
+	// Keep one bounded task slot for existing compact directory consumers.
+	task := a.Metadata.LedgerSummary
+	if task == "" {
+		task = a.Metadata.TaskSummary
+	}
+	view := agentView{DisplayName: a.DisplayName, AgentID: a.AgentID, Inbox: a.Inbox, Online: a.Online, Stopped: a.Stopped, State: a.Metadata.State, Harness: a.Metadata.Harness, Model: model, Project: a.Metadata.Project, Task: task, LastSeen: a.LastSeen}
 	if withExecution {
 		view.ExecutionID = a.ExecutionID
 	}
