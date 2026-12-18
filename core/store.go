@@ -196,6 +196,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			if _, err = tx.Exec(ctx, string(contents)); err != nil {
+				var pgErr *pgconn.PgError
+				if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+					return failure("TIMEOUT", fmt.Sprintf("migration %d waited too long for a table lock held by running work; nothing was changed. Retry when the store is quieter", version))
+				}
 				return err
 			}
 			if _, err = tx.Exec(ctx, `INSERT INTO public.cairn_migration(version,digest) VALUES($1,$2)`, version, digest[:]); err != nil {
