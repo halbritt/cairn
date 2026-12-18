@@ -463,9 +463,14 @@ func (s Service) refreshSkill(ctx context.Context, opts InstallOptions, rec inst
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	cairnHome, err := s.codexCairnHome(rec.Harness)
+	if err != nil {
+		return err
+	}
 	files, err := pluginpkg.Render(opts.Assets, pluginpkg.Options{
 		Harness: string(rec.Harness), InstallationID: rec.ID, Access: string(rec.Access),
 		CairnPath: opts.CairnBinary, LifecyclePath: opts.LifecycleBinary, Collection: rec.Connection.Collection,
+		CairnHome: cairnHome,
 	})
 	if err != nil {
 		return err

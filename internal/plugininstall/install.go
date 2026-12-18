@@ -239,6 +239,24 @@ func (s Service) checkHookStore(t Target) error {
 	return nil
 }
 
+// codexCairnHome is the Cairn data directory a Codex package must name: the
+// store's parent when it is not the default HOME/.local/share/cairn, which is
+// all a Codex MCP server can find without CAIRN_HOME. Other harnesses pass
+// their environment on, and get "".
+func (s Service) codexCairnHome(h installation.Harness) (string, error) {
+	if h != installation.HarnessCodex {
+		return "", nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if s.Store.Dir == filepath.Join(home, ".local", "share", "cairn", "installations") {
+		return "", nil
+	}
+	return filepath.Dir(s.Store.Dir), nil
+}
+
 func (s Service) Install(ctx context.Context, opts InstallOptions) (result InstallResult, err error) {
 	opts.Target, err = opts.Target.canonical()
 	if err != nil {
@@ -327,8 +345,13 @@ func (s Service) Install(ctx context.Context, opts InstallOptions) (result Insta
 		}
 		p := s.publication(rec)
 		p.packages = make(map[string]installation.Package)
+		cairnHome, err := s.codexCairnHome(rec.Harness)
+		if err != nil {
+			return err
+		}
 		files, err := pluginpkg.Render(opts.Assets, pluginpkg.Options{Harness: string(rec.Harness), InstallationID: id,
-			Access: string(rec.Access), Collection: rec.Connection.Collection, CairnPath: opts.CairnBinary, LifecyclePath: opts.LifecycleBinary})
+			Access: string(rec.Access), Collection: rec.Connection.Collection, CairnPath: opts.CairnBinary, LifecyclePath: opts.LifecycleBinary,
+			CairnHome: cairnHome})
 		if err != nil {
 			return err
 		}

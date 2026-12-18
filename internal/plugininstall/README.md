@@ -72,6 +72,29 @@ capture is enabled, it sends a conversation excerpt to the Claude
 command-line program. Idle wake requires the existing watcher and the
 Claude channel flag, Codex launcher, Antigravity terminal launcher, or Hermes coordination plugin. Muse has no idle wake.
 
+## Codex with a custom Cairn data directory
+
+Codex starts plugin MCP servers without inheriting `CAIRN_HOME`. When you
+install with a data directory other than `~/.local/share/cairn`, the Codex
+runtime package sets `CAIRN_HOME` in the MCP server environment and in each
+hook command. Both read the same installation record. The package for the
+default directory is unchanged.
+
+Earlier packages installed with a custom directory omit this setting. Their
+MCP server can start without offering Cairn tools. Running install again
+preserves an active runtime package and its approvals. To replace that
+package, keep the same `CAIRN_HOME` and select the original account with
+`CODEX_HOME` throughout these steps.
+
+1. Run `cairn plugin undo codex --home "$CODEX_HOME"` and check the account
+   in `cairn plugin status`. If undo restored an earlier generation, repeat
+   undo and confirm the account is off.
+2. Run `cairn plugin install codex --home "$CODEX_HOME"` with the original
+   connection arguments.
+3. Open `/hooks` in that account and approve the new Cairn hooks. If status
+   reports a pending account, run
+   `cairn plugin switch codex --home "$CODEX_HOME"`.
+
 ## Tests
 
 ```sh

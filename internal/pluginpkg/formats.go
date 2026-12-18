@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-func renderShellPackages(harness string, runtime, skills Files, runtimeText, skillText string, mcp, hook []string) {
+func renderShellPackages(harness string, runtime, skills Files, runtimeText, skillText string, mcp, hook []string, cairnHome string) {
 	format := harnesses[harness]
 	runtimeManifest := metadata(RuntimeName, linuxVersion, runtimeText)
 	skillManifest := metadata(SkillName, linuxVersion, skillText)
@@ -27,12 +27,20 @@ func renderShellPackages(harness string, runtime, skills Files, runtimeText, ski
 	}
 	runtime.jsonFile(format.manifest, runtimeManifest)
 	skills.jsonFile(format.manifest, skillManifest)
-	runtime.jsonFile(format.mcp, withServer(mcpServer(mcp)))
+	server := mcpServer(mcp)
+	if cairnHome != "" {
+		server["env"] = object{"CAIRN_HOME": cairnHome}
+	}
+	runtime.jsonFile(format.mcp, withServer(server))
 
 	events := object{}
 	for _, event := range format.events {
 		argv := hookArgv(hook, event)
-		handler := object{"type": "command", "command": shellCommand(argv), "timeout": event.seconds}
+		command := shellCommand(argv)
+		if cairnHome != "" {
+			command = "export CAIRN_HOME=" + shellWord(cairnHome) + "; " + command
+		}
+		handler := object{"type": "command", "command": command, "timeout": event.seconds}
 		if harness == "codex" && (event.name == "SessionStart" || event.name == "UserPromptSubmit") {
 			handler["additionalContextLimit"] = 12000
 		}
@@ -60,9 +68,14 @@ func hookArgv(prefix []string, event hookEvent) []string {
 func shellCommand(argv []string) string {
 	words := make([]string, len(argv))
 	for i, arg := range argv {
-		words[i] = "'" + strings.ReplaceAll(arg, "'", "'\"'\"'") + "'"
+		words[i] = shellWord(arg)
 	}
 	return guardedExec(words[0], strings.Join(words, " "))
+}
+
+// shellWord quotes one word for POSIX sh.
+func shellWord(arg string) string {
+	return "'" + strings.ReplaceAll(arg, "'", "'\"'\"'") + "'"
 }
 
 // guardedExec exits quietly when Cairn's program is missing. Its own text has no

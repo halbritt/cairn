@@ -32,7 +32,7 @@ var testSource = fstest.MapFS{
 var linuxHarnesses = []string{"claude", "codex", "muse", "agy", "opencode", "hermes"}
 
 func fixtureOptions(harness, access string) Options {
-	return Options{harness, harness + "-3f9a2c", "/opt/cairn/bin/cairn", "/opt/cairn/bin/cairn-lifecycle", access, harness + "-collection"}
+	return Options{harness, harness + "-3f9a2c", "/opt/cairn/bin/cairn", "/opt/cairn/bin/cairn-lifecycle", access, harness + "-collection", ""}
 }
 
 func TestRenderedPackages(t *testing.T) {
@@ -365,6 +365,71 @@ func checkFiles(t *testing.T, tree fs.FS, rendered Files) {
 	for file := range rendered {
 		if _, err := fs.Stat(tree, file); err != nil {
 			t.Errorf("missing expected file %s: %v", file, err)
+		}
+	}
+}
+
+func TestCodexCustomCairnHomeReachesServerAndHooks(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(dir, "cairn home 'quoted' $HOME")
+	opts := fixtureOptions("codex", "messaging")
+	opts.LifecyclePath = filepath.Join(dir, "lifecycle")
+	if err := os.WriteFile(opts.LifecyclePath, []byte("#!/bin/sh\nprintf '%s|%s\\n' \"$CAIRN_HOME\" \"$*\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := Render(testSource, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.CairnHome = home
+	custom, err := Render(testSource, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var server struct {
+		MCPServers map[string]struct {
+			Command string
+			Args    []string
+			Env     map[string]string
+		}
+	}
+	if err := json.Unmarshal(custom[RuntimeName][".mcp.json"], &server); err != nil {
+		t.Fatal(err)
+	}
+	if got := server.MCPServers[serverName].Env; len(got) != 1 || got["CAIRN_HOME"] != home {
+		t.Fatalf("MCP server env = %v, want only CAIRN_HOME=%q", got, home)
+	}
+	if bytes.Contains(plain[RuntimeName][".mcp.json"], []byte("env")) || bytes.Contains(plain[RuntimeName]["hooks/hooks.json"], []byte("CAIRN_HOME")) {
+		t.Fatal("the default data directory must leave the package unchanged")
+	}
+	var hooks struct {
+		Hooks map[string][]struct{ Hooks []struct{ Command string } }
+	}
+	if err := json.Unmarshal(custom[RuntimeName]["hooks/hooks.json"], &hooks); err != nil {
+		t.Fatal(err)
+	}
+	command := hooks.Hooks["Stop"][0].Hooks[0].Command
+	// The hook exports the data directory over any CAIRN_HOME it inherits.
+	cmd := exec.Command("sh", "-c", command)
+	cmd.Env = append(os.Environ(), "CAIRN_HOME=/elsewhere")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := home + "|hook --installation codex-3f9a2c --event Stop\n"; string(out) != want {
+		t.Fatalf("hook ran with %q, want %q", out, want)
+	}
+	for _, harness := range []string{"claude", "muse", "agy", "opencode", "hermes"} {
+		other := fixtureOptions(harness, "messaging")
+		other.CairnHome = home
+		if _, err := Render(testSource, other); err == nil {
+			t.Errorf("%s accepted a Cairn data directory", harness)
+		}
+	}
+	for _, bad := range []string{"relative/cairn", home + "/", home + "/../cairn", dir + "//cairn", home + "/."} {
+		opts.CairnHome = bad
+		if _, err := Render(testSource, opts); err == nil {
+			t.Errorf("Cairn data directory %q was accepted", bad)
 		}
 	}
 }

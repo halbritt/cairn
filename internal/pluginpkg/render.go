@@ -125,6 +125,12 @@ type Options struct {
 	LifecyclePath  string
 	Access         string
 	Collection     string
+	// CairnHome, for Codex only, names a Cairn data directory other than
+	// the default HOME/.local/share/cairn. Codex starts MCP servers with a
+	// fixed set of variables that leaves out CAIRN_HOME, so the MCP server
+	// gets it in its env and the hook commands export it: both then read
+	// this installation's record. Empty keeps the default.
+	CairnHome string
 }
 
 // Render returns the Linux plugin packages. source is rooted at the assets
@@ -142,6 +148,9 @@ func Render(source fs.FS, opts Options) (Packages, error) {
 	}
 	if !programPath(opts.CairnPath) {
 		return nil, fmt.Errorf("Cairn program must have an absolute UTF-8 path without control characters")
+	}
+	if opts.CairnHome != "" && (opts.Harness != "codex" || !programPath(opts.CairnHome) || filepath.Clean(opts.CairnHome) != opts.CairnHome) {
+		return nil, fmt.Errorf("a Cairn data directory is set only for Codex, as a clean absolute UTF-8 path without control characters")
 	}
 	if opts.Harness != "hermes" && !programPath(opts.LifecyclePath) {
 		return nil, fmt.Errorf("lifecycle program must have an absolute UTF-8 path without control characters")
@@ -176,7 +185,7 @@ func Render(source fs.FS, opts Options) (Packages, error) {
 	hook := []string{opts.LifecyclePath, "hook", "--installation", opts.InstallationID}
 	switch opts.Harness {
 	case "claude", "codex", "agy":
-		renderShellPackages(opts.Harness, runtime, skills, runtimeText, skillText, mcp, hook)
+		renderShellPackages(opts.Harness, runtime, skills, runtimeText, skillText, mcp, hook, opts.CairnHome)
 	case "muse":
 		renderMuse(runtime, skills, runtimeText, skillText, names, mcp, hook)
 	case "opencode":

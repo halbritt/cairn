@@ -1400,3 +1400,24 @@ func TestPluginUndoChecksLegacyApprovalInStatus(t *testing.T) {
 		t.Fatalf("status did not reflect restored approval: %+v %v", st, err)
 	}
 }
+
+func TestCodexPackagesNameOnlyANonDefaultCairnHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	defaultStore := filepath.Join(home, ".local", "share", "cairn", "installations")
+	custom := filepath.Join(t.TempDir(), "cairn 'data' dir")
+	for _, tc := range []struct {
+		harness installation.Harness
+		store   string
+		want    string
+	}{
+		{installation.HarnessCodex, defaultStore, ""},
+		{installation.HarnessCodex, filepath.Join(custom, "installations"), custom},
+		{installation.HarnessClaude, filepath.Join(custom, "installations"), ""},
+	} {
+		got, err := Service{Store: &installation.Store{Dir: tc.store}}.codexCairnHome(tc.harness)
+		if err != nil || got != tc.want {
+			t.Errorf("%s with store %s: got %q, %v; want %q", tc.harness, tc.store, got, err, tc.want)
+		}
+	}
+}
