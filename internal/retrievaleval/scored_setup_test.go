@@ -90,7 +90,7 @@ func TestScoredSetupOrder(t *testing.T) {
 		t.Fatalf("the product's rerank form %+v differs from the scored one %+v", form, scores.Config)
 	}
 	scored := &passageSelector{setup: setup, v: vectors, head: form.HeadBytes}
-	compared, same10, same20, raw10, documents := 0, 0, 0, 0, 0
+	compared, same10, same20, raw10, documents, prior := 0, 0, 0, 0, 0, 0
 	for _, q := range questions {
 		top, ok := want[q.ID]
 		if !ok || q.Excluded != "" {
@@ -162,6 +162,13 @@ func TestScoredSetupOrder(t *testing.T) {
 			t.Errorf("%s: the product reranked %d notes the evaluation did not score", q.ID, missing)
 		}
 		ranked := DistinctBodies(got.RecordIDs, corpus.Canonical)
+		// Older evaluation files sorted across tiers. Count exact historical
+		// matches separately and compare the product to the same scores
+		// with the documented quoted-text preference restored.
+		if n := min(20, len(top)); slices.Equal(ranked[:min(n, len(ranked))], top[:n]) {
+			prior++
+		}
+		preferQuotedHead(corpus, q.Query, top, form.Notes)
 		if n := min(10, len(top)); slices.Equal(got.RecordIDs[:min(n, len(got.RecordIDs))], top[:n]) {
 			raw10++
 		}
@@ -172,8 +179,11 @@ func TestScoredSetupOrder(t *testing.T) {
 		}
 		if n := min(20, len(top)); slices.Equal(ranked[:min(n, len(ranked))], top[:n]) {
 			same20++
+		} else {
+			t.Errorf("%s: top 20 differs after preserving quoted text", q.ID)
 		}
 	}
+	t.Logf("unchanged historical top 20 for %d of %d", prior, compared)
 	t.Logf("%d questions, %d documents compared: same top 10 for %d (%d before naming copies canonically), same top 20 for %d", compared, documents, same10, raw10, same20)
 	if compared == 0 {
 		t.Fatal("no scored questions")

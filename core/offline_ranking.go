@@ -166,3 +166,11 @@ func (x *OfflineIndex) Rank(ctx context.Context, search OfflineSearch) (OfflineR
 	}
 	return out, nil
 }
+
+// OfflineLiteralMatcher exposes the compiler's quoted-text preference to
+// evaluators ordering cached scores. Offline queries have no entity or error
+// signature preferences.
+func OfflineLiteralMatcher(query string) func(string) bool {
+	literals := queryLiterals(query)
+	return func(body string) bool { return matchesLiteral(body, literals) }
+}

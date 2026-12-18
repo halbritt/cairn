@@ -603,6 +603,18 @@ func unjudgedCommand(s system, rerank string) string {
 	return cmd
 }
 
+// Hybrid search reranks within the existing quoted-text preference tier.
+// Preserve the order by score within each tier and leave the tail unchanged.
+func preferQuotedHead(c *Corpus, query string, ids []string, k int) {
+	if !strings.Contains(query, `"`) {
+		return
+	}
+	match := core.OfflineLiteralMatcher(query)
+	sort.SliceStable(ids[:min(len(ids), k)], func(i, j int) bool {
+		return match(c.ByID[ids[i]].Body) && !match(c.ByID[ids[j]].Body)
+	})
+}
+
 // addReranked adds, for every system and depth, the ranking whose first
 // depth entries are reordered by the reranker's cached scores.
 func addReranked(data, label, depths string, corpus *Corpus, questions []Question, systems []system, rankings map[string][][]string, covered map[string]int) ([]system, error) {
@@ -623,10 +635,16 @@ func addReranked(data, label, depths string, corpus *Corpus, questions []Questio
 				if err != nil {
 					return nil, fmt.Errorf("%s: %w", name, err)
 				}
+				if sys.channel == "hybrid" {
+					preferQuotedHead(corpus, q.Query, r, k)
+				}
 				rankings[name] = append(rankings[name], r)
 			}
 			identity := map[string]string{"reranker": label, "reranker_model": cache.Config.Model, "rerank_depth": strconv.Itoa(k),
 				"rerank_window_bytes": strconv.Itoa(cache.Config.WindowBytes), "rerank_server_models_sha256": cache.Config.ServerModels}
+			if sys.channel == "hybrid" {
+				identity["rerank_preference"] = "quoted-text/1"
+			}
 			if p := cache.Config.Passages; p != "" {
 				identity["rerank_passages"], identity["rerank_passage_setup"] = p, cache.Config.PassageSetup
 				if cache.Config.HeadBytes > 0 {

@@ -191,3 +191,12 @@ func TestRerankedSystemsCompareWithTheirBase(t *testing.T) {
 		t.Fatalf("pairs %s, want %s", got, want)
 	}
 }
+
+func TestHybridRerankHonorsQuotedHead(t *testing.T) {
+	c := &Corpus{ByID: map[string]*Note{"a": {Body: "near match"}, "b": {Body: "the exact phrase"}, "c": {Body: "exact phrase again"}, "d": {Body: "exact phrase outside the reranked head"}}}
+	ranked := []string{"a", "b", "c", "d"}
+	preferQuotedHead(c, `find "exact phrase"`, ranked, 3)
+	if fmt.Sprint(ranked) != "[b c a d]" {
+		t.Fatalf("quoted result order %v", ranked)
+	}
+}
