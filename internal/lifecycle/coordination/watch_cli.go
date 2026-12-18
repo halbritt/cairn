@@ -82,6 +82,8 @@ func (c *CLI) WatchCommand(ctx context.Context, a cliArgs, errOut io.Writer) (in
 		return 0, err
 	}
 	defer func() { _ = lease.Close() }()
+	reportCtx, stopReports := c.watchDirectWakeReports(ctx)
+	defer stopReports()
 	connStreak := 0
 	for !watchStopped(stopCh) {
 		started := c.monotonicSeconds()
@@ -109,7 +111,7 @@ func (c *CLI) WatchCommand(ctx context.Context, a cliArgs, errOut io.Writer) (in
 				return 0, err
 			}
 			configs = append(configs, cfg)
-			if err := c.WatchOnce(ctx, cfg, cycleLog); err != nil {
+			if err := c.WatchOnce(reportCtx, cfg, cycleLog); err != nil {
 				return 0, err
 			}
 		}
@@ -535,6 +537,9 @@ func (c *CLI) watchLiveAgentSession(ctx context.Context, config, state *value.Va
 	prepared, err := c.prepareIdleWake(ctx, config, state, path, cycle, errOut)
 	if err != nil {
 		return nil, nil, err
+	}
+	if prepared == nil {
+		reportDirectWakeSkip(ctx, config, state, sref, cycle)
 	}
 	if err := c.reportDeliveryObservation(ctx, config, state, path, prepared, cycle, errOut); err != nil {
 		return nil, nil, err

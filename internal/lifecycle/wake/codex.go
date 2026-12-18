@@ -737,9 +737,16 @@ func CodexEnqueue(ctx context.Context, endpoint string, process ProcessRef, nati
 // Enqueue admits the loaded conversation, submits thread/queue/add, and makes
 // one best-effort thread/queue/start attempt.
 func (c CodexQueueClient) Enqueue(ctx context.Context, endpoint string, process ProcessRef, nativeID, text, clientID string, owner procpeer.ClientOwner) (string, bool, error) {
+	queuedID, outcome, err := c.EnqueueOutcome(ctx, endpoint, process, nativeID, text, clientID, owner)
+	return queuedID, outcome == CodexStartStarted, err
+}
+
+// EnqueueOutcome reports the first start result separately from confirmation
+// that the queue accepted the submission.
+func (c CodexQueueClient) EnqueueOutcome(ctx context.Context, endpoint string, process ProcessRef, nativeID, text, clientID string, owner procpeer.ClientOwner) (string, string, error) {
 	ws, _, err := c.open(ctx, endpoint, process, owner)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	defer func() { _ = ws.Close() }()
 
@@ -751,9 +758,9 @@ func (c CodexQueueClient) Enqueue(ctx context.Context, endpoint string, process 
 	}
 	if err := rpc.admit(nativeID); err != nil {
 		if IsCodexQueueUnavailable(err) {
-			return "", false, err
+			return "", "", err
 		}
-		return "", false, &CodexQueueUnavailable{Message: fmt.Sprintf("native queue is not ready: %v", err), Cause: err}
+		return "", "", &CodexQueueUnavailable{Message: fmt.Sprintf("native queue is not ready: %v", err), Cause: err}
 	}
 
 	result, err := rpc.call("thread/queue/add", map[string]any{
@@ -763,41 +770,26 @@ func (c CodexQueueClient) Enqueue(ctx context.Context, endpoint string, process 
 	}, false)
 	if err != nil {
 		if IsCodexQueueUnavailable(err) || IsCodexQueueRefused(err) {
-			return "", false, err
+			return "", "", err
 		}
 		var queueErr *CodexQueueError
 		if errors.As(err, &queueErr) {
-			return "", false, queueErr
+			return "", "", queueErr
 		}
-		return "", false, &CodexQueueError{Message: "native queue outcome is uncertain; do not automatically resend", Cause: err}
+		return "", "", &CodexQueueError{Message: "native queue outcome is uncertain; do not automatically resend", Cause: err}
 	}
 
 	queued, ok := result["queuedSubmission"].(map[string]any)
 	if !ok || queued == nil {
-		return "", false, &CodexQueueError{Message: "native queue did not confirm this submission"}
+		return "", "", &CodexQueueError{Message: "native queue did not confirm this submission"}
 	}
 	gotClientID, _ := queued["clientUserMessageId"].(string)
 	queuedID, _ := queued["id"].(string)
 	if gotClientID != clientID || queuedID == "" {
-		return "", false, &CodexQueueError{Message: "native queue did not confirm this submission"}
+		return "", "", &CodexQueueError{Message: "native queue did not confirm this submission"}
 	}
 
-	started, err := rpc.call("thread/queue/start", map[string]any{
-		"threadId":           nativeID,
-		"queuedSubmissionId": queuedID,
-	}, true)
-	if err != nil || started == nil {
-		return queuedID, false, nil
-	}
-	turn, ok := started["turn"].(map[string]any)
-	if !ok || turn == nil {
-		return queuedID, false, nil
-	}
-	turnID, _ := turn["id"].(string)
-	if turnID == "" {
-		return queuedID, false, nil
-	}
-	return queuedID, true, nil
+	return queuedID, rpc.startOutcome(nativeID, queuedID), nil
 }
 
 // CodexStart retries only the start of one retained submission and reports
@@ -841,34 +833,36 @@ func (c CodexQueueClient) StartOutcome(ctx context.Context, endpoint string, pro
 	if err := rpc.admit(nativeID); err != nil {
 		return "", &CodexQueueUnavailable{Message: fmt.Sprintf("native queue is not ready: %v", err), Cause: err}
 	}
+	return rpc.startOutcome(nativeID, queuedID), nil
+}
 
-	started, err := rpc.call("thread/queue/start", map[string]any{
+func (r *codexRPC) startOutcome(nativeID, queuedID string) string {
+	started, err := r.call("thread/queue/start", map[string]any{
 		"threadId":           nativeID,
 		"queuedSubmissionId": queuedID,
 	}, true)
 	if err == nil {
 		if started == nil {
-			return CodexStartBusy, nil
+			return CodexStartBusy
 		}
 		if turn, ok := started["turn"].(map[string]any); ok && turn != nil {
 			if turnID, _ := turn["id"].(string); turnID != "" {
-				return CodexStartStarted, nil
+				return CodexStartStarted
 			}
 		}
-		return CodexStartUnknown, nil
+		return CodexStartUnknown
 	}
 
 	var refused *CodexQueueRefused
 	if errors.As(err, &refused) {
 		if refused.HasIntCode && refused.IntCode == CodexBusyCode && refused.HasStrMsg && refused.Message != "" {
 			if refused.Message == "queued submission not found: "+queuedID {
-				return CodexStartMissing, nil
+				return CodexStartMissing
 			}
-			return CodexStartRefused, nil
+			return CodexStartRefused
 		}
-		return CodexStartUnknown, nil
 	}
-	return CodexStartUnknown, nil
+	return CodexStartUnknown
 }
 
 var codexNativeStatusTypes = []string{"active", "idle", "systemError"}

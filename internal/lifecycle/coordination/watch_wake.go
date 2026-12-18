@@ -739,6 +739,7 @@ func (c *CLI) prepareIdleWakeAfterGuards(ctx context.Context, config, state, age
 			return nil, err
 		}
 		if canResume {
+			reserveDirectWakeStart(ctx, prior)
 			return nativeMap("wake", prior, "process", process), nil
 		}
 		tr := nativeText(prior.Get("transport"))
@@ -798,6 +799,13 @@ func (c *CLI) prepareIdleWakeTransport(ctx context.Context, config, state, agent
 	}
 	preparedNative, err := c.prepareNativeWake(ctx, config, state, agent, process, sref, ready, codexEndpoint, delivery, reqID, path)
 	if err != nil || preparedNative != nil {
+		if err == nil {
+			marker := preparedNative.Get("wake")
+			switch nativeText(marker.Get("transport")) {
+			case wake.TransportCodexQueue, wake.TransportClaudeChannel:
+				reportDirectWake(ctx, config, marker, "prepare", 0, "prepared")
+			}
+		}
 		return preparedNative, err
 	}
 	harness := nativeText(config.Get("harness"))
@@ -1106,22 +1114,33 @@ func (c *CLI) submitCodexQueueWake(ctx context.Context, config *value.Value, pat
 				}
 				so = "unavailable"
 			} else {
+				reportRetainedDirectWakeStart(ctx, config, wakeRec, wake.CodexStartUnknown)
 				return nil, &CoordinationError{Code: "WAKE_UNCERTAIN", Message: err.Error(), Cause: err}
 			}
 		}
+		reportRetainedDirectWakeStart(ctx, config, wakeRec, so)
 		return nativeMap("queued_id", nil, "started", so == "started", "start_outcome", so), nil
 	}
-	qid, started, err := wake.CodexEnqueue(ctx, ep, pref, nid, text, nativeText(wakeRec.Get("delivery_id")), owner)
+	client := wake.CodexQueueClient{}
+	qid, initialStart, err := client.EnqueueOutcome(ctx, ep, pref, nid, text, nativeText(wakeRec.Get("delivery_id")), owner)
 	if err != nil {
 		if wake.IsCodexQueueUnavailable(err) {
+			reportDirectWake(ctx, config, wakeRec, "submit", 0, "unavailable")
 			if errOut != nil {
 				_, _ = fmt.Fprintf(errOut, "Cairn presence %s: %v\n", nativeText(config.Get("binding")), err)
 			}
 			return nil, c.dropIdleWake(path, wakeRec)
 		}
+		if wake.IsCodexQueueRefused(err) {
+			reportDirectWake(ctx, config, wakeRec, "submit", 0, "refused")
+		} else {
+			reportDirectWake(ctx, config, wakeRec, "submit", 0, "uncertain")
+		}
 		return nil, &CoordinationError{Code: "WAKE_UNCERTAIN", Message: err.Error(), Cause: err}
 	}
-	return nativeMap("queued_id", qid, "started", started, "start_outcome", nil), nil
+	reportDirectWake(ctx, config, wakeRec, "submit", 0, "queued")
+	reportDirectWake(ctx, config, wakeRec, "start", 1, directWakeStartOutcome(initialStart))
+	return nativeMap("queued_id", qid, "started", initialStart == wake.CodexStartStarted, "start_outcome", nil), nil
 }
 
 func (c *CLI) submitClaudeChannelWake(ctx context.Context, config *value.Value, path string, wakeRec *value.Value, text string, errOut io.Writer) (*value.Value, error) {
@@ -1135,13 +1154,16 @@ func (c *CLI) submitClaudeChannelWake(ctx context.Context, config *value.Value, 
 	err := wake.WriteClaudeChannel(ctx, nativeText(wakeRec.Get("endpoint")), wakeProcessRef(wakeRec.Get("bridge")), wakeProcessRef(wakeRec.Get("parent")), text, meta)
 	if err != nil {
 		if wake.IsClaudeChannelUnavailable(err) {
+			reportDirectWake(ctx, config, wakeRec, "submit", 0, "unavailable")
 			if errOut != nil {
 				_, _ = fmt.Fprintf(errOut, "Cairn presence %s: %v\n", nativeText(config.Get("binding")), err)
 			}
 			return nil, c.dropIdleWake(path, wakeRec)
 		}
+		reportDirectWake(ctx, config, wakeRec, "submit", 0, "uncertain")
 		return nil, &CoordinationError{Code: "WAKE_UNCERTAIN", Message: err.Error(), Cause: err}
 	}
+	reportDirectWake(ctx, config, wakeRec, "submit", 0, "written")
 	return nativeMap("queued_id", nil, "started", true, "start_outcome", nil), nil
 }
 
