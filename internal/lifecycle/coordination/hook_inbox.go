@@ -248,12 +248,21 @@ func (c *CLI) nativeWakeOwnsAdmission(ctx context.Context, config, state, wakeBi
 	opencodePending := idleWake != nil && idleWake.Kind == value.Object &&
 		value.SameText(idleWake.Get("transport"), "opencode-queue") &&
 		nativeEqual(idleWake.Get("session"), ref)
+	// A Hermes wake marker for this exact session owns admission whatever
+	// its status, with or without a live endpoint, so ordinary delivery never
+	// duplicates a submitted or uncertain wake.
+	hermesPending := idleWake != nil && idleWake.Kind == value.Object &&
+		value.SameText(idleWake.Get("transport"), wake.TransportHermesQueue) &&
+		nativeEqual(idleWake.Get("session"), ref)
 	replay := state.Get("opencode_replay")
 	opencodeReplay := replay != nil && replay.Kind == value.Object && nativeEqual(replay.Get("session"), ref)
 	if value.Truth(state.Get("inbox_intent")) || !value.Truth(config.Get("idle_wakeup")) || value.Truth(wakeBinding) {
 		return false, opencodeReplay, nil
 	}
 	harness := nativeText(config.Get("harness"))
+	if harness == wake.HarnessHermes && hermesPending {
+		return true, opencodeReplay, nil
+	}
 	procVal := state.Get("process")
 	procRef := wakeProcessRef(procVal)
 	if _, ok := wake.SelectCodexQueueEndpoint(harness, procRef); ok {

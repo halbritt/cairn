@@ -130,9 +130,10 @@ reason "Hermes session has no bound messaging route; delivery waits for its
 next turn". Other Hermes queue results keep their handling:
 
 - An uncertain submission is retained and never resent.
-- A retained wake marker of any status still owns admission, so ordinary
-  delivery never duplicates it. This includes a marker written by an older
-  Cairn.
+- A retained Hermes wake marker of any status for the same agent execution
+  still owns admission, so ordinary delivery never duplicates it. This holds
+  even when the queue endpoint is gone, and includes a marker written by an
+  older Cairn.
 - A session mismatch or a missing endpoint is not recorded.
 
 The Cairn Hermes plugin discards the output of its turn-end hook, so a Hermes

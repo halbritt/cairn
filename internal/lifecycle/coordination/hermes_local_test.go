@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/halbritt/cairn/internal/lifecycle/value"
+	"github.com/halbritt/cairn/internal/lifecycle/wake"
 )
 
 const hermesLocalFixtureID = "local-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -322,6 +323,11 @@ func TestHookHermesTurnStartDropsRefusal(t *testing.T) {
 // and a live queue socket for the session's process, as a gateway has.
 func newHermesSocketScenario(t *testing.T, nativeID string) (*agyIdleScenario, func(string) string) {
 	t.Helper()
+	return newHermesHookScenario(t, nativeID, true)
+}
+
+func newHermesHookScenario(t *testing.T, nativeID string, socket bool) (*agyIdleScenario, func(string) string) {
+	t.Helper()
 	sc := newIdleScenario(t, "hermes", nativeID)
 	raw, err := os.ReadFile(sc.cfgPath)
 	if err != nil {
@@ -345,11 +351,15 @@ func newHermesSocketScenario(t *testing.T, nativeID string) (*agyIdleScenario, f
 		return nativeMap("pid", pid, "start", 9876, "state", "S", "parent", 1, "boot", "boot-1"), nil
 	}
 	path := filepath.Join("/tmp", fmt.Sprintf("cairn-hermes-%d.sock", pid))
-	listener, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
+	if socket {
+		listener, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close(); _ = os.Remove(path) })
+	} else if _, err := os.Lstat(path); err == nil {
+		t.Fatalf("unexpected bridge socket %s", path)
 	}
-	t.Cleanup(func() { _ = listener.Close(); _ = os.Remove(path) })
 	return sc, func(turn string) string {
 		return fmt.Sprintf(`{"session_id":%q,"cwd":%q,"host_pid":%d,"model":"m","turn_id":%q}`, nativeID, sc.root, pid, turn)
 	}
@@ -416,4 +426,84 @@ func TestHookHermesLocalTurnStartWithQueueEndpoint(t *testing.T) {
 			t.Fatalf("held marker did not keep ownership or was lost: claims %d, marker %v", sc.claims-claims, after.Get("idle_wake"))
 		}
 	})
+}
+
+// A Hermes wake marker for this exact session owns admission even with no
+// bridge socket (a restarted gateway, a removed endpoint), after custody and
+// binding are checked; another session's or transport's marker does not.
+func TestHermesMarkerOwnsAdmissionWithoutEndpoint(t *testing.T) {
+	f := newRetainedWakeFixture(t, "hermes")
+	f.seed(t, f.peer)
+	base, err := f.cli.read(f.path, SiteSessionRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := wake.SelectHermesQueueEndpoint("hermes", wakeProcessRef(base.Get("process"))); ok {
+		t.Fatal("fixture unexpectedly has a Hermes bridge socket")
+	}
+	other := nativeMap("agent_id", f.session.Get("agent_id"), "execution_id", "99999999-9999-4999-8999-999999999999")
+	cases := []struct {
+		name   string
+		marker *value.Value
+		extra  map[string]*value.Value
+		want   bool
+	}{
+		{"no marker", nil, nil, false},
+		{"uncertain", nativeMap("delivery_id", stage2Delivery, "session", f.session, "transport", wake.TransportHermesQueue, "status", "uncertain"), nil, true},
+		{"submitted", nativeMap("delivery_id", stage2Delivery, "session", f.session, "transport", wake.TransportHermesQueue, "status", "submitted"), nil, true},
+		{"refused", nativeMap("delivery_id", stage2Delivery, "session", f.session, "transport", wake.TransportHermesQueue, "status", "refused"), nil, true},
+		{"other execution", nativeMap("delivery_id", stage2Delivery, "session", other, "transport", wake.TransportHermesQueue, "status", "uncertain"), nil, false},
+		{"other transport", nativeMap("delivery_id", stage2Delivery, "session", f.session, "transport", wake.TransportOpenCodeQueue, "status", "uncertain"), nil, false},
+		{"claim in progress", nativeMap("delivery_id", stage2Delivery, "session", f.session, "transport", wake.TransportHermesQueue, "status", "uncertain"),
+			map[string]*value.Value{"inbox_intent": nativeMap("delivery_id", stage2Delivery)}, false},
+	}
+	for _, tc := range cases {
+		state := nativeClone(base)
+		if tc.marker != nil {
+			state.Set("idle_wake", tc.marker)
+		}
+		for k, v := range tc.extra {
+			state.Set(k, v)
+		}
+		if got := hookOwnsAdmission(t, f, state); got != tc.want {
+			t.Errorf("%s: owns %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Through the real hook with no bridge socket: a held Hermes marker blocks
+// ordinary delivery at TurnStart and stays in place.
+func TestHookHermesMarkerWithoutEndpointBlocksAndStays(t *testing.T) {
+	sc, payload := newHermesHookScenario(t, hermesLocalFixtureID, false)
+	sc.run(t, "TurnStart", payload("t1"))
+	sc.run(t, "TurnEnd", payload("t1"))
+	path, state := sc.statePath(t)
+	ref, err := sc.cli.sessionRef(state.Get("agent"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := nativeMap("delivery_id", "55555555-5555-4555-8555-555555555555", "session", ref,
+		"transport", wake.TransportHermesQueue, "native_id", hermesLocalFixtureID, "status", "uncertain", "attempted_at", 1.0)
+	state.Set("idle_wake", marker)
+	if err := sc.cli.writeState(path, state); err != nil {
+		t.Fatal(err)
+	}
+	sc.pending = 1
+	claims := sc.claims
+	sc.run(t, "TurnStart", payload("t2"))
+	_, after := sc.statePath(t)
+	if sc.claims != claims || sc.delivered(t) || !nativeEqual(after.Get("idle_wake"), marker) {
+		t.Fatalf("held marker without endpoint: claims %d, marker %v", sc.claims-claims, after.Get("idle_wake"))
+	}
+	// Without the marker the same session delivers ordinarily.
+	_, current := sc.statePath(t)
+	nativePop(current, "idle_wake")
+	if err := sc.cli.writeState(path, current); err != nil {
+		t.Fatal(err)
+	}
+	sc.run(t, "TurnEnd", payload("t2"))
+	sc.run(t, "TurnStart", payload("t3"))
+	if sc.claims == claims || !sc.delivered(t) {
+		t.Fatal("session without a marker did not deliver ordinarily")
+	}
 }
