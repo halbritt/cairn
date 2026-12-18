@@ -175,6 +175,11 @@ the original profile and a state filter such as `--state flushed`. The
 publications return `FEATURE_RETIRED`. For current notices see
 [routine deferral and compact delivery](../guides/scoped-coordination.md#6-optional-updates-quiet-or-deferred-notices).
 
+A patched Codex session that supplies a legacy owner-origin launch ID
+receives `FEATURE_RETIRED` during registration. It cannot receive ordinary
+inbox messages either. Start the session without the owner-origin flags
+using the [current launcher](../codex-lifecycle.md).
+
 Before upgrading or after restoring an older backup, use a compatible
 pre-retirement binary to disable an active feature. Settle queued notices
 under their original policy, verify admitted or flushed deliveries have

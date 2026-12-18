@@ -388,8 +388,8 @@ func TestUsageRefusals(t *testing.T) {
 		{[]string{"--disable-startup-update", "--config-toml", "rel.toml"}, "--config-toml must be an absolute path"},
 		{[]string{"--disable-startup-update", "--ensure-wrapper", "--codex", "/bin/true", "--config-toml", "/tmp/c.toml"}, "cannot combine --disable-startup-update and --ensure-wrapper"},
 		{[]string{"--codex", "/bin/true", "--config-toml", "/tmp/c.toml"}, "--config-toml requires --disable-startup-update"},
-		{[]string{"--codex", "/bin/true", "--owner-origin-manifest", "/m", "--"}, "owner-origin launches are not ported"},
-		{[]string{"--owner-origin-host-config=/h", "--codex", "/bin/true"}, "owner-origin launches are not ported"},
+		{[]string{"--codex", "/bin/true", "--owner-origin-manifest", "/m", "--"}, "owner-origin launches are retired"},
+		{[]string{"--owner-origin-host-config=/h", "--codex", "/bin/true"}, "owner-origin launches are retired"},
 	} {
 		var diagnostic bytes.Buffer
 		launcher := Launcher{Exec: func(string, []string, []string) error {

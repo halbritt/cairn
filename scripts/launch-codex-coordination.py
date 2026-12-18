@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Launch an interactive Codex TUI served by its own local app-server.
 
+Owner-origin flags are retired. Use them only with the historical runtime.
+Current stores reject their launch IDs during inbox registration.
+
 Ordinary interactive starts (bare TUI, prompt, resume, fork) run the TUI with
 --remote unix://SOCK so the conversation lives in that app-server and Cairn's
 native queue wakes reach it without terminal input. Every non-interactive

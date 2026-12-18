@@ -263,8 +263,8 @@ as `codex --remote unix://…`, forwards configuration options to both, and stop
 the app-server and removes the socket when the TUI ends or the launcher is
 signalled. Non-interactive subcommands (`exec`, `mcp`, `login`, …), `--help`,
 `--version` and any start that already names `--remote` exec the real codex
-unchanged. It does not select the owner-origin route; that stays with
-`scripts/launch-codex-coordination.py`.
+unchanged. The [owner-origin route](native-owner-origin.md) is retired. Omit both
+owner-origin options for ordinary inbox delivery.
 
 `codex update` is executed as a child process (with `SIGTERM`/`SIGHUP`/`SIGINT`
 forwarding) instead of `exec`, and after it exits `cairn-codex-launch`

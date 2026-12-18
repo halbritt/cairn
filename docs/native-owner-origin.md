@@ -11,8 +11,10 @@ for new work. No patched client can enable quiet delivery on a current store.
 
 ## Trust and input identity
 
-The coordination installer does not install this launcher; run
-`scripts/launch-codex-coordination.py` explicitly. With an explicit verified manifest, `scripts/launch-codex-coordination.py` generates a
+The legacy `scripts/launch-codex-coordination.py` owner-origin route requires
+a pre-retirement store. A current store rejects registration with its launch
+ID, which would also prevent ordinary inbox delivery for that session.
+With an explicit verified manifest, the legacy launcher generates a
 random 32-byte connection proof. Separate inherited Unix socket descriptors
 carry it to the app-server and TUI; only descriptor numbers appear in argv.
 The bounded frame contains the contract magic, proof, and exact private socket

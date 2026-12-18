@@ -7,8 +7,7 @@
 // `codex app-server --listen unix://SOCK` and then `codex --remote unix://SOCK`.
 // Every non-interactive subcommand, and any invocation that already names a
 // --remote endpoint, execs the real codex unchanged. The owner-origin route
-// (a patched Codex selected by manifest) is not ported: those options are
-// refused here and remain with the Python launcher.
+// (a patched Codex selected by manifest) is retired.
 package codexlaunch
 
 import (
@@ -343,7 +342,7 @@ func parse(args []string) (options, error) {
 			}
 			opts.configTOML = val
 		case name == "--owner-origin-manifest" || name == "--owner-origin-host-config":
-			return options{}, errors.New("owner-origin launches are not ported; use scripts/launch-codex-coordination.py")
+			return options{}, errors.New("owner-origin launches are retired, omit both owner-origin options")
 		default:
 			// The first argument that is not a launcher option starts the
 			// forwarded codex arguments.
