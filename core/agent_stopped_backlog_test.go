@@ -277,7 +277,7 @@ func TestStoppedNotificationCancelLockOrderAndReadCommittedRace(t *testing.T) {
 	}
 
 	// 1. Hold collection lock + FOR UPDATE OF d; start NotifyStoppedDeliveryPublisher.
-	// Prove it waits on collection lock BEFORE touching agent_delivery, and under
+	// Prove it waits on the collection lock before locking delivery rows and under
 	// ReadCommitted observes cancellation committed before lock release.
 	holdTx, err := op.begin(ctx)
 	if err != nil {
@@ -290,6 +290,24 @@ func TestStoppedNotificationCancelLockOrderAndReadCommittedRace(t *testing.T) {
 	var lockedID string
 	if err = holdTx.QueryRow(ctx, `SELECT delivery_id::text FROM cairn.agent_delivery WHERE delivery_id=$1 FOR UPDATE`, stoppedDel1).Scan(&lockedID); err != nil {
 		t.Fatal(err)
+	}
+
+	// The compatibility check reads agent_delivery for unsettled notices.
+	// Ignore only that plain SELECT's table lock. FOR SHARE and FOR UPDATE
+	// also need a RowShareLock, even when row locks are absent from pg_locks.
+	deliveryLocks := func(pid int) string {
+		t.Helper()
+		var modes string
+		err := op.pool.QueryRow(ctx, `SELECT COALESCE(string_agg(mode, ', '), '') FROM pg_locks
+ WHERE pid=$1 AND relation='cairn.agent_delivery'::regclass
+ AND NOT (locktype='relation' AND mode='AccessShareLock')`, pid).Scan(&modes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return modes
+	}
+	if modes := deliveryLocks(int(holdTx.Conn().PgConn().PID())); !strings.Contains(modes, "RowShareLock") {
+		t.Fatalf("lock probe failed to detect the fixture's FOR UPDATE: %q", modes)
 	}
 
 	req1 := StoppedDeliveryNotificationRequest{
@@ -309,12 +327,8 @@ func TestStoppedNotificationCancelLockOrderAndReadCommittedRace(t *testing.T) {
 		done1 <- notifyOut{r, e}
 	}()
 	pids := waitForAdvisoryLockPIDs(t, ctx, op, "agent-events:"+repo, 1, early1)
-	var holdsDeliveryLock bool
-	if err = op.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1 AND relation='cairn.agent_delivery'::regclass)`, pids[0]).Scan(&holdsDeliveryLock); err != nil {
-		t.Fatal(err)
-	}
-	if holdsDeliveryLock {
-		t.Fatalf("NotifyStoppedDeliveryPublisher locked agent_delivery before acquiring collection lock")
+	if modes := deliveryLocks(pids[0]); modes != "" {
+		t.Fatalf("NotifyStoppedDeliveryPublisher locked agent_delivery before acquiring collection lock: %s", modes)
 	}
 	if _, err = failDelivery(ctx, holdTx, stoppedDel1, "operator_cancelled", &stopControl{Reason: "cancelled while notify queued"}); err != nil {
 		t.Fatal(err)
@@ -358,11 +372,8 @@ func TestStoppedNotificationCancelLockOrderAndReadCommittedRace(t *testing.T) {
 	}()
 	pids2 := waitForAdvisoryLockPIDs(t, ctx, op, "agent-events:"+repo, 2, early2)
 	for _, pid := range pids2 {
-		if err = op.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1 AND relation='cairn.agent_delivery'::regclass)`, pid).Scan(&holdsDeliveryLock); err != nil {
-			t.Fatal(err)
-		}
-		if holdsDeliveryLock {
-			t.Fatalf("contender pid %d locked agent_delivery before collection lock", pid)
+		if modes := deliveryLocks(pid); modes != "" {
+			t.Fatalf("contender pid %d locked agent_delivery before collection lock: %s", pid, modes)
 		}
 	}
 	if err = gateTx.Rollback(ctx); err != nil {
