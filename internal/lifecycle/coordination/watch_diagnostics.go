@@ -648,7 +648,15 @@ func (c *CLI) reportDeliveryObservation(ctx context.Context, config, state *valu
 	} else {
 		nativePop(state, "held_refusal_observation")
 	}
+	if freshNativeWake(prepared.Get("wake")) {
+		// A prepared marker is intent. The submit path reports the result.
+		return nil
+	}
 	desired, now, sent, err := c.sendDeliveryObservation(ctx, config, state, prepared, cycle)
+	return rememberDeliveryObservation(config, state, desired, now, sent, err, errOut)
+}
+
+func rememberDeliveryObservation(config, state, desired *value.Value, now float64, sent bool, err error, errOut io.Writer) error {
 	if err == nil {
 		if sent {
 			nativePop(state, "delivery_observation_error")
@@ -677,6 +685,10 @@ func (c *CLI) sendDeliveryObservation(ctx context.Context, config, state, prepar
 	if err != nil || desired == nil || desired.Kind == value.Null {
 		return nil, 0, false, err
 	}
+	return c.sendWatchObservation(ctx, config, state, desired, float64(c.clock().UnixNano())/1e9)
+}
+
+func (c *CLI) sendWatchObservation(ctx context.Context, config, state, desired *value.Value, now float64) (*value.Value, float64, bool, error) {
 	prev, err := nativeObj(state.Get("delivery_observation"), "delivery_observation")
 	if err != nil {
 		return nil, 0, false, err
@@ -690,7 +702,6 @@ func (c *CLI) sendDeliveryObservation(ctx context.Context, config, state, prepar
 			}
 		}
 	}
-	now := float64(c.clock().UnixNano()) / 1e9
 	sentAt := 0.0
 	if sa := prev.Get("sent_at"); sa != nil && (sa.Kind == value.Int || sa.Kind == value.Float) {
 		if f, ferr := sourceSeconds(sa); ferr == nil {
@@ -729,6 +740,53 @@ func (c *CLI) sendDeliveryObservation(ctx context.Context, config, state, prepar
 		return nil, 0, false, err
 	}
 	return desired, now, true, nil
+}
+
+// Send from the checked snapshot after releasing the session lock. Update only
+// the diagnostic cache if the same state still owns the result.
+func (c *CLI) reportNativeSubmitResult(ctx context.Context, config, state *value.Value, path string, marker *value.Value, condition string, retained *value.Value, observedAt float64, errOut io.Writer) {
+	if !value.SameText(state.Get("agent").Get("metadata").Get("state"), "idle") {
+		return
+	}
+	observation, err := formatDeliveryObservation(marker.Get("session"), condition, marker.Get("delivery_id"), retained)
+	if err != nil {
+		return
+	}
+	previous := state.Get("delivery_observation")
+	previousError := state.Get("delivery_observation_error")
+	desired, now, sent, err := c.sendWatchObservation(ctx, config, state, observation, observedAt)
+	if rememberDeliveryObservation(config, state, desired, now, sent, err, errOut) != nil ||
+		(!sent && nativeEqual(previousError, state.Get("delivery_observation_error"))) {
+		return
+	}
+	lease, err := c.lockState(path)
+	if err != nil {
+		return
+	}
+	defer func() { _ = lease.Close() }()
+	current, err := c.read(path, SiteSessionRead)
+	if err != nil || current == nil || current.Kind != value.Object || value.Truth(current.Get("ending")) ||
+		value.Truth(current.Get("retired")) || nativeWakeHasCustody(current) ||
+		!nativeEqual(current.Get("idle_wake"), state.Get("idle_wake")) ||
+		!nativeEqual(current.Get("delivery_observation"), previous) ||
+		!nativeEqual(current.Get("delivery_observation_error"), previousError) {
+		return
+	}
+	session, err := c.sessionRef(current.Get("agent"))
+	if err != nil || !nativeEqual(session, marker.Get("session")) {
+		return
+	}
+	if same, err := c.sameProcess(current.Get("process"), state.Get("process")); err != nil || !same {
+		return
+	}
+	for _, key := range []string{"delivery_observation", "delivery_observation_error"} {
+		if item := state.Get(key); item != nil {
+			current.Set(key, item)
+		} else {
+			nativePop(current, key)
+		}
+	}
+	_ = c.writeState(path, current)
 }
 
 func deliveryObservationErrorName(err error) (string, bool) {

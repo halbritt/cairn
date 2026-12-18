@@ -83,23 +83,6 @@ func (c *CLI) noteWakeRefusal(config, state *value.Value, delivery, reason, cond
 	return nil
 }
 
-func (c *CLI) dropIdleWake(path string, wakeObj *value.Value) error {
-	lease, err := c.lockState(path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lease.Close() }()
-	state, err := c.read(path, SiteSessionRead)
-	if err != nil {
-		return err
-	}
-	if nativeEqual(state.Get("idle_wake"), wakeObj) {
-		nativePop(state, "idle_wake")
-		return c.writeState(path, state)
-	}
-	return nil
-}
-
 func watchProcessIdentity(ref *value.Value) []*value.Value {
 	if ref == nil || ref.Kind != value.Object {
 		return nil
@@ -1043,6 +1026,22 @@ func (c *CLI) prepareTerminalWake(ctx context.Context, config, state, agent, pro
 	return nativeMap("environment", stringArray(prep.Environment...), "wake", wakeRec, "process", process), nil
 }
 
+func freshNativeWake(marker *value.Value) bool {
+	if !value.SameText(marker.Get("status"), "uncertain") {
+		return false
+	}
+	switch nativeText(marker.Get("transport")) {
+	case wake.TransportCodexQueue, wake.TransportClaudeChannel, wake.TransportOpenCodeQueue, wake.TransportHermesQueue:
+		return true
+	default:
+		return false
+	}
+}
+
+func nativeWakeHasCustody(state *value.Value) bool {
+	return value.Truth(state.Get("inbox_intent")) || value.Truth(state.Get("inbox_attempt")) || value.Truth(state.Get("inbox_close"))
+}
+
 func (c *CLI) submitIdleWake(ctx context.Context, config *value.Value, path string, prepared *value.Value, errOut io.Writer) error {
 	wakeRec, err := nativeRequired(prepared, "wake")
 	if err != nil {
@@ -1059,12 +1058,21 @@ func (c *CLI) submitIdleWake(ctx context.Context, config *value.Value, path stri
 	if err != nil {
 		return err
 	}
-	if currentState, rErr := c.read(path, SiteSessionRead); rErr != nil {
+	currentState, rErr := c.read(path, SiteSessionRead)
+	if rErr != nil || currentState == nil || currentState.Kind != value.Object ||
+		value.Truth(currentState.Get("ending")) || value.Truth(currentState.Get("retired")) {
 		return nil
-	} else if currentState == nil || currentState.Kind != value.Object || value.Truth(currentState.Get("ending")) || value.Truth(currentState.Get("retired")) {
-		return nil
-	} else if agent := currentState.Get("agent"); agent != nil && agent.Kind == value.Object {
+	}
+	agent := currentState.Get("agent")
+	if agent != nil && agent.Kind == value.Object {
 		if curRef, sErr := c.sessionRef(agent); sErr != nil || !nativeEqual(curRef, sref) {
+			return nil
+		}
+	}
+	if freshNativeWake(wakeRec) {
+		sameProc, pErr := c.sameProcess(currentState.Get("process"), process)
+		if agent == nil || agent.Kind != value.Object || pErr != nil || !sameProc ||
+			nativeWakeHasCustody(currentState) || !nativeEqual(currentState.Get("idle_wake"), wakeRec) {
 			return nil
 		}
 	}
@@ -1074,28 +1082,34 @@ func (c *CLI) submitIdleWake(ctx context.Context, config *value.Value, path stri
 	}
 	text := wake.WakeMessage(wake.SessionRef{AgentID: nativeText(sref.Get("agent_id")), ExecutionID: nativeText(sref.Get("execution_id"))}, nativeText(deliv))
 	outcome, err := c.dispatchIdleWakeSubmit(ctx, config, path, prepared, wakeRec, process, text, errOut)
-	if err != nil || outcome == nil {
+	if err != nil {
+		if freshNativeWake(wakeRec) && nativeCode(err) == "WAKE_UNCERTAIN" {
+			_ = c.recordSubmittedIdleWake(ctx, config, path, prepared, wakeRec, nativeMap("uncertain", true), errOut)
+		}
 		return err
 	}
-	return c.recordSubmittedIdleWake(path, prepared, wakeRec, outcome)
+	if outcome == nil {
+		return nil
+	}
+	return c.recordSubmittedIdleWake(ctx, config, path, prepared, wakeRec, outcome, errOut)
 }
 
 func (c *CLI) dispatchIdleWakeSubmit(ctx context.Context, config *value.Value, path string, prepared, wakeRec, process *value.Value, text string, errOut io.Writer) (*value.Value, error) {
 	switch nativeText(wakeRec.Get("transport")) {
 	case wake.TransportCodexQueue:
-		return c.submitCodexQueueWake(ctx, config, path, wakeRec, process, text, errOut)
+		return c.submitCodexQueueWake(ctx, config, wakeRec, process, text, errOut)
 	case wake.TransportClaudeChannel:
-		return c.submitClaudeChannelWake(ctx, config, path, wakeRec, text, errOut)
+		return c.submitClaudeChannelWake(ctx, config, wakeRec, text, errOut)
 	case wake.TransportOpenCodeQueue:
 		return c.submitOpenCodeQueueWake(ctx, config, path, wakeRec, process, text, errOut)
 	case wake.TransportHermesQueue:
-		return c.submitHermesQueueWake(ctx, config, path, wakeRec, process, text, errOut)
+		return c.submitHermesQueueWake(ctx, config, wakeRec, process, text, errOut)
 	default:
 		return c.submitTerminalWake(ctx, config, prepared, wakeRec, text)
 	}
 }
 
-func (c *CLI) submitCodexQueueWake(ctx context.Context, config *value.Value, path string, wakeRec, process *value.Value, text string, errOut io.Writer) (*value.Value, error) {
+func (c *CLI) submitCodexQueueWake(ctx context.Context, config, wakeRec, process *value.Value, text string, errOut io.Writer) (*value.Value, error) {
 	owner := procpeer.ProcessOwner
 	if nativeText(wakeRec.Get("owner")) == "uid" {
 		owner = procpeer.UserOwner
@@ -1128,7 +1142,7 @@ func (c *CLI) submitCodexQueueWake(ctx context.Context, config *value.Value, pat
 			if errOut != nil {
 				_, _ = fmt.Fprintf(errOut, "Cairn presence %s: %v\n", nativeText(config.Get("binding")), err)
 			}
-			return nil, c.dropIdleWake(path, wakeRec)
+			return nativeMap("unavailable", true), nil
 		}
 		if wake.IsCodexQueueRefused(err) {
 			reportDirectWake(ctx, config, wakeRec, "submit", 0, "refused")
@@ -1142,7 +1156,7 @@ func (c *CLI) submitCodexQueueWake(ctx context.Context, config *value.Value, pat
 	return nativeMap("queued_id", qid, "started", initialStart == wake.CodexStartStarted, "start_outcome", nil), nil
 }
 
-func (c *CLI) submitClaudeChannelWake(ctx context.Context, config *value.Value, path string, wakeRec *value.Value, text string, errOut io.Writer) (*value.Value, error) {
+func (c *CLI) submitClaudeChannelWake(ctx context.Context, config, wakeRec *value.Value, text string, errOut io.Writer) (*value.Value, error) {
 	sref := wakeRec.Get("session")
 	meta := wake.ClaudeChannelMeta{
 		NativeSessionID: nativeText(wakeRec.Get("native_id")),
@@ -1157,7 +1171,7 @@ func (c *CLI) submitClaudeChannelWake(ctx context.Context, config *value.Value, 
 			if errOut != nil {
 				_, _ = fmt.Fprintf(errOut, "Cairn presence %s: %v\n", nativeText(config.Get("binding")), err)
 			}
-			return nil, c.dropIdleWake(path, wakeRec)
+			return nativeMap("unavailable", true), nil
 		}
 		reportDirectWake(ctx, config, wakeRec, "submit", 0, "uncertain")
 		return nil, &CoordinationError{Code: "WAKE_UNCERTAIN", Message: err.Error(), Cause: err}
@@ -1175,19 +1189,21 @@ func (c *CLI) submitOpenCodeQueueWake(ctx context.Context, config *value.Value, 
 	if err == nil {
 		return nativeMap("queued_id", qid, "started", started, "start_outcome", nil), nil
 	}
-	if wake.IsOpenCodeQueueUnsupported(err) || wake.IsOpenCodeQueueUnavailable(err) || wake.IsOpenCodeQueueRefused(err) || wake.IsOpenCodeQueueAlreadyAdmitted(err) {
+	unsupported := wake.IsOpenCodeQueueUnsupported(err)
+	unavailable := unsupported || wake.IsOpenCodeQueueUnavailable(err)
+	if unavailable || wake.IsOpenCodeQueueRefused(err) || wake.IsOpenCodeQueueAlreadyAdmitted(err) {
 		if errOut != nil {
 			_, _ = fmt.Fprintf(errOut, "Cairn presence %s: %v\n", nativeText(config.Get("binding")), err)
 		}
-		return nil, c.handleOpenCodeQueueSubmitFailure(path, wakeRec, process, err)
+		if unavailable {
+			return nativeMap("unavailable", true, "opencode_unsupported", unsupported), nil
+		}
+		return nil, c.handleOpenCodeQueueSubmitFailure(path, wakeRec, err)
 	}
 	return nil, &CoordinationError{Code: "WAKE_UNCERTAIN", Message: err.Error(), Cause: err}
 }
 
-func (c *CLI) handleOpenCodeQueueSubmitFailure(path string, wakeRec, process *value.Value, qerr error) error {
-	if wake.IsOpenCodeQueueUnavailable(qerr) && !wake.IsOpenCodeQueueUnsupported(qerr) {
-		return c.dropIdleWake(path, wakeRec)
-	}
+func (c *CLI) handleOpenCodeQueueSubmitFailure(path string, wakeRec *value.Value, qerr error) error {
 	lease, err := c.lockState(path)
 	if err != nil {
 		return err
@@ -1200,10 +1216,7 @@ func (c *CLI) handleOpenCodeQueueSubmitFailure(path string, wakeRec, process *va
 	if !nativeEqual(state.Get("idle_wake"), wakeRec) {
 		return nil
 	}
-	if wake.IsOpenCodeQueueUnsupported(qerr) {
-		nativePop(state, "idle_wake")
-		state.Set("opencode_unsupported", nativeMap("pid", process.Get("pid"), "start", process.Get("start"), "boot", process.Get("boot")))
-	} else if wake.IsOpenCodeQueueRefused(qerr) {
+	if wake.IsOpenCodeQueueRefused(qerr) {
 		state.Get("idle_wake").Set("status", value.Text("refused"))
 		state.Get("idle_wake").Set("refusal", value.Text(qerr.Error()))
 	} else if wake.IsOpenCodeQueueAlreadyAdmitted(qerr) {
@@ -1213,7 +1226,7 @@ func (c *CLI) handleOpenCodeQueueSubmitFailure(path string, wakeRec, process *va
 	return c.writeState(path, state)
 }
 
-func (c *CLI) submitHermesQueueWake(ctx context.Context, config *value.Value, path string, wakeRec, process *value.Value, text string, errOut io.Writer) (*value.Value, error) {
+func (c *CLI) submitHermesQueueWake(ctx context.Context, config, wakeRec, process *value.Value, text string, errOut io.Writer) (*value.Value, error) {
 	client := wake.HermesQueueClient{ProcRoot: c.ProcRoot}
 	nid := nativeText(wakeRec.Get("native_id"))
 	deliv := nativeText(wakeRec.Get("delivery_id"))
@@ -1224,7 +1237,7 @@ func (c *CLI) submitHermesQueueWake(ctx context.Context, config *value.Value, pa
 			if errOut != nil {
 				_, _ = fmt.Fprintf(errOut, "Cairn presence %s: %v\n", nativeText(config.Get("binding")), err)
 			}
-			return nil, c.dropIdleWake(path, wakeRec)
+			return nativeMap("unavailable", true), nil
 		}
 		return nil, &CoordinationError{Code: "WAKE_UNCERTAIN", Message: err.Error(), Cause: err}
 	}
@@ -1264,7 +1277,7 @@ func (c *CLI) submitTerminalWake(ctx context.Context, config, prepared, wakeRec 
 	return nativeMap("queued_id", nil, "started", true, "start_outcome", nil), nil
 }
 
-func (c *CLI) recordSubmittedIdleWake(path string, prepared, wakeRec, outcome *value.Value) error {
+func (c *CLI) recordSubmittedIdleWake(ctx context.Context, config *value.Value, path string, prepared, wakeRec, outcome *value.Value, errOut io.Writer) error {
 	startOutcome := outcome.Get("start_outcome")
 	var wait time.Duration
 	if (value.Truth(outcome.Get("queued_id")) && !value.Truth(outcome.Get("started"))) || nativeText(startOutcome) == "missing" {
@@ -1277,7 +1290,13 @@ func (c *CLI) recordSubmittedIdleWake(path string, prepared, wakeRec, outcome *v
 		}
 		return err
 	}
-	defer func() { _ = lease.Close() }()
+	var report func()
+	defer func() {
+		_ = lease.Close()
+		if report != nil {
+			report()
+		}
+	}()
 	state, err := c.read(path, SiteSessionRead)
 	if err != nil {
 		return err
@@ -1301,6 +1320,10 @@ func (c *CLI) recordSubmittedIdleWake(path string, prepared, wakeRec, outcome *v
 	if !nativeEqual(sref, wakeRec.Get("session")) || !sameProc {
 		return nil
 	}
+	freshNative := freshNativeWake(wakeRec)
+	if freshNative && (value.Truth(state.Get("ending")) || value.Truth(state.Get("retired")) || nativeWakeHasCustody(state)) {
+		return nil
+	}
 	if !nativeNone(startOutcome) && (value.Truth(state.Get("inbox_intent")) || value.Truth(state.Get("inbox_attempt"))) {
 		return nil
 	}
@@ -1318,7 +1341,26 @@ func (c *CLI) recordSubmittedIdleWake(path string, prepared, wakeRec, outcome *v
 	if nativeNone(startOutcome) && value.Truth(heldDelivery) && nativeEqual(heldDelivery, wakeRec.Get("delivery_id")) {
 		return nil
 	}
+	observe := func(condition string, retained *value.Value) {
+		at := float64(c.clock().UnixNano()) / 1e9
+		report = func() { c.reportNativeSubmitResult(ctx, config, state, path, wakeRec, condition, retained, at, errOut) }
+	}
 	if nativeEqual(state.Get("idle_wake"), wakeRec) {
+		if value.Truth(outcome.Get("unavailable")) {
+			nativePop(state, "idle_wake")
+			if value.Truth(outcome.Get("opencode_unsupported")) {
+				state.Set("opencode_unsupported", nativeMap("pid", proc.Get("pid"), "start", proc.Get("start"), "boot", proc.Get("boot")))
+			}
+			if err := c.writeState(path, state); err != nil {
+				return err
+			}
+			observe("native_transport_unavailable", nil)
+			return nil
+		}
+		if value.Truth(outcome.Get("uncertain")) {
+			observe("wake_retained", wakeRec)
+			return nil
+		}
 		iw := state.Get("idle_wake")
 		if value.Truth(outcome.Get("started")) {
 			iw.Set("status", value.Text("submitted"))
@@ -1335,7 +1377,12 @@ func (c *CLI) recordSubmittedIdleWake(path string, prepared, wakeRec, outcome *v
 		if qid := outcome.Get("queued_id"); value.Truth(qid) {
 			iw.Set("queued_submission_id", qid)
 		}
-		return c.writeState(path, state)
+		if err := c.writeState(path, state); err != nil {
+			return err
+		}
+		if freshNative {
+			observe("automatic_available", nil)
+		}
 	}
 	return nil
 }

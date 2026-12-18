@@ -412,7 +412,11 @@ func (f *retainedWakeFixture) requireObservation(t *testing.T, condition, status
 
 func (f *retainedWakeFixture) serve(t *testing.T, handle func(net.Conn) error) string {
 	t.Helper()
-	path := filepath.Join(f.root, "s")
+	return f.serveAt(t, filepath.Join(f.root, "s"), handle)
+}
+
+func (f *retainedWakeFixture) serveAt(t *testing.T, path string, handle func(net.Conn) error) string {
+	t.Helper()
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
