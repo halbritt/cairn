@@ -387,3 +387,34 @@ func TestRankedReceiptKeepsPinsAndConflicts(t *testing.T) {
 		t.Fatalf("replay %v", err)
 	}
 }
+
+// Real conflict members are excluded by readCandidateChunk's SQL. Also pin
+// the packer's behavior if a future loader supplies a deferred group leader
+// alongside its fully read positions.
+func TestRankedReceiptGroupedDuplicatePastHead(t *testing.T) {
+	evals := map[string]*CandidateEvaluation{}
+	entry := func(score int, body string) candidate {
+		r := Record{RecordID: uuid.NewString(), Version: 1, Class: "A", Draft: Draft{Kind: "note", Body: body}}
+		evals[r.RecordID] = &CandidateEvaluation{RecordID: r.RecordID, Version: 1, Class: "A", Facts: &CandidateFacts{BodySHA256: indexEntry(r).BodySHA256}}
+		return candidate{selection: Selection{Record: r}, score: score}
+	}
+	body := strings.Repeat("commonword ", 110)
+	p := SemanticPackage{Schema: SchemaSemantic23, Ranking: "binary-idf-scope-recency/5", Mode: "index", Purpose: "context", Policy: "local-loop/1", AvailableTokens: 32000, OptionalLimit: 6000, Omitted: omissionCensus()}
+	var candidates []candidate
+	for i := range rankedHead {
+		candidates = append(candidates, entry(rankedHead-i, body))
+	}
+	if _, err := packIndex(p, candidates[:1], evals, "commonword"); err != nil {
+		t.Fatal(err)
+	}
+	p.OptionalLimit = evals[candidates[0].selection.Record.RecordID].Cost
+	leader := entry(0, body)
+	other := entry(0, "different advice")
+	leader.group = []candidate{leader, other}
+	leader.bodies = &rankedBodies{}
+	candidates = append(candidates, leader)
+	result, err := packIndex(p, candidates, evals, "commonword")
+	if err != nil || result.Omitted["REDUNDANT"] != rankedHead-1 || result.Omitted["OPTIONAL_BUDGET"] != 2 || len(result.Index) != 1 {
+		t.Fatalf("grouped duplicate lost its independent budget decision: %+v %v", result.Omitted, err)
+	}
+}

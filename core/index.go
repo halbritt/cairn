@@ -188,7 +188,9 @@ func packIndexPassWithPositions(p SemanticPackage, candidates []candidate, evalu
 		if inspection && protected == 0 {
 			p.MemoryBudget.InspectionStatus = "no_whole_fits"
 		}
-		if c.bodies != nil {
+		// Only singleton units can defer their bodies. Equal text must
+		// never erase an independently recorded conflict position.
+		if c.bodies != nil && len(c.group) == 0 {
 			// No single preview can fit the remaining handle charge. Once
 			// outside the retained head, identical-body and budget decisions
 			// need only the already computed digest.
@@ -323,7 +325,7 @@ func packIndexPassWithPositions(p SemanticPackage, candidates []candidate, evalu
 			}
 			protected = len(entries)
 		}
-		if c.bodies != nil {
+		if c.bodies != nil && len(c.group) == 0 {
 			// Boundary expansion consults only selected bodies.
 			candidates[next-1].selection.Record.Body = members[0].selection.Record.Body
 		}
