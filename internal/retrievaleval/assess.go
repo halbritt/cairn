@@ -31,6 +31,7 @@ const assessJudgePrefix = "assess:"
 // AssessReport is the outcome of one assess run. It holds setup and judge
 // names, counts and scores, and no note or question text.
 type AssessReport struct {
+	PoolWarning     string        `json:"pool_warning,omitempty"`
 	PoolBias        []PoolHoldout `json:"pool_bias,omitempty"`
 	CandidateSetup  *LiveSetup    `json:"candidate_setup,omitempty"`
 	ReferenceSetup  *LiveSetup    `json:"reference_setup,omitempty"`
@@ -760,7 +761,10 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 				return Compare(cn, bn, MetricNDCG, column(scores[cn], MetricNDCG), column(scores[bn], MetricNDCG), *resamples, *seed, *margin)
 			}, [][2]string{{cn, bn}}, *resamples, *seed)
 		if err != nil {
-			return err
+			// This diagnostic is supplemental. A damaged pool must not lose
+			// the graded comparison or prevent a scheduled regression alert.
+			res.PoolBias = nil
+			res.PoolWarning = "Could not read the judging pool. Repair the pool before interpreting source holdouts."
 		}
 		switch {
 		case judgeErr != nil:
@@ -775,7 +779,7 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 			results = append(results, res)
 			continue
 		}
-		rep.PoolBias = res.PoolBias
+		rep.PoolBias, rep.PoolWarning = res.PoolBias, res.PoolWarning
 		rep.Comparison, rep.Systems, rep.Sensitivity = res.Comparison, res.Systems, res.Sensitivity
 		rep.Pairs["still_unjudged"] = res.StillUnjudged
 		rep.Verdict, rep.Reason = res.Verdict, res.Reason
@@ -787,6 +791,7 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 
 // ChannelResult is the comparison of one channel.
 type ChannelResult struct {
+	PoolWarning   string                `json:"pool_warning,omitempty"`
 	PoolBias      []PoolHoldout         `json:"pool_bias,omitempty"`
 	Channel       string                `json:"channel"`
 	Candidate     string                `json:"candidate_system"`
@@ -1770,7 +1775,11 @@ func valueOr(s, def string) string {
 	return s
 }
 
-func writeAssessHoldouts(w io.Writer, rows []PoolHoldout) {
+func writeAssessHoldouts(w io.Writer, rows []PoolHoldout, warning string) {
+	if warning != "" {
+		fmt.Fprintln(w, "\n"+warning)
+		return
+	}
 	if len(rows) == 0 {
 		fmt.Fprintln(w, "\nNo source holdout available. Check the original pool and its source labels.")
 		return
@@ -1814,7 +1823,7 @@ func writeAssessMarkdown(w io.Writer, r *AssessReport) {
 		fmt.Fprintf(w, "- Fallback: %s.\n", f)
 	}
 	if r.Comparison != nil {
-		writeAssessHoldouts(w, r.PoolBias)
+		writeAssessHoldouts(w, r.PoolBias, r.PoolWarning)
 	}
 	writeSensitivity(w, "Judge sensitivity (deciding comparison rescored):", r.Sensitivity, r.Candidate, r.Baseline)
 	for _, o := range r.Also {
@@ -1825,7 +1834,7 @@ func writeAssessMarkdown(w io.Writer, r *AssessReport) {
 			}
 		}
 		if o.Comparison != nil {
-			writeAssessHoldouts(w, o.PoolBias)
+			writeAssessHoldouts(w, o.PoolBias, o.PoolWarning)
 		}
 		writeSensitivity(w, "Judge sensitivity:", o.Sensitivity, o.Candidate, o.Baseline)
 	}

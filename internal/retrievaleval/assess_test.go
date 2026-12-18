@@ -1122,3 +1122,16 @@ func TestAssessPairedRerankAndHoldout(t *testing.T) {
 		}
 	}
 }
+
+func TestAssessKeepsReportForCorruptPool(t *testing.T) {
+	data := assessFixture(t)
+	writeJudges(t, data, fakeJudge("fake-a", "vendor-a"))
+	t.Setenv("RETRIEVALEVAL_FAKE_JUDGE", "ok")
+	if err := os.WriteFile(filepath.Join(data, poolFile), []byte("{broken\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report, out, err := runAssessTest(t, data)
+	if err != nil || report.Comparison == nil || report.PoolWarning == "" || !strings.Contains(out, report.PoolWarning) || report.Verdict == "no verdict" {
+		t.Fatalf("corrupt pool lost report: %v %s", err, out)
+	}
+}
