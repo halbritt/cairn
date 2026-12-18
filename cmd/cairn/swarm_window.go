@@ -95,6 +95,9 @@ type swarmTranscriptStamp struct {
 	changed  time.Time
 	harness  string
 	log      swarmTranscriptLog
+	// index identifies the index of an OpenCode log and holds its header,
+	// which changes at each commit even when the log keeps its size and times.
+	index string
 }
 
 // swarmTranscriptLog is the state of the write-ahead log beside an Antigravity
@@ -214,7 +217,10 @@ func findSwarmWindowFile(resolver transcript.Reader, session swarmLocalSession) 
 		file.directory = "conversations"
 		file.home, path, err = swarmAgyStorePath(session)
 	case wake.HarnessOpenCode:
-		return swarmWindowFile{}, "OpenCode usage is in its SQLite message store, which this reader does not decode"
+		file.directory, file.native = ".", session.NativeSessionID
+		if file.home, path, err = swarmOpenCodeStorePath(session); err != nil {
+			return swarmWindowFile{}, err.Error()
+		}
 	case wake.HarnessHermes:
 		file.directory, file.native = ".", session.NativeSessionID
 		if file.home, path, err = swarmHermesStorePath(session); err != nil {
@@ -365,6 +371,9 @@ func (file swarmWindowFile) measure(ctx context.Context, access swarmTranscriptA
 		if file.harness == swarmHarnessAgy && errors.Is(err, os.ErrNotExist) {
 			return fail("Antigravity has no conversation store for this session")
 		}
+		if file.harness == wake.HarnessOpenCode && errors.Is(err, os.ErrNotExist) {
+			return fail("OpenCode has no message store")
+		}
 		if file.harness == wake.HarnessHermes && errors.Is(err, os.ErrNotExist) {
 			return fail("Hermes has no state store")
 		}
@@ -376,6 +385,8 @@ func (file swarmWindowFile) measure(ctx context.Context, access swarmTranscriptA
 		return file.measureAgy(ctx, access, root, f, cache, next)
 	case wake.HarnessHermes:
 		return file.measureHermes(ctx, access, root, f, cache, next)
+	case wake.HarnessOpenCode:
+		return file.measureOpenCode(ctx, access, root, f, cache, next)
 	}
 	opened, err := access.stat(f)
 	if err != nil || !opened.Mode().IsRegular() {

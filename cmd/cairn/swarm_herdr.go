@@ -101,6 +101,8 @@ type swarmHerdrBinding struct {
 	ConfigHome string `json:"config_home"`
 	AgyHome    string `json:"agy_home"`
 	HermesHome string `json:"hermes_home"`
+	// OpenCodeData is OpenCode's data directory, the one holding opencode.db.
+	OpenCodeData string `json:"opencode_data"`
 }
 
 type swarmHerdrState struct {
@@ -145,10 +147,11 @@ type swarmLocalSession struct {
 	execution, helperParent, helperState string
 	HelperExecution                      string
 	wake.PaneSession
-	ConfigHome string
-	AgyHome    string
-	HermesHome string
-	Workspace  string
+	ConfigHome   string
+	AgyHome      string
+	HermesHome   string
+	OpenCodeData string
+	Workspace    string
 }
 
 func swarmHerdrSessions(ctx context.Context, bindingsDir, procRoot string) (swarmHerdrScan, error) {
@@ -275,7 +278,7 @@ func appendSwarmHerdrSessions(ctx context.Context, scan *swarmHerdrScan, directo
 				AgentID: state.Agent.ID, NativeSessionID: state.Agent.NativeID, Harness: harness,
 				Process: state.Process, StateDir: directory, StatePath: path,
 			},
-			ConfigHome: binding.ConfigHome, AgyHome: binding.AgyHome, HermesHome: binding.HermesHome, Workspace: state.Workspace,
+			ConfigHome: binding.ConfigHome, AgyHome: binding.AgyHome, HermesHome: binding.HermesHome, OpenCodeData: binding.OpenCodeData, Workspace: state.Workspace,
 		})
 	}
 	return nil

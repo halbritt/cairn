@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/halbritt/cairn/internal/lifecycle/wake"
 )
 
 // Antigravity ("agy") keeps one SQLite file per conversation, in write-ahead
@@ -167,6 +169,36 @@ func swarmAgyAttempt[T any](ctx context.Context, file swarmWindowFile, access sw
 	if reason != "" {
 		return fail(reason)
 	}
+	input := func(f *os.File) io.ReaderAt {
+		if access.reader != nil {
+			return access.reader(f)
+		}
+		return f
+	}
+	// An OpenCode log is read through its index, which lies beside it while
+	// the log is in use. The index is part of the state that a cached
+	// reading was taken from: a writer's commit changes its header.
+	var shm *os.File
+	var shmIdentity swarmTranscriptIdentity
+	if file.harness == wake.HarnessOpenCode {
+		if log != nil {
+			if info, err := access.stat(log); err != nil || info.Size() > 0 && info.Size() <= swarmAgyLogHeader {
+				return fail("OpenCode write-ahead log is shorter than its header")
+			}
+		}
+		if current.log.size > 0 {
+			var retry bool
+			if shm, shmIdentity, reason, retry = file.openShm(access, root); retry {
+				return none, false
+			} else if reason != "" {
+				return fail(reason)
+			}
+			defer shm.Close()
+			if current.index, reason = file.indexStamp(access, shm, input(shm)); reason != "" {
+				return fail(reason)
+			}
+		}
+	}
 	if cached, ok := next[current]; ok {
 		return cached, true
 	}
@@ -174,16 +206,13 @@ func swarmAgyAttempt[T any](ctx context.Context, file swarmWindowFile, access sw
 		next[current] = cached
 		return cached, true
 	}
-	input := func(f *os.File) io.ReaderAt {
-		if access.reader != nil {
-			return access.reader(f)
-		}
-		return f
-	}
 	journal, err := root.Lstat(file.relative + "-journal")
 	reading := swarmAgyReading{ctx: ctx, store: input(store), storeSize: current.size, journal: err == nil && journal.Size() > 0}
 	if current.log.size > 0 {
 		reading.log, reading.logSize = input(log), current.log.size
+	}
+	if shm != nil {
+		reading.shm = input(shm)
 	}
 	measured, err := read(&reading)
 	var refusal swarmAgyRefusal
@@ -192,6 +221,8 @@ func swarmAgyAttempt[T any](ctx context.Context, file swarmWindowFile, access sw
 	case err == nil:
 	case ctx.Err() != nil:
 		return fail("Context read canceled")
+	case errors.Is(err, swarmWalIndexChanged):
+		return none, false
 	case errors.As(err, &refusal):
 		// A journal can go away while the store keeps its size and times.
 		measured, settled = refused(string(refusal)), refusal != swarmAgyUnfinished
@@ -202,11 +233,24 @@ func swarmAgyAttempt[T any](ctx context.Context, file swarmWindowFile, access sw
 	if reason != "" {
 		return fail(reason)
 	}
+	if shm != nil {
+		if after.index, reason = file.indexStamp(access, shm, input(shm)); reason != "" {
+			return fail(reason)
+		}
+	}
 	// The log beside the name belongs to the file that the name has now. A
 	// tool that put another file there ends this reading too.
 	named, err := root.Lstat(file.relative)
 	opened, statErr := store.Stat()
 	if after != current || err != nil || statErr != nil || !os.SameFile(named, opened) {
+		return none, false
+	}
+	if shm != nil && !file.sameShm(access, root, shm, shmIdentity) {
+		return none, false
+	}
+	// The log beside the store is still the one that was read, and a log
+	// that was not there has not appeared.
+	if file.harness == wake.HarnessOpenCode && !file.sameLog(access, root, log) {
 		return none, false
 	}
 	if settled {
@@ -252,6 +296,11 @@ type swarmAgyReading struct {
 	storeSize  int64
 	logSize    int64
 	journal    bool // a rollback journal with content lies beside the store
+	// shm, when set, is the index of the log (swarm_window_wal.go). The
+	// reading then takes its frames from the index, which it checks.
+	shm     io.ReaderAt
+	salts   uint64          // the salts of the log header
+	checked map[uint32]bool // pages whose frame header was checked
 
 	pageSize int
 	usable   int
@@ -336,7 +385,9 @@ func (r *swarmAgyReading) open() error {
 		return err
 	}
 	if at, ok := r.frames[1]; ok {
-		err = swarmAgyReadFull(r.log, header, at)
+		if err = r.checkFrame(1, at); err == nil {
+			err = swarmAgyReadFull(r.log, header, at)
+		}
 	} else if r.storeSize < int64(len(header)) {
 		return swarmAgyNotSQLite
 	} else {
@@ -388,8 +439,12 @@ func (r *swarmAgyReading) indexLog() (uint32, error) {
 	size := int(binary.BigEndian.Uint32(header[8:]))
 	first, second := swarmAgyLogChecksum(header[:24], magic&1 == 1)
 	// SQLite ignores a log whose header fails these checks.
-	if magic&^1 != 0x377f0682 || binary.BigEndian.Uint32(header[4:]) != 3007000 || size < 512 || size > 65536 || size&(size-1) != 0 ||
-		first != binary.BigEndian.Uint32(header[24:]) || second != binary.BigEndian.Uint32(header[28:]) {
+	valid := magic&^1 == 0x377f0682 && binary.BigEndian.Uint32(header[4:]) == 3007000 && size >= 512 && size <= 65536 && size&(size-1) == 0 &&
+		first == binary.BigEndian.Uint32(header[24:]) && second == binary.BigEndian.Uint32(header[28:])
+	if r.shm != nil {
+		return r.indexShm(header, valid)
+	}
+	if !valid {
 		return 0, nil
 	}
 	stride := int64(swarmAgyLogFrame + size)
@@ -472,6 +527,9 @@ func (r *swarmAgyReading) read(page uint32, offset int, buf []byte) error {
 		return err
 	}
 	if at, ok := r.frames[page]; ok {
+		if err := r.checkFrame(page, at); err != nil {
+			return err
+		}
 		return swarmAgyReadFull(r.log, buf, at+int64(offset))
 	}
 	return swarmAgyReadFull(r.store, buf, int64(page-1)*int64(r.pageSize)+int64(offset))

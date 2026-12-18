@@ -810,7 +810,7 @@ this session" and the other sessions are still read. A fault that the Go
 runtime raised is named in the reason (for example an index that is out of
 range); it holds numbers and type names only. Any other failure value stays
 unread, so no transcript text can leave through it. This applies to the
-readers of all four harnesses.
+readers of all five harnesses.
 
 ### Hermes sessions
 
@@ -847,6 +847,63 @@ key. It takes the column positions from the table's `CREATE TABLE` text,
 so columns that a later Hermes adds do not move them. It decodes only the
 four columns above and passes over the others, the system prompt among
 them. From `model_config` it keeps two numbers and a model name.
+
+### OpenCode sessions
+
+An OpenCode session keeps its messages in the `session_message` table of
+`opencode.db` below OpenCode's data directory: the binding's
+`opencode_data`, or `$HOME/.local/share/opencode` when it names none. OpenCode
+can take another directory from `XDG_DATA_HOME` and another file name from
+`OPENCODE_DB` or its release channel; the reader reads no process environment,
+so a session stored there shows no reading. The source is shown as
+`opencode message store`. The reader follows OpenCode 2.6.1.
+
+| Value | Where it comes from |
+| --- | --- |
+| Used tokens | The newest assistant message of the session that finished with token counts: `tokens.input + tokens.cache.read + tokens.cache.write`. OpenCode counts input without the cached tokens. |
+| Measured | That message's `time.completed`. |
+| Model | Its `model.id`. |
+| Window | Unknown. No OpenCode record of a session holds its window: neither `session_message` nor `session_v2` has a limit, and a model catalog's `limit.context` is configuration, not the session's window. `window_rule` says so. |
+| Compactions | Unknown (`compactions_unknown`). |
+
+Rows are found through the index on (`session_id`, `type`, `seq`), newest
+first, and each row is checked against its index entry. A message still
+streaming, or one without counts, is passed over, up to 128 of them. A
+compaction that completed after the reading replaced the context it measured,
+and the session then shows "OpenCode has no provider reading for this
+session since its last compaction"; a running or failed one does not. The
+reader decodes the session ID, type and sequence of a row and the JSON of its
+`data`, and keeps only the numbers and model ID above. Message text is in
+other keys and in `session_part`, and is not kept.
+
+OpenCode's store is large and its write-ahead log long, so the reader reads
+the log through SQLite's index of it, the `-shm` file, and not frame by frame
+as for Antigravity. A log file keeps its length when SQLite starts it again
+from the top, so its physical frames are not the frames in use. On the host on
+2026-12-18 the log held 40,589 physical frames of 4,096-byte pages, of which
+the index named 26 as committed (`mxFrame`). The reader uses the committed
+frames only, up to 131,072 of them, and reads no lock and writes nothing. It
+gives no reading, with its reason, when:
+
+- the index is absent ("OpenCode write-ahead log has no index beside it"),
+  is a link or no regular file of this user, or could not be opened;
+- the two header copies differ, or the index, its log or the store changed
+  while they were read, three times running ("OpenCode store changed while
+  it was read");
+- the header's version, built flag or checksum is wrong, or its page size,
+  salts, database size or running checksum differ from the log's header and
+  last committed frame, or it names more frames than the log holds, or a
+  frame that a reading uses holds another page ("OpenCode write-ahead log
+  index does not match its log");
+- the log header is one SQLite would not take, even with no frame committed;
+- the log is shorter than its header ("OpenCode write-ahead log is shorter
+  than its header");
+- more than 131,072 frames are committed ("OpenCode write-ahead log has more
+  committed frames than this reader indexes").
+
+The identity of the index and its header are part of the state that a reading
+is kept for: a commit that changes only the index is read again. A log that
+appears beside the store during a reading without one ends that reading.
 
 ## Quota and tokens
 

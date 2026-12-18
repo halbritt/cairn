@@ -228,3 +228,103 @@ func (record *swarmAgyRecord) real(column swarmAgyColumn) (float64, bool, error)
 	integer, ok, err := record.integer(column)
 	return float64(integer), ok, err
 }
+
+// compareKey compares the first len(key) columns of an index entry with key,
+// column by column as SQLite's BINARY collation does. Each column must be text.
+func (record *swarmAgyRecord) compareKey(columns []swarmAgyColumn, key [][]byte) (int, error) {
+	for at, want := range key {
+		column := columns[at]
+		if column.kind < 13 || column.kind%2 == 0 {
+			return 0, swarmAgyBadSchema
+		}
+		// The first len(want)+1 bytes decide the order against want.
+		part := make([]byte, min(column.size, int64(len(want))+1))
+		if err := record.readAt(part, column.offset); err != nil {
+			return 0, err
+		}
+		if order := bytes.Compare(part, want); order != 0 {
+			return order, nil
+		}
+	}
+	return 0, nil
+}
+
+// prefixed visits the entries of an index whose first columns equal key, the
+// last entry first, with the first count columns of each located. visit
+// returns true to stop. prefixed returns true when the search is over: an
+// entry before key was reached, or visit stopped it.
+func (r *swarmAgyReading) prefixed(page uint32, depth int, seen map[uint32]bool, key [][]byte, count int,
+	visit func(*swarmAgyRecord, []swarmAgyColumn) (bool, error)) (bool, error) {
+	if depth > swarmAgyMaxDepth || seen[page] {
+		return false, swarmAgyBadPage
+	}
+	seen[page] = true
+	node, err := r.node(page)
+	if err != nil {
+		return false, err
+	}
+	if node.kind != swarmAgyIndexLeaf && node.kind != swarmAgyIndexInterior {
+		return false, swarmAgyBadPage
+	}
+	interior := node.kind == swarmAgyIndexInterior
+	// entry decodes cell index and compares it with key.
+	entry := func(index int) (uint32, *swarmAgyRecord, []swarmAgyColumn, int, error) {
+		cell, err := node.cell(index)
+		if err != nil {
+			return 0, nil, nil, 0, err
+		}
+		var child uint32
+		if interior {
+			if len(cell) < 4 {
+				return 0, nil, nil, 0, swarmAgyBadPage
+			}
+			child, cell = binary.BigEndian.Uint32(cell), cell[4:]
+		}
+		size, sized := swarmAgyVarint(cell)
+		if sized == 0 {
+			return 0, nil, nil, 0, swarmAgyBadPage
+		}
+		record, err := r.record(cell[sized:], size, true)
+		if err != nil {
+			return 0, nil, nil, 0, err
+		}
+		columns, err := record.columns(count)
+		if err != nil {
+			return 0, nil, nil, 0, err
+		}
+		order, err := record.compareKey(columns, key)
+		return child, record, columns, order, err
+	}
+	if interior && node.cells > 0 {
+		// The rightmost child holds the entries after the last one of this page.
+		if _, _, _, order, err := entry(node.cells - 1); err != nil {
+			return false, err
+		} else if order <= 0 {
+			if done, err := r.prefixed(node.right, depth+1, seen, key, count, visit); err != nil || done {
+				return done, err
+			}
+		}
+	}
+	for index := node.cells - 1; index >= 0; index-- {
+		child, record, columns, order, err := entry(index)
+		if err != nil {
+			return false, err
+		}
+		if order < 0 {
+			// This entry and every one before it come before key.
+			return true, nil
+		}
+		if order == 0 {
+			if stop, err := visit(record, columns); err != nil || stop {
+				return true, err
+			}
+		}
+		// A left child holds the entries before its entry.
+		if interior {
+			if done, err := r.prefixed(child, depth+1, seen, key, count, visit); err != nil || done {
+				return done, err
+			}
+		}
+	}
+	return false, nil
+}
