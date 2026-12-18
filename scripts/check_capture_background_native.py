@@ -18,7 +18,9 @@ For each client the probe shows:
   warning that names where the reason is, and the start after that carries
   none.
 
-Claude Code runs in print mode, which fires SessionStart and SessionEnd and
+Both interactive clients exit with a slash command and a double Ctrl-C.
+Each run must store its last turn exactly once after the client exits.
+Claude Code also runs in print mode, which fires SessionStart and SessionEnd and
 reports each hook's output in its stream. Codex runs through its app-server,
 because `codex exec` does not run async Stop hooks and the installed Codex
 capture hook is an async Stop hook.
@@ -205,6 +207,89 @@ def check(binary):
 WARNING = "Cairn could not save notes from an earlier session in the background"
 
 
+def interactive_exit(client, args, env, work, marker, turns, command, saved, selector_calls, drained, wait_for):
+    """Exercise the installed TUI with a controlling terminal and disposable account."""
+    import errno
+    import pty
+    import re
+    import select
+    import termios
+
+    master, slave = pty.openpty()
+    termios.tcsetwinsize(slave, (34, 130))
+    # Acquire the controlling terminal after setsid, without a preexec_fn in
+    # this multi-threaded fixture. Exec keeps the observed PID the client's.
+    acquire = ("import fcntl,os,sys,termios; fcntl.ioctl(0,termios.TIOCSCTTY,0); "
+               "os.execv(sys.argv[1],sys.argv[1:])")
+    try:
+        with subprocess.Popen([sys.executable, "-c", acquire, client, *args], cwd=work,
+                              env=dict(env, TERM="xterm-256color"), stdin=slave, stdout=slave,
+                              stderr=slave, start_new_session=True) as proc:
+            os.close(slave)
+            slave = -1
+
+            def read_until(label, done, timeout=25):
+                raw = b""
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    if select.select([master], [], [], .1)[0]:
+                        try:
+                            data = os.read(master, 65536)
+                        except OSError as e:
+                            if e.errno != errno.EIO:
+                                raise
+                            data = b""
+                        raw = (raw + data)[-32000:]
+                        if b"\x1b[6n" in data:
+                            os.write(master, b"\x1b[1;1R")
+                    screen = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", raw).decode(errors="replace")
+                    if done(screen):
+                        return
+                    if proc.poll() is not None:
+                        break
+                raise AssertionError(f"{marker} failed at {label}, code {proc.poll()}, tail {screen[-850:]!r}")
+
+            try:
+                read_until("startup", lambda s: "❯" in s or "›" in s)
+                for n in range(turns):
+                    os.write(master, f"{marker} turn {n}: decide the retry budget.".encode())
+                    time.sleep(.15)
+                    os.write(master, b"\r")
+                    # A rendered assistant message can precede turn completion.
+                    # Codex queues input until its Stop hooks return.
+                    if "CODEX_HOME" in env:
+                        read_until(f"answer {n}", lambda s: "state=done:app=codex" in s)
+                    else:
+                        read_until(f"answer {n}", lambda s: "Noted." in s)
+                if command == b"\x03\x03":
+                    # A Ctrl-C during the final render cancels the turn.
+                    # Exercise the idle double-interrupt exit here.
+                    time.sleep(1)
+                os.write(master, command[:-1])
+                time.sleep(.15)
+                closing = time.monotonic()
+                os.write(master, command[-1:])
+                read_until("exit", lambda s: proc.poll() is not None, 12)
+                exited = time.time()
+                close_seconds = time.monotonic() - closing
+                require(proc.returncode == 0, f"{marker} exited {proc.returncode}")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+    finally:
+        os.close(master)
+        if slave >= 0:
+            os.close(slave)
+    require(saved(marker) == 0, f"{marker} stored before exit")
+    wait_for(lambda: saved(marker) == 1 and drained(), f"{marker} did not save after exit", limit=45)
+    calls = selector_calls(marker)
+    require(len(calls) == 1 and calls[0]["finished"] > exited and calls[0]["turns"] == list(range(turns)),
+            f"{marker} selector calls {calls}")
+    return dict(close_seconds=round(close_seconds, 3), note_stored=True,
+                selector_finished_after_exit=round(calls[0]["finished"] - exited, 3))
+
+
 def claude_probe(client, home, install, client_env, queued, problems, saved, selector_calls, wait_for):
     account, state, _ = install("claude", client)
     work = home / "claude-work"
@@ -277,6 +362,14 @@ def claude_probe(client, home, install, client_env, queued, problems, saved, sel
         return found
 
     try:
+        (account / ".claude.json").write_text(json.dumps(dict(hasCompletedOnboarding=True, theme="dark",
+            projects={str(work): {"hasTrustDialogAccepted": True}},
+            customApiKeyResponses={"approved": ["fixture-only"]})))
+        tui = {}
+        for action, command in (("exit", b"/exit\r"), ("interrupt", b"\x03\x03")):
+            tui[action] = interactive_exit(client, ["--model", "sonnet"], env, work,
+                                           f"CLAUDE{action.upper()}MARK", 1, command,
+                                           saved, selector_calls, lambda: not queued(state), wait_for)
         starts, closed, exited = session("CLAUDEENDMARK: settle how the fixture renews its lease.")
         require(not warnings(starts), f"warned before any failure: {starts}")
         require(saved("CLAUDEENDMARK") == 0, "the note was stored before the client exited")
@@ -299,7 +392,8 @@ def claude_probe(client, home, install, client_env, queued, problems, saved, sel
         starts, _, _ = session("CLAUDEQUIETMARK: second start after the failure.")
         require(not warnings(starts), f"warned twice: {starts}")
         wait_for(lambda: not queued(state), f"jobs left {queued(state)}")
-        return dict(stored, failed_session_close_seconds=round(failed_close, 2), warning_at_next_start=first[0],
+        return dict(stored, interactive=tui, failed_session_close_seconds=round(failed_close, 2),
+                    warning_at_next_start=first[0],
                     warned_once=True, provider_requests=len(requests))
     finally:
         server.shutdown()
@@ -380,6 +474,14 @@ def codex_probe(client, home, install, client_env, queued, problems, saved, sele
             jobs = list((state / "capture-queue").glob("*/*.json"))
             return max([json.loads(p.read_text()).get("generation", 0) for p in jobs], default=0)
 
+        with (account / "config.toml").open("a") as config:
+            config.write(f'\n[projects.{json.dumps(str(work))}]\ntrust_level = "trusted"\n')
+        tui = {}
+        for action, command in (("quit", b"/quit\r"), ("interrupt", b"\x03\x03")):
+            # Three exchanges reach the Stop hook's six-message minimum.
+            tui[action] = interactive_exit(client, ["--no-alt-screen"], env, work,
+                                           f"CODEX{action.upper()}MARK", 3, command,
+                                           saved, selector_calls, lambda: not queued(state), wait_for)
         turns = 4
         entries, closed, exited = session([f"CODEXSTOPMARK turn {n}: decide the retry budget." for n in range(turns)])
         require(not [e for e in entries if WARNING in e], f"warned before any failure: {entries}")
@@ -409,7 +511,8 @@ def codex_probe(client, home, install, client_env, queued, problems, saved, sele
         # The last Stop's job waits out its quiet period; let its worker finish.
         wait_for(lambda: not queued(state), f"jobs left {queued(state)}")
         model_saw = any(WARNING in json.dumps(request.get("input")) for request in server.requests)
-        return dict(stored, failed_session_close_seconds=round(failed_close, 2), warning_at_next_start=first[0],
+        return dict(stored, interactive=tui, failed_session_close_seconds=round(failed_close, 2),
+                    warning_at_next_start=first[0],
                     warned_once=True, warning_in_model_context=model_saw, provider_requests=len(server.requests))
     finally:
         server.close()

@@ -213,11 +213,13 @@ def check(binary):
         if not managed:
             codex_env = {k: v for k, v in codex_env.items() if k not in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
         before = len(selector_calls())
+        stop_seconds = []
         for turn in range(3):
             codex_transcript(transcript, "CODEXSTOPS", 4)
             elapsed, _ = hook(launcher, dict(hook_event_name="Stop", session_id=session, turn_id=str(uuid.uuid4()),
                 transcript_path=str(transcript), cwd=str(work), stop_hook_active=False,
                 last_assistant_message="CODEXSTOPS reply that must stay out of the job"), codex_env)
+            stop_seconds.append(round(elapsed, 3))
             require(elapsed < SLEEP, f"Stop hook took {elapsed:.1f}s")
         if managed:
             units = subprocess.run(["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend",
@@ -230,8 +232,25 @@ def check(binary):
         require(len(codex_calls) == 1 and codex_calls[0]["messages"] == 24,
                 f"three quick Stops made {len(codex_calls)} selector calls: {codex_calls}")
         require(not queued(state), f"jobs left: {queued(state)}")
-        results["codex_quick_stops"] = dict(hooks=3, selector_calls=1,
+        results["codex_quick_stops"] = dict(hooks=3, selector_calls=1, hook_seconds=stop_seconds,
                                             worker="systemd" if managed else "process")
+
+        # A compaction should leave a job for the worker on either harness.
+        # Measure the hook separately from worker startup and selection.
+        for name, launch, write, env in (("claude", claude_launcher, claude_transcript, claude_env),
+                                         ("codex", launcher, codex_transcript, codex_env)):
+            sid = str(uuid.uuid4())
+            path = work / (f"rollout-{sid}.jsonl" if name == "codex" else f"{sid}.jsonl")
+            marker = name.upper() + "COMPACT"
+            write(path, marker, 4)
+            elapsed, replied = hook(launch, dict(hook_event_name="PreCompact", session_id=sid,
+                                    transcript_path=str(path), cwd=str(work), trigger="auto"), env)
+            require(saved(marker) == 0, f"{name} PreCompact waited for selection")
+            wait_saved(marker)
+            matching = [c for c in selector_calls() if c["marker"] == marker]
+            require(len(matching) == 1 and matching[0]["finished"] > replied,
+                    f"{name} PreCompact selection: {matching}")
+            results[name + "_precompact"] = dict(hook_seconds=round(elapsed, 3), selector_after_reply=True)
 
         def scope_end(marker, systemd, launcher):
             """Run SessionEnd in a scope that, like a terminal, outlives the

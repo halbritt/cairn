@@ -216,9 +216,13 @@ CAIRN_TEST_ONLY=check_capture_background_native \
 ```
 
 It stages a bound generation, renders its hooks into a disposable account and
-runs Claude Code in print mode and Codex through its app-server against
-loopback model stand-ins and a stand-in selector, with no account or
-credential. It checks that each client exits without waiting for selection,
+runs both interactive clients in a pseudo-terminal against loopback model
+stand-ins and a stand-in selector. The fixture uses no real account or
+credential. It submits one Claude turn and three Codex turns, then checks
+Claude’s `/exit`, Codex’s `/quit` and a double Ctrl-C in each client. Each
+run must store one note covering all its test turns after the client closes.
+It also exercises Claude Code in print mode and Codex through its app-server.
+It checks that each client exits without waiting for selection,
 that the note is stored after the exit, and that the next session start after a
 failed selection warns once and the start after that does not. Workers run in
 the user's systemd manager, as installed workers do. Without either variable,
