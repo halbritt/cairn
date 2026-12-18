@@ -33,12 +33,7 @@ const maxRerankDepth = 100
 // order, a stable sort by note score, and everything after N unchanged. A
 // failure keeps the original order and leaves a warning.
 func rerankLead(ctx context.Context, query string, r SemanticRetrievalResult, lead []candidate, evaluations map[string]*CandidateEvaluation, memo *semanticMemo) (*RerankRanking, error) {
-	sent := []candidate{}
-	for _, c := range lead {
-		if !r.RerankShareableOnly || c.selection.Record.Sensitivity == "shareable" {
-			sent = append(sent, c)
-		}
-	}
+	sent := lead
 	if len(sent) < 2 {
 		return nil, nil
 	}

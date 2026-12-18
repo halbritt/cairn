@@ -164,10 +164,10 @@ func (f *fakeServers) received(text string) bool {
 func slicesClone(s []string) []string { return append([]string(nil), s...) }
 
 type serverFixture struct {
-	t     *testing.T
-	ctx   context.Context
-	dsn   string
-	store *core.Store
+	t         *testing.T
+	ctx       context.Context
+	dsn       string
+	store     *core.Store
 	pool      *pgxpool.Pool
 	repo      string
 	bootstrap string
@@ -522,57 +522,6 @@ func (w lockedWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.b.Write(p)
-}
-
-// A server allowed only for private use never receives local-only notes,
-// for indexing or reranking; questions and shareable notes do go to it.
-func TestServerEmbeddingsAllowPrivateKeepsLocalNotes(t *testing.T) {
-	f := newServerFixture(t)
-	address := nonLoopbackAddress(t)
-	fake := newFakeServers(t, net.JoinHostPort(address, "0"), false, 0)
-	shared := f.note("The orchard grows pears for everyone.", "shareable")
-	private := f.note("The orchard secret-marker keeps its pears.", "local")
-	url := fake.server.URL
-	settings := EmbeddingSettings{Schema: EmbeddingSettingsSchema,
-		Embedder: EmbeddingServer{URL: url + "/v1/embeddings", Permission: "allow-private", Address: address},
-		Reranker: &EmbeddingServer{URL: url + "/v1/rerank", Permission: "allow-private", Address: address}}
-	retrieve, stop, err := StartServerIndex(f.ctx, f.dsn, settings, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
-	f.wait("ready generation", func() bool { id, _ := f.readyGeneration(); return id != 0 })
-	p := f.search(retrieve, "orchard pears", "")
-	if f.docs(shared.RecordID) != 1 || f.docs(private.RecordID) != 0 {
-		t.Fatal("index holds the wrong notes")
-	}
-	if fake.received("secret-marker") {
-		t.Fatal("a local-only note reached a server allowed only for private use")
-	}
-	if !fake.received("orchard pears") {
-		t.Fatal("the question did not reach the server")
-	}
-	found := false
-	for _, e := range p.Semantic.Index {
-		found = found || e.RecordID == private.RecordID
-	}
-	if !found {
-		t.Fatal("the local-only note should still be found by keywords")
-	}
-}
-
-func nonLoopbackAddress(t *testing.T) string {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		t.Skip(err)
-	}
-	for _, a := range addrs {
-		if ip, ok := a.(*net.IPNet); ok && ip.IP.To4() != nil && !ip.IP.IsLoopback() && !ip.IP.IsLinkLocalUnicast() {
-			return ip.IP.String()
-		}
-	}
-	t.Skip("no non-loopback IPv4 address")
-	return ""
 }
 
 // The reranker gets one document per note: its head and the stored passage

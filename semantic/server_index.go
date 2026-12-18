@@ -226,13 +226,12 @@ func (x *serverIndex) cycle(ctx context.Context) (bool, error) {
 		}
 	}
 	x.publishSelection(serving, target, check.Warnings)
-	allowLocal := mayReceiveLocal(client.Permission())
 	cursor := ""
 	var skip []string
 	failures := map[string]int{}
 	lastCheck, lastSweep := time.Now(), time.Time{}
 	for ctx.Err() == nil {
-		worked, failedNotes, err := x.indexBatch(ctx, client, target, allowLocal, &cursor, skip)
+		worked, failedNotes, err := x.indexBatch(ctx, client, target, &cursor, skip)
 		if err != nil {
 			if modelChanged(err) {
 				return true, x.discardSince(ctx, target, lastGood, err)
@@ -405,7 +404,7 @@ type sourceNote struct {
 
 // indexBatch embeds the next notes missing from the generation, in record
 // order. A cursor of "" after a call means a pass found nothing more.
-func (x *serverIndex) indexBatch(ctx context.Context, client *embeddings.Client, g *generation, allowLocal bool, cursor *string, skip []string) (bool, []string, error) {
+func (x *serverIndex) indexBatch(ctx context.Context, client *embeddings.Client, g *generation, cursor *string, skip []string) (bool, []string, error) {
 	start := *cursor
 	if start == "" {
 		start = "00000000-0000-0000-0000-000000000000"
@@ -414,10 +413,9 @@ func (x *serverIndex) indexBatch(ctx context.Context, client *embeddings.Client,
 		skip = []string{}
 	}
 	rows, err := x.pool.Query(ctx, `SELECT v.record_id::text,v.version,v.body FROM cairn.semantic_current_source v
- JOIN cairn.memory_record m ON m.record_id=v.record_id
- WHERE v.record_id>$2::uuid AND ($3 OR m.sensitivity='shareable') AND NOT v.record_id::text=ANY($4)
+ WHERE v.record_id>$2::uuid AND NOT v.record_id::text=ANY($3)
  AND NOT EXISTS(SELECT FROM cairn.embedding_document d WHERE d.generation_id=$1 AND (d.record_id,d.version)=(v.record_id,v.version))
- ORDER BY v.record_id LIMIT $5`, g.ID, start, allowLocal, skip, indexBatchNotes)
+ ORDER BY v.record_id LIMIT $4`, g.ID, start, skip, indexBatchNotes)
 	if err != nil {
 		return false, nil, err
 	}
@@ -467,7 +465,7 @@ func (x *serverIndex) indexBatch(ctx context.Context, client *embeddings.Client,
 		}
 		notes, passages = kept, passages[:len(kept)]
 	}
-	return true, failed, x.publish(ctx, g, allowLocal, notes, passages)
+	return true, failed, x.publish(ctx, g, notes, passages)
 }
 
 func noteLevel(err error) bool {
@@ -478,7 +476,7 @@ func noteLevel(err error) bool {
 // publish stores embedded notes that are still current, all or none. The
 // exclusive exclusion lock, taken before the final check, means no deletion
 // or exclusion can commit between that check and this commit.
-func (x *serverIndex) publish(ctx context.Context, g *generation, allowLocal bool, notes []sourceNote, passages [][]embeddings.Passage) error {
+func (x *serverIndex) publish(ctx context.Context, g *generation, notes []sourceNote, passages [][]embeddings.Passage) error {
 	if len(notes) == 0 {
 		return nil
 	}
@@ -508,7 +506,7 @@ func (x *serverIndex) publish(ctx context.Context, g *generation, allowLocal boo
 		}
 	}
 	for attempt := 0; ctx.Err() == nil; attempt++ {
-		published, err := x.publishOnce(ctx, g, allowLocal, notes, ids, rowsIn.ids, rowsIn.ordinal, rowsIn.offset, rowsIn.length, rowsIn.vectors)
+		published, err := x.publishOnce(ctx, g, notes, ids, rowsIn.ids, rowsIn.ordinal, rowsIn.offset, rowsIn.length, rowsIn.vectors)
 		if err != nil || published || attempt == 50 {
 			return err
 		}
@@ -519,7 +517,7 @@ func (x *serverIndex) publish(ctx context.Context, g *generation, allowLocal boo
 	return ctx.Err()
 }
 
-func (x *serverIndex) publishOnce(ctx context.Context, g *generation, allowLocal bool, notes []sourceNote, ids, pids []string, ordinals, offsets, lengths []int, vectors []string) (bool, error) {
+func (x *serverIndex) publishOnce(ctx context.Context, g *generation, notes []sourceNote, ids, pids []string, ordinals, offsets, lengths []int, vectors []string) (bool, error) {
 	tx, err := x.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -534,8 +532,7 @@ func (x *serverIndex) publishOnce(ctx context.Context, g *generation, allowLocal
 		return false, err
 	}
 	rows, err := tx.Query(ctx, `SELECT v.record_id::text,v.version,v.body FROM cairn.semantic_current_source v
- JOIN cairn.memory_record m ON m.record_id=v.record_id
- WHERE v.record_id::text=ANY($1) AND ($2 OR m.sensitivity='shareable')`, ids, allowLocal)
+ WHERE v.record_id::text=ANY($1)`, ids)
 	if err != nil {
 		return false, err
 	}
@@ -865,7 +862,6 @@ func (x *serverIndex) attachRerank(r *core.SemanticRetrievalResult, retry string
 	form := RerankFormFor(x.settings)
 	r.RerankDepth = form.Notes
 	r.RerankAlgorithm = rerankAlgorithm(x.settings.Reranker.Model)
-	r.RerankShareableOnly = !mayReceiveLocal(reranker.Permission())
 	r.Rerank = func(ctx context.Context, query string, notes []core.RerankNote) ([]float64, error) {
 		key := ""
 		if retry != "" {

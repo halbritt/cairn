@@ -24,8 +24,8 @@ const (
 
 // EmbeddingServer is one server and the owner's decision about it. A server
 // on this machine needs no permission. "owner-machine" names the owner's own
-// machine by host name. "allow-private" allows questions and shareable notes,
-// never local-only notes, for the exact URL and address.
+// machine by host name. "allow-private" allows questions and notes to go to the
+// exact URL and address.
 type EmbeddingServer struct {
 	URL        string `json:"url"`
 	Model      string `json:"model,omitempty"`
@@ -158,10 +158,4 @@ func (s EmbeddingSettings) OpenReranker(ctx context.Context) (*embeddings.Rerank
 		return nil, nil
 	}
 	return embeddings.OpenReranker(ctx, s.Reranker.endpoint())
-}
-
-// mayReceiveLocal reports whether local-only notes may go to a server opened
-// with this permission: only this machine and the owner's named machines.
-func mayReceiveLocal(p embeddings.Permission) bool {
-	return p == embeddings.LocalMachine || p == embeddings.OwnerMachine
 }

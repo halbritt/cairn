@@ -31,12 +31,10 @@ type SemanticRetrievalResult struct {
 	// Warning reports a degraded but valid answer, such as an older index.
 	Warning string
 	// Rerank, when set, reorders the leading RerankDepth results. It is
-	// trusted host configuration and owns its time limit. Local-only notes
-	// are not sent when RerankShareableOnly is set.
-	Rerank              SemanticReranker
-	RerankDepth         int
-	RerankAlgorithm     string
-	RerankShareableOnly bool
+	// trusted host configuration and owns its time limit.
+	Rerank          SemanticReranker
+	RerankDepth     int
+	RerankAlgorithm string
 }
 
 // SemanticWarning is a fallback that callers must see: what failed and what

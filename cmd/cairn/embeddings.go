@@ -26,7 +26,7 @@ use checks each server with made-up text, saves the choice in embeddings.json in
 Cairn's data directory, and restarts cairn-api.service when it is running.
 A server on this machine needs no flag. --mine says another machine is yours:
 every note and question may go to it. --allow-private allows questions and
-shareable notes, never local-only notes, for the exact URL and address. Any
+notes to go to a server that is not yours, for the exact URL and address. Any
 other server is refused.
 
 The index builds in the background. Until it is ready, and whenever a server
@@ -83,7 +83,6 @@ type embeddingsStatusResult struct {
 	Reranker      *semantic.EmbeddingServer       `json:"reranker,omitempty"`
 	RerankResults int                             `json:"rerank_results,omitempty"`
 	Notes         int64                           `json:"notes"`
-	Shareable     int64                           `json:"shareable_notes"`
 	Generations   []embeddingGenerationReport     `json:"generations"`
 	Servers       map[string]embeddingStateReport `json:"servers"`
 }
@@ -116,7 +115,7 @@ func embeddingsUse(ctx context.Context, args []string) (any, error) {
 	f := flags("embeddings use")
 	rerank := f.String("rerank", "", "reranker URL (base URL or /v1/rerank); reranking is off without it")
 	mine := f.Bool("mine", false, "the servers on other machines are the owner's own")
-	allowPrivate := f.Bool("allow-private", false, "allow questions and shareable notes, never local-only notes, to reach servers on other machines")
+	allowPrivate := f.Bool("allow-private", false, "allow questions and notes to reach a server on a machine that is not yours")
 	model := f.String("model", "", "model name to send to the embedding server")
 	rerankModel := f.String("rerank-model", "", "model name to send to the reranker")
 	results := f.Int("rerank-results", semantic.DefaultRerankResults, "number of leading results the reranker orders (2 to 100)")
@@ -213,7 +212,7 @@ func embeddingServer(ctx context.Context, url, model string, server embeddings.S
 	case string(embeddings.AllowPrivate):
 		s.Permission, s.Address = permission, d.IP.String()
 	default:
-		return s, invalid(fmt.Sprintf("the %s is on another machine. Add --mine if that machine is yours, or --allow-private to send it questions and shareable notes but never local-only notes", server))
+		return s, invalid(fmt.Sprintf("the %s is on another machine. Add --mine if that machine is yours, or --allow-private to send it questions and notes anyway", server))
 	}
 	return s, nil
 }
@@ -356,7 +355,7 @@ func embeddingsStatus(ctx context.Context, args []string) (any, error) {
 		return result, err
 	}
 	defer conn.Close(context.Background())
-	if err = conn.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE m.sensitivity='shareable') FROM cairn.semantic_current_source v JOIN cairn.memory_record m USING(record_id)`).Scan(&result.Notes, &result.Shareable); err != nil {
+	if err = conn.QueryRow(ctx, `SELECT count(*) FROM cairn.semantic_current_source`).Scan(&result.Notes); err != nil {
 		return result, err
 	}
 	rows, err := conn.Query(ctx, `SELECT g.generation_id,COALESCE(g.model->>'Name',''),g.dimensions,g.created_at,g.ready_at,
