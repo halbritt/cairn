@@ -82,9 +82,3 @@ python3 -B scripts/check_connect.py --binary "$work/cairn" --unstamped "$work/un
 [tasks."test:agy-stop"]
 description = "Check the installed Agy Stop decoder using synthetic replies and a loopback provider"
 run = "mise run host:exec -- --timeout 6m --weight 1 -- python3 -B scripts/check_agy_stop_decoder.py"
-
-[tasks."test:postgres"]
-description = "Run a command with a disposable empty PostgreSQL cluster using CAIRN_TASK_EVAL_PG for its socket"
-run = '''sh -eu -c '
-exec mise run host:exec -- --timeout 15m --weight 2 -- bash scripts/with-disposable-postgres.sh -- "$@"
-' sh'''

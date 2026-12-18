@@ -30,8 +30,12 @@ repository through a ledger of cited sources.
 Four modules that other code imports stay under their old names:
 `trial_host.py`, `trial_codex_turn_deadline.py`,
 `trial_codex_app_server_sandbox.py` and `trial_source_delivery.py`. The
-sandbox helper they needed is now `scripts/fixture_sandbox.py`, and the
-disposable PostgreSQL wrapper is `scripts/with-disposable-postgres.sh`.
+sandbox helper they needed is now `scripts/fixture_sandbox.py`. The
+standalone PostgreSQL wrapper initially survived the removal as
+`scripts/with-disposable-postgres.sh`. The follow-up audit found no
+caller for that path and removed it (CAIRN-842). Its last version is in
+`1980c1f3`. Use the [database integration fixtures](../developer/testing.md#run-database-integration-tests)
+for Cairn tests.
 
 The last commit that holds the removed files is `e286631b`.
 

@@ -134,18 +134,6 @@ replace the full required integration run.
 `CAIRN_TEST_DATABASE_URL` is supplied. Prefer the integration target, which
 creates and cleans up its own database.
 
-### Run a command against an empty cluster
-
-For a PostgreSQL probe that needs no Cairn schema, `test:postgres`
-starts a private cluster, runs one command, then stops the cluster.
-Pass its socket explicitly. The wrapper supplies `CAIRN_TASK_EVAL_PG`
-and `CAIRN_TASK_EVAL_PG_BIN` to the command and leaves ordinary client
-connection defaults alone.
-
-```sh
-mise run test:postgres -- sh -c '"$CAIRN_TASK_EVAL_PG_BIN/psql" -X -h "$CAIRN_TASK_EVAL_PG" -d postgres -c "SELECT 1"'
-```
-
 ### Keep CLI and fixture defaults isolated
 
 The integration runner passes both `CAIRN_TEST_DATABASE_URL` and
