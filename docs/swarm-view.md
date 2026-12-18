@@ -293,9 +293,14 @@ text reads "Window reader unavailable".
 
 **Works on** shows the agent's open assignment in this campaign, reported task,
 first eligible prompt line, held request summary or last sent message summary,
-in that order. Generated ledger counts are skipped. Agent-origin starts carry
-the label **Started by an agent message**. Context measurements older than a
-day are marked historic.
+in that order. Line and Station keep the **Reported task** beside a
+**Campaign assignment** when both exist. Without either they say **No task
+reported**, even if a prompt or message is available. **Campaign ledger**
+shows only the counts from the last sync if it was for this campaign. Earlier
+versions overwrote reports with those counts. The view skips that legacy
+summary format as task text. A session can report its task again with
+`cairn agents context`. Agent-origin starts carry the label **Started by an
+agent message**. Context measurements older than a day are marked historic.
 
 The inbox, outstanding replies and registered waits appear separately. A
 group lists its admitted recipients who have yet to reply, including cancelled

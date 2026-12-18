@@ -332,9 +332,22 @@ Deliverables view.
 - An authorized caller can close an open ledger item while retaining its inactive
   campaign member as owner. Omit the owner or supply the existing owner explicitly.
   Creation, reassignment, reopening, and other edits require an active owner.
-- Ledger mutations automatically refresh live `agent_session.metadata.task_summary` for
-  affected sessions (and `cairn ledger sync-context --campaign CAMPAIGN_NAME` refreshes a
-  newly resumed session explicitly).
+- Ledger mutations refresh the root and active members' bounded
+  `agent_session.metadata.ledger_summary`. The store owns that field. Registration
+  starts a fresh execution with no snapshot. Run
+  `cairn ledger sync-context --campaign CAMPAIGN_NAME` to refresh it explicitly.
+  An automatic refresh advances the context revision without renewing presence.
+  Explicit sync renews presence and returns the same summary. Both leave
+  `metadata.task_summary`, the session's own report from registration or
+  `cairn agents context`, alone. The report can change without dropping the
+  snapshot. A new coordinator reports its own task.
+- The raw directory and swarm session projections carry both fields. Work
+  associations use the session report. Compact MCP and OpenCode directory
+  results keep one task slot, preferring the last synced ledger summary when
+  present. The swarm page labels the report, assignment and campaign counts
+  separately. Plane links can come from either field. Ledger reads and the
+  handoff brief derive their own summaries directly from the ledger. The
+  session-start and wake paths continue to use the budgeted delivery delta.
 - Wake-time ledger context is delivered as a per-session delta. The server keeps a
   delivery baseline (`cairn.campaign_delivery_cursor` and `cairn.campaign_delivery_baseline`,
   migration 110) of the last ledger revision each session was actually shown, so a second

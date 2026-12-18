@@ -256,7 +256,7 @@ func computeLedgerCounts(items []CampaignLedgerItem) CampaignLedgerCounts {
 }
 
 // DeriveCampaignAgentSummary computes a deterministic bounded (<= 1024 byte)
-// task summary from the hosted campaign ledger for the given principal.
+// ledger summary for the given principal. Session reports are independent.
 func DeriveCampaignAgentSummary(camp TeamCampaign, principal string, items []CampaignLedgerItem) string {
 	counts := computeLedgerCounts(items)
 	role, lead, roleRelevant := campaignRoleRelevance(camp, principal)

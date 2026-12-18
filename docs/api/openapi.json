@@ -854,6 +854,9 @@
           "harness": {
             "type": "string"
           },
+          "ledger_summary": {
+            "type": "string"
+          },
           "model": {
             "type": "string"
           },
@@ -902,6 +905,12 @@
             ]
           },
           "harness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ledger_summary": {
             "type": [
               "string",
               "null"
