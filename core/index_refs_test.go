@@ -161,3 +161,73 @@ func TestIndexRefsDistinguishesPolicyExclusionFromBudgetOmission(t *testing.T) {
 		t.Fatalf("window-budget omitted ref should report omitted_budget: %+v", budgeted.Statuses)
 	}
 }
+
+func TestIndexRefsMetadataAndUnnamedCandidates(t *testing.T) {
+	ctx := context.Background()
+	op, _ := testOperator(t)
+	hosted := Destination{"hosted", false}
+	for _, kind := range []string{"plain", "entities", "advisory"} {
+		t.Run(kind, func(t *testing.T) {
+			repo := uuid.NewString()
+			build := func(body string, entities bool) Record {
+				d := projectNote(repo)
+				d.Sensitivity, d.Body = "shareable", body
+				if entities {
+					d.Entities = []EntityRef{{Kind: "file", Name: "core/compiler.go"}}
+				}
+				r, err := op.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: d})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			first := build("Reuse one connection for the next call.", kind == "entities")
+			second := build("Open a new connection on each call.", false)
+			other := build("This record was never requested.", false)
+			advisory := kind == "advisory"
+			if advisory {
+				if _, err := op.Dispute(ctx, DisputeRequest{uuid.NewString(), []string{first.RecordID, second.RecordID}, "contradictory advice"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result, err := op.IndexRefs(ctx, CompileRequest{RequestID: uuid.NewString(), Mode: "index", Purpose: "context", Scope: Scope{repo, "task", "run"}, AvailableTokens: 64000, ExactRefs: []RecordVersionRef{{first.RecordID, 1}}, AdvisoryConflicts: advisory}, hosted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := result.Index.Package
+			if len(result.Statuses) != 1 || result.Statuses[0].Status != "included" {
+				t.Fatalf("missing named note: %+v", result.Statuses)
+			}
+			if p.Semantic.Schema != SchemaSemantic21 {
+				t.Errorf("lost exact reference schema: %s", p.Semantic.Schema)
+			}
+			if kind == "entities" && len(p.Semantic.Index[0].Entities) != 1 {
+				t.Fatal("missing delivered entity")
+			}
+			if advisory && len(p.Semantic.Index[0].Conflicts) != 1 {
+				t.Fatal("missing advisory conflict")
+			}
+			replay, err := op.RecompileForDestination(ctx, RecompileRequest{ReceiptID: p.ReceiptID}, hosted)
+			if err != nil || replay.Seal != p.Seal {
+				t.Errorf("exact references failed reconstruction: %v", err)
+			}
+			req := ExplainPageRequest{ReceiptID: p.ReceiptID, Limit: 1}
+			reasons := map[string]string{}
+			for i := 0; i < 3; i++ {
+				page, err := op.ExplainPageForDestination(ctx, req, hosted)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(page.Candidates) != 1 || page.More != (i < 2) {
+					t.Fatalf("bad page %d: %+v", i, page)
+				}
+				c := page.Candidates[0]
+				reasons[c.RecordID] = c.Reason
+				req.AfterRecordID, req.AfterVersion = page.NextAfterRecordID, page.NextAfterVersion
+			}
+			if len(reasons) != 3 || reasons[first.RecordID] != "INDEXED" || reasons[other.RecordID] != "EXACT_NOT_SELECTED" {
+				t.Fatalf("reasons: %v", reasons)
+			}
+		})
+	}
+}
