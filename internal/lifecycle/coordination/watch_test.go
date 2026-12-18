@@ -827,6 +827,8 @@ func TestCodexIdleWakeStaleBusyDecisionsAndObservation(t *testing.T) {
 	cli.Engine = &RecoveryEngine{Host: cli.Host, Evidence: stubCodexEvidence{endClean, loc}}
 	nativePop(st, "codex_idle_wake")
 	nativePop(st, "native_health")
+	// A render whose hook has not confirmed it yet (CAIRN-1153).
+	st.Set(inboxRender, nativeMap("attempt_id", "a1", "delivery_id", "d1", "render_id", "r-late", "phase", "pending"))
 	if err := cli.writeState(statePath, st); err != nil {
 		t.Fatal(err)
 	}
@@ -849,6 +851,15 @@ func TestCodexIdleWakeStaleBusyDecisionsAndObservation(t *testing.T) {
 	}
 	if nativeText(st.Get("agent").Get("metadata").Get("state")) != "idle" || value.Truth(st.Get("delivered_since_idle")) {
 		t.Fatalf("expected state=idle and delivered_since_idle=false, got %v", st)
+	}
+	// The reset drops the render marker with the latch, so the late hook's
+	// confirmation cannot set the latch again.
+	if st.Get(inboxRender) != nil || !value.SameText(st.Get("codex_idle_wake").Get("latch"), "cleared") {
+		t.Fatalf("the watcher reset kept the render marker %v or did not record the latch %v", st.Get(inboxRender), st.Get("codex_idle_wake"))
+	}
+	cli.confirmRender(statePath, value.Text("r-late"), "", "written")
+	if saved, err := cli.Host.Load(statePath); err != nil || value.Truth(saved.Get("delivered_since_idle")) || saved.Get(inboxRender) != nil {
+		t.Fatalf("a late confirmation after the watcher reset changed state: %v %v", saved, err)
 	}
 }
 

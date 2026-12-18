@@ -303,8 +303,7 @@ func (c *CLI) noteCodexErrorWake(config, state *value.Value, delivery string) er
 		return err
 	}
 	rec := state.Get("codex_error_wake")
-	if value.Truth(state.Get("delivered_since_idle")) {
-		state.Set("delivered_since_idle", value.Boolean(false))
+	if clearDeliveredLatch(state) {
 		rec.Set("latch", value.Text("cleared"))
 	}
 	now := float64(c.clock().UnixNano()) / 1e9

@@ -526,8 +526,7 @@ func (c *CLI) prepareIdleWakeStaleBusyCodex(ctx context.Context, config, state, 
 		}
 		state.Set("agent", updated)
 		agent = updated
-		if value.Truth(state.Get("delivered_since_idle")) {
-			state.Set("delivered_since_idle", value.Boolean(false))
+		if clearDeliveredLatch(state) {
 			state.Get("codex_idle_wake").Set("latch", value.Text("cleared"))
 		}
 		state.Get("codex_idle_wake").Set("presence", value.Text("busy_corrected_to_idle"))

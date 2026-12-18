@@ -264,13 +264,28 @@ func TestKeepUnconfirmedAttemptScope(t *testing.T) {
 		"written": func(s *value.Value) {
 			s.Set(inboxRender, nativeMap("attempt_id", "a1", "delivery_id", "d1", "phase", "written"))
 		},
-		"legacy":   func(s *value.Value) { s.Set("delivered_since_idle", value.Boolean(true)) },
+		// Rendered before render custody: delivered, no marker.
+		"legacy": func(s *value.Value) { s.Set("delivered_since_idle", value.Boolean(true)) },
+		// Never rendered, or the watcher cleared the marker: no evidence
+		// of a lost write.
+		"no marker": func(s *value.Value) {},
+		"other attempt": func(s *value.Value) {
+			s.Set(inboxRender, nativeMap("attempt_id", "a0", "delivery_id", "d1", "phase", "unwritten"))
+		},
+		"other delivery": func(s *value.Value) {
+			s.Set(inboxRender, nativeMap("attempt_id", "a1", "delivery_id", "d0", "phase", "unwritten"))
+		},
 		"bound":    func(s *value.Value) { s.Get("inbox_intent").Set("native_turn_id", value.Text("t1")) },
 		"finished": func(s *value.Value) { s.Get("inbox_attempt").Set("finished_at", value.Text("x")) },
 		"cancel":   func(s *value.Value) { s.Get("inbox_attempt").Set("cancel", nativeMap("x", 1)) },
 		"lapsed":   func(s *value.Value) { s.Get("inbox_attempt").Set("lease_lapsed", value.Boolean(true)) },
 	} {
 		state := base()
+		// Each case but these two holds an unwritten render of the attempt,
+		// so it is excluded for its own reason.
+		if name != "no marker" && name != "legacy" {
+			state.Set(inboxRender, nativeMap("attempt_id", "a1", "delivery_id", "d1", "phase", "unwritten"))
+		}
 		change(state)
 		ns := cli.newNativeSession(config, state, path)
 		if kept, err := cli.keepUnconfirmedAttempt(ns, config, state); kept {
@@ -287,7 +302,8 @@ func TestKeepUnconfirmedAttemptScope(t *testing.T) {
 	if kept, err := cli.keepUnconfirmedAttempt(ns, config, state); !kept || err != nil {
 		t.Fatalf("an unwritten render was not kept: %v", err)
 	}
-	if count := state.Get(inboxRenderUnconfirmed); count == nil || !nativeEqual(count.Get("turn_ends"), nativeInt64(1)) || state.Get(inboxRender) != nil {
+	if count := state.Get(inboxRenderUnconfirmed); count == nil || !nativeEqual(count.Get("turn_ends"), nativeInt64(1)) ||
+		!value.SameText(state.Get(inboxRender).Get("phase"), "unwritten") || value.Truth(state.Get("delivered_since_idle")) {
 		t.Fatalf("kept state %v", count)
 	}
 }
@@ -335,5 +351,153 @@ func TestConcurrentCallbackDuringTheWriteShowsNothing(t *testing.T) {
 	<-done
 	if !strings.Contains(first.buf.String(), "Cairn") || !sc.delivered(t) {
 		t.Fatalf("first reply %q delivered=%v", first.buf.String(), sc.delivered(t))
+	}
+}
+
+// A confirmation is bound to the render it was queued for, not to its
+// attempt and delivery: a late success or failure from render A changes
+// nothing when render B of the same attempt and delivery is current, whether
+// B belongs to another turn, follows a session start, or A is long past its
+// in-flight window. B's own confirmation still applies, once.
+func TestStaleConfirmationLeavesANewerRenderAlone(t *testing.T) {
+	saved := bootTicks
+	t.Cleanup(func() { bootTicks = saved })
+	bootTicks = func() int64 { return 1000000 }
+	for name, b := range map[string]*value.Value{
+		"different turn":   nativeMap("native_turn_id", "t2", "at", nativeInt64(1000000)),
+		"session start":    nativeMap("native_turn_id", "t1", "at", nativeInt64(1000000)),
+		"after the window": nativeMap("native_turn_id", "", "at", nativeInt64(1000000-10*renderInFlightTicks)),
+	} {
+		for _, late := range []string{"written", "unwritten"} {
+			t.Run(name+"/"+late, func(t *testing.T) {
+				root := t.TempDir()
+				cli, _ := newTestHookCLI(t, root)
+				path := filepath.Join(root, "s.json")
+				marker := nativeMap("attempt_id", "a1", "delivery_id", "d1", "render_id", "B", "native_turn_id", b.Get("native_turn_id"), "phase", "pending", "at", b.Get("at"))
+				state := nativeMap("inbox_attempt", nativeMap("attempt_id", "a1", "delivery", nativeMap("delivery_id", "d1")), inboxRender, marker)
+				if err := cli.writeState(path, state); err != nil {
+					t.Fatal(err)
+				}
+				cli.confirmRender(path, value.Text("A"), "idle-key-A", late)
+				got, err := cli.Host.Load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				m := got.Get(inboxRender)
+				if !value.SameText(m.Get("render_id"), "B") || !value.SameText(m.Get("phase"), "pending") ||
+					value.Truth(got.Get("delivered_since_idle")) || got.Get(idleDeliveryCallback) != nil {
+					t.Fatalf("render A's late %s changed render B: %v", late, got)
+				}
+				cli.confirmRender(path, value.Text("B"), "idle-key-B", "written")
+				if got, _ = cli.Host.Load(path); !value.SameText(got.Get(inboxRender).Get("phase"), "written") || !value.Truth(got.Get("delivered_since_idle")) {
+					t.Fatalf("render B's own confirmation did not apply: %v", got)
+				}
+				// A repeated, late confirmation of B adds nothing: B is no
+				// longer pending.
+				cli.confirmRender(path, value.Text("B"), "idle-key-B", "unwritten")
+				if got, _ = cli.Host.Load(path); !value.SameText(got.Get(inboxRender).Get("phase"), "written") {
+					t.Fatalf("a repeated confirmation changed B: %v", got)
+				}
+			})
+		}
+	}
+}
+
+// failAfter blocks like blockingWriter, then reports a broken pipe.
+type failAfter struct{ blockingWriter }
+
+func (w failAfter) Write(p []byte) (int, error) {
+	_, _ = w.blockingWriter.Write(p)
+	return 0, syscall.EPIPE
+}
+
+// End to end: render A is still writing when the clock passes its in-flight
+// window, so render B of the same attempt is shown and is itself still
+// writing. A's late success or failure leaves B pending and the latch off;
+// B's write then confirms B.
+func TestLateConfirmationOfAnEarlierRenderIsIgnored(t *testing.T) {
+	for _, aFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("A fails=%v", aFails), func(t *testing.T) {
+			sc := newAgyIdleScenario(t)
+			sc.pre(t, 0)
+			sc.pending = 1
+			saved := bootTicks
+			t.Cleanup(func() { bootTicks = saved })
+			base := saved()
+			bootTicks = func() int64 { return base }
+			a := blockingWriter{entered: make(chan struct{}), release: make(chan struct{}), buf: &bytes.Buffer{}}
+			var aOut io.Writer = a
+			if aFails {
+				aOut = failAfter{a}
+			}
+			aDone := make(chan struct{})
+			go func() { defer close(aDone); sc.runTo(t, "Stop", sc.stop(0, false), aOut) }()
+			<-a.entered
+			stateA, _ := sc.state(t)
+			renderA := stateA.Get(inboxRender).Get("render_id")
+			bootTicks = func() int64 { return base + renderInFlightTicks }
+			b := blockingWriter{entered: make(chan struct{}), release: make(chan struct{}), buf: &bytes.Buffer{}}
+			bDone := make(chan struct{})
+			go func() { defer close(bDone); sc.runTo(t, "PreInvocation", sc.preInvocation(1), b) }()
+			<-b.entered
+			stateB, _ := sc.state(t)
+			renderB := stateB.Get(inboxRender).Get("render_id")
+			if !value.Truth(renderA) || nativeEqual(renderA, renderB) ||
+				!nativeEqual(stateA.Get(inboxRender).Get("delivery_id"), stateB.Get(inboxRender).Get("delivery_id")) {
+				t.Fatalf("renders A %v and B %v", renderA, renderB)
+			}
+			close(a.release)
+			<-aDone
+			got, _ := sc.state(t)
+			if m := got.Get(inboxRender); !nativeEqual(m.Get("render_id"), renderB) || !value.SameText(m.Get("phase"), "pending") || sc.delivered(t) {
+				t.Fatalf("render A's late confirmation changed B: %v delivered=%v", m, sc.delivered(t))
+			}
+			close(b.release)
+			<-bDone
+			if got, _ = sc.state(t); !value.SameText(got.Get(inboxRender).Get("phase"), "written") || !sc.delivered(t) || !strings.Contains(b.buf.String(), "Cairn") {
+				t.Fatalf("render B was not confirmed: %v", got.Get(inboxRender))
+			}
+		})
+	}
+}
+
+// The watcher's reset clears the latch and the render marker; with no latch
+// it still drops a pending marker, so a hook that confirms late cannot set
+// the latch.
+func TestClearDeliveredLatch(t *testing.T) {
+	pending := func() *value.Value {
+		return nativeMap("attempt_id", "a1", "delivery_id", "d1", "render_id", "r1", "phase", "pending")
+	}
+	latched := nativeMap("delivered_since_idle", value.Boolean(true), inboxRender, pending())
+	if !clearDeliveredLatch(latched) || value.Truth(latched.Get("delivered_since_idle")) || latched.Get(inboxRender) != nil {
+		t.Fatalf("latched %v", latched)
+	}
+	unlatched := nativeMap(inboxRender, pending())
+	if clearDeliveredLatch(unlatched) || unlatched.Get(inboxRender) != nil || unlatched.Get("delivered_since_idle") != nil {
+		t.Fatalf("unlatched %v", unlatched)
+	}
+}
+
+// The Codex error-wake reset records "cleared" only when the latch was set,
+// and drops the render marker either way.
+func TestCodexErrorWakeResetDropsTheRender(t *testing.T) {
+	root := t.TempDir()
+	cli, _ := newTestHookCLI(t, root)
+	cfg := nativeMap("binding", "codex-test", "harness", "codex")
+	agent := nativeMap("agent_id", "301e246e-a3b7-498b-b6a7-3d84e592097f", "execution_id", "da3e0447-4f10-40f7-b64d-6b66de691ef2")
+	sess := nativeMap("agent_id", "301e246e-a3b7-498b-b6a7-3d84e592097f", "execution_id", "da3e0447-4f10-40f7-b64d-6b66de691ef2")
+	for _, latched := range []bool{true, false} {
+		st := nativeMap("agent", agent, inboxRender, nativeMap("attempt_id", "a1", "delivery_id", "d1", "render_id", "r1", "phase", "pending"),
+			"codex_error_wake", nativeMap("session", sess, "decision", "wake_allowed", "wakes", 0, "reason", "overloaded"))
+		if latched {
+			st.Set("delivered_since_idle", value.Boolean(true))
+		}
+		if err := cli.noteCodexErrorWake(cfg, st, "d1"); err != nil {
+			t.Fatal(err)
+		}
+		if st.Get(inboxRender) != nil || value.Truth(st.Get("delivered_since_idle")) ||
+			value.SameText(st.Get("codex_error_wake").Get("latch"), "cleared") != latched {
+			t.Fatalf("latched=%v: %v", latched, st)
+		}
 	}
 }
