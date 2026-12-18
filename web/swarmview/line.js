@@ -349,6 +349,12 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
       : n >= 1e3
         ? Math.round(n / 1e3) + "k"
         : String(n);
+  // "N% · X of Y tokens", from the measured count and window size.
+  const measure = (c) =>
+    (c.used > 100 ? "over 100% used" : c.used + "%") +
+    (c.tokens != null && c.window != null
+      ? " · " + tokenCount(c.tokens) + " of " + tokenCount(c.window) + " tokens"
+      : " used");
   for (const a of agents) {
     const identity = node("div"),
       station = link("/agent/" + a.label, a.label);
@@ -400,6 +406,7 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
       );
     const c = a.context,
       room = node("div", "line-context");
+    if (c.measured_from) room.title = "Measured from the " + c.measured_from;
     if (c.used == null && c.tokens != null) {
       room.append(
         tokenCount(c.tokens) + " tokens used, measured ",
@@ -413,10 +420,7 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
       room.append("Context not known", node("small", null, c.reason));
     } else {
       room.append(
-        (c.reason ? c.reason + " · " : "") +
-          (c.used > 100
-            ? "over 100% used, as measured "
-            : c.used + "% used, measured "),
+        (c.reason ? c.reason + " · " : "") + measure(c) + ", measured ",
         since(c.at),
         " ago",
       );
@@ -457,6 +461,21 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
   // queue or a wait on it) stays outside the fold. The fold keeps its own
   // element, so it stays as the owner left it while the page updates.
   const hasWork = (a) => a.held || a.queue || a.waited_by?.length;
+  // The last figure that the window observation still holds for a stopped
+  // member, plain: no meter and no mark.
+  const lastKnown = (a) => {
+    const c = a.context;
+    if (!c) return null;
+    const p = node(
+      "small",
+      "line-last-known",
+      "Last known context: " +
+        (c.used == null ? tokenCount(c.tokens) + " tokens, window size not known" : measure(c)) +
+        ", measured ",
+    );
+    p.append(since(c.at), " ago");
+    return p;
+  };
   const openOffline = offline.filter(hasWork),
     folded = offline.filter((a) => !hasWork(a));
   const openList = replace("line-offline-open");
@@ -486,6 +505,8 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
       work.append(
         node("div", null, a.waited_by.join(", ") + (a.waited_by.length === 1 ? " waits" : " wait") + " on it"),
       );
+    const last = lastKnown(a);
+    if (last) work.append(last);
     work.append(node("small", null, "Actions not available: the agent is offline."));
     li.append(work);
   }
@@ -494,8 +515,8 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
   set(off.querySelector("summary"), "+" + folded.length + " offline");
   const offList = off.querySelector("ul");
   offList.replaceChildren();
-  for (const a of folded)
-    item(
+  for (const a of folded) {
+    const li = item(
       offList,
       a.label +
         " · " +
@@ -504,6 +525,9 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
         (a.seen ? "last seen " + date(a.seen) : "last seen unknown") +
         " · Actions not available: the agent is offline.",
     );
+    const last = lastKnown(a);
+    if (last) li.append(" ", last);
+  }
   const messages = el("line-messages"),
     scroll = messages.scrollTop;
   messages.replaceChildren();

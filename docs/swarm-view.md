@@ -276,7 +276,11 @@ offline members are not counted. The 90% rule itself is unchanged.
 A window size that a stated rule gives (see [Window size](#window-size))
 reads "window size assumed" on Line, with the rule as its title, and on the
 risk rows of Capacity; Station states the rule, or that the size is the
-session's own.
+session's own. A measured fill reads "N% · X of Y tokens" on Line and
+Station, with the time of the measurement and the store that it came from.
+A stopped member's offline row keeps the last figure that the window
+reader still reports for it, plain: no meter, no mark and no count. Nothing
+is read for a stopped session, and the figure goes when the reader drops it.
 
 **Works on** shows the agent's open assignment in this campaign, reported task,
 first eligible prompt line, held request summary or last sent message summary,

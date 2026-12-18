@@ -99,17 +99,27 @@ type lineOffline struct {
 	Queue    int        `json:"queue,omitempty"`
 	Oldest   *time.Time `json:"oldest,omitempty"`
 	WaitedBy []string   `json:"waited_by,omitempty"`
+	// Context is the last figure that the current window observation still
+	// holds for the stopped session. Nothing is read for a stopped session:
+	// the figure goes once the reader no longer reports it. It carries no
+	// warning and is not counted anywhere.
+	Context *lineContext `json:"context,omitempty"`
 }
 type lineContext struct {
 	Used *int `json:"used,omitempty"`
-	// Tokens is a measured count whose window size is not known (CAIRN-866).
-	// It comes only with Used empty, so the fill cannot be judged.
+	// Tokens is the measured count. Window is the window size, when known;
+	// a count without it has Used empty, so the fill cannot be judged
+	// (CAIRN-866).
 	Tokens *int64 `json:"tokens,omitempty"`
+	Window *int64 `json:"window,omitempty"`
 	// WindowSource and WindowRule come from the window reader (CAIRN-884):
 	// "session" or "assumed", and the stated rule of an assumed size or why
 	// no size is known. The rule is the reader's own fixed text.
-	WindowSource string     `json:"window_source,omitempty"`
-	WindowRule   string     `json:"window_rule,omitempty"`
+	WindowSource string `json:"window_source,omitempty"`
+	WindowRule   string `json:"window_rule,omitempty"`
+	// MeasuredFrom names the store that the reader measured, from a fixed
+	// list; any other value is left out.
+	MeasuredFrom string     `json:"measured_from,omitempty"`
 	At           *time.Time `json:"at,omitempty"`
 	Compactions  *int       `json:"compactions,omitempty"`
 	Partial      bool       `json:"partial,omitempty"`
@@ -253,7 +263,25 @@ func (s *swarmServer) lineTask(assignment, task string, p swarmPrompt, held, sen
 	}
 	return "Nothing reported", reason
 }
+
+// swarmWindowSources maps the reader's measurement sources to the names
+// that the pages show.
+var swarmWindowSources = map[string]string{
+	"claude transcript":      "Claude transcript",
+	"codex rollout":          "Codex rollout",
+	"agy conversation store": "Antigravity conversation store",
+	"hermes state store":     "Hermes state store",
+}
+
 func (s *swarmServer) lineContext(id string, w swarmWindowView, now time.Time) lineContext {
+	out := s.lineContextOf(id, w, now)
+	if out.At != nil {
+		out.MeasuredFrom = swarmWindowSources[w.Windows[id].Source]
+	}
+	return out
+}
+
+func (s *swarmServer) lineContextOf(id string, w swarmWindowView, now time.Time) lineContext {
 	v, ok := w.Windows[id]
 	if ok && v.WindowTokens <= 0 && v.UsedTokens > 0 && !v.MeasuredAt.IsZero() && !v.MeasuredAt.After(now) {
 		// A token count with no window size: say so beside the count.
@@ -282,7 +310,8 @@ func (s *swarmServer) lineContext(id string, w swarmWindowView, now time.Time) l
 		return lineContext{Reason: "Invalid window measurement"}
 	}
 	pct := capacityPercent(v)
-	out := lineContext{Used: &pct, At: &v.MeasuredAt, Compactions: &v.Compactions, Partial: v.CompactionsPartial, WindowSource: v.WindowSource}
+	tokens, size := v.UsedTokens, v.WindowTokens
+	out := lineContext{Used: &pct, Tokens: &tokens, Window: &size, At: &v.MeasuredAt, Compactions: &v.Compactions, Partial: v.CompactionsPartial, WindowSource: v.WindowSource}
 	if v.WindowSource == swarmWindowSourceAssumed {
 		out.WindowRule = v.WindowRule
 	}
@@ -427,6 +456,11 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 			row := lineOffline{Label: m.Label, Role: role}
 			if m.LastSeen.Unix() > 0 {
 				row.Seen = &m.LastSeen
+			}
+			if _, held := windows.Windows[strings.TrimPrefix(m.Principal, "agent/")]; held {
+				if c := s.lineContext(strings.TrimPrefix(m.Principal, "agent/"), windows, now); c.Tokens != nil {
+					row.Context = &c
+				}
 			}
 			for _, h := range f.Holds {
 				if h.Owner == m.Principal {

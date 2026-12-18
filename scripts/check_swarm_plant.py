@@ -1710,7 +1710,11 @@ def inspect_line_context(seed, page, url):
         assert "412k tokens used, measured" in cell and "window size not known" in cell and "%" not in cell, cell
         assert "Context not known" in row(stopped).locator(".line-context").inner_text()
         # The 90% rule is unchanged: a measured fill under it carries no mark.
-        assert "40% used" in row(sized).locator(".line-context").inner_text()
+        assert "40% · 40 of 100 tokens, measured" in row(sized).locator(".line-context").inner_text()
+        # The measurement source shows only from the fixed list.
+        assert row(sized).locator(".line-context").get_attribute("title") == "Measured from the Claude transcript"
+        assert row(unsized).locator(".line-context").get_attribute("title") is None
+        assert "PRIVATE-SOURCE" not in page.content()
         # CAIRN-884: a size that a stated rule gives is marked with its rule.
         assumed = row(sized).locator(".line-assumed")
         assert assumed.inner_text() == "window size assumed" and assumed.get_attribute("title") == rule
@@ -1718,11 +1722,23 @@ def inspect_line_context(seed, page, url):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert row(unsized).locator(".line-unjudged-mark").is_visible()
         page.screenshot(path=str(seed.directory / "line-unjudged-390.png"))
-        # A stopped member leaves the count without a reload.
+        # A stopped member leaves the count without a reload. Its last
+        # figure, while the window observation still holds it, stays on its
+        # offline row, plain: no meter, no mark, not counted.
+        windows[members[stopped]] = dict(used_tokens=95, window_tokens=100, measured_at=measured, compactions=0)
+        observations.write_text(json.dumps(windows))
         seed.sql(f"UPDATE cairn.agent_session SET stopped=true WHERE agent_id='{members[stopped]}'")
         page.wait_for_function("n => document.querySelectorAll('#line-agents .line-unjudged-mark').length === n",
                                arg=len(cannot) - 1, timeout=35000)
         assert stopped not in note.inner_text()
+        offline = page.locator("#line-offline li, #line-offline-open > li").filter(has_text=stopped)
+        offline.locator(".line-last-known").filter(has_text="Last known context: 95% · 95 of 100 tokens, measured").wait_for(
+            state="attached", timeout=35000)
+        assert offline.locator("meter, .line-unjudged-mark, .line-assumed").count() == 0
+        assert row(stopped).count() == 0
+        windows.pop(members[stopped])
+        observations.write_text(json.dumps(windows))
+        offline.locator(".line-last-known").wait_for(state="detached", timeout=35000)
         seed.sql(f"UPDATE cairn.agent_session SET stopped=false WHERE agent_id='{members[stopped]}'")
         # With every member measured the line shows nothing.
         for label in online:

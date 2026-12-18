@@ -350,7 +350,7 @@ func TestLineContextKeepsATokenCountWithoutWindowSize(t *testing.T) {
 		"empty":   {MeasuredAt: at},
 		"ahead":   {UsedTokens: 9, MeasuredAt: now.Add(time.Hour)},
 	}, Unknown: map[string]string{}}}
-	if c := s.lineContext("sized", w, now); c.Used == nil || *c.Used != 50 || c.Tokens != nil || c.Reason != "" {
+	if c := s.lineContext("sized", w, now); c.Used == nil || *c.Used != 50 || *c.Tokens != 50 || *c.Window != 100 || c.Reason != "" {
 		t.Fatalf("sized: %+v", c)
 	}
 	c := s.lineContext("unsized", w, now)
@@ -407,6 +407,25 @@ func TestSwarmLineOfflineMemberKeepsItsOpenItems(t *testing.T) {
 	data, _ := json.Marshal(out.Offline)
 	if strings.Contains(string(data), "agent/") {
 		t.Fatalf("a principal left the server: %s", data)
+	}
+	if busy.Context != nil || quiet.Context != nil {
+		t.Fatalf("a figure without an observation: %+v", out.Offline)
+	}
+
+	// The last figure that the current observation still holds stays on the
+	// offline row; nothing else gives one, and it is not counted anywhere.
+	at := now.Add(-2 * time.Minute)
+	w := swarmWindowView{swarmWindowObservation: swarmWindowObservation{Status: "ok", ObservedAt: now, Windows: map[string]swarmWindow{
+		"off": {UsedTokens: 95, WindowTokens: 100, MeasuredAt: at},
+	}, Unknown: map[string]string{}}}
+	out = s.projectLine(&line, v, facts, w, swarmPromptView{}, now)
+	c := out.Offline[0].Context
+	if c == nil || *c.Used != 95 || *c.Tokens != 95 || *c.Window != 100 || !c.At.Equal(at) || out.Offline[1].Context != nil {
+		t.Fatalf("last figure: %+v", out.Offline)
+	}
+	total := 1
+	if risks := s.capacity(&plantCensus{Lines: []*plantLine{&line}, Total: &total}, w, now).Risks; len(risks) != 0 {
+		t.Fatalf("an offline member is a risk: %+v", risks)
 	}
 }
 

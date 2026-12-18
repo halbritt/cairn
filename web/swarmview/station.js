@@ -894,7 +894,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
         );
         const at = duration(c.at);
         at.title = when(c.at);
-        measured.append(at, " ago");
+        measured.append(at, " ago" + (c.measured_from ? " from the " + c.measured_from : ""));
         agent.append(measured);
         if (c.window_rule) agent.append(paragraph(c.window_rule + "."));
       } else agent.append(paragraph("Context not known · " + c.reason));
@@ -924,11 +924,16 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
         agent.append(bar, paragraph("Limit: 90% used"));
       }
       const measured = paragraph(
-        d.used_tokens + " of " + d.window_tokens + " tokens · measured ",
+        (c.used > 100 ? "over 100%" : c.used + "%") +
+          " · " +
+          d.used_tokens +
+          " of " +
+          d.window_tokens +
+          " tokens · measured ",
       );
       const at = duration(c.at);
       at.title = when(c.at);
-      measured.append(at, " ago");
+      measured.append(at, " ago" + (c.measured_from ? " from the " + c.measured_from : ""));
       agent.append(measured);
       // CAIRN-884: where the window size came from.
       if (c.window_source === "assumed")
