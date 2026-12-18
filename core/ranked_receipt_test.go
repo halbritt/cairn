@@ -65,6 +65,9 @@ func TestRankedReceiptRarityPastScanBound(t *testing.T) {
 		}
 	}
 	seedNotes(t, s, repo, ids, bodies)
+	if _, err := s.pool.Exec(ctx, `ANALYZE cairn.memory_record; ANALYZE cairn.record_version`); err != nil {
+		t.Fatal(err)
+	}
 	slices.Sort(ids[:broad])
 	order := append([]string{rare}, ids[:broad]...)
 	dest := Destination{"hosted", false}
@@ -170,5 +173,113 @@ func TestRankedReceiptWholeAndSkipped(t *testing.T) {
 		if err != nil || replay.Seal != result.Package.Seal {
 			t.Fatalf("replay offset %d: %v", offset, err)
 		}
+	}
+}
+
+func TestRankedReceiptAllPagesAndPriorRetry(t *testing.T) {
+	ctx := context.Background()
+	s, _ := testOperator(t)
+	repo := uuid.NewString()
+	const matched = 257
+	ids := make([]string, matched+2)
+	for i := range ids {
+		ids[i] = uuid.NewString()
+	}
+	slices.Sort(ids)
+	bodies := make([]string, len(ids))
+	for i := 0; i < matched; i++ {
+		bodies[i] = fmt.Sprintf("commonword note %03d. %s", i, strings.Repeat("long ", 270))
+	}
+	bodies[matched] = "unrelated"
+	bodies[matched+1] = "unrelated Ω"
+	seedNotes(t, s, repo, ids, bodies)
+	dest := Destination{"hosted", false}
+	req := CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Query: "commonword", Purpose: "context", AvailableTokens: 64000, Mode: "index"}
+	old := seedPreRankedReceipt(t, s, req, dest)
+	prior, err := s.Index(ctx, req, dest)
+	if err != nil || old.Schema != SchemaSemantic22 || prior.Package.Semantic.Schema != SchemaSemantic22 || len(retainedCandidateIDs(t, s, prior.Package.ReceiptID)) != matched+1 {
+		t.Fatalf("legacy /22 retry: %s %v", old.Schema, err)
+	}
+	for offset := -1; ; {
+		req.RequestID = uuid.NewString()
+		if offset >= 0 {
+			req.PageOffset = &offset
+		}
+		result, err := s.Index(ctx, req, dest)
+		if err != nil {
+			t.Fatalf("offset %d: %v", offset, err)
+		}
+		p := result.Package.Semantic
+		if p.Schema != SchemaSemantic23 || p.IDF.Ranked.NoMatch != 1 || p.IDF.SQLNonmatches != 1 || p.Omitted["NO_LEXICAL_MATCH"] != 1 || len(p.Index) == 0 {
+			t.Fatalf("offset %d bad census: %+v", offset, p.Omitted)
+		}
+		if offset < 0 {
+			before, err := (Package{Semantic: old}).Render()
+			if err != nil {
+				t.Fatal(err)
+			}
+			compare := p
+			compare.Schema = old.Schema
+			after, err := (Package{Semantic: compare}).Render()
+			if err != nil || before != after {
+				t.Fatalf("legacy and compact index delivery differ: %v", err)
+			}
+		}
+		replay, err := s.RecompileForDestination(ctx, RecompileRequest{ReceiptID: result.Package.ReceiptID, Query: req.Query}, dest)
+		if err != nil || replay.Seal != result.Package.Seal {
+			t.Fatalf("offset %d replay: %v", offset, err)
+		}
+		if offset < 0 {
+			offset = 0
+			continue
+		}
+		for i, e := range p.Index {
+			if e.RecordID != ids[offset+i] || !strings.Contains(e.Summary, "commonword") {
+				t.Fatalf("offset %d row %d: %+v", offset, i, e)
+			}
+		}
+		next := offset + len(p.Index)
+		if p.Page.NextOffset == nil {
+			if next != matched {
+				t.Fatalf("only %d of %d results", next, matched)
+			}
+			break
+		}
+		if next >= matched || *p.Page.NextOffset != next {
+			t.Fatalf("bad continuation after %d: %+v", offset, p.Page)
+		}
+		offset = next
+	}
+}
+
+func TestRankedReceiptAggregateCorruption(t *testing.T) {
+	const ranking = "binary-idf-scope-recency/5"
+	members := []idfMember{{ID: "one", Version: 1, BodySHA256: "1", Matches: []string{"commonword"}}, {ID: "two", Version: 1, BodySHA256: "2", Matches: []string{"commonword"}}}
+	e := map[string]*CandidateEvaluation{"one": {Class: "A", Facts: &CandidateFacts{BodySHA256: "1"}}, "two": {Class: "A", Rank: 33, Reason: "OPTIONAL_BUDGET", Facts: &CandidateFacts{BodySHA256: "2"}}}
+	snapshot, err := buildIDFWithNonmatches("commonword", ranking, members, e, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyIDF(nil, snapshot, members, e)
+	p := SemanticPackage{Schema: SchemaSemantic23, Ranking: ranking, IDF: snapshot}
+	plan := rankedPlan{ordinary: map[string]bool{"two": true}, members: members}
+	if err = plan.compact(&p, "commonword", e); err != nil {
+		t.Fatal(err)
+	}
+	if err = verifyFrozenIDF(snapshot, "commonword", ranking, members[:1], e); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []*rankedOmissions{
+		nil,
+		{DF: []int{2}, Gaps: []rankGap{{At: 33, Budget: 1}}},
+		{DF: []int{1}, Gaps: []rankGap{{At: 33, Budget: -1}}},
+		{DF: []int{1}, Gaps: []rankGap{{At: 33, Budget: MaxScopedCandidates}}},
+		{DF: []int{1}, Gaps: []rankGap{{At: 0, Budget: 1}}},
+		{DF: []int{1}, Gaps: []rankGap{{At: 33, Budget: 1}, {At: 33, Budget: 1}}},
+		{NoMatch: 1, DF: []int{1}},
+	} {
+		corrupt := *snapshot
+		corrupt.Ranked = bad
+		requireCode(t, verifyFrozenIDF(&corrupt, "commonword", ranking, members[:1], e), "INTEGRITY_FAILURE")
 	}
 }

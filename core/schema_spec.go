@@ -300,6 +300,7 @@ func promoteIndexSchema(p *SemanticPackage, req CompileRequest) {
 }
 
 type candidateFeatures struct {
+	bodies *rankedBodies
 	// base is the shared rankingTerms set words was built from (nil if unknown).
 	base           map[string]bool
 	baseGeneration int
@@ -375,6 +376,11 @@ func admitEvaluatedCandidate(p *SemanticPackage, selection Selection, e *Candida
 		specificity:    features.specificity,
 		bodyBase:       features.base,
 		bodyGeneration: features.baseGeneration,
+	}
+	if features.bodies != nil {
+		item.bodies = features.bodies
+		item.selection.Record.Body = ""
+		item.bodyBase = nil
 	}
 	if allowDisputes {
 		pool[selection.Record.RecordID] = item

@@ -1,7 +1,10 @@
 package core
 
 import (
+	"context"
 	"slices"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Only the final omissions of ordinary, individually optional records can
@@ -48,6 +51,8 @@ func (r *rankedOmissions) population() (int, bool) {
 	return n, true
 }
 
+const rankedHead = 32
+
 type rankedPlan struct {
 	ordinary map[string]bool
 	members  []idfMember
@@ -79,7 +84,7 @@ func (plan *rankedPlan) compact(p *SemanticPackage, query string, evaluations ma
 			continue
 		}
 		// Preserve the head of the ranking for diagnostics even if nothing fits.
-		if e.Rank > 32 {
+		if e.Rank > rankedHead {
 			omitted = append(omitted, e)
 			delete(evaluations, id)
 		}
@@ -149,4 +154,50 @@ func (g rankGap) apply(p *SemanticPackage, optional int) error {
 	p.Omitted["REDUNDANT"] += g.Redundant
 	p.Omitted["OPTIONAL_BUDGET"] += g.Budget
 	return nil
+}
+
+// Long ordinary records need the full text to score, but a ranked page only
+// needs bodies again near its own offset. Hold at most one read chunk for
+// preview and whole-pull decisions. This loader is compile-local and always
+// uses the same repeatable-read snapshot and exact versions that were scored.
+type rankedBodies struct {
+	ctx   context.Context
+	tx    pgx.Tx
+	cache map[string]string
+}
+
+func (b *rankedBodies) body(candidates []candidate) (string, error) {
+	id := candidates[0].selection.Record.RecordID
+	if body, ok := b.cache[id]; ok {
+		return body, nil
+	}
+	var ids []string
+	var versions []int
+	for _, c := range candidates[:min(len(candidates), candidateReadChunkSize)] {
+		if c.bodies == b {
+			ids = append(ids, c.selection.Record.RecordID)
+			versions = append(versions, c.selection.Record.Version)
+		}
+	}
+	rows, err := b.tx.Query(b.ctx, `SELECT v.record_id::text,v.body FROM unnest($1::uuid[],$2::int[]) n(id,version)
+ JOIN cairn.record_version v ON (v.record_id,v.version)=(n.id,n.version)`, ids, versions)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	b.cache = make(map[string]string, len(ids))
+	for rows.Next() {
+		var key, body string
+		if err = rows.Scan(&key, &body); err != nil {
+			return "", err
+		}
+		b.cache[key] = body
+	}
+	if err = rows.Err(); err != nil {
+		return "", err
+	}
+	if len(b.cache) != len(ids) {
+		return "", failure("INTEGRITY_FAILURE", "ranked body missing during packing")
+	}
+	return b.cache[id], nil
 }

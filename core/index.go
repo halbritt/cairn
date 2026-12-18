@@ -133,6 +133,9 @@ func packIndexPassWithPositions(p SemanticPackage, candidates []candidate, evalu
 			if err := g.apply(&p, optionalPosition); err != nil {
 				return p, err
 			}
+			if inspection && protected == 0 && g.count() > g.Offset {
+				p.MemoryBudget.InspectionStatus = "no_whole_fits"
+			}
 			optionalPosition += g.count()
 			rank += g.count()
 			gaps = gaps[1:]
@@ -184,6 +187,24 @@ func packIndexPassWithPositions(p SemanticPackage, candidates []candidate, evalu
 		}
 		if inspection && protected == 0 {
 			p.MemoryBudget.InspectionStatus = "no_whole_fits"
+		}
+		if c.bodies != nil {
+			// No single preview can fit the remaining handle charge. Once
+			// outside the retained head, identical-body and budget decisions
+			// need only the already computed digest.
+			if page == nil && e.Rank > rankedHead && (len(p.Index) >= 100 || optionalCost+160 >= p.OptionalLimit) {
+				if seen[e.Facts.BodySHA256] {
+					omit("REDUNDANT")
+				} else {
+					omit("OPTIONAL_BUDGET")
+				}
+				continue
+			}
+			body, err := c.bodies.body(candidates[next-1:])
+			if err != nil {
+				return p, err
+			}
+			members[0].selection.Record.Body = body
 		}
 		entries := make([]IndexEntry, 0, len(members))
 		cost := 0
@@ -301,6 +322,10 @@ func packIndexPassWithPositions(p SemanticPackage, candidates []candidate, evalu
 				continue
 			}
 			protected = len(entries)
+		}
+		if c.bodies != nil {
+			// Boundary expansion consults only selected bodies.
+			candidates[next-1].selection.Record.Body = members[0].selection.Record.Body
 		}
 		p.Index = append(p.Index, entries...)
 		optionalCost += cost

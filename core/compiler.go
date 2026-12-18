@@ -367,6 +367,7 @@ func sealPackage(semantic SemanticPackage) ([]byte, string, error) {
 }
 
 type candidate struct {
+	bodies *rankedBodies
 	// bodyBase is rankingTerms of the record body at bodyGeneration, computed
 	// once by collectCandidates; later lexicons of the same request reuse it.
 	// It is shared and never written; nil means not computed.
@@ -505,7 +506,9 @@ func (s *Store) collectRankedCandidates(ctx context.Context, tx pgx.Tx, req Comp
 	if unscanned > 0 {
 		p.Omitted[ScanLimitReason] = unscanned
 	}
+	var bodies *rankedBodies
 	if scan != nil && scan.compact {
+		bodies = &rankedBodies{ctx: ctx, tx: tx}
 		plan.ordinary = make(map[string]bool)
 	}
 	var groups []AdvisoryConflict
@@ -544,9 +547,6 @@ func (s *Store) collectRankedCandidates(ctx context.Context, tx pgx.Tx, req Comp
 		}
 		loaded := chunk[position%candidateReadChunkSize]
 		record := loaded.record
-		if scan != nil && scan.compact && loaded.ordinaryContext && record.Pins == nil && !slices.Contains(keep, id) {
-			plan.ordinary[id] = true
-		}
 		// Private records are outside a hosted visibility domain: no hidden IDs,
 		// omission counts, or secret-bearing rejection explanations leave it.
 		if !dest.AllowLocal && record.Sensitivity == "local" {
@@ -631,6 +631,13 @@ func (s *Store) collectRankedCandidates(ctx context.Context, tx pgx.Tx, req Comp
 		evaluation.Facts = &CandidateFacts{EntitiesSHA256: &associationDigest, Category: selection.Category, BodySHA256: hex.EncodeToString(digest[:]), Sensitivity: record.Sensitivity, AttributionState: record.AttributionState, Evidence: selection.Evidence, Authority: selection.Authority}
 		features := evaluateCandidateMatchFeatures(record, selection.Mandatory, words, score, specificity, literals, req.Entities, matches[id])
 		features.base, features.baseGeneration = base, rankingGeneration(lexicon.ranking)
+		if bodies != nil && loaded.ordinaryContext && record.Pins == nil && !slices.Contains(keep, id) {
+			plan.ordinary[id] = true
+			// Small bodies cost less to retain than another round trip.
+			if len(record.Body) > 1024 {
+				features.bodies = bodies
+			}
+		}
 		evaluation.EntityMatch = features.entity
 		evaluation.ExactTextMatch = features.literal
 		if !selection.Mandatory {
