@@ -266,6 +266,16 @@ signalled. Non-interactive subcommands (`exec`, `mcp`, `login`, …), `--help`,
 unchanged. The [owner-origin route](native-owner-origin.md) is retired. Omit both
 owner-origin options for ordinary inbox delivery.
 
+Only the interactive client inherits the terminal. The private server uses
+the Unix socket, with stdin and stdout on the null device. Its stderr can
+include command text. The launcher keeps the last 16 KiB in memory and
+discards it on normal exit. If the server fails to start listening or exits
+under the TUI, the launcher waits for the client to stop and reports the
+failure. When diagnostics are available, it prints the path to a private
+`codex-server-*.log` file (mode 0600) next to the session socket. Remove
+that file after investigation. A launcher upgrade applies to new launches,
+including a later `codex resume` of an existing thread.
+
 `codex update` is executed as a child process (with `SIGTERM`/`SIGHUP`/`SIGINT`
 forwarding) instead of `exec`, and after it exits `cairn-codex-launch`
 atomically restores the wrapper script via temporary file + `0700` + `rename`

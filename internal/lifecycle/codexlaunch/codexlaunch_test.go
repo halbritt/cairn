@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -63,6 +64,17 @@ func fakeCodex(args []string) int {
 	signal.Notify(stop, syscall.SIGTERM)
 	if len(args) >= 3 && args[0] == "app-server" && args[1] == "--listen" {
 		record("SERVER_PID", os.Getpid())
+		if os.Getenv("LAUNCHER_NOISY") != "" {
+			input, _ := io.ReadAll(os.Stdin)
+			if len(input) > 0 {
+				return 96
+			}
+			fmt.Fprint(os.Stdout, "server stdout")
+			fmt.Fprint(os.Stderr, strings.Repeat("x", 256*1024), "private server details")
+			if os.Getenv("LAUNCHER_FAIL_START") != "" {
+				return 42
+			}
+		}
 		select {
 		case <-time.After(seconds("LAUNCHER_SERVER_DELAY")):
 		case <-stop:
@@ -84,6 +96,10 @@ func fakeCodex(args []string) int {
 		return 0
 	}
 	record("TUI_PID", os.Getpid())
+	if os.Getenv("LAUNCHER_NOISY") != "" {
+		_, _ = io.Copy(os.Stdout, os.Stdin)
+		fmt.Fprint(os.Stderr, "client stderr")
+	}
 	select {
 	case <-time.After(seconds("LAUNCHER_TUI_SECONDS")):
 	case <-stop:
@@ -227,6 +243,43 @@ func TestServedRouteSharesOneSocketAndCleansUp(t *testing.T) {
 	}
 	f.assertNoSocket()
 	f.assertDead("server.pid")
+}
+
+func TestPrivateServerDoesNotShareTerminal(t *testing.T) {
+	for _, args := range [][]string{nil, {"resume", "--last"}, {"exec", "true"}, {"--remote", "unix:///external"}} {
+		f := newFixture(t, "LAUNCHER_NOISY=1")
+		cmd, stderr := f.command(args...)
+		cmd.Stdin = strings.NewReader("typed at prompt")
+		output, err := cmd.Output()
+		if err != nil || string(output) != "typed at prompt" || stderr.String() != "client stderr" {
+			t.Fatalf("args %v: %v, stdout %.100q, stderr %.100q", args, err, output, stderr.String())
+		}
+		if logs, _ := filepath.Glob(filepath.Join(f.runtime, "*.log")); len(logs) != 0 {
+			t.Fatalf("successful session left diagnostics: %v", logs)
+		}
+		f.assertNoSocket()
+	}
+}
+
+func TestPrivateServerStartupFailure(t *testing.T) {
+	f := newFixture(t, "LAUNCHER_NOISY=1", "LAUNCHER_FAIL_START=1")
+	code, stderr := f.run()
+	if code != 42 || !strings.Contains(stderr, "exited before listening") || strings.Contains(stderr, "private server details") {
+		t.Fatalf("exit %d, stderr %.100q", code, stderr)
+	}
+	logs, err := filepath.Glob(filepath.Join(f.runtime, "*.log"))
+	if err != nil || len(logs) != 1 || !strings.Contains(stderr, logs[0]) {
+		t.Fatalf("missing private diagnostic path: %v %v", logs, err)
+	}
+	info, err := os.Stat(logs[0])
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("diagnostic permissions: %v %v", info, err)
+	}
+	data, err := os.ReadFile(logs[0])
+	if err != nil || len(data) != 16*1024 || !bytes.HasSuffix(data, []byte("private server details")) {
+		t.Fatalf("missing or unbounded diagnostic tail: %d bytes, %v", len(data), err)
+	}
+	f.assertNoSocket()
 }
 
 func TestServedRouteDropsNoDaemonFromTheHeadOnly(t *testing.T) {

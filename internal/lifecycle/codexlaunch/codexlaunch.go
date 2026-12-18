@@ -468,9 +468,16 @@ func (l Launcher) session(codex string, forwarded, env []string, runtimeDir stri
 	defer signal.Stop(signals)
 
 	var server, tui *child
+	var tail serverStderr
+	var serverFailure string
 	defer func() {
 		l.stop(tui)
 		l.stop(server)
+		// Wait has drained stderr and the TUI has released the terminal.
+		if serverFailure != "" {
+			fmt.Fprintln(diagnostic, "cairn codex launcher:", serverFailure)
+			tail.save(resolved, diagnostic)
+		}
 		if err := os.Remove(socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			fmt.Fprintf(diagnostic, "cairn codex launcher: cannot remove %s: %v\n", socketPath, err)
 		}
@@ -478,7 +485,11 @@ func (l Launcher) session(codex string, forwarded, env []string, runtimeDir stri
 
 	endpoint := "unix://" + socketPath
 	serverArgs := append([]string{codex, "app-server", "--listen", endpoint}, Classify(forwarded).ServerConfig...)
-	if server, err = start(codex, serverArgs, env); err != nil {
+	// The server communicates over the socket. Leave stdin and stdout
+	// on the null device. Only the TUI may read or draw on the terminal.
+	// Bound the drain if a descendant inherits the server's stderr pipe.
+	serverCmd := &exec.Cmd{Path: codex, Args: serverArgs, Env: env, Stderr: &tail, WaitDelay: time.Second}
+	if server, err = start(serverCmd); err != nil {
 		fmt.Fprintf(diagnostic, "cairn codex launcher: launch failed: %v\n", err)
 		return 125
 	}
@@ -494,17 +505,17 @@ func (l Launcher) session(codex string, forwarded, env []string, runtimeDir stri
 		case received := <-signals:
 			return 128 + int(received.(syscall.Signal))
 		case <-server.done:
-			fmt.Fprintln(diagnostic, "cairn codex launcher: the app-server exited before listening")
+			serverFailure = "the app-server exited before listening"
 			return max(server.code(), 1)
 		case <-deadline:
-			fmt.Fprintln(diagnostic, "cairn codex launcher: the app-server socket never appeared")
+			serverFailure = "the app-server socket never appeared"
 			return 125
 		case <-tick.C:
 		}
 	}
 
 	tuiArgs := append([]string{codex, "--remote", endpoint}, Served(forwarded)...)
-	if tui, err = start(codex, tuiArgs, env); err != nil {
+	if tui, err = startTerminal(codex, tuiArgs, env); err != nil {
 		fmt.Fprintf(diagnostic, "cairn codex launcher: launch failed: %v\n", err)
 		return 125
 	}
@@ -521,8 +532,7 @@ func (l Launcher) session(codex string, forwarded, env []string, runtimeDir stri
 			return tui.code() & 0xff
 		default:
 		}
-		fmt.Fprintln(diagnostic, "cairn codex launcher: the app-server exited while the TUI was running")
-		l.stop(tui)
+		serverFailure = "the app-server exited while the TUI was running"
 		return max(server.code(), 1)
 	}
 }
@@ -537,8 +547,11 @@ type child struct {
 	done    chan struct{}
 }
 
-func start(path string, argv, env []string) (*child, error) {
-	command := &exec.Cmd{Path: path, Args: argv, Env: env, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
+func startTerminal(path string, argv, env []string) (*child, error) {
+	return start(&exec.Cmd{Path: path, Args: argv, Env: env, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr})
+}
+
+func start(command *exec.Cmd) (*child, error) {
 	if err := command.Start(); err != nil {
 		return nil, err
 	}
@@ -590,7 +603,7 @@ func (l Launcher) runUpdate(codex, wrapperPath, launcherPath string, forwarded, 
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
 	defer signal.Stop(signals)
 
-	child, err := start(codex, append([]string{codex}, forwarded...), env)
+	child, err := startTerminal(codex, append([]string{codex}, forwarded...), env)
 	if err != nil {
 		fmt.Fprintf(diagnostic, "cairn-codex-launch: cannot run %s: %v\n", codex, err)
 		return 126
