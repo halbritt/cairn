@@ -386,10 +386,16 @@ func TestCampaignSuccessorBriefingCoverageWindows(t *testing.T) {
 	}
 	publish := func(to EventDestination) AgentEvent {
 		t.Helper()
-		event, err := view.PublishEvent(ctx, PublishEventRequest{
+		req := PublishEventRequest{
 			RequestID: uuid.NewString(), Campaign: campaign, Kind: "request", Destination: to,
 			Ref: RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version},
-		}, f.dest)
+		}
+		if to.Type == "topic" {
+			// A campaign-bound topic post wakes one member (CAIRN-834); only
+			// a response group still fans out to every subscriber.
+			req.ResponseGroup = &ResponseGroupSpec{Deadline: time.Now().Add(time.Hour), PartialPolicy: "partial"}
+		}
+		event, err := view.PublishEvent(ctx, req, f.dest)
 		if err != nil || event.Campaign != campaign {
 			t.Fatalf("publish campaign request: %+v %v", event, err)
 		}
