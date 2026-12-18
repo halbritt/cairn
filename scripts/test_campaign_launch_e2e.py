@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import ctypes
 import http.server
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import shutil
+import signal
 import socketserver
 import subprocess
 import sys
@@ -21,6 +24,68 @@ import uuid
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import codex_loopback_fixture as clf
+
+
+def supervise(argv):
+    # Process mode gives the role and Codex separate process groups. Run this
+    # single-threaded subreaper in its own interpreter so it owns *only* this
+    # supervisor's descendants, even if they change session or outlive it.
+    # Avoid inherited automatic reaping before we can pin a child by pidfd.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+        raise OSError(ctypes.get_errno(), "cannot adopt launcher descendants")
+    children = Path("/proc/thread-self/children")
+    children.read_text()
+    with os.fdopen(os.pidfd_open(os.getpid()), "rb") as fd:
+        signal.pidfd_send_signal(fd.fileno(), 0)
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL)
+    try:
+        while proc.poll() is None:
+            if select.select([sys.stdin], [], [], 0.1)[0]:
+                # The test closes stdin to simulate host interruption. An
+                # unexpected parent exit also closes it and triggers cleanup.
+                return 0
+        return proc.returncode
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=5)
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                reaped, _ = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                break
+            if reaped:
+                continue
+            if time.monotonic() >= deadline:
+                raise TimeoutError("launcher descendants still active")
+            # Only direct children appear here. No other thread can reap one
+            # between enumeration and pidfd_open. Repeat for newly adopted
+            # descendants after each parent exits.
+            for child in children.read_text().split():
+                with os.fdopen(os.pidfd_open(int(child)), "rb") as fd:
+                    try:
+                        signal.pidfd_send_signal(fd.fileno(), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            time.sleep(0.01)
+
+
+def start_launcher(binary, config):
+    return subprocess.Popen(
+        [sys.executable, "-B", __file__, "--supervise", str(binary), "serve", "--config", str(config)],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+    )
+
+
+def interrupt_launcher(proc):
+    # communicate closes the private control pipe and waits for cleanup.
+    _, err = proc.communicate(timeout=15)
+    if proc.returncode:
+        raise AssertionError(f"launcher supervisor exited with {proc.returncode}: {err}")
+    return err
 
 
 class ThreadingUnixHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -45,6 +110,7 @@ class MockCairnState:
         self.healths = []
         self.deliveries = []
         self.claimed_deliveries = []
+        self.polling_sessions = set()
 
 
 def make_cairn_handler(state: MockCairnState):
@@ -198,6 +264,12 @@ def make_cairn_handler(state: MockCairnState):
                 if op == "session-inbox-ready":
                     if self.headers.get("Cairn-Agent-ID") or self.headers.get("Cairn-Execution-ID"):
                         return 400, {"ok": False, "status": "INVALID_REQUEST", "message": "native inbox operations require base profile and explicit session"}
+                    # Binding probes readiness before campaign-launch-bind.
+                    # Only the subsequent poll follows WaitTurn. The Stop hook
+                    # publishes idle while it can still claim a delivery.
+                    session = (req.get("agent_id"), req.get("execution_id"))
+                    if any((b["agent_id"], b["execution_id"]) == session for b in state.binds):
+                        state.polling_sessions.add(session)
                     if state.deliveries:
                         d = state.deliveries[0]
                         return 200, {"ok": True, "status": "OK", "data": {"delivery_id": d["delivery_id"], "event_id": d["event_id"], "action": "complete"}}
@@ -364,12 +436,7 @@ class CampaignLaunchE2ETest(unittest.TestCase):
                 launcher_cfg.chmod(0o600)
 
                 subprocess.run([str(launcher_bin), "check", "--config", str(launcher_cfg)], check=True)
-                proc = subprocess.Popen(
-                    [str(launcher_bin), "serve", "--config", str(launcher_cfg)],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
+                proc = start_launcher(launcher_bin, launcher_cfg)
 
                 # Wait for real codex app-server + real cairn-lifecycle hook to bind session and finish Turn 1 (idle).
                 deadline = time.monotonic() + 20.0
@@ -381,26 +448,26 @@ class CampaignLaunchE2ETest(unittest.TestCase):
                         if state.binds:
                             b0 = dict(state.binds[0])
                             a0 = state.agents.get(b0["agent_id"], {})
-                            if a0.get("metadata", {}).get("state") == "idle" and len(responses.requests) >= 1:
+                            if (a0.get("metadata", {}).get("state") == "idle" and responses.requests
+                                    and (b0["agent_id"], b0["execution_id"]) in state.polling_sessions):
                                 aid, eid = b0["agent_id"], b0["execution_id"]
                                 break
                     time.sleep(0.1)
                 with state.lock:
                     if not aid:
-                        if proc.poll() is None:
-                            proc.terminate()
-                        out_txt, err_txt = proc.communicate(timeout=5)
+                        err_txt = interrupt_launcher(proc)
                         self.fail(
-                            f"expected Turn 1 bind+idle rc={proc.poll()} err={err_txt!r} "
+                            f"expected Turn 1 bind+idle+poll rc={proc.poll()} err={err_txt!r} "
                             f"ops={state.api_ops} fails={state.fails} agents={state.agents} llm_reqs={len(responses.requests)}"
                         )
                     self.assertEqual(state.agents[aid]["metadata"]["delivery_mode"], "existing-session")
 
                 # Enqueue inbox delivery on continuing session and confirm second LLM turn runs.
                 before_reqs = len(responses.requests)
+                wake_id = str(uuid.uuid4())
                 with state.lock:
                     state.deliveries.append({
-                        "delivery_id": str(uuid.uuid4()),
+                        "delivery_id": wake_id,
                         "event_id": str(uuid.uuid4()),
                         "agent_id": aid,
                         "execution_id": eid,
@@ -426,20 +493,15 @@ class CampaignLaunchE2ETest(unittest.TestCase):
                         f"ops={ops_snapshot} claimed={claimed_snapshot} rc={proc.poll()} err={err_so_far!r}"
                     )
 
+                self.assertIn(wake_id, json.dumps(responses.requests[before_reqs]["input"]))
+
                 # Simulate host role interruption (stop supervisor AND SIGKILL child role + codex),
                 # then restart supervisor to exercise thread/resume reconciliation preserving agent_id.
-                proc.terminate()
-                proc.communicate(timeout=10)
-                subprocess.run(["pkill", "-KILL", "-f", attempt_id[:12]], check=False)
-                time.sleep(0.3)
+                interrupt_launcher(proc)
+                proc = None
                 with state.lock:
                     before_binds = len(state.binds)
-                proc = subprocess.Popen(
-                    [str(launcher_bin), "serve", "--config", str(launcher_cfg)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
+                proc = start_launcher(launcher_bin, launcher_cfg)
                 deadline = time.monotonic() + 30.0
                 resumed_bind = None
                 while time.monotonic() < deadline:
@@ -459,9 +521,12 @@ class CampaignLaunchE2ETest(unittest.TestCase):
                 while time.monotonic() < deadline:
                     with state.lock:
                         a_now = state.agents.get(aid, {})
-                        if a_now.get("execution_id") == new_eid and a_now.get("metadata", {}).get("state") == "idle":
+                        if (a_now.get("execution_id") == new_eid and a_now.get("metadata", {}).get("state") == "idle"
+                                and (aid, new_eid) in state.polling_sessions):
                             break
                     time.sleep(0.1)
+                else:
+                    self.fail("expected resumed turn to finish and poll the continuing inbox")
 
                 # Trigger HTTP 429 quota error on next queued wake -> launcher fails & marks health unavailable.
                 quota_mode["fail"] = True
@@ -470,7 +535,7 @@ class CampaignLaunchE2ETest(unittest.TestCase):
                         "delivery_id": str(uuid.uuid4()),
                         "event_id": str(uuid.uuid4()),
                         "agent_id": aid,
-                        "execution_id": state.binds[-1]["execution_id"],
+                        "execution_id": new_eid,
                         "from": "agent/lead",
                         "kind": "request",
                         "action": "complete",
@@ -487,24 +552,16 @@ class CampaignLaunchE2ETest(unittest.TestCase):
                     self.assertTrue(state.healths, "expected campaign-launcher-health after 429")
                     self.assertEqual(state.healths[-1]["health"], "unavailable")
             finally:
-                subprocess.run(["pkill", "-KILL", "-f", attempt_id[:12]], check=False)
-                if proc is not None:
-                    if proc.poll() is None:
-                        proc.terminate()
-                        try:
-                            proc.communicate(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-                            proc.communicate(timeout=5)
-                    else:
-                        if proc.stdout:
-                            proc.stdout.close()
-                        if proc.stderr:
-                            proc.stderr.close()
-                responses.close()
-                server.shutdown()
-                server.server_close()
+                try:
+                    if proc is not None and not proc.stderr.closed:
+                        interrupt_launcher(proc)
+                finally:
+                    responses.close()
+                    server.shutdown()
+                    server.server_close()
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--supervise"]:
+        sys.exit(supervise(sys.argv[2:]))
     unittest.main()
