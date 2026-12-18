@@ -184,6 +184,9 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 
 	if err := f.Parse(args[1:]); err != nil {
 		if err == flag.ErrHelp {
+			if subcommand == "set" {
+				return focusedSynopsis(ledgerHelp, "ledger set"), nil
+			}
 			return commandHelp(ledgerHelp), nil
 		}
 		return nil, invalid(err.Error())

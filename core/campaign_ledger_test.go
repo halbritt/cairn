@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -600,5 +601,33 @@ func TestCampaignLedgerResultRole(t *testing.T) {
 		if a.ItemKey == "slice-2" && (a.Status != "completed" || a.Result == nil) {
 			t.Fatalf("completed deliverable: %+v", a)
 		}
+	}
+}
+
+func TestCampaignLedgerTransactionalStatusRefusalListsStatuses(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	root := f.register(nativeAgent{Binding: "ledger-status-root"})
+	view := f.view(sessionRef(root))
+	const campaign = "ledger-status"
+	if _, err := view.SetTeamCampaign(ctx, SetTeamCampaignRequest{
+		RequestID: uuid.NewString(), Campaign: campaign, RootAgent: root.Inbox, Sensitivity: "shareable",
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := view.begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	// Exercise the transactional guard beneath SetCampaignLedgerItem's
+	// request validation. A blocker status cannot be applied to a decision.
+	_, err = view.upsertCampaignLedgerItemTx(ctx, tx, SetCampaignLedgerItemRequest{
+		Repo: f.repo, Campaign: campaign, Kind: "decision", ItemKey: "choose", Status: "resolved", Summary: "Choose a window",
+	}, f.dest, false)
+	var refusal *Error
+	const want = "invalid status for ledger item kind decision (valid statuses are open, settled, superseded)"
+	if !errors.As(err, &refusal) || refusal.Code != "INVALID_REQUEST" || refusal.Message != want {
+		t.Fatalf("transactional refusal = %v, want INVALID_REQUEST with %q", err, want)
 	}
 }

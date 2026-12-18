@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -53,6 +54,25 @@ func TestLedgerCLIAndCampaignSendWithoutJournal(t *testing.T) {
 		case "/v1/ledger-get":
 			ok(core.CampaignLedgerSnapshot{Schema: core.CampaignLedgerSchema, Campaign: core.TeamCampaign{Repo: "repo", Campaign: "alpha"}})
 		case "/v1/ledger-item-set":
+			if lastBody["status"] == "invalid" {
+				var req core.SetCampaignLedgerItemRequest
+				if err := json.Unmarshal(raw, &req); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				// Set rejects invalid values before opening a transaction.
+				_, err := new(core.Store).SetCampaignLedgerItem(r.Context(), req, core.Destination{Name: "hosted"})
+				var refusal *core.Error
+				if !errors.As(err, &refusal) {
+					http.Error(w, "expected ledger validation error", http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"schema": "cairn.response/1", "ok": false, "status": refusal.Code, "message": refusal.Message,
+				})
+				return
+			}
 			ok(core.CampaignLedgerItem{Repo: "repo", Campaign: "alpha", Kind: "assignment", ItemKey: "slice-1", Status: "planned", Revision: 1})
 		case "/v1/ledger-successor-briefing":
 			ok(core.CampaignSuccessorBriefing{Campaign: "alpha", Complete: true})
@@ -112,6 +132,17 @@ func TestLedgerCLIAndCampaignSendWithoutJournal(t *testing.T) {
 	}
 	if _, err := run(ctx, []string{"ledger", "get", "--socket", sock, "--token-file", tok, "--campaign", "alpha", "--item-result-role", "deliverable"}, strings.NewReader("")); err == nil {
 		t.Fatal("expected disallowed flag --item-result-role on ledger get to fail")
+	}
+	for _, tc := range []struct{ kind, message string }{
+		{"constraint", "invalid status for ledger item kind constraint (valid statuses are active, superseded, expired, closed)"},
+		{"unknown", "kind must be assignment, decision, blocker, hold or constraint"},
+	} {
+		_, err := run(ctx, []string{"ledger", "set", "--socket", sock, "--token-file", tok,
+			"--repo", "repo", "--campaign", "alpha", "--kind", tc.kind, "--key", "slice-1", "--status", "invalid"}, unreadHelpInput{})
+		var refusal *core.Error
+		if !errors.As(err, &refusal) || refusal.Code != "INVALID_REQUEST" || refusal.Message != tc.message {
+			t.Fatalf("ledger set %s refusal = %v, want INVALID_REQUEST with %q", tc.kind, err, tc.message)
+		}
 	}
 	// 3. ledger sync-context
 	sessStr := uuid.NewString() + ":" + uuid.NewString()
@@ -183,5 +214,33 @@ func TestLedgerCLIAndCampaignSendWithoutJournal(t *testing.T) {
 	}
 	if _, err := run(ctx, []string{"ledger", "send", "--socket", sock, "--token-file", tok, "--campaign", "alpha", "--op-key", "op-no-sum", "--to", "agent/w1", "--kind", "notice", "--action", "review", "--stdin"}, strings.NewReader(strings.Repeat("x", 281))); err == nil || !strings.Contains(err.Error(), "280 bytes") {
 		t.Fatalf("expected missing --summary refusal on >280B ledger send, got %v", err)
+	}
+}
+
+func TestLedgerSetHelpListsStatuses(t *testing.T) {
+	offlineCommandEnvironment(t)
+	ctx := context.Background()
+	const statuses = `Valid --status values by --kind
+  assignment   planned, dispatched, in_progress, review, completed, cancelled
+  decision     open, settled, superseded
+  blocker      open, escalated, resolved
+  hold         active, released
+  constraint   active, superseded, expired, closed
+`
+	for _, args := range [][]string{
+		{"ledger", "set", "--help"},
+		{"help", "ledger", "set"},
+		{"agent", "ledger", "set", "--help"},
+	} {
+		result, err := run(ctx, args, unreadHelpInput{})
+		help, ok := result.(commandHelp)
+		if err != nil || !ok || !strings.Contains(string(help), statuses) {
+			t.Fatalf("help for %q: %v, %v", args, result, err)
+		}
+	}
+	result, err := run(ctx, []string{"ledger", "get", "--help"}, unreadHelpInput{})
+	help, ok := result.(commandHelp)
+	if err != nil || !ok || strings.Contains(string(help), "Valid --status values by --kind") {
+		t.Fatalf("unrelated ledger help changed: %v, %v", result, err)
 	}
 }

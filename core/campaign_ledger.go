@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -150,21 +151,45 @@ type SyncCampaignContextResult struct {
 	Agent                 *AgentInstance `json:"agent,omitempty"`
 }
 
-func validLedgerKindAndStatus(kind, status string) bool {
-	switch kind {
-	case "assignment":
-		return status == "planned" || status == "dispatched" || status == "in_progress" || status == "review" || status == "completed" || status == "cancelled"
-	case "decision":
-		return status == "open" || status == "settled" || status == "superseded"
-	case "blocker":
-		return status == "open" || status == "escalated" || status == "resolved"
-	case "hold":
-		return status == "active" || status == "released"
-	case "constraint":
-		return status == "active" || status == "superseded" || status == "expired" || status == "closed"
-	default:
-		return false
+// LedgerStatusSet lists the accepted statuses for one ledger item kind.
+type LedgerStatusSet struct {
+	Kind     string
+	Statuses []string
+}
+
+var ledgerStatusSets = []LedgerStatusSet{
+	{Kind: "assignment", Statuses: []string{"planned", "dispatched", "in_progress", "review", "completed", "cancelled"}},
+	{Kind: "decision", Statuses: []string{"open", "settled", "superseded"}},
+	{Kind: "blocker", Statuses: []string{"open", "escalated", "resolved"}},
+	{Kind: "hold", Statuses: []string{"active", "released"}},
+	{Kind: "constraint", Statuses: []string{"active", "superseded", "expired", "closed"}},
+}
+
+// LedgerStatusSets returns the ledger kinds and accepted statuses in help order.
+func LedgerStatusSets() []LedgerStatusSet {
+	sets := slices.Clone(ledgerStatusSets)
+	for i := range sets {
+		sets[i].Statuses = slices.Clone(sets[i].Statuses)
 	}
+	return sets
+}
+
+func ledgerStatuses(kind string) []string {
+	for _, set := range ledgerStatusSets {
+		if set.Kind == kind {
+			return set.Statuses
+		}
+	}
+	return nil
+}
+
+func validLedgerKindAndStatus(kind, status string) bool {
+	return slices.Contains(ledgerStatuses(kind), status)
+}
+
+func invalidLedgerStatus(kind string) error {
+	return failure("INVALID_REQUEST", "invalid status for ledger item kind "+kind+
+		" (valid statuses are "+strings.Join(ledgerStatuses(kind), ", ")+")")
 }
 
 func isActiveLedgerItem(item CampaignLedgerItem) bool {
@@ -284,15 +309,16 @@ func scanCampaignLedgerItem(row pgx.Row) (CampaignLedgerItem, error) {
 }
 
 func validAnyLedgerStatus(status string) bool {
-	return validLedgerKindAndStatus("assignment", status) ||
-		validLedgerKindAndStatus("decision", status) ||
-		validLedgerKindAndStatus("blocker", status) ||
-		validLedgerKindAndStatus("hold", status) ||
-		validLedgerKindAndStatus("constraint", status)
+	for _, set := range ledgerStatusSets {
+		if slices.Contains(set.Statuses, status) {
+			return true
+		}
+	}
+	return false
 }
 
 func validLedgerKind(kind string) bool {
-	return kind == "assignment" || kind == "decision" || kind == "blocker" || kind == "hold" || kind == "constraint"
+	return ledgerStatuses(kind) != nil
 }
 
 func loadCampaignLedgerItemsTx(ctx context.Context, tx pgx.Tx, repo, campaign string, allowLocal bool) ([]CampaignLedgerItem, error) {
@@ -406,7 +432,7 @@ func (s *Store) SetCampaignLedgerItem(ctx context.Context, req SetCampaignLedger
 		return empty, failure("INVALID_REQUEST", "invalid owner principal")
 	}
 	if req.Status != "" && !validLedgerKindAndStatus(req.Kind, req.Status) {
-		return empty, failure("INVALID_REQUEST", "invalid status for ledger item kind "+req.Kind)
+		return empty, invalidLedgerStatus(req.Kind)
 	}
 	if req.ResultRole != "" && !validResultRole(req.ResultRole) {
 		return empty, failure("INVALID_REQUEST", "result_role must be deliverable or evidence")
@@ -605,7 +631,7 @@ func (s *Store) upsertCampaignLedgerItemTx(ctx context.Context, tx pgx.Tx, req S
 		}
 	}
 	if !validLedgerKindAndStatus(req.Kind, status) {
-		return empty, failure("INVALID_REQUEST", "invalid status for ledger item kind "+req.Kind)
+		return empty, invalidLedgerStatus(req.Kind)
 	}
 	summary := req.Summary
 	if summary == "" && existed {

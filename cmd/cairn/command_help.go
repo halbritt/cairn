@@ -301,6 +301,12 @@ func focusedSynopsis(source, name string) commandHelp {
 			break
 		}
 	}
+	if name == "ledger set" {
+		text += "\nValid --status values by --kind\n"
+		for _, set := range core.LedgerStatusSets() {
+			text += fmt.Sprintf("  %-12s %s\n", set.Kind, strings.Join(set.Statuses, ", "))
+		}
+	}
 	return commandHelp(text)
 }
 
