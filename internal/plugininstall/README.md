@@ -103,6 +103,23 @@ CAIRN_TEST_PLUGIN_NATIVE=1 go test ./internal/plugininstall -run '^TestPlugin(Na
 CAIRN_TEST_PLUGIN_LIFECYCLE=1 go test ./internal/plugininstall -run '^TestPluginLifecycleInstall$' -count=1
 ```
 
+Run Claude Code and Codex with a disposable store, empty accounts and a
+loopback model. Point both variables at the programs themselves. Selecting
+a client fails the check if the program is missing.
+
+```sh
+CAIRN_TEST_ONLY=check_plugin_clients CAIRN_CLAUDE_BINARY=/path/to/claude \
+  CAIRN_CODEX_BINARY=/path/to/codex make test-integration
+```
+
+`CAIRN_PLUGIN_CLIENTS=claude` or `codex` limits this check to one program.
+Set `CAIRN_PLUGIN_CLIENTS_REPORT` to a file path to keep the JSON results.
+The fixture approves Codex hooks in its disposable account only. It checks
+installation, skill discovery, search, reading a note, recall, concurrent
+session identity, inbox delivery, lease expiry, a skill and runtime upgrade,
+refusal after a generation changes, and rollback to the original files.
+Idle wake and capture require separate checks.
+
 The native tests use disposable homes. The extended fixtures use real Muse,
 Antigravity and Hermes commands and a stand-in lifecycle executable. They
 simulate a user approving Muse capabilities and enabling the Hermes skill.
