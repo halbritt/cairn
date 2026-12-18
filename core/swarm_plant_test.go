@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -224,5 +225,73 @@ func TestSwarmPlantDecisionSources(t *testing.T) {
 	attention, events = read()
 	if !attention.DecisionPartial || events[decisionNotice.EventID].DirectDecision || events[decisionNotice.EventID].Summary != "" {
 		t.Fatalf("withdrawn source looked readable or complete: %+v", events[decisionNotice.EventID])
+	}
+}
+
+// CAIRN-894: a "sent" row carries what its message is about: its own
+// summary, or for a response without one the summary of the operator's own
+// direct request that it answers. Nothing is read for an unreadable source,
+// another sender's request or a topic, and no message body is read. The
+// sender keeps its label after its session stops.
+func TestSwarmPlantSentRowsNameWhatTheyAreAbout(t *testing.T) {
+	f := newSwarmFixture(t, "sent-about")
+	ctx := context.Background()
+	op := f.op.channel.Principal
+	worker, workerView := f.member("worker")
+	other, otherView := f.member("other")
+	ask := swarmNeedsTestPublishRequest(f, f.op, "Please review the token deadline in full.", PublishEventRequest{
+		Kind: "request", Destination: EventDestination{"agent", worker.Inbox}, Summary: "Review the token deadline",
+	})
+	answer := swarmNeedsTestPublish(f, workerView, "response", "agent", op, "PRIVATE-BODY: reviewed.", ask.EventID)
+	own := swarmNeedsTestPublishRequest(f, workerView, "PRIVATE-BODY: done.", PublishEventRequest{
+		Kind: "response", Destination: EventDestination{"agent", op}, CausationID: ask.EventID, Summary: "Deadline reviewed",
+	})
+	foreign := swarmNeedsTestPublishRequest(f, workerView, "A request of another agent.", PublishEventRequest{
+		Kind: "request", Destination: EventDestination{"agent", other.Inbox}, Summary: "Not the operator's request",
+	})
+	unrelated := swarmNeedsTestPublish(f, otherView, "response", "agent", op, "PRIVATE-BODY: other.", foreign.EventID)
+	bare := swarmNeedsTestPublish(f, workerView, "notice", "agent", op, "PRIVATE-BODY: notice.", "")
+	read := func() (PlantAttention, map[string]PlantNeed) {
+		t.Helper()
+		facts, err := f.op.ReadSwarmPlant(ctx, f.repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events := map[string]PlantNeed{}
+		for _, row := range facts.Attention.Rows {
+			if row.Kind == "sent" {
+				events[row.Event] = row
+			}
+		}
+		return facts.Attention, events
+	}
+	attention, events := read()
+	for event, want := range map[string]string{answer.EventID: "Review the token deadline", own.EventID: "Deadline reviewed", unrelated.EventID: "", bare.EventID: ""} {
+		if row, ok := events[event]; !ok || row.About != want {
+			t.Fatalf("about of %s = %q, want %q (%+v)", event, row.About, want, row)
+		}
+	}
+	for _, row := range attention.Rows {
+		if strings.Contains(row.About, "PRIVATE-BODY") || strings.Contains(row.Summary, "PRIVATE-BODY") {
+			t.Fatalf("a message body reached the facts: %+v", row)
+		}
+	}
+	// A request whose source the operator can no longer read gives nothing.
+	f.exec(`UPDATE cairn.memory_record SET lifecycle='retracted' WHERE record_id=$1`, ask.Ref.RecordID)
+	_, events = read()
+	if events[answer.EventID].About != "" || events[own.EventID].About != "Deadline reviewed" {
+		t.Fatalf("unreadable request: %+v / %+v", events[answer.EventID], events[own.EventID])
+	}
+	// An event whose own source is unreadable gives nothing, also its summary.
+	f.exec(`UPDATE cairn.memory_record SET lifecycle='retracted' WHERE record_id=$1`, own.Ref.RecordID)
+	_, events = read()
+	if events[own.EventID].About != "" {
+		t.Fatalf("unreadable event: %+v", events[own.EventID])
+	}
+	// The sender is named by label after its session stops.
+	f.exec(`UPDATE cairn.agent_session SET stopped=true WHERE agent_id=$1`, worker.AgentID)
+	attention, events = read()
+	if row := events[answer.EventID]; row.Subject != worker.Inbox || !strings.HasPrefix(attention.Labels[worker.Inbox], "agent-") || !attention.Stopped[worker.Inbox] {
+		t.Fatalf("stopped sender: %+v labels %v", row, attention.Labels)
 	}
 }

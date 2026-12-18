@@ -545,3 +545,38 @@ func TestStalledRequestActionAndAlertIdentity(t *testing.T) {
 		t.Fatal("notice offered for request cancellation", open)
 	}
 }
+
+// CAIRN-894: a "Sent to you" row names what it is about on Needs you, and
+// Plant's preview of the same rows leaves that text out. A summary that is
+// a UUID or that carries a credential shape is not shown.
+func TestSwarmFactorySentRowsNameWhatTheyAreAbout(t *testing.T) {
+	s := newSwarmServer(nil, "fixture", 0, swarmTestToken, swarmNoPanes)
+	now := time.Now()
+	f := core.PlantFacts{Attention: core.PlantAttention{
+		Labels: map[string]string{"agent/a": "agent-7"},
+		Rows: []core.PlantNeed{
+			{Kind: "sent", ID: "reply", Subject: "agent/a", MessageKind: "response", Since: now, About: "Review the token deadline"},
+			{Kind: "sent", ID: "uuid", Subject: "agent/a", MessageKind: "response", Since: now, About: "d9c05f58-b7e0-481f-b79d-90b1e18b80a2"},
+			{Kind: "sent", ID: "secret", Subject: "agent/a", MessageKind: "notice", Since: now, About: "Use " + swarmTestToken},
+			{Kind: "sent", ID: "plain", Subject: "agent/a", MessageKind: "notice", Since: now},
+		},
+	}}
+	out := s.factoryNeeds(f, plantCensus{}, swarmPaneView{}, now)
+	for key, want := range map[string]string{"sent:reply": "Review the token deadline", "sent:uuid": "", "sent:secret": "", "sent:plain": ""} {
+		d := out.details[key]
+		if d == nil || d.Row.About != want || !strings.HasSuffix(d.Row.Title, " from agent-7") {
+			t.Fatalf("%s: %+v", key, d)
+		}
+	}
+	if len(out.preview.Rows) == 0 {
+		t.Fatal("no preview rows")
+	}
+	for _, r := range out.preview.Rows {
+		if r.About != "" {
+			t.Fatalf("Plant's preview carries the summary: %+v", r)
+		}
+	}
+	if !slices.ContainsFunc(out.list.Current, func(r needRow) bool { return r.About == "Review the token deadline" }) {
+		t.Fatalf("Needs you lost the summary: %+v", out.list.Current)
+	}
+}

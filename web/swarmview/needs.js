@@ -171,7 +171,7 @@ function factoryAttention({ el, node, set, age, time, state }) {
     selectLink(a, row.key);
     a.append(
       node("strong", "need-kind", row.kind),
-      node("span", "need-name", row.title),
+      node("span", "need-name", title(row)),
     );
     li.append(a);
     const meta = node("span", "need-meta");
@@ -205,7 +205,10 @@ function factoryAttention({ el, node, set, age, time, state }) {
     }
     return li;
   }
-  const title = (row) => row.question || row.title;
+  // CAIRN-894: a "Sent to you" row names what the message is about, from
+  // its envelope or the request it answers, when the server has it.
+  const title = (row) =>
+    row.question || (row.about ? row.title + ": " + row.about : row.title);
   const issueKey = (row) => row.issue_id || row.key;
   const paintedRows = new WeakMap();
   const due = (row) => Date.parse(row.due_at);

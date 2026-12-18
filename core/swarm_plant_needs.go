@@ -36,6 +36,13 @@ type PlantNeed struct {
 	// Revision is the record version a "sent" event carries: the revision a
 	// scoped decision must name (CAIRN-1098). It is 0 for other rows.
 	Revision int
+	// About is, on a "sent" row only, what the message is about (CAIRN-894):
+	// the event's own summary, or for a response or failure without one the
+	// summary of the operator's own request that it answers. It is read only
+	// for a direct delivery whose source the operator may read, never for a
+	// topic, the board or an event that the destination may not show. No
+	// message body is read.
+	About string
 }
 
 type PlantRequestPair struct {
@@ -176,6 +183,9 @@ func readPlantAttention(ctx context.Context, tx pgx.Tx, repo, operator string, f
 	}
 	a.Rows = append(a.Rows, items...)
 	if err = readPlantReplyState(ctx, tx, repo, f.ObservedAt, a); err != nil {
+		return err
+	}
+	if err = readPlantSentAbout(ctx, tx, repo, a); err != nil {
 		return err
 	}
 	rows, err = tx.Query(ctx, nextEventCandidate, repo, operator, swarmOperatorDestination.AllowLocal)
@@ -358,6 +368,43 @@ func readPlantReplyState(ctx context.Context, tx pgx.Tx, repo string, now time.T
 		if n.DirectDecision {
 			n.Summary = summary
 		}
+		return nil
+	})
+	return err
+}
+
+// readPlantSentAbout reads the envelope summary of each "sent" row, with the
+// summary of the operator's request as the fallback of a response or failure
+// that has none. Both events must be direct, readable at their exact source
+// version and shareable unless this destination admits local records.
+func readPlantSentAbout(ctx context.Context, tx pgx.Tx, repo string, attention *PlantAttention) error {
+	index := map[string]int{}
+	var ids []string
+	for i, n := range attention.Rows {
+		if n.Kind == "sent" {
+			index[n.ID] = i
+			ids = append(ids, n.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	const readable = `JOIN cairn.record_version %[1]sv ON %[1]sv.record_id=%[1]s.record_id AND %[1]sv.version=%[1]s.version AND %[1]sv.repo=%[1]s.repo AND %[1]sv.payload_deleted_by IS NULL
+ JOIN cairn.memory_record %[1]sm ON %[1]sm.record_id=%[1]sv.record_id AND %[1]sm.lifecycle='active' AND (%[1]sm.sensitivity='shareable' OR $3)`
+	rows, err := tx.Query(ctx, `SELECT d.delivery_id::text, CASE WHEN coalesce(e.summary,'')<>'' THEN e.summary
+ WHEN e.kind IN ('response','failure') THEN coalesce((SELECT q.summary FROM cairn.agent_event q `+fmt.Sprintf(readable, "q")+`
+  WHERE q.event_id=e.causation_id AND q.repo=e.repo AND q.kind='request' AND q.publisher=d.consumer
+  AND q.destination_type='agent' AND q.destination_name=e.publisher AND (q.sensitivity='shareable' OR $3)),'')
+ ELSE '' END
+ FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) `+fmt.Sprintf(readable, "e")+`
+ WHERE e.repo=$1 AND d.delivery_id=ANY($2::uuid[]) AND e.destination_type='agent' AND e.destination_name=d.consumer
+ AND (e.sensitivity='shareable' OR $3)`, repo, ids, swarmOperatorDestination.AllowLocal)
+	if err != nil {
+		return err
+	}
+	var id, about string
+	_, err = pgx.ForEachRow(rows, []any{&id, &about}, func() error {
+		attention.Rows[index[id]].About = about
 		return nil
 	})
 	return err

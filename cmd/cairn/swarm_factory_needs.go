@@ -58,6 +58,9 @@ type needRow struct {
 	Waiting  int        `json:"waiting,omitempty"`
 	Members  int        `json:"members,omitempty"`
 	Withheld bool       `json:"withheld,omitempty"`
+	// About is what a "sent" message is about (CAIRN-894), on Needs you
+	// only: Plant's preview leaves it out.
+	About string `json:"about,omitempty"`
 	// Replied is the time of the owner's reply to this request. The row
 	// stays until the delivery is acknowledged (AC-73, AC-94).
 	Replied *time.Time `json:"replied,omitempty"`
@@ -477,6 +480,9 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 				word = "Message"
 			}
 			r.Title = word + " from " + agent
+			if about := s.decisionText(n.About); about != "" && !plantUUID.MatchString(about) {
+				r.About = about
+			}
 		case "stopped", "stalled":
 			if n.Kind == "stopped" {
 				r.Title = "Work in the inbox of " + agent
@@ -493,6 +499,9 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 			r.Title = "Delivery to " + agent + " failed"
 		}
 		s.decisionFields(&r, n, workByEvent[n.Event], label)
+		if r.HumanDecision {
+			r.About = "" // The decision's summary is its title.
+		}
 		if r.HumanDecision && n.Kind == "sent" && n.MessageKind == "request" {
 			r.Action = "Reply to " + agent
 		}
@@ -687,7 +696,10 @@ func (s *swarmServer) factoryNeeds(f core.PlantFacts, c plantCensus, p swarmPane
 			out.preview.Oldest = r.Since
 		}
 	}
-	out.preview.Rows = out.list.Current[:min(4, len(out.list.Current))]
+	out.preview.Rows = slices.Clone(out.list.Current[:min(4, len(out.list.Current))])
+	for i := range out.preview.Rows {
+		out.preview.Rows[i].About = ""
+	}
 	out.preview.Count = len(out.list.Current)
 	out.preview.Gates = out.list.Gates
 	out.preview.Waiting = len(waiters)

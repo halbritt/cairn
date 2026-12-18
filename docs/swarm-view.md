@@ -428,6 +428,13 @@ Board questions name the board as the place to answer. With a checked
 known card ID links there. The fallback reads “Answer on the board at home.”
 Remove the flag to use this fallback for every question.
 
+A "Sent to you" row names its sender by label, also after the sender's
+session stopped, and what the message is about: its own summary, or, for a
+reply without one, the summary of your own direct request that it answers.
+The summary is read only for a direct delivery whose source you may read,
+never for a topic, the board or an event that this address may not show,
+and never as a message body. Plant's preview leaves it out.
+
 **Read message** reads one open delivery in the signed-in operator's inbox.
 The browser discards its body on close, sign-out and session loss.
 **Reply** answers a request in your inbox with one response that names it as
