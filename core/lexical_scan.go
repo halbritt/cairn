@@ -17,6 +17,8 @@ type lexicalScan struct {
 	excluded              int
 }
 
+const sqlNonmatchReason = "SQL_NONMATCH"
+
 func newLexicalScan(req CompileRequest, ranking string, literals []string) *lexicalScan {
 	if req.ErrorSignature != "" {
 		return nil
@@ -28,7 +30,8 @@ func newLexicalScan(req CompileRequest, ranking string, literals []string) *lexi
 	for term := range rankingQueryTerms(req.Query, ranking) {
 		first, _, _ := strings.Cut(term, "-")
 		if len(first) > 64 {
-			first = string([]rune(first)[:min(64, len([]rune(first)))])
+			runes := []rune(first)
+			first = string(runes[:min(64, len(runes))])
 		}
 		keys[first] = true
 	}
@@ -48,7 +51,7 @@ func (scan *lexicalScan) ordinary(ctx context.Context, tx pgx.Tx, scope Scope, d
 	var ids []string
 	var count int
 	err := tx.QueryRow(ctx, `WITH hits AS MATERIALIZED (
- SELECT record_id,version FROM cairn.record_version WHERE repo=$1 AND cairn.lexical_keys(body) && $4::text[]
+ SELECT record_id,version FROM cairn.record_version WHERE repo=$1 AND cairn.lexical_keys(body) && $9::text[]
 ), eligible AS MATERIALIZED (
  SELECT m.record_id, (v.task_id<>'*')::int+(v.run_id<>'*')::int AS specificity, v.written_at,
  (m.record_id,v.version) IN (SELECT record_id,version FROM hits)
@@ -61,9 +64,9 @@ func (scan *lexicalScan) ordinary(ctx context.Context, tx pgx.Tx, scope Scope, d
  OR EXISTS (SELECT FROM cairn.deletion_dependency d WHERE d.record_id=m.record_id AND d.version=v.version)
  OR EXISTS (SELECT FROM cairn.conflict_member c WHERE c.record_id=m.record_id)
  OR EXISTS (SELECT FROM cairn.evidence_ref f WHERE f.record_id=m.record_id AND f.version=v.version) AS retain`+scopedRecords+`
- AND m.class='A' AND ($9 OR m.sensitivity='shareable')
+ AND m.class='A' AND `+scanVisible+`
 )
 SELECT ARRAY(SELECT record_id::text FROM eligible WHERE retain ORDER BY specificity DESC,written_at DESC,record_id LIMIT $10),
- count(*) FILTER (WHERE retain), count(*) FILTER (WHERE NOT retain) FROM eligible`, scope.Repo, scope.TaskID, scope.RunID, scan.keys, keep, scan.kinds, scan.literals, scan.entities, dest.AllowLocal, room).Scan(&ids, &count, &scan.excluded)
+ count(*) FILTER (WHERE retain), count(*) FILTER (WHERE NOT retain) FROM eligible`, scope.Repo, scope.TaskID, scope.RunID, dest.AllowLocal, keep, scan.kinds, scan.literals, scan.entities, scan.keys, room).Scan(&ids, &count, &scan.excluded)
 	return ids, count, err
 }

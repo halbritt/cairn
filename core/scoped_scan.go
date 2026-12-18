@@ -9,7 +9,7 @@ import (
 )
 
 // MaxScopedCandidates bounds every count derived from the records one compile
-// evaluates: the IDF cohort, the indexed passage search input, a receipt's
+// evaluates: the retained IDF members, the indexed passage search input, a receipt's
 // retained candidates and their ranks, page offsets and inspection skips.
 // Releases before CAIRN-1114 bounded them at 10,000, so every receipt they
 // sealed stays within these bounds and replays unchanged. A later release can
@@ -58,6 +58,11 @@ func (s *Store) scopedScanLimit() int {
 	return ScopedScanLimit
 }
 
+// The ordinary and sparse scans must use the same visibility predicate.
+// CAIRN-1152 can replace this with `$4::boolean IS NOT NULL` when every
+// enrolled destination can read all notes, retaining the positional arguments.
+const scanVisible = `($4 OR m.sensitivity='shareable')`
+
 // scopedCandidateIDs returns the active in-scope record IDs one compile
 // evaluates, in record ID order, and how many visible ordinary records it left
 // unevaluated. Within the bound every scoped record is evaluated, as before.
@@ -78,30 +83,17 @@ func (s *Store) scopedScanLimit() int {
 // bound still refuse.
 func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, dest Destination, keep []string, scan *lexicalScan) ([]string, int, error) {
 	limit := s.scopedScanLimit()
-	rows, err := tx.Query(ctx, `SELECT m.record_id::text`+scopedRecords+` ORDER BY m.record_id LIMIT $4`, scope.Repo, scope.TaskID, scope.RunID, limit+1)
-	if err != nil {
-		return nil, 0, err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, 0, err
-	}
-	// Fetching a single chunk is cheaper than the extra SQL. Count only
-	// visible sources so a hidden record cannot change the receipt schema.
-	if scan != nil && len(ids) > candidateReadChunkSize {
+	// A single chunk is cheaper than a separate filtering pass. Only
+	// visible notes determine whether to switch the receipt format.
+	if scan != nil {
 		var large bool
-		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1`+scopedRecords+` AND ($4 OR m.sensitivity='shareable') OFFSET $5)`, scope.Repo, scope.TaskID, scope.RunID, dest.AllowLocal, candidateReadChunkSize).Scan(&large)
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1`+scopedRecords+` AND `+scanVisible+` OFFSET $5)`, scope.Repo, scope.TaskID, scope.RunID, dest.AllowLocal, candidateReadChunkSize).Scan(&large)
 		if err != nil {
 			return nil, 0, err
 		}
 		if !large {
 			scan = nil
 		}
-	} else {
-		scan = nil
-	}
-	if scan == nil && len(ids) <= limit {
-		return ids, 0, err
 	}
 	collect := func(sql string, args ...any) ([]string, error) {
 		rows, err := tx.Query(ctx, `SELECT m.record_id::text`+scopedRecords+sql, append([]any{scope.Repo, scope.TaskID, scope.RunID}, args...)...)
@@ -110,14 +102,20 @@ func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, 
 		}
 		return pgx.CollectRows(rows, pgx.RowTo[string])
 	}
-	privileged, err := collect(` AND m.class<>'A' AND ($4 OR m.sensitivity='shareable') ORDER BY m.record_id LIMIT $5`, dest.AllowLocal, limit+1)
+	if scan == nil {
+		ids, err := collect(` ORDER BY m.record_id LIMIT $4`, limit+1)
+		if err != nil || len(ids) <= limit {
+			return ids, 0, err
+		}
+	}
+	privileged, err := collect(` AND m.class<>'A' AND `+scanVisible+` ORDER BY m.record_id LIMIT $5`, dest.AllowLocal, limit+1)
 	if err != nil {
 		return nil, 0, err
 	}
 	if len(privileged) > limit {
 		return nil, 0, failure("BUDGET_REFUSED", "privileged records in scope exceed the bounded scan; narrow task scope")
 	}
-	ids = privileged
+	ids := privileged
 	if !dest.AllowLocal {
 		// A hosted search cannot satisfy an applicable local required
 		// instruction, so collectCandidates must still see each one. They take
@@ -142,13 +140,13 @@ func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, 
 		visible, window = total, len(chosen)
 		ids = append(ids, chosen...)
 	} else if room == 0 {
-		err = tx.QueryRow(ctx, `SELECT count(*)`+scopedRecords+` AND m.class='A' AND ($4 OR m.sensitivity='shareable')`, scope.Repo, scope.TaskID, scope.RunID, dest.AllowLocal).Scan(&visible)
+		err = tx.QueryRow(ctx, `SELECT count(*)`+scopedRecords+` AND m.class='A' AND `+scanVisible, scope.Repo, scope.TaskID, scope.RunID, dest.AllowLocal).Scan(&visible)
 		if err != nil {
 			return nil, 0, err
 		}
 	} else {
-		rows, err = tx.Query(ctx, `SELECT m.record_id::text,count(*) OVER ()`+scopedRecords+` AND m.class='A' AND ($5 OR m.sensitivity='shareable')
- ORDER BY (v.task_id<>'*')::int+(v.run_id<>'*')::int DESC,v.written_at DESC,m.record_id LIMIT $4`, scope.Repo, scope.TaskID, scope.RunID, room, dest.AllowLocal)
+		rows, err := tx.Query(ctx, `SELECT m.record_id::text,count(*) OVER ()`+scopedRecords+` AND m.class='A' AND `+scanVisible+`
+ ORDER BY (v.task_id<>'*')::int+(v.run_id<>'*')::int DESC,v.written_at DESC,m.record_id LIMIT $5`, scope.Repo, scope.TaskID, scope.RunID, dest.AllowLocal, room)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -174,7 +172,7 @@ func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, 
 	// add returns up to most selected records not yet evaluated and marks them
 	// evaluated. Each visible ordinary one leaves the unscanned count.
 	add := func(sql string, most int, args ...any) ([]string, error) {
-		rows, err := tx.Query(ctx, `SELECT m.record_id::text,m.class='A' AND ($4 OR m.sensitivity='shareable')`+scopedRecords+sql, append([]any{scope.Repo, scope.TaskID, scope.RunID, dest.AllowLocal}, args...)...)
+		rows, err := tx.Query(ctx, `SELECT m.record_id::text,m.class='A' AND `+scanVisible+scopedRecords+sql, append([]any{scope.Repo, scope.TaskID, scope.RunID, dest.AllowLocal}, args...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -207,7 +205,7 @@ func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, 
 		disclosed[id] = true
 	}
 	if len(keep) > 0 {
-		kept, err := add(` AND ($4 OR m.sensitivity='shareable') AND m.record_id=ANY($5::uuid[]) ORDER BY m.record_id`, len(keep), keep)
+		kept, err := add(` AND `+scanVisible+` AND m.record_id=ANY($5::uuid[]) ORDER BY m.record_id`, len(keep), keep)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -225,7 +223,7 @@ func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, 
 	counterparts := func(frontier []string) error {
 		for round := 0; round < 16 && len(frontier) > 0 && spare > 0; round++ {
 			var err error
-			frontier, err = add(` AND ($4 OR m.sensitivity='shareable') AND m.record_id IN (SELECT o.record_id FROM cairn.conflict_member c JOIN cairn.conflict_group g USING(conflict_id) JOIN cairn.conflict_member o USING(conflict_id)
+			frontier, err = add(` AND `+scanVisible+` AND m.record_id IN (SELECT o.record_id FROM cairn.conflict_member c JOIN cairn.conflict_group g USING(conflict_id) JOIN cairn.conflict_member o USING(conflict_id)
  WHERE g.resolved_event IS NULL AND c.record_id=ANY($5::uuid[])) ORDER BY m.record_id`, spare, frontier)
 			if err != nil {
 				return err

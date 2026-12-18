@@ -629,7 +629,7 @@ func (s *Store) collectCandidates(ctx context.Context, tx pgx.Tx, req CompileReq
 		if scan != nil && scan.excluded > 0 {
 			excluded = scan.excluded
 			p.Schema = SchemaSemantic22
-			p.Omitted["NO_LEXICAL_MATCH"] += excluded
+			p.Omitted[sqlNonmatchReason] = excluded
 		}
 		p.IDF, err = buildIDFWithNonmatches(req.Query, p.Ranking, idfMembers, evaluations, excluded)
 		if err != nil {

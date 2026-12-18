@@ -76,7 +76,7 @@ func TestSparseLexicalScanEmptyAndExceptionalSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := index.Package
-	if p.Semantic.IDF.SQLNonmatches != 300 || p.Semantic.Omitted["NO_LEXICAL_MATCH"] != 300 {
+	if p.Semantic.IDF.SQLNonmatches != 300 || p.Semantic.Omitted[sqlNonmatchReason] != 300 {
 		t.Fatalf("empty: %+v", p.Semantic.IDF)
 	}
 	d := projectNote(repo)
