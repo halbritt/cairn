@@ -191,6 +191,8 @@ type assessor struct {
 }
 
 func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []string, stdout, stderr io.Writer) error {
+	liveSettings := fs.String("live-settings", "", "watch the server index using the API's embeddings.json, --collection, --reference and CAIRN_DATABASE_URL (read only)")
+	collection := fs.String("collection", "", "Cairn collection to snapshot for --live-settings")
 	setup := fs.String("setup", "", "candidate embedding setup LABEL or LABEL@DIMS (vectors/LABEL.gob from embed)")
 	baseline := fs.String("baseline", "bge-small-worker", "the current setup to compare with")
 	reference := fs.String("reference", "", "compare with the rankings stored in this file instead of a baseline setup; a missing file is recorded from this run (for scheduled checks of the live setup)")
@@ -228,6 +230,24 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 	channels := []string{*channel}
 	if *channel == "both" {
 		channels = []string{"hybrid", "dense"}
+	}
+	var live *serverWatch
+	if *liveSettings != "" {
+		if *setup != "" || *collection == "" || *reference == "" || *channel != "hybrid" || *rerankLabel != "" || *worker != "" || os.Getenv("CAIRN_DATABASE_URL") == "" {
+			return errors.New("--live-settings needs --collection, --reference and CAIRN_DATABASE_URL, and selects its own hybrid setup and rerankers")
+		}
+		var err error
+		live, err = newServerWatch(*liveSettings, stderr)
+		if err != nil {
+			return err
+		}
+		*setup = "live"
+		if len(live.settings.Rerankers) > 0 {
+			*rerankLabel = "servers"
+			*rerankDepth = live.settings.Depth()
+		}
+	} else if *collection != "" {
+		return errors.New("--collection requires --live-settings")
 	}
 	switch {
 	case *setup == "":
@@ -277,6 +297,14 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		return errors.New("another assess run holds the lock; wait for it to finish")
 	}
 	defer lock.Close()
+	if live != nil {
+		if err := waitForLoad(ctx, *maxLoad, stderr); err != nil {
+			return err
+		}
+		if _, err := takeSnapshot(ctx, os.Getenv("CAIRN_DATABASE_URL"), *collection, filepath.Join(*data, "snapshot"), false, 200*time.Millisecond, live); err != nil {
+			return err
+		}
+	}
 	// Refuse a snapshot with notes that must not reach a hosted model
 	// before creating anything.
 	corpus, err := LoadCorpus(filepath.Join(*data, "snapshot"))
@@ -290,7 +318,7 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		return filepath.Join(*data, "assess", strings.NewReplacer("/", "_", " ", "_").Replace(cand+"--vs--"+baseName))
 	}
 	dir := runDir(candName)
-	if *rerankLabel != "" {
+	if *rerankLabel != "" && live == nil {
 		legacy := runDir(fmt.Sprintf("%s/%s+rerank@%d", *setup, channels[0], *rerankDepth))
 		if err := adoptLegacyRerankDir(*data, legacy, dir, *rerankLabel, stderr); err != nil {
 			return err
@@ -397,6 +425,14 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		specs = []string{*baseline, *setup}
 	}
 	for _, spec := range specs {
+		if live != nil {
+			if err := live.queries(ctx, append(append([]Question{}, questions...), activeFresh...)); err != nil {
+				return err
+			}
+			rep.Tool["embedding_generation"] = live.set.Identity["model_sha256"]
+			setups[spec] = Setup{Label: spec, Vectors: live.set}
+			continue
+		}
 		// Fresh questions need query vectors in every setup; a setup that
 		// cannot have them leaves them out of this run.
 		s, err := loadSetup(ctx, *data, spec, append(append([]Question{}, questions...), activeFresh...), *worker, allow)
@@ -464,7 +500,17 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		return err
 	}
 	rankings := distinctRankings(raw, canon)
-	if *rerankLabel != "" {
+	if live != nil && *rerankLabel != "" {
+		base := candSystems[0].name
+		lists, model, err := live.rerank(ctx, corpus, active, rankings[base])
+		if err != nil {
+			return err
+		}
+		rep.Tool["reranker"] = model
+		rankings[candName] = lists
+		delete(rankings, base)
+		sources[candName] = "rerank:" + *rerankLabel
+	} else if *rerankLabel != "" {
 		// addReranked returns the systems it was given, then the reranked
 		// ones.
 		added, err := addReranked(*data, *rerankLabel, strconv.Itoa(*rerankDepth), corpus, active, candSystems, rankings, nil)
@@ -630,7 +676,7 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		if judgeErr != nil || left[candName][0] > 0 {
 			return finish("no verdict", fmt.Sprintf("the reference is recorded only when every note in its top 10 is judged; %d are not (%v)", left[candName][0], judgeErr))
 		}
-		if err := saveReference(*reference, corpus.Meta.ID, *setup+"/"+channels[0], channels[0], active, rankings[candName]); err != nil {
+		if err := saveReference(*reference, corpus.Meta.ID, candName, channels[0], active, rankings[candName]); err != nil {
 			return err
 		}
 		return finish("no verdict", fmt.Sprintf("reference recorded: the %s rankings of %d questions; later runs with --reference compare with them", candName, len(active)))

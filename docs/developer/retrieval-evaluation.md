@@ -335,8 +335,9 @@ sign-in works.
 `--plan` counts the pairs to judge and stops before any call. `assess`
 waits while the 1-minute load average is above `--max-load` (default:
 twice the number of CPUs; run it under `nice -n 19` as well), holds a lock so that two runs do not overlap, and only
-reads the snapshot and vector files: it has no database or service access
-and never changes the live search setup. The report goes to
+reads the snapshot and vector files in offline mode. The optional
+`--live-settings` mode also reads the database and calls the configured
+servers. Neither mode changes the live search setup. The report goes to
 `assess/CANDIDATE--vs--BASELINE/report.md` and `report.json` (no note or
 question text), each judge call to `calls/` in that directory, and one line
 per run to `assess/ledger.jsonl`. With `--rerank`, the candidate's name, and
@@ -387,9 +388,32 @@ whether search got worse for the same questions since the reference, from
 a changed model, changed stored vectors or more notes. Record the reference
 again (delete FILE) after accepting a change. A scheduled check keeps its
 own data directory (seeded once with `questions.jsonl`, `qrels.jsonl` and
-`judges.json`), takes a new snapshot there each time, builds the live setup
-from the stored vectors and the worker configuration the live API runs
-with, and reports only when the verdict is `worse`:
+`judges.json`), takes a new snapshot each time and reports a regression when the verdict
+is `worse`. Treat an incomplete run as a separate operational failure.
+
+For an API using embedding servers, set `CAIRN_DATABASE_URL` to the
+database connection and use the same owner-only settings file as the API.
+
+```sh
+cairn-retrieval-eval assess --data "$WATCH" --live-settings "$SETTINGS" \
+  --collection "$COLLECTION" --reference "$WATCH/reference.json" --fresh 10 --max-calls 12
+```
+
+This command copies the eligible notes and their current server passage
+vectors in one read-only snapshot. It requires a ready generation and full
+coverage. The configured embedder must reproduce the generation's probe
+vectors and text preparation. It embeds every question, including fresh
+ones. When reranking is configured, the first results are reranked at the
+configured depth with the head and best passage of each note. A failing
+phase restarts on a compatible alternative when available. Without one,
+the command stops. The report records the generation digest and reranker
+model. This measures the ranking for the snapshot. It does not measure
+interactive latency, timeouts or client fallback behavior. Even with
+`--plan`, it contacts the database and configured servers. The plan skips
+the question writer and graders.
+
+For an API using the built-in worker, take a snapshot and verify the worker
+configuration before scoring.
 
 ```sh
 cairn-retrieval-eval snapshot --data "$WATCH" --dsn "$DSN" --collection "$COLLECTION"

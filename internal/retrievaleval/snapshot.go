@@ -96,6 +96,10 @@ const excludedChecks = `
 // live store is not loaded. Private records are filtered in SQL; only their
 // count is read.
 func Snapshot(ctx context.Context, dsn, collection, dir string, withVectors bool, pause time.Duration) (SnapshotMeta, error) {
+	return takeSnapshot(ctx, dsn, collection, dir, withVectors, pause, nil)
+}
+
+func takeSnapshot(ctx context.Context, dsn, collection, dir string, withVectors bool, pause time.Duration, live *serverWatch) (SnapshotMeta, error) {
 	meta := SnapshotMeta{Schema: SnapshotSchema, CreatedAt: time.Now().UTC(), Kinds: map[string]int{}, Excluded: map[string]int{}, Collection: collection}
 	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
@@ -161,6 +165,12 @@ func Snapshot(ctx context.Context, dsn, collection, dir string, withVectors bool
 		fmt.Fprintf(digest, "%s\x00%d\x00%s\n", n.RecordID, n.Version, n.BodySHA256)
 	}
 	meta.ID = hex.EncodeToString(digest.Sum(nil))[:16]
+	if live != nil {
+		if err = live.snapshot(ctx, tx, notes, pause); err != nil {
+			return meta, err
+		}
+		live.set.SnapshotID = meta.ID
+	}
 	var vectors *VectorSet
 	if withVectors {
 		vectors, err = snapshotWorkerVectors(ctx, tx, notes, pause)
@@ -194,10 +204,8 @@ func Snapshot(ctx context.Context, dsn, collection, dir string, withVectors bool
 // snapshotWorkerVectors copies the passages today's worker stored for these
 // exact note versions under the most common current model identity.
 func snapshotWorkerVectors(ctx context.Context, tx pgx.Tx, notes []Note, pause time.Duration) (*VectorSet, error) {
-	byID := map[string]Note{}
 	ids := make([]string, len(notes))
 	for i, n := range notes {
-		byID[n.RecordID] = n
 		ids[i] = n.RecordID
 	}
 	var model string
@@ -205,14 +213,24 @@ func snapshotWorkerVectors(ctx context.Context, tx pgx.Tx, notes []Note, pause t
 		return nil, fmt.Errorf("worker model identity: %w", err)
 	}
 	set := &VectorSet{Schema: VectorSchema, System: "worker-stored", Identity: map[string]string{"model_sha256": model, "source": "stored passages of the running store"}, Docs: map[string]*VectorDoc{}}
+	return set, copyStoredVectors(ctx, tx, notes, pause, set, `SELECT p.record_id::text,d.version,d.body_sha256,p.byte_offset,p.byte_length,p.embedding::real[]
+ FROM cairn.semantic_document d JOIN cairn.semantic_passage p ON p.record_id=d.record_id
+ WHERE d.record_id=ANY($1::uuid[]) AND d.model_sha256=$2 ORDER BY p.record_id,p.ordinal`, model)
+}
+
+func copyStoredVectors(ctx context.Context, tx pgx.Tx, notes []Note, pause time.Duration, set *VectorSet, query string, identity any) error {
+	byID := map[string]Note{}
+	ids := make([]string, len(notes))
+	for i, n := range notes {
+		byID[n.RecordID] = n
+		ids[i] = n.RecordID
+	}
 	const batch = 200
 	for start := 0; start < len(ids); start += batch {
 		chunk := ids[start:min(start+batch, len(ids))]
-		rows, err := tx.Query(ctx, `SELECT p.record_id::text,d.version,d.body_sha256,p.byte_offset,p.byte_length,p.embedding::real[]
- FROM cairn.semantic_document d JOIN cairn.semantic_passage p ON p.record_id=d.record_id
- WHERE d.record_id=ANY($1::uuid[]) AND d.model_sha256=$2 ORDER BY p.record_id,p.ordinal`, chunk, model)
+		rows, err := tx.Query(ctx, query, chunk, identity)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for rows.Next() {
 			var id, hash string
@@ -220,7 +238,7 @@ func snapshotWorkerVectors(ctx context.Context, tx pgx.Tx, notes []Note, pause t
 			var vector []float32
 			if err := rows.Scan(&id, &version, &hash, &offset, &length, &vector); err != nil {
 				rows.Close()
-				return nil, err
+				return err
 			}
 			n := byID[id]
 			if version != n.Version || hash != n.BodySHA256 {
@@ -236,24 +254,24 @@ func snapshotWorkerVectors(ctx context.Context, tx pgx.Tx, notes []Note, pause t
 			}
 			if len(vector) != set.Dimensions {
 				rows.Close()
-				return nil, fmt.Errorf("stored vector dimensions differ")
+				return fmt.Errorf("stored vector dimensions differ")
 			}
 			doc.Spans = append(doc.Spans, [2]int{offset, length})
 			doc.Vectors = append(doc.Vectors, normalized(vector))
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return nil, err
+			return err
 		}
 		if pause > 0 {
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return ctx.Err()
 			case <-time.After(pause):
 			}
 		}
 	}
-	return set, nil
+	return nil
 }
 
 // CheckShareable refuses a corpus with a note that is not recorded as
