@@ -25,46 +25,55 @@ func retainedCandidateIDs(t *testing.T, s *Store, receiptID string) []string {
 }
 
 // CAIRN-1114: a scope one past the former 10,000-record scan bound refused
-// every search with BUDGET_REFUSED. It now evaluates every record, seals the
-// whole IDF cohort, replays, pulls and inspects as below the bound.
+// every search with BUDGET_REFUSED. Both sparse and full scans must count
+// the whole IDF population and retain every evaluated candidate.
 func TestSearchPastFormerScanBound(t *testing.T) {
 	ctx := context.Background()
 	s, _ := testOperator(t)
 	repo := uuid.NewString()
-	seedScaleNotes(t, s, repo, 10050, 1114)
+	seedScaleNotesWith(t, s, repo, 10050, 1114, "widequery ")
 	d := projectNote(repo)
 	d.Sensitivity = "shareable"
-	d.Body = "needlequartz marks the one fixture note this query should find"
+	d.Body = "widequery needlequartz marks the one fixture note this query should find"
 	target, err := s.Create(ctx, CreateRequest{uuid.NewString(), d})
 	if err != nil {
 		t.Fatal(err)
 	}
 	hosted := Destination{"hosted", false}
-	query := "needlequartz"
-	index, err := s.Index(ctx, CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Query: query, Purpose: "context", AvailableTokens: 32000}, hosted)
-	if err != nil {
-		t.Fatalf("search over 10,051 notes: %v", err)
-	}
-	p := index.Package
-	if _, degraded := p.Semantic.Omitted["SCAN_LIMIT"]; degraded || p.Semantic.IDF == nil || p.Semantic.IDF.N != 10051 {
-		t.Fatalf("whole scope was not evaluated: idf %+v omitted %v", p.Semantic.IDF, p.Semantic.Omitted)
-	}
-	if len(index.Handles) != 1 || p.Semantic.Index[0].RecordID != target.RecordID {
-		t.Fatalf("search did not find the only matching note: %+v", p.Semantic.Index)
-	}
-	if retained := retainedCandidateIDs(t, s, p.ReceiptID); len(retained) != 10051 {
-		t.Fatalf("retained %d candidates, want 10051", len(retained))
-	}
-	if _, err = s.Expand(ctx, ExpandRequest{RequestID: uuid.NewString(), ReceiptID: p.ReceiptID, Handle: index.Handles[0].Handle}, hosted); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
-	replayed, err := s.RecompileForDestination(ctx, RecompileRequest{ReceiptID: p.ReceiptID, Query: query}, hosted)
-	if err != nil || replayed.Seal != p.Seal {
-		t.Fatalf("sealed IDF replay over 10,051 notes: %v", err)
-	}
-	page, err := s.ExplainPageForDestination(ctx, ExplainPageRequest{ReceiptID: p.ReceiptID, Limit: 100}, hosted)
-	if err != nil || len(page.Candidates) == 0 || !page.More {
-		t.Fatalf("receipt inspection: %d candidates, more %v: %v", len(page.Candidates), page.More, err)
+	for _, query := range []string{"needlequartz", "widequery"} {
+		index, err := s.Index(ctx, CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Query: query, Purpose: "context", AvailableTokens: 32000}, hosted)
+		if err != nil {
+			t.Fatalf("search over 10,051 notes: %v", err)
+		}
+		p := index.Package
+		if _, degraded := p.Semantic.Omitted["SCAN_LIMIT"]; degraded || p.Semantic.IDF == nil || p.Semantic.IDF.N != 10051 {
+			t.Fatalf("whole IDF population was not counted: idf %+v omitted %v", p.Semantic.IDF, p.Semantic.Omitted)
+		}
+		sparse := query == "needlequartz"
+		want := 10051
+		if sparse {
+			want = 1
+			if len(index.Handles) != 1 || p.Semantic.Index[0].RecordID != target.RecordID {
+				t.Fatalf("search did not find the only matching note: %+v", p.Semantic.Index)
+			}
+		}
+		if len(index.Handles) == 0 || p.Semantic.IDF.SQLNonmatches != 10051-want {
+			t.Fatalf("%s: empty result or wrong IDF aggregate: %+v", query, p.Semantic.IDF)
+		}
+		if retained := retainedCandidateIDs(t, s, p.ReceiptID); len(retained) != want {
+			t.Fatalf("%s: retained %d candidates, want %d", query, len(retained), want)
+		}
+		if _, err = s.Expand(ctx, ExpandRequest{RequestID: uuid.NewString(), ReceiptID: p.ReceiptID, Handle: index.Handles[0].Handle}, hosted); err != nil {
+			t.Fatalf("pull: %v", err)
+		}
+		replayed, err := s.RecompileForDestination(ctx, RecompileRequest{ReceiptID: p.ReceiptID, Query: query}, hosted)
+		if err != nil || replayed.Seal != p.Seal {
+			t.Fatalf("sealed IDF replay over 10,051 notes: %v", err)
+		}
+		page, err := s.ExplainPageForDestination(ctx, ExplainPageRequest{ReceiptID: p.ReceiptID, Limit: 100}, hosted)
+		if err != nil || len(page.Candidates) != min(100, want) || page.More != (want > 100) {
+			t.Fatalf("receipt inspection: %d candidates, more %v: %v", len(page.Candidates), page.More, err)
+		}
 	}
 }
 
