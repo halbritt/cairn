@@ -168,18 +168,27 @@ class Account:
 
 # Codex app-server helpers.
 
-def codex_connect(account):
+def codex_connect(account, *, dispose=cas.AppServerProcess.stop):
     process = cas.AppServerProcess.spawn([account.binary, "app-server", "--stdio"], env=account.env, cwd=account.work)
-    rpc = cas.WireCaller(cas.StdioWire(process), deadline=time.monotonic() + 240)
-    rpc.call("initialize", dict(clientInfo=dict(name="cairn-plugin-delivery", version="1"),
-                                capabilities=dict(experimentalApi=True)))
-    rpc.notify("initialized")
+    rpc = None
+    try:
+        rpc = cas.WireCaller(cas.StdioWire(process), deadline=time.monotonic() + 240)
+        rpc.call("initialize", dict(clientInfo=dict(name="cairn-plugin-delivery", version="1"),
+                                    capabilities=dict(experimentalApi=True)))
+        rpc.notify("initialized")
+    except BaseException:
+        try:
+            if rpc is not None:
+                rpc.close()
+        finally:
+            dispose(process)
+        raise
     return process, rpc
 
 
-def codex_approve(account, install_id):
+def codex_approve(account, install_id, *, dispose=cas.AppServerProcess.stop):
     """The owner's /hooks step, done in this throwaway account only."""
-    process, rpc = codex_connect(account)
+    process, rpc = codex_connect(account, dispose=dispose)
     try:
         listed = rpc.call("hooks/list", dict(cwds=[str(account.work)]))
         hooks = [h for entry in listed.get("data", []) for h in entry.get("hooks", [])
@@ -193,8 +202,10 @@ def codex_approve(account, install_id):
                 value=hook["currentHash"], mergeStrategy="replace"))
         return len(hooks)
     finally:
-        rpc.close()
-        process.stop()
+        try:
+            rpc.close()
+        finally:
+            dispose(process)
 
 
 class Inbox:

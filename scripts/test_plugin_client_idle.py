@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import os
 import queue
+import signal
 import socket
 import sys
 from tempfile import TemporaryDirectory
@@ -13,9 +14,10 @@ from unittest.mock import Mock, patch
 import uuid
 
 from plugin_client_idle import (
-    ClaudeTerminal, IdleModel, UnixWire, Worker, check_idle, check_identities,
-    consent_key, run_round,
+    ClaudeTerminal, IdleModel, UnixWire, Worker, check_idle, check_identities, child_running,
+    consent_key, run_round, stop_process_group,
 )
+from plugin_client_delivery import codex_approve
 from plugin_client_idle_evidence import TRANSPORT, check_context, observe, prove
 
 
@@ -125,6 +127,93 @@ class EvidenceTests(unittest.TestCase):
 
 
 class FixtureTests(unittest.TestCase):
+    def test_cleanup_refuses_reaped_unowned_or_invalid_leaders(self):
+        for name, pid, returncode, observation, group, session, should_raise in (
+            ("reaped", 123, 0, None, 123, 123, False),
+            ("no child", 123, None, ChildProcessError(), 123, 123, False),
+            ("invalid pid", -123, None, None, 123, 123, True),
+            ("init pid", 1, None, None, 1, 1, True),
+            ("boolean pid", True, None, None, 1, 1, True),
+            ("foreign group", 123, None, None, 725, 123, True),
+            ("foreign session", 123, None, None, 123, 725, True),
+            ("caller group", 800, None, None, 800, 800, True),
+        ):
+            with self.subTest(name=name), patch("plugin_client_idle.os.waitid") as waitid, \
+                    patch("plugin_client_idle.os.getpgid", return_value=group), \
+                    patch("plugin_client_idle.os.getsid", return_value=session), \
+                    patch("plugin_client_idle.os.getpgrp", return_value=800), \
+                    patch("plugin_client_idle.os.killpg") as killpg:
+                process = Mock(pid=pid, returncode=returncode)
+                if isinstance(observation, BaseException):
+                    waitid.side_effect = observation
+                else:
+                    waitid.return_value = observation
+                if should_raise:
+                    with self.assertRaises(AssertionError):
+                        stop_process_group(process)
+                else:
+                    stop_process_group(process)
+                killpg.assert_not_called()
+                process.poll.assert_not_called()
+                process.wait.assert_not_called()
+
+    def test_cleanup_signals_before_reaping_when_leader_exits_early(self):
+        exited = object()
+        for name, observations, signals in (
+            ("already exited but unreaped", (exited, exited), [signal.SIGKILL]),
+            ("exits after TERM", (None, exited, exited), [signal.SIGTERM, signal.SIGKILL]),
+            ("reaped elsewhere after TERM", (None, ChildProcessError(), ChildProcessError()), [signal.SIGTERM]),
+        ):
+            with self.subTest(name=name), patch("plugin_client_idle.os.waitid", side_effect=observations) as waitid, \
+                    patch("plugin_client_idle.os.getpgid", return_value=123), \
+                    patch("plugin_client_idle.os.getsid", return_value=123), \
+                    patch("plugin_client_idle.os.getpgrp", return_value=800), \
+                    patch("plugin_client_idle.os.killpg") as killpg:
+                process = Mock(pid=123, returncode=None)
+                killpg.side_effect = lambda *args: process.wait.assert_not_called()
+                stop_process_group(process)
+                self.assertEqual([call.args for call in killpg.call_args_list], [(123, sig) for sig in signals])
+                for call in waitid.call_args_list:
+                    self.assertEqual(call.args, (os.P_PID, 123, os.WEXITED | os.WNOHANG | os.WNOWAIT))
+                process.poll.assert_not_called()
+                if len(signals) == 1 and signals[0] == signal.SIGTERM:
+                    process.wait.assert_not_called()
+                else:
+                    process.wait.assert_called_once_with(timeout=3)
+
+    def test_cleanup_escalates_after_a_bounded_term_grace(self):
+        process = Mock(pid=123, returncode=None)
+        with patch("plugin_client_idle.os.waitid", return_value=None), \
+                patch("plugin_client_idle.os.getpgid", return_value=123), \
+                patch("plugin_client_idle.os.getsid", return_value=123), \
+                patch("plugin_client_idle.os.getpgrp", return_value=800), \
+                patch("plugin_client_idle.time.monotonic", side_effect=(20, 23)), \
+                patch("plugin_client_idle.os.killpg") as killpg:
+            stop_process_group(process)
+            self.assertEqual([call.args for call in killpg.call_args_list],
+                             [(123, signal.SIGTERM), (123, signal.SIGKILL)])
+        process.wait.assert_called_once_with(timeout=3)
+
+    def test_liveness_observes_a_dead_child_without_reaping(self):
+        process = Mock(pid=123, returncode=None)
+        with patch("plugin_client_idle.os.waitid", return_value=object()) as waitid:
+            self.assertFalse(child_running(process))
+            self.assertTrue(waitid.call_args.args[2] & os.WNOWAIT)
+        process.poll.assert_not_called()
+        process.wait.assert_not_called()
+
+    def test_codex_approval_cleans_up_when_initialize_fails(self):
+        account = Mock()
+        dispose = Mock()
+        with patch("plugin_client_delivery.cas.AppServerProcess.spawn") as spawn, \
+                patch("plugin_client_delivery.cas.StdioWire"), \
+                patch("plugin_client_delivery.cas.WireCaller") as caller:
+            caller.return_value.call.side_effect = RuntimeError("approval app-server refused initialize")
+            with self.assertRaisesRegex(RuntimeError, "refused initialize"):
+                codex_approve(account, "fixture", dispose=dispose)
+        caller.return_value.close.assert_called_once()
+        dispose.assert_called_once_with(spawn.return_value)
+
     @unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "requires Linux Unix peer credentials")
     def test_unix_wire_checks_peer_before_using_connected_socket(self):
         class WebsocketTimeout(Exception):
@@ -189,6 +278,25 @@ class FixtureTests(unittest.TestCase):
         tui.observe_channel(banner)
         self.assertNotEqual(tui.channel_status, "enabled")
 
+    def test_generic_confirmation_does_not_reuse_a_previous_consent_frame(self):
+        tui = ClaudeTerminal.__new__(ClaudeTerminal)
+        tui.master = 11
+        tui.screen = b""
+        tui.consent_screen = ""
+        tui.consent_granted = False
+        tui.channel_status = "unverified"
+        tui.readonly = False
+        dialog = ("Load development channels?\n server:cairn-events\n"
+                  " ❯ 1. I am using this for local development\n 2. Exit")
+        unrelated = "Execute tool?\n ❯ Confirm\n Cancel"
+        with patch("plugin_client_idle.select.select", side_effect=(([11], [], []), ([], [], []),
+                                                                   ([11], [], []), ([], [], []))), \
+                patch("plugin_client_idle.os.read", side_effect=(dialog.encode(), unrelated.encode())):
+            tui.drain()
+            self.assertEqual(consent_key(tui.consent_screen), b"\r")
+            self.assertIn("server:cairn-events", tui.drain())
+            self.assertIsNone(consent_key(tui.consent_screen))
+
     def test_claude_registry_without_activation_cannot_publish(self):
         _, target, _, _, _, _, _, _ = evidence("claude")
         target["metadata"] = {"state": "idle", "delivery_mode": "existing-session"}
@@ -204,6 +312,7 @@ class FixtureTests(unittest.TestCase):
         worker.alive = Mock()
         worker.read_status = Mock(return_value=dict(agent=target, process=dict(pid=614, start=7, boot="fixture")))
         worker.session = target
+        worker.channel_bridge = None
         worker.channel_dir = Path("/fixture/channel")
         bridge = dict(schema="cairn.claude-channel/1", parent=dict(pid=614, start=7, boot="fixture"),
                       process=dict(pid=615), socket="/fixture/channel/615.sock")
@@ -214,6 +323,12 @@ class FixtureTests(unittest.TestCase):
             worker.terminal.channel_status = "enabled"
             worker.publish()
             worker.model.publish.assert_called_once_with(target)
+        replacement = dict(bridge, process=dict(pid=616), socket="/fixture/channel/616.sock")
+        with patch("plugin_client_idle.read_object", return_value=replacement), \
+                patch.object(Path, "is_socket", return_value=True):
+            with self.assertRaisesRegex(AssertionError, "changed after activation"):
+                worker.publish()
+        self.assertEqual(worker.model.publish.call_count, 1)
 
     def test_model_acts_only_on_context_presented_by_the_harness(self):
         with TemporaryDirectory() as directory:
@@ -303,8 +418,8 @@ class FixtureTests(unittest.TestCase):
         worker.publish.return_value = dict(published_at=10)
         worker.finish.return_value = None
         watcher = Mock()
-        watcher.poll.return_value = None
-        with patch("plugin_client_idle.time.monotonic", return_value=111):
+        with patch("plugin_client_idle.child_running", return_value=True), \
+                patch("plugin_client_idle.time.monotonic", return_value=111):
             with self.assertRaisesRegex(AssertionError, "after 100s"):
                 run_round([worker], {worker.name: []}, watcher)
         self.assertEqual([call[0] for call in worker.method_calls], ["publish", "finish"])

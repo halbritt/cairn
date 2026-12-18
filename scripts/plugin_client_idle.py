@@ -18,7 +18,6 @@ import shlex
 import shutil
 import signal
 import socket
-import stat
 import struct
 import subprocess
 import sys
@@ -55,6 +54,8 @@ CHANNEL_DENIAL = re.compile(
 )
 CONSENT_ROW = re.compile(r"(?P<cursor>[❯›])?\s*(?:[12]\.\s*)?(?P<label>"
                          + re.escape(DEVELOPMENT_CONSENT) + r"|Exit)")
+CONSENT_HEADING = re.compile(r"(?:load |enable |allow )?development channels?(?: warning)?[?!:]?",
+                             re.IGNORECASE)
 
 
 def consent_key(screen):
@@ -68,7 +69,7 @@ def consent_key(screen):
     if not all(choices) or [m["label"] for m in choices] != [DEVELOPMENT_CONSENT, "Exit"]:
         return None
     heading = next((i for i in range(len(rows) - 3, -1, -1)
-                    if re.search(r"\bdevelopment channels?\b", rows[i], re.IGNORECASE)), None)
+                    if CONSENT_HEADING.fullmatch(rows[i])), None)
     if heading is None:
         return None
     dialog = "\n".join(rows[heading:-2])
@@ -80,20 +81,57 @@ def consent_key(screen):
     return b"\r" if selected[0] == DEVELOPMENT_CONSENT else b"\x1b[A"
 
 
+def child_exit(pid):
+    require(type(pid) is int and pid > 1, "invalid fixture process ID")
+    return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+
+
+def child_running(process):
+    if process.returncode is not None:
+        return False
+    try:
+        return child_exit(process.pid) is None
+    except ChildProcessError:
+        return False
+
+
 def stop_process_group(process):
-    # The process was launched in a new session. Stop the group even if its
-    # leader exited first, because the fixture owns the channel children too.
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(process.pid, sig)
-        except ProcessLookupError:
-            break
-        if sig == signal.SIGTERM:
-            try:
-                process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                continue
+    """Signal only a fixture child that still pins its own session and group."""
+    if process.returncode is not None:
+        return
+    pid = process.pid
+    try:
+        exited = child_exit(pid)
+        require(os.getpgid(pid) == os.getsid(pid) == pid and pid != os.getpgrp(),
+                "fixture process does not own a separate process group and session")
+        if exited is None:
+            os.killpg(pid, signal.SIGTERM)
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and child_running(process):
+                time.sleep(.05)
+        # The leader may exit early while its children remain. WNOWAIT keeps
+        # its PID reserved until both signals have been considered.
+        if process.returncode is not None:
+            return
+        child_exit(pid)
+        require(os.getpgid(pid) == os.getsid(pid) == pid, "fixture process group ownership changed")
+        os.killpg(pid, signal.SIGKILL)
+    except ChildProcessError:
+        return  # Another path already reaped the leader; the PID is unusable.
+    except ProcessLookupError:
+        pass
     process.wait(timeout=3)
+
+
+def stop_app_server(server):
+    process = server.process
+    try:
+        stop_process_group(process)
+    finally:
+        if process.returncode is not None:
+            for pipe in (process.stdin, process.stdout, process.stderr):
+                if pipe is not None:
+                    pipe.close()
 
 
 class UnixWire:
@@ -141,6 +179,7 @@ class ClaudeTerminal:
         owned.callback(os.close, master)
         self.master = master
         self.screen = b""
+        self.consent_screen = ""
         self.consent_granted = False
         self.channel_status = "unverified"
         termios.tcsetwinsize(slave, (35, 145))
@@ -160,6 +199,7 @@ class ClaudeTerminal:
         self.readonly = False
 
     def drain(self):
+        fresh = b""
         for _ in range(8):
             if not select.select([self.master], [], [], 0)[0]:
                 break
@@ -171,9 +211,12 @@ class ClaudeTerminal:
                 break
             if not data:
                 break
-            self.screen = SCREEN_RESET.split((self.screen + data)[-24000:])[-1]
+            fresh = (fresh + data)[-24000:]
             if not self.readonly and b"\x1b[6n" in data:
                 os.write(self.master, b"\x1b[1;1R")
+        if fresh:
+            self.consent_screen = ANSI.sub(b"", SCREEN_RESET.split(fresh)[-1]).decode(errors="replace")
+            self.screen = SCREEN_RESET.split((self.screen + fresh)[-24000:])[-1]
         screen = ANSI.sub(b"", self.screen).decode(errors="replace")
         self.observe_channel(screen)
         return screen
@@ -307,6 +350,7 @@ class Worker:
         self.session = self.state_path = self.warmup_turn = None
         self.failures = []
         self.provider = self.rpc = self.terminal = None
+        self.channel_bridge = None
         self.wake_turns = set()
         self.last = {}
 
@@ -324,7 +368,7 @@ class Worker:
         installed = account.install()
         install_id = installed["id"]
         if self.client == "codex":
-            codex_approve(account, install_id)
+            codex_approve(account, install_id, dispose=stop_app_server)
         status = account.status(install_id)
         require(status.get("state") == "active" and status.get("inbox") and
                 (self.client != "codex" or status.get("approval") == "approved"),
@@ -354,8 +398,11 @@ class Worker:
         server = cas.AppServerProcess.spawn([a.binary, "app-server", "--listen", f"unix://{self.socket}"],
                                              env=a.env, cwd=a.work, stdio=False)
         self.process = server.process
-        self.owned.callback(stop_process_group, self.process)
-        require(server.wait_socket(self.socket, 12) and stat.S_ISSOCK(self.socket.stat().st_mode),
+        self.owned.callback(stop_app_server, server)
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline and child_running(self.process) and not self.socket.is_socket():
+            time.sleep(.02)
+        require(child_running(self.process) and self.socket.is_socket() and not self.socket.is_symlink(),
                 f"{self.name} app-server Unix endpoint unavailable")
         self.rpc = cas.WireCaller(UnixWire(self.socket, server.pid), default_timeout=5)
         self.owned.callback(self.rpc.close)
@@ -392,7 +439,7 @@ class Worker:
         self.process = self.terminal.process
 
     def alive(self):
-        require(self.process.poll() is None, f"{self.name} exited ({self.process.returncode})")
+        require(child_running(self.process), f"{self.name} exited")
         if self.terminal:
             self.terminal.drain()
             require(self.terminal.channel_status in ("unverified", "enabled"),
@@ -455,8 +502,12 @@ class Worker:
             process = data["process"]
             require(bridge.get("schema") == "cairn.claude-channel/1" and
                     all(bridge.get("parent", {}).get(k) == process[k] for k in ("pid", "start", "boot")) and
-                    sock == self.channel_dir / f"{bridge['process']['pid']}.sock" and sock.is_socket(),
+                    sock == self.channel_dir / f"{bridge['process']['pid']}.sock" and
+                    sock.is_socket() and not sock.is_symlink(),
                     f"{self.name} bridge endpoint is not owned")
+            if self.channel_bridge is None:
+                self.channel_bridge = bridge
+            require(bridge == self.channel_bridge, f"{self.name} channel bridge changed after activation")
         if self.session:
             require(ref == session_ref(self.session), f"{self.name} session execution changed")
         return target
@@ -467,8 +518,9 @@ class Worker:
         self.last = dict(stage="warmup")
         while time.monotonic() < deadline:
             if self.terminal and not self.terminal.consent_granted:
-                screen = self.terminal.drain()
-                key = consent_key(screen)
+                self.terminal.drain()
+                key = consent_key(self.terminal.consent_screen)
+                self.terminal.consent_screen = ""
                 if self.terminal.channel_status == "unverified" and key and (not moved or key == b"\r"):
                     # Check a fresh redraw after navigation or confirmation.
                     self.terminal.screen = b""
@@ -545,9 +597,10 @@ class Worker:
 
 def run_round(workers, report, watcher):
     # No client input methods are called after this boundary.
+    require(child_running(watcher), "disposable presence watcher exited")
     pending = {worker: worker.publish() for worker in workers}
     while pending:
-        require(watcher.poll() is None, "disposable presence watcher exited")
+        require(child_running(watcher), "disposable presence watcher exited")
         for worker, request in list(pending.items()):
             result = worker.finish(request)
             if result:
@@ -562,7 +615,7 @@ def run_round(workers, report, watcher):
 
 def wait_idle(workers, watcher, *, until):
     while True:
-        require(watcher.poll() is None, "disposable presence watcher exited")
+        require(child_running(watcher), "disposable presence watcher exited")
         left = until - time.monotonic()
         states = [worker.physical_idle(check_history=left <= 0) for worker in workers]
         if left <= 0:
