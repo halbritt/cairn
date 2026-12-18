@@ -12,7 +12,13 @@ import (
 // SemanticReranker scores notes for one question, one score per note in
 // input order, higher first. The host decides what text stands for a note
 // and owns its time limit.
-type SemanticReranker func(ctx context.Context, query string, notes []RerankNote) ([]float64, error)
+type SemanticReranker func(ctx context.Context, query string, notes []RerankNote) (RerankResult, error)
+
+// RerankResult identifies the server algorithm that actually answered.
+type RerankResult struct {
+	Scores             []float64
+	Algorithm, Warning string
+}
 
 // RerankNote is one leading result. Passage is its best search passage, when
 // the search matched one.
@@ -46,7 +52,11 @@ func rerankLead(ctx context.Context, query string, r SemanticRetrievalResult, le
 			notes[i].Passage = &span
 		}
 	}
-	scores, err := r.Rerank(ctx, query, notes)
+	result, err := r.Rerank(ctx, query, notes)
+	scores := result.Scores
+	if err == nil && result.Warning != "" {
+		memo.warning = joinWarnings(memo.warning, result.Warning)
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -73,6 +83,9 @@ func rerankLead(ctx context.Context, query string, r SemanticRetrievalResult, le
 		order[i] = i
 	}
 	slices.SortStableFunc(order, func(a, b int) int {
+		if tier := comparePreference(sent[a], sent[b]); tier != 0 {
+			return tier
+		}
 		switch {
 		case scores[a] > scores[b]:
 			return -1
@@ -84,7 +97,7 @@ func rerankLead(ctx context.Context, query string, r SemanticRetrievalResult, le
 	for rank, i := range order {
 		evaluations[sent[i].selection.Record.RecordID].RerankRank = &rank
 	}
-	ranking := &RerankRanking{Algorithm: r.RerankAlgorithm, Depth: len(lead), OrderSHA256: rerankDigest(evaluations)}
+	ranking := &RerankRanking{Algorithm: result.Algorithm, Depth: len(lead), OrderSHA256: rerankDigest(evaluations)}
 	if !rerankIdentityValid(ranking) {
 		for _, c := range sent {
 			evaluations[c.selection.Record.RecordID].RerankRank = nil

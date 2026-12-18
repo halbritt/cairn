@@ -270,12 +270,23 @@ applies only to that exact URL and the address it resolves to now. Cairn refuses
 any other server before it sends anything. `--model` and `--rerank-model` set
 the model names to send.
 
+Use `--backup URL` to add a second embedder. Put the nearer server first.
+Cairn tries the primary first for indexing and questions, including after a
+failure. The backup must return compatible vectors for three public sentences
+(the same width and cosine similarity of at least 0.99 for each). Cairn checks
+this before saving the setting and verifies the vector space again at runtime.
+Both use the generation's text preparation. Failed requests can switch to the
+backup within the search deadline. An incompatible backup cannot replace the
+primary's existing index. Status lists the primary as `embedder 1`, the backup
+as `embedder 2` once contacted, and the overall index as `embedder`.
+To remove the backup, run `use` again without `--backup`.
+
 The API builds one index generation for each combination of model and text
 preparation (question form, document form and passage size). Vectors of any
 width are kept. Indexing runs in the background and the API checks the model
 regularly. If the server's model or the text preparation changes, a new
 generation builds by itself. If the model changed under the same name and width,
-work written after the last good check is discarded. While a generation builds,
+each batch is checked before publication and suspect work since the last good check is discarded. A refused note is retried after a short delay. While a generation builds,
 search uses the newest ready generation of the same model and question form. If
 there is none, search uses the built-in index (when one is configured) and then
 keywords. The API keeps the current generation and the newest other ready one.
@@ -298,13 +309,13 @@ the sealed receipt and does not count against a context budget.
 
 Search keeps its two-second limit. Reranking is off unless you give `--rerank`.
 It orders the first `--rerank-results` notes of the merged order (2 to 100,
-default 20). It sends each note's first 300 bytes and its stored passage nearest
+default 20) within the existing preference tiers. It sends each note's first 300 bytes and its stored passage nearest
 the question in one request. This is the document that retrieval evaluation
 scored as "head+best". A note that is not indexed yet sends its first passage,
 with no embedding call. You can repeat `--rerank` for servers that run the same
 model. A search uses the one with the fewest of the API's requests in flight,
 so scores from two servers never mix in one ranking. If that server fails, the
-search tries the next one. Each reranker has its own state in `status`. The time
+search tries the next one and reports the switch. Each reranker has its own state in `status`. The time
 limit counts from the start of the search, including time spent waiting for a
 reranker. If no reranker answers in time, the search keeps its original order
 and gives a warning. The receipt seals the rerank identity and each note's rank,
@@ -314,8 +325,7 @@ Migration 118 adds tables, functions and triggers only. It does not rewrite or
 scan existing tables. Until it commits, it holds SHARE ROW EXCLUSIVE locks on
 `memory_record`, `record_version`, `record_relation`, `record_applicability`,
 `documentarian_support` and `agent_team_campaign`. These locks block writers
-but not readers, usually for less than a second. It waits at most five seconds
-for running writers. If the wait is longer, it fails with `TIMEOUT`, changes
+but not readers, usually for less than a second. It waits up to five seconds per lock acquisition. The total wait can be longer. If the wait is longer, it fails with `TIMEOUT`, changes
 nothing, and you can run it again later. As after any migration, an older
 binary refuses the newer schema (`SCHEMA_MISMATCH`). To go back to an older
 binary, restore a backup taken before the migration. To stop using the server,

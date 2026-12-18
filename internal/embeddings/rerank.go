@@ -77,8 +77,16 @@ func (r *Reranker) Rerank(ctx context.Context, query string, docs []string) ([]i
 // too long is split in two, up to eight times, so one long note cannot fail
 // the call. A caller can share its search deadline across Query and Scores.
 func (r *Reranker) Scores(ctx context.Context, query string, notes []string) ([]float64, error) {
+	scores, _, err := r.ScoresWithModel(ctx, query, notes)
+	return scores, err
+}
+
+// ScoresWithModel returns the observed model, when supplied, and rejects
+// mixed identities across windows of a single ranking.
+func (r *Reranker) ScoresWithModel(ctx context.Context, query string, notes []string) ([]float64, string, error) {
+	var observed string
 	if !utf8.ValidString(query) {
-		return nil, errors.New("reranker query is not valid UTF-8")
+		return nil, "", errors.New("reranker query is not valid UTF-8")
 	}
 	type window struct {
 		note, start, length, depth int
@@ -86,7 +94,7 @@ func (r *Reranker) Scores(ctx context.Context, query string, notes []string) ([]
 	windows := []window{}
 	for i, note := range notes {
 		if !utf8.ValidString(note) {
-			return nil, errors.New("reranker document is not valid UTF-8")
+			return nil, "", errors.New("reranker document is not valid UTF-8")
 		}
 		spans := SplitWindows(note, RerankWindowBytes, RerankStrideBytes)
 		kept := 0
@@ -105,7 +113,7 @@ func (r *Reranker) Scores(ctx context.Context, query string, notes []string) ([]
 		best[i] = -math.MaxFloat64
 	}
 	if len(windows) == 0 {
-		return best, nil
+		return best, observed, nil
 	}
 	ctx, cancel := r.operation(ctx, queryTimeout)
 	defer cancel()
@@ -117,7 +125,13 @@ func (r *Reranker) Scores(ctx context.Context, query string, notes []string) ([]
 		}
 		raw, err := r.post(ctx, RerankRequest{Model: r.model, Query: query, Documents: docs, TopN: len(docs)})
 		if err == nil {
-			scores, _, decodeErr := DecodeRerankResponse(raw, len(docs))
+			scores, name, decodeErr := DecodeRerankResponse(raw, len(docs))
+			if name != "" {
+				if observed != "" && observed != name {
+					return r.warn(Failed, "changed model while scoring")
+				}
+				observed = name
+			}
 			if decodeErr != nil {
 				return r.warn(Failed, "returned invalid scores")
 			}
@@ -153,8 +167,8 @@ func (r *Reranker) Scores(ctx context.Context, query string, notes []string) ([]
 	}
 	for start := 0; start < len(windows); start += rerankBatch {
 		if err := run(windows[start:min(start+rerankBatch, len(windows))]); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
-	return best, nil
+	return best, observed, nil
 }

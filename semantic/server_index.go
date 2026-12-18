@@ -57,7 +57,7 @@ type serverIndex struct {
 	ctx      context.Context
 
 	mu        sync.Mutex
-	client    *embeddings.Client
+	client    *embedderPair
 	rerankers []*rerankSlot
 	serving   *generation
 	prep      embeddings.Preparation // the selected generation's, for notes not indexed yet
@@ -66,13 +66,14 @@ type serverIndex struct {
 	states    map[string]serverState
 	recheck   chan struct{}
 	selected  serverState
-	queries   retryCache[[]float32]
+	queries   retryCache[queryVector]
 	reranks   retryCache[rerankOutcome]
-	writes    sync.WaitGroup
+	dirty     chan struct{}
+	pending   map[string]serverState
 }
 
 type rerankOutcome struct {
-	scores  []float64
+	result  core.RerankResult
 	server  string // the reranker that produced the scores
 	warning string
 }
@@ -100,9 +101,14 @@ func StartServerIndex(owner context.Context, dsn string, settings EmbeddingSetti
 	}
 	ctx, cancel := context.WithCancel(owner)
 	x := &serverIndex{pool: pool, settings: settings, rust: rust, ctx: ctx, states: map[string]serverState{}, recheck: make(chan struct{}, 1)}
+	x.dirty = make(chan struct{}, 1)
+	x.pending = map[string]serverState{}
+	x.client = &embedderPair{settings: settings, report: x.setState}
 	for i, server := range settings.Rerankers {
 		x.rerankers = append(x.rerankers, &rerankSlot{name: fmt.Sprintf("reranker %d", i+1), server: server})
 	}
+	saved := make(chan struct{})
+	go func() { defer close(saved); x.saveStates(ctx) }()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -113,7 +119,7 @@ func StartServerIndex(owner context.Context, dsn string, settings EmbeddingSetti
 		once.Do(func() {
 			cancel()
 			<-done
-			x.writes.Wait()
+			<-saved
 			x.mu.Lock()
 			if x.client != nil {
 				x.client.Close()
@@ -133,10 +139,13 @@ func StartServerIndex(owner context.Context, dsn string, settings EmbeddingSetti
 
 func (x *serverIndex) run(ctx context.Context) {
 	names := []string{}
+	if len(x.settings.Embedders) > 1 {
+		names = append(names, "embedder 1", "embedder 2")
+	}
 	for _, slot := range x.rerankers {
 		names = append(names, slot.name)
 	}
-	// Forget the states of rerankers no longer listed.
+	// Forget states of servers no longer listed.
 	if _, err := x.pool.Exec(ctx, `DELETE FROM cairn.embedding_state WHERE server<>'embedder' AND server<>ALL($1)`, names); err != nil && ctx.Err() == nil {
 		slog.Warn("semantic search state was not saved", "error", err)
 	}
@@ -170,34 +179,14 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func (x *serverIndex) open(ctx context.Context) (*embeddings.Client, error) {
-	for _, slot := range x.rerankers {
-		x.openReranker(ctx, slot)
-	}
-	x.mu.Lock()
-	client := x.client
-	x.mu.Unlock()
-	if client != nil {
-		return client, nil
-	}
-	client, err := x.settings.OpenEmbedder(ctx)
-	if err != nil {
-		return nil, err
-	}
-	x.mu.Lock()
-	x.client = client
-	x.mu.Unlock()
-	return client, nil
-}
-
 // cycle selects the generation that matches the server and keeps it current
 // until a check fails or the server changes. It reports whether any check
 // succeeded, so the caller can reset its backoff.
 func (x *serverIndex) cycle(ctx context.Context) (bool, error) {
-	client, err := x.open(ctx)
-	if err != nil {
-		return false, err
+	for _, slot := range x.rerankers {
+		x.openReranker(ctx, slot)
 	}
+	client := x.client
 	lastGood, err := x.now(ctx)
 	if err != nil {
 		return false, err
@@ -221,12 +210,16 @@ func (x *serverIndex) cycle(ctx context.Context) (bool, error) {
 		}
 	}
 	model := check.Model
-	prep := client.Preparation(model)
+	prep := check.prep
 	var target, serving *generation
 	for _, g := range generations {
 		if target == nil && g.Model.Matches(model) && g.Prep == prep {
 			target = g
 		}
+	}
+	if target == nil && check.backup && len(generations) > 0 {
+		// A standby cannot replace the primary's model while it is offline.
+		return true, &embeddings.Warning{Server: embeddings.Embedder, Reason: embeddings.Unavailable}
 	}
 	if target == nil {
 		if target, err = x.createGeneration(ctx, model, prep); err != nil {
@@ -247,8 +240,15 @@ func (x *serverIndex) cycle(ctx context.Context) (bool, error) {
 	cursor := ""
 	var skip []string
 	failures := map[string]int{}
+	var retryAt time.Time
 	lastCheck, lastSweep := time.Now(), time.Time{}
 	for ctx.Err() == nil {
+		if !retryAt.IsZero() && !time.Now().Before(retryAt) {
+			skip = nil
+			clear(failures)
+			retryAt = time.Time{}
+			x.requestRecheck()
+		}
 		worked, failedNotes, err := x.indexBatch(ctx, client, target, &cursor, skip)
 		if err != nil {
 			if modelChanged(err) {
@@ -258,7 +258,11 @@ func (x *serverIndex) cycle(ctx context.Context) (bool, error) {
 		}
 		for _, id := range failedNotes {
 			if failures[id]++; failures[id] == 3 {
-				skip = append(skip, id) // tried again in the next cycle
+				skip = append(skip, id)
+				if retryAt.IsZero() {
+					retryAt = time.Now().Add(5 * time.Second)
+				}
+				x.setState("embedder", "retrying", "Some notes could not be embedded. Retrying shortly.", target.Model.Name)
 			}
 		}
 		if time.Since(lastSweep) > 30*time.Second {
@@ -268,8 +272,12 @@ func (x *serverIndex) cycle(ctx context.Context) (bool, error) {
 			lastSweep = time.Now()
 		}
 		idle := !worked
+		if idle && len(skip) == 0 && len(failures) > 0 {
+			clear(failures)
+			x.requestRecheck()
+		}
 		recheck := x.takeRecheck()
-		if recheck || time.Since(lastCheck) >= checkEvery || idle && !target.Ready {
+		if recheck || time.Since(lastCheck) >= checkEvery || idle && !target.Ready && len(skip) == 0 {
 			before, err := x.now(ctx)
 			if err != nil {
 				return true, err
@@ -282,13 +290,15 @@ func (x *serverIndex) cycle(ctx context.Context) (bool, error) {
 				return true, x.discardSince(ctx, target, lastGood, changed)
 			}
 			lastGood, lastCheck = before, time.Now()
-			if idle && !target.Ready {
+			if idle && !target.Ready && len(skip) == 0 {
 				if err = x.markReady(ctx, target); err != nil {
 					return true, err
 				}
 				serving = target
 			}
-			x.publishSelection(serving, target, result.Warnings)
+			if len(skip) == 0 {
+				x.publishSelection(serving, target, result.Warnings)
+			}
 		}
 		if idle && !x.wait(ctx, idleWait) {
 			return true, nil
@@ -387,13 +397,31 @@ func (x *serverIndex) createGeneration(ctx context.Context, model embeddings.Mod
 // markReady publishes the generation and keeps it plus the newest other
 // ready generation, so switching back to that model needs no full rebuild.
 func (x *serverIndex) markReady(ctx context.Context, g *generation) error {
-	if _, err := x.pool.Exec(ctx, `UPDATE cairn.embedding_generation SET ready_at=clock_timestamp() WHERE generation_id=$1`, g.ID); err != nil {
+	tx, err := x.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.Background())
+	if _, err = tx.Exec(ctx, `LOCK TABLE cairn.embedding_generation IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE cairn.embedding_generation SET ready_at=clock_timestamp() WHERE generation_id=$1`, g.ID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("embedding generation was retired")
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM cairn.embedding_generation WHERE generation_id<>$1 AND generation_id IS DISTINCT FROM
+ (SELECT generation_id FROM cairn.embedding_generation WHERE generation_id<>$1 AND ready_at IS NOT NULL ORDER BY ready_at DESC LIMIT 1)`, g.ID)
+	if err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
 	g.Ready = true
-	_, err := x.pool.Exec(ctx, `DELETE FROM cairn.embedding_generation WHERE generation_id<>$1 AND generation_id IS DISTINCT FROM
- (SELECT generation_id FROM cairn.embedding_generation WHERE generation_id<>$1 AND ready_at IS NOT NULL ORDER BY ready_at DESC LIMIT 1)`, g.ID)
-	return err
+	return nil
 }
 
 // discardSince removes documents written after the last good model check:
@@ -405,9 +433,8 @@ func (x *serverIndex) discardSince(ctx context.Context, g *generation, lastGood 
 	return cause
 }
 
-// sweepRecent closes the one gap the exclusion triggers cannot: a repeatable
-// read transaction whose snapshot predates a publication. Searches never
-// return such a document; this removes it soon after.
+// sweepRecent checks recent publications as a precaution. Transactional
+// exclusions cover all generations even with the indexer stopped.
 func (x *serverIndex) sweepRecent(ctx context.Context, g *generation) error {
 	_, err := x.pool.Exec(ctx, `DELETE FROM cairn.embedding_document d WHERE d.generation_id=$1 AND d.indexed_at>clock_timestamp()-interval '15 minutes'
  AND NOT EXISTS(SELECT FROM cairn.semantic_current_source v WHERE (v.record_id,v.version)=(d.record_id,d.version))`, g.ID)
@@ -422,7 +449,7 @@ type sourceNote struct {
 
 // indexBatch embeds the next notes missing from the generation, in record
 // order. A cursor of "" after a call means a pass found nothing more.
-func (x *serverIndex) indexBatch(ctx context.Context, client *embeddings.Client, g *generation, cursor *string, skip []string) (bool, []string, error) {
+func (x *serverIndex) indexBatch(ctx context.Context, client *embedderPair, g *generation, cursor *string, skip []string) (bool, []string, error) {
 	start := *cursor
 	if start == "" {
 		start = "00000000-0000-0000-0000-000000000000"
@@ -580,6 +607,9 @@ func (x *serverIndex) publishOnce(ctx context.Context, g *generation, notes []so
 		}
 	}
 	if len(docIDs) > 0 {
+		if _, err = tx.Exec(ctx, `UPDATE cairn.embedding_publication SET singleton=true`); err != nil {
+			return false, err
+		}
 		if _, err = tx.Exec(ctx, `DELETE FROM cairn.embedding_document WHERE generation_id=$1 AND record_id::text=ANY($2)`, g.ID, docIDs); err != nil {
 			return false, err
 		}
@@ -635,6 +665,9 @@ func (x *serverIndex) recovered() serverState {
 	x.mu.Lock()
 	selected, current := x.selected, x.states[string(embeddings.Embedder)]
 	x.mu.Unlock()
+	if current.state == "retrying" {
+		return current
+	}
 	if current != selected {
 		x.setState(string(embeddings.Embedder), selected.state, selected.warning, selected.model)
 	}
@@ -693,24 +726,58 @@ func (x *serverIndex) setState(server, state, warning, model string) {
 	}
 	changed := old != next
 	x.states[server] = next
-	x.writes.Add(1)
+	if changed {
+		x.pending[server] = next
+	}
 	x.mu.Unlock()
-	defer x.writes.Done()
 	if !changed {
 		return
+	}
+	select {
+	case x.dirty <- struct{}{}:
+	default:
 	}
 	if warning != "" {
 		slog.Warn("semantic search fallback", "server", server, "state", state, "warning", warning)
 	} else {
 		slog.Info("semantic search server ready", "server", server, "model", next.model)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	_, err := x.pool.Exec(ctx, `INSERT INTO cairn.embedding_state(server,state,warning,model) VALUES($1,$2,$3,$4)
+}
+
+// Serialize transitions off the search path. There is at most one pending
+// state per configured server, even during a prolonged database outage.
+func (x *serverIndex) saveStates(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-x.dirty:
+		}
+		x.mu.Lock()
+		batch := x.pending
+		x.pending = map[string]serverState{}
+		x.mu.Unlock()
+		retry := false
+		for server, next := range batch {
+			call, cancel := context.WithTimeout(ctx, time.Second)
+			_, err := x.pool.Exec(call, `INSERT INTO cairn.embedding_state(server,state,warning,model) VALUES($1,$2,$3,$4)
  ON CONFLICT(server) DO UPDATE SET state=EXCLUDED.state,warning=EXCLUDED.warning,model=EXCLUDED.model,changed_at=clock_timestamp()`,
-		server, state, truncate(warning, 512), truncate(next.model, 512))
-	if err != nil && x.ctx.Err() == nil {
-		slog.Warn("semantic search state was not saved", "error", err)
+				server, next.state, truncate(next.warning, 512), truncate(next.model, 512))
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("semantic search state was not saved", "error", err)
+				x.mu.Lock()
+				x.pending[server] = x.states[server]
+				x.mu.Unlock()
+				retry = true
+			}
+		}
+		if retry && sleep(ctx, time.Second) {
+			select {
+			case x.dirty <- struct{}{}:
+			default:
+			}
+		}
 	}
 }
 
@@ -744,7 +811,7 @@ func (x *serverIndex) retrieve(call context.Context, req core.SemanticRankReques
 		case err == nil:
 			selected := x.recovered()
 			if r.Indexed > 0 {
-				r.Warning = selected.warning
+				r.Warning = strings.TrimSpace(selected.warning + " " + r.Warning)
 				x.attachRerank(&r, req.Retry, deadline, x.nearest(g, vector))
 				return r, nil
 			}
@@ -769,7 +836,7 @@ func (x *serverIndex) retrieve(call context.Context, req core.SemanticRankReques
 	return core.SemanticRetrievalResult{}, &core.SemanticWarning{Text: reason + " Using keyword search."}
 }
 
-func (x *serverIndex) searchServer(ctx context.Context, client *embeddings.Client, g *generation, req core.SemanticRankRequest) (core.SemanticRetrievalResult, string, error) {
+func (x *serverIndex) searchServer(ctx context.Context, client *embedderPair, g *generation, req core.SemanticRankRequest) (core.SemanticRetrievalResult, string, error) {
 	result := core.SemanticRetrievalResult{ModelSHA256: g.Identity, Algorithm: serverAlgorithm, Hits: []core.SemanticPassageHit{}}
 	if len(req.Notes) > core.MaxScopedCandidates || strings.TrimSpace(req.Query) == "" || len(req.Query) > 4096 {
 		return result, "", fmt.Errorf("indexed search exceeds input bounds")
@@ -778,7 +845,7 @@ func (x *serverIndex) searchServer(ctx context.Context, client *embeddings.Clien
 	return r, vector, err
 }
 
-func (x *serverIndex) searchGeneration(ctx context.Context, client *embeddings.Client, g *generation, req core.SemanticRankRequest, result core.SemanticRetrievalResult) (core.SemanticRetrievalResult, string, error) {
+func (x *serverIndex) searchGeneration(ctx context.Context, client *embedderPair, g *generation, req core.SemanticRankRequest, result core.SemanticRetrievalResult) (core.SemanticRetrievalResult, string, error) {
 	key := ""
 	if req.Retry != "" {
 		key = fmt.Sprintf("%s\x00%d\x00%s", req.Retry, g.ID, req.Query)
@@ -791,10 +858,11 @@ func (x *serverIndex) searchGeneration(ctx context.Context, client *embeddings.C
 		}
 		x.queries.put(key, v)
 	}
-	vector, err := vectorTextWidth(v, g.Model.Dimensions)
+	vector, err := vectorTextWidth(v.vector, g.Model.Dimensions)
 	if err != nil {
 		return result, "", err
 	}
+	result.Warning = v.warning
 	refs := make([]core.SemanticScore, 0, len(req.Notes))
 	for _, n := range req.Notes {
 		refs = append(refs, core.SemanticScore{RecordID: n.RecordID, Version: n.Version, BodySHA256: n.BodySHA256})
@@ -878,37 +946,41 @@ func (x *serverIndex) attachRerank(r *core.SemanticRetrievalResult, retry string
 	x.mu.Unlock()
 	form := RerankFormFor(x.settings)
 	r.RerankDepth = form.Notes
-	r.RerankAlgorithm = rerankAlgorithm(x.rerankers[0].server.Model)
-	r.Rerank = func(ctx context.Context, query string, notes []core.RerankNote) ([]float64, error) {
-		key := ""
-		if retry != "" {
-			var b strings.Builder
-			for _, n := range notes {
-				fmt.Fprintf(&b, "%s@%d,", n.RecordID, n.Version)
-			}
-			key = retry + "\x00" + query + "\x00" + b.String()
-		}
-		// A retry reuses the scores of the reranker that produced them.
-		if cached, ok := x.reranks.get(key); ok {
-			if cached.warning != "" {
-				return nil, &core.SemanticWarning{Text: cached.warning}
-			}
-			return cached.scores, nil
-		}
+	identity := r.ModelSHA256
+	r.Rerank = func(ctx context.Context, query string, notes []core.RerankNote) (core.RerankResult, error) {
 		call, cancel := context.WithDeadline(ctx, deadline)
 		defer cancel()
 		documents, err := form.Documents(call, nearest, prep.WindowBytes, prep.StrideBytes, notes)
+		key := ""
+		if retry != "" && err == nil {
+			h := sha256.New()
+			for i, n := range notes {
+				fmt.Fprintf(h, "%s@%d:%d:%s", n.RecordID, n.Version, len(documents[i]), documents[i])
+			}
+			key = retry + "\x00" + identity + "\x00" + query + "\x00" + hex.EncodeToString(h.Sum(nil))
+			if cached, ok := x.reranks.get(key); ok {
+				if cached.warning != "" {
+					return core.RerankResult{}, &core.SemanticWarning{Text: cached.warning}
+				}
+				return cached.result, nil
+			}
+		}
 		text := ""
 		if err == nil {
-			for _, slot := range x.rerankOrder() {
-				var scores []float64
-				scores, err = x.rerankWith(call, slot, query, documents)
+			order := x.rerankOrder()
+			for i, slot := range order {
+				attempt, finish := attemptContext(call, i+1 < len(order))
+				result, err := x.rerankWith(attempt, slot, query, documents)
+				finish()
 				if err == nil {
-					x.reranks.put(key, rerankOutcome{scores: scores, server: slot.name})
-					return scores, nil
+					if text != "" {
+						result.Warning = text + " Used another reranker."
+					}
+					x.reranks.put(key, rerankOutcome{result: result, server: slot.name})
+					return result, nil
 				}
 				if ctx.Err() != nil {
-					return nil, ctx.Err()
+					return core.RerankResult{}, ctx.Err()
 				}
 				text = x.rerankFailed(slot, err)
 				if call.Err() != nil {
@@ -917,7 +989,7 @@ func (x *serverIndex) attachRerank(r *core.SemanticRetrievalResult, retry string
 			}
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return core.RerankResult{}, ctx.Err()
 		}
 		switch {
 		case len(x.rerankers) > 1:
@@ -927,7 +999,7 @@ func (x *serverIndex) attachRerank(r *core.SemanticRetrievalResult, retry string
 		}
 		text += " Kept the original order."
 		x.reranks.put(key, rerankOutcome{warning: text})
-		return nil, &core.SemanticWarning{Text: text}
+		return core.RerankResult{}, &core.SemanticWarning{Text: text}
 	}
 }
 
@@ -950,15 +1022,18 @@ func (x *serverIndex) rerankOrder() []*rerankSlot {
 	return order
 }
 
-func (x *serverIndex) rerankWith(ctx context.Context, slot *rerankSlot, query string, documents []string) ([]float64, error) {
+func (x *serverIndex) rerankWith(ctx context.Context, slot *rerankSlot, query string, documents []string) (core.RerankResult, error) {
 	reranker, err := x.openReranker(ctx, slot)
 	if err != nil {
-		return nil, err
+		return core.RerankResult{}, err
 	}
 	x.mu.Lock()
 	slot.inFlight++
 	x.mu.Unlock()
-	scores, err := reranker.Scores(ctx, query, documents)
+	scores, model, err := reranker.ScoresWithModel(ctx, query, documents)
+	if model == "" {
+		model = slot.server.Model
+	}
 	x.mu.Lock()
 	slot.inFlight--
 	if err == nil {
@@ -966,9 +1041,9 @@ func (x *serverIndex) rerankWith(ctx context.Context, slot *rerankSlot, query st
 	}
 	x.mu.Unlock()
 	if err == nil {
-		x.setState(slot.name, "ready", "", slot.server.Model)
+		x.setState(slot.name, "ready", "", model)
 	}
-	return scores, err
+	return core.RerankResult{Scores: scores, Algorithm: rerankAlgorithm(model)}, err
 }
 
 // openReranker resolves and authorizes a reranker once; a refusal is that
@@ -1007,6 +1082,10 @@ func (x *serverIndex) rerankFailed(slot *rerankSlot, err error) string {
 	if reason == string(embeddings.Down) || reason == string(embeddings.Slow) {
 		x.mu.Lock()
 		slot.down = time.Now().Add(downWait)
+		if reason == string(embeddings.Down) && slot.reranker != nil {
+			slot.reranker.CloseIdleConnections()
+			slot.reranker = nil
+		}
 		x.mu.Unlock()
 	}
 	x.setState(slot.name, reason, text, "")

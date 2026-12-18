@@ -111,8 +111,8 @@ func TestScoredSetupOrder(t *testing.T) {
 					result.Hits = append(result.Hits, core.SemanticPassageHit{SemanticScore: core.SemanticScore{RecordID: n.RecordID, Version: n.Version, BodySHA256: n.BodySHA256, Score: score}, Span: core.ByteSpanRequest{Offset: h.Span[0], Length: h.Span[1]}})
 				}
 			}
-			result.RerankDepth, result.RerankAlgorithm = form.Notes, "check/1"
-			result.Rerank = func(ctx context.Context, text string, notes []core.RerankNote) ([]float64, error) {
+			result.RerankDepth = form.Notes
+			result.Rerank = func(ctx context.Context, text string, notes []core.RerankNote) (core.RerankResult, error) {
 				nearest := func(_ context.Context, notes []core.RerankNote) (map[string][2]int, error) {
 					out := map[string][2]int{}
 					for _, n := range notes {
@@ -131,7 +131,7 @@ func TestScoredSetupOrder(t *testing.T) {
 				}
 				docs, err := form.Documents(ctx, nearest, 1600, 1200, notes)
 				if err != nil {
-					return nil, err
+					return core.RerankResult{}, err
 				}
 				for i, n := range notes {
 					w, err := scored.windows(text, corpus.ByID[n.RecordID])
@@ -149,7 +149,7 @@ func TestScoredSetupOrder(t *testing.T) {
 					}
 					out[i] = s
 				}
-				return out, nil
+				return core.RerankResult{Scores: out, Algorithm: "check/1"}, nil
 			}
 			return result, nil
 		}

@@ -17,7 +17,7 @@ import (
 
 const embeddingsHelp = `Cairn search by meaning with your own embedding server
 
-  embeddings use URL [--rerank URL]... [--mine | --allow-private] [--model NAME]
+  embeddings use URL [--backup URL] [--rerank URL]... [--mine | --allow-private] [--model NAME]
     [--rerank-model NAME] [--rerank-results N] [--no-restart]
   embeddings status
   embeddings off [--no-restart]
@@ -29,8 +29,10 @@ every note and question may go to it. --allow-private allows questions and
 notes to go to a server that is not yours, for the exact URL and address. Any
 other server is refused.
 
-The index builds in the background. Until it is ready, and whenever a server
-fails, search uses the built-in index or keywords and says so in its result.
+--backup adds a compatible second embedder. The first handles queries and
+indexing whenever available. The index builds in the background. While it
+builds or both servers are unavailable, search uses the built-in index or
+keywords and says so in its result.
 Reranking is off unless --rerank is given; --rerank-results (2 to 100,
 default 20) sets how many leading results it orders. Repeat --rerank for
 servers that run the same reranker model: each search uses the one with the
@@ -115,7 +117,8 @@ func embeddingsSettingsPath() (string, error) {
 func embeddingsUse(ctx context.Context, args []string) (any, error) {
 	var result embeddingsUseResult
 	f := flags("embeddings use")
-	var rerank explainList
+	var rerank, backup explainList
+	f.Var(&backup, "backup", "backup embedding server URL")
 	f.Var(&rerank, "rerank", "reranker URL (base URL or /v1/rerank); repeat for servers running the same model; reranking is off without it")
 	mine := f.Bool("mine", false, "the servers on other machines are the owner's own")
 	allowPrivate := f.Bool("allow-private", false, "allow questions and notes to reach a server on a machine that is not yours")
@@ -166,6 +169,16 @@ func embeddingsUse(ctx context.Context, args []string) (any, error) {
 		return result, err
 	}
 	settings.Embedders = []semantic.EmbeddingServer{embedder}
+	if len(backup) > 1 {
+		return result, invalid("choose at most one backup embedder")
+	}
+	for _, u := range backup {
+		server, err := embeddingServer(ctx, u, *model, embeddings.Embedder, permission)
+		if err != nil {
+			return result, err
+		}
+		settings.Embedders = append(settings.Embedders, server)
+	}
 	for _, url := range rerank {
 		server, err := embeddingServer(ctx, url, *rerankModel, embeddings.RerankServer, permission)
 		if err != nil {
@@ -176,15 +189,28 @@ func embeddingsUse(ctx context.Context, args []string) (any, error) {
 	if err = settings.Validate(); err != nil {
 		return result, invalid(err.Error())
 	}
-	report, err := probeEmbedder(ctx, settings)
-	if err != nil {
-		return result, err
+	var primary embeddings.Model
+	for i := range settings.Embedders {
+		report, model, err := probeEmbedder(ctx, settings, i)
+		if err != nil {
+			return result, err
+		}
+		if i == 0 {
+			primary = model
+		} else if !primary.Matches(model) {
+			return result, invalid("the backup embedder returned incompatible probe vectors. Nothing was changed.")
+		}
+		result.Embedders = append(result.Embedders, report)
 	}
-	result.Embedders = []embeddingServerReport{report}
 	for _, server := range settings.Rerankers {
 		report, err := probeReranker(ctx, server)
 		if err != nil {
 			return result, err
+		}
+		for _, prior := range result.Rerankers {
+			if report.Model != "" && prior.Model != "" && report.Model != prior.Model {
+				return result, invalid("rerankers reported different models. Nothing was changed.")
+			}
 		}
 		result.Rerankers = append(result.Rerankers, report)
 	}
@@ -241,23 +267,23 @@ func openProbe(ctx context.Context, s semantic.EmbeddingServer, server embedding
 	return c.Close, nil
 }
 
-func probeEmbedder(ctx context.Context, settings semantic.EmbeddingSettings) (embeddingServerReport, error) {
-	server := settings.Embedders[0]
+func probeEmbedder(ctx context.Context, settings semantic.EmbeddingSettings, i int) (embeddingServerReport, embeddings.Model, error) {
+	server := settings.Embedders[i]
 	report := embeddingServerReport{URL: server.URL, Permission: permissionName(server.Permission)}
-	client, err := settings.OpenEmbedder(ctx)
+	client, err := settings.OpenEmbedderAt(ctx, i)
 	if err != nil {
-		return report, serverRefusal(err)
+		return report, embeddings.Model{}, serverRefusal(err)
 	}
 	defer client.Close()
 	check, err := client.Check(ctx, nil)
 	if err != nil {
-		return report, serverRefusal(err)
+		return report, embeddings.Model{}, serverRefusal(err)
 	}
 	report.Model, report.Dimensions = check.Model.Name, check.Model.Dimensions
 	for _, w := range check.Warnings {
 		report.Warnings = append(report.Warnings, w.Error())
 	}
-	return report, nil
+	return report, check.Model, nil
 }
 
 func probeReranker(ctx context.Context, server semantic.EmbeddingServer) (embeddingServerReport, error) {
@@ -269,7 +295,7 @@ func probeReranker(ctx context.Context, server semantic.EmbeddingServer) (embedd
 	defer reranker.Close()
 	probe, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if _, err = reranker.Scores(probe, "Where did the paper kite land?", []string{"The paper kite landed in the oak tree.", "The kettle whistles when the water boils."}); err != nil {
+	if _, report.Model, err = reranker.ScoresWithModel(probe, "Where did the paper kite land?", []string{"The paper kite landed in the oak tree.", "The kettle whistles when the water boils."}); err != nil {
 		return report, serverRefusal(err)
 	}
 	return report, nil

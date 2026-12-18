@@ -188,3 +188,19 @@ func modelFormat(name string) (query, document string, window, stride int) {
 	}
 	return query, document, window, stride
 }
+
+// Verify checks the vector space independently of the advertised model name.
+// Use before switching servers and before committing an indexing batch.
+func (c *Client) Verify(ctx context.Context, expected Model) error {
+	ctx, cancel := c.operation(ctx, checkTimeout)
+	defer cancel()
+	current, err := c.observe(ctx)
+	if err != nil {
+		return err
+	}
+	if !expected.Matches(current) {
+		c.retireRename(current, true)
+		return &Warning{Server: Embedder, Reason: ModelChanged}
+	}
+	return nil
+}

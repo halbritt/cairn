@@ -1142,6 +1142,23 @@ func removeRankingStopWords(terms map[string]bool, words []string, set map[strin
 	}
 }
 
+// Reranking only reorders peers within each existing preference tier.
+func comparePreference(a, b candidate) int {
+	if a.identity != b.identity {
+		if a.identity {
+			return -1
+		}
+		return 1
+	}
+	if !a.identity && (a.literal || a.failure) != (b.literal || b.failure) {
+		if a.literal || a.failure {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
 func sortCandidates(candidates []candidate) {
 	slices.SortFunc(candidates, func(a, b candidate) int {
 		if a.selection.Mandatory != b.selection.Mandatory {
@@ -1150,20 +1167,11 @@ func sortCandidates(candidates []candidate) {
 			}
 			return 1
 		}
+		if tier := comparePreference(a, b); tier != 0 {
+			return tier
+		}
 		if a.order != 0 && b.order != 0 {
 			return a.order - b.order
-		}
-		if a.identity != b.identity {
-			if a.identity {
-				return -1
-			}
-			return 1
-		}
-		if !a.identity && (a.literal || a.failure) != (b.literal || b.failure) {
-			if a.literal || a.failure {
-				return -1
-			}
-			return 1
 		}
 		if a.idf && b.idf {
 			if a.weighted != b.weighted {

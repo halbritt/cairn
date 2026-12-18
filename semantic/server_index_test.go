@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgconn"
 	"hash/fnv"
 	"log/slog"
 	"math"
@@ -37,6 +39,8 @@ type fakeServers struct {
 	hold       chan struct{} // closed to release note embedding
 	rerankWait atomic.Int64  // nanoseconds
 	down       atomic.Bool
+	refuse     atomic.Bool
+	embedWait  atomic.Int64
 	rerankDown atomic.Bool
 	swapAfter  int64 // swap the model silently after this many note passages
 	passages   atomic.Int64
@@ -90,7 +94,18 @@ func (f *fakeServers) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if delay := time.Duration(f.embedWait.Load()); delay > 0 {
+			select {
+			case <-time.After(delay):
+			case <-r.Context().Done():
+				return
+			}
+		}
 		for _, in := range req.Input {
+			if f.refuse.Load() && strings.Contains(in, "~") {
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				return
+			}
 			if strings.Contains(in, "orchard") || strings.Contains(in, "kettle") {
 				select {
 				case <-f.hold:
@@ -540,6 +555,9 @@ func TestServerEmbeddingsWarnOnceAndRerankWithinLimit(t *testing.T) {
 			t.Fatalf("down embedder: %+v", d)
 		}
 	}
+	f.wait("durable unavailable state", func() bool {
+		return f.count(`SELECT count(*) FROM cairn.embedding_state WHERE server='embedder' AND state='unavailable'`) == 1
+	})
 	var state, warning string
 	if err = f.pool.QueryRow(f.ctx, `SELECT state,warning FROM cairn.embedding_state WHERE server='embedder'`).Scan(&state, &warning); err != nil || state != "unavailable" {
 		t.Fatalf("status state %q %q %v", state, warning, err)
@@ -661,13 +679,15 @@ func TestServerEmbeddingsSpreadAndFailOverRerankers(t *testing.T) {
 	}
 	first.rerankWait.Store(0)
 
-	// A failing reranker hands the search to the next one, without a warning
-	// in the result; its own state says what failed.
+	// A failing reranker hands the search to the next one and warns.
 	first.rerankDown.Store(true)
 	p = f.search(retrieve, "pears zebra", "")
-	if d := p.Semantic.Discovery; d.Rerank == nil || d.Warning != "" || second.reranks() != 2 {
+	if d := p.Semantic.Discovery; d.Rerank == nil || !strings.Contains(d.Warning, "Used another reranker") || second.reranks() != 2 {
 		t.Fatalf("failover: %+v, second reranker requests %d", d, second.reranks())
 	}
+	f.wait("reranker states", func() bool {
+		return f.count(`SELECT count(*) FROM cairn.embedding_state WHERE (server='reranker 1' AND state='unavailable') OR (server='reranker 2' AND state='ready')`) == 2
+	})
 	states := map[string]string{}
 	rows, err := f.pool.Query(f.ctx, `SELECT server,state||': '||warning FROM cairn.embedding_state WHERE server<>'embedder'`)
 	if err != nil {
@@ -685,9 +705,127 @@ func TestServerEmbeddingsSpreadAndFailOverRerankers(t *testing.T) {
 		t.Fatalf("reranker states %v", states)
 	}
 
+	first.rerankDown.Store(false)
+	first.rerankWait.Store(int64(4 * time.Second))
+	if d := f.search(retrieve, "pears slow", "").Semantic.Discovery; d.Rerank == nil || !strings.Contains(d.Warning, "in time") || second.reranks() != 3 {
+		t.Fatalf("slow failover: %+v", d)
+	}
+	first.rerankDown.Store(true)
+	first.rerankWait.Store(0)
 	// When none answers, the search keeps its order and says so.
 	second.rerankDown.Store(true)
 	if d := f.search(retrieve, "pears plums", "").Semantic.Discovery; d.Rerank != nil || d.Warning != "No reranker answered. Kept the original order." {
 		t.Fatalf("no reranker: %+v", d)
+	}
+}
+
+func TestServerEmbeddingsPreferredBackup(t *testing.T) {
+	f := newServerFixture(t)
+	primary, backup := newFakeServers(t, "", false, 0), newFakeServers(t, "", false, 0)
+	settings := localSettings(primary.server.URL, false)
+	settings.Embedders = append(settings.Embedders, EmbeddingServer{URL: backup.server.URL + "/v1"})
+	f.note("An orchard grows pears.", "shareable")
+	retrieve, stop, err := StartServerIndex(f.ctx, f.dsn, settings, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	f.wait("primary ready", func() bool { id, _ := f.readyGeneration(); return id != 0 })
+	id, identity := f.readyGeneration()
+	if d := f.search(retrieve, "orchard first", "").Semantic.Discovery; d.Warning != "" || d.ModelSHA256 != identity || backup.received("orchard") || !primary.received("orchard first") {
+		t.Fatalf("primary selection: %+v", d)
+	}
+	primary.down.Store(true)
+	if d := f.search(retrieve, "orchard second", "").Semantic.Discovery; !strings.Contains(d.Warning, "backup embedder") || d.ModelSHA256 != identity || !backup.received("orchard second") {
+		t.Fatalf("backup search: %+v", d)
+	}
+	record := f.note("A new orchard grows plums.", "shareable")
+	f.wait("backup indexing", func() bool { return f.docs(record.RecordID) == 1 && backup.received("new orchard") })
+	f.wait("primary status", func() bool {
+		return f.count(`SELECT count(*) FROM cairn.embedding_state WHERE server='embedder 1' AND state='unavailable'`) == 1
+	})
+	stop()
+	retrieve, stop, err = StartServerIndex(f.ctx, f.dsn, settings, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	next := f.note("Another orchard grows apples.", "shareable")
+	f.wait("startup with primary down", func() bool { return f.docs(next.RecordID) == 1 })
+	if again, _ := f.readyGeneration(); again != id {
+		t.Fatal("backup rebuilt the index")
+	}
+	primary.down.Store(false)
+	if d := f.search(retrieve, "orchard recovered", "").Semantic.Discovery; d.Warning != "" || d.ModelSHA256 != identity || !primary.received("orchard recovered") || backup.received("orchard recovered") {
+		t.Fatalf("primary recovery: %+v", d)
+	}
+	primary.embedWait.Store(int64(4 * time.Second))
+	if d := f.search(retrieve, "orchard slow", "").Semantic.Discovery; d.ModelSHA256 != identity || !strings.Contains(d.Warning, "backup embedder") {
+		t.Fatalf("slow primary: %+v", d)
+	}
+	primary.embedWait.Store(0)
+	primary.down.Store(true)
+	backup.seed.Store(99)
+	if d := f.search(retrieve, "orchard incompatible", "").Semantic.Discovery; d.State != "unavailable" || d.Warning == "" || backup.received("orchard incompatible") {
+		t.Fatalf("mixed an incompatible backup: %+v", d)
+	}
+	backup.down.Store(true)
+	if d := f.search(retrieve, "orchard outage", "").Semantic.Discovery; d.State != "unavailable" || !strings.Contains(d.Warning, "keyword search") {
+		t.Fatalf("outage: %+v", d)
+	}
+}
+
+func TestServerEmbeddingsRetryRefusedNote(t *testing.T) {
+	f := newServerFixture(t)
+	server := newFakeServers(t, "", false, 0)
+	server.refuse.Store(true)
+	refused := f.note("~", "shareable")
+	other := f.note("Other fruit", "shareable")
+	_, stop, err := StartServerIndex(f.ctx, f.dsn, localSettings(server.server.URL, false), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	f.wait("refusal and other note", func() bool {
+		return f.docs(other.RecordID) == 1 && f.count(`SELECT count(*) FROM cairn.embedding_state WHERE state='retrying'`) == 1
+	})
+	if id, _ := f.readyGeneration(); id != 0 {
+		t.Fatal("marked incomplete generation ready")
+	}
+	server.refuse.Store(false)
+	f.wait("retry without restart", func() bool { id, _ := f.readyGeneration(); return id != 0 && f.docs(refused.RecordID) == 1 })
+}
+
+func TestServerEmbeddingsExclusionOlderSnapshot(t *testing.T) {
+	f := newServerFixture(t)
+	server := newFakeServers(t, "", false, 0)
+	record := f.note("A record about pears.", "shareable")
+	tx, err := f.pool.BeginTx(f.ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(f.ctx)
+	if _, err = tx.Exec(f.ctx, `SELECT count(*) FROM cairn.embedding_document`); err != nil {
+		t.Fatal(err)
+	}
+	_, stop, err := StartServerIndex(f.ctx, f.dsn, localSettings(server.server.URL, false), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	f.wait("first generation", func() bool { id, _ := f.readyGeneration(); return id != 0 })
+	server.dims.Store(24)
+	f.wait("retained and active generations", func() bool { return f.docs(record.RecordID) == 2 })
+	stop()
+	// Exercise the trigger that Forget invokes on advancing a record.
+	_, err = tx.Exec(f.ctx, `UPDATE cairn.memory_record SET current_version=current_version WHERE record_id=$1`, record.RecordID)
+	var pgerr *pgconn.PgError
+	if !errors.As(err, &pgerr) || pgerr.Code != "40001" {
+		t.Fatalf("old snapshot must retry: %v", err)
+	}
+	tx.Rollback(f.ctx)
+	f.forget(record.RecordID)
+	if f.docs(record.RecordID) != 0 {
+		t.Fatal("retained vectors after Forget")
 	}
 }

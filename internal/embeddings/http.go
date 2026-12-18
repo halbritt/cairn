@@ -199,3 +199,6 @@ func (e *endpoint) post(ctx context.Context, input any) ([]byte, error) {
 		return nil, e.warn(Failed, fmt.Sprintf("returned HTTP %d", status))
 	}
 }
+
+// CloseIdleConnections retires a failed destination without cancelling other calls.
+func (e *endpoint) CloseIdleConnections() { e.http.CloseIdleConnections() }

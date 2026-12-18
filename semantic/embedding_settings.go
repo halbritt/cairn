@@ -36,8 +36,8 @@ type EmbeddingServer struct {
 
 // EmbeddingSettings names the embedding server and up to MaxRerankers
 // rerankers that run the same model. One search uses one reranker for all
-// its documents, so scores are never mixed. Embedders is a list so that a
-// second server can be added later; today it holds exactly one.
+// its documents, so scores are never mixed. Embedders lists the primary first,
+// followed by an optional compatible backup.
 type EmbeddingSettings struct {
 	Schema           string            `json:"schema"`
 	Embedders        []EmbeddingServer `json:"embedders"`
@@ -108,8 +108,11 @@ func (s EmbeddingSettings) Validate() error {
 	if s.RerankResults != 0 && (s.RerankResults < 2 || s.RerankResults > 100) {
 		return errors.New("rerank_results must be from 2 to 100")
 	}
-	if len(s.Embedders) != 1 {
-		return errors.New("embedders must name exactly one server")
+	if len(s.Embedders) < 1 || len(s.Embedders) > 2 {
+		return errors.New("embedders must name a primary and optionally one backup")
+	}
+	if len(s.Embedders) == 2 && s.Embedders[0].URL == s.Embedders[1].URL {
+		return errors.New("the backup must differ from the primary")
 	}
 	if len(s.Rerankers) > MaxRerankers {
 		return fmt.Errorf("at most %d rerankers", MaxRerankers)
@@ -167,7 +170,15 @@ func (e EmbeddingServer) endpoint() embeddings.EndpointConfig {
 // OpenEmbedder resolves and authorizes the embedding server without sending
 // anything to it.
 func (s EmbeddingSettings) OpenEmbedder(ctx context.Context) (*embeddings.Client, error) {
-	return embeddings.Open(ctx, embeddings.Config{EndpointConfig: s.Embedders[0].endpoint(),
+	return s.OpenEmbedderAt(ctx, 0)
+}
+
+// OpenEmbedderAt resolves each destination against its own grant.
+func (s EmbeddingSettings) OpenEmbedderAt(ctx context.Context, i int) (*embeddings.Client, error) {
+	if i < 0 || i >= len(s.Embedders) {
+		return nil, errors.New("missing embedder")
+	}
+	return embeddings.Open(ctx, embeddings.Config{EndpointConfig: s.Embedders[i].endpoint(),
 		QueryTemplate: s.QueryTemplate, DocumentTemplate: s.DocumentTemplate,
 		WindowBytes: s.WindowBytes, StrideBytes: s.StrideBytes})
 }

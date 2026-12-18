@@ -5,7 +5,7 @@
 -- Only new tables and triggers: no rewrite, no backfill. New foreign keys and
 -- triggers take brief SHARE ROW EXCLUSIVE locks on memory_record,
 -- record_version, record_relation, record_applicability, documentarian_support
--- and agent_team_campaign until commit. Wait for them at most 5 seconds.
+-- and agent_team_campaign until commit. Wait up to 5 seconds per lock.
 SET LOCAL lock_timeout = '5s';
 CREATE TABLE cairn.embedding_generation (
  generation_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -55,8 +55,20 @@ CREATE TABLE cairn.embedding_state (
 -- transaction lock; an indexer takes it exclusively (without waiting) before
 -- its final check, so no exclusion can commit between that check and its
 -- publication. The Rust parts of the replaced functions are unchanged.
-CREATE FUNCTION cairn.lock_semantic_exclusion() RETURNS void LANGUAGE sql AS $$
- SELECT pg_advisory_xact_lock_shared(728190145)
+-- A transaction with a fixed snapshot can acquire the advisory lock after
+-- publication yet miss those rows. A shared row lock on the publisher's
+-- updated tuple forces a serialization retry in that case (including Forget).
+CREATE TABLE cairn.embedding_publication (
+ singleton boolean PRIMARY KEY CHECK (singleton)
+);
+INSERT INTO cairn.embedding_publication VALUES (true);
+CREATE FUNCTION cairn.lock_semantic_exclusion() RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+ PERFORM pg_advisory_xact_lock_shared(728190145);
+ IF current_setting('transaction_isolation') IN ('repeatable read','serializable') THEN
+  PERFORM 1 FROM cairn.embedding_publication FOR SHARE;
+ END IF;
+END;
 $$;
 
 -- Editorial exclusions follow dependencies (documentarian_unavailable_revision).

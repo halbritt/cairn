@@ -32,9 +32,8 @@ type SemanticRetrievalResult struct {
 	Warning string
 	// Rerank, when set, reorders the leading RerankDepth results. It is
 	// trusted host configuration and owns its time limit.
-	Rerank          SemanticReranker
-	RerankDepth     int
-	RerankAlgorithm string
+	Rerank      SemanticReranker
+	RerankDepth int
 }
 
 // SemanticWarning is a fallback that callers must see: what failed and what

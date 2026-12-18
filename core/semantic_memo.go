@@ -59,7 +59,7 @@ func boundedMemoScore(score SemanticScore) bool {
 // Bounds precede cloning. Malformed oversized output still goes through the
 // existing validator, but cannot enlarge the memo or change its disposition.
 func boundedMemoIndexed(r SemanticRetrievalResult) bool {
-	if len(r.Hits) > 100 || len(r.ModelSHA256) > 64 || len(r.Algorithm) > 128 || len(r.Warning) > 512 || len(r.RerankAlgorithm) > 128 {
+	if len(r.Hits) > 100 || len(r.ModelSHA256) > 64 || len(r.Algorithm) > 128 || len(r.Warning) > 512 {
 		return false
 	}
 	if p := r.QueryProjection; p != nil && (len(p.Method) > 64 || len(p.PrefixSHA256) > 64) {

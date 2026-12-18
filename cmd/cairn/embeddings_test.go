@@ -132,3 +132,34 @@ func TestEmbeddingsUseRefusesAnotherMachine(t *testing.T) {
 		t.Fatalf("grant: %+v %v", settings, err)
 	}
 }
+
+func TestEmbeddingsBackup(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CAIRN_HOME", home)
+	fakeSystemctl(t, home)
+	var requests atomic.Int64
+	a, b := fakeEmbeddingServer(t, "", &requests), fakeEmbeddingServer(t, "", &requests)
+	out, err := embeddingsUse(t.Context(), []string{a.URL, "--backup", b.URL})
+	if err != nil || len(out.(embeddingsUseResult).Embedders) != 2 {
+		t.Fatalf("backup: %v %v", out, err)
+	}
+	wrong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Input []string }
+		json.NewDecoder(r.Body).Decode(&req)
+		var data []map[string]any
+		for i := range req.Input {
+			data = append(data, map[string]any{"index": i, "embedding": []int{1, 2, 3, 4}})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"model": "fake-embedder", "data": data})
+	}))
+	defer wrong.Close()
+	for _, url := range []string{a.URL + "/v1/embeddings", wrong.URL} {
+		if _, err = embeddingsUse(t.Context(), []string{a.URL, "--backup", url}); err == nil {
+			t.Fatalf("accepted %s", url)
+		}
+	}
+	s, err := semantic.ReadEmbeddingSettings(filepath.Join(home, semantic.EmbeddingSettingsFile))
+	if err != nil || len(s.Embedders) != 2 || s.Embedders[0].URL != a.URL+"/v1/embeddings" || s.Embedders[1].URL != b.URL+"/v1/embeddings" {
+		t.Fatalf("settings changed: %+v %v", s, err)
+	}
+}
