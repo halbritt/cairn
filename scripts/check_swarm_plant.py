@@ -1730,16 +1730,32 @@ def inspect_line_context(seed, page, url):
         assert stopped not in note.inner_text()
         assert row(stopped).count() == 0
         seed.sql(f"UPDATE cairn.agent_session SET stopped=false WHERE agent_id='{members[stopped]}'")
-        # With every member measured the line shows nothing.
+        # With every member measured the line shows nothing. The page above
+        # took many updates within the rolling minute of its stream budget, so
+        # a fresh client, its own stream, shows this state once the server
+        # carries it.
         for label in online:
             windows[members[label]] = dict(used_tokens=40, window_tokens=100, measured_at=measured, compactions=1)
         # CAIRN-865: a store that keeps no compaction count shows no 0.
         windows[members[sized]].update(compactions=0, compactions_unknown=True)
         observations.write_text(json.dumps(windows))
-        note.wait_for(state="hidden", timeout=35000)
-        assert page.locator("#line-agents .line-unjudged-mark").count() == 0
-        row(sized).locator(".line-context").get_by_text("Compactions unknown", exact=True).wait_for(timeout=35000)
-        assert "0 compactions" not in row(sized).locator(".line-context").inner_text()
+        deadline = time.monotonic() + 35
+        while any(a["context"].get("used") is None or (a["label"] == sized and not a["context"].get("compactions_unknown"))
+                  for a in agents()):
+            assert time.monotonic() < deadline, ("not every member measured", [(a["label"], a["context"]) for a in agents()])
+            time.sleep(0.5)
+        fresh = page.context.new_page()
+        try:
+            fresh.set_viewport_size({"width": 1280, "height": 900})
+            fresh.goto(url + "/line/campaign%3Asearch-rework")
+            fresh.locator("#line-agents > li").first.wait_for()
+            assert fresh.locator("#line-unjudged").is_hidden()
+            assert fresh.locator("#line-agents .line-unjudged-mark").count() == 0
+            cell = fresh.locator("#line-agents > li").filter(has=fresh.locator(f'a[href="/agent/{sized}"]')).locator(".line-context")
+            assert cell.get_by_text("Compactions unknown", exact=True).count() == 1
+            assert "0 compactions" not in cell.inner_text()
+        finally:
+            fresh.close()
     finally:
         observations.write_text(originals)
         page.set_viewport_size({"width": 390, "height": 844})
