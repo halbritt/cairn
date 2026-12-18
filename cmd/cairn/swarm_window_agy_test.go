@@ -132,6 +132,10 @@ type agyStore struct {
 	// The SQL text of the two tables, when it differs from the client's.
 	stepSQL, generationSQL string
 	legacy                 bool // rollback-journal mode in place of write-ahead mode
+	// Bytes of a third column on each entry of the step-type index. The
+	// client's entries hold two integers; a wider entry reaches the rule by
+	// which SQLite moves part of an index entry to overflow pages.
+	indexPad int
 }
 
 // build lays the store out as a SQLite database file.
@@ -159,6 +163,10 @@ func (store agyStore) build(t *testing.T) []byte {
 	})
 	var records [][]byte
 	for _, entry := range entries {
+		if store.indexPad > 0 {
+			records = append(records, agyRecord(entry[0], entry[1], agyText(store.indexPad)))
+			continue
+		}
 		records = append(records, agyRecord(entry[0], entry[1]))
 	}
 	fixture.index(index, records, store.perLeaf)
@@ -505,18 +513,31 @@ type agyFrame struct {
 	salts  uint64 // 0 for the salts of the log
 }
 
-// agyLog frames page images the way SQLite's write-ahead log does.
+// agyLog frames page images the way SQLite's write-ahead log does on a
+// little-endian machine.
 func agyLog(pageSize int, frames []agyFrame) []byte {
+	return agyOrderedLog(pageSize, frames, false)
+}
+
+// agyOrderedLog frames page images with checksums in the byte order that the
+// low bit of the magic number names, as SQLite writes them on a machine of
+// that order.
+func agyOrderedLog(pageSize int, frames []agyFrame, bigEndian bool) []byte {
 	const salts = 0x1122334455667788
+	var order binary.ByteOrder = binary.LittleEndian
+	magic := uint32(0x377f0682)
+	if bigEndian {
+		order, magic = binary.BigEndian, magic|1
+	}
 	var first, second uint32
 	sum := func(data []byte) {
 		for ; len(data) >= 8; data = data[8:] {
-			first += binary.LittleEndian.Uint32(data) + second
-			second += binary.LittleEndian.Uint32(data[4:]) + first
+			first += order.Uint32(data) + second
+			second += order.Uint32(data[4:]) + first
 		}
 	}
 	log := make([]byte, swarmAgyLogHeader)
-	binary.BigEndian.PutUint32(log, 0x377f0682)
+	binary.BigEndian.PutUint32(log, magic)
 	binary.BigEndian.PutUint32(log[4:], 3007000)
 	binary.BigEndian.PutUint32(log[8:], uint32(pageSize))
 	binary.BigEndian.PutUint64(log[16:], salts)
@@ -1588,6 +1609,153 @@ func TestSwarmWindowAgyLogReplacedDuringOpen(t *testing.T) {
 			observed := read(t.Context())
 			if got := observed.Windows["agent-agy"]; got.UsedTokens != test.want || len(observed.Unknown) != 0 || logs != 2 {
 				t.Fatalf("a log replaced during its open: %+v after %d opens of the log", observed, logs)
+			}
+		})
+	}
+}
+
+// A context limit that is not a positive 32-bit count leaves the window
+// unknown; the tokens are still shown.
+func TestSwarmWindowAgyLimitAboveThirtyTwoBits(t *testing.T) {
+	for _, test := range []struct {
+		limit uint64
+		want  int64
+	}{{1<<31 - 1, 1<<31 - 1}, {1 << 31, 0}, {1 << 32, 0}} {
+		t.Run(fmt.Sprint(test.limit), func(t *testing.T) {
+			bindings, proc, path := fixtureAgyWindowStore(t, agyFixtureNative)
+			store := agyConversation(4096, 3000)
+			store.requests[2].window = test.limit
+			writeSwarmWindowFixture(t, path, string(store.build(t)))
+			if got, reason := readAgyStore(t, bindings, proc); reason != "" || got.UsedTokens != 462_000 || got.WindowTokens != test.want {
+				t.Fatalf("window = %+v, reason = %q, want limit %d", got, reason, test.want)
+			}
+		})
+	}
+}
+
+// A step time is a protobuf Timestamp: seconds up to the end of the year 9999
+// and nanoseconds below one second. A request whose step time is outside that
+// range has no time, and the reading looks back past it.
+func TestSwarmWindowAgyStepTimeBounds(t *testing.T) {
+	timestamp := func(seconds, nanos uint64) []byte {
+		return bytes.Join([][]byte{agyBytes(1, agyNumber(1, seconds), agyNumber(2, nanos)), agyNumber(3, 2)}, nil)
+	}
+	last := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+	for _, test := range []struct {
+		name string
+		meta []byte
+		want time.Time
+	}{
+		{"the last second of the year 9999", timestamp(uint64(last.Unix()), 999999999), last.Add(999999999)},
+		{"the first second of the year 10000", timestamp(uint64(last.Unix())+1, 0), time.Time{}},
+		{"seconds past the largest signed number", timestamp(1<<63, 0), time.Time{}},
+		{"a whole second of nanoseconds", timestamp(uint64(agyTime(6).Unix()), 1e9), time.Time{}},
+		{"no seconds", timestamp(0, 5), time.Time{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			bindings, proc, path := fixtureAgyWindowStore(t, agyFixtureNative)
+			store := agyConversation(4096, 3000)
+			store.steps[6].meta = test.meta
+			store.requests = store.requests[2:]
+			writeSwarmWindowFixture(t, path, string(store.build(t)))
+			got, reason := readAgyStore(t, bindings, proc)
+			if test.want.IsZero() {
+				if reason != string(swarmAgyNoRequest) {
+					t.Fatalf("window = %+v, reason = %q, want a step without a time", got, reason)
+				}
+				return
+			}
+			if reason != "" || !got.MeasuredAt.Equal(test.want) {
+				t.Fatalf("window = %+v, reason = %q, want time %v", got, reason, test.want)
+			}
+		})
+	}
+}
+
+// SQLite keeps one page size for a store and its log. A log whose frames are
+// of another size than the store's first page is refused, not read.
+func TestSwarmWindowAgyLogPageSizeDiffers(t *testing.T) {
+	bindings, proc, path := fixtureAgyWindowStore(t, agyFixtureNative)
+	writeSwarmWindowFixture(t, path, string(agyConversation(4096, 3000).build(t)))
+	small := agyConversation(1024, 3000)
+	small.requests[2].input = 77
+	frames := agySave(small.build(t), 1024, true)
+	writeSwarmWindowFixture(t, path+"-wal", string(agyLog(1024, frames[1:])))
+	if got, reason := readAgyStore(t, bindings, proc); reason != string(swarmAgyNotSQLite) {
+		t.Fatalf("window = %+v, reason = %q, want the store refused", got, reason)
+	}
+}
+
+// SQLite on a big-endian machine sets the low bit of the log's magic number and
+// sums the header in that byte order. The reader checks the header sum, so the
+// order counts: the save in such a log is read, and the same log with the bit
+// cleared fails its header check and is ignored.
+func TestSwarmWindowAgyBigEndianLogChecksum(t *testing.T) {
+	const pageSize = 4096
+	base := agyConversation(pageSize, 3000)
+	saved := agyConversation(pageSize, 3000)
+	saved.requests = append(saved.requests[:3:3], agyRequest{input: 200, cacheRead: 24800, window: 512000, steps: []uint64{6}})
+	log := agyOrderedLog(pageSize, agySave(saved.build(t), pageSize, true), true)
+	cleared := bytes.Clone(log)
+	cleared[3] &^= 1
+	for _, test := range []struct {
+		name string
+		log  []byte
+		want int64
+	}{{"big-endian sums", log, 25_000}, {"big-endian sums under a little-endian magic", cleared, 462_000}} {
+		t.Run(test.name, func(t *testing.T) {
+			bindings, proc, path := fixtureAgyWindowStore(t, agyFixtureNative)
+			writeSwarmWindowFixture(t, path, string(base.build(t)))
+			writeSwarmWindowFixture(t, path+"-wal", string(test.log))
+			if got, reason := readAgyStore(t, bindings, proc); reason != "" || got.UsedTokens != test.want {
+				t.Fatalf("window = %+v, reason = %q, want %d tokens", got, reason, test.want)
+			}
+		})
+	}
+}
+
+// A binding's agy_home must be absolute. A relative one would name a store
+// below whatever directory the view server runs in.
+func TestSwarmWindowAgyRelativeHome(t *testing.T) {
+	root := t.TempDir()
+	bindings, stateDir, proc := makeSwarmHerdrDirectories(t, root)
+	writeSwarmHerdrJSON(t, bindings, "agy", map[string]any{"harness": "agy", "agy_home": "antigravity-cli", "state_dir": stateDir})
+	fixtureSwarmWindowSession(t, stateDir, proc, "agy", "agent-agy", agyFixtureNative, root)
+	path := filepath.Join(root, "antigravity-cli", "conversations", agyFixtureNative+".db")
+	writeSwarmWindowFixture(t, path, string(agyConversation(4096, 3000).build(t)))
+	t.Chdir(root)
+	if got, reason := readAgyStore(t, bindings, proc); reason != "Session transcript could not be resolved" {
+		t.Fatalf("store below a relative home was read: %+v, reason %q", got, reason)
+	}
+}
+
+// A checkpoint step without a time still counts as a compaction, and the page
+// shows no time for it rather than the zero time.
+func TestSwarmWindowAgyCheckpointWithoutTime(t *testing.T) {
+	bindings, proc, path := fixtureAgyWindowStore(t, agyFixtureNative)
+	store := agyConversation(4096, 3000)
+	store.steps[3].created = time.Time{}
+	writeSwarmWindowFixture(t, path, string(store.build(t)))
+	if got, reason := readAgyStore(t, bindings, proc); reason != "" || got.UsedTokens != 462_000 || got.Compactions != 1 || got.LastCompactionAt != nil {
+		t.Fatalf("window = %+v, reason = %q, want one compaction without a time", got, reason)
+	}
+}
+
+// An index entry goes to overflow pages at a lower size than a table row. An
+// entry between the two limits must be read by the index rule.
+func TestSwarmWindowAgyLongIndexEntries(t *testing.T) {
+	for _, pageSize := range []int{512, 1024, 4096} {
+		usable := pageSize
+		indexLimit, tableLimit := (usable-12)*64/255-23, usable-35
+		pad := (indexLimit+tableLimit)/2 - 8
+		t.Run(fmt.Sprint(pageSize), func(t *testing.T) {
+			bindings, proc, path := fixtureAgyWindowStore(t, agyFixtureNative)
+			store := agyConversation(pageSize, 3000)
+			store.indexPad = pad
+			writeSwarmWindowFixture(t, path, string(store.build(t)))
+			if got, reason := readAgyStore(t, bindings, proc); reason != "" || got.UsedTokens != 462_000 || got.Compactions != 1 ||
+				got.LastCompactionAt == nil || !got.LastCompactionAt.Equal(agyTime(3)) {
+				t.Fatalf("window = %+v, reason = %q, want one compaction at %v", got, reason, agyTime(3))
 			}
 		})
 	}
