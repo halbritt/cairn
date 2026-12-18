@@ -306,6 +306,12 @@ reader is live and found none, and "Not readable" when the reader is not
 live. The directory lists exactly the agents of the Plant census, so both
 show the same count; while the census is not valid it lists nobody.
 
+The harness on these screens is the one that the session registered in its
+metadata (`metadata.harness` of the agent session, read in
+`core/swarm_plant.go` and `core/swarm_view.go`). It is separate from the
+harness label of a client observation, which a CLI call reports per call as
+`unknown` (CAIRN-849).
+
 The search matches the ID, line, model, harness, host, pane and state, and
 the address keeps the search text. A search for the ID of an agent that is
 not online offers the record of that agent.
