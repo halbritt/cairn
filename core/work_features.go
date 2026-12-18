@@ -61,6 +61,11 @@ type queryRower interface {
 }
 
 const (
+	unfinishedOrganicAttempts = `SELECT 1 FROM cairn.agent_session_attempt
+		WHERE admission_kind = 'organic' AND finished_at IS NULL`
+	unsettledOrganicNotices = `SELECT 1 FROM cairn.agent_organic_notice n
+		LEFT JOIN cairn.agent_delivery d ON d.delivery_id = n.reserved_delivery_id
+		WHERE n.state = 'queued' OR (n.state IN ('admitted', 'flushed') AND (d.delivery_id IS NULL OR d.state IN ('pending', 'leased')))`
 	activeWorkArtifactLinks      = `SELECT 1 FROM cairn.work_artifact_link WHERE state = 'active'`
 	pendingAdviceArtifactActions = `SELECT 1 FROM cairn.work_advice_action WHERE action_type = 'link_artifact' AND status = 'pending'`
 	inFlightAdviceJobs           = `SELECT 1 FROM cairn.work_advice_job WHERE status IN ('pending', 'running', 'cleanup_unconfirmed', 'uncertain')`
@@ -153,7 +158,7 @@ func countRequiredWorkFeatureState(ctx context.Context, q queryRower, featureNam
 		}
 		if tblExists {
 			var c int
-			err := q.QueryRow(ctx, `SELECT count(*) FROM cairn.agent_organic_notice n LEFT JOIN cairn.agent_delivery d ON d.delivery_id = n.reserved_delivery_id WHERE n.state = 'queued' OR (n.state IN ('admitted', 'flushed') AND (d.delivery_id IS NULL OR d.state IN ('pending', 'leased')))`).Scan(&c)
+			err := q.QueryRow(ctx, `SELECT count(*) FROM (`+unsettledOrganicNotices+`) AS outstanding`).Scan(&c)
 			if err != nil {
 				return 0, "", err
 			}
@@ -167,7 +172,7 @@ func countRequiredWorkFeatureState(ctx context.Context, q queryRower, featureNam
 		}
 		if hasAdmissionKind {
 			var c int
-			err := q.QueryRow(ctx, `SELECT count(*) FROM cairn.agent_session_attempt WHERE admission_kind = 'organic' AND finished_at IS NULL`).Scan(&c)
+			err := q.QueryRow(ctx, `SELECT count(*) FROM (`+unfinishedOrganicAttempts+`) AS outstanding`).Scan(&c)
 			if err != nil {
 				return 0, "", err
 			}
@@ -264,7 +269,7 @@ func (s *Store) SetWorkFeatureStatus(ctx context.Context, req SetWorkFeatureStat
 	}
 	if !policy.SupportedWorkFeatures[req.FeatureName] {
 		switch req.FeatureName {
-		case "work-advice/1", "work-artifacts/1":
+		case "work-advice/1", "work-artifacts/1", "next-turn-notices/1":
 			// Retain feature controls and replays for historical stores.
 		default:
 			return failure("INVALID_REQUEST", fmt.Sprintf("unsupported work feature %q", req.FeatureName))
@@ -378,7 +383,7 @@ func (s *Store) lockAndCheckFeatureAdmissionTx(ctx context.Context, tx pgx.Tx, f
 
 func (s *Store) checkWorkWriterSupport(featureName string) error {
 	switch featureName {
-	case "work-advice/1", "work-artifacts/1":
+	case "work-advice/1", "work-artifacts/1", "next-turn-notices/1":
 		if !s.effectivePolicy().SupportedWorkFeatures[featureName] {
 			return failure("FEATURE_RETIRED", fmt.Sprintf("%s writer is retired", featureName))
 		}

@@ -12,6 +12,7 @@ import (
 func legacyWorkTestPolicy() CompatibilityPolicy {
 	policy := DefaultCompatibilityPolicy()
 	policy.SupportedWorkFeatures["work-advice/1"] = true
+	policy.SupportedWorkFeatures["next-turn-notices/1"] = true
 	policy.SupportedWorkFeatures["work-artifacts/1"] = true
 	return policy
 }
@@ -63,7 +64,7 @@ func TestRetiredWorkWriterPreservesHistoryAndRefusesNewIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fresh.Close()
-	for _, feature := range []string{"work-advice/1", "work-artifacts/1"} {
+	for _, feature := range []string{"work-advice/1", "work-artifacts/1", "next-turn-notices/1"} {
 		requireCode(t, set(fresh, feature, "active"), "FEATURE_RETIRED")
 	}
 	request := RegisterWorkArtifactRequest{
@@ -129,7 +130,7 @@ func TestRetiredWorkWriterPreservesHistoryAndRefusesNewIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer current.Close()
-	for _, feature := range []string{"work-advice/1", "work-artifacts/1"} {
+	for _, feature := range []string{"work-advice/1", "work-artifacts/1", "next-turn-notices/1"} {
 		if err := set(current, feature, "retired"); err != nil {
 			t.Fatal(err)
 		}

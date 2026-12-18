@@ -66,7 +66,7 @@ Delivered (V1–V6, V10–V11):
   reader; activation as `cairn-swarm.service` and removal of the Work View
   browser server and `web/workview/`.
 - **V11 (CAIRN-840):** Work projection remains active. The advice and artifact
-  writers are retired under [decision 0027](decisions/0027-retire-work-advice-and-artifacts.md).
+  writers and next-turn quiet notice admission are retired under [decision 0027](decisions/0027-retire-work-advice-and-artifacts.md).
   [Historical reads and restore](operator/work-coordination.md) remain supported.
 - **Decision Desk, deliverables, and campaign views:** Open-request issue
   binding and verification ([issue evidence](issue-evidence.md)), Decision Desk

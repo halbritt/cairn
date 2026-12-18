@@ -74,7 +74,6 @@ func DefaultCompatibilityPolicy() CompatibilityPolicy {
 		SupportedWorkFeatures: map[string]bool{
 			"work-view/1":          true,
 			"coordination-waits/1": true,
-			"next-turn-notices/1":  true,
 		},
 	}
 }
@@ -267,13 +266,15 @@ func (s *Store) checkCompatibilityTx(ctx context.Context, tx pgx.Tx) error {
 		if wfExists {
 			query := `SELECT feature_name, true FROM cairn.work_feature WHERE status = 'active'`
 			var args []any
-			if knownRetiredTables && (!policy.SupportedWorkFeatures["work-artifacts/1"] || !policy.SupportedWorkFeatures["work-advice/1"]) {
+			if knownRetiredTables && (!policy.SupportedWorkFeatures["work-artifacts/1"] || !policy.SupportedWorkFeatures["work-advice/1"] || !policy.SupportedWorkFeatures["next-turn-notices/1"]) {
 				query += `
 					UNION ALL SELECT 'work-artifacts/1', false
 					WHERE $1 AND (EXISTS (` + activeWorkArtifactLinks + `) OR EXISTS (` + pendingAdviceArtifactActions + `))
 					UNION ALL SELECT 'work-advice/1', false
-					WHERE $2 AND (EXISTS (` + inFlightAdviceJobs + `) OR EXISTS (` + pendingAdviceProposals + `))`
-				args = []any{!policy.SupportedWorkFeatures["work-artifacts/1"], !policy.SupportedWorkFeatures["work-advice/1"]}
+					WHERE $2 AND (EXISTS (` + inFlightAdviceJobs + `) OR EXISTS (` + pendingAdviceProposals + `))
+					UNION ALL SELECT 'next-turn-notices/1', false
+					WHERE $3 AND (EXISTS (` + unsettledOrganicNotices + `) OR EXISTS (` + unfinishedOrganicAttempts + `))`
+				args = []any{!policy.SupportedWorkFeatures["work-artifacts/1"], !policy.SupportedWorkFeatures["work-advice/1"], !policy.SupportedWorkFeatures["next-turn-notices/1"]}
 			}
 			rows, err := tx.Query(ctx, query, args...)
 			if err != nil {
@@ -302,7 +303,7 @@ func (s *Store) checkCompatibilityTx(ctx context.Context, tx pgx.Tx) error {
 		}
 
 		for _, feat := range []string{"work-view/1", "work-artifacts/1", "coordination-waits/1", "next-turn-notices/1", "work-advice/1"} {
-			if knownRetiredTables && (feat == "work-artifacts/1" || feat == "work-advice/1") {
+			if knownRetiredTables && (feat == "work-artifacts/1" || feat == "work-advice/1" || feat == "next-turn-notices/1") {
 				continue
 			}
 			if !policy.SupportedWorkFeatures[feat] {

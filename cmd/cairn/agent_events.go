@@ -33,7 +33,6 @@ Retry an uncertain mutation with identical arguments and the same request UUID.
     [--response-deadline RFC3339 --response-policy all|partial]
     [--notice-urgency routine|urgent --notice-defer-seconds 0..60] (notice only)
     [--action none|review|decide] [--supersedes TOPIC_KEY] [--expect-next-by RFC3339] (notice only)
-    [--notice-delivery next_organic_turn --notice-expires-at RFC3339] (quiet notice only)
   notice-flush --request-id UUID EVENT_UUID (original publisher; releases pending routine deferral)
   notice-pending [--agent AGENT] [--state queued|admitted|expired|flushed|restore_fenced] [--limit N]
   inbox next [--agent PRINCIPAL] [--lease-seconds N]
@@ -136,7 +135,7 @@ func eventCommand(ctx context.Context, command string, args []string, input io.R
 	noticeAction := f.String("action", "", "notice intent action (none|review|decide)")
 	noticeSupersedes := f.String("supersedes", "", "sender-scoped notice topic key superseded by this notice")
 	noticeExpectNextBy := f.String("expect-next-by", "", "expected next update instant for notice (RFC3339)")
-	noticeDelivery := f.String("notice-delivery", "", "quiet notice delivery strategy (e.g. next_organic_turn)")
+	noticeDelivery := f.String("notice-delivery", "", "retired quiet notice policy for historical request replay")
 	noticeExpiresAt := f.String("notice-expires-at", "", "expiration instant for quiet notice (RFC3339)")
 	subKinds := f.String("kinds", "", "comma-separated event kinds for subscription filter")
 	subActions := f.String("actions", "", "comma-separated effective actions (none|review|decide|complete) for subscription filter")

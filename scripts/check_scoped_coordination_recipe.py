@@ -33,7 +33,7 @@ from disposable_host import (DisposableHost, OwnedCluster, ProvidedCluster,
 
 ROLES = ("coordinator", "worker_a", "worker_b", "worker_c", "bystander")
 WORKERS = ("worker_a", "worker_b", "worker_c")
-FEATURES = ("work-view/1", "coordination-waits/1", "next-turn-notices/1")
+FEATURES = ("work-view/1", "coordination-waits/1")
 GROUP_SECONDS = 10
 
 
@@ -357,8 +357,8 @@ class Recipe:
         refused = self.publish("coordinator", {
             "kind": "notice", "action": "review", "ref": ref(note), "destination": {"type": "agent", "name": self.inbox("worker_b")},
             "notice_delivery": "next_organic_turn", "notice_expires_at": rfc3339(timedelta(hours=1))},
-            expected="UNSUPPORTED_DELIVERY")
-        require(refused["ok"] is False, "unsupported quiet recipient accepted next-turn delivery")
+            expected="FEATURE_RETIRED")
+        require(refused["ok"] is False, "retired quiet delivery accepted")
         require(self.sql_count(f"SELECT count(*) FROM cairn.agent_event WHERE repo='{self.repo}'") == events_before,
                 "refused quiet notice left an event")
         deferred = self.publish("coordinator", {
@@ -368,7 +368,7 @@ class Recipe:
         status = self.inspect("coordinator", deferred["event_id"])
         require([d["state"] for d in status["deliveries"]] == ["pending"], "deferred notice was not retained pending")
         self.deferred_notice = deferred
-        self.report["stages"].append("quiet_refused_for_unsupported_routine_deferral_retained")
+        self.report["stages"].append("retired_quiet_refused_routine_deferral_retained")
 
     def teardown(self):
         note = self.source("coordinator", "Teardown: this recipe's temporary topic is closing.", "coordination/teardown")

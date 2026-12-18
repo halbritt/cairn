@@ -46,16 +46,16 @@ func signAttestation(t *testing.T, privKey ed25519.PrivateKey, payload OwnerInpu
 func setupOrganicFixture(t *testing.T, repo string) *organicFixture {
 	t.Helper()
 	return setupOrganicFixtureWithStores(t, repo, func(ch Channel) *Store {
-		return testStore(t, ch)
+		return legacyWorkTestStore(t, ch)
 	})
 }
 
 func setupOrganicFixtureWithStores(t *testing.T, repo string, openStore func(Channel) *Store) *organicFixture {
 	t.Helper()
 	ctx := context.Background()
-	op := openStore(Channel{Principal: "operator-" + repo, Operator: true})
-	pub := openStore(Channel{Principal: "publisher-" + repo, Repo: repo, Operator: true})
-	rec := openStore(Channel{Principal: "consumer-" + repo, Repo: repo})
+	op := openStore(Channel{Principal: "operator-" + repo, Operator: true}).WithCompatibilityPolicy(legacyWorkTestPolicy())
+	pub := openStore(Channel{Principal: "publisher-" + repo, Repo: repo, Operator: true}).WithCompatibilityPolicy(legacyWorkTestPolicy())
+	rec := openStore(Channel{Principal: "consumer-" + repo, Repo: repo}).WithCompatibilityPolicy(legacyWorkTestPolicy())
 	dest := Destination{Name: "hosted", AllowLocal: false}
 
 	// 1. Enable work feature next-turn-notices/1
@@ -1140,7 +1140,7 @@ func TestOrganicNotices_AC32_RaceAndQueueCaps(t *testing.T) {
 
 func TestOperator_RegisterNativeOwnerLaunch_RetryAndFence(t *testing.T) {
 	repo := "repo-" + uuid.NewString()
-	op := testStore(t, Channel{Principal: "operator-" + repo, Operator: true})
+	op := legacyWorkTestStore(t, Channel{Principal: "operator-" + repo, Operator: true})
 	ctx := context.Background()
 
 	err := op.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{
@@ -1324,7 +1324,7 @@ func TestOrganicNotices_ClaimOrganicNotice_ReplayGuard(t *testing.T) {
 	}
 
 	// Operator forgets the source record
-	opForget, root := testOperator(t)
+	opForget, root := legacyWorkTestOperator(t)
 	preview, err := opForget.PreviewDeletion(ctx, evForget.Ref.RecordID)
 	if err != nil {
 		t.Fatalf("PreviewDeletion: %v", err)
@@ -1724,7 +1724,7 @@ func TestOrganicNotices_AdvanceReplayGuard_Forget(t *testing.T) {
 	}
 
 	// Forget source record
-	op, root := testOperator(t)
+	op, root := legacyWorkTestOperator(t)
 	preview, err := op.PreviewDeletion(ctx, f.source.RecordID)
 	if err != nil {
 		t.Fatalf("PreviewDeletion: %v", err)
@@ -1861,7 +1861,7 @@ func TestOrganicNotices_SettledForgottenAttemptRefusesNotFoundAcrossAttempts(t *
 	}
 
 	// Operator forgets record1 (the source of attempt 1)
-	op, root := testOperator(t)
+	op, root := legacyWorkTestOperator(t)
 	preview1, err := op.PreviewDeletion(ctx, record1.RecordID)
 	if err != nil {
 		t.Fatalf("PreviewDeletion: %v", err)
@@ -1914,6 +1914,8 @@ func TestOrganicNotices_WorkFeatureRetirement(t *testing.T) {
 
 	// 1. Negative test: feature in use with queued notice cannot be retired
 	ev := f.publishNotice(t, "A payload")
+	current := openStore(f.operator.Channel())
+	requireCode(t, current.checkCompatibility(ctx), "SCHEMA_MISMATCH")
 	err := f.operator.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{
 		RequestID:   uuid.NewString(),
 		FeatureName: "next-turn-notices/1",
@@ -1936,6 +1938,9 @@ func TestOrganicNotices_WorkFeatureRetirement(t *testing.T) {
 		t.Fatalf("failed to disable feature: %v", err)
 	}
 
+	// A disabled queue still needs its original writer until settlement.
+	requireCode(t, current.checkCompatibility(ctx), "SCHEMA_MISMATCH")
+
 	// 3. Flush pending notice
 	flushRes, err := f.publisher.FlushNotice(ctx, NoticeFlushRequest{
 		RequestID: uuid.NewString(),
@@ -1944,6 +1949,8 @@ func TestOrganicNotices_WorkFeatureRetirement(t *testing.T) {
 	if err != nil || flushRes.Released != 1 {
 		t.Fatalf("FlushNotice failed: released=%d err=%v", flushRes.Released, err)
 	}
+
+	requireCode(t, current.checkCompatibility(ctx), "SCHEMA_MISMATCH")
 
 	// Settle the flushed delivery via consumerStore
 	cStore := f.consumerStore(t)
@@ -1965,7 +1972,10 @@ func TestOrganicNotices_WorkFeatureRetirement(t *testing.T) {
 	}
 
 	// 4. Positive test: once settled/flushed, retirement succeeds
-	err = f.operator.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{
+	if err := current.checkCompatibility(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err = current.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{
 		RequestID:   uuid.NewString(),
 		FeatureName: "next-turn-notices/1",
 		Status:      "retired",
@@ -1987,6 +1997,13 @@ func TestOrganicNotices_WorkFeatureRetirement(t *testing.T) {
 		t.Fatalf("expected next-turn-notices/1 to be retired with RetiredAt populated")
 	}
 
+	history, err := current.NoticePending(ctx, NoticePendingRequest{Repo: repo, AgentID: f.sessionRef.AgentID}, f.dest)
+	if err != nil || history.Supported || history.Count != 0 || len(history.Notices) != 1 ||
+		history.Notices[0].EventID != ev.EventID || history.Notices[0].State != "flushed" ||
+		history.Notices[0].ReservedDeliveryID != next.Delivery.DeliveryID {
+		t.Fatalf("retired notice history: %+v, %v", history, err)
+	}
+
 	// Attempting to re-enable retired feature fails with FEATURE_RETIRED
 	err = f.operator.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{
 		RequestID:   uuid.NewString(),
@@ -1995,5 +2012,39 @@ func TestOrganicNotices_WorkFeatureRetirement(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "FEATURE_RETIRED") {
 		t.Fatalf("expected FEATURE_RETIRED error, got %v", err)
+	}
+}
+
+func TestRetiredQuietNoticeRefusesNewIntentWithoutDivertingNormalDelivery(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	agent := f.register(nativeAgent{})
+	req := PublishEventRequest{
+		RequestID: uuid.NewString(), Kind: "notice", Action: "review",
+		Destination: EventDestination{Type: "agent", Name: agent.Inbox},
+		Ref:         RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version},
+	}
+	exp := time.Now().Add(time.Hour)
+	quiet := req
+	quiet.NoticeDelivery, quiet.NoticeExpiresAt = "next_organic_turn", &exp
+	_, err := f.sender.PublishEvent(ctx, quiet, f.dest)
+	requireCode(t, err, "FEATURE_RETIRED")
+	reg := f.registration(nativeAgent{Binding: "legacy-owner"})
+	reg.LaunchID = uuid.NewString()
+	_, err = f.receiver.RegisterAgent(ctx, reg, f.dest)
+	requireCode(t, err, "FEATURE_RETIRED")
+
+	req.RequestID = uuid.NewString()
+	event, err := f.sender.PublishEvent(ctx, req, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := f.receiver.ForAgentSession(sessionRef(agent), f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := consumer.NextEvent(ctx, NextEventRequest{Repo: f.repo}, f.dest)
+	if err != nil || next.Delivery == nil || next.Delivery.Event.EventID != event.EventID {
+		t.Fatalf("ordinary notice: %+v, %v", next, err)
 	}
 }

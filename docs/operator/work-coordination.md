@@ -31,8 +31,7 @@ Inspect admission and outstanding obligations with:
 cairn work features status
 ```
 
-Current work admission features are `work-view/1`, `coordination-waits/1`
-and `next-turn-notices/1`. Use `cairn work features enable --feature NAME
+Current work admission features are `work-view/1` and `coordination-waits/1`. Use `cairn work features enable --feature NAME
 --request-id UUID` for an available feature. `disable` stops admission while
 retaining maintenance. Use a new request UUID for a new intent and reuse the
 same UUID and arguments after an uncertain response. `retire` checks outstanding
@@ -168,41 +167,34 @@ using the original request UUID. Before new work after restore, reconcile
 generation fences and retained host attempts using the
 [recovery procedures](../event-recovery.md).
 
-## Deliver a notice at the next owner input
+## Inspect historical quiet notices
 
-Quiet delivery is for routine notices. It requires the supported pinned Codex
-native package, a verified launch and a signed observation of owner input. See
-[native owner input](../native-owner-origin.md) for reproduction, protected
-artifacts, launcher arguments and exact lifecycle binding. Other harnesses and
-unpatched Codex have no supported quiet-turn capability.
+Cairn retains `next-turn-notices/1` history. Use `cairn notice-pending` with
+the original profile and a state filter such as `--state flushed`. The
+`supported` field is false even for a previously bound recipient. New quiet
+publications return `FEATURE_RETIRED`. For current notices see
+[routine deferral and compact delivery](../guides/scoped-coordination.md#6-optional-updates-quiet-or-deferred-notices).
 
-Publish an exact selected source using the existing sender profile:
+Before upgrading or after restoring an older backup, use a compatible
+pre-retirement binary to disable an active feature. Settle queued notices
+under their original policy, verify admitted or flushed deliveries have
+finished and reconcile unfinished native attempts. Disabling the feature
+does not release a notice. An explicit publisher flush can wake the recipient.
+Preserve the database and its history if settlement requires investigation.
 
 ```sh
-cairn publish --token-file "$CAIRN_TOKEN_FILE" \
-  --agent-id SENDER_AGENT_UUID --execution-id SENDER_EXECUTION_UUID \
-  --request-id NOTICE_REQUEST_UUID --to agent/RECIPIENT_UUID \
-  --kind notice --action none --notice-delivery next_organic_turn \
-  --notice-expires-at EXPIRY_RFC3339 --version SOURCE_VERSION SOURCE_UUID
+cairn work features status --feature next-turn-notices/1
+cairn work features disable --feature next-turn-notices/1 --request-id DISABLE_UUID
 ```
 
-`--kind notice` requires `--action` (`none`, `review`, or `decide`) unless
-`CAIRN_ALLOW_OPTIONAL_NOTICE_ACTION=1`, and requires `--summary` when the source
-body exceeds 280 bytes. An unsupported recipient refuses quiet publication. A queued quiet notice does
-not wake the conversation. Only a fresh, verified owner input admits its bounded
-batch; an API-created user message or an automatic queue turn is not that signal.
-The native integration reads and acknowledges each admitted exact source through
-the normal lifecycle. Late notices remain queued for a later qualifying input.
+Once the status shows zero pending obligations and no unsafe downgrade
+reason, an operator can permanently retire the version. Skip these changes
+if the feature is already retired.
 
-Use `notice-pending` to inspect retained queue state. Under
-[event admission](../event-admission.md), a `queued` quiet notice occupies one
-normal outstanding unit against collection, recipient, and producer-recipient
-limits from publication; admitting it on owner input or releasing it with
-`notice-flush --request-id UUID EVENT_UUID` moves that existing obligation into
-ordinary inbox delivery without a second admission check or rate charge. Supply
-the same connection and sender/session flags as publication when calling
-`notice-flush`. Expiry is a recorded outcome, not an acknowledgement. Disabling
-quiet admission does not turn the remaining queue into a wake request.
+```sh
+cairn work features retire --feature next-turn-notices/1 --request-id RETIRE_UUID
+cairn work features status --feature next-turn-notices/1
+```
 
 ## Inspect historical advice
 
@@ -245,7 +237,7 @@ disabled or retired and their obligations are settled. It retains the schema,
 migration checksum validation, historical reads and maintenance. A binary
 whose schema ceiling is too old will still refuse the database.
 
-For a future wait or quiet-notice transition, stop admission and settle the
+For a future wait transition, stop admission and settle the
 original waits, outbox notices and native holds before retirement. For a work
 projection transition, disable the project bindings before retirement.
 

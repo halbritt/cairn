@@ -177,14 +177,6 @@ func TestMigration095TelemetryAgyReasoningPartialUsageAndReports(t *testing.T) {
 func TestStoppedSessionReceivesZeroDeliveriesAtNextEventAndNextOrganicTurn(t *testing.T) {
 	ctx := context.Background()
 	f := newNativeFixture(t)
-	op := testStore(t, Channel{Principal: "operator-" + f.repo, Operator: true})
-	if err := op.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{
-		RequestID:   uuid.NewString(),
-		FeatureName: "next-turn-notices/1",
-		Status:      "active",
-	}); err != nil {
-		t.Fatal(err)
-	}
 	meta := AgentMetadata{State: "idle", DeliveryMode: "existing-session", Harness: "codex", Project: "cairn", Workspace: "/tmp/w"}
 	agent, err := f.receiver.RegisterAgent(ctx, RegisterAgentRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Binding: "stop-boundary", NativeSessionID: "stop-1", Metadata: meta,
@@ -212,7 +204,7 @@ func TestStoppedSessionReceivesZeroDeliveriesAtNextEventAndNextOrganicTurn(t *te
 	if err == nil {
 		t.Fatal("expected next-organic-turn publish to stopped session to fail")
 	}
-	requireCode(t, err, "UNSUPPORTED_DELIVERY")
+	requireCode(t, err, "FEATURE_RETIRED")
 
 	// Topic publication + manual NextEvent on a stopped session channel must fail with STALE_SESSION (zero delivery).
 	if _, err := f.sender.PublishEvent(ctx, PublishEventRequest{

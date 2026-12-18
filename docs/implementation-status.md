@@ -139,11 +139,9 @@ It does not start, stop, focus, or compact sessions, and replaces the retired
 Work View browser page and `web/workview/` UI (`CAIRN-837`).
 
 Durable waits support the request-response and response-group-closure predicates,
-with a terminal notification outbox. Quiet notices can wait for a verified owner
-input without waking a conversation. Quiet admission currently requires the
-[carried Codex native package](native-owner-origin.md); other harnesses and
-unpatched Codex remain unsupported for this delivery mode. Neither a source
-checkout nor a successful probe installs that package in a running session.
+with a terminal notification outbox. Cairn preserves [quiet notice history](native-owner-origin.md) and refuses
+new next-owner-input delivery requests. Ordinary delivery, deferred notices
+and compact digests remain available.
 
 The `work-advice/1` and `work-artifacts/1` writers are retired. Historical
 advice proposals, application receipts, guarded Undo, artifact links and

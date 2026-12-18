@@ -732,6 +732,13 @@ func (s *Store) publishEventInternalTx(ctx context.Context, tx pgx.Tx, req Publi
 			return AgentEvent{}, err
 		}
 	}
+	// Refuse a retired delivery request before hierarchy routing can
+	// convert an unsupported recipient into a wakeable routine notice.
+	if req.NoticeDelivery == "next_organic_turn" {
+		if err := s.checkWorkWriterSupport("next-turn-notices/1"); err != nil {
+			return AgentEvent{}, err
+		}
+	}
 	if routing != nil && req.NoticeDelivery == "next_organic_turn" {
 		supported, supErr := s.recipientSupportsNextOrganicTurnTx(ctx, tx, req.Repo, req.Destination.Name)
 		if supErr != nil {

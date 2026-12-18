@@ -111,7 +111,7 @@ func TestOrganicClaimAliasRechecksFrozenSource(t *testing.T) {
 
 func retractOrganicClaimSource(t *testing.T, ctx context.Context, source RecordVersionRef) {
 	t.Helper()
-	op, grant := testOperator(t)
+	op, grant := legacyWorkTestOperator(t)
 	preview, err := op.PreviewRetraction(ctx, source.RecordID)
 	if err != nil {
 		t.Fatal(err)

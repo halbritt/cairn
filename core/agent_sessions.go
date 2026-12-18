@@ -265,6 +265,9 @@ func (s *Store) RegisterAgent(ctx context.Context, req RegisterAgentRequest, des
 		}
 
 		if req.LaunchID != "" {
+			if err := s.checkWorkWriterSupport("next-turn-notices/1"); err != nil {
+				return AgentInstance{}, err
+			}
 			if err := validID(req.LaunchID); err != nil {
 				return AgentInstance{}, err
 			}

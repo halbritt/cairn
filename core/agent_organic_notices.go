@@ -168,8 +168,8 @@ func (s *Store) NoticePending(ctx context.Context, req NoticePendingRequest, des
 		oldestAgeSec = &ageSecVal
 	}
 
-	supported := true
-	if agentFilter != "" {
+	supported := s.effectivePolicy().SupportedWorkFeatures["next-turn-notices/1"]
+	if supported && agentFilter != "" {
 		cleanID := strings.TrimPrefix(agentFilter, "agent/")
 		if validID(cleanID) == nil {
 			var executionID string

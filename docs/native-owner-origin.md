@@ -1,30 +1,13 @@
 # Native owner input for quiet notices
 
-> Status: experimental and unmaintained. The `next-turn-notices/1` feature is
-> off by default. It needs a Codex build from the carried Codex 0.166.0 patch
-> and runs only through the Python `scripts/launch-codex-coordination.py`
-> launcher; the Go `cairn-codex-launch` refuses owner-origin options. No
-> in-tree test exercises that launcher. Other harnesses, and Codex without the
-> patch, use ordinary or compact inbox delivery.
+> Historical protocol. The owner retired `next-turn-notices/1` on
+> 2026-12-18 in [decision 0027](decisions/0027-retire-work-advice-and-artifacts.md).
+> The implementation details below describe earlier clients and retained
+> evidence. They apply only to the legacy runtime. For upgrades and older
+> backups, follow [the operator procedure](operator/work-coordination.md#inspect-historical-quiet-notices).
 
-Cairn's quiet notices require a positive observation of a new owner input. The
-supported contract is the carried Codex 0.166.0 patch in
-`patches/codex-owner-origin/`. An ordinary user-role message, `turn_trigger`,
-client name, or caller-selected origin field cannot establish that observation.
-Unpatched Codex and the current Claude, OpenCode, Hermes, and Agy integrations
-have no supported organic-turn capability. They retain ordinary inbox delivery.
-
-The patch is based on upstream `rust-v0.166.0`, commit
-`6ff1e1ca3b30fc8b914720681fcf5fe62e95f856`. It preserves the existing launcher:
-one private Unix app-server, the TUI connected with `--remote`, and independent
-ordinary queue connections. This repository carries source and reproduction
-instructions. It does not install a binary or change a running session.
-
-`next-turn-notices/1` (`cairn work features enable --feature next-turn-notices/1`)
-remains **off by default**: it requires this carried Codex `0.166.0` patch and
-the Python `scripts/launch-codex-coordination.py` launcher (owner-origin launches
-are not ported to the Go `cairn-codex-launch` runtime). Unpatched Codex,
-Claude, OpenCode, Hermes, and Agy integrations retain ordinary/compact inbox delivery.
+Use [ordinary notices and routine deferral](guides/scoped-coordination.md#6-optional-updates-quiet-or-deferred-notices)
+for new work. No patched client can enable quiet delivery on a current store.
 
 ## Trust and input identity
 

@@ -80,12 +80,10 @@ func jsonContains(s, sub string) bool {
 func setupCoordWorkItems(t *testing.T, op *Store, repo, slug string) (WorkProject, uuid.UUID, uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
-	for _, feat := range []string{"coordination-waits/1", "next-turn-notices/1"} {
-		if err := op.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{
-			RequestID: uuid.NewString(), FeatureName: feat, Status: "active",
-		}); err != nil {
-			t.Fatalf("enable %s: %v", feat, err)
-		}
+	if err := op.SetWorkFeatureStatus(ctx, SetWorkFeatureStatusRequest{
+		RequestID: uuid.NewString(), FeatureName: "coordination-waits/1", Status: "active",
+	}); err != nil {
+		t.Fatal(err)
 	}
 	proj, err := op.AddWorkProject(ctx, AddWorkProjectRequest{
 		RequestID: uuid.NewString(), Collection: repo, LocalSlug: slug,

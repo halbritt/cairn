@@ -1,6 +1,7 @@
 # Codex owner-input patch
 
-This bundle supplies `codex.owner-input/1` for Cairn quiet notices on a local
+This historical bundle documents the retired `next-turn-notices/1` protocol.
+It supplies `codex.owner-input/1` for Cairn quiet notices on a local
 Codex TUI served by the coordination launcher. The pinned upstream source is
 `rust-v0.166.0`, commit `6ff1e1ca3b30fc8b914720681fcf5fe62e95f856`.
 

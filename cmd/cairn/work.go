@@ -33,10 +33,14 @@ Subcommands:
   work advice (list|show|reject|undo|profile|policy|control|reconcile|sweep) [FLAGS] [--collection REPO]
   work features (status|enable|disable|retire) [--feature NAME] [--request-id UUID] [--collection REPO]
 
-Features: work-view/1, work-artifacts/1, coordination-waits/1, next-turn-notices/1, work-advice/1
+Available: work-view/1, coordination-waits/1
+Historical: work-artifacts/1, next-turn-notices/1, work-advice/1
 `
 
-const workFeaturesHelp = `cairn work features: manage work coordination features (work-view/1, work-artifacts/1, coordination-waits/1, next-turn-notices/1, work-advice/1)
+const workFeaturesHelp = `cairn work features: manage work coordination features
+
+Available: work-view/1, coordination-waits/1
+Historical: work-artifacts/1, next-turn-notices/1, work-advice/1
 
   work features (status|enable|disable|retire) [--feature NAME] [--request-id UUID] [--collection REPO]
 `

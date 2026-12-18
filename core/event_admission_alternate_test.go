@@ -823,8 +823,8 @@ func TestEventAdmissionEvaluator_ScheduleStoppedAndOrganicAccounting(t *testing.
 	f.activateCapability(t)
 	op := f.operator
 
-	subA := testStore(t, Channel{Principal: "sched-sub-a-" + uuid.NewString(), Repo: repo})
-	subB := testStore(t, Channel{Principal: "sched-sub-b-" + uuid.NewString(), Repo: repo})
+	subA := legacyWorkTestStore(t, Channel{Principal: "sched-sub-a-" + uuid.NewString(), Repo: repo})
+	subB := legacyWorkTestStore(t, Channel{Principal: "sched-sub-b-" + uuid.NewString(), Repo: repo})
 	for _, s := range []*Store{subA, subB} {
 		if _, err := s.SetSubscription(ctx, SubscriptionRequest{RequestID: uuid.NewString(), Repo: repo, Topic: "eval-topic", Active: true}); err != nil {
 			t.Fatal(err)

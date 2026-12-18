@@ -25,7 +25,7 @@ walks through local setup one command at a time.
   [maintain a campaign brief as documentarian](guides/campaign-documentarian.md),
   and [track campaign tickets](guides/campaign-tickets.md).
 - [Operate work coordination](operator/work-coordination.md): inspect Plane work,
-  link exact deliverables, wait for responses and manage quiet notices.
+  link exact deliverables, wait for responses and defer routine notices.
 - [Find an agent and inspect its inbox](guides/swarm-navigation.md) from
   Plant, Line or the CLI directory. See [Swarm View](swarm-view.md) for setup
   and the other screens.
@@ -137,7 +137,7 @@ The feature references below cover behavior, configuration, and failure paths.
 - [Native OpenCode tools](opencode-tools.md)
 - [Installed lifecycle generations](lifecycle-bundles.md)
 - [Fresh Claude settings owner](native-claude-owner.md)
-- [Native owner input for quiet notices](native-owner-origin.md)
+- [Historical quiet notices](native-owner-origin.md)
 - [Start a harness with compact memory](compact-start.md)
 - [Run a harness with an observed compact index](observed-index.md)
 - [Run a harness through an authenticated observer](authenticated-runner.md)

@@ -160,16 +160,10 @@ remains subject to its current scope, sensitivity and forgetting.
 Use a notice for a routine update that needs no reply. Publishing a notice with
 `cairn publish --kind notice` requires `--action none|review|decide` (unless
 `CAIRN_ALLOW_OPTIONAL_NOTICE_ACTION=1` is set), and `--action none` cannot combine with
-`--notice-urgency urgent`. Two existing delivery options keep it from interrupting a
-recipient:
-
-- **Quiet delivery at the next owner input** (`--notice-delivery next_organic_turn
-  --notice-expires-at EXPIRY_RFC3339`). Only a supported Codex native owner binding can
-  receive it; see [native owner input](../native-owner-origin.md). Any other recipient
-  refuses it with `UNSUPPORTED_DELIVERY` and nothing is published. The refusal never falls
-  back to wakeable delivery.
-- **Routine deferral** (`--notice-urgency routine --notice-defer-seconds N`, at most 60).
-  The delivery exists at once but becomes available only after the deferral.
+`--notice-urgency urgent`. To defer a routine notice for up to 60 seconds,
+use `--notice-urgency routine --notice-defer-seconds N`. The delivery exists
+immediately and becomes available after the deferral. The old
+[next-owner-input policy](../native-owner-origin.md) is retired.
 
 Native delivery waits for a supported turn boundary. An urgent notice skips
 routine deferral. For supported harnesses using native delivery with the
