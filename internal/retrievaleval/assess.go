@@ -31,13 +31,14 @@ const assessJudgePrefix = "assess:"
 // AssessReport is the outcome of one assess run. It holds setup and judge
 // names, counts and scores, and no note or question text.
 type AssessReport struct {
-	CandidateSetup  *LiveSetup `json:"candidate_setup,omitempty"`
-	ReferenceSetup  *LiveSetup `json:"reference_setup,omitempty"`
-	SetupComparison string     `json:"setup_comparison,omitempty"`
-	Schema          string     `json:"schema"`
-	CreatedAt       time.Time  `json:"created_at"`
-	Candidate       string     `json:"candidate_system"`
-	Baseline        string     `json:"baseline_system"`
+	PoolBias        []PoolHoldout `json:"pool_bias,omitempty"`
+	CandidateSetup  *LiveSetup    `json:"candidate_setup,omitempty"`
+	ReferenceSetup  *LiveSetup    `json:"reference_setup,omitempty"`
+	SetupComparison string        `json:"setup_comparison,omitempty"`
+	Schema          string        `json:"schema"`
+	CreatedAt       time.Time     `json:"created_at"`
+	Candidate       string        `json:"candidate_system"`
+	Baseline        string        `json:"baseline_system"`
 	// Verdict is one of: better, worse, no meaningful difference, not
 	// enough evidence, no verdict.
 	Verdict    string              `json:"verdict"`
@@ -224,6 +225,8 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 	baseline := fs.String("baseline", "bge-small-worker", "the current setup to compare with")
 	reference := fs.String("reference", "", "compare with the rankings stored in this file instead of a baseline setup; a missing file is recorded from this run (for scheduled checks of the live setup)")
 	channel := fs.String("channel", "hybrid", "deciding ranking: hybrid (what agents get) or dense; both judges and scores the two together, hybrid deciding")
+	baseRerank := fs.String("baseline-rerank", "", "cached reranker label for the baseline")
+	baseDepth := fs.Int("baseline-rerank-depth", 20, "leading baseline results to reorder")
 	rerankLabel := fs.String("rerank", "", "rerank the candidate's ranking with this reranker label (scores cached by the rerank command)")
 	rerankDepth := fs.Int("rerank-depth", 20, "leading results the reranker reorders")
 	judgeNames := fs.String("judges", "", "judges to use, in order of preference (default: the order in judges.json)")
@@ -289,6 +292,12 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		return fmt.Errorf("--margin must be above 0 and at most %.2f", MaxMargin)
 	case *batchPairs < 1 || *known < 0 || *noteBytes < 200 || *fresh < 0 || *maxCalls < 0:
 		return errors.New("--batch-pairs must be at least 1, --known, --fresh and --max-calls at least 0 and --note-bytes at least 200")
+	case *baseRerank != "" && *reference != "":
+		return errors.New("--baseline-rerank cannot be combined with --reference")
+	case *baseRerank != "" && (*baseDepth < 2 || *baseDepth > RankDepth):
+		return fmt.Errorf("--baseline-rerank-depth must be from 2 to %d", RankDepth)
+	case *baseRerank == "" && *baseDepth != 20:
+		return errors.New("--baseline-rerank-depth needs --baseline-rerank")
 	case *rerankLabel != "" && (*rerankDepth < 2 || *rerankDepth > RankDepth):
 		return fmt.Errorf("--rerank-depth must be from 2 to %d", RankDepth)
 	}
@@ -299,7 +308,13 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		}
 		return name
 	}
-	baseNameFor := func(ch string) string { return *baseline + "/" + ch }
+	baseNameFor := func(ch string) string {
+		name := *baseline + "/" + ch
+		if *baseRerank != "" {
+			name += fmt.Sprintf("+rerank:%s@%d", *baseRerank, *baseDepth)
+		}
+		return name
+	}
 	var ref *ReferenceRankings
 	if *reference != "" {
 		var err error
@@ -448,7 +463,7 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 	}
 	setups := map[string]Setup{}
 	specs := []string{*setup}
-	if ref == nil && *reference == "" {
+	if ref == nil && *reference == "" && *baseline != *setup {
 		specs = []string{*baseline, *setup}
 	}
 	for _, spec := range specs {
@@ -505,7 +520,7 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 	}
 	cand := setups[*setup]
 	systems := []system{}
-	candSystems := []system{}
+	candSystems, baseSystems := []system{}, []system{}
 	sources := map[string]string{}
 	for _, ch := range channels {
 		cs := system{name: *setup + "/" + ch, channel: ch, setup: cand.Name(), view: cand.view()}
@@ -514,7 +529,11 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		sources[candNameFor(ch)] = ch + ":" + cand.Name()
 		if ref == nil && *reference == "" {
 			base := setups[*baseline]
-			systems = append(systems, system{name: baseNameFor(ch), channel: ch, setup: base.Name(), view: base.view()})
+			bs := system{name: *baseline + "/" + ch, channel: ch, setup: base.Name(), view: base.view()}
+			baseSystems = append(baseSystems, bs)
+			if bs.name != cs.name {
+				systems = append(systems, bs)
+			}
 			sources[baseNameFor(ch)] = ch + ":" + base.Name()
 		}
 	}
@@ -537,25 +556,39 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		rankings[candName] = lists
 		delete(rankings, base)
 		sources[candName] = "rerank:" + *rerankLabel
-	} else if *rerankLabel != "" {
-		// addReranked returns the systems it was given, then the reranked
-		// ones.
-		added, err := addReranked(*data, *rerankLabel, strconv.Itoa(*rerankDepth), corpus, active, candSystems, rankings, nil)
-		if err == nil {
-			added = added[len(candSystems):]
+	} else {
+		for _, side := range []struct {
+			systems      []system
+			setup, label string
+			depth        int
+			name         func(string) string
+		}{
+			{candSystems, *setup, *rerankLabel, *rerankDepth, candNameFor},
+			{baseSystems, *baseline, *baseRerank, *baseDepth, baseNameFor},
+		} {
+			if side.label == "" {
+				continue
+			}
+			// addReranked names transient lists by depth only. Isolate the
+			// two sides when different models reorder the same base list.
+			lists := map[string][][]string{}
+			for _, sys := range side.systems {
+				lists[sys.name] = rankings[sys.name]
+			}
+			added, err := addReranked(*data, side.label, strconv.Itoa(side.depth), corpus, active, side.systems, lists, nil)
+			if err != nil {
+				return finish("no verdict", fmt.Sprintf("%v; run rerank --label %s --setup %s --depth %d first", err, side.label, side.setup, side.depth))
+			}
+			for _, sys := range added[len(side.systems):] {
+				name := side.name(sys.channel)
+				rankings[name] = lists[sys.name]
+				sources[name] = "rerank:" + side.label
+			}
 		}
-		if err == nil && len(added) != len(candSystems) {
-			err = fmt.Errorf("reranker %s gave %d systems", *rerankLabel, len(added))
-		}
-		if err != nil {
-			return finish("no verdict", fmt.Sprintf("%v; run rerank --label %s --setup %s --depth %d first", err, *rerankLabel, *setup, *rerankDepth))
-		}
-		// A reranked system takes the candidate's name, which names the
-		// reranker.
-		for i, s := range added {
-			rankings[candNameFor(channels[i])] = rankings[s.name]
-			delete(rankings, s.name)
-			sources[candNameFor(channels[i])] = "rerank:" + *rerankLabel
+		for _, sys := range systems {
+			if _, keep := sources[sys.name]; !keep {
+				delete(rankings, sys.name)
+			}
 		}
 	}
 	if live != nil {
@@ -721,6 +754,14 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 		decide := map[string][][]string{cn: pick(cn, scored), bn: pick(bn, scored)}
 		res := scoreChannel(decide, cn, bn, qrels, byBody, scored, canon, rep.Judges, *resamples, *seed, *margin)
 		res.Channel = ch
+		rescore := func(l *Labels) map[string][]QuestionScores { return scoreAll(decide, l, scored, canon) }
+		res.PoolBias, err = poolBias(*data, corpus, []system{{name: cn}, {name: bn}}, scored, byBody, rescore(byBody), rescore,
+			func(pair [2]string, scores map[string][]QuestionScores) Comparison {
+				return Compare(cn, bn, MetricNDCG, column(scores[cn], MetricNDCG), column(scores[bn], MetricNDCG), *resamples, *seed, *margin)
+			}, [][2]string{{cn, bn}}, *resamples, *seed)
+		if err != nil {
+			return err
+		}
 		switch {
 		case judgeErr != nil:
 			res.Verdict, res.Reason = "no verdict", fmt.Sprintf("judging stopped: %v; %d pairs still unjudged; what was judged is kept, and the same command continues", judgeErr, res.StillUnjudged)
@@ -734,6 +775,7 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 			results = append(results, res)
 			continue
 		}
+		rep.PoolBias = res.PoolBias
 		rep.Comparison, rep.Systems, rep.Sensitivity = res.Comparison, res.Systems, res.Sensitivity
 		rep.Pairs["still_unjudged"] = res.StillUnjudged
 		rep.Verdict, rep.Reason = res.Verdict, res.Reason
@@ -745,6 +787,7 @@ func runAssess(ctx context.Context, fs *flag.FlagSet, data *string, rest []strin
 
 // ChannelResult is the comparison of one channel.
 type ChannelResult struct {
+	PoolBias      []PoolHoldout         `json:"pool_bias,omitempty"`
 	Channel       string                `json:"channel"`
 	Candidate     string                `json:"candidate_system"`
 	Baseline      string                `json:"baseline_system"`
@@ -1727,6 +1770,19 @@ func valueOr(s, def string) string {
 	return s
 }
 
+func writeAssessHoldouts(w io.Writer, rows []PoolHoldout) {
+	if len(rows) == 0 {
+		fmt.Fprintln(w, "\nNo source holdout available. Check the original pool and its source labels.")
+		return
+	}
+	fmt.Fprintln(w, "\nLeave one source out. Differences are candidate minus baseline nDCG@10.\n\n| Source removed | Relevant bodies removed | With | Without | Sign or verdict changed |\n|---|---:|---:|---:|---|")
+	for _, row := range rows {
+		for _, c := range row.Comparisons {
+			fmt.Fprintf(w, "| %s | %d | %+.3f (%s) | %+.3f (%s) | %t |\n", row.Source, row.Removed, c.With, c.VerdictWith, c.Without, c.VerdictWithout, c.Changed)
+		}
+	}
+}
+
 func writeAssessMarkdown(w io.Writer, r *AssessReport) {
 	fmt.Fprintf(w, "# Retrieval assessment: %s against %s\n\n", r.Candidate, r.Baseline)
 	fmt.Fprintf(w, "Verdict: **%s**. %s.\n\n", r.Verdict, r.Reason)
@@ -1757,6 +1813,9 @@ func writeAssessMarkdown(w io.Writer, r *AssessReport) {
 	for _, f := range r.Fallbacks {
 		fmt.Fprintf(w, "- Fallback: %s.\n", f)
 	}
+	if r.Comparison != nil {
+		writeAssessHoldouts(w, r.PoolBias)
+	}
 	writeSensitivity(w, "Judge sensitivity (deciding comparison rescored):", r.Sensitivity, r.Candidate, r.Baseline)
 	for _, o := range r.Also {
 		fmt.Fprintf(w, "\nAlso %s: %s against %s: **%s**. %s.\n", o.Channel, o.Candidate, o.Baseline, o.Verdict, o.Reason)
@@ -1764,6 +1823,9 @@ func writeAssessMarkdown(w io.Writer, r *AssessReport) {
 			if iv, ok := o.Systems[name]; ok {
 				fmt.Fprintf(w, "- %s: nDCG@10 %.3f [%.3f, %.3f]\n", name, iv.Mean, iv.Low, iv.High)
 			}
+		}
+		if o.Comparison != nil {
+			writeAssessHoldouts(w, o.PoolBias)
 		}
 		writeSensitivity(w, "Judge sensitivity:", o.Sensitivity, o.Candidate, o.Baseline)
 	}

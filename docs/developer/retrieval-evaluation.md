@@ -239,9 +239,22 @@ example a reranked setup against the current setup's plain ranking.
 ```sh
 cairn-retrieval-eval assess --setup qwen3-q8 --baseline bge-small-worker
 cairn-retrieval-eval assess --setup qwen3-q8 --rerank qwen3-rerank --rerank-depth 20
+cairn-retrieval-eval assess --setup qwen3-q8 --rerank qwen3-rerank --rerank-depth 50 \
+  --baseline qwen3-q8 --baseline-rerank qwen3-rerank --baseline-rerank-depth 20
 ```
 
-It runs these steps and needs no person:
+The third command compares two depths using one cache. Use a different
+`--baseline-rerank` label to compare two rerankers. Both caches must cover
+the requested depths. The baseline reranker cannot be combined with a
+stored reference.
+
+The report repeats each comparison after dropping the relevant bodies that
+only one source family contributed to the judging pool. As in `score`, the
+two depths of one reranker share a family. A sign or verdict change indicates
+sensitivity to those labels. This check leaves the main verdict intact.
+Without the original pool, the report says the check is unavailable.
+
+The command runs unattended.
 
 1. Refuses to start unless every note of the snapshot is recorded as
    shareable and repository-scoped (see [Take a snapshot](#take-a-snapshot)).

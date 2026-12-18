@@ -1043,3 +1043,82 @@ func TestAssessWithAReranker(t *testing.T) {
 		t.Fatalf("pairs %v", rep.Pairs)
 	}
 }
+
+func TestAssessPairedRerankAndHoldout(t *testing.T) {
+	data := assessFixture(t)
+	writeJudges(t, data, fakeJudge("fake-a", "vendor-a"))
+	t.Setenv("RETRIEVALEVAL_FAKE_JUDGE", "ok")
+	questions, err := readJSONL[Question](filepath.Join(data, questionsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadCorpus(filepath.Join(data, "snapshot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A complete pool file lets the scorer combine the original sources
+	// with the work assess adds in the supplement.
+	pool := []PoolEntry{}
+	for i, q := range questions {
+		pool = append(pool, PoolEntry{QuestionID: q.ID, Candidates: []PoolCandidate{{RecordID: fmt.Sprintf("n%02d-0", i), Sources: []string{"keyword"}}}})
+	}
+	if err := writeJSONL(filepath.Join(data, poolFile), pool); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrivateDir(rerankDir(data)); err != nil {
+		t.Fatal(err)
+	}
+	for _, label := range []string{"promote", "demote"} {
+		cfg := RerankConfig{Schema: rerankSchema, Label: label, Model: "fake-" + label, QueryTemplate: "{query}", WindowBytes: 1000, StrideBytes: 800}
+		if err := writeJSON(filepath.Join(rerankDir(data), label+".json"), cfg); err != nil {
+			t.Fatal(err)
+		}
+		cache, err := LoadRerankCache(data, label)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []rerankLine
+		for i, q := range questions {
+			for _, n := range c.Notes {
+				score := 0.0
+				if n.RecordID == fmt.Sprintf("u%02d", i) {
+					score = 1
+					if label == "demote" {
+						score = -1
+					}
+				}
+				lines = append(lines, rerankLine{Query: cache.query(q.Query), Body: n.BodySHA256, Score: score, Windows: 1})
+			}
+		}
+		if err := cache.appendScores(lines); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ label, depth string }{{"demote", "20"}, {"promote", "2"}} {
+		_, out, err := runAssessTest(t, data, "--baseline", "cand", "--rerank", "promote", "--rerank-depth", "20", "--baseline-rerank", tc.label, "--baseline-rerank-depth", tc.depth)
+		if err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		report := readReport(t, data, "cand_dense+rerank:promote@20--vs--cand_dense+rerank:"+tc.label+"@"+tc.depth)
+		if report.Comparison == nil || report.Comparison.Difference.N != 20 || !strings.Contains(out, "Leave one source out") {
+			t.Fatalf("paired comparison missing: %s", out)
+		}
+		found := false
+		for _, h := range report.PoolBias {
+			if h.Source == "rerank:promote" && h.Removed == 20 && len(h.Comparisons) == 1 {
+				found = true
+				if tc.label == "demote" && h.Comparisons[0].With == h.Comparisons[0].Without {
+					t.Fatal("holdout ignored source-only grades")
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("missing reranker holdout: %s", out)
+		}
+	}
+	for _, args := range [][]string{{"--baseline-rerank", "promote", "--baseline-rerank-depth", "1"}, {"--baseline-rerank", "promote", "--reference", "missing"}, {"--baseline", "cand", "--baseline-rerank", "promote", "--rerank", "promote"}} {
+		if _, _, err := runAssessTest(t, data, args...); err == nil {
+			t.Fatalf("accepted invalid pair %v", args)
+		}
+	}
+}
