@@ -20,10 +20,14 @@ one published in the disposable store.
    response caused by it, carrying the exact result version and body. The
    closed request is never claimed, never written to an inbox context and
    never reaches the model.
-   Not shown here: a claimed lease that expires. A native session keeps a
-   claimed delivery after its lease expires and accepts a late completion
-   (core/agent_events.go eventLease); the hook stops reminding after a
-   STALE_LEASE renewal (coordination/session.go), which Go tests cover.
+   Claimed lease (Claude Code): the fixture expires one claimed delivery
+   of its own synthetic event in its own disposable database. "late": the
+   model has read the source; the lease expires; its finish_reply is still
+   accepted, marked late, because the session's attempt holds the delivery.
+   "stale": the lease expires as soon as the request is delivered; renewing
+   that exact claim with the session's credentials is refused STALE_LEASE;
+   the turn ends without acting, nothing is completed, and the request is
+   neither claimed again nor shown to the model again.
 8. Migration. In another empty account an older Cairn route is set up with
    the client's or Cairn's own tool: `cairn connect` for Codex, and
    `claude mcp add-json --scope user` for Claude Code. The plugin install is
@@ -40,6 +44,7 @@ byte, a switch before approval).
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -85,16 +90,18 @@ def assert_delivered(seen):
             f"delivery {seen['state']} after {seen['attempts']} attempts")
     require(seen["source_read"] and seen["settled"], "the model did not read the source and settle it")
     reply = seen.get("reply") or {}
-    require(reply.get("count") == 1 and reply.get("matches_result") and reply.get("body") == RESULT,
+    require(reply.get("count") == 1 and reply.get("to_sender") is True and reply.get("matches_result")
+            and reply.get("body") == RESULT,
             f"the sender did not receive exactly one reply caused by the request with the result: {reply}")
 
 
 def assert_not_delivered(seen):
     require(not seen["context"], "an inbox context was written for the request")
     require(not seen["in_model"], "the request reached the model")
-    # Never claimed: still pending, or failed by Cairn when its admission
+    # Never claimed: still pending, or failed by Cairn because its admission
     # window closed, with no attempt either way.
-    require(seen["attempts"] == 0 and seen["state"] in ("pending", "failed"),
+    require(seen["attempts"] == 0 and (seen["state"] == "pending" or
+                                      (seen["state"] == "failed" and seen.get("code") == "admission_expired")),
             f"delivery {seen['state']} ({seen.get('code')}) after {seen['attempts']} attempts")
 
 
@@ -207,19 +214,38 @@ class Inbox:
         config = json.loads(Path(record["generation"]["coordination_config"]["path"]).read_text())
         self.state_dir = Path(config["state_dir"])
         self.done = threading.Event()
+        self.publishing, self.published = threading.Lock(), False
+
+    def publish_once(self):
+        """Publish on the first marked request only. Claude Code may send
+        two model requests at once, and only one may publish."""
+        with self.publishing:
+            if self.published:
+                return False
+            self.published = True
+            self.publish()
+            return True
 
     def publish(self):
+        target = self.session()
+        self.publish_requests(target)
+
+    def session(self):
         deadline = time.monotonic() + 10
         while True:
             agents = self.f.host.command(["agents", "list", "--socket", str(self.f.host.socket),
                                           "--token-file", str(self.f.host.token(self.account.client)),
                                           "--harness", self.account.client], label="agents list")["agents"]
             target = [a for a in agents if a.get("native_session_id") == self.native]
-            if target or time.monotonic() > deadline:
+            busy = len(target) == 1 and target[0]["metadata"].get("state") == "busy"
+            if busy or time.monotonic() > deadline:
                 break
             time.sleep(0.5)
         require(len(target) == 1, f"session {self.native} registered {len(target)} times: {agents}")
         require(target[0]["metadata"].get("state") == "busy", f"session not busy: {target[0]['metadata']}")
+        return target[0]
+
+    def publish_requests(self, target):
         closes = datetime.now(timezone.utc) + timedelta(seconds=WINDOW)
         for name, body, extra in (("closed", CLOSED, dict(admission_expires_at=closes.isoformat())), ("live", LIVE, {})):
             source = self.f.host.agent("sender", "create", dict(request_id=str(uuid.uuid4()), draft=dict(
@@ -227,7 +253,7 @@ class Inbox:
                 claim_type="self", sensitivity="shareable")))
             event = self.f.host.agent("sender", "event-publish", dict(
                 request_id=str(uuid.uuid4()), kind="request", ref=dict(record_id=source["record_id"], version=source["version"]),
-                destination=dict(type="agent", name=target[0]["inbox"]), **extra))
+                destination=dict(type="agent", name=target["inbox"]), **extra))
             self.sent[name] = dict(event, source=source)
         # The sender's own inbox, as the request named it.
         inspected = self.f.host.agent("sender", "event-status", args=(self.sent["live"]["event_id"],))
@@ -249,8 +275,7 @@ class Inbox:
         """The next action: ("publish"|"end"|"read"|"complete"|"final", command)."""
         with self.lock:
             self.texts.append(text)
-        if not self.sent:
-            self.publish()
+        if self.publish_once():
             return "end", None
         path, context = self.context("live")
         if path is None or str(path) not in text:
@@ -366,6 +391,11 @@ def claude_inbox(fixture, binary):
     require(installed.get("inbox") and account.status(install_id).get("state") == "active",
             f"claude install has no active inbox: {installed}")
     inbox = Inbox(fixture, account, install_id)
+    return inbox_evidence(inbox, claude_session(fixture, account, inbox))
+
+
+def claude_session(fixture, account, inbox):
+    """One print-mode Claude Code run against the stand-in; its tool results."""
     provider = ClaudeProvider(inbox)
     inbox.native = str(uuid.uuid4())
     env = dict(account.env, ANTHROPIC_BASE_URL=provider.url)
@@ -375,10 +405,10 @@ def claude_inbox(fixture, binary):
                                "--permission-mode", "dontAsk", "--max-turns", "8", "--",
                                "DELIVERYMARK: finish this task."], cwd=account.work, env=env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
-        (fixture.root / "claude-inbox-stdout.jsonl").write_text(proc.stdout)
+        (fixture.root / f"claude-{account.part}-stdout.jsonl").write_text(proc.stdout)
         require(proc.returncode == 0, f"claude exited {proc.returncode}: {proc.stderr[-1500:]}")
         require(not provider.failures, f"stand-in model: {provider.failures}")
-        return inbox_evidence(inbox, provider.results)
+        return provider.results
     finally:
         provider.close()
 
@@ -454,6 +484,136 @@ def inbox_evidence(inbox, results):
     require(fails(assert_not_delivered, live), "the not-delivered assertion passed for the handled request")
     return dict(delivered=live, closed_window=closed, controls=dict(delivered_rejects_closed=True,
                                                                     not_delivered_rejects_handled=True))
+
+
+# Item 4, claimed lease: a request the session has claimed, whose lease then
+# expires. The fixture expires exactly that one claim in its own disposable
+# database, through the host's SQL helper, as check_agent_coordination does.
+
+LEASED = "Plugin delivery fixture: this request's lease expires after it is claimed."
+UUID_TEXT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def expire_claim(fixture, event_id):
+    """Move one claimed delivery's lease into the past: only a leased
+    delivery of this run's own synthetic event, in this fixture's database."""
+    require(UUID_TEXT.fullmatch(event_id or ""), f"not an event UUID: {event_id}")
+    rows = fixture.host.sql(
+        "UPDATE cairn.agent_delivery d SET lease_until=clock_timestamp()-interval '1 second' "
+        "FROM cairn.agent_event e WHERE e.event_id=d.event_id AND d.state='leased' "
+        f"AND e.event_id='{event_id}' AND e.repo='{fixture.repo}' RETURNING d.delivery_id")
+    lines = rows.splitlines()
+    require(len(lines) == 2 and UUID_TEXT.fullmatch(lines[0]) and lines[1] == "UPDATE 1",
+            f"expired {rows!r} for {event_id}")
+    return lines[0]
+
+
+class LeaseInbox(Inbox):
+    """late: read the source, expire the lease, then finish. stale: expire
+    the lease as soon as the request is delivered, renew that exact claim
+    with the session's credentials, and end the turn without acting."""
+
+    def __init__(self, fixture, account, install_id, mode):
+        super().__init__(fixture, account, install_id)
+        self.mode, self.expired, self.after = mode, None, []
+
+    def publish(self):
+        target = self.session()
+        source = self.f.host.agent("sender", "create", dict(request_id=str(uuid.uuid4()), draft=dict(
+            kind="note", body=LEASED, scope=dict(repo=self.f.repo, task_id="*", run_id="*"),
+            claim_type="self", sensitivity="shareable")))
+        event = self.f.host.agent("sender", "event-publish", dict(
+            request_id=str(uuid.uuid4()), kind="request", ref=dict(record_id=source["record_id"], version=source["version"]),
+            destination=dict(type="agent", name=target["inbox"])))
+        self.sent["lease"] = dict(event, source=source)
+
+    def step(self, text, results):
+        with self.lock:
+            self.texts.append(text)
+        if self.publish_once():
+            return "end", None
+        path, context = self.context("lease")
+        if path is None or str(path) not in text:
+            return "end", None
+        if self.expired is not None:
+            # Every request after the expiry: how often it names the context.
+            self.after.append(text.count(str(path)))
+        if self.mode == "stale":
+            if self.expired is None:
+                self.expired = dict(delivery=expire_claim(self.f, context["event_id"]), mentions=text.count(str(path)))
+                self.expired["renewal"] = self.renew(context)
+            return "end", None
+        if "source" not in results:
+            return "read", "printf %s " + shlex.quote(json.dumps(context["read_input"])) + " | " + shlex.join(context["read"])
+        if "completion" not in results:
+            if self.expired is None:
+                self.expired = dict(delivery=expire_claim(self.f, context["event_id"]), mentions=text.count(str(path)))
+            return "complete", "printf %s " + shlex.quote(RESULT) + " | " + shlex.join(context["finish_reply"])
+        self.done.set()
+        return "final", None
+
+    def renew(self, context):
+        """Renew exactly this claim with the session's own credentials, as
+        the hook would: an expired lease must be refused."""
+        refused = self.f.host.agent(self.account.client, "event-renew", dict(
+            delivery_id=context["delivery_id"], lease_id=context["lease_id"], lease_seconds=60),
+            session=dict(agent_id=context["agent_id"], execution_id=context["execution_id"]), expected=None)
+        return dict(status=refused.get("status"), message=(refused.get("message") or "")[:200])
+
+    def lease_evidence(self, results):
+        event = self.sent["lease"]["event_id"]
+        delivery = (self.f.host.agent("sender", "event-status", args=(event,)).get("deliveries") or [{}])[0]
+        path, context = self.context("lease")
+        contexts = [p for p in (self.state_dir / "inbox").glob("*.json")
+                    if p == path or json.loads(p.read_text()).get("event_id") == event]
+        finished = {}
+        if "completion" in results:
+            finished = (_successful_response(results["completion"]) or {}).get("data") or {}
+        expired = self.expired or {}
+        return dict(mode=self.mode, expired=bool(expired) and expired["delivery"] == (context or {}).get("delivery_id"),
+                    expired_delivery=expired.get("delivery"), renewal=expired.get("renewal"),
+                    state=delivery.get("state"), attempts=delivery.get("attempts"), late=delivery.get("late"),
+                    code=delivery.get("code"), contexts=len(contexts), mentions_after_expiry=self.after,
+                    completion_committed=bool(finished.get("completion_committed")),
+                    reply_committed=bool(finished.get("reply_committed")))
+
+
+def assert_late_completion(seen):
+    """Completed after its lease expired, while the session's own attempt
+    still held it: handled once, marked late, one attempt, one context."""
+    require(seen["expired"] and seen["completion_committed"] and seen["reply_committed"],
+            f"late completion not committed: {seen}")
+    require(seen["state"] == "handled" and seen["late"] is True and seen["attempts"] == 1 and seen["contexts"] == 1,
+            f"late completion: {seen}")
+
+
+def assert_stale_not_redelivered(seen):
+    """Expired before any action: renewing that exact claim with the
+    session's credentials is refused STALE_LEASE, nothing is completed late,
+    and the request is neither claimed again nor shown to the model again."""
+    require(seen["expired"] and not seen["completion_committed"] and not seen["late"], f"stale claim: {seen}")
+    require((seen.get("renewal") or {}).get("status") == "STALE_LEASE", f"renewal not refused STALE_LEASE: {seen}")
+    require(seen["state"] != "handled" and seen["attempts"] == 1 and seen["contexts"] == 1,
+            f"stale claim was handled or claimed again: {seen}")
+    require(all(n <= seen.get("mentions_at_expiry", 1) for n in seen["mentions_after_expiry"]),
+            f"the request was shown again after its lease expired: {seen}")
+
+
+def claude_claimed_lease(fixture, binary):
+    out = {}
+    for mode in ("late", "stale"):
+        account = Account(fixture, "claude", binary, "lease-" + mode)
+        install_id = account.install()["id"]
+        inbox = LeaseInbox(fixture, account, install_id, mode)
+        results = claude_session(fixture, account, inbox)
+        seen = inbox.lease_evidence(results)
+        seen["mentions_at_expiry"] = (inbox.expired or {}).get("mentions", 0)
+        out[mode] = seen
+    assert_late_completion(out["late"])
+    assert_stale_not_redelivered(out["stale"])
+    require(fails(assert_late_completion, out["stale"]), "the late-completion check passed for the stale claim")
+    require(fails(assert_stale_not_redelivered, out["late"]), "the stale check passed for the late completion")
+    return out
 
 
 # Item 8: switch from an older route and undo it.
@@ -544,6 +704,8 @@ def run_delivery_and_migration(fixture, client, binary):
     started = time.monotonic()
     out = {}
     out["4_inbox"] = (claude_inbox if client == "claude" else codex_inbox)(fixture, binary)
+    if client == "claude":
+        out["4_claimed_lease"] = claude_claimed_lease(fixture, binary)
     out["8_switch_undo"] = migration(fixture, client, binary)
     out["seconds"] = round(time.monotonic() - started, 1)
     return out

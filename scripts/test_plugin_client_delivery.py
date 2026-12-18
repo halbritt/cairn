@@ -26,7 +26,7 @@ class DeliveredTest(unittest.TestCase):
 
     def test_rejects_a_missing_or_wrong_reply(self):
         for reply in (None, dict(REPLY, count=0), dict(REPLY, count=2), dict(REPLY, matches_result=False),
-                      dict(REPLY, body="Another result.")):
+                      dict(REPLY, body="Another result."), dict(REPLY, to_sender=False), dict(REPLY, to_sender=None)):
             with self.subTest(reply=reply):
                 self.assertTrue(pcd.fails(pcd.assert_delivered, dict(HANDLED, reply=reply)))
 
@@ -41,7 +41,7 @@ class NotDeliveredTest(unittest.TestCase):
 
     def test_rejects_any_sign_of_delivery(self):
         for change in (dict(context=True), dict(in_model=True), dict(attempts=1), dict(state="leased"),
-                       dict(state="handled")):
+                       dict(state="handled"), dict(code="processing_failed"), dict(code=None)):
             with self.subTest(change=change):
                 self.assertTrue(pcd.fails(pcd.assert_not_delivered, dict(NEVER, **change)))
 
@@ -84,6 +84,36 @@ class RouteEntryTest(unittest.TestCase):
             self.assertEqual(pcd.route_entry("codex", [codex]), {"command": "c", "args": ["mcp"]})
             codex.write_text('model = "m"\n')
             self.assertIsNone(pcd.route_entry("codex", [codex]))
+
+
+LATE = dict(mode="late", expired=True, renewal=None, state="handled", attempts=1, late=True, code=None, contexts=1,
+            mentions_after_expiry=[], completion_committed=True, reply_committed=True)
+STALE = dict(mode="stale", expired=True, renewal=dict(status="STALE_LEASE"), state="failed", attempts=1, late=None,
+             code="processing_failed", contexts=1, mentions_after_expiry=[], completion_committed=False,
+             reply_committed=False, mentions_at_expiry=4)
+
+
+class ClaimedLeaseTest(unittest.TestCase):
+    def test_accepts_each_case(self):
+        pcd.assert_late_completion(LATE)
+        pcd.assert_stale_not_redelivered(STALE)
+
+    def test_late_rejects_on_time_repeat_or_uncorrelated(self):
+        for change in (dict(late=False), dict(late=None), dict(attempts=2), dict(contexts=2), dict(expired=False),
+                       dict(state="failed"), dict(reply_committed=False)):
+            with self.subTest(change=change):
+                self.assertTrue(pcd.fails(pcd.assert_late_completion, dict(LATE, **change)))
+
+    def test_stale_rejects_renewal_completion_or_redelivery(self):
+        for change in (dict(renewal=dict(status="OK")), dict(renewal=None), dict(state="handled"),
+                       dict(completion_committed=True), dict(late=True), dict(attempts=2), dict(contexts=2),
+                       dict(mentions_after_expiry=[5]), dict(expired=False)):
+            with self.subTest(change=change):
+                self.assertTrue(pcd.fails(pcd.assert_stale_not_redelivered, dict(STALE, **change)))
+
+    def test_each_case_fails_the_other(self):
+        self.assertTrue(pcd.fails(pcd.assert_late_completion, STALE))
+        self.assertTrue(pcd.fails(pcd.assert_stale_not_redelivered, LATE))
 
 
 class FailsTest(unittest.TestCase):
