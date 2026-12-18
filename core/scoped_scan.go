@@ -88,7 +88,8 @@ func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, 
 	// Read APIs can open older stores while migration 119 is pending.
 	if scan != nil {
 		var large bool
-		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM public.cairn_migration WHERE version=119)
+		err := tx.QueryRow(ctx, `SELECT current_setting('server_encoding')='UTF8'
+ AND EXISTS(SELECT FROM public.cairn_migration WHERE version=119)
  AND EXISTS(SELECT 1`+scopedRecords+` AND `+scanVisible+` OFFSET $5)`, scope.Repo, scope.TaskID, scope.RunID, dest.AllowLocal, candidateReadChunkSize).Scan(&large)
 		if err != nil {
 			return nil, 0, err
