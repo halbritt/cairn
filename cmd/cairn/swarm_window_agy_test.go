@@ -107,6 +107,9 @@ type agyStep struct {
 	absent  bool
 	format  int
 	meta    []byte
+	// Values that replace those of the row, by column number: a column of
+	// another storage class than the client writes.
+	columns map[int]any
 }
 
 func (step agyStep) metadata() []byte {
@@ -154,7 +157,11 @@ func (store agyStore) build(t *testing.T) []byte {
 		case step.message != nil:
 			payload = step.message
 		}
-		rows = append(rows, agyRow{key, agyRecord(nil, step.kind, 3, 0, step.metadata(), nil, nil, nil, nil, payload, step.format)})
+		values := []any{nil, step.kind, 3, 0, step.metadata(), nil, nil, nil, nil, payload, step.format}
+		for column, value := range step.columns {
+			values[column] = value
+		}
+		rows = append(rows, agyRow{key, agyRecord(values...)})
 		entries = append(entries, [2]int{step.kind, int(key)})
 	}
 	fixture.table(steps, rows, store.perLeaf)

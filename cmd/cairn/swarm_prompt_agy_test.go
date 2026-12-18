@@ -624,3 +624,87 @@ func TestSwarmPromptAgyReadsStoreWrittenBySQLite(t *testing.T) {
 		t.Fatalf("checkpointed store: %+v, %v, %q", got, found, reason)
 	}
 }
+
+// The start is in the first rows of the steps table, from row key 0. A store
+// whose row 0 is missing has no start there, whatever follows.
+func TestSwarmPromptAgyMissingRowEndsTheSearch(t *testing.T) {
+	reader := newAgyStartReader(t)
+	reader.write(t, agyStore{firstStep: 1, steps: []agyStep{agyMessageStep(1, 300, agyStartSender, "invented task")}})
+	if got, found, reason := reader.read(t.Context()); found || reason != "" || got != (swarmAgyStart{}) {
+		t.Fatalf("start = %+v, found = %v, reason = %q, want none", got, found, reason)
+	}
+}
+
+// A step type, step payload or step format of another storage class than the
+// client writes is refused; it is not passed over or read as the one it
+// should be.
+func TestSwarmPromptAgyColumnClasses(t *testing.T) {
+	message := agyStepPayload(101, 114, agySystemMessage(300, "agent_message", agyAgentMessage(agyStartSender, "invented task")))
+	for _, scenario := range []struct {
+		name    string
+		columns map[int]any
+	}{
+		{"a step type that is text", map[int]any{1: "101"}},
+		{"a step type that is a blob", map[int]any{1: []byte{101}}},
+		{"a payload that is text", map[int]any{9: string(message)}},
+		{"a payload that is a number", map[int]any{9: 7}},
+		{"a format that is text", map[int]any{10: "0"}},
+		{"a format that is a blob", map[int]any{10: []byte{0}}},
+		{"a format that is null", map[int]any{10: nil}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			step := agyMessageStep(1, 300, agyStartSender, "invented task")
+			step.columns = scenario.columns
+			reader := newAgyStartReader(t)
+			// The step lies between the client's own step and a valid start,
+			// so that passing over it would find that start.
+			reader.write(t, agyStore{steps: []agyStep{agyPrefaceStep(0), step, agyMessageStep(2, 300, agyStartOther, "another invented task")}})
+			if got, found, reason := reader.read(t.Context()); found || got != (swarmAgyStart{}) || reason != string(swarmAgyBadStep) {
+				t.Fatalf("start = %+v, found = %v, reason = %q, want %q", got, found, reason, swarmAgyBadStep)
+			}
+		})
+	}
+}
+
+// Only a step time that is in another encoding leaves the start without a
+// time. Any other failure of the time reading refuses the store, as the
+// reading would refuse it anywhere else.
+func TestSwarmPromptAgyStepTimeFailure(t *testing.T) {
+	step := agyMessageStep(1, 300, agyStartSender, "invented task")
+	// 70,000 fields of two bytes before the time: few bytes, one fetch each.
+	step.meta = append(bytes.Repeat(agyNumber(7, 1), 70000), agyBytes(1, agyNumber(1, 1795939200))...)
+	reader := newAgyStartReader(t)
+	reader.write(t, agyStore{steps: []agyStep{agyPrefaceStep(0), step}})
+	if got, found, reason := reader.read(t.Context()); found || got != (swarmAgyStart{}) || reason != string(swarmAgyTooLarge) {
+		t.Fatalf("start = %+v, found = %v, reason = %q, want %q", got, found, reason, swarmAgyTooLarge)
+	}
+}
+
+// The last sender field of an agent message decides, as in a protobuf
+// decoder. A later one that is no conversation ID leaves no sender.
+func TestSwarmPromptAgyLastSenderDecides(t *testing.T) {
+	for _, scenario := range []struct {
+		name    string
+		senders []string
+		want    string
+	}{
+		{"a conversation ID, then another text", []string{agyStartSender, "agent-3302"}, ""},
+		{"a conversation ID, then one of another length", []string{agyStartSender, agyStartSender + "0"}, ""},
+		{"another text, then a conversation ID", []string{"agent-3302", agyStartSender}, agyStartSender},
+		{"two conversation IDs", []string{agyStartOther, agyStartSender}, agyStartSender},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			var fields [][]byte
+			for _, sender := range scenario.senders {
+				fields = append(fields, agyBytes(3, []byte(sender)))
+			}
+			agent := bytes.Join(append(fields, agyBytes(4, []byte("invented task"))), nil)
+			step := agyStep{kind: 101, created: agyTime(1), message: agyStepPayload(101, 114, agySystemMessage(300, "agent_message", agent))}
+			reader := newAgyStartReader(t)
+			reader.write(t, agyStore{steps: []agyStep{agyPrefaceStep(0), step}})
+			if got, found, reason := reader.read(t.Context()); reason != "" || !found || got.Line != "invented task" || got.Sender != scenario.want {
+				t.Fatalf("start = %+v, found = %v, reason = %q, want sender %q", got, found, reason, scenario.want)
+			}
+		})
+	}
+}
