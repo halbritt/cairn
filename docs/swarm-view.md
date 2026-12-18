@@ -620,8 +620,8 @@ or paste an exact record ID. Text search ignores case and treats characters
 like `%` and `_` literally. Choose a kind such as **Decision** to narrow the
 list. **Reset** clears both filters.
 
-Open a result to read the full text and see its version, date, writer, scope
-and visibility. **Copy ID** gives you a reference to share with an agent.
+Open a result to read the full text and see its version, date, writer and scope.
+**Copy ID** gives you a reference to share with an agent.
 If the record changed since the list loaded, choose **Refresh** and open the
 new version. On a phone, use **Back to list** to return to your place.
 
