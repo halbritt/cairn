@@ -74,12 +74,14 @@ var harnesses = map[string]struct {
 // The OpenCode package's plugin.js keeps the same values in
 // PACKAGE_SECONDS; its turn start runs recall and inbox handling. The
 // Hermes packages read theirs from the installation.json the installer
-// writes from this table. Captures save notes in their own time.
+// writes from this table. A capture hands its dialogue to a background
+// worker within a second (CAIRN-1139), so it needs no more time than a
+// Claude Code capture hand-off.
 var codeEvents = map[string][]hookEvent{
 	"opencode": {{"SessionStart", 30}, {"UserPromptSubmit", 30}, {"PostToolUse", 30}, {"PostToolUseFailure", 30},
-		{"TurnStart", 35}, {"TurnEnd", 30}, {"PreCompact", 150}, {"Stop", 150}, {"SessionEnd", 30}},
+		{"TurnStart", 35}, {"TurnEnd", 30}, {"PreCompact", 20}, {"Stop", 20}, {"SessionEnd", 30}},
 	"hermes": {{"SessionStart", 17}, {"UserPromptSubmit", 17}, {"PostToolUse", 17}, {"PostToolUseFailure", 17},
-		{"TurnStart", 20}, {"ProviderObservation", 20}, {"TurnEnd", 6}, {"SessionEnd", 6}, {"PreCompact", 150}},
+		{"TurnStart", 20}, {"ProviderObservation", 20}, {"TurnEnd", 6}, {"SessionEnd", 6}, {"PreCompact", 20}},
 }
 
 // NativeTimeouts returns the hook timeouts in seconds that the packages

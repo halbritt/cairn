@@ -336,6 +336,7 @@ func captureMarkCompaction(ctx context.Context, config *value.Value, session str
 	if err != nil || os.MkdirAll(dir, 0o700) != nil {
 		return false
 	}
+	session = captureStateSession(config, session)
 	path := filepath.Join(dir, session+".json")
 	return statefile.LegacyLock(ctx, filepath.Join(dir, session+".lock"), captureHookWait, func() error {
 		state, err := captureState(path)
@@ -749,8 +750,12 @@ var captureJobRunner = runCaptureJob
 // to release worker.lock; tests use it to write a job in that moment.
 var captureWorkerIdle = func() {}
 
-// RunCaptureWorker runs the installation's waiting jobs one at a time.
+// RunCaptureWorker runs the installation's waiting jobs one at a time. A
+// worker started with a supplied dialogue runs only that capture.
 func RunCaptureWorker(ctx context.Context, config *value.Value) {
+	if runInlineCapture(ctx, config) {
+		return
+	}
 	reportCaptureStarted()
 	_, queue, err := captureInstallation(config)
 	if err != nil {
@@ -1006,6 +1011,12 @@ func runCaptureJob(ctx context.Context, config *value.Value, job *captureJob, st
 	// The hook already passed the session's activation; the binding governs
 	// recall and inbox context, which a capture does not produce.
 	result := runMemory(jobCtx, config.Without("inbox_recall_binding"), event, false, job.Directory, environment, true, nil)
+	return captureResultOutcome(result)
+}
+
+// captureResultOutcome reports whether a worker's capture should run again
+// and why its save failed, if it did.
+func captureResultOutcome(result Result) (captureJobOutcome, string) {
 	if result.ExitCode != 0 && result.Trace["stage"] == "lock_attempt" {
 		return captureJobRetry, "another capture held the session"
 	}

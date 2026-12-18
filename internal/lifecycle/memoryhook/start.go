@@ -234,6 +234,9 @@ func runMemory(ctx context.Context, config, event *value.Value, bound bool, dire
 		if queued, ok := queueCapture(ctx, config, event, directory, environment, trace); ok {
 			return queued
 		}
+		if handed, ok := handOffInlineCapture(ctx, config, event, directory, environment, trace); ok {
+			return handed
+		}
 		return runCapture(ctx, config, event, directory, env, hookStarted, trace)
 	}
 	// Every session start of a checked entry, including the bound Codex

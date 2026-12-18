@@ -155,10 +155,7 @@ func runCapture(ctx context.Context, config, event *value.Value, directory strin
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return boundary(err)
 	}
-	session := text(event.Get("session_id"))
-	if value.SameText(config.Get("harness"), "hermes") {
-		session = hashText(session)
-	}
+	session := captureStateSession(config, text(event.Get("session_id")))
 	path := filepath.Join(dir, session+".json")
 	lockPath := filepath.Join(dir, session+".lock")
 	trace["stage"] = "lock_attempt"

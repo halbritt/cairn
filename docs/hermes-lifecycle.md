@@ -226,7 +226,10 @@ installed by `cairn plugin install` instead waits as long as its
 includes the hook's start-up and reply (see
 [the harness hook reference](reference/harness-hook.md)). Synchronous
 capture adds turn-completion latency, but does not depend on Hermes's five-second
-background drain. Failures are labelled in Hermes logs and CLI warnings; tool
+background drain. A checked capture is instead handed to a background worker
+(see the harness hook reference); a hook reply's `systemMessage`, such as a
+skipped save or the session-start warning about an earlier failed one, is
+shown once through Hermes's warning callback. Failures are labelled in Hermes logs and CLI warnings; tool
 output and dialogue are excluded from those diagnostics. Abrupt process death
 can still lose work, and selection remains fallible.
 

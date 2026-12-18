@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -246,10 +247,13 @@ func captureWorkerArgv(vector []string) []string {
 	return append(append([]string(nil), vector...), "--", captureWorkerTail)
 }
 
-// runCaptureWorker runs Claude Code and Codex capture jobs. It reads no
-// input and writes no reply: its harness has already had the hook's reply.
+// runCaptureWorker runs Claude Code and Codex capture jobs, and OpenCode
+// and Hermes captures that their hook handed over. It reads no hook input
+// and writes no reply: its harness has already had the hook's reply.
 func runCaptureWorker(ctx context.Context, config *value.Value, vector []string) int {
-	if !value.SameText(config.Get("harness"), "claude") && !value.SameText(config.Get("harness"), "codex") {
+	if !slices.ContainsFunc([]string{"claude", "codex", "opencode", "hermes"}, func(name string) bool {
+		return value.SameText(config.Get("harness"), name)
+	}) {
 		return 1
 	}
 	memoryhook.RunCaptureWorker(memoryhook.WithCaptureWorker(ctx, captureWorkerArgv(vector)), config)

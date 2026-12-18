@@ -247,6 +247,7 @@ class CairnProvider(MemoryProvider):
             if status.get('workstream'):
                 self.update_control(workstream=status['workstream'])
             logger.info('Cairn %s completed in %.3fs', event, time.monotonic() - started)
+            self.show_warning(result)
             return result
         except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, RuntimeError):
             # Subprocess output can contain private dialogue. Only report operation/status.
@@ -258,6 +259,22 @@ class CairnProvider(MemoryProvider):
             if self.warning_callback:
                 self.warning_callback(warning)
             return None
+
+    def show_warning(self, result):
+        """Show the user a warning the hook replied with.
+
+        Hermes has no place for a hook's systemMessage, so a background save
+        that failed, was skipped or could not be confirmed is shown through
+        Hermes's warning callback. The hook marks such a warning shown when
+        it replies, so it is shown once.
+        """
+        message = result.get('systemMessage')
+        if not isinstance(message, str) or not message.strip():
+            return
+        for warning in message.strip().splitlines():
+            logger.warning(warning)
+            if self.warning_callback:
+                self.warning_callback(warning)
 
     def pre_turn(self, session_id='', turn_id=None, task_id=None, user_message='',
                  parent_session_id='', conversation_history=None, **kwargs):

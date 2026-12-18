@@ -83,7 +83,8 @@ recall; a cue that arrives later is added at a later step of the turn. A recall
 that waited more than 20 seconds behind earlier turn work is dropped from its
 call and a warning is logged. Each call's time limit comes from the table
 the hook budgets with: 35 seconds for `TurnStart`, which runs recall and inbox
-handling, 150 seconds for `Stop` and `PreCompact`, and 30 seconds for the
+handling, 20 seconds for `Stop` and `PreCompact`, whose captures hand their
+dialogue to a background worker, and 30 seconds for the
 others. `Stop`, `PreCompact` and
 `SessionEnd` run in their own process group. A failing hook command is named
 once per fault (for example, it could not start, or it exited with status 3);

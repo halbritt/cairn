@@ -172,7 +172,8 @@ func TestPluginPkgAndHarnessHookShareTimeoutTable(t *testing.T) {
 	}
 	if NativeTimeouts["claude"]["SessionStart"] != 35 || NativeTimeouts["codex"]["UserPromptSubmit"] != 35 ||
 		NativeTimeouts["muse"]["SessionEnd"] != 20 || NativeTimeouts["agy"]["SessionStart"] != 20 ||
-		NativeTimeouts["codex"]["Interrupt"] != 20 || NativeTimeouts["codex"]["Stop"] != 35 || NativeTimeouts["opencode"]["TurnStart"] != 35 || NativeTimeouts["opencode"]["Stop"] != 150 {
+		NativeTimeouts["codex"]["Interrupt"] != 20 || NativeTimeouts["codex"]["Stop"] != 35 || NativeTimeouts["opencode"]["TurnStart"] != 35 || NativeTimeouts["opencode"]["Stop"] != 20 ||
+		NativeTimeouts["opencode"]["PreCompact"] != 20 || NativeTimeouts["hermes"]["PreCompact"] != 20 {
 		t.Fatalf("unexpected measured NativeTimeouts: %+v", NativeTimeouts)
 	}
 }

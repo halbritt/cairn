@@ -43,7 +43,7 @@ const PACKAGE_CONFIG = "cairn.json"
 // start runs recall and inbox handling, and captures save notes.
 const PACKAGE_SECONDS = {
   SessionStart: 30, UserPromptSubmit: 30, PostToolUse: 30, PostToolUseFailure: 30,
-  TurnStart: 35, TurnEnd: 30, PreCompact: 150, Stop: 150, SessionEnd: 30,
+  TurnStart: 35, TurnEnd: 30, PreCompact: 20, Stop: 20, SessionEnd: 30,
 }
 const PACKAGE_DETACHED = new Set(["PreCompact", "Stop", "SessionEnd"])
 const STAGED_IDS = new Set(["cairn.opencode.memory", "cairn.opencode.coordination"])

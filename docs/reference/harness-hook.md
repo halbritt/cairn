@@ -234,8 +234,9 @@ Memory never receives `host_pid` or `turn_id`. `Stop` and `PreCompact` are
 the package's captures, and `SessionEnd` leaves. The package gives each call
 the time limit that the hook budgets for it, from one table
 (`codeEvents` in `internal/pluginpkg`, `PACKAGE_SECONDS` in plugin.js):
-35 seconds for `TurnStart`, 150 for `Stop` and `PreCompact`, and 30 for the
-others.
+35 seconds for `TurnStart`, 20 for `Stop` and `PreCompact`, and 30 for the
+others. A capture hands its dialogue to a background worker, so 20 seconds
+leaves the hand-off its whole time, as for Claude Code.
 
 The Hermes packages are two plugins, as on the staged route, and each sends
 its own events under their own names. The memory provider (`cairn`) sends
@@ -251,7 +252,7 @@ the same table:
 - 17 seconds for the recall and tool events;
 - 20 for `TurnStart` and `ProviderObservation`;
 - 6 for `TurnEnd` and `SessionEnd`;
-- 150 for `PreCompact`.
+- 20 for `PreCompact`, whose capture hands its dialogue to a background worker.
 
 The entry does not
 write Muse's `sessions/` mark: the installed Muse package runs
@@ -284,9 +285,56 @@ background worker (CAIRN-1139): the launcher writes one job per session to
 the capture queue in the memory state directory, starts the worker if none
 runs, and returns `{}` at once. The worker runs the selector after the hook
 has returned, in a transient user scope or its own session, so a harness that
-exits does not stop it. OpenCode and Hermes captures carry their dialogue in
-the event, so the launcher selects in the hook; their packages run that call
-in its own process group for up to 150 seconds.
+exits does not stop it.
+
+OpenCode and Hermes captures carry their dialogue in the event, so no job
+file can name it without holding it. Their launcher starts a worker of its
+own and hands it the event through an anonymous pipe; the dialogue never
+reaches a file, a command line, the environment or a log. The worker reports
+that it started only after it has read and checked the whole event, and the
+launcher then returns at once: `{}` for OpenCode, and for Hermes a
+`cairn_status` whose `last_capture.outcome` is `queued`. The worker inherits
+the selector's credentials from the launcher and runs the capture as the
+hook would have, so the session's single save, its opt-outs and its
+compaction count are unchanged. Hermes counts a compaction under the same
+hashed session name as its captures.
+
+Before it encodes the event or counts a compaction, the launcher writes a
+marker under the installation's `capture-pending` directory that names the
+session and event, never the dialogue. The worker holds the marker (an exclusive `flock`) before it reads
+the event, and removes it when it has saved or has recorded why not. A
+session's workers run in the order their hooks wrote the markers: a worker
+waits while an earlier marker of its session is held, or is less than 30
+seconds old, so a slow earlier save never lands after a later one. A marker
+that no worker holds after 30 seconds has expired: a later capture of the
+session no longer waits for it, so a worker that takes it only then does not
+save and warns instead, and the next session start turns one that no worker
+took into a warning. Both check the marker's age while holding its lock, and
+remove it only once the warning is recorded. Nothing replays that save,
+which may have been partly stored. So every accepted handoff ends in a save or a warning, including a
+worker that dies after it took the event.
+
+The launcher counts the compaction first and then gives every launch one
+500-millisecond deadline, so it replies within a second. Its outcomes:
+- The worker reported that it took the event, or holds the marker when the
+  deadline passes: `{}` for OpenCode, `last_capture.outcome` `queued` for
+  Hermes.
+- No worker certainly took the event (none started, it closed the event
+  unread, or it ended without the report): a scoped launch is followed by a
+  plain one while time remains. If neither takes it, the launcher removes
+  the marker, skips that save, replies with a `systemMessage` warning (and
+  `last_capture.outcome` `skipped` for Hermes) and records the reason for
+  the next session start, as a Claude Code or Codex launcher that cannot
+  queue its job does.
+- A worker may still take the event (a scope still starting, or a worker
+  not yet reading): no other launch is made. The launcher replies with a
+  `systemMessage` saying it could not confirm the save (`unconfirmed` for
+  Hermes) and keeps the marker, so a lost save is warned about at the next
+  session start.
+
+The checked launcher never selects in the hook; an unchecked entry still
+selects in the hook. Hermes shows each `systemMessage` the hook replies
+with, including the session-start warning, through its warning callback.
 
 The capture launcher gets only the time that leaves recall and inbox
 handling their whole limits. A capture that does not return within that

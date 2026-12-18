@@ -107,14 +107,20 @@ func pruneCaptureProblems(dir string) {
 	}
 }
 
-// withCaptureWarning adds one short warning to a Claude Code or Codex session
-// start's reply when saves of its installation failed since the last
-// warning. Claude Code shows systemMessage to the user; Codex also gets the
-// warning in the session's context, as no Codex display is proven.
+// withCaptureWarning adds one short warning to a Claude Code, Codex, OpenCode
+// or Hermes session start's reply when saves of its installation failed
+// since the last warning. Claude Code shows systemMessage to the user; the
+// others also get the warning in the session's context, as no display of
+// theirs is proven.
 func withCaptureWarning(ctx context.Context, config *value.Value, result Result) Result {
 	harness := text(config.Get("harness"))
-	if harness != "claude" && harness != "codex" || queuedRun(ctx) != nil || result.ExitCode != 0 || strings.HasPrefix(result.Stdout, "{\"continue\":false") {
+	if harness != "claude" && harness != "codex" && !inlineCaptureHarness(harness) || queuedRun(ctx) != nil || result.ExitCode != 0 || strings.HasPrefix(result.Stdout, "{\"continue\":false") {
 		return result
+	}
+	if inlineCaptureHarness(harness) {
+		// A handoff that no worker holds any more is a save that may be
+		// missing; it is warned about with the other problems.
+		sweepCapturePending(config, time.Now())
 	}
 	dir, err := captureProblemsDir(config)
 	if err != nil {

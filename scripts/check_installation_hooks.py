@@ -23,7 +23,8 @@ With the capture role on, a capture event saves notes through the record's
 checked capture launcher with a stub selector that calls no model: Claude
 Code and Codex queue the save and their installation's background worker
 selects after the hook returned, Codex Stop still delivers its inbox item,
-and OpenCode and Hermes select in the hook from the messages they send.
+and OpenCode and Hermes hand the messages they send to a worker of their own,
+which selects after the hook returned without writing a job.
 
 No credentials are used and no model is called.
 """
@@ -410,20 +411,22 @@ def capture(f):
             require(f.delivered(inst["state_dir"], sent) and "Cairn has a request" in json.dumps(reply),
                     f"codex Stop with capture did not deliver the request: {reply} {result.stderr}")
         queued = harness in ("claude", "codex")
-        if queued:
-            # Codex Stop jobs wait 30 seconds for a newer Stop before they run.
-            calls = selector_calls(log, 120)
-            require(calls == ["worker=yes child=1"], f"{harness} {name}: selector calls {calls} ({result.stderr})")
-            queue = Path(inst["record"]["generation"]["memory_config"]["path"])
-            state = Path(json.loads(queue.read_text())["state_dir"]) / "capture-queue"
-            deadline = time.monotonic() + 30
-            while [p for p in state.glob("*/*.json")] and time.monotonic() < deadline:
-                time.sleep(0.2)
-            require(not list(state.glob("*/*.json")), f"{harness} jobs left: {list(state.glob('*/*.json'))}")
-        else:
-            calls = selector_calls(log, 0)
-            require(calls == ["worker=no child=1"], f"{harness} {name}: selector calls {calls} ({result.stderr})")
-        where = "its background worker" if queued else "the hook"
+        config = Path(inst["record"]["generation"]["memory_config"]["path"])
+        state = Path(json.loads(config.read_text())["state_dir"]) / "capture-queue"
+        if not queued:
+            # The dialogue goes to the worker through a pipe; no job holds it.
+            require(not list(state.glob("*/*.json")), f"{harness} wrote a job: {list(state.glob('*/*.json'))}")
+            require(elapsed < 5, f"{harness} {name} waited {elapsed:.2f}s in the hook")
+            if harness == "hermes":
+                require(reply.get("cairn_status") == {"last_capture": {"outcome": "queued"}}, f"hermes reply: {reply}")
+        # Codex Stop jobs wait 30 seconds for a newer Stop before they run.
+        calls = selector_calls(log, 120)
+        require(calls == ["worker=yes child=1"], f"{harness} {name}: selector calls {calls} ({result.stderr})")
+        deadline = time.monotonic() + 30
+        while [p for p in state.glob("*/*.json")] and time.monotonic() < deadline:
+            time.sleep(0.2)
+        require(not list(state.glob("*/*.json")), f"{harness} jobs left: {list(state.glob('*/*.json'))}")
+        where = "its queued background worker" if queued else "the worker it handed the messages to"
         print(f"{harness}: {name} returned in {elapsed:.2f}s; {where} ran the stub selector once"
               + ("; the Stop also delivered its inbox request" if sent is not None else ""))
 

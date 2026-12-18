@@ -97,6 +97,36 @@ class HermesBoundaryTests(unittest.TestCase):
         self.assertEqual(calls[1][1]['source'],'resume')
         self.assertNotIn('retained_record_ids',calls[1][1])
 
+    def test_hook_warnings_reach_the_user_once(self):
+        # A session start that reports a failed background save, and a
+        # capture the hook skipped, are shown through Hermes's warning
+        # callback; the hook replies with each warning once.
+        shown = []
+        self.provider.warning_callback = shown.append
+        replies = {
+            'SessionStart': {'systemMessage': 'Cairn could not save notes from an earlier session in the background: the selector failed. Details: /state/problem.json',
+                             'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': 'Tell the user: Cairn could not save notes'}},
+            'UserPromptSubmit': {'hookSpecificOutput': {'additionalContext': 'recall'}},
+            'PreCompact': {'systemMessage': "Cairn skipped saving this session's notes: its background worker did not start. Details: /state/skip.json",
+                           'cairn_status': {'last_capture': {'outcome': 'skipped'}}},
+        }
+        def run(command, payload, timeout):
+            event = payload['hook_event_name']
+            reply = replies.get(event, {})
+            if event == 'SessionStart':
+                replies['SessionStart'] = {}  # shown, so not repeated
+            return types.SimpleNamespace(returncode=0, stdout=json.dumps(reply), stderr='')
+        with patch.object(plugin, 'run_engine', side_effect=run), self.assertLogs(plugin.logger, level='WARNING') as logs:
+            self.provider.pre_turn(session_id=self.provider.session_id, turn_id='one', user_message='hi')
+            self.provider.on_pre_compress([dict(role='user', content='PRIVATE')])
+            self.provider.pre_turn(session_id=self.provider.session_id, turn_id='two', user_message='hi')
+        self.assertEqual(shown, [
+            'Cairn could not save notes from an earlier session in the background: the selector failed. Details: /state/problem.json',
+            "Cairn skipped saving this session's notes: its background worker did not start. Details: /state/skip.json",
+        ])
+        self.assertEqual(self.provider.context, 'recall')
+        self.assertNotIn('PRIVATE', str(logs.output))
+
     def test_opt_out_and_child_run_do_not_recall(self):
         with patch.object(self.provider,'invoke') as invoke, patch.dict(os.environ,CAIRN_LIFECYCLE_DISABLED='1'):
             self.provider.pre_turn(session_id=self.provider.session_id,turn_id='disabled',user_message='continue')
