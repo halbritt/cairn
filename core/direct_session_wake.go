@@ -25,6 +25,10 @@ type DirectSessionWakeObservation struct {
 	// All other phases have sequence zero.
 	Sequence int32  `json:"sequence"`
 	Outcome  string `json:"outcome"`
+	// A skip or refusal carries its own explanation, including "unknown"
+	// when the host observed the disposition but cannot report a safe cause.
+	SkipReason  string `json:"skip_reason,omitempty"`
+	RefusalCode string `json:"refusal_code,omitempty"`
 }
 
 // DirectSessionWakeReceipt records the Store's first receipt of one exact
@@ -69,7 +73,46 @@ func (req DirectSessionWakeObservation) validate() error {
 	if !valid {
 		return failure("INVALID_REQUEST", "invalid phase, sequence or outcome for direct wake transport")
 	}
+	if req.Phase == "skip" {
+		if !validDirectWakeSkipReason(req.SkipReason) {
+			return failure("INVALID_REQUEST", "direct wake skip requires a recognized reason")
+		}
+	} else if req.SkipReason != "" {
+		return failure("INVALID_REQUEST", "skip reason is only accepted for a direct wake skip")
+	}
+	if req.Phase == "hook_refusal" || req.Outcome == "refused" {
+		if !validDirectWakeRefusalCode(req.RefusalCode) {
+			return failure("INVALID_REQUEST", "direct wake refusal requires a recognized code")
+		}
+	} else if req.RefusalCode != "" {
+		return failure("INVALID_REQUEST", "refusal code is only accepted for a direct wake refusal")
+	}
 	return nil
+}
+
+// These are the normalized watcher conditions that can explain a decision to
+// skip a new direct wake. A retained wake can still have its own evidence.
+func validDirectWakeSkipReason(reason string) bool {
+	switch reason {
+	case "busy", "channel_not_launched", "channel_not_selected", "channel_unconfigured",
+		"lifecycle_hooks_untrusted", "native_idle_stale_busy", "native_transport_unavailable",
+		"owner_turn_required", "unknown", "wake_retained":
+		return true
+	}
+	return false
+}
+
+// Use the sanitized vocabulary emitted by boundWakeRefusalDiagnostic. An
+// unmapped cause must be reported as unknown before crossing the Store boundary.
+func validDirectWakeRefusalCode(code string) bool {
+	switch code {
+	case "API_CONNECTION_FAILED", "API_UNAVAILABLE", "AUTHORITY_DENIED", "INTENT_PENDING",
+		"INVALID_HOST", "INVALID_REQUEST", "NATIVE_TURN_MISMATCH", "NOT_FOUND", "OPEN_CONFLICT",
+		"PAYLOAD_UNAVAILABLE", "POLICY_UNENFORCEABLE", "SESSION_BUSY", "STALE_LEASE",
+		"STALE_SESSION", "TIMEOUT", "TURN_ALREADY_BOUND", "VERSION_CONFLICT", "unknown":
+		return true
+	}
+	return false
 }
 
 // ObserveDirectSessionWake retains a report from the base profile that owns the
@@ -152,21 +195,22 @@ func recordDirectSessionWake(ctx context.Context, tx pgx.Tx, agent AgentInstance
 
 	evidenceKey := append(key, req.Phase, req.Sequence)
 	err = tx.QueryRow(ctx, `INSERT INTO cairn.agent_direct_session_wake_evidence
-		(agent_id,execution_id,database_generation,wake_request_id,phase,sequence,outcome,reporter)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING received_at`,
-		append(evidenceKey, req.Outcome, out.Reporter)...).Scan(&out.ReceivedAt)
+		(agent_id,execution_id,database_generation,wake_request_id,phase,sequence,outcome,skip_reason,refusal_code,reporter)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING RETURNING received_at`,
+		append(evidenceKey, req.Outcome, req.SkipReason, req.RefusalCode, out.Reporter)...).Scan(&out.ReceivedAt)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		out.Applied = err == nil
 		return out, err
 	}
-	var outcome string
-	err = tx.QueryRow(ctx, `SELECT outcome,reporter,received_at FROM cairn.agent_direct_session_wake_evidence
-		WHERE `+wakeKey+` AND phase=$5 AND sequence=$6`, evidenceKey...).Scan(&outcome, &out.Reporter, &out.ReceivedAt)
+	var outcome, skipReason, refusalCode string
+	err = tx.QueryRow(ctx, `SELECT outcome,skip_reason,refusal_code,reporter,received_at FROM cairn.agent_direct_session_wake_evidence
+		WHERE `+wakeKey+` AND phase=$5 AND sequence=$6`, evidenceKey...).
+		Scan(&outcome, &skipReason, &refusalCode, &out.Reporter, &out.ReceivedAt)
 	if err != nil {
 		return out, err
 	}
-	if outcome != req.Outcome {
-		return out, failure("IDEMPOTENCY_CONFLICT", "direct wake phase already has a different outcome")
+	if outcome != req.Outcome || skipReason != req.SkipReason || refusalCode != req.RefusalCode {
+		return out, failure("IDEMPOTENCY_CONFLICT", "direct wake phase already has different evidence")
 	}
 	return out, nil
 }

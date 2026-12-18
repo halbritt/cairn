@@ -15,10 +15,10 @@ func TestDirectSessionWakeEvidenceIsIndependentOfCustody(t *testing.T) {
 	req := DirectSessionWakeObservation{
 		Session: sessionRef(agent), DeliveryID: delivery, WakeRequestID: uuid.NewString(), Transport: "codex-queue",
 	}
-	write := func(phase string, sequence int32, outcome string) DirectSessionWakeReceipt {
+	write := func(phase string, sequence int32, outcome, code string) DirectSessionWakeReceipt {
 		t.Helper()
 		report := req
-		report.Phase, report.Sequence, report.Outcome = phase, sequence, outcome
+		report.Phase, report.Sequence, report.Outcome, report.RefusalCode = phase, sequence, outcome, code
 		got, err := f.receiver.ObserveDirectSessionWake(ctx, report, f.dest)
 		if err != nil || !got.Applied || got.Source != "host_reported" || got.ReceivedAt.IsZero() ||
 			got.DatabaseGeneration != agent.DatabaseGeneration || got.Reporter != f.receiver.channel.Principal {
@@ -39,15 +39,15 @@ func TestDirectSessionWakeEvidenceIsIndependentOfCustody(t *testing.T) {
 	}
 
 	// The first report can arrive from the callback, with no transport receipt.
-	write("hook_refusal", 0, "before_claim")
-	write("start", 2, "missing")
+	write("hook_refusal", 0, "before_claim", "VERSION_CONFLICT")
+	write("start", 2, "missing", "")
 	ready := f.status(event.EventID).Deliveries[0]
 	if ready.State != "pending" || ready.Attempts != 0 {
 		t.Fatalf("reports changed a pending delivery: %+v", ready)
 	}
 	claim := f.claim(req.Session, delivery, "direct-wake-turn", false).Attempt
-	first := write("start", 1, "busy")
-	write("hook", 0, "observed")
+	first := write("start", 1, "busy", "")
+	write("hook", 0, "observed", "")
 
 	// The missing result must survive the arrival of its older sibling.
 	var second string
@@ -85,8 +85,8 @@ func TestDirectSessionWakeEvidenceIsIndependentOfCustody(t *testing.T) {
 	}, f.dest); err != nil {
 		t.Fatal(err)
 	}
-	write("submit", 0, "queued")
-	write("prepare", 0, "prepared")
+	write("submit", 0, "queued", "")
+	write("prepare", 0, "prepared", "")
 	if got := count(); got != 6 {
 		t.Fatalf("want six facts through late/reordered arrivals, got %d", got)
 	}
@@ -105,7 +105,7 @@ func TestDirectSessionWakeEvidenceScopesAndConflicts(t *testing.T) {
 	_, foreignDelivery := f.publish("request", f.receiver.channel.Principal)
 	req := DirectSessionWakeObservation{
 		Session: sessionRef(agent), DeliveryID: delivery, WakeRequestID: uuid.NewString(),
-		Transport: "none", Phase: "skip", Outcome: "not_tried",
+		Transport: "none", Phase: "skip", Outcome: "not_tried", SkipReason: "channel_not_launched",
 	}
 	observe := func(report DirectSessionWakeObservation) (DirectSessionWakeReceipt, error) {
 		return f.receiver.ObserveDirectSessionWake(ctx, report, f.dest)
@@ -118,7 +118,7 @@ func TestDirectSessionWakeEvidenceScopesAndConflicts(t *testing.T) {
 	_, err := observe(replacement)
 	requireCode(t, err, "IDEMPOTENCY_CONFLICT")
 	replacement = req
-	replacement.Transport, replacement.Phase, replacement.Outcome = "claude-channel", "submit", "uncertain"
+	replacement.Transport, replacement.Phase, replacement.Outcome, replacement.SkipReason = "claude-channel", "submit", "uncertain", ""
 	_, err = observe(replacement)
 	requireCode(t, err, "IDEMPOTENCY_CONFLICT")
 	replacement.WakeRequestID = uuid.NewString()
@@ -200,5 +200,83 @@ func TestDirectSessionWakeConcurrentDuplicate(t *testing.T) {
 	first, second := <-results, <-results
 	if first.err != nil || second.err != nil || first.Applied == second.Applied || !first.ReceivedAt.Equal(second.ReceivedAt) {
 		t.Fatalf("concurrent retry failed to share one receipt: first=%+v second=%+v", first, second)
+	}
+}
+
+func TestDirectSessionWakeExplanation(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	agent := f.register(nativeAgent{Binding: "direct-wake-explanation", Harness: "codex"})
+	_, delivery := f.publish("request", agent.Inbox)
+	report := func(transport, phase, outcome string, sequence int32) DirectSessionWakeObservation {
+		return DirectSessionWakeObservation{
+			Session: sessionRef(agent), DeliveryID: delivery, WakeRequestID: uuid.NewString(),
+			Transport: transport, Phase: phase, Outcome: outcome, Sequence: sequence,
+		}
+	}
+	skip := report("none", "skip", "not_tried", 0)
+	hookRefusal := report("codex-queue", "hook_refusal", "before_claim", 0)
+	startRefusal := report("codex-queue", "start", "refused", 1)
+	for _, tc := range []struct {
+		name        string
+		req         DirectSessionWakeObservation
+		reason      string
+		code        string
+		otherReason string
+		otherCode   string
+	}{
+		{name: "skip", req: skip, reason: "native_transport_unavailable", otherReason: "unknown"},
+		{name: "callback refusal", req: hookRefusal, code: "VERSION_CONFLICT", otherCode: "unknown"},
+		{name: "transport refusal with unknown cause", req: startRefusal, code: "unknown", otherCode: "TIMEOUT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := tc.req
+			req.SkipReason, req.RefusalCode = tc.reason, tc.code
+			first, err := f.receiver.ObserveDirectSessionWake(ctx, req, f.dest)
+			if err != nil || !first.Applied {
+				t.Fatalf("persist evidence: %+v %v", first, err)
+			}
+			retry, err := f.receiver.ObserveDirectSessionWake(ctx, req, f.dest)
+			if err != nil || retry.Applied || !retry.ReceivedAt.Equal(first.ReceivedAt) {
+				t.Fatalf("exact retry changed the original receipt: %+v %v", retry, err)
+			}
+			changed := req
+			changed.SkipReason, changed.RefusalCode = tc.otherReason, tc.otherCode
+			_, err = f.receiver.ObserveDirectSessionWake(ctx, changed, f.dest)
+			requireCode(t, err, "IDEMPOTENCY_CONFLICT")
+
+			var outcome, reason, code string
+			err = f.receiver.pool.QueryRow(ctx, `SELECT outcome,skip_reason,refusal_code FROM cairn.agent_direct_session_wake_evidence
+				WHERE wake_request_id=$1 AND phase=$2 AND sequence=$3`, req.WakeRequestID, req.Phase, req.Sequence).
+				Scan(&outcome, &reason, &code)
+			if err != nil || outcome != req.Outcome || reason != req.SkipReason || code != req.RefusalCode {
+				t.Fatalf("evidence fields changed: outcome=%q reason=%q code=%q, %v", outcome, reason, code, err)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		req    DirectSessionWakeObservation
+		reason string
+		code   string
+	}{
+		{name: "omitted skip reason", req: report("none", "skip", "not_tried", 0)},
+		{name: "omitted refusal code", req: report("codex-queue", "submit", "refused", 0)},
+		{name: "free text in reason", req: report("none", "skip", "not_tried", 0), reason: "bridge socket was not available"},
+		{name: "free text in code", req: report("codex-queue", "hook_refusal", "after_claim", 0), code: "timeout in recall"},
+		{name: "unrecognized token", req: report("codex-queue", "start", "refused", 1), code: "SECRET_CODE"},
+		{name: "observation condition is not a skip", req: report("none", "skip", "not_tried", 0), reason: "automatic_available"},
+		{name: "reason on a refusal", req: report("codex-queue", "hook_refusal", "claim_uncertain", 0), reason: "busy", code: "unknown"},
+		{name: "code on a skip", req: report("none", "skip", "not_tried", 0), reason: "unknown", code: "TIMEOUT"},
+		{name: "code on a successful transport write", req: report("codex-queue", "submit", "queued", 0), code: "TIMEOUT"},
+		{name: "reason on a plain callback", req: report("codex-queue", "hook", "observed", 0), reason: "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := tc.req
+			req.SkipReason, req.RefusalCode = tc.reason, tc.code
+			_, err := f.receiver.ObserveDirectSessionWake(ctx, req, f.dest)
+			requireCode(t, err, "INVALID_REQUEST")
+		})
 	}
 }
