@@ -10,6 +10,64 @@ import (
 	"testing"
 )
 
+// The coordination hook finds its native process by name. A fresh profile
+// names the harness, as the older installer did. An existing profile keeps
+// its list, an empty list or no key at all, and Muse keeps its
+// versioned-binary lookup.
+func TestBuildUnboundProfilesNamesTheNativeProcess(t *testing.T) {
+	for _, tc := range []struct {
+		harness  Harness
+		existing string
+		want     any
+	}{
+		{HarnessCodex, "", []any{"codex"}},
+		{HarnessClaude, "", []any{"claude"}},
+		{HarnessHermes, "", []any{"hermes"}},
+		{HarnessAgy, "", []any{"agy"}},
+		{HarnessOpenCode, "", []any{"opencode"}},
+		{HarnessCodex, `{"process_names":["codex","codex-x"]}`, []any{"codex", "codex-x"}},
+		{HarnessCodex, `{"process_names":[]}`, []any{}},
+		{HarnessCodex, `{"native_delivery":true}`, nil},
+		{HarnessClaude, `{"native_delivery":true}`, nil},
+		{HarnessMuse, "", nil},
+		{HarnessMuse, `{"process_names":["muse-bin-x"]}`, []any{"muse-bin-x"}},
+	} {
+		rec := testRecordFixture()
+		rec.Harness = tc.harness
+		rec.Generation = nil
+		_, coordRaw, err := BuildUnboundProfiles(UnboundProfileInput{
+			Record: rec, CairnBinary: "/usr/local/bin/cairn", MemoryAbsent: true,
+			CoordStateDir: "/srv/cairn/coordination/state/x", ExistingCoordination: []byte(tc.existing),
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.harness, err)
+		}
+		var coord map[string]any
+		if err := json.Unmarshal(coordRaw, &coord); err != nil {
+			t.Fatal(err)
+		}
+		got, present := coord["process_names"]
+		if tc.want == nil {
+			if present {
+				t.Fatalf("%s: process_names %v, want none", tc.harness, got)
+			}
+			continue
+		}
+		if b1, _ := json.Marshal(got); string(b1) != mustJSON(t, tc.want) {
+			t.Fatalf("%s %q: process_names %s, want %s", tc.harness, tc.existing, b1, mustJSON(t, tc.want))
+		}
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func TestBuildUnboundProfilesPreservesSettingsNumbersAndStripsBinding(t *testing.T) {
 	rec := testRecordFixture()
 	rec.Generation = nil

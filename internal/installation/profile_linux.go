@@ -124,6 +124,13 @@ func BuildUnboundProfiles(in UnboundProfileInput) (memoryRaw []byte, coordRaw []
 	coordMap["token_file"] = in.Record.Connection.TokenFile
 	coordMap["repo"] = in.Record.Connection.Collection
 	coordMap["harness"] = string(in.Record.Harness)
+	// A fresh profile names the harness process, as the older installer did,
+	// so the hook can find its session's native process. An existing profile
+	// keeps what it has, including no list. Muse is found by its versioned
+	// binary name, which a listed name would turn off.
+	if len(in.ExistingCoordination) == 0 && in.Record.Harness != HarnessMuse {
+		coordMap["process_names"] = []string{string(in.Record.Harness)}
+	}
 	coordMap["binding"] = bindingName
 	coordMap["state_dir"] = coordStateDir
 	if in.Record.Home != "" {
