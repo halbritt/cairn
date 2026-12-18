@@ -1743,9 +1743,13 @@ def inspect_line_context(seed, page, url):
         # With every member measured the line shows nothing.
         for label in online:
             windows[members[label]] = dict(used_tokens=40, window_tokens=100, measured_at=measured, compactions=1)
+        # CAIRN-865: a store that keeps no compaction count shows no 0.
+        windows[members[sized]].update(compactions=0, compactions_unknown=True)
         observations.write_text(json.dumps(windows))
         note.wait_for(state="hidden", timeout=35000)
         assert page.locator("#line-agents .line-unjudged-mark").count() == 0
+        row(sized).locator(".line-context").get_by_text("Compactions unknown", exact=True).wait_for(timeout=35000)
+        assert "0 compactions" not in row(sized).locator(".line-context").inner_text()
     finally:
         observations.write_text(originals)
         page.set_viewport_size({"width": 390, "height": 844})

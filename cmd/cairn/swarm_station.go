@@ -395,7 +395,7 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 	}
 	if c := f.Context.Compactions; c != nil && (out.Context.Compactions == nil || *c >= *out.Context.Compactions) {
 		out.Context.Compactions = c
-		out.Context.Partial = false
+		out.Context.Partial, out.Context.CompactionsUnknown = false, false
 	}
 	out.Injected = f.Context.InjectedBytes
 	out.Pane = "Pane not known · pane reader " + plantPaneStatus(panes, now)

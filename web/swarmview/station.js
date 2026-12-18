@@ -948,7 +948,9 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
     agent.append(
       paragraph(
         "Compactions: " +
-          (c.compactions == null
+          (c.compactions_unknown
+            ? "unknown, the session's store keeps no count"
+            : c.compactions == null
             ? "not known"
             : (c.partial ? "at least " : "") + c.compactions),
       ),

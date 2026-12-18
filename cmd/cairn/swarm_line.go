@@ -122,8 +122,11 @@ type lineContext struct {
 	MeasuredFrom string     `json:"measured_from,omitempty"`
 	At           *time.Time `json:"at,omitempty"`
 	Compactions  *int       `json:"compactions,omitempty"`
-	Partial      bool       `json:"partial,omitempty"`
-	Reason       string     `json:"reason,omitempty"`
+	// CompactionsUnknown: the session's store keeps no compaction count
+	// (CAIRN-865), so Compactions is left out rather than given as 0.
+	CompactionsUnknown bool   `json:"compactions_unknown,omitempty"`
+	Partial            bool   `json:"partial,omitempty"`
+	Reason             string `json:"reason,omitempty"`
 }
 type lineAgent struct {
 	Label     string      `json:"label"`
@@ -276,9 +279,31 @@ var swarmWindowSources = map[string]string{
 func (s *swarmServer) lineContext(id string, w swarmWindowView, now time.Time) lineContext {
 	out := s.lineContextOf(id, w, now)
 	if out.At != nil {
-		out.MeasuredFrom = swarmWindowSources[w.Windows[id].Source]
+		v := w.Windows[id]
+		out.MeasuredFrom = swarmWindowSources[v.Source]
+		if v.CompactionsUnknown {
+			out.Compactions, out.Partial, out.CompactionsUnknown = nil, false, true
+		}
 	}
 	return out
+}
+
+// swarmWindowReasons gives the Line reason for each fixed reader refusal
+// that it names (CAIRN-865). Any other text is not shown.
+var swarmWindowReasons = map[string]string{
+	"OpenCode usage is in its SQLite message store, which this reader does not decode": "Harness has no supported window measurement",
+	"Hermes CLI transcripts have no last-request input count":                          "Harness has no supported window measurement",
+	"Harness has no supported per-request usage format":                                "Harness has no supported window measurement",
+	"No per-request usage found in the bounded transcript tail":                        "No recent usage record",
+	string(swarmHermesNoReading):                                                       "No recent usage record",
+	string(swarmHermesNoSession):                                                       "No current session record",
+	string(swarmHermesEnded):                                                           "No current session record",
+	string(swarmHermesNoTime):                                                          "No current session record",
+	string(swarmHermesBadConfig):                                                       "Session store not readable",
+	"Hermes has no state store":                                                        "Session store not readable",
+	"Hermes state store is not a supported SQLite file":                                "Session store not readable",
+	"Hermes state store has an unsupported schema":                                     "Session store not readable",
+	"Hermes state store has a page this reader cannot decode":                          "Session store not readable",
 }
 
 func (s *swarmServer) lineContextOf(id string, w swarmWindowView, now time.Time) lineContext {
@@ -294,15 +319,10 @@ func (s *swarmServer) lineContextOf(id string, w swarmWindowView, now time.Time)
 	}
 	if !ok || v.WindowTokens <= 0 || v.MeasuredAt.IsZero() {
 		reason := "No window measurement"
-		switch w.Unknown[id] {
-		case "OpenCode usage is in its SQLite message store, which this reader does not decode", "Hermes CLI transcripts have no last-request input count", "Harness has no supported per-request usage format":
-			reason = "Harness has no supported window measurement"
-		case "No per-request usage found in the bounded transcript tail":
-			reason = "No recent usage record"
-		default:
-			if w.Status == "unavailable" || w.Unknown[id] != "" {
-				reason = "Window reader unavailable"
-			}
+		if mapped, ok := swarmWindowReasons[w.Unknown[id]]; ok {
+			reason = mapped
+		} else if w.Status == "unavailable" || w.Unknown[id] != "" {
+			reason = "Window reader unavailable"
 		}
 		return lineContext{Reason: reason}
 	}
@@ -490,7 +510,7 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 		row := lineAgent{Label: m.Label, State: states[m.Label], Role: role, Context: s.lineContext(id, windows, now)}
 		if count, ok := f.Compactions[id]; ok && (row.Context.Compactions == nil || count >= *row.Context.Compactions) {
 			row.Context.Compactions = &count
-			row.Context.Partial = false
+			row.Context.Partial, row.Context.CompactionsUnknown = false, false
 		}
 		held := ""
 		for _, h := range f.Holds {

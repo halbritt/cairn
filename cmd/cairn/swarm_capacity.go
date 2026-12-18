@@ -23,6 +23,9 @@ type capacityRisk struct {
 	Partial     bool   `json:"partial,omitempty"`
 	// Assumed marks a window size that a stated rule gives (CAIRN-884).
 	Assumed bool `json:"assumed,omitempty"`
+	// CompactionsUnknown: the store keeps no count, so Compactions means
+	// nothing (CAIRN-865).
+	CompactionsUnknown bool `json:"compactions_unknown,omitempty"`
 }
 type capacityPreview struct {
 	Highest  *capacityReading `json:"highest,omitempty"`
@@ -178,7 +181,7 @@ func (s *swarmServer) capacity(c *plantCensus, w swarmWindowView, now time.Time)
 				if l.Withheld {
 					line = "Text withheld"
 				}
-				risk := capacityRisk{capacityReading: r, LineID: l.ID, Line: line, State: a.State, Compactions: m.Compactions, Partial: m.CompactionsPartial, Assumed: m.WindowSource == swarmWindowSourceAssumed}
+				risk := capacityRisk{capacityReading: r, LineID: l.ID, Line: line, State: a.State, Compactions: m.Compactions, Partial: m.CompactionsPartial, Assumed: m.WindowSource == swarmWindowSourceAssumed, CompactionsUnknown: m.CompactionsUnknown}
 				if healthy {
 					out.Risks = append(out.Risks, risk)
 				} else {

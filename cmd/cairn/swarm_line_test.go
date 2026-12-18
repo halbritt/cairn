@@ -458,3 +458,43 @@ func TestLineContextSaysWhereTheWindowSizeCameFrom(t *testing.T) {
 		t.Fatalf("risks: %+v", out.Risks)
 	}
 }
+
+// CAIRN-865: a store that keeps no compaction count gives no false 0, and a
+// reader refusal reaches the pages only as one of the fixed reasons.
+func TestLineContextHermesCompactionsAndReasons(t *testing.T) {
+	s := newSwarmServer(nil, "", 1, "", swarmNoPanes)
+	now := time.Now()
+	at := now.Add(-time.Minute)
+	w := swarmWindowView{swarmWindowObservation: swarmWindowObservation{Status: "ok", ObservedAt: now, Windows: map[string]swarmWindow{
+		"hermes": {UsedTokens: 95, WindowTokens: 100, MeasuredAt: at, Source: "hermes state store", WindowSource: swarmWindowSourceSession, CompactionsUnknown: true},
+		"odd":    {UsedTokens: 5, WindowTokens: 100, MeasuredAt: at, Source: "PRIVATE-SOURCE"},
+	}, Unknown: map[string]string{
+		"reading": string(swarmHermesNoReading), "ended": string(swarmHermesEnded), "store": "Hermes state store has an unsupported schema",
+		"private": "PRIVATE-PATH /home/x/.hermes/state.db",
+	}}}
+	c := s.lineContext("hermes", w, now)
+	if c.Compactions != nil || !c.CompactionsUnknown || c.Partial || c.MeasuredFrom != "Hermes state store" || *c.Used != 95 {
+		t.Fatalf("hermes: %+v", c)
+	}
+	if c := s.lineContext("odd", w, now); c.MeasuredFrom != "" || c.CompactionsUnknown || c.Compactions == nil {
+		t.Fatalf("odd source: %+v", c)
+	}
+	for id, want := range map[string]string{"reading": "No recent usage record", "ended": "No current session record", "store": "Session store not readable", "private": "Window reader unavailable"} {
+		if c := s.lineContext(id, w, now); c.Reason != want {
+			t.Fatalf("%s: %q", id, c.Reason)
+		}
+	}
+	line := plantLine{ID: "campaign:one", Name: "one", Kind: "campaign", Agents: []plantAgent{{id: "hermes", Label: "agent-1", State: "working"}}}
+	total := 1
+	risks := s.capacity(&plantCensus{Lines: []*plantLine{&line}, Total: &total}, w, now).Risks
+	if len(risks) != 1 || !risks[0].CompactionsUnknown {
+		t.Fatalf("risks: %+v", risks)
+	}
+	// A count that Cairn's own store holds replaces the unknown.
+	facts := core.LineFacts{Members: []core.LineMember{{Principal: "agent/hermes", Label: "agent-1", Execution: "e", Online: true}}, Compactions: map[string]int{"hermes": 2}}
+	v := plantObservation{projection: &plantCensus{Lines: []*plantLine{&line}}, facts: &core.PlantFacts{Sessions: []core.PlantSession{{ID: "hermes", Execution: "e"}}}, attention: &factoryNeeds{details: map[string]*needDetail{}}}
+	out := s.projectLine(&line, v, facts, w, swarmPromptView{}, now)
+	if len(out.Agents) != 1 || out.Agents[0].Context.CompactionsUnknown || *out.Agents[0].Context.Compactions != 2 {
+		t.Fatalf("store count: %+v", out.Agents)
+	}
+}

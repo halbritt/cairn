@@ -59,9 +59,9 @@ function factoryCapacityPage({ el, node, set, age, time, until }) {
       " · " +
         r.state +
         " · " +
-        r.compactions +
-        (r.partial ? "+" : "") +
-        " compactions" +
+        (r.compactions_unknown
+          ? "compactions unknown"
+          : r.compactions + (r.partial ? "+" : "") + " compactions") +
         (r.assumed ? " · window size assumed" : ""),
     );
     row.append(details);

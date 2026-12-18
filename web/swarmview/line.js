@@ -442,7 +442,8 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
         room.append(track);
       }
     }
-    if (c.compactions != null) {
+    if (c.compactions_unknown) room.append(node("small", null, "Compactions unknown"));
+    else if (c.compactions != null) {
       room.append(
         node(
           "small",
