@@ -178,6 +178,13 @@ def check(binary):
         def queued(state):
             return sorted(p.name for p in (state / "capture-queue").glob("*/*.json"))
 
+        # The note commits before the detached worker removes its job.
+        def wait_idle(state, limit=60):
+            deadline = time.monotonic() + limit
+            while queued(state) and time.monotonic() < deadline:
+                time.sleep(0.5)
+            require(not queued(state), f"jobs left: {queued(state)}")
+
         # The hook's environment: named values reach the selector, others do not.
         claude_env = dict(host.env, CLAUDE_CONFIG_DIR=str(home / "claude-config"),
                           PROBE_SECRET="never-in-a-job")
@@ -201,7 +208,7 @@ def check(binary):
         require(call["finished"] > replied, "the selector finished before the hook replied")
         require(call["claude_config_dir"] == str(home / "claude-config") and call["leaked"] == [],
                 f"selector environment {call}")
-        require(not queued(state), f"jobs left: {queued(state)}")
+        wait_idle(state)
         results["claude_session_end"] = dict(hook_seconds=round(elapsed, 2),
                                              selector_after_reply=True, worker="process")
 
@@ -231,7 +238,7 @@ def check(binary):
         codex_calls = [c for c in selector_calls()[before:] if c["marker"] == "CODEXSTOPS"]
         require(len(codex_calls) == 1 and codex_calls[0]["messages"] == 24,
                 f"three quick Stops made {len(codex_calls)} selector calls: {codex_calls}")
-        require(not queued(state), f"jobs left: {queued(state)}")
+        wait_idle(state)
         results["codex_quick_stops"] = dict(hooks=3, selector_calls=1, hook_seconds=stop_seconds,
                                             worker="systemd" if managed else "process")
 
@@ -295,12 +302,6 @@ def check(binary):
             return hook(unbound_launcher, dict(hook_event_name="SessionEnd", session_id=session,
                         transcript_path=str(transcript), cwd=str(work), reason="prompt_input_exit"), env)
 
-        def wait_idle(state, limit=60):
-            deadline = time.monotonic() + limit
-            while queued(state) and time.monotonic() < deadline:
-                time.sleep(0.5)
-            require(not queued(state), f"jobs left: {queued(state)}")
-
         # A credential reaches the selector only through the worker's
         # inherited environment.
         key_env = dict(claude_env if managed else process_env, ANTHROPIC_API_KEY="fixture-api-key-value")
@@ -352,7 +353,7 @@ def check(binary):
                     "the process worker outlived its scope, so this check shows nothing")
             session_start(process_env)
             wait_saved("SCOPEPROC")
-            require(not queued(unbound_state), f"jobs left: {queued(unbound_state)}")
+            wait_idle(unbound_state)
             results["scope_end"] = dict(systemd_worker="saved after the scope stopped",
                                         process_worker="killed with the scope; next session start saved it")
 
