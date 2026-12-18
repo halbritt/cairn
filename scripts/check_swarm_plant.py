@@ -607,6 +607,7 @@ def inspect_browser(seed, url, pw, details=True):
             inspect_station(seed, ctx, url)
             inspect_shift(seed, ctx, url)
             inspect_stalled_request(seed, page, url)
+            inspect_turn_and_stalled_agents(seed, page, url)
         if details:
             inspect_desk_transitions(browser, url)
         assert not unexpected
@@ -2110,6 +2111,132 @@ def inspect_stalled_request(seed, page, url):
     keyboard_press(form.get_by_role("button", name="Confirm cancellation"))
     page.locator("#detail-notice").get_by_text("Cancelled.", exact=True).wait_for()
     assert delivery_states(seed)[target] == "failed:operator_cancelled"
+
+
+def inspect_turn_and_stalled_agents(seed, page, url):
+    """CAIRN-872: Needs you shows an owner-turn row (host condition
+    owner_turn_required) and stalled-agent rows (pending_starved and
+    hold_stalled) from disposable state, without waiting for the real
+    thresholds: the deliveries are dated back past them. Each row names its
+    agent, age and action, and leaves the list without a reload once its
+    cause is resolved.
+
+    The server carries each row first (polled through the API, which names
+    any missing row); the page then shows it through its stream. Each stream
+    may send at most its rolling budget a minute, so a page that has taken
+    many updates may wait up to about 75 s for the next one: the page waits
+    90 s. The step opens its own page, so that earlier steps spend none of it."""
+    page = page.context.new_page()
+    try:
+        _inspect_turn_and_stalled_agents(seed, page, url)
+    finally:
+        page.close()
+
+
+def _inspect_turn_and_stalled_agents(seed, page, url):
+    # Needs you groups stalled sessions of one line with the same cause into
+    # one row. The stalled agents here share a line with no other session
+    # that has inbox work, so each keeps a row of its own.
+    turn, pending, held = seed.sql("""SELECT f.id FROM fixture_station f JOIN cairn.agent_session s ON s.agent_id=f.id
+        WHERE f.state='idle' AND NOT s.stopped AND NOT EXISTS (SELECT 1 FROM cairn.agent_delivery d
+        WHERE d.consumer='agent/'||f.id) AND NOT EXISTS (SELECT 1 FROM fixture_station g
+          JOIN cairn.agent_session gs ON gs.agent_id=g.id AND NOT gs.stopped
+          JOIN cairn.agent_delivery d ON d.consumer='agent/'||g.id AND d.state IN ('pending','leased')
+          WHERE g.id<>f.id AND (g.campaigns ?| ARRAY(SELECT jsonb_array_elements_text(f.campaigns))
+            OR jsonb_array_length(f.campaigns)=0 AND jsonb_array_length(g.campaigns)=0 AND g.project=f.project))
+        ORDER BY f.key LIMIT 3""").splitlines()
+    label = lambda agent: seed.sql(f"SELECT 'agent-'||ordinal FROM cairn.agent_session WHERE agent_id='{agent}'")
+    sender = seed.sql("SELECT id FROM fixture_station WHERE state='working' ORDER BY key LIMIT 1")
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.goto(url + "/needs#desk-maintenance")
+    page.locator("html[data-store-ready=true]").wait_for()
+    page.evaluate("window.fixtureNoReload = 872")
+    # An owner turn is current work. A stalled session whose inbox holds no
+    # request that the owner could cancel is a diagnostic: Needs you keeps it
+    # under Standing (swarm_factory_needs.go, "grouped diagnostics").
+    section = {"Your turn": ("current", "#desk-maintenance-rows"), "Stalled": ("standing", "#standing-rows")}
+
+    def row(kind, agent):
+        return page.locator(f'{section[kind][1]} li[data-kind="{kind}"]').filter(
+            has_text=re.compile(r"\b" + re.escape(agent) + r"\b"))
+
+    def listed():
+        needs = page.request.get(url + "/api/swarm/needs").json()["needs"]
+        return [(name, r) for name in ("current", "standing") for r in needs.get(name) or []]
+
+    def served(kind, agent, present=True):
+        deadline = time.monotonic() + 35
+        while any(name == section[kind][0] and r["kind"] == kind and r.get("agent") == agent
+                  for name, r in listed()) != present:
+            assert time.monotonic() < deadline, (kind, agent, "present" if present else "gone",
+                                                 [(name, r["kind"], r.get("agent"), r["title"], r.get("members"))
+                                                  for name, r in listed() if r.get("agent") == agent or r["kind"] == kind])
+            time.sleep(0.5)
+
+    def check(r, kind, agent, action, href, key_part):
+        served(kind, agent)
+        r.wait_for(timeout=90000)
+        assert r.locator(".need-kind").inner_text() == kind, r.inner_text()
+        assert agent in r.locator(".need-name").inner_text() and agent in r.locator(".need-meta").inner_text()
+        assert r.locator(".need-meta time").count() == 1 and r.locator(".need-meta time").inner_text().strip()
+        link = r.get_by_role("link", name=action, exact=True)
+        assert link.count() == 1 and link.get_attribute("href") == href, (r.inner_html(), action, href)
+        assert r.locator("a[data-need]").first.get_attribute("data-need").startswith(key_part)
+
+    def gone(r, kind, agent):
+        served(kind, agent, present=False)
+        r.wait_for(state="detached", timeout=90000)
+        assert page.evaluate("window.fixtureNoReload") == 872
+
+    # The owner must take a turn: a waiting delivery and the host's observation.
+    a = label(turn)
+    seed_request_to(seed, sender, turn, "A fixture request behind an owner turn")
+    seed.sql(f"""INSERT INTO cairn.agent_session_delivery_observation
+        (agent_id,execution_id,database_generation,reporter,condition,scope,observed_at,received_at)
+        SELECT agent_id,execution_id,database_generation,'fixture-872','owner_turn_required','session',now(),now()
+        FROM cairn.agent_session WHERE agent_id='{turn}'""")
+    check(row("Your turn", a), "Your turn", a, "Open session controls", f"/agent/{a}#station-controls", "turn:")
+    page.screenshot(path=str(seed.directory / "needs-owner-turn.png"))
+    seed.sql("DELETE FROM cairn.agent_session_delivery_observation WHERE reporter='fixture-872'")
+    gone(row("Your turn", a), "Your turn", a)
+
+    # Pending inbox work has stalled: an idle inbox past its 600-second threshold.
+    b = label(pending)
+    stale = seed.sql(f"""WITH e AS (
+            INSERT INTO cairn.agent_event(event_id,repo,publisher,kind,record_id,version,sensitivity,destination_type,destination_name,summary)
+            SELECT gen_random_uuid(),'fixture:plant','agent/{sender}','notice',record_id,version,'shareable','agent','agent/{pending}','A stalled fixture notice'
+            FROM cairn.record_version WHERE repo='fixture:plant' LIMIT 1 RETURNING event_id)
+        INSERT INTO cairn.agent_delivery(delivery_id,event_id,consumer,state,available_at)
+        SELECT gen_random_uuid(),event_id,'agent/{pending}','pending',now()-interval '2 hours' FROM e RETURNING delivery_id""")
+    # Standing opens from its summary once it has a row.
+    served("Stalled", b)
+    if not page.locator("#desk-maintenance").evaluate("d => d.open"):
+        page.locator("#desk-maintenance > summary").click()
+    standing = page.locator("#standing")
+    standing.wait_for(timeout=90000)
+    if not standing.evaluate("d => d.open"):
+        standing.locator("> summary").click()
+    check(row("Stalled", b), "Stalled", b, "Inspect session", f"/agent/{b}#station-inbox", "stalled:")
+    # A hold past its 3600-second threshold, with no open tool call.
+    c = label(held)
+    hold = seed.sql(f"""WITH e AS (
+            INSERT INTO cairn.agent_event(event_id,repo,publisher,kind,record_id,version,sensitivity,destination_type,destination_name,summary)
+            SELECT gen_random_uuid(),'fixture:plant','agent/{sender}','notice',record_id,version,'shareable','agent','agent/{held}','A held fixture notice'
+            FROM cairn.record_version WHERE repo='fixture:plant' LIMIT 1 RETURNING event_id)
+        INSERT INTO cairn.agent_delivery(delivery_id,event_id,consumer,state,available_at,lease_id,lease_until)
+        SELECT gen_random_uuid(),event_id,'agent/{held}','leased',now()-interval '2 hours',gen_random_uuid(),now()+interval '1 hour'
+        FROM e RETURNING delivery_id""")
+    check(row("Stalled", c), "Stalled", c, "Inspect session", f"/agent/{c}#station-inbox", "stalled:")
+    page.set_viewport_size({"width": 390, "height": 844})
+    for r in (row("Stalled", b), row("Stalled", c)):
+        assert r.get_by_role("link", name="Inspect session", exact=True).is_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=str(seed.directory / "needs-stalled-agents-390.png"))
+    page.set_viewport_size({"width": 1280, "height": 800})
+    for delivery, agent in ((stale, b), (hold, c)):
+        seed.sql(f"""UPDATE cairn.agent_delivery SET state='handled',lease_id=NULL,lease_until=NULL,completed_at=now()
+            WHERE delivery_id='{delivery}'""")
+        gone(row("Stalled", agent), "Stalled", agent)
 
 
 def inspect_request_cancel(seed, page, url):
