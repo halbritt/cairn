@@ -33,7 +33,7 @@ import (
 //
 // A note with an empty body sends nothing and ranks last, as in window
 // mode. A note or question without vectors in the setup is an error.
-const passageSeparator = "\n…\n"
+const passageSeparator = embeddings.PassageSeparator
 
 // passageSelector holds a passage mode and the setup that chooses the
 // passages.
@@ -116,26 +116,7 @@ func (p *passageSelector) windows(question string, n *Note) ([]rerankWindow, err
 		}
 		return out, nil
 	}
-	return []rerankWindow{{text: headAndBest(n.Body, d.Spans[order[0]], p.head)}}, nil
-}
-
-// headAndBest composes the head+best document; see passageSeparator.
-func headAndBest(body string, best [2]int, head int) string {
-	headEnd := len(body)
-	if head < len(body) {
-		headEnd = embeddings.BackToBoundary(body, 0, head, head/5)
-	}
-	start, end := best[0], best[0]+best[1]
-	var doc string
-	if start < headEnd {
-		doc = body[:max(end, headEnd)]
-	} else {
-		doc = body[:headEnd] + passageSeparator + body[start:end]
-	}
-	if len(doc) >= len(body) {
-		return body
-	}
-	return doc
+	return []rerankWindow{{text: embeddings.HeadAndBest(n.Body, d.Spans[order[0]], p.head)}}, nil
 }
 
 var errPassageSetup = errors.New("a passage mode needs exactly one --setup, whose stored passages and question vectors choose the passages")

@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/halbritt/cairn/core"
+	"github.com/halbritt/cairn/internal/embeddings"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -36,11 +37,14 @@ type fakeServers struct {
 	down       atomic.Bool
 	swapAfter  int64 // swap the model silently after this many note passages
 	passages   atomic.Int64
+	documents  [][]string // rerank requests
+	block      chan struct{}
 	server     *httptest.Server
 }
 
 func newFakeServers(t *testing.T, listen string, held bool, swapAfter int64) *fakeServers {
-	f := &fakeServers{hold: make(chan struct{}), swapAfter: swapAfter}
+	f := &fakeServers{hold: make(chan struct{}), swapAfter: swapAfter, block: make(chan struct{})}
+	t.Cleanup(func() { close(f.block) })
 	f.dims.Store(16)
 	if !held {
 		close(f.hold)
@@ -90,6 +94,13 @@ func (f *fakeServers) serve(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			if strings.Contains(in, "unindexed") {
+				select {
+				case <-f.block:
+				case <-r.Context().Done():
+				}
+				return
+			}
 			if strings.Contains(in, "orchard row") && f.passages.Add(1) == f.swapAfter {
 				f.seed.Store(99)
 			}
@@ -114,6 +125,7 @@ func (f *fakeServers) serve(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.queries = append(f.queries, req.Query)
 		f.inputs = append(f.inputs, req.Documents...)
+		f.documents = append(f.documents, req.Documents)
 		f.mu.Unlock()
 		if wait := time.Duration(f.rerankWait.Load()); wait > 0 {
 			select {
@@ -561,4 +573,66 @@ func nonLoopbackAddress(t *testing.T) string {
 	}
 	t.Skip("no non-loopback IPv4 address")
 	return ""
+}
+
+// The reranker gets one document per note: its head and the stored passage
+// nearest the question (embeddings.HeadAndBest, as scored), or for a note
+// not indexed yet, its first passage, without an embedding call.
+func TestServerEmbeddingsRerankSendsHeadAndBestPassage(t *testing.T) {
+	f := newServerFixture(t)
+	fake := newFakeServers(t, "", false, 0)
+	filler := strings.Repeat("Notes about weather and tides follow here. ", 30)
+	long := f.note(filler+"The zebra orchard pears grow by the gate. "+filler, "shareable")
+	short := f.note("The orchard grows pears.", "shareable")
+	retrieve, stop, err := StartServerIndex(f.ctx, f.dsn, localSettings(fake.server.URL, true), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	f.wait("ready generation", func() bool { id, _ := f.readyGeneration(); return id != 0 })
+	pending := f.note(filler+"An unindexed orchard note about pears. "+filler, "shareable")
+	query := "zebra orchard pears"
+	p := f.search(retrieve, query, "")
+	if p.Semantic.Discovery.Rerank == nil {
+		t.Fatalf("not reranked: %+v", p.Semantic.Discovery)
+	}
+	want := map[string]bool{}
+	q := fake.embed(query)
+	for _, r := range []core.Record{long, short} {
+		var bestSpan [2]int
+		bestScore := math.Inf(-1)
+		passages, err := f.pool.Query(f.ctx, `SELECT byte_offset,byte_length,embedding::text FROM cairn.embedding_passage WHERE record_id=$1 ORDER BY ordinal`, r.RecordID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for passages.Next() {
+			var span [2]int
+			var stored string
+			var v []float64
+			if err = passages.Scan(&span[0], &span[1], &stored); err != nil || json.Unmarshal([]byte(stored), &v) != nil {
+				t.Fatal(err)
+			}
+			if score := cosine64(q, v); score > bestScore+1e-9 {
+				bestScore, bestSpan = score, span
+			}
+		}
+		passages.Close()
+		want[embeddings.HeadAndBest(r.Body, bestSpan, 300)] = true
+	}
+	first := embeddings.SplitWindows(pending.Body, 480, 360)[0]
+	want[embeddings.HeadAndBest(pending.Body, first, 300)] = true
+	fake.mu.Lock()
+	sent := fake.documents[len(fake.documents)-1]
+	fake.mu.Unlock()
+	if len(sent) != len(want) {
+		t.Fatalf("sent %d documents, want %d", len(sent), len(want))
+	}
+	for _, doc := range sent {
+		if !want[doc] {
+			t.Fatalf("unexpected rerank document %q", doc)
+		}
+		if len(doc) > 300+len(embeddings.PassageSeparator)+480 {
+			t.Fatalf("document of %d bytes", len(doc))
+		}
+	}
 }

@@ -59,6 +59,7 @@ type serverIndex struct {
 	client   *embeddings.Client
 	reranker *embeddings.Reranker
 	serving  *generation
+	prep     embeddings.Preparation // the selected generation's, for notes not indexed yet
 	building bool
 	down     time.Time
 	states   map[string]serverState
@@ -594,6 +595,7 @@ func (x *serverIndex) publishOnce(ctx context.Context, g *generation, allowLocal
 func (x *serverIndex) publishSelection(serving, target *generation, warnings []*embeddings.Warning) {
 	x.mu.Lock()
 	x.serving = serving
+	x.prep = target.Prep
 	x.building = !target.Ready
 	x.down = time.Time{}
 	x.mu.Unlock()
@@ -820,33 +822,32 @@ func (x *serverIndex) searchGeneration(ctx context.Context, client *embeddings.C
 	return result, vector, rows.Err()
 }
 
-// nearest finds each note's passages nearest the question in the generation
-// that answered the search.
-func (x *serverIndex) nearest(g *generation, vector string) nearestPassages {
-	return func(ctx context.Context, notes []core.RerankNote, n int) (map[string][][2]int, error) {
+// nearest finds each note's stored passage nearest the question in the
+// generation that answered the search.
+func (x *serverIndex) nearest(g *generation, vector string) nearestPassage {
+	return func(ctx context.Context, notes []core.RerankNote) (map[string][2]int, error) {
 		ids := make([]string, len(notes))
 		versions := make([]int, len(notes))
 		for i, note := range notes {
 			ids[i], versions[i] = note.RecordID, note.Version
 		}
-		rows, err := x.pool.Query(ctx, `SELECT record_id::text,byte_offset,byte_length FROM (
- SELECT p.record_id,p.byte_offset,p.byte_length,row_number() OVER (PARTITION BY p.record_id ORDER BY p.embedding <=> $4::public.vector,p.ordinal) AS r
+		rows, err := x.pool.Query(ctx, `SELECT DISTINCT ON(p.record_id) p.record_id::text,p.byte_offset,p.byte_length
  FROM unnest($2::uuid[],$3::int[]) AS n(id,v)
  JOIN cairn.embedding_document d ON d.generation_id=$1 AND (d.record_id,d.version)=(n.id,n.v)
- JOIN cairn.embedding_passage p ON p.generation_id=$1 AND p.record_id=d.record_id) t
- WHERE r<=$5 ORDER BY record_id,r`, g.ID, ids, versions, vector, n)
+ JOIN cairn.embedding_passage p ON p.generation_id=$1 AND p.record_id=d.record_id
+ ORDER BY p.record_id,p.embedding <=> $4::public.vector,p.ordinal`, g.ID, ids, versions, vector)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
-		out := map[string][][2]int{}
+		out := map[string][2]int{}
 		for rows.Next() {
 			var id string
-			var offset, length int
-			if err = rows.Scan(&id, &offset, &length); err != nil {
+			var span [2]int
+			if err = rows.Scan(&id, &span[0], &span[1]); err != nil {
 				return nil, err
 			}
-			out[id] = append(out[id], [2]int{offset, length})
+			out[id] = span
 		}
 		return out, rows.Err()
 	}
@@ -854,9 +855,9 @@ func (x *serverIndex) nearest(g *generation, vector string) nearestPassages {
 
 // attachRerank lets the compiler reorder the leading results within the same
 // search deadline. A failure keeps the original order with a warning.
-func (x *serverIndex) attachRerank(r *core.SemanticRetrievalResult, retry string, deadline time.Time, nearest nearestPassages) {
+func (x *serverIndex) attachRerank(r *core.SemanticRetrievalResult, retry string, deadline time.Time, nearest nearestPassage) {
 	x.mu.Lock()
-	reranker := x.reranker
+	reranker, prep := x.reranker, x.prep
 	x.mu.Unlock()
 	if reranker == nil {
 		return
@@ -882,10 +883,10 @@ func (x *serverIndex) attachRerank(r *core.SemanticRetrievalResult, retry string
 		}
 		call, cancel := context.WithDeadline(ctx, deadline)
 		defer cancel()
-		texts, err := form.texts(call, nearest, notes)
+		documents, err := form.documents(call, nearest, prep.WindowBytes, prep.StrideBytes, notes)
 		var scores []float64
 		if err == nil {
-			scores, err = reranker.GroupScores(call, query, texts)
+			scores, err = reranker.Scores(call, query, documents)
 		}
 		if err != nil {
 			if ctx.Err() != nil {

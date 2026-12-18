@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/halbritt/cairn/internal/embeddings"
 )
 
 func TestPassageSelection(t *testing.T) {
@@ -43,7 +45,7 @@ func TestPassageSelection(t *testing.T) {
 	}
 	// head+best: the head is cut back to whitespace, then the separator and
 	// the best passage, exactly as stored.
-	if got := headAndBest(body, spans[2], 14); got != "Head one two \n…\nNeedle passage at the end." {
+	if got := embeddings.HeadAndBest(body, spans[2], 14); got != "Head one two \n…\nNeedle passage at the end." {
 		t.Fatalf("head+best %q", got)
 	}
 	ws, err = (&passageSelector{setup: "vs", v: v, head: 14}).windows("q", n)
@@ -51,11 +53,11 @@ func TestPassageSelection(t *testing.T) {
 		t.Fatalf("head+best sent %+v, %v", ws, err)
 	}
 	// A best passage starting inside the head: the body through its end.
-	if got := headAndBest(body, [2]int{5, 13}, 14); got != body[:18] {
+	if got := embeddings.HeadAndBest(body, [2]int{5, 13}, 14); got != body[:18] {
 		t.Fatalf("inside the head %q", got)
 	}
 	// Not shorter than the note: the whole note.
-	if got := headAndBest("Head one two three four", [2]int{13, 10}, 14); got != "Head one two three four" {
+	if got := embeddings.HeadAndBest("Head one two three four", [2]int{13, 10}, 14); got != "Head one two three four" {
 		t.Fatalf("whole note %q", got)
 	}
 	// An empty note sends nothing; missing vectors are errors.

@@ -99,9 +99,9 @@ func TestRerankRedirect(t *testing.T) {
 	assertWarning(t, err, RerankServer, Failed)
 }
 
-// The scored setup: long notes go in 6,000-byte windows with a 5,000-byte
-// stride, at most 16 windows per request, and take their best window's
-// score; a refused window is split rather than failing the call.
+// A long text goes in 6,000-byte windows with a 5,000-byte stride and takes
+// its best window's score; one search sends one request; a refused window
+// is split rather than failing the call.
 func TestRerankScoresWindowsAndSplitsRefusals(t *testing.T) {
 	var requests [][]string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +143,7 @@ func TestRerankScoresWindowsAndSplitsRefusals(t *testing.T) {
 	if scores[0] != 0.1 || scores[1] != 0.9 || scores[2] != -math.MaxFloat64 || scores[3] != 0.1 {
 		t.Fatalf("scores = %v", scores[:4])
 	}
-	if len(requests[0]) != 16 || len(requests[0][1]) > 6000 || len(requests[0][2]) > 6000 {
+	if len(requests[0]) != 20 || len(requests[0][1]) > 6000 || len(requests[0][2]) > 6000 {
 		t.Fatalf("first request has %d windows", len(requests[0]))
 	}
 	for _, docs := range requests {

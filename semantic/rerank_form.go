@@ -2,70 +2,64 @@ package semantic
 
 import (
 	"context"
-	"unicode/utf8"
 
 	"github.com/halbritt/cairn/core"
+	"github.com/halbritt/cairn/internal/embeddings"
 )
 
 // What stands for a note when the reranker orders search results is decided
 // here and nowhere else: how many leading notes, and which text per note.
-// Retrieval evaluation scored whole notes (in 6,000-byte windows, best
-// window) for the first 20 results. Passages selects the alternative: each
-// note's passages nearest the question.
+// Retrieval evaluation scored the first 20 notes, each sent as its first
+// 300 bytes plus its best passage (embeddings.HeadAndBest): as good as
+// whole notes at a tenth of the time.
 type rerankForm struct {
-	Notes    int // leading results the reranker orders
-	Passages int // 0 sends the whole note; n sends its n passages nearest the question
+	Notes     int // leading results the reranker orders
+	HeadBytes int // bytes of a note's start sent before its best passage
 }
 
 // DefaultRerankResults is the scored number of leading results.
 const DefaultRerankResults = 20
 
 func rerankFormFor(s EmbeddingSettings) rerankForm {
-	return rerankForm{Notes: s.Depth(), Passages: 0}
+	return rerankForm{Notes: s.Depth(), HeadBytes: 300}
 }
 
-// nearestPassages returns up to n byte spans per note, nearest first, from
-// the index that answered the search. It is nil when that index cannot.
-type nearestPassages func(ctx context.Context, notes []core.RerankNote, n int) (map[string][][2]int, error)
+// nearestPassage returns each note's stored passage nearest the question
+// (the earlier one on ties) from the index that answered the search. It is
+// nil when that index cannot say.
+type nearestPassage func(ctx context.Context, notes []core.RerankNote) (map[string][2]int, error)
 
-// texts returns the texts that stand for each note. A note the index has no
-// passages for is represented by its search passage, else by itself.
-func (f rerankForm) texts(ctx context.Context, nearest nearestPassages, notes []core.RerankNote) ([][]string, error) {
-	out := make([][]string, len(notes))
-	var spans map[string][][2]int
-	if f.Passages > 0 && nearest != nil {
+// documents returns one document per note. The best passage is the stored
+// one nearest the question, else the passage the search matched, else (a
+// note not indexed yet) the note's first passage of window bytes. No
+// embedding call is made for it.
+func (f rerankForm) documents(ctx context.Context, nearest nearestPassage, window, stride int, notes []core.RerankNote) ([]string, error) {
+	var best map[string][2]int
+	if nearest != nil {
 		var err error
-		if spans, err = nearest(ctx, notes, f.Passages); err != nil {
+		if best, err = nearest(ctx, notes); err != nil {
 			return nil, err
 		}
 	}
+	if window <= 0 {
+		window, stride = 1600, 1200 // the scored Qwen3 passage size
+	}
+	out := make([]string, len(notes))
 	for i, n := range notes {
-		out[i] = []string{n.Body}
-		if f.Passages == 0 {
-			continue
-		}
-		var texts []string
-		for _, s := range spans[n.RecordID] {
-			if text, ok := slice(n.Body, s[0], s[1]); ok {
-				texts = append(texts, text)
+		span, ok := best[n.RecordID]
+		if !ok || !validSpan(n.Body, span) {
+			switch spans := embeddings.SplitWindows(n.Body, window, stride); {
+			case n.Passage != nil && validSpan(n.Body, [2]int{n.Passage.Offset, n.Passage.Length}):
+				span = [2]int{n.Passage.Offset, n.Passage.Length}
+			case len(spans) > 0:
+				span = spans[0]
 			}
 		}
-		if len(texts) == 0 && n.Passage != nil {
-			if text, ok := slice(n.Body, n.Passage.Offset, n.Passage.Length); ok {
-				texts = []string{text}
-			}
-		}
-		if len(texts) > 0 {
-			out[i] = texts
-		}
+		out[i] = embeddings.HeadAndBest(n.Body, span, f.HeadBytes)
 	}
 	return out, nil
 }
 
-func slice(body string, offset, length int) (string, bool) {
-	if offset < 0 || length <= 0 || offset > len(body) || length > len(body)-offset {
-		return "", false
-	}
-	text := body[offset : offset+length]
-	return text, utf8.ValidString(text)
+func validSpan(body string, s [2]int) bool {
+	return s[0] >= 0 && s[1] > 0 && s[0] <= len(body) && s[1] <= len(body)-s[0]
 }
