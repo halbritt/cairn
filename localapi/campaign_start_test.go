@@ -1,6 +1,7 @@
 package localapi_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -146,7 +147,7 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 
 	localBase := mkClient("local", localTok)
 	localChief := reg(localBase, "local-chief", "private", otherWS, "idle")
-	_ = reg(localBase, "local-lead", "private", otherWS, "idle")
+	localLead := reg(localBase, "local-lead", "private", otherWS, "idle")
 	t.Run("legacy local flag uses shareable staffing and preserves session visibility", func(t *testing.T) {
 		localAPI := localBase.ForAgentSession(core.AgentSessionRef{AgentID: localChief.AgentID, ExecutionID: localChief.ExecutionID})
 		previewReq := core.CampaignStartPreviewInput{
@@ -160,6 +161,10 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 		if err := chiefAPI.Call(ctx, "campaign-start-preview", previewReq, &hosted); err != nil || hosted.Ready || len(hosted.Assignments) != 0 {
 			t.Fatalf("hosted preview with only local sessions: %+v %v", hosted, err)
 		}
+		body, err := json.Marshal(hosted)
+		if err != nil || bytes.Contains(body, []byte(localChief.AgentID)) || bytes.Contains(body, []byte(localLead.AgentID)) {
+			t.Fatalf("hosted preview must omit local session IDs: %s %v", body, err)
+		}
 		lead := reg(chiefBase, "shareable-lead", "private", otherWS, "idle")
 		var preview core.CampaignStartPreview
 		if err := localAPI.Call(ctx, "campaign-start-preview", previewReq, &preview); err != nil {
@@ -169,7 +174,7 @@ func TestCampaignStartFullStackWithLauncherClientAndNoOperatorWriteRoute(t *test
 			t.Fatalf("local preview: %+v", preview)
 		}
 		var start core.CampaignStart
-		err := localAPI.Call(ctx, "campaign-start-create", core.CampaignStartRequest{
+		err = localAPI.Call(ctx, "campaign-start-create", core.CampaignStartRequest{
 			RequestID: uuid.NewString(), Repo: repo, Campaign: "private-e2e", Sensitivity: "local",
 			Staffing: core.CampaignStaffingRequest{
 				Repo: repo, Project: previewReq.Project, Workspace: previewReq.Workspace, Overrides: previewReq.Overrides,
