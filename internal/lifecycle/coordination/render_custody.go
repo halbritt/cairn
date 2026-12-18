@@ -106,7 +106,8 @@ func renderOf(state, attempt *value.Value) *value.Value {
 	return marker
 }
 
-// bootTicks reads the boot clock in hundredths of a second, as bootTicksNow.
+// bootTicks reads the boot clock in hundredths of a second, as bootTicksNow;
+// 0 means the clock could not be read.
 var bootTicks = func() int64 {
 	var ts unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
@@ -150,8 +151,17 @@ func renderInFlight(state, attempt *value.Value) bool {
 	if marker == nil || !value.SameText(marker.Get("phase"), "pending") {
 		return false
 	}
+	// Only a render made within the window on a readable clock counts: a
+	// failed clock read (0), a missing or bad stamp, or a stamp in the future
+	// (another boot, a wrong clock) is not in flight, so it cannot hold a
+	// delivery back for good.
+	now := bootTicks()
 	at, err := sourceFloat(marker.Get("at"), "at")
-	return err == nil && bootTicks()-int64(at) < renderInFlightTicks
+	if err != nil || now <= 0 || at <= 0 {
+		return false
+	}
+	elapsed := now - int64(at)
+	return elapsed >= 0 && elapsed < renderInFlightTicks
 }
 
 // recordRender marks the render of attempt. A hook marks it pending and

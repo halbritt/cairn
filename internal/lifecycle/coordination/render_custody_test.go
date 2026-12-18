@@ -501,3 +501,80 @@ func TestCodexErrorWakeResetDropsTheRender(t *testing.T) {
 		}
 	}
 }
+
+// A pending render counts as still being written only for 0 <= elapsed <
+// renderInFlightTicks on a readable clock. A failed clock read, a missing,
+// zero or non-numeric stamp, and a stamp in the future are not in flight,
+// so none of them can hold the delivery back for good.
+func TestRenderInFlightNeedsAValidRecentStamp(t *testing.T) {
+	saved := bootTicks
+	t.Cleanup(func() { bootTicks = saved })
+	attempt := nativeMap("attempt_id", "a1", "delivery", nativeMap("delivery_id", "d1"))
+	state := func(at *value.Value) *value.Value {
+		marker := nativeMap("attempt_id", "a1", "delivery_id", "d1", "render_id", "r1", "phase", "pending")
+		if at != nil {
+			marker.Set("at", at)
+		}
+		return nativeMap(inboxRender, marker)
+	}
+	const now = 100000
+	for name, c := range map[string]struct {
+		now  int64
+		at   *value.Value
+		want bool
+	}{
+		"just rendered":             {now, nativeInt64(now), true},
+		"last tick in window":       {now, nativeInt64(now - renderInFlightTicks + 1), true},
+		"window over":               {now, nativeInt64(now - renderInFlightTicks), false},
+		"stamp in the future":       {now, nativeInt64(now + 1), false},
+		"far future stamp":          {now, nativeInt64(now + 10*renderInFlightTicks), false},
+		"clock read failed":         {0, nativeInt64(now), false},
+		"clock failed both":         {0, nativeInt64(0), false},
+		"stamp from a failed clock": {now, nativeInt64(0), false},
+		"no stamp":                  {now, nil, false},
+		"text stamp":                {now, value.Text("100000"), false},
+	} {
+		bootTicks = func() int64 { return c.now }
+		if got := renderInFlight(state(c.at), attempt); got != c.want {
+			t.Errorf("%s: in flight %v", name, got)
+		}
+		// The same answer decides whether a callback treats it as shown.
+		if got := renderedThisTurn(state(c.at), attempt, nativeMap("event", "PreInvocation")); got != c.want {
+			t.Errorf("%s: rendered this turn %v", name, got)
+		}
+	}
+}
+
+// A reply that left the hook but was lost later (for example, dropped by the
+// installation parent after the child wrote it) is a written render: render
+// custody does not show it again. With remind_unacknowledged_turn_end the
+// existing reminder covers it at the turn end, and the turn end after the
+// reminder settles it.
+func TestWrittenButUnacknowledgedGetsTheExistingReminder(t *testing.T) {
+	sc := newAgyIdleScenario(t)
+	raw, err := os.ReadFile(sc.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sc.cfgPath, bytes.Replace(raw, []byte(`"native_delivery":true`), []byte(`"native_delivery":true,"remind_unacknowledged_turn_end":true`), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sc.pre(t, 0)
+	sc.pending = 1
+	if reply, _ := sc.run(t, "Stop", sc.stop(0, false)); reply["decision"] != "continue" || !sc.delivered(t) {
+		t.Fatalf("delivery %v", reply)
+	}
+	attempt, claims, before := sc.attemptID(t), sc.claims, len(sc.reconciles)
+	sc.pre(t, 1)
+	reminder, _ := sc.run(t, "Stop", sc.stop(1, true))
+	state, _ := sc.state(t)
+	if sc.turnEnded(before) || len(reminder) == 0 || !value.Truth(state.Get("inbox_ack_reminded")) || state.Get(inboxRenderUnconfirmed) != nil ||
+		!nativeEqual(sc.attemptID(t), attempt) || sc.claims != claims {
+		t.Fatalf("no existing reminder: reply %v reconciles %v state %v", reminder, sc.reconciles[before:], state.Get(inboxRenderUnconfirmed))
+	}
+	sc.pre(t, 2)
+	sc.run(t, "Stop", sc.stop(2, true))
+	if !sc.turnEnded(before) {
+		t.Fatalf("the turn end after the reminder did not settle: %v", sc.reconciles[before:])
+	}
+}
