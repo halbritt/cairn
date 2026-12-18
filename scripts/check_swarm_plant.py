@@ -1299,10 +1299,25 @@ def inspect_quota(seed, plant, url):
         tokens_failed.unlink()
         page.locator("#token-total").filter(has_text=re.compile(r"^460\.5 million tokens.*counted")).wait_for(timeout=20000)
         page.wait_for_function("() => document.querySelector('#status').textContent === ''", timeout=20000)
-        # A count that the service has not renewed is old by its own time.
-        (seed.directory / "tokens.json").write_text(json.dumps(dict(changed, generated_at="@-1200")))
+        # A count that the service has not renewed is old by its own time:
+        # live at 20 minutes, old past the 21-minute limit (CAIRN-943).
+        # Each step changes the total by 1 million, so that the new read is
+        # seen: the read time is kept to the minute.
+        def tokens_at(generated_at, total):
+            day = dict(changed["days"][0], total_tokens=total)
+            (seed.directory / "tokens.json").write_text(json.dumps(dict(changed, days=[day], generated_at=generated_at)))
+        tokens_at("@-1200", 461500000)
+        page.locator("#token-total").filter(has_text=re.compile(r"^461\.5 million tokens.*counted")).wait_for(timeout=20000)
+        tick = capacity()["tick"]["tokens"]
+        assert tick["status"] == "live" and "reason" not in tick, tick
+        assert capacity()["capacity"]["tokens"]["total"] == 461500000
+        assert "old" not in page.locator("#token-total").inner_text() and page.locator("#status").inner_text() == ""
+        tokens_at("@-1320", 462500000)
+        deadline = time.monotonic() + 20
+        while (tick := capacity()["tick"]["tokens"]).get("reason") != "reading too old":
+            assert time.monotonic() < deadline, ("count not old at 22 minutes", tick)
+            time.sleep(0.25)
         page.locator("#token-total:text-matches('old, no new reading since')").wait_for(timeout=20000)
-        assert capacity()["tick"]["tokens"]["reason"] == "reading too old"
     finally:
         page.close()
         quota_failed.unlink(missing_ok=True)
@@ -1677,7 +1692,8 @@ def inspect_line_context(seed, page, url):
         windows[members[unsized]] = dict(used_tokens=412345, window_tokens=0, measured_at=measured, compactions=1)
         rule = "Fixture rule: this model runs a 100-token window"
         windows[members[sized]] = dict(used_tokens=40, window_tokens=100, measured_at=measured, compactions=1,
-                                       window_source="assumed", window_rule=rule)
+                                       window_source="assumed", window_rule=rule, source="claude transcript")
+        windows[members[unsized]]["source"] = "PRIVATE-SOURCE-NAME"
         observations.write_text(json.dumps(windows))
         note = page.locator("#line-unjudged")
         note.filter(has_text=unsized + " (window size not known)").wait_for(timeout=35000)
