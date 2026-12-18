@@ -12,7 +12,10 @@ import unittest
 from unittest.mock import Mock, patch
 import uuid
 
-from plugin_client_idle import IdleModel, UnixWire, Worker, check_idle, check_identities, consent_key, run_round
+from plugin_client_idle import (
+    ClaudeTerminal, IdleModel, UnixWire, Worker, check_idle, check_identities,
+    consent_key, run_round,
+)
 from plugin_client_idle_evidence import TRANSPORT, check_context, observe, prove
 
 
@@ -152,10 +155,65 @@ class FixtureTests(unittest.TestCase):
                     wire.ws.shutdown.assert_called_once()
 
     def test_development_consent_requires_the_selected_fixture_channel(self):
-        self.assertIsNone(consent_key("other-server\n ❯ I am using this for local development"))
-        self.assertIsNone(consent_key("cairn-events\n I am using this for local development"))
-        self.assertEqual(consent_key("cairn-events\n ❯ 1. I am using this for local development"), b"\r")
-        self.assertEqual(consent_key("cairn-events\n I am using this for local development\n ❯ Exit"), b"\x1b[A")
+        dialog = ("Load development channels?\n server:cairn-events\n"
+                  " ❯ 1. I am using this for local development\n 2. Exit")
+        self.assertEqual(consent_key(dialog), b"\r")
+        self.assertEqual(consent_key(dialog.replace("❯ 1.", "1.").replace("2. Exit", "❯ 2. Exit")), b"\x1b[A")
+        for refusal in (
+            dialog.replace("server:cairn-events", "server:other"),
+            dialog.replace("server:cairn-events", "server:cairn-events and server:other"),
+            dialog.replace("Load development channels?", "Trust this folder?"),
+            dialog.replace(" 2. Exit", ""),
+            dialog.replace(" 2. Exit", " ❯ 2. Exit"),
+            dialog + "\n A tool needs approval.\n ❯ Approve",
+            dialog.replace(" server:cairn-events", " server:cairn-events: blocked by org policy"),
+        ):
+            with self.subTest(refusal=refusal):
+                self.assertIsNone(consent_key(refusal))
+
+    def test_channel_activation_requires_client_banner_after_consent(self):
+        tui = ClaudeTerminal.__new__(ClaudeTerminal)
+        tui.channel_status = "unverified"
+        tui.consent_granted = False
+        banner = "Channels (experimental) messages from server:cairn-events\ninject directly in this session"
+        tui.observe_channel(banner)
+        self.assertEqual(tui.channel_status, "unverified")
+        tui.consent_granted = True
+        tui.observe_channel("MCP cairo: connected to server:cairn-events")
+        tui.observe_channel(banner.replace("cairn-events", "other"))
+        self.assertEqual(tui.channel_status, "unverified")
+        tui.observe_channel(banner)
+        self.assertEqual(tui.channel_status, "enabled")
+        tui.observe_channel("blocked by org policy")
+        self.assertNotEqual(tui.channel_status, "enabled")
+        tui.observe_channel(banner)
+        self.assertNotEqual(tui.channel_status, "enabled")
+
+    def test_claude_registry_without_activation_cannot_publish(self):
+        _, target, _, _, _, _, _, _ = evidence("claude")
+        target["metadata"] = {"state": "idle", "delivery_mode": "existing-session"}
+        worker = Worker.__new__(Worker)
+        worker.name = "claude-1"
+        worker.native = identifier()
+        worker.rpc = None
+        worker.terminal = Mock(channel_status="unverified")
+        worker.process = Mock(pid=614)
+        worker.model = Mock()
+        worker.model.warm.is_set.return_value = True
+        worker.model.publish.return_value = {"event_id": identifier()}
+        worker.alive = Mock()
+        worker.read_status = Mock(return_value=dict(agent=target, process=dict(pid=614, start=7, boot="fixture")))
+        worker.session = target
+        worker.channel_dir = Path("/fixture/channel")
+        bridge = dict(schema="cairn.claude-channel/1", parent=dict(pid=614, start=7, boot="fixture"),
+                      process=dict(pid=615), socket="/fixture/channel/615.sock")
+        with patch("plugin_client_idle.read_object", return_value=bridge), patch.object(Path, "is_socket", return_value=True):
+            with self.assertRaisesRegex(AssertionError, "was not idle"):
+                worker.publish()
+            worker.model.publish.assert_not_called()
+            worker.terminal.channel_status = "enabled"
+            worker.publish()
+            worker.model.publish.assert_called_once_with(target)
 
     def test_model_acts_only_on_context_presented_by_the_harness(self):
         with TemporaryDirectory() as directory:

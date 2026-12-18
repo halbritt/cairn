@@ -41,16 +41,43 @@ CLIENTS = ("codex", "claude")
 FIVE = ("codex", "claude", "codex", "claude", "codex")
 WARMUP = "CAIRNIDLEWARMUP. Reply with Ready."
 ANSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+SCREEN_RESET = re.compile(rb"\x1b(?:\[[23]J|c)")
 DEVELOPMENT_CONSENT = "I am using this for local development"
+CHANNEL_NAME = "server:cairn-events"
+CHANNEL_NOTICE = re.compile(
+    r"\bChannels \(experimental\)\s+messages from\s+server:cairn-events\s+inject directly in this session\b"
+)
+CHANNEL_DENIAL = re.compile(
+    r"blocked by (?:org|organization) policy|"
+    r"\bchannels (?:are disabled|are unavailable|are not available|require (?:authentication|feature flags))\b|"
+    r"\bcairn-events\b[^\n]*(?:not on the approved|failed to register|not registered as a channel)",
+    re.IGNORECASE,
+)
+CONSENT_ROW = re.compile(r"(?P<cursor>[❯›])?\s*(?:[12]\.\s*)?(?P<label>"
+                         + re.escape(DEVELOPMENT_CONSENT) + r"|Exit)")
 
 
 def consent_key(screen):
-    if "cairn-events" not in screen or DEVELOPMENT_CONSENT not in screen:
+    """Recognize both options in the current single-channel development dialog."""
+    rows = [line.strip() for line in screen.splitlines() if line.strip()]
+    if rows and rows[-1].casefold() == "enter to select · esc to cancel":
+        rows.pop()
+    if len(rows) < 4:
         return None
-    rows = re.findall(r"[❯›]\s*(?:[12]\.\s*)?(I am using this for local development|Exit)\b", screen)
-    if not rows:
+    choices = [CONSENT_ROW.fullmatch(row) for row in rows[-2:]]
+    if not all(choices) or [m["label"] for m in choices] != [DEVELOPMENT_CONSENT, "Exit"]:
         return None
-    return b"\r" if rows[-1] == DEVELOPMENT_CONSENT else b"\x1b[A"
+    heading = next((i for i in range(len(rows) - 3, -1, -1)
+                    if re.search(r"\bdevelopment channels?\b", rows[i], re.IGNORECASE)), None)
+    if heading is None:
+        return None
+    dialog = "\n".join(rows[heading:-2])
+    channels = set(re.findall(r"\b(?:server|plugin):[\w.@:-]+", dialog))
+    selected = [m["label"] for m in choices if m["cursor"]]
+    if (len(dialog) > 1200 or channels != {CHANNEL_NAME} or len(selected) != 1 or
+            CHANNEL_DENIAL.search(dialog) or any(CONSENT_ROW.fullmatch(row) for row in rows[heading:-2])):
+        return None
+    return b"\r" if selected[0] == DEVELOPMENT_CONSENT else b"\x1b[A"
 
 
 def stop_process_group(process):
@@ -114,6 +141,8 @@ class ClaudeTerminal:
         owned.callback(os.close, master)
         self.master = master
         self.screen = b""
+        self.consent_granted = False
+        self.channel_status = "unverified"
         termios.tcsetwinsize(slave, (35, 145))
         # The small launcher obtains a controlling terminal and then execs;
         # the watched PID is the real Claude binary's PID.
@@ -142,10 +171,18 @@ class ClaudeTerminal:
                 break
             if not data:
                 break
-            self.screen = (self.screen + data)[-24000:]
+            self.screen = SCREEN_RESET.split((self.screen + data)[-24000:])[-1]
             if not self.readonly and b"\x1b[6n" in data:
                 os.write(self.master, b"\x1b[1;1R")
-        return ANSI.sub(b"", self.screen).decode(errors="replace")
+        screen = ANSI.sub(b"", self.screen).decode(errors="replace")
+        self.observe_channel(screen)
+        return screen
+
+    def observe_channel(self, screen):
+        if CHANNEL_DENIAL.search(screen):
+            self.channel_status = "client reported a channel restriction"
+        elif self.channel_status == "unverified" and self.consent_granted and CHANNEL_NOTICE.search(screen):
+            self.channel_status = "enabled"
 
 
 class IdleModel:
@@ -358,6 +395,8 @@ class Worker:
         require(self.process.poll() is None, f"{self.name} exited ({self.process.returncode})")
         if self.terminal:
             self.terminal.drain()
+            require(self.terminal.channel_status in ("unverified", "enabled"),
+                    f"{self.name} channel unavailable: {self.terminal.channel_status}")
             self.failures.extend(self.provider.failures)
             self.provider.failures.clear()
         require(not self.failures, f"{self.name} loopback model/tool check: {self.failures[:2]}")
@@ -406,29 +445,35 @@ class Worker:
             elif check_history:
                 require({t["id"] for t in thread["turns"]} == self.wake_turns,
                         f"{self.name} observed an unexpected turn between publications")
-        elif self.session is None:
+        else:
+            if self.terminal.channel_status != "enabled":
+                return None
             bridge = read_object(self.channel_dir / (str(self.process.pid) + ".json"))
             if not bridge:
                 return None
             sock = Path(bridge["socket"])
-            require(bridge.get("parent", {}).get("pid") == self.process.pid and
-                    sock.is_absolute() and sock.is_socket(), f"{self.name} bridge endpoint is not owned")
+            process = data["process"]
+            require(bridge.get("schema") == "cairn.claude-channel/1" and
+                    all(bridge.get("parent", {}).get(k) == process[k] for k in ("pid", "start", "boot")) and
+                    sock == self.channel_dir / f"{bridge['process']['pid']}.sock" and sock.is_socket(),
+                    f"{self.name} bridge endpoint is not owned")
         if self.session:
             require(ref == session_ref(self.session), f"{self.name} session execution changed")
         return target
 
     def prepare(self):
         deadline = time.monotonic() + WINDOW
-        consented = False
         moved = False
         self.last = dict(stage="warmup")
         while time.monotonic() < deadline:
-            if self.terminal:
+            if self.terminal and not self.terminal.consent_granted:
                 screen = self.terminal.drain()
                 key = consent_key(screen)
-                if not consented and key and (not moved or key == b"\r"):
+                if self.terminal.channel_status == "unverified" and key and (not moved or key == b"\r"):
+                    # Check a fresh redraw after navigation or confirmation.
+                    self.terminal.screen = b""
                     os.write(self.terminal.master, key)
-                    consented = key == b"\r"
+                    self.terminal.consent_granted = key == b"\r"
                     moved = True
             first = self.physical_idle()
             if first:
@@ -442,8 +487,11 @@ class Worker:
                     return
             time.sleep(.2)
         bridge = self.channel_dir / (str(self.process.pid) + ".json") if self.terminal else None
+        if self.terminal and self.terminal.channel_status == "unverified":
+            raise AssertionError(f"{self.name} channel unavailable: no client activation notice for {CHANNEL_NAME} "
+                                 f"(consent={self.terminal.consent_granted}, registry={bridge.exists()})")
         raise AssertionError(f"{self.name} warmup idle prerequisite timed out (model={self.model.warm.is_set()}, "
-                             f"checked_state={bool(self.state_path)}, channel_consent={consented}, "
+                             f"checked_state={bool(self.state_path)}, "
                              f"channel_registry={bridge.exists() if bridge else 'n/a'})")
 
     def publish(self):

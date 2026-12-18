@@ -42,7 +42,10 @@ for one idle request per selected harness, or =hour for the gated mixed
 five-worker run. Codex idle mode requires Python websocket-client and a
 queue-capable Codex binary. Claude idle mode requires a Claude binary
 that can load the local development channel with the disposable account's
-loopback provider and traffic settings. Capture is outside this check.
+loopback provider and traffic settings. Publication requires the client's
+activation notice as well as an owned channel bridge and a completed
+warmup. The unprompted callback and claim still need separate evidence.
+Capture is outside this check.
 """
 import json
 import os
