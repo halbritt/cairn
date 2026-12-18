@@ -398,6 +398,10 @@ if [[ -n "$only" || "${CAIRN_TEST_PLUGIN_CLIENTS:-}" == 1 ]]; then
     disposable scripts/check_hermes_installer_native.py
     disposable scripts/check_plugin_clients.py
 fi
+# Body capture also requires OpenCode 2. Select this fixture explicitly.
+if [[ -n "$only" ]]; then
+    disposable scripts/check_plugin_body_capture.py
+fi
 shared scripts/check_agent_events.py "$test_root/cairn" "$test_root/event-home"
 shared scripts/check_delivery_health.py "$test_root/cairn" "$test_root/delivery-health-home"
 shared scripts/check_native_cancel.py "$test_root/cairn" "$test_root/native-cancel-home"

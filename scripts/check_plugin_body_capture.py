@@ -54,6 +54,14 @@ SELECTOR = r'''#!/usr/bin/env python3
 import json, os, re, sys, time
 raw = sys.stdin.read()
 excerpt = json.loads(raw)
+# Recall and preview use the same executable. Delay only capture and
+# look for the marker in the submitted dialogue, outside earlier notes.
+fields = json.loads(sys.argv[sys.argv.index("--json-schema") + 1])["properties"]
+if "memories" not in fields:
+    verdict = dict(indices=[]) if "indices" in fields else dict(index=0)
+    print(json.dumps(dict(type="result", is_error=False, structured_output=verdict)))
+    sys.exit(0)
+raw = json.dumps(excerpt["messages"])
 calls = os.path.join(os.path.dirname(os.path.abspath(__file__)), "selector-calls.jsonl")
 found = re.findall(r"\b[A-Z]+MARK\b", raw)
 marker = found[0] if found else "NONE"
@@ -74,9 +82,8 @@ print(json.dumps(dict(type="result", is_error=False, structured_output=dict(
 
 
 HERMES_TIMING = "Hermes control record last_capture.seconds: time.monotonic() around the package's engine call"
-OPENCODE_TIMING = ("not measured: OpenCode spawns the packaged hook by absolute path, so no direct-child "
-                   "timer fits without changing the package; the run exiting before the worker's selector "
-                   "finished is the evidence that the hook did not wait")
+OPENCODE_TIMING = ("The client exited while its worker was still selecting a note. "
+                   "The total run time includes client startup and model calls.")
 
 
 def require(condition, message):

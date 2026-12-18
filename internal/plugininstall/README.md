@@ -120,6 +120,21 @@ session identity, inbox delivery, lease expiry, a skill and runtime upgrade,
 refusal after a generation changes, and rollback to the original files.
 Idle wake and capture require separate checks.
 
+Check background capture in Hermes and OpenCode 2 with a delayed selector.
+The Hermes Python environment needs the `hermes` program beside its Python
+executable. Set `CAIRN_PLUGIN_BODY_REPORT` to retain the results.
+
+```sh
+CAIRN_TEST_ONLY=check_plugin_body_capture \
+  CAIRN_HERMES_ROOT=/path/to/hermes CAIRN_HERMES_PYTHON=/path/to/hermes/.venv/bin/python \
+  CAIRN_OPENCODE_BINARY=/path/to/opencode make test-integration
+```
+
+The fixture checks the original Hermes installer and both installed plugin
+routes. It measures Hermes hook time and checks that OpenCode exits while
+the selector is running. It distinguishes each client's own history from
+the Cairn queue, state files and stored notes.
+
 The native tests use disposable homes. The extended fixtures use real Muse,
 Antigravity and Hermes commands and a stand-in lifecycle executable. They
 simulate a user approving Muse capabilities and enabling the Hermes skill.
