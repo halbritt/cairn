@@ -300,6 +300,35 @@ After an upgrade, `cairn plugin undo HARNESS --home DIR` returns to the
 previous generation. You can also run `cairn plugin upgrade` yourself after
 installing binaries another way.
 
+### Standalone skill links
+
+If you linked the Cairn skills from a source checkout, for example
+`~/.claude/skills/cairn -> ~/git/cairn/skills/cairn`, the plugin would show a
+second copy of the same skill. `cairn plugin install` moves the link aside
+when the plugin's skill is published, and `cairn plugin undo` puts it back
+with its exact target. The skills directory is the account's `skills`
+directory: `--home DIR/skills` for Claude Code, Codex, Antigravity, OpenCode
+and Hermes, and `muse/skills` in the configuration directory for Muse.
+
+- `cairn` moves for every installation. `cairn-coordinator` moves only when
+  the installation has messaging, because a memory-only plugin does not bring
+  it. Other skills, such as `cairn-successor`, are never touched.
+- The link moves when the plugin's skill becomes visible: at install, or at
+  `cairn plugin switch` for Hermes and for migrations that publish the
+  package at switch. Until then the old link stays.
+- The link is saved under `.cairn-undo-ID` beside the skills directory, never
+  replacing an existing file. The target checkout is not changed.
+- If a tool recreates the link with the same target, the next install or
+  undo removes the duplicate. A link with another target is refused.
+
+Install refuses, names the path and changes nothing when `skills/cairn` or
+`skills/cairn-coordinator` is a real directory (except for Hermes, see its
+inventory check), a link owned by another user, a link to a missing target or
+to anything other than `skills/NAME` with a `SKILL.md` that declares that
+name, or a link inside a skills directory reached through a symbolic link.
+Move the path out of the skills directory yourself, then run the command
+again.
+
 Installing an older release replaces the binaries. If the store has already
 migrated, follow the [maintenance and restore procedures](operator/maintenance.md)
 before using older binaries with it.

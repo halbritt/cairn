@@ -467,6 +467,8 @@ func TestPluginAgyFreshActivationChecksPreInvocation(t *testing.T) {
 
 }
 
+const cairnSkillSource = "---\nname: cairn\ndescription: test\n---\n"
+
 func TestPluginHermesSwitchIgnoresBytecodeAndRestoresSkillLink(t *testing.T) {
 	for _, feature := range []string{"bytecode", "skill symlink", "recreated skill symlink"} {
 		t.Run(feature, func(t *testing.T) {
@@ -474,13 +476,13 @@ func TestPluginHermesSwitchIgnoresBytecodeAndRestoresSkillLink(t *testing.T) {
 			installAdapterLegacy(t, f, false)
 			legacyDir := filepath.Join(f.Opts.Home, "plugins", "cairn-controls")
 			cache := filepath.Join(legacyDir, "__pycache__", "__init__.cpython-313.pyc")
-			link := filepath.Join(f.Opts.Home, "skills", "cairn-coordinator")
+			link := filepath.Join(f.Opts.Home, "skills", "cairn")
 			if feature != "bytecode" {
-				put(t, filepath.Join(f.Opts.Home, "external-skill", "SKILL.md"), "untouched\n")
+				put(t, filepath.Join(f.Opts.Home, "src", "skills", "cairn", "SKILL.md"), cairnSkillSource)
 				if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink("../external-skill", link); err != nil {
+				if err := os.Symlink("../src/skills/cairn", link); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -525,7 +527,7 @@ func TestPluginHermesSwitchIgnoresBytecodeAndRestoresSkillLink(t *testing.T) {
 				}
 			} else {
 				target, err := os.Readlink(link)
-				if err != nil || target != "../external-skill" || fileText(t, filepath.Join(f.Opts.Home, "external-skill", "SKILL.md")) != "untouched\n" {
+				if err != nil || target != "../src/skills/cairn" || fileText(t, filepath.Join(f.Opts.Home, "src", "skills", "cairn", "SKILL.md")) != cairnSkillSource {
 					t.Fatalf("wrong skill link after undo: %q %v", target, err)
 				}
 			}

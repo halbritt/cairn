@@ -61,6 +61,11 @@ profile even while pending, perform no dispatch or writes, and print exactly
 `cairn.installation-check/1 ID` followed by a newline on success. When the check fails, Cairn reports its standard error. The packaged
 hooks still guard against a missing executable.
 
+Standalone `skills/cairn` and, for messaging, `skills/cairn-coordinator`
+links to a Cairn source checkout are moved aside when the plugin's skill is
+published and restored by undo. See
+[standalone skill links](../../docs/install.md#standalone-skill-links).
+
 Rerun install to refresh the skill or upgrade an unbound checked generation.
 A bound generation continues to use its adopted receipt and image. When
 capture is enabled, it sends a conversation excerpt to the Claude

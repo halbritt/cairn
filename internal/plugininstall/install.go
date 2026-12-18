@@ -266,6 +266,9 @@ func (s Service) Install(ctx context.Context, opts InstallOptions) (result Insta
 				return errors.New("installation has no matching transaction record")
 			}
 			if rec.State != installation.StateOff {
+				if err := s.refreshLinks(h, rec, &j, save); err != nil {
+					return err
+				}
 				if err := s.upgradeUnbound(ctx, opts, rec); err != nil {
 					return err
 				}
@@ -365,6 +368,16 @@ func (s Service) Install(ctx context.Context, opts InstallOptions) (result Insta
 		if err != nil {
 			return err
 		}
+		links, err := skillLinks(h, opts.Target, rec.Access)
+		if err != nil {
+			return err
+		}
+		if err := checkLinks(opts.Target, id, links, true); err != nil {
+			return err
+		}
+		if !linksDeferred(h, j) {
+			j.Links = links
+		}
 		for _, dir := range dirs {
 			if err := dir.check(false); err != nil {
 				return err
@@ -383,6 +396,14 @@ func (s Service) Install(ctx context.Context, opts InstallOptions) (result Insta
 			}
 		}
 		if err := publishEntries(j.ID, changes); err != nil {
+			return err
+		}
+		// The package's skill is published now, so its standalone links move
+		// aside now. A deferred plan keeps them visible until switch.
+		if err := step("move standalone skill links aside"); err != nil {
+			return err
+		}
+		if err := moveLinks(j.Target, j.ID, j.Links); err != nil {
 			return err
 		}
 		if !pending {
@@ -408,6 +429,28 @@ func (s Service) Install(ctx context.Context, opts InstallOptions) (result Insta
 
 // Serialize registration across accounts so two different homes cannot
 // concurrently adopt the same existing binding or coordination state directory.
+// refreshLinks moves aside a standalone link created after install, such as
+// one a skill installer recreated, once the package's skill is published. A
+// link with the same target as the saved copy is removed; one with another
+// target is refused, so the saved copy is never replaced.
+func (s Service) refreshLinks(h harness, rec installation.Record, j *journal, save func(journal) error) error {
+	links, err := skillLinks(h, j.Target, rec.Access)
+	if err != nil || len(links) == 0 {
+		return err
+	}
+	if !rec.IsActive() && linksDeferred(h, *j) {
+		return checkLinks(j.Target, j.ID, links, true)
+	}
+	if err := checkLinks(j.Target, j.ID, links, true); err != nil {
+		return err
+	}
+	j.Links = append(j.Links, slices.DeleteFunc(slices.Clone(links), samePath(j.Links, j.SwitchLinks, j.Moved))...)
+	if err := save(*j); err != nil {
+		return err
+	}
+	return moveLinks(j.Target, j.ID, links)
+}
+
 func (s Service) createRecord(rec installation.Record) error {
 	file := statefile.File[struct{}]{
 		Path:              filepath.Join(s.Store.Dir, "transactions", "registration"),

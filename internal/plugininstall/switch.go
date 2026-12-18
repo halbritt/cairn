@@ -35,17 +35,22 @@ type source struct {
 const transactionSchema = "cairn.plugin-transaction/2"
 
 type journal struct {
-	Schema      string        `json:"schema,omitempty"`
-	ID          string        `json:"id"`
-	Target      Target        `json:"target"`
-	Source      source        `json:"source"`
-	Program     string        `json:"hook_program"`
-	Edits       []entry       `json:"legacy_edits,omitempty"`
-	Native      []entry       `json:"native_entries,omitempty"`
-	Dirs        []packageDir  `json:"package_directories,omitempty"`
-	Deferred    []packageDir  `json:"deferred_directories,omitempty"`
-	Routes      []entry       `json:"deferred_entries,omitempty"`
-	Moved       []legacyPath  `json:"saved_paths,omitempty"`
+	Schema   string       `json:"schema,omitempty"`
+	ID       string       `json:"id"`
+	Target   Target       `json:"target"`
+	Source   source       `json:"source"`
+	Program  string       `json:"hook_program"`
+	Edits    []entry      `json:"legacy_edits,omitempty"`
+	Native   []entry      `json:"native_entries,omitempty"`
+	Dirs     []packageDir `json:"package_directories,omitempty"`
+	Deferred []packageDir `json:"deferred_directories,omitempty"`
+	Routes   []entry      `json:"deferred_entries,omitempty"`
+	Moved    []legacyPath `json:"saved_paths,omitempty"`
+	// Links are standalone skill links moved aside when the package was
+	// published at install; SwitchLinks moved at switch. Rolling back a
+	// switch restores only SwitchLinks; undo restores both.
+	Links       []legacyPath  `json:"skill_links,omitempty"`
+	SwitchLinks []legacyPath  `json:"switch_skill_links,omitempty"`
 	AgyDisabled []string      `json:"agy_disabled,omitempty"`
 	AgyObjects  []string      `json:"agy_existing_plugin_objects"`
 	AgyRecorded bool          `json:"agy_flags_recorded,omitempty"`
@@ -182,6 +187,12 @@ func (s Service) recover(j journal, rec installation.Record, save func(journal) 
 			return j, rec, err
 		}
 	}
+	if !forward && j.Operation == "switch" && !removePackages {
+		if err := restoreLinks(j.Target, j.ID, j.SwitchLinks); err != nil {
+			return j, rec, err
+		}
+		j.SwitchLinks = nil
+	}
 	if removePackages {
 		for _, d := range j.Dirs {
 			if j.Operation == "undo" {
@@ -197,6 +208,11 @@ func (s Service) recover(j journal, rec installation.Record, save func(journal) 
 			}
 		}
 		j.Native, j.Dirs, j.Deferred, j.Routes = nil, nil, nil, nil
+		// The plugin's skill is gone, so the user's links come back.
+		if err := restoreLinks(j.Target, j.ID, append(slices.Clone(j.Links), j.SwitchLinks...)); err != nil {
+			return j, rec, err
+		}
+		j.Links, j.SwitchLinks = nil, nil
 	}
 	if j.Operation == "install" && removePackages {
 		if err := s.discard(j.ID); err != nil {
@@ -345,13 +361,22 @@ func (s Service) Switch(ctx context.Context, t Target) (result Status, err error
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(selection, j.Source) {
+		dir, _ := skillDiscovery(h, j.Target)
+		if !reflect.DeepEqual(withoutSkillLinks(selection, dir), withoutSkillLinks(j.Source, dir)) {
 			return errors.New("old Cairn entries or profiles changed after install. Restore the selected settings before switching")
 		}
 		if err := checkHook(ctx, j.Program, rec.ID, rec.Harness); err != nil {
 			return err
 		}
+		links, err := skillLinks(h, j.Target, rec.Access)
+		if err != nil {
+			return err
+		}
+		if err := checkLinks(j.Target, j.ID, links, true); err != nil {
+			return err
+		}
 		j.Edits, j.Moved, j.Cutover, j.Operation, j.Step = append(old.edits, j.Routes...), old.paths, true, "switch", "replace legacy entries"
+		j.SwitchLinks = slices.DeleteFunc(slices.Clone(links), samePath(j.Links, j.Moved))
 		changes, err := planEntries(j.Edits, true, false)
 		if err != nil {
 			return err
@@ -377,6 +402,9 @@ func (s Service) Switch(ctx context.Context, t Target) (result Status, err error
 			return err
 		}
 		cutover := func() error {
+			if err := moveLinks(j.Target, j.ID, links); err != nil {
+				return err
+			}
 			for _, path := range j.Moved {
 				if err := path.move(j.Target, j.ID, true, true); err != nil {
 					return err
@@ -582,6 +610,9 @@ func (s Service) Undo(ctx context.Context, t Target) (result Status, err error) 
 					return err
 				}
 			}
+		}
+		if err := checkLinks(j.Target, j.ID, append(slices.Clone(j.Links), j.SwitchLinks...), false); err != nil {
+			return err
 		}
 		j.Operation, j.Step = "undo", "restore legacy entries and remove packages"
 		if err := save(j); err != nil {

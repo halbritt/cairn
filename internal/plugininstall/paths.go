@@ -17,6 +17,16 @@ import (
 type legacyPath struct {
 	Path, SHA256 string
 	Link         bool `json:",omitempty"`
+	// Root holds the backup directory when the path is outside the account
+	// home, as Muse's skills are. Empty means the account home.
+	Root string `json:",omitempty"`
+}
+
+func (p legacyPath) root(t Target) string {
+	if p.Root != "" {
+		return p.Root
+	}
+	return t.Home
 }
 
 func pathDigest(path string) (string, error) {
@@ -59,13 +69,14 @@ func (p legacyPath) digest(path string) (string, error) {
 }
 
 func (p legacyPath) backup(t Target, id string) (string, error) {
-	relative, err := filepath.Rel(t.Home, p.Path)
+	root := p.root(t)
+	relative, err := filepath.Rel(root, p.Path)
 	if err != nil || relative == "." || !filepath.IsLocal(relative) {
 		return "", fmt.Errorf("%s: legacy plugin path is outside its account", p.Path)
 	}
 	// Hermes also discovers hidden subdirectories of its plugins directory.
 	// Keep retained copies outside every native plugin and skill directory.
-	return filepath.Join(t.Home, ".cairn-undo-"+id, relative), nil
+	return filepath.Join(root, ".cairn-undo-"+id, relative), nil
 }
 
 // A journaled rename is replayable in either direction, including after the
@@ -79,10 +90,26 @@ func (p legacyPath) move(t Target, id string, forward, apply bool) error {
 	if !forward {
 		from, to = to, from
 	}
+	if p.Link {
+		// A skill link moves by path. If a parent directory was swapped for a
+		// symbolic link since install, every read below and the rename or
+		// duplicate unlink would act on another tree, so check first.
+		if err := linkParentsReal(p.Path, p.root(t), saved); err != nil {
+			return err
+		}
+	}
 	hash, err := p.digest(from)
 	other, otherErr := p.digest(to)
 	if errors.Is(err, os.ErrNotExist) && otherErr == nil && other == p.SHA256 {
 		return nil
+	}
+	if p.Link && err == nil && hash == p.SHA256 && otherErr == nil && other == p.SHA256 {
+		// The link was recreated with the same target, for example by a
+		// skill installer. The other copy keeps that target, so drop this one.
+		if !apply {
+			return nil
+		}
+		return unlinkDuplicate(from)
 	}
 	if err != nil || hash != p.SHA256 || !errors.Is(otherErr, os.ErrNotExist) {
 		return p.moveConflict(saved, forward, err == nil && hash == p.SHA256, otherErr)
@@ -91,7 +118,7 @@ func (p legacyPath) move(t Target, id string, forward, apply bool) error {
 		return nil
 	}
 	if forward {
-		if err := privateDir(filepath.Join(t.Home, ".cairn-undo-"+id)); err != nil {
+		if err := privateDir(filepath.Join(p.root(t), ".cairn-undo-"+id)); err != nil {
 			return err
 		}
 		if err := privateDir(filepath.Dir(to)); err != nil {

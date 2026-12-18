@@ -126,9 +126,8 @@ func (h hermes) locate(_ string) (legacy, error) {
 	for _, name := range []string{"cairn", "cairn-coordinator"} {
 		relative := filepath.Join("skills", name)
 		dir := filepath.Join(h.home, relative)
-		if link, err := os.Readlink(dir); err == nil {
-			l.paths = append(l.paths, legacyPath{Path: dir, SHA256: digest([]byte(link)), Link: true})
-			continue
+		if _, err := os.Readlink(dir); err == nil {
+			continue // a standalone link moves with the package (links.go)
 		}
 		files, err := readPackage(dir)
 		if errors.Is(err, os.ErrNotExist) {
