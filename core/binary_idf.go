@@ -27,6 +27,7 @@ type IDFTerm struct {
 }
 
 type IDFSnapshot struct {
+	Ranked *rankedOmissions `json:"ranked,omitempty" cbor:"ranked,omitempty"`
 	// SQLNonmatches are eligible ordinary bodies proven to match no query
 	// term. They contribute to N but to no DF or retained identity.
 	SQLNonmatches int       `json:"sql_nonmatches,omitempty"`
@@ -208,7 +209,7 @@ func verifyFrozenIDF(sealed *IDFSnapshot, query, ranking string, members []idfMe
 		return invalid()
 	}
 	expected, err := aggregateIDF(query, ranking, members, evaluations, sealed.SQLNonmatches)
-	if err != nil || sealed.Algorithm != expected.Algorithm || sealed.N != expected.N || sealed.CohortSHA256 != expected.CohortSHA256 || len(sealed.Terms) != len(expected.Terms) {
+	if err != nil || (sealed.Ranked != nil && !sealed.Ranked.restore(expected)) || sealed.Algorithm != expected.Algorithm || sealed.N != expected.N || sealed.CohortSHA256 != expected.CohortSHA256 || len(sealed.Terms) != len(expected.Terms) {
 		return invalid()
 	}
 	weightLimit := maxIDFWeight

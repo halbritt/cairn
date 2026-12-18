@@ -136,11 +136,18 @@ func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, 
 	visible, window := 0, 0
 	room := limit - len(privileged)
 	if scan != nil {
+		// A fresh lexical receipt can compress the omitted tail. Rank
+		// possible matches before truncation, up to the replay and paging
+		// safety ceiling. Preserve the original window for old retries.
+		if scan.wide {
+			room = MaxScopedCandidates - scanHeadroom - len(privileged)
+		}
 		chosen, total, err := scan.ordinary(ctx, tx, scope, dest, keep, room)
 		if err != nil {
 			return nil, 0, err
 		}
 		visible, window = total, len(chosen)
+		scan.compact = scan.wide && (window > candidateReadChunkSize || window > limit-len(privileged))
 		ids = append(ids, chosen...)
 	} else if room == 0 {
 		err = tx.QueryRow(ctx, `SELECT count(*)`+scopedRecords+` AND m.class='A' AND `+scanVisible, scope.Repo, scope.TaskID, scope.RunID, dest.AllowLocal).Scan(&visible)

@@ -15,6 +15,7 @@ type lexicalScan struct {
 	keys, literals, kinds []string
 	entities              bool
 	excluded              int
+	wide, compact         bool
 }
 
 const sqlNonmatchReason = "SQL_NONMATCH"

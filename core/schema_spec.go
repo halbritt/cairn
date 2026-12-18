@@ -44,6 +44,7 @@ const (
 	// 20 is the distinct-query wrapper (distinct_query.go), not a spec row.
 	SchemaSemantic21 = "cairn.semantic/21"
 	SchemaSemantic22 = "cairn.semantic/22"
+	SchemaSemantic23 = "cairn.semantic/23"
 )
 
 // SchemaSpec owns the declarative compiler capabilities and historical
@@ -96,6 +97,7 @@ var schemaSpecTable = []SchemaSpec{
 	{Schema: SchemaSemantic19, Version: 19, IndexSummaryMode: IndexSummaryPreviewSpan, IndexedRanking: IndexedRankingInterleavedIDF, SupportsPage: true, SupportsKinds: true, SupportsTaskPhase: true, SupportsErrorSignature: true, SupportsEntities: true, SupportsAdvisoryConflicts: true, SupportsQueryProjection: true, IsIndexedIDF: true},
 	{Schema: SchemaSemantic21, Version: 21, IndexSummaryMode: IndexSummaryPreviewSpan, SupportsKinds: true, SupportsTaskPhase: true, SupportsErrorSignature: true, SupportsEntities: true, SupportsAdvisoryConflicts: true, SupportsExactRefs: true, RequiresExactRefs: true},
 	{Schema: SchemaSemantic22, Version: 22, IndexSummaryMode: IndexSummaryPreviewSpan, SupportsPage: true, SupportsKinds: true, SupportsTaskPhase: true, SupportsErrorSignature: true, SupportsEntities: true, SupportsAdvisoryConflicts: true, IsPureIDF: true},
+	{Schema: SchemaSemantic23, Version: 23, IndexSummaryMode: IndexSummaryPreviewSpan, SupportsPage: true, SupportsKinds: true, SupportsTaskPhase: true, SupportsErrorSignature: true, SupportsEntities: true, SupportsAdvisoryConflicts: true, IsPureIDF: true},
 }
 
 var schemaSpecsByName = func() map[string]SchemaSpec {
@@ -194,7 +196,8 @@ func (s SchemaSpec) ValidateRecompileContract(p SemanticPackage, req RecompileRe
 		return failure("INTEGRITY_FAILURE", "historical entity intent is invalid")
 	}
 	intentTier := rankingTierForIntent(req.Entities, p.ErrorSignature, queryLiterals(req.Query))
-	if (p.Schema == SchemaSemantic22) != (p.IDF != nil && p.IDF.SQLNonmatches > 0) {
+	if (p.Schema == SchemaSemantic23) != (p.IDF != nil && p.IDF.Ranked != nil) ||
+		(p.Schema != SchemaSemantic23 && (p.Schema == SchemaSemantic22) != (p.IDF != nil && p.IDF.SQLNonmatches > 0)) {
 		return failure("INTEGRITY_FAILURE", "historical lexical aggregate is invalid")
 	}
 	if s.IsPureIDF && (legacyIDFRanking(p.Ranking) != rankingSpec(RankingBinaryIDF, intentTier).String() || p.IDF == nil) {

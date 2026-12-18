@@ -222,7 +222,7 @@ func (s *Store) recompileTx(ctx context.Context, tx pgx.Tx, req RecompileRequest
 	p.Status = "READY"
 	p.Selected = []Selection{}
 	p.Omitted = omissionCensus()
-	if p.Schema == SchemaSemantic22 {
+	if (p.Schema == SchemaSemantic22 || p.Schema == SchemaSemantic23) && p.IDF.SQLNonmatches > 0 {
 		p.Omitted[sqlNonmatchReason] = p.IDF.SQLNonmatches
 	}
 	// A degraded scan retains no candidate row for an unevaluated record, so
@@ -328,6 +328,9 @@ func (s *Store) recompileTx(ctx context.Context, tx pgx.Tx, req RecompileRequest
 		candidates = qualifyAdvisoryCandidates(&p, pool, candidates, groups, evaluations)
 	}
 	if spec.IsPureIDF {
+		if p.IDF.Ranked != nil {
+			p.Omitted["NO_LEXICAL_MATCH"] += p.IDF.Ranked.NoMatch
+		}
 		if err = verifyFrozenIDF(p.IDF, req.Query, p.Ranking, idfMembers, evaluations); err != nil {
 			return Package{}, err
 		}

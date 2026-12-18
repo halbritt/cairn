@@ -392,7 +392,8 @@ func (s *Store) compileSnapshot(ctx context.Context, tx pgx.Tx, req CompileReque
 }
 
 func (s *Store) compileSnapshotWithPositions(ctx context.Context, tx pgx.Tx, req CompileRequest, dest Destination, evaluations map[string]*CandidateEvaluation, positions map[string]int, memo *semanticMemo) (SemanticPackage, error) {
-	p, candidates, err := s.collectCandidates(ctx, tx, req, dest, evaluations)
+	var plan rankedPlan
+	p, candidates, err := s.collectRankedCandidates(ctx, tx, req, dest, evaluations, &plan)
 	if err != nil {
 		return p, err
 	}
@@ -436,12 +437,19 @@ func (s *Store) compileSnapshotWithPositions(ctx context.Context, tx pgx.Tx, req
 			}
 		}
 		p, err = packIndexWithPositions(p, candidates, evaluations, req.Query, positions)
+		if err == nil && p.Schema == SchemaSemantic23 {
+			err = plan.compact(&p, req.Query, evaluations)
+		}
 		return p, err
 	}
 	return packCandidates(p, candidates, evaluations)
 }
 
 func (s *Store) collectCandidates(ctx context.Context, tx pgx.Tx, req CompileRequest, dest Destination, evaluations map[string]*CandidateEvaluation) (SemanticPackage, []candidate, error) {
+	return s.collectRankedCandidates(ctx, tx, req, dest, evaluations, nil)
+}
+
+func (s *Store) collectRankedCandidates(ctx context.Context, tx pgx.Tx, req CompileRequest, dest Destination, evaluations map[string]*CandidateEvaluation, plan *rankedPlan) (SemanticPackage, []candidate, error) {
 	queryDigest := sha256.Sum256([]byte(req.Query))
 	p := SemanticPackage{Context: req.Context, Schema: SchemaSemantic3, Status: "READY", Scope: req.Scope, Query: "sha256:" + hex.EncodeToString(queryDigest[:]), Purpose: req.Purpose, Destination: dest, Policy: "local-loop/1", Ranking: "lexical-scope-recency/4", Tokenizer: "utf8-byte-upper-bound/1", AvailableTokens: req.AvailableTokens, OptionalLimit: min(req.AvailableTokens/10, 6000), Selected: []Selection{}, Omitted: omissionCensus()}
 	if req.MemoryBudgetBytes != nil {
@@ -470,8 +478,11 @@ func (s *Store) collectCandidates(ctx context.Context, tx pgx.Tx, req CompileReq
 		if retained != nil && hasIDFRanking(retained.Ranking) {
 			p.Ranking = retained.Ranking
 		}
-		if retained == nil || retained.Schema == SchemaSemantic22 {
+		if retained == nil || retained.Schema == SchemaSemantic22 || retained.Schema == SchemaSemantic23 {
 			scan = newLexicalScan(req, p.Ranking, literals)
+			if scan != nil && plan != nil {
+				scan.wide = retained == nil || retained.Schema == SchemaSemantic23
+			}
 		}
 	}
 	policy, err := policySnapshot(ctx, tx, req.Scope.Repo)
@@ -493,6 +504,9 @@ func (s *Store) collectCandidates(ctx context.Context, tx pgx.Tx, req CompileReq
 	}
 	if unscanned > 0 {
 		p.Omitted[ScanLimitReason] = unscanned
+	}
+	if scan != nil && scan.compact {
+		plan.ordinary = make(map[string]bool)
 	}
 	var groups []AdvisoryConflict
 	allowDisputes := false
@@ -530,6 +544,9 @@ func (s *Store) collectCandidates(ctx context.Context, tx pgx.Tx, req CompileReq
 		}
 		loaded := chunk[position%candidateReadChunkSize]
 		record := loaded.record
+		if scan != nil && scan.compact && loaded.ordinaryContext && record.Pins == nil && !slices.Contains(keep, id) {
+			plan.ordinary[id] = true
+		}
 		// Private records are outside a hosted visibility domain: no hidden IDs,
 		// omission counts, or secret-bearing rejection explanations leave it.
 		if !dest.AllowLocal && record.Sensitivity == "local" {
@@ -636,6 +653,10 @@ func (s *Store) collectCandidates(ctx context.Context, tx pgx.Tx, req CompileReq
 			return p, nil, err
 		}
 		applyIDF(candidates, p.IDF, idfMembers, evaluations)
+		if scan != nil && scan.compact {
+			p.Schema = SchemaSemantic23
+			plan.members = idfMembers
+		}
 	}
 	return p, candidates, nil
 }

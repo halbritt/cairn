@@ -26,7 +26,8 @@ func retainedCandidateIDs(t *testing.T, s *Store, receiptID string) []string {
 
 // CAIRN-1114: a scope one past the former 10,000-record scan bound refused
 // every search with BUDGET_REFUSED. Both sparse and full scans must count
-// the whole IDF population and retain every evaluated candidate.
+// the whole IDF population and expose every retained evaluation. Include a
+// pre-23 receipt to exercise all 10,051 historical identities and pages.
 func TestSearchPastFormerScanBound(t *testing.T) {
 	ctx := context.Background()
 	s, _ := testOperator(t)
@@ -40,8 +41,12 @@ func TestSearchPastFormerScanBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	hosted := Destination{"hosted", false}
-	for _, query := range []string{"needlequartz", "widequery"} {
-		index, err := s.Index(ctx, CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Query: query, Purpose: "context", AvailableTokens: 32000}, hosted)
+	for i, query := range []string{"needlequartz", "widequery", "widequery"} {
+		req := CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Query: query, Purpose: "context", AvailableTokens: 32000, Mode: "index"}
+		if i == 2 {
+			seedPreRankedReceipt(t, s, req, hosted)
+		}
+		index, err := s.Index(ctx, req, hosted)
 		if err != nil {
 			t.Fatalf("search over 10,051 notes: %v", err)
 		}
@@ -59,6 +64,17 @@ func TestSearchPastFormerScanBound(t *testing.T) {
 		}
 		if len(index.Handles) == 0 || p.Semantic.IDF.SQLNonmatches != 10051-want {
 			t.Fatalf("%s: empty result or wrong IDF aggregate: %+v", query, p.Semantic.IDF)
+		}
+		if i == 1 {
+			agg := p.Semantic.IDF.Ranked
+			if agg == nil {
+				t.Fatal("missing compact broad receipt")
+			}
+			n, ok := agg.population()
+			if !ok || n != 10051-32 {
+				t.Fatalf("bad aggregate: %+v", agg)
+			}
+			want -= n
 		}
 		retained := retainedCandidateIDs(t, s, p.ReceiptID)
 		if len(retained) != want {

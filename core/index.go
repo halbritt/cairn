@@ -123,7 +123,28 @@ func packIndexPassWithPositions(p SemanticPackage, candidates []candidate, evalu
 		p.Omitted[offsetReason] = 0
 	}
 	previews := newPreviewer(query, p.Ranking)
-	for rank, c := range candidates {
+	var gaps []rankGap
+	if p.IDF != nil && p.IDF.Ranked != nil {
+		gaps = p.IDF.Ranked.Gaps
+	}
+	for rank, next := 0, 0; next <= len(candidates); rank++ {
+		if len(gaps) > 0 && gaps[0].At == rank+1 {
+			g := gaps[0]
+			if err := g.apply(&p, optionalPosition); err != nil {
+				return p, err
+			}
+			optionalPosition += g.count()
+			rank += g.count()
+			gaps = gaps[1:]
+		}
+		if next == len(candidates) {
+			if len(gaps) > 0 {
+				return p, failure("INTEGRITY_FAILURE", "historical ranking gap outside candidate order")
+			}
+			break
+		}
+		c := candidates[next]
+		next++
 		e := evaluations[c.selection.Record.RecordID]
 		e.Rank = rank + 1
 		if c.selection.Mandatory {
