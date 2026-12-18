@@ -12,6 +12,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func TestStoreCommandTimeout(t *testing.T) {
+	if storeCommandTimeout("migrate") != 20*time.Minute || selfBoundedCommands["migrate"] {
+		t.Fatal("migrate needs the bounded schema upgrade deadline")
+	}
+	if storeCommandTimeout("index") != 30*time.Second {
+		t.Fatal("ordinary operator requests must retain the interactive deadline")
+	}
+}
+
 func TestManagedStoreRefusesUnrecognizedData(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "store")
 	t.Setenv("CAIRN_HOME", home)

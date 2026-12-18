@@ -22,6 +22,14 @@ cairn migrate
 therefore migrates the store at its next start. Stop the dependent services
 before you replace the binary, not only before a manual `cairn migrate`.
 
+Allow a maintenance window for migration 119. Its GIN index covers all
+retained record versions, and writes wait for the build. The migration waits
+up to five seconds for a busy table lock. The CLI allows 20 minutes for the
+migration itself, including when called from `cairn store init`. The shipped
+`cairn-store.service` allows 22 minutes for startup. If an older unit still
+limits startup to 90 seconds, update it or run the migration separately with
+the database running and all dependent processes stopped.
+
 Migrations live in `core/schema/`. They use a migration lock and transactional
 application. Binaries that implement schema compatibility checks run them at store
 opening and transaction entry; direct-pool helpers can bypass transaction checks.

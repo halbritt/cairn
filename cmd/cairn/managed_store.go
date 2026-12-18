@@ -351,8 +351,8 @@ func (s managedStore) connect(ctx context.Context) (*pgx.Conn, error) {
 	return conn, nil
 }
 
-func (s managedStore) migrate(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+func (s managedStore) migrate(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, time.Minute)
 	defer cancel()
 	conn, err := s.connect(ctx)
 	if err != nil {
@@ -378,5 +378,7 @@ func (s managedStore) migrate(ctx context.Context) error {
 		return err
 	}
 	defer store.Close()
-	return store.Migrate(ctx)
+	migration, finish := context.WithTimeout(parent, storeCommandTimeout("migrate"))
+	defer finish()
+	return store.Migrate(migration)
 }

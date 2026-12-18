@@ -190,6 +190,15 @@ func dispatch(ctx context.Context, args []string, input io.Reader) (any, error) 
 	return dispatchStore(ctx, store, args, input)
 }
 
+// Index builds can take minutes on an existing store. Retain the interactive
+// deadline for ordinary commands and the caller's tighter deadline, if any.
+func storeCommandTimeout(command string) time.Duration {
+	if command == "migrate" {
+		return 20 * time.Minute
+	}
+	return 30 * time.Second
+}
+
 func dispatchStore(ctx context.Context, store *core.Store, args []string, input io.Reader) (any, error) {
 	if args[0] == "work" {
 		return workCommand(ctx, store, args[1:], input)
@@ -207,7 +216,7 @@ func dispatchStore(ctx context.Context, store *core.Store, args []string, input 
 		return runTask(ctx, store, args[1:])
 	}
 	if !selfBoundedCommands[args[0]] {
-		bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+		bounded, cancel := context.WithTimeout(ctx, storeCommandTimeout(args[0]))
 		defer cancel()
 		ctx = bounded
 	}

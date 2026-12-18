@@ -7,7 +7,7 @@ Environment=CAIRN_BINARY=%h/.local/bin/cairn
 ExecStart=/bin/bash %h/git/cairn/scripts/local-store.sh start
 ExecStop=/bin/bash %h/git/cairn/scripts/local-store.sh stop
 PIDFile=%h/.local/share/cairn/data/postmaster.pid
-TimeoutStartSec=90
+TimeoutStartSec=22min
 TimeoutStopSec=60
 UMask=0077
 NoNewPrivileges=yes
