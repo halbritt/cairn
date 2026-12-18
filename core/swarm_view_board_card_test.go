@@ -88,17 +88,20 @@ func TestSwarmBoardCardCorpus(t *testing.T) {
 
 func checkSwarmBoardCardFacts(t *testing.T, got swarmBoardCardFacts, published time.Time, tc swarmBoardCase) {
 	t.Helper()
-	gotLifetime := got.keepUntil.Sub(published).Seconds()
+	// The pinned reference polls at publication. Compare its result with
+	// the same cap applied to our upper bound, never to the live store.
+	expiry := got.keepUntil
+	if capAt := published.Add(swarmBoardMaxTTL); expiry.IsZero() || expiry.After(capAt) {
+		expiry = capAt
+	}
+	gotLifetime := expiry.Sub(published).Seconds()
 	// Compare removal times at the board's floating-point clock precision.
 	boardClock := func(at time.Time) float64 {
 		return float64(at.Unix()) + float64(at.Nanosecond())/float64(time.Second)
 	}
-	gotEpoch := boardClock(got.keepUntil)
+	gotEpoch := boardClock(expiry)
 	if gotEpoch < tc.ExpiresEpoch {
 		t.Errorf("removes at epoch %.12f before the board's %.12f", gotEpoch, tc.ExpiresEpoch)
-	}
-	if gotLifetime > swarmBoardMaxTTL.Seconds() {
-		t.Errorf("retention %v seconds exceeds the 72-hour read horizon", gotLifetime)
 	}
 	const tolerance = 1e-6
 	if got.certainty == swarmBoardUncertain {

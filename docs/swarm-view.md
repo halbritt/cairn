@@ -455,6 +455,21 @@ Board questions name the board as the place to answer. With a checked
 known card ID links there. The fallback reads “Answer on the board at home.”
 Remove the flag to use this fallback for every question.
 
+The board reads the agent-board topic with its own position cursor. Its
+72-hour cap starts when it builds a card, which Cairn cannot date from a
+subscriber's delivery receipt. For a request with a known lifetime, Cairn
+uses the nonzero absolute expiry or publication plus the declared TTL
+(24 hours by default) as its latest possible expiry. With a lifetime over
+72 hours the page omits the exact expiry. A delayed poll can therefore keep
+a question visible after day three, and Cairn can keep it longer than the
+board. If the source is unavailable or the lifetime has no reliable upper
+bound, the row has no time cutoff. A reply clears the question. A confirmed
+later card in the same sender's slot replaces a known slot even if the newer
+card already expired. An invalid or uncertain card cannot replace one.
+The read examines unanswered topic requests and possible later replacements
+for those senders. Its cost grows with that history. The snapshot drops
+expired questions and contains no card bodies.
+
 A "Sent to you" row names its sender by label, also after the sender's
 session stopped, and what the message is about: its own summary, or, for a
 reply without one, the summary of your own direct request that it answers.

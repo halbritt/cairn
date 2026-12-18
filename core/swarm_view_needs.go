@@ -399,7 +399,9 @@ const swarmBoardCardBlock = "(?w)" + swarmBoardCardFence
 
 func (r *swarmNeedsReader) board(ctx context.Context, tx pgx.Tx) ([]SwarmNeed, error) {
 	// Select envelopes before reading card metadata. Answered requests only
-	// supply slots for senders with unanswered requests inside the horizon.
+	// supply slots for senders with older unanswered requests. A publication
+	// cutoff would lose late polls. A handled topic delivery does not prove
+	// when the board read the event through its independent position cursor.
 	// Only the fenced block is read in this transaction, and answered
 	// requests contribute no row, expiry, default or source to the snapshot.
 	origin := swarmSystemEvent
@@ -411,7 +413,7 @@ func (r *swarmNeedsReader) board(ctx context.Context, tx pgx.Tx) ([]SwarmNeed, e
 			reply.causation_id IS NOT NULL AS answered
 		FROM cairn.agent_event e LEFT JOIN answers reply ON reply.causation_id=e.event_id
 		WHERE e.repo=$1 AND e.destination_type='topic' AND e.destination_name='agent-board' AND e.kind='request'
-		AND e.created_at>$4 AND (e.publisher=ANY($2::text[])) <> $3
+		AND (e.publisher=ANY($2::text[])) <> $3
 	), unanswered_senders AS MATERIALIZED (
 		SELECT publisher, min(position) AS oldest FROM questions WHERE NOT answered GROUP BY publisher
 	), candidates AS MATERIALIZED (
@@ -420,18 +422,18 @@ func (r *swarmNeedsReader) board(ctx context.Context, tx pgx.Tx) ([]SwarmNeed, e
 		UNION ALL
 		SELECT e.event_id,e.repo,e.publisher,e.created_at,e.record_id,e.version,e.summary,e.kind,e.position,e.destination_name,e.causation_id,false
 		FROM cairn.agent_event e JOIN unanswered_senders u ON u.publisher=e.publisher AND u.oldest<e.position
-		WHERE e.repo=$1 AND e.destination_type='topic' AND e.destination_name='agent-board' AND e.kind<>'request' AND e.created_at>$4
+		WHERE e.repo=$1 AND e.destination_type='topic' AND e.destination_name='agent-board' AND e.kind<>'request'
 	)
 	SELECT e.event_id::text,e.publisher,e.created_at,e.record_id::text,e.version,COALESCE(e.summary,''),e.kind,e.answered,
 		CASE WHEN e.kind='request' AND NOT e.answered THEN `+origin+` ELSE '' END,
 		COALESCE('agent-'||a.ordinal::text,e.publisher),COALESCE(src.available,false),
-		CASE WHEN src.available THEN substring(v.body FROM $5::text) END
+		CASE WHEN src.available THEN substring(v.body FROM $4::text) END
 	FROM candidates e
 	LEFT JOIN cairn.agent_session a ON e.publisher='agent/'||a.agent_id::text AND a.repo=e.repo
 	LEFT JOIN cairn.memory_record m ON m.record_id=e.record_id
 	LEFT JOIN cairn.record_version v ON v.record_id=e.record_id AND v.version=e.version AND v.repo=e.repo
 	CROSS JOIN LATERAL (SELECT m.lifecycle='active' AND v.record_id IS NOT NULL AND v.payload_deleted_by IS NULL AS available) src
-	ORDER BY e.position DESC`, r.repo, r.principals, r.landing, r.now.Add(-swarmBoardMaxTTL), swarmBoardCardBlock)
+	ORDER BY e.position DESC`, r.repo, r.principals, r.landing, swarmBoardCardBlock)
 	if err != nil {
 		return nil, err
 	}
@@ -457,7 +459,7 @@ func (r *swarmNeedsReader) board(ctx context.Context, tx pgx.Tx) ([]SwarmNeed, e
 			facts = swarmBoardCard(block, item.Since)
 		case show:
 			missing++
-			facts = swarmBoardCardFacts{certainty: swarmBoardUncertain, keepUntil: item.Since.Add(swarmBoardMaxTTL)}
+			facts = swarmBoardCardFacts{certainty: swarmBoardUncertain}
 		default:
 			continue
 		}
@@ -468,13 +470,13 @@ func (r *swarmNeedsReader) board(ctx context.Context, tx pgx.Tx) ([]SwarmNeed, e
 			}
 			seenSlots[key] = true
 		}
-		if !show || !facts.keepUntil.After(r.now) {
+		if !show || !facts.keepUntil.IsZero() && !facts.keepUntil.After(r.now) {
 			continue
 		}
 		switch {
 		case !available:
 			item.Detail = "The message source is no longer available"
-		case facts.certainty == swarmBoardUncertain:
+		case facts.certainty == swarmBoardUncertain || facts.keepUntil.After(item.Since.Add(swarmBoardMaxTTL)):
 			item.Detail = "Expiry not known exactly"
 		default:
 			item.ExpiresAt = &facts.keepUntil

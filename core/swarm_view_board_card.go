@@ -9,8 +9,9 @@ import (
 )
 
 // These bounds and the strict subset below follow agent-board/server/cards.py
-// at 5ccacf9. For other forms we bound the lifetime without inferring a slot
-// or default. The board's cap starts at poll time, which Cairn cannot observe.
+// at 5ccacf9. A TTL starts at publication, but the separate 72-hour cap
+// starts when the board polls the topic. That cursor is private to the board.
+// Without a poll time only the declared expiry is an upper bound (CAIRN-868).
 const (
 	swarmBoardDefaultTTL = 24 * time.Hour
 	swarmBoardMaxTTL     = 72 * time.Hour
@@ -30,7 +31,7 @@ const (
 
 type swarmBoardCardFacts struct {
 	certainty       swarmBoardCertainty
-	keepUntil       time.Time
+	keepUntil       time.Time // Zero means no reliable upper bound.
 	defaultDeclared bool
 	slot            string
 }
@@ -41,14 +42,13 @@ func swarmBoardCard(block *string, published time.Time) swarmBoardCardFacts {
 	if block == nil {
 		return cardless
 	}
-	capAt := published.Add(swarmBoardMaxTTL)
 	var value any
 	decoder := json.NewDecoder(strings.NewReader(*block))
 	decoder.UseNumber()
 	if !json.Valid([]byte(*block)) || decoder.Decode(&value) != nil {
 		// Python accepts some JSON spellings that Go rejects. Without an object
 		// we cannot rule out a valid long lifetime elsewhere in the block.
-		return swarmBoardCardFacts{certainty: swarmBoardUncertain, keepUntil: capAt}
+		return swarmBoardCardFacts{certainty: swarmBoardUncertain}
 	}
 	card, ok := value.(map[string]any)
 	if !ok {
@@ -61,7 +61,7 @@ func swarmBoardCard(block *string, published time.Time) swarmBoardCardFacts {
 		return cardless
 	case swarmBoardUncertain:
 		if lifetime == swarmBoardUncertain {
-			expiry = capAt
+			expiry = time.Time{}
 		} else if expiry.Before(cardlessUntil) {
 			expiry = cardlessUntil
 		}
@@ -73,7 +73,6 @@ func swarmBoardCard(block *string, published time.Time) swarmBoardCardFacts {
 
 func swarmBoardLifetime(card map[string]any, published time.Time) (time.Time, swarmBoardCertainty) {
 	status := swarmBoardCertainValid
-	capAt := published.Add(swarmBoardMaxTTL)
 	ttl := swarmBoardDefaultTTL.Microseconds()
 	if raw, present := card["ttl"]; present {
 		micros, ok := swarmBoardNumber(raw)
@@ -83,23 +82,20 @@ func swarmBoardLifetime(card map[string]any, published time.Time) (time.Time, sw
 		case micros < swarmBoardMicrosPerSecond:
 			status = swarmBoardCertainCardless
 		default:
-			ttl = min(micros, swarmBoardMaxTTL.Microseconds())
+			ttl = micros // swarmBoardNumber caps this below time.Duration overflow.
 		}
 	}
 	expiry := published.Add(time.Duration(ttl) * time.Microsecond)
 	if raw, present := card["expires_at"]; present {
 		at, ok := swarmBoardStamp(raw)
 		if !ok {
-			return capAt, swarmBoardUncertain
+			return time.Time{}, swarmBoardUncertain
 		}
 		// normalize treats the parsed number 0.0 as unset, including an ISO
 		// timestamp at the epoch. Unrepresentable nonzero numbers stay uncertain.
 		if !at.Equal(time.Unix(0, 0)) {
 			expiry = at
 		}
-	}
-	if expiry.After(capAt) {
-		expiry = capAt
 	}
 	return expiry, status
 }

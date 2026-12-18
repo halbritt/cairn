@@ -734,21 +734,25 @@ func TestSwarmNeedsBoardRequestDefaultAndMaximumLifetimes(t *testing.T) {
 		return event, publishedAt
 	}
 	oldCardless, _ := publish(cardless, 25*time.Hour)
-	oldLongTTL, _ := publish(longTTL, 73*time.Hour)
+	oldLongTTL, _ := publish(longTTL, 101*time.Hour)
 	cardlessEvent, cardlessAt := publish(cardless, 23*time.Hour)
-	longEvent, longAt := publish(longTTL, 71*time.Hour)
+	longEvent, _ := publish(longTTL, 73*time.Hour)
 
 	landing := swarmNeedsTestLanding(f)
 	want := map[string]time.Time{
 		cardlessEvent.EventID: cardlessAt.Add(24 * time.Hour),
-		longEvent.EventID:     longAt.Add(72 * time.Hour),
+		longEvent.EventID:     {},
 	}
 	if len(landing.Items) != len(want) {
 		t.Fatalf("expected two live questions, got %+v. Expired requests are %s and %s", landing.Items, oldCardless.EventID, oldLongTTL.EventID)
 	}
 	for _, item := range landing.Items {
 		expires, ok := want[item.Refs.EventID]
-		if !ok || item.Type != SwarmNeedBoardQuestion || item.Subject != outside.Inbox || item.ExpiresAt == nil || !item.ExpiresAt.Equal(expires) {
+		matches := item.ExpiresAt != nil && item.ExpiresAt.Equal(expires)
+		if expires.IsZero() {
+			matches = item.ExpiresAt == nil && item.Detail == "Expiry not known exactly"
+		}
+		if !ok || item.Type != SwarmNeedBoardQuestion || item.Subject != outside.Inbox || !matches {
 			t.Errorf("board question: got %+v, want expiry %s for a live request", item, expires)
 		}
 		delete(want, item.Refs.EventID)
@@ -978,10 +982,9 @@ func TestSwarmNeedsBoardWithdrawnSource(t *testing.T) {
 			inside := event.CreatedAt.Add(-71 * time.Hour)
 			f.exec(`UPDATE cairn.agent_event SET created_at=$2 WHERE event_id=$1`, event.EventID, inside)
 			checkNeutral(inside)
-			f.exec(`UPDATE cairn.agent_event SET created_at=clock_timestamp()-interval '72 hours' WHERE event_id=$1`, event.EventID)
-			swarmNeedsTestAbsent(t, read(), SwarmNeedBoardQuestion)
-
-			f.exec(`UPDATE cairn.agent_event SET created_at=$2 WHERE event_id=$1`, event.EventID, inside)
+			late := event.CreatedAt.Add(-144 * time.Hour)
+			f.exec(`UPDATE cairn.agent_event SET created_at=$2 WHERE event_id=$1`, event.EventID, late)
+			checkNeutral(late)
 			swarmNeedsTestPublish(f, f.sender, "response", "agent", f.root.Inbox, "Board answer: Yes", event.EventID)
 			answered := read()
 			swarmNeedsTestAbsent(t, answered, SwarmNeedBoardQuestion)
@@ -989,5 +992,54 @@ func TestSwarmNeedsBoardWithdrawnSource(t *testing.T) {
 				t.Errorf("answered source still counted as unavailable: %+v", answered.Unavailable)
 			}
 		})
+	}
+}
+
+// The board may be offline longer than the entire 72-hour cap. A subscribed
+// delivery can be handled before or after the independent board poll.
+func TestSwarmNeedsBoardDelayedPoll(t *testing.T) {
+	ctx := context.Background()
+	f := newSwarmFixture(t, "board-delay")
+	if _, err := f.sender.SetSubscription(ctx, SubscriptionRequest{RequestID: uuid.NewString(), Repo: f.repo, Topic: "agent-board", Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	const body = "Choose fruit\n```board-card\n" + `{"slot":"fruit","ttl":547200}` + "\n```"
+	event := swarmNeedsTestPublish(f, f.rootView, "request", "topic", "agent-board", body, "")
+	next, err := f.sender.NextEvent(ctx, NextEventRequest{Repo: f.repo}, f.dest)
+	if err != nil || next.Delivery == nil {
+		t.Fatalf("claim: %v", err)
+	}
+	delivery, err := f.sender.CompleteEvent(ctx, CompleteEventRequest{
+		RequestID: uuid.NewString(), DeliveryID: next.Delivery.DeliveryID, LeaseID: next.Delivery.LeaseID, Disposition: "handled",
+	}, f.dest)
+	if err != nil || delivery.CompletedAt == nil {
+		t.Fatalf("handled: %v", err)
+	}
+	// Simulate an 80-hour delay and a board that polled at handling.
+	// The declared 152 hours and the board's read + 72 hours coincide.
+	published := delivery.CompletedAt.Add(-80 * time.Hour)
+	f.exec(`UPDATE cairn.agent_event SET created_at=$2 WHERE event_id=$1`, event.EventID, published)
+	const rejected = "Rejected replacement\n```board-card\n" + `{"slot":"fruit","severity":"invalid"}` + "\n```"
+	swarmNeedsTestPublish(f, f.rootView, "notice", "topic", "agent-board", rejected, "")
+	read := func(now time.Time) []SwarmNeed {
+		t.Helper()
+		tx, err := f.op.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		r := swarmNeedsReader{repo: f.repo, now: now, principals: []string{f.root.Inbox}, out: emptySwarmNeedsYou()}
+		items, err := r.board(ctx, tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return items
+	}
+	end := delivery.CompletedAt.Add(swarmBoardMaxTTL)
+	if rows := read(end.Add(-time.Second)); len(rows) != 1 || rows[0].Refs.EventID != event.EventID || rows[0].ExpiresAt != nil || rows[0].Detail != "Expiry not known exactly" {
+		t.Fatalf("delayed poll lost or misstated a question: %+v", rows)
+	}
+	if rows := read(end); len(rows) != 0 {
+		t.Fatalf("kept expired question: %+v", rows)
 	}
 }
