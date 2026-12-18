@@ -36,11 +36,28 @@ commands plugin.
 It adds `mcp_servers.cairn` and `memory.provider: cairn`, retaining other settings.
 The MCP launch passes `--client-harness hermes`, so [observed clients](client-observations.md)
 lists this connection with harness `hermes`. An installation made before this label
-existed reports `unknown` until its launch has the flag. Running the installer again
-rewrites the whole `mcp_servers.cairn` entry and the lifecycle binding from its own
-options, so arguments added by hand or by another tool are not kept; to keep them,
-append `--client-harness hermes` to the existing `args` instead.
-`--messaging` is the exception: it adds Cairn's messaging tools, including the
+existed reports `unknown` until its launch has the flag.
+
+Running the installer again changes only what it wrote. It keeps the existing
+`mcp_servers.cairn` command, such as a pinned Cairn executable, the other
+fields of that entry, and arguments it does not write. It writes its own
+labels again, including `--client-harness hermes`. Before it writes any file,
+it refuses when:
+
+- the entry names another socket, token file or collection than the native
+  configuration;
+- `cairn-lifecycle.json` was not written by an unselected run of this
+  installer, for example by a Go rollout, or names a staged generation other
+  than the `--lifecycle-selection` given;
+- a provider or commands plugin file differs from both the copy recorded in
+  `cairn/installed.json` and the copy being installed;
+- a file it would write, or a directory between it and the profile, is a
+  symbolic link. For example, `skills/cairn` linked to a standalone skill
+  checkout stays with its target. The run proceeds when that link already
+  holds the skill being installed, because nothing is written there.
+
+The message names the setting. Correct it, or keep the current installation.
+`--messaging` adds Cairn's messaging tools, including the
 `cairn_campaign` tool a chief of staff uses to
 [start campaigns](guides/campaign-start.md#start-from-chat-with-hermes), and a
 later reinstall keeps an enabled `--messaging` even when you omit the flag.

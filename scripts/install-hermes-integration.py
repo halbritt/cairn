@@ -208,6 +208,159 @@ def mcp_messaging_enabled(args):
     return enabled
 
 
+# Flags this installer gives `cairn mcp`, each with a value. A rerun writes
+# them again. The connection flags must keep their values: a different
+# socket, token file or collection is refused, not overwritten.
+INSTALLER_MCP_FLAGS = ('--socket', '--token-file', '--repo', '--task', '--run', '--search-view',
+                       '--tool-profile', '--client-harness')
+CONNECTION_FLAGS = ('--socket', '--token-file', '--repo')
+CAIRN_PLUGIN_FILES = ('plugins/cairn/__init__.py', 'plugins/cairn/controls.py', 'plugins/cairn-controls/__init__.py',
+                      'plugins/cairn-controls/controls.py', 'plugins/cairn-controls/plugin.yaml')
+
+
+def split_mcp_args(args):
+    """Installer flag values and every other argument, in order, from `cairn mcp` arguments."""
+    values, others = {}, []
+    rest = list(args[1:])
+    while rest:
+        arg = rest.pop(0)
+        flag, equals, value = arg.partition('=') if isinstance(arg, str) else (arg, '', '')
+        if flag in INSTALLER_MCP_FLAGS:
+            if not equals:
+                value = rest.pop(0) if rest else None
+            values.setdefault(flag, []).append(value)
+        elif flag == '--messaging':
+            continue
+        else:
+            others.append(arg)
+    return values, others
+
+
+def merge_mcp_server(existing, command, args):
+    """The Cairn MCP entry for this run, keeping what a configured profile chose.
+
+    A rerun keeps the existing command, which may be a pinned executable,
+    every argument and field the installer does not write, and an enabled
+    --messaging. It refuses a socket, token file or collection that differs
+    from this installation's."""
+    if existing is None:
+        return dict(command=command, args=list(args), timeout=30, connect_timeout=10)
+    if not isinstance(existing, dict) or not isinstance(existing.get('args'), list) \
+            or existing['args'][:1] != ['mcp'] or not isinstance(existing.get('command'), str) \
+            or not existing['command']:
+        raise ValueError('mcp_servers.cairn is not a Cairn MCP entry this installer can keep; '
+                         'remove or correct it, then rerun')
+    wanted, _ = split_mcp_args(args)
+    current, others = split_mcp_args(existing['args'])
+    drift = [flag for flag in CONNECTION_FLAGS if any(v != wanted[flag][0] for v in current.get(flag, []))]
+    if drift:
+        raise ValueError('mcp_servers.cairn.args sets ' + ', '.join(drift) + ' to another value than this '
+                         'installation; correct the profile or the native configuration, then rerun')
+    merged = [args[0]] + [a for a in args[1:] if a != '--messaging'] + others
+    if '--messaging' in args:
+        merged.append('--messaging')
+    result = dict(existing, args=merged)
+    result.setdefault('timeout', 30)
+    result.setdefault('connect_timeout', 10)
+    return result
+
+
+def installer_lifecycle_binding(home, current):
+    """Whether cairn-lifecycle.json has the form an unselected run of this installer writes."""
+    if not isinstance(current, dict) or not set(current) <= {'commands', 'engine_config', 'binary'}:
+        return False
+    engine = str(home / 'cairn/engine.json')
+    staged = home / 'cairn/go-selection'
+    commands = current.get('commands')
+    if current.get('engine_config') != engine or not isinstance(commands, dict) or not commands:
+        return False
+    for argv in commands.values():
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
+            return False
+        if argv[1:] == ['memory', '--config', engine]:
+            continue
+        if len(argv) == 1 and Path(argv[0]).is_relative_to(staged):
+            continue
+        return False
+    return True
+
+
+def staging_digest(engine, lifecycle_bin, stager_bin):
+    """What a staged Go memory generation was made from."""
+    digest = hashlib.sha256(json.dumps(engine, sort_keys=True).encode())
+    for path in (lifecycle_bin, stager_bin):
+        digest.update(hashlib.sha256(Path(path).read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def reusable_staging(home, inputs, engine_path, lifecycle_bin):
+    """The launchers of the generation an earlier run staged from the same
+    inputs, while cairn-lifecycle.json still names them and they exist."""
+    try:
+        record = json.loads((home / 'cairn/installed.json').read_text())
+        current = json.loads((home / 'cairn-lifecycle.json').read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get('staged_memory') != inputs or not isinstance(current, dict):
+        return None
+    commands = current.get('commands')
+    if current != dict(commands=commands, engine_config=str(engine_path), binary=lifecycle_bin) \
+            or not installer_lifecycle_binding(home, current):
+        return None
+    if not all(len(argv) == 1 and Path(argv[0]).is_file() for argv in commands.values()):
+        return None
+    return commands
+
+
+def check_write_targets(home, paths):
+    """Refuse, before any write, a path to be written through a symbolic link.
+
+    A link at the path or at any directory between it and the profile, such
+    as skills/cairn pointing at a standalone skill checkout, stays with what
+    it points to."""
+    for path in paths:
+        current = home
+        for part in Path(path).relative_to(home).parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError(f'{current} is a symbolic link; the installer does not write through links. '
+                                 'Keep the current installation, or replace the link, then rerun')
+
+
+def check_rerun(home, selected):
+    """Refuse, before any write, to replace what this installer did not write."""
+    path = home / 'cairn-lifecycle.json'
+    if path.exists():
+        try:
+            current = json.loads(path.read_text())
+        except ValueError as error:
+            raise ValueError(f'{path} is not JSON; restore it before reinstalling') from error
+        if isinstance(current, dict) and 'lifecycle_selection' in current:
+            if selected is None or current['lifecycle_selection'] != selected['lifecycle_selection']:
+                raise ValueError(f'{path} uses a selected lifecycle generation; rerun with the same '
+                                 '--lifecycle-selection and --stager, or keep the current installation')
+        elif not installer_lifecycle_binding(home, current):
+            raise ValueError(f'{path} was not written by this installer, for example by a Go rollout; '
+                             'it is kept. Remove that installation first, or keep it')
+    try:
+        record = json.loads((home / 'cairn/installed.json').read_text())
+    except (OSError, ValueError):
+        record = {}
+    files = record.get('files') if isinstance(record, dict) and isinstance(record.get('files'), dict) else {}
+    sources = dict(zip(CAIRN_PLUGIN_FILES, (
+        ROOT / 'integrations/hermes/__init__.py', ROOT / 'integrations/hermes/controls.py',
+        ROOT / 'integrations/hermes/commands.py', ROOT / 'integrations/hermes/controls.py',
+        ROOT / 'integrations/hermes/commands-plugin.yaml')))
+    for name, source in sources.items():
+        target = home / name
+        if not target.is_file():
+            continue
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        if digest not in (files.get(name), hashlib.sha256(source.read_bytes()).hexdigest()):
+            raise ValueError(f'{target} differs from the copy this installer recorded; '
+                             'restore or remove it before reinstalling')
+
+
 def install(home, native, claude, skill, model=None, preview_model=None, recall_model=None, recall_mode=None,
             *, lifecycle_selection=None, stager=None, cairn_lifecycle=None, messaging=False):
     if (lifecycle_selection is None) != (stager is None):
@@ -243,6 +396,29 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
     model_overrides = retain_recall_mode(model_overrides, engine_path, recall_mode)
     model_overrides = retain_capture_observations(model_overrides, engine_path)
     model_overrides = retain_inbox_binding(model_overrides, engine_path)
+    check_rerun(home, selected)
+    # Hermes shares one MCP connection within a profile. These are profile labels,
+    # while automatic lifecycle operations use the actual Hermes session ID.
+    label = 'hermes/profile/' + hashlib.sha256(str(home).encode()).hexdigest()[:16]
+    # This installer writes the Hermes configuration, so it is the explicit
+    # configuration that names the harness; `cairn mcp` never infers the label.
+    args = [
+        'mcp', '--socket', native['socket'], '--token-file', native['token_file'], '--repo', native['repo'],
+        '--task', label, '--run', label, '--search-view', 'compact/1', '--tool-profile', 'compact/2',
+        '--client-harness', 'hermes']
+    if messaging:
+        args.append('--messaging')
+    server = merge_mcp_server(existing, native['executable'], args)
+    skill_target = home / 'skills/cairn/SKILL.md'
+    targets = [home / 'config.yaml', home / 'config.yaml.before-cairn', home / 'cairn-lifecycle.json',
+               home / 'cairn/engine.json', home / 'cairn/installed.json', home / 'cairn/go-selection',
+               home / 'cairn/go-selection-inputs', *(home / name for name in CAIRN_PLUGIN_FILES),
+               *(home / 'plugins/cairn' / name for name in RETIRED_BUNDLE_FILES)]
+    if not (skill_target.exists() and skill.resolve() == skill_target.resolve()):
+        targets += [skill_target, *(home / 'skills/cairn/references' / name for name in references)]
+    if messaging and not coordinator.exists():
+        targets.append(coordinator)
+    check_write_targets(home, targets)
     plugin = home / 'plugins/cairn'
     plugin.mkdir(parents=True, exist_ok=True, mode=0o700)
     for source, target in [(ROOT / 'integrations/hermes/__init__.py', plugin / '__init__.py'),
@@ -265,6 +441,7 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
         engine['model'] = model
     if native.get('context'):
         engine['context'] = native['context']
+    staged_inputs = None
     if selected is None:
         merged_engine = {**engine, **model_overrides}
         write_json(engine_path, merged_engine)
@@ -278,13 +455,16 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
         if stager_bin and not merged_engine.get('inbox_recall_binding') and Path(lifecycle_bin).stat().st_size > 1024:
             if str(ROOT / 'scripts') not in sys.path:
                 sys.path.insert(0, str(ROOT / 'scripts'))
-            import coordination_config
-            staged_go = coordination_config.stage_unbound_go_memory(
-                stager_bin, lifecycle_bin, home / 'cairn/go-selection', merged_engine)
-            default_commands = {
-                event: [staged_go['capture_launcher'] if event in ('PreCompact', 'SessionEnd') else staged_go['memory_launcher']]
-                for event in HERMES_MEMORY_EVENTS
-            }
+            staged_inputs = staging_digest(merged_engine, lifecycle_bin, stager_bin)
+            default_commands = reusable_staging(home, staged_inputs, engine_path, lifecycle_bin)
+            if default_commands is None:
+                import coordination_config
+                staged_go = coordination_config.stage_unbound_go_memory(
+                    stager_bin, lifecycle_bin, home / 'cairn/go-selection', merged_engine)
+                default_commands = {
+                    event: [staged_go['capture_launcher'] if event in ('PreCompact', 'SessionEnd') else staged_go['memory_launcher']]
+                    for event in HERMES_MEMORY_EVENTS
+                }
         else:
             default_commands = {event: [lifecycle_bin, 'memory', '--config', str(engine_path)] for event in HERMES_MEMORY_EVENTS}
     else:
@@ -299,24 +479,14 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
         for name, body in references.items():
             (skill_dir / 'references').mkdir(exist_ok=True)
             (skill_dir / 'references' / name).write_bytes(body)
-    # Hermes shares one MCP connection within a profile. These are profile labels,
-    # while automatic lifecycle operations use the actual Hermes session ID.
-    label = 'hermes/profile/' + hashlib.sha256(str(home).encode()).hexdigest()[:16]
-    # This installer writes the Hermes configuration, so it is the explicit
-    # configuration that names the harness; `cairn mcp` never infers the label.
-    args = [
-        'mcp', '--socket', native['socket'], '--token-file', native['token_file'], '--repo', native['repo'],
-        '--task', label, '--run', label, '--search-view', 'compact/1', '--tool-profile', 'compact/2',
-        '--client-harness', 'hermes']
     skill_files = [target, *(skill_dir / 'references' / name for name in references)]
     if messaging:
-        args.append('--messaging')
         if not coordinator.exists():
             coordinator.parent.mkdir(parents=True, exist_ok=True)
             with coordinator.open('xb') as out:
                 out.write(coordinator_body)
         skill_files.append(coordinator)
-    mcp_servers['cairn'] = dict(command=native['executable'], args=args, timeout=30, connect_timeout=10)
+    mcp_servers['cairn'] = server
     memory['provider'] = 'cairn'
     backup = home / 'config.yaml.before-cairn'
     if not backup.exists():
@@ -336,6 +506,7 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
         'selected_memory': selected,
         'skill_source': 'bundled' if skill.resolve() == BUNDLED_SKILL.resolve() else 'other',
         'lifecycle_binary': lifecycle_bin,
+        'staged_memory': staged_inputs,
         'files': {str(p.relative_to(home)): hashlib.sha256(p.read_bytes()).hexdigest()
                   for p in (plugin / '__init__.py', plugin / 'controls.py',
                             commands / '__init__.py', commands / 'controls.py', commands / 'plugin.yaml', *skill_files)}})
