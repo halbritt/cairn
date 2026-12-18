@@ -20,6 +20,7 @@ import (
 	"github.com/halbritt/cairn/internal/lifecycle/binding"
 	"github.com/halbritt/cairn/internal/lifecycle/journal"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
+	"github.com/halbritt/cairn/internal/lifecycle/wake"
 	"golang.org/x/sys/unix"
 )
 
@@ -208,12 +209,27 @@ func (c *CLI) handleHookResolved(ctx context.Context, config, event *value.Value
 			}
 		}
 	}()
-	res, err := c.handleHookInner(ctx, config, event, eventName, hookConfigPath, &reports, errOut)
+	hook := c
+	boundWake := false
+	var diagnostic *boundWakeRefusalDiagnostic
+	if value.Truth(config.Get("inbox_recall_binding")) {
+		session, deliveryID, matched := wake.WakePromptIdentity(promptEventFromValue(event))
+		boundWake = matched
+		if matched && errOut != nil {
+			diagnostic = &boundWakeRefusalDiagnostic{session: session, deliveryID: deliveryID, stage: beforeWakeClaim}
+			hook = diagnostic.observeHook(c)
+			ctx = context.WithValue(ctx, boundWakeRefusalDiagnosticKey{}, diagnostic)
+		}
+	}
+	res, err := hook.handleHookInner(ctx, config, event, eventName, hookConfigPath, &reports, errOut)
 	if err != nil {
 		if isNativePromptRefused(err) {
 			return nil, err
 		}
-		if hookHandleCaught(err) && value.Truth(config.Get("inbox_recall_binding")) && inboxRecallWakeValue(event) {
+		if hookHandleCaught(err) && boundWake {
+			if diagnostic != nil {
+				diagnostic.write(errOut, err)
+			}
 			return nil, nativePromptRefusedWithCause("bound inbox wake refused; required context or live ownership unavailable", err)
 		}
 		return nil, err
@@ -534,6 +550,9 @@ func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation
 	state := ns.Record
 	if state == nil || state.Kind != value.Object {
 		return nil, &journal.NonObjectError{Field: "state"}
+	}
+	if diagnostic, ok := ctx.Value(boundWakeRefusalDiagnosticKey{}).(*boundWakeRefusalDiagnostic); ok {
+		diagnostic.observeState(state)
 	}
 	if value.Truth(state.Get("ending")) && !value.Truth(state.Get("retired")) {
 		if err := c.finishProcessExit(ctx, ns, "", 0); err != nil {

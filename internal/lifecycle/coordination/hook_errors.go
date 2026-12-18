@@ -3,6 +3,7 @@ package coordination
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/halbritt/cairn/internal/lifecycle/journal"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
+	"github.com/halbritt/cairn/internal/lifecycle/wake"
 	"golang.org/x/sys/unix"
 )
 
@@ -267,6 +269,78 @@ func nativePromptRefusedWithCause(message string, cause error) *CoordinationErro
 func isNativePromptRefused(err error) bool {
 	var ce *CoordinationError
 	return errors.As(err, &ce) && ce != nil && ce.Code == "NATIVE_PROMPT_REFUSED"
+}
+
+type boundWakeRefusalDiagnosticKey struct{}
+
+const (
+	beforeWakeClaim    = "before_claim"
+	uncertainWakeClaim = "claim_uncertain"
+	afterWakeClaim     = "after_claim"
+)
+
+// The stage records what this callback observed about the matching Cairn claim.
+// Recovery still requires independent evidence about the native wake.
+type boundWakeRefusalDiagnostic struct {
+	session    wake.SessionRef
+	deliveryID string
+	stage      string
+}
+
+func (d *boundWakeRefusalDiagnostic) matches(session, delivery *value.Value) bool {
+	return value.SameText(session.Get("agent_id"), d.session.AgentID) &&
+		value.SameText(session.Get("execution_id"), d.session.ExecutionID) &&
+		value.SameText(delivery, d.deliveryID)
+}
+
+func (d *boundWakeRefusalDiagnostic) observeState(state *value.Value) {
+	attempt := state.Get("inbox_attempt")
+	intent := state.Get("inbox_intent")
+	if d.matches(attempt.Get("session"), attempt.Get("delivery").Get("delivery_id")) {
+		d.stage = afterWakeClaim
+	} else if d.matches(intent.Get("session"), intent.Get("delivery_id")) {
+		d.stage = uncertainWakeClaim
+	}
+}
+
+func (d *boundWakeRefusalDiagnostic) observeHook(cli *CLI) *CLI {
+	if cli.Host == nil || cli.Host.Call == nil {
+		return cli
+	}
+	scoped := *cli
+	host := *cli.Host
+	call := host.Call
+	host.Call = func(ctx context.Context, cfg *value.Value, op string, body *value.Value, opts NativeCallOptions) (*value.Value, error) {
+		if d.stage == afterWakeClaim || op != "session-inbox-claim" || !d.matches(body.Get("session"), body.Get("delivery_id")) {
+			return call(ctx, cfg, op, body, opts)
+		}
+		result, err := call(ctx, cfg, op, body, opts)
+		switch {
+		case err != nil || result == nil || result.Kind != value.Object:
+			d.stage = uncertainWakeClaim
+		case !value.Truth(result.Get("attempt")):
+			d.stage = beforeWakeClaim
+		default:
+			d.stage = uncertainWakeClaim
+			d.observeState(nativeMap("inbox_attempt", result.Get("attempt")))
+		}
+		return result, err
+	}
+	scoped.Host = &host
+	return &scoped
+}
+
+func (d *boundWakeRefusalDiagnostic) write(out io.Writer, cause error) {
+	code := nativeCode(cause)
+	var recallErr *InboxRecallError
+	if code == "" && errors.As(cause, &recallErr) && recallErr != nil {
+		code = recallErr.Code
+	}
+	if !nativeContains(causeCodes, code) && !nativeContains([]string{"SESSION_BUSY", "STALE_SESSION", "STALE_LEASE", "NATIVE_TURN_MISMATCH", "TURN_ALREADY_BOUND", "INVALID_HOST", "INVALID_REQUEST", "INTENT_PENDING"}, code) {
+		code = "unknown"
+	}
+	_, _ = fmt.Fprintf(out, "Cairn coordination diagnostic: phase=handle stage=%s cause_class=%s cause_code=%s\n",
+		d.stage, refusalErrorClass(cause), code)
 }
 
 func refusalErrorClass(err error) string {
