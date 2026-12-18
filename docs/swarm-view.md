@@ -792,9 +792,14 @@ readers of all four harnesses.
 ### Hermes sessions
 
 A Hermes session keeps its context reading on its row of the `sessions`
-table in `state.db`, below the binding's `config_home`, or below
-`$HOME/.hermes` when the binding names none. The row's `id` is the session's
-native session ID. The source is shown as `hermes state store`.
+table in `state.db` below its Hermes home. Hermes takes that home from
+`HERMES_HOME`, which a profile sets, or uses `~/.hermes`. The reader reads no
+process environment, so the binding names another home with `hermes_home`
+or `config_home`. A binding that names two different homes, or a relative
+one, gives no reading, with that reason. A binding that names neither uses
+`$HOME/.hermes`; a session of another profile then finds no row with its
+ID there and shows unknown. The row's `id` must equal the session's native
+session ID exactly. The source is shown as `hermes state store`.
 
 | Value | Where it comes from |
 | --- | --- |

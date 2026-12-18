@@ -217,7 +217,10 @@ func findSwarmWindowFile(resolver transcript.Reader, session swarmLocalSession) 
 		return swarmWindowFile{}, "OpenCode usage is in its SQLite message store, which this reader does not decode"
 	case wake.HarnessHermes:
 		file.directory, file.native = ".", session.NativeSessionID
-		file.home, path, err = swarmHermesStorePath(session)
+		if file.home, path, err = swarmHermesStorePath(session); err != nil {
+			// Each reason names why the store is not known.
+			return swarmWindowFile{}, err.Error()
+		}
 	default:
 		return swarmWindowFile{}, "Harness has no supported per-request usage format"
 	}

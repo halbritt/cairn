@@ -54,22 +54,36 @@ var swarmHermesReasons = strings.NewReplacer(
 	"Antigravity generation record", "Hermes session row",
 )
 
-// swarmHermesStorePath maps a Cairn session to the Hermes state store. The
-// home is the binding's config_home, or the client's default under the
-// user's home.
+// swarmHermesStorePath maps a Cairn session to the Hermes state store. Hermes
+// takes its home from an override in the process, then HERMES_HOME, then
+// ~/.hermes (hermes_constants.get_hermes_home); a profile runs with its own
+// HERMES_HOME. The reader reads no process environment, so only the binding
+// can name another home: its hermes_home or config_home. Two different homes
+// are ambiguous and give no reading. Without either, the reader takes the
+// default ~/.hermes, and a session of another profile finds no row of its own
+// ID there.
 func swarmHermesStorePath(session swarmLocalSession) (home, path string, err error) {
-	home = session.ConfigHome
-	if home == "" {
+	if session.NativeSessionID == "" || len(session.NativeSessionID) > swarmHermesSessionIDLimit {
+		return "", "", errors.New("Session does not name a Hermes session")
+	}
+	switch named, config := session.HermesHome, session.ConfigHome; {
+	case named != "" && config != "" && filepath.Clean(named) != filepath.Clean(config):
+		return "", "", errors.New("Hermes binding names two different homes")
+	case named != "":
+		home = named
+	case config != "":
+		home = config
+	default:
 		user, err := os.UserHomeDir()
-		if err != nil {
-			return "", "", err
+		if err != nil || !filepath.IsAbs(user) {
+			return "", "", errors.New("Hermes home could not be resolved")
 		}
 		home = filepath.Join(user, ".hermes")
 	}
-	if !filepath.IsAbs(home) || session.NativeSessionID == "" || len(session.NativeSessionID) > swarmHermesSessionIDLimit {
-		return "", "", errors.New("session does not name a Hermes session")
+	if !filepath.IsAbs(home) {
+		return "", "", errors.New("Hermes home of the binding is not an absolute path")
 	}
-	return home, filepath.Join(home, swarmHermesStore), nil
+	return filepath.Clean(home), filepath.Join(filepath.Clean(home), swarmHermesStore), nil
 }
 
 func (file swarmWindowFile) measureHermes(ctx context.Context, access swarmTranscriptAccess, root *os.Root, store *os.File,

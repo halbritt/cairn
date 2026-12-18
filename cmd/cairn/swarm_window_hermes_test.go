@@ -305,3 +305,53 @@ func TestSwarmWindowHermesFixtureIsSQLite(t *testing.T) {
 		}
 	}
 }
+
+// The store lies below the home that the binding names, as hermes_home or
+// config_home, or below ~/.hermes when it names none. Two different homes, or
+// a relative one, give no reading.
+func TestSwarmWindowHermesHome(t *testing.T) {
+	for _, scenario := range []struct {
+		name   string
+		keys   func(root string) map[string]any
+		store  func(root string) string // where the store is written
+		reason string
+	}{
+		{"hermes_home", func(root string) map[string]any { return map[string]any{"hermes_home": filepath.Join(root, "profile")} },
+			func(root string) string { return filepath.Join(root, "profile") }, ""},
+		{"config_home", func(root string) map[string]any { return map[string]any{"config_home": filepath.Join(root, "profile")} },
+			func(root string) string { return filepath.Join(root, "profile") }, ""},
+		{"both, the same", func(root string) map[string]any {
+			return map[string]any{"hermes_home": filepath.Join(root, "profile") + "/", "config_home": filepath.Join(root, "profile")}
+		}, func(root string) string { return filepath.Join(root, "profile") }, ""},
+		{"neither", func(root string) map[string]any { return map[string]any{} },
+			func(root string) string { return filepath.Join(root, "user", ".hermes") }, ""},
+		{"both, different", func(root string) map[string]any {
+			return map[string]any{"hermes_home": filepath.Join(root, "profile"), "config_home": filepath.Join(root, "user", ".hermes")}
+		}, func(root string) string { return filepath.Join(root, "profile") }, "Hermes binding names two different homes"},
+		{"a relative home", func(root string) map[string]any { return map[string]any{"hermes_home": "profile"} },
+			func(root string) string { return filepath.Join(root, "profile") }, "Hermes home of the binding is not an absolute path"},
+		// A session of another profile: its row is not in the default store.
+		{"neither, for a session of another profile", func(root string) map[string]any { return map[string]any{} },
+			func(root string) string { return filepath.Join(root, "profile") }, "Hermes has no state store"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("HOME", filepath.Join(root, "user"))
+			bindings, stateDir, proc := makeSwarmHerdrDirectories(t, root)
+			binding := map[string]any{"harness": "hermes", "state_dir": stateDir}
+			for key, value := range scenario.keys(root) {
+				binding[key] = value
+			}
+			writeSwarmHerdrJSON(t, bindings, "hermes", binding)
+			fixtureSwarmWindowSession(t, stateDir, proc, "hermes", "agent-hermes", hermesFixtureNative, root)
+			if err := os.MkdirAll(filepath.Join(root, "user", ".hermes"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			writeSwarmWindowFixture(t, filepath.Join(scenario.store(root), "state.db"), string(hermesStore(t, 4096, 0, hermesFixtureSQL, []hermesSession{hermesRow(hermesFixtureNative)})))
+			observed := readHermesStore(t, bindings, proc)
+			if got, reason := observed.Windows["agent-hermes"], observed.Unknown["agent-hermes"]; reason != scenario.reason || (reason == "") != (got.UsedTokens == 150_000) {
+				t.Fatalf("window = %+v, reason = %q, want %q", got, reason, scenario.reason)
+			}
+		})
+	}
+}
