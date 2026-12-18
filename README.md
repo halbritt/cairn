@@ -73,7 +73,7 @@ cairn connect preview --client codex --home "$HOME/.codex" \
   --profile codex --collection orchard | jq
 ```
 
-Each preview prints JSON with the configuration diff and, in `data.next`, a `cairn connect apply` command. Run that command to make the change. Claude Code is connected in this project only. Codex is connected in every project, so anything it saves elsewhere also goes under `orchard`. If a preview refuses because a file or directory is group-writable (Ubuntu's default `umask 002`), run `chmod g-w` on the path it names and try again.
+Each preview prints JSON with the configuration diff and, in `data.next`, a `cairn connect apply` command. Run that command to make the change. Claude Code is connected in this project only. Codex is connected in every project, so anything it saves elsewhere also goes under `orchard`. If a preview refuses because files or directories are group-writable (Ubuntu's default `umask 002`), it lists a `chmod go-w` command for each of your paths in `data.repairs`. Run them all and preview again. Paths it cannot fix that way, such as symbolic links, are named in the message.
 
 Start a new Claude Code session in the project and say:
 
@@ -109,7 +109,7 @@ One agent [sends a request](docs/guides/session-coordination.md) to another agen
 
 The script sends the same request twice, as an agent would if it never saw the first send succeed. The reviewer gets it once.
 
-Messaging is a separate setup from the memory connection above. [Register your sessions](docs/agent-sessions.md) and turn on [native delivery](docs/native-inbox.md), and Claude Code, Codex and Agy pick up messages when a turn starts or ends. OpenCode and Hermes pick them up when the next turn starts. Waking an idle session is a further option. Muse reads its inbox by calling a tool.
+Messaging is a separate setup from the memory connection above. After `cairn connect apply`, `data.messaging` lists the commands that replace that connection with the [Cairn plugin](docs/reference/connect.md#add-messaging) for the same profile and collection. Or [register your sessions](docs/agent-sessions.md) and turn on [native delivery](docs/native-inbox.md) yourself. Either way, Claude Code, Codex and Agy pick up messages when a turn starts or ends. OpenCode and Hermes pick them up when the next turn starts. Waking an idle session is a further option. Muse reads its inbox by calling a tool.
 
 ### Hand a big goal to a team
 
