@@ -20,7 +20,7 @@ one published in the disposable store.
    response caused by it, carrying the exact result version and body. The
    closed request is never claimed, never written to an inbox context and
    never reaches the model.
-   Claimed lease (Claude Code): the fixture expires one claimed delivery
+   Claimed lease (both clients): the fixture expires one claimed delivery
    of its own synthetic event in its own disposable database. "late": the
    model has read the source; the lease expires; its finish_reply is still
    accepted, marked late, because the session's attempt holds the delivery.
@@ -414,7 +414,18 @@ def claude_session(fixture, account, inbox):
 
 
 def codex_inbox(fixture, binary):
-    account = Account(fixture, "codex", binary, "inbox")
+    inbox, results, approved, hook_runs = codex_session(fixture, binary, "inbox", Inbox)
+    out = inbox_evidence(inbox, results)
+    out["approved_hooks"] = approved
+    out["hook_runs"] = hook_runs
+    return out
+
+
+def codex_session(fixture, binary, part, make_inbox):
+    """A fresh, approved Codex account and one app-server turn against the
+    stand-in. The run ends when the inbox is done, or for a stale lease when
+    the turn completes after the expiry."""
+    account = Account(fixture, "codex", binary, part)
     results, failures = {}, []
     inbox_ref = {}
 
@@ -441,7 +452,7 @@ def codex_inbox(fixture, binary):
         status = account.status(install_id)
         require(status.get("approval") == "approved" and status.get("state") == "active" and status.get("inbox"),
                 f"codex install after approval: {status}")
-        inbox = inbox_ref["inbox"] = Inbox(fixture, account, install_id)
+        inbox = inbox_ref["inbox"] = make_inbox(fixture, account, install_id)
         hook_runs = []
         process, rpc = codex_connect(account)
         try:
@@ -452,7 +463,7 @@ def codex_inbox(fixture, binary):
             deadline = time.monotonic() + 180
             while not inbox.done.is_set():
                 require(time.monotonic() < deadline and not failures,
-                        f"codex delivery did not finish: {failures}; hook runs {hook_runs}")
+                        f"codex turn did not finish: {failures}; hook runs {hook_runs}")
                 try:
                     note = rpc.next_notification(5)
                 except Exception:  # noqa: BLE001 - a quiet interval
@@ -462,16 +473,16 @@ def codex_inbox(fixture, binary):
                     hook_runs.append(f"{run.get('eventName')}:{run.get('status')}")
                 if note.get("method") in cas.TERMINAL_FAILURE_METHODS:
                     raise AssertionError(f"turn ended {note}")
-            # Let the final Stop reconcile the handled attempt.
+                if note.get("method") == "turn/completed" and getattr(inbox, "expired", None) \
+                        and getattr(inbox, "mode", None) == "stale":
+                    break
+            # Let the final Stop reconcile the attempt.
             time.sleep(2)
         finally:
             rpc.close()
             process.stop()
         require(not failures, f"stand-in model: {failures}")
-        out = inbox_evidence(inbox, results)
-        out["approved_hooks"] = approved
-        out["hook_runs"] = hook_runs
-        return out
+        return inbox, results, approved, hook_runs
     finally:
         provider.close()
 
@@ -599,15 +610,21 @@ def assert_stale_not_redelivered(seen):
             f"the request was shown again after its lease expired: {seen}")
 
 
-def claude_claimed_lease(fixture, binary):
+def claimed_lease(fixture, client, binary):
     out = {}
     for mode in ("late", "stale"):
-        account = Account(fixture, "claude", binary, "lease-" + mode)
-        install_id = account.install()["id"]
-        inbox = LeaseInbox(fixture, account, install_id, mode)
-        results = claude_session(fixture, account, inbox)
+        def make(fixture, account, install_id, mode=mode):
+            return LeaseInbox(fixture, account, install_id, mode)
+        if client == "claude":
+            account = Account(fixture, "claude", binary, "lease-" + mode)
+            inbox = make(fixture, account, account.install()["id"])
+            results = claude_session(fixture, account, inbox)
+        else:
+            inbox, results, _, hook_runs = codex_session(fixture, binary, "lease-" + mode, make)
         seen = inbox.lease_evidence(results)
         seen["mentions_at_expiry"] = (inbox.expired or {}).get("mentions", 0)
+        if client == "codex":
+            seen["hook_runs"] = hook_runs
         out[mode] = seen
     assert_late_completion(out["late"])
     assert_stale_not_redelivered(out["stale"])
@@ -704,8 +721,7 @@ def run_delivery_and_migration(fixture, client, binary):
     started = time.monotonic()
     out = {}
     out["4_inbox"] = (claude_inbox if client == "claude" else codex_inbox)(fixture, binary)
-    if client == "claude":
-        out["4_claimed_lease"] = claude_claimed_lease(fixture, binary)
+    out["4_claimed_lease"] = claimed_lease(fixture, client, binary)
     out["8_switch_undo"] = migration(fixture, client, binary)
     out["seconds"] = round(time.monotonic() - started, 1)
     return out
