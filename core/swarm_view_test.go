@@ -25,7 +25,11 @@ type swarmFixture struct {
 
 func newSwarmFixture(t *testing.T, campaign string) *swarmFixture {
 	t.Helper()
-	f := newNativeFixture(t)
+	return swarmFixtureFromNative(t, campaign, newNativeFixture(t))
+}
+
+func swarmFixtureFromNative(t *testing.T, campaign string, f *nativeFixture) *swarmFixture {
+	t.Helper()
 	root := f.register(nativeAgent{Binding: "swarm-root", Native: "swarm-root-1", TaskSummary: "Lead the swarm (CAIRN-829)"})
 	view := f.view(sessionRef(root))
 	if _, err := view.SetTeamCampaign(context.Background(), SetTeamCampaignRequest{

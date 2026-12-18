@@ -9,7 +9,14 @@ import (
 )
 
 func TestSwarmLineRepliesAndMembership(t *testing.T) {
-	f := newSwarmFixture(t, "line-members")
+	// The queued recipient below is only visible to a pre-retirement
+	// reader. Keep its unsettled row out of the shared test database.
+	openLegacy := func(ch Channel) *Store { return legacyWorkTestStore(t, ch) }
+	senderProfile, receiver, source, _ := reviewEventFixture(t, openLegacy)
+	f := swarmFixtureFromNative(t, "line-members", &nativeFixture{
+		t: t, sender: senderProfile, receiver: receiver, source: source, repo: source.Scope.Repo,
+		dest: Destination{Name: "hosted"}, op: openLegacy(Channel{Principal: "operator-" + source.Scope.Repo, Operator: true}),
+	})
 	worker, workerView := f.member("inside")
 	outside, sender := f.session("outside")
 	peer, peerView := f.session("peer")
