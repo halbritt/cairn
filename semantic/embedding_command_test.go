@@ -234,3 +234,19 @@ func TestRealProjectedLongQuery(t *testing.T) {
 	}
 	t.Logf("one projected query: original_tokens=%d embedded_tokens=%d prefix_bytes=%d duration=%s", projection.OriginalTokens, projection.EmbeddedTokens, projection.PrefixBytes, time.Since(start))
 }
+
+// Exercise the same worst-case input as the separate installation timing check.
+func TestRealDenseDocumentDeadline(t *testing.T) {
+	e := realEmbeddingForTest(t)
+	begin := time.Now()
+	p, err := e.Document(context.Background(), strings.Repeat("?", 65536))
+	if err != nil || len(p) != 256 {
+		t.Fatalf("maximum-density document: %d passages, %v", len(p), err)
+	}
+	for i, item := range p {
+		if item.Span.Offset != i*256 || item.Span.Length != min(288, 65536-i*256) || len(item.Vector) != 384 {
+			t.Fatalf("unexpected passage %d: %+v", i, item.Span)
+		}
+	}
+	t.Logf("65,536 one-byte tokens in 256 windows: %v", time.Since(begin))
+}
