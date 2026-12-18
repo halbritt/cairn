@@ -57,8 +57,8 @@ func FromInput(config, event *value.Value) Target {
 	if t.Socket == "" {
 		t.Socket = field(config, "api_socket")
 	}
-	if t.Harness == "agy" && t.Session == "" {
-		t.Session = field(event, "conversationId")
+	if id := field(event, "conversationId"); t.Harness == "agy" && id != "" {
+		t.Session = id
 	}
 	return t
 }

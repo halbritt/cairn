@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"sort"
 )
 
 type Path string
@@ -21,39 +22,39 @@ const (
 	Stop         Path = "stop"
 	Joined       Path = "joined"
 	Wake         Path = "wake"
+	Terminal     Path = "terminal"
 	Channel      Path = "channel"
 )
+
+// A count can enter the session rollup exactly when it has a budget.
+// Keep admission, rendering and the list of reportable paths together.
+const (
+	memoryLimit       = 65536 + 1024  // recall, capture warning and instruction
+	coordinationLimit = 65536 + 16384 // grant, controls, identity and advisories
+	wakeLimit         = 1024
+)
+
+var limits = map[Path]int{
+	Start: memoryLimit, Prompt: memoryLimit, Memory: memoryLimit,
+	Coordination: coordinationLimit, Stop: coordinationLimit,
+	Cue: 2048, Joined: memoryLimit + coordinationLimit + 2,
+	Wake: wakeLimit, Terminal: wakeLimit, Channel: 1536,
+}
 
 // Paths is the closed set accepted by session rollups, including when
 // reading records from before the marker was reserved.
 func Paths() []string {
-	return []string{string(Start), string(Prompt), string(Memory), string(Coordination), string(Cue), string(Stop), string(Joined), string(Wake), string(Channel)}
+	paths := make([]string, 0, len(limits))
+	for p := range limits {
+		paths = append(paths, string(p))
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 // Limit is the outer text bound. Tighter renderer grants and harness limits
 // on serialized JSON still apply before this check.
-func (p Path) Limit() int {
-	switch p {
-	case Memory, Start, Prompt:
-		// Maximum configured recall and room for a 512-byte capture
-		// warning, the instruction and separators.
-		return 65536 + 1024
-	case Coordination, Stop:
-		// Maximum bound grant plus control text, identity, handoff
-		// and campaign additions outside the grant.
-		return 65536 + 16384
-	case Cue:
-		return 2048
-	case Joined:
-		return Memory.Limit() + Coordination.Limit() + 2
-	case Wake:
-		return 1024
-	case Channel:
-		return 1536
-	default:
-		return 0
-	}
-}
+func (p Path) Limit() int { return limits[p] }
 
 var ErrBudget = errors.New("model-visible output exceeds its byte budget or has no budget")
 

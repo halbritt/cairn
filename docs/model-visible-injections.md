@@ -50,7 +50,8 @@ The cap for a join includes the two newlines between inbox and memory.
 | `coordination`, `stop` | 81,920 | Direct coordination output, including banners and a continuation reason. Allows 16,384 bytes beyond the maximum recall grant for control text and advisories. |
 | `cue` | 2,048 | Direct model-facing post-tool cue. |
 | `joined` | 148,482 | The final combined reply after fitting and capture handling. |
-| `wake` | 1,024 | Bound Codex or Hermes prompt. |
+| `wake` | 1,024 | Bound Codex or Hermes prompt, or an OpenCode queue prompt with matching text and delivery. |
+| `terminal` | 1,024 | Exact terminal wake observed on a Muse prompt or the first Agy invocation of a turn. |
 | `channel` | 1,536 | Bound Claude prompt including the channel wrapper. |
 
 The writer counts decoded `hookSpecificOutput.additionalContext`, continuation
@@ -59,8 +60,13 @@ It excludes JSON escaping, top-level display warnings and refusal diagnostics.
 A short write never earns a count. The watcher checks the prompt before
 transport preparation. Only a matching wake input followed by successful
 coordination output supplies evidence of the prompt. The joined reply is a
-separate output. OpenCode supplies identifiers only. Terminal submission
-alone provides no evidence of the resulting input.
+separate output. The OpenCode adapter normally supplies only identifiers,
+which leave the input size unknown. A count requires the complete current
+or legacy prompt in the bound callback. Terminal submission alone also
+leaves the size unknown. For a terminal count the hook must see a retained
+target, the exact prompt for the current session and execution, and the
+same delivery in its rendered inbox. Later Agy model calls in the same
+turn cannot count that prompt again.
 
 The swarm context room exposes `injection_paths` on each session.
 Each key has a `count` and `bytes` since the latest observed compaction or
@@ -87,8 +93,8 @@ The session view uses `core/swarm_view_context.go`. Keep [explicit memory reads]
 tool output and [managed files](managed-context.md) separate from automatic
 lifecycle text. Writing a file does not establish that a harness injected it.
 
-For a new writer, register its path in `injection.Paths`, set its limit in
-`Path.Limit` and use `WriteReply`. Unknown paths fail before output.
+For a new writer, add its path and byte limit together in
+`internal/injection/budget.go` and use `WriteReply`. Unknown paths fail before output.
 Identify the final model field, include separators and
 wrappers, and test multibyte input at the limit and one byte over. Check
 that a failed write, a display-only warning and a suppressed message add

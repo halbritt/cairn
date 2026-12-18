@@ -13,7 +13,7 @@ import (
 func TestObservationCarriesCountsOnly(t *testing.T) {
 	t.Setenv(JoinedEnv, "")
 	cfg, _ := value.DecodeBytes([]byte(`{"socket":"private-socket","token_file":"private-path","repo":"repo","harness":"agy"}`), 0)
-	event, _ := value.DecodeBytes([]byte(`{"conversationId":"session","prompt":"private-prompt"}`), 0)
+	event, _ := value.DecodeBytes([]byte(`{"conversationId":"session","session_id":"other","prompt":"private-prompt"}`), 0)
 	target := FromConfig(cfg, event)
 	req, ok := target.observation(injection.Cue, 123)
 	raw, err := json.Marshal(req)

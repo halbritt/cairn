@@ -967,8 +967,10 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 			}
 		}
 	}
-	// A submission alone is not a visible prompt. Count only an accepted
-	// binding after the hook reply succeeds. OpenCode supplies IDs only.
+	// Rendering an attempt consumes idle_wake. Retain just the candidate
+	// count and delivery ID for callbacks that need post-claim evidence.
+	observed := callbackWake(config, state, event, observation, binding)
+	// A bound queue or channel already matched its prompt during admission.
 	if value.Truth(binding) && !value.SameText(config.Get("harness"), "opencode") {
 		path := injection.Wake
 		if value.SameText(config.Get("harness"), "claude") {
@@ -978,10 +980,7 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 		if err := path.Check(size); err != nil {
 			return nil, nativePromptRefused("wake exceeds the model input limit")
 		}
-		report := injectionmeter.FromInput(config, event).Reporter(ctx)
-		if actions, ok := ctx.Value(hookOutputActionsKey{}).(*[]func()); ok && report != nil && size > 0 {
-			*actions = append(*actions, func() { report(path, size) })
-		}
+		observed = wakeCount{path: path, size: size}
 	}
 	inboxCtx := ctx
 	if value.SameText(observation.Get("phase"), "idle") {
@@ -995,6 +994,13 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 	if value.SameText(config.Get("harness"), "codex") && value.SameText(observation.Get("event"), "UserPromptSubmit") {
 		if err := c.postclaimCodexWakeCheck(ctx, ns, config, state, ns.Path, event, observation, binding, inbox, wasIdle); err != nil {
 			return nil, err
+		}
+	}
+	if observed.size > 0 && (observed.delivery == "" || (inbox != "" &&
+		value.SameText(state.Get("inbox_attempt").Get("delivery").Get("delivery_id"), observed.delivery))) {
+		report := injectionmeter.FromInput(config, event).Reporter(ctx)
+		if actions, ok := ctx.Value(hookOutputActionsKey{}).(*[]func()); ok && report != nil {
+			*actions = append(*actions, func() { report(observed.path, observed.size) })
 		}
 	}
 	if value.SameText(config.Get("harness"), "opencode") && value.SameText(observation.Get("event"), "TurnStart") && value.Truth(state.Get("inbox_attempt").Get("turn_exclusive")) && nativeEqual(state.Get("inbox_attempt").Get("native_turn_id"), observation.Get("native_turn_id")) {
