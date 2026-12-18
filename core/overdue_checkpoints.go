@@ -459,6 +459,13 @@ func overdueCheckpointUUID(r overdueCheckpointRow) string {
 		r.repo, r.subscriber, r.sourceKind, r.sourceKey, r.deadlineAt.UTC().Format(time.RFC3339Nano)))).String()
 }
 
+func overdueRequestTopicKey(destinationType, destinationName string) string {
+	if destinationType == "agent" && strings.HasPrefix(destinationName, "agent/") {
+		return destinationName
+	}
+	return destinationType + "/" + destinationName
+}
+
 func insertOverdueDecisionTx(ctx context.Context, tx pgx.Tx, r overdueCheckpointRow, state, skipReason string) (string, bool, error) {
 	id := overdueCheckpointUUID(r)
 	var evID, recID any
@@ -660,7 +667,7 @@ func (s *Store) discoverDueRequestOverdueTx(ctx context.Context, tx pgx.Tx, repo
 			return err
 		}
 		c.row.sourceKey = c.row.sourceEventID
-		c.row.topicKey = c.destType + "/" + c.destName
+		c.row.topicKey = overdueRequestTopicKey(c.destType, c.destName)
 		refs = append(refs, overdueRecordVer{recordID: c.row.sourceRecordID, version: c.row.sourceVersion})
 		cands = append(cands, c)
 	}
@@ -927,6 +934,8 @@ func (s *Store) revalidateGroupPendingTx(ctx context.Context, tx pgx.Tx, repo st
 			if err != nil {
 				return nil, err
 			}
+			// Derive the display key for pending rows from their source destination.
+			r.topicKey = overdueRequestTopicKey(dType, dName)
 			if r.subscriber != pub {
 				stopped, err := subscriberStoppedTx(ctx, tx, repo, r.subscriber)
 				if err != nil {
