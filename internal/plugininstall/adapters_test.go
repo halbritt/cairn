@@ -705,6 +705,26 @@ func TestPluginHookCheckReportsStderr(t *testing.T) {
 	}
 }
 
+func TestPluginHermesRefusesInlineMCPMapAtInstall(t *testing.T) {
+	f := newAdapterFixture(t, installation.HarnessHermes, false)
+	installAdapterLegacy(t, f, false)
+	path := filepath.Join(f.Opts.Home, "config.yaml")
+	inline := fmt.Sprintf("memory:\n  provider: cairn\nplugins:\n  enabled: [cairn-controls, cairn-skill]\nmcp_servers: {cairn: {command: %q, args: %s}, foreign: {command: foreign}}\n",
+		f.Opts.CairnBinary, jsonBytes(mcpArgs(f, false)))
+	put(t, path, inline)
+	_, err := f.Svc.Install(t.Context(), f.Opts)
+	if err == nil || !strings.Contains(err.Error(), path+" mcp_servers: the Cairn MCP registration is in an inline map") ||
+		!strings.Contains(err.Error(), "expand mcp_servers into block YAML, then run install again") {
+		t.Fatalf("install accepted or misdescribed an inline Hermes MCP map: %v", err)
+	}
+	if fileText(t, path) != inline {
+		t.Fatal("refused install changed config.yaml")
+	}
+	if records, err := f.Svc.Store.List(); err == nil && len(records) != 0 {
+		t.Fatalf("refused install left a record: %+v", records)
+	}
+}
+
 func TestPluginHermesRefusesUnownedSkillWithRemedy(t *testing.T) {
 	f := newAdapterFixture(t, installation.HarnessHermes, false)
 	dir := filepath.Join(f.Opts.Home, "skills", "cairn")

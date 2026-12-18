@@ -71,9 +71,14 @@ func (h hermes) locate(_ string) (legacy, error) {
 			l.blockers = append(l.blockers, h.settings()+" mcp_servers."+name+": remove the alternate Cairn server entry, then run install again")
 			continue
 		}
-		l.server(fields, h.settings()+" mcp_servers.cairn")
 		var object map[string]json.RawMessage
 		isYAML := jsonObject(raw, &object) != nil
+		if isYAML && yamlInlineMember(raw, "mcp_servers") {
+			// Switch removes the registration line by line, which an inline map does not allow.
+			l.blockers = append(l.blockers, h.settings()+" mcp_servers: the Cairn MCP registration is in an inline map; expand mcp_servers into block YAML, then run install again")
+			continue
+		}
+		l.server(fields, h.settings()+" mcp_servers.cairn")
 		l.edits = append(l.edits, entry{Path: h.settings(), Key: []string{"mcp_servers", name}, Before: jsonBytes(fields), YAML: isYAML})
 	}
 	for _, name := range hermesRuntime {

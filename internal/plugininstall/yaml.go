@@ -39,6 +39,17 @@ func yamlMember(root *yaml.Node, name string) (*yaml.Node, *yaml.Node) {
 	return nil, nil
 }
 
+// yamlInlineMember reports whether the top-level member name is a flow
+// (inline) mapping such as `mcp_servers: {cairn: {...}}`.
+func yamlInlineMember(raw []byte, name string) bool {
+	root, err := yamlRoot(raw)
+	if err != nil {
+		return false
+	}
+	_, member := yamlMember(root, name)
+	return member != nil && member.Kind == yaml.MappingNode && member.Style&yaml.FlowStyle != 0
+}
+
 func yamlLine(raw []byte, line int) int {
 	at := 0
 	for i := 1; i < line && at < len(raw); i++ {
