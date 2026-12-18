@@ -213,6 +213,7 @@ def interactive_exit(client, args, env, work, marker, turns, command, saved, sel
     import pty
     import re
     import select
+    import signal
     import termios
 
     master, slave = pty.openpty()
@@ -222,7 +223,7 @@ def interactive_exit(client, args, env, work, marker, turns, command, saved, sel
     acquire = ("import fcntl,os,sys,termios; fcntl.ioctl(0,termios.TIOCSCTTY,0); "
                "os.execv(sys.argv[1],sys.argv[1:])")
     try:
-        with subprocess.Popen([sys.executable, "-c", acquire, client, *args], cwd=work,
+        with subprocess.Popen([sys.executable, "-I", "-c", acquire, client, *args], cwd=work,
                               env=dict(env, TERM="xterm-256color"), stdin=slave, stdout=slave,
                               stderr=slave, start_new_session=True) as proc:
             os.close(slave)
@@ -275,7 +276,15 @@ def interactive_exit(client, args, env, work, marker, turns, command, saved, sel
                 require(proc.returncode == 0, f"{marker} exited {proc.returncode}")
             finally:
                 if proc.poll() is None:
-                    proc.kill()
+                    # setsid made this unreaped child the leader of a
+                    # private group. Never signal the caller's group.
+                    try:
+                        if proc.pid > 1 and os.getpgid(proc.pid) == proc.pid:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        else:
+                            proc.kill()
+                    except ProcessLookupError:
+                        pass
                     proc.wait(timeout=5)
     finally:
         os.close(master)
