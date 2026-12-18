@@ -227,7 +227,29 @@ func applyRerank(p *SemanticPackage, kept []candidate, pool map[string]candidate
 			return invalid
 		}
 	}
-	// Scored candidates take the scored positions in rank order.
+	// Scored candidates take the scored positions in rank order. A copy of a
+	// scored note's body follows that note, so the note stays the body's
+	// first appearance.
+	twin := map[string]string{}
+	for _, c := range lead {
+		twin[evaluations[c.selection.Record.RecordID].Facts.BodySHA256] = c.selection.Record.RecordID
+	}
+	copies := map[string][]candidate{}
+	rest := []candidate{}
+	for _, c := range all {
+		id := c.selection.Record.RecordID
+		e := evaluations[id]
+		if e == nil || e.Facts == nil {
+			rest = append(rest, c)
+			continue
+		}
+		if owner, ok := twin[e.Facts.BodySHA256]; ok && owner != id && evaluations[owner].RerankRank != nil {
+			copies[owner] = append(copies[owner], c)
+			continue
+		}
+		rest = append(rest, c)
+	}
+	all = rest
 	slots := []int{}
 	scored := []candidate{}
 	for i, c := range all {
@@ -241,6 +263,14 @@ func applyRerank(p *SemanticPackage, kept []candidate, pool map[string]candidate
 	})
 	for i, slot := range slots {
 		all[slot] = scored[i]
+	}
+	if len(copies) > 0 {
+		withCopies := make([]candidate, 0, len(all)+len(copies))
+		for _, c := range all {
+			withCopies = append(withCopies, c)
+			withCopies = append(withCopies, copies[c.selection.Record.RecordID]...)
+		}
+		all = withCopies
 	}
 	order := map[string]int{}
 	for i, c := range all {

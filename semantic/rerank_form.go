@@ -12,7 +12,7 @@ import (
 // Retrieval evaluation scored the first 20 notes, each sent as its first
 // 300 bytes plus its best passage (embeddings.HeadAndBest): as good as
 // whole notes at a tenth of the time.
-type rerankForm struct {
+type RerankForm struct {
 	Notes     int // leading results the reranker orders
 	HeadBytes int // bytes of a note's start sent before its best passage
 }
@@ -20,20 +20,21 @@ type rerankForm struct {
 // DefaultRerankResults is the scored number of leading results.
 const DefaultRerankResults = 20
 
-func rerankFormFor(s EmbeddingSettings) rerankForm {
-	return rerankForm{Notes: s.Depth(), HeadBytes: 300}
+// RerankFormFor is the form a search uses with these settings.
+func RerankFormFor(s EmbeddingSettings) RerankForm {
+	return RerankForm{Notes: s.Depth(), HeadBytes: 300}
 }
 
-// nearestPassage returns each note's stored passage nearest the question
+// NearestPassage returns each note's stored passage nearest the question
 // (the earlier one on ties) from the index that answered the search. It is
 // nil when that index cannot say.
-type nearestPassage func(ctx context.Context, notes []core.RerankNote) (map[string][2]int, error)
+type NearestPassage func(ctx context.Context, notes []core.RerankNote) (map[string][2]int, error)
 
-// documents returns one document per note. The best passage is the stored
+// Documents returns one document per note. The best passage is the stored
 // one nearest the question, else the passage the search matched, else (a
 // note not indexed yet) the note's first passage of window bytes. No
 // embedding call is made for it.
-func (f rerankForm) documents(ctx context.Context, nearest nearestPassage, window, stride int, notes []core.RerankNote) ([]string, error) {
+func (f RerankForm) Documents(ctx context.Context, nearest NearestPassage, window, stride int, notes []core.RerankNote) ([]string, error) {
 	var best map[string][2]int
 	if nearest != nil {
 		var err error

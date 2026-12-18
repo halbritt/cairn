@@ -824,7 +824,7 @@ func (x *serverIndex) searchGeneration(ctx context.Context, client *embeddings.C
 
 // nearest finds each note's stored passage nearest the question in the
 // generation that answered the search.
-func (x *serverIndex) nearest(g *generation, vector string) nearestPassage {
+func (x *serverIndex) nearest(g *generation, vector string) NearestPassage {
 	return func(ctx context.Context, notes []core.RerankNote) (map[string][2]int, error) {
 		ids := make([]string, len(notes))
 		versions := make([]int, len(notes))
@@ -855,14 +855,14 @@ func (x *serverIndex) nearest(g *generation, vector string) nearestPassage {
 
 // attachRerank lets the compiler reorder the leading results within the same
 // search deadline. A failure keeps the original order with a warning.
-func (x *serverIndex) attachRerank(r *core.SemanticRetrievalResult, retry string, deadline time.Time, nearest nearestPassage) {
+func (x *serverIndex) attachRerank(r *core.SemanticRetrievalResult, retry string, deadline time.Time, nearest NearestPassage) {
 	x.mu.Lock()
 	reranker, prep := x.reranker, x.prep
 	x.mu.Unlock()
 	if reranker == nil {
 		return
 	}
-	form := rerankFormFor(x.settings)
+	form := RerankFormFor(x.settings)
 	r.RerankDepth = form.Notes
 	r.RerankAlgorithm = rerankAlgorithm(x.settings.Reranker.Model)
 	r.RerankShareableOnly = !mayReceiveLocal(reranker.Permission())
@@ -883,7 +883,7 @@ func (x *serverIndex) attachRerank(r *core.SemanticRetrievalResult, retry string
 		}
 		call, cancel := context.WithDeadline(ctx, deadline)
 		defer cancel()
-		documents, err := form.documents(call, nearest, prep.WindowBytes, prep.StrideBytes, notes)
+		documents, err := form.Documents(call, nearest, prep.WindowBytes, prep.StrideBytes, notes)
 		var scores []float64
 		if err == nil {
 			scores, err = reranker.Scores(call, query, documents)
