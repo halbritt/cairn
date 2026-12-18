@@ -205,7 +205,12 @@ func TestIndexRefsMetadataAndUnnamedCandidates(t *testing.T) {
 			if len(result.Statuses) != 1 || result.Statuses[0].Status != "included" {
 				t.Fatalf("missing named note: %+v", result.Statuses)
 			}
-			if p.Semantic.Omitted["EXACT_NOT_SELECTED"] != 2 {
+			omitted, secondReason := 2, "EXACT_NOT_SELECTED"
+			if advisory {
+				// The whole dispute is delivered, including the unrequested companion.
+				omitted, secondReason = 1, "INDEXED"
+			}
+			if p.Semantic.Omitted["EXACT_NOT_SELECTED"] != omitted {
 				t.Fatalf("unexpected omissions: %v", p.Semantic.Omitted)
 			}
 			if p.Semantic.Schema != SchemaSemantic21 {
@@ -238,7 +243,7 @@ func TestIndexRefsMetadataAndUnnamedCandidates(t *testing.T) {
 			if _, found := reasons[outside.RecordID]; found {
 				t.Fatal("hosted explanation exposed an out-of-scope record")
 			}
-			if len(reasons) != 3 || reasons[second.RecordID] != "EXACT_NOT_SELECTED" || reasons[first.RecordID] != "INDEXED" || reasons[other.RecordID] != "EXACT_NOT_SELECTED" {
+			if len(reasons) != 3 || reasons[second.RecordID] != secondReason || reasons[first.RecordID] != "INDEXED" || reasons[other.RecordID] != "EXACT_NOT_SELECTED" {
 				t.Fatalf("reasons: %v", reasons)
 			}
 		})
