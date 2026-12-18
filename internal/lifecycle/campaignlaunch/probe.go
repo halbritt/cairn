@@ -33,6 +33,15 @@ func CheckSlotRouteReady(cfg Config, slotID string, lookupEnv func(string) strin
 	if err != nil {
 		return false, "slot_invalid"
 	}
+	if code := cfg.nativeRefusal(eff); code != "" {
+		return false, code
+	}
+	switch strings.ToLower(eff.Harness) {
+	case "agy":
+		return checkAgyRoute(cfg, eff, lookupEnv)
+	case "muse":
+		return checkMuseRouteReady(cfg, eff, lookupEnv, workspaces...)
+	}
 	envGet := func(k string) string {
 		if v, ok := cfg.CommandEnv[k]; ok {
 			return v

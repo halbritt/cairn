@@ -95,6 +95,7 @@ type Config struct {
 	StateDirectory        string                              `json:"state_directory"`
 	Command               []string                            `json:"command,omitempty"`
 	ResumeCommand         []string                            `json:"resume_command,omitempty"`
+	AgyEffort             string                              `json:"agy_effort,omitempty"`
 	CommandEnv            map[string]string                   `json:"command_env,omitempty"`
 	SubscriptionAuthFiles []string                            `json:"subscription_auth_files,omitempty"`
 	TurnTimeoutSeconds    int                                 `json:"turn_timeout_seconds,omitempty"`
@@ -245,7 +246,21 @@ func (c Config) Validate() error {
 	if err := c.Spec().Validate(); err != nil {
 		return err
 	}
+	// These clients have distinct session and subscription contracts. A slot
+	// override must never switch one to a generic command or vice versa.
+	base, _ := c.EffectiveSlot("")
+	if code := c.nativeRefusal(base); code != "" {
+		return fmt.Errorf("launcher refused: %s", code)
+	}
+	for _, slot := range c.Slots {
+		eff, _ := c.EffectiveSlot(slot.ID)
+		if code := c.nativeRefusal(eff); code != "" {
+			return fmt.Errorf("slot %q refused: %s", slot.ID, code)
+		}
+	}
 	switch c.Driver {
+	case "muse-msp":
+		// The MSP server command and resume protocol are validated above.
 	case "codex-app-server":
 		if !strings.EqualFold(c.Harness, "codex") {
 			return fmt.Errorf("codex-app-server driver requires codex harness, got %q", c.Harness)
@@ -305,6 +320,26 @@ func (c Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+func (c Config) nativeRefusal(eff EffectiveExecution) string {
+	h := strings.ToLower(eff.Harness)
+	if (c.Driver == "muse-msp") != (h == "muse") ||
+		strings.EqualFold(c.Harness, "agy") != (h == "agy") ||
+		(h == "agy" && c.Driver != "command-session") ||
+		(h != "agy" && c.AgyEffort != "") {
+		return "harness_driver_mismatch"
+	}
+	if h != "agy" && h != "muse" {
+		return ""
+	}
+	if !c.SubscriptionOnly || !c.NoPaidFallback {
+		return "subscription_route_required"
+	}
+	if h == "agy" {
+		return validateAgyLauncher(c, eff)
+	}
+	return validateMuseConfig(c, eff)
 }
 
 // SanitizedEnv constructs a child process environment isolating fresh-worker

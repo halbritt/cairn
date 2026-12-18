@@ -91,7 +91,7 @@ func runCodexAppServerRole(ctx context.Context, cfg Config, eff EffectiveExecuti
 		return err
 	}
 
-	return runContinuingInboxLoop(ctx, cfg, state, client, opts, func(turnCtx context.Context, wakeText string) error {
+	return runContinuingInboxLoop(ctx, cfg, state, client, opts, func(turnCtx context.Context, wakeText, _ string) error {
 		return executeCodexTurn(turnCtx, conn, cfg, state, client, threadID, wakeText, turnTimeout)
 	})
 }
@@ -185,7 +185,7 @@ func stopProcessGroup(cmd *exec.Cmd, waitCh <-chan error) {
 	}
 }
 
-func runContinuingInboxLoop(ctx context.Context, cfg Config, state *attemptState, client Client, opts RunOptions, onWake func(context.Context, string) error) error {
+func runContinuingInboxLoop(ctx context.Context, cfg Config, state *attemptState, client Client, opts RunOptions, onWake func(context.Context, string, string) error) error {
 	ticker := time.NewTicker(opts.PollInterval)
 	defer ticker.Stop()
 	lastBeat := time.Now()
@@ -257,7 +257,7 @@ func runContinuingInboxLoop(ctx context.Context, cfg Config, state *attemptState
 				continue
 			}
 			wakePrompt := fmt.Sprintf("New Cairn inbox delivery arrived (delivery_id=%s). Read and complete it using your Cairn session inbox instructions.", readyResp.DeliveryID)
-			if err := onWake(ctx, wakePrompt); err != nil {
+			if err := onWake(ctx, wakePrompt, readyResp.DeliveryID); err != nil {
 				return err
 			}
 		}

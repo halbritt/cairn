@@ -47,6 +47,7 @@ type AttemptRecord struct {
 	Model               string    `json:"model,omitempty"`
 	RouteID             string    `json:"route_id,omitempty"`
 	Workspace           string    `json:"workspace"`
+	AgyStarted          bool      `json:"agy_started,omitempty"`
 	InitialPrompt       string    `json:"initial_prompt,omitempty"`
 	NativeSessionID     string    `json:"native_session_id,omitempty"`
 	AgentID             string    `json:"agent_id,omitempty"`
@@ -205,6 +206,7 @@ func removeAttemptFiles(stateDir, attemptID string) {
 	if validateAttemptID(attemptID) != nil {
 		return
 	}
+	_ = os.Remove(museJournalPath(stateDir, attemptID))
 	_ = os.Remove(stopRequestPath(stateDir, attemptID))
 	_ = os.Remove(attemptRecordPath(stateDir, attemptID))
 	_ = os.Remove(roleContextPath(stateDir, attemptID))

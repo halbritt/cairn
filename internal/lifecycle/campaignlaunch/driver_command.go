@@ -22,6 +22,11 @@ func runCommandSessionRole(ctx context.Context, cfg Config, eff EffectiveExecuti
 	if cfg.TurnTimeoutSeconds > 0 {
 		timeout = time.Duration(cfg.TurnTimeoutSeconds) * time.Second
 	}
+	if strings.EqualFold(eff.Harness, "agy") {
+		if err := prepareAgyTurn(ctx, cfg, state, client); err != nil {
+			return err
+		}
+	}
 	cur := state.snapshot()
 	resumed := cur.NativeSessionID != ""
 	prompt := buildRolePrompt(cfg, eff, cur)
@@ -31,36 +36,18 @@ func runCommandSessionRole(ctx context.Context, cfg Config, eff EffectiveExecuti
 	if err := invokeCommandTurn(ctx, cfg, eff, state, client, opts, prompt, resumed, timeout); err != nil {
 		return err
 	}
-	return runContinuingInboxLoop(ctx, cfg, state, client, opts, func(turnCtx context.Context, wakeText string) error {
+	return runContinuingInboxLoop(ctx, cfg, state, client, opts, func(turnCtx context.Context, wakeText, _ string) error {
 		return invokeCommandTurn(turnCtx, cfg, eff, state, client, opts, wakeText, true, timeout)
 	})
 }
 
 func invokeCommandTurn(ctx context.Context, cfg Config, eff EffectiveExecution, state *attemptState, client Client, opts RunOptions, prompt string, resume bool, timeout time.Duration) error {
 	cur := state.snapshot()
-	tpl := cfg.Command
-	if resume && len(cfg.ResumeCommand) > 0 {
-		tpl = cfg.ResumeCommand
+	argv, err := commandTurnArgs(cfg, eff, cur, prompt, resume)
+	if err != nil {
+		return err
 	}
-	if len(tpl) == 0 {
-		return fmt.Errorf("command-session driver has no command configured")
-	}
-	argv := make([]string, len(tpl))
-	for i, part := range tpl {
-		r := strings.NewReplacer(
-			"{prompt}", prompt,
-			"{native_session_id}", cur.NativeSessionID,
-			"{workspace}", cur.Workspace,
-			"{attempt_id}", cur.AttemptID,
-			"{start_id}", cur.StartID,
-			"{role}", cur.Role,
-			"{harness}", eff.Harness,
-			"{model}", eff.Model,
-			"{route}", eff.Route,
-			"{slot}", eff.SlotID,
-		)
-		argv[i] = r.Replace(part)
-	}
+	agy := strings.EqualFold(eff.Harness, "agy")
 	turnCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(turnCtx, argv[0], argv[1:]...)
@@ -73,7 +60,9 @@ func invokeCommandTurn(ctx context.Context, cfg Config, eff EffectiveExecution, 
 	}
 	cmd.WaitDelay = 500 * time.Millisecond
 	cmd.Dir = cur.Workspace
-	cmd.Stdin = strings.NewReader(prompt)
+	if !agy {
+		cmd.Stdin = strings.NewReader(prompt)
+	}
 	extraEnv := map[string]string{
 		"CAIRN_ROLE_ATTEMPT_ID":        cur.AttemptID,
 		"CAIRN_ROLE_START_ID":          cur.StartID,
@@ -94,7 +83,14 @@ func invokeCommandTurn(ctx context.Context, cfg Config, eff EffectiveExecution, 
 			extraEnv[k] = v
 		}
 	}
-	cmd.Env = SanitizedEnv(os.Environ(), applyValidatedAuthEnv(cfg, eff, opts.LookupEnv, extraEnv), cur.ContextFile, cfg.SubscriptionOnly, cfg.NoPaidFallback)
+	if agy {
+		if ok, code := checkAgyRoute(cfg, eff, opts.LookupEnv); !ok {
+			return &ProviderFailureError{Code: code, Message: "Agy subscription route unavailable", Quota: true}
+		}
+		cmd.Env = agyCommandEnvironment(cfg, os.Environ(), extraEnv, cur.ContextFile)
+	} else {
+		cmd.Env = SanitizedEnv(os.Environ(), applyValidatedAuthEnv(cfg, eff, opts.LookupEnv, extraEnv), cur.ContextFile, cfg.SubscriptionOnly, cfg.NoPaidFallback)
+	}
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -102,6 +98,20 @@ func invokeCommandTurn(ctx context.Context, cfg Config, eff EffectiveExecution, 
 	runErr := cmd.Run()
 
 	threadID := cur.NativeSessionID
+	if agy {
+		threadID, err = inspectAgyCommandOutput(stdout.Bytes(), stderr.Bytes(), runErr, cur.NativeSessionID, eff.Model)
+		if err != nil {
+			state.absorbHookSessionForCleanup(cur.NativeSessionID)
+			return err
+		}
+		if err := state.finishBinding(ctx, cfg, client, threadID); err != nil {
+			return err
+		}
+		if !state.isBound() {
+			return &TerminalFailureError{Code: "session_mismatch", Message: "Agy turn ended without a bound native session"}
+		}
+		return nil
+	}
 	if parsedID := parseNativeIDFromOutput(stdout.Bytes()); parsedID != "" {
 		threadID = parsedID
 	}
@@ -181,4 +191,51 @@ func extractNativeIDFromJSON(raw []byte) string {
 		}
 	}
 	return ""
+}
+
+func commandTurnArgs(cfg Config, eff EffectiveExecution, cur AttemptRecord, prompt string, resume bool) ([]string, error) {
+	if strings.EqualFold(eff.Harness, "agy") {
+		return agyCommandArgs(cfg, eff, prompt, cur.NativeSessionID, resume)
+	}
+	tpl := cfg.Command
+	if resume && len(cfg.ResumeCommand) > 0 {
+		tpl = cfg.ResumeCommand
+	}
+	if len(tpl) == 0 {
+		return nil, fmt.Errorf("command-session driver has no command configured")
+	}
+	argv := make([]string, len(tpl))
+	for i, part := range tpl {
+		r := strings.NewReplacer(
+			"{prompt}", prompt,
+			"{native_session_id}", cur.NativeSessionID,
+			"{workspace}", cur.Workspace,
+			"{attempt_id}", cur.AttemptID,
+			"{start_id}", cur.StartID,
+			"{role}", cur.Role,
+			"{harness}", eff.Harness,
+			"{model}", eff.Model,
+			"{route}", eff.Route,
+			"{slot}", eff.SlotID,
+		)
+		argv[i] = r.Replace(part)
+	}
+	return argv, nil
+}
+
+// A crash can occur between executing the initial assignment and receiving
+// its first hook receipt. Never start a new conversation in that interval.
+func prepareAgyTurn(ctx context.Context, cfg Config, state *attemptState, client Client) error {
+	cur := state.snapshot()
+	if cur.AgyStarted || cur.NativeSessionID != "" {
+		rc, err := readRoleContext(cur.ContextFile)
+		if err != nil || !isAgyConversationID(rc.NativeSessionID) || (rc.Session == nil && cur.NativeSessionID == "") {
+			return &TerminalFailureError{Code: "session_mismatch", Message: "Agy start outcome uncertain, cannot safely replay initial assignment"}
+		}
+		return state.finishBinding(ctx, cfg, client, cur.NativeSessionID)
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	state.rec.AgyStarted = true
+	return writeJSONAtomic(attemptRecordPath(cfg.StateDirectory, cur.AttemptID), state.rec)
 }

@@ -238,6 +238,8 @@ func RunAttempt(ctx context.Context, cfgPath, attemptID string, opts RunOptions)
 		} else {
 			drvErr = runCodexAppServerRole(runCtx, cfg, eff, state, client, opts)
 		}
+	case "muse-msp":
+		drvErr = runMuseRole(runCtx, cfg, eff, state, client, opts)
 	case "command-session":
 		drvErr = runCommandSessionRole(runCtx, cfg, eff, state, client, opts)
 	default:

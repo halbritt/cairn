@@ -175,16 +175,29 @@ Each slot is one independent capacity. A slot can override the launcher's
 to give the reviewer a different model from the builder. Add a fifth slot if
 you want dispatch.
 
-`driver` is `command-session` for a command-line harness such as Claude Code,
-OpenCode or Agy, or `codex-app-server` for Codex. A `command-session` command
-must run one turn without interactive prompts. It must print JSON that
-carries the session ID in `native_session_id`, `conversation_id`,
-`session_id` or `thread_id`, so the launcher can resume the session. The
-JSON can be the whole output, even across several lines, or one line among
-other output. For Agy, use `--print --output-format json` in `command`
-and add `--conversation {native_session_id}` in `resume_command`. If the
-harness's hook has already recorded the session ID, that ID wins, and output
-that names a different session fails the role.
+Choose a driver that matches the client. Each managed launcher uses one
+native harness. You can vary its model by slot.
+
+| Client | Driver | Continuation |
+| --- | --- | --- |
+| Codex | `codex-app-server` | Resume the recorded thread through the app server. |
+| Claude Code or OpenCode | `command-session` | Run the configured command for each turn. |
+| [Agy](agy-campaign-launcher.md) | `command-session` | Set `command` to the absolute Agy executable alone. The launcher constructs the print and resume arguments and checks the conversation ID. |
+| [Muse](campaign-muse.md) | `muse-msp` | Start the native server and resume the recorded session through its protocol. |
+
+Agy and Muse require both subscription controls, a session profile and a
+coordination binding. Omit `resume_command` for both. An existing Agy
+configuration with hand-written print or resume arguments must be updated
+before switching binaries. Check each new config before installing it.
+These services never type into a user's terminal.
+
+For the other command clients, each invocation must finish one turn without
+interactive prompts. It must print JSON with the session ID in
+`native_session_id`, `conversation_id`, `session_id` or `thread_id`.
+The JSON can be the whole output, even across several lines, or one line
+among other output. If the harness's hook has already recorded the session
+ID, output that names a different session fails the role.
+
 Choose the harness's permission settings for
 unattended work yourself; the launcher does not change them. The command
 templates accept `{prompt}`, `{native_session_id}`, `{workspace}`, `{role}`,
