@@ -131,6 +131,12 @@ class ScriptedModel:
     def __init__(self):
         self.lock = threading.Lock()
         self.selector_calls = 0
+        # Item 5: agents whose run note is saved; a session searches only
+        # once both sessions have saved, so isolation is not vacuous.
+        self.saved = set()
+        self.saved_changed = threading.Condition()
+        self.overlapped = []  # agents that searched after both saves
+        self.overlap_failed = False  # sticky: a timed-out wait stops every later search
         self.turns = []  # one record per model request
         self.bodies = []
 
@@ -157,6 +163,16 @@ class ScriptedModel:
                 return "cairn_remember", dict(request_id=str(uuid.uuid4()), scope="run", shareable=True,
                                               body=f"Plugin run note {agent}: synthetic run-scoped note.")
             if step == 3:
+                with self.saved_changed:
+                    self.saved.add(agent)
+                    self.saved_changed.notify_all()
+                    both = not self.overlap_failed and self.saved_changed.wait_for(
+                        lambda: len(self.saved) >= 2 or self.overlap_failed, timeout=90)
+                    if not both or self.overlap_failed:
+                        self.overlap_failed = True
+                        self.saved_changed.notify_all()
+                        return None, None  # the check then fails: no search
+                    self.overlapped.append(agent)
                 return "cairn_search", dict(query="plugin run note synthetic")
             if step == 4:
                 return "cairn_send", dict(request_id=str(uuid.uuid4()), to=agent, kind="notice", action="none",
@@ -708,6 +724,10 @@ def two_sessions(run, model, host):
             errors.append(error)
 
     before = len(model.requests("SELFMARK"))
+    with model.saved_changed:
+        model.saved.clear()
+        model.overlapped.clear()
+        model.overlap_failed = False
     workers = [threading.Thread(target=one, args=(i,)) for i in range(2)]
     for w in workers:
         w.start()
@@ -721,6 +741,10 @@ def two_sessions(run, model, host):
             f"{[len(t['outputs']) for t in turns]}; last {[o[:300] for o in turns[-1]['outputs']] if turns else []}")
     agents = [self_identity([f]) for f in finals]
     assert_distinct(*agents)
+    # Both run notes were saved before either session searched.
+    require(not model.overlap_failed, f"a session waited 90 s for the other's run note: saved {model.saved}")
+    require(sorted(set(model.overlapped)) == sorted(agents) and model.saved == set(agents),
+            f"the sessions did not overlap: saved {model.saved}, searched after both {model.overlapped}")
     require(fails(assert_distinct, agents[0], agents[0]), "the identity assertion passed for a shared identity")
     handoffs = [find_key(tool_json(f["outputs"][1]), "record_id") for f in finals]
     senders = [find_key(tool_json(f["outputs"][4]), "from") for f in finals]
@@ -757,7 +781,7 @@ def two_sessions(run, model, host):
     require(fails(isolated, searches[0], run_notes[1], run_notes[0], agents[0]),
             "isolation passed for the other session's note")
     return dict(agents=agents, checkpoint_writers=ordered, message_senders=senders, run_notes=run_notes,
-                run_note_search_isolated=True)
+                searched_after_both_saved=True, run_note_search_isolated=True)
 
 SKILL_MARKER = b"\n<!-- plugin client fixture: next release -->\n"
 
