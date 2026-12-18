@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "model-ranker"
+version = "0.1.0"
+description = "Nightly ranker for subscription-available coding models using Artificial Analysis Intelligence & Coding Agent indices."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+model-ranker = "model_ranker.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

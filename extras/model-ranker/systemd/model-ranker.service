@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly subscription model ranking via Artificial Analysis (and Cairn preference sync)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/model-ranker run --sync-cairn
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+UMask=0077
