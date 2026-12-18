@@ -18,6 +18,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -52,6 +53,8 @@ CHANNEL_DENIAL = re.compile(
     r"\bcairn-events\b[^\n]*(?:not on the approved|failed to register|not registered as a channel)",
     re.IGNORECASE,
 )
+CODEX_DAEMON_TMP = Path("/tmp")
+CODEX_DAEMON_SOCKET_NAME = re.compile(r"[0-9a-f]{64}")
 CONSENT_ROW = re.compile(r"(?P<cursor>[❯›])?\s*(?:[12]\.\s*)?(?P<label>"
                          + re.escape(DEVELOPMENT_CONSENT) + r"|Exit)")
 CONSENT_HEADING = re.compile(r"(?:load |enable |allow )?development channels?(?: warning)?[?!:]?",
@@ -134,21 +137,87 @@ def stop_app_server(server):
                     pipe.close()
 
 
+def path_stamp(info):
+    return info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_ctime_ns
+
+
+def codex_socket_root(endpoint):
+    require(endpoint.is_absolute(), "Codex Unix endpoint rejected layout: endpoint is relative")
+    try:
+        root = endpoint.parent.lstat()
+    except OSError:
+        raise AssertionError("Codex Unix endpoint rejected layout: fixture directory unavailable") from None
+    require(stat.S_ISDIR(root.st_mode) and root.st_uid == os.getuid() and stat.S_IMODE(root.st_mode) == 0o700,
+            "Codex Unix endpoint rejected layout: fixture directory is not private")
+    return root.st_dev, root.st_ino
+
+
+def codex_socket_stamp(endpoint):
+    """Identify a direct socket or the native Codex alias before connecting."""
+    root = codex_socket_root(endpoint)
+    entry = endpoint.lstat()
+    uid = os.getuid()
+    require(entry.st_uid == uid, "Codex Unix endpoint rejected layout: endpoint is not owned")
+    if stat.S_ISSOCK(entry.st_mode):
+        return root, path_stamp(entry)
+    require(stat.S_ISLNK(entry.st_mode),
+            "Codex Unix endpoint rejected layout: endpoint is not an owned socket")
+
+    daemon = CODEX_DAEMON_TMP / f"codex-daemon-{uid}"
+    target_text = os.readlink(endpoint)
+    prefix = str(daemon) + "/"
+    require(target_text.startswith(prefix) and CODEX_DAEMON_SOCKET_NAME.fullmatch(target_text[len(prefix):]),
+            "Codex Unix endpoint rejected layout: unexpected daemon alias target")
+    require(stat.S_ISDIR(CODEX_DAEMON_TMP.lstat().st_mode),
+            "Codex Unix endpoint rejected layout: daemon temp root is not a real directory")
+    parent = daemon.lstat()
+    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == uid and stat.S_IMODE(parent.st_mode) == 0o700,
+            "Codex Unix endpoint rejected layout: daemon directory is not private")
+    target = Path(target_text).lstat()
+    require(stat.S_ISSOCK(target.st_mode) and target.st_uid == uid and stat.S_IMODE(target.st_mode) == 0o600,
+            "Codex Unix endpoint rejected layout: daemon target is not a private owned socket")
+    # Other Codex workers may create their own sockets in this directory.
+    return root, path_stamp(entry), target_text, (parent.st_dev, parent.st_ino), path_stamp(target)
+
+
+def wait_codex_socket(endpoint, process, root, timeout=12):
+    deadline = time.monotonic() + timeout
+    while True:
+        require(child_running(process), "Codex app-server exited before opening its Unix socket")
+        try:
+            stamp = codex_socket_stamp(endpoint)
+            require(stamp[0] == root, "Codex Unix endpoint rejected layout: fixture directory changed")
+            return stamp
+        except FileNotFoundError:
+            if time.monotonic() >= deadline:
+                raise AssertionError("Codex app-server timed out waiting for its Unix socket") from None
+        except OSError as error:
+            raise AssertionError(f"Codex Unix endpoint rejected layout ({type(error).__name__})") from None
+        time.sleep(.02)
+
+
 class UnixWire:
     """WireCaller transport on the same owned Unix app-server as the watcher."""
 
-    def __init__(self, endpoint, pid):
+    def __init__(self, endpoint, pid, *, expected_stamp=None):
         import websocket
 
+        require(type(pid) is int and pid > 1, "invalid Codex Unix peer process ID")
         self.module = websocket
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            connection.settimeout(5)
-            connection.connect(str(endpoint))
-            peer, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            require((peer, uid) == (pid, os.getuid()), "Codex Unix socket belongs to another process")
-            # websocket-client takes ownership of this duplicate. No DNS,
-            # proxy or TCP connection is involved.
-            duplicate = connection.dup()
+        try:
+            stamp = codex_socket_stamp(endpoint)
+            require(expected_stamp is None or stamp == expected_stamp, "Codex Unix endpoint changed before connect")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                connection.settimeout(5)
+                connection.connect(str(endpoint))
+                peer, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                require((peer, uid) == (pid, os.getuid()), "Codex Unix socket belongs to another process")
+                require(codex_socket_stamp(endpoint) == stamp, "Codex Unix endpoint changed after connect")
+                # websocket-client takes ownership of this duplicate. No DNS,
+                # proxy or TCP connection is involved.
+                duplicate = connection.dup()
+        except OSError as error:
+            raise AssertionError(f"Codex Unix endpoint connection failed ({type(error).__name__})") from None
         try:
             self.ws = websocket.create_connection("ws://localhost/", socket=duplicate,
                                                   timeout=5, suppress_origin=True)
@@ -395,16 +464,17 @@ class Worker:
 
     def start_codex(self):
         a = self.account
-        server = cas.AppServerProcess.spawn([a.binary, "app-server", "--listen", f"unix://{self.socket}"],
-                                             env=a.env, cwd=a.work, stdio=False)
+        root = codex_socket_root(self.socket)
+        require(not os.path.lexists(self.socket), "Codex Unix endpoint rejected layout: endpoint already exists")
+        try:
+            server = cas.AppServerProcess.spawn([a.binary, "app-server", "--listen", f"unix://{self.socket}"],
+                                                env=a.env, cwd=a.work, stdio=False)
+        except OSError as error:
+            raise AssertionError(f"Codex app-server could not start ({type(error).__name__})") from None
         self.process = server.process
         self.owned.callback(stop_app_server, server)
-        deadline = time.monotonic() + 12
-        while time.monotonic() < deadline and child_running(self.process) and not self.socket.is_socket():
-            time.sleep(.02)
-        require(child_running(self.process) and self.socket.is_socket() and not self.socket.is_symlink(),
-                f"{self.name} app-server Unix endpoint unavailable")
-        self.rpc = cas.WireCaller(UnixWire(self.socket, server.pid), default_timeout=5)
+        stamp = wait_codex_socket(self.socket, self.process, root)
+        self.rpc = cas.WireCaller(UnixWire(self.socket, server.pid, expected_stamp=stamp), default_timeout=5)
         self.owned.callback(self.rpc.close)
         self.rpc.call("initialize", dict(clientInfo=dict(name="cairn-plugin-idle", version="1"),
                                          capabilities=dict(experimentalApi=True)))

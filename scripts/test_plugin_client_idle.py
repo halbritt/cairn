@@ -6,6 +6,7 @@ import os
 import queue
 import signal
 import socket
+import struct
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ import uuid
 from check_plugin_clients import check
 from plugin_client_idle import (
     ClaudeTerminal, IdleModel, UnixWire, Worker, check_idle, check_identities, child_running,
-    consent_key, run_round, stop_process_group,
+    codex_socket_root, codex_socket_stamp, consent_key, run_round, stop_process_group, wait_codex_socket,
 )
 from plugin_client_delivery import codex_approve
 from plugin_client_idle_evidence import TRANSPORT, check_context, observe, prove, receipt_progress
@@ -24,6 +25,14 @@ from plugin_client_idle_evidence import TRANSPORT, check_context, observe, prove
 
 def identifier():
     return str(uuid.uuid4())
+
+
+def codex_alias_paths(root):
+    fixture = root / "fixture"
+    fixture.mkdir(mode=0o700)
+    daemon = root / f"codex-daemon-{os.getuid()}"
+    daemon.mkdir(mode=0o700)
+    return fixture / "cx1.sock", daemon / ("a1" * 32)
 
 
 def evidence(harness="codex"):
@@ -243,6 +252,193 @@ class FixtureTests(unittest.TestCase):
                         wire.receive(.5)
                     wire.close()
                     wire.ws.shutdown.assert_called_once()
+
+    def test_codex_startup_distinguishes_exit_timeout_and_rejected_layout(self):
+        with TemporaryDirectory() as directory:
+            endpoint = Path(directory) / "owned.sock"
+            root = codex_socket_root(endpoint)
+            with patch("plugin_client_idle.child_running", return_value=False):
+                with self.assertRaisesRegex(AssertionError, "exited before opening"):
+                    wait_codex_socket(endpoint, Mock(), root)
+            with patch("plugin_client_idle.child_running", return_value=True), \
+                    patch("plugin_client_idle.time.monotonic", side_effect=(5, 17)):
+                with self.assertRaisesRegex(AssertionError, "timed out"):
+                    wait_codex_socket(endpoint, Mock(), root)
+            endpoint.write_text("not a socket")
+            with patch("plugin_client_idle.child_running", return_value=True):
+                with self.assertRaisesRegex(AssertionError, "rejected layout") as error:
+                    wait_codex_socket(endpoint, Mock(), root)
+                self.assertNotIn(directory, str(error.exception))
+
+    def test_codex_startup_refuses_a_replaced_fixture_directory(self):
+        with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as listener:
+            fixture = Path(directory) / "fixture"
+            fixture.mkdir(mode=0o700)
+            endpoint = fixture / "owned.sock"
+            root = codex_socket_root(endpoint)
+            fixture.rename(fixture.with_name("previous"))
+            fixture.mkdir(mode=0o700)
+            listener.bind(str(endpoint))
+            with patch("plugin_client_idle.child_running", return_value=True):
+                with self.assertRaisesRegex(AssertionError, "fixture directory changed"):
+                    wait_codex_socket(endpoint, Mock(), root)
+            fixture.chmod(0o755)
+            with self.assertRaisesRegex(AssertionError, "fixture directory is not private"):
+                codex_socket_stamp(endpoint)
+
+    def test_codex_startup_refuses_a_preexisting_endpoint_before_launch(self):
+        with TemporaryDirectory() as directory:
+            worker = Worker.__new__(Worker)
+            worker.account = Mock()
+            worker.socket = Path(directory) / "already-present.sock"
+            worker.socket.symlink_to("dangling")
+            with patch("plugin_client_idle.cas.AppServerProcess.spawn") as launch:
+                with self.assertRaisesRegex(AssertionError, "endpoint already exists"):
+                    worker.start_codex()
+                launch.assert_not_called()
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "requires Linux Unix peer credentials")
+    def test_native_codex_alias_uses_verified_peer_and_ignores_neighboring_sockets(self):
+        websocket = Mock()
+        with TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as listener:
+            root = Path(directory)
+            alias, target = codex_alias_paths(root)
+            listener.bind(str(target))
+            target.chmod(0o600)
+            listener.listen()
+            alias.symlink_to(target)
+            with patch("plugin_client_idle.CODEX_DAEMON_TMP", root), patch.dict(sys.modules, websocket=websocket):
+                stamp = codex_socket_stamp(alias)
+                with socket.socket(socket.AF_UNIX) as neighbor:
+                    neighbor.bind(str(target.parent / ("b2" * 32)))
+                self.assertEqual(codex_socket_stamp(alias), stamp)
+                with self.assertRaisesRegex(AssertionError, "another process"):
+                    UnixWire(alias, os.getpid() + 1, expected_stamp=stamp)
+                with listener.accept()[0] as peer:
+                    self.assertEqual(peer.recv(1), b"")
+                websocket.create_connection.assert_not_called()
+                UnixWire(alias, os.getpid(), expected_stamp=stamp)
+                duplicate = websocket.create_connection.call_args.kwargs["socket"]
+                with duplicate, listener.accept()[0]:
+                    websocket.create_connection.assert_called_once()
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "requires Linux Unix peer credentials")
+    def test_native_codex_alias_refuses_a_replaced_target_socket(self):
+        websocket = Mock()
+        with (TemporaryDirectory(dir="/tmp") as directory,
+              socket.socket(socket.AF_UNIX) as original, socket.socket(socket.AF_UNIX) as replacement):
+            root = Path(directory)
+            alias, target = codex_alias_paths(root)
+            original.bind(str(target))
+            target.chmod(0o600)
+            alias.symlink_to(target)
+            with patch("plugin_client_idle.CODEX_DAEMON_TMP", root), patch.dict(sys.modules, websocket=websocket):
+                stamp = codex_socket_stamp(alias)
+                target.rename(target.with_name("old.sock"))
+                replacement.bind(str(target))
+                target.chmod(0o600)
+                with self.assertRaisesRegex(AssertionError, "changed before connect"):
+                    UnixWire(alias, os.getpid(), expected_stamp=stamp)
+                websocket.create_connection.assert_not_called()
+
+    def test_native_codex_alias_rejects_unexpected_path_spellings(self):
+        with TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            alias, target = codex_alias_paths(root)
+            for spelling in (
+                target.name,
+                str(alias.parent / target.name),
+                str(root / f"codex-daemon-{os.getuid() + 1}" / target.name),
+                str(target.with_name(target.name.upper())),
+                str(target.with_name(target.name[:-1])),
+                str(target.parent) + "/./" + target.name,
+                str(target.parent) + "//" + target.name,
+                str(target.parent / "subdirectory" / target.name),
+            ):
+                with self.subTest(spelling=spelling), patch("plugin_client_idle.CODEX_DAEMON_TMP", root):
+                    alias.symlink_to(spelling)
+                    try:
+                        with self.assertRaisesRegex(AssertionError, "unexpected daemon alias target"):
+                            codex_socket_stamp(alias)
+                    finally:
+                        alias.unlink()
+
+    def test_native_codex_alias_rejects_unsafe_modes_and_additional_links(self):
+        with TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as listener:
+            root = Path(directory)
+            alias, target = codex_alias_paths(root)
+            listener.bind(str(target))
+            alias.symlink_to(target)
+            with patch("plugin_client_idle.CODEX_DAEMON_TMP", root):
+                target.chmod(0o660)
+                with self.assertRaisesRegex(AssertionError, "target is not a private owned socket"):
+                    codex_socket_stamp(alias)
+                target.chmod(0o600)
+                target.parent.chmod(0o750)
+                with self.assertRaisesRegex(AssertionError, "daemon directory is not private"):
+                    codex_socket_stamp(alias)
+                target.parent.chmod(0o700)
+                saved_target = target.rename(target.with_name("actual.sock"))
+                target.symlink_to(saved_target)
+                with self.assertRaisesRegex(AssertionError, "target is not a private owned socket"):
+                    codex_socket_stamp(alias)
+                moved = target.parent.rename(root / "daemon-moved")
+                target.parent.symlink_to(moved, target_is_directory=True)
+                with self.assertRaisesRegex(AssertionError, "daemon directory is not private"):
+                    codex_socket_stamp(alias)
+
+    def test_native_codex_alias_rejects_wrong_owner_at_every_component(self):
+        with TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as listener:
+            root = Path(directory)
+            alias, target = codex_alias_paths(root)
+            listener.bind(str(target))
+            target.chmod(0o600)
+            alias.symlink_to(target)
+            real_lstat = Path.lstat
+            for component, reason in ((alias, "endpoint is not owned"), (target.parent, "directory is not private"),
+                                      (target, "target is not a private owned socket")):
+                with self.subTest(component=component):
+                    def wrong_owner(path):
+                        real = real_lstat(path)
+                        if path == component:
+                            return SimpleNamespace(st_uid=os.getuid() + 1, st_mode=real.st_mode)
+                        return real
+
+                    with patch.object(Path, "lstat", wrong_owner), patch("plugin_client_idle.CODEX_DAEMON_TMP", root):
+                        with self.assertRaisesRegex(AssertionError, reason):
+                            codex_socket_stamp(alias)
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "requires Linux Unix peer credentials")
+    def test_unix_wire_refuses_another_uid_before_websocket_traffic(self):
+        websocket = Mock()
+        endpoint = Path("/fixture/owned.sock")
+        with patch("plugin_client_idle.codex_socket_stamp", return_value=object()), \
+                patch("plugin_client_idle.socket.socket") as socket_factory, patch.dict(sys.modules, websocket=websocket):
+            conn = socket_factory.return_value.__enter__.return_value
+            conn.getsockopt.return_value = struct.pack("3i", os.getpid(), os.getuid() + 1, os.getgid())
+            with self.assertRaisesRegex(AssertionError, "another process"):
+                UnixWire(endpoint, os.getpid())
+            conn.getsockopt.assert_called_once_with(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+            conn.dup.assert_not_called()
+            websocket.create_connection.assert_not_called()
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "requires Linux Unix peer credentials")
+    def test_unix_wire_refuses_endpoint_replacement_before_or_after_connect(self):
+        websocket = Mock()
+        with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as listener:
+            endpoint = Path(directory) / "owned.sock"
+            listener.bind(str(endpoint))
+            listener.listen()
+            snapshot = codex_socket_stamp(endpoint)
+            with patch.dict(sys.modules, websocket=websocket):
+                with self.assertRaisesRegex(AssertionError, "changed before connect"):
+                    UnixWire(endpoint, os.getpid(), expected_stamp=object())
+                with patch("plugin_client_idle.codex_socket_stamp", side_effect=(snapshot, object())):
+                    with self.assertRaisesRegex(AssertionError, "changed after connect"):
+                        UnixWire(endpoint, os.getpid(), expected_stamp=snapshot)
+                with listener.accept()[0] as peer:
+                    self.assertEqual(peer.recv(1), b"")
+                websocket.create_connection.assert_not_called()
 
     def test_development_consent_requires_the_selected_fixture_channel(self):
         dialog = ("Load development channels?\n server:cairn-events\n"
