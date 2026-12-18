@@ -80,17 +80,47 @@ in the collection, with ties broken by consumer name. Subscribers outside the
 campaign receive nothing, and if nobody is eligible there is no delivery.
 
 The request-control sweep moves the delivery of a recorded single-wake notice to
-one other recorded member that still qualifies. It does this when the lease
-lapsed, or when the delivery is pending for a session that stopped before
-claiming it. Members who joined or subscribed after the post never receive it.
-The new delivery keeps the original `available_at`, and the old one becomes
-`ignored` with code `single_wake_rerouted`. Nothing moves while any delivery of
-the event is held by an unfinished wake or native attempt, or while another of
-its deliveries is anything but an earlier move. With nobody left, the delivery
-stays with its consumer. Requests are not moved: their reply closures, expiry
-and reissue are unchanged. Topic events published before single-wake routing
-have no record and are never moved. Addressed, role, pool and unbound topic
-publications keep the routing above.
+one other recorded member that still qualifies. It does so in two cases:
+
+- Preclaim: the delivery is pending for a session that stopped explicitly, and
+  it was never leased or carried by a wake, native attempt or digest. Nobody
+  can have seen it.
+- Lapsed lease: the consumer took the notice and neither settled nor renewed
+  it. Until the sweep runs, the consumer can still lease it again through its
+  normal claim, and a live lease is never moved. Once moved, the old delivery is
+  `ignored` with code `single_wake_rerouted`, and no claim path selects it
+  again.
+
+A notice carries no reply closure, so the other member only gets its own copy.
+Members who joined or subscribed after the post never receive it. The new
+delivery keeps the original `available_at`.
+
+Some deliveries are never moved:
+
+- An explicit failure is final: the consumer or an operator completed the
+  delivery as failed, or a sweep expired it. Recovery from it stays with
+  operator reissue, which creates a new event for the original consumer.
+- A pending delivery that was claimed earlier may have been seen.
+- A delivery is not moved while any delivery of the event is held by an
+  unfinished wake or native attempt, or while another of its deliveries is
+  anything other than an earlier move.
+
+Requests are not moved, so their reply closures, request expiry and reissue are
+unchanged. A lapsed request is delivered again to its consumer.
+
+Under an `enforce` admission policy:
+
+- The recorded eligible set must not exceed `max_topic_recipients`, and the
+  delivery goes to the first entry admission evaluated.
+- A move skips any target at its recipient or producer-recipient outstanding
+  limit and keeps the event's deliveries below `max_topic_recipients`.
+- A move is not a new publication and charges no rate.
+- Rows without an admissible target are passed over without failing the sweep,
+  so they cannot block later rows.
+
+With nobody left, the delivery stays with its consumer. Topic events published
+before single-wake routing have no record and are never moved. Addressed, role,
+pool and unbound topic publications keep the routing above.
 When a collection has an `enforce`
 [admission policy](event-admission.md), publication also evaluates fanout,
 recipient, producer/recipient, collection and rate limits in the same
