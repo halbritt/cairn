@@ -866,13 +866,17 @@ func (s *Store) publishEventInternalTx(ctx context.Context, tx pgx.Tx, req Publi
 		consumers := []string{}
 		if admission != nil {
 			consumers = admission.Consumers
-		} else {
-			chosen, cErr := chooseSingleWakeTx(ctx, tx, singleWakeEvent{repo: req.Repo, topic: req.Destination.Name, campaign: req.Campaign, publisher: s.channel.Principal, kind: req.Kind, action: req.Action, urgency: urgencyStr, blocker: req.Blocker, sensitivity: sensitivity})
+		}
+		if singleWakePost(req) {
+			eligible, cErr := singleWakeEligibleTx(ctx, tx, singleWakeEvent{repo: req.Repo, topic: req.Destination.Name, campaign: req.Campaign, publisher: s.channel.Principal, kind: req.Kind, action: req.Action, urgency: urgencyStr, blocker: req.Blocker, sensitivity: sensitivity})
+			if cErr == nil {
+				cErr = recordSingleWakeTx(ctx, tx, id, eligible)
+			}
 			if cErr != nil {
 				return AgentEvent{}, cErr
 			}
-			if chosen != "" {
-				consumers = append(consumers, chosen)
+			if admission == nil {
+				consumers = eligible[:min(1, len(eligible))]
 			}
 		}
 		if delay > 0 {

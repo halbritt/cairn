@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -127,11 +128,36 @@ func TestSingleWakeNoQualifyingMemberMeansNoDelivery(t *testing.T) {
 	}
 }
 
-// A lapsed lease moves to one other member through the request-control sweep;
-// with nobody left the delivery stays with its consumer. Never broadcast.
+func (w *singleWakeFixture) subscribe(t *testing.T, view *Store, active bool) {
+	t.Helper()
+	if _, err := view.SetSubscription(context.Background(), SubscriptionRequest{RequestID: uuid.NewString(), Repo: w.f.repo, Topic: "swarm", Active: active}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (w *singleWakeFixture) join(t *testing.T, member AgentInstance) {
+	t.Helper()
+	if _, err := w.rootView.SetTeamMember(context.Background(), SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: w.f.repo, Campaign: w.campaign, Member: member.Inbox, Lead: w.root.Inbox, Role: "worker"}, w.f.dest); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func other(t *testing.T, got map[string]AgentDelivery, consumer string) AgentDelivery {
+	t.Helper()
+	for c, d := range got {
+		if c != consumer {
+			return d
+		}
+	}
+	t.Fatalf("no other delivery than %s: %+v", consumer, got)
+	return AgentDelivery{}
+}
+
+// A lapsed lease of a marked notice moves to one other recorded member through
+// the request-control sweep; with nobody left it stays. Never broadcast.
 func TestSingleWakeLapsedLeaseMovesToOneOtherMember(t *testing.T) {
 	w := newSingleWakeFixture(t)
-	e := w.post(t, "request", w.campaign)
+	e := w.post(t, "notice", w.campaign)
 	first := only(t, w.deliveries(t, e.EventID))
 	if n := w.sweep(t); n != 0 {
 		t.Fatalf("pending delivery of a live session moved: %d", n)
@@ -144,18 +170,9 @@ func TestSingleWakeLapsedLeaseMovesToOneOtherMember(t *testing.T) {
 	if len(got) != 2 || got[first.Consumer].State != "ignored" || got[first.Consumer].Code != "single_wake_rerouted" {
 		t.Fatalf("old delivery: %+v", got)
 	}
-	var next AgentDelivery
-	for c, d := range got {
-		if c != first.Consumer {
-			next = d
-		}
-	}
+	next := other(t, got, first.Consumer)
 	if next.State != "pending" || next.Consumer == w.outsider.Inbox || next.Consumer == w.root.Inbox {
 		t.Fatalf("new delivery: %+v", next)
-	}
-	var sender string
-	if err := w.f.receiver.pool.QueryRow(context.Background(), `SELECT expected_sender FROM cairn.agent_closure_reservation WHERE request_event_id=$1 AND state='reserved'`, e.EventID).Scan(&sender); err != nil || sender != next.Consumer {
-		t.Fatalf("reply closure did not move: %q %v", sender, err)
 	}
 	w.lapse(t, next.DeliveryID)
 	if n := w.sweep(t); n != 0 {
@@ -167,7 +184,117 @@ func TestSingleWakeLapsedLeaseMovesToOneOtherMember(t *testing.T) {
 	}
 }
 
-// Held and failed work is never moved or replayed.
+// Requests keep their reply closure, expiry and reissue definitions: a
+// lapsed single-wake request is redelivered to its consumer, never moved.
+func TestSingleWakeRequestIsNotMoved(t *testing.T) {
+	w := newSingleWakeFixture(t)
+	e := w.post(t, "request", w.campaign)
+	first := only(t, w.deliveries(t, e.EventID))
+	w.lapse(t, first.DeliveryID)
+	if n := w.sweep(t); n != 0 {
+		t.Fatalf("request moved: %d", n)
+	}
+	var sender string
+	if err := w.f.receiver.pool.QueryRow(context.Background(), `SELECT expected_sender FROM cairn.agent_closure_reservation WHERE request_event_id=$1 AND state='reserved'`, e.EventID).Scan(&sender); err != nil || sender != first.Consumer {
+		t.Fatalf("reply closure changed: %q %v", sender, err)
+	}
+}
+
+// Earlier topic events have no provenance row and are never moved, even with
+// one unresolved delivery and the others ignored or failed.
+func TestSingleWakeHistoricalUnmarkedEventNeverMoves(t *testing.T) {
+	w := newSingleWakeFixture(t)
+	single := w.post(t, "notice", w.campaign)
+	pending := only(t, w.deliveries(t, single.EventID))
+	fanout := w.post(t, "notice", w.campaign)
+	for _, e := range []AgentEvent{single, fanout} {
+		w.f.exec(`DELETE FROM cairn.agent_single_wake_eligible WHERE event_id=$1`, e.EventID)
+		w.f.exec(`DELETE FROM cairn.agent_single_wake WHERE event_id=$1`, e.EventID)
+	}
+	old := only(t, w.deliveries(t, fanout.EventID))
+	w.f.exec(`INSERT INTO cairn.agent_delivery(delivery_id,event_id,consumer,state,completed_at,code) VALUES(gen_random_uuid(),$1,$2,'failed',clock_timestamp(),'unsupported')`, fanout.EventID, w.outsider.Inbox)
+	w.lapse(t, old.DeliveryID)
+	w.f.exec(`UPDATE cairn.agent_session SET stopped=true WHERE 'agent/'||agent_id::text=$1`, pending.Consumer)
+	if n := w.sweep(t); n != 0 {
+		t.Fatalf("unmarked historical delivery moved: %d", n)
+	}
+	if got := w.deliveries(t, single.EventID); len(got) != 1 || got[pending.Consumer].State != "pending" {
+		t.Fatalf("historical pending changed: %+v", got)
+	}
+}
+
+// A delayed post keeps its availability when its delivery moves.
+func TestSingleWakeDelayedPendingKeepsAvailability(t *testing.T) {
+	w := newSingleWakeFixture(t)
+	e, err := w.rootView.PublishEvent(context.Background(), PublishEventRequest{RequestID: uuid.NewString(), Kind: "notice", Action: "review", Campaign: w.campaign, NoticePolicy: &NoticeWakePolicyRequest{Version: 1, Urgency: "routine", DeferSeconds: 60}, Ref: RecordVersionRef{w.f.source.RecordID, w.f.source.Version}, Destination: EventDestination{Type: "topic", Name: "swarm"}}, w.f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := only(t, w.deliveries(t, e.EventID))
+	if first.AvailableAt == nil || !first.AvailableAt.After(time.Now()) {
+		t.Fatalf("post not delayed: %+v", first)
+	}
+	w.f.exec(`UPDATE cairn.agent_session SET stopped=true WHERE 'agent/'||agent_id::text=$1`, first.Consumer)
+	if n := w.sweep(t); n != 1 {
+		t.Fatalf("stopped session's delayed delivery not moved: %d", n)
+	}
+	next := other(t, w.deliveries(t, e.EventID), first.Consumer)
+	if next.State != "pending" || next.AvailableAt == nil || !next.AvailableAt.Equal(*first.AvailableAt) {
+		t.Fatalf("availability not kept: first=%v next=%+v", first.AvailableAt, next)
+	}
+}
+
+// Members who join or subscribe after a post never gain it; a recorded member
+// that left or unsubscribed is skipped.
+func TestSingleWakeLaterMembersNeverGainOlderPost(t *testing.T) {
+	w := newSingleWakeFixture(t)
+	w.subscribe(t, w.workerView, false)
+	e := w.post(t, "notice", w.campaign)
+	first := only(t, w.deliveries(t, e.EventID))
+	if first.Consumer != w.lead.Inbox {
+		t.Fatalf("only the lead qualified: %+v", first)
+	}
+	w.subscribe(t, w.workerView, true)
+	w.join(t, w.outsider)
+	w.lapse(t, first.DeliveryID)
+	if n := w.sweep(t); n != 0 {
+		t.Fatalf("later subscriber or member gained an older post: %d", n)
+	}
+	both := w.post(t, "notice", w.campaign)
+	chosen := only(t, w.deliveries(t, both.EventID))
+	for _, v := range []*Store{w.leadView, w.workerView, w.outsiderView} {
+		if v.channel.Principal != chosen.Consumer {
+			w.subscribe(t, v, false)
+		}
+	}
+	w.lapse(t, chosen.DeliveryID)
+	if n := w.sweep(t); n != 0 {
+		t.Fatalf("unsubscribed recorded member chosen: %d", n)
+	}
+}
+
+// Rows with no alternative cannot starve a later one behind the sweep limit.
+func TestSingleWakeEligibleAfterHundredIneligible(t *testing.T) {
+	w := newSingleWakeFixture(t)
+	w.subscribe(t, w.workerView, false)
+	w.subscribe(t, w.outsiderView, false)
+	for range singleWakeRerouteLimit {
+		w.lapse(t, only(t, w.deliveries(t, w.post(t, "notice", w.campaign).EventID)).DeliveryID)
+	}
+	w.subscribe(t, w.workerView, true)
+	last := w.post(t, "notice", w.campaign)
+	chosen := only(t, w.deliveries(t, last.EventID))
+	w.lapse(t, chosen.DeliveryID)
+	if n := w.sweep(t); n != 1 {
+		t.Fatalf("eligible post behind %d stuck ones not moved: %d", singleWakeRerouteLimit, n)
+	}
+	if got := w.deliveries(t, last.EventID); len(got) != 2 || got[chosen.Consumer].Code != "single_wake_rerouted" {
+		t.Fatalf("wrong post moved: %+v", got)
+	}
+}
+
+// Held and failed work, and an event with a held or failed sibling, is never
+// moved or replayed.
 func TestSingleWakeKeepsHeldAndFailedDeliveries(t *testing.T) {
 	w := newSingleWakeFixture(t)
 	held := only(t, w.deliveries(t, w.post(t, "notice", w.campaign).EventID))
@@ -182,10 +309,23 @@ func TestSingleWakeKeepsHeldAndFailedDeliveries(t *testing.T) {
 	if n := w.sweep(t); n != 0 {
 		t.Fatalf("held or failed delivery moved: %d", n)
 	}
+	w.join(t, w.outsider)
+	sibling := w.post(t, "notice", w.campaign)
+	first := only(t, w.deliveries(t, sibling.EventID))
+	w.lapse(t, first.DeliveryID)
+	if n := w.sweep(t); n != 1 {
+		t.Fatalf("lapsed lease not rerouted: %d", n)
+	}
+	w.f.exec(`UPDATE cairn.agent_delivery SET code='unsupported' WHERE delivery_id=$1`, first.DeliveryID)
+	next := other(t, w.deliveries(t, sibling.EventID), first.Consumer)
+	w.lapse(t, next.DeliveryID)
+	if n := w.sweep(t); n != 0 {
+		t.Fatalf("moved past a sibling that is not an earlier move: %d", n)
+	}
 }
 
 // A session that explicitly stopped never claims; its pending single-wake
-// delivery moves to another member.
+// delivery moves to another member, and it is not chosen again.
 func TestSingleWakeStoppedSessionPendingMoves(t *testing.T) {
 	w := newSingleWakeFixture(t)
 	first := only(t, w.deliveries(t, w.post(t, "notice", w.campaign).EventID))
