@@ -281,11 +281,15 @@ Station, with the time of the measurement and the store that it came from.
 A stopped member's offline row keeps the last figure that the window
 reader still reports for it, plain: no meter, no mark and no count. Nothing
 is read for a stopped session, and the figure goes when the reader drops it.
-When the session's store keeps no compaction count (Hermes), Line, Station
-and Capacity say "compactions unknown" rather than 0, unless Cairn's own
-records hold a count. A reader refusal shows as one of a fixed set of
-reasons (no recent usage record, no current session record, session store
-not readable); any other text reads "Window reader unavailable".
+When the session's store keeps no compaction count (Hermes, OpenCode),
+Line, Station and Capacity say "compactions unknown" rather than 0, unless
+Cairn's own records hold a count. An OpenCode session has a token count but
+no window size (see [OpenCode sessions](#opencode-sessions)): Line shows the
+count with "window size not known" and the reader's `window_rule` as its
+title, and Station states the rule. A reader refusal shows as one of a fixed
+set of reasons (harness has no supported window measurement, no recent usage
+record, no current session record, session store not readable); any other
+text reads "Window reader unavailable".
 
 **Works on** shows the agent's open assignment in this campaign, reported task,
 first eligible prompt line, held request summary or last sent message summary,

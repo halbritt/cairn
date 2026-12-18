@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -496,5 +497,43 @@ func TestLineContextHermesCompactionsAndReasons(t *testing.T) {
 	out := s.projectLine(&line, v, facts, w, swarmPromptView{}, now)
 	if len(out.Agents) != 1 || out.Agents[0].Context.CompactionsUnknown || *out.Agents[0].Context.Compactions != 2 {
 		t.Fatalf("store count: %+v", out.Agents)
+	}
+}
+
+// CAIRN-864: an OpenCode session shows its token count with no window size,
+// the reader's window rule, its store and unknown compactions; each
+// OpenCode refusal reaches the pages as one of the fixed reasons, and the
+// earlier text for an OpenCode store that was not read maps to nothing.
+func TestLineContextOpenCodeSourceAndReasons(t *testing.T) {
+	s := newSwarmServer(nil, "", 1, "", swarmNoPanes)
+	now := time.Now()
+	at := now.Add(-time.Minute)
+	rule := "OpenCode records no context window for a session; a model catalog's limit is configuration, not the session's window"
+	unknown := map[string]string{
+		"reading":   "OpenCode store has no finished assistant message with token counts for this session",
+		"compacted": "OpenCode has no provider reading for this session since its last compaction",
+		"named":     "Session does not name an OpenCode session",
+		"old":       "OpenCode usage is in its SQLite message store, which this reader does not decode",
+	}
+	for i, refusal := range swarmOpenCodeStoreRefusals {
+		unknown[fmt.Sprint("store-", i)] = refusal
+	}
+	w := swarmWindowView{swarmWindowObservation: swarmWindowObservation{Status: "ok", ObservedAt: now, Windows: map[string]swarmWindow{
+		"opencode": {UsedTokens: 41234, MeasuredAt: at, Source: "opencode message store", WindowRule: rule, CompactionsUnknown: true},
+	}, Unknown: unknown}}
+	c := s.lineContext("opencode", w, now)
+	if c.Used != nil || c.Tokens == nil || *c.Tokens != 41234 || c.Reason != "Window size not known" || c.WindowRule != rule ||
+		c.MeasuredFrom != "OpenCode message store" || !c.CompactionsUnknown || c.Compactions != nil || !c.At.Equal(at) {
+		t.Fatalf("opencode: %+v", c)
+	}
+	want := map[string]string{"reading": "No recent usage record", "compacted": "No recent usage record", "named": "No current session record", "old": "Window reader unavailable"}
+	for id := range unknown {
+		expected, ok := want[id]
+		if !ok {
+			expected = "Session store not readable"
+		}
+		if got := s.lineContext(id, w, now).Reason; got != expected {
+			t.Fatalf("%s (%q): %q, want %q", id, unknown[id], got, expected)
+		}
 	}
 }

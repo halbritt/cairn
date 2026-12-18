@@ -274,6 +274,7 @@ var swarmWindowSources = map[string]string{
 	"codex rollout":          "Codex rollout",
 	"agy conversation store": "Antigravity conversation store",
 	"hermes state store":     "Hermes state store",
+	"opencode message store": "OpenCode message store",
 }
 
 func (s *swarmServer) lineContext(id string, w swarmWindowView, now time.Time) lineContext {
@@ -289,7 +290,7 @@ func (s *swarmServer) lineContext(id string, w swarmWindowView, now time.Time) l
 }
 
 // swarmWindowReasons gives the Line reason for each fixed reader refusal
-// that it names (CAIRN-865). Any other text is not shown.
+// that it names (CAIRN-865, CAIRN-864). Any other text is not shown.
 var swarmWindowReasons = map[string]string{
 	"Hermes CLI transcripts have no last-request input count":   "Harness has no supported window measurement",
 	"Harness has no supported per-request usage format":         "Harness has no supported window measurement",
@@ -303,6 +304,46 @@ var swarmWindowReasons = map[string]string{
 	"Hermes state store is not a supported SQLite file":         "Session store not readable",
 	"Hermes state store has an unsupported schema":              "Session store not readable",
 	"Hermes state store has a page this reader cannot decode":   "Session store not readable",
+	// OpenCode (CAIRN-864): the reader's own texts, and the page reader's
+	// texts that it names for OpenCode.
+	"OpenCode store has no finished assistant message with token counts for this session": "No recent usage record",
+	"OpenCode has no provider reading for this session since its last compaction":         "No recent usage record",
+	"Session does not name an OpenCode session":                                           "No current session record",
+}
+
+// The OpenCode reader's refusals that the store, its write-ahead log and
+// its index give: the session store cannot be read.
+var swarmOpenCodeStoreRefusals = []string{
+	"OpenCode has no message store",
+	"OpenCode data directory could not be resolved",
+	"OpenCode data directory of the binding is not an absolute path",
+	"OpenCode message has data this reader cannot decode",
+	"OpenCode message is larger than this reader reads",
+	"OpenCode message has an unsupported encoding",
+	"OpenCode store is not a supported SQLite file",
+	"OpenCode store has an unsupported schema",
+	"OpenCode store has a page this reader cannot decode",
+	"OpenCode store has an unfinished rollback journal",
+	"OpenCode store needs more than the 4 MiB read limit",
+	"OpenCode store changed while it was read",
+	"OpenCode store could not be read",
+	"OpenCode write-ahead log could not be opened read-only",
+	"OpenCode write-ahead log could not be inspected",
+	"OpenCode write-ahead log is not a regular file of this user",
+	"OpenCode write-ahead log is shorter than its header",
+	"OpenCode write-ahead log has more frames than this reader indexes",
+	"OpenCode write-ahead log has more committed frames than this reader indexes",
+	"OpenCode write-ahead log has no index beside it",
+	"OpenCode write-ahead log index could not be opened read-only",
+	"OpenCode write-ahead log index is not a regular file of this user",
+	"OpenCode write-ahead log index does not match its log",
+	"OpenCode write-ahead log index changed while it was read",
+}
+
+func init() {
+	for _, refusal := range swarmOpenCodeStoreRefusals {
+		swarmWindowReasons[refusal] = "Session store not readable"
+	}
 }
 
 func (s *swarmServer) lineContextOf(id string, w swarmWindowView, now time.Time) lineContext {
