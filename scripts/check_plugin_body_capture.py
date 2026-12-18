@@ -173,7 +173,7 @@ def assert_saved_once(seen):
 def assert_hermes_queued(seen):
     # hook_seconds is Hermes's own last_capture.seconds: time.monotonic()
     # around the package's engine call for this exact session's capture.
-    require(seen["outcome"] == "queued" and seen["hook_seconds"] < 1 and seen["handoff_seconds"] < SLEEP - 2,
+    require(seen["outcome"] == "queued" and 0 < seen["hook_seconds"] < 1 and seen["handoff_seconds"] < 1,
             f"Hermes session end did not hand off within 1 s: {seen}")
 
 
@@ -181,12 +181,16 @@ def private_files(roots, phrase=PHRASE):
     """Files under roots whose bytes hold the private phrase."""
     needle = phrase.encode()
     found = []
-    for root in roots:
-        for path in Path(root).rglob("*"):
+    for root in map(Path, roots):
+        if root.is_symlink():
+            continue
+        paths = (root,) if root.is_file() else root.rglob("*")
+        for path in paths:
             try:
-                if path.is_file() and not path.is_symlink() and needle in path.read_bytes():
+                if not path.is_symlink() and path.is_file() and needle in path.read_bytes():
                     found.append(str(path))
-            except OSError:
+            except FileNotFoundError:
+                # A worker may retire its pending marker during the scan.
                 continue
     return found
 
@@ -453,7 +457,9 @@ def check(binary):
         planted = root / "privacy-control"
         planted.mkdir(mode=0o700)
         (planted / "control.json").write_text(json.dumps(dict(text="x " + PHRASE)))
-        require(private_files([planted]) == [str(planted / "control.json")], "the privacy scan missed a planted phrase")
+        control = planted / "control.json"
+        for target in (planted, control):
+            require(private_files([target]) == [str(control)], f"the privacy scan missed a planted phrase at {target}")
         observed = [*results["hermes_legacy"], results["hermes_legacy_quiet_control"], *results["hermes_plugin"],
                     *results["opencode_plugin"]]
         for seen in observed:
