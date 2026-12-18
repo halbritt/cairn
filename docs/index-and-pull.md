@@ -296,6 +296,7 @@ Counting eligible records and processing matches still takes time that
 depends on collection size. Indexing also adds write work when notes are
 created or revised. Migration 119 builds the GIN index over all retained
 record versions. Allow time for the build while the store is offline.
+Until migration 119 is applied, searches keep the previous scan.
 
 ### Evaluation window
 

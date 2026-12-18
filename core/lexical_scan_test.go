@@ -71,6 +71,24 @@ func TestSparseLexicalScanEmptyAndExceptionalSources(t *testing.T) {
 	seedNotes(t, s, repo, ids, bodies)
 	req := CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Purpose: "context", Query: "absent", AvailableTokens: 32000}
 	dest := Destination{"hosted", false}
+	// Hide migration readiness in this transaction alone. A new reader
+	// against a pre-119 store must still return the prior scan.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, "DELETE FROM public.cairn_migration WHERE version=119"); err != nil {
+		t.Fatal(err)
+	}
+	legacy := newLexicalScan(req, adjacentIDFRanking(nil, "", nil), nil)
+	all, _, err := s.scopedCandidateIDs(ctx, tx, req.Scope, dest, nil, legacy)
+	if err != nil || len(all) != 300 || legacy.excluded != 0 {
+		t.Fatalf("pre-119 reader: %d rows, %d excluded, %v", len(all), legacy.excluded, err)
+	}
+	if err = tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 	index, err := s.Index(ctx, req, dest)
 	if err != nil {
 		t.Fatal(err)
