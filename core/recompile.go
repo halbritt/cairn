@@ -222,6 +222,9 @@ func (s *Store) recompileTx(ctx context.Context, tx pgx.Tx, req RecompileRequest
 	p.Status = "READY"
 	p.Selected = []Selection{}
 	p.Omitted = omissionCensus()
+	if p.Schema == SchemaSemantic22 {
+		p.Omitted["NO_LEXICAL_MATCH"] = p.IDF.SQLNonmatches
+	}
 	// A degraded scan retains no candidate row for an unevaluated record, so
 	// its sealed count is carried rather than recounted.
 	if unscanned, ok := original.Semantic.Omitted[ScanLimitReason]; ok {

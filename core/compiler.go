@@ -460,11 +460,18 @@ func (s *Store) collectCandidates(ctx context.Context, tx pgx.Tx, req CompileReq
 	}
 	literals := queryLiterals(req.Query)
 	idfSearch := resolveCompileSchemaAndRanking(&p, req, literals)
+	var scan *lexicalScan
 	if idfSearch {
-		var err error
-		p.Ranking, err = s.retryIDFRanking(ctx, tx, req, adjacentIDFRanking(req.Entities, req.ErrorSignature, literals))
+		retained, err := s.retainedRetrievalContract(ctx, tx, req)
 		if err != nil {
 			return p, nil, err
+		}
+		p.Ranking = adjacentIDFRanking(req.Entities, req.ErrorSignature, literals)
+		if retained != nil && hasIDFRanking(retained.Ranking) {
+			p.Ranking = retained.Ranking
+		}
+		if retained == nil || retained.Schema == SchemaSemantic22 {
+			scan = newLexicalScan(req, p.Ranking, literals)
 		}
 	}
 	policy, err := policySnapshot(ctx, tx, req.Scope.Repo)
@@ -480,7 +487,7 @@ func (s *Store) collectCandidates(ctx context.Context, tx pgx.Tx, req CompileReq
 	for _, ref := range req.ExactRefs {
 		keep = append(keep, ref.RecordID)
 	}
-	ids, unscanned, err := s.scopedCandidateIDs(ctx, tx, req.Scope, dest, keep)
+	ids, unscanned, err := s.scopedCandidateIDs(ctx, tx, req.Scope, dest, keep, scan)
 	if err != nil {
 		return p, nil, err
 	}
@@ -618,7 +625,13 @@ func (s *Store) collectCandidates(ctx context.Context, tx pgx.Tx, req CompileReq
 		candidates = qualifyAdvisoryCandidates(&p, pool, candidates, groups, evaluations)
 	}
 	if idfSearch {
-		p.IDF, err = buildIDF(req.Query, p.Ranking, idfMembers, evaluations)
+		excluded := 0
+		if scan != nil && scan.excluded > 0 {
+			excluded = scan.excluded
+			p.Schema = SchemaSemantic22
+			p.Omitted["NO_LEXICAL_MATCH"] += excluded
+		}
+		p.IDF, err = buildIDFWithNonmatches(req.Query, p.Ranking, idfMembers, evaluations, excluded)
 		if err != nil {
 			return p, nil, err
 		}

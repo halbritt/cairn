@@ -15,6 +15,8 @@ import (
 // the platform math.Log at construction; the sealed integer weights, not a
 // fresh floating-point evaluation, determine historical ordering.
 const idfAlgorithm = "idf-ln-micro/1"
+const sparseIDFAlgorithm = "idf-ln-micro/2"
+const maxSparsePopulation = math.MaxInt32
 
 type IDFTerm struct {
 	Digest string `json:"digest"`
@@ -23,10 +25,13 @@ type IDFTerm struct {
 }
 
 type IDFSnapshot struct {
-	Algorithm    string    `json:"algorithm"`
-	N            int       `json:"n"`
-	CohortSHA256 string    `json:"cohort_sha256"`
-	Terms        []IDFTerm `json:"terms"`
+	// SQLNonmatches are eligible ordinary bodies proven to match no query
+	// term. They contribute to N but to no DF or retained identity.
+	SQLNonmatches int       `json:"sql_nonmatches,omitempty"`
+	Algorithm     string    `json:"algorithm"`
+	N             int       `json:"n"`
+	CohortSHA256  string    `json:"cohort_sha256"`
+	Terms         []IDFTerm `json:"terms"`
 }
 
 type idfMember struct {
@@ -120,18 +125,42 @@ func idfStatistics(query, ranking string, members []idfMember, evaluations map[s
 }
 
 func buildIDF(query, ranking string, members []idfMember, evaluations map[string]*CandidateEvaluation) (*IDFSnapshot, error) {
+	return buildIDFWithNonmatches(query, ranking, members, evaluations, 0)
+}
+func buildIDFWithNonmatches(query, ranking string, members []idfMember, evaluations map[string]*CandidateEvaluation, excluded int) (*IDFSnapshot, error) {
 	snapshot, err := idfStatistics(query, ranking, members, evaluations)
 	if err != nil {
 		return nil, err
 	}
+	if excluded > 0 {
+		if excluded > maxSparsePopulation-snapshot.N {
+			return nil, failure("BUDGET_REFUSED", "lexical population exceeds aggregate bound")
+		}
+		snapshot.Algorithm = sparseIDFAlgorithm
+		snapshot.SQLNonmatches = excluded
+		snapshot.N += excluded
+	}
 	for i := range snapshot.Terms {
-		weight, ok := idfWeight(snapshot.N, snapshot.Terms[i].DF)
+		weight, ok := snapshot.weight(snapshot.Terms[i].DF)
 		if !ok {
 			return nil, failure("INTEGRITY_FAILURE", "IDF weight is outside bounds")
 		}
 		snapshot.Terms[i].Weight = weight
 	}
 	return snapshot, nil
+}
+
+func (snapshot *IDFSnapshot) weight(df int) (int64, bool) {
+	if snapshot.SQLNonmatches == 0 {
+		return idfWeight(snapshot.N, df)
+	}
+	if snapshot.N < 1 || snapshot.N > maxSparsePopulation || df < 0 || df > snapshot.N {
+		return 0, false
+	}
+	if df == 0 {
+		return 0, true
+	}
+	return int64(math.Round(1_000_000 * math.Log(float64(snapshot.N)/float64(df)))), true
 }
 
 func idfScores(snapshot *IDFSnapshot, members []idfMember) map[string]int64 {
@@ -165,16 +194,16 @@ func applyIDF(candidates []candidate, snapshot *IDFSnapshot, members []idfMember
 
 func verifyFrozenIDF(sealed *IDFSnapshot, query, ranking string, members []idfMember, evaluations map[string]*CandidateEvaluation) error {
 	invalid := func() error { return failure("INTEGRITY_FAILURE", "historical IDF cohort or scoring changed") }
-	if sealed == nil || sealed.Algorithm != idfAlgorithm || sealed.N < 0 || sealed.N > MaxScopedCandidates || len(sealed.Terms) > 4096 {
+	if sealed == nil || sealed.N < 0 || len(sealed.Terms) > 4096 || sealed.SQLNonmatches < 0 || sealed.SQLNonmatches > sealed.N {
 		return invalid()
 	}
-	expected, err := idfStatistics(query, ranking, members, evaluations)
+	expected, err := buildIDFWithNonmatches(query, ranking, members, evaluations, sealed.SQLNonmatches)
 	if err != nil || sealed.Algorithm != expected.Algorithm || sealed.N != expected.N || sealed.CohortSHA256 != expected.CohortSHA256 || len(sealed.Terms) != len(expected.Terms) {
 		return invalid()
 	}
 	for i, term := range sealed.Terms {
 		want := expected.Terms[i]
-		if term.Digest != want.Digest || term.DF != want.DF || term.Weight < 0 || term.Weight > maxIDFWeight || ((term.DF == 0 || term.DF == sealed.N) && term.Weight != 0) || (term.DF > 0 && term.DF < sealed.N && term.Weight == 0) {
+		if term.Digest != want.Digest || term.DF != want.DF || term.Weight < 0 || (sealed.SQLNonmatches == 0 && term.Weight > maxIDFWeight) || (sealed.SQLNonmatches > 0 && term.Weight > 21_487_563) || ((term.DF == 0 || term.DF == sealed.N) && term.Weight != 0) || (term.DF > 0 && term.DF < sealed.N && term.Weight == 0) {
 			return invalid()
 		}
 	}

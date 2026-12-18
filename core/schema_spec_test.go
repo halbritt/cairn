@@ -13,8 +13,12 @@ func TestLookupSchemaSpecCatalogsSupportedCompilerVersions(t *testing.T) {
 	}
 
 	specs := AllSchemaSpecs()
-	if len(specs) != 18 {
-		t.Fatalf("expected 18 compiler schema specs (3..19 plus exact-refs 21), got %d", len(specs))
+	if len(specs) != 19 {
+		t.Fatalf("expected 19 compiler schema specs (3..19, 21 and 22), got %d", len(specs))
+	}
+	sparse, ok := LookupSchemaSpec(SchemaSemantic22)
+	if !ok || sparse.Version != 22 || !sparse.IsPureIDF || sparse.SupportsExactRefs || sparse.SupportsSemanticDiscovery {
+		t.Fatalf("sparse schema spec: %+v", sparse)
 	}
 	exact, ok := LookupSchemaSpec(SchemaSemantic21)
 	if !ok || exact.Version != 21 || !exact.SupportsExactRefs || !exact.RequiresExactRefs || exact.IndexSummaryMode != IndexSummaryPreviewSpan || exact.SupportsPage || exact.SupportsBrowse {

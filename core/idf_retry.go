@@ -39,14 +39,3 @@ func (s *Store) retainedRetrievalContract(ctx context.Context, tx pgx.Tx, req Co
 	}
 	return &semantic, nil
 }
-
-func (s *Store) retryIDFRanking(ctx context.Context, tx pgx.Tx, req CompileRequest, fresh string) (string, error) {
-	retained, err := s.retainedRetrievalContract(ctx, tx, req)
-	if err != nil {
-		return "", err
-	}
-	if retained != nil && hasIDFRanking(retained.Ranking) {
-		return retained.Ranking, nil
-	}
-	return fresh, nil
-}

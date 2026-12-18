@@ -76,14 +76,31 @@ func (s *Store) scopedScanLimit() int {
 // with visible evaluated records are added, those of kept records first, so a
 // window never splits a dispute. Only visible privileged records beyond the
 // bound still refuse.
-func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, dest Destination, keep []string) ([]string, int, error) {
+func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, dest Destination, keep []string, scan *lexicalScan) ([]string, int, error) {
 	limit := s.scopedScanLimit()
 	rows, err := tx.Query(ctx, `SELECT m.record_id::text`+scopedRecords+` ORDER BY m.record_id LIMIT $4`, scope.Repo, scope.TaskID, scope.RunID, limit+1)
 	if err != nil {
 		return nil, 0, err
 	}
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(ids) <= limit {
+	if err != nil {
+		return nil, 0, err
+	}
+	// Fetching a single chunk is cheaper than the extra SQL. Count only
+	// visible sources so a hidden record cannot change the receipt schema.
+	if scan != nil && len(ids) > candidateReadChunkSize {
+		var large bool
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1`+scopedRecords+` AND ($4 OR m.sensitivity='shareable') OFFSET $5)`, scope.Repo, scope.TaskID, scope.RunID, dest.AllowLocal, candidateReadChunkSize).Scan(&large)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !large {
+			scan = nil
+		}
+	} else {
+		scan = nil
+	}
+	if scan == nil && len(ids) <= limit {
 		return ids, 0, err
 	}
 	collect := func(sql string, args ...any) ([]string, error) {
@@ -117,7 +134,14 @@ func (s *Store) scopedCandidateIDs(ctx context.Context, tx pgx.Tx, scope Scope, 
 	}
 	visible, window := 0, 0
 	room := limit - len(privileged)
-	if room == 0 {
+	if scan != nil {
+		chosen, total, err := scan.ordinary(ctx, tx, scope, dest, keep, room)
+		if err != nil {
+			return nil, 0, err
+		}
+		visible, window = total, len(chosen)
+		ids = append(ids, chosen...)
+	} else if room == 0 {
 		err = tx.QueryRow(ctx, `SELECT count(*)`+scopedRecords+` AND m.class='A' AND ($4 OR m.sensitivity='shareable')`, scope.Repo, scope.TaskID, scope.RunID, dest.AllowLocal).Scan(&visible)
 		if err != nil {
 			return nil, 0, err
