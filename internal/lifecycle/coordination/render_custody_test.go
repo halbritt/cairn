@@ -78,11 +78,21 @@ func (sc *agyIdleScenario) turnEnded(before int) bool {
 // broke the pipe) leaves the delivery held: the next callback shows the same
 // attempt again without a new claim, and only a written render is settled
 // by the turn end.
+// "closed pipe" is a real pipe whose reader is gone, as when the
+// installation parent (harnesshook) that runs this hook as a child was
+// killed before it read the reply.
 func TestUnwrittenRenderKeepsTheDeliveryRetryable(t *testing.T) {
+	reader, closedPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = reader.Close()
+	t.Cleanup(func() { _ = closedPipe.Close() })
 	for name, out := range map[string]io.Writer{
-		"failed": failingWriter{err: errors.New("write failed")},
-		"short":  shortWakeWriter{},
-		"broken": failingWriter{err: syscall.EPIPE, partial: true},
+		"failed":      failingWriter{err: errors.New("write failed")},
+		"short":       shortWakeWriter{},
+		"broken":      failingWriter{err: syscall.EPIPE, partial: true},
+		"closed pipe": closedPipe,
 	} {
 		t.Run(name, func(t *testing.T) {
 			sc := newAgyIdleScenario(t)
@@ -232,7 +242,7 @@ func TestSecondCallbackOfTheTurnShowsTheItemOnce(t *testing.T) {
 	claims := sc.claims
 	var out bytes.Buffer
 	sc.runTo(t, "PreInvocation", sc.preInvocation(1), &out)
-	if strings.Contains(out.String(), "attempt") || strings.Contains(out.String(), "55555555-5555-4555-8555-555555555555") || sc.claims != claims {
+	if strings.Contains(out.String(), "Cairn") || !sc.delivered(t) || sc.claims != claims {
 		t.Fatalf("the item was shown again in its turn: %q claims %d->%d", out.String(), claims, sc.claims)
 	}
 }
@@ -244,7 +254,7 @@ func TestSecondCallbackOfTheTurnShowsTheItemOnce(t *testing.T) {
 func TestKeepUnconfirmedAttemptScope(t *testing.T) {
 	root := t.TempDir()
 	cli, _ := newTestHookCLI(t, root)
-	config := nativeMap("harness", "agy")
+	config := nativeMap("harness", "agy", "state_dir", filepath.Join(root, "state"))
 	base := func() *value.Value {
 		return nativeMap("inbox_attempt", nativeMap("attempt_id", "a1", "delivery", nativeMap("delivery_id", "d1")),
 			"inbox_intent", nativeMap("request_id", "a1"))
@@ -269,6 +279,16 @@ func TestKeepUnconfirmedAttemptScope(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("an excluded attempt wrote state: %v", err)
+	}
+	// The same attempt with an unwritten render is kept, and counted.
+	state := base()
+	state.Set(inboxRender, nativeMap("attempt_id", "a1", "delivery_id", "d1", "phase", "unwritten"))
+	ns := cli.newNativeSession(config, state, path)
+	if kept, err := cli.keepUnconfirmedAttempt(ns, config, state); !kept || err != nil {
+		t.Fatalf("an unwritten render was not kept: %v", err)
+	}
+	if count := state.Get(inboxRenderUnconfirmed); count == nil || !nativeEqual(count.Get("turn_ends"), nativeInt64(1)) || state.Get(inboxRender) != nil {
+		t.Fatalf("kept state %v", count)
 	}
 }
 
@@ -304,6 +324,12 @@ func TestConcurrentCallbackDuringTheWriteShowsNothing(t *testing.T) {
 	sc.runTo(t, "Stop", sc.stop(0, false), &second)
 	if strings.TrimSpace(second.String()) != "{}" || sc.turnEnded(reconciles) || sc.claims != claims {
 		t.Fatalf("the copy showed %q reconciles=%v claims %d->%d", second.String(), sc.reconciles[reconciles:], claims, sc.claims)
+	}
+	// A busy callback in the same window does not show it either.
+	var busy bytes.Buffer
+	sc.runTo(t, "PreInvocation", sc.preInvocation(1), &busy)
+	if strings.Contains(busy.String(), "Cairn") || sc.claims != claims {
+		t.Fatalf("a busy callback showed %q during the write", busy.String())
 	}
 	close(first.release)
 	<-done
