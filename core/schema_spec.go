@@ -97,7 +97,7 @@ var schemaSpecTable = []SchemaSpec{
 	{Schema: SchemaSemantic19, Version: 19, IndexSummaryMode: IndexSummaryPreviewSpan, IndexedRanking: IndexedRankingInterleavedIDF, SupportsPage: true, SupportsKinds: true, SupportsTaskPhase: true, SupportsErrorSignature: true, SupportsEntities: true, SupportsAdvisoryConflicts: true, SupportsQueryProjection: true, IsIndexedIDF: true},
 	{Schema: SchemaSemantic21, Version: 21, IndexSummaryMode: IndexSummaryPreviewSpan, SupportsKinds: true, SupportsTaskPhase: true, SupportsErrorSignature: true, SupportsEntities: true, SupportsAdvisoryConflicts: true, SupportsExactRefs: true, RequiresExactRefs: true},
 	{Schema: SchemaSemantic22, Version: 22, IndexSummaryMode: IndexSummaryPreviewSpan, SupportsPage: true, SupportsKinds: true, SupportsTaskPhase: true, SupportsErrorSignature: true, SupportsEntities: true, SupportsAdvisoryConflicts: true, IsPureIDF: true},
-	{Schema: SchemaSemantic23, Version: 23, IndexSummaryMode: IndexSummaryPreviewSpan, SupportsPage: true, SupportsKinds: true, SupportsTaskPhase: true, SupportsErrorSignature: true, SupportsEntities: true, SupportsAdvisoryConflicts: true, IsPureIDF: true},
+	{Schema: SchemaSemantic23, Version: 23, IndexSummaryMode: IndexSummaryPreviewSpan, SupportsPage: true, SupportsKinds: true, SupportsTaskPhase: true, SupportsEntities: true, SupportsAdvisoryConflicts: true, IsPureIDF: true},
 }
 
 var schemaSpecsByName = func() map[string]SchemaSpec {

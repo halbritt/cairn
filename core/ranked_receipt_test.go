@@ -53,12 +53,21 @@ func TestRankedReceiptRarityPastScanBound(t *testing.T) {
 	repo := uuid.NewString()
 	rare := uuid.NewString()
 	seedNotes(t, s, repo, []string{rare}, []string{"commonword antiqueneedle"})
+	// Repeated text produces a large gap between the second and third
+	// displayed items. This lets the test walk *every* page over 15k
+	// positions while keeping its fixture bounded.
+	const duplicates = 15000
 	const broad = 15040
 	const absent = 11
 	ids, bodies := make([]string, broad+absent), make([]string, broad+absent)
 	for i := range ids {
 		ids[i] = uuid.NewString()
-		if i < broad {
+	}
+	slices.Sort(ids)
+	for i := range ids {
+		if i <= duplicates {
+			bodies[i] = "commonword repeated"
+		} else if i < broad {
 			bodies[i] = fmt.Sprintf("commonword note %d", i)
 		} else {
 			bodies[i] = "other"
@@ -68,10 +77,9 @@ func TestRankedReceiptRarityPastScanBound(t *testing.T) {
 	if _, err := s.pool.Exec(ctx, `ANALYZE cairn.memory_record; ANALYZE cairn.record_version`); err != nil {
 		t.Fatal(err)
 	}
-	slices.Sort(ids[:broad])
 	order := append([]string{rare}, ids[:broad]...)
 	dest := Destination{"hosted", false}
-	for _, offset := range []int{0, 15000, broad - 1} {
+	for offset := 0; offset < len(order); {
 		req := CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Query: "commonword antiqueneedle", Purpose: "context", AvailableTokens: 32000, PageOffset: &offset}
 		result, err := s.Index(ctx, req, dest)
 		if err != nil {
@@ -88,15 +96,23 @@ func TestRankedReceiptRarityPastScanBound(t *testing.T) {
 				t.Fatalf("bad rarity: %+v", term)
 			}
 		}
-		if p.IDF.Terms[0].DF == p.IDF.Terms[1].DF || p.Omitted["PAGE_OFFSET"] != offset || len(p.Index) == 0 || len(p.Index)+offset+p.Omitted["OPTIONAL_BUDGET"] != len(order) {
+		skipped := 0
+		if offset == 0 {
+			skipped = duplicates
+		}
+		if p.Omitted["REDUNDANT"] != skipped || p.IDF.Terms[0].DF == p.IDF.Terms[1].DF || p.Omitted["PAGE_OFFSET"] != offset || len(p.Index) == 0 || len(p.Index)+offset+skipped+p.Omitted["OPTIONAL_BUDGET"] != len(order) {
 			t.Fatalf("bad page %d: %+v %v", offset, p.IDF, p.Omitted)
 		}
 		for i, entry := range p.Index {
-			if entry.RecordID != order[offset+i] {
+			position := offset + i
+			if i >= 2 {
+				position += skipped
+			}
+			if entry.RecordID != order[position] {
 				t.Fatalf("page %d wrong row %d: %s", offset, i, entry.RecordID)
 			}
 		}
-		next := offset + len(p.Index)
+		next := offset + len(p.Index) + skipped
 		if next < len(order) && (p.Page.NextOffset == nil || *p.Page.NextOffset != next) || next == len(order) && p.Page.NextOffset != nil {
 			t.Fatalf("bad continuation: %+v", p.Page)
 		}
@@ -131,14 +147,20 @@ func TestRankedReceiptRarityPastScanBound(t *testing.T) {
 			if err != nil || retry.Package.Seal != result.Package.Seal {
 				t.Fatalf("retry: %v", err)
 			}
+			pulled := false
 			for _, handle := range result.Handles {
 				if handle.RecordID == rare {
+					pulled = true
 					if _, err = s.Expand(ctx, ExpandRequest{RequestID: uuid.NewString(), ReceiptID: result.Package.ReceiptID, Handle: handle.Handle}, dest); err != nil {
 						t.Fatal(err)
 					}
 				}
 			}
+			if !pulled {
+				t.Fatal("missing handle for rare source")
+			}
 		}
+		offset = next
 	}
 }
 
@@ -281,5 +303,60 @@ func TestRankedReceiptAggregateCorruption(t *testing.T) {
 		corrupt := *snapshot
 		corrupt.Ranked = bad
 		requireCode(t, verifyFrozenIDF(&corrupt, "commonword", ranking, members[:1], e), "INTEGRITY_FAILURE")
+	}
+}
+
+func TestRankedReceiptKeepsPinsAndConflicts(t *testing.T) {
+	ctx := context.Background()
+	s, root := testOperator(t)
+	repo := uuid.NewString()
+	dest := Destination{"hosted", false}
+	d := projectNote(repo)
+	d.Sensitivity = "shareable"
+	create := func(body string) string {
+		t.Helper()
+		d.Body = body
+		r, err := s.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: d})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.RecordID
+	}
+	a, b := create("widescope dissent"), create("different advice")
+	if _, err := s.Dispute(ctx, DisputeRequest{uuid.NewString(), []string{a, b}, "different positions"}); err != nil {
+		t.Fatal(err)
+	}
+	d.Pins = &Applicability{Revision: strings.Repeat("b", 64)}
+	pin := create("widescope pinned")
+	d.Pins = nil
+	d.Kind, d.Body = "instruction", "Always retain the required check"
+	required, err := s.Issue(ctx, IssueRequest{RequestID: uuid.NewString(), Draft: d, GrantID: root.ID, Mandatory: true, PolicyKey: "ranked-policy", Reason: "Required context"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, bodies := make([]string, 300), make([]string, 300)
+	for i := range ids {
+		ids[i] = uuid.NewString()
+		bodies[i] = fmt.Sprintf("widescope %d", i)
+	}
+	seedNotes(t, s, repo, ids, bodies)
+	offset := 200
+	req := CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Query: "widescope", Purpose: "context", AvailableTokens: 32000, PageOffset: &offset, AdvisoryConflicts: true}
+	result, err := s.Index(ctx, req, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := result.Package.Semantic
+	if p.Schema != SchemaSemantic23 || len(p.Selected) != 1 || p.Selected[0].Record.RecordID != required.RecordID || p.Omitted["PAGE_OFFSET"] != offset+1 || p.Omitted["CONTEXT_MISSING"] != 1 || p.IDF.N != 302 {
+		t.Fatalf("lost mandatory, pinned or conflict evidence: %+v %v", p.IDF, p.Omitted)
+	}
+	kept := retainedCandidateIDs(t, s, result.Package.ReceiptID)
+	for _, id := range []string{a, b, pin, required.RecordID} {
+		if !slices.Contains(kept, id) {
+			t.Fatalf("missing individual evidence for %s", id)
+		}
+	}
+	if replay, err := s.RecompileForDestination(ctx, RecompileRequest{ReceiptID: result.Package.ReceiptID, Query: req.Query}, dest); err != nil || replay.Seal != result.Package.Seal {
+		t.Fatalf("replay %v", err)
 	}
 }

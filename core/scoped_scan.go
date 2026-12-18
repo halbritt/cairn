@@ -22,11 +22,9 @@ const MaxScopedCandidates = 100_000
 // search returns is within it.
 const MaxIndexOffset = MaxScopedCandidates
 
-// ScopedScanLimit is how many records one compile evaluates. A scope within it
-// is evaluated whole. Search time grows with the records evaluated, so the
-// limit keeps a search inside its callers' deadlines (docs/index-and-pull.md
-// gives the measurements); a larger scope degrades as scopedCandidateIDs
-// describes instead of refusing.
+// ScopedScanLimit bounds privileged records and the ordinary scan window
+// for modes without ranked aggregation. Fresh filtered lexical searches can
+// rank up to MaxScopedCandidates-scanHeadroom after removing nonmatches.
 const ScopedScanLimit = 15_000
 
 // maxConflictCounterparts bounds the open-conflict counterparts a degraded

@@ -84,7 +84,7 @@ Audited forgetting and purge cover bodies returned in `competing`, including
 cached responses. Full [conflict inspection](conflict-inspection.md) remains a
 separate local operation because its opening and resolution context can be private.
 
-This opt-in uses semantic schema `cairn.semantic/14`, or `cairn.semantic/17` or [`cairn.semantic/22`](index-and-pull.md#filtering-before-evaluation),
+This opt-in uses semantic schema `cairn.semantic/14`, or `cairn.semantic/17` or [`cairn.semantic/22` or `cairn.semantic/23`](index-and-pull.md#filtering-before-evaluation),
 `cairn.semantic/19`, or `cairn.semantic/20` (with `advisory_conflicts: true`) when
 combined with IDF lexical or indexed semantic retrieval. Omitting the option
 preserves default dispute omission.

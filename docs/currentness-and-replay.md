@@ -168,6 +168,15 @@ It cannot identify those individual nonmatches or independently reconstruct
 that count. Replaying a v17 receipt continues to require its full original
 cohort.
 
+Format v23 also seals per-term frequencies for ordinary notes aggregated
+after scoring. It records their omission counts by rank interval, so a
+recompile can restore page positions and inspection costs at the original
+point in packing. Each retained identity, version, body digest and score
+is still checked. An aggregate cannot identify its omitted sources or
+independently establish their contributions. An edit to an omitted source
+can leave a retry unchanged when all retained facts, counts and output
+stay identical. The original seal protects the aggregate itself.
+
 Receipt ownership still applies. The local CLI can recompile its own receipts;
 another channel's receipt returns `AUTHORITY_DENIED`. Authenticated callers use
 their original agent or observer profile:
@@ -248,10 +257,11 @@ inspection refuses with a generic `PAYLOAD_UNAVAILABLE` response. No partial
 rows, offending identity, counts or continuation cursor accompany that refusal.
 Do not switch profiles to bypass it. Restore admission also applies.
 
-`coverage: retained_evaluated_set` names the records this receipt actually
-evaluated. It excludes records skipped before evaluation, such as hosted-private,
-inactive and out-of-scope records and the ordinary nonmatches counted in
-`SQL_NONMATCH`. A full inspection requires starting without a
+`coverage: retained_evaluated_set` names the evaluations kept individually.
+It excludes records skipped before evaluation, including inactive and
+out-of-scope records and ordinary nonmatches counted in `SQL_NONMATCH`.
+It also excludes ordinary omissions aggregated in format v23. Ranks can
+therefore have gaps. A full inspection requires starting without a
 cursor and following every page successfully. It is not a census of all memory
 or proof that no relevant guidance existed. Read selected historical sources
 separately before judging their content. Current delivery and permission to act

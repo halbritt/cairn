@@ -83,7 +83,7 @@ with the note; audited forgetting excludes access and purges association names
 with record bodies. Existing backup and external-copy residuals still apply.
 
 Nonempty lexical context index searches with entity hints use
-`cairn.semantic/17` or [`cairn.semantic/22`](index-and-pull.md#filtering-before-evaluation) with `binary-idf-scope-recency/8`; ready persistent semantic
+`cairn.semantic/17` or [`cairn.semantic/22` or `cairn.semantic/23`](index-and-pull.md#filtering-before-evaluation) with `binary-idf-scope-recency/8`; ready persistent semantic
 index searches use `cairn.semantic/19` (or `cairn.semantic/20` with
 `semantic_query`) and `interleaved-scope-recency/8`. Empty-query entity index
 searches, whole-body `compile`, and request-scoring semantic discovery use

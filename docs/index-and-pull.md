@@ -245,7 +245,7 @@ unavailable semantic discovery retains its earlier lexical fallback. Different m
 Each new page reads the current cohort, so changes to any eligible note can
 affect later pages. Follow the pagination rules above.
 
-The server seals cohort identity, term frequencies and integer weights for
+The server seals retained identities, aggregate counts, term frequencies and integer weights for
 [historical reconstruction](currentness-and-replay.md#recompile-a-retained-read-set).
 Older binaries cannot reconstruct `/5..8` receipts; earlier `/1..4` receipts
 retain their original word-only matching and remain reconstructable.
@@ -256,15 +256,14 @@ current source state and disclosure; use a new ID to request current ranking.
 
 A search evaluates the active notes in its scope: the collection's
 repository-wide notes plus the notes of the request's task and run. The
-receipt retains a candidate reference for each evaluated note that its
-destination may see.
+receipt lists the candidates kept for individual explanation. Filtered
+lexical receipts also seal counts for omitted ordinary notes.
 
 ### Filtering before evaluation
 
 For a nonempty lexical context index query, the compiler checks whether the
 scope has more than 256 visible notes. Above that size, a PostgreSQL GIN
-index checks query words before the 15,000-note evaluation window is
-allocated. An older matching note can therefore surface even when the
+index checks query words before the evaluation window is allocated. An older matching note can therefore surface even when the
 scope contains many newer, unrelated notes. The database counts plain,
 eligible class A nonmatches in the same repeatable-read snapshot. Each
 counts toward the population for inverse document frequency (IDF), but
@@ -280,15 +279,36 @@ Privileged records get the existing policy checks. Semantic retrieval,
 failure-signature requests, exact references, browse and whole-body compile
 keep their existing scans.
 
-A receipt with SQL exclusions uses `cairn.semantic/22`. Its omission census
-reports three distinct groups.
+A receipt with SQL exclusions uses `cairn.semantic/22` or, for broad
+matches, `cairn.semantic/23`. The omission census distinguishes three
+stages of filtering.
 
 - `SQL_NONMATCH` counts eligible ordinary notes that SQL ruled out. These
   have no individual candidate rows, just the aggregate count.
 - `NO_LEXICAL_MATCH` counts notes the compiler evaluated and rejected for
-  a lack of lexical matches. These retain candidate rows.
+  a lack of lexical matches. Format 23 can count these in aggregate.
 - `SCAN_LIMIT` counts visible ordinary candidates outside the window after
   filtering. Broad queries can still reach the limit.
+
+### Broad lexical matches
+
+When more than 256 ordinary notes survive filtering, format 23 scores
+them before allocating space to previews. For example, an older note
+containing both a common and a rare term can beat 15,000 newer notes
+that contain only the common term. A zero IDF weight still counts as
+a lexical match.
+
+The receipt keeps individual evidence for the first 32 ranking positions,
+selected notes, the page stop, total-budget trims, policy and eligibility
+decisions, conflicts, pinned records and records retained for rechecks.
+For other eligible ordinary notes, it can seal counts in place of individual
+rows. These counts preserve the existing omission reasons, including
+`PAGE_OFFSET`, `OPTIONAL_BUDGET`, `REDUNDANT` and `WHOLE_PULL_BUDGET`.
+They contribute to the exact population and term frequencies. Pagination
+still counts all ranked positions. Explanation pages list retained sources
+only. Diagnostics that look for possible missed recalls also see only
+the retained rows. [Recompile](currentness-and-replay.md#recompile-a-retained-read-set)
+checks each retained source and uses the sealed counts for the rest.
 
 Filtering reduces per-request work and storage for selective queries.
 Counting eligible records and processing matches still takes time that
@@ -301,12 +321,13 @@ uses byte length to detect non-ASCII text.
 
 ### Evaluation window
 
-Up to 15,000 remaining notes, every visible candidate is evaluated.
-A larger scope does not refuse. The search evaluates every privileged note
-(class B or C, such as promoted claims and instructions) that its destination
-may see, then fills the rest of the 15,000 with the ordinary notes that the
-destination may see: notes of the task and run first, then the most recently
-written. `omitted.SCAN_LIMIT` counts the visible ordinary notes that were not
+The filtered lexical window covers up to 98,968 visible candidates.
+The 100,000-position replay and paging limit reserves 1,000 places for
+conflict counterparts and 32 for exact references. Other scans and retries
+of older receipts keep the 15,000-candidate window. In either case the
+search first evaluates visible privileged notes (class B or C, such as
+promoted claims and instructions). It fills the remaining room with visible
+ordinary notes, task and run first, then most recently written. `omitted.SCAN_LIMIT` counts the visible ordinary notes that were not
 evaluated. The key is present only when that count is above zero.
 
 Some notes outside the window are evaluated as well:
@@ -326,13 +347,12 @@ Some notes outside the window are evaluated as well:
 For filtered lexical searches the IDF population also counts `SQL_NONMATCH`
 notes. Search by meaning, failure-signature matches and page offsets use
 only evaluated candidates. The search refuses with `BUDGET_REFUSED` only when the
-scope holds more than 15,000 privileged notes that the destination may see. A
-hosted search refuses with `POLICY_UNENFORCEABLE` when the scope holds more than
-15,000 local required instructions, because it cannot evaluate them all.
+scope holds more than 15,000 privileged notes that the destination may see.
 
-Search time grows in proportion to the notes evaluated. The limit keeps a search
-close to its time before CAIRN-1114; lifecycle hooks allow each further search
-page 3 seconds (Hermes 2 seconds). These medians were measured on the
+Search time grows with the number of notes evaluated. Lifecycle hooks allow
+each further search page 3 seconds (Hermes 2 seconds). Broad queries can
+still exceed those deadlines. The following measurements predate format 23.
+These medians were measured on the
 development host (Intel i5-11400F, 12 threads, PostgreSQL 19) while other work
 kept the load average between 9 and 23. Each keyword search ran over synthetic
 notes of typical length and matched about a quarter of them:
