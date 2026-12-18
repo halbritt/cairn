@@ -228,6 +228,14 @@ def _qualify_embed(iso, embed_argv, embed_cases, refusal_cases, case0, _rank_sco
                 _check_projection(rep.get('query_projection'), item['text'])
             else:
                 _check_passages(rep.get('passages'), item['text'])
+        # Timing only, separate from the frozen worker parity corpus. The
+        # tokenizer splits each ASCII punctuation mark into one token.
+        dense = '?' * 65536
+        timed = d_proc.exchange({'id': 'document-timing-dense', 'operation': 'document', 'text': dense},
+                                timeout=DOCUMENT_EXCHANGE_SECONDS)
+        if timed.get('identity') != q_ident or 'error' in timed or len(timed.get('passages', [])) != 256:
+            raise ValueError('maximum-density document did not produce 256 passages')
+        _check_passages(timed['passages'], dense)
         q0 = q_proc.exchange({'id': 'c0-q', 'operation': 'query', 'text': case0['query']})['vector']
         p0 = d_proc.exchange({'id': 'c0-d', 'operation': 'document', 'text': case0['notes'][0]['body']})['passages'][0]['vector']
     finally:

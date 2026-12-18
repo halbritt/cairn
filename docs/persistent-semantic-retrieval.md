@@ -61,7 +61,9 @@ transaction, and locks the current record followed by the job before
 publishing. It verifies the lease, active lifecycle, version, body and payload
 availability. An edit supersedes unfinished work. A failed attempt is retried
 after a persisted delay that increases by five seconds to a maximum of five
-minutes. A crashed attempt becomes eligible after lease expiry.
+minutes. When shutdown interrupts embedding, the indexer takes up to three
+seconds to release that job's lease and schedule a retry. A crashed attempt
+or a failed cleanup becomes eligible after lease expiry.
 
 Opening the index schedules missing current documents and documents from another
 model identity. The index is rebuildable from current sources. A model change
@@ -121,7 +123,8 @@ tokens. Such a note takes about 100 seconds on a 2021 desktop CPU (Intel
 i5-11400F) and took 163 seconds on a Google Cloud e2-standard-4 (2.2 GHz
 Xeon).
 [Installation qualification](semantic-package.md#staging) gives its test
-documents the same limit. If a note exceeds the limit on a slow host, the
+documents the same limit. A separate timing check sends 65,536 ASCII
+question marks and requires all 256 passages within that limit. If a note exceeds the limit on a slow host, the
 indexer retries it with the usual backoff. Until it succeeds, the note is
 missing from search by meaning; keyword search still finds it.
 

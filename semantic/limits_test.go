@@ -2,6 +2,7 @@ package semantic
 
 import (
 	"context"
+	"errors"
 	"os"
 	"regexp"
 	"strconv"
@@ -129,5 +130,62 @@ func TestIndexLeaseOutlastsDocumentDeadline(t *testing.T) {
 	}
 	if o.untilLeaseEnd < o.untilDeadline+time.Minute {
 		t.Fatalf("job lease ends in %s but the embedding deadline is %s away", o.untilLeaseEnd, o.untilDeadline)
+	}
+}
+
+type cancellingEmbedder struct {
+	fixtureEmbedder
+	target string
+	cancel context.CancelFunc
+}
+
+func (e *cancellingEmbedder) Document(ctx context.Context, body string) ([]EmbeddedPassage, error) {
+	if body == e.target {
+		e.cancel()
+		return nil, ctx.Err()
+	}
+	return e.fixtureEmbedder.Document(ctx, body)
+}
+
+func TestIndexCancellationReleasesDocumentLease(t *testing.T) {
+	dsn := os.Getenv("CAIRN_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	ctx := context.Background()
+	s, err := core.Open(ctx, dsn, core.Channel{Principal: "index-lease-cancel"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err = s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	body := "interrupted source " + uuid.NewString()
+	d := core.Draft{Kind: "lesson", Body: body, Sensitivity: "shareable", Scope: core.Scope{Repo: uuid.NewString(), TaskID: "*", RunID: "*"}, ClaimType: "self"}
+	r, err := s.Create(ctx, core.CreateRequest{RequestID: uuid.NewString(), Draft: d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	step, cancel := context.WithCancel(ctx)
+	defer cancel()
+	idx, err := OpenIndex(ctx, dsn, &cancellingEmbedder{target: body, cancel: cancel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+	for {
+		worked, err := idx.Step(step)
+		if errors.Is(err, context.Canceled) {
+			break
+		}
+		if err != nil || !worked {
+			t.Fatalf("did not reach target: %v", err)
+		}
+	}
+	var released bool
+	err = idx.pool.QueryRow(ctx, `SELECT lease_id IS NULL AND lease_until IS NULL AND attempts=1 AND retry_at <= clock_timestamp() + interval '5 seconds' FROM cairn.semantic_job WHERE record_id=$1`, r.RecordID).Scan(&released)
+	if err != nil || !released {
+		t.Fatalf("cancelled job left leased or unscheduled: %v", err)
 	}
 }

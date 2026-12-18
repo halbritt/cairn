@@ -33,13 +33,14 @@ type embeddingLane struct {
 // background indexing. A busy query lane refuses immediately; document work
 // never delays a query behind an embedding batch. Close cancels and reaps both.
 type CommandEmbedder struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	launch     workerLaunch
-	query      embeddingLane
-	document   embeddingLane
-	identityMu sync.Mutex
-	identity   EmbeddingIdentity
+	ctx           context.Context
+	cancel        context.CancelFunc
+	launch        workerLaunch
+	query         embeddingLane
+	document      embeddingLane
+	documentLimit time.Duration
+	identityMu    sync.Mutex
+	identity      EmbeddingIdentity
 }
 
 type embeddingReply struct {
@@ -59,7 +60,7 @@ func EmbeddingCommand(owner context.Context, path string) (*CommandEmbedder, err
 
 func embeddingCommand(owner context.Context, launch workerLaunch) *CommandEmbedder {
 	ctx, cancel := context.WithCancel(owner)
-	return &CommandEmbedder{ctx: ctx, cancel: cancel, launch: launch}
+	return &CommandEmbedder{ctx: ctx, cancel: cancel, launch: launch, documentLimit: documentTimeout}
 }
 func (e *CommandEmbedder) Close() {
 	e.cancel()
@@ -102,7 +103,7 @@ func (e *CommandEmbedder) call(ctx context.Context, lane *embeddingLane, operati
 	limit := workerTimeout
 	if operation == "document" {
 		// A maximum-size note can take minutes on a slower CPU.
-		limit = documentTimeout
+		limit = e.documentLimit
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()

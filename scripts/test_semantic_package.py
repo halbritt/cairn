@@ -369,7 +369,13 @@ class QualifyEmbedDeadlineTests(unittest.TestCase):
                         'embedded_tokens': 1, 'prefix_bytes': len(raw),
                         'prefix_sha256': hashlib.sha256(raw).hexdigest()})
                 elif request['operation'] == 'document':
-                    reply['passages'] = [{'span': {'offset': 0, 'length': len(raw)}, 'vector': unit}]
+                    if request['id'] == 'document-timing-dense':
+                        if raw != b'?' * 65536:
+                            raise AssertionError('timing probe must use 65,536 one-byte tokens')
+                        reply['passages'] = [{'span': {'offset': offset, 'length': 256}, 'vector': unit}
+                                             for offset in range(0, len(raw), 256)]
+                    else:
+                        reply['passages'] = [{'span': {'offset': 0, 'length': len(raw)}, 'vector': unit}]
                 return reply
 
             def close(self):
@@ -383,6 +389,7 @@ class QualifyEmbedDeadlineTests(unittest.TestCase):
         documents = [case['id'] for case in cases if case['operation'] == 'document']
         queries = [case['id'] for case in cases if case['operation'] == 'query']
         self.assertIn('document-maximum-latin', documents)
+        self.assertEqual(timeouts['document-timing-dense'], qualify.DOCUMENT_EXCHANGE_SECONDS)
         self.assertEqual({timeouts[c] for c in documents}, {qualify.DOCUMENT_EXCHANGE_SECONDS})
         self.assertEqual({timeouts[c] for c in queries}, {qualify.QUERY_EXCHANGE_SECONDS})
         # The release's 255-window document took 98.55 s on an e2-standard-4.

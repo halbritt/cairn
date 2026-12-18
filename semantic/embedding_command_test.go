@@ -132,17 +132,36 @@ func TestEmbeddingModelIdentityCannotChangeAcrossRestart(t *testing.T) {
 }
 
 func TestEmbeddingDocumentHonorsEarlierCallerDeadline(t *testing.T) {
+	checkDocumentTimeout(t, false)
+}
+
+func TestEmbeddingDocumentEnforcesWorkerDeadline(t *testing.T) {
+	checkDocumentTimeout(t, true)
+}
+
+func checkDocumentTimeout(t *testing.T, workerFirst bool) {
+	t.Helper()
 	e, err := EmbeddingCommand(context.Background(), embeddingFixture(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer e.Close()
 	ready := filepath.Join(t.TempDir(), "ready")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	if e.documentLimit != documentTimeout {
+		t.Fatalf("document limit %v, want %v", e.documentLimit, documentTimeout)
+	}
+	callerLimit := time.Second
+	if workerFirst {
+		e.documentLimit, callerLimit = time.Second, 5*time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), callerLimit)
 	defer cancel()
 	_, err = e.Document(ctx, ready)
+	if workerFirst && ctx.Err() != nil {
+		t.Fatalf("document did not stop before the caller deadline: %v", err)
+	}
 	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("document ignored caller deadline: %v", err)
+		t.Fatalf("document ignored deadline: %v", err)
 	}
 	b, err := os.ReadFile(ready)
 	if err != nil {
@@ -153,7 +172,7 @@ func TestEmbeddingDocumentHonorsEarlierCallerDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := syscall.Kill(pid, 0); err != syscall.ESRCH {
-		t.Fatalf("document worker survived caller deadline: %v", err)
+		t.Fatalf("document worker survived deadline: %v", err)
 	}
 }
 

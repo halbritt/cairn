@@ -76,8 +76,8 @@ const indexLease = documentTimeout + 2*time.Minute
 
 // Step leases one due source, embeds outside the transaction, then publishes
 // only if the exact source and lease remain current. Embedding one note is
-// bounded by documentTimeout. Interrupted work is due again when its lease
-// expires. An edit clears the lease and supersedes old work.
+// bounded by documentTimeout. Cancellation during embedding schedules a
+// retry. If cleanup fails, the job becomes eligible on lease expiry. An edit clears the lease and supersedes old work.
 func (i *Index) Step(ctx context.Context) (bool, error) {
 	lease := uuid.NewString()
 	var id string
@@ -177,6 +177,10 @@ func (i *Index) Step(ctx context.Context) (bool, error) {
 }
 
 func (i *Index) retry(ctx context.Context, id, lease string, cause error) error {
+	// Shutdown cancels the worker's context. Give the lease owner a bounded
+	// chance to schedule a retry even if cancellation races the update.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
 	// Retain only retry scheduling, never worker stderr or note bodies.
 	_, err := i.pool.Exec(ctx, `UPDATE cairn.semantic_job SET attempts=attempts+1,retry_at=clock_timestamp()+make_interval(secs=>LEAST(300,5*(attempts+1))),lease_id=NULL,lease_until=NULL WHERE record_id=$1 AND lease_id=$2`, id, lease)
 	if err != nil {
