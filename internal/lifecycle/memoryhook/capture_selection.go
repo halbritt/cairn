@@ -19,6 +19,24 @@ import (
 	"github.com/halbritt/cairn/localapi"
 )
 
+// A slow first lookup should not discard a queued capture before its
+// selector starts. Share the first 15 seconds across all reads. Once less
+// than the ordinary per-call allowance remains, retain that allowance so a
+// series of successful reads still works. The job deadline never changes.
+func captureReadUntil(ctx context.Context) time.Time {
+	if queuedRun(ctx) != nil {
+		return time.Now().Add(15 * time.Second)
+	}
+	return time.Time{}
+}
+
+func captureReadError(ctx context.Context, phase string, err error) error {
+	if queuedRun(ctx) != nil && errors.Is(err, context.DeadlineExceeded) {
+		return &hookError{class: "HookError", code: "TIMEOUT", message: "timed out reading " + phase + " before capture selection"}
+	}
+	return classify(err)
+}
+
 // The caller owns admission, both capture locks, and the final state CAS. The
 // client owns complete selection validation and ordered, confirmed API writes.
 func captureSelection(ctx context.Context, config, event, state *value.Value, env map[string][]rune, observed *value.Value, directory string, messages *value.Value, digest string) (*value.Value, error) {
@@ -75,7 +93,8 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 		return nil, fail("checkpoint title contains NUL")
 	}
 	dedup := recallDedupEnabled(config, env)
-	previousRaw, err := client.CheckpointWithCache(ctx, title, memoryclient.CheckpointCache{
+	reads := memoryclient.CaptureReads{Client: client, Until: captureReadUntil(ctx)}
+	previousRaw, err := reads.CheckpointWithCache(ctx, title, memoryclient.CheckpointCache{
 		Lookup: func(entry indexview.Entry) (json.RawMessage, bool) {
 			_, raw, ok := captureCacheLookup(state, entry, dedup)
 			return raw, ok
@@ -87,7 +106,7 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 		},
 	})
 	if err != nil {
-		return nil, classify(err)
+		return nil, captureReadError(ctx, "the checkpoint", err)
 	}
 	var previous *value.Value
 	if previousRaw != nil {
@@ -96,13 +115,13 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 			return nil, err
 		}
 	}
-	handoffs, err := captureCandidates(ctx, client, event, state, state, messages, project, true, dedup)
+	handoffs, err := captureCandidates(ctx, reads, event, state, state, messages, project, true, dedup)
 	if err != nil {
-		return nil, classify(err)
+		return nil, captureReadError(ctx, "handoff candidates", err)
 	}
-	candidates, err := captureCandidates(ctx, client, event, value.Mapping(), state, messages, project, false, dedup)
+	candidates, err := captureCandidates(ctx, reads, event, value.Mapping(), state, messages, project, false, dedup)
 	if err != nil {
-		return nil, classify(err)
+		return nil, captureReadError(ctx, "memory candidates", err)
 	}
 	input := memoryclient.CaptureInput{ProjectBase: baseName(project), ExplicitWorkstream: text(event.Get("workstream"))}
 	if previous != nil {
@@ -252,7 +271,7 @@ func captureRecord(record *value.Value) (memoryclient.CaptureRecord, error) {
 	return memoryclient.CaptureRecord{RecordID: text(record.Get("record_id")), Version: n, Kind: text(record.Get("kind")), Body: text(record.Get("body"))}, nil
 }
 
-func captureCandidates(ctx context.Context, client *memoryclient.Client, event, intentState, cacheState, messages *value.Value, project string, handoff, dedup bool) ([]*value.Value, error) {
+func captureCandidates(ctx context.Context, reads memoryclient.CaptureReads, event, intentState, cacheState, messages *value.Value, project string, handoff, dedup bool) ([]*value.Value, error) {
 	var prompt []string
 	for _, message := range messages.Items {
 		if value.SameText(message.Get("role"), "user") {
@@ -271,7 +290,7 @@ func captureCandidates(ctx context.Context, client *memoryclient.Client, event, 
 		kinds, limit = []string{"note"}, 2
 	}
 	room := 32000
-	view, err := client.Search(ctx, intent.query, memoryclient.SearchOptions{Room: &room, Entities: intent.files, Kinds: kinds})
+	view, err := reads.Search(ctx, intent.query, memoryclient.SearchOptions{Room: &room, Entities: intent.files, Kinds: kinds})
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +310,7 @@ func captureCandidates(ctx context.Context, client *memoryclient.Client, event, 
 		}
 		record, _, hit := captureCacheLookup(cacheState, entry, dedup)
 		if !hit {
-			raw, err := client.Pull(ctx, entry.PullArguments, 5*time.Second)
+			raw, err := reads.Pull(ctx, entry.PullArguments)
 			if pullBudget(err) {
 				break
 			}

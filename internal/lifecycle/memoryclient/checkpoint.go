@@ -4,9 +4,38 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 
+	"github.com/halbritt/cairn/core"
 	"github.com/halbritt/cairn/internal/indexview"
 )
+
+// CaptureReads applies one shared grace period to the checkpoint and
+// candidate reads before selection. The zero time keeps ordinary hook limits.
+// The caller's context always bounds each request.
+type CaptureReads struct {
+	Client interface {
+		Search(context.Context, string, SearchOptions) (indexview.View, error)
+		Pull(context.Context, core.ExpandRequest, time.Duration) (json.RawMessage, error)
+	}
+	Until time.Time
+}
+
+func (r CaptureReads) timeout() time.Duration {
+	return max(callTimeout, time.Until(r.Until))
+}
+
+func (r CaptureReads) Search(ctx context.Context, query string, options SearchOptions) (indexview.View, error) {
+	if options.Timeout == nil {
+		timeout := r.timeout()
+		options.Timeout = &timeout
+	}
+	return r.Client.Search(ctx, query, options)
+}
+
+func (r CaptureReads) Pull(ctx context.Context, request core.ExpandRequest) (json.RawMessage, error) {
+	return r.Client.Pull(ctx, request, r.timeout())
+}
 
 type CheckpointCache struct {
 	Lookup func(entry indexview.Entry) (json.RawMessage, bool)
@@ -18,8 +47,12 @@ func (c *Client) Checkpoint(ctx context.Context, title string) (json.RawMessage,
 }
 
 func (c *Client) CheckpointWithCache(ctx context.Context, title string, cache CheckpointCache) (json.RawMessage, error) {
+	return CaptureReads{Client: c}.CheckpointWithCache(ctx, title, cache)
+}
+
+func (r CaptureReads) CheckpointWithCache(ctx context.Context, title string, cache CheckpointCache) (json.RawMessage, error) {
 	room := 16000
-	view, err := c.Search(ctx, `"`+title+`"`, SearchOptions{Room: &room})
+	view, err := r.Search(ctx, `"`+title+`"`, SearchOptions{Room: &room})
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +72,7 @@ func (c *Client) CheckpointWithCache(ctx context.Context, title string, cache Ch
 				}
 			}
 		}
-		raw, err := c.Pull(ctx, entry.PullArguments, callTimeout)
+		raw, err := r.Pull(ctx, entry.PullArguments)
 		if err != nil {
 			return nil, err
 		}
