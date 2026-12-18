@@ -319,6 +319,9 @@ func (r *swarmAgyReading) window() (swarmWindow, error) {
 			window.LastCompactionAt = &at
 		}
 	}
+	if window.WindowTokens > 0 {
+		window.WindowSource = swarmWindowSourceSession
+	}
 	window.NearLimit = window.WindowTokens > 0 && window.UsedTokens >= window.WindowTokens-window.WindowTokens/10
 	return window, nil
 }

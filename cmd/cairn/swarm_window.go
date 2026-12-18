@@ -28,7 +28,13 @@ type swarmWindow struct {
 	CompactionsPartial bool       `json:"compactions_partial,omitempty"`
 	LastCompactionAt   *time.Time `json:"last_compaction_at,omitempty"`
 	Source             string     `json:"source"`
-	NearLimit          bool       `json:"near_limit"`
+	// WindowSource says where WindowTokens came from: "session" (the
+	// session's own record) or "assumed" (a stated rule). It is empty when the
+	// window is not known. WindowRule names the rule, or why no window is
+	// known.
+	WindowSource string `json:"window_source,omitempty"`
+	WindowRule   string `json:"window_rule,omitempty"`
+	NearLimit    bool   `json:"near_limit"`
 }
 
 type swarmWindowObservation struct {
@@ -399,7 +405,13 @@ type swarmWindowRecord struct {
 	Type      string `json:"type"`
 	Subtype   string `json:"subtype"`
 	Timestamp string `json:"timestamp"`
-	Message   struct {
+	// ContextWindow is the size that Claude Code gives a status line command
+	// (context_window.context_window_size). No Claude Code transcript records
+	// it today; a record that carries it is read as the session's own size.
+	ContextWindow *struct {
+		Size json.RawMessage `json:"context_window_size"`
+	} `json:"context_window"`
+	Message struct {
 		Model string `json:"model"`
 		Usage *struct {
 			Input *int64 `json:"input_tokens"`
@@ -454,8 +466,10 @@ func readSwarmWindowTail(ctx context.Context, file io.ReaderAt, size int64, harn
 	if base == 0 && remaining > 0 {
 		window.readRecord(tail[:remaining], harness)
 	}
-	if window.WindowTokens == 0 {
-		window.WindowTokens = swarmModelWindow(window.Model)
+	if harness == wake.HarnessClaude {
+		window.claudeWindow()
+	} else if window.WindowTokens > 0 {
+		window.WindowSource = swarmWindowSourceSession
 	}
 	window.NearLimit = window.WindowTokens > 0 && window.UsedTokens >= window.WindowTokens-window.WindowTokens/10
 	return window, ctx.Err()
@@ -497,10 +511,16 @@ func (window *swarmWindow) readRecord(line []byte, harness string) {
 			return
 		}
 		if at, err := time.Parse(time.RFC3339Nano, record.Timestamp); err == nil {
+			// The model and the window come from this record alone: a
+			// missing or invalid model leaves both unknown.
 			window.UsedTokens = input + usage.Read + usage.Write
 			window.MeasuredAt = at
+			window.Model, window.WindowTokens = "", 0
 			if swarmModelID.MatchString(record.Message.Model) {
 				window.Model = record.Message.Model
+			}
+			if record.ContextWindow != nil {
+				window.WindowTokens = swarmRecordedWindow(record.ContextWindow.Size)
 			}
 		}
 	case wake.HarnessCodex:
@@ -514,19 +534,5 @@ func (window *swarmWindow) readRecord(line []byte, harness string) {
 			window.UsedTokens = *info.Last.Input
 			window.WindowTokens, window.MeasuredAt = max(0, info.Window), at
 		}
-	}
-}
-
-func swarmModelWindow(model string) int64 {
-	// https://platform.claude.com/docs/en/build-with-claude/context-windows
-	switch model {
-	case "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
-		"claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
-		"claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-5-5":
-		return 1_000_000
-	case "claude-opus-4-5-20251101", "claude-sonnet-4-5-20250929", "claude-haiku-4-5-20251001":
-		return 200_000
-	default:
-		return 0
 	}
 }

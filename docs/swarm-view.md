@@ -677,6 +677,45 @@ The transcript reader inspects up to the last 2 MiB. For a longer transcript,
 `compactions_partial` is true and the count covers only markers in that tail.
 The page also shows the store’s recorded compaction count and time when available.
 
+### Window size
+
+Each reading says where its window size came from in `window_source`, and
+`window_rule` names the rule that gave it, or why no size is known.
+
+| `window_source` | Meaning |
+| --- | --- |
+| `session` | The session's own record: `model_context_window` of a Codex rollout, `max_context_tokens` of an Agy request, or `context_window.context_window_size` on a Claude usage record. |
+| `assumed` | Claude: a stated rule over the model and the fill. |
+| none | No source gives the size. The page shows tokens without a percentage, and the session is not judged. |
+
+A Claude transcript names the model but not the window, because Claude Code
+decides the window per session. The reader reads nothing else of the host
+for it: no process arguments, environment or settings. The model and the
+window come from the newest usage record alone; a record whose model is
+missing or not a model ID leaves both unknown. When that record carries
+`context_window.context_window_size`, a positive 32-bit count, that size is
+the session's own and wins over every rule. Claude Code gives this field to a
+status line command; no Claude Code transcript records it today, so this
+support only takes effect if a later client writes it. Without it, the rules
+come from
+[Claude Code's model configuration](https://code.claude.com/docs/en/model-config),
+read on 2026-12-18. Fable, Sonnet 5 and later, Opus 4.7 and later and Haiku 5.5
+and later are assumed at 1M. Opus 4.6 and Sonnet 4.6 are assumed at 200K, and
+at 1M once the fill is above 200K, which shows the `[1m]` variant. Claude 4.5
+and earlier are assumed at 200K, from the API's
+[context windows](https://platform.claude.com/docs/en/build-with-claude/context-windows)
+page. A model that no rule names, such as one that an alias reaches after a
+release, has no window. When the fill is above the window that a rule gives,
+the rule does not hold for that session and the window is unknown.
+
+The rules cannot see `CLAUDE_CODE_DISABLE_1M_CONTEXT=1`, which keeps a session
+at 200K, a `[1m]` variant chosen below 200K of fill, or a later `/model`
+switch. `window_rule` names the assumption so that the page can show it.
+Claude Code gives the session's exact size, `context_window.context_window_size`,
+only to a status line command. Reading it would need a status line on every
+Claude profile of the host that does not replace one of the owner's, so the
+reader does not use it.
+
 ### Antigravity sessions
 
 An Agy session has no transcript file. Its client keeps one SQLite file per

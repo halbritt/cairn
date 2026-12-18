@@ -962,7 +962,7 @@ func TestSwarmWindowAgyUnknownReasons(t *testing.T) {
 	t.Run("a store without a recorded limit", func(t *testing.T) {
 		bindings, proc, path := fixtureAgyWindowStore(t, agyFixtureNative)
 		writeSwarmWindowFixture(t, path, string(with(func(store *agyStore) { store.requests[2].window = 0 })))
-		if got, reason := readAgyStore(t, bindings, proc); reason != "" || got.UsedTokens != 462_000 || got.WindowTokens != 0 || got.NearLimit {
+		if got, reason := readAgyStore(t, bindings, proc); reason != "" || got.UsedTokens != 462_000 || got.WindowTokens != 0 || got.WindowSource != "" || got.NearLimit {
 			t.Fatalf("window = %+v, reason = %q, want tokens without a limit", got, reason)
 		}
 	})
@@ -1290,7 +1290,7 @@ func TestSwarmWindowAgyNearLimit(t *testing.T) {
 		bindings, proc, path := fixtureAgyWindowStore(t, agyFixtureNative)
 		writeSwarmWindowFixture(t, path, string(store.build(t)))
 		if got, reason := readAgyStore(t, bindings, proc); reason != "" || got.UsedTokens != int64(scenario.used) ||
-			got.WindowTokens != int64(scenario.window) || got.NearLimit != scenario.near {
+			got.WindowTokens != int64(scenario.window) || (got.WindowSource == swarmWindowSourceSession) != (scenario.window > 0) || got.NearLimit != scenario.near {
 			t.Fatalf("%d of %d tokens: window = %+v, reason = %q, want near limit %v", scenario.used, scenario.window, got, reason, scenario.near)
 		}
 	}

@@ -59,6 +59,7 @@ func TestSwarmWindowClaudeTailAndCache(t *testing.T) {
 	got := observed.Windows["agent-claude"]
 	if observed.Status != "ok" || observed.Sessions != 1 || len(observed.Unknown) != 0 ||
 		got.UsedTokens != 900_000 || got.WindowTokens != 1_000_000 || !got.NearLimit ||
+		got.WindowSource != swarmWindowSourceAssumed || got.WindowRule != swarmClaudeRuleNative ||
 		got.Source != "claude transcript" || got.Model != "claude-fable-5-2" ||
 		got.CompactionsPartial || got.Compactions != 1 || got.LastCompactionAt == nil || got.LastCompactionAt.Second() != 1 || got.MeasuredAt.Second() != 2 {
 		t.Fatalf("unexpected observation: %+v", observed)
@@ -86,7 +87,8 @@ func TestSwarmWindowClaudeTailAndCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed := read(t.Context()).Windows["agent-claude"]
-	if opens != 3 || reads <= coldReads || changed.UsedTokens != 31 || changed.WindowTokens != 0 || changed.NearLimit || changed.Model != "new-unknown-model" {
+	if opens != 3 || reads <= coldReads || changed.UsedTokens != 31 || changed.WindowTokens != 0 || changed.NearLimit || changed.Model != "new-unknown-model" ||
+		changed.WindowSource != "" || changed.WindowRule != swarmClaudeRuleNone {
 		t.Fatalf("changed read opens = %d and window = %+v", opens, changed)
 	}
 }
@@ -134,7 +136,7 @@ func TestSwarmWindowCodexAndUnknownHarness(t *testing.T) {
 	observation := read(t.Context())
 	window := observation.Windows["agent-codex"]
 	if observation.Status != "ok" || observation.Sessions != 2 || len(observation.Windows) != 1 ||
-		observation.Unknown["agent-hermes"] == "" || window.UsedTokens != 910 || window.WindowTokens != 1000 ||
+		observation.Unknown["agent-hermes"] == "" || window.UsedTokens != 910 || window.WindowTokens != 1000 || window.WindowSource != swarmWindowSourceSession ||
 		window.Source != "codex rollout" || window.Model != "gpt-test" || !window.NearLimit ||
 		window.Compactions != 1 || window.LastCompactionAt == nil || window.MeasuredAt.Second() != 2 {
 		t.Fatalf("unexpected observation: %+v", observation)
@@ -534,5 +536,110 @@ func writeSwarmWindowFixture(t *testing.T, path, contents string) {
 	}
 	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestSwarmWindowClaudeWindowSource covers the stated rules that give the
+// window of a Claude session. The reader reads no process, environment or
+// settings for it.
+func TestSwarmWindowClaudeWindowSource(t *testing.T) {
+	type want struct {
+		window int64
+		source string
+		rule   string
+		near   bool
+	}
+	for _, scenario := range []struct {
+		name  string
+		model string
+		used  int64
+		want  want
+	}{
+		// Models that the build names nowhere.
+		{"an unnamed id has no window", "invented-model-7", 190_000, want{0, "", swarmClaudeRuleNone, false}},
+		{"a new id of a documented family", "claude-opus-6-1", 950_000, want{1_000_000, swarmWindowSourceAssumed, swarmClaudeRuleNative, true}},
+		{"a dated id of a documented family", "claude-sonnet-5-20270101", 100_000, want{1_000_000, swarmWindowSourceAssumed, swarmClaudeRuleNative, false}},
+		{"Fable at any version", "claude-fable-7", 100_000, want{1_000_000, swarmWindowSourceAssumed, swarmClaudeRuleNative, false}},
+		{"a family before its 1M version", "claude-haiku-5-4", 100_000, want{0, "", swarmClaudeRuleNone, false}},
+		// A listed id with a smaller window than the API maximum.
+		{"Opus 4.6 at 200K", "claude-opus-4-6", 185_000, want{200_000, swarmWindowSourceAssumed, swarmClaudeRuleSmall, true}},
+		{"Sonnet 4.6 at 200K", "claude-sonnet-4-6", 100_000, want{200_000, swarmWindowSourceAssumed, swarmClaudeRuleSmall, false}},
+		{"Opus 4.6 filled past 200K", "claude-opus-4-6", 300_000, want{1_000_000, swarmWindowSourceAssumed, swarmClaudeRuleFilled, false}},
+		{"a fill above the window of a rule", "claude-opus-4-5-20251101", 250_000,
+			want{0, "", "The fill is above the 200000-token window of this rule, so it does not hold: " + swarmClaudeRuleOlder, false}},
+		// The cases that exist today.
+		{"Opus 5.5", "claude-opus-5-5", 900_000, want{1_000_000, swarmWindowSourceAssumed, swarmClaudeRuleNative, true}},
+		{"Fable 5.2", "claude-fable-5-2", 100_000, want{1_000_000, swarmWindowSourceAssumed, swarmClaudeRuleNative, false}},
+		{"Haiku 5.5", "claude-haiku-5-5", 100_000, want{1_000_000, swarmWindowSourceAssumed, swarmClaudeRuleNative, false}},
+		{"Opus 4.5", "claude-opus-4-5-20251101", 185_000, want{200_000, swarmWindowSourceAssumed, swarmClaudeRuleOlder, true}},
+		{"Haiku 4.5", "claude-haiku-4-5-20251001", 100_000, want{200_000, swarmWindowSourceAssumed, swarmClaudeRuleOlder, false}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			bindings, proc, path := fixtureClaudeWindowFile(t)
+			writeSwarmWindowFixture(t, path, fmt.Sprintf(`{"type":"assistant","timestamp":"2026-12-18T09:00:00Z","message":{"model":%q,"usage":{"input_tokens":%d}}}`+"\n", scenario.model, scenario.used))
+			observed := newTranscriptWindowReader(bindings, proc)(t.Context())
+			got, ok := observed.Windows["agent-claude"]
+			if !ok || got.UsedTokens != scenario.used || got.WindowTokens != scenario.want.window || got.WindowSource != scenario.want.source ||
+				got.WindowRule != scenario.want.rule || got.NearLimit != scenario.want.near {
+				t.Fatalf("window = %+v (unknown %q), want %+v", got, observed.Unknown["agent-claude"], scenario.want)
+			}
+		})
+	}
+}
+
+// The model and the window of a Claude reading come from its newest usage
+// record alone. A size that the record gives, as Claude Code gives a status
+// line in context_window.context_window_size, is the session's own and wins
+// over every rule. No Claude Code transcript records that size today.
+func TestSwarmWindowClaudeRecordedWindowAndModel(t *testing.T) {
+	usage := func(second int, model string, used int64, window string) string {
+		record := fmt.Sprintf(`{"type":"assistant","timestamp":"2026-12-18T09:00:%02dZ","message":{%s"usage":{"input_tokens":%d}}`, second, model, used)
+		if window != "" {
+			record += `,"context_window":{"context_window_size":` + window + `}`
+		}
+		return record + "}"
+	}
+	named := func(model string) string { return fmt.Sprintf(`"model":%q,`, model) }
+	type want struct {
+		model  string
+		window int64
+		source string
+		rule   string
+		near   bool
+	}
+	for _, scenario := range []struct {
+		name    string
+		records []string
+		want    want
+	}{
+		{"an invalid model after a valid one", []string{usage(1, named("claude-fable-5-2"), 100, "200000"), usage(2, named("not a model id"), 950_000, "")},
+			want{"", 0, "", swarmClaudeRuleNoID, false}},
+		{"no model after a valid one", []string{usage(1, named("claude-fable-5-2"), 100, ""), usage(2, "", 950_000, "")},
+			want{"", 0, "", swarmClaudeRuleNoID, false}},
+		{"an unnamed id with a recorded size", []string{usage(1, named("invented-model-7"), 280_000, "300000")},
+			want{"invented-model-7", 300_000, swarmWindowSourceSession, "", true}},
+		{"a listed id with a smaller recorded size", []string{usage(1, named("claude-fable-5-2"), 190_000, "200000")},
+			want{"claude-fable-5-2", 200_000, swarmWindowSourceSession, "", true}},
+		{"a recorded size below the fill", []string{usage(1, named("claude-opus-4-6"), 250_000, "200000")},
+			want{"claude-opus-4-6", 200_000, swarmWindowSourceSession, "", true}},
+		{"a size on an earlier record only", []string{usage(1, named("invented-model-7"), 100, "300000"), usage(2, named("invented-model-7"), 280_000, "")},
+			want{"invented-model-7", 0, "", swarmClaudeRuleNone, false}},
+		{"a size of zero", []string{usage(1, named("claude-fable-5-2"), 100, "0")}, want{"claude-fable-5-2", 1_000_000, swarmWindowSourceAssumed, swarmClaudeRuleNative, false}},
+		{"a negative size", []string{usage(1, named("claude-fable-5-2"), 100, "-5")}, want{"claude-fable-5-2", 1_000_000, swarmWindowSourceAssumed, swarmClaudeRuleNative, false}},
+		{"a size above 32 bits", []string{usage(1, named("claude-fable-5-2"), 100, "2147483648")}, want{"claude-fable-5-2", 1_000_000, swarmWindowSourceAssumed, swarmClaudeRuleNative, false}},
+		{"a size as text", []string{usage(1, named("claude-fable-5-2"), 100, `"200000"`)}, want{"claude-fable-5-2", 1_000_000, swarmWindowSourceAssumed, swarmClaudeRuleNative, false}},
+		{"a size with a fraction", []string{usage(1, named("claude-fable-5-2"), 100, "200000.5")}, want{"claude-fable-5-2", 1_000_000, swarmWindowSourceAssumed, swarmClaudeRuleNative, false}},
+		{"a null size", []string{usage(1, named("claude-fable-5-2"), 100, "null")}, want{"claude-fable-5-2", 1_000_000, swarmWindowSourceAssumed, swarmClaudeRuleNative, false}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			bindings, proc, path := fixtureClaudeWindowFile(t)
+			writeSwarmWindowFixture(t, path, strings.Join(scenario.records, "\n")+"\n")
+			observed := newTranscriptWindowReader(bindings, proc)(t.Context())
+			got, ok := observed.Windows["agent-claude"]
+			if !ok || got.Model != scenario.want.model || got.WindowTokens != scenario.want.window || got.WindowSource != scenario.want.source ||
+				got.WindowRule != scenario.want.rule || got.NearLimit != scenario.want.near {
+				t.Fatalf("window = %+v (unknown %q), want %+v", got, observed.Unknown["agent-claude"], scenario.want)
+			}
+		})
 	}
 }
