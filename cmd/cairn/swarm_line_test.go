@@ -25,7 +25,7 @@ func TestSwarmLineTaskSources(t *testing.T) {
 		{"", generated, swarmPromptAgentMessage, "Request", "Sent", "Plan route", "Started by an agent message"},
 		{"", generated, "", "Request", "Sent", "Request", "Held request"},
 		{"", generated, "", "", "Sent", "Sent", "Latest message sent"},
-		{"", generated, "", "", "", "Nothing reported", "Prompt history unavailable"},
+		{"", generated, "", "", "", "No task reported", "Prompt history unavailable"},
 	} {
 		prompt.Kind = tc.kind
 		text, from := s.lineTask(tc.assignment, tc.task, prompt, tc.held, tc.sent, "PRIVATE-READER-ERROR")
@@ -65,7 +65,7 @@ func TestSwarmLineProjection(t *testing.T) {
 	line := plantLine{ID: "campaign:one", Name: "one", Kind: "campaign", raw: "one", Agents: []plantAgent{{id: "a", Label: "agent-1", State: "working"}}}
 	facts := core.LineFacts{
 		Members: []core.LineMember{
-			{Principal: "agent/a", Label: "agent-1", Execution: "e", Role: "worker", Online: true},
+			{Principal: "agent/a", Label: "agent-1", Execution: "e", Role: "worker", Online: true, Task: "Review roof", LedgerSummary: core.DeriveCampaignAgentSummary(core.TeamCampaign{Campaign: "one"}, "agent/a", nil)},
 			{Principal: "agent/off", Label: "agent-2", Role: "lead", LastSeen: old},
 		},
 		Ledger: []core.CampaignLedgerItem{
@@ -96,6 +96,9 @@ func TestSwarmLineProjection(t *testing.T) {
 	}}
 	out := s.projectLine(&line, v, facts, w, swarmPromptView{}, now)
 	a := out.Agents[0]
+	if a.ReportedTask != "Review roof" || !strings.HasPrefix(a.LedgerCounts, "0 active assignments") || a.NoTaskReported {
+		t.Fatalf("distinct reported task and ledger counts: %+v", a)
+	}
 	if a.State != "working" || a.Task != "Build roof" || a.Held != 1 || a.HeldKind != "request" || a.Queue != 5 || a.Waits[0].On != "agent-3" {
 		t.Fatalf("agent work and flow: %+v", a)
 	}
@@ -535,5 +538,18 @@ func TestLineContextOpenCodeSourceAndReasons(t *testing.T) {
 		if got := s.lineContext(id, w, now).Reason; got != expected {
 			t.Fatalf("%s (%q): %q, want %q", id, unknown[id], got, expected)
 		}
+	}
+}
+
+func TestSwarmTaskDetails(t *testing.T) {
+	s := newSwarmServer(nil, "", 1, swarmTestToken, swarmNoPanes)
+	summary := core.DeriveCampaignAgentSummary(core.TeamCampaign{Campaign: "one"}, "agent/other", nil) + " | private highlight"
+	d := s.taskDetails("one", "", "", summary)
+	if !d.NoTaskReported || d.ReportedTask != "" || !strings.HasSuffix(d.LedgerCounts, "active holds") {
+		t.Fatalf("missing report or extra details: %+v", d)
+	}
+	d = s.taskDetails("two", "assigned", "Task\n"+swarmTestToken, summary)
+	if d.NoTaskReported || d.LedgerCounts != "" || d.ReportedTask != "Text withheld" {
+		t.Fatalf("different campaign or unsafe report: %+v", d)
 	}
 }

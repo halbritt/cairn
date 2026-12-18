@@ -14,7 +14,7 @@ func TestCampaignCoordinatorHandoffThresholdsRoleInboxContinuityZeroLostOrDuplic
 	ctx := context.Background()
 	f := newNativeFixture(t)
 
-	root1 := f.register(nativeAgent{Binding: "coord-slot", Native: "sess-1"})
+	root1 := f.register(nativeAgent{Binding: "coord-slot", Native: "sess-1", TaskSummary: "First coordinator report"})
 	leadA := f.register(nativeAgent{Binding: "lead-a"})
 	workerA := f.register(nativeAgent{Binding: "worker-a"})
 
@@ -140,6 +140,10 @@ func TestCampaignCoordinatorHandoffThresholdsRoleInboxContinuityZeroLostOrDuplic
 		t.Fatalf("handoff lost the campaign description or the retired root's role label: %+v", ho1.Campaign)
 	}
 	root2 := *ho1.ToSession
+	next, err := f.receiver.HeartbeatAgent(ctx, sessionRef(root2), f.dest)
+	if err != nil || next.Metadata.TaskSummary != "" || !strings.HasPrefix(next.Metadata.LedgerSummary, "campaign alpha [root]") {
+		t.Fatalf("handoff inherited predecessor context: %+v %v", next, err)
+	}
 	root2View := f.view(sessionRef(root2))
 
 	// Old coordinator session root1 is now stopped, EXCEPT idempotent replay of ho1Req!

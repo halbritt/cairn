@@ -128,7 +128,14 @@ type lineContext struct {
 	Partial            bool   `json:"partial,omitempty"`
 	Reason             string `json:"reason,omitempty"`
 }
+type taskDetails struct {
+	ReportedTask   string `json:"reported_task,omitempty"`
+	LedgerCounts   string `json:"ledger_counts,omitempty"`
+	NoTaskReported bool   `json:"no_task_reported,omitempty"`
+}
+
 type lineAgent struct {
+	taskDetails
 	Label     string      `json:"label"`
 	State     string      `json:"state"`
 	Role      string      `json:"role,omitempty"`
@@ -190,7 +197,7 @@ func (s *swarmServer) validLineID(id string) bool {
 	return safe == id
 }
 
-var derivedLineTask = regexp.MustCompile(`^campaign [A-Za-z0-9_.-]+ \[[^\]]+\]: [0-9]+ active assignments \([0-9]+ completed\), [0-9]+ open blockers, [0-9]+ open decisions, [0-9]+ active holds\b`)
+var derivedLineTask = regexp.MustCompile(`^campaign ([A-Za-z0-9_.-]+) \[[^\]]+\]: ([0-9]+ active assignments \([0-9]+ completed\), [0-9]+ open blockers, [0-9]+ open decisions, [0-9]+ active holds)\b`)
 
 func (s *swarmServer) lineText(v string) string {
 	if !s.needSafe(v) || strings.Contains(v, "```board-card") || strings.Contains(v, "[hidden]") || plantUUID.MatchString(v) {
@@ -236,6 +243,22 @@ func (s *swarmServer) typedPromptText(text string) string {
 	})
 }
 
+// Keep a report alongside a more specific campaign assignment. A session
+// can belong to several campaigns. Only display counts for this one, never
+// the principal, highlights or message text from the cached summary.
+func (s *swarmServer) taskDetails(campaign, assignment, task, ledger string) taskDetails {
+	var details taskDetails
+	if task == "" || derivedLineTask.MatchString(task) {
+		details.NoTaskReported = assignment == ""
+	} else if assignment != "" {
+		details.ReportedTask = s.lineSummary(task)
+	}
+	if m := derivedLineTask.FindStringSubmatch(ledger); m != nil && m[1] == campaign {
+		details.LedgerCounts = s.lineSummary(m[2])
+	}
+	return details
+}
+
 func (s *swarmServer) lineTask(assignment, task string, p swarmPrompt, held, sent, reason string) (string, string) {
 	if assignment != "" {
 		return s.lineSummary(assignment), "Campaign assignment"
@@ -264,7 +287,7 @@ func (s *swarmServer) lineTask(assignment, task string, p swarmPrompt, held, sen
 	default:
 		reason = "Prompt history unavailable"
 	}
-	return "Nothing reported", reason
+	return "No task reported", reason
 }
 
 // swarmWindowSources maps the reader's measurement sources to the names
@@ -506,9 +529,10 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 	for _, a := range l.Also {
 		owners[a.Label] = true
 	}
-	executions := map[string]string{}
+	sessions := map[string]core.PlantSession{}
+	panes := s.paneView(now)
 	for _, a := range v.facts.Sessions {
-		executions[a.ID] = a.Execution
+		sessions[a.ID] = a
 	}
 	for _, m := range f.Members {
 		role := s.lineText(m.Role)
@@ -544,7 +568,8 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 			continue
 		}
 		id := strings.TrimPrefix(m.Principal, "agent/")
-		if !owners[m.Label] || executions[id] != m.Execution {
+		a, ok := sessions[id]
+		if !owners[m.Label] || !ok || a.Execution != m.Execution {
 			continue
 		}
 		row := lineAgent{Label: m.Label, State: states[m.Label], Role: role, Context: s.lineContext(id, windows, now)}
@@ -573,7 +598,19 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 		if prompts.Stale || prompts.Status != "ok" {
 			p = swarmPrompt{}
 		}
-		row.Task, row.Source = s.lineTask(tasks[m.Principal], m.Task, p, held, m.Sent, prompts.Unknown[id])
+		_, observed := panes.family[id+"/"+m.Execution]
+		if panes.Helpers[id] != "" && panes.Helpers[id] == m.Execution {
+			row.Task, row.Source = "Task withheld", "Helper conversation"
+		} else if (a.Harness == "agy" || a.Harness == "antigravity") && (plantPaneStatus(panes, now) != "live" || !observed) {
+			row.Task, row.Source = "Task not known", "Helper status not known"
+		} else {
+			campaign := ""
+			if l.Kind == "campaign" {
+				campaign = l.raw
+			}
+			row.Task, row.Source = s.lineTask(tasks[m.Principal], m.Task, p, held, m.Sent, prompts.Unknown[id])
+			row.taskDetails = s.taskDetails(campaign, tasks[m.Principal], m.Task, m.LedgerSummary)
+		}
 		q := v.facts.Queues[m.Principal]
 		if m.Principal == f.DispatchHolder {
 			q = f.DispatchQueue

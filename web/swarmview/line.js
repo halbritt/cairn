@@ -367,6 +367,12 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
     identity.prepend(state, " ");
     const task = node("div", "line-task");
     task.append(node("span", null, a.task), node("small", null, a.source));
+    if (a.reported_task)
+      task.append(node("div", null, a.reported_task), node("small", null, "Reported task"));
+    if (a.no_task_reported && a.task !== "No task reported")
+      task.append(node("small", null, "No task reported"));
+    if (a.ledger_counts)
+      task.append(node("small", null, "Campaign ledger · " + a.ledger_counts));
     const flow = node("div", "line-flow");
     if (a.held) {
       const noun = a.held_kind || "delivery";

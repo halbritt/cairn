@@ -149,12 +149,16 @@ func TestStationProjection(t *testing.T) {
 	if fresh := read(); fresh.Context.Used == nil || *fresh.Context.Used != 91 || fresh.Task != out.Task {
 		t.Fatal("lost independent window update during store outage")
 	}
+	last.Assignment = "Verify CAIRN-901"
+	if got := read(); got.ReportedTask != "Plan CAIRN-912" || got.Task != last.Assignment || len(got.Tracker) != 2 {
+		t.Fatalf("assignment hid report: %+v", got)
+	}
 	s.panes.latest.Helpers = map[string]string{"worker": "run"}
-	if got := read(); got.Task != "Task withheld" || len(got.Tracker) != 0 {
+	if got := read(); got.Task != "Task withheld" || got.ReportedTask != "" || len(got.Tracker) != 0 {
 		t.Fatal("helper task disclosed")
 	}
 	s.panes.latest = nil
-	if got := read(); got.Source != "Helper status not known" {
+	if got := read(); got.Source != "Helper status not known" || got.ReportedTask != "" {
 		t.Fatal("unverified helper status", got.Source)
 	}
 }

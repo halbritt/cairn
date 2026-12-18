@@ -691,6 +691,12 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
       node("strong", "", d.task),
       paragraph(d.source),
     );
+    if (d.reported_task)
+      work.append(node("strong", "", d.reported_task), paragraph("Reported task"));
+    if (d.no_task_reported && d.task !== "No task reported")
+      work.append(paragraph("No task reported"));
+    if (d.ledger_counts)
+      work.append(paragraph("Campaign ledger · " + d.ledger_counts));
     for (const t of rows(d.tracker)) work.append(link(t), " ");
     for (const x of rows(d.decisions)) {
       const p = paragraph("waiting on decision from owner · ");

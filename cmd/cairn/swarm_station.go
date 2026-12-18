@@ -81,6 +81,7 @@ type stationHelper struct {
 	State string `json:"state"`
 }
 type factoryStation struct {
+	taskDetails
 	Identity       directoryAgent      `json:"identity"`
 	Ledger         []stationLedgerItem `json:"ledger,omitempty"`
 	SentDeliveries []stationSent       `json:"sent_deliveries,omitempty"`
@@ -376,8 +377,10 @@ func (s *swarmServer) stationSnapshot(ctx context.Context, label string, v plant
 		out.Task, out.Source = "Task withheld", "Helper conversation"
 	} else if unknownHelper {
 		out.Task, out.Source = "Task not known", "Helper status not known"
+	} else {
+		out.taskDetails = s.taskDetails(i.Campaign, f.Assignment, f.Task, f.LedgerSummary)
 	}
-	out.Tracker = s.stationTrackers(out.Task)
+	out.Tracker = s.stationTrackers(out.Task, out.ReportedTask)
 	for _, item := range f.Ledger {
 		key, summary := s.lineSummary(item.ItemKey), s.lineSummary(item.Summary)
 		if item.Kind == "assignment" && (helper || unknownHelper) {
