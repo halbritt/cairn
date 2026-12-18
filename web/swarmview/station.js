@@ -896,6 +896,7 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
         at.title = when(c.at);
         measured.append(at, " ago");
         agent.append(measured);
+        if (c.window_rule) agent.append(paragraph(c.window_rule + "."));
       } else agent.append(paragraph("Context not known · " + c.reason));
       if (d.injected_bytes != null)
         agent.append(
@@ -929,6 +930,15 @@ function factoryDetailPage(scope, label, { el, node, set, age, state }) {
       at.title = when(c.at);
       measured.append(at, " ago");
       agent.append(measured);
+      // CAIRN-884: where the window size came from.
+      if (c.window_source === "assumed")
+        agent.append(
+          paragraph(
+            "Window size assumed" + (c.window_rule ? " by " + c.window_rule : "") + ".",
+          ),
+        );
+      else if (c.window_source === "session")
+        agent.append(paragraph("Window size from the session's own record."));
     }
     agent.append(
       paragraph(

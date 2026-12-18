@@ -104,11 +104,16 @@ type lineContext struct {
 	Used *int `json:"used,omitempty"`
 	// Tokens is a measured count whose window size is not known (CAIRN-866).
 	// It comes only with Used empty, so the fill cannot be judged.
-	Tokens      *int64     `json:"tokens,omitempty"`
-	At          *time.Time `json:"at,omitempty"`
-	Compactions *int       `json:"compactions,omitempty"`
-	Partial     bool       `json:"partial,omitempty"`
-	Reason      string     `json:"reason,omitempty"`
+	Tokens *int64 `json:"tokens,omitempty"`
+	// WindowSource and WindowRule come from the window reader (CAIRN-884):
+	// "session" or "assumed", and the stated rule of an assumed size or why
+	// no size is known. The rule is the reader's own fixed text.
+	WindowSource string     `json:"window_source,omitempty"`
+	WindowRule   string     `json:"window_rule,omitempty"`
+	At           *time.Time `json:"at,omitempty"`
+	Compactions  *int       `json:"compactions,omitempty"`
+	Partial      bool       `json:"partial,omitempty"`
+	Reason       string     `json:"reason,omitempty"`
 }
 type lineAgent struct {
 	Label     string      `json:"label"`
@@ -253,7 +258,7 @@ func (s *swarmServer) lineContext(id string, w swarmWindowView, now time.Time) l
 	if ok && v.WindowTokens <= 0 && v.UsedTokens > 0 && !v.MeasuredAt.IsZero() && !v.MeasuredAt.After(now) {
 		// A token count with no window size: say so beside the count.
 		tokens := v.UsedTokens
-		out := lineContext{Tokens: &tokens, At: &v.MeasuredAt, Compactions: &v.Compactions, Partial: v.CompactionsPartial, Reason: "Window size not known"}
+		out := lineContext{Tokens: &tokens, At: &v.MeasuredAt, Compactions: &v.Compactions, Partial: v.CompactionsPartial, Reason: "Window size not known", WindowRule: v.WindowRule}
 		if w.Stale || w.Status != "ok" {
 			out.Reason = "Window size not known · window reader unavailable"
 		}
@@ -277,7 +282,10 @@ func (s *swarmServer) lineContext(id string, w swarmWindowView, now time.Time) l
 		return lineContext{Reason: "Invalid window measurement"}
 	}
 	pct := capacityPercent(v)
-	out := lineContext{Used: &pct, At: &v.MeasuredAt, Compactions: &v.Compactions, Partial: v.CompactionsPartial}
+	out := lineContext{Used: &pct, At: &v.MeasuredAt, Compactions: &v.Compactions, Partial: v.CompactionsPartial, WindowSource: v.WindowSource}
+	if v.WindowSource == swarmWindowSourceAssumed {
+		out.WindowRule = v.WindowRule
+	}
 	switch {
 	case w.Stale || w.Status != "ok":
 		out.Reason = "Last good · window reader unavailable"

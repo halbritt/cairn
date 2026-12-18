@@ -407,6 +407,8 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
         " ago",
         node("small", null, c.reason.replace(/^Window size/, "window size")),
       );
+      // CAIRN-884: why no size is known, in the reader's words.
+      if (c.window_rule) room.lastChild.title = c.window_rule;
     } else if (c.used == null) {
       room.append("Context not known", node("small", null, c.reason));
     } else {
@@ -418,6 +420,12 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
         since(c.at),
         " ago",
       );
+      // CAIRN-884: a size that a stated rule gives is marked, with the rule.
+      if (c.window_source === "assumed") {
+        const assumed = node("small", "line-assumed", "window size assumed");
+        assumed.title = c.window_rule || "";
+        room.append(assumed);
+      }
       if (!c.reason) {
         const bar = node("meter");
         bar.min = 0;

@@ -409,3 +409,33 @@ func TestSwarmLineOfflineMemberKeepsItsOpenItems(t *testing.T) {
 		t.Fatalf("a principal left the server: %s", data)
 	}
 }
+
+// CAIRN-884: Line, Station and Capacity say where a window size came from.
+// An assumed size carries its stated rule; a session's own size carries
+// none; a count without a size carries the reader's reason.
+func TestLineContextSaysWhereTheWindowSizeCameFrom(t *testing.T) {
+	s := newSwarmServer(nil, "", 1, "", swarmNoPanes)
+	now := time.Now()
+	at := now.Add(-time.Minute)
+	w := swarmWindowView{swarmWindowObservation: swarmWindowObservation{Status: "ok", Windows: map[string]swarmWindow{
+		"assumed": {UsedTokens: 950_000, WindowTokens: swarmClaudeWindowLarge, MeasuredAt: at, WindowSource: swarmWindowSourceAssumed, WindowRule: swarmClaudeRuleNative},
+		"session": {UsedTokens: 50, WindowTokens: 100, MeasuredAt: at, WindowSource: swarmWindowSourceSession},
+		"none":    {UsedTokens: 412345, MeasuredAt: at, WindowRule: swarmClaudeRuleNone},
+	}, Unknown: map[string]string{}}}
+	if c := s.lineContext("assumed", w, now); c.WindowSource != swarmWindowSourceAssumed || c.WindowRule != swarmClaudeRuleNative || *c.Used != 95 {
+		t.Fatalf("assumed: %+v", c)
+	}
+	if c := s.lineContext("session", w, now); c.WindowSource != swarmWindowSourceSession || c.WindowRule != "" {
+		t.Fatalf("session: %+v", c)
+	}
+	if c := s.lineContext("none", w, now); c.WindowSource != "" || c.WindowRule != swarmClaudeRuleNone || c.Tokens == nil {
+		t.Fatalf("no size: %+v", c)
+	}
+	line := plantLine{ID: "campaign:one", Name: "one", Kind: "campaign", Agents: []plantAgent{{id: "assumed", Label: "agent-1", State: "working"}, {id: "session", Label: "agent-2", State: "idle"}}}
+	w.ObservedAt = now
+	total := 2
+	out := s.capacity(&plantCensus{Lines: []*plantLine{&line}, Total: &total}, w, now)
+	if len(out.Risks) != 1 || out.Risks[0].Agent != "agent-1" || !out.Risks[0].Assumed {
+		t.Fatalf("risks: %+v", out.Risks)
+	}
+}

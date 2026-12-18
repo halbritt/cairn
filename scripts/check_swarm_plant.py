@@ -1675,7 +1675,9 @@ def inspect_line_context(seed, page, url):
             windows.pop(members[label], None)
         measured = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
         windows[members[unsized]] = dict(used_tokens=412345, window_tokens=0, measured_at=measured, compactions=1)
-        windows[members[sized]] = dict(used_tokens=40, window_tokens=100, measured_at=measured, compactions=1)
+        rule = "Fixture rule: this model runs a 100-token window"
+        windows[members[sized]] = dict(used_tokens=40, window_tokens=100, measured_at=measured, compactions=1,
+                                       window_source="assumed", window_rule=rule)
         observations.write_text(json.dumps(windows))
         note = page.locator("#line-unjudged")
         note.filter(has_text=unsized + " (window size not known)").wait_for(timeout=35000)
@@ -1693,6 +1695,9 @@ def inspect_line_context(seed, page, url):
         assert "Context not known" in row(stopped).locator(".line-context").inner_text()
         # The 90% rule is unchanged: a measured fill under it carries no mark.
         assert "40% used" in row(sized).locator(".line-context").inner_text()
+        # CAIRN-884: a size that a stated rule gives is marked with its rule.
+        assumed = row(sized).locator(".line-assumed")
+        assert assumed.inner_text() == "window size assumed" and assumed.get_attribute("title") == rule
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert row(unsized).locator(".line-unjudged-mark").is_visible()

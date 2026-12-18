@@ -273,6 +273,10 @@ be judged: no fill is known, or a token count has no window size. Their rows
 carry the mark "Context room cannot be judged", and a count without a window
 size reads "N tokens used" beside "window size not known". Stopped and
 offline members are not counted. The 90% rule itself is unchanged.
+A window size that a stated rule gives (see [Window size](#window-size))
+reads "window size assumed" on Line, with the rule as its title, and on the
+risk rows of Capacity; Station states the rule, or that the size is the
+session's own.
 
 **Works on** shows the agent's open assignment in this campaign, reported task,
 first eligible prompt line, held request summary or last sent message summary,
