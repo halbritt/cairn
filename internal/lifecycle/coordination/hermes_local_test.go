@@ -1,6 +1,7 @@
 package coordination
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -224,15 +225,16 @@ func TestWatchHermesRefusalEndsAtNextTurnStart(t *testing.T) {
 		t.Fatal("refusal not recorded")
 	}
 	for _, event := range []string{"TurnEnd", "SessionStart"} {
-		if dropHermesRefusalAtTurnStart(f.config, state, nativeMap("event", event)) {
+		if noteHermesTurnStart(f.config, state, nativeMap("event", event), "turn-x") {
 			t.Fatalf("%s dropped the refusal", event)
 		}
 	}
-	if dropHermesRefusalAtTurnStart(nativeMap("harness", "codex"), state, nativeMap("event", "TurnStart")) {
+	if noteHermesTurnStart(nativeMap("harness", "codex"), state, nativeMap("event", "TurnStart"), "turn-x") {
 		t.Fatal("another harness dropped the refusal")
 	}
-	if !dropHermesRefusalAtTurnStart(f.config, state, nativeMap("event", "TurnStart")) || state.Get("hermes_unsupported") != nil {
-		t.Fatalf("TurnStart kept the refusal: %v", state)
+	if !noteHermesTurnStart(f.config, state, nativeMap("event", "TurnStart"), "turn-x") || state.Get("hermes_unsupported") != nil ||
+		!value.SameText(state.Get("hermes_turn"), "turn-x") {
+		t.Fatalf("TurnStart kept the refusal or set no turn marker: %v", state)
 	}
 	if err := f.cli.writeState(f.path, state); err != nil {
 		t.Fatal(err)
@@ -505,5 +507,175 @@ func TestHookHermesMarkerWithoutEndpointBlocksAndStays(t *testing.T) {
 	sc.run(t, "TurnStart", payload("t3"))
 	if sc.claims == claims || !sc.delivered(t) {
 		t.Fatal("session without a marker did not deliver ordinarily")
+	}
+}
+
+// serveHermesRefusalUnderLock answers one queue request with the plugin's
+// definite unbound refusal after during() has run; during() models a hook
+// that holds the session lock while the watcher dispatches.
+func serveHermesRefusalUnderLock(conn net.Conn, nativeID string, submissions *atomic.Int32, during func()) error {
+	var req struct {
+		ID     int            `json:"id"`
+		Method string         `json:"method"`
+		Params map[string]any `json:"params"`
+	}
+	if err := json.NewDecoder(conn).Decode(&req); err != nil {
+		return err
+	}
+	if req.Method != "session/queue_message" || req.Params["session_id"] != nativeID {
+		return fmt.Errorf("unexpected Hermes request: %+v", req)
+	}
+	submissions.Add(1)
+	during()
+	return json.NewEncoder(conn).Encode(map[string]any{"id": req.ID, "error": map[string]any{"code": -32000,
+		"message": "SESSION_NOT_FOUND: gateway session has no authorized bound messaging route"}})
+}
+
+// holdLock takes the session lock now, lets change edit the state under
+// it, and releases it after hold, as a concurrent TurnStart hook would.
+func holdLock(t *testing.T, f *retainedWakeFixture, hold time.Duration, change func(*value.Value)) <-chan struct{} {
+	lease, err := f.cli.lockState(f.path)
+	if err != nil {
+		t.Error(err)
+		return nil
+	}
+	if change != nil {
+		state, err := f.cli.read(f.path, SiteSessionRead)
+		if err != nil {
+			t.Error(err)
+		} else {
+			change(state)
+			if err := f.cli.writeState(f.path, state); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		time.Sleep(hold)
+		_ = lease.Close()
+		close(done)
+	}()
+	return done
+}
+
+func newHermesContentionFixture(t *testing.T, during func(f *retainedWakeFixture)) (*retainedWakeFixture, *atomic.Int32) {
+	t.Helper()
+	f := newRetainedWakeFixture(t, "hermes")
+	var submissions atomic.Int32
+	f.serveAt(t, filepath.Join("/tmp", fmt.Sprintf("cairn-hermes-%d.sock", f.peer.PID)), func(conn net.Conn) error {
+		return serveHermesRefusalUnderLock(conn, nativeText(f.agent.Get("native_session_id")), &submissions, func() { during(f) })
+	})
+	writeProcessFixture(t, f.procRoot, processFixture{
+		pid: f.peer.PID, parent: 1, start: f.peer.Start, comm: "hermes", exe: "/usr/bin/hermes", argv: []string{"hermes"},
+	})
+	f.seed(t, f.peer)
+	return f, &submissions
+}
+
+// A hook holding the lock while the watcher dispatches does not make the
+// watcher forget a definite refusal: it waits for the lock, drops the
+// never-sent marker and records the refusal.
+func TestWatchHermesRefusalRecordedUnderLockContention(t *testing.T) {
+	var released <-chan struct{}
+	f, submissions := newHermesContentionFixture(t, func(f *retainedWakeFixture) {
+		released = holdLock(t, f, 300*time.Millisecond, nil)
+	})
+	state := unavailableWakeCycle(t, f, time.Minute, "")
+	<-released
+	want := hermesUnsupportedRecord(state.Get("agent"), state.Get("process"), retainedNativeID)
+	if value.Truth(state.Get("idle_wake")) || !nativeEqual(state.Get("hermes_unsupported"), want) {
+		t.Fatalf("refusal under contention was lost: %v", state)
+	}
+	unavailableWakeCycle(t, f, time.Minute, "")
+	if submissions.Load() != 1 {
+		t.Fatalf("submissions %d, want 1", submissions.Load())
+	}
+}
+
+// A TurnStart that ran while the watcher dispatched may have bound a route:
+// the refusal is not recorded, the never-sent marker is still dropped, and
+// the watcher asks again.
+func TestWatchHermesRefusalAfterTurnStartIsNotCached(t *testing.T) {
+	var released <-chan struct{}
+	f, submissions := newHermesContentionFixture(t, func(f *retainedWakeFixture) {
+		released = holdLock(t, f, 300*time.Millisecond, func(state *value.Value) {
+			noteHermesTurnStart(f.config, state, nativeMap("event", "TurnStart"), "turn-during-dispatch")
+		})
+	})
+	state := unavailableWakeCycle(t, f, time.Minute, "")
+	<-released
+	if value.Truth(state.Get("idle_wake")) || state.Get("hermes_unsupported") != nil {
+		t.Fatalf("stale refusal cached or marker kept: %v", state)
+	}
+	unavailableWakeCycle(t, f, time.Minute, "")
+	if submissions.Load() != 2 {
+		t.Fatalf("submissions %d, want 2 after the turn", submissions.Load())
+	}
+}
+
+// When the lock stays held past the bound, the watcher says so and keeps
+// the marker; nothing is resent.
+func TestWatchHermesRefusalLockTimeoutIsReported(t *testing.T) {
+	previous := hermesRecordWait
+	hermesRecordWait = 100 * time.Millisecond
+	t.Cleanup(func() { hermesRecordWait = previous })
+	var released <-chan struct{}
+	f, submissions := newHermesContentionFixture(t, func(f *retainedWakeFixture) {
+		released = holdLock(t, f, time.Second, nil)
+	})
+	f.now = f.now.Add(time.Minute)
+	var stderr bytes.Buffer
+	ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+	defer cancel()
+	if err := f.cli.watchSessionOnce(ctx, f.config, f.path, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	<-released
+	if !strings.Contains(stderr.String(), "definite Hermes queue refusal for delivery "+stage2Delivery+" was not recorded") {
+		t.Fatalf("no lock-timeout diagnostic: %q", stderr.String())
+	}
+	state, err := f.cli.read(f.path, SiteSessionRead)
+	if err != nil || !value.SameText(state.Get("idle_wake").Get("status"), "uncertain") || state.Get("hermes_unsupported") != nil {
+		t.Fatalf("marker not kept after timeout: %v %v", state, err)
+	}
+	unavailableWakeCycle(t, f, time.Minute, "")
+	if submissions.Load() != 1 {
+		t.Fatalf("watcher resent after a lock timeout: %d", submissions.Load())
+	}
+}
+
+// With idle wakeups now disabled, a matching Hermes marker still owns
+// admission; custody and a bound wake still come first.
+func TestHermesMarkerOwnsAdmissionWithIdleWakeupDisabled(t *testing.T) {
+	f := newRetainedWakeFixture(t, "hermes")
+	f.seed(t, f.peer)
+	state, err := f.cli.read(f.path, SiteSessionRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := nativeClone(f.config)
+	config.Set("idle_wakeup", value.Boolean(false))
+	owns := func(state, binding *value.Value) bool {
+		got, _, err := f.cli.nativeWakeOwnsAdmission(context.Background(), config, state, binding)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if owns(state, nil) {
+		t.Fatal("no marker but admission owned with idle wakeups disabled")
+	}
+	state.Set("idle_wake", nativeMap("delivery_id", stage2Delivery, "session", f.session, "transport", wake.TransportHermesQueue, "status", "uncertain"))
+	if !owns(state, nil) {
+		t.Fatal("retained Hermes marker lost admission when idle wakeups were disabled")
+	}
+	if owns(state, nativeMap("delivery_id", stage2Delivery)) {
+		t.Fatal("a bound wake did not come first")
+	}
+	held := nativeClone(state)
+	held.Set("inbox_intent", nativeMap("delivery_id", stage2Delivery))
+	if owns(held, nil) {
+		t.Fatal("existing custody did not come first")
 	}
 }

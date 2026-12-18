@@ -1017,7 +1017,7 @@ func (c *CLI) handleHookInboxAndOutput(ctx context.Context, ns *NativeSession, c
 	if err != nil {
 		return nil, err
 	}
-	if dropHermesRefusalAtTurnStart(config, state, observation) {
+	if noteHermesTurnStart(config, state, observation, c.newUUID()) {
 		if err := ns.Save(); err != nil {
 			return nil, err
 		}

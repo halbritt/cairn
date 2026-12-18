@@ -918,7 +918,7 @@ func (c *CLI) prepareHermesQueueWake(config, state, agent, process, sref *value.
 	if err := c.writeState(path, state); err != nil {
 		return nil, err
 	}
-	return nativeMap("wake", wakeRec, "process", process), nil
+	return nativeMap("wake", wakeRec, "process", process, "hermes_turn", nativeClone(state.Get("hermes_turn"))), nil
 }
 
 func wrapHerdrErr(err error) error {
@@ -1290,9 +1290,21 @@ func (c *CLI) recordSubmittedIdleWake(ctx context.Context, config *value.Value, 
 	if (value.Truth(outcome.Get("queued_id")) && !value.Truth(outcome.Get("started"))) || nativeText(startOutcome) == "missing" {
 		wait = 1500 * time.Millisecond
 	}
+	// A definite Hermes refusal admitted nothing. A hook holding the lock
+	// (such as a TurnStart) must not make the watcher forget it, or the
+	// never-sent marker would keep owning admission.
+	hermesDefinite := value.Truth(outcome.Get("unavailable")) &&
+		value.SameText(wakeRec.Get("transport"), wake.TransportHermesQueue)
+	if hermesDefinite {
+		wait = hermesRecordWait
+	}
 	lease, err := c.lockStateWait(context.Background(), path, wait)
 	if err != nil {
 		if IsSessionBusy(err) {
+			if hermesDefinite && errOut != nil {
+				_, _ = fmt.Fprintf(errOut, "Cairn presence %s: session state stayed locked for %s; the definite Hermes queue refusal for delivery %s was not recorded and its wake marker remains\n",
+					nativeText(config.Get("binding")), wait, nativeText(wakeRec.Get("delivery_id")))
+			}
 			return nil
 		}
 		return err
@@ -1358,7 +1370,9 @@ func (c *CLI) recordSubmittedIdleWake(ctx context.Context, config *value.Value, 
 			if value.Truth(outcome.Get("opencode_unsupported")) {
 				state.Set("opencode_unsupported", nativeMap("pid", proc.Get("pid"), "start", proc.Get("start"), "boot", proc.Get("boot")))
 			}
-			if value.Truth(outcome.Get("hermes_unsupported")) {
+			// A TurnStart since preparation may have bound a route, so a
+			// refusal from before it is not kept.
+			if value.Truth(outcome.Get("hermes_unsupported")) && nativeEqual(state.Get("hermes_turn"), prepared.Get("hermes_turn")) {
 				state.Set("hermes_unsupported", hermesUnsupportedRecord(agent, proc, nativeText(wakeRec.Get("native_id"))))
 			}
 			if err := c.writeState(path, state); err != nil {

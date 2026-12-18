@@ -122,8 +122,12 @@ Cairn recognises an unbound CLI session in two ways:
 The refusal can be transient: a messaging turn that starts while the gateway
 is not accepting injections binds no route. The record therefore lasts only
 until the session's next TurnStart. After that hook has decided its own
-delivery, it drops the record, so the watcher asks again after a turn that may
-have bound a route.
+delivery, it drops the record and stamps a new turn marker, so the watcher
+asks again after a turn that may have bound a route. A refusal for a wake
+prepared before that TurnStart is not recorded, but its never-sent marker is
+still removed. The watcher waits up to 5 seconds for the session lock to
+record a refusal. If the lock stays held, it logs that the refusal was not
+recorded and keeps the marker; it never resends.
 
 For these sessions the watcher reports `native_transport_unavailable` with the
 reason "Hermes session has no bound messaging route; delivery waits for its
@@ -132,8 +136,9 @@ next turn". Other Hermes queue results keep their handling:
 - An uncertain submission is retained and never resent.
 - A retained Hermes wake marker of any status for the same agent execution
   still owns admission, so ordinary delivery never duplicates it. This holds
-  even when the queue endpoint is gone, and includes a marker written by an
-  older Cairn.
+  even when the queue endpoint is gone or idle wakeups are now disabled, and
+  includes a marker written by an older Cairn. Existing custody and a bound
+  wake are checked first.
 - A session mismatch or a missing endpoint is not recorded.
 
 The Cairn Hermes plugin discards the output of its turn-end hook, so a Hermes

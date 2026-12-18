@@ -2,6 +2,7 @@ package coordination
 
 import (
 	"regexp"
+	"time"
 
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 )
@@ -27,6 +28,10 @@ var hermesLocalSessionID = regexp.MustCompile(`^local-[0-9a-f]{64}$`)
 // or admits anything, when the session's latest turn bound no messaging
 // route. Only this exact text is recorded.
 const hermesUnboundRouteRefusal = "native session unavailable: SESSION_NOT_FOUND: gateway session has no authorized bound messaging route"
+
+// hermesRecordWait bounds how long the watcher waits for the session lock
+// to record a definite Hermes refusal.
+var hermesRecordWait = 5 * time.Second
 
 const hermesNextTurnReason = "Hermes session has no bound messaging route; delivery waits for its next turn"
 
@@ -65,15 +70,17 @@ func hermesUnboundRoute(err error) bool {
 	return err != nil && err.Error() == hermesUnboundRouteRefusal
 }
 
-// dropHermesRefusalAtTurnStart forgets a recorded refusal once a new turn
-// starts, after this hook has decided its own delivery. The plugin binds the
-// turn's route before it sends TurnStart, so the watcher's next question
-// sees the current route.
-func dropHermesRefusalAtTurnStart(config, state, observation *value.Value) bool {
+// noteHermesTurnStart runs after a Hermes TurnStart hook has decided its own
+// delivery. It forgets a recorded refusal and stamps a new turn marker. The
+// plugin binds the turn's route before it sends TurnStart, so the watcher's
+// next question sees the current route, and a refusal the watcher received
+// for a wake prepared before this turn is not recorded.
+func noteHermesTurnStart(config, state, observation *value.Value, turn string) bool {
 	if !value.SameText(config.Get("harness"), "hermes") || !value.SameText(observation.Get("event"), "TurnStart") ||
-		state == nil || state.Kind != value.Object || state.Get("hermes_unsupported") == nil {
+		state == nil || state.Kind != value.Object {
 		return false
 	}
 	nativePop(state, "hermes_unsupported")
+	state.Set("hermes_turn", value.Text(turn))
 	return true
 }

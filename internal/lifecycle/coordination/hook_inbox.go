@@ -256,12 +256,17 @@ func (c *CLI) nativeWakeOwnsAdmission(ctx context.Context, config, state, wakeBi
 		nativeEqual(idleWake.Get("session"), ref)
 	replay := state.Get("opencode_replay")
 	opencodeReplay := replay != nil && replay.Kind == value.Object && nativeEqual(replay.Get("session"), ref)
-	if value.Truth(state.Get("inbox_intent")) || !value.Truth(config.Get("idle_wakeup")) || value.Truth(wakeBinding) {
+	// Existing custody and a bound wake come first. A matching Hermes marker
+	// owns admission next, even with idle wakeups now disabled.
+	if value.Truth(state.Get("inbox_intent")) || value.Truth(wakeBinding) {
 		return false, opencodeReplay, nil
 	}
 	harness := nativeText(config.Get("harness"))
 	if harness == wake.HarnessHermes && hermesPending {
 		return true, opencodeReplay, nil
+	}
+	if !value.Truth(config.Get("idle_wakeup")) {
+		return false, opencodeReplay, nil
 	}
 	procVal := state.Get("process")
 	procRef := wakeProcessRef(procVal)
