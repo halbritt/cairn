@@ -28,3 +28,28 @@ func TestPluginCLIDoesNotAcceptExternalAssets(t *testing.T) {
 		t.Fatalf("CLI accepted external skill files: %+v (exit %d)", reply, code)
 	}
 }
+
+func TestPluginCLIUpgradeWithoutInstallations(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CAIRN_HOME", filepath.Join(root, "cairn"))
+	bin := filepath.Join(root, "bin")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	value, err := run(t.Context(), []string{"plugin", "upgrade", "--summary"}, nil)
+	if reply, code := commandEnvelope(value, err); code == 0 || !strings.Contains(reply.Message, "install cairn-lifecycle next to Cairn or on PATH") {
+		t.Fatalf("upgrade without cairn-lifecycle: %+v (exit %d)", reply, code)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "cairn-lifecycle"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	value, err = run(t.Context(), []string{"plugin", "upgrade", "--summary"}, nil)
+	if text, ok := value.(commandHelp); err != nil || !ok || text != "" {
+		t.Fatalf("fresh install summary = %#v, %v", value, err)
+	}
+	value, err = run(t.Context(), []string{"plugin", "upgrade", "codex"}, nil)
+	if reply, code := commandEnvelope(value, err); code == 0 || !strings.Contains(reply.Message, "unexpected argument to plugin upgrade") {
+		t.Fatalf("upgrade accepted a harness: %+v (exit %d)", reply, code)
+	}
+}

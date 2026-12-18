@@ -156,6 +156,22 @@ make_archive() {
         printf '%s\n' "$contents" > "$scratch/payload/$binary"
     done
     case "$contents" in
+        plugins)
+            cat > "$scratch/payload/cairn" <<'PLUGINS'
+#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$RELEASE_FIXTURE/plugin-upgrade"
+test "$*" = 'plugin upgrade --summary'
+test "$0" = "$CAIRN_INSTALL_DIR/cairn"
+# The new programs are in place before installations are upgraded.
+test "$(cat "$CAIRN_INSTALL_DIR/cairn-lifecycle")" = plugins
+if [ -n "${PLUGIN_UPGRADE_FAILURE:-}" ]; then
+    printf '%s\n' 'Cairn plugin codex for /fixture/codex (codex-abc123): failed: fixture failure' >&2
+    exit 1
+fi
+printf '%s\n' 'Cairn plugin codex for /fixture/codex (codex-abc123): upgraded'
+PLUGINS
+            ;;
         kept|kept-sandboxless|identity|incompatible)
             cat > "$scratch/payload/cairn" <<'CHECK'
 #!/bin/sh
@@ -497,6 +513,32 @@ make_selection
 PATH=$(path_without python3) expect_failure 'cannot verify the existing semantic selection without python3'
 test "$(cat "$CAIRN_INSTALL_DIR/cairn")" = changed
 remove_selection
+
+# Existing plugin installations move to the new cairn-lifecycle after the
+# programs are replaced. Without an installation store nothing runs, and a
+# failed upgrade is reported without failing the install.
+make_archive plugins
+rm -f "$scratch/plugin-upgrade"
+expect_success
+test ! -e "$scratch/plugin-upgrade"
+printf '%s\n' 'not a store' > "$CAIRN_HOME/installations"
+expect_success
+test ! -e "$scratch/plugin-upgrade"
+rm "$CAIRN_HOME/installations"
+mkdir "$CAIRN_HOME/installations"
+expect_success
+test "$(cat "$scratch/plugin-upgrade")" = 'plugin upgrade --summary'
+expect_line 'Cairn plugin codex for /fixture/codex (codex-abc123): upgraded'
+PLUGIN_UPGRADE_FAILURE=1 expect_success
+expect_line 'Cairn plugin installations were not all upgraded:'
+expect_line 'Cairn plugin codex for /fixture/codex (codex-abc123): failed: fixture failure'
+grep -F 'They keep their previous generation. Run cairn plugin status' "$scratch/result"
+test "$(cat "$CAIRN_INSTALL_DIR/cairn-lifecycle")" = plugins
+rmdir "$CAIRN_HOME/installations"
+rm "$scratch/plugin-upgrade"
+# Later checks expect the changed release to be installed.
+make_archive changed
+expect_success
 
 make_archive duplicate
 cat "$scratch/assets/SHA256SUMS" "$scratch/assets/SHA256SUMS" > "$scratch/duplicate"

@@ -278,6 +278,28 @@ Some failures stop the installer before it replaces any binaries. It prints
    check the CLI and running API, then [check search by meaning](#check-search-by-meaning)
    on x86-64 and compare the live identity with the selection record.
 
+### Plugin installations
+
+After it replaces the binaries, the installer runs `cairn plugin upgrade
+--summary` if `CAIRN_HOME/installations` exists (`~/.local/share/cairn/installations`
+by default). Each pending or active installation that was made with this
+binary directory moves to the new `cairn-lifecycle` (a new checked generation).
+Only the installation record and its checked runtime change. Registered hooks,
+approval, harness settings and package files stay as they are. The upgrade does
+not install, switch or undo anything:
+
+- An installation turned off by `cairn plugin undo` is left off.
+- An installation adopted with a bound generation stays pinned to its program.
+- An installation made from another copy of Cairn is left for that copy.
+
+The installer prints one line for each installation that changed or was left
+alone. If an upgrade fails, that installation keeps its previous generation,
+which still works, and the installer prints the reason without failing. Run
+`cairn plugin status`, then `cairn plugin install HARNESS --home DIR` to retry.
+After an upgrade, `cairn plugin undo HARNESS --home DIR` returns to the
+previous generation. You can also run `cairn plugin upgrade` yourself after
+installing binaries another way.
+
 Installing an older release replaces the binaries. If the store has already
 migrated, follow the [maintenance and restore procedures](operator/maintenance.md)
 before using older binaries with it.

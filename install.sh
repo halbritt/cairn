@@ -272,6 +272,25 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
     source_docs=https://github.com/halbritt/cairn/blob/main/docs
     docs=$source_docs/install.md
 
+    # Move existing plugin installations to the new cairn-lifecycle. Only
+    # their records change: hooks, approval, settings and package files stay.
+    # A failure leaves the installations on their previous generation, which
+    # keeps working, so it is reported and does not fail the install.
+    upgrade_plugins() {
+        plugin_state=${CAIRN_HOME:-${HOME:?HOME is required}/.local/share/cairn}
+        case "$plugin_state" in
+            /*) ;;
+            *) plugin_state=$PWD/$plugin_state ;;
+        esac
+        [ -d "$plugin_state/installations" ] || return 0
+        if plugin_upgrade=$("$dest/cairn" plugin upgrade --summary 2>&1); then
+            [ -z "$plugin_upgrade" ] || printf '%s\n' "$plugin_upgrade"
+        else
+            printf 'Cairn plugin installations were not all upgraded:\n%s\n' "$plugin_upgrade" >&2
+            printf 'They keep their previous generation. Run cairn plugin status, then cairn plugin install HARNESS --home DIR for each one. See %s#plugin-installations\n' "$docs" >&2
+        fi
+    }
+
     main() {
         [ "$#" -le 1 ] || fail 'usage: install.sh [VERSION]'
         version=${1:-latest}
@@ -384,6 +403,7 @@ if hashlib.sha256(active.read_bytes()).hexdigest() != record.get("embed_config",
             mv -fT -- "$staging/$binary" "$dest/$binary" || fail "cannot replace $dest/$binary"
         done
         printf 'Installed Cairn binaries in %s\n' "$dest"
+        upgrade_plugins
         case ":${PATH:-}:" in
             *":$dest:"*) ;;
             *) printf 'Add %s to PATH before running cairn.\n' "$dest" ;;

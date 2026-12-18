@@ -20,11 +20,17 @@ const pluginHelp = `Usage:
   cairn plugin status
   cairn plugin switch HARNESS [--home DIR]
   cairn plugin undo HARNESS [--home DIR]
+  cairn plugin upgrade [--summary]
 
 HARNESS is claude, codex, muse, agy, opencode, or hermes. Install uses a hosted profile or the existing
 Cairn connection. For Codex, review the installed hooks yourself in /hooks.
 Switch keeps the old route until the installed hooks are ready. Undo restores
 the previous generation or restores the saved settings and turns the record off.
+Upgrade moves every pending or active installation made by this program to its
+current cairn-lifecycle; install.sh runs it after replacing the programs. It
+changes no hooks, approval, settings or package files, and never installs,
+switches or undoes. Bound generations stay pinned. --summary prints one line
+per installation that was not already current.
 `
 
 func pluginCommand(ctx context.Context, args []string, assets fs.FS) (_ any, err error) {
@@ -40,12 +46,16 @@ func pluginCommand(ctx context.Context, args []string, assets fs.FS) (_ any, err
 	action := args[0]
 	f := flags("plugin " + action)
 	var opts plugininstall.InstallOptions
+	var summary bool
+	if action == "upgrade" {
+		f.BoolVar(&summary, "summary", false, "print one line per installation instead of JSON")
+	}
 	if action == "install" {
 		f.StringVar(&opts.Profile, "profile", "", "existing hosted Cairn profile name")
 		f.StringVar(&opts.Collection, "collection", "", "collection authorized for the profile")
 	}
 	switch action {
-	case "status":
+	case "status", "upgrade":
 		args = args[1:]
 	case "install", "switch", "undo":
 		if len(args) == 2 && isHelpFlag(args[1]) {
@@ -58,7 +68,7 @@ func pluginCommand(ctx context.Context, args []string, assets fs.FS) (_ any, err
 		f.StringVar(&opts.Home, "home", "", "selected harness account directory")
 		args = args[2:]
 	default:
-		return nil, invalid("plugin requires install, status, switch, or undo")
+		return nil, invalid("plugin requires install, status, switch, undo, or upgrade")
 	}
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -85,6 +95,8 @@ func pluginCommand(ctx context.Context, args []string, assets fs.FS) (_ any, err
 		return svc.Switch(ctx, opts.Target)
 	case "undo":
 		return svc.Undo(ctx, opts.Target)
+	case "upgrade":
+		return pluginUpgrade(ctx, svc, summary)
 	default:
 		opts.CairnBinary, err = os.Executable()
 		if err != nil {
@@ -112,4 +124,29 @@ func pluginProgram(name, sibling string) (string, error) {
 		return "", fmt.Errorf("install %s next to Cairn or on PATH: %w", name, err)
 	}
 	return filepath.Abs(path)
+}
+
+func pluginUpgrade(ctx context.Context, svc plugininstall.Service, summary bool) (any, error) {
+	var opts plugininstall.UpgradeOptions
+	var err error
+	opts.CairnBinary, err = os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	opts.LifecycleBinary, err = pluginProgram("cairn-lifecycle", filepath.Dir(opts.CairnBinary))
+	if err != nil {
+		return nil, err
+	}
+	results, err := svc.UpgradeAll(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	if failed := plugininstall.UpgradeFailures(results); failed > 0 {
+		return results, &core.Error{Code: "CLIENT_SETUP_FAILED",
+			Message: fmt.Sprintf("%d Cairn plugin installation(s) were not upgraded:\n%s", failed, plugininstall.UpgradeSummary(results))}
+	}
+	if summary {
+		return commandHelp(plugininstall.UpgradeSummary(results)), nil
+	}
+	return results, nil
 }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -584,6 +585,53 @@ func TestPluginLifecycleInstall(t *testing.T) {
 		}
 		if err := newCodex(f.Opts.Home).checkPackage(f.Svc.publication(before), "cairn"); err != nil {
 			t.Fatal(err)
+		}
+	})
+	// install.sh runs cairn plugin upgrade after replacing the programs.
+	t.Run("upgrade all", func(t *testing.T) {
+		f := newFixture(t, installation.HarnessCodex, true)
+		f.useClientStub(t)
+		first, err := f.Svc.Install(t.Context(), f.Opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, err := f.Svc.Store.Load(first.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(f.Opts.Home, "config.toml")
+		settings := fileText(t, path)
+		opts := UpgradeOptions{CairnBinary: f.Opts.CairnBinary, LifecycleBinary: f.Opts.LifecycleBinary}
+		results, err := f.Svc.UpgradeAll(t.Context(), opts)
+		if err != nil || len(results) != 1 || results[0].Outcome != UpgradeCurrent {
+			t.Fatalf("unchanged program = %+v, %v", results, err)
+		}
+		put(t, f.Opts.LifecycleBinary, "#!/bin/sh\nprintf 'next image\\n'\n")
+		results, err = f.Svc.UpgradeAll(t.Context(), opts)
+		if err != nil || len(results) != 1 || results[0].Outcome != UpgradeUpgraded ||
+			!strings.Contains(results[0].Notice, "cairn plugin undo codex --home") {
+			t.Fatalf("upgrade all = %+v, %v", results, err)
+		}
+		after, err := f.Svc.Store.Load(first.ID)
+		if err != nil || after.Previous == nil || after.Previous.Manifest != before.Generation.Manifest ||
+			after.Generation.Binary.SHA256 == before.Generation.Binary.SHA256 || after.State != before.State ||
+			fileText(t, path) != settings || !reflect.DeepEqual(after.Packages, before.Packages) {
+			t.Fatalf("upgrade all changed more than the generation: %+v, %v", after, err)
+		}
+		if err := newCodex(f.Opts.Home).checkPackage(f.Svc.publication(before), "cairn"); err != nil {
+			t.Fatal(err)
+		}
+		status, err := f.Svc.ListStatus(t.Context())
+		if err != nil || len(status) != 1 || status[0].Approval != first.Approval {
+			t.Fatalf("upgrade changed approval: %+v, %v", status, err)
+		}
+		// Undo returns to the generation the upgrade replaced.
+		if _, err := f.Svc.Undo(t.Context(), f.Opts.Target); err != nil {
+			t.Fatal(err)
+		}
+		undone, err := f.Svc.Store.Load(first.ID)
+		if err != nil || undone.Generation.Manifest != before.Generation.Manifest || fileText(t, path) != settings {
+			t.Fatalf("undo after upgrade = %+v, %v", undone, err)
 		}
 	})
 }
