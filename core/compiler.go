@@ -393,8 +393,11 @@ func (s *Store) compileSnapshot(ctx context.Context, tx pgx.Tx, req CompileReque
 }
 
 func (s *Store) compileSnapshotWithPositions(ctx context.Context, tx pgx.Tx, req CompileRequest, dest Destination, evaluations map[string]*CandidateEvaluation, positions map[string]int, memo *semanticMemo) (SemanticPackage, error) {
-	var plan rankedPlan
-	p, candidates, err := s.collectRankedCandidates(ctx, tx, req, dest, evaluations, &plan)
+	var plan *rankedPlan
+	if req.Mode == "index" {
+		plan = &rankedPlan{}
+	}
+	p, candidates, err := s.collectRankedCandidates(ctx, tx, req, dest, evaluations, plan)
 	if err != nil {
 		return p, err
 	}

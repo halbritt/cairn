@@ -217,10 +217,37 @@ func TestRankedReceiptAllPagesAndPriorRetry(t *testing.T) {
 	seedNotes(t, s, repo, ids, bodies)
 	dest := Destination{"hosted", false}
 	req := CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Query: "commonword", Purpose: "context", AvailableTokens: 64000, Mode: "index"}
+	// A lexical body compile uses neither the expanded index window nor
+	// ranked omissions. Require its full receipt to recompile unchanged.
+	bodyReq := req
+	bodyReq.Mode, bodyReq.RequestID = "", uuid.NewString()
+	body, err := s.Compile(ctx, bodyReq, dest)
+	if err != nil || body.Semantic.Schema == SchemaSemantic23 || body.Semantic.IDF != nil || len(retainedCandidateIDs(t, s, body.ReceiptID)) != len(ids) {
+		t.Fatalf("unexpected body receipt: %s %v", body.Semantic.Schema, err)
+	}
+	if replay, err := s.RecompileForDestination(ctx, RecompileRequest{ReceiptID: body.ReceiptID, Query: req.Query}, dest); err != nil || replay.Seal != body.Seal {
+		t.Fatalf("body replay: %v", err)
+	}
 	old := seedPreRankedReceipt(t, s, req, dest)
 	prior, err := s.Index(ctx, req, dest)
 	if err != nil || old.Schema != SchemaSemantic22 || prior.Package.Semantic.Schema != SchemaSemantic22 || len(retainedCandidateIDs(t, s, prior.Package.ReceiptID)) != matched+1 {
 		t.Fatalf("legacy /22 retry: %s %v", old.Schema, err)
+	}
+	explanation, err := s.Explain(ctx, prior.Package.ReceiptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unranked := 0
+	for _, e := range explanation.Candidates {
+		if e.Reason == "NO_LEXICAL_MATCH" {
+			if e.Rank != 0 {
+				t.Fatalf("ranked nonmatch: %+v", e)
+			}
+			unranked++
+		}
+	}
+	if unranked != 1 {
+		t.Fatal("missing unranked nonmatch")
 	}
 	for offset := -1; ; {
 		req.RequestID = uuid.NewString()

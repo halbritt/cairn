@@ -59,9 +59,10 @@ type rankedPlan struct {
 }
 
 // Capture decisions only after all previews, duplicates, policy checks, whole
-// trials and page stops were computed against the full ranking. Keep the first
-// page stop itself: it is the individual evidence for NextOffset, even when a
-// subsequent total-budget trim moves that boundary earlier.
+// trials and page stops were computed against the full ranking. Keep every
+// individually fitting page-budget failure with a computed cost. This
+// includes the first page stop even when a subsequent total-budget trim
+// moves NextOffset earlier.
 func (plan *rankedPlan) compact(p *SemanticPackage, query string, evaluations map[string]*CandidateEvaluation) error {
 	aggregate := &rankedOmissions{}
 	var omitted []*CandidateEvaluation
@@ -72,6 +73,11 @@ func (plan *rankedPlan) compact(p *SemanticPackage, query string, evaluations ma
 		}
 		switch e.Reason {
 		case "NO_LEXICAL_MATCH":
+			// Admission rejects nonmatches before ranking. Never compact
+			// a position without a gap should a future policy rank them.
+			if e.Rank != 0 {
+				continue
+			}
 			aggregate.NoMatch++
 			delete(evaluations, id)
 			continue
