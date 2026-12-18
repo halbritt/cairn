@@ -184,6 +184,13 @@ func TestIndexRefsMetadataAndUnnamedCandidates(t *testing.T) {
 			first := build("Reuse one connection for the next call.", kind == "entities")
 			second := build("Open a new connection on each call.", false)
 			other := build("This record was never requested.", false)
+			hidden := projectNote(repo)
+			hidden.Scope.TaskID = "other-task"
+			hidden.Sensitivity, hidden.Body = "shareable", "This task is out of scope."
+			outside, err := op.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: hidden})
+			if err != nil {
+				t.Fatal(err)
+			}
 			advisory := kind == "advisory"
 			if advisory {
 				if _, err := op.Dispute(ctx, DisputeRequest{uuid.NewString(), []string{first.RecordID, second.RecordID}, "contradictory advice"}); err != nil {
@@ -197,6 +204,9 @@ func TestIndexRefsMetadataAndUnnamedCandidates(t *testing.T) {
 			p := result.Index.Package
 			if len(result.Statuses) != 1 || result.Statuses[0].Status != "included" {
 				t.Fatalf("missing named note: %+v", result.Statuses)
+			}
+			if p.Semantic.Omitted["EXACT_NOT_SELECTED"] != 2 {
+				t.Fatalf("unexpected omissions: %v", p.Semantic.Omitted)
 			}
 			if p.Semantic.Schema != SchemaSemantic21 {
 				t.Errorf("lost exact reference schema: %s", p.Semantic.Schema)
@@ -225,7 +235,10 @@ func TestIndexRefsMetadataAndUnnamedCandidates(t *testing.T) {
 				reasons[c.RecordID] = c.Reason
 				req.AfterRecordID, req.AfterVersion = page.NextAfterRecordID, page.NextAfterVersion
 			}
-			if len(reasons) != 3 || reasons[first.RecordID] != "INDEXED" || reasons[other.RecordID] != "EXACT_NOT_SELECTED" {
+			if _, found := reasons[outside.RecordID]; found {
+				t.Fatal("hosted explanation exposed an out-of-scope record")
+			}
+			if len(reasons) != 3 || reasons[second.RecordID] != "EXACT_NOT_SELECTED" || reasons[first.RecordID] != "INDEXED" || reasons[other.RecordID] != "EXACT_NOT_SELECTED" {
 				t.Fatalf("reasons: %v", reasons)
 			}
 		})
