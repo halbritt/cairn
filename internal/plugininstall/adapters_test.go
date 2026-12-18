@@ -1043,3 +1043,18 @@ func TestPluginMuseNeverReportsCapture(t *testing.T) {
 		})
 	}
 }
+
+// Codex captures on Stop as well as compaction, through a queue that joins
+// nearby Stops; it does not capture at session end.
+func TestPluginCodexCaptureInfoNamesTheQueuedStop(t *testing.T) {
+	f := newFixture(t, installation.HarnessCodex, false)
+	f.useClientStub(t)
+	result, err := f.Svc.Install(t.Context(), f.Opts)
+	if err != nil || !result.Capture {
+		t.Fatalf("install: %+v %v", result, err)
+	}
+	if !strings.Contains(result.CaptureInfo, "at the end of each turn") || !strings.Contains(result.CaptureInfo, "join one job") ||
+		strings.Contains(result.CaptureInfo, "session end") {
+		t.Fatalf("Codex capture info: %q", result.CaptureInfo)
+	}
+}

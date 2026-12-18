@@ -516,6 +516,9 @@ func (s Service) installResult(ctx context.Context, h harness, rec installation.
 	}
 	slices.Sort(result.HookCommands)
 	switch {
+	case result.Capture && rec.Harness == installation.HarnessCodex:
+		// Codex SessionEnd is too short to capture (docs/codex-lifecycle.md).
+		result.CaptureInfo = "Capture queues a job at compaction and at the end of each turn; turns that end within 30 seconds of each other join one job. A background worker then invokes the Claude command-line program with an excerpt of the conversation once at least six new messages exist since the last capture."
 	case result.Capture:
 		result.CaptureInfo = "Capture invokes the Claude command-line program with an excerpt of the conversation at compaction or session end."
 	case !checkedCapture(rec.Harness):
