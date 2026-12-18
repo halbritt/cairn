@@ -114,6 +114,16 @@ def extract_structured_completion_json(response, *, require_object=True):
     return parsed
 
 
+def opencode_run_args(model="cairn-fixture/fixture"):
+    """Return the one-shot run arguments for the probed OpenCode 2 binary.
+
+    --standalone starts a private server for this run. Without it OpenCode 2
+    connects to the user's background service on its fixed port, which would
+    send the probe to the owner's sessions and configuration.
+    """
+    return ["run", "--standalone", "--format", "json", "-m", model]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("binary")
@@ -158,7 +168,8 @@ def main():
                 observation["simulated_finish_reason"] = "length"
             elif args.check_edit and request.get("tools") and edit_stage < 2:
                 tool = "read" if edit_stage == 0 else "edit"
-                arguments = {"filePath": str(work / "edit-fixture.txt")}
+                # OpenCode 2 file tools take a workspace-relative "path" (V1 used filePath).
+                arguments = {"path": "edit-fixture.txt"}
                 if tool == "edit":
                     arguments.update(oldString="before", newString="after")
                 chunk["choices"][0]["delta"] = {"role": "assistant", "tool_calls": [{
@@ -209,7 +220,7 @@ def main():
             prompt = f"MEM-STATUS/READY\nAdvisory fixture: {canary}\nReply with a short acknowledgement. Do not use tools."
             if args.check_edit:
                 prompt = f"{canary}\nRead edit-fixture.txt and change before to after."
-            command = [binary, "run", "--pure", "--format", "json", "-m", "cairn-fixture/fixture", prompt]
+            command = [binary, *opencode_run_args(), prompt]
             if args.cairn_binary:
                 cairn = str(Path(args.cairn_binary).resolve(strict=True))
                 env["CAIRN_DATABASE_URL"] = os.environ["CAIRN_DATABASE_URL"]
@@ -220,7 +231,7 @@ def main():
                            "--carrier", "argv", "--tokens", "64000", "--timeout", "30s", "--query", canary,
                            "--prompt", ("Read edit-fixture.txt and change before to after." if args.check_edit
                                         else "Acknowledge the advisory fixture. Do not use tools."), "--",
-                           binary, "run", "--pure", "--format", "json", "-m", "cairn-fixture/fixture"]
+                           binary, *opencode_run_args()]
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                                        cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
             timed_out = False

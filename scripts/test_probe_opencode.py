@@ -4,6 +4,9 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import threading
 import unittest
 from unittest import mock
@@ -153,6 +156,58 @@ class ProbeOpenCodeStructuredTests(unittest.TestCase):
             probe.resolve_thinking_options(disable_thinking=True, structured=False, allow_thinking=True),
             {},
         )
+
+
+FAKE_OPENCODE = r"""#!{python} -I
+# Stand-in for OpenCode 2: refuses a run that would use the background service.
+import json, os, sys, urllib.request
+argv = sys.argv[1:]
+# The probe gives its child a minimal environment, so log beside this script.
+with open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "argv.jsonl"), "a") as log:
+    log.write(json.dumps(argv) + "\n")
+if argv == ["--version"]:
+    print("2.0.0-fake")
+    raise SystemExit(0)
+if argv[:1] != ["run"] or "--standalone" not in argv:
+    print("refused: run without --standalone would reach the background service", file=sys.stderr)
+    raise SystemExit(3)
+config = json.load(open(os.environ["OPENCODE_CONFIG"]))
+base = config["provider"]["cairn-fixture"]["options"]["baseURL"]
+body = json.dumps({"model": "fixture", "stream": True,
+                   "messages": [{"role": "user", "content": argv[-1]}]}).encode()
+urllib.request.urlopen(urllib.request.Request(base + "/chat/completions", data=body,
+                       headers={"Content-Type": "application/json"}), timeout=10).read()
+print(json.dumps({"type": "text", "part": {"text": "Fixture received."}}))
+"""
+
+
+class ProbeOpenCodeLaunchTests(unittest.TestCase):
+    def test_run_arguments_select_a_private_server(self):
+        args = probe.opencode_run_args()
+        self.assertEqual(args[0], "run")
+        self.assertIn("--standalone", args)
+        self.assertNotIn("--pure", args)
+
+    def test_probe_runs_a_guarded_opencode_2_binary(self):
+        with tempfile.TemporaryDirectory(prefix="cairn-probe-test-") as temporary:
+            root = Path(temporary)
+            fake = root / "opencode"
+            fake.write_text(FAKE_OPENCODE.replace("{python}", sys.executable))
+            fake.chmod(0o755)
+            log = root / "argv.jsonl"
+            output = root / "report.json"
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", str(ROOT / "scripts/probe-opencode.py"), str(fake),
+                 "--output", str(output)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            runs = [call for call in calls if call[:1] == ["run"]]
+            self.assertEqual(len(runs), 1, calls)
+            self.assertIn("--standalone", runs[0])
+            report = json.loads(output.read_text())
+            self.assertEqual(report["exit_code"], 0)
+            self.assertTrue(report["first_model_request_contains_canary"])
 
 
 if __name__ == "__main__":
