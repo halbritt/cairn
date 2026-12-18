@@ -7,16 +7,19 @@ import (
 )
 
 // A Hermes gateway admits a Cairn idle wake only into a session whose own
-// turn bound a Telegram or Signal route. Its LOCAL sessions (CLI, TUI and
-// Desktop) have no such route: Hermes retargets LOCAL automation to a
-// compressed or reset successor, so Cairn never admits a wake there and the
-// delivery waits for the session's next turn, where the hook adds it as
-// ordinary context for that exact session (CAIRN-991).
+// turn bound a Telegram or Signal route. An unbound LOCAL session has no such
+// route: Hermes retargets LOCAL automation to a compressed or reset
+// successor, so the plugin refuses the wake and the delivery waits for the
+// session's next turn, where the hook adds it as ordinary context for that
+// exact session (CAIRN-991).
 
-// hermesLocalSessionID is the canonical id of a Hermes LOCAL session: "local-"
-// and the sha256 hex of its creation identity. Hermes mints no other session
-// in this shape. A compressed successor gets an ordinary timestamped id, so
-// the shape alone does not cover it; the recorded refusal below does.
+// hermesLocalSessionID is the canonical id Hermes gives a LOCAL session:
+// "local-" and the sha256 hex of its creation identity. It says where the
+// session began, not where it runs now: /handoff moves the same id onto a
+// Telegram or Signal route, which can then take a native wake. So the shape
+// never stops the watcher from asking the queue. It only lets a TurnStart
+// deliver ordinary context before any watcher attempt, while no wake marker
+// is held. A compressed successor gets an ordinary timestamped id.
 var hermesLocalSessionID = regexp.MustCompile(`^local-[0-9a-f]{64}$`)
 
 // hermesUnboundRouteRefusal is the whole error the Hermes queue client
@@ -35,14 +38,11 @@ func hermesUnsupportedRecord(agent, process *value.Value, nativeID string) *valu
 		"native_session_id", nativeID)
 }
 
-// hermesQueueRefused reports whether the Hermes queue cannot take a wake for
+// hermesQueueRefused reports whether the Hermes queue refused a wake for
 // this exact native session in this exact agent execution and process. The
 // recorded refusal lasts until the session's next turn starts: that turn
 // may bind a messaging route, so the watcher asks again after it.
 func hermesQueueRefused(state, process *value.Value, nativeID string) bool {
-	if hermesLocalSessionID.MatchString(nativeID) {
-		return true
-	}
 	if nativeID == "" || state == nil || state.Kind != value.Object || process == nil || process.Kind != value.Object {
 		return false
 	}
@@ -51,6 +51,14 @@ func hermesQueueRefused(state, process *value.Value, nativeID string) bool {
 		return false
 	}
 	return nativeEqual(state.Get("hermes_unsupported"), hermesUnsupportedRecord(agent, process, nativeID))
+}
+
+// hermesOrdinaryDelivery reports whether the hook may deliver ordinary
+// context to this Hermes session even though a queue endpoint exists: the
+// queue refused it, or it has the canonical LOCAL shape. The caller still
+// gives a held wake marker precedence.
+func hermesOrdinaryDelivery(state, process *value.Value, nativeID string) bool {
+	return hermesLocalSessionID.MatchString(nativeID) || hermesQueueRefused(state, process, nativeID)
 }
 
 func hermesUnboundRoute(err error) bool {

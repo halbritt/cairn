@@ -2,8 +2,10 @@ package coordination
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -30,11 +32,8 @@ func TestHermesQueueRefusedIsExact(t *testing.T) {
 		nativeID string
 		want     bool
 	}{
-		{"canonical local id", nil, nil, hermesLocalFixtureID, true},
-		{"short local id", nil, nil, hermesLocalFixtureID[:len(hermesLocalFixtureID)-1], false},
-		{"long local id", nil, nil, hermesLocalFixtureID + "0", false},
-		{"uppercase local id", nil, nil, strings.ToUpper(hermesLocalFixtureID[:6]) + hermesLocalFixtureID[6:], false},
-		{"uppercase hex", nil, nil, "local-" + strings.ToUpper(hermesLocalFixtureID[6:]), false},
+		// The shape never counts as a refusal: /handoff can bind it to a route.
+		{"canonical local id without record", nil, nil, hermesLocalFixtureID, false},
 		{"compressed successor without record", nativeMap(), process, "20261218_041500_a1b2c3", false},
 		{"recorded session", recorded, process, retainedNativeID, true},
 		{"another native session", recorded, process, "20261218_041500_a1b2c3", false},
@@ -51,6 +50,25 @@ func TestHermesQueueRefusedIsExact(t *testing.T) {
 		if got := hermesQueueRefused(tc.state, tc.process, tc.nativeID); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
+		// Ordinary delivery covers every refusal, plus the canonical shape.
+		if got := hermesOrdinaryDelivery(tc.state, tc.process, tc.nativeID); got != (tc.want || tc.nativeID == hermesLocalFixtureID) {
+			t.Errorf("%s: ordinary delivery %v", tc.name, got)
+		}
+	}
+	for _, shape := range []struct {
+		id   string
+		want bool
+	}{
+		{hermesLocalFixtureID, true},
+		{hermesLocalFixtureID[:len(hermesLocalFixtureID)-1], false},
+		{hermesLocalFixtureID + "0", false},
+		{strings.ToUpper(hermesLocalFixtureID[:6]) + hermesLocalFixtureID[6:], false},
+		{"local-" + strings.ToUpper(hermesLocalFixtureID[6:]), false},
+		{"x" + hermesLocalFixtureID, false},
+	} {
+		if got := hermesOrdinaryDelivery(nil, nil, shape.id); got != shape.want {
+			t.Errorf("shape %q: got %v, want %v", shape.id, got, shape.want)
+		}
 	}
 }
 
@@ -59,7 +77,9 @@ func newHermesRouteFixture(t *testing.T, mode string) (*retainedWakeFixture, *at
 	f := newRetainedWakeFixture(t, "hermes")
 	var submissions atomic.Int32
 	f.serveAt(t, filepath.Join("/tmp", fmt.Sprintf("cairn-hermes-%d.sock", f.peer.PID)), func(conn net.Conn) error {
-		return serveHermesUnavailableFixture(conn, &submissions, func() string { return mode })
+		// The native id is read per connection, after a test sets it.
+		return serveHermesUnavailableFixture(conn, nativeText(f.agent.Get("native_session_id")), &submissions,
+			func() string { return mode })
 	})
 	writeProcessFixture(t, f.procRoot, processFixture{
 		pid: f.peer.PID, parent: 1, start: f.peer.Start, comm: "hermes", exe: "/usr/bin/hermes", argv: []string{"hermes"},
@@ -144,22 +164,52 @@ func TestWatchHermesOtherRefusalsRecordNothing(t *testing.T) {
 	}
 }
 
-// A canonical LOCAL session id never gets a Hermes queue wake, even with a
-// live endpoint, and the hook delivers at its next turn.
-func TestWatchHermesLocalSessionIsNeverSubmitted(t *testing.T) {
+// A canonical LOCAL id that /handoff bound to a Telegram or Signal route
+// still gets its native queue wake: the shape never stops the watcher from
+// asking. The held marker then owns admission, so ordinary delivery does not
+// duplicate it.
+func TestWatchHermesHandedOffLocalSessionGetsNativeWake(t *testing.T) {
 	f, submissions := newHermesRouteFixture(t, "started")
 	f.agent.Set("native_session_id", value.Text(hermesLocalFixtureID))
 	f.seed(t, f.peer)
 	state := unavailableWakeCycle(t, f, time.Minute, "")
-	unavailableWakeCycle(t, f, time.Minute, "")
-	if submissions.Load() != 0 || value.Truth(state.Get("idle_wake")) {
-		t.Fatalf("LOCAL session got a queue wake: %d submissions, state %v", submissions.Load(), state)
+	marker := state.Get("idle_wake")
+	if submissions.Load() != 1 || !value.SameText(marker.Get("status"), "submitted") ||
+		!value.SameText(marker.Get("native_id"), hermesLocalFixtureID) || state.Get("hermes_unsupported") != nil {
+		t.Fatalf("handed-off LOCAL id did not get its native wake: %d submissions, state %v", submissions.Load(), state)
 	}
-	if !value.SameText(state.Get("wake_refusal").Get("reason"), hermesNextTurnReason) {
-		t.Fatalf("LOCAL refusal reason: %v", state.Get("wake_refusal"))
+	if !hookOwnsAdmission(t, f, state) {
+		t.Fatal("ordinary delivery could duplicate the submitted native wake")
+	}
+	unavailableWakeCycle(t, f, time.Minute, "")
+	if submissions.Load() != 1 {
+		t.Fatalf("submitted wake was resent: %d", submissions.Load())
+	}
+}
+
+// An unbound canonical LOCAL id gets one refused probe, then waits for its
+// next turn.
+func TestWatchHermesUnboundLocalSessionProbesOnce(t *testing.T) {
+	f, submissions := newHermesRouteFixture(t, "unbound")
+	f.agent.Set("native_session_id", value.Text(hermesLocalFixtureID))
+	f.seed(t, f.peer)
+	before, err := f.cli.read(f.path, SiteSessionRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hookOwnsAdmission(t, f, before) {
+		t.Fatal("a LOCAL session's TurnStart could not deliver before any watcher attempt")
+	}
+	var state *value.Value
+	for range 3 {
+		state = unavailableWakeCycle(t, f, time.Minute, "")
+	}
+	if submissions.Load() != 1 || value.Truth(state.Get("idle_wake")) ||
+		!value.SameText(state.Get("wake_refusal").Get("reason"), hermesNextTurnReason) {
+		t.Fatalf("unbound LOCAL id: %d submissions, state %v", submissions.Load(), state)
 	}
 	if hookOwnsAdmission(t, f, state) {
-		t.Fatal("hook suppresses ordinary delivery for a LOCAL session")
+		t.Fatal("hook suppresses ordinary delivery for an unbound LOCAL session")
 	}
 }
 
@@ -266,4 +316,104 @@ func TestHookHermesTurnStartDropsRefusal(t *testing.T) {
 	if err != nil || after.Get("hermes_unsupported") != nil {
 		t.Fatalf("TurnStart kept the refusal: %v %v", after, err)
 	}
+}
+
+// newHermesSocketScenario runs real Hermes hooks with idle wakeups enabled
+// and a live queue socket for the session's process, as a gateway has.
+func newHermesSocketScenario(t *testing.T, nativeID string) (*agyIdleScenario, func(string) string) {
+	t.Helper()
+	sc := newIdleScenario(t, "hermes", nativeID)
+	raw, err := os.ReadFile(sc.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg["idle_wakeup"] = true
+	if raw, err = json.Marshal(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sc.cfgPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The endpoint is keyed by this test process's own pid, so it names no
+	// other process's socket.
+	pid := os.Getpid()
+	sc.cli.Host.OwnerProcess = func(_, _ *value.Value) (*value.Value, error) {
+		return nativeMap("pid", pid, "start", 9876, "state", "S", "parent", 1, "boot", "boot-1"), nil
+	}
+	path := filepath.Join("/tmp", fmt.Sprintf("cairn-hermes-%d.sock", pid))
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close(); _ = os.Remove(path) })
+	return sc, func(turn string) string {
+		return fmt.Sprintf(`{"session_id":%q,"cwd":%q,"host_pid":%d,"model":"m","turn_id":%q}`, nativeID, sc.root, pid, turn)
+	}
+}
+
+func (sc *agyIdleScenario) statePath(t *testing.T) (string, *value.Value) {
+	t.Helper()
+	matches, _ := filepath.Glob(filepath.Join(sc.stateDir, "*.json"))
+	for _, candidate := range matches {
+		if v, err := sc.cli.read(candidate, SiteSessionRead); err == nil && v != nil && v.Get("agent") != nil {
+			return candidate, v
+		}
+	}
+	t.Fatal("no session state")
+	return "", nil
+}
+
+// With a live queue endpoint, a canonical LOCAL session's TurnStart delivers
+// ordinary context before any watcher attempt; a messaging-shaped session
+// keeps native ownership as before; and a held wake marker blocks ordinary
+// delivery for the LOCAL session and stays in place.
+func TestHookHermesLocalTurnStartWithQueueEndpoint(t *testing.T) {
+	t.Run("local delivers", func(t *testing.T) {
+		sc, payload := newHermesSocketScenario(t, hermesLocalFixtureID)
+		sc.run(t, "TurnStart", payload("t1"))
+		sc.run(t, "TurnEnd", payload("t1"))
+		sc.pending = 1
+		out, _ := sc.run(t, "TurnStart", payload("t2"))
+		if !sc.delivered(t) || !strings.Contains(fmt.Sprint(out), "additionalContext") {
+			t.Fatalf("LOCAL TurnStart did not deliver before a watcher attempt: %v", out)
+		}
+	})
+	t.Run("messaging keeps native ownership", func(t *testing.T) {
+		sc, payload := newHermesSocketScenario(t, "20261218_041500_a1b2c3d4")
+		sc.run(t, "TurnStart", payload("t1"))
+		sc.run(t, "TurnEnd", payload("t1"))
+		sc.pending = 1
+		claims := sc.claims
+		sc.run(t, "TurnStart", payload("t2"))
+		if sc.claims != claims || sc.delivered(t) {
+			t.Fatal("a messaging-shaped session lost native queue ownership")
+		}
+	})
+	t.Run("held marker blocks and stays", func(t *testing.T) {
+		sc, payload := newHermesSocketScenario(t, hermesLocalFixtureID)
+		sc.run(t, "TurnStart", payload("t1"))
+		sc.run(t, "TurnEnd", payload("t1"))
+		path, state := sc.statePath(t)
+		ref, err := sc.cli.sessionRef(state.Get("agent"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker := nativeMap("delivery_id", "55555555-5555-4555-8555-555555555555", "session", ref,
+			"transport", "hermes-queue", "native_id", hermesLocalFixtureID, "status", "uncertain", "attempted_at", 1.0)
+		state.Set("idle_wake", marker)
+		if err := sc.cli.writeState(path, state); err != nil {
+			t.Fatal(err)
+		}
+		sc.pending = 1
+		claims := sc.claims
+		sc.run(t, "TurnStart", payload("t2"))
+		_, after := sc.statePath(t)
+		if sc.claims != claims || sc.delivered(t) || !nativeEqual(after.Get("idle_wake"), marker) {
+			t.Fatalf("held marker did not keep ownership or was lost: claims %d, marker %v", sc.claims-claims, after.Get("idle_wake"))
+		}
+	})
 }

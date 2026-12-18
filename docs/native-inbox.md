@@ -92,22 +92,32 @@ them from the process that runs the plugin:
   admits a wake only into a session whose own latest turn bound a Telegram or
   Signal route. Cairn checks the exact session again before admission, and a
   wake left behind by a route reset fails closed.
-- **Gateway LOCAL session.** A CLI, TUI or Desktop session attached to a
-  gateway has no messaging route, and Hermes moves queued LOCAL automation to a
-  compressed or reset successor. Cairn never admits a wake there. The session
-  waits for its next turn, where the TurnStart hook adds pending work as
-  ordinary context for that exact session.
+- **Gateway CLI session.** A CLI attached to a gateway runs as a LOCAL session
+  with no messaging route, and Hermes moves queued LOCAL automation to a
+  compressed or reset successor, so the plugin refuses a Cairn wake there.
+  The session waits for its next turn, where the TurnStart hook adds pending
+  work as ordinary context for that exact session.
 
-Cairn recognises the LOCAL case in two ways:
+An unbound TUI or Desktop session does not stay idle between turns. The plugin
+sends TurnEnd only for the `cli` platform or a bound messaging route, so these
+sessions end each turn with SessionEnd, and their next TurnStart starts their
+presence again. The rest of this section covers CLI sessions.
+
+Cairn recognises an unbound CLI session in two ways:
 
 - A canonical LOCAL session ID, `local-` followed by 64 lowercase hex digits.
-  No messaging or CLI session has that shape.
+  The ID records where the session began, not where it runs now: `/handoff`
+  keeps the same ID when it moves the conversation onto a Telegram or Signal
+  route, which then takes native wakes. So the shape never stops the watcher
+  from asking the queue. It only lets TurnStart deliver ordinary context
+  before any watcher attempt.
 - The plugin's definite refusal, given before it records or admits anything:
   exactly `SESSION_NOT_FOUND: gateway session has no authorized bound messaging
   route`. The watcher keeps it in session state as `hermes_unsupported`: agent,
   execution, process ID, start time, boot ID and native session ID. It covers
-  only that exact session and execution. A compressed successor has an
-  ordinary timestamped ID, so it is asked once again.
+  only that exact session and execution, and it stops further watcher
+  attempts there. A compressed successor has an ordinary timestamped ID, so it
+  is asked once again.
 
 The refusal can be transient: a messaging turn that starts while the gateway
 is not accepting injections binds no route. The record therefore lasts only

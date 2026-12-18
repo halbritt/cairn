@@ -262,7 +262,7 @@ func (c *CLI) nativeWakeOwnsAdmission(ctx context.Context, config, state, wakeBi
 	// A retained wake marker of any status still owns admission, so a
 	// refusal never lets ordinary delivery duplicate a submitted wake.
 	if _, ok := wake.SelectHermesQueueEndpoint(harness, procRef); ok && (value.Truth(idleWake) ||
-		!hermesQueueRefused(state, procVal, nativeText(state.Get("agent").Get("native_session_id")))) {
+		!hermesOrdinaryDelivery(state, procVal, nativeText(state.Get("agent").Get("native_session_id")))) {
 		return true, opencodeReplay, nil
 	}
 	if harness == "opencode" {

@@ -27,7 +27,7 @@ func TestWatchNativeUnavailableThenRecovers(t *testing.T) {
 				argv = []string{"codex", "app-server", "--listen", "unix://" + filepath.Join(f.root, "s")}
 			} else {
 				f.serveAt(t, filepath.Join("/tmp", fmt.Sprintf("cairn-hermes-%d.sock", f.peer.PID)), func(conn net.Conn) error {
-					return serveHermesUnavailableFixture(conn, &submissions, func() string {
+					return serveHermesUnavailableFixture(conn, retainedNativeID, &submissions, func() string {
 						if recovered.Load() {
 							return "started"
 						}
@@ -125,7 +125,7 @@ func TestWatchNativeUncertainSubmissionDoesNotResend(t *testing.T) {
 			argv := []string{"hermes"}
 			if harness == "hermes" {
 				f.serveAt(t, filepath.Join("/tmp", fmt.Sprintf("cairn-hermes-%d.sock", f.peer.PID)), func(conn net.Conn) error {
-					return serveHermesUnavailableFixture(conn, &submissions, func() string { return mode })
+					return serveHermesUnavailableFixture(conn, retainedNativeID, &submissions, func() string { return mode })
 				})
 			} else {
 				lostResponse := errors.New("fixture lost response")
@@ -311,7 +311,7 @@ func unavailableWakeCycle(t *testing.T, f *retainedWakeFixture, elapsed time.Dur
 	return state
 }
 
-func serveHermesUnavailableFixture(conn net.Conn, submissions *atomic.Int32, mode func() string) error {
+func serveHermesUnavailableFixture(conn net.Conn, nativeID string, submissions *atomic.Int32, mode func() string) error {
 	var req struct {
 		ID     int            `json:"id"`
 		Method string         `json:"method"`
@@ -320,7 +320,7 @@ func serveHermesUnavailableFixture(conn net.Conn, submissions *atomic.Int32, mod
 	if err := json.NewDecoder(conn).Decode(&req); err != nil {
 		return err
 	}
-	if req.Method != "session/queue_message" || req.Params["session_id"] != retainedNativeID ||
+	if req.Method != "session/queue_message" || req.Params["session_id"] != nativeID ||
 		req.Params["delivery_id"] != stage2Delivery || req.Params["client_id"] != stage2Delivery {
 		return fmt.Errorf("unexpected Hermes request identity: %+v", req)
 	}
