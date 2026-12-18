@@ -45,7 +45,11 @@ func (w *singleWakeFixture) post(t *testing.T, kind, campaign string) AgentEvent
 func (w *singleWakeFixture) deliveries(t *testing.T, eventID string) map[string]AgentDelivery {
 	t.Helper()
 	out := map[string]AgentDelivery{}
-	for _, d := range w.f.status(eventID).Deliveries {
+	st, err := w.rootView.AgentEventStatus(context.Background(), EventStatusRequest{EventID: eventID}, w.f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range st.Deliveries {
 		out[d.Consumer] = d
 	}
 	return out
