@@ -168,6 +168,13 @@ func expireCapturePending(config *value.Value, held *ownedPending, reason string
 	held.file.Close()
 }
 
+// unlock lets the marker go without removing it.
+func (p *ownedPending) unlock() {
+	if p != nil {
+		p.file.Close()
+	}
+}
+
 // release removes the marker and then unlocks it.
 func (p *ownedPending) release() {
 	if p == nil {

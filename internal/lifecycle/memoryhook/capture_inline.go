@@ -320,18 +320,13 @@ func runInlineCapture(ctx context.Context, config *value.Value) bool {
 	if own == nil {
 		return true
 	}
-	defer own.release()
-	job, event, handed, ok := readInlineCapture(config)
-	if !ok {
-		// Without the pipe nothing was handed here: a launch that lost the
-		// descriptor leaves the event to the hook's next launch.
-		if handed {
-			recordCaptureProblem(config, captureProblemFor(pendingProblemJob(own.marker), "a background worker could not read the dialogue its hook handed it"))
-		}
-		return true
-	}
-	if job.Session != own.marker.Session || job.Harness != own.marker.Harness {
-		recordCaptureProblem(config, captureProblemFor(pendingProblemJob(own.marker), "a background worker was handed another session's dialogue"))
+	job, event, _, ok := readInlineCapture(config)
+	if !ok || job.Session != own.marker.Session || job.Harness != own.marker.Harness {
+		// Until it reports, the worker has not taken the event: it leaves
+		// the marker to its hook, which launches another worker with it
+		// or warns, or to the next session start if the hook stopped
+		// waiting. So a launch that lost its descriptor loses no event.
+		own.unlock()
 		return true
 	}
 	reportCaptureStarted()
@@ -341,7 +336,7 @@ func runInlineCapture(ctx context.Context, config *value.Value) bool {
 	for olderCapturePending(config, own, time.Now()) {
 		select {
 		case <-ctx.Done():
-			recordCaptureProblem(config, captureProblemFor(job, "it waited for an earlier save of the session until its worker had to stop"))
+			finishInlineCapture(config, own, job, "it waited for an earlier save of the session until its worker had to stop")
 			return true
 		case <-time.After(capturePendingPoll):
 		}
@@ -360,11 +355,21 @@ func runInlineCapture(ctx context.Context, config *value.Value) bool {
 			}
 			reason = "it was tried " + strconv.Itoa(attempt) + " times: " + reason
 		}
-		if reason != "" {
-			recordCaptureProblem(config, captureProblemFor(job, reason))
-		}
+		finishInlineCapture(config, own, job, reason)
 		return true
 	}
+}
+
+// finishInlineCapture ends a worker that took its event. A save is done
+// with its marker; a failed one is too once its warning is recorded. When
+// the warning cannot be recorded the marker stays, unheld, so the next
+// session start warns about it, as for an expired handoff.
+func finishInlineCapture(config *value.Value, own *ownedPending, job *captureJob, reason string) {
+	if reason == "" || recordCaptureProblem(config, captureProblemFor(job, reason)) != "" {
+		own.release()
+		return
+	}
+	own.unlock()
 }
 
 // readInlineCapture reads and checks the event on descriptor 4. The job it

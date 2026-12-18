@@ -7,6 +7,7 @@ import (
 	"flag"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -263,6 +264,9 @@ func TestCaptureInlineHelperProcess(t *testing.T) {
 		os.Exit(2)
 	}
 	switch args[1] {
+	case "worker": // the worker itself, up to its save
+		runInlineCapture(context.Background(), config)
+		os.Exit(0)
 	case "stall":
 		time.Sleep(3 * time.Second)
 		os.Exit(0)
@@ -597,4 +601,82 @@ func TestExpiredInlineHandoffIsWarnedNotSaved(t *testing.T) {
 		t.Fatalf("a held marker was swept: %+v", entries)
 	}
 	f.Close()
+}
+
+// A worker that has not reported leaves its marker for another launch or a
+// warning: one that lost its event descriptor, or was handed another
+// session's event, ends without taking or removing it.
+func TestInlineWorkerThatDidNotTakeItsEventKeepsTheMarker(t *testing.T) {
+	dir := t.TempDir()
+	config := inlineConfig(dir, "opencode")
+	argv := []string{os.Args[0], "-test.run=^TestCaptureInlineHelperProcess$", "--", "capture-inline-helper", "worker", filepath.Join(dir, "marker")}
+	// Handed another session's event.
+	other, err := createCapturePending(config, "ses_other", "SessionEnd", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launchInlineCaptureWorker(argv, []string{capturePendingEnv + "=" + other}, inlinePayload(t, dir, 2), time.Now().Add(10*time.Second)); !errors.Is(err, errCaptureNotStarted) {
+		t.Fatalf("another session's event: %v", err)
+	}
+	// Without its descriptor.
+	lost, _ := createCapturePending(config, "ses_launch", "SessionEnd", time.Now())
+	process := exec.Command(argv[0], argv[1:]...)
+	process.Env = []string{captureInlineEnv + "=4", capturePendingEnv + "=" + lost}
+	if err := process.Run(); err != nil {
+		t.Fatalf("worker without its descriptor: %v", err)
+	}
+	entries := capturePendingEntries(config)
+	if len(entries) != 2 || entries[0].owned || entries[1].owned {
+		t.Fatalf("markers %+v", entries)
+	}
+	problems, _ := captureProblemsDir(config)
+	if names := captureProblemNames(problems); len(names) != 0 {
+		t.Fatalf("the worker warned for its hook: %v", names)
+	}
+	// A next launch can still take the event with the marker.
+	if own := ownCapturePending(config, lost); own == nil {
+		t.Fatal("the marker could not be taken again")
+	} else {
+		own.release()
+	}
+}
+
+// A worker that took its event and failed keeps its marker when the
+// warning cannot be recorded, so the next session start warns; once the
+// warning is recorded the marker goes. A save removes it.
+func TestInlineSaveFailureWarningIsKeptForTheNextStart(t *testing.T) {
+	config := inlineConfig(t.TempDir(), "hermes")
+	job := &captureJob{Harness: "hermes", Session: "ses_fail"}
+	job.Event, _ = json.Marshal(map[string]string{"hook_event_name": "PreCompact"})
+	problems, _ := captureProblemsDir(config)
+	if err := os.MkdirAll(filepath.Dir(problems), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(problems, nil, 0o600); err != nil { // storage fails
+		t.Fatal(err)
+	}
+	name, _ := createCapturePending(config, "ses_fail", "PreCompact", time.Now().Add(-capturePendingStart-time.Second))
+	dir, _ := capturePendingDir(config)
+	finishInlineCapture(config, lockCapturePending(filepath.Join(dir, name), unix.LOCK_EX), job, "the selector failed")
+	if entries := capturePendingEntries(config); len(entries) != 1 || entries[0].owned {
+		t.Fatalf("marker not kept: %+v", entries)
+	}
+	if err := os.Remove(problems); err != nil {
+		t.Fatal(err)
+	}
+	sweepCapturePending(config, time.Now())
+	if names := captureProblemNames(problems); len(names) != 1 || len(capturePendingEntries(config)) != 0 {
+		t.Fatalf("warnings %v, markers %+v", names, capturePendingEntries(config))
+	}
+	// A failure whose warning is recorded, and a save, are done with it.
+	for _, reason := range []string{"the selector failed", ""} {
+		name, _ := createCapturePending(config, "ses_fail", "PreCompact", time.Now())
+		finishInlineCapture(config, lockCapturePending(filepath.Join(dir, name), unix.LOCK_EX), job, reason)
+		if entries := capturePendingEntries(config); len(entries) != 0 {
+			t.Fatalf("%q: marker kept after %d warnings: %+v", reason, len(captureProblemNames(problems)), entries)
+		}
+	}
+	if names := captureProblemNames(problems); len(names) != 2 {
+		t.Fatalf("warnings %v", names)
+	}
 }
