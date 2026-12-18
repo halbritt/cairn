@@ -447,6 +447,17 @@ func (s Service) upgradeUnbound(ctx context.Context, opts InstallOptions, rec in
 	return err
 }
 
+// checkedCapture reports whether the checked capture launcher accepts this
+// harness (memoryhost.checkedCaptureCell). It refuses Muse and Antigravity, so
+// those installations must never report capture, even with the Claude CLI.
+func checkedCapture(h installation.Harness) bool {
+	switch h {
+	case installation.HarnessClaude, installation.HarnessCodex, installation.HarnessOpenCode, installation.HarnessHermes:
+		return true
+	}
+	return false
+}
+
 func (s Service) installResult(ctx context.Context, h harness, rec installation.Record, p publication) (InstallResult, error) {
 	commands, err := p.hooks()
 	if err != nil {
@@ -461,9 +472,12 @@ func (s Service) installResult(ctx context.Context, h harness, rec installation.
 		result.HookCommands = append(result.HookCommands, command)
 	}
 	slices.Sort(result.HookCommands)
-	if rec.Roles.Capture {
+	switch {
+	case result.Capture:
 		result.CaptureInfo = "Capture invokes the Claude command-line program with an excerpt of the conversation at compaction or session end."
-	} else {
+	case !checkedCapture(rec.Harness):
+		result.CaptureInfo = "Capture is off: the installed " + string(rec.Harness) + " hooks do not save notes yet."
+	default:
 		result.CaptureInfo = "Capture is off."
 	}
 	return result, nil
@@ -606,7 +620,7 @@ func (s Service) prepare(ctx context.Context, rec *installation.Record, opts Ins
 				return errors.New("retained Cairn binding differs from the selected account or profiles")
 			}
 			rec.Generation, rec.Binding, rec.StateDir = &gen, info.Binding, info.StateDir
-			rec.Roles = installation.Roles{Recall: true, Inbox: true, Capture: old.capture && info.ClaudeCLI != ""}
+			rec.Roles = installation.Roles{Recall: true, Inbox: true, Capture: checkedCapture(rec.Harness) && old.capture && info.ClaudeCLI != ""}
 			return nil
 		}
 	}
@@ -623,7 +637,7 @@ func (s Service) prepare(ctx context.Context, rec *installation.Record, opts Ins
 	if rec.Access != installation.AccessReadOnly {
 		rec.Roles.Recall = old.recall || len(old.edits)+len(old.paths) == 0
 		rec.Roles.Inbox = rec.Access == installation.AccessMessaging && (coordRaw != nil || len(old.edits)+len(old.paths) == 0 || old.wrapper)
-		rec.Roles.Capture = rec.Harness != installation.HarnessAgy &&
+		rec.Roles.Capture = checkedCapture(rec.Harness) &&
 			((memRaw == nil && len(old.edits)+len(old.paths) == 0 && opts.ClaudeCLI != "") || (old.capture && mem.Claude != ""))
 	}
 	memoryState := mem.StateDir

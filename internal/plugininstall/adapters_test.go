@@ -1005,3 +1005,39 @@ func TestPluginHermesPackagesSendNativeEvents(t *testing.T) {
 		}
 	}
 }
+
+// CAIRN-1154: the checked capture launcher refuses Muse, so a fresh or
+// migrated Muse installation must not be told it captures, even when the
+// Claude command-line program is available.
+func TestPluginMuseNeverReportsCapture(t *testing.T) {
+	for _, migrated := range []bool{false, true} {
+		t.Run(fmt.Sprint("migrated=", migrated), func(t *testing.T) {
+			f := newAdapterFixture(t, installation.HarnessMuse, false)
+			if f.Opts.ClaudeCLI == "" {
+				t.Fatal("fixture must offer the Claude CLI")
+			}
+			if migrated {
+				installAdapterLegacy(t, f, false)
+			}
+			result, err := f.Svc.Install(t.Context(), f.Opts)
+			if err != nil || result.Capture || result.CaptureInfo != "Capture is off: the installed muse hooks do not save notes yet." {
+				t.Fatalf("Muse install reported capture: %+v %v", result, err)
+			}
+			rec, err := f.Svc.Store.Load(result.ID)
+			if err != nil || rec.Roles.Capture {
+				t.Fatalf("Muse record has the capture role: %+v %v", rec.Roles, err)
+			}
+			// A record written before this check still shows capture off.
+			if _, err := f.Svc.Store.Update(result.ID, func(r *installation.Record) error {
+				r.Roles.Capture = true
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			status, err := f.Svc.ListStatus(t.Context())
+			if err != nil || len(status) != 1 || status[0].Capture {
+				t.Fatalf("Muse status reported capture: %+v %v", status, err)
+			}
+		})
+	}
+}

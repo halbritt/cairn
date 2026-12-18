@@ -649,7 +649,7 @@ func (s Service) status(ctx context.Context, h harness, rec installation.Record)
 	status := Status{
 		ID: rec.ID, Target: Target{Harness: rec.Harness, Home: rec.Home}, State: rec.State,
 		Connection: rec.Connection, Access: rec.Access, Recall: rec.Roles.Recall,
-		Inbox: rec.Roles.Inbox, Capture: rec.Roles.Capture, Legacy: []string{},
+		Inbox: rec.Roles.Inbox, Capture: rec.Roles.Capture && checkedCapture(rec.Harness), Legacy: []string{},
 		IdleWake: "No idle wake registration was found for this account.",
 	}
 	var journal journal
