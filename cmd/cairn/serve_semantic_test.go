@@ -59,7 +59,11 @@ func TestServeDefaultRustSemanticConfigAndOptOut(t *testing.T) {
 	want := writeServeRustFixture(t, dir)
 	raw, _ := json.Marshal(want)
 	activePath := filepath.Join(rustDir, "active-embed.json")
-	if err := os.WriteFile(activePath, raw, 0o640); err != nil {
+	if err := os.WriteFile(activePath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A restrictive umask must not turn this negative case into a valid file.
+	if err := os.Chmod(activePath, 0o640); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := resolveServeRustConfig(dir, "", true); core.Code(err) != "INVALID_REQUEST" {

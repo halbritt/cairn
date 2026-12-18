@@ -732,7 +732,16 @@ func TestMachineEnrollRefusals(t *testing.T) {
 		}
 	})
 	t.Run("foreign token file mode", func(t *testing.T) {
-		err := run(t, func(h, _ string) { _ = os.WriteFile(filepath.Join(h, "hosted-agent.token"), []byte("x\n"), 0644) })
+		err := run(t, func(h, _ string) {
+			path := filepath.Join(h, "hosted-agent.token")
+			if err := os.WriteFile(path, []byte("x\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// Exercise the unsafe mode even under an owner-only umask.
+			if err := os.Chmod(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		})
 		if core.Code(err) != "INVALID_REQUEST" || !strings.Contains(err.Error(), "owner-only") {
 			t.Fatal(err)
 		}
