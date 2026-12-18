@@ -37,7 +37,12 @@ What it shows, numbered as in the plugin design's real-client check:
 
 Negative controls include a disabled plugin, unapproved hooks, a shared
 identity, swapped writers and senders, and a changed file after undo.
-Idle wake and capture are separate checks.
+Idle wake is a separate opt-in run. Set CAIRN_PLUGIN_CLIENT_IDLE=smoke
+for one idle request per selected harness, or =hour for the gated mixed
+five-worker run. Codex idle mode requires Python websocket-client and a
+queue-capable Codex binary. Claude idle mode requires a Claude binary
+that can load the local development channel with the disposable account's
+loopback provider and traffic settings. Capture is outside this check.
 """
 import json
 import os
@@ -380,29 +385,40 @@ def codex_provider(model):
 
 
 class Fixture:
-    def __init__(self, binary):
+    def __init__(self, binary, *, idle_roles=()):
         self.cluster = disposable_host.ProvidedCluster.from_environment()
-        self.root = self.cluster.root / "plugin-clients"
-        self.root.mkdir(mode=0o700)
-        self.repo = "fixture:plugin-clients"
-        home = self.root / "cairn"
-        home.mkdir(mode=0o700)
-        (home / "event-profiles").mkdir(mode=0o700)
-        roles = ("sender", *CLIENTS)
-        self.host = disposable_host.DisposableHost.start(
-            self.cluster, binary=binary, repo=self.repo, database="cairn_plugin_clients", home=home,
-            # A named hosted profile: event-profiles/NAME.token for agent/NAME.
-            roles=roles, token_name=lambda role: f"event-profiles/{self.profile(role)}.token",
-            socket_path=home / "api.sock", principals=lambda role: "agent/" + self.profile(role))
+        # Unix endpoints and a persistent workspace need short, stable paths
+        # for the full idle run, even when the database build path is deep.
+        if idle_roles:
+            self.outside = Path(tempfile.mkdtemp(prefix="cpi-", dir="/tmp"))
+        try:
+            self.root = (self.outside if idle_roles else self.cluster.root) / "plugin-clients"
+            self.root.mkdir(mode=0o700)
+            self.repo = "fixture:plugin-clients"
+            home = self.root / "cairn"
+            home.mkdir(mode=0o700)
+            (home / "event-profiles").mkdir(mode=0o700)
+            roles = ("sender", *(idle_roles or CLIENTS))
+            self.host = disposable_host.DisposableHost.start(
+                self.cluster, binary=binary, repo=self.repo, database="cairn_plugin_clients", home=home,
+                # A named hosted profile: event-profiles/NAME.token for agent/NAME.
+                roles=roles, token_name=lambda role: f"event-profiles/{self.profile(role)}.token",
+                socket_path=home / "api.sock", principals=lambda role: "agent/" + self.profile(role))
+        except BaseException:
+            if idle_roles:
+                shutil.rmtree(self.outside)
+            raise
         self.binary = Path(binary).resolve()
         # Work directories sit outside every real home: the installer and the
         # clients read settings and instructions from the project's parents.
-        self.outside = Path(tempfile.mkdtemp(prefix="cairn-plugin-clients-",
-                                             dir=os.environ.get("XDG_RUNTIME_DIR") or None))
+        if not idle_roles:
+            self.outside = Path(tempfile.mkdtemp(prefix="cairn-plugin-clients-",
+                                                 dir=os.environ.get("XDG_RUNTIME_DIR") or None))
         require(not str(self.outside).startswith(str(Path.home()) + os.sep), f"work under home: {self.outside}")
-        self.host.agent("sender", "create", dict(request_id=str(uuid.uuid4()), draft=dict(
-            kind="note", body=NOTE, scope=dict(repo=self.repo, task_id="*", run_id="*"),
-            claim_type="self", sensitivity="shareable")))
+        if not idle_roles:
+            self.host.agent("sender", "create", dict(request_id=str(uuid.uuid4()), draft=dict(
+                kind="note", body=NOTE, scope=dict(repo=self.repo, task_id="*", run_id="*"),
+                claim_type="self", sensitivity="shareable")))
 
     @staticmethod
     def profile(role):
@@ -942,6 +958,11 @@ def selected_clients():
 
 
 def check(binary):
+    idle = os.environ.get("CAIRN_PLUGIN_CLIENT_IDLE", "")
+    if idle:
+        from plugin_client_idle import check_idle
+
+        return check_idle(Fixture, binary, selected_clients(), idle)
     programs = selected_clients()
     fixture = Fixture(binary)
     results = dict(not_covered=["idle wake", "capture"])

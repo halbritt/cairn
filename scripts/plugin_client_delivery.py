@@ -119,8 +119,9 @@ def snapshot(paths):
 class Account:
     """An empty user home, account home and work directory for one part."""
 
-    def __init__(self, fixture, client, binary, part):
+    def __init__(self, fixture, client, binary, part, *, role=None):
         self.fixture, self.client, self.part = fixture, client, part
+        self.role = role or client
         self.user = fixture.root / f"{client}-{part}-user"
         self.account = self.user / ("." + client)
         self.work = fixture.outside / f"{client}-{part}-work"
@@ -158,7 +159,7 @@ class Account:
 
     def install(self):
         envelope, _ = self.cairn("plugin", "install", self.client, "--home", str(self.account),
-                                 "--profile", self.fixture.profile(self.client), "--collection", self.fixture.repo)
+                                 "--profile", self.fixture.profile(self.role), "--collection", self.fixture.repo)
         return envelope["data"]
 
     def status(self, install_id):
@@ -327,7 +328,7 @@ class Inbox:
 
 
 class ClaudeProvider:
-    def __init__(self, inbox):
+    def __init__(self, inbox, *, marker="DELIVERYMARK", tool_ids=None):
         self.inbox, self.results, self.failures = inbox, {}, []
         provider = self
 
@@ -344,7 +345,7 @@ class ClaudeProvider:
                 if "/messages" not in self.path or "count_tokens" in self.path:
                     return self.reply(b'{"input_tokens":1}', "application/json")
                 text = json.dumps(body)
-                if "DELIVERYMARK" not in text:
+                if marker is not None and marker not in text:
                     return self.reply(response_events("msg_side", body.get("model", "x"), dict(type="text", text="Fixture.")))
                 for message in body.get("messages") or []:
                     for block in message.get("content") or [] if isinstance(message.get("content"), list) else []:
@@ -354,7 +355,7 @@ class ClaudeProvider:
                     action, command = provider.inbox.step(text, provider.results)
                     if command:
                         require("Bash" in [t.get("name") for t in body.get("tools") or []], "Bash is not offered")
-                        ident = "source" if action == "read" else "completion"
+                        ident = tool_ids(action) if tool_ids else ("source" if action == "read" else "completion")
                         block = dict(type="tool_use", id=ident, name="Bash",
                                      input=dict(command=command, description="Fixture inbox step"))
                     else:

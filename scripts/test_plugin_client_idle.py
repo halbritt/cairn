@@ -1,0 +1,256 @@
+"""Offline controls for CAIRN-871; no service or real client is started."""
+from hashlib import sha256
+import json
+from pathlib import Path
+import os
+import queue
+import socket
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+import uuid
+
+from plugin_client_idle import IdleModel, UnixWire, Worker, check_idle, check_identities, consent_key, run_round
+from plugin_client_idle_evidence import TRANSPORT, check_context, observe, prove
+
+
+def identifier():
+    return str(uuid.uuid4())
+
+
+def evidence(harness="codex"):
+    target = dict(agent_id=identifier(), execution_id=identifier())
+    target["inbox"] = "agent/" + target["agent_id"]
+    delivery = dict(delivery_id=identifier(), consumer=target["inbox"], state="handled",
+                    attempts=1, result_id=identifier(), result_version=2)
+    result = dict(record_id=delivery["result_id"], version=2)
+    native = identifier() if harness == "codex" else "claude-channel:" + identifier()
+    profile = "agent/disposable-profile"
+    attempt = dict(agent_id=target["agent_id"], execution_id=target["execution_id"], lease_id=identifier(),
+                   attempt_id=identifier(), delivery_id=delivery["delivery_id"], native_turn_id=native,
+                   finished_at="2026-12-18T00:00:10Z")
+    context = dict(attempt)
+    context["sender"] = "agent/disposable-sender"
+    journal = dict(wake_request_id=identifier(), seen=[sha256(native.encode()).hexdigest()])
+    generation = 1
+    target["database_generation"] = generation
+    scope = dict(agent_id=target["agent_id"], execution_id=target["execution_id"],
+                 delivery_id=delivery["delivery_id"], transport=TRANSPORT[harness],
+                 wake_request_id=journal["wake_request_id"], reporter=profile,
+                 database_generation=generation)
+    phases = [dict(scope, phase="prepare", outcome="prepared", sequence=0, elapsed=8),
+              dict(scope, phase="submit", outcome="queued" if harness == "codex" else "written",
+                   sequence=0, elapsed=9),
+              dict(scope, phase="hook", outcome="observed", sequence=0, elapsed=11)]
+    if harness == "codex":
+        phases.append(dict(scope, phase="start", outcome="started", sequence=1, elapsed=10))
+    reply = dict(result, event_id=identifier(), destination_name=context["sender"], publisher=target["inbox"])
+    facts = dict(delivery=delivery, delivery_count=1, attempts=[attempt], phases=phases, replies=[reply])
+    return facts, target, harness, profile, context, journal, native, result
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_requires_exact_schema_121_chain_for_each_transport(self):
+        for harness in ("codex", "claude"):
+            with self.subTest(harness=harness):
+                args = evidence(harness)
+                summary = prove(*args)
+                self.assertEqual(summary["native_turn_id"], args[-2])
+                self.assertEqual(summary["phase_seconds"]["submit"], 9)
+                self.assertEqual("start" in summary["phase_seconds"], harness == "codex")
+
+    def test_refuses_missing_unavailable_duplicate_or_slow_submit(self):
+        for name, change in {
+            "missing": lambda f: f["phases"].pop(1),
+            "written by different transport": lambda f: f["phases"][1].update(transport="claude-channel"),
+            "unavailable": lambda f: f["phases"][1].update(outcome="unavailable"),
+            "later start": lambda f: f["phases"][3].update(sequence=2),
+            "two wake identities": lambda f: f["phases"][1].update(wake_request_id=identifier()),
+            "different execution": lambda f: f["phases"][1].update(execution_id=identifier()),
+            "different reporter": lambda f: f["phases"][1].update(reporter="agent/elsewhere"),
+            "different generation": lambda f: f["phases"][1].update(database_generation=2),
+            "two callbacks": lambda f: f["phases"].append(dict(f["phases"][2], sequence=1)),
+            "slow submit": lambda f: f["phases"][1].update(elapsed=60.01),
+            "two delivery claims": lambda f: f["delivery"].update(attempts=2),
+            "another native attempt": lambda f: f["attempts"].append(dict(f["attempts"][0], attempt_id=identifier())),
+            "unbound native attempt": lambda f: f["attempts"][0].update(native_turn_id=""),
+            "unsettled native attempt": lambda f: f["attempts"][0].update(finished_at=None),
+            "wrong reply source version": lambda f: f["replies"][0].update(version=3),
+        }.items():
+            with self.subTest(name=name):
+                args = evidence()
+                change(args[0])
+                with self.assertRaises(AssertionError):
+                    prove(*args)
+
+    def test_requires_context_and_native_receipt_for_same_callback(self):
+        args = list(evidence("claude"))
+        args[5]["seen"] = [sha256(b"another turn").hexdigest()]
+        with self.assertRaisesRegex(AssertionError, "journal"):
+            prove(*args)
+
+    def test_hook_receipt_can_flush_after_unprompted_turn_deadline(self):
+        args = evidence()
+        args[0]["phases"][2]["elapsed"] = 75
+        self.assertEqual(prove(*args)["phase_seconds"]["hook"], 75)
+        args[0]["phases"][2]["elapsed"] = 101
+        with self.assertRaisesRegex(AssertionError, "deadline"):
+            prove(*args)
+
+    def test_context_checks_exact_source_version(self):
+        facts, target, _, _, context, _, _, _ = evidence()
+        event = dict(event_id=identifier(), sender=context["sender"], source=dict(record_id=identifier(), version=2))
+        context.update(dict(schema="cairn.session-inbox/1", kind="request", **event), read_input=event["source"])
+        check_context(context, event, facts["delivery"]["delivery_id"], target)
+        context["read_input"] = dict(event["source"], version=1)
+        with self.assertRaises(AssertionError):
+            check_context(context, event, facts["delivery"]["delivery_id"], target)
+
+    def test_read_only_snapshot_validates_its_exact_event_key(self):
+        host = Mock()
+        host.sql.return_value = '{"phases":[]}'
+        event = identifier()
+        self.assertEqual(observe(host, event), {"phases": []})
+        sql = host.sql.call_args.args[0]
+        self.assertIn(f"WHERE e.event_id='{event}'::uuid", sql)
+        self.assertIn("cairn.agent_direct_session_wake_evidence", sql)
+        with self.assertRaises(ValueError):
+            observe(host, "malformed")
+        self.assertEqual(host.sql.call_count, 1)
+
+
+class FixtureTests(unittest.TestCase):
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "requires Linux Unix peer credentials")
+    def test_unix_wire_checks_peer_before_using_connected_socket(self):
+        class WebsocketTimeout(Exception):
+            pass
+
+        websocket = Mock(WebSocketTimeoutException=WebsocketTimeout)
+        with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as listener:
+            endpoint = Path(directory) / "owned.sock"
+            listener.bind(str(endpoint))
+            listener.listen()
+            with patch.dict(sys.modules, websocket=websocket):
+                with self.assertRaisesRegex(AssertionError, "another process"):
+                    UnixWire(endpoint, os.getpid() + 1)
+                websocket.create_connection.assert_not_called()
+                with listener.accept()[0]:
+                    pass
+                wire = UnixWire(endpoint, os.getpid())
+                conn = websocket.create_connection.call_args.kwargs["socket"]
+                with conn, listener.accept()[0]:
+                    wire.send({"id": 1})
+                    wire.ws.send.assert_called_once_with('{"id": 1}')
+                    wire.ws.recv.return_value = '{"result": {"ok": true}}'
+                    self.assertEqual(wire.receive(.5), {"result": {"ok": True}})
+                    wire.ws.recv.side_effect = WebsocketTimeout
+                    with self.assertRaises(queue.Empty):
+                        wire.receive(.5)
+                    wire.close()
+                    wire.ws.shutdown.assert_called_once()
+
+    def test_development_consent_requires_the_selected_fixture_channel(self):
+        self.assertIsNone(consent_key("other-server\n ❯ I am using this for local development"))
+        self.assertIsNone(consent_key("cairn-events\n I am using this for local development"))
+        self.assertEqual(consent_key("cairn-events\n ❯ 1. I am using this for local development"), b"\r")
+        self.assertEqual(consent_key("cairn-events\n I am using this for local development\n ❯ Exit"), b"\x1b[A")
+
+    def test_model_acts_only_on_context_presented_by_the_harness(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir()
+            ctx_path = inbox / "fixture.json"
+            binary = str(root / "cairn")
+            fixture = SimpleNamespace(binary=binary, host=SimpleNamespace(
+                home=root, socket=root / "api.sock", token=lambda role: root / (role + ".token")))
+            model = IdleModel(fixture, SimpleNamespace(client="codex", role="codex-1"), root)
+            _, target, _, _, context, _, _, result = evidence()
+            source = dict(record_id=identifier(), version=2)
+            request = dict(event_id=identifier(), sender=context["sender"], body="selected source", source=source,
+                           target=target, result="selected reply")
+            model.active = request
+            read_argv = [binary, "agent", "--socket", str(root / "api.sock"), "--token-file",
+                         str(root / "codex-1.token"), "history"]
+            context.update(schema="cairn.session-inbox/1", kind="request", event_id=request["event_id"],
+                           source=source, read_input=source, read=read_argv,
+                           finish_reply=[str(root / "launch" / "inbox"), "inbox", "--context",
+                                         str(ctx_path), "finish-reply"])
+            ctx_path.write_text(json.dumps(context))
+            self.assertEqual(model.step("CAIRNIDLEWARMUP", {}), ("end", None))
+            self.assertTrue(model.warm.is_set())
+            self.assertIsNone(model.progress()[0])
+            self.assertEqual(model.step(str(ctx_path), {})[0], "read")
+            self.assertEqual(model.step(str(ctx_path), {}), ("end", None))
+            body = request["body"].encode()
+            version = dict(version=2, body=request["body"], payload_available=True,
+                           body_bytes=len(body), body_sha256=sha256(body).hexdigest())
+            opening = dict(schema="cairn.response/1", ok=True, status="OK",
+                           data=dict(historical=True, record_id=source["record_id"], versions=[version]))
+            receipts = {model.tool_id("read"): dict(exit_code=0, output=json.dumps(opening))}
+            action, command = model.step(str(ctx_path), receipts)
+            self.assertEqual(action, "complete")
+            self.assertIn("selected reply", command)
+            completion = dict(schema="cairn.response/1", ok=True, status="OK",
+                              data=dict(completion_committed=True, reply_committed=True, result=result))
+            receipts[model.tool_id("complete")] = dict(exit_code=0, output=json.dumps(completion))
+            self.assertEqual(model.step(str(ctx_path), receipts), ("end", None))
+            self.assertEqual(model.progress()[1], result)
+
+    def test_hour_does_not_start_if_smoke_fails(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            dummy = root / "test-program"
+            dummy.write_text("offline no process")
+            fixture = Mock(outside=root / "fixture")
+            fixture.outside.mkdir()
+            fixture.host.sql.return_value = "t"
+            factory = Mock(return_value=fixture)
+            workers = [Mock(last={}), Mock(last={})]
+            for idx, item in enumerate(workers):
+                item.name = f"worker-{idx}"
+            with patch("plugin_client_idle.Worker", side_effect=workers) as worker, \
+                    patch("plugin_client_idle.print"), patch("plugin_client_idle.check_identities"), \
+                    patch.dict(sys.modules, websocket=Mock()), \
+                    patch("plugin_client_idle.subprocess.Popen"), patch("plugin_client_idle.stop_process_group"), \
+                    patch("plugin_client_idle.wait_idle") as wait, patch("plugin_client_idle.run_round",
+                                                                        side_effect=AssertionError("no submission")):
+                with self.assertRaisesRegex(AssertionError, "no submission"):
+                    check_idle(factory, dummy, {"codex": str(dummy), "claude": str(dummy)}, "hour")
+                self.assertEqual(worker.call_count, 2)
+                wait.assert_not_called()
+                self.assertEqual(len(factory.call_args.kwargs["idle_roles"]), 5)
+
+    def test_one_harness_cannot_qualify_the_hour(self):
+        fixture = Mock()
+        with self.assertRaisesRegex(AssertionError, "requires both"):
+            check_idle(fixture, None, {"codex": "unused"}, "hour")
+        fixture.assert_not_called()
+
+    def test_identity_fence_refuses_cross_worker_execution(self):
+        _, session, _, _, _, _, _, _ = evidence()
+        _, other, _, _, _, _, _, _ = evidence()
+        first = SimpleNamespace(session=session, native=identifier(), account=SimpleNamespace(role="first"))
+        second = SimpleNamespace(session=other, native=identifier(), account=SimpleNamespace(role="second"))
+        check_identities([first, second])
+        other["execution_id"] = session["execution_id"]
+        with self.assertRaisesRegex(AssertionError, "not independent"):
+            check_identities([first, second])
+
+    def test_round_seals_missing_wake_without_republish_or_client_input(self):
+        worker = Mock(spec=Worker)
+        worker.name = "codex-1"
+        worker.publish.return_value = dict(published_at=10)
+        worker.finish.return_value = None
+        watcher = Mock()
+        watcher.poll.return_value = None
+        with patch("plugin_client_idle.time.monotonic", return_value=111):
+            with self.assertRaisesRegex(AssertionError, "after 100s"):
+                run_round([worker], {worker.name: []}, watcher)
+        self.assertEqual([call[0] for call in worker.method_calls], ["publish", "finish"])
+
+
+if __name__ == "__main__":
+    unittest.main()
