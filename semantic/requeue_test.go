@@ -168,8 +168,8 @@ func TestSemanticRequeueRederivesInPlaceAndResumesAfterInterruption(t *testing.T
 		t.Fatal("edited source not searchable after its claim")
 	}
 
-	// Interrupt a refresh while it embeds: the worker's context ends, the lease
-	// is left behind as after a crash, and the old document stays searchable.
+	// Orderly cancellation releases the lease and schedules a retry. The old
+	// document stays searchable while the worker computes its replacement.
 	victim := sources[1]
 	blocking := &delayedEmbedder{target: victim.body, started: make(chan struct{}), release: make(chan struct{})}
 	idx.Close()
@@ -177,10 +177,11 @@ func TestSemanticRequeueRederivesInPlaceAndResumesAfterInterruption(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `UPDATE cairn.semantic_job SET retry_at=clock_timestamp()+interval '1 hour' WHERE record_id<>$1`, victim.id); err != nil {
+	if _, err = pool.Exec(ctx, `UPDATE cairn.semantic_job SET retry_at='-infinity' WHERE record_id=$1`, victim.id); err != nil {
 		t.Fatal(err) // fixture-only: make the victim the next due job
 	}
 	stepCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		_, err := idx.Step(stepCtx)
@@ -199,22 +200,34 @@ func TestSemanticRequeueRederivesInPlaceAndResumesAfterInterruption(t *testing.T
 		t.Fatalf("interrupted refresh: %v", err)
 	}
 	idx.Close()
-	var leased bool
-	if err = pool.QueryRow(ctx, `SELECT lease_id IS NOT NULL FROM cairn.semantic_job WHERE record_id=$1`, victim.id).Scan(&leased); err != nil || !leased {
-		t.Fatalf("interrupted job lost: leased=%v %v", leased, err)
+	var retryAt time.Time
+	if err = pool.QueryRow(ctx, `SELECT retry_at FROM cairn.semantic_job
+ WHERE record_id=$1 AND attempts=1 AND lease_id IS NULL AND lease_until IS NULL
+ AND retry_at BETWEEN $2::timestamptz AND clock_timestamp()+interval '5 seconds'`, victim.id, before).Scan(&retryAt); err != nil {
+		t.Fatalf("cancelled refresh did not schedule a retry: %v", err)
 	}
-	// A rerun during the interruption keeps the stranded job as it is.
+
+	// Model a different worker crashing after claiming the other refresh.
+	// No cancellation handler runs, so its exact lease must survive requeue.
+	crashed, lease := sources[2], uuid.NewString()
+	var leaseUntil time.Time
+	if err = pool.QueryRow(ctx, `UPDATE cairn.semantic_job SET lease_id=$2,lease_until=clock_timestamp()+interval '1 hour'
+ WHERE record_id=$1 AND lease_id IS NULL AND retry_at<=clock_timestamp() RETURNING lease_until`, crashed.id, lease).Scan(&leaseUntil); err != nil {
+		t.Fatalf("claim refresh before crash: %v", err)
+	}
 	during, err := operator.RequeueSemantic(ctx, core.RequeueSemanticRequest{RequestID: uuid.NewString(), Reason: reason})
 	if err != nil || during.Queued != 1 || during.AlreadyQueued != during.Eligible-1 {
 		t.Fatalf("requeue during interruption: %+v %v", during, err) // only the edited source, already derived, is re-added
 	}
-	if err = pool.QueryRow(ctx, `SELECT lease_id IS NOT NULL FROM cairn.semantic_job WHERE record_id=$1`, victim.id).Scan(&leased); err != nil || !leased {
-		t.Fatalf("requeue reset the stranded lease: leased=%v %v", leased, err)
+	var preserved bool
+	if err = pool.QueryRow(ctx, `SELECT attempts=1 AND lease_id IS NULL AND lease_until IS NULL AND retry_at=$2
+ FROM cairn.semantic_job WHERE record_id=$1`, victim.id, retryAt).Scan(&preserved); err != nil || !preserved {
+		t.Fatalf("requeue changed the cancelled job's retry: preserved=%v %v", preserved, err)
 	}
 
-	// Restart: the lease expires (fixture-only clock), all jobs are due, and the
-	// reopened indexer finishes with every current source re-derived once.
-	if _, err = pool.Exec(ctx, `UPDATE cairn.semantic_job SET retry_at=clock_timestamp(),lease_until=CASE WHEN lease_id IS NULL THEN NULL ELSE clock_timestamp()-interval '1 second' END`); err != nil {
+	// Restart with the cancelled refresh due and the crashed worker's lease
+	// still live. The indexer can reclaim the latter only after expiry.
+	if _, err = pool.Exec(ctx, `UPDATE cairn.semantic_job SET retry_at=clock_timestamp() WHERE record_id=$1`, victim.id); err != nil {
 		t.Fatal(err)
 	}
 	idx, err = OpenIndex(ctx, dsn, &fixtureEmbedder{})
@@ -222,6 +235,14 @@ func TestSemanticRequeueRederivesInPlaceAndResumesAfterInterruption(t *testing.T
 		t.Fatal(err)
 	}
 	defer idx.Close()
+	drainIndex(t, ctx, idx)
+	if err = pool.QueryRow(ctx, `SELECT lease_id=$2 AND lease_until=$3 FROM cairn.semantic_job WHERE record_id=$1`,
+		crashed.id, lease, leaseUntil).Scan(&preserved); err != nil || !preserved {
+		t.Fatalf("requeue or restart changed the unexpired lease: preserved=%v %v", preserved, err)
+	}
+	if _, err = pool.Exec(ctx, `UPDATE cairn.semantic_job SET lease_until=clock_timestamp()-interval '1 second' WHERE record_id=$1`, crashed.id); err != nil {
+		t.Fatal(err)
+	}
 	drainIndex(t, ctx, idx)
 	if err = pool.QueryRow(ctx, `SELECT count(*) FROM cairn.semantic_job WHERE record_id=ANY($1::uuid[])`, ids).Scan(&jobs); err != nil || jobs != 0 {
 		t.Fatalf("jobs remain after resume: %d %v", jobs, err)
